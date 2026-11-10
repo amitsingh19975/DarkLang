@@ -4026,6 +4026,7 @@ fn a_speculation_builds_the_function_three_ways() {
         &Speculation {
             function: "scale".into(),
             args: vec![(1, 8)],
+            dims: vec![],
         },
     )
     .unwrap();
@@ -4045,4 +4046,97 @@ fn a_speculation_builds_the_function_three_ways() {
     // the specialized one multiplies by a constant
     let spec = &text[text.find("@scale$spec").unwrap()..];
     assert!(spec.contains("arith.constant 8 : i64"), "{spec}");
+}
+
+
+/// A memref whose size was the same every time: the function is also built knowing it (`memref.dim` is the constant), behind a check of the size.
+#[test]
+fn a_speculation_about_a_size_checks_it_and_the_specialized_function_does_not_read_it() {
+    use crate::build::{Speculation, build_speculative};
+    let compiled = crate::frontend::compile(
+        "func.func @total(%m: memref<?xi64>) -> i64 {\n %z = arith.constant 0 : index\n %n = memref.dim %m, %z : memref<?xi64>\n %r = arith.index_cast %n : index to i64\n func.return %r : i64\n}",
+    )
+    .unwrap();
+    let context = crate::jit::context();
+    let only: std::collections::HashSet<String> = ["total".to_owned()].into();
+    let module = build_speculative(
+        &context,
+        &compiled,
+        None,
+        &only,
+        false,
+        &Speculation {
+            function: "total".into(),
+            args: vec![],
+            dims: vec![(0, 0, 1024)],
+        },
+    )
+    .unwrap();
+    let text = module.as_operation().to_string();
+    let spec = &text[text.find("@total$spec").unwrap()..];
+    // (up to the guard, which reads the size to check it)
+    let spec = &spec[..spec.find("func.func @total(").unwrap_or(spec.len())];
+    assert!(spec.contains("arith.constant 1024 : index"), "{spec}");
+    assert!(!spec.contains("memref.dim"), "the size is not read in the specialized one:\n{spec}");
+    assert!(text.contains("memref.dim"), "{text}");
+}
+
+/// A memref the VM always saw with one size: the function is built knowing it, behind a check, and gives the same sums for that size and for others.
+#[test]
+fn a_function_called_with_buffers_of_one_size_is_built_for_that_size() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @sum(%m: memref<?xi64>) -> i64 {\n %z = arith.constant 0 : index\n %one = arith.constant 1 : index\n %zero = arith.constant 0 : i64\n \
+        %n = memref.dim %m, %z : memref<?xi64>\n %r = scf.for %i = %z to %n step %one iter_args(%a = %zero) -> (i64) {\n %v = memref.load %m[%i] : memref<?xi64>\n \
+        %s = arith.addi %a, %v : i64\n scf.yield %s : i64\n }\n func.return %r : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 20,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    let (calls, profile) = (tiering.clone(), tiering.clone());
+    vm.set_call_hook(move |id| calls.called(id));
+    vm.set_arg_hook(move |id, args| profile.profile(id, args));
+    let buffer_of = |name: &str, n: i64| {
+        let buffer = vm.add_buffer(name, (n * 8) as usize).unwrap();
+        let words = unsafe { std::slice::from_raw_parts_mut(buffer.int().unwrap() as *mut i64, n as usize) };
+        for (i, w) in words.iter_mut().enumerate() {
+            *w = i as i64 + 1;
+        }
+        let descriptor = Value::Struct(Arc::new(vec![
+            buffer.clone(),
+            buffer.clone(),
+            Value::Int(0),
+            Value::Struct(Arc::new(vec![Value::Int(n)])),
+            Value::Struct(Arc::new(vec![Value::Int(1)])),
+        ]));
+        (buffer, descriptor)
+    };
+    let (_keep16, sixteen) = buffer_of("sixteen", 16);
+    let (_keep8, eight) = buffer_of("eight", 8);
+    let id = vm.function_id("sum").unwrap();
+    for _ in 0..40 {
+        assert_eq!(vm.call("sum", &[sixteen.clone()]), Ok(Value::Int(136)));
+    }
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(crate::tier::is_native(vm.runtime(), id), "{:?}", tiering.outcome(id));
+    assert_eq!(
+        tiering.speculation(id).map(|s| s.dims),
+        Some(vec![(0, 0, 16)]),
+        "the bet is on a size of 16"
+    );
+    // the size it was built for, and another
+    assert_eq!(vm.call("sum", &[sixteen]), Ok(Value::Int(136)));
+    assert_eq!(vm.call("sum", &[eight]), Ok(Value::Int(36)));
 }

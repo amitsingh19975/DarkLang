@@ -134,7 +134,31 @@ pub enum Outcome {
 enum Seen {
     Nothing,
     Always(i64),
+    /// A memref: the sizes of its dimensions were these every time (a descriptor's words, as the VM passes one).
+    Sizes(SizesOf),
     Varied,
+}
+
+/// Up to this many dimensions are looked at.
+const MAX_RANK: usize = 4;
+type SizesOf = ([i64; MAX_RANK], u8);
+
+/// The sizes in a memref descriptor value, when it is one.
+fn sizes_of(arg: &dark_lang_dil::vm::Value) -> Option<SizesOf> {
+    let dark_lang_dil::vm::Value::Struct(fields) = arg else {
+        return None;
+    };
+    let words = dark_lang_dil::vm::boxed::descriptor_words(fields).ok()?;
+    if words.len() < 5 || words.len() % 2 == 0 {
+        return None;
+    }
+    let rank = (words.len() - 3) / 2;
+    if rank > MAX_RANK {
+        return None;
+    }
+    let mut out = [0; MAX_RANK];
+    out[..rank].copy_from_slice(&words[3..3 + rank]);
+    Some((out, rank as u8))
 }
 
 /// How many calls of a function are looked at: the first ones say what the arguments usually are.
@@ -179,6 +203,10 @@ impl Profiles {
                 (Seen::Always(before), dark_lang_dil::vm::Value::Int(n)) if before == *n => {
                     Seen::Always(before)
                 }
+                (Seen::Nothing, other) => sizes_of(other).map_or(Seen::Varied, Seen::Sizes),
+                (Seen::Sizes(before), other) if sizes_of(other) == Some(before) => {
+                    Seen::Sizes(before)
+                }
                 _ => Seen::Varied,
             };
         }
@@ -189,23 +217,25 @@ impl Profiles {
     }
 
     /// The parameters (position and value) that were the same in every call looked at, when enough were.
-    fn constants(&self, id: FuncId) -> Vec<(usize, i64)> {
+    fn constants(&self, id: FuncId) -> (Vec<(usize, i64)>, Vec<(usize, usize, i64)>) {
         let Some((_, slot)) = self.slots.get(id.0 as usize) else {
-            return Vec::new();
+            return Default::default();
         };
         let profile = slot.lock().expect("not poisoned");
         if profile.calls < MIN_SAMPLES {
-            return Vec::new();
+            return Default::default();
         }
-        profile
-            .args
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| match s {
-                Seen::Always(n) => Some((i, *n)),
-                _ => None,
-            })
-            .collect()
+        let (mut values, mut dims) = (Vec::new(), Vec::new());
+        for (i, s) in profile.args.iter().enumerate() {
+            match s {
+                Seen::Always(n) => values.push((i, *n)),
+                Seen::Sizes((sizes, rank)) => {
+                    dims.extend((0..*rank as usize).map(|k| (i, k, sizes[k])));
+                }
+                _ => {}
+            }
+        }
+        (values, dims)
     }
 }
 
@@ -394,7 +424,8 @@ impl Native {
         let speculation = if self.done.contains(name) {
             None
         } else {
-            self.speculation(name, &profiles.constants(id))
+            let (values, dims) = profiles.constants(id);
+            self.speculation(name, &values, &dims)
         };
         if let Some(s) = &speculation {
             shared
@@ -407,9 +438,14 @@ impl Native {
     }
 
     /// The bet to make about `name`: the parameters that are integers (or `index`) the VM saw as one value every time.
-    fn speculation(&self, name: &str, constants: &[(usize, i64)]) -> Option<build::Speculation> {
+    fn speculation(
+        &self,
+        name: &str,
+        constants: &[(usize, i64)],
+        sizes: &[(usize, usize, i64)],
+    ) -> Option<build::Speculation> {
         use dark_lang_dil::parser::ir::{attr::AttrValue, types::Type};
-        if constants.is_empty() || self.check {
+        if (constants.is_empty() && sizes.is_empty()) || self.check {
             return None;
         }
         let module = &self.compiled.module;
@@ -440,9 +476,21 @@ impl Native {
                 _ => false,
             })
             .collect();
-        (!args.is_empty()).then(|| build::Speculation {
+        // (only the parameters that are memrefs, and the sizes that are `?`: a size in the type is known already)
+        let dims: Vec<(usize, usize, i64)> = sizes
+            .iter()
+            .copied()
+            .filter(|&(i, k, _)| match sig.inputs.get(i).and_then(|t| ctx.get_type(t.base())) {
+                Some(Type::Memref { dims, .. }) => {
+                    dims.get(k).is_some_and(|d| matches!(d, dark_lang_dil::parser::ir::types::Dim::Dynamic))
+                }
+                _ => false,
+            })
+            .collect();
+        (!(args.is_empty() && dims.is_empty())).then(|| build::Speculation {
             function: name.to_owned(),
             args,
+            dims,
         })
     }
 

@@ -454,7 +454,7 @@ pub unsafe fn from_raw(kind: Kind, raw: RawValue) -> Value {
 
 /// The words of a memref descriptor value: `alloc, aligned, offset`, then the `sizes` array and the `strides` array (as MLIR has it),
 /// each of which is a struct value of its own, so the words are collected from inside them.
-pub(crate) fn descriptor_words(fields: &[Value]) -> Result<Vec<i64>, String> {
+pub fn descriptor_words(fields: &[Value]) -> Result<Vec<i64>, String> {
     let mut words = Vec::new();
     for f in fields {
         match f {

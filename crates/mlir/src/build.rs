@@ -117,6 +117,8 @@ pub fn build_functions<'c>(
 pub struct Speculation {
     pub function: String,
     pub args: Vec<(usize, i64)>,
+    /// The sizes of the memref parameters that were the same every time: parameter, dimension, size.
+    pub dims: Vec<(usize, usize, i64)>,
 }
 
 /// [`build_functions`] with a speculation about one of the functions (see [`Speculation`]). The speculation is dropped, and the function built as
@@ -213,7 +215,9 @@ fn build_impl_with<'c>(
         if leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
             let name = compiled.module.get_ident(compiled.module.op(op).sym_name);
             let speculate = speculation
-                .filter(|s| s.function == name && is_function(op) && !s.args.is_empty());
+                .filter(|s| {
+                    s.function == name && is_function(op) && !(s.args.is_empty() && s.dims.is_empty())
+                });
             if let Some(s) = speculate {
                 match speculate_function(context, compiled, &mut main, &body, op, s) {
                     Ok(()) => {}
@@ -341,9 +345,11 @@ fn speculate_function<'c>(
     main.reset();
     main.rename = Some(specialized.clone());
     main.spec_args = Some(speculation.args.clone());
+    main.known = crate::speculate::known_sizes(&compiled.ctx, &compiled.module, op, &speculation.dims);
     let placed = main.place(op, body);
     main.rename = None;
     main.spec_args = None;
+    main.known.clear();
     placed?;
     main.reset();
     let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
@@ -374,6 +380,7 @@ fn speculate_function<'c>(
         &inputs,
         &outputs,
         &speculation.args,
+        &speculation.dims,
     )
 }
 
@@ -549,6 +556,8 @@ struct Builder<'c, 'm> {
     spec_args: Option<Vec<(usize, i64)>>,
     /// For the function op built next: the symbol it gets instead of its own.
     rename: Option<String>,
+    /// Values that are built as constants: the results of the ops that read what a speculation knows (a memref's size).
+    known: Vec<(ValueId, i64)>,
 }
 
 type Fix<'c> = Vec<(String, Attribute<'c>)>;
@@ -569,6 +578,7 @@ impl<'c, 'm> Builder<'c, 'm> {
             line: 0,
             spec_args: None,
             rename: None,
+            known: Vec::new(),
         }
     }
 
@@ -1133,6 +1143,17 @@ impl<'c, 'm> Builder<'c, 'm> {
 
     /// Builds the MLIR for the IR op `id` into `block`: the op itself, or what its dialect converts it into.
     fn place(&mut self, id: OpId, block: &BlockRef<'c, '_>) -> Result<(), String> {
+        // an op whose result a speculation knows is that constant
+        if let Some(&(result, value)) = self
+            .known
+            .iter()
+            .find(|(v, _)| self.ours.op(id).results.first().is_some_and(|(r, _)| r == v))
+        {
+            let ty = self.ty(self.ours.value(result).ty)?;
+            let made = crate::speculate::constant(self.ctx, self.location(), block, ty, value)?;
+            self.values.insert(result, made.to_raw());
+            return Ok(());
+        }
         let line = self.line_of(id);
         // a pass-made op sits where the one before it was; the first of a block has none until a real op sets it
         if line != 0 {

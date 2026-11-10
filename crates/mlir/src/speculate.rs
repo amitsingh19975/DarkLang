@@ -32,6 +32,7 @@ pub(crate) fn add_guard<'c>(
     inputs: &[Type<'c>],
     outputs: &[Type<'c>],
     checks: &[(usize, i64)],
+    dims: &[(usize, usize, i64)],
 ) -> Result<(), String> {
     let location = Location::new(ctx, &crate::build::source_name(), line.max(1), 1);
     let typed: Vec<(Type<'c>, Location<'c>)> = inputs.iter().map(|t| (*t, location)).collect();
@@ -65,6 +66,40 @@ pub(crate) fn add_guard<'c>(
             &[args[at], constant],
             &[bool_type],
             // (`eq`)
+            vec![(
+                "predicate",
+                IntegerAttribute::new(IntegerType::new(ctx, 64).into(), 0).into(),
+            )],
+        )?
+        .ok_or("no comparison")?;
+        ok = Some(match ok {
+            None => same,
+            Some(before) => op(ctx, location, &entry, "arith.andi", &[before, same], &[bool_type], vec![])?
+                .ok_or("no and")?,
+        });
+    }
+    // the size of a memref parameter: `memref.dim %m, k`
+    let index: Type<'c> = Type::index(ctx);
+    for &(at, k, value) in dims {
+        let position = constant(ctx, location, &entry, index, k as i64)?;
+        let size = op(
+            ctx,
+            location,
+            &entry,
+            "memref.dim",
+            &[args[at], position],
+            &[index],
+            vec![],
+        )?
+        .ok_or("no size")?;
+        let wanted = constant(ctx, location, &entry, index, value)?;
+        let same = op(
+            ctx,
+            location,
+            &entry,
+            "arith.cmpi",
+            &[size, wanted],
+            &[bool_type],
             vec![(
                 "predicate",
                 IntegerAttribute::new(IntegerType::new(ctx, 64).into(), 0).into(),
@@ -167,4 +202,61 @@ pub(crate) fn constant<'c, 'b>(
         vec![("value", IntegerAttribute::new(ty, value).into())],
     )?
     .ok_or_else(|| "no constant".to_owned())
+}
+
+/// The results of the `memref.dim`s of the function `func` that read a size the runtime saw as one value: `(parameter, dimension, size)` of its entry
+/// block's arguments, with the dimension a constant.
+pub(crate) fn known_sizes(
+    ctx: &dark_lang_dil::parser::ir::context::Context,
+    module: &dark_lang_dil::parser::ir::module::Module,
+    func: dark_lang_dil::parser::ir::ids::OpId,
+    dims: &[(usize, usize, i64)],
+) -> Vec<(dark_lang_dil::parser::ir::ids::ValueId, i64)> {
+    use dark_lang_dil::parser::ir::{mlir::ir_attr, value::ValueDef};
+    let mut found = Vec::new();
+    if dims.is_empty() {
+        return found;
+    }
+    let Some(&region) = module.op(func).regions.first() else {
+        return found;
+    };
+    let Some(&entry) = module.region(region).blocks.first() else {
+        return found;
+    };
+    let params = module.block(entry).args.to_vec();
+    // (every block of the function: the size is the same wherever it is read)
+    for &block in &module.region(region).blocks {
+        for op in module.block_ops(block) {
+            if module.get_string(module.op(op).name) != "memref.dim" {
+                continue;
+            }
+            let operands = &module.op(op).operands;
+            let (Some(base), Some(position)) = (operands.first(), operands.get(1)) else {
+                continue;
+            };
+            let Some(param) = params.iter().position(|p| *p == base.value) else {
+                continue;
+            };
+            // the dimension is a constant
+            let ValueDef::OpResult { op: def } = module.value(position.value).def else {
+                continue;
+            };
+            if module.get_string(module.op(def).name) != "arith.constant" {
+                continue;
+            }
+            let Some(k) = ir_attr(ctx, module, def, "value").and_then(|a| a.as_int(ctx, module))
+            else {
+                continue;
+            };
+            if let Some(&(_, _, size)) = dims
+                .iter()
+                .find(|(p, d, _)| *p == param && *d as i64 == k)
+            {
+                if let Some((result, _)) = module.op(op).results.first() {
+                    found.push((*result, size));
+                }
+            }
+        }
+    }
+    found
 }
