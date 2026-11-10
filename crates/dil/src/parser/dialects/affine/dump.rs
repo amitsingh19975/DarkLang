@@ -130,7 +130,10 @@ fn for_loop(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Opti
     let upper = attr(ctx, module, op, "upper_bound").and_then(|v| literal(ctx, module, v));
     let step = attr(ctx, module, op, "step").and_then(|v| literal(ctx, module, v))?;
     let value_bounds = usize::from(lower.is_none()) + usize::from(upper.is_none());
-    if op.operands.len() != value_bounds || op.regions.len() != 1 || !op.results.is_empty() {
+    // after the bound operands come the initial values of the loop-carried ones
+    let carried = op.operands.len().checked_sub(value_bounds)?;
+    let args = module.block(entry).args.to_vec();
+    if op.regions.len() != 1 || args.len() != 1 + carried || op.results.len() != carried {
         return None;
     }
     Some((|| {
@@ -154,6 +157,25 @@ fn for_loop(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Opti
         if step != "1" {
             w.write_str(" step ")?;
             w.write_str(&step)?;
+        }
+        if carried > 0 {
+            w.write_str(" iter_args(")?;
+            for i in 0..carried {
+                if i != 0 {
+                    w.write_str(", ")?;
+                }
+                w.write_value_ref(module, args[1 + i])?;
+                w.write_str(" = ")?;
+                w.write_uses(module, &op.operands[value_bounds + i..value_bounds + i + 1])?;
+            }
+            w.write_str(") -> (")?;
+            for (i, (v, _)) in op.results.iter().enumerate() {
+                if i != 0 {
+                    w.write_str(", ")?;
+                }
+                w.write_type(ctx, module, module.value(*v).ty)?;
+            }
+            w.write_str(")")?;
         }
         w.write_str(" ")?;
         w.write_region_body(ctx, module, region, false, Some("affine.yield"))

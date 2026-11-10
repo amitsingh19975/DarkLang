@@ -61,6 +61,11 @@ impl IrCstParser for AffineDialect {
                 if p.opt_keyword("step") {
                     bound(p);
                 }
+                // loop-carried values, as `scf.for` has them
+                if p.opt_keyword("iter_args") {
+                    crate::parser::dialects::scf::parse_bindings(p);
+                    p.opt_result_types();
+                }
                 p.region();
                 p.opt_attributes();
             }

@@ -38,7 +38,15 @@ pub(super) fn patterns(set: &mut PatternSet) {
         .run(lower_for);
     set.on("affine.yield")
         .named("affine-yield-to-scf")
-        .run(|rw, op| rw.replace_with(op, OpSpec::new("scf.yield")));
+        .run(|rw, op| {
+            let yielded = operands_of(rw, op);
+            rw.replace_with(op, OpSpec::new("scf.yield").operands(&yielded))
+        });
+}
+
+/// The values an op takes.
+fn operands_of(rw: &Rewriter<'_, '_>, op: OpId) -> Vec<ValueId> {
+    rw.module().op(op).operands.iter().map(|u| u.value).collect()
 }
 
 /// Makes the ops of one lowering before `anchor`, remembering the constants it made.
@@ -175,9 +183,11 @@ fn lower_for(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         .collect();
     // a bound that is not a literal is an operand, the lower one first
     let wanted = usize::from(lower.is_none()) + usize::from(upper.is_none());
-    if given.len() != wanted || rw.module().op(op).regions.len() != 1 {
+    if given.len() < wanted || rw.module().op(op).regions.len() != 1 {
         return None;
     }
+    // the loop-carried initial values follow the bound operands
+    let carried: Vec<ValueId> = given[wanted..].to_vec();
     let mut from_operands = given.into_iter();
     let mut emit = Emit::new(rw, op);
     let lb = match lower {
@@ -197,12 +207,15 @@ fn lower_for(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
             .terminator(block)
             .filter(|&t| rw.module().get_string(rw.module().op(t).name) == "affine.yield")
         {
-            rw.replace_with(term, OpSpec::new("scf.yield"))?;
+            let yielded = operands_of(rw, term);
+            rw.replace_with(term, OpSpec::new("scf.yield").operands(&yielded))?;
         }
     }
     rw.modify(op, |m| {
         m.rename("scf.for");
-        m.set_operands(&[lb, ub, st]);
+        let mut operands = vec![lb, ub, st];
+        operands.extend_from_slice(&carried);
+        m.set_operands(&operands);
         for key in ["lower_bound", "upper_bound", "step"] {
             m.remove_attr(key);
         }

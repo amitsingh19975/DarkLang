@@ -182,14 +182,29 @@ fn for_loop(cx: &mut OpConv) {
         let typed = cx.typed_attr(one, index);
         cx.set_attr("step", typed);
     }
+    // loop-carried values (after the bound operands): the initial values, an argument of the body each, and a result each
+    use crate::parser::dialects::scf::convert::{bindings, result_types};
+    let declared = result_types(cx);
+    let mut entry: Vec<(String, TypeId)> = vec![(iv, index)];
+    for (i, (name, init)) in bindings(cx).into_iter().enumerate() {
+        let ty = match init {
+            Some(init) => {
+                let v = cx.operand(init, declared.get(i).copied());
+                cx.value_ty(v)
+            }
+            None => TypeId::POISON,
+        };
+        entry.push((name, ty));
+    }
+    let types: Vec<TypeId> = entry.iter().skip(1).map(|(_, t)| *t).collect();
     if let Some(region) = cx.find(NodeKind::Region) {
-        let r = cx.region_with(region, RegionKind::SsaCfg, &[(iv, index)]);
+        let r = cx.region_with(region, RegionKind::SsaCfg, &entry);
         cx.ensure_terminator(r, "affine.yield");
     }
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);
     }
-    cx.results(&[]);
+    cx.results(&types);
 }
 
 #[allow(dead_code)]

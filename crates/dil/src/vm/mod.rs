@@ -3233,6 +3233,17 @@ mod tests {
     }
 
     #[test]
+    fn an_affine_loop_carries_values_like_an_scf_one() {
+        let vm = Vm::new();
+        let source = "func.func @sum(%x: i64) -> i64 {\n %z = arith.constant 0 : i64\n \
+            %r = affine.for %i = 0 to 5 iter_args(%a = %z) -> (i64) {\n %k = arith.index_cast %i : index to i64\n \
+            %m = arith.muli %k, %x : i64\n %n = arith.addi %a, %m : i64\n affine.yield %n : i64\n }\n func.return %r : i64\n}";
+        vm.add_source(source).unwrap();
+        // (0 + 1 + 2 + 3 + 4) * 3
+        assert_eq!(vm.call("sum", &[Value::Int(3)]), Ok(Value::Int(30)));
+    }
+
+    #[test]
     fn an_array_is_made_read_and_changed_by_position() {
         let vm = Vm::new();
         let source = "func.func @f(%a: i32, %b: i32, %c: i32) -> i32 {\n \

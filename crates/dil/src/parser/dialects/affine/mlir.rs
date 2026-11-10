@@ -44,7 +44,11 @@ pub(super) fn attrs(
     attrs.set("upperBoundMap", upper);
     attrs.set(
         "operandSegmentSizes",
-        MlirAttr::DenseI32(vec![lower_operands, upper_operands, 0]),
+        MlirAttr::DenseI32(vec![
+            lower_operands,
+            upper_operands,
+            (module.op(op).operands.len() as i32) - lower_operands - upper_operands,
+        ]),
     );
     Ok(())
 }

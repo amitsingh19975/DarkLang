@@ -37,8 +37,9 @@ use crate::parser::{
     },
 };
 
-mod convert;
+pub(crate) mod convert;
 mod cst_parser;
+pub(crate) use cst_parser::bindings as parse_bindings;
 mod dump;
 mod lower;
 mod mlir;

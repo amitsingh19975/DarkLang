@@ -66,7 +66,8 @@ fn marked(rw: &Rewriter<'_, '_>, op: OpId, key: &str) -> bool {
 }
 
 fn read_loop(rw: &Rewriter<'_, '_>, op: OpId) -> Option<Loop> {
-    if !is_named(rw.module(), op, "affine.for") {
+    // (a loop that carries values is left alone: these rewrites move whole iterations)
+    if !is_named(rw.module(), op, "affine.for") || !rw.module().op(op).results.is_empty() {
         return None;
     }
     let region = *rw.module().op(op).regions.first()?;
@@ -1739,6 +1740,16 @@ mod tests {
     }
 
     const CHECK: &str = "verify-structure, verify-types";
+
+    #[test]
+    fn a_loop_that_carries_values_is_printed_as_written_and_the_loop_passes_leave_it() {
+        let src = "func.func @f(%x: i64) -> i64 {\n %z = arith.constant 0 : i64\n \
+            %r = affine.for %i = 0 to 8 iter_args(%a = %z) -> (i64) {\n %n = arith.addi %a, %x : i64\n affine.yield %n : i64\n }\n func.return %r : i64\n}";
+        for pass in ["affine-loop-unroll", "affine-loop-tile", "affine-loop-interchange", "affine-loop-fission", "affine-loop-skew"] {
+            let text = after(src, &format!("{pass}, {CHECK}"));
+            assert!(text.contains("affine.for %i = 0 to 8 iter_args(%a = %z) -> (i64)"), "{pass}: {text}");
+        }
+    }
 
     #[test]
     fn two_loops_over_one_range_are_fused_when_the_second_needs_nothing_from_a_later_iteration() {

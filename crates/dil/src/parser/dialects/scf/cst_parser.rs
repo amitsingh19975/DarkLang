@@ -164,7 +164,7 @@ fn names(p: &mut Parser) {
 }
 
 /// `(%a = %init, %b = %init2)`: a `ParamList` of `ParamItem(ValueDef = ValueUse)`.
-fn bindings(p: &mut Parser) {
+pub(crate) fn bindings(p: &mut Parser) {
     let m = p.start();
     if p.expect(LParen) {
         p.delimited(RParen, Some(Comma), |p| {

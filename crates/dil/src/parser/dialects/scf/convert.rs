@@ -58,7 +58,7 @@ fn is_type_node(kind: NodeKind) -> bool {
 }
 
 /// The `-> types` of the op: an `ExprList` or one type, directly under the op node.
-fn result_types(cx: &mut OpConv) -> Vec<TypeId> {
+pub(crate) fn result_types(cx: &mut OpConv) -> Vec<TypeId> {
     for node in cx.nodes() {
         let kind = cx.kind(node);
         if kind == NodeKind::ExprList || is_type_node(kind) {
@@ -75,7 +75,7 @@ fn value_use_children(cx: &OpConv, node: NodeId) -> Vec<NodeId> {
         .collect()
 }
 
-fn var_name(cx: &OpConv, def: NodeId) -> String {
+pub(crate) fn var_name(cx: &OpConv, def: NodeId) -> String {
     cx.tokens_of(def)
         .iter()
         .skip(1)
@@ -84,7 +84,7 @@ fn var_name(cx: &OpConv, def: NodeId) -> String {
 }
 
 /// `(%a = %init, …)` -> names and init nodes.
-fn bindings(cx: &OpConv) -> Vec<(String, Option<NodeId>)> {
+pub(crate) fn bindings(cx: &OpConv) -> Vec<(String, Option<NodeId>)> {
     let Some(list) = cx.find(NodeKind::ParamList) else {
         return Vec::new();
     };
