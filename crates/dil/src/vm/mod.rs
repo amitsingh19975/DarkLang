@@ -3442,6 +3442,43 @@ mod tests {
     }
 
     #[test]
+    fn a_float_reduction_gives_the_same_bits_on_every_run() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(
+            "func.func @harmonic(%n: index) -> f64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %start = arith.constant 0.0 : f64\n %f1 = arith.constant 1.0 : f64\n \
+             %total = scf.parallel (%i) = (%zero) to (%n) step (%one) init (%start) -> f64 {\n %k = arith.index_cast %i : index to i64\n %kf = arith.sitofp %k : i64 to f64\n %d = arith.addf %kf, %f1 : f64\n %v = arith.divf %f1, %d : f64\n \
+             scf.reduce(%v : f64) {\n ^bb0(%a: f64, %b: f64):\n %s = arith.addf %a, %b : f64\n scf.reduce.return %s : f64\n }\n }\n func.return %total : f64\n}",
+        )
+        .unwrap();
+        // the sum the loop is defined to give: chunks of the count alone, each added in order, then the chunks in order
+        let expected = |n: i64| -> f64 {
+            let size = ((n + 63) / 64.min(n.max(1))).max(1);
+            let mut total = 0.0f64;
+            let mut first = 0;
+            while first < n {
+                let end = (first + size).min(n);
+                let mut chunk = 1.0 / (first as f64 + 1.0);
+                for k in first + 1..end {
+                    chunk += 1.0 / (k as f64 + 1.0);
+                }
+                total += chunk;
+                first = end;
+            }
+            total
+        };
+        for n in [1i64, 7, 63, 64, 65, 1000, 123_457] {
+            let want = expected(n);
+            for _ in 0..6 {
+                let Ok(Value::Float(got)) = vm.call("harmonic", &[Value::Int(n)]) else {
+                    panic!("no float");
+                };
+                assert_eq!(got.to_bits(), want.to_bits(), "n = {n}");
+            }
+        }
+    }
+
+    #[test]
     fn the_only_panic_strategy_is_abort() {
         Vm::new()
             .add_source("func.func @f() attributes {panic = \"abort\"} {\n func.return\n}")

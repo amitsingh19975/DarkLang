@@ -10,6 +10,10 @@
 // runtime it calls is the `libomp` that comes with LLVM (linked by `crates/mlir/build.rs`, found with `llvm-config --libdir`). MLIR's own pass makes `scf.forall` a parallel loop first. The results are the same.
 // `--no-jit` keeps the VM, `--jit-eager` compiles first.)
 
+// A reduction in the VM is the same on every run and on any number of threads, a float sum too: the iterations are cut into chunks by their count alone,
+// each chunk is combined in order, and so are the chunks. In native code OpenMP combines the threads' values in no fixed order, so a float sum can differ there in
+// the last bits (the combiner has to be associative and commutative either way). A debugger runs the iterations one after another.
+
 // cell i holds i·i; the last one comes back
 func.func @last_square(%n: index) -> i64 {
   %eight = arith.constant 8 : index

@@ -15,6 +15,18 @@ use rayon::prelude::*;
 use super::{Value, VmFrame, backtrace, code::FuncCode};
 use crate::parser::ir::ids::OpId;
 
+/// The most chunks a reduction is cut into.
+const CHUNKS: i64 = 64;
+
+/// `f` for each chunk number below `n`, in parallel (or one after the other), the results in the order of the numbers.
+fn for_each_chunk<T: Send>(serial: bool, n: i64, f: impl Fn(i64) -> T + Sync + Send) -> Vec<T> {
+    if serial {
+        (0..n).map(f).collect()
+    } else {
+        (0..n).into_par_iter().map(f).collect()
+    }
+}
+
 /// How the values the iterations give are combined: the regions (of `owner`) that say how, and the values to start from.
 pub struct Reduction {
     pub owner: OpId,
@@ -79,10 +91,25 @@ impl VmFrame<'_> {
             error
         };
         let count = count.max(0);
+        // a debugger steps in the thread that runs the loop: the iterations come one after another (in the same chunks, so the values are the same)
+        let serial = self
+            .vm
+            .inner
+            .debugging
+            .load(std::sync::atomic::Ordering::Relaxed);
+        // once an iteration has failed the others that have not begun do not
+        let stopped = std::sync::atomic::AtomicBool::new(false);
         let contribution = |k: i64| -> Result<Vec<Value>, String> {
-            match run(&body, args(k))? {
-                Value::Struct(values) => Ok(values.to_vec()),
-                other => Ok(vec![other]),
+            if stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("the loop was stopped".into());
+            }
+            match run(&body, args(k)) {
+                Ok(Value::Struct(values)) => Ok(values.to_vec()),
+                Ok(other) => Ok(vec![other]),
+                Err(e) => {
+                    stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Err(e)
+                }
             }
         };
         // one combiner region per value: (accumulator, new value) -> accumulator
@@ -95,18 +122,45 @@ impl VmFrame<'_> {
         };
         let done = match &reduction {
             Some(reduction) => {
-                let total = (0..count)
-                    .into_par_iter()
-                    .map(|k| contribution(k).map_err(&fail))
-                    .try_reduce_with(|a, b| combine(a, b).map_err(&fail));
-                match total {
-                    None => Ok(Some(reduction.init.clone())),
-                    Some(Ok(values)) => combine(reduction.init.clone(), values)
-                        .map(Some)
-                        .map_err(&fail),
-                    Some(Err(e)) => Err(e),
+                // The iterations are cut into chunks whose bounds depend on the count alone. Each chunk is combined in order, and the chunks are combined in
+                // order from the initial value, so the result is the same on any number of threads and on every run (a float sum too).
+                let size = (count + CHUNKS - 1) / CHUNKS.min(count.max(1));
+                let size = size.max(1);
+                let chunks = (count + size - 1) / size;
+                let partials = for_each_chunk(serial, chunks, |c| {
+                    let (first, end) = (c * size, ((c + 1) * size).min(count));
+                    let mut total = contribution(first).map_err(&fail)?;
+                    for k in first + 1..end {
+                        let next = contribution(k).map_err(&fail)?;
+                        total = combine(total, next).map_err(&fail)?;
+                    }
+                    Ok::<Vec<Value>, String>(total)
+                });
+                let mut total = reduction.init.clone();
+                let mut failed = None;
+                for partial in partials {
+                    match partial {
+                        Ok(values) => match combine(total.clone(), values).map_err(&fail) {
+                            Ok(next) => total = next,
+                            Err(e) => {
+                                failed = Some(e);
+                                break;
+                            }
+                        },
+                        Err(e) => {
+                            failed = Some(e);
+                            break;
+                        }
+                    }
+                }
+                match failed {
+                    Some(e) => Err(e),
+                    None => Ok(Some(total)),
                 }
             }
+            None if serial => (0..count)
+                .try_for_each(|k| contribution(k).map(|_| ()).map_err(&fail))
+                .map(|()| None),
             None => (0..count)
                 .into_par_iter()
                 .try_for_each(|k| contribution(k).map(|_| ()).map_err(&fail))
