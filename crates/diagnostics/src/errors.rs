@@ -752,6 +752,11 @@ pub mod diganostic_error {
             , help: ["the iterations run at the same time, so the writes race\nindex the address by an induction variable of the loop, combine the values with " code("scf.reduce") " or write with an atomic (" code("ptr.atomic_rmw") "); a store that is fine as it is (the same value from every iteration) is marked " code("{unchecked}")]
             , class: User
         };
+        ParallelWritesOverlap("E197", op: &str, why: &str) {
+            msg: ["parallel loop: " code(op) " " val(why)]
+            , help: ["the iterations run at the same time, so those writes race\ngive each iteration cells of its own (an index that uses every induction variable of the loop, once), or mark a store that is fine as it is " code("{unchecked}")]
+            , class: User
+        };
         UnknownPanicStrategy("E195", found: &str) {
             msg: ["unknown panic strategy " val(found)]
             , help: ["a function's " code("panic") " attribute is " code("\"abort\"") ": a panic ends the call, and nothing runs on the way out (what it allocated is reported as left by the stop)\nunwinding, and " code("cf.defer") " blocks that run on a panic, are not built yet"]

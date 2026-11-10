@@ -3479,6 +3479,47 @@ mod tests {
     }
 
     #[test]
+    fn a_parallel_loop_whose_stores_overlap_between_iterations_is_refused() {
+        let one_dimension = |body: &str| {
+            format!(
+                "func.func @f(%n: index, %p: ptr, %q: ptr) {{\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %two = arith.constant 2 : index\n %v = arith.constant 7 : i64\n \
+                 scf.parallel (%i) = (%zero) to (%n) step (%one) {{\n {body}\n scf.reduce()\n }}\n func.return\n}}"
+            )
+        };
+        let same_cell = "%a = ptr.offset %p, %i : i64\n ptr.store %v, %a : i64\n";
+        let next_cell = "%j = arith.addi %i, %one : index\n %b = ptr.offset %p, %j : i64\n ptr.store %v, %b : i64\n";
+        // cell i, and cell i + 1: iteration i + 1 writes what iteration i wrote
+        let error = Vm::new()
+            .add_source(&one_dimension(&format!("{same_cell}{next_cell}")))
+            .unwrap_err();
+        assert!(error.contains("E197") && error.contains("1 iteration(s) away"), "{error}");
+        // the same through memrefs
+        let error = Vm::new()
+            .add_source(
+                "func.func @g(%n: index, %m: memref<?xi64>) {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %v = arith.constant 7 : i64\n \
+                 scf.parallel (%i) = (%zero) to (%n) step (%one) {\n memref.store %v, %m[%i] : memref<?xi64>\n %j = arith.subi %i, %one : index\n memref.store %v, %m[%j] : memref<?xi64>\n scf.reduce()\n }\n func.return\n}",
+            )
+            .unwrap_err();
+        assert!(error.contains("E197"), "{error}");
+        // one induction variable of two: the iterations that differ in the other write the same cell
+        let error = Vm::new()
+            .add_source(
+                "func.func @h(%n: index, %p: ptr) {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %v = arith.constant 7 : i64\n \
+                 scf.parallel (%i, %j) = (%zero, %zero) to (%n, %n) step (%one, %one) {\n %a = ptr.offset %p, %i : i64\n ptr.store %v, %a : i64\n scf.reduce()\n }\n func.return\n}",
+            )
+            .unwrap_err();
+        assert!(error.contains("E197") && error.contains("other induction variables"), "{error}");
+        // fine: the same cell written twice by the same iteration, another base, and a store marked as knowing better
+        for ok in [
+            format!("{same_cell}%a2 = ptr.offset %p, %i : i64\n ptr.store %v, %a2 : i64\n"),
+            format!("{same_cell}%j = arith.addi %i, %one : index\n %b = ptr.offset %q, %j : i64\n ptr.store %v, %b : i64\n"),
+            format!("{same_cell}%j = arith.addi %i, %one : index\n %b = ptr.offset %p, %j : i64\n ptr.store %v, %b {{unchecked}} : i64\n"),
+        ] {
+            Vm::new().add_source(&one_dimension(&ok)).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+    }
+
+    #[test]
     fn the_only_panic_strategy_is_abort() {
         Vm::new()
             .add_source("func.func @f() attributes {panic = \"abort\"} {\n func.return\n}")

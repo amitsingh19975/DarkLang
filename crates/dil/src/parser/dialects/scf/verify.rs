@@ -2,7 +2,7 @@
 //! the same for all of them is a race. Only what is certain is reported: an address that depends on no induction variable of the loop, on nothing a body
 //! reads from memory and on no value a nested op or loop gives. A store marked `{unchecked}` is trusted.
 
-use dark_lang_diagnostics::errors::diganostic_error::ParallelWritesOnePlace;
+use dark_lang_diagnostics::errors::diganostic_error::{ParallelWritesOnePlace, ParallelWritesOverlap};
 
 use crate::parser::{
     ir::{
@@ -27,10 +27,16 @@ impl DialectVerify for ScfDialect {
             if name != "scf.parallel" && name != "scf.forall" {
                 continue;
             }
+            let mut seen: Vec<Offset> = Vec::new();
             for store in ops_under(module, op) {
                 if let Some((written, text)) = shared_write(cx.ctx(), module, op, store) {
                     let _ = written;
                     report_diag(cx, store, Severity::Error, ParallelWritesOnePlace::diag(text));
+                    continue;
+                }
+                if let Some(why) = overlapping_write(cx.ctx(), module, op, store, &mut seen) {
+                    let text = module.get_string(module.op(store).name);
+                    report_diag(cx, store, Severity::Error, ParallelWritesOverlap::diag(text, &why));
                 }
             }
         }
@@ -105,4 +111,101 @@ fn shared_write<'m>(ctx: &Context, module: &'m Module, loop_op: OpId, store: OpI
 
 fn unchecked(ctx: &Context, module: &Module, op: OpId) -> bool {
     Matchers::new(module, ctx).attr(op, "unchecked").is_some()
+}
+
+/// A store whose address is `base[iv + shift]`: what `overlapping_write` compares.
+struct Offset {
+    /// What is indexed (the pointer or the memref) and how (the op that scales: its attributes name the type).
+    base: ValueId,
+    scale: crate::parser::ir::ids::AttrId,
+    iv: ValueId,
+    shift: i64,
+}
+
+/// `value` is an induction variable of `loop_op` plus a number: `(the variable, the number)`.
+fn iv_plus(ctx: &Context, module: &Module, loop_op: OpId, value: ValueId, depth: u32) -> Option<(ValueId, i64)> {
+    if depth > 8 {
+        return None;
+    }
+    let matchers = Matchers::new(module, ctx);
+    match module.value(value).def {
+        ValueDef::BlockArg { block, .. } => {
+            let entry = *module
+                .region(*module.op(loop_op).regions.first()?)
+                .blocks
+                .first()?;
+            (block == entry).then_some((value, 0))
+        }
+        ValueDef::OpResult { op } => {
+            let data = module.op(op);
+            let [a, b] = &data.operands[..] else { return None };
+            let constant = |v: ValueId| matchers.const_int(v).and_then(|n| i64::try_from(n).ok());
+            match module.get_string(data.name) {
+                "arith.addi" => iv_plus(ctx, module, loop_op, a.value, depth + 1)
+                    .zip(constant(b.value))
+                    .map(|((iv, c), n)| (iv, c + n))
+                    .or_else(|| {
+                        iv_plus(ctx, module, loop_op, b.value, depth + 1)
+                            .zip(constant(a.value))
+                            .map(|((iv, c), n)| (iv, c + n))
+                    }),
+                "arith.subi" => iv_plus(ctx, module, loop_op, a.value, depth + 1)
+                    .zip(constant(b.value))
+                    .map(|((iv, c), n)| (iv, c - n)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A store to `base[iv + shift]` that races with another store in the body, or that leaves out an induction variable of the loop: the reason, when it is
+/// one. `seen` holds the stores of this loop that were looked at.
+fn overlapping_write(
+    ctx: &Context,
+    module: &Module,
+    loop_op: OpId,
+    store: OpId,
+    seen: &mut Vec<Offset>,
+) -> Option<String> {
+    let data = module.op(store);
+    if unchecked(ctx, module, store) {
+        return None;
+    }
+    let (base, scale, index) = match module.get_string(data.name) {
+        "memref.store" if data.operands.len() == 3 => {
+            (data.operands[1].value, data.attrs, data.operands[2].value)
+        }
+        "ptr.store" => {
+            // `ptr.offset %base, %index : T`
+            let ValueDef::OpResult { op } = module.value(data.operands.get(1)?.value).def else {
+                return None;
+            };
+            let at = module.op(op);
+            if module.get_string(at.name) != "ptr.offset" || at.operands.len() != 2 {
+                return None;
+            }
+            (at.operands[0].value, at.attrs, at.operands[1].value)
+        }
+        _ => return None,
+    };
+    let (iv, shift) = iv_plus(ctx, module, loop_op, index, 0)?;
+    // an index that uses one induction variable of a loop that has several: the iterations that differ in the others write the same cell
+    let entry = *module
+        .region(*module.op(loop_op).regions.first()?)
+        .blocks
+        .first()?;
+    if module.block(entry).args.len() > 1 {
+        return Some("writes the same cell for every value of the other induction variables of the loop".into());
+    }
+    for earlier in seen.iter() {
+        if earlier.base == base && earlier.scale == scale && earlier.iv == iv && earlier.shift != shift {
+            let apart = (earlier.shift - shift).abs();
+            return Some(format!(
+                "writes a cell that another store of the body writes {apart} iteration(s) away"
+            ));
+        }
+    }
+    seen.push(Offset { base, scale, iv, shift });
+    None
 }
