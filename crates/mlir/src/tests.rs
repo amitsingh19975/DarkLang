@@ -4027,6 +4027,7 @@ fn a_speculation_builds_the_function_three_ways() {
             function: "scale".into(),
             args: vec![(1, 8)],
             dims: vec![],
+            counters: 0,
         },
     )
     .unwrap();
@@ -4069,6 +4070,7 @@ fn a_speculation_about_a_size_checks_it_and_the_specialized_function_does_not_re
             function: "total".into(),
             args: vec![],
             dims: vec![(0, 0, 1024)],
+            counters: 0,
         },
     )
     .unwrap();
@@ -4223,4 +4225,57 @@ fn speculation_benchmark() {
     eprintln!(
         "sum x 200k over 1024 elements: as written {r0:?}, with the bets {r1:?}\npoly x 50M, 8 independent iterations: as written {s0:?}, with the bets {s1:?}"
     );
+}
+
+/// A bet that calls keep missing is given up: the entry of the function goes to the code as written. One that holds stays.
+#[test]
+fn a_bet_the_calls_keep_missing_is_given_up_and_one_that_holds_stays() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @bad(%x: i64, %k: i64) -> i64 {\n %a = arith.muli %x, %k : i64\n func.return %a : i64\n}\n\
+        func.func @good(%x: i64, %k: i64) -> i64 {\n %a = arith.muli %x, %k : i64\n func.return %a : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 20,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    let (calls, profile) = (tiering.clone(), tiering.clone());
+    vm.set_call_hook(move |id| calls.called(id));
+    vm.set_arg_hook(move |id, args| profile.profile(id, args));
+    let (bad, good) = (vm.function_id("bad").unwrap(), vm.function_id("good").unwrap());
+    // both see k = 8 while they are in the VM
+    for i in 0..40 {
+        vm.call("bad", &[Value::Int(i), Value::Int(8)]).unwrap();
+        vm.call("good", &[Value::Int(i), Value::Int(8)]).unwrap();
+    }
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+    assert_eq!(tiering.speculation(bad).map(|s| s.args), Some(vec![(1, 8)]));
+    assert_eq!(tiering.speculation(good).map(|s| s.args), Some(vec![(1, 8)]));
+    // then the calls change
+    for i in 0..2000 {
+        assert_eq!(vm.call("bad", &[Value::Int(i), Value::Int(3)]), Ok(Value::Int(i * 3)));
+        assert_eq!(vm.call("good", &[Value::Int(i), Value::Int(8)]), Ok(Value::Int(i * 8)));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !tiering.withdrawn(bad) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(tiering.withdrawn(bad), "the bet that missed is given up");
+    assert!(!tiering.withdrawn(good), "the bet that holds stays");
+    // both still give the right answers, for any argument
+    for k in [3, 8, -5] {
+        assert_eq!(vm.call("bad", &[Value::Int(7), Value::Int(k)]), Ok(Value::Int(7 * k)));
+        assert_eq!(vm.call("good", &[Value::Int(7), Value::Int(k)]), Ok(Value::Int(7 * k)));
+    }
 }

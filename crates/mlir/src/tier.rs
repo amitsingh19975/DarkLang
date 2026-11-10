@@ -245,6 +245,8 @@ struct Shared {
     no_speculation: std::sync::atomic::AtomicBool,
     /// What the JIT bet on for a function, when it did (see [`build::Speculation`]).
     speculations: Mutex<HashMap<FuncId, build::Speculation>>,
+    /// The bets given up because the calls did not fit them.
+    withdrawn: Mutex<HashSet<FuncId>>,
     outcomes: Mutex<HashMap<FuncId, Outcome>>,
     /// The loops that were asked for: `(function, header block)` and how it went.
     osr: Mutex<HashMap<(String, usize), OsrState>>,
@@ -280,7 +282,18 @@ struct Native {
     check: bool,
     /// The addresses of the functions registered by name for stack traces: forgotten when this JIT goes away (its memory is reused).
     registered: Vec<usize>,
+    /// The bets in force: the function, and the counters of how its calls fit (see [`build::Speculation::counters`]).
+    bets: Vec<Bet>,
 }
+
+struct Bet {
+    id: FuncId,
+    name: String,
+    counters: usize,
+}
+
+/// A bet is given up when it is wrong for this share of the calls (a fifth), and at least this many calls were wrong.
+const MISS_LIMIT: u64 = 256;
 
 impl Drop for Native {
     fn drop(&mut self) {
@@ -414,6 +427,30 @@ impl Native {
         Ok((self.orc.lookup(&format!("{name}$boxed"))?, sig, inputs))
     }
 
+    /// Gives up the bets that are wrong for too many calls: the entry of the function goes to the code as written (the guard stays where native code calls
+    /// it by name, and is only a check then).
+    fn review(&mut self, runtime: &Runtime, shared: &Shared) {
+        let mut kept = Vec::new();
+        for bet in std::mem::take(&mut self.bets) {
+            // SAFETY: the counters are 16 bytes the runtime owns for as long as it lives; a torn read only makes the count a little off
+            let (hits, misses) = unsafe {
+                let p = bet.counters as *const u64;
+                (p.read_volatile(), p.add(1).read_volatile())
+            };
+            if misses >= MISS_LIMIT && misses * 5 > hits + misses {
+                if let Ok(address) = self.orc.lookup(&format!("{}$gen$boxed", bet.name)) {
+                    let seen = runtime.entry(bet.id);
+                    if runtime.patch_entry(bet.id, seen, address) {
+                        shared.withdrawn.lock().expect("not poisoned").insert(bet.id);
+                        continue;
+                    }
+                }
+            }
+            kept.push(bet);
+        }
+        self.bets = kept;
+    }
+
     /// [`Self::compile`], with a bet on the arguments the VM saw when they were always the same (see [`build::Speculation`]).
     fn compile_for(
         &mut self,
@@ -433,7 +470,21 @@ impl Native {
             let (values, dims) = profiles.constants(id);
             self.speculation(name, &values, &dims)
         };
+        let speculation = speculation.map(|mut s| {
+            // (the counters are the runtime's memory: they stay valid as long as the native code does)
+            if let Ok(data) = runtime.add_zeroed(&format!("{name}$bets"), 16, 8) {
+                s.counters = runtime.data_address(data).unwrap_or(0);
+            }
+            s
+        });
         if let Some(s) = &speculation {
+            if s.counters != 0 {
+                self.bets.push(Bet {
+                    id,
+                    name: name.to_owned(),
+                    counters: s.counters,
+                });
+            }
             shared
                 .speculations
                 .lock()
@@ -497,6 +548,7 @@ impl Native {
             function: name.to_owned(),
             args,
             dims,
+            counters: 0,
         })
     }
 
@@ -714,6 +766,15 @@ impl Tiering {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Whether the JIT gave up its bet on a function because too many calls did not fit it (the function runs as written then).
+    pub fn withdrawn(&self, id: FuncId) -> bool {
+        self.shared
+            .withdrawn
+            .lock()
+            .expect("not poisoned")
+            .contains(&id)
+    }
+
     /// What the JIT bet on for a function it compiled, if it did.
     pub fn speculation(&self, id: FuncId) -> Option<build::Speculation> {
         self.shared
@@ -886,8 +947,15 @@ fn worker(
     loop {
         // everything asked for so far is ranked, and the hottest is compiled next; when nothing is waiting the thread sleeps until something is
         if queue.is_empty() {
-            match requests.recv() {
+            match requests.recv_timeout(Duration::from_millis(50)) {
                 Ok(asked) => queue.push(asked.priority, asked.request),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // nothing to compile: a good time to see how the bets are doing
+                    if let Some(Ok(native)) = native.as_mut() {
+                        native.review(&runtime, &shared);
+                    }
+                    continue;
+                }
                 Err(_) => break,
             }
         }
@@ -960,6 +1028,7 @@ fn build_native(
         level,
         check,
         registered: Vec::new(),
+        bets: Vec::new(),
     })
 }
 

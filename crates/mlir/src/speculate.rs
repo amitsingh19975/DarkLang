@@ -12,6 +12,7 @@
 
 use melior::{
     Context,
+    dialect::llvm::r#type as llvm_type,
     ir::{
         Attribute, Block, BlockLike, BlockRef, Identifier, Location, Region, RegionLike, Type,
         Value,
@@ -33,6 +34,7 @@ pub(crate) fn add_guard<'c>(
     outputs: &[Type<'c>],
     checks: &[(usize, i64)],
     dims: &[(usize, usize, i64)],
+    counters: usize,
 ) -> Result<(), String> {
     let location = Location::new(ctx, &crate::build::source_name(), line.max(1), 1);
     let typed: Vec<(Type<'c>, Location<'c>)> = inputs.iter().map(|t| (*t, location)).collect();
@@ -124,7 +126,13 @@ pub(crate) fn add_guard<'c>(
         .map_err(|e| format!("cf.cond_br: {e}"))?;
     entry.append_operation(built);
 
-    for (block, callee) in [(&spec_block, specialized), (&gen_block, generic)] {
+    for (slot, (block, callee)) in [(&spec_block, specialized), (&gen_block, generic)]
+        .into_iter()
+        .enumerate()
+    {
+        if counters != 0 {
+            bump(ctx, location, block, counters + 8 * slot)?;
+        }
         let call = OperationBuilder::new("func.call", location)
             .add_attributes(&[(
                 Identifier::new(ctx, "callee"),
@@ -259,4 +267,33 @@ pub(crate) fn known_sizes(
         }
     }
     found
+}
+
+/// Adds one to the 64 bit counter at `address` (not atomically: the counts say how a bet is doing, they need not be exact).
+fn bump<'c>(
+    ctx: &'c Context,
+    location: Location<'c>,
+    block: &BlockRef<'c, '_>,
+    address: usize,
+) -> Result<(), String> {
+    let i64t: Type<'c> = IntegerType::new(ctx, 64).into();
+    let at = constant(ctx, location, block, i64t, address as i64)?;
+    let ptr = op(
+        ctx,
+        location,
+        block,
+        "llvm.inttoptr",
+        &[at],
+        &[llvm_type::pointer(ctx, 0)],
+        vec![],
+    )?
+    .ok_or("no pointer")?;
+    let alignment = || -> Attribute<'c> { IntegerAttribute::new(i64t, 8).into() };
+    let before = op(ctx, location, block, "llvm.load", &[ptr], &[i64t], vec![("alignment", alignment())])?
+        .ok_or("no load")?;
+    let one = constant(ctx, location, block, i64t, 1)?;
+    let after = op(ctx, location, block, "arith.addi", &[before, one], &[i64t], vec![])?
+        .ok_or("no sum")?;
+    op(ctx, location, block, "llvm.store", &[after, ptr], &[], vec![("alignment", alignment())])?;
+    Ok(())
 }

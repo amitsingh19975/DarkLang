@@ -119,6 +119,8 @@ pub struct Speculation {
     pub args: Vec<(usize, i64)>,
     /// The sizes of the memref parameters that were the same every time: parameter, dimension, size.
     pub dims: Vec<(usize, usize, i64)>,
+    /// The address of two counters (16 bytes the runtime owns, zeroed): how many calls fit the bet, and how many did not. 0 for none.
+    pub counters: usize,
 }
 
 /// [`build_functions`] with a speculation about one of the functions (see [`Speculation`]). The speculation is dropped, and the function built as
@@ -282,15 +284,22 @@ fn build_impl_with<'c>(
         };
         match (params, ret) {
             (Ok(params), Ok(ret)) => {
-                if let Err(e) = crate::boxed::add_wrapper(
-                    context,
-                    &body,
-                    compiled.module.get_ident(data.sym_name),
-                    main.line_of(op),
-                    &params,
-                    ret,
-                ) {
-                    errors.push(e);
+                let name = compiled.module.get_ident(data.sym_name);
+                // (the function as written has an entry too: where a bet that did not pay is given up to)
+                let also = speculation
+                    .filter(|s| s.function == name && !(s.args.is_empty() && s.dims.is_empty()))
+                    .map(|_| format!("{name}$gen"));
+                for wrapped in std::iter::once(name.to_owned()).chain(also) {
+                    if let Err(e) = crate::boxed::add_wrapper(
+                        context,
+                        &body,
+                        &wrapped,
+                        main.line_of(op),
+                        &params,
+                        ret,
+                    ) {
+                        errors.push(e);
+                    }
                 }
             }
             (Err(e), _) | (_, Err(e)) => errors.push(e),
@@ -381,6 +390,7 @@ fn speculate_function<'c>(
         &outputs,
         &speculation.args,
         &speculation.dims,
+        speculation.counters,
     )
 }
 
