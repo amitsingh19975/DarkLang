@@ -3957,3 +3957,92 @@ fn a_forall_with_shared_outputs_runs_natively_with_the_same_value() {
     assert!(crate::tier::is_native(vm.runtime(), vm.function_id("fill").unwrap()));
     assert_eq!(vm.call("fill", &[Value::Int(8), Value::Float(1.5)]), want);
 }
+
+
+/// A function the VM saw called with one argument every time is built for it: next to the code as written, with the argument a constant, and in front a check
+/// that it is. A call with another argument takes the code as written, and gives what the VM gives.
+#[test]
+fn a_function_called_with_one_argument_is_built_for_it_and_still_works_for_others() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @scale(%x: i64, %k: i64) -> i64 {\n %a = arith.muli %x, %k : i64\n %b = arith.addi %a, %k : i64\n func.return %b : i64\n}\n\
+        func.func @mixed(%x: i64, %k: i64) -> i64 {\n %a = arith.muli %x, %k : i64\n func.return %a : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 20,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    let (calls, profile) = (tiering.clone(), tiering.clone());
+    vm.set_call_hook(move |id| calls.called(id));
+    vm.set_arg_hook(move |id, args| profile.profile(id, args));
+    let (scale, mixed) = (vm.function_id("scale").unwrap(), vm.function_id("mixed").unwrap());
+    for i in 0..40 {
+        // `k` is 8 every time in `scale`, and different in `mixed`
+        assert_eq!(vm.call("scale", &[Value::Int(i), Value::Int(8)]), Ok(Value::Int(i * 8 + 8)));
+        assert_eq!(vm.call("mixed", &[Value::Int(i), Value::Int(i + 1)]), Ok(Value::Int(i * (i + 1))));
+    }
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(crate::tier::is_native(vm.runtime(), scale), "scale runs natively");
+    assert!(crate::tier::is_native(vm.runtime(), mixed), "mixed runs natively");
+    assert_eq!(
+        tiering.speculation(scale).map(|s| s.args),
+        Some(vec![(1, 8)]),
+        "the bet is on k = 8"
+    );
+    assert_eq!(tiering.speculation(mixed), None, "no argument of mixed was the same every time");
+    // the argument the code was built for, and others
+    assert_eq!(vm.call("scale", &[Value::Int(5), Value::Int(8)]), Ok(Value::Int(48)));
+    assert_eq!(vm.call("scale", &[Value::Int(5), Value::Int(3)]), Ok(Value::Int(18)));
+    assert_eq!(vm.call("scale", &[Value::Int(-7), Value::Int(0)]), Ok(Value::Int(0)));
+}
+
+/// The module of a speculation has the function as written, the function with the constant, and the check as the function.
+#[test]
+fn a_speculation_builds_the_function_three_ways() {
+    use crate::build::{Speculation, build_speculative};
+    let compiled = crate::frontend::compile(
+        "func.func @scale(%x: i64, %k: i64) -> i64 {\n %a = arith.muli %x, %k : i64\n func.return %a : i64\n}",
+    )
+    .unwrap();
+    let context = crate::jit::context();
+    let only: std::collections::HashSet<String> = ["scale".to_owned()].into();
+    let module = build_speculative(
+        &context,
+        &compiled,
+        None,
+        &only,
+        false,
+        &Speculation {
+            function: "scale".into(),
+            args: vec![(1, 8)],
+        },
+    )
+    .unwrap();
+    let text = module.as_operation().to_string();
+    for want in [
+        "@scale$gen",
+        "@scale$spec",
+        "func.func @scale(",
+        "arith.cmpi eq",
+        "cf.cond_br",
+        "call @scale$spec",
+        "call @scale$gen",
+        "@scale$boxed",
+    ] {
+        assert!(text.contains(want), "`{want}` is not in:\n{text}");
+    }
+    // the specialized one multiplies by a constant
+    let spec = &text[text.find("@scale$spec").unwrap()..];
+    assert!(spec.contains("arith.constant 8 : i64"), "{spec}");
+}

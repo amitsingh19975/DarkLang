@@ -110,12 +110,52 @@ pub fn build_functions<'c>(
     build_impl(context, compiled, runtime, Some(only), register_data)
 }
 
+/// What the runtime saw a function do: arguments that were the same value in every call so far (`args`: parameter position and value; integers and `index`).
+/// The function is then built three times: its code as written (`f$gen`), the same with those parameters replaced by the constants (`f$spec`), and `f`
+/// itself, which checks the arguments and calls one or the other. No deoptimization is needed: a call that does not fit takes the code as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Speculation {
+    pub function: String,
+    pub args: Vec<(usize, i64)>,
+}
+
+/// [`build_functions`] with a speculation about one of the functions (see [`Speculation`]). The speculation is dropped, and the function built as
+/// it is, when the function is not in `only`, or has ops that need a lowering first.
+pub fn build_speculative<'c>(
+    context: &'c Context,
+    compiled: &Compiled,
+    runtime: Option<&dark_lang_common::runtime::Runtime>,
+    only: &std::collections::HashSet<String>,
+    register_data: bool,
+    speculation: &Speculation,
+) -> Result<Module<'c>, String> {
+    build_impl_with(
+        context,
+        compiled,
+        runtime,
+        Some(only),
+        register_data,
+        Some(speculation),
+    )
+}
+
 fn build_impl<'c>(
     context: &'c Context,
     compiled: &Compiled,
     runtime: Option<&dark_lang_common::runtime::Runtime>,
     only: Option<&std::collections::HashSet<String>>,
     register_data: bool,
+) -> Result<Module<'c>, String> {
+    build_impl_with(context, compiled, runtime, only, register_data, None)
+}
+
+fn build_impl_with<'c>(
+    context: &'c Context,
+    compiled: &Compiled,
+    runtime: Option<&dark_lang_common::runtime::Runtime>,
+    only: Option<&std::collections::HashSet<String>>,
+    register_data: bool,
+    speculation: Option<&Speculation>,
 ) -> Result<Module<'c>, String> {
     // a function the program defines, and whether this module defines it
     let is_function = |op: OpId| {
@@ -171,8 +211,16 @@ fn build_impl<'c>(
             continue;
         }
         if leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
-            // built from the IR as it is
-            if let Err(e) = main.place(op, &body) {
+            let name = compiled.module.get_ident(compiled.module.op(op).sym_name);
+            let speculate = speculation
+                .filter(|s| s.function == name && is_function(op) && !s.args.is_empty());
+            if let Some(s) = speculate {
+                match speculate_function(context, compiled, &mut main, &body, op, s) {
+                    Ok(()) => {}
+                    Err(e) => errors.push(e),
+                }
+            } else if let Err(e) = main.place(op, &body) {
+                // built from the IR as it is
                 errors.push(e);
             }
             defined.append(&mut main.data);
@@ -272,6 +320,61 @@ fn build_impl<'c>(
         }
     }
     Ok(module)
+}
+
+/// Builds the function `op` of a speculation (see [`Speculation`]): as written under `f$gen`, with the constants under `f$spec`, and the guard as `f`.
+fn speculate_function<'c>(
+    context: &'c Context,
+    compiled: &Compiled,
+    main: &mut Builder<'c, '_>,
+    body: &BlockRef<'c, '_>,
+    op: OpId,
+    speculation: &Speculation,
+) -> Result<(), String> {
+    let name = &speculation.function;
+    let (generic, specialized) = (format!("{name}$gen"), format!("{name}$spec"));
+    main.reset();
+    main.rename = Some(generic.clone());
+    let placed = main.place(op, body);
+    main.rename = None;
+    placed?;
+    main.reset();
+    main.rename = Some(specialized.clone());
+    main.spec_args = Some(speculation.args.clone());
+    let placed = main.place(op, body);
+    main.rename = None;
+    main.spec_args = None;
+    placed?;
+    main.reset();
+    let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
+        ir_attr(&compiled.ctx, &compiled.module, op, "function_type")
+    else {
+        return Err(format!("{name} has no function type"));
+    };
+    let Some(DilType::Func(sig)) = compiled.ctx.get_type(function_type.base()).cloned() else {
+        return Err(format!("{name}: not a function type"));
+    };
+    let inputs = sig
+        .inputs
+        .iter()
+        .map(|t| main.ty(*t))
+        .collect::<Result<Vec<_>, _>>()?;
+    let outputs = sig
+        .outputs
+        .iter()
+        .map(|t| main.ty(*t))
+        .collect::<Result<Vec<_>, _>>()?;
+    crate::speculate::add_guard(
+        context,
+        body,
+        name,
+        &generic,
+        &specialized,
+        main.line_of(op),
+        &inputs,
+        &outputs,
+        &speculation.args,
+    )
 }
 
 /// The file name of the locations the ops are built with when nothing else is said (the debugger maps the line numbers back to the program text).
@@ -442,6 +545,10 @@ struct Builder<'c, 'm> {
     /// The line (1 based) of the source the op being built was written on, 0 when it has no place in it: every MLIR op gets it as its location, which
     /// is how the stages of the pipeline can be traced back to the source (debug info in the LLVM IR and the machine code).
     line: usize,
+    /// For the function op built next: its parameters (position, value) that are built as constants.
+    spec_args: Option<Vec<(usize, i64)>>,
+    /// For the function op built next: the symbol it gets instead of its own.
+    rename: Option<String>,
 }
 
 type Fix<'c> = Vec<(String, Attribute<'c>)>;
@@ -460,6 +567,8 @@ impl<'c, 'm> Builder<'c, 'm> {
             helpers: Vec::new(),
             data: Vec::new(),
             line: 0,
+            spec_args: None,
+            rename: None,
         }
     }
 
@@ -1136,6 +1245,14 @@ impl<'c, 'm> Builder<'c, 'm> {
         // the location is taken now: the ops of its regions change the line while they are built
         let location = self.location();
         let mut attrs = self.attributes(id, &op).map_err(at)?;
+        // (the function of a speculation is built under other names)
+        if let Some(new) = self.rename.take() {
+            attrs.retain(|(n, _)| n != "sym_name");
+            attrs.push((
+                "sym_name".into(),
+                StringAttribute::new(self.ctx, &new).into(),
+            ));
+        }
         // an op that defines a symbol says its name
         if op.sym_name.is_valid() && !attrs.iter().any(|(n, _)| n == "sym_name") {
             attrs.push((
@@ -1306,8 +1423,10 @@ impl<'c, 'm> Builder<'c, 'm> {
         let region = Region::new();
         let blocks = self.ours.region(id).blocks.to_vec();
         let mut refs: Vec<BlockRef<'c, '_>> = Vec::new();
+        // (the body of the function being speculated about: the first region built)
+        let constants = self.spec_args.take().unwrap_or_default();
         // every block first, so that a branch can name one that comes later
-        for &b in &blocks {
+        for (at, &b) in blocks.iter().enumerate() {
             let args: Vec<ValueId> = self.ours.block(b).args.to_vec();
             let typed = args
                 .iter()
@@ -1317,6 +1436,22 @@ impl<'c, 'm> Builder<'c, 'm> {
             self.blocks.insert(b, appended.to_raw());
             for (i, v) in args.iter().enumerate() {
                 let argument = appended.argument(i).map_err(|e| e.to_string())?;
+                // a parameter that is a constant in this build is that constant (the argument is unused)
+                if at == 0 {
+                    if let Some(&(_, value)) = constants.iter().find(|(p, _)| *p == i) {
+                        let ty = self.ty(self.ours.value(*v).ty)?;
+                        let attr: Attribute<'c> = IntegerAttribute::new(ty, value).into();
+                        let op = OperationBuilder::new("arith.constant", self.location())
+                            .add_attributes(&[(Identifier::new(self.ctx, "value"), attr)])
+                            .add_results(&[ty])
+                            .build()
+                            .map_err(|e| format!("arith.constant: {e}"))?;
+                        let made = appended.append_operation(op);
+                        let result = made.result(0).map_err(|e| e.to_string())?;
+                        self.values.insert(*v, Value::from(result).to_raw());
+                        continue;
+                    }
+                }
                 self.values.insert(*v, Value::from(argument).to_raw());
             }
             refs.push(appended);

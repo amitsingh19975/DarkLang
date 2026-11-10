@@ -355,6 +355,8 @@ impl<'a> VmFrame<'a> {
 
 type HostFn = Arc<dyn Fn(&[Value]) -> Result<Value, String> + Send + Sync>;
 type CallHook = Arc<dyn Fn(FuncId) -> usize + Send + Sync>;
+/// Sees the arguments of each call the VM interprets (see [`Vm::set_arg_hook`]).
+type ArgHook = Arc<dyn Fn(FuncId, &[Value]) + Send + Sync>;
 
 /// A compiled piece of IR, lowered for the VM.
 pub(crate) struct Unit {
@@ -651,6 +653,8 @@ struct Inner {
     runtime: Arc<Runtime>,
     functions: DashMap<String, Arc<Callable>>,
     hook: RwLock<Option<CallHook>>,
+    arg_hook: RwLock<Option<ArgHook>>,
+    profiling: std::sync::atomic::AtomicBool,
     libraries: Libraries,
     stubs: std::sync::Mutex<Vec<Stub>>,
     /// The C function pointers made for IR functions (`func.constant`), by name.
@@ -779,6 +783,8 @@ impl Vm {
                 runtime,
                 functions: DashMap::new(),
                 hook: RwLock::new(None),
+                arg_hook: RwLock::new(None),
+                profiling: std::sync::atomic::AtomicBool::new(false),
                 libraries: Libraries::default(),
                 stubs: Default::default(),
                 c_pointers: DashMap::new(),
@@ -999,6 +1005,23 @@ impl Vm {
     /// Without a hook the VM counts the call in the runtime and uses the runtime's entry.
     pub fn set_call_hook(&self, hook: impl Fn(FuncId) -> usize + Send + Sync + 'static) {
         *self.inner.hook.write().expect("not poisoned") = Some(Arc::new(hook));
+    }
+
+    /// Sees the arguments of every call of an IR function that the VM interprets (not the ones native code takes): what a JIT learns to speculate on.
+    /// Costs one flag test per call when none is set.
+    pub fn set_arg_hook(&self, hook: impl Fn(FuncId, &[Value]) + Send + Sync + 'static) {
+        *self.inner.arg_hook.write().expect("not poisoned") = Some(Arc::new(hook));
+        self.inner
+            .profiling
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn note_args(&self, id: FuncId, args: &[Value]) {
+        if self.inner.profiling.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some(hook) = self.inner.arg_hook.read().expect("not poisoned").clone() {
+                hook(id, args);
+            }
+        }
     }
 
     /// The linker for static archives and object files (`lib = \"x.a\"`); see [`library::ObjectLoader`].
@@ -1576,6 +1599,7 @@ impl Vm {
                 let entry = self.entry_of(*id);
                 // the cell holds the VM's own entry (or nothing) while the function is interpreted, and a boxed entry of native code after
                 if entry == *stub || entry <= IN_VM {
+                    self.note_args(*id, args);
                     return self.interpret(name, unit, *op, code, args);
                 }
                 let sig = sig.as_ref().ok_or_else(|| {
@@ -2137,6 +2161,7 @@ impl Vm {
         {
             let entry = self.entry_of(*id);
             if entry == *stub || entry <= IN_VM {
+                self.note_args(*id, &args);
                 if acts.len() >= max {
                     return Err(format!("calls nested deeper than {max}"));
                 }

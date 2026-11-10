@@ -16,6 +16,7 @@ pub mod inspect;
 pub mod jit;
 pub mod orc;
 mod softfloat;
+mod speculate;
 pub mod tier;
 
 #[cfg(test)]

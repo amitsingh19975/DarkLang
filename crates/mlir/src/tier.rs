@@ -129,8 +129,90 @@ pub enum Outcome {
     Failed(String),
 }
 
+/// What the arguments of a function were in the calls the VM interpreted: the same integer every time, or not.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Seen {
+    Nothing,
+    Always(i64),
+    Varied,
+}
+
+/// How many calls of a function are looked at: the first ones say what the arguments usually are.
+const SAMPLES: u32 = 256;
+/// How many calls must have been looked at before a function is speculated about.
+const MIN_SAMPLES: u32 = 8;
+
+#[derive(Default)]
+struct Profile {
+    calls: u32,
+    args: Vec<Seen>,
+}
+
+/// The argument profiles, one slot per function.
+struct Profiles {
+    slots: Vec<(std::sync::atomic::AtomicBool, Mutex<Profile>)>,
+}
+
+impl Profiles {
+    fn new(functions: usize) -> Profiles {
+        Profiles {
+            slots: (0..functions)
+                .map(|_| (std::sync::atomic::AtomicBool::new(false), Mutex::default()))
+                .collect(),
+        }
+    }
+
+    fn note(&self, id: FuncId, args: &[dark_lang_dil::vm::Value]) {
+        let Some((full, slot)) = self.slots.get(id.0 as usize) else {
+            return;
+        };
+        if full.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let mut profile = slot.lock().expect("not poisoned");
+        if profile.args.len() < args.len() {
+            profile.args.resize(args.len(), Seen::Nothing);
+        }
+        for (seen, arg) in profile.args.iter_mut().zip(args) {
+            *seen = match (*seen, arg) {
+                (Seen::Nothing, dark_lang_dil::vm::Value::Int(n)) => Seen::Always(*n),
+                (Seen::Always(before), dark_lang_dil::vm::Value::Int(n)) if before == *n => {
+                    Seen::Always(before)
+                }
+                _ => Seen::Varied,
+            };
+        }
+        profile.calls += 1;
+        if profile.calls >= SAMPLES {
+            full.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// The parameters (position and value) that were the same in every call looked at, when enough were.
+    fn constants(&self, id: FuncId) -> Vec<(usize, i64)> {
+        let Some((_, slot)) = self.slots.get(id.0 as usize) else {
+            return Vec::new();
+        };
+        let profile = slot.lock().expect("not poisoned");
+        if profile.calls < MIN_SAMPLES {
+            return Vec::new();
+        }
+        profile
+            .args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| match s {
+                Seen::Always(n) => Some((i, *n)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 #[derive(Default)]
 struct Shared {
+    /// What the JIT bet on for a function, when it did (see [`build::Speculation`]).
+    speculations: Mutex<HashMap<FuncId, build::Speculation>>,
     outcomes: Mutex<HashMap<FuncId, Outcome>>,
     /// The loops that were asked for: `(function, header block)` and how it went.
     osr: Mutex<HashMap<(String, usize), OsrState>>,
@@ -148,6 +230,7 @@ pub struct Tiering {
     osr_threshold: std::sync::atomic::AtomicU32,
     worker: Mutex<Option<JoinHandle<()>>>,
     functions: Vec<(String, FuncId)>,
+    profiles: Arc<Profiles>,
 }
 
 /// The native side, made when the first request arrives: the program compiled once for MLIR (the IR is read, never changed), the MLIR
@@ -299,8 +382,76 @@ impl Native {
         Ok((self.orc.lookup(&format!("{name}$boxed"))?, sig, inputs))
     }
 
-    /// Makes sure `name` is compiled, and returns the address of its boxed entry.
-    fn compile(&mut self, runtime: &Runtime, name: &str) -> Result<usize, String> {
+    /// [`Self::compile`], with a bet on the arguments the VM saw when they were always the same (see [`build::Speculation`]).
+    fn compile_for(
+        &mut self,
+        runtime: &Runtime,
+        name: &str,
+        id: FuncId,
+        profiles: &Profiles,
+        shared: &Shared,
+    ) -> Result<usize, String> {
+        let speculation = if self.done.contains(name) {
+            None
+        } else {
+            self.speculation(name, &profiles.constants(id))
+        };
+        if let Some(s) = &speculation {
+            shared
+                .speculations
+                .lock()
+                .expect("not poisoned")
+                .insert(id, s.clone());
+        }
+        self.compile_with(runtime, name, speculation.as_ref())
+    }
+
+    /// The bet to make about `name`: the parameters that are integers (or `index`) the VM saw as one value every time.
+    fn speculation(&self, name: &str, constants: &[(usize, i64)]) -> Option<build::Speculation> {
+        use dark_lang_dil::parser::ir::{attr::AttrValue, types::Type};
+        if constants.is_empty() || self.check {
+            return None;
+        }
+        let module = &self.compiled.module;
+        let ctx = &self.compiled.ctx;
+        let func = module.block_ops(module.module_block()).find(|&op| {
+            module.op(op).sym_name.is_valid() && module.get_ident(module.op(op).sym_name) == name
+        })?;
+        let Some(MlirAttr::Ir(AttrValue::Type(ft, _))) = ir_attr(ctx, module, func, "function_type")
+        else {
+            return None;
+        };
+        let Some(Type::Func(sig)) = ctx.get_type(ft.base()).cloned() else {
+            return None;
+        };
+        let args: Vec<(usize, i64)> = constants
+            .iter()
+            .copied()
+            .filter(|&(i, value)| match sig.inputs.get(i).and_then(|t| ctx.get_type(t.base())) {
+                // (the value must fit the type: the VM keeps an integer as an i64)
+                Some(Type::Index) => true,
+                Some(Type::Integer(bits)) => {
+                    *bits == 1
+                        || *bits >= 64
+                        || (*bits < 64
+                            && value >= -(1i64 << (bits - 1))
+                            && value < (1i64 << (bits - 1)))
+                }
+                _ => false,
+            })
+            .collect();
+        (!args.is_empty()).then(|| build::Speculation {
+            function: name.to_owned(),
+            args,
+        })
+    }
+
+    fn compile_with(
+        &mut self,
+        runtime: &Runtime,
+        name: &str,
+        speculation: Option<&build::Speculation>,
+    ) -> Result<usize, String> {
         if !self.done.contains(name) {
             let closure = reachable(&self.compiled, name, &self.done);
             // for a debugger: the locations carry the file it will look for, and each function gets its line table
@@ -308,13 +459,23 @@ impl Native {
             if let Some(file) = &debug {
                 build::set_source_name(file);
             }
-            let mut module = build::build_functions(
-                &self.context,
-                &self.compiled,
-                Some(runtime),
-                &closure,
-                self.first,
-            )?;
+            let mut module = match speculation {
+                Some(s) => build::build_speculative(
+                    &self.context,
+                    &self.compiled,
+                    Some(runtime),
+                    &closure,
+                    self.first,
+                    s,
+                )?,
+                None => build::build_functions(
+                    &self.context,
+                    &self.compiled,
+                    Some(runtime),
+                    &closure,
+                    self.first,
+                )?,
+            };
             self.first = false;
             jit::lower(&self.context, &mut module)?;
             if debug.is_some() {
@@ -385,9 +546,17 @@ impl Tiering {
         drop(probe);
 
         let shared = Arc::new(Shared::default());
+        let profiles = Arc::new(Profiles::new(
+            functions
+                .iter()
+                .map(|(_, id)| id.0 as usize + 1)
+                .max()
+                .unwrap_or(0),
+        ));
         let (sender, receiver) = channel();
         let worker = {
             let (runtime, shared) = (runtime.clone(), shared.clone());
+            let profiles_for_worker = profiles.clone();
             let source = source.to_owned();
             let names: HashMap<FuncId, String> =
                 functions.iter().map(|(n, id)| (*id, n.clone())).collect();
@@ -403,6 +572,7 @@ impl Tiering {
                         names,
                         policy.level,
                         policy.check,
+                        profiles_for_worker,
                     )
                 })
                 .map_err(|e| e.to_string())?
@@ -416,6 +586,7 @@ impl Tiering {
             osr_threshold: std::sync::atomic::AtomicU32::new(OSR_THRESHOLD),
             worker: Mutex::new(Some(worker)),
             functions,
+            profiles,
         };
         for id in forced {
             tiering.request(id);
@@ -473,6 +644,23 @@ impl Tiering {
     /// made in the background; the loop goes on in the VM until it is ready, and takes it at its next entry of the header after that.
     pub fn osr_hook(self: &Arc<Self>) -> Arc<dyn OsrHook> {
         Arc::new(TieringOsr(self.clone()))
+    }
+
+    /// The VM reports the arguments of a call it interprets (`Vm::set_arg_hook`): what the JIT learns to bet on. The first calls of each function are
+    /// looked at; a parameter that was the same integer in all of them is built as a constant next to the code as written, with a check
+    /// of the argument in front (see [`build::Speculation`]).
+    pub fn profile(&self, id: FuncId, args: &[dark_lang_dil::vm::Value]) {
+        self.profiles.note(id, args);
+    }
+
+    /// What the JIT bet on for a function it compiled, if it did.
+    pub fn speculation(&self, id: FuncId) -> Option<build::Speculation> {
+        self.shared
+            .speculations
+            .lock()
+            .expect("not poisoned")
+            .get(&id)
+            .cloned()
     }
 
     /// Hands a function to the JIT now (once; asking again does nothing).
@@ -629,6 +817,7 @@ fn worker(
     names: HashMap<FuncId, String>,
     level: u8,
     check: bool,
+    profiles: Arc<Profiles>,
 ) {
     // built when the first request arrives; a failure to build fails every request the same way
     let mut native: Option<Result<Native, String>> = None;
@@ -671,7 +860,7 @@ fn worker(
             Ok(native) => match names.get(&id) {
                 None => Outcome::Failed("not a function of the program".into()),
                 Some(name) => native
-                    .compile(&runtime, name)
+                    .compile_for(&runtime, name, id, &profiles, &shared)
                     .map(|address| {
                         // patch the entry only if nobody changed it since we looked
                         let seen = runtime.entry(id);
