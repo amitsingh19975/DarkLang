@@ -679,6 +679,16 @@ mod tests {
         GenericVar { owner, index }
     }
 
+    #[test]
+    fn equal_types_are_one_id_and_different_ones_are_not() {
+        let ctx = Context::new();
+        let index = ctx.intern_type(Type::Index);
+        let array = |len| ctx.intern_type(Type::Array { elem: index, len });
+        assert_eq!(array(3), array(3));
+        assert_ne!(array(3), array(4));
+        assert_eq!(ctx.intern_type(Type::Ptr), ctx.intern_type(Type::Ptr));
+    }
+
     /// `tuple<…>`: a struct whose fields are named by position.
     fn tuple_of(ctx: &Context, items: &[TypeId]) -> TypeId {
         let store = dark_lang_common::value_store::SharedValueStores::new();
