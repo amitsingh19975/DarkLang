@@ -58,7 +58,8 @@ pub enum Type {
     /// `array<4xf32>`: `len` values of one type, one after the other (MLIR's `!llvm.array`).
     Array {
         elem: TypeId,
-        len: u64,
+        /// Fixed, or a constant parameter `N` of the enclosing generic symbol (never `?`).
+        len: Dim,
     },
     /// `struct<x: f32, y: f32>` / `union<i: i32, f: f32>`: named fields, structural (two equal
     /// field lists are the same type; a `type.def` gives one a name).
@@ -160,7 +161,10 @@ impl Type {
     pub fn field_index(&self, module: &super::module::Module, name: &str) -> Option<usize> {
         // an array's elements are named by position
         if let Type::Array { len, .. } = self {
-            return name.parse::<usize>().ok().filter(|&i| (i as u64) < *len);
+            return name
+                .parse::<usize>()
+                .ok()
+                .filter(|&i| len.value().is_none_or(|n| (i as u64) < n));
         }
         let Type::Aggregate { fields, .. } = self else {
             return None;
@@ -374,7 +378,10 @@ pub fn unify(ctx: &Context, pattern: TypeId, actual: TypeId, bindings: &mut Bind
         }
         (Type::Complex(p), Type::Complex(a)) => unify(ctx, *p, *a, bindings),
         (Type::Array { elem: pe, len: pl }, Type::Array { elem: ae, len: al }) => {
-            pl == al && unify(ctx, *pe, *ae, bindings)
+            (match (pl, al) {
+                (Dim::Param(var), Dim::Fixed(n)) => bind(bindings, *var, Binding::Extent(*n)),
+                (p, a) => p == a,
+            }) && unify(ctx, *pe, *ae, bindings)
         }
         (
             Type::Unranked {
@@ -523,7 +530,9 @@ pub fn is_generic(ctx: &Context, ty: TypeId) -> bool {
                     dims.iter().any(|d| matches!(d, Dim::Param(_))) || go(ctx, *elem, memo)
                 }
                 Type::Complex(inner) => go(ctx, *inner, memo),
-                Type::Array { elem, .. } => go(ctx, *elem, memo),
+                Type::Array { elem, len } => {
+                    matches!(len, Dim::Param(_)) || go(ctx, *elem, memo)
+                }
                 Type::Unranked { elem, .. } => go(ctx, *elem, memo),
                 Type::Aggregate { fields, .. } => fields.iter().any(|f| go(ctx, f.ty, memo)),
                 Type::Func(sig) => sig
@@ -591,7 +600,7 @@ impl Subst<'_> {
             Type::Complex(inner) => Type::Complex(self.ty(*inner)),
             Type::Array { elem, len } => Type::Array {
                 elem: self.ty(*elem),
-                len: *len,
+                len: self.dim(*len),
             },
             Type::Unranked { memref, elem } => Type::Unranked {
                 memref: *memref,
@@ -683,7 +692,12 @@ mod tests {
     fn equal_types_are_one_id_and_different_ones_are_not() {
         let ctx = Context::new();
         let index = ctx.intern_type(Type::Index);
-        let array = |len| ctx.intern_type(Type::Array { elem: index, len });
+        let array = |len| {
+            ctx.intern_type(Type::Array {
+                elem: index,
+                len: Dim::Fixed(len),
+            })
+        };
         assert_eq!(array(3), array(3));
         assert_ne!(array(3), array(4));
         assert_eq!(ctx.intern_type(Type::Ptr), ctx.intern_type(Type::Ptr));

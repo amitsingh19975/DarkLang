@@ -3244,6 +3244,15 @@ mod tests {
     }
 
     #[test]
+    fn a_generic_function_over_an_array_of_any_length_runs() {
+        let vm = Vm::new();
+        let source = "func.func @first<T: type, N: index>(%a: array<NxT>) -> T {\n %x = array.extract %a, 0 : array<NxT>\n func.return %x : T\n}\n\
+            func.func @m(%p: i32, %q: i32) -> i32 {\n %a = array.make %p, %q : array<2xi32>\n %r = func.call @first(%a) : (array<2xi32>) -> i32\n func.return %r : i32\n}";
+        vm.add_source(source).unwrap();
+        assert_eq!(vm.call("m", &[Value::Int(7), Value::Int(9)]), Ok(Value::Int(7)));
+    }
+
+    #[test]
     fn an_array_is_made_read_and_changed_by_position() {
         let vm = Vm::new();
         let source = "func.func @f(%a: i32, %b: i32, %c: i32) -> i32 {\n \

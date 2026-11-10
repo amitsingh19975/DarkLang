@@ -225,7 +225,7 @@ pub(super) fn convert_type(
             ctx,
             module,
             convert(elem),
-            u32::try_from(len).ok()?,
+            u32::try_from(len.value()?).ok()?,
         ));
     }
     let Some(Type::Aggregate {

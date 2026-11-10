@@ -94,7 +94,7 @@ fn refs_of(module: &Module, ctx: &Context, op: OpId, out: &mut Vec<IdentifierId>
     }
 }
 
-fn find_dead(module: &Module, ctx: &Context, root: OpId) -> Vec<OpId> {
+pub(crate) fn find_dead(module: &Module, ctx: &Context, root: OpId) -> Vec<OpId> {
     let func = module.intern_string("func.func");
     // most programs have no private function with a body: one look at the arena
     let any = module.ops.iter().any(|(id, op)| {

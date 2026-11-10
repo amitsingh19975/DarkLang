@@ -91,6 +91,7 @@ pub use specialize::SpecializePass;
 pub use split_slots::split_slots;
 pub use sroa::SroaPass;
 pub use symbol_dce::SymbolDcePass;
+pub(crate) use symbol_dce::find_dead;
 pub use target_eval::target_eval;
 pub use to_mlir::{CheckMlirPass, MlirFallbackPass};
 pub use unions::LowerUnionsPass;
@@ -608,6 +609,16 @@ mod tests {
         assert!(ok, "{report}");
         // the trait `type` fits it
         let src = "func.func @id<T: type>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%p: ptr) {\n %q = func.call @id(%p) : (ptr) -> ptr\n func.return\n}";
+        let (_, report, ok) = standard(src, CpuArch::AArch64);
+        assert!(ok, "{report}");
+    }
+
+    #[test]
+    fn an_array_may_have_a_length_that_is_a_parameter() {
+        let src = "func.func @first<T: type, N: index>(%a: array<NxT>) -> T {\n %x = array.extract %a, 0 : array<NxT>\n func.return %x : T\n}\n\
+            func.func @m(%p: i32, %q: i32) -> i32 {\n %a = array.make %p, %q : array<2xi32>\n %r = func.call @first(%a) : (array<2xi32>) -> i32\n func.return %r : i32\n}";
+        let text = crate::testing::convert::round_trip(src);
+        assert!(text.contains("array<NxT>"), "{text}");
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
     }

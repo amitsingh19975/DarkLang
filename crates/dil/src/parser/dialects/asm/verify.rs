@@ -402,6 +402,29 @@ pub(super) fn binding(
     Some((get("reg")?, get("class")))
 }
 
+/// Whether `op` is in a private function that nothing reaches.
+fn in_dead_function(cx: &VerifyCx<'_>, op: OpId) -> bool {
+    let module = cx.module();
+    let mut at = op;
+    // up to the function that holds it
+    let func = loop {
+        let parent = module.op(at).parent;
+        if !parent.is_valid() {
+            return false;
+        }
+        let region = module.block(parent).parent;
+        let owner = module.region(region).parent;
+        if !owner.is_valid() {
+            return false;
+        }
+        if module.get_string(module.op(owner).name) == "func.func" {
+            break owner;
+        }
+        at = owner;
+    };
+    crate::parser::passes::find_dead(module, cx.ctx(), module.root).contains(&func)
+}
+
 fn verify_block(cx: &VerifyCx<'_>, block: OpId) {
     let (check_target, strict) = (cx.options().check_target, cx.options().strict_table);
     let diagnostics = cx.diagnostics();
@@ -413,6 +436,10 @@ fn verify_block(cx: &VerifyCx<'_>, block: OpId) {
 
     // an architecture that is not the target's survived target folding: it was not guarded
     if check_target && !is_target_arch(arch_name, module.target.arch()) {
+        // (not in a private function nothing reaches: `symbol-dce` removes it, and it is not the program's)
+        if in_dead_function(cx, block) {
+            return;
+        }
         report_diag(
             cx,
             block,
@@ -1134,6 +1161,39 @@ mod tests {
             flat.contains(&needle_plain),
             "wanted `{needle}` in:\n{report}"
         );
+    }
+
+    /// The report of verifying a whole program (not one wrapped function) for an aarch64 target.
+    fn verify_program(src: &str) -> (String, bool) {
+        let mut c = run_with(src, Arc::new(AsmDialect));
+        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        c.module.target = dark_lang_features::target::TargetSpec::new(TargetTriple::new(
+            CpuArch::AArch64,
+            OperatingSystem::Linux,
+        ));
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut manager = PassManager::new();
+        manager.add(DialectVerifyPass::new());
+        let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
+        (capture.take(), ok)
+    }
+
+    #[test]
+    fn another_architectures_asm_is_an_error_unless_its_function_is_dead() {
+        // a public function, and a private one that is called: both are the program's
+        let (report, ok) = verify_program("func.func @f() {\n asm.block x86_64 { nop }\n func.return\n}");
+        assert!(!ok && flatten(&report).contains("x86_64"), "{report}");
+        let (report, ok) = verify_program(
+            "func.func private @g() {\n asm.block x86_64 { nop }\n func.return\n}\nfunc.func @f() {\n func.call @g() : () -> ()\n func.return\n}",
+        );
+        assert!(!ok, "{report}");
+        // a private one nothing reaches is removed by `symbol-dce`: not an error
+        let (report, ok) = verify_program(
+            "func.func private @dead() {\n asm.block x86_64 { nop }\n func.return\n}\nfunc.func @f() {\n func.return\n}",
+        );
+        assert!(ok, "{report}");
     }
 
     #[test]

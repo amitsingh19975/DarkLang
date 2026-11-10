@@ -146,6 +146,7 @@ pub unsafe fn load(
     }
     if let Some(Type::Array { elem, len }) = ctx.get_type(ty.base()).cloned() {
         let step = size_of(module, ctx, elem)?;
+        let len = len.value().ok_or("an array of a length that is not known")?;
         // SAFETY: as above
         return Ok(Value::Struct(Arc::new(
             (0..len as usize)

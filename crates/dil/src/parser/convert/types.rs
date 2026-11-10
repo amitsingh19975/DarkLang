@@ -198,12 +198,13 @@ impl Converter<'_> {
         match self.shaped("memref", params, at) {
             t if t == TypeId::POISON => t,
             t => match self.ctx.get_type(t).cloned() {
-                Some(Type::Memref { elem, dims, .. }) if matches!(dims.as_slice(), [Dim::Fixed(_)]) => {
-                    let Dim::Fixed(len) = dims[0] else { unreachable!() };
-                    self.intern(Type::Array { elem, len })
+                Some(Type::Memref { elem, dims, .. })
+                    if matches!(dims.as_slice(), [Dim::Fixed(_) | Dim::Param(_)]) =>
+                {
+                    self.intern(Type::Array { elem, len: dims[0] })
                 }
                 _ => {
-                    self.error(at, InvalidShape::diag("array<NxT> (one fixed length)"));
+                    self.error(at, InvalidShape::diag("array<NxT> (one fixed length or a parameter)"));
                     TypeId::POISON
                 }
             },

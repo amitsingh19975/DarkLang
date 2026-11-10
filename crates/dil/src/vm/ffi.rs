@@ -56,7 +56,7 @@ impl Kind {
             }
             if head && fields.len() == 5 {
                 let array = |t: TypeId| match ctx.get_type(t.base()) {
-                    Some(Type::Array { elem, len }) if is(*elem, &Type::Index) => Some(*len),
+                    Some(Type::Array { elem, len }) if is(*elem, &Type::Index) => len.value(),
                     _ => None,
                 };
                 if let (Some(n), Some(m)) = (array(fields[3].ty), array(fields[4].ty)) {

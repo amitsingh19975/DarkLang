@@ -22,7 +22,8 @@ fn aggregate(cx: &mut OpConv, name: &str, kind: Option<AggKind>) -> Option<(Type
     let ty = cx.colon_type()?;
     let Some(kind) = kind else {
         if let Some(Type::Array { elem, len }) = cx.type_of(ty) {
-            let fields = (0..len.min(1 << 20))
+            // (the elements of an array of a length that is a parameter are not listed: any position is one)
+            let fields = (0..len.value().unwrap_or(0).min(1 << 20))
                 .map(|i| Field {
                     name: cx.string_id(&i.to_string()),
                     ty: elem,
@@ -68,6 +69,12 @@ fn field_of(cx: &mut OpConv, ty: TypeId, fields: &[Field]) -> Option<Field> {
     let id = cx.string_id(&text);
     let attr = cx.str_attr(&text);
     cx.set_attr("field", attr);
+    // an array of a length that is a parameter lists no elements: any position is one
+    if let Some(Type::Array { elem, len }) = cx.type_of(ty) {
+        if len.value().is_none() && text.parse::<u64>().is_ok() {
+            return Some(Field { name: id, ty: elem });
+        }
+    }
     match fields.iter().find(|f| f.name == id) {
         Some(f) => Some(*f),
         None => {
@@ -106,7 +113,8 @@ impl IrConverter for AggregateDialect {
                     .find(NodeKind::OperandList)
                     .map(|l| uses_of(cx, l))
                     .unwrap_or_default();
-                if uses.len() != fields.len() {
+                let counted = !matches!(cx.type_of(ty), Some(Type::Array { len, .. }) if len.value().is_none());
+                if counted && uses.len() != fields.len() {
                     let at = cx.at();
                     cx.error(
                         at,

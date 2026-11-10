@@ -117,7 +117,7 @@ fn field_type(module: &Module, ty: &Type, name: &str) -> Option<TypeId> {
         Type::Array { elem, len } => name
             .parse::<u64>()
             .ok()
-            .filter(|i| i < len)
+            .filter(|i| len.value().is_none_or(|n| *i < n))
             .map(|_| *elem),
         Type::Aggregate { fields, .. } => fields
             .iter()

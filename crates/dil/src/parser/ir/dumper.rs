@@ -964,7 +964,13 @@ impl<'a> Writer<'a> {
             }
             Type::Complex(inner) => self.write_unary_type(ctx, module, "complex", *inner),
             Type::Array { elem, len } => {
-                write!(self.output, "array<{len}x")?;
+                self.output.write_str("array<")?;
+                match len {
+                    Dim::Fixed(n) => write!(self.output, "{n}")?,
+                    Dim::Param(var) => self.write_generic_name(ctx, module, *var, "N")?,
+                    Dim::Dynamic => self.output.write_char('?')?,
+                }
+                self.output.write_char('x')?;
                 self.write_type(ctx, module, *elem)?;
                 self.output.write_char('>')
             }

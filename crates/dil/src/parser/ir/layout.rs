@@ -42,7 +42,7 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
         Type::Array { elem, len } => {
             let l = layout_of(module, ctx, elem)?;
             Some(TypeLayout {
-                size: l.size.checked_mul(len)?,
+                size: l.size.checked_mul(len.value()?)?,
                 align: l.align,
             })
         }

@@ -195,7 +195,7 @@ pub(crate) fn descriptor_type(ctx: &Context, module: &Module, rank: usize) -> Ty
     let mut fields = smallvec![field(ALLOC, ptr), field(ALIGNED, ptr), field(OFFSET, index)];
     // as in MLIR: the sizes and the strides are an array each (a memref of rank 0 has neither)
     if rank > 0 {
-        let array = ctx.intern_type(Type::Array { elem: index, len: rank as u64 });
+        let array = ctx.intern_type(Type::Array { elem: index, len: Dim::Fixed(rank as u64) });
         fields.push(field(SIZES, array));
         fields.push(field(STRIDES, array));
     }
@@ -391,7 +391,7 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
     fn dim_field(&mut self, descriptor: ValueId, rank: usize, which: &str, k: usize) -> ValueId {
         let array_ty = self.rw.ctx().intern_type(Type::Array {
             elem: self.index,
-            len: rank as u64,
+            len: Dim::Fixed(rank as u64),
         });
         let attr = self.rw.ctx().intern_attr(AttrValue::Str(
             self.rw.module().intern_string(which),
@@ -429,7 +429,7 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
         if !sizes.is_empty() {
             let array_ty = self.rw.ctx().intern_type(Type::Array {
                 elem: self.index,
-                len: sizes.len() as u64,
+                len: Dim::Fixed(sizes.len() as u64),
             });
             for parts in [sizes, strides] {
                 fields.push(self.make(OpSpec::new("array.make").operands(parts).result(array_ty)));
