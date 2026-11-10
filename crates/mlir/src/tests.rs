@@ -4140,3 +4140,87 @@ fn a_function_called_with_buffers_of_one_size_is_built_for_that_size() {
     assert_eq!(vm.call("sum", &[sixteen]), Ok(Value::Int(136)));
     assert_eq!(vm.call("sum", &[eight]), Ok(Value::Int(36)));
 }
+
+
+/// How much the bets are worth: the same native program with the JIT betting on what the VM saw and without (`cargo test -p dark-lang-mlir --release
+/// speculation_benchmark -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn speculation_benchmark() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    use std::time::Instant;
+    let source = "\
+        func.func @sum(%m: memref<?xi64>) -> i64 {\n %z = arith.constant 0 : index\n %one = arith.constant 1 : index\n %zero = arith.constant 0 : i64\n \
+        %n = memref.dim %m, %z : memref<?xi64>\n %r = scf.for %i = %z to %n step %one iter_args(%a = %zero) -> (i64) {\n %v = memref.load %m[%i] : memref<?xi64>\n \
+        %s = arith.addi %a, %v : i64\n scf.yield %s : i64\n }\n func.return %r : i64\n}\n\
+        func.func @repeat(%m: memref<?xi64>, %reps: index) -> i64 {\n %z = arith.constant 0 : index\n %one = arith.constant 1 : index\n %zero = arith.constant 0 : i64\n \
+        %r = scf.for %i = %z to %reps step %one iter_args(%a = %zero) -> (i64) {\n %iv = arith.index_cast %i : index to i64\n memref.store %iv, %m[%z] : memref<?xi64>\n %s = func.call @sum(%m) : (memref<?xi64>) -> i64\n %t = arith.addi %a, %s : i64\n scf.yield %t : i64\n }\n func.return %r : i64\n}\n\
+        func.func @poly(%x: i64, %k: i64) -> i64 {\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n \
+        %r = scf.for %i = %z to %k step %one : i64 iter_args(%a = %z) -> (i64) {\n %p = arith.addi %x, %i : i64\n %q = arith.xori %x, %i : i64\n %m = arith.muli %p, %q : i64\n %w = arith.addi %a, %m : i64\n scf.yield %w : i64\n }\n func.return %r : i64\n}\n\
+        func.func @spin(%reps: i64) -> i64 {\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %k = arith.constant 8 : i64\n \
+        %r = scf.for %i = %z to %reps step %one : i64 iter_args(%a = %z) -> (i64) {\n %p = func.call @poly(%i, %k) : (i64, i64) -> i64\n %t = arith.addi %a, %p : i64\n scf.yield %t : i64\n }\n func.return %r : i64\n}";
+    let run = |speculate: bool| {
+        let runtime = Arc::new(Runtime::new());
+        let vm = Vm::with_runtime(runtime.clone());
+        vm.add_source(source).unwrap();
+        let tiering = Arc::new(
+            Tiering::start(
+                runtime,
+                source,
+                Policy {
+                    threshold: 20,
+                    level: 2,
+                    check: false,
+                },
+            )
+            .unwrap(),
+        );
+        if !speculate {
+            tiering.disable_speculation();
+        }
+        let (calls, profile) = (tiering.clone(), tiering.clone());
+        vm.set_call_hook(move |id| calls.called(id));
+        vm.set_arg_hook(move |id, args| profile.profile(id, args));
+        let n = 1024i64;
+        let buffer = vm.add_buffer("data", (n * 8) as usize).unwrap();
+        let words =
+            unsafe { std::slice::from_raw_parts_mut(buffer.int().unwrap() as *mut i64, n as usize) };
+        for (i, w) in words.iter_mut().enumerate() {
+            *w = i as i64;
+        }
+        let descriptor = Value::Struct(Arc::new(vec![
+            buffer.clone(),
+            buffer.clone(),
+            Value::Int(0),
+            Value::Struct(Arc::new(vec![Value::Int(n)])),
+            Value::Struct(Arc::new(vec![Value::Int(1)])),
+        ]));
+        // the VM sees `sum` and `poly` called with the same size and the same count, and they go native
+        for i in 0..40 {
+            vm.call("sum", &[descriptor.clone()]).unwrap();
+            vm.call("poly", &[Value::Int(i), Value::Int(8)]).unwrap();
+        }
+        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+        // then the loops that call them natively
+        for name in ["repeat", "spin"] {
+            tiering.request(tiering.id(name).unwrap());
+        }
+        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+        let start = Instant::now();
+        let a = vm.call("repeat", &[descriptor.clone(), Value::Int(200_000)]).unwrap();
+        let repeat = start.elapsed();
+        let start = Instant::now();
+        let b = vm.call("spin", &[Value::Int(50_000_000)]).unwrap();
+        let spin = start.elapsed();
+        (repeat, spin, a, b, tiering.speculation(tiering.id("sum").unwrap()).is_some() && tiering.speculation(tiering.id("poly").unwrap()).is_some_and(|s| s.args == vec![(1, 8)]))
+    };
+    let (r0, s0, a0, b0, bet0) = run(false);
+    let (r1, s1, a1, b1, bet1) = run(true);
+    assert_eq!((a0, b0), (a1, b1), "the same answers");
+    assert!(!bet0 && bet1);
+    eprintln!(
+        "sum x 200k over 1024 elements: as written {r0:?}, with the bets {r1:?}\npoly x 50M, 8 independent iterations: as written {s0:?}, with the bets {s1:?}"
+    );
+}

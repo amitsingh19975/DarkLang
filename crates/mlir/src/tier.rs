@@ -241,6 +241,8 @@ impl Profiles {
 
 #[derive(Default)]
 struct Shared {
+    /// Set to make the JIT build every function as written (for comparing, see [`Tiering::disable_speculation`]).
+    no_speculation: std::sync::atomic::AtomicBool,
     /// What the JIT bet on for a function, when it did (see [`build::Speculation`]).
     speculations: Mutex<HashMap<FuncId, build::Speculation>>,
     outcomes: Mutex<HashMap<FuncId, Outcome>>,
@@ -421,7 +423,11 @@ impl Native {
         profiles: &Profiles,
         shared: &Shared,
     ) -> Result<usize, String> {
-        let speculation = if self.done.contains(name) {
+        let speculation = if self.done.contains(name)
+            || shared
+                .no_speculation
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
             None
         } else {
             let (values, dims) = profiles.constants(id);
@@ -699,6 +705,13 @@ impl Tiering {
     /// of the argument in front (see [`build::Speculation`]).
     pub fn profile(&self, id: FuncId, args: &[dark_lang_dil::vm::Value]) {
         self.profiles.note(id, args);
+    }
+
+    /// Stops the JIT from betting on arguments: every function it compiles from now on is built as written. For comparing.
+    pub fn disable_speculation(&self) {
+        self.shared
+            .no_speculation
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// What the JIT bet on for a function it compiled, if it did.
