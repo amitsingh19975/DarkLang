@@ -4031,6 +4031,7 @@ fn a_speculation_builds_the_function_three_ways() {
             function: "scale".into(),
             args: vec![(1, 8)],
             dims: vec![],
+            floats: vec![],
             counters: 0,
         },
     )
@@ -4074,6 +4075,7 @@ fn a_speculation_about_a_size_checks_it_and_the_specialized_function_does_not_re
             function: "total".into(),
             args: vec![],
             dims: vec![(0, 0, 1024)],
+            floats: vec![],
             counters: 0,
         },
     )
@@ -4474,6 +4476,7 @@ fn the_private_copy_of_a_function_carries_the_bet_on_it() {
             function: "medium".into(),
             args: vec![(0, 5)],
             dims: vec![],
+            floats: vec![],
             counters: 0,
         }),
     };
@@ -4683,4 +4686,100 @@ fn deopt_benchmark() {
     let (with, b) = run(true);
     assert_eq!(a, b);
     eprintln!("20 x a loop of 100M with a branch that never ran: whole {without:?}, rare block left to the interpreter {with:?}");
+}
+
+/// A function with a memref gives the call back too: the descriptor goes into the slot as the address of its words, and the interpreter gets it whole.
+#[test]
+fn a_function_with_a_memref_can_give_a_call_back_to_the_interpreter() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @h(%m: memref<?xi64>, %k: i64) -> i64 {\n %zi = arith.constant 0 : index\n %big = arith.constant 100 : i64\n %c = arith.cmpi sgt, %k, %big : i64\n cf.cond_br %c, ^rare, ^common\n\
+        ^common:\n %v = memref.load %m[%zi] : memref<?xi64>\n %r = arith.addi %v, %k : i64\n func.return %r : i64\n\
+        ^rare:\n %w = memref.load %m[%zi] : memref<?xi64>\n %q = arith.muli %w, %k : i64\n func.return %q : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime.clone(),
+            source,
+            Policy {
+                threshold: 100_000,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    let calls = tiering.clone();
+    vm.set_call_hook(move |id| calls.called(id));
+    vm.set_deopt_hook(Some(tiering.deopt_hook()));
+    let buffer = vm.add_buffer("data", 8).unwrap();
+    unsafe { *(buffer.int().unwrap() as *mut i64) = 7 };
+    let descriptor = Value::Struct(Arc::new(vec![
+        buffer.clone(),
+        buffer.clone(),
+        Value::Int(0),
+        Value::Struct(Arc::new(vec![Value::Int(1)])),
+        Value::Struct(Arc::new(vec![Value::Int(1)])),
+    ]));
+    let id = vm.function_id("h").unwrap();
+    for k in 0..80 {
+        assert_eq!(vm.call("h", &[descriptor.clone(), Value::Int(k)]), Ok(Value::Int(7 + k)));
+    }
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(crate::tier::is_native(vm.runtime(), id), "{:?}", tiering.outcome(id));
+    assert!(tiering.deopted(id).is_some_and(|b| !b.is_empty()), "built without its rare block");
+    assert_eq!(vm.call("h", &[descriptor.clone(), Value::Int(30)]), Ok(Value::Int(37)));
+    assert_eq!(runtime.resumes(id), 0);
+    assert_eq!(vm.call("h", &[descriptor.clone(), Value::Int(200)]), Ok(Value::Int(1400)));
+    assert_eq!(runtime.resumes(id), 1);
+}
+
+/// A float that was the same bit for bit in every call is a bet too, for f64 and for f32.
+#[test]
+fn a_float_argument_that_never_changed_is_a_bet_and_others_still_work() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @wide(%x: f64, %k: f64) -> f64 {\n %a = arith.mulf %x, %k : f64\n %b = arith.addf %a, %k : f64\n func.return %b : f64\n}\n\
+        func.func @narrow(%x: f32, %k: f32) -> f32 {\n %a = arith.mulf %x, %k : f32\n %b = arith.addf %a, %k : f32\n func.return %b : f32\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 20,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    let (calls, profile) = (tiering.clone(), tiering.clone());
+    vm.set_call_hook(move |id| calls.called(id));
+    vm.set_arg_hook(move |id, args| profile.profile(id, args));
+    let (wide, narrow) = (vm.function_id("wide").unwrap(), vm.function_id("narrow").unwrap());
+    for i in 0..40 {
+        let x = i as f64 * 0.5;
+        assert_eq!(vm.call("wide", &[Value::Float(x), Value::Float(2.5)]), Ok(Value::Float(x * 2.5 + 2.5)));
+        assert_eq!(vm.call("narrow", &[Value::Float(x), Value::Float(1.5)]), Ok(Value::Float(x * 1.5 + 1.5)));
+    }
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+    assert_eq!(tiering.speculation(wide).map(|s| s.floats), Some(vec![(1, 2.5f64.to_bits())]));
+    assert_eq!(tiering.speculation(narrow).map(|s| s.floats), Some(vec![(1, 1.5f64.to_bits())]));
+    for (x, k) in [(3.0, 2.5), (3.0, 4.0), (-1.5, 0.0), (2.0, -0.0)] {
+        assert_eq!(vm.call("wide", &[Value::Float(x), Value::Float(k)]), Ok(Value::Float(x * k + k)), "{x} {k}");
+    }
+    for (x, k) in [(3.0f32, 1.5f32), (3.0, 4.0), (0.25, -2.0)] {
+        assert_eq!(
+            vm.call("narrow", &[Value::Float(x as f64), Value::Float(k as f64)]),
+            Ok(Value::Float((x * k + k) as f64)),
+            "{x} {k}"
+        );
+    }
 }

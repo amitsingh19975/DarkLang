@@ -389,6 +389,7 @@ fn memref_cases() -> Vec<(String, String)> {
         raw("memref.cast", "func.func @f(%m: memref<8xi64>) -> memref<?xi64> {\n %s = memref.cast %m : memref<8xi64> to memref<?xi64>\n func.return %s : memref<?xi64>\n}"),
         raw("memref.copy", "func.func @f(%a: memref<4xi64>, %b: memref<4xi64>) {\n memref.copy %a, %b : memref<4xi64> to memref<4xi64>\n func.return\n}"),
         raw("builtin.unrealized_conversion_cast", "func.func @f(%m: memref<4xi32>) -> memref<4xi32> {\n %d = builtin.unrealized_conversion_cast %m : memref<4xi32> to struct<alloc: ptr, aligned: ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>>\n %n = builtin.unrealized_conversion_cast %d : struct<alloc: ptr, aligned: ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>> to memref<4xi32>\n func.return %n : memref<4xi32>\n}"),
+        raw("memref.field", "func.func @f() -> i32 {\n %s = memref.alloca() : memref<struct<a: i32, b: i32>>\n %a = memref.field %s, a : memref<struct<a: i32, b: i32>> to memref<i32>\n %v = memref.load %a[] : memref<i32>\n func.return %v : i32\n}"),
         raw("memref.subview", "func.func @f(%m: memref<8xi64>) -> memref<4xi64, strided<[1], offset: 2>> {\n %s = memref.subview %m[2][4][1] : memref<8xi64> to memref<4xi64, strided<[1], offset: 2>>\n func.return %s : memref<4xi64, strided<[1], offset: 2>>\n}"),
         raw("memref.leak", "func.func @f() {\n %m = memref.alloc() : memref<4xi64>\n %l = memref.leak %m : memref<4xi64>\n func.return\n}"),
         raw("memref.rank", "func.func @f(%m: memref<?x4xf32>) -> index {\n %r = memref.rank %m : memref<?x4xf32>\n func.return %r : index\n}"),
@@ -427,12 +428,10 @@ fn memref_ops_lower() {
 /// no form of (its descriptors are made when its `memref` ops are converted). The source of each says what fails. The test below makes the list true: an op
 /// that starts to lower is to be moved to its dialect's table.
 const NOT_LOWERED: &[(&str, &str)] = &[
-    ("memref.field", "a view of one field of a `memref<struct<…>>` is a cast of it to its descriptor, a pointer moved on by the field's offset"),
 ];
 
 fn not_lowered_sources() -> Vec<(String, String)> {
     vec![
-        raw("memref.field", "func.func @f() -> i32 {\n %s = memref.alloca() : memref<struct<a: i32, b: i32>>\n %a = memref.field %s, a : memref<struct<a: i32, b: i32>> to memref<i32>\n %v = memref.load %a[] : memref<i32>\n func.return %v : i32\n}"),
     ]
 }
 

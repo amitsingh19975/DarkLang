@@ -1114,7 +1114,8 @@ impl Vm {
                 ffi::Kind::Int { bits, .. } if *bits <= 64
             ) || matches!(k, ffi::Kind::F32 | ffi::Kind::F64 | ffi::Kind::Ptr | ffi::Kind::Void)
         };
-        if !params.iter().all(plain) || !plain(&ret) {
+        // (a memref goes in as the address of its descriptor's words; it does not come back)
+        if !params.iter().all(|k| plain(k) || matches!(k, ffi::Kind::Memref { .. })) || !plain(&ret) {
             return Err("a value that does not travel in a slot".into());
         }
         let sig = Signature {

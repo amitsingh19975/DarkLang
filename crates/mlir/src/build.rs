@@ -119,6 +119,8 @@ pub struct Speculation {
     pub args: Vec<(usize, i64)>,
     /// The sizes of the memref parameters that were the same every time: parameter, dimension, size.
     pub dims: Vec<(usize, usize, i64)>,
+    /// The floating point parameters that were the same bit for bit: parameter and the `f64` bits (an `f32` is its value as an `f64`).
+    pub floats: Vec<(usize, u64)>,
     /// The address of two counters (16 bytes the runtime owns, zeroed): how many calls fit the bet, and how many did not. 0 for none.
     pub counters: usize,
 }
@@ -216,10 +218,12 @@ pub fn build_rebet<'c>(
     }
     main.rename = Some(specialized.to_owned());
     main.spec_args = Some(speculation.args.clone());
+    main.spec_floats = Some(speculation.floats.clone());
     main.known = crate::speculate::known_sizes(&compiled.ctx, &compiled.module, op, &speculation.dims);
     let placed = main.place(op, &body);
     main.rename = None;
     main.spec_args = None;
+    main.spec_floats = None;
     main.known.clear();
     placed?;
     main.reset();
@@ -245,6 +249,7 @@ pub fn build_rebet<'c>(
         &outputs,
         &speculation.args,
         &speculation.dims,
+        &speculation.floats,
         speculation.counters,
         false,
     )?;
@@ -393,7 +398,7 @@ fn build_impl_inlining<'c>(
             let name = compiled.module.get_ident(compiled.module.op(op).sym_name);
             let speculate = speculation
                 .filter(|s| {
-                    s.function == name && is_function(op) && !(s.args.is_empty() && s.dims.is_empty())
+                    s.function == name && is_function(op) && !(s.args.is_empty() && s.dims.is_empty() && s.floats.is_empty())
                 });
             if let Some(s) = speculate {
                 match speculate_function(context, compiled, &mut main, &body, op, s, name, false) {
@@ -462,7 +467,7 @@ fn build_impl_inlining<'c>(
                 let name = compiled.module.get_ident(data.sym_name);
                 // (the function as written has an entry too: where a bet that did not pay is given up to)
                 let also = speculation
-                    .filter(|s| s.function == name && !(s.args.is_empty() && s.dims.is_empty()))
+                    .filter(|s| s.function == name && !(s.args.is_empty() && s.dims.is_empty() && s.floats.is_empty()))
                     .map(|_| format!("{name}$gen"));
                 for wrapped in std::iter::once(name.to_owned()).chain(also) {
                     if let Err(e) = crate::boxed::add_wrapper(
@@ -534,11 +539,13 @@ fn speculate_function<'c>(
     main.rename = Some(specialized.clone());
     main.private_next = private;
     main.spec_args = Some(speculation.args.clone());
+    main.spec_floats = Some(speculation.floats.clone());
     main.known = crate::speculate::known_sizes(&compiled.ctx, &compiled.module, op, &speculation.dims);
     let placed = main.place(op, body);
     main.rename = None;
     main.private_next = false;
     main.spec_args = None;
+    main.spec_floats = None;
     main.known.clear();
     placed?;
     main.reset();
@@ -571,6 +578,7 @@ fn speculate_function<'c>(
         &outputs,
         &speculation.args,
         &speculation.dims,
+        &speculation.floats,
         speculation.counters,
         private,
     )
@@ -786,6 +794,8 @@ struct Builder<'c, 'm> {
     line: usize,
     /// For the function op built next: its parameters (position, value) that are built as constants.
     spec_args: Option<Vec<(usize, i64)>>,
+    /// The same for floating point parameters, as `f64` bits.
+    spec_floats: Option<Vec<(usize, u64)>>,
     /// For the function op built next: the symbol it gets instead of its own.
     rename: Option<String>,
     /// Values that are built as constants: the results of the ops that read what a speculation knows (a memref's size).
@@ -813,6 +823,7 @@ impl<'c, 'm> Builder<'c, 'm> {
             data: Vec::new(),
             line: 0,
             spec_args: None,
+            spec_floats: None,
             rename: None,
             known: Vec::new(),
             aliases: HashMap::new(),
@@ -1760,6 +1771,7 @@ impl<'c, 'm> Builder<'c, 'm> {
         let mut refs: Vec<BlockRef<'c, '_>> = Vec::new();
         // (the body of the function being speculated about: the first region built)
         let constants = self.spec_args.take().unwrap_or_default();
+        let float_constants = self.spec_floats.take().unwrap_or_default();
         // every block first, so that a branch can name one that comes later
         for (at, &b) in blocks.iter().enumerate() {
             let args: Vec<ValueId> = self.ours.block(b).args.to_vec();
@@ -1781,6 +1793,20 @@ impl<'c, 'm> Builder<'c, 'm> {
                             &appended,
                             ty,
                             value,
+                        )?;
+                        self.values.insert(*v, Value::from(result).to_raw());
+                        continue;
+                    }
+                }
+                if at == 0 {
+                    if let Some(&(_, bits)) = float_constants.iter().find(|(p, _)| *p == i) {
+                        let ty = self.ty(self.ours.value(*v).ty)?;
+                        let result = crate::speculate::float_constant(
+                            self.ctx,
+                            self.location(),
+                            &appended,
+                            ty,
+                            f64::from_bits(bits),
                         )?;
                         self.values.insert(*v, Value::from(result).to_raw());
                         continue;

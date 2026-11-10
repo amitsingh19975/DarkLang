@@ -34,6 +34,7 @@ pub(crate) fn add_guard<'c>(
     outputs: &[Type<'c>],
     checks: &[(usize, i64)],
     dims: &[(usize, usize, i64)],
+    floats: &[(usize, u64)],
     counters: usize,
     private: bool,
 ) -> Result<(), String> {
@@ -106,6 +107,49 @@ pub(crate) fn add_guard<'c>(
             &entry,
             "arith.cmpi",
             &[size, wanted],
+            &[bool_type],
+            vec![(
+                "predicate",
+                IntegerAttribute::new(IntegerType::new(ctx, 64).into(), 0).into(),
+            )],
+        )?
+        .ok_or("no comparison")?;
+        ok = Some(match ok {
+            None => same,
+            Some(before) => op(ctx, location, &entry, "arith.andi", &[before, same], &[bool_type], vec![])?
+                .ok_or("no and")?,
+        });
+    }
+    // a floating point parameter is compared by its bits (a NaN is the same as itself, and 0.0 is not -0.0)
+    for &(at, bits) in floats {
+        let ty = *inputs.get(at).ok_or("a speculated parameter that is not there")?;
+        let wide = bits_of(ty).ok_or("a floating point parameter that is not f32 or f64")?;
+        let int_type: Type<'c> = IntegerType::new(ctx, wide).into();
+        let as_int = op(ctx, location, &entry, "arith.bitcast", &[args[at]], &[int_type], vec![])?
+            .ok_or("no bitcast")?;
+        let wanted = if wide == 32 {
+            (f64::from_bits(bits) as f32).to_bits() as i64
+        } else {
+            bits as i64
+        };
+        let constant = constant(ctx, location, &entry, int_type, wanted)?;
+        let i64t: Type<'c> = IntegerType::new(ctx, 64).into();
+        // (recorded as the bits of the `f64` it widens to, which is how a bet keeps a float)
+        seen.push(if wide == 32 {
+            let f64t: Type<'c> = melior::ir::r#type::Type::float64(ctx);
+            let wider = op(ctx, location, &entry, "arith.extf", &[args[at]], &[f64t], vec![])?
+                .ok_or("no extension")?;
+            op(ctx, location, &entry, "arith.bitcast", &[wider], &[i64t], vec![])?
+                .ok_or("no bitcast")?
+        } else {
+            as_int
+        });
+        let same = op(
+            ctx,
+            location,
+            &entry,
+            "arith.cmpi",
+            &[as_int, constant],
             &[bool_type],
             vec![(
                 "predicate",
@@ -419,4 +463,35 @@ fn bump<'c>(
         .ok_or("no sum")?;
     op(ctx, location, block, "llvm.store", &[after, ptr], &[], vec![("alignment", alignment())])?;
     Ok(())
+}
+
+/// The width of an `f32` or an `f64`.
+fn bits_of(ty: Type<'_>) -> Option<u32> {
+    if ty.is_f32() {
+        Some(32)
+    } else if ty.is_f64() {
+        Some(64)
+    } else {
+        None
+    }
+}
+
+/// Appends `arith.constant value : ty` for a floating point `ty`.
+pub(crate) fn float_constant<'c, 'b>(
+    ctx: &'c Context,
+    location: Location<'c>,
+    block: &BlockRef<'c, 'b>,
+    ty: Type<'c>,
+    value: f64,
+) -> Result<Value<'c, 'b>, String> {
+    op(
+        ctx,
+        location,
+        block,
+        "arith.constant",
+        &[],
+        &[ty],
+        vec![("value", melior::ir::attribute::FloatAttribute::new(ctx, ty, value).into())],
+    )?
+    .ok_or_else(|| "no constant".to_owned())
 }

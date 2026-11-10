@@ -5,7 +5,7 @@
 //! being built gets a private copy of the callee ([`crate::build::build_with_inlines`]) and the call goes to it.
 //!
 //! * a callee of at most [`ALWAYS`] ops is inlined wherever it is called (the JVM's `MaxInlineSize`);
-//! * one of at most [`HOT`] ops when a call of it is in a loop of the caller, or it was called at least [`HOT_CALLS`] times (`FreqInlineSize`);
+//! * one of at most [`HOT`] ops when a call of it is in a loop of the caller, or it, or the caller, was called at least [`HOT_CALLS`] times (`FreqInlineSize`);
 //! * never a recursive one, one with static data of its own, one used as a value (`func.constant`: its address would differ), or one marked `noinline`;
 //! * and at most [`BUDGET`] ops of copies in a module.
 
@@ -138,7 +138,10 @@ pub fn choose(
                 continue;
             }
             let Some(ops) = size(&callee) else { continue };
-            let hot = loop_depth(module, op, root) > 0 || calls(&callee) >= HOT_CALLS;
+            // a call in a loop, of a function called a lot, or in a function called a lot (a call in it runs about as often as it does)
+            let hot = loop_depth(module, op, root) > 0
+                || calls(&callee) >= HOT_CALLS
+                || calls(caller) >= HOT_CALLS;
             let wanted = ops <= ALWAYS || (hot && ops <= HOT);
             if wanted && allowed(&callee) && spent + ops <= BUDGET {
                 spent += ops;

@@ -624,6 +624,35 @@ pub(crate) fn deopt_exit<'c, 'b>(
                 let int = e.value("llvm.ptrtoint", &[*value], e.int(64), vec![])?;
                 e.value("llvm.zext", &[int], i128t, vec![])?
             }
+            // a memref travels as the address of its descriptor's words (the descriptor struct is stored in the frame and its address goes in the slot)
+            Kind::Memref { rank } => {
+                let words = e.value(
+                    "arith.constant",
+                    &[],
+                    e.int(64),
+                    vec![("value", e.i64_attr(1))],
+                )?;
+                let buffer = e.value(
+                    "llvm.alloca",
+                    &[words],
+                    ptr,
+                    vec![
+                        (
+                            "elem_type",
+                            TypeAttribute::new(llvm_type::array(e.int(64), 3 + 2 * *rank as u32)).into(),
+                        ),
+                        ("alignment", e.i64_attr(8)),
+                    ],
+                )?;
+                e.op(
+                    "llvm.store",
+                    &[*value, buffer],
+                    &[],
+                    vec![("alignment", e.i64_attr(8))],
+                )?;
+                let int = e.value("llvm.ptrtoint", &[buffer], e.int(64), vec![])?;
+                e.value("llvm.zext", &[int], i128t, vec![])?
+            }
             other => return Err(format!("a {other:?} does not go in a slot")),
         };
         e.op(
