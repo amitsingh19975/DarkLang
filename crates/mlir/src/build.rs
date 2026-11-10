@@ -143,6 +143,29 @@ pub fn build_speculative<'c>(
     )
 }
 
+/// [`build_functions`], with a bet about one function and private copies of other functions in the module (`inlines`): every call to one of those goes to
+/// its copy, which LLVM can inline into the caller even though the function itself was compiled in a module of its own earlier. Which to copy is for the
+/// caller to say ([`crate::inline`]).
+pub fn build_with_inlines<'c>(
+    context: &'c Context,
+    compiled: &Compiled,
+    runtime: Option<&dark_lang_common::runtime::Runtime>,
+    only: &std::collections::HashSet<String>,
+    register_data: bool,
+    speculation: Option<&Speculation>,
+    inlines: &[String],
+) -> Result<Module<'c>, String> {
+    build_impl_inlining(
+        context,
+        compiled,
+        runtime,
+        Some(only),
+        register_data,
+        speculation,
+        inlines,
+    )
+}
+
 fn build_impl<'c>(
     context: &'c Context,
     compiled: &Compiled,
@@ -160,6 +183,18 @@ fn build_impl_with<'c>(
     only: Option<&std::collections::HashSet<String>>,
     register_data: bool,
     speculation: Option<&Speculation>,
+) -> Result<Module<'c>, String> {
+    build_impl_inlining(context, compiled, runtime, only, register_data, speculation, &[])
+}
+
+fn build_impl_inlining<'c>(
+    context: &'c Context,
+    compiled: &Compiled,
+    runtime: Option<&dark_lang_common::runtime::Runtime>,
+    only: Option<&std::collections::HashSet<String>>,
+    register_data: bool,
+    speculation: Option<&Speculation>,
+    inlines: &[String],
 ) -> Result<Module<'c>, String> {
     // a function the program defines, and whether this module defines it
     let is_function = |op: OpId| {
@@ -198,12 +233,41 @@ fn build_impl_with<'c>(
     let body = module.body();
     let mut errors = Vec::new();
     let mut main = Builder::new(context, &compiled.module, &compiled.ctx);
+    main.aliases = inlines
+        .iter()
+        .map(|n| (n.clone(), format!("{n}$inl")))
+        .collect();
     for op in compiled
         .module
         .block_ops(compiled.module.module_block())
         .collect::<Vec<_>>()
     {
         main.reset();
+        let own_name = if compiled.module.op(op).sym_name.is_valid() {
+            compiled.module.get_ident(compiled.module.op(op).sym_name)
+        } else {
+            ""
+        };
+        // (the copy for inlining of a function is made here, once, and the function itself is declared or defined as usual)
+        if !own_name.is_empty() && inlines.iter().any(|n| n == own_name) && is_function(op) {
+            if leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
+                let alias = main.aliases.remove(own_name);
+                main.rename = Some(format!("{own_name}$inl"));
+                main.private_next = true;
+                let placed = main.place(op, &body);
+                main.rename = None;
+                main.private_next = false;
+                if let Some(alias) = alias {
+                    main.aliases.insert(own_name.to_owned(), alias);
+                }
+                if let Err(e) = placed {
+                    errors.push(e);
+                }
+                defined.append(&mut main.data);
+                helpers.extend(main.helpers.drain(..));
+                main.reset();
+            }
+        }
         if is_function(op) && !wanted(op) {
             // defined by a module added earlier: only declared here
             main.declare_only = true;
@@ -568,6 +632,10 @@ struct Builder<'c, 'm> {
     rename: Option<String>,
     /// Values that are built as constants: the results of the ops that read what a speculation knows (a memref's size).
     known: Vec<(ValueId, i64)>,
+    /// Calls of these functions go to another symbol: the private copies made so that LLVM can inline them (see [`build_with_inlines`]).
+    aliases: HashMap<String, String>,
+    /// The function op built next is private (a copy for inlining).
+    private_next: bool,
 }
 
 type Fix<'c> = Vec<(String, Attribute<'c>)>;
@@ -589,6 +657,8 @@ impl<'c, 'm> Builder<'c, 'm> {
             spec_args: None,
             rename: None,
             known: Vec::new(),
+            aliases: HashMap::new(),
+            private_next: false,
         }
     }
 
@@ -916,6 +986,7 @@ impl<'c, 'm> Builder<'c, 'm> {
                     .map(|p| self.ours.get_ident(*p))
                     .collect::<Vec<_>>()
                     .join("::");
+                let name = self.aliases.get(&name).cloned().unwrap_or(name);
                 FlatSymbolRefAttribute::new(self.ctx, &name).into()
             }
             AttrValue::List(items, _) => {
@@ -1062,7 +1133,10 @@ impl<'c, 'm> Builder<'c, 'm> {
                     .into()
             }
             MlirAttr::AffineMap(id) => self.affine_map_by_id(*id),
-            MlirAttr::Symbol(name) => FlatSymbolRefAttribute::new(self.ctx, name).into(),
+            MlirAttr::Symbol(name) => {
+                let name = self.aliases.get(name).unwrap_or(name);
+                FlatSymbolRefAttribute::new(self.ctx, name).into()
+            }
             MlirAttr::VectorKind(name) | MlirAttr::IteratorType(name) => {
                 let text = std::ffi::CString::new(name.as_str())
                     .map_err(|_| "a name with a NUL".to_owned())?;
@@ -1282,6 +1356,13 @@ impl<'c, 'm> Builder<'c, 'm> {
             attrs.push((
                 "sym_name".into(),
                 StringAttribute::new(self.ctx, &new).into(),
+            ));
+        }
+        if std::mem::take(&mut self.private_next) {
+            attrs.retain(|(n, _)| n != "sym_visibility");
+            attrs.push((
+                "sym_visibility".into(),
+                StringAttribute::new(self.ctx, "private").into(),
             ));
         }
         // an op that defines a symbol says its name

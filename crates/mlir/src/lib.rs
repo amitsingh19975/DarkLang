@@ -12,6 +12,7 @@ pub mod build;
 pub mod diff;
 pub mod frontend;
 pub mod guard;
+pub mod inline;
 pub mod inspect;
 pub mod jit;
 pub mod orc;

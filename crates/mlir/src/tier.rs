@@ -243,6 +243,8 @@ impl Profiles {
 struct Shared {
     /// Set to make the JIT build every function as written (for comparing, see [`Tiering::disable_speculation`]).
     no_speculation: std::sync::atomic::AtomicBool,
+    /// Set to stop the JIT from making private copies of functions to inline (see [`Tiering::disable_inlining`]).
+    no_inlining: std::sync::atomic::AtomicBool,
     /// What the JIT bet on for a function, when it did (see [`build::Speculation`]).
     speculations: Mutex<HashMap<FuncId, build::Speculation>>,
     /// The bets given up because the calls did not fit them.
@@ -491,7 +493,10 @@ impl Native {
                 .expect("not poisoned")
                 .insert(id, s.clone());
         }
-        self.compile_with(runtime, name, speculation.as_ref())
+        let inlining = !shared
+            .no_inlining
+            .load(std::sync::atomic::Ordering::Relaxed);
+        self.compile_with(runtime, name, speculation.as_ref(), inlining)
     }
 
     /// The bet to make about `name`: the parameters that are integers (or `index`) the VM saw as one value every time.
@@ -557,6 +562,7 @@ impl Native {
         runtime: &Runtime,
         name: &str,
         speculation: Option<&build::Speculation>,
+        inlining: bool,
     ) -> Result<usize, String> {
         if !self.done.contains(name) {
             let closure = reachable(&self.compiled, name, &self.done);
@@ -565,23 +571,26 @@ impl Native {
             if let Some(file) = &debug {
                 build::set_source_name(file);
             }
-            let mut module = match speculation {
-                Some(s) => build::build_speculative(
-                    &self.context,
-                    &self.compiled,
-                    Some(runtime),
-                    &closure,
-                    self.first,
-                    s,
-                )?,
-                None => build::build_functions(
-                    &self.context,
-                    &self.compiled,
-                    Some(runtime),
-                    &closure,
-                    self.first,
-                )?,
+            // the functions compiled earlier that are worth inlining here get a private copy in this module
+            let inlines = if inlining {
+                crate::inline::choose(&self.compiled, &closure, &self.done, &|name| {
+                    match runtime.lookup(name) {
+                        Some(dark_lang_common::runtime::Symbol::Func(id)) => runtime.calls(id),
+                        _ => 0,
+                    }
+                })
+            } else {
+                Vec::new()
             };
+            let mut module = build::build_with_inlines(
+                &self.context,
+                &self.compiled,
+                Some(runtime),
+                &closure,
+                self.first,
+                speculation,
+                &inlines,
+            )?;
             self.first = false;
             jit::lower(&self.context, &mut module)?;
             if debug.is_some() {
@@ -763,6 +772,13 @@ impl Tiering {
     pub fn disable_speculation(&self) {
         self.shared
             .no_speculation
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Stops the JIT from making private copies of functions compiled earlier to inline them into the ones it compiles from now on. For comparing.
+    pub fn disable_inlining(&self) {
+        self.shared
+            .no_inlining
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 

@@ -4279,3 +4279,108 @@ fn a_bet_the_calls_keep_missing_is_given_up_and_one_that_holds_stays() {
         assert_eq!(vm.call("good", &[Value::Int(7), Value::Int(k)]), Ok(Value::Int(7 * k)));
     }
 }
+
+
+const INLINING: &str = "\
+    func.func @small(%x: i64) -> i64 {\n %c = arith.constant 3 : i64\n %a = arith.muli %x, %c : i64\n func.return %a : i64\n}\n\
+    func.func @medium(%x: i64) -> i64 {\n %t0 = arith.addi %x, %x : i64\n %t1 = arith.addi %t0, %x : i64\n %t2 = arith.addi %t1, %x : i64\n %t3 = arith.addi %t2, %x : i64\n %t4 = arith.addi %t3, %x : i64\n %t5 = arith.addi %t4, %x : i64\n %t6 = arith.addi %t5, %x : i64\n %t7 = arith.addi %t6, %x : i64\n %t8 = arith.addi %t7, %x : i64\n %t9 = arith.addi %t8, %x : i64\n %t10 = arith.addi %t9, %x : i64\n %t11 = arith.addi %t10, %x : i64\n %t12 = arith.addi %t11, %x : i64\n %t13 = arith.addi %t12, %x : i64\n %t14 = arith.addi %t13, %x : i64\n %t15 = arith.addi %t14, %x : i64\n %t16 = arith.addi %t15, %x : i64\n %t17 = arith.addi %t16, %x : i64\n %t18 = arith.addi %t17, %x : i64\n %t19 = arith.addi %t18, %x : i64\n %t20 = arith.addi %t19, %x : i64\n %t21 = arith.addi %t20, %x : i64\n %t22 = arith.addi %t21, %x : i64\n %t23 = arith.addi %t22, %x : i64\n %t24 = arith.addi %t23, %x : i64\n %t25 = arith.addi %t24, %x : i64\n %t26 = arith.addi %t25, %x : i64\n %t27 = arith.addi %t26, %x : i64\n %t28 = arith.addi %t27, %x : i64\n %t29 = arith.addi %t28, %x : i64\n %t30 = arith.addi %t29, %x : i64\n %t31 = arith.addi %t30, %x : i64\n %t32 = arith.addi %t31, %x : i64\n %t33 = arith.addi %t32, %x : i64\n %t34 = arith.addi %t33, %x : i64\n %t35 = arith.addi %t34, %x : i64\n %t36 = arith.addi %t35, %x : i64\n %t37 = arith.addi %t36, %x : i64\n %t38 = arith.addi %t37, %x : i64\n %t39 = arith.addi %t38, %x : i64\n %t40 = arith.addi %t39, %x : i64\n func.return %t40 : i64\n}\n\
+    func.func @cold(%x: i64) -> i64 {\n %a = func.call @small(%x) : (i64) -> i64\n %b = func.call @medium(%a) : (i64) -> i64\n func.return %b : i64\n}\n\
+    func.func @hot(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n \
+    %r = scf.for %i = %z to %n step %one : i64 iter_args(%a = %z) -> (i64) {\n %m = func.call @medium(%i) : (i64) -> i64\n %s = arith.addi %a, %m : i64\n scf.yield %s : i64\n }\n func.return %r : i64\n}";
+
+/// What the JIT inlines: a small function anywhere, a bigger one from a loop or when it is called a lot, and nothing that is only declared in this module.
+#[test]
+fn a_small_function_is_inlined_everywhere_and_a_bigger_one_where_it_is_hot() {
+    let compiled = crate::frontend::compile(INLINING).unwrap();
+    let set = |names: &[&str]| -> std::collections::HashSet<String> { names.iter().map(|n| n.to_string()).collect() };
+    let done = set(&["small", "medium"]);
+    let none = |_: &str| 0u32;
+    // a call that is not in a loop: only the small one
+    assert_eq!(crate::inline::choose(&compiled, &set(&["cold"]), &done, &none), ["small"]);
+    // called a lot (as the VM counted): the bigger one too
+    let busy = |name: &str| if name == "medium" { 5000 } else { 0 };
+    let mut both = crate::inline::choose(&compiled, &set(&["cold"]), &done, &busy);
+    both.sort();
+    assert_eq!(both, ["medium", "small"]);
+    // a call in a loop: the bigger one
+    assert_eq!(crate::inline::choose(&compiled, &set(&["hot"]), &done, &none), ["medium"]);
+    // a function not compiled yet is not copied: it is in the module itself
+    assert!(crate::inline::choose(&compiled, &set(&["cold", "small"]), &set(&["medium"]), &busy).contains(&"medium".to_owned()));
+    assert!(!crate::inline::choose(&compiled, &set(&["cold", "small"]), &set(&["medium"]), &busy).contains(&"small".to_owned()));
+}
+
+/// The module has the copy, private, and the call goes to it; the function itself is only declared.
+#[test]
+fn a_call_to_a_function_compiled_earlier_goes_to_a_private_copy_in_the_module() {
+    use crate::build::build_with_inlines;
+    let compiled = crate::frontend::compile(INLINING).unwrap();
+    let context = crate::jit::context();
+    let only: std::collections::HashSet<String> = ["hot".to_owned()].into();
+    let module = build_with_inlines(&context, &compiled, None, &only, false, None, &["medium".to_owned()]).unwrap();
+    let text = module.as_operation().to_string();
+    assert!(text.contains("func.func private @medium$inl"), "{text}");
+    assert!(text.contains("call @medium$inl"), "{text}");
+    assert!(!text.contains("call @medium("), "{text}");
+    // declared, not defined, here
+    assert!(text.contains("@medium(") && !text.contains("func.func @medium("), "{text}");
+}
+
+
+/// A function compiled earlier is inlined into the loop that calls it, and the answers are the same with and without (`cargo test -p dark-lang-mlir
+/// --release inlining_benchmark -- --ignored --nocapture` for the times).
+fn inlining_run(inline: bool, reps: i64) -> (std::time::Duration, i64) {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @leaf(%x: i64) -> i64 {\n %c = arith.constant 3 : i64\n %d = arith.constant 7 : i64\n %a = arith.muli %x, %c : i64\n %b = arith.xori %a, %d : i64\n func.return %b : i64\n}\n\
+        func.func @drive(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n \
+        %r = scf.for %i = %z to %n step %one : i64 iter_args(%a = %z) -> (i64) {\n %m = func.call @leaf(%i) : (i64) -> i64\n %s = arith.addi %a, %m : i64\n scf.yield %s : i64\n }\n func.return %r : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 20,
+                level: 2,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    if !inline {
+        tiering.disable_inlining();
+    }
+    let calls = tiering.clone();
+    vm.set_call_hook(move |id| calls.called(id));
+    // `leaf` is called by the VM and goes native first; `drive` is compiled after it
+    for i in 0..40 {
+        vm.call("leaf", &[Value::Int(i)]).unwrap();
+    }
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+    tiering.request(tiering.id("drive").unwrap());
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+    let start = std::time::Instant::now();
+    let Value::Int(answer) = vm.call("drive", &[Value::Int(reps)]).unwrap() else {
+        panic!("an integer")
+    };
+    (start.elapsed(), answer)
+}
+
+#[test]
+fn inlining_a_function_compiled_earlier_gives_the_same_answer() {
+    let expected: i64 = (0..1000i64).map(|i| (i * 3) ^ 7).sum();
+    assert_eq!(inlining_run(true, 1000).1, expected);
+    assert_eq!(inlining_run(false, 1000).1, expected);
+}
+
+#[test]
+#[ignore]
+fn inlining_benchmark() {
+    let (without, a) = inlining_run(false, 200_000_000);
+    let (with, b) = inlining_run(true, 200_000_000);
+    assert_eq!(a, b);
+    eprintln!("leaf x 200M from a loop: a call each {without:?}, inlined {with:?}");
+}
