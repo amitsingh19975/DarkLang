@@ -1,7 +1,7 @@
 //! `convert-memref-types`: every `memref` becomes its descriptor.
 //!
 //! After `lower` the ops that read or make a memref work on descriptor fields and are joined to
-//! the memrefs by `memref.descriptor` / `memref.from_descriptor`. This gives each value, block
+//! the memrefs by `builtin.unrealized_conversion_cast`. This gives each value, block
 //! argument, function signature and type attribute that has a `memref` type the descriptor of its
 //! rank instead (a `memref` inside a struct, a tuple or a function type too), and then removes the
 //! two bridges: both sides have the same type now.
@@ -84,12 +84,13 @@ impl Pass for ConvertMemrefTypesPass {
 
         // both sides of a bridge have one type now
         let mut bridges = PatternSet::new();
-        for name in ["memref.descriptor", "memref.from_descriptor"] {
-            bridges.on(name).named("memref-bridge").run(|rw, op| {
+        bridges
+            .on("builtin.unrealized_conversion_cast")
+            .named("memref-bridge")
+            .run(|rw, op| {
                 let [from] = rw.operands::<1>(op)?;
                 rw.replace(op, &[from])
             });
-        }
         apply_patterns_once(cx, target, bridges)?;
         Ok(())
     }

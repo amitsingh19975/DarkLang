@@ -74,8 +74,8 @@ aligned address and the strides (a static stride is a constant), `ptr.offset`, a
 is `ptr.alloca` and a `struct.make`; `dealloc` calls `@free` with the `alloc` field; `copy` calls
 `@memcpy`; `dim` is a constant or the size field; `ptr.from_memref` reads
 the descriptor. The program declares `@malloc`, `@free` and `@memcpy` (`func.func private`):
-which allocator backs a memref is its choice, not the IR's. `memref.descriptor` and
-`memref.from_descriptor` (MLIR's unrealized casts) join the old and new sides while the ops are
+which allocator backs a memref is its choice, not the IR's. `builtin.unrealized_conversion_cast`
+(MLIR's) joins the old and new sides while the ops are
 rewritten; `convert-memref-types` then retypes every `memref` value, argument, signature and type
 attribute to its descriptor and removes them, so no `memref` type is left. `sroa` follows: a struct
 that is only taken apart is its fields (`extract` of `make` / `insert`, and a struct block argument

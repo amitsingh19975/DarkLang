@@ -7,18 +7,18 @@
 //! ```
 //!
 //! The descriptor depends on the rank only, so `memref.cast` is the same descriptor. A `memref` that
-//! is made or read by the ops below is bridged with `memref.descriptor` / `memref.from_descriptor`
+//! is made or read by the ops below is bridged with `builtin.unrealized_conversion_cast`
 //! (MLIR's unrealized casts) until the type conversion (`convert-memref-types`) gives every
 //! `memref` value the descriptor type and the bridges vanish.
 //!
 //! ```text
 //! %v = memref.load %m[%i, %j] : memref<4x8xf32>
-//!   => %d = memref.descriptor %m     %a = struct.extract %d, aligned
+//!   => %d = builtin.unrealized_conversion_cast %m     %a = struct.extract %d, aligned
 //!      %n = %i * stride0 + %j * stride1      (a static stride is a constant, a `?` one is read)
 //!      %p = ptr.offset %a, %n : f32          %v = ptr.load %p : f32
 //!
 //! %m = memref.alloc(%n) : memref<?xi32>
-//!   => %p = func.call @malloc(%bytes)  %d = struct.make %p, %p, 0, %n, 1  %m = memref.from_descriptor %d
+//!   => %p = func.call @malloc(%bytes)  %d = struct.make %p, %p, 0, %n, 1  %m = builtin.unrealized_conversion_cast %d
 //! memref.dealloc %m   => func.call @free(alloc field)
 //! memref.copy %a, %b  => func.call @memcpy(dst aligned, src aligned, %bytes)
 //! memref.alloca       => ptr.alloca %bytes, then the same descriptor
@@ -363,7 +363,7 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
             return d;
         }
         let ty = self.descriptor_ty(rank);
-        let d = self.make(OpSpec::new("memref.descriptor").operand(memref).result(ty));
+        let d = self.make(OpSpec::new("builtin.unrealized_conversion_cast").operand(memref).result(ty));
         self.descriptors.push((memref, d));
         d
     }
@@ -655,7 +655,7 @@ fn lower_alloc(rw: &mut Rewriter<'_, '_>, op: OpId, on_stack: bool) -> Outcome {
         emit.rw.results(call)[0]
     };
     let d = emit.build(address, &shape.dims, &sizes, None)?;
-    let m = emit.make(OpSpec::new("memref.from_descriptor").operand(d).result(ty));
+    let m = emit.make(OpSpec::new("builtin.unrealized_conversion_cast").operand(d).result(ty));
     rw.replace(op, &[m])
 }
 
@@ -773,7 +773,7 @@ fn lower_cast(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
                     .result(ty),
             );
             let cast = emit.make(
-                OpSpec::new("memref.from_descriptor")
+                OpSpec::new("builtin.unrealized_conversion_cast")
                     .operand(made)
                     .result(to_ty),
             );
@@ -785,7 +785,7 @@ fn lower_cast(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
             let rank = shape.dims.len();
             let mut emit = Emit::new(rw, op);
             let ty = unranked_descriptor_type(emit.rw.ctx(), emit.rw.module());
-            let u = emit.make(OpSpec::new("memref.descriptor").operand(m).result(ty));
+            let u = emit.make(OpSpec::new("builtin.unrealized_conversion_cast").operand(m).result(ty));
             let attr = emit.rw.ctx().intern_attr(AttrValue::Str(
                 emit.rw.module().intern_string("descriptor"),
                 TokenSpanIndex::INVALID,
@@ -800,7 +800,7 @@ fn lower_cast(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
             let desc_ty = emit.descriptor_ty(rank);
             let d = emit.make(OpSpec::new("ptr.load").operand(address).result(desc_ty));
             let cast = emit.make(
-                OpSpec::new("memref.from_descriptor")
+                OpSpec::new("builtin.unrealized_conversion_cast")
                     .operand(d)
                     .result(to_ty),
             );
@@ -815,7 +815,7 @@ fn lower_cast(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
             let mut emit = Emit::new(rw, op);
             let d = emit.descriptor(m, from.dims.len());
             let cast = emit.make(
-                OpSpec::new("memref.from_descriptor")
+                OpSpec::new("builtin.unrealized_conversion_cast")
                     .operand(d)
                     .result(to_ty),
             );
@@ -918,7 +918,7 @@ fn lower_subview(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let (alloc, aligned) = (emit.field(d, rank, ALLOC), emit.field(d, rank, ALIGNED));
     let made = emit.make_descriptor(alloc, aligned, offset, sizes, &strides);
     let view = emit.make(
-        OpSpec::new("memref.from_descriptor")
+        OpSpec::new("builtin.unrealized_conversion_cast")
             .operand(made)
             .result(ty),
     );
@@ -975,7 +975,7 @@ fn lower_field(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
             .result(desc_ty),
     );
     let view = emit.make(
-        OpSpec::new("memref.from_descriptor")
+        OpSpec::new("builtin.unrealized_conversion_cast")
             .operand(made)
             .result(ty),
     );
@@ -1069,7 +1069,7 @@ fn view_over(
     );
     let made = emit.make_descriptor(alloc, aligned, offset, sizes, strides);
     emit.make(
-        OpSpec::new("memref.from_descriptor")
+        OpSpec::new("builtin.unrealized_conversion_cast")
             .operand(made)
             .result(ty),
     )
@@ -1108,7 +1108,7 @@ fn lower_realloc(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let address = emit.rw.results(call)[0];
     let made = emit.build(address, &to.dims, &sizes, None)?;
     let m = emit.make(
-        OpSpec::new("memref.from_descriptor")
+        OpSpec::new("builtin.unrealized_conversion_cast")
             .operand(made)
             .result(ty),
     );
@@ -1339,7 +1339,7 @@ fn lower_view(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     );
     let made = emit.build(address, &to.dims, &sizes, None)?;
     let m = emit.make(
-        OpSpec::new("memref.from_descriptor")
+        OpSpec::new("builtin.unrealized_conversion_cast")
             .operand(made)
             .result(ty),
     );
@@ -1481,7 +1481,7 @@ fn lower_get_global(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let sizes = emit.sizes_from(&shape.dims, &mut std::iter::empty())?;
     let made = emit.build(address, &shape.dims, &sizes, None)?;
     let m = emit.make(
-        OpSpec::new("memref.from_descriptor")
+        OpSpec::new("builtin.unrealized_conversion_cast")
             .operand(made)
             .result(ty),
     );
@@ -1607,7 +1607,7 @@ fn lower_strided_metadata(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
             .result(desc_ty),
     );
     let base = emit.make(
-        OpSpec::new("memref.from_descriptor")
+        OpSpec::new("builtin.unrealized_conversion_cast")
             .operand(made)
             .result(base_ty),
     );

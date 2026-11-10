@@ -10,6 +10,10 @@ use super::BuiltinDialect;
 
 impl IrConverter for BuiltinDialect {
     fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+        if let Some(spec) = super::specs::find(name) {
+            crate::parser::declarative::convert(cx, spec);
+            return ConvertResult::Success;
+        }
         match name {
             "module" => {
                 cx.rename("builtin.module");

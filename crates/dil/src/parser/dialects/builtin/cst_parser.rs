@@ -67,6 +67,9 @@ impl IrCstParser for BuiltinDialect {
     }
 
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
+        if let Some(spec) = super::specs::find(name) {
+            return crate::parser::declarative::parse(p, spec);
+        }
         match name {
             // module [@name] [attributes {...}] { ... }
             "module" => {

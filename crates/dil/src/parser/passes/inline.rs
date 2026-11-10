@@ -239,8 +239,7 @@ fn cost_of(module: &Module, callee: OpId) -> i64 {
             match module.get_string(op.name) {
                 "arith.constant"
                 | "ub.poison"
-                | "memref.descriptor"
-                | "memref.from_descriptor"
+                | "builtin.unrealized_conversion_cast"
                 | "func.return"
                 | "cf.br" => 0,
                 _ if op.name == call => CALL_PENALTY + INSTR_COST * op.operands.len() as i64,

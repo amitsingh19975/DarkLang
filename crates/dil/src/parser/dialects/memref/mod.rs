@@ -68,8 +68,6 @@ pub(crate) const OPS: &[&str] = &[
     "memref.subview",
     "memref.field",
     "memref.leak",
-    "memref.descriptor",
-    "memref.from_descriptor",
     "memref.rank",
     "memref.atomic_rmw",
     "memref.realloc",
@@ -195,10 +193,6 @@ impl IrDialect for MemrefDialect {
 
     fn lowers_to(&self) -> &'static [&'static str] {
         &["ptr"]
-    }
-
-    fn backend_ops(&self) -> &'static [&'static str] {
-        &["memref.descriptor", "memref.from_descriptor"]
     }
 
     /// The DMA ops go to a copy of windows, which MLIR has, before the way the VM lowers memrefs (pointers and descriptors, which MLIR has no form of).
