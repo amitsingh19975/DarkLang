@@ -1232,6 +1232,29 @@ mod tests {
         assert!(!text.contains("memref"), "{text}");
     }
 
+    #[test]
+    fn a_window_carried_round_a_loop_keeps_its_offset_and_size_as_loop_arguments_not_arrays() {
+        // each trip moves the window on by one: the offset and the size change, so they are carried; the arrays are taken apart
+        let src = format!(
+            "{RUNTIME}func.func @f(%n: index, %m: memref<16xi32>) -> i32 {{\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n \
+            %w0 = memref.subview %m[0][8][1] : memref<16xi32> to memref<8xi32, strided<[1]>>\n \
+            %w1 = memref.cast %w0 : memref<8xi32, strided<[1]>> to memref<?xi32, strided<[1], offset: ?>>\n \
+            %r = scf.for %i = %c0 to %n step %c1 iter_args(%a = %w1) -> (memref<?xi32, strided<[1], offset: ?>>) {{\n \
+            %b = memref.subview %a[1][4][1] : memref<?xi32, strided<[1], offset: ?>> to memref<4xi32, strided<[1], offset: ?>>\n \
+            %c = memref.cast %b : memref<4xi32, strided<[1], offset: ?>> to memref<?xi32, strided<[1], offset: ?>>\n \
+            scf.yield %c : memref<?xi32, strided<[1], offset: ?>>\n }}\n \
+            %v = memref.load %r[%c0] : memref<?xi32, strided<[1], offset: ?>>\n func.return %v : i32\n}}"
+        );
+        let (text, report, ok) = lowered(
+            &src,
+            "lower-control, lower, convert-memref-types, sroa, simplify, verify-structure, verify-types",
+        );
+        eprintln!("{text}");
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref"), "{text}");
+        assert!(!text.contains("array."), "{text}");
+    }
+
     const PAIR: &str = "struct<a: i8, b: i32, c: f64>";
 
     #[test]
