@@ -119,6 +119,13 @@ pub const STANDARD: &str = "verify-structure, verify-types, bufferize, ownership
 /// standard pipeline as it is, without lowering.
 pub const LOWER: &str = "lower-control-vm, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower-vm, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
 
+/// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
+/// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
+pub const VM_CHECKS: &str = "verify-structure, verify-types, bufferize, ownership, verify-purity, target-eval, specialize, ownership-instances, verify-dialects";
+
+/// What the VM runs to lower: only the lowerings it needs to run the IR (`LOWER` without its clean-up and its promotions).
+pub const VM_LOWER: &str = "lower-control-vm, lower-packed, lower-unions, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
+
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
 /// a type parameter does not touch, target selection, constant folding). Nothing is specialized.

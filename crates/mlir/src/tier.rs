@@ -248,14 +248,9 @@ impl Native {
         String,
     > {
         let name = format!("{}$osr{}", job.function, job.header);
-        // a copy is made when the code is checked, and when it has asserts (which become branches to panics, as a backend needs them)
-        let has_asserts = job
-            .unit
-            .module()
-            .ops
-            .iter()
-            .any(|(_, op)| job.unit.module().get_string(op.name) == "cf.assert");
-        let (mut module, sig, inputs) = if self.check || has_asserts {
+        // the continuation is made from a copy of the VM's module: the VM does not optimize (it starts fast), so the copy gets the optimizing passes here (and the
+        // checks, when on, and the asserts as branches to panics, as a backend needs them)
+        let (mut module, sig, inputs) = {
             let original = job.unit.module();
             let region = *original
                 .op(job.func)
@@ -273,6 +268,7 @@ impl Native {
             } else {
                 frontend::lower_asserts(job.unit.ctx(), &mut copy)?;
             }
+            frontend::optimize(job.unit.ctx(), &mut copy)?;
             let region = *copy
                 .op(job.func)
                 .regions
@@ -283,7 +279,7 @@ impl Native {
                 .blocks
                 .iter()
                 .position(|b| *b == header)
-                .ok_or("the loop header is gone from the checked copy")?;
+                .ok_or("the loop header is gone from the optimized copy")?;
             let plan = dark_lang_dil::vm::osr::plan(&copy, job.func, at)
                 .ok_or("this loop cannot be continued in native code")?;
             let (module, sig) = build::build_osr(
@@ -296,17 +292,6 @@ impl Native {
                 self.check,
             )?;
             (module, sig, Some(plan.inputs.clone()))
-        } else {
-            let (module, sig) = build::build_osr(
-                &self.context,
-                job.unit.ctx(),
-                job.unit.module(),
-                job.func,
-                job.header,
-                &name,
-                false,
-            )?;
-            (module, sig, None)
         };
         jit::lower(&self.context, &mut module)?;
         self.orc.publish(runtime)?;

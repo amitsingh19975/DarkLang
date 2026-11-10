@@ -56,7 +56,7 @@ use crate::{
             module::Module,
         },
         pass::{PassManager, PassRegistry, Pipeline},
-        passes::{LOWER, STANDARD, register_standard},
+        passes::{VM_CHECKS, VM_LOWER, register_standard},
     },
 };
 
@@ -2342,7 +2342,7 @@ fn standard_checks(ctx: &Arc<Context>, module: &mut Module) -> Result<(), String
     let codes = dark_lang_diagnostics::code_registry();
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
-    let pipeline = Pipeline::parse(&STANDARD.to_owned(), &registry).map_err(|e| format!("{e}"))?;
+    let pipeline = Pipeline::parse(VM_CHECKS, &registry).map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
     if manager.run(ctx, module, &consumer, &codes).is_err() {
@@ -2353,7 +2353,7 @@ fn standard_checks(ctx: &Arc<Context>, module: &mut Module) -> Result<(), String
 
 /// Lowers a checked module for the VM, in place.
 fn lower(ctx: &Arc<Context>, module: &mut Module) -> Result<(), String> {
-    run_passes(ctx, module, LOWER)
+    run_passes(ctx, module, VM_LOWER)
 }
 
 /// Runs the passes of `pipeline` on a module, in place.
@@ -2808,18 +2808,18 @@ mod tests {
         let vm = Vm::new();
         vm.set_leak_report(false);
         vm.add_source_named(MEMREF_HEAP, "memref.dil").unwrap();
-        // freed by hand; and a small fixed shape that is freed in the same function is moved to the stack by the lowering (`promote-allocs`), so it
-        // never reaches the heap
+        // freed by hand; and a small fixed shape that is freed in the same function (the optimizing `promote-allocs` would move it to the stack, but the
+        // VM does not run it: the JIT does) is on the heap too
         assert_eq!(vm.call("by_hand", &[Value::Int(10)]), Ok(Value::Int(7)));
         assert_eq!(vm.call("fixed", &[]), Ok(Value::Int(3)));
         let stats = vm.leak_report().stats;
-        assert_eq!((stats.allocations, stats.frees), (1, 1));
+        assert_eq!((stats.allocations, stats.frees), (2, 2));
         // never freed in the source: the ownership pass puts the `memref.dealloc` where the buffer goes out of scope, and the heap agrees (this is the
         // check that the pass really frees)
         assert_eq!(vm.call("forgotten", &[Value::Int(10)]), Ok(Value::Int(9)));
         let report = vm.leak_report();
         assert!(report.is_clean(), "{}", report.render());
-        assert_eq!((report.stats.allocations, report.stats.frees), (2, 2));
+        assert_eq!((report.stats.allocations, report.stats.frees), (3, 3));
         // `memref.leak` gives the buffer up on purpose: the heap reports it, with the stack and the size (10 elements of 4 bytes)
         assert_eq!(vm.call("on_purpose", &[Value::Int(10)]), Ok(Value::Int(5)));
         let report = vm.leak_report();

@@ -180,6 +180,27 @@ pub fn instrument(
     Ok(())
 }
 
+/// The optimizing passes the VM does not run (it starts fast): what the JIT does to a copy of the VM's module before it builds the MLIR, so a struct (a
+/// memref's descriptor) is taken apart and the code is simplified. MLIR and LLVM do the rest.
+pub fn optimize(
+    ctx: &Arc<Context>,
+    module: &mut dark_lang_dil::parser::ir::module::Module,
+) -> Result<(), String> {
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline =
+        Pipeline::parse("sroa, simplify, simplify-cfg", &registry).map_err(|e| format!("{e}"))?;
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline).keep_going(true);
+    if manager.run(ctx, module, &consumer, &codes).is_err() {
+        return Err(capture.take());
+    }
+    Ok(())
+}
+
 /// Makes the asserts of a module that is already lowered for the VM (and is not instrumented) into branches to panics, as the code for a backend needs.
 pub fn lower_asserts(
     ctx: &Arc<Context>,
