@@ -3921,3 +3921,41 @@ fn parallel_loops_nest_natively_and_agree_with_the_vm() {
     assert_eq!(vm.call("rows", &[Value::Int(30), Value::Int(40)]), want_rows);
     assert_eq!(vm.call("inner_reduce", &[Value::Int(50)]), want_inner);
 }
+
+#[test]
+fn a_forall_with_shared_outputs_stays_in_the_vm_and_gives_the_same_value() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func @fill(%n: index, %x: f32) -> f32 {\n %t = tensor.empty(%n) : tensor<?xf32>\n \
+        %r = scf.forall (%i) in (%n) shared_outs(%o = %t) -> (tensor<?xf32>) {\n %s = tensor.splat %x : tensor<1xf32>\n scf.forall.in_parallel {\n tensor.parallel_insert_slice %s into %o[%i][1][1] : tensor<1xf32> into tensor<?xf32>\n }\n }\n \
+        %k = arith.constant 2 : index\n %v = tensor.extract %r[%k] : tensor<?xf32>\n func.return %v : f32\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let want = vm.call("fill", &[Value::Int(8), Value::Float(1.5)]);
+    assert_eq!(want, Ok(Value::Float(1.5)));
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 1,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(60));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    // Not native, for now: bufferizing the tensor form makes strided `memref.subview`s, and the conversion for MLIR has no memrefs with a layout
+    // (`memref.subview: a memref with a layout or a memory space`). The function stays in the VM, which runs the loop on several threads, and gives the
+    // same value. (When memref layouts cross to MLIR this can assert that it is native.)
+    assert!(!crate::tier::is_native(vm.runtime(), vm.function_id("fill").unwrap()));
+    assert_eq!(vm.call("fill", &[Value::Int(8), Value::Float(1.5)]), want);
+}

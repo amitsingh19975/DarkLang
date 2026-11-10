@@ -45,6 +45,8 @@ mod mlir;
 mod verify;
 mod vm;
 
+/// Parallel loops: the VM runs `scf.parallel` and `scf.forall` on several threads; the JIT makes them `omp` loops (`scf.forall` through MLIR's own pass). The
+/// tensor form of `scf.forall` (`shared_outs`) is bufferized to strided memrefs, which the conversion for MLIR does not take yet, so it stays in the VM.
 #[derive(Debug, Default)]
 pub struct ScfDialect;
 
