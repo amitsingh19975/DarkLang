@@ -453,13 +453,26 @@ impl DebugUnit {
                     body: false,
                     source: self.source_line(op),
                 });
+                // the rows after it are what is inside it: the ops in its regions, in the order they are written, are the ops of the rows that name them
+                let mut inner = Vec::new();
+                nested_ops(module, op, &mut inner);
+                let mut next = 0;
                 for row in rows {
+                    let found = op_name_of(row).and_then(|name| {
+                        inner[next..]
+                            .iter()
+                            .position(|&o| module.get_string(module.op(o).name) == name)
+                    });
+                    let nested = found.map(|k| {
+                        next += k + 1;
+                        inner[next - 1]
+                    });
                     lines.push(Line {
                         block,
-                        op: None,
+                        op: nested,
                         text: format!("  {row}"),
                         body: true,
-                        source: None,
+                        source: nested.and_then(|o| self.source_line(o)),
                     });
                 }
             }
@@ -514,4 +527,31 @@ pub(super) fn frames(acts: &[Activation], regs: &[Value]) -> Vec<FrameView> {
             }
         })
         .collect()
+}
+
+/// The ops in the regions of `op`, and in theirs, in the order they are written.
+fn nested_ops(module: &crate::parser::ir::module::Module, op: OpId, out: &mut Vec<OpId>) {
+    for &region in &module.op(op).regions {
+        for &block in &module.region(region).blocks {
+            for inner in module.block_ops(block) {
+                out.push(inner);
+                nested_ops(module, inner, out);
+            }
+        }
+    }
+}
+
+/// The name of the op a printed row begins (`%x = arith.addi %a, %b` is `arith.addi`, `scf.reduce(%v : i64) {` is `scf.reduce`), if it begins one.
+fn op_name_of(row: &str) -> Option<&str> {
+    let row = row.trim_start();
+    // results come first: `%a, %b = name …`
+    let rest = match row.strip_prefix('%') {
+        Some(_) => row.split_once(" = ")?.1,
+        None => row,
+    };
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_'))
+        .unwrap_or(rest.len());
+    let name = &rest[..end];
+    (name.contains('.') && !name.starts_with('^')).then_some(name)
 }

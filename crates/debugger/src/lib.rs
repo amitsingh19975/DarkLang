@@ -280,6 +280,37 @@ mod tests {
     }
 
     #[test]
+    fn a_breakpoint_in_the_body_of_a_parallel_loop_stops_each_iteration_in_turn() {
+        let program = "func.func @sum(%n: index) -> i64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %start = arith.constant 0 : i64\n \
+            %total = scf.parallel (%i) = (%zero) to (%n) step (%one) init (%start) -> i64 {\n %v = arith.index_cast %i : index to i64\n scf.reduce(%v : i64) {\n ^bb0(%a: i64, %b: i64):\n %s = arith.addi %a, %b : i64\n scf.reduce.return %s : i64\n }\n }\n func.return %total : i64\n}";
+        let result = session_vm(program, "sum", &[Value::Int(4)], tracked, |e| {
+            e.exec("disassemble");
+            let listing = console(e);
+            // the row of the op in the body: `   N  text`
+            let row = listing
+                .lines()
+                .find(|l| l.contains("arith.index_cast"))
+                .unwrap_or_else(|| panic!("no row: {listing}"));
+            let number: usize = row
+                .split_whitespace()
+                .find_map(|w| w.parse().ok())
+                .unwrap_or_else(|| panic!("no number in {row}"));
+            e.exec(&format!("break {number}"));
+            for expected in 0..3 {
+                go(e, "continue");
+                e.exec("print %i");
+                assert!(
+                    console(e).trim_end().ends_with(&expected.to_string()),
+                    "iteration {expected}: {}",
+                    console(e)
+                );
+            }
+            e.exec("delete 1");
+        });
+        assert_eq!(result, Ok(Value::Int(6)));
+    }
+
+    #[test]
     fn the_heap_can_be_asked_about_while_the_program_is_stopped() {
         let result = session_vm(HEAP_PROGRAM, "main", &[Value::Int(16)], tracked, |e| {
             e.exec("info heap");
