@@ -1,6 +1,5 @@
 //! The `ptr` ops that a format can say. Everything about them — syntax, conversion, printing,
-//! checks — comes from these tables. `ptr.to_memref` stays hand written (see `bridge.rs`): its
-//! operand count depends on its result type.
+//! checks — comes from these tables. What is said by hand (`ptr.field`, the globals, the alignment check) is in `hooks.rs`.
 
 use crate::parser::{
     declarative::{Arity, Constraint, OpSpec, OperandSpec, ResultSpec, TypeAttrSpec, TypeRule},

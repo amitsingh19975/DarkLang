@@ -23,7 +23,7 @@
 //! memref.copy %a, %b  => func.call @memcpy(dst aligned, src aligned, %bytes)
 //! memref.alloca       => ptr.alloca %bytes, then the same descriptor
 //! memref.dim %m, 0    => a constant, or the size field
-//! ptr.from_memref     => the aligned field        ptr.to_memref %p, … => a descriptor round %p
+//! ptr.from_memref     => the aligned field, moved on by the offset
 //! ```
 //!
 //! `@malloc : (index) -> ptr`, `@free : (ptr) -> ()` and `@memcpy : (ptr, ptr, index) -> ()` are
@@ -157,14 +157,11 @@ pub(super) fn patterns(set: &mut PatternSet) {
     });
 }
 
-/// The two `ptr` ops that name a `memref`.
+/// The `ptr` op that names a `memref` (and `ptr.field`).
 pub(crate) fn lower_ptr_bridges(set: &mut PatternSet) {
     set.on("ptr.from_memref")
         .named("ptr-from-memref")
         .run(lower_from_memref);
-    set.on("ptr.to_memref")
-        .named("ptr-to-memref")
-        .run(lower_to_memref);
     set.on("ptr.field").named("ptr-field").run(lower_ptr_field);
 }
 
@@ -185,6 +182,8 @@ pub(crate) fn unranked_descriptor_type(ctx: &Context, module: &Module) -> TypeId
 const ALLOC: &str = "alloc";
 const ALIGNED: &str = "aligned";
 const OFFSET: &str = "offset";
+const SIZES: &str = "sizes";
+const STRIDES: &str = "strides";
 
 /// The descriptor of a `memref` of `rank` dimensions.
 pub(crate) fn descriptor_type(ctx: &Context, module: &Module, rank: usize) -> TypeId {
@@ -194,8 +193,12 @@ pub(crate) fn descriptor_type(ctx: &Context, module: &Module, rank: usize) -> Ty
         ty,
     };
     let mut fields = smallvec![field(ALLOC, ptr), field(ALIGNED, ptr), field(OFFSET, index)];
-    fields.extend((0..rank).map(|k| field(&format!("size{k}"), index)));
-    fields.extend((0..rank).map(|k| field(&format!("stride{k}"), index)));
+    // as in MLIR: the sizes and the strides are an array each (a memref of rank 0 has neither)
+    if rank > 0 {
+        let array = ctx.intern_type(Type::Array { elem: index, len: rank as u64 });
+        fields.push(field(SIZES, array));
+        fields.push(field(STRIDES, array));
+    }
     ctx.intern_type(Type::Aggregate {
         kind: AggKind::Struct,
         fields,
@@ -384,11 +387,63 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
         )
     }
 
+    /// Entry `k` of the `sizes` or `strides` array of a descriptor.
+    fn dim_field(&mut self, descriptor: ValueId, rank: usize, which: &str, k: usize) -> ValueId {
+        let array_ty = self.rw.ctx().intern_type(Type::Array {
+            elem: self.index,
+            len: rank as u64,
+        });
+        let attr = self.rw.ctx().intern_attr(AttrValue::Str(
+            self.rw.module().intern_string(which),
+            TokenSpanIndex::INVALID,
+        ));
+        let array = self.make(
+            OpSpec::new("struct.extract")
+                .operand(descriptor)
+                .result(array_ty)
+                .attr("field", attr),
+        );
+        let at = self.rw.ctx().intern_attr(AttrValue::Str(
+            self.rw.module().intern_string(&k.to_string()),
+            TokenSpanIndex::INVALID,
+        ));
+        let index = self.index;
+        self.make(
+            OpSpec::new("array.extract")
+                .operand(array)
+                .result(index)
+                .attr("field", at),
+        )
+    }
+
+    /// A descriptor of the given parts: `struct.make` of the addresses, the offset and the `sizes` and `strides` arrays.
+    fn make_descriptor(
+        &mut self,
+        alloc: ValueId,
+        aligned: ValueId,
+        offset: ValueId,
+        sizes: &[ValueId],
+        strides: &[ValueId],
+    ) -> ValueId {
+        let mut fields = vec![alloc, aligned, offset];
+        if !sizes.is_empty() {
+            let array_ty = self.rw.ctx().intern_type(Type::Array {
+                elem: self.index,
+                len: sizes.len() as u64,
+            });
+            for parts in [sizes, strides] {
+                fields.push(self.make(OpSpec::new("array.make").operands(parts).result(array_ty)));
+            }
+        }
+        let ty = self.descriptor_ty(sizes.len());
+        self.make(OpSpec::new("struct.make").operands(&fields).result(ty))
+    }
+
     /// The size of dimension `k`: a constant, or the field.
     fn size(&mut self, d: ValueId, shape: &Shape, k: usize) -> Option<ValueId> {
         match shape.dims[k] {
             Dim::Fixed(n) => Some(self.constant(i64::try_from(n).ok()?)),
-            Dim::Dynamic => Some(self.field(d, shape.dims.len(), &format!("size{k}"))),
+            Dim::Dynamic => Some(self.dim_field(d, shape.dims.len(), SIZES, k)),
             Dim::Param(_) => None,
         }
     }
@@ -398,7 +453,7 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
         if let Some(layout) = &shape.layout {
             return Some(match layout.strides[k] {
                 Some(n) => self.constant(n),
-                None => self.field(d, shape.dims.len(), &format!("stride{k}")),
+                None => self.dim_field(d, shape.dims.len(), STRIDES, k),
             });
         }
         let mut product: i64 = 1;
@@ -406,7 +461,7 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
             match dim {
                 Dim::Fixed(n) => product = product.checked_mul(i64::try_from(*n).ok()?)?,
                 Dim::Dynamic => {
-                    return Some(self.field(d, shape.dims.len(), &format!("stride{k}")));
+                    return Some(self.dim_field(d, shape.dims.len(), STRIDES, k));
                 }
                 Dim::Param(_) => return None,
             }
@@ -515,12 +570,7 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
             }
             None => (self.strides_of(dims, sizes)?, self.constant(0)),
         };
-        let zero = offset;
-        let mut fields = vec![address, address, zero];
-        fields.extend_from_slice(sizes);
-        fields.extend(strides);
-        let ty = self.descriptor_ty(dims.len());
-        Some(self.make(OpSpec::new("struct.make").operands(&fields).result(ty)))
+        Some(self.make_descriptor(address, address, offset, sizes, &strides))
     }
 
     fn total_bytes(&mut self, sizes: &[ValueId], elem_bytes: i64) -> ValueId {
@@ -800,20 +850,6 @@ fn lower_from_memref(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     rw.replace(op, &[address])
 }
 
-fn lower_to_memref(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
-    let given = operands(rw, op);
-    let (&address, dynamic) = given.split_first()?;
-    let [result] = rw.results(op)[..] else {
-        return None;
-    };
-    let ty = rw.module().value(result).ty;
-    let shape = shape_of_type(rw, ty)?;
-    let mut emit = Emit::new(rw, op);
-    let sizes = emit.sizes_from(&shape.dims, &mut dynamic.iter().copied())?;
-    let d = emit.build(address, &shape.dims, &sizes, shape.layout.as_ref())?;
-    let m = emit.make(OpSpec::new("memref.from_descriptor").operand(d).result(ty));
-    rw.replace(op, &[m])
-}
 
 /// The window of a memref: the same buffer, a new offset, sizes and strides.
 ///
@@ -880,11 +916,7 @@ fn lower_subview(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         None => emit.constant(0),
     };
     let (alloc, aligned) = (emit.field(d, rank, ALLOC), emit.field(d, rank, ALIGNED));
-    let mut fields = vec![alloc, aligned, offset];
-    fields.extend(sizes.iter().copied());
-    fields.extend(strides);
-    let desc_ty = emit.descriptor_ty(rank);
-    let made = emit.make(OpSpec::new("struct.make").operands(&fields).result(desc_ty));
+    let made = emit.make_descriptor(alloc, aligned, offset, sizes, &strides);
     let view = emit.make(
         OpSpec::new("memref.from_descriptor")
             .operand(made)
@@ -1035,11 +1067,7 @@ fn view_over(
         emit.field(d, source_rank, ALLOC),
         emit.field(d, source_rank, ALIGNED),
     );
-    let mut fields = vec![alloc, aligned, offset];
-    fields.extend_from_slice(sizes);
-    fields.extend_from_slice(strides);
-    let desc_ty = emit.descriptor_ty(sizes.len());
-    let made = emit.make(OpSpec::new("struct.make").operands(&fields).result(desc_ty));
+    let made = emit.make_descriptor(alloc, aligned, offset, sizes, strides);
     emit.make(
         OpSpec::new("memref.from_descriptor")
             .operand(made)

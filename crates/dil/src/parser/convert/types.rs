@@ -66,6 +66,7 @@ impl Converter<'_> {
     fn builtin_named(&mut self, name: &str, params: Option<NodeId>, at: Where) -> TypeId {
         match name {
             "tensor" | "memref" | "vector" => self.shaped(name, params, at),
+            "array" => self.array(params, at),
             "complex" => {
                 let types = self.param_types(params);
                 match types.as_slice() {
@@ -190,6 +191,23 @@ impl Converter<'_> {
             .into_iter()
             .map(|n| self.type_node(n))
             .collect()
+    }
+
+    /// `array<4xf32>`: one fixed dimension and an element.
+    fn array(&mut self, params: Option<NodeId>, at: Where) -> TypeId {
+        match self.shaped("memref", params, at) {
+            t if t == TypeId::POISON => t,
+            t => match self.ctx.get_type(t).cloned() {
+                Some(Type::Memref { elem, dims, .. }) if matches!(dims.as_slice(), [Dim::Fixed(_)]) => {
+                    let Dim::Fixed(len) = dims[0] else { unreachable!() };
+                    self.intern(Type::Array { elem, len })
+                }
+                _ => {
+                    self.error(at, InvalidShape::diag("array<NxT> (one fixed length)"));
+                    TypeId::POISON
+                }
+            },
+        }
     }
 
     fn shaped(&mut self, kind: &str, params: Option<NodeId>, at: Where) -> TypeId {

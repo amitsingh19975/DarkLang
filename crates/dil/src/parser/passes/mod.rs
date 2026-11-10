@@ -606,17 +606,10 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_and_its_address_convert_both_ways() {
-        let src = "func.func @f(%m: memref<4xi32>, %p: ptr, %n: index) {\n %a = ptr.from_memref %m : memref<4xi32> to ptr\n \
-            %fixed = ptr.to_memref %p : ptr to memref<4xi32>\n %view = ptr.to_memref %p, %n : ptr to memref<?xi32>\n \
-            %two = ptr.to_memref %p, %n, %n : ptr to memref<?x?xf32>\n func.return\n}";
+    fn a_buffers_address_converts_and_only_a_memref_has_one() {
+        let src = "func.func @f(%m: memref<4xi32>) {\n %a = ptr.from_memref %m : memref<4xi32> to ptr\n func.return\n}";
         let text = crate::testing::convert::round_trip(src);
-        for line in [
-            "ptr.from_memref %m : memref<4xi32> to ptr",
-            "ptr.to_memref %p : ptr to memref<4xi32>",
-            "ptr.to_memref %p, %n : ptr to memref<?xi32>",
-            "ptr.to_memref %p, %n, %n : ptr to memref<?x?xf32>",
-        ] {
+        for line in ["ptr.from_memref %m : memref<4xi32> to ptr"] {
             assert!(text.contains(line), "{line} in\n{text}");
         }
         let (_, report, ok) = standard(src, CpuArch::AArch64);
@@ -630,15 +623,9 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        // one index per `?`
-        assert!(said("func.func @f(%p: ptr, %n: index) {\n %v = ptr.to_memref %p : ptr to memref<?xi32>\n func.return\n}").contains("expects 2"));
         assert!(
             said("func.func @f(%x: i32) {\n %a = ptr.from_memref %x : i32 to ptr\n func.return\n}")
                 .contains("must be a memref, found i32")
-        );
-        assert!(
-            said("func.func @f(%p: ptr) {\n %a = ptr.to_memref %p : ptr to i32\n func.return\n}")
-                .contains("a memref")
         );
     }
 

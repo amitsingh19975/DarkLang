@@ -55,6 +55,11 @@ pub enum Type {
         elem: TypeId,
     },
     Complex(TypeId),
+    /// `array<4xf32>`: `len` values of one type, one after the other (MLIR's `!llvm.array`).
+    Array {
+        elem: TypeId,
+        len: u64,
+    },
     /// `struct<x: f32, y: f32>` / `union<i: i32, f: f32>`: named fields, structural (two equal
     /// field lists are the same type; a `type.def` gives one a name).
     Aggregate {
@@ -364,6 +369,9 @@ pub fn unify(ctx: &Context, pattern: TypeId, actual: TypeId, bindings: &mut Bind
                 && unify(ctx, *pe, *ae, bindings)
         }
         (Type::Complex(p), Type::Complex(a)) => unify(ctx, *p, *a, bindings),
+        (Type::Array { elem: pe, len: pl }, Type::Array { elem: ae, len: al }) => {
+            pl == al && unify(ctx, *pe, *ae, bindings)
+        }
         (
             Type::Unranked {
                 memref: pm,
@@ -511,6 +519,7 @@ pub fn is_generic(ctx: &Context, ty: TypeId) -> bool {
                     dims.iter().any(|d| matches!(d, Dim::Param(_))) || go(ctx, *elem, memo)
                 }
                 Type::Complex(inner) => go(ctx, *inner, memo),
+                Type::Array { elem, .. } => go(ctx, *elem, memo),
                 Type::Unranked { elem, .. } => go(ctx, *elem, memo),
                 Type::Aggregate { fields, .. } => fields.iter().any(|f| go(ctx, f.ty, memo)),
                 Type::Func(sig) => sig
@@ -576,6 +585,10 @@ impl Subst<'_> {
                 attrs: *attrs,
             },
             Type::Complex(inner) => Type::Complex(self.ty(*inner)),
+            Type::Array { elem, len } => Type::Array {
+                elem: self.ty(*elem),
+                len: *len,
+            },
             Type::Unranked { memref, elem } => Type::Unranked {
                 memref: *memref,
                 elem: self.ty(*elem),

@@ -17,9 +17,23 @@ use crate::parser::{
 
 use super::AggregateDialect;
 
-/// The type after the `:`, checked to be an aggregate of `kind`.
-fn aggregate(cx: &mut OpConv, name: &str, kind: AggKind) -> Option<(TypeId, SmallVec<[Field; 3]>)> {
+/// The type after the `:`, checked to be an aggregate of `kind` (`None` for an array: its elements are the fields, named by position).
+fn aggregate(cx: &mut OpConv, name: &str, kind: Option<AggKind>) -> Option<(TypeId, SmallVec<[Field; 3]>)> {
     let ty = cx.colon_type()?;
+    let Some(kind) = kind else {
+        if let Some(Type::Array { elem, len }) = cx.type_of(ty) {
+            let fields = (0..len.min(1 << 20))
+                .map(|i| Field {
+                    name: cx.string_id(&i.to_string()),
+                    ty: elem,
+                })
+                .collect();
+            return Some((ty, fields));
+        }
+        let (at, found) = (cx.at(), cx.type_string(ty));
+        cx.error(at, OperandTypeMismatch::diag("the operand", name, "an array type", &found));
+        return None;
+    };
     if let Some(Type::Aggregate {
         kind: k, fields, ..
     }) = cx.type_of(ty)
@@ -75,17 +89,19 @@ impl IrConverter for AggregateDialect {
         if super::extra::is_extra(name) {
             return super::extra::convert(cx, name);
         }
-        let kind = if name.starts_with("struct.") {
-            AggKind::Struct
+        let kind = if name.starts_with("array.") {
+            None
+        } else if name.starts_with("struct.") {
+            Some(AggKind::Struct)
         } else {
-            AggKind::Union
+            Some(AggKind::Union)
         };
         let Some((ty, fields)) = aggregate(cx, name, kind) else {
             cx.results(&[TypeId::POISON]);
             return ConvertResult::Success;
         };
         match name {
-            "struct.make" => {
+            "struct.make" | "array.make" => {
                 let uses = cx
                     .find(NodeKind::OperandList)
                     .map(|l| uses_of(cx, l))
@@ -107,7 +123,7 @@ impl IrConverter for AggregateDialect {
                 attrs(cx);
                 cx.results(&[ty]);
             }
-            "struct.extract" | "union.extract" => {
+            "struct.extract" | "union.extract" | "array.extract" => {
                 let field = field_of(cx, ty, &fields);
                 if let Some(&p) = op_uses(cx).first() {
                     cx.operand(p, Some(ty));
@@ -115,7 +131,7 @@ impl IrConverter for AggregateDialect {
                 attrs(cx);
                 cx.results(&[field.map_or(TypeId::POISON, |f| f.ty)]);
             }
-            "struct.insert" => {
+            "struct.insert" | "array.insert" => {
                 let field = field_of(cx, ty, &fields);
                 let uses = op_uses(cx);
                 if let (Some(&v), Some(&p)) = (uses.first(), uses.get(1)) {

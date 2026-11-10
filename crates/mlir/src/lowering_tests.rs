@@ -319,6 +319,9 @@ fn aggregate_cases() -> Vec<(String, String)> {
         raw("struct.make", "func.func @f(%a: i32, %b: f64) -> struct<x: i32, y: f64> {\n %s = struct.make %a, %b : struct<x: i32, y: f64>\n func.return %s : struct<x: i32, y: f64>\n}"),
         raw("struct.extract", "func.func @f(%s: struct<x: i32, y: f64>) -> f64 {\n %v = struct.extract %s, y : struct<x: i32, y: f64>\n func.return %v : f64\n}"),
         raw("struct.insert", "func.func @f(%s: struct<x: i32, y: f64>, %v: i32) -> struct<x: i32, y: f64> {\n %t = struct.insert %v into %s, x : struct<x: i32, y: f64>\n func.return %t : struct<x: i32, y: f64>\n}"),
+        raw("array.make", "func.func @f(%a: i32, %b: i32) -> array<2xi32> {\n %r = array.make %a, %b : array<2xi32>\n func.return %r : array<2xi32>\n}"),
+        raw("array.extract", "func.func @f(%s: array<3xi32>) -> i32 {\n %r = array.extract %s, 2 : array<3xi32>\n func.return %r : i32\n}"),
+        raw("array.insert", "func.func @f(%s: array<3xi32>, %v: i32) -> array<3xi32> {\n %t = array.insert %v into %s, 1 : array<3xi32>\n func.return %t : array<3xi32>\n}"),
         raw("struct.unpack", "func.func @f(%s: struct<a: i32, b: i32>) -> i32 {\n %a, %b = struct.unpack %s : struct<a: i32, b: i32>\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}"),
         raw("union.make", "func.func @f(%v: f32) -> union<i: i32, f: f32> {\n %u = union.make %v, f : union<i: i32, f: f32>\n func.return %u : union<i: i32, f: f32>\n}"),
         raw("union.extract", "func.func @f(%u: union<i: i32, f: f32>) -> i32 {\n %w = union.extract %u, i : union<i: i32, f: f32>\n func.return %w : i32\n}"),
@@ -423,7 +426,6 @@ fn memref_ops_lower() {
 /// no form of (its descriptors are made when its `memref` ops are converted). The source of each says what fails. The test below makes the list true: an op
 /// that starts to lower is to be moved to its dialect's table.
 const NOT_LOWERED: &[(&str, &str)] = &[
-    ("ptr.to_memref", "a `memref` from a pointer is a descriptor the IR builds (`memref.from_descriptor`), which MLIR has no op for"),
     ("memref.from_descriptor", "the same: a `memref` made of an IR struct of its fields"),
     ("memref.descriptor", "the same, the other way: the fields of a `memref` as an IR struct"),
     ("memref.field", "a view of one field of a `memref<struct<…>>` is a `memref.descriptor` of it, a pointer moved on by the field's offset"),
@@ -431,8 +433,7 @@ const NOT_LOWERED: &[(&str, &str)] = &[
 
 fn not_lowered_sources() -> Vec<(String, String)> {
     vec![
-        raw("ptr.to_memref", "func.func @f(%p: ptr) -> memref<4xi32> {\n %m = ptr.to_memref %p : ptr to memref<4xi32>\n func.return %m : memref<4xi32>\n}"),
-        raw("memref.from_descriptor", "func.func @f(%p: ptr) -> memref<4xi32> {\n %m = ptr.to_memref %p : ptr to memref<4xi32>\n func.return %m : memref<4xi32>\n}"),
+        raw("memref.from_descriptor", "func.func @f(%d: struct<alloc: ptr, aligned: ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>>) -> memref<4xi32> {\n %m = memref.from_descriptor %d : struct<alloc: ptr, aligned: ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>> to memref<4xi32>\n func.return %m : memref<4xi32>\n}"),
         raw("memref.descriptor", "func.func @f() -> i32 {\n %s = memref.alloca() : memref<struct<a: i32, b: i32>>\n %a = memref.field %s, a : memref<struct<a: i32, b: i32>> to memref<i32>\n %v = memref.load %a[] : memref<i32>\n func.return %v : i32\n}"),
         raw("memref.field", "func.func @f() -> i32 {\n %s = memref.alloca() : memref<struct<a: i32, b: i32>>\n %a = memref.field %s, a : memref<struct<a: i32, b: i32>> to memref<i32>\n %v = memref.load %a[] : memref<i32>\n func.return %v : i32\n}"),
     ]
@@ -741,3 +742,36 @@ fn the_ops_lowered_for_mlir_agree_with_the_vm() {
 }
 
 
+
+/// The same sources through the VM's own lowering: an op that neither the VM nor MLIR takes would be one to remove.
+#[test]
+fn every_case_is_accepted_by_the_vm_too() {
+    use dark_lang_dil::vm::Vm;
+    let mut cases: Vec<(String, String)> = Vec::new();
+    cases.extend(arith_cases());
+    cases.extend(math_cases());
+    cases.extend(control_cases());
+    cases.extend(ptr_cases());
+    cases.extend(scf_cases());
+    cases.extend(aggregate_cases());
+    cases.extend(vector_cases());
+    cases.extend(memref_cases());
+    cases.extend(tensor_cases());
+    cases.extend(affine_cases());
+    cases.extend(compile_time_cases());
+    cases.extend(not_lowered_sources());
+    let failures: Vec<String> = cases
+        .iter()
+        .filter_map(|(op, source)| {
+            let vm = Vm::new();
+            vm.set_leak_report(false);
+            // (a program declares what it calls from the runtime, as it does `malloc`)
+            let declared = format!("func.func private @memcpy(ptr, ptr, index) -> ptr\n{source}");
+            vm.add_source(&declared).err().map(|why| {
+                let why: String = why.lines().take(2).collect::<Vec<_>>().join(" | ");
+                format!("{op}: {why}")
+            })
+        })
+        .collect();
+    assert!(failures.is_empty(), "the VM does not take:\n{}", failures.join("\n"));
+}

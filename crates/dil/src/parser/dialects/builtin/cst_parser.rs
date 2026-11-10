@@ -34,7 +34,7 @@ impl IrCstParser for BuiltinDialect {
     fn parse(&self, p: &mut Parser, name: &str, ctx: ParseContext) -> CstParserResult {
         match ctx {
             ParseContext::TypeInner => match name {
-                "tensor" | "memref" | "vector" => {
+                "tensor" | "memref" | "vector" | "array" => {
                     type_params(p, Params::Shaped);
                 }
                 "complex" | "tuple" => {

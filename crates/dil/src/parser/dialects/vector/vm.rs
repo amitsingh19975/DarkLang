@@ -516,12 +516,13 @@ fn element_address(
     let Value::Struct(descriptor) = frame.operand(op, base)? else {
         return Err("the memory of a vector load or store is a memref descriptor".into());
     };
-    let rank = (descriptor.len().saturating_sub(3)) / 2;
+    let words = crate::vm::boxed::descriptor_words(&descriptor)?;
+    let rank = (words.len().saturating_sub(3)) / 2;
     let word = |i: usize| {
-        descriptor
+        words
             .get(i)
-            .ok_or_else(|| "a short descriptor".to_owned())?
-            .int()
+            .copied()
+            .ok_or_else(|| "a short descriptor".to_owned())
     };
     let (aligned, offset) = (word(1)?, word(2)?);
     let first = base + 1;
@@ -570,12 +571,13 @@ impl Transfer {
         let Value::Struct(descriptor) = frame.operand(op, base)? else {
             return Err("the memory of a transfer is a memref descriptor".into());
         };
-        let rank = descriptor.len().saturating_sub(3) / 2;
+        let words = crate::vm::boxed::descriptor_words(&descriptor)?;
+        let rank = words.len().saturating_sub(3) / 2;
         let word = |i: usize| -> Result<i64, String> {
-            descriptor
+            words
                 .get(i)
-                .ok_or_else(|| "a short descriptor".to_owned())?
-                .int()
+                .copied()
+                .ok_or_else(|| "a short descriptor".to_owned())
         };
         let first = base + 1;
         let given = frame.module.op(op).operands.len();

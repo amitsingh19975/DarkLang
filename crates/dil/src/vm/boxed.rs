@@ -360,17 +360,14 @@ pub fn to_raw(
             let Value::Struct(fields) = value else {
                 return Err("a memref is passed as its descriptor (a struct value)".into());
             };
-            if fields.len() != 3 + 2 * rank {
+            let all = descriptor_words(fields)?;
+            if all.len() != 3 + 2 * rank {
                 return Err(format!(
                     "a descriptor of {} words for a memref of rank {rank}",
-                    fields.len()
+                    all.len()
                 ));
             }
-            let words: Box<[u64]> = fields
-                .iter()
-                .map(|f| f.int().map(|n| n as u64))
-                .collect::<Result<Vec<_>, _>>()?
-                .into();
+            let words: Box<[u64]> = all.into_iter().map(|n| n as u64).collect();
             let raw = RawValue {
                 lo: words.as_ptr() as u64,
                 hi: 0,
@@ -444,9 +441,8 @@ pub unsafe fn from_raw(kind: Kind, raw: RawValue) -> Value {
         Kind::Memref { rank } => {
             // SAFETY: the caller's contract: the slot points at the descriptor's words
             let words = unsafe { std::slice::from_raw_parts(raw.lo as *const u64, 3 + 2 * rank) };
-            Value::Struct(Arc::new(
-                words.iter().map(|w| Value::Int(*w as i64)).collect(),
-            ))
+            let words: Vec<i64> = words.iter().map(|w| *w as i64).collect();
+            descriptor_value(&words, rank)
         }
         Kind::PpcF128 => Value::BigFloat(Arc::new(
             Float::with_val(106, f64::from_bits(raw.lo)) + f64::from_bits(raw.hi),
@@ -454,6 +450,32 @@ pub unsafe fn from_raw(kind: Kind, raw: RawValue) -> Value {
         Kind::Ptr => Value::Int(raw.lo as i64),
         Kind::Void => Value::Int(0),
     }
+}
+
+/// The words of a memref descriptor value: `alloc, aligned, offset`, then the `sizes` array and the `strides` array (as MLIR has it),
+/// each of which is a struct value of its own, so the words are collected from inside them.
+pub(crate) fn descriptor_words(fields: &[Value]) -> Result<Vec<i64>, String> {
+    let mut words = Vec::new();
+    for f in fields {
+        match f {
+            Value::Struct(inner) => words.extend(descriptor_words(inner)?),
+            other => words.push(other.int()?),
+        }
+    }
+    Ok(words)
+}
+
+/// The descriptor value of a memref of `rank` from its words: the arrays are values of their own.
+pub(crate) fn descriptor_value(words: &[i64], rank: usize) -> Value {
+    let mut fields: Vec<Value> = words.iter().take(3).map(|w| Value::Int(*w)).collect();
+    if rank > 0 {
+        for part in words[3..].chunks(rank) {
+            fields.push(Value::Struct(Arc::new(
+                part.iter().map(|w| Value::Int(*w)).collect(),
+            )));
+        }
+    }
+    Value::Struct(Arc::new(fields))
 }
 
 /// Writes a result into the slot `ret`. An integer wider than 128 bits is written into the buffer the caller put in the slot.
@@ -477,15 +499,16 @@ pub unsafe fn write_ret(kind: Kind, value: &Value, ret: *mut RawValue) -> Result
             let Value::Struct(fields) = value else {
                 return Err("a memref result is a descriptor (a struct value)".into());
             };
-            if fields.len() != 3 + 2 * rank {
+            let words = descriptor_words(fields)?;
+            if words.len() != 3 + 2 * rank {
                 return Err(format!(
                     "a descriptor of {} words for a memref of rank {rank}",
-                    fields.len()
+                    words.len()
                 ));
             }
-            for (i, field) in fields.iter().enumerate() {
+            for (i, word) in words.iter().enumerate() {
                 // SAFETY: the caller's contract: `lo` points at room for the descriptor
-                unsafe { ((*ret).lo as *mut u64).add(i).write(field.int()? as u64) };
+                unsafe { ((*ret).lo as *mut u64).add(i).write(*word as u64) };
             }
         }
         Kind::Int { bits, .. } if bits > 128 => {

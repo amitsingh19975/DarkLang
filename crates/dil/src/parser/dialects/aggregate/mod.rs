@@ -7,7 +7,12 @@
 //! %q = struct.insert %v into %p, x : struct<x: f32, y: f32>
 //! %u = union.make %v, f : union<i: i32, f: f32>           a union holding that field
 //! %w = union.extract %u, i : union<i: i32, f: f32>        reads the storage as that field
+//! %a = array.make %x, %y : array<2xi32>                   %e = array.extract %a, 1 : array<2xi32>
+//! %b = array.insert %v into %a, 0 : array<2xi32>
 //! ```
+//!
+//! An `array<4xf32>` is `!llvm.array` in MLIR. Its elements are fields named by position, so `array.extract` and `array.insert` take a
+//! constant position, as `llvm.extractvalue` does (MLIR has no array dialect of its own: `llvm` has the type and the ops).
 //!
 //! The field is a bare name stored in the `field` attribute. Naming and generics come from
 //! `type.def`: `type.def @point = struct<x: f32, y: f32>`.
@@ -38,6 +43,9 @@ pub(crate) const OPS: &[&str] = &[
     "union.make",
     "union.extract",
     "struct.unpack",
+    "array.make",
+    "array.extract",
+    "array.insert",
     "layout.size_of",
     "layout.align_of",
     "layout.offset_of",
@@ -85,6 +93,7 @@ impl IrDialect for AggregateDialect {
         &[
             MatchRule::Prefix("struct."),
             MatchRule::Prefix("union."),
+            MatchRule::Prefix("array."),
             MatchRule::Prefix("layout."),
         ]
     }

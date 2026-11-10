@@ -30,6 +30,7 @@ impl IrDialect for BuiltinDialect {
             "tensor",
             "memref",
             "vector",
+            "array",
             "complex",
             "tuple",
             "struct",

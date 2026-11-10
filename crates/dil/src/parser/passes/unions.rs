@@ -753,6 +753,42 @@ fn view(
     rw.results(made)[0]
 }
 
+/// The address of the first element of `slot`, made before `before`.
+fn address_of(rw: &mut Rewriter<'_, '_>, before: OpId, slot: ValueId) -> ValueId {
+    let ptr = rw.ctx().intern_type(Type::Ptr);
+    let made = rw.create_before(
+        before,
+        OpSpec::new("ptr.from_memref").operand(slot).result(ptr),
+    );
+    rw.results(made)[0]
+}
+
+/// A copy of `bytes` bytes from one address to another, made before `before`: a call of `@memcpy`, which the program declares as it does `@malloc`.
+fn copy_bytes(rw: &mut Rewriter<'_, '_>, before: OpId, to: ValueId, from: ValueId, bytes: u64) {
+    let index = rw.ctx().intern_type(Type::Index);
+    let id = rw.module().intern_int(i128::from(bytes));
+    let inner = rw
+        .ctx()
+        .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    let typed = rw.ctx().intern_attr(AttrValue::Typed {
+        value: inner,
+        ty: index,
+        span: TokenSpanIndex::INVALID,
+    });
+    let count = rw.constant(before, typed, index);
+    let name = rw.module().intern_ident("memcpy");
+    let callee = rw.ctx().intern_attr(AttrValue::SymbolRef(
+        smallvec::smallvec![name],
+        TokenSpanIndex::INVALID,
+    ));
+    rw.create_before(
+        before,
+        OpSpec::new("func.call")
+            .operands(&[to, from, count])
+            .attr("callee", callee),
+    );
+}
+
 /// A slot for a value of type `ty`, at the top of the function holding `op`.
 fn new_slot(rw: &mut Rewriter<'_, '_>, op: OpId, ty: TypeId) -> ValueId {
     let anchor = entry_anchor(rw.module(), op).unwrap_or(op);
@@ -1029,15 +1065,15 @@ fn patterns(set: &mut PatternSet, little: bool) {
             }
             let [from] = operands[..] else { return None };
             let is_ptr = rw.m().name(op) == "ptr.load";
-            let source = if is_ptr {
-                let made =
-                    rw.create_before(op, OpSpec::new("ptr.to_memref").operand(from).result(ty));
-                rw.results(made)[0]
-            } else {
-                from
-            };
             let copy = new_slot(rw, op, ty);
-            rw.create_before(op, OpSpec::new("memref.copy").operands(&[source, copy]));
+            if is_ptr {
+                // the bytes behind the address go to the slot
+                let bytes = layout_of(rw.module(), rw.ctx(), ty)?.size;
+                let to = address_of(rw, op, copy);
+                copy_bytes(rw, op, to, from, bytes);
+            } else {
+                rw.create_before(op, OpSpec::new("memref.copy").operands(&[from, copy]));
+            }
             rw.replace(op, &[copy])
         });
     }
@@ -1064,14 +1100,14 @@ fn patterns(set: &mut PatternSet, little: bool) {
             }
             let [_, to] = operands[..] else { return None };
             let is_ptr = rw.m().name(op) == "ptr.store";
-            let dest = if is_ptr {
-                let made =
-                    rw.create_before(op, OpSpec::new("ptr.to_memref").operand(to).result(ty));
-                rw.results(made)[0]
+            if is_ptr {
+                // the slot's bytes go behind the address
+                let bytes = layout_of(rw.module(), rw.ctx(), ty)?.size;
+                let from = address_of(rw, op, u);
+                copy_bytes(rw, op, to, from, bytes);
             } else {
-                to
-            };
-            rw.create_before(op, OpSpec::new("memref.copy").operands(&[u, dest]));
+                rw.create_before(op, OpSpec::new("memref.copy").operands(&[u, to]));
+            }
             rw.erase(op)
         });
     }

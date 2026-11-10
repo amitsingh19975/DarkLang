@@ -39,6 +39,13 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
             size: word * (3 + 2 * dims.len() as u64),
             align: word,
         }),
+        Type::Array { elem, len } => {
+            let l = layout_of(module, ctx, elem)?;
+            Some(TypeLayout {
+                size: l.size.checked_mul(len)?,
+                align: l.align,
+            })
+        }
         Type::Unranked { memref: true, .. } => Some(TypeLayout {
             size: word * 2,
             align: word,

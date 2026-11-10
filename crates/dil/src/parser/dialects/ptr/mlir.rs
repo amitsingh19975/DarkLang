@@ -58,17 +58,40 @@ pub(super) fn convert(
             )
         }
         "ptr.from_memref" => {
-            // the address of the first element of the buffer: MLIR has an op for it (an `index`), cast to an integer as wide as an address
+            // the address of the first element: the aligned pointer of the buffer, moved on by the offset (what `memref.extract_strided_metadata` gives with
+            // `memref.extract_aligned_pointer_as_index`). The metadata is the buffer, then the offset, then a size and a stride for each dimension.
+            let source = module.value(module.op(op).operands[0].value).ty;
+            let Some(Type::Memref { elem, dims, .. }) = ctx.get_type(source.base()).cloned() else {
+                return Err("the operand is not a memref".into());
+            };
             let index = ctx.intern_type(Type::Index);
             let wide = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+            let buffer = ctx.intern_type(Type::Memref {
+                elem,
+                dims: Default::default(),
+                attrs: crate::parser::ir::ids::AttrId::INVALID,
+            });
+            let mut types = vec![buffer, index];
+            types.extend(std::iter::repeat_n(index, 2 * dims.len()));
+            let metadata = emit.op("memref.extract_strided_metadata", &operands[..1], &types, vec![]);
             let address = emit.op(
                 "memref.extract_aligned_pointer_as_index",
-                &operands[..1],
+                &metadata[..1],
                 &[index],
                 vec![],
             );
             let integer = emit.op("arith.index_cast", &address, &[wide], vec![]);
-            emit.op("llvm.inttoptr", &integer, &[ty.ok_or("no result")?], vec![])
+            let base = emit.op("llvm.inttoptr", &integer, &[ty.ok_or("no result")?], vec![]);
+            let offset = emit.op("arith.index_cast", &metadata[1..2], &[wide], vec![]);
+            emit.op(
+                "llvm.getelementptr",
+                &[base[0], offset[0]],
+                &[ty.ok_or("no result")?],
+                vec![
+                    ("elem_type", MlirAttr::Type(elem)),
+                    ("rawConstantIndices", MlirAttr::DenseI32(vec![i32::MIN])),
+                ],
+            )
         }
         "ptr.to_int" => emit.op(
             "llvm.ptrtoint",

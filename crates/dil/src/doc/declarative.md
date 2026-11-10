@@ -2,7 +2,7 @@
 
 An op can be described once, as data, instead of by a parser, a converter and a printer written
 by hand. `parser::declarative` interprets the description for all three, so they agree by
-construction. `arith`'s binary ops and `negf`, and all of `ptr` but `ptr.to_memref`, are
+construction. `arith`'s binary ops and `negf`, and all of `ptr`, are
 described this way (`dialects/*/specs.rs`); `testing/declarative.rs` has a small dialect that uses
 every feature.
 
@@ -48,6 +48,5 @@ attribute the spec names and hidden from `attr-dict`.
 
 The dialect implements `Declarative::spec(name)` and calls `parse`, `convert` and `dump` from its
 `parse_op`, `convert_op` and `dump` for the names it has a spec for. Anything the format cannot say
-(`arith.constant`, comparisons with a predicate, `scf`'s regions, `ptr.to_memref` whose operand count
-follows its result type) stays hand written beside it; `dump_item` prints from a spec lookup in a dialect's `dump`.
+(`arith.constant`, comparisons with a predicate, `scf`'s regions) stays hand written beside it; `dump_item` prints from a spec lookup in a dialect's `dump`.
 `dump` returns `None` for an op that does not have the described shape, which prints generically.

@@ -963,6 +963,11 @@ impl<'a> Writer<'a> {
                 self.output.write_char('>')
             }
             Type::Complex(inner) => self.write_unary_type(ctx, module, "complex", *inner),
+            Type::Array { elem, len } => {
+                write!(self.output, "array<{len}x")?;
+                self.write_type(ctx, module, *elem)?;
+                self.output.write_char('>')
+            }
             Type::Unranked { memref, elem } => {
                 self.output
                     .write_str(if *memref { "memref<*x" } else { "tensor<*x" })?;

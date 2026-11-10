@@ -237,6 +237,7 @@ impl Pass for VerifyLoweredPass {
                             | "llvm.intr.assume"
                     )
                     || name.starts_with("struct.")
+                    || name.starts_with("array.")
                     || name.starts_with("layout.")
                     // the parallel loops the VM interprets
                     || PARALLEL.contains(&name)
@@ -1045,7 +1046,7 @@ mod tests {
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         // a `?` after the first dimension makes the first stride a field to read
-        assert!(text.contains("stride0"), "{text}");
+        assert!(text.contains("struct.extract %m, strides"), "{text}");
     }
 
     #[test]
@@ -1102,24 +1103,22 @@ mod tests {
         assert!(!text.contains("memref"), "{text}");
         assert!(
             text.contains(
-                "%m: struct<alloc: ptr, aligned: ptr, offset: index, size0: index, stride0: index>"
+                "%m: struct<alloc: ptr, aligned: ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>>"
             ),
             "{text}"
         );
     }
 
     #[test]
-    fn the_bridge_ops_to_a_pointer_and_back_lower() {
+    fn the_address_of_a_buffer_lowers() {
         let src = format!(
-            "{RUNTIME}func.func @f(%m: memref<4xi32>, %n: index) -> memref<?xi32> {{\n \
-            %a = ptr.from_memref %m : memref<4xi32> to ptr\n %v = ptr.to_memref %a, %n : ptr to memref<?xi32>\n func.return %v : memref<?xi32>\n}}"
+            "{RUNTIME}func.func @f(%m: memref<4xi32>) -> ptr {{\n \
+            %a = ptr.from_memref %m : memref<4xi32> to ptr\n func.return %a : ptr\n}}"
         );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(
-            !text.contains("memref")
-                && !text.contains("ptr.from_memref")
-                && !text.contains("ptr.to_memref"),
+            !text.contains("memref") && !text.contains("ptr.from_memref"),
             "{text}"
         );
     }
@@ -1334,7 +1333,7 @@ mod tests {
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(
-            text.contains("stride0") && text.contains("struct.extract %m, offset"),
+            text.contains("array.extract") && text.contains("struct.extract %m, offset"),
             "{text}"
         );
         assert!(!text.contains("memref"), "{text}");

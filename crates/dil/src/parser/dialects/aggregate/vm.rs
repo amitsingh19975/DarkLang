@@ -10,7 +10,19 @@ use crate::{
 /// Where the field named by the op's `field` attribute is, among the fields of the struct type of operand `at`.
 fn position(frame: &VmFrame<'_>, op: OpId, at: usize) -> Result<usize, String> {
     let ty = frame.operand_type(op, at)?;
-    let Some(Type::Aggregate { fields, .. }) = frame.ctx.get_type(ty.base()).cloned() else {
+    // an array: its elements are the fields, named by position
+    if let Some(Type::Array { .. }) = frame.ctx.get_type(ty.base()) {
+        return match frame.attr(op, "field") {
+            Some(AttrValue::Str(s, _)) => frame
+                .module
+                .get_string(*s)
+                .parse()
+                .map_err(|_| "an index that is not a number".to_owned()),
+            _ => Err("no index".into()),
+        };
+    }
+    let ty = frame.ctx.get_type(ty.base()).cloned();
+    let Some(Type::Aggregate { fields, .. }) = ty else {
         return Err("not a struct".into());
     };
     let wanted = match frame.attr(op, "field") {
@@ -25,11 +37,11 @@ fn position(frame: &VmFrame<'_>, op: OpId, at: usize) -> Result<usize, String> {
 
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
     match frame.op_name() {
-        "struct.make" => {
+        "struct.make" | "array.make" => {
             let fields = frame.operands(op)?;
             frame.set(op, 0, Value::Struct(Arc::new(fields)))?;
         }
-        "struct.extract" => {
+        "struct.extract" | "array.extract" => {
             let Value::Struct(fields) = frame.operand(op, 0)? else {
                 return Err("not a struct value".into());
             };
@@ -40,7 +52,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
                 fields.get(at).cloned().ok_or("a field out of range")?,
             )?;
         }
-        "struct.insert" => {
+        "struct.insert" | "array.insert" => {
             let value = frame.operand(op, 0)?;
             let Value::Struct(fields) = frame.operand(op, 1)? else {
                 return Err("not a struct value".into());

@@ -47,8 +47,8 @@ pub(super) fn dump(
     // the aggregate type is the first operand's, or the result's when the op builds one
     let agg_ty = |i: usize| module.value(op.operands[i].value).ty;
     Some(match name {
-        "struct.make" if one_result => (|| {
-            w.write_str("struct.make")?;
+        "struct.make" | "array.make" if one_result => (|| {
+            w.write_str(name)?;
             if n > 0 {
                 w.write_str(" ")?;
                 w.write_uses(module, &op.operands)?;
@@ -57,7 +57,7 @@ pub(super) fn dump(
             w.write_str(" : ")?;
             w.write_type(ctx, module, result_ty())
         })(),
-        "struct.extract" | "union.extract" if n == 1 && one_result => {
+        "struct.extract" | "union.extract" | "array.extract" if n == 1 && one_result => {
             let f = field(ctx, module, op)?;
             (|| {
                 write!(w, "{name} ")?;
@@ -69,10 +69,10 @@ pub(super) fn dump(
                 w.write_type(ctx, module, agg_ty(0))
             })()
         }
-        "struct.insert" if n == 2 && one_result => {
+        "struct.insert" | "array.insert" if n == 2 && one_result => {
             let f = field(ctx, module, op)?;
             (|| {
-                w.write_str("struct.insert ")?;
+                write!(w, "{name} ")?;
                 w.write_uses(module, &op.operands[0..1])?;
                 w.write_str(" into ")?;
                 w.write_uses(module, &op.operands[1..2])?;

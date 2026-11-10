@@ -43,18 +43,27 @@ pub enum Kind {
 
 impl Kind {
     pub fn of(ctx: &Context, ty: TypeId) -> Result<Kind, String> {
-        // the descriptor a lowered memref is: pointer, pointer, then words (offset, sizes, strides)
+        // the descriptor a lowered memref is (as MLIR has it): two pointers, the offset, and the sizes and the strides as an array each
+        // (a memref of rank 0 has neither array)
         if let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()) {
             let is = |t: TypeId, want: &Type| ctx.get_type(t.base()) == Some(want);
-            if fields.len() >= 3
-                && (fields.len() - 3) % 2 == 0
+            let head = fields.len() >= 3
                 && is(fields[0].ty, &Type::Ptr)
                 && is(fields[1].ty, &Type::Ptr)
-                && fields[2..].iter().all(|f| is(f.ty, &Type::Index))
-            {
-                return Ok(Kind::Memref {
-                    rank: (fields.len() - 3) / 2,
-                });
+                && is(fields[2].ty, &Type::Index);
+            if head && fields.len() == 3 {
+                return Ok(Kind::Memref { rank: 0 });
+            }
+            if head && fields.len() == 5 {
+                let array = |t: TypeId| match ctx.get_type(t.base()) {
+                    Some(Type::Array { elem, len }) if is(*elem, &Type::Index) => Some(*len),
+                    _ => None,
+                };
+                if let (Some(n), Some(m)) = (array(fields[3].ty), array(fields[4].ty)) {
+                    if n == m && n > 0 {
+                        return Ok(Kind::Memref { rank: n as usize });
+                    }
+                }
             }
         }
         if let Some(Type::Vector { elem, dims }) = ctx.get_type(ty.base()) {

@@ -144,6 +144,15 @@ pub unsafe fn load(
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(make_vector(ctx, ty, items));
     }
+    if let Some(Type::Array { elem, len }) = ctx.get_type(ty.base()).cloned() {
+        let step = size_of(module, ctx, elem)?;
+        // SAFETY: as above
+        return Ok(Value::Struct(Arc::new(
+            (0..len as usize)
+                .map(|i| unsafe { load(module, ctx, address + i * step, elem) })
+                .collect::<Result<_, _>>()?,
+        )));
+    }
     if let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()).cloned() {
         let offsets = field_offsets(module, ctx, ty).ok_or("an aggregate with no layout")?;
         // SAFETY: as above
@@ -195,6 +204,17 @@ pub unsafe fn store(
         let step = size_of(module, ctx, elem)?;
         for (i, item) in items.iter().take(n).enumerate() {
             // SAFETY: the caller's contract covers every lane
+            unsafe { store(module, ctx, address + i * step, elem, item)? };
+        }
+        return Ok(());
+    }
+    if let Some(Type::Array { elem, .. }) = ctx.get_type(ty.base()).cloned() {
+        let Value::Struct(items) = value else {
+            return Err("an array type holds an array value".into());
+        };
+        let step = size_of(module, ctx, elem)?;
+        for (i, item) in items.iter().enumerate() {
+            // SAFETY: as above
             unsafe { store(module, ctx, address + i * step, elem, item)? };
         }
         return Ok(());

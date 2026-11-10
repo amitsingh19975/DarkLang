@@ -1290,8 +1290,8 @@ mod memref_entries {
             buffer.clone(),
             buffer.clone(),
             Value::Int(0),
-            Value::Int(4),
-            Value::Int(1),
+            Value::Struct(Arc::new(vec![Value::Int(4)])),
+            Value::Struct(Arc::new(vec![Value::Int(1)])),
         ]))
     }
 
@@ -1757,8 +1757,8 @@ mod every_vector_op {
             buffer.clone(),
             buffer.clone(),
             Value::Int(0),
-            Value::Int(n),
-            Value::Int(1),
+            Value::Struct(Arc::new(vec![Value::Int(n)])),
+            Value::Struct(Arc::new(vec![Value::Int(1)])),
         ]))
     }
 

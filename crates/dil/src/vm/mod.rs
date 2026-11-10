@@ -830,12 +830,11 @@ impl Vm {
             (Some(OwnedKind::Ptr), Value::Int(address)) if *address != 0 => {
                 heap::Owned::Block(self.adopt(*address as u64 as usize).map_err(bare)?)
             }
-            // a memref is the descriptor `alloc, aligned, offset, sizes..., strides...`: the buffer it owns is the `alloc` pointer's block
+            // a memref is the descriptor `alloc, aligned, offset, sizes, strides` (the last two are arrays): the buffer it owns is the `alloc` pointer's block
             (Some(OwnedKind::Memref { elem_bytes, rank }), Value::Struct(fields))
-                if fields.len() == 3 + 2 * rank =>
+                if boxed::descriptor_words(fields).is_ok_and(|w| w.len() == 3 + 2 * rank) =>
             {
-                let words: Result<Vec<i64>, String> = fields.iter().map(|f| f.int()).collect();
-                let words = words.map_err(bare)?;
+                let words = boxed::descriptor_words(fields).map_err(bare)?;
                 let (alloc, aligned) = (words[0] as u64 as usize, words[1] as u64 as usize);
                 if alloc == 0 {
                     heap::Owned::None
@@ -3221,6 +3220,20 @@ mod tests {
         assert!(
             text.contains("this index is 7") && text.contains("board[row + 1] = piece"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn an_array_is_made_read_and_changed_by_position() {
+        let vm = Vm::new();
+        let source = "func.func @f(%a: i32, %b: i32, %c: i32) -> i32 {\n \
+            %r = array.make %a, %b : array<2xi32>\n %s = array.insert %c into %r, 1 : array<2xi32>\n \
+            %x = array.extract %s, 1 : array<2xi32>\n %y = array.extract %s, 0 : array<2xi32>\n \
+            %z = arith.addi %x, %y : i32\n func.return %z : i32\n}";
+        vm.add_source(source).unwrap();
+        assert_eq!(
+            vm.call("f", &[Value::Int(1), Value::Int(2), Value::Int(30)]),
+            Ok(Value::Int(31))
         );
     }
 

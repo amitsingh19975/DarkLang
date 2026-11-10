@@ -44,11 +44,16 @@ pub(crate) fn position(
     ty: TypeId,
     name: dark_lang_common::value_store::StringLiteralId,
 ) -> Option<usize> {
+    let found = ctx.get_type(ty.base()).cloned();
+    // an array's elements are named by position, and are in order
+    if let Some(Type::Array { .. }) = found {
+        return module.get_string(name).parse().ok();
+    }
     let Some(Type::Aggregate {
         kind: AggKind::Struct,
         fields,
         repr,
-    }) = ctx.get_type(ty.base()).cloned()
+    }) = found
     else {
         return None;
     };
@@ -88,6 +93,19 @@ pub(super) fn convert(
 ) -> Result<bool, String> {
     let operands = operands_of(module, op);
     match module.get_string(module.op(op).name) {
+        "array.make" => {
+            let ty = result_type(module, op, 0).ok_or("no result")?;
+            let mut acc = emit.op("llvm.mlir.undef", &[], &[ty], vec![])[0];
+            for (at, &part) in operands.iter().enumerate() {
+                acc = emit.op(
+                    "llvm.insertvalue",
+                    &[acc, part],
+                    &[ty],
+                    vec![("position", position_attr(at))],
+                )[0];
+            }
+            emit.replace_with(&[acc]);
+        }
         "struct.make" => {
             let ty = result_type(module, op, 0).ok_or("no result")?;
             let Some(Type::Aggregate {
@@ -114,7 +132,7 @@ pub(super) fn convert(
             }
             emit.replace_with(&[acc]);
         }
-        "struct.extract" => {
+        "struct.extract" | "array.extract" => {
             let [s] = operands[..] else { return Ok(false) };
             let MlirValue::Ir(value) = s else {
                 return Ok(false);
@@ -134,7 +152,7 @@ pub(super) fn convert(
             );
             emit.replace_with(&result);
         }
-        "struct.insert" => {
+        "struct.insert" | "array.insert" => {
             let [v, s] = operands[..] else {
                 return Ok(false);
             };
@@ -195,13 +213,21 @@ pub(super) fn convert(
     Ok(true)
 }
 
-/// A struct is `!llvm.struct<(…)>`, its fields in layout order.
+/// A struct is `!llvm.struct<(…)>`, its fields in layout order; an array `!llvm.array<N x T>`.
 pub(super) fn convert_type(
     ctx: &Context,
     module: &Module,
     ty: TypeId,
     convert: &dyn Fn(TypeId) -> TypeId,
 ) -> Option<TypeId> {
+    if let Some(Type::Array { elem, len }) = ctx.get_type(ty.base()).cloned() {
+        return Some(ctx.extension::<LlvmTypes>().array_of(
+            ctx,
+            module,
+            convert(elem),
+            u32::try_from(len).ok()?,
+        ));
+    }
     let Some(Type::Aggregate {
         kind: AggKind::Struct,
         fields,

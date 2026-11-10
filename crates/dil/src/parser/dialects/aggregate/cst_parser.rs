@@ -29,13 +29,13 @@ impl IrCstParser for AggregateDialect {
         }
         match name {
             // struct.make %a, %b : struct<…>
-            "struct.make" => {
+            "struct.make" | "array.make" => {
                 p.operands();
                 p.opt_attr_dict();
                 p.colon_type();
             }
             // struct.extract %p, x : struct<…>      union.extract %u, f : union<…>
-            "struct.extract" | "union.extract" => {
+            "struct.extract" | "union.extract" | "array.extract" => {
                 p.value_use();
                 p.expect(Comma);
                 field(p);
@@ -43,7 +43,7 @@ impl IrCstParser for AggregateDialect {
                 p.colon_type();
             }
             // struct.insert %v into %p, x : struct<…>
-            "struct.insert" => {
+            "struct.insert" | "array.insert" => {
                 p.value_use();
                 p.expect_kw("into");
                 p.value_use();
