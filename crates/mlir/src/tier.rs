@@ -286,13 +286,46 @@ struct Native {
     registered: Vec<usize>,
     /// The bets in force: the function, and the counters of how its calls fit (see [`build::Speculation::counters`]).
     bets: Vec<Bet>,
+    /// The bet on each function that has one (the private copies of it made for inlining carry it too).
+    speculated: HashMap<String, build::Speculation>,
 }
 
 struct Bet {
     id: FuncId,
     name: String,
-    counters: usize,
+    speculation: build::Speculation,
+    /// How many times the bet was made again after it did not hold.
+    rebets: u32,
 }
+
+impl Bet {
+    /// How many calls fit the bet and how many did not.
+    fn counts(&self) -> (u64, u64) {
+        // SAFETY: the counters are memory the runtime owns for as long as it lives; a torn read only makes a count a little off
+        unsafe {
+            let p = self.speculation.counters as *const u64;
+            (p.read_volatile(), p.add(1).read_volatile())
+        }
+    }
+
+    /// The values of the last call that did not fit, in the order of the checks (the parameters, then the sizes).
+    fn missed(&self) -> Vec<i64> {
+        let n = self.speculation.args.len() + self.speculation.dims.len();
+        (0..n)
+            .map(|i| {
+                // SAFETY: as above
+                unsafe {
+                    ((self.speculation.counters + crate::speculate::RECORDS) as *const i64)
+                        .add(i)
+                        .read_volatile()
+                }
+            })
+            .collect()
+    }
+}
+
+/// The most times a bet is made again.
+const MAX_REBETS: u32 = 2;
 
 /// A bet is given up when it is wrong for this share of the calls (a fifth), and at least this many calls were wrong.
 const MISS_LIMIT: u64 = 256;
@@ -429,28 +462,91 @@ impl Native {
         Ok((self.orc.lookup(&format!("{name}$boxed"))?, sig, inputs))
     }
 
-    /// Gives up the bets that are wrong for too many calls: the entry of the function goes to the code as written (the guard stays where native code calls
-    /// it by name, and is only a check then).
+    /// Looks at how the bets are doing. One that is wrong for too many calls is made again on the values of the last call that missed (a function whose
+    /// arguments changed for good is bet on again, as the JVM compiles again with the profile it has by then), up to [`MAX_REBETS`] times; after that the entry
+    /// of the function goes to the code as written (the guard stays where native code calls it by name, and is only a check then).
     fn review(&mut self, runtime: &Runtime, shared: &Shared) {
         let mut kept = Vec::new();
         for bet in std::mem::take(&mut self.bets) {
-            // SAFETY: the counters are 16 bytes the runtime owns for as long as it lives; a torn read only makes the count a little off
-            let (hits, misses) = unsafe {
-                let p = bet.counters as *const u64;
-                (p.read_volatile(), p.add(1).read_volatile())
-            };
-            if misses >= MISS_LIMIT && misses * 5 > hits + misses {
-                if let Ok(address) = self.orc.lookup(&format!("{}$gen$boxed", bet.name)) {
-                    let seen = runtime.entry(bet.id);
-                    if runtime.patch_entry(bet.id, seen, address) {
-                        shared.withdrawn.lock().expect("not poisoned").insert(bet.id);
-                        continue;
-                    }
+            let (hits, misses) = bet.counts();
+            if !(misses >= MISS_LIMIT && misses * 5 > hits + misses) {
+                kept.push(bet);
+                continue;
+            }
+            if bet.rebets < MAX_REBETS {
+                if let Some(again) = self.rebet(runtime, shared, &bet) {
+                    kept.push(again);
+                    continue;
+                }
+            }
+            if let Ok(address) = self.orc.lookup(&format!("{}$gen$boxed", bet.name)) {
+                let seen = runtime.entry(bet.id);
+                if runtime.patch_entry(bet.id, seen, address) {
+                    shared.withdrawn.lock().expect("not poisoned").insert(bet.id);
+                    continue;
                 }
             }
             kept.push(bet);
         }
         self.bets = kept;
+    }
+
+    /// The bet made again on what the last call that missed had; `None` when that is what the bet was on (nothing new to bet) or it cannot be built.
+    fn rebet(&mut self, runtime: &Runtime, shared: &Shared, bet: &Bet) -> Option<Bet> {
+        let missed = bet.missed();
+        let old = &bet.speculation;
+        let (scalars, sizes) = missed.split_at(old.args.len());
+        let args: Vec<(usize, i64)> = old.args.iter().zip(scalars).map(|(&(at, _), &v)| (at, v)).collect();
+        let dims: Vec<(usize, usize, i64)> = old
+            .dims
+            .iter()
+            .zip(sizes)
+            .map(|(&(at, k, _), &v)| (at, k, v))
+            .collect();
+        if args == old.args && dims == old.dims {
+            return None;
+        }
+        let n = bet.rebets + 1;
+        let data = runtime
+            .add_zeroed(
+                &format!("{}$bets{n}", bet.name),
+                crate::speculate::RECORDS + 8 * (args.len() + dims.len()),
+                8,
+            )
+            .ok()?;
+        let new = build::Speculation {
+            function: bet.name.clone(),
+            args,
+            dims,
+            counters: runtime.data_address(data)?,
+        };
+        let (generic, specialized, guard) = (
+            format!("{}$gen", bet.name),
+            format!("{}$spec{n}", bet.name),
+            format!("{}$g{n}", bet.name),
+        );
+        let mut module =
+            build::build_rebet(&self.context, &self.compiled, &new, &generic, &specialized, &guard).ok()?;
+        jit::lower(&self.context, &mut module).ok()?;
+        self.orc.publish(runtime).ok()?;
+        self.orc.add_module(&module, self.level).ok()?;
+        let address = self.orc.lookup(&format!("{guard}$boxed")).ok()?;
+        let seen = runtime.entry(bet.id);
+        if !runtime.patch_entry(bet.id, seen, address) {
+            return None;
+        }
+        shared
+            .speculations
+            .lock()
+            .expect("not poisoned")
+            .insert(bet.id, new.clone());
+        self.speculated.insert(bet.name.clone(), new.clone());
+        Some(Bet {
+            id: bet.id,
+            name: bet.name.clone(),
+            speculation: new,
+            rebets: n,
+        })
     }
 
     /// [`Self::compile`], with a bet on the arguments the VM saw when they were always the same (see [`build::Speculation`]).
@@ -474,7 +570,8 @@ impl Native {
         };
         let speculation = speculation.map(|mut s| {
             // (the counters are the runtime's memory: they stay valid as long as the native code does)
-            if let Ok(data) = runtime.add_zeroed(&format!("{name}$bets"), 16, 8) {
+            let size = crate::speculate::RECORDS + 8 * (s.args.len() + s.dims.len());
+            if let Ok(data) = runtime.add_zeroed(&format!("{name}$bets"), size, 8) {
                 s.counters = runtime.data_address(data).unwrap_or(0);
             }
             s
@@ -484,9 +581,11 @@ impl Native {
                 self.bets.push(Bet {
                     id,
                     name: name.to_owned(),
-                    counters: s.counters,
+                    speculation: s.clone(),
+                    rebets: 0,
                 });
             }
+            self.speculated.insert(name.to_owned(), s.clone());
             shared
                 .speculations
                 .lock()
@@ -572,13 +671,30 @@ impl Native {
                 build::set_source_name(file);
             }
             // the functions compiled earlier that are worth inlining here get a private copy in this module
-            let inlines = if inlining {
+            let inlines: Vec<build::Inline> = if inlining {
+                // (what the VM counted, and what native code did through a guard)
+                let bets = &self.bets;
                 crate::inline::choose(&self.compiled, &closure, &self.done, &|name| {
-                    match runtime.lookup(name) {
+                    let native = bets.iter().find(|b| b.name == name).map_or(0, |b| {
+                        let (hits, misses) = b.counts();
+                        u32::try_from(hits + misses).unwrap_or(u32::MAX)
+                    });
+                    let vm = match runtime.lookup(name) {
                         Some(dark_lang_common::runtime::Symbol::Func(id)) => runtime.calls(id),
                         _ => 0,
-                    }
+                    };
+                    vm.saturating_add(native)
                 })
+                .into_iter()
+                .map(|name| {
+                    // the copy carries the bet on the function, without counters
+                    let speculation = self.speculated.get(&name).cloned().map(|mut s| {
+                        s.counters = 0;
+                        s
+                    });
+                    build::Inline { name, speculation }
+                })
+                .collect()
             } else {
                 Vec::new()
             };
@@ -1045,6 +1161,7 @@ fn build_native(
         check,
         registered: Vec::new(),
         bets: Vec::new(),
+        speculated: HashMap::new(),
     })
 }
 

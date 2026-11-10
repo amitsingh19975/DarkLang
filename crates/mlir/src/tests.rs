@@ -4266,13 +4266,16 @@ fn a_bet_the_calls_keep_missing_is_given_up_and_one_that_holds_stays() {
     assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
     assert_eq!(tiering.speculation(bad).map(|s| s.args), Some(vec![(1, 8)]));
     assert_eq!(tiering.speculation(good).map(|s| s.args), Some(vec![(1, 8)]));
-    // then the calls change
-    for i in 0..2000 {
-        assert_eq!(vm.call("bad", &[Value::Int(i), Value::Int(3)]), Ok(Value::Int(i * 3)));
-        assert_eq!(vm.call("good", &[Value::Int(i), Value::Int(8)]), Ok(Value::Int(i * 8)));
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    // then the calls change, and keep changing (a bet is made again on what the last miss had, so the values here never settle)
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut round = 0i64;
     while !tiering.withdrawn(bad) && std::time::Instant::now() < deadline {
+        for i in 0..500 {
+            let k = 20 + (round * 500 + i) % 97;
+            assert_eq!(vm.call("bad", &[Value::Int(i), Value::Int(k)]), Ok(Value::Int(i * k)));
+            assert_eq!(vm.call("good", &[Value::Int(i), Value::Int(8)]), Ok(Value::Int(i * 8)));
+        }
+        round += 1;
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     assert!(tiering.withdrawn(bad), "the bet that missed is given up");
@@ -4320,7 +4323,7 @@ fn a_call_to_a_function_compiled_earlier_goes_to_a_private_copy_in_the_module() 
     let compiled = crate::frontend::compile(INLINING).unwrap();
     let context = crate::jit::context();
     let only: std::collections::HashSet<String> = ["hot".to_owned()].into();
-    let module = build_with_inlines(&context, &compiled, None, &only, false, None, &["medium".to_owned()]).unwrap();
+    let module = build_with_inlines(&context, &compiled, None, &only, false, None, &[crate::build::Inline { name: "medium".to_owned(), speculation: None }]).unwrap();
     let text = module.as_operation().to_string();
     assert!(text.contains("func.func private @medium$inl"), "{text}");
     assert!(text.contains("call @medium$inl"), "{text}");
@@ -4387,4 +4390,102 @@ fn inlining_benchmark() {
     let (with, b) = inlining_run(true, 200_000_000);
     assert_eq!(a, b);
     eprintln!("leaf x 200M from a loop: a call each {without:?}, inlined {with:?}");
+}
+
+
+/// A bet that stops holding is made again on what the calls have by then: the function is built for the new values, and the entry goes to it.
+#[test]
+fn a_bet_the_calls_outgrew_is_made_again_and_given_up_after_that_has_missed_too() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @scale(%x: i64, %k: i64) -> i64 {\n %a = arith.muli %x, %k : i64\n func.return %a : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime,
+            source,
+            Policy {
+                threshold: 20,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    let (calls, profile) = (tiering.clone(), tiering.clone());
+    vm.set_call_hook(move |id| calls.called(id));
+    vm.set_arg_hook(move |id, args| profile.profile(id, args));
+    let id = vm.function_id("scale").unwrap();
+    for i in 0..40 {
+        vm.call("scale", &[Value::Int(i), Value::Int(8)]).unwrap();
+    }
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+    assert_eq!(tiering.speculation(id).map(|s| s.args), Some(vec![(1, 8)]));
+    // the calls move to k = 3, and stay there: the bet is made again on 3
+    let wait = |want: Option<Vec<(usize, i64)>>| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while tiering.speculation(id).map(|s| s.args) != want && std::time::Instant::now() < deadline {
+            for i in 0..300 {
+                // (the calls go on while the worker looks)
+                let k = want.as_ref().and_then(|w| w.first()).map_or(11, |w| w.1);
+                assert_eq!(vm.call("scale", &[Value::Int(i), Value::Int(k)]), Ok(Value::Int(i * k)));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        tiering.speculation(id).map(|s| s.args) == want
+    };
+    // (misses of k = 3 are what the old guard records; the new bet is on what it last saw)
+    for i in 0..2000 {
+        assert_eq!(vm.call("scale", &[Value::Int(i), Value::Int(3)]), Ok(Value::Int(i * 3)));
+    }
+    assert!(wait(Some(vec![(1, 3)])), "the bet moved to k = 3: {:?}", tiering.speculation(id));
+    // and again, to 5
+    for i in 0..2000 {
+        assert_eq!(vm.call("scale", &[Value::Int(i), Value::Int(5)]), Ok(Value::Int(i * 5)));
+    }
+    assert!(wait(Some(vec![(1, 5)])), "and to k = 5: {:?}", tiering.speculation(id));
+    // a third time is more than it makes: the function is given up to the code as written
+    for i in 0..2000 {
+        assert_eq!(vm.call("scale", &[Value::Int(i), Value::Int(9)]), Ok(Value::Int(i * 9)));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !tiering.withdrawn(id) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(tiering.withdrawn(id));
+    for k in [3, 5, 8, 9, -2] {
+        assert_eq!(vm.call("scale", &[Value::Int(7), Value::Int(k)]), Ok(Value::Int(7 * k)));
+    }
+}
+
+/// A function with a bet is copied into a caller with its bet: the check and both ways, all private.
+#[test]
+fn the_private_copy_of_a_function_carries_the_bet_on_it() {
+    use crate::build::{Inline, Speculation, build_with_inlines};
+    let compiled = crate::frontend::compile(INLINING).unwrap();
+    let context = crate::jit::context();
+    let only: std::collections::HashSet<String> = ["hot".to_owned()].into();
+    let inline = Inline {
+        name: "medium".to_owned(),
+        speculation: Some(Speculation {
+            function: "medium".into(),
+            args: vec![(0, 5)],
+            dims: vec![],
+            counters: 0,
+        }),
+    };
+    let module = build_with_inlines(&context, &compiled, None, &only, false, None, &[inline]).unwrap();
+    let text = module.as_operation().to_string();
+    for want in [
+        "func.func private @medium$inl(",
+        "func.func private @medium$inl$spec(",
+        "func.func private @medium$inl$gen(",
+        "call @medium$inl$spec",
+        "call @medium$inl(",
+    ] {
+        assert!(text.contains(want), "`{want}` is not in:\n{text}");
+    }
 }

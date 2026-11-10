@@ -15,7 +15,7 @@ use melior::{
     dialect::llvm::r#type as llvm_type,
     ir::{
         Attribute, Block, BlockLike, BlockRef, Identifier, Location, Region, RegionLike, Type,
-        Value,
+        TypeLike, Value,
         attribute::{DenseI32ArrayAttribute, FlatSymbolRefAttribute, IntegerAttribute},
         operation::OperationBuilder,
         r#type::{FunctionType, IntegerType},
@@ -35,8 +35,11 @@ pub(crate) fn add_guard<'c>(
     checks: &[(usize, i64)],
     dims: &[(usize, usize, i64)],
     counters: usize,
+    private: bool,
 ) -> Result<(), String> {
     let location = Location::new(ctx, &crate::build::source_name(), line.max(1), 1);
+    // what the checks looked at, as 64 bit integers: the values a call that did not fit had, which the next bet is made from
+    let mut seen: Vec<Value<'c, '_>> = Vec::new();
     let typed: Vec<(Type<'c>, Location<'c>)> = inputs.iter().map(|t| (*t, location)).collect();
     let region = Region::new();
     let entry = region.append_block(Block::new(&typed));
@@ -60,6 +63,7 @@ pub(crate) fn add_guard<'c>(
             vec![("value", IntegerAttribute::new(ty, value).into())],
         )?
         .ok_or("no constant")?;
+        seen.push(as_i64(ctx, location, &entry, args[at], ty)?);
         let same = op(
             ctx,
             location,
@@ -94,6 +98,7 @@ pub(crate) fn add_guard<'c>(
             vec![],
         )?
         .ok_or("no size")?;
+        seen.push(as_i64(ctx, location, &entry, size, index)?);
         let wanted = constant(ctx, location, &entry, index, value)?;
         let same = op(
             ctx,
@@ -132,6 +137,12 @@ pub(crate) fn add_guard<'c>(
     {
         if counters != 0 {
             bump(ctx, location, block, counters + 8 * slot)?;
+            // (a call that missed leaves what it had: the last ones are what the next bet is on)
+            if slot == 1 {
+                for (i, value) in seen.iter().enumerate() {
+                    store(ctx, location, block, counters + RECORDS + 8 * i, *value)?;
+                }
+            }
         }
         let call = OperationBuilder::new("func.call", location)
             .add_attributes(&[(
@@ -153,14 +164,126 @@ pub(crate) fn add_guard<'c>(
         block.append_operation(ret);
     }
 
-    let function = crate::boxed::function(
+    module_body.append_operation(function_op(
         ctx,
         location,
         name,
         FunctionType::new(ctx, inputs, outputs),
         region,
+        private,
+    )?);
+    Ok(())
+}
+
+/// Where in the counters the values of the last call that missed are (after the two counts).
+pub(crate) const RECORDS: usize = 16;
+
+/// A function, private when it is a copy for inlining (or a declaration).
+fn function_op<'c>(
+    ctx: &'c Context,
+    location: Location<'c>,
+    name: &str,
+    function_type: FunctionType<'c>,
+    body: Region<'c>,
+    private: bool,
+) -> Result<melior::ir::Operation<'c>, String> {
+    use melior::ir::attribute::{StringAttribute, TypeAttribute};
+    let mut attrs = vec![
+        (
+            Identifier::new(ctx, "sym_name"),
+            StringAttribute::new(ctx, name).into(),
+        ),
+        (
+            Identifier::new(ctx, "function_type"),
+            TypeAttribute::new(function_type.into()).into(),
+        ),
+    ];
+    if private {
+        attrs.push((
+            Identifier::new(ctx, "sym_visibility"),
+            StringAttribute::new(ctx, "private").into(),
+        ));
+    }
+    OperationBuilder::new("func.func", location)
+        .add_attributes(&attrs)
+        .add_regions([body])
+        .build()
+        .map_err(|e| format!("{name}: {e}"))
+}
+
+/// Declares a function defined in a module added earlier.
+pub(crate) fn declare<'c>(
+    ctx: &'c Context,
+    module_body: &BlockRef<'c, '_>,
+    name: &str,
+    line: usize,
+    inputs: &[Type<'c>],
+    outputs: &[Type<'c>],
+) -> Result<(), String> {
+    let location = Location::new(ctx, &crate::build::source_name(), line.max(1), 1);
+    module_body.append_operation(function_op(
+        ctx,
+        location,
+        name,
+        FunctionType::new(ctx, inputs, outputs),
+        Region::new(),
+        true,
+    )?);
+    Ok(())
+}
+
+/// `value` as an `i64` (an `index` or a narrower integer is widened; a boolean is 0 or 1).
+fn as_i64<'c, 'b>(
+    ctx: &'c Context,
+    location: Location<'c>,
+    block: &BlockRef<'c, 'b>,
+    value: Value<'c, 'b>,
+    ty: Type<'c>,
+) -> Result<Value<'c, 'b>, String> {
+    let i64t: Type<'c> = IntegerType::new(ctx, 64).into();
+    if ty.is_index() {
+        return op(ctx, location, block, "arith.index_cast", &[value], &[i64t], vec![])?
+            .ok_or_else(|| "no cast".to_owned());
+    }
+    let bits = IntegerType::try_from(ty).map_err(|_| "an integer".to_owned())?.width();
+    match bits {
+        64 => Ok(value),
+        1 => op(ctx, location, block, "arith.extui", &[value], &[i64t], vec![])?
+            .ok_or_else(|| "no extension".to_owned()),
+        _ => op(ctx, location, block, "arith.extsi", &[value], &[i64t], vec![])?
+            .ok_or_else(|| "no extension".to_owned()),
+    }
+}
+
+/// Stores the 64 bit `value` at `address`.
+fn store<'c, 'b>(
+    ctx: &'c Context,
+    location: Location<'c>,
+    block: &BlockRef<'c, 'b>,
+    address: usize,
+    value: Value<'c, 'b>,
+) -> Result<(), String> {
+    let i64t: Type<'c> = IntegerType::new(ctx, 64).into();
+    let at = constant(ctx, location, block, i64t, address as i64)?;
+    let ptr = op(
+        ctx,
+        location,
+        block,
+        "llvm.inttoptr",
+        &[at],
+        &[llvm_type::pointer(ctx, 0)],
+        vec![],
+    )?
+    .ok_or("no pointer")?;
+    op(
+        ctx,
+        location,
+        block,
+        "llvm.store",
+        &[value, ptr],
+        &[],
+        vec![("alignment", IntegerAttribute::new(i64t, 8).into())],
     )?;
-    module_body.append_operation(function);
     Ok(())
 }
 

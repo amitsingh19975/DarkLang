@@ -143,6 +143,14 @@ pub fn build_speculative<'c>(
     )
 }
 
+/// A function to copy privately into a module so LLVM can inline it, and the bet on it, when there is one (the copy is then the check and the two ways, all
+/// private, and a call that passes the constants it was bet on goes straight to the specialized one).
+#[derive(Clone, Debug)]
+pub struct Inline {
+    pub name: String,
+    pub speculation: Option<Speculation>,
+}
+
 /// [`build_functions`], with a bet about one function and private copies of other functions in the module (`inlines`): every call to one of those goes to
 /// its copy, which LLVM can inline into the caller even though the function itself was compiled in a module of its own earlier. Which to copy is for the
 /// caller to say ([`crate::inline`]).
@@ -153,7 +161,7 @@ pub fn build_with_inlines<'c>(
     only: &std::collections::HashSet<String>,
     register_data: bool,
     speculation: Option<&Speculation>,
-    inlines: &[String],
+    inlines: &[Inline],
 ) -> Result<Module<'c>, String> {
     build_impl_inlining(
         context,
@@ -164,6 +172,101 @@ pub fn build_with_inlines<'c>(
         speculation,
         inlines,
     )
+}
+
+/// A new bet on a function whose first bet did not hold: a module with the function specialized again (`specialized`) and a new guard (`guard`, with its boxed
+/// entry) in front of it and of the function as written (`generic`, defined in a module added before).
+pub fn build_rebet<'c>(
+    context: &'c Context,
+    compiled: &Compiled,
+    speculation: &Speculation,
+    generic: &str,
+    specialized: &str,
+    guard: &str,
+) -> Result<Module<'c>, String> {
+    let location = Location::unknown(context);
+    let mut module = Module::new(location);
+    let target = &compiled.module.target;
+    if target.pointer_width() != 64 {
+        return Err("the MLIR path builds for 64 bit targets".into());
+    }
+    {
+        let mut operation = module.as_operation_mut();
+        operation.set_attribute(
+            "llvm.target_triple",
+            StringAttribute::new(context, &target.triple.llvm_string()).into(),
+        );
+    }
+    let body = module.body();
+    let mut main = Builder::new(context, &compiled.module, &compiled.ctx);
+    let op = compiled
+        .module
+        .block_ops(compiled.module.module_block())
+        .find(|&o| {
+            let d = compiled.module.op(o);
+            d.sym_name.is_valid()
+                && compiled.module.get_ident(d.sym_name) == speculation.function
+                && d.regions
+                    .iter()
+                    .any(|&r| !compiled.module.region(r).blocks.is_empty())
+        })
+        .ok_or_else(|| format!("no function {}", speculation.function))?;
+    if !leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
+        return Err("a function with ops that need a lowering first".into());
+    }
+    main.rename = Some(specialized.to_owned());
+    main.spec_args = Some(speculation.args.clone());
+    main.known = crate::speculate::known_sizes(&compiled.ctx, &compiled.module, op, &speculation.dims);
+    let placed = main.place(op, &body);
+    main.rename = None;
+    main.spec_args = None;
+    main.known.clear();
+    placed?;
+    main.reset();
+    let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
+        ir_attr(&compiled.ctx, &compiled.module, op, "function_type")
+    else {
+        return Err("no function type".into());
+    };
+    let Some(DilType::Func(types)) = compiled.ctx.get_type(function_type.base()).cloned() else {
+        return Err("not a function type".into());
+    };
+    let inputs = types.inputs.iter().map(|t| main.ty(*t)).collect::<Result<Vec<_>, _>>()?;
+    let outputs = types.outputs.iter().map(|t| main.ty(*t)).collect::<Result<Vec<_>, _>>()?;
+    crate::speculate::declare(context, &body, generic, main.line_of(op), &inputs, &outputs)?;
+    crate::speculate::add_guard(
+        context,
+        &body,
+        guard,
+        generic,
+        specialized,
+        main.line_of(op),
+        &inputs,
+        &outputs,
+        &speculation.args,
+        &speculation.dims,
+        speculation.counters,
+        false,
+    )?;
+    let sig = Signature::of(&compiled.ctx, function_type, false)?;
+    let params = sig
+        .params
+        .iter()
+        .zip(&types.inputs)
+        .map(|(k, t)| Ok((*k, main.ty(*t)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    let ret = match (sig.ret, types.outputs.first()) {
+        (dark_lang_dil::vm::ffi::Kind::Void, _) | (_, None) => None,
+        (k, Some(t)) => Some((k, main.ty(*t)?)),
+    };
+    crate::boxed::add_wrapper(context, &body, guard, main.line_of(op), &params, ret)?;
+    for helper in main.helpers.clone() {
+        crate::boxed::declare_helper(context, &body, &helper)?;
+    }
+    if !module.as_operation().verify() {
+        return Err("MLIR rejected the new bet (see its diagnostics)".into());
+    }
+    Ok(module)
 }
 
 fn build_impl<'c>(
@@ -194,7 +297,7 @@ fn build_impl_inlining<'c>(
     only: Option<&std::collections::HashSet<String>>,
     register_data: bool,
     speculation: Option<&Speculation>,
-    inlines: &[String],
+    inlines: &[Inline],
 ) -> Result<Module<'c>, String> {
     // a function the program defines, and whether this module defines it
     let is_function = |op: OpId| {
@@ -235,7 +338,7 @@ fn build_impl_inlining<'c>(
     let mut main = Builder::new(context, &compiled.module, &compiled.ctx);
     main.aliases = inlines
         .iter()
-        .map(|n| (n.clone(), format!("{n}$inl")))
+        .map(|n| (n.name.clone(), format!("{}$inl", n.name)))
         .collect();
     for op in compiled
         .module
@@ -249,14 +352,22 @@ fn build_impl_inlining<'c>(
             ""
         };
         // (the copy for inlining of a function is made here, once, and the function itself is declared or defined as usual)
-        if !own_name.is_empty() && inlines.iter().any(|n| n == own_name) && is_function(op) {
+        let copy = inlines.iter().find(|n| n.name == own_name);
+        if !own_name.is_empty() && copy.is_some() && is_function(op) {
             if leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
                 let alias = main.aliases.remove(own_name);
-                main.rename = Some(format!("{own_name}$inl"));
-                main.private_next = true;
-                let placed = main.place(op, &body);
-                main.rename = None;
-                main.private_next = false;
+                let base = format!("{own_name}$inl");
+                let placed = match copy.and_then(|c| c.speculation.as_ref()) {
+                    Some(s) => speculate_function(context, compiled, &mut main, &body, op, s, &base, true),
+                    None => {
+                        main.rename = Some(base);
+                        main.private_next = true;
+                        let placed = main.place(op, &body);
+                        main.rename = None;
+                        main.private_next = false;
+                        placed
+                    }
+                };
                 if let Some(alias) = alias {
                     main.aliases.insert(own_name.to_owned(), alias);
                 }
@@ -285,7 +396,7 @@ fn build_impl_inlining<'c>(
                     s.function == name && is_function(op) && !(s.args.is_empty() && s.dims.is_empty())
                 });
             if let Some(s) = speculate {
-                match speculate_function(context, compiled, &mut main, &body, op, s) {
+                match speculate_function(context, compiled, &mut main, &body, op, s, name, false) {
                     Ok(()) => {}
                     Err(e) => errors.push(e),
                 }
@@ -407,20 +518,26 @@ fn speculate_function<'c>(
     body: &BlockRef<'c, '_>,
     op: OpId,
     speculation: &Speculation,
+    base: &str,
+    private: bool,
 ) -> Result<(), String> {
     let name = &speculation.function;
-    let (generic, specialized) = (format!("{name}$gen"), format!("{name}$spec"));
+    let (generic, specialized) = (format!("{base}$gen"), format!("{base}$spec"));
     main.reset();
     main.rename = Some(generic.clone());
+    main.private_next = private;
     let placed = main.place(op, body);
     main.rename = None;
+    main.private_next = false;
     placed?;
     main.reset();
     main.rename = Some(specialized.clone());
+    main.private_next = private;
     main.spec_args = Some(speculation.args.clone());
     main.known = crate::speculate::known_sizes(&compiled.ctx, &compiled.module, op, &speculation.dims);
     let placed = main.place(op, body);
     main.rename = None;
+    main.private_next = false;
     main.spec_args = None;
     main.known.clear();
     placed?;
@@ -446,7 +563,7 @@ fn speculate_function<'c>(
     crate::speculate::add_guard(
         context,
         body,
-        name,
+        base,
         &generic,
         &specialized,
         main.line_of(op),
@@ -455,6 +572,7 @@ fn speculate_function<'c>(
         &speculation.args,
         &speculation.dims,
         speculation.counters,
+        private,
     )
 }
 
