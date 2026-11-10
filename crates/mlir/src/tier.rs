@@ -50,7 +50,7 @@ impl Queue {
     fn pop(&mut self, runtime: &Runtime) -> Option<Request> {
         let heat = |request: &Request, asked: u64| match request {
             Request::Func(id) => u64::from(runtime.calls(*id)).max(asked),
-            Request::Osr(_) => asked,
+            Request::Osr(_) | Request::Deopt(_) => asked,
         };
         let best = (0..self.items.len()).max_by(|&a, &b| {
             let (x, y) = (&self.items[a], &self.items[b]);
@@ -73,6 +73,16 @@ enum Request {
     Func(FuncId),
     /// Compile native code that continues a function from a loop header (see [`dark_lang_dil::vm::osr`]).
     Osr(OsrJob),
+    /// Compile a function without the blocks that never ran, which give the call back to the interpreter (see [`dark_lang_dil::vm::deopt`]).
+    Deopt(DeoptJob),
+}
+
+struct DeoptJob {
+    unit: OsrUnit,
+    function: String,
+    func: dark_lang_dil::parser::ir::ids::OpId,
+    /// The blocks left to the interpreter: the position in the function, and the entry of the VM that runs it on from there.
+    rare: Vec<(usize, dark_lang_dil::vm::deopt::Resume)>,
 }
 
 struct OsrJob {
@@ -249,6 +259,12 @@ struct Shared {
     speculations: Mutex<HashMap<FuncId, build::Speculation>>,
     /// The bets given up because the calls did not fit them.
     withdrawn: Mutex<HashSet<FuncId>>,
+    /// The functions built without their rare blocks, and which blocks (positions).
+    deopted: Mutex<HashMap<FuncId, Vec<usize>>>,
+    /// The functions built without their rare blocks that gave the calls back too often, and went back to the interpreter.
+    deopt_failed: Mutex<HashSet<FuncId>>,
+    /// Set to build every function with all its blocks (see [`Tiering::disable_deopt`]).
+    no_deopt: std::sync::atomic::AtomicBool,
     outcomes: Mutex<HashMap<FuncId, Outcome>>,
     /// The loops that were asked for: `(function, header block)` and how it went.
     osr: Mutex<HashMap<(String, usize), OsrState>>,
@@ -323,6 +339,9 @@ impl Bet {
             .collect()
     }
 }
+
+/// A function built without its rare blocks goes back to the interpreter after it gave this many calls back.
+const RESUME_LIMIT: u32 = 32;
 
 /// The most times a bet is made again.
 const MAX_REBETS: u32 = 2;
@@ -462,10 +481,79 @@ impl Native {
         Ok((self.orc.lookup(&format!("{name}$boxed"))?, sig, inputs))
     }
 
+    /// Builds a function from the VM's own code (blocks and branches) without the blocks that never ran: they call the VM's entry that runs the function on
+    /// from there. The cell of the function is patched to it.
+    fn compile_deopt(
+        &mut self,
+        runtime: &Runtime,
+        job: &DeoptJob,
+    ) -> Result<(FuncId, Vec<usize>), String> {
+        let Some(dark_lang_common::runtime::Symbol::Func(id)) = runtime.lookup(&job.function) else {
+            return Err("not a function of the program".into());
+        };
+        let module = job.unit.module();
+        let region = *module
+            .op(job.func)
+            .regions
+            .first()
+            .ok_or("a function with no body")?;
+        let blocks = module.region(region).blocks.to_vec();
+        let mut stubs = HashMap::new();
+        for (position, resume) in &job.rare {
+            let Some(&block) = blocks.get(*position) else { continue };
+            let symbol = format!("{}$resume{position}", job.function);
+            runtime.export(&symbol, resume.address);
+            stubs.insert(
+                block,
+                build::DeoptStub {
+                    symbol,
+                    inputs: resume.inputs.clone(),
+                    header_args: resume.header_args,
+                    params: resume.sig.params.clone(),
+                    ret: resume.sig.ret,
+                },
+            );
+        }
+        let name = format!("{}$d", job.function);
+        let (mut built, _) = build::build_deopt(
+            &self.context,
+            job.unit.ctx(),
+            module,
+            job.func,
+            &name,
+            &stubs,
+        )?;
+        jit::lower(&self.context, &mut built)?;
+        self.orc.publish(runtime)?;
+        self.orc.add_module(&built, self.level)?;
+        let address = self.orc.lookup(&format!("{name}$boxed"))?;
+        let seen = runtime.entry(id);
+        if !runtime.patch_entry(id, seen, address) {
+            return Err("the entry changed while compiling".into());
+        }
+        Ok((id, job.rare.iter().map(|(p, _)| *p).collect()))
+    }
+
     /// Looks at how the bets are doing. One that is wrong for too many calls is made again on the values of the last call that missed (a function whose
     /// arguments changed for good is bet on again, as the JVM compiles again with the profile it has by then), up to [`MAX_REBETS`] times; after that the entry
     /// of the function goes to the code as written (the guard stays where native code calls it by name, and is only a check then).
     fn review(&mut self, runtime: &Runtime, shared: &Shared) {
+        // a function built without its rare blocks that gave a call back too often: they were not rare. It goes back to the interpreter, and is built whole
+        // when it is hot again.
+        let given_back: Vec<FuncId> = shared
+            .deopted
+            .lock()
+            .expect("not poisoned")
+            .keys()
+            .copied()
+            .filter(|id| runtime.resumes(*id) >= RESUME_LIMIT)
+            .collect();
+        for id in given_back {
+            if runtime.revert(id) {
+                shared.deopted.lock().expect("not poisoned").remove(&id);
+                shared.deopt_failed.lock().expect("not poisoned").insert(id);
+            }
+        }
         let mut kept = Vec::new();
         for bet in std::mem::take(&mut self.bets) {
             let (hits, misses) = bet.counts();
@@ -891,6 +979,29 @@ impl Tiering {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// The hook to give the VM (`Vm::set_deopt_hook`): a function whose first calls never entered some blocks is built without them, and the call goes back
+    /// to the interpreter if one is entered after all.
+    pub fn deopt_hook(self: &Arc<Self>) -> Arc<dyn dark_lang_dil::vm::deopt::DeoptHook> {
+        Arc::new(TieringDeopt(self.clone()))
+    }
+
+    /// The blocks (positions in the function) a function was built without, if it was.
+    pub fn deopted(&self, id: FuncId) -> Option<Vec<usize>> {
+        self.shared.deopted.lock().expect("not poisoned").get(&id).cloned()
+    }
+
+    /// Whether a function was built without its rare blocks and had to go back to the interpreter because they were not rare.
+    pub fn deopt_failed(&self, id: FuncId) -> bool {
+        self.shared.deopt_failed.lock().expect("not poisoned").contains(&id)
+    }
+
+    /// Stops the JIT from building functions without their rare blocks. For comparing.
+    pub fn disable_deopt(&self) {
+        self.shared
+            .no_deopt
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Stops the JIT from making private copies of functions compiled earlier to inline them into the ones it compiles from now on. For comparing.
     pub fn disable_inlining(&self) {
         self.shared
@@ -968,6 +1079,44 @@ impl Tiering {
                 .0;
         }
         true
+    }
+}
+
+struct TieringDeopt(Arc<Tiering>);
+
+impl dark_lang_dil::vm::deopt::DeoptHook for TieringDeopt {
+    fn rare_blocks(&self, site: &dark_lang_dil::vm::deopt::DeoptSite<'_>) {
+        let t = &self.0;
+        if t.shared.no_deopt.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        // a function of the program, not yet native
+        let Some(id) = t.id(site.function) else { return };
+        if t.runtime.tier(id) == Tier::Native {
+            return;
+        }
+        let mut rare = Vec::new();
+        for &block in &site.rare {
+            if let Ok(resume) = (site.resume)(block) {
+                rare.push((block, resume));
+            }
+        }
+        if rare.is_empty() {
+            return;
+        }
+        let sender = t.sender.lock().expect("not poisoned");
+        if let Some(sender) = sender.as_ref() {
+            *t.shared.pending.lock().expect("not poisoned") += 1;
+            let _ = sender.send(Asked {
+                priority: u64::from(site.calls),
+                request: Request::Deopt(DeoptJob {
+                    unit: site.unit.clone(),
+                    function: site.function.to_owned(),
+                    func: site.func,
+                    rare,
+                }),
+            });
+        }
     }
 }
 
@@ -1099,7 +1248,25 @@ fn worker(
         };
         let built = native.get_or_insert_with(|| build_native(jit.clone(), &source, level, check));
         let id = match request {
-            Request::Func(id) => id,
+            Request::Func(id) => {
+                // built without its rare blocks already: that is the native code it has
+                if shared.deopted.lock().expect("not poisoned").contains_key(&id) {
+                    finish(&shared, id, Outcome::Native);
+                    continue;
+                }
+                id
+            }
+            Request::Deopt(job) => {
+                if let Ok(native) = built {
+                    if let Ok((id, positions)) = native.compile_deopt(&runtime, &job) {
+                        shared.deopted.lock().expect("not poisoned").insert(id, positions);
+                    }
+                }
+                let mut pending = shared.pending.lock().expect("not poisoned");
+                *pending = pending.saturating_sub(1);
+                shared.idle.notify_all();
+                continue;
+            }
             Request::Osr(job) => {
                 let key = (job.function.clone(), job.header);
                 let state = match built {
@@ -1177,7 +1344,7 @@ mod queue_tests {
     fn id_of(request: Request) -> u32 {
         match request {
             Request::Func(id) => id.0,
-            Request::Osr(_) => u32::MAX,
+            Request::Osr(_) | Request::Deopt(_) => u32::MAX,
         }
     }
 

@@ -4489,3 +4489,198 @@ fn the_private_copy_of_a_function_carries_the_bet_on_it() {
         assert!(text.contains(want), "`{want}` is not in:\n{text}");
     }
 }
+
+/// A function built without the blocks the interpreter never entered: they give the call back to the interpreter, which runs the function on from there.
+#[test]
+fn a_block_that_never_ran_gives_the_call_back_to_the_interpreter() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @f(%x: i64) -> i64 {\n %big = arith.constant 1000000 : i64\n %c = arith.cmpi sgt, %x, %big : i64\n cf.cond_br %c, ^rare, ^common\n\
+        ^common:\n %a = arith.addi %x, %x : i64\n func.return %a : i64\n\
+        ^rare:\n %b = arith.muli %x, %x : i64\n %d = arith.addi %b, %big : i64\n func.return %d : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime.clone(),
+            source,
+            Policy {
+                threshold: 100_000,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    let calls = tiering.clone();
+    vm.set_call_hook(move |id| calls.called(id));
+    vm.set_deopt_hook(Some(tiering.deopt_hook()));
+    let id = vm.function_id("f").unwrap();
+    for i in 0..80 {
+        assert_eq!(vm.call("f", &[Value::Int(i)]), Ok(Value::Int(2 * i)));
+    }
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(crate::tier::is_native(vm.runtime(), id), "f runs natively");
+    assert!(tiering.deopted(id).is_some_and(|b| !b.is_empty()), "{:?}", tiering.deopted(id));
+    // the common path is native, and the rare one comes back to the interpreter and gives the same answer
+    assert_eq!(runtime.resumes(id), 0);
+    assert_eq!(vm.call("f", &[Value::Int(21)]), Ok(Value::Int(42)));
+    assert_eq!(runtime.resumes(id), 0);
+    assert_eq!(vm.call("f", &[Value::Int(2_000_000)]), Ok(Value::Int(2_000_000i64 * 2_000_000 + 1_000_000)));
+    assert_eq!(runtime.resumes(id), 1, "the call went back to the interpreter once");
+    assert_eq!(vm.call("f", &[Value::Int(-4)]), Ok(Value::Int(-8)));
+}
+
+fn deopt_loop(big: i64) -> String {
+    format!("func.func @g(%n: i64) -> i64 {{\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %two = arith.constant 2 : i64\n %big = arith.constant {big} : i64\n cf.br ^head(%z, %z : i64, i64)\n\
+    ^head(%i: i64, %acc: i64):\n %go = arith.cmpi slt, %i, %n : i64\n cf.cond_br %go, ^body, ^done\n\
+    ^body:\n %c = arith.cmpi sge, %i, %big : i64\n cf.cond_br %c, ^rare, ^common\n\
+    ^common:\n %a2 = arith.addi %acc, %i : i64\n %i2 = arith.addi %i, %one : i64\n cf.br ^head(%i2, %a2 : i64, i64)\n\
+    ^rare:\n %a3 = arith.muli %acc, %two : i64\n %i3 = arith.addi %i, %one : i64\n cf.br ^head(%i3, %a3 : i64, i64)\n\
+    ^done:\n func.return %acc : i64\n}}")
+}
+
+fn deopt_loop_expected(big: i64, n: i64) -> i64 {
+    let mut acc: i64 = 0;
+    for i in 0..n {
+        acc = if i >= big { acc.wrapping_mul(2) } else { acc.wrapping_add(i) };
+    }
+    acc
+}
+
+/// The values the block needs go back with the call: a loop that is native until a block that never ran is entered, and the interpreter finishes it.
+#[test]
+fn the_interpreter_finishes_a_loop_from_the_block_native_code_gave_back() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    let source = deopt_loop(1_000_000);
+    vm.add_source(&source).unwrap();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime.clone(),
+            &source,
+            Policy {
+                threshold: 100_000,
+                level: 1,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    let calls = tiering.clone();
+    vm.set_call_hook(move |id| calls.called(id));
+    vm.set_deopt_hook(Some(tiering.deopt_hook()));
+    let id = vm.function_id("g").unwrap();
+    for n in 0..80 {
+        assert_eq!(vm.call("g", &[Value::Int(n)]), Ok(Value::Int(deopt_loop_expected(1_000_000, n))));
+    }
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(crate::tier::is_native(vm.runtime(), id));
+    assert!(tiering.deopted(id).is_some_and(|b| !b.is_empty()));
+    for n in [10, 5000, 1_000_000] {
+        assert_eq!(vm.call("g", &[Value::Int(n)]), Ok(Value::Int(deopt_loop_expected(1_000_000, n))), "n = {n}");
+    }
+    assert_eq!(runtime.resumes(id), 0, "the common path stayed native");
+    // 5 trips into the block that never ran: native code runs the first million, the interpreter the rest
+    assert_eq!(vm.call("g", &[Value::Int(1_000_005)]), Ok(Value::Int(deopt_loop_expected(1_000_000, 1_000_005))));
+    assert_eq!(runtime.resumes(id), 1);
+}
+
+/// A block that was not rare after all: the function goes back to the interpreter, and the answers stay right.
+#[test]
+fn a_function_that_gives_calls_back_too_often_goes_back_to_the_interpreter() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    let source = deopt_loop(50);
+    vm.add_source(&source).unwrap();
+    let tiering = Arc::new(
+        Tiering::start(
+            runtime.clone(),
+            &source,
+            Policy {
+                threshold: 100_000,
+                level: 0,
+                check: false,
+            },
+        )
+        .unwrap(),
+    );
+    let calls = tiering.clone();
+    vm.set_call_hook(move |id| calls.called(id));
+    vm.set_deopt_hook(Some(tiering.deopt_hook()));
+    let id = vm.function_id("g").unwrap();
+    for n in 0..80 {
+        vm.call("g", &[Value::Int(n % 50)]).unwrap();
+    }
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(tiering.deopted(id).is_some());
+    // the calls change: the block runs on every call from now on
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !tiering.deopt_failed(id) && std::time::Instant::now() < deadline {
+        for n in [61i64, 73] {
+            assert_eq!(vm.call("g", &[Value::Int(n)]), Ok(Value::Int(deopt_loop_expected(50, n))));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(tiering.deopt_failed(id), "given up to the interpreter after {} resumes", runtime.resumes(id));
+    assert_eq!(vm.call("g", &[Value::Int(90)]), Ok(Value::Int(deopt_loop_expected(50, 90))));
+}
+
+/// What leaving the rare blocks to the interpreter is worth (`cargo test -p dark-lang-mlir --release deopt_benchmark -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn deopt_benchmark() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let run = |deopt: bool| {
+        let source = deopt_loop(2_000_000_000);
+        let runtime = Arc::new(Runtime::new());
+        let vm = Vm::with_runtime(runtime.clone());
+        vm.add_source(&source).unwrap();
+        let tiering = Arc::new(
+            Tiering::start(
+                runtime.clone(),
+                &source,
+                Policy {
+                    threshold: 70,
+                    level: 2,
+                    check: false,
+                },
+            )
+            .unwrap(),
+        );
+        if !deopt {
+            tiering.disable_deopt();
+        }
+        let calls = tiering.clone();
+        vm.set_call_hook(move |id| calls.called(id));
+        vm.set_deopt_hook(Some(tiering.deopt_hook()));
+        for n in 0..200 {
+            vm.call("g", &[Value::Int(n % 50)]).unwrap();
+        }
+        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+        let id = vm.function_id("g").unwrap();
+        assert!(crate::tier::is_native(vm.runtime(), id));
+        assert_eq!(tiering.deopted(id).is_some(), deopt);
+        let start = std::time::Instant::now();
+        let mut total = 0i64;
+        for _ in 0..20 {
+            let Value::Int(v) = vm.call("g", &[Value::Int(100_000_000)]).unwrap() else { panic!() };
+            total = total.wrapping_add(v);
+        }
+        (start.elapsed(), total)
+    };
+    let (without, a) = run(false);
+    let (with, b) = run(true);
+    assert_eq!(a, b);
+    eprintln!("20 x a loop of 100M with a branch that never ran: whole {without:?}, rare block left to the interpreter {with:?}");
+}

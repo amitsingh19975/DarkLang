@@ -607,6 +607,46 @@ pub fn build_osr<'c>(
     name: &str,
     checked: bool,
 ) -> Result<(Module<'c>, Signature), String> {
+    build_osr_with(context, dil, ours, func, header, name, checked, &HashMap::new())
+}
+
+/// Where native code gives a call back to the interpreter, at a block that never ran: the VM's entry that runs the function on from there, and how the values
+/// go into its slots (see [`dark_lang_dil::vm::deopt`]).
+#[derive(Clone)]
+pub struct DeoptStub {
+    /// The symbol the entry is exported as (the runtime's exports resolve it).
+    pub symbol: String,
+    /// The values it takes: the block's arguments first, then what the block uses from before.
+    pub inputs: Vec<ValueId>,
+    pub header_args: usize,
+    /// How each travels in a slot, and what the function returns.
+    pub params: Vec<dark_lang_dil::vm::ffi::Kind>,
+    pub ret: dark_lang_dil::vm::ffi::Kind,
+}
+
+/// The whole function `func` of the VM's module as native code named `name`, without the blocks in `stubs`, which hand the call to the interpreter. The
+/// signature is that of `func`.
+pub fn build_deopt<'c>(
+    context: &'c Context,
+    dil: &std::sync::Arc<DilContext>,
+    ours: &DilModule,
+    func: OpId,
+    name: &str,
+    stubs: &HashMap<BlockId, DeoptStub>,
+) -> Result<(Module<'c>, Signature), String> {
+    build_osr_with(context, dil, ours, func, 0, name, false, stubs)
+}
+
+fn build_osr_with<'c>(
+    context: &'c Context,
+    dil: &std::sync::Arc<DilContext>,
+    ours: &DilModule,
+    func: OpId,
+    header: usize,
+    name: &str,
+    checked: bool,
+    stubs: &HashMap<BlockId, DeoptStub>,
+) -> Result<(Module<'c>, Signature), String> {
     let location = Location::unknown(context);
     let mut module = Module::new(location);
     if ours.target.pointer_width() != 64 {
@@ -649,7 +689,7 @@ pub fn build_osr<'c>(
         helpers.extend(main.helpers.drain(..));
     }
     main.reset();
-    let signature = match main.place_osr(func, header, name, &body) {
+    let signature = match main.place_osr(func, header, name, &body, stubs) {
         Ok(s) => Some(s),
         Err(e) => {
             errors.push(e);
@@ -1569,6 +1609,7 @@ impl<'c, 'm> Builder<'c, 'm> {
         header: usize,
         name: &str,
         module_body: &BlockRef<'c, '_>,
+        stubs: &HashMap<BlockId, DeoptStub>,
     ) -> Result<(Vec<TypeId>, Vec<TypeId>), String> {
         let plan = dark_lang_dil::vm::osr::plan(self.ours, func, header).ok_or("this loop cannot be continued in native code (it has ops with regions, or uses a value nothing defines)")?;
         let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
@@ -1589,7 +1630,48 @@ impl<'c, 'm> Builder<'c, 'm> {
             .collect::<Result<Vec<_>, String>>()?;
         let entry = region.append_block(Block::new(&typed));
         let mut refs: Vec<BlockRef<'c, '_>> = Vec::new();
-        for &b in &plan.blocks {
+        // the blocks that never ran are left to the interpreter, when every value it needs is there: the blocks native code runs are those reached from the
+        // header without going on past one of them
+        let mut rare: std::collections::HashSet<BlockId> = stubs
+            .keys()
+            .copied()
+            .filter(|b| *b != plan.header && plan.blocks.contains(b))
+            .collect();
+        let live = loop {
+            let mut live = std::collections::HashSet::new();
+            let mut pending = vec![plan.header];
+            while let Some(b) = pending.pop() {
+                if !live.insert(b) || rare.contains(&b) {
+                    continue;
+                }
+                let tail = self.ours.block(b).tail;
+                if tail.is_valid() {
+                    pending.extend(self.ours.op(tail).successors.iter().map(|s| s.block));
+                }
+            }
+            let mut defined: std::collections::HashSet<ValueId> = plan.inputs.iter().copied().collect();
+            for &b in &live {
+                defined.extend(self.ours.block(b).args.iter().copied());
+                if !rare.contains(&b) {
+                    for op in self.ours.block_ops(b) {
+                        defined.extend(self.ours.op(op).results.iter().map(|&(r, _)| r));
+                    }
+                }
+            }
+            let bad: Vec<BlockId> = rare
+                .iter()
+                .copied()
+                .filter(|r| stubs[r].inputs.iter().any(|v| !defined.contains(v)))
+                .collect();
+            if bad.is_empty() {
+                break live;
+            }
+            for b in bad {
+                rare.remove(&b);
+            }
+        };
+        let emitted: Vec<BlockId> = plan.blocks.iter().copied().filter(|b| live.contains(b)).collect();
+        for &b in &emitted {
             let args: Vec<ValueId> = self.ours.block(b).args.to_vec();
             let typed = args
                 .iter()
@@ -1608,14 +1690,37 @@ impl<'c, 'm> Builder<'c, 'm> {
             let argument = entry.argument(i).map_err(|e| e.to_string())?;
             self.values.insert(*v, Value::from(argument).to_raw());
         }
-        for (b, block) in plan.blocks.iter().zip(&refs) {
-            for op in self.ours.block_ops(*b).collect::<Vec<_>>() {
-                self.place(op, block)?;
+        for (b, block) in emitted.iter().zip(&refs) {
+            if !rare.contains(b) {
+                for op in self.ours.block_ops(*b).collect::<Vec<_>>() {
+                    self.place(op, block)?;
+                }
             }
         }
+        // (after the others: the values a stub passes are made by them)
+        for (b, block) in emitted.iter().zip(&refs) {
+            if !rare.contains(b) {
+                continue;
+            }
+            let stub = &stubs[b];
+            let mut passed = Vec::new();
+            for (v, kind) in stub.inputs.iter().zip(&stub.params) {
+                let raw = *self
+                    .values
+                    .get(v)
+                    .ok_or("a value a deoptimization passes is not made")?;
+                // SAFETY: a value of a block of the function being built
+                passed.push((*kind, unsafe { Value::from_raw(raw) }));
+            }
+            let ret = match signature.outputs.first() {
+                Some(t) => Some((stub.ret, self.ty(*t)?)),
+                None => None,
+            };
+            crate::boxed::declare_resume(self.ctx, module_body, &stub.symbol)?;
+            crate::boxed::deopt_exit(self.ctx, self.location(), block, &stub.symbol, &passed, ret)?;
+        }
         // the entry goes to the header with the values the header's arguments had
-        let at = plan
-            .blocks
+        let at = emitted
             .iter()
             .position(|b| *b == plan.header)
             .ok_or("the header is not among the blocks")?;

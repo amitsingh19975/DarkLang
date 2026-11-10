@@ -16,6 +16,7 @@ pub mod backtrace;
 pub mod boxed;
 pub(crate) mod code;
 pub mod debug;
+pub mod deopt;
 pub mod emu;
 pub mod ffi;
 pub mod heap;
@@ -597,6 +598,20 @@ struct StubData {
     vm: std::sync::Weak<Inner>,
     name: String,
     sig: Signature,
+    /// Not a function of the program: a point in one where native code gives the call back (see [`deopt`]).
+    resume: Option<ResumePoint>,
+}
+
+/// Where the interpreter takes a call up: the block, and the order of the values it is given.
+struct ResumePoint {
+    unit: Arc<Unit>,
+    func: OpId,
+    code: Arc<code::FuncCode>,
+    block: usize,
+    inputs: Vec<crate::parser::ir::ids::ValueId>,
+    header_args: usize,
+    /// The function in the runtime, to count the calls given back.
+    id: Option<FuncId>,
 }
 
 unsafe extern "C" fn stub_entry(
@@ -623,7 +638,10 @@ unsafe extern "C" fn stub_entry(
             .enumerate()
             .map(|(i, k)| unsafe { boxed::from_raw(*k, *slots.add(i)) })
             .collect();
-        let value = vm.run_entry(&data.name, &values)?;
+        let value = match &data.resume {
+            Some(point) => vm.resume_run(&data.name, point, &values)?,
+            None => vm.run_entry(&data.name, &values)?,
+        };
         // SAFETY: `ret` is the slot for the result (for a wide integer its `lo` points at room for it)
         unsafe { boxed::write_ret(data.sig.ret, &value, ret) }
     })();
@@ -646,6 +664,8 @@ struct Inner {
     leak_report: std::sync::atomic::AtomicBool,
     /// What moves a loop that gets hot into native code while it runs (see [`osr`]).
     osr: RwLock<Option<Arc<dyn osr::OsrHook>>>,
+    /// What is told of the blocks that never run (see [`deopt`]).
+    deopt: RwLock<Option<Arc<dyn deopt::DeoptHook>>>,
     /// The signatures a program declares for host functions it calls (what native code needs to call them).
     host_sigs: DashMap<String, Signature>,
     debugging: std::sync::atomic::AtomicBool,
@@ -794,6 +814,7 @@ impl Vm {
                 debugger: RwLock::new(None),
                 host_sigs: DashMap::new(),
                 osr: RwLock::new(None),
+                deopt: RwLock::new(None),
                 heap: heap::Heap::new(),
                 leak_report: std::sync::atomic::AtomicBool::new(true),
                 debugging: std::sync::atomic::AtomicBool::new(false),
@@ -1014,6 +1035,148 @@ impl Vm {
         self.inner
             .profiling
             .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Installs (or removes) what is told of the blocks of a function that its first interpreted calls never entered (see [`deopt`]).
+    pub fn set_deopt_hook(&self, hook: Option<Arc<dyn deopt::DeoptHook>>) {
+        *self.inner.deopt.write().expect("not poisoned") = hook;
+    }
+
+    /// An interpreted call of a function: after [`deopt::CALLS`] of them the blocks never entered are told to the hook.
+    fn note_interpreted(
+        &self,
+        name: &str,
+        unit: &Arc<Unit>,
+        op: OpId,
+        code: &std::sync::OnceLock<Arc<code::FuncCode>>,
+    ) {
+        let Some(hook) = self.inner.deopt.read().expect("not poisoned").clone() else {
+            return;
+        };
+        let Ok(built) = self.function_code(unit, op, code) else {
+            return;
+        };
+        let calls = built.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if calls != deopt::CALLS {
+            return;
+        }
+        let rare = deopt::rare_blocks(&built, &unit.module, op);
+        if rare.is_empty() {
+            return;
+        }
+        let me = self.clone();
+        let (unit_for, code_for) = (unit.clone(), built.clone());
+        let resume = move |block: usize| me.resume_entry(name_of(&unit_for, op), &unit_for, op, &code_for, block);
+        hook.rare_blocks(&deopt::DeoptSite {
+            unit: osr::OsrUnit(unit.clone()),
+            function: name,
+            func: op,
+            calls,
+            rare,
+            resume: &resume,
+        });
+    }
+
+    /// The entry of the VM that runs `func` on from block number `block`, for native code to call (see [`deopt`]).
+    fn resume_entry(
+        &self,
+        name: &str,
+        unit: &Arc<Unit>,
+        func: OpId,
+        code: &Arc<code::FuncCode>,
+        block: usize,
+    ) -> Result<deopt::Resume, String> {
+        let plan = code
+            .osr_plan(&unit.module, func, block)
+            .ok_or("this block cannot be continued from")?;
+        let ctx = &unit.ctx;
+        let params = plan
+            .inputs
+            .iter()
+            .map(|v| ffi::Kind::of(ctx, unit.module.value(*v).ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        let function_type = match unit_attr(unit, func, "function_type") {
+            Some(AttrValue::Type(ty, _)) => *ty,
+            _ => return Err("a function with no type".into()),
+        };
+        let Some(crate::parser::ir::types::Type::Func(function)) = ctx.get_type(function_type.base()).cloned() else {
+            return Err("a function with no type".into());
+        };
+        let ret = match function.outputs.as_slice() {
+            [] => ffi::Kind::Void,
+            [one] => ffi::Kind::of(ctx, *one)?,
+            _ => return Err("more than one result".into()),
+        };
+        // only values a boxed slot holds as they are
+        let plain = |k: &ffi::Kind| {
+            matches!(
+                k,
+                ffi::Kind::Int { bits, .. } if *bits <= 64
+            ) || matches!(k, ffi::Kind::F32 | ffi::Kind::F64 | ffi::Kind::Ptr | ffi::Kind::Void)
+        };
+        if !params.iter().all(plain) || !plain(&ret) {
+            return Err("a value that does not travel in a slot".into());
+        }
+        let sig = Signature {
+            params,
+            ret,
+            variadic: false,
+            abi: None,
+        };
+        let point = ResumePoint {
+            unit: unit.clone(),
+            func,
+            code: code.clone(),
+            block,
+            inputs: plan.inputs.clone(),
+            header_args: plan.header_args,
+            id: match self.inner.runtime.lookup(name) {
+                Some(dark_lang_common::runtime::Symbol::Func(id)) => Some(id),
+                _ => None,
+            },
+        };
+        let address = self.make_stub_at(name, &sig, Some(point))?;
+        Ok(deopt::Resume {
+            address,
+            sig,
+            inputs: plan.inputs.clone(),
+            header_args: plan.header_args,
+        })
+    }
+
+    /// Runs the function of a resume point from its block, with the values native code gave (see [`deopt`]).
+    fn resume_run(&self, name: &str, point: &ResumePoint, values: &[Value]) -> Result<Value, String> {
+        if let Some(id) = point.id {
+            self.inner.runtime.note_resume(id);
+        }
+        let depth = DEPTH.with(|d| d.replace(d.get() + 1));
+        if depth == 0 {
+            backtrace::clear();
+        }
+        let split = point.header_args.min(values.len());
+        let lives: Vec<(crate::parser::ir::ids::ValueId, Value)> = point
+            .inputs
+            .iter()
+            .skip(split)
+            .copied()
+            .zip(values[split..].iter().cloned())
+            .collect();
+        let result = if depth >= MAX_REENTRY {
+            Err(format!("the VM entered from native code nested deeper than {MAX_REENTRY}"))
+        } else {
+            self.run_core(
+                name,
+                &point.unit,
+                point.func,
+                point.code.clone(),
+                point.block,
+                &values[..split],
+                None,
+                &lives,
+            )
+        };
+        DEPTH.with(|d| d.set(depth));
+        result.map_err(|e| format!("{name}: {e}"))
     }
 
     fn note_args(&self, id: FuncId, args: &[Value]) {
@@ -1401,11 +1564,21 @@ impl Vm {
 
     /// A boxed entry for `name`: a C function `void(RawValue*, RawValue*)` that runs it in this VM (see [`boxed`]). Lives as long as the VM.
     fn make_stub(&self, name: &str, sig: &Signature) -> Result<usize, String> {
+        self.make_stub_at(name, sig, None)
+    }
+
+    fn make_stub_at(
+        &self,
+        name: &str,
+        sig: &Signature,
+        resume: Option<ResumePoint>,
+    ) -> Result<usize, String> {
         use libffi::middle::{Cif, Closure, Type};
         let data: &'static StubData = Box::leak(Box::new(StubData {
             vm: Arc::downgrade(&self.inner),
             name: name.to_owned(),
             sig: sig.clone(),
+            resume,
         }));
         let closure = Closure::try_new(
             Cif::new(vec![Type::pointer(), Type::pointer()], Type::void()),
@@ -1600,6 +1773,7 @@ impl Vm {
                 // the cell holds the VM's own entry (or nothing) while the function is interpreted, and a boxed entry of native code after
                 if entry == *stub || entry <= IN_VM {
                     self.note_args(*id, args);
+                    self.note_interpreted(name, unit, *op, code);
                     return self.interpret(name, unit, *op, code, args);
                 }
                 let sig = sig.as_ref().ok_or_else(|| {
@@ -1642,6 +1816,21 @@ impl Vm {
         args: &[Value],
         seed: Option<&[Value]>,
     ) -> Result<Value, String> {
+        self.run_core(name, unit, func, code, 0, args, seed, &[])
+    }
+
+    /// Runs a function from block number `start` (the first when it is a call): `args` are that block's arguments, `lives` the other values it uses from before.
+    fn run_core(
+        &self,
+        name: &str,
+        unit: &Arc<Unit>,
+        func: OpId,
+        code: Arc<code::FuncCode>,
+        start: usize,
+        args: &[Value],
+        seed: Option<&[Value]>,
+        lives: &[(crate::parser::ir::ids::ValueId, Value)],
+    ) -> Result<Value, String> {
         let max = self
             .inner
             .max_depth
@@ -1665,13 +1854,19 @@ impl Vm {
             .expect("not poisoned")
             .clone()
             .filter(|_| debugger.is_none() && seed.is_none());
-        let first = Activation::new(name.into(), unit.clone(), func, code, &mut regs);
+        let mut first = Activation::new(name.into(), unit.clone(), func, code, &mut regs);
         if let Some(seed) = seed {
             regs[first.base..first.base + seed.len()].clone_from_slice(seed);
         }
-        if let Err(e) = first.enter_block(&mut regs, 0, args.to_vec()) {
+        for (value, v) in lives {
+            if let Some(slot) = first.code.slot(*value) {
+                regs[first.base + slot] = v.clone();
+            }
+        }
+        if let Err(e) = first.enter_block(&mut regs, start, args.to_vec()) {
             return Err(e);
         }
+        first.block = start;
         acts.push(first);
         loop {
             let (unit, code, base, mut block, mut pc) = {
@@ -1735,6 +1930,7 @@ impl Vm {
                             continue;
                         }
                         Some(code::Step::Jump(to)) => {
+                            code.entries[to].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let from = block;
                             block = to;
                             pc = 0;
@@ -1820,6 +2016,7 @@ impl Vm {
                         if let Err(e) = top.enter_block(&mut regs, to, values) {
                             break Err(e);
                         }
+                        code.entries[to].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let from = block;
                         block = to;
                         pc = 0;
@@ -2162,6 +2359,7 @@ impl Vm {
             let entry = self.entry_of(*id);
             if entry == *stub || entry <= IN_VM {
                 self.note_args(*id, &args);
+                self.note_interpreted(&callee, unit, *op, code);
                 if acts.len() >= max {
                     return Err(format!("calls nested deeper than {max}"));
                 }
@@ -4975,4 +5173,9 @@ mod tests {
             vm.call("down", &[Value::Int(5_000)])
         });
     }
+}
+
+/// The name of a function op of a unit.
+fn name_of(unit: &Unit, op: OpId) -> &str {
+    unit.module.get_ident(unit.module.op(op).sym_name)
 }

@@ -29,6 +29,8 @@ use melior::{
     },
 };
 
+use melior::ir::ValueLike as _;
+
 struct Emitter<'c, 'b> {
     ctx: &'c Context,
     block: &'b Block<'c>,
@@ -563,4 +565,141 @@ pub(crate) fn function<'c>(
         .add_regions([body])
         .build()
         .map_err(|e| format!("{name}: {e}"))
+}
+
+
+/// What native code does where the interpreter takes a call up (see [`dark_lang_dil::vm::deopt`]): the values go into slots, the entry of the VM called `symbol`
+/// is called with the slots and a slot for the result, and the function returns what the VM returned. Appended to `block`.
+pub(crate) fn deopt_exit<'c, 'b>(
+    ctx: &'c Context,
+    location: Location<'c>,
+    block: &'b Block<'c>,
+    symbol: &str,
+    values: &[(Kind, Value<'c, 'b>)],
+    ret: Option<(Kind, Type<'c>)>,
+) -> Result<(), String> {
+    let e = Emitter {
+        ctx,
+        block,
+        location,
+    };
+    let ptr: Type = llvm_type::pointer(ctx, 0);
+    let i128t = e.int(128);
+    // one slot for each value and one for the result
+    let count = values.len() as i64 + 1;
+    let size = e.value(
+        "arith.constant",
+        &[],
+        e.int(64),
+        vec![("value", e.i64_attr(1))],
+    )?;
+    let slots = e.value(
+        "llvm.alloca",
+        &[size],
+        ptr,
+        vec![
+            (
+                "elem_type",
+                TypeAttribute::new(llvm_type::array(i128t, count as u32)).into(),
+            ),
+            ("alignment", e.i64_attr(16)),
+        ],
+    )?;
+    for (i, (kind, value)) in values.iter().enumerate() {
+        let ty = value.r#type();
+        let wide = match kind {
+            Kind::Int { .. } => {
+                let int = if ty.is_index() {
+                    e.value("arith.index_cast", &[*value], e.int(64), vec![])?
+                } else {
+                    *value
+                };
+                e.value("llvm.sext", &[int], i128t, vec![])?
+            }
+            Kind::F32 | Kind::F64 => {
+                let int = e.value("llvm.bitcast", &[*value], e.int(bits(*kind)), vec![])?;
+                e.value("llvm.zext", &[int], i128t, vec![])?
+            }
+            Kind::Ptr => {
+                let int = e.value("llvm.ptrtoint", &[*value], e.int(64), vec![])?;
+                e.value("llvm.zext", &[int], i128t, vec![])?
+            }
+            other => return Err(format!("a {other:?} does not go in a slot")),
+        };
+        e.op(
+            "llvm.store",
+            &[wide, e.slot(slots, i as i64)?],
+            &[],
+            vec![("alignment", e.i64_attr(16))],
+        )?;
+    }
+    let result_slot = e.slot(slots, values.len() as i64)?;
+    e.op(
+        "func.call",
+        &[slots, result_slot],
+        &[],
+        vec![("callee", FlatSymbolRefAttribute::new(ctx, symbol).into())],
+    )?;
+    let returned: Vec<Value<'c, 'b>> = match ret {
+        None => Vec::new(),
+        Some((kind, ty)) => {
+            let raw = e.value(
+                "llvm.load",
+                &[result_slot],
+                i128t,
+                vec![("alignment", e.i64_attr(16))],
+            )?;
+            vec![match kind {
+                Kind::Int { bits, .. } if bits <= 64 => {
+                    let narrow = e.value("llvm.trunc", &[raw], e.int(if ty.is_index() { 64 } else { bits }), vec![])?;
+                    if ty.is_index() {
+                        e.value("arith.index_cast", &[narrow], ty, vec![])?
+                    } else {
+                        narrow
+                    }
+                }
+                Kind::F32 | Kind::F64 => {
+                    let narrow = e.value("llvm.trunc", &[raw], e.int(bits(kind)), vec![])?;
+                    e.value("llvm.bitcast", &[narrow], ty, vec![])?
+                }
+                Kind::Ptr => {
+                    let narrow = e.value("llvm.trunc", &[raw], e.int(64), vec![])?;
+                    e.value("llvm.inttoptr", &[narrow], ptr, vec![])?
+                }
+                other => return Err(format!("a {other:?} does not come back in a slot")),
+            }]
+        }
+    };
+    e.op("func.return", &returned, &[], vec![])?;
+    Ok(())
+}
+
+/// Declares the entry of the VM called `symbol` (`void(slots, result)`).
+pub(crate) fn declare_resume<'c>(
+    ctx: &'c Context,
+    module_body: &BlockRef<'c, '_>,
+    symbol: &str,
+) -> Result<(), String> {
+    let ptr: Type = llvm_type::pointer(ctx, 0);
+    let location = Location::unknown(ctx);
+    let function = OperationBuilder::new("func.func", location)
+        .add_attributes(&[
+            (
+                Identifier::new(ctx, "sym_name"),
+                StringAttribute::new(ctx, symbol).into(),
+            ),
+            (
+                Identifier::new(ctx, "function_type"),
+                TypeAttribute::new(FunctionType::new(ctx, &[ptr, ptr], &[]).into()).into(),
+            ),
+            (
+                Identifier::new(ctx, "sym_visibility"),
+                StringAttribute::new(ctx, "private").into(),
+            ),
+        ])
+        .add_regions([Region::new()])
+        .build()
+        .map_err(|e| format!("{symbol}: {e}"))?;
+    module_body.append_operation(function);
+    Ok(())
 }

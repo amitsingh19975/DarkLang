@@ -93,6 +93,8 @@ struct Func {
     fallback: AtomicUsize,
     /// How many times native code was given up.
     reverts: AtomicU32,
+    /// How many times native code gave a call back to the interpreter, from the middle of the function.
+    resumes: AtomicU32,
 }
 
 /// A symbol the JIT can be given: a name and an address.
@@ -219,6 +221,7 @@ impl Runtime {
                     calls: AtomicU32::new(0),
                     fallback: AtomicUsize::new(0),
                     reverts: AtomicU32::new(0),
+                    resumes: AtomicU32::new(0),
                 };
                 let id = FuncId(self.funcs.push((name.into(), func)) as u32);
                 slot.insert(Symbol::Func(id));
@@ -302,6 +305,16 @@ impl Runtime {
         f.calls.store(0, Ordering::Relaxed);
         f.reverts.fetch_add(1, Ordering::Relaxed);
         true
+    }
+
+    /// Counts a call that native code gave back to the interpreter from the middle of the function.
+    pub fn note_resume(&self, id: FuncId) -> u32 {
+        self.func(id).resumes.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// How many calls of `id` native code gave back to the interpreter.
+    pub fn resumes(&self, id: FuncId) -> u32 {
+        self.func(id).resumes.load(Ordering::Relaxed)
     }
 
     /// How many times the native code of the function was given up.

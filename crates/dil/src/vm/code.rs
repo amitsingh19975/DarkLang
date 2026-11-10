@@ -473,6 +473,10 @@ pub struct FuncCode {
     value_base: u32,
     block_base: u32,
     block_index: Vec<u32>,
+    /// How many times each block was entered by a branch, and how many times the function was called, in the interpreter (what a JIT reads to find the
+    /// blocks that never run, see [`super::osr`]'s sibling, `deopt`).
+    pub entries: Vec<std::sync::atomic::AtomicU32>,
+    pub calls: std::sync::atomic::AtomicU32,
     /// The plans for continuing the function in native code from a loop header (`osr`), made when a loop gets hot.
     osr: std::sync::Mutex<
         std::collections::HashMap<usize, Option<std::sync::Arc<super::osr::Plan>>>,
@@ -574,6 +578,7 @@ impl FuncCode {
                 .map(|&v| (v, (v.index() - value_base) as usize))
                 .collect(),
         };
+        let n_blocks = out.len();
         let mut code = FuncCode {
             blocks: out,
             slots,
@@ -581,6 +586,8 @@ impl FuncCode {
             value_base,
             block_base,
             block_index,
+            entries: (0..n_blocks).map(|_| Default::default()).collect(),
+            calls: Default::default(),
             osr: Default::default(),
         };
         for b in 0..code.blocks.len() {
