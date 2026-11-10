@@ -158,6 +158,10 @@ impl Type {
 
     /// The index of the field called `name` in an aggregate.
     pub fn field_index(&self, module: &super::module::Module, name: &str) -> Option<usize> {
+        // an array's elements are named by position
+        if let Type::Array { len, .. } = self {
+            return name.parse::<usize>().ok().filter(|&i| (i as u64) < *len);
+        }
         let Type::Aggregate { fields, .. } = self else {
             return None;
         };

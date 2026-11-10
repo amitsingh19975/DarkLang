@@ -34,20 +34,50 @@ use crate::parser::{
 
 /// Forwards a field through the `struct.make` and `struct.insert` that made the struct.
 pub fn add_patterns(patterns: &mut PatternSet) {
-    patterns
-        .on("struct.extract")
-        .named("extract-of-make")
-        .run(|rw, op| {
-            let [s] = rw.operands::<1>(op)?;
-            let make = rw.m().defined_by(s, "struct.make")?;
-            let name = field_of(rw, op)?;
-            let at = rw
-                .ctx()
-                .get_type(rw.module().value(s).ty)?
-                .field_index(rw.module(), &name)?;
-            let value = rw.m().operand(make, at)?;
-            rw.replace(op, &[value])
-        });
+    // a struct's fields, and an array's elements (named by position)
+    for (extract, make, insert) in [
+        ("struct.extract", "struct.make", "struct.insert"),
+        ("array.extract", "array.make", "array.insert"),
+    ] {
+        patterns
+            .on(extract)
+            .named("extract-of-make")
+            .run(move |rw, op| {
+                let [s] = rw.operands::<1>(op)?;
+                let made = rw.m().defined_by(s, make)?;
+                let name = field_of(rw, op)?;
+                let at = rw
+                    .ctx()
+                    .get_type(rw.module().value(s).ty)?
+                    .field_index(rw.module(), &name)?;
+                let value = rw.m().operand(made, at)?;
+                rw.replace(op, &[value])
+            });
+        patterns
+            .on(extract)
+            .named("extract-of-insert")
+            .run(move |rw, op| {
+                let [t] = rw.operands::<1>(op)?;
+                let inserted = rw.m().defined_by(t, insert)?;
+                let [value, s] = rw.operands::<2>(inserted)?;
+                if field_of(rw, inserted)? == field_of(rw, op)? {
+                    return rw.replace(op, &[value]);
+                }
+                // another field: read it from before the insert
+                let attr = rw.m().attr(op, "field")?.clone();
+                let attr = rw.ctx().intern_attr(attr);
+                let ty = rw.module().value(rw.results(op)[0]).ty;
+                let made = rw.create_before(
+                    op,
+                    OpSpec::new(extract)
+                        .operand(s)
+                        .result(ty)
+                        .attr("field", attr),
+                );
+                let read = rw.results(made)[0];
+                rw.replace(op, &[read])
+            });
+    }
     // every field of what was just made
     patterns
         .on("struct.unpack")
@@ -67,30 +97,34 @@ pub fn add_patterns(patterns: &mut PatternSet) {
             }
             rw.replace(op, &values)
         });
-    patterns
-        .on("struct.extract")
-        .named("extract-of-insert")
-        .run(|rw, op| {
-            let [t] = rw.operands::<1>(op)?;
-            let insert = rw.m().defined_by(t, "struct.insert")?;
-            let [value, s] = rw.operands::<2>(insert)?;
-            if field_of(rw, insert)? == field_of(rw, op)? {
-                return rw.replace(op, &[value]);
-            }
-            // another field: read it from before the insert
-            let attr = rw.m().attr(op, "field")?.clone();
-            let attr = rw.ctx().intern_attr(attr);
-            let ty = rw.module().value(rw.results(op)[0]).ty;
-            let made = rw.create_before(
-                op,
-                OpSpec::new("struct.extract")
-                    .operand(s)
-                    .result(ty)
-                    .attr("field", attr),
-            );
-            let read = rw.results(made)[0];
-            rw.replace(op, &[read])
-        });
+}
+
+/// The op that reads a part of a value of this type: a struct's field or an array's element.
+fn extract_name(ty: &Type) -> Option<&'static str> {
+    match ty {
+        Type::Aggregate {
+            kind: AggKind::Struct,
+            ..
+        } => Some("struct.extract"),
+        Type::Array { .. } => Some("array.extract"),
+        _ => None,
+    }
+}
+
+/// The type of the part of `ty` called `name`.
+fn field_type(module: &Module, ty: &Type, name: &str) -> Option<TypeId> {
+    match ty {
+        Type::Array { elem, len } => name
+            .parse::<u64>()
+            .ok()
+            .filter(|i| i < len)
+            .map(|_| *elem),
+        Type::Aggregate { fields, .. } => fields
+            .iter()
+            .find(|f| module.get_string(f.name) == name)
+            .map(|f| f.ty),
+        _ => None,
+    }
 }
 
 /// The field a `struct.extract` or `struct.insert` names.
@@ -171,7 +205,7 @@ fn candidates(module: &Module, ctx: &Context, region: RegionId) -> Vec<(BlockId,
                 Some(Type::Aggregate {
                     kind: AggKind::Struct,
                     ..
-                })
+                } | Type::Array { .. })
             ) {
                 out.push((block, i));
             }
@@ -184,8 +218,10 @@ struct Plan {
     block: BlockId,
     index: usize,
     arg: ValueId,
-    /// The `struct.extract`s that read it.
+    /// The `struct.extract`s (or `array.extract`s) that read it.
     extracts: Vec<OpId>,
+    /// Which of the two they are.
+    extract_op: &'static str,
     /// Each field read: its name and type, in order of first use.
     fields: Vec<(String, TypeId)>,
     /// The branches into the block: the op and which of its successors.
@@ -202,18 +238,13 @@ fn plan(
     index: usize,
 ) -> Option<Plan> {
     let arg = module.block(block).args[index];
-    let Some(Type::Aggregate {
-        fields: declared, ..
-    }) = ctx.get_type(module.value(arg).ty)
-    else {
-        return None;
-    };
+    let arg_ty = ctx.get_type(module.value(arg).ty)?;
+    let extract_op = extract_name(arg_ty)?;
     let mut extracts = Vec::new();
     let mut fields: Vec<(String, TypeId)> = Vec::new();
     for site in uses.uses_of(arg) {
         match site.slot {
-            UseSlot::Operand(0)
-                if module.get_string(module.op(site.op).name) == "struct.extract" =>
+            UseSlot::Operand(0) if module.get_string(module.op(site.op).name) == extract_op =>
             {
                 let AttrValue::Str(name, _) =
                     ctx.get_attr(module.op(site.op).attrs)
@@ -232,10 +263,7 @@ fn plan(
                 };
                 let name = module.get_string(*name).to_owned();
                 if !fields.iter().any(|(n, _)| *n == name) {
-                    let field = declared
-                        .iter()
-                        .find(|f| module.get_string(f.name) == name)?;
-                    fields.push((name, field.ty));
+                    fields.push((name.clone(), field_type(module, arg_ty, &name)?));
                 }
                 extracts.push(site.op);
             }
@@ -268,6 +296,7 @@ fn plan(
         index,
         arg,
         extracts,
+        extract_op,
         fields,
         branches,
     })
@@ -279,6 +308,7 @@ fn apply(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Context, plan: Plan
         index,
         arg,
         extracts,
+        extract_op,
         fields,
         branches,
     } = plan;
@@ -302,7 +332,7 @@ fn apply(editor: &mut crate::parser::pass::Editor<'_>, ctx: &Context, plan: Plan
                 let made = editor.create_op_before(
                     ctx,
                     branch,
-                    "struct.extract",
+                    extract_op,
                     &[incoming],
                     &[*ty],
                     &[("field", attrs[k])],
@@ -404,6 +434,27 @@ mod tests {
         assert!(!text.contains("struct."), "{text}");
         // one argument of i32 for the field that is read; `b` is never carried
         assert!(text.contains("^head(%a"), "{text}");
+    }
+
+    #[test]
+    fn an_element_is_forwarded_through_array_make_and_insert() {
+        let src = "func.func @f(%x: i32, %y: i32, %z: i32) -> i32 {\n %s = array.make %x, %y : array<2xi32>\n \
+            %t = array.insert %z into %s, 0 : array<2xi32>\n %a = array.extract %t, 0 : array<2xi32>\n %b = array.extract %t, 1 : array<2xi32>\n \
+            %r = arith.addi %a, %b : i32\n func.return %r : i32\n}";
+        let text = after(src, "simplify, verify-structure, verify-types");
+        assert!(!text.contains("array."), "{text}");
+        assert!(text.contains("arith.addi %z, %y"), "{text}");
+    }
+
+    #[test]
+    fn an_array_carried_around_a_loop_becomes_its_used_elements() {
+        let src = "func.func @f(%n: i32) -> i32 {\n %z = arith.constant 0 : i32\n %s0 = array.make %z, %z : array<2xi32>\n \
+            cf.br ^head(%s0 : array<2xi32>)\n^head(%s: array<2xi32>):\n %a = array.extract %s, 1 : array<2xi32>\n \
+            %go = arith.cmpi slt, %a, %n : i32\n cf.cond_br %go, ^body, ^done\n^body:\n %one = arith.constant 1 : i32\n \
+            %a2 = arith.addi %a, %one : i32\n %s1 = array.make %z, %a2 : array<2xi32>\n cf.br ^head(%s1 : array<2xi32>)\n\
+            ^done:\n func.return %a : i32\n}";
+        let text = after(src, "sroa, simplify, verify-structure, verify-types");
+        assert!(!text.contains("array."), "{text}");
     }
 
     #[test]
