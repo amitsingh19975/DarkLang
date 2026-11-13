@@ -7,6 +7,7 @@
 //!   %n = gpu.block_dim {dim = "x"}                               the sizes of a block and of the grid
 //!   %g = gpu.grid_dim {dim = "z"}
 //!   %i = gpu.global_id {dim = "x"}                               block_id * block_dim + thread_id
+//!   %s = gpu.shared %bytes                                       room the threads of the block share (a `ptr`, zeroed)
 //!   gpu.barrier                                                  every thread of the block reaches it before any goes on
 //! }
 //! ```
@@ -21,7 +22,7 @@ use crate::parser::{
     convert::dialect::{ConvertResult, IrConverter, OpConv},
     cst::dialect::{CstParserResult, IrCstParser},
     cst::parser::Parser,
-    declarative::{Constraint, Declarative, OpSpec, ResultSpec, TypeRule},
+    declarative::{Arity, Constraint, Declarative, OpSpec, OperandSpec, ResultSpec, TypeRule},
     ir::{
         dialect::{dialect::IrDialect, match_rule::MatchRule},
         flags::OpFlags,
@@ -53,6 +54,17 @@ id_op! {
     GLOBAL_ID, "gpu.global_id";
 }
 
+/// `%p = gpu.shared %bytes`: room shared by the threads of a block (zeroed, the same address for each of them), gone when the block ends.
+static SHARED: OpSpec = OpSpec {
+    name: "gpu.shared",
+    operands: &[OperandSpec { name: "bytes", arity: Arity::One, constraint: Constraint::Index, ty: TypeRule::Index }],
+    results: &[ResultSpec { name: "out", ty: TypeRule::Ptr, constraint: Constraint::Any }],
+    format: "$bytes attr-dict",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
 static BARRIER: OpSpec = OpSpec {
     name: "gpu.barrier",
     operands: &[],
@@ -74,7 +86,7 @@ static TERMINATOR: OpSpec = OpSpec {
 };
 
 fn find(name: &str) -> Option<&'static OpSpec> {
-    [&THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &BARRIER, &TERMINATOR]
+    [&THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &SHARED, &BARRIER, &TERMINATOR]
         .into_iter()
         .find(|s| s.name == name)
 }
@@ -142,6 +154,7 @@ impl IrDialect for GpuDialect {
             "gpu.block_dim",
             "gpu.grid_dim",
             "gpu.global_id",
+            "gpu.shared",
             "gpu.barrier",
             "gpu.terminator",
         ]

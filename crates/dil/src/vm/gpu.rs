@@ -27,7 +27,26 @@ pub struct ThreadCtx {
     pub grid_dim: [i64; 3],
     /// The device the kernel runs on: what a `target.if` in its body is answered against.
     pub target: Arc<TargetSpec>,
+    shared: Arc<Shared>,
     group: Option<Arc<Group>>,
+}
+
+/// The memory the threads of a block share (`gpu.shared`): one piece for each op, made by the first thread to reach it, gone with the block.
+#[derive(Default)]
+struct Shared {
+    cells: Mutex<std::collections::HashMap<OpId, Vec<u128>>>,
+}
+
+/// `gpu.shared`: the address of the `bytes` of `op` that this thread's block shares.
+pub fn shared(op: OpId, bytes: usize) -> Result<usize, String> {
+    let here = current()?;
+    let mut cells = here.shared.cells.lock().expect("not poisoned");
+    let cell = cells.entry(op).or_insert_with(|| vec![0u128; bytes.div_ceil(16).max(1)]);
+    if cell.len() * 16 < bytes {
+        return Err("a gpu.shared that asks for more room than the first thread to reach it did".into());
+    }
+    // (the buffer of a Vec stays where it is when the map grows)
+    Ok(cell.as_ptr() as usize)
 }
 
 thread_local! {
@@ -189,12 +208,14 @@ impl VmFrame<'_> {
         let unflatten = |k: i64, dim: [i64; 3]| [k % dim[0], k / dim[0] % dim[1], k / (dim[0] * dim[1])];
         let one_block = |b: i64| -> Result<(), String> {
             let block_id = unflatten(b, grid);
+            let shared = Arc::new(Shared::default());
             let ctx_of = |t: i64, group: Option<Arc<Group>>| ThreadCtx {
                 thread: unflatten(t, block),
                 block: block_id,
                 block_dim: block,
                 grid_dim: grid,
                 target: device.clone(),
+                shared: shared.clone(),
                 group,
             };
             if !together || threads == 1 {
@@ -352,5 +373,48 @@ func.func @pick() -> i64 {{
     fn a_target_no_device_is_does_not_fall_back() {
         let error = call(&chooser("attributes {target = \"nvptx64-nvidia-cuda:sm_90\"}"), "pick", &[]).unwrap_err();
         assert!(error.contains("no device is the target"), "{error}");
+    }
+
+    /// Thread t of block b writes (b+1)·(t+1) to shared cell t; after a barrier every thread sums the cells into out[b] (all write the same value). Each block has room of its own.
+    #[test]
+    fn shared_memory_is_the_blocks() {
+        let source = "
+func.func @sums() -> i64 {
+  %eight = arith.constant 8 : index
+  %bytes = arith.constant 64 : index
+  %four = arith.constant 4 : index
+  %out_bytes = arith.constant 32 : index
+  %out = ptr.alloca %out_bytes
+  %one = arith.constant 1 : index
+  %zero = arith.constant 0 : index
+  gpu.launch blocks(%four, %one, %one) threads(%eight, %one, %one) {
+    %cells = gpu.shared %bytes
+    %t = gpu.thread_id {dim = \"x\"}
+    %b = gpu.block_id {dim = \"x\"}
+    %b1 = arith.addi %b, %one : index
+    %t1 = arith.addi %t, %one : index
+    %prod = arith.muli %b1, %t1 : index
+    %v = arith.index_cast %prod : index to i64
+    %mine = ptr.offset %cells, %t : i64
+    ptr.store %v, %mine : i64
+    gpu.barrier
+    %total0 = arith.constant 0 : i64
+    %total = scf.for %i = %zero to %eight step %one iter_args(%acc = %total0) -> (i64) {
+      %at = ptr.offset %cells, %i : i64
+      %x = ptr.load %at : i64
+      %next = arith.addi %acc, %x : i64
+      scf.yield %next : i64
+    }
+    %slot = ptr.offset %out, %b : i64
+    ptr.store %total, %slot : i64
+  }
+  %three = arith.constant 3 : index
+  %p = ptr.offset %out, %three : i64
+  %r = ptr.load %p : i64
+  func.return %r : i64
+}";
+        for _ in 0..10 {
+            assert_eq!(call(source, "sums", &[]), Ok(Value::Int(4 * 36)));
+        }
     }
 }

@@ -20,6 +20,7 @@ gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) {
 |---|---|
 | `gpu.launch blocks(x,y,z) threads(x,y,z) { … }` | the body runs for every thread of every block; sizes are `index` |
 | `gpu.thread_id`, `gpu.block_id`, `gpu.block_dim`, `gpu.grid_dim`, `gpu.global_id` `{dim = "x"\|"y"\|"z"}` | where the thread is; `index`, pure |
+| `%p = gpu.shared %bytes` | room the threads of a block share: a `ptr`, zeroed, the same address for each thread of the block, a different piece for each block and each `gpu.shared` op; gone when the block ends |
 | `gpu.barrier` | every thread of the block reaches it before any goes on |
 | `gpu.terminator` | ends the body (conversion adds it) |
 
@@ -125,14 +126,14 @@ On the CPU a buffer is the host's memory and nothing is copied.
 
 ## Not yet
 
-`gpu.shared` (workgroup memory), `gpu.shuffle`, `gpu.all_reduce`, `gpu.subgroup_*`, matrix ops, `gpu.alloc` and
+`gpu.shuffle`, `gpu.all_reduce`, `gpu.subgroup_*`, matrix ops, `gpu.alloc` and
 streams, a verifier for the `dim` attribute and for what a device body may hold.
 
 ## Build order
 
 1. **built:** the `target` attribute (a triple) and device selection with the CPU as the only device; `target.if` kept in launch
    bodies and answered at launch.
-2. `gpu.shared`, so barriers have something to protect.
+2. **built:** `gpu.shared`, so barriers have something to protect (a `ptr`; on WebGPU it becomes `var<workgroup>`, which needs a size known at compile time).
 3. WebGPU: outline, WGSL emitter, `wgpu` device, buffer copies. Runs on this machine.
 4. Native text: outline, `llvm` lowering, PTX / AMDGCN text with golden tests. Needs no hardware.
 5. Native launch: CUDA / HIP through the driver. Tested on hardware only.
