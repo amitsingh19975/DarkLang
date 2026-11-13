@@ -13,6 +13,7 @@ melior = "0.27"
 mlir-sys = "220"
 llvm-sys.workspace = true
 rug.workspace = true
+libc.workspace = true
 wide.workspace = true
 
 [build-dependencies]

@@ -151,6 +151,22 @@ pub fn build_speculative<'c>(
 pub struct Inline {
     pub name: String,
     pub speculation: Option<Speculation>,
+    /// The copy is a function of its own, public with an entry like any other (a function made again at another level: see `Native::upgrade`).
+    pub public: bool,
+    /// Which module of functions made again the copy is for (0 for the first making): a private copy of the same function in another module needs a name of its
+    /// own, as the JIT keeps one namespace.
+    pub generation: u32,
+}
+
+impl Inline {
+    /// The name of the copy: `f$inl` (private, for the module that inlines it), or `f$full` (a function of its own, made again at another level).
+    pub fn copy_name(&self) -> String {
+        match (self.public, self.generation) {
+            (true, _) => format!("{}$full", self.name),
+            (false, 0) => format!("{}$inl", self.name),
+            (false, g) => format!("{}$inl{g}", self.name),
+        }
+    }
 }
 
 /// [`build_functions`], with a bet about one function and private copies of other functions in the module (`inlines`): every call to one of those goes to
@@ -345,7 +361,7 @@ fn build_impl_inlining<'c>(
     let mut main = Builder::new(context, &compiled.module, &compiled.ctx);
     main.aliases = inlines
         .iter()
-        .map(|n| (n.name.clone(), format!("{}$inl", n.name)))
+        .map(|n| (n.name.clone(), n.copy_name()))
         .collect();
     for op in compiled
         .module
@@ -362,13 +378,15 @@ fn build_impl_inlining<'c>(
         let copy = inlines.iter().find(|n| n.name == own_name);
         if !own_name.is_empty() && copy.is_some() && is_function(op) {
             if leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
-                let alias = main.aliases.remove(own_name);
-                let base = format!("{own_name}$inl");
+                // (a copy that is a function of its own keeps its calls of itself: they go to the copy, not to the function it replaces)
+                let private = !copy.is_some_and(|c| c.public);
+                let alias = if private { main.aliases.remove(own_name) } else { None };
+                let base = copy.map_or_else(|| format!("{own_name}$inl"), Inline::copy_name);
                 let placed = match copy.and_then(|c| c.speculation.as_ref()) {
-                    Some(s) => speculate_function(context, compiled, &mut main, &body, op, s, &base, true),
+                    Some(s) => speculate_function(context, compiled, &mut main, &body, op, s, &base, private),
                     None => {
                         main.rename = Some(base);
-                        main.private_next = true;
+                        main.private_next = private;
                         let placed = main.place(op, &body);
                         main.rename = None;
                         main.private_next = false;
@@ -446,7 +464,9 @@ fn build_impl_inlining<'c>(
         .collect::<Vec<_>>()
     {
         let data = compiled.module.op(op);
-        let defined = is_function(op) && wanted(op);
+        let public_copy = data.sym_name.is_valid()
+            && inlines.iter().any(|n| n.public && n.name == compiled.module.get_ident(data.sym_name));
+        let defined = is_function(op) && (wanted(op) || public_copy);
         let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
             ir_attr(&compiled.ctx, &compiled.module, op, "function_type").filter(|_| defined)
         else {
@@ -475,7 +495,9 @@ fn build_impl_inlining<'c>(
                 let also = speculation
                     .filter(|s| s.function == name && !(s.args.is_empty() && s.dims.is_empty() && s.floats.is_empty()))
                     .map(|_| format!("{name}$gen"));
-                for wrapped in std::iter::once(name.to_owned()).chain(also) {
+                let own = wanted(op).then(|| name.to_owned());
+                let copy = public_copy.then(|| format!("{name}$full"));
+                for wrapped in own.into_iter().chain(also.filter(|_| wanted(op))).chain(copy) {
                     if let Err(e) = crate::boxed::add_wrapper(
                         context,
                         &body,

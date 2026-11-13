@@ -431,6 +431,21 @@ fn main() {
         }
         return;
     }
+    // `compile NAME`: native code of a workload made again and again (new JIT each time), for a profiler
+    if args.first().map(String::as_str) == Some("compile") {
+        let name = args.get(1).map(String::as_str).unwrap_or("matmul");
+        let w = all.iter().find(|w| w.name == name).expect("a workload");
+        let built = (w.build)();
+        for _ in 0..300 {
+            let runtime = Arc::new(Runtime::new());
+            let tiering = Tiering::start(runtime, &built, Policy { threshold: 1, level: level(), check: false }).unwrap();
+            for (_, id) in tiering.functions().to_vec() {
+                tiering.request(id);
+            }
+            assert!(tiering.wait_idle(Duration::from_secs(120)));
+        }
+        return;
+    }
     // `load N`: a cold start of a module of N functions (a mix of the workloads): the time the VM takes to be ready, which is what a short run pays
     if args.first().map(String::as_str) == Some("load") {
         let n: usize = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(500);

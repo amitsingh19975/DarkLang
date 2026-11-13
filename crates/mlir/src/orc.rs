@@ -532,8 +532,8 @@ impl OrcJit {
             LLVMOrcDisposeThreadSafeContext(shared);
             let error =
                 LLVMOrcLLJITAddLLVMIRModule(self.jit, LLVMOrcLLJITGetMainJITDylib(self.jit), tsm);
+            // (the call consumes the module, whether it succeeds or not)
             if !error.is_null() {
-                LLVMOrcDisposeThreadSafeModule(tsm);
                 return Err(message(error));
             }
             Ok(())

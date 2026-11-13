@@ -15,7 +15,11 @@ pub fn context() -> Context {
     register_all_dialects(&registry);
     let context = Context::new();
     context.append_dialect_registry(&registry);
-    context.load_all_available_dialects();
+    // (the dialects the bridge makes ops of, and the ones the lowering passes need to find loaded: loading every dialect there is costs milliseconds a
+    // short run feels; the passes load what else they make)
+    for dialect in ["builtin", "func", "arith", "cf", "llvm", "memref", "scf", "vector", "math", "affine", "omp", "ub", "index", "tensor", "complex"] {
+        context.get_or_load_dialect(dialect);
+    }
     register_all_llvm_translations(&context);
     context
 }

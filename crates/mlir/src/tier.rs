@@ -85,6 +85,7 @@ struct DeoptJob {
     rare: Vec<(usize, dark_lang_dil::vm::deopt::Resume)>,
 }
 
+#[derive(Clone)]
 struct OsrJob {
     unit: OsrUnit,
     function: String,
@@ -107,6 +108,9 @@ enum OsrState {
 
 /// How many entries of a loop header before it is worth asking for native code (what `dark-dbg` and the examples use).
 pub const OSR_THRESHOLD: u32 = 2000;
+
+/// The level functions are first made at (the quickest to make); they are made again at the policy's level when the JIT is idle.
+const QUICK_LEVEL: u8 = 0;
 
 /// When a function is worth compiling.
 #[derive(Clone, Copy, Debug)]
@@ -314,6 +318,14 @@ struct Native {
     bets: Vec<Bet>,
     /// The bet on each function that has one (the private copies of it made for inlining carry it too).
     speculated: HashMap<String, build::Speculation>,
+    /// The functions made at the quick level that are to be made again at `level` when the JIT has nothing else to do.
+    upgrades: std::collections::VecDeque<Vec<String>>,
+    /// How many groups have ever been put in `upgrades` (the worker counts them as work to wait for).
+    upgrades_queued: usize,
+    /// The loops continued natively at the quick level, to be made again at the full level.
+    osr_upgrades: std::collections::VecDeque<OsrJob>,
+    /// How many modules have been made again (names the private copies of each).
+    upgraded: u32,
 }
 
 struct Bet {
@@ -431,6 +443,8 @@ impl Native {
         &mut self,
         runtime: &Runtime,
         job: &OsrJob,
+        level: u8,
+        tag: &str,
     ) -> Result<
         (
             usize,
@@ -439,7 +453,7 @@ impl Native {
         ),
         String,
     > {
-        let name = format!("{}$osr{}", job.function, job.header);
+        let name = format!("{}$osr{}{tag}", job.function, job.header);
         // the continuation is made from a copy of the VM's module: the VM does not optimize (it starts fast), so the copy gets the optimizing passes here (and the
         // checks, when on, and the asserts as branches to panics, as a backend needs them)
         let (mut module, sig, inputs) = {
@@ -486,7 +500,7 @@ impl Native {
         };
         jit::lower(&self.context, &mut module)?;
         self.orc.publish(runtime)?;
-        self.orc.add_module(&module, self.level)?;
+        self.orc.add_module(&module, level)?;
         Ok((self.orc.lookup(&format!("{name}$boxed"))?, sig, inputs))
     }
 
@@ -546,6 +560,95 @@ impl Native {
     /// Looks at how the bets are doing. One that is wrong for too many calls is made again on the values of the last call that missed (a function whose
     /// arguments changed for good is bet on again, as the JVM compiles again with the profile it has by then), up to [`MAX_REBETS`] times; after that the entry
     /// of the function goes to the code as written (the guard stays where native code calls it by name, and is only a check then).
+    /// Makes the next function waiting for it again at the full level, as a function of its own (`f$inl`), and gives its entry to the new code: the
+    /// calls that come after run the optimized code, the ones running finish on the quick one. `false` when there is nothing left to make.
+    fn upgrade(&mut self, runtime: &Runtime, shared: &Shared) -> bool {
+        // the loops first: they are what a program that is running a long loop waits on
+        if let Some(job) = self.osr_upgrades.pop_front() {
+            let made = self.compile_osr(runtime, &job, self.level, "$full");
+            let key = (job.function.clone(), job.header);
+            if let Ok((address, sig, inputs)) = made {
+                let mut states = shared.osr.lock().expect("not poisoned");
+                if matches!(states.get(&key), Some(OsrState::Ready(..))) {
+                    states.insert(key, OsrState::Ready(address, sig, inputs));
+                }
+            }
+            let mut pending = shared.pending.lock().expect("not poisoned");
+            *pending = pending.saturating_sub(1);
+            shared.idle.notify_all();
+            return true;
+        }
+        let Some(group) = self.upgrades.pop_front() else {
+            return false;
+        };
+        // (done with, one way or another, once this returns)
+        struct Done<'a>(&'a Shared);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                let mut pending = self.0.pending.lock().expect("not poisoned");
+                *pending = pending.saturating_sub(1);
+                self.0.idle.notify_all();
+            }
+        }
+        let _done = Done(shared);
+        // a function with a bet or without its rare blocks is made another way, and one the interpreter has taken back is not native now
+        let ready: Vec<(String, FuncId)> = group
+            .into_iter()
+            .filter_map(|name| match runtime.lookup(&name) {
+                Some(dark_lang_common::runtime::Symbol::Func(id))
+                    if !self.speculated.contains_key(&name)
+                        && !shared.deopted.lock().expect("not poisoned").contains_key(&id)
+                        && runtime.tier(id) == Tier::Native =>
+                {
+                    Some((name, id))
+                }
+                _ => None,
+            })
+            .collect();
+        if ready.is_empty() {
+            return true;
+        }
+        let defining: std::collections::HashSet<String> = ready.iter().map(|(n, _)| n.clone()).collect();
+        // (what the quick module inlined is inlined again: the functions made earlier that are small and hot)
+        let mut inlines = self.choose_inlines(runtime, &defining);
+        inlines.retain(|i| !defining.contains(&i.name));
+        // (the quick module already holds a private copy of each under its name)
+        self.upgraded += 1;
+        for i in &mut inlines {
+            i.generation = self.upgraded;
+        }
+        if inlines.iter().any(|i| self.has_asm(&i.name)) {
+            return true;
+        }
+        inlines.extend(ready.iter().map(|(name, _)| build::Inline { name: name.clone(), speculation: None, public: true, generation: 0 }));
+        let made = (|| {
+            let mut module = build::build_with_inlines(
+                &self.context,
+                &self.compiled,
+                Some(runtime),
+                &std::collections::HashSet::new(),
+                false,
+                None,
+                &inlines,
+            )?;
+            jit::lower(&self.context, &mut module)?;
+            self.orc.publish(runtime)?;
+            self.orc.add_module(&module, self.level)?;
+            ready
+                .iter()
+                .map(|(name, _)| self.orc.lookup(&format!("{name}$full$boxed")))
+                .collect::<Result<Vec<usize>, String>>()
+        })();
+        // (copies that cannot be made leave the quick code where it is)
+        if let Ok(addresses) = made {
+            for ((_, id), address) in ready.iter().zip(addresses) {
+                let seen = runtime.entry(*id);
+                runtime.patch_entry(*id, seen, address);
+            }
+        }
+        true
+    }
+
     fn review(&mut self, runtime: &Runtime, shared: &Shared) {
         // a function built without its rare blocks that gave a call back too often: they were not rare. It goes back to the interpreter, and is built whole
         // when it is hot again.
@@ -778,6 +881,45 @@ impl Native {
         })
     }
 
+    /// The functions compiled earlier that are worth inlining into the functions of `defining`: each gets a private copy in the module being made (carrying the
+    /// bet on it, without counters).
+    /// Whether the function `name` holds an assembly block.
+    fn has_asm(&self, name: &str) -> bool {
+        let module = &self.compiled.module;
+        module.block_ops(module.module_block()).any(|op| {
+            module.op(op).sym_name.is_valid()
+                && module.get_ident(module.op(op).sym_name) == name
+                && dark_lang_dil::parser::ir::walk::ops_under(module, op)
+                    .iter()
+                    .any(|&o| module.get_string(module.op(o).name).starts_with("asm."))
+        })
+    }
+
+    fn choose_inlines(&self, runtime: &Runtime, defining: &std::collections::HashSet<String>) -> Vec<build::Inline> {
+        // (what the VM counted, and what native code did through a guard)
+        let bets = &self.bets;
+        crate::inline::choose(&self.compiled, defining, &self.done, &|name| {
+            let native = bets.iter().find(|b| b.name == name).map_or(0, |b| {
+                let (hits, misses) = b.counts();
+                u32::try_from(hits + misses).unwrap_or(u32::MAX)
+            });
+            let vm = match runtime.lookup(name) {
+                Some(dark_lang_common::runtime::Symbol::Func(id)) => runtime.calls(id),
+                _ => 0,
+            };
+            vm.saturating_add(native)
+        })
+        .into_iter()
+        .map(|name| {
+            let speculation = self.speculated.get(&name).cloned().map(|mut s| {
+                s.counters = 0;
+                s
+            });
+            build::Inline { name, speculation, public: false, generation: 0 }
+        })
+        .collect()
+    }
+
     fn compile_with(
         &mut self,
         runtime: &Runtime,
@@ -793,33 +935,7 @@ impl Native {
                 build::set_source_name(file);
             }
             // the functions compiled earlier that are worth inlining here get a private copy in this module
-            let inlines: Vec<build::Inline> = if inlining {
-                // (what the VM counted, and what native code did through a guard)
-                let bets = &self.bets;
-                crate::inline::choose(&self.compiled, &closure, &self.done, &|name| {
-                    let native = bets.iter().find(|b| b.name == name).map_or(0, |b| {
-                        let (hits, misses) = b.counts();
-                        u32::try_from(hits + misses).unwrap_or(u32::MAX)
-                    });
-                    let vm = match runtime.lookup(name) {
-                        Some(dark_lang_common::runtime::Symbol::Func(id)) => runtime.calls(id),
-                        _ => 0,
-                    };
-                    vm.saturating_add(native)
-                })
-                .into_iter()
-                .map(|name| {
-                    // the copy carries the bet on the function, without counters
-                    let speculation = self.speculated.get(&name).cloned().map(|mut s| {
-                        s.counters = 0;
-                        s
-                    });
-                    build::Inline { name, speculation }
-                })
-                .collect()
-            } else {
-                Vec::new()
-            };
+            let inlines: Vec<build::Inline> = if inlining { self.choose_inlines(runtime, &closure) } else { Vec::new() };
             let mut module = build::build_with_inlines(
                 &self.context,
                 &self.compiled,
@@ -835,7 +951,8 @@ impl Native {
                 jit::add_debug_info(&self.context, &mut module)?;
             }
             self.orc.publish(runtime)?;
-            self.orc.add_module(&module, self.level)?;
+            // (made quickly, so the program starts running native code sooner; `upgrade` makes it again at the full level in the time the JIT has to spare)
+            self.orc.add_module(&module, self.level.min(QUICK_LEVEL))?;
             // the heap report names native frames: where each function of the module starts
             for function in &closure {
                 if let Ok(address) = self.orc.lookup(function) {
@@ -846,6 +963,15 @@ impl Native {
                 if let Ok(address) = self.orc.lookup(&format!("{function}$boxed")) {
                     dark_lang_dil::vm::heap::register_native(&format!("{function}$boxed"), address);
                     self.registered.push(address);
+                }
+            }
+            if self.level > QUICK_LEVEL && speculation.is_none() {
+                // (a function with an assembly block is made once: its blocks are compiled to functions of their own that a copy would repeat)
+                let plain: Vec<String> = closure.iter().filter(|f| !self.has_asm(f)).cloned().collect();
+                // (a module's functions are made again together, as they were made: the calls between them stay inside the module, where LLVM sees through them)
+                if !plain.is_empty() {
+                    self.upgrades_queued += 1;
+                    self.upgrades.push_back(plain);
                 }
             }
             self.done.extend(closure);
@@ -904,6 +1030,11 @@ impl Tiering {
         // (the worker takes this one when the first function is asked for: the program is not put through the passes twice)
         let precompiled = Some(probe);
 
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        // SAFETY: `wait_for_the_jit` is a plain function that takes no locks the process holds
+        ONCE.call_once(|| unsafe {
+            libc::atexit(wait_for_the_jit);
+        });
         let shared = Arc::new(Shared::default());
         let profiles = Arc::new(Profiles::new(
             functions
@@ -1242,6 +1373,41 @@ impl Tiering {
     }
 }
 
+/// Work the JIT threads are in the middle of, and whether the process is ending: when it ends, global state of LLVM is destroyed, and a compile that is
+/// still running then crashes. A thread that is not told to stop (the tiering of a VM that is never dropped) is waited for, and starts nothing more.
+static COMPILING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Marks a stretch of JIT work; `None` when the process is ending (do nothing then).
+struct Compiling;
+
+impl Compiling {
+    fn start() -> Option<Compiling> {
+        use std::sync::atomic::Ordering::SeqCst;
+        COMPILING.fetch_add(1, SeqCst);
+        if ENDING.load(SeqCst) {
+            COMPILING.fetch_sub(1, SeqCst);
+            return None;
+        }
+        Some(Compiling)
+    }
+}
+
+impl Drop for Compiling {
+    fn drop(&mut self) {
+        COMPILING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+extern "C" fn wait_for_the_jit() {
+    use std::sync::atomic::Ordering::SeqCst;
+    ENDING.store(true, SeqCst);
+    let give_up = Instant::now() + Duration::from_secs(5);
+    while COMPILING.load(SeqCst) > 0 && Instant::now() < give_up {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn finish(shared: &Shared, id: FuncId, outcome: Outcome) {
     shared
         .outcomes
@@ -1279,15 +1445,28 @@ fn worker(
     let mut native: Option<Result<Native, String>> =
         Some(build_native(jit.clone(), &source, level, check, precompiled.take()));
     let mut queue = Queue::default();
+    let mut counted = 0usize;
     loop {
+        // the functions to be made again are work too: whoever waits for the JIT to be idle waits for them
+        if let Some(Ok(native)) = native.as_ref() {
+            if native.upgrades_queued > counted {
+                *shared.pending.lock().expect("not poisoned") += native.upgrades_queued - counted;
+                counted = native.upgrades_queued;
+            }
+        }
         // everything asked for so far is ranked, and the hottest is compiled next; when nothing is waiting the thread sleeps until something is
         if queue.is_empty() {
-            match requests.recv_timeout(Duration::from_millis(50)) {
+            // (with functions waiting to be made again the thread looks back soon)
+            let wait = if native.as_ref().is_some_and(|n| n.as_ref().is_ok_and(|n| !n.upgrades.is_empty() || !n.osr_upgrades.is_empty())) { 1 } else { 50 };
+            match requests.recv_timeout(Duration::from_millis(wait)) {
                 Ok(asked) => queue.push(asked.priority, asked.request),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     // nothing to compile: a good time to see how the bets are doing
                     if let Some(Ok(native)) = native.as_mut() {
-                        native.review(&runtime, &shared);
+                        let Some(_busy) = Compiling::start() else { break };
+                        if !native.upgrade(&runtime, &shared) {
+                            native.review(&runtime, &shared);
+                        }
                     }
                     continue;
                 }
@@ -1300,6 +1479,7 @@ fn worker(
         let Some(request) = queue.pop(&runtime) else {
             continue;
         };
+        let Some(_busy) = Compiling::start() else { break };
         let built = native.get_or_insert_with(|| build_native(jit.clone(), &source, level, check, precompiled.take()));
         let id = match request {
             Request::Func(id) => {
@@ -1325,8 +1505,15 @@ fn worker(
                 let key = (job.function.clone(), job.header);
                 let state = match built {
                     Err(why) => OsrState::Failed(why.clone()),
-                    Ok(native) => match native.compile_osr(&runtime, &job) {
-                        Ok((address, sig, inputs)) => OsrState::Ready(address, sig, inputs),
+                    Ok(native) => match native.compile_osr(&runtime, &job, native.level.min(QUICK_LEVEL), "") {
+                        Ok((address, sig, inputs)) => {
+                            // (made quickly: the same loop is made again at the full level, for the entries that come after this one)
+                            if native.level > QUICK_LEVEL {
+                                native.upgrades_queued += 1;
+                                native.osr_upgrades.push_back(job.clone());
+                            }
+                            OsrState::Ready(address, sig, inputs)
+                        }
                         Err(why) => OsrState::Failed(why),
                     },
                 };
@@ -1355,6 +1542,13 @@ fn worker(
                     .unwrap_or_else(Outcome::Failed),
             },
         };
+        // (the functions this one's module made are work before the request is done: a waiter must not see the JIT idle in between)
+        if let Some(Ok(native)) = native.as_ref() {
+            if native.upgrades_queued > counted {
+                *shared.pending.lock().expect("not poisoned") += native.upgrades_queued - counted;
+                counted = native.upgrades_queued;
+            }
+        }
         finish(&shared, id, outcome);
     }
 }
@@ -1387,6 +1581,10 @@ fn build_native(
         registered: Vec::new(),
         bets: Vec::new(),
         speculated: HashMap::new(),
+        upgrades: Default::default(),
+        upgrades_queued: 0,
+        osr_upgrades: Default::default(),
+        upgraded: 0,
     })
 }
 

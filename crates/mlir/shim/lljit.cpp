@@ -4,7 +4,10 @@
 #include "mlir/CAPI/IR.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "llvm/ExecutionEngine/Orc/CompileUtils.h"
 #include "llvm/ExecutionEngine/Orc/Core.h"
+#include "llvm/ExecutionEngine/Orc/IRCompileLayer.h"
+#include "llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h"
 #include "llvm/ExecutionEngine/Orc/Debugging/DebuggerSupport.h"
 #include "llvm/ExecutionEngine/Orc/ExecutorProcessControl.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
@@ -15,6 +18,7 @@
 #include "llvm/Support/TargetSelect.h"
 
 #include <cstdlib>
+#include <mutex>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -28,6 +32,26 @@ static char *message(Error e) {
   std::memcpy(out, text.c_str(), text.size() + 1);
   return out;
 }
+
+namespace {
+// Compiles each module with one target machine made once: the default compiler makes a new one for every module (the CPU's features are parsed again each
+// time), which is a good part of what a small module costs. A target machine is not safe to share between threads, so one compile runs at a time.
+class OneMachineCompiler : public IRCompileLayer::IRCompiler {
+public:
+  explicit OneMachineCompiler(std::unique_ptr<TargetMachine> tm)
+      : IRCompiler(irManglingOptionsFromTargetOptions(tm->Options)), machine(std::move(tm)), compiler(*machine) {}
+
+  Expected<std::unique_ptr<MemoryBuffer>> operator()(Module &m) override {
+    std::lock_guard<std::mutex> lock(mutex);
+    return compiler(m);
+  }
+
+private:
+  std::mutex mutex;
+  std::unique_ptr<TargetMachine> machine;
+  SimpleCompiler compiler;
+};
+} // namespace
 
 extern "C" {
 
@@ -44,6 +68,11 @@ char *dark_lljit_create(const char *orc_rt, void **out) {
                    auto manager = MapperJITLinkMemoryManager::CreateWithMapper<InProcessMemoryMapper>(1024ull * 1024 * 1024);
                    if (!manager) return manager.takeError();
                    return std::make_unique<ObjectLinkingLayer>(es, std::move(*manager));
+                 })
+                 .setCompileFunctionCreator([](JITTargetMachineBuilder jtmb) -> Expected<std::unique_ptr<IRCompileLayer::IRCompiler>> {
+                   auto tm = jtmb.createTargetMachine();
+                   if (!tm) return tm.takeError();
+                   return std::make_unique<OneMachineCompiler>(std::move(*tm));
                  })
                  .setPlatformSetUp(ExecutorNativePlatform(orc_rt))
                  .create();

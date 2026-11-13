@@ -4612,7 +4612,7 @@ fn a_call_to_a_function_compiled_earlier_goes_to_a_private_copy_in_the_module() 
     let compiled = crate::frontend::compile(INLINING).unwrap();
     let context = crate::jit::context();
     let only: std::collections::HashSet<String> = ["hot".to_owned()].into();
-    let module = build_with_inlines(&context, &compiled, None, &only, false, None, &[crate::build::Inline { name: "medium".to_owned(), speculation: None }]).unwrap();
+    let module = build_with_inlines(&context, &compiled, None, &only, false, None, &[crate::build::Inline { name: "medium".to_owned(), speculation: None, public: false, generation: 0 }]).unwrap();
     let text = module.as_operation().to_string();
     assert!(text.contains("func.func private @medium$inl"), "{text}");
     assert!(text.contains("call @medium$inl"), "{text}");
@@ -4766,6 +4766,8 @@ fn the_private_copy_of_a_function_carries_the_bet_on_it() {
             floats: vec![],
             counters: 0,
         }),
+        public: false,
+        generation: 0,
     };
     let module = build_with_inlines(&context, &compiled, None, &only, false, None, &[inline]).unwrap();
     let text = module.as_operation().to_string();
