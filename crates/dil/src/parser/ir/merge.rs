@@ -19,7 +19,6 @@ use dark_lang_common::{
     index::Index,
     value_store::{StringLiteralId, ValueStore},
 };
-use smallvec::SmallVec;
 
 use super::{
     dialect::ids::DialectPayload,
@@ -426,7 +425,3 @@ impl Fragment {
         self.base
     }
 }
-
-/// `SmallVec` is used by the id lists above.
-#[allow(dead_code)]
-type Unused = SmallVec<[u8; 1]>;

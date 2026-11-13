@@ -765,7 +765,6 @@ fn check_extern_call(
     }
 }
 
-#[allow(dead_code)]
 fn _unused(_: IdentifierId) {}
 
 /// `%f = func.constant @add : (i32, i32) -> i32`: the function as a value of its type.

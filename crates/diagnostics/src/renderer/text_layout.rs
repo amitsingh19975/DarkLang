@@ -4,7 +4,7 @@
 //! cells. Grapheme segmentation prevents markers and styles from splitting a
 //! user-perceived character.
 
-use std::{collections::HashMap, ops::Range};
+use std::collections::HashMap;
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -16,7 +16,6 @@ use crate::theme::Theme;
 #[derive(Debug, Clone)]
 pub(crate) struct Cluster {
     pub(crate) text: String,
-    pub(crate) byte_range: Range<usize>,
     pub(crate) width: usize,
     pub(crate) style: Option<Style>,
     pub(crate) whitespace: bool,
@@ -33,7 +32,6 @@ pub(crate) struct MeasuredText {
 pub(crate) struct Line {
     pub(crate) clusters: Vec<Cluster>,
     pub(crate) width: usize,
-    pub(crate) hard_break: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +85,6 @@ pub(crate) fn measure(text: &AnnotatedString, theme: &Theme) -> MeasuredText {
             .and_then(|(_, style)| style.clone());
         clusters.push(Cluster {
             text: grapheme.to_owned(),
-            byte_range: start..end,
             width: if hard_break {
                 0
             } else {
@@ -114,7 +111,7 @@ pub(crate) fn layout(measured: &MeasuredText, options: LayoutOptions) -> Vec<Lin
     let mut last_break: Option<usize> = None;
 
     let push_line =
-        |lines: &mut Vec<Line>, clusters: &mut Vec<Cluster>, width: &mut usize, hard| {
+        |lines: &mut Vec<Line>, clusters: &mut Vec<Cluster>, width: &mut usize| {
             while clusters.last().is_some_and(|cluster| cluster.whitespace) {
                 clusters.pop();
             }
@@ -122,7 +119,6 @@ pub(crate) fn layout(measured: &MeasuredText, options: LayoutOptions) -> Vec<Lin
             lines.push(Line {
                 clusters: std::mem::take(clusters),
                 width: content_width,
-                hard_break: hard,
             });
             *width = 0;
         };
@@ -132,7 +128,7 @@ pub(crate) fn layout(measured: &MeasuredText, options: LayoutOptions) -> Vec<Lin
             break;
         }
         if cluster.hard_break {
-            push_line(&mut lines, &mut current, &mut width, true);
+            push_line(&mut lines, &mut current, &mut width);
             last_break = None;
             continue;
         }
@@ -144,17 +140,17 @@ pub(crate) fn layout(measured: &MeasuredText, options: LayoutOptions) -> Vec<Lin
             if options.break_rule == BreakRule::WordBoundary {
                 if let Some(split) = last_break.take() {
                     let mut carry = current.split_off(split + 1);
-                    push_line(&mut lines, &mut current, &mut width, false);
+                    push_line(&mut lines, &mut current, &mut width);
                     while carry.first().is_some_and(|cluster| cluster.whitespace) {
                         carry.remove(0);
                     }
                     width = carry.iter().map(|cluster| cluster.width).sum();
                     current = carry;
                 } else {
-                    push_line(&mut lines, &mut current, &mut width, false);
+                    push_line(&mut lines, &mut current, &mut width);
                 }
             } else {
-                push_line(&mut lines, &mut current, &mut width, false);
+                push_line(&mut lines, &mut current, &mut width);
             }
             if lines.len() >= options.max_lines {
                 break;
@@ -170,13 +166,13 @@ pub(crate) fn layout(measured: &MeasuredText, options: LayoutOptions) -> Vec<Lin
 
         // Emergency-break a single grapheme wider than the available line.
         if width > max_width && current.len() == 1 {
-            push_line(&mut lines, &mut current, &mut width, false);
+            push_line(&mut lines, &mut current, &mut width);
             last_break = None;
         }
     }
 
     if lines.len() < options.max_lines && (!current.is_empty() || lines.is_empty()) {
-        push_line(&mut lines, &mut current, &mut width, false);
+        push_line(&mut lines, &mut current, &mut width);
     }
     lines
 }

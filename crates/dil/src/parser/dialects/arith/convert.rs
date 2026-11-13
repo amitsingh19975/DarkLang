@@ -283,5 +283,4 @@ fn cast(cx: &mut OpConv, name: &str, kind: Cast) {
     cx.results(&[dst]);
 }
 
-#[allow(dead_code)]
 fn _unused(_: AttrId) {}

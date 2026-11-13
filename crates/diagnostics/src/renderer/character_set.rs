@@ -5,8 +5,6 @@ pub(super) mod line_charset {
     pub(crate) const TOP_RIGHT_CORNER: char = '╮';
     pub(crate) const BOTTOM_RIGHT_CORNER: char = '╯';
     pub(crate) const BOTTOM_LEFT_CORNER: char = '╰';
-    pub(crate) const CROSS_INTERSECTION: char = '╳';
-    pub(crate) const PLUS_INTERSECTION: char = '┽';
 }
 
 pub(super) mod box_charset {
@@ -24,9 +22,6 @@ pub(super) mod box_charset {
 
 pub(super) mod arrow_charset {
     pub(crate) const TOP: char = '▲';
-    pub(crate) const RIGHT: char = '▶';
-    pub(crate) const BOTTOM: char = '▼';
-    pub(crate) const LEFT: char = '◀';
 }
 
 pub(super) mod ruler_charset {

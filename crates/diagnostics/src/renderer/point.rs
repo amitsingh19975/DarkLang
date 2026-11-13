@@ -9,8 +9,6 @@ pub(super) struct Point {
 
 impl Point {
     pub(super) const MAX: usize = u16::MAX as usize;
-    pub(super) const ZERO: Point = Point::new(0, 0);
-
     /// Create a new point at (x, y)
     pub(super) const fn new(x: usize, y: usize) -> Self {
         Self {
@@ -34,38 +32,21 @@ impl Point {
         self.y as usize
     }
 
-    /// Get raw x as u16
-    pub(super) fn x_u16(self) -> u16 {
-        self.x
-    }
-
-    /// Get raw y as u16
-    pub(super) fn y_u16(self) -> u16 {
-        self.y
-    }
-
-    /// Set x coordinate
-    pub(super) fn set_x(&mut self, x: usize) {
-        self.x = x as u16;
-    }
-
-    /// Set y coordinate
-    pub(super) fn set_y(&mut self, y: usize) {
-        self.y = y as u16;
-    }
-
+    #[cfg(test)]
     /// Create a new point with updated x
     pub(super) fn with_x(mut self, x: usize) -> Self {
         self.x = x as u16;
         self
     }
 
+    #[cfg(test)]
     /// Create a new point with updated y
     pub(super) fn with_y(mut self, y: usize) -> Self {
         self.y = y as u16;
         self
     }
 
+    #[cfg(test)]
     /// Move point right by dx
     pub(super) fn right(self, dx: usize) -> Self {
         Self {
@@ -74,6 +55,7 @@ impl Point {
         }
     }
 
+    #[cfg(test)]
     /// Move point left by dx
     pub(super) fn left(self, dx: usize) -> Self {
         Self {
@@ -90,6 +72,7 @@ impl Point {
         }
     }
 
+    #[cfg(test)]
     /// Move point up by dy
     pub(super) fn up(self, dy: usize) -> Self {
         Self {
@@ -98,6 +81,7 @@ impl Point {
         }
     }
 
+    #[cfg(test)]
     /// Move point by offset (dx, dy)
     pub(super) fn offset(self, dx: isize, dy: isize) -> Self {
         let x = if dx >= 0 {
@@ -113,11 +97,13 @@ impl Point {
         Self { x, y }
     }
 
+    #[cfg(test)]
     /// Check if point is within bounds (exclusive end)
     pub(super) fn in_bounds(self, width: usize, height: usize) -> bool {
         self.x() < width && self.y() < height
     }
 
+    #[cfg(test)]
     /// Clamp point to bounds (exclusive end)
     pub(super) fn clamp(self, width: usize, height: usize) -> Self {
         Self {
@@ -126,6 +112,7 @@ impl Point {
         }
     }
 
+    #[cfg(test)]
     /// Manhattan distance to another point
     pub(super) fn manhattan_distance(self, other: Point) -> usize {
         let dx = (self.x as isize - other.x as isize).unsigned_abs();
@@ -133,6 +120,7 @@ impl Point {
         dx + dy
     }
 
+    #[cfg(test)]
     /// Euclidean distance squared (avoids sqrt for performance)
     pub(super) fn distance_squared(self, other: Point) -> usize {
         let dx = (self.x as isize - other.x as isize).unsigned_abs();
@@ -145,6 +133,7 @@ impl Point {
         (self.x(), self.y())
     }
 
+    #[cfg(test)]
     /// Convert to tuple (col, row) - alias for clarity
     pub(super) fn col_row(self) -> (usize, usize) {
         (self.x(), self.y())

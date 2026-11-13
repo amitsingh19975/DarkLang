@@ -809,5 +809,4 @@ impl Converter<'_> {
     }
 }
 
-#[allow(unused)]
 fn _assert_small(_: SmallVec<[u8; 1]>) {}

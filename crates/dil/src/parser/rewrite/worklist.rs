@@ -17,15 +17,7 @@ pub struct Worklist {
     queued: Vec<u64>,
 }
 
-#[allow(dead_code)] // the rest of the container's API
 impl Worklist {
-    pub fn with_capacity(ops: usize) -> Self {
-        Worklist {
-            stack: Vec::with_capacity(ops),
-            queued: vec![0; ops.div_ceil(64)],
-        }
-    }
-
     /// Queues `op` unless it is already queued. Returns whether it was added.
     pub fn push(&mut self, op: OpId) -> bool {
         let slot = ArenaKey::index(op) as usize;
@@ -54,16 +46,20 @@ impl Worklist {
         None
     }
 
-    pub fn len(&self) -> usize {
+}
+
+#[cfg(test)]
+impl Worklist {
+    fn len(&self) -> usize {
         self.stack.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.stack.is_empty()
     }
 
-    /// Empties the list but keeps the allocations for the next round or run.
-    pub fn clear(&mut self) {
+    /// Empties the list but keeps the allocations.
+    fn clear(&mut self) {
         self.stack.clear();
         self.queued.fill(0);
     }
@@ -106,7 +102,7 @@ mod tests {
     #[test]
     fn erased_ops_are_skipped_at_pop() {
         let (mut built, list) = ops();
-        let mut w = Worklist::with_capacity(8);
+        let mut w = Worklist::default();
         w.push(list[0]);
         w.push(list[1]);
         built.module.remove_op(list[1]);
@@ -120,7 +116,7 @@ mod tests {
     #[test]
     fn clear_keeps_the_room_and_forgets_membership() {
         let (built, list) = ops();
-        let mut w = Worklist::with_capacity(8);
+        let mut w = Worklist::default();
         w.push(list[0]);
         w.clear();
         assert!(w.is_empty());

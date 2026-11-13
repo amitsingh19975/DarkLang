@@ -893,10 +893,6 @@ impl<'a, L> DiagnosticBuilder<'a, L> {
         }
     }
 
-    fn push_label(&mut self, label: Label) {
-        self.0.labels.push(label);
-    }
-
     fn add_primary_message(
         &mut self,
         span: Option<Span>,

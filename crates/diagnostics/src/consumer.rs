@@ -146,10 +146,6 @@ impl<'a> FileLock<'a> {
         Ok(Self { file })
     }
 
-    fn new_shared(file: &'a mut std::fs::File) -> std::io::Result<Self> {
-        file.lock_shared()?;
-        Ok(Self { file })
-    }
 }
 
 impl<'a> Drop for FileLock<'a> {

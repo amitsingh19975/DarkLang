@@ -154,5 +154,4 @@ impl MathOps for Builder {
     }
 }
 
-#[allow(unused)]
 fn _uses(_: Ty) {}

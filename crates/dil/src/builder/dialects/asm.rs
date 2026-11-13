@@ -385,7 +385,6 @@ impl AsmBlock {
 /// The body of an `asm.block`, instruction by instruction.
 pub struct AsmBody<'b> {
     b: &'b mut Builder,
-    at: &'static Location<'static>,
 }
 
 impl AsmBody<'_> {
@@ -501,11 +500,6 @@ impl AsmBody<'_> {
     /// The builder, to make types while writing the body.
     pub fn builder(&mut self) -> &mut Builder {
         self.b
-    }
-
-    #[allow(dead_code)]
-    fn site(&self) -> &'static Location<'static> {
-        self.at
     }
 }
 
@@ -703,7 +697,7 @@ impl AsmOps for Builder {
             }
         }
         op.with_region(RegionKind::Asm, &[], |b, _| {
-            let mut asm = AsmBody { b, at };
+            let mut asm = AsmBody { b };
             body(&mut asm);
         });
         op.build()

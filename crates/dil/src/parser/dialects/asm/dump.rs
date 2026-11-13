@@ -295,5 +295,4 @@ fn block(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<
     })())
 }
 
-#[allow(dead_code)]
 fn _unused(_: AsmOperandsId) {}

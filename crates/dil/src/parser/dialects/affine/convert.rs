@@ -207,5 +207,4 @@ fn for_loop(cx: &mut OpConv) {
     cx.results(&types);
 }
 
-#[allow(dead_code)]
 fn _unused(_: TypeId, _: TokenSpanIndex) {}

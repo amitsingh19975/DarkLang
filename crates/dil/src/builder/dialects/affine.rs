@@ -357,5 +357,4 @@ impl AffineOps for Builder {
     }
 }
 
-#[allow(dead_code)]
 fn _kinds(_: Ty, _: TyKind) {}

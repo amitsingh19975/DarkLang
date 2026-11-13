@@ -1,4 +1,6 @@
-use super::{display::DEFAULT_TAB_WIDTH, style::Style};
+#[cfg(test)]
+use super::display::DEFAULT_TAB_WIDTH;
+use super::style::Style;
 use termcolor::{ColorSpec, WriteColor};
 use terminal_size::{Width, terminal_size};
 use unicode_segmentation::UnicodeSegmentation;
@@ -73,8 +75,7 @@ pub(crate) struct Cell {
 
 /// Z-index layers for rendering priority
 pub(crate) mod layer {
-    /// Background layer (lowest priority)
-    pub(crate) const BACKGROUND: u8 = 0;
+    #[cfg(test)]
     /// Normal text layer
     pub(crate) const TEXT: u8 = 10;
     /// Syntax highlighting layer
@@ -182,6 +183,7 @@ impl Terminal {
         }
     }
 
+    #[cfg(test)]
     /// Create terminal buffer with specific width (for testing)
     pub(crate) fn with_width(cols: u16) -> Self {
         let cols = cols.clamp(Self::MIN_COLS, Self::MAX_COLS);
@@ -222,10 +224,6 @@ impl Terminal {
 
     pub(crate) fn tab_width(&self) -> usize {
         self.tab_width as usize
-    }
-
-    pub(crate) fn set_tab_width(&mut self, tab_width: usize) {
-        self.tab_width = tab_width.clamp(1, u8::MAX as usize) as u8;
     }
 
     pub(crate) fn max_message_width(&self) -> usize {
@@ -403,27 +401,6 @@ impl Terminal {
         for col in col_start..end {
             self.put(col, row, c, z_index, style.clone());
         }
-    }
-
-    /// Clear a specific row
-    pub(crate) fn clear_row(&mut self, row: usize) {
-        if row >= self.rows() {
-            return;
-        }
-
-        let start = row * self.cols();
-        let end = start + self.cols();
-        for cell in &mut self.buf[start..end] {
-            *cell = Cell::default();
-        }
-    }
-
-    /// Clear the entire buffer
-    pub(crate) fn clear(&mut self) {
-        for cell in &mut self.buf {
-            *cell = Cell::default();
-        }
-        self.rows = 0;
     }
 
     /// Find the last non-empty column in a row

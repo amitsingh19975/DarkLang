@@ -9,31 +9,11 @@ use super::{
     point::Point,
     style::Style,
     terminal::Terminal,
-    text_layout::{self, BreakRule, Cluster, LayoutOptions},
+    text_layout::{self, BreakRule, LayoutOptions},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Overflow {
-    /// Truncate from the start: "...ello world"
-    Start,
-    /// Truncate from the middle: "hel...orld"
-    Middle,
-    /// Truncate from the end: "hello wor..."
-    End,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
-pub(crate) enum TextAlignment {
-    #[default]
-    Left,
-    Center,
-    Right,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct TextStyle {
-    overflow: Option<Overflow>,
-    alignment: TextAlignment,
     word_break: bool,
     max_line: usize,
     trim_prefix: bool,
@@ -44,8 +24,6 @@ pub(crate) struct TextStyle {
 impl Default for TextStyle {
     fn default() -> Self {
         Self {
-            overflow: None,
-            alignment: Default::default(),
             word_break: false,
             max_line: usize::MAX,
             trim_prefix: false,
@@ -56,105 +34,14 @@ impl Default for TextStyle {
 }
 
 impl TextStyle {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn with_overflow(mut self, overflow: Overflow) -> Self {
-        self.overflow = Some(overflow);
-        self
-    }
-
-    pub(crate) fn with_alignment(mut self, alignment: TextAlignment) -> Self {
-        self.alignment = alignment;
-        self
-    }
-
-    pub(crate) fn with_word_break(mut self, word_break: bool) -> Self {
-        self.word_break = word_break;
-        self
-    }
-
-    pub(crate) fn with_max_line(mut self, max_line: usize) -> Self {
-        self.max_line = max_line;
-        self
-    }
-
     pub(crate) fn with_trim_prefix(mut self, trim_prefix: bool) -> Self {
         self.trim_prefix = trim_prefix;
-        self
-    }
-
-    pub(crate) fn with_min_width(mut self, min_width: usize) -> Self {
-        self.min_width = min_width;
         self
     }
 
     pub(crate) fn with_start_offset(mut self, start_offset: usize) -> Self {
         self.start_offset = start_offset;
         self
-    }
-}
-
-fn ellipsize(lines: &mut [text_layout::Line], width: usize, overflow: Overflow, style: Style) {
-    let Some(line) = lines.last_mut() else { return };
-    let marker_width = 3;
-    let budget = width.saturating_sub(marker_width);
-    match overflow {
-        Overflow::End => {
-            while line.width > budget {
-                let Some(cluster) = line.clusters.pop() else {
-                    break;
-                };
-                line.width = line.width.saturating_sub(cluster.width);
-            }
-            line.clusters.push(ellipsis_cluster(style));
-        }
-        Overflow::Start => {
-            while line.width > budget && !line.clusters.is_empty() {
-                let cluster = line.clusters.remove(0);
-                line.width = line.width.saturating_sub(cluster.width);
-            }
-            line.clusters.insert(0, ellipsis_cluster(style));
-        }
-        Overflow::Middle => {
-            let mut left = Vec::new();
-            let mut right = Vec::new();
-            let (left_budget, right_budget) = (budget / 2, budget - budget / 2);
-            let mut used = 0;
-            for cluster in &line.clusters {
-                if used + cluster.width > left_budget {
-                    break;
-                }
-                used += cluster.width;
-                left.push(cluster.clone());
-            }
-            used = 0;
-            for cluster in line.clusters.iter().rev() {
-                if used + cluster.width > right_budget {
-                    break;
-                }
-                used += cluster.width;
-                right.push(cluster.clone());
-            }
-            right.reverse();
-            left.push(ellipsis_cluster(style));
-            left.extend(right);
-            line.clusters = left;
-        }
-    }
-    line.width = line.clusters.iter().map(|cluster| cluster.width).sum();
-}
-
-fn ellipsis_cluster(style: Style) -> Cluster {
-    Cluster {
-        text: "...".to_owned(),
-        byte_range: 0..0,
-        width: 3,
-        style: Some(style),
-        whitespace: false,
-        hard_break: false,
-        break_after: false,
     }
 }
 
@@ -169,7 +56,7 @@ impl Terminal {
     ) -> BBox {
         let width = bounds.width().max(1);
         let measured = text_layout::measure(s, &self.theme);
-        let mut lines = text_layout::layout(
+        let lines = text_layout::layout(
             &measured,
             LayoutOptions {
                 width,
@@ -183,21 +70,6 @@ impl Terminal {
                 trim_line_start: text_style.trim_prefix,
             },
         );
-        let rendered_clusters: usize = lines.iter().map(|line| line.clusters.len()).sum();
-        let source_clusters = measured
-            .clusters
-            .iter()
-            .filter(|cluster| !cluster.hard_break)
-            .count();
-        if rendered_clusters < source_clusters && text_style.overflow.is_some() {
-            ellipsize(
-                &mut lines,
-                width,
-                text_style.overflow.unwrap(),
-                style.clone(),
-            );
-        }
-
         let start_y = bounds.min.y();
         let mut max_x = bounds.min.x();
 
@@ -206,12 +78,7 @@ impl Terminal {
             if y >= bounds.max.y() {
                 break;
             }
-            let x_offset = match text_style.alignment {
-                TextAlignment::Left => 0,
-                TextAlignment::Right => width.saturating_sub(line.width),
-                TextAlignment::Center => width.saturating_sub(line.width) / 2,
-            };
-            let mut x = bounds.min.x() + x_offset;
+            let mut x = bounds.min.x();
             for cluster in &line.clusters {
                 x = self.put_grapheme(
                     x,

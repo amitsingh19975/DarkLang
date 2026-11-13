@@ -18,6 +18,7 @@ impl BBox {
         }
     }
 
+    #[cfg(test)]
     /// Create a bounding box from coordinates
     ///
     /// (x1, y1) is top-left (inclusive), (x2, y2) is bottom-right (exclusive)
@@ -25,11 +26,7 @@ impl BBox {
         Self::new(Point::new(x1, y1), Point::new(x2, y2))
     }
 
-    /// Create a bounding box from top-left point and dimensions
-    pub(super) fn from_point_and_size(tl: Point, width: usize, height: usize) -> Self {
-        Self::new(tl, Point::new(tl.x() + width, tl.y() + height))
-    }
-
+    #[cfg(test)]
     /// Create a bounding box from origin with width and height
     pub(super) fn from_size(width: usize, height: usize) -> Self {
         Self {
@@ -38,21 +35,25 @@ impl BBox {
         }
     }
 
+    #[cfg(test)]
     /// Get top-left corner (inclusive)
     pub(super) fn top_left(self) -> Point {
         self.min
     }
 
+    #[cfg(test)]
     /// Get bottom-right corner (exclusive)
     pub(super) fn bottom_right(self) -> Point {
         self.max
     }
 
+    #[cfg(test)]
     /// Get top-right corner
     pub(super) fn top_right(self) -> Point {
         Point::new(self.max.x().saturating_sub(1), self.min.y())
     }
 
+    #[cfg(test)]
     /// Get bottom-left corner
     pub(super) fn bottom_left(self) -> Point {
         Point::new(self.min.x(), self.max.y().saturating_sub(1))
@@ -68,11 +69,13 @@ impl BBox {
         self.max.y().saturating_sub(self.min.y())
     }
 
+    #[cfg(test)]
     /// Get dimensions as (width, height)
     pub(super) fn size(self) -> (usize, usize) {
         (self.width(), self.height())
     }
 
+    #[cfg(test)]
     /// Get area of bounding box
     pub(super) fn area(self) -> usize {
         self.width() * self.height()
@@ -86,14 +89,10 @@ impl BBox {
         )
     }
 
+    #[cfg(test)]
     /// Check if bounding box is empty (zero area)
     pub(super) fn is_empty(self) -> bool {
         self.width() == 0 || self.height() == 0
-    }
-
-    /// Check if bounding box is valid (br >= tl)
-    pub(super) fn is_valid(self) -> bool {
-        self.max.x() >= self.min.x() && self.max.y() >= self.min.y()
     }
 
     /// Check if point is contained within bounding box
@@ -104,6 +103,7 @@ impl BBox {
             && p.y() < self.max.y()
     }
 
+    #[cfg(test)]
     /// Check if another bounding box is completely contained within this one
     pub(super) fn contains_bbox(self, other: BBox) -> bool {
         self.contains_point(other.min)
@@ -119,6 +119,7 @@ impl BBox {
             && self.max.y() > other.min.y()
     }
 
+    #[cfg(test)]
     /// Get the intersection of two bounding boxes
     ///
     /// Returns None if they don't intersect
@@ -139,6 +140,7 @@ impl BBox {
         Some(BBox::new(tl, br))
     }
 
+    #[cfg(test)]
     /// Get the union of two bounding boxes (smallest box containing both)
     pub(super) fn union(self, other: BBox) -> BBox {
         let tl = Point::new(
@@ -153,6 +155,7 @@ impl BBox {
         BBox::new(tl, br)
     }
 
+    #[cfg(test)]
     /// Expand bounding box by amount in all directions
     pub(super) fn expand(self, amount: usize) -> BBox {
         BBox::new(
@@ -167,6 +170,7 @@ impl BBox {
         )
     }
 
+    #[cfg(test)]
     /// Shrink bounding box by amount in all directions
     pub(super) fn shrink(self, amount: usize) -> BBox {
         let new_tl = Point::new(
@@ -185,11 +189,13 @@ impl BBox {
         )
     }
 
+    #[cfg(test)]
     /// Translate bounding box by offset
     pub(super) fn translate(self, dx: isize, dy: isize) -> BBox {
         BBox::new(self.min.offset(dx, dy), self.max.offset(dx, dy))
     }
 
+    #[cfg(test)]
     /// Clamp bounding box to fit within bounds
     pub(super) fn clamp(self, width: usize, height: usize) -> BBox {
         let tl = self.min.clamp(width, height);
@@ -198,19 +204,18 @@ impl BBox {
         BBox::new(tl, br)
     }
 
+    #[cfg(test)]
     /// Iterate over all rows in the bounding box
     pub(super) fn iter_rows(self) -> impl Iterator<Item = usize> {
         self.min.y()..self.max.y()
     }
 
+    #[cfg(test)]
     /// Iterate over all columns in the bounding box
     pub(super) fn iter_cols(self) -> impl Iterator<Item = usize> {
         self.min.x()..self.max.x()
     }
 
-    pub(super) fn expand_down(&mut self, dy: usize) {
-        self.max.set_y(self.max.y() + dy);
-    }
 }
 
 impl Default for BBox {

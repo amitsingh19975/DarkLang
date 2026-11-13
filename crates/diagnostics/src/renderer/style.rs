@@ -67,21 +67,6 @@ impl From<Style> for ColorSpec {
 }
 
 impl Style {
-    pub(crate) const MARKER_STYLE: Style = Style::new()
-        .with_fg(Some(Color::Red))
-        .with_bold(true)
-        .with_intense(true);
-
-    pub(crate) const INSERT_STYLE: Style = Style::new()
-        .with_fg(Some(Color::Green))
-        .with_bold(true)
-        .with_intense(true);
-
-    pub(crate) const DELETE_STYLE: Style = Style::new()
-        .with_fg(Some(Color::Red))
-        .with_intense(false)
-        .with_strikethrough(true);
-
     pub const fn new() -> Self {
         Style {
             fg_color: None,

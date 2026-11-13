@@ -389,5 +389,4 @@ pub(super) fn dump(
     })
 }
 
-#[allow(dead_code)]
 fn _unused(_: &Op, _: &AttrValue) {}

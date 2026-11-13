@@ -10,6 +10,7 @@ pub(super) struct FixPreview {
     pub(super) after: Vec<(u32, String)>,
 }
 
+#[cfg(test)]
 pub(super) fn preview_fix<'a>(
     lines: &'a [Location],
     fix: &Fix,

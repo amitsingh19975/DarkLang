@@ -9,20 +9,6 @@ pub(super) struct PaddingValue {
 }
 
 impl PaddingValue {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(super) fn all(value: usize) -> Self {
-        let v = value as u16;
-        Self {
-            top: v,
-            right: v,
-            bottom: v,
-            left: v,
-        }
-    }
-
     pub(super) fn axes(vertical: usize, horizontal: usize) -> Self {
         Self {
             top: vertical as u16,
@@ -30,35 +16,6 @@ impl PaddingValue {
             left: horizontal as u16,
             right: horizontal as u16,
         }
-    }
-
-    pub(super) fn sides(top: usize, right: usize, bottom: usize, left: usize) -> Self {
-        Self {
-            top: top as u16,
-            right: right as u16,
-            bottom: bottom as u16,
-            left: left as u16,
-        }
-    }
-
-    pub(super) fn with_top(mut self, top: usize) -> Self {
-        self.top = top as u16;
-        self
-    }
-
-    pub(super) fn with_right(mut self, right: usize) -> Self {
-        self.right = right as u16;
-        self
-    }
-
-    pub(super) fn with_bottom(mut self, bottom: usize) -> Self {
-        self.bottom = bottom as u16;
-        self
-    }
-
-    pub(super) fn with_left(mut self, left: usize) -> Self {
-        self.left = left as u16;
-        self
     }
 
     pub(super) fn top(&self) -> usize {

@@ -17,10 +17,6 @@ pub(crate) struct Token {
 }
 
 impl Token {
-    pub(super) fn col(&self, line: u32) -> u32 {
-        self.caret.saturating_sub(line)
-    }
-
     pub(super) fn span(&self) -> Span {
         Span::from_size(self.caret as usize, self.text.len())
     }

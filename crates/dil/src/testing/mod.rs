@@ -26,6 +26,7 @@ use crate::{
 
 #[cfg(test)]
 mod affine;
+#[cfg(test)]
 pub(crate) mod affine_interp;
 #[cfg(test)]
 mod asm;

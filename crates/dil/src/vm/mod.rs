@@ -384,15 +384,10 @@ pub(crate) enum Callable {
         owns_result: Option<OwnedKind>,
     },
     Host(HostFn),
-    /// A function of a dynamic library, declared in IR with `lib = "..."`: the address `dlsym` found, called with the convention `cc` names.
+    /// A function of a dynamic library, declared in IR with `lib = "..."`: the address `dlsym` found, called with the convention its declaration names.
     Extern {
         address: usize,
         sig: Signature,
-        /// Kept for the introspection a debugger will want (which convention a library call uses).
-        #[allow(dead_code)]
-        cc: Cc,
-        #[allow(dead_code)]
-        stub: usize,
         /// One of the VM's own heap functions: the interpreter runs it directly, not through libffi (native code still calls its C entry).
         direct: Option<HeapFn>,
     },
@@ -958,8 +953,6 @@ impl Vm {
                 Arc::new(Callable::Extern {
                     address,
                     sig,
-                    cc: Cc::C,
-                    stub,
                     direct: Some(which),
                 }),
             );
@@ -1374,7 +1367,7 @@ impl Vm {
                 self.inner.functions.remove(added);
             }
         };
-        for (name, address, sig, cc) in externs {
+        for (name, address, sig) in externs {
             let id = self.inner.runtime.declare_function(&name)?;
             let stub = self.make_stub(&name, &sig)?;
             match self.inner.functions.entry(name.clone()) {
@@ -1386,8 +1379,6 @@ impl Vm {
                     slot.insert(Arc::new(Callable::Extern {
                         address,
                         sig,
-                        cc,
-                        stub,
                         direct: None,
                     }));
                 }
@@ -1467,7 +1458,7 @@ impl Vm {
         &self,
         ctx: &Arc<Context>,
         module: &Module,
-    ) -> Result<Vec<(String, usize, Signature, Cc)>, String> {
+    ) -> Result<Vec<(String, usize, Signature)>, String> {
         let mut out = Vec::new();
         for op in module.block_ops(module.module_block()) {
             let data = module.op(op);
@@ -1540,7 +1531,7 @@ impl Vm {
             };
             let mut sig = sig;
             sig.abi = cc.abi();
-            out.push((name, address, sig, cc));
+            out.push((name, address, sig));
         }
         Ok(out)
     }

@@ -776,5 +776,4 @@ fn point_call_at(
     }
 }
 
-#[allow(dead_code)]
 fn _types(_: TypeId, _: TokenSpanIndex) {}

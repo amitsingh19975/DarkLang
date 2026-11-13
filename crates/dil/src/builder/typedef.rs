@@ -267,5 +267,4 @@ impl<'b> TypeDefBuilder<'b> {
     }
 }
 
-#[allow(dead_code)]
 fn _unused(_: OpBuilder<'_>) {}

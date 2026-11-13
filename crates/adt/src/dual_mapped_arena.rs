@@ -10,10 +10,9 @@ pub struct DualMappedArena {
 
 enum ArenaBacking {
     #[cfg(unix)]
-    #[allow(dead_code)] // held so the mappings stay alive
     Mmap {
-        rw: memmap2::MmapMut,
-        rx: memmap2::Mmap,
+        _rw: memmap2::MmapMut,
+        _rx: memmap2::Mmap,
     },
 
     #[cfg(windows)]
@@ -38,8 +37,8 @@ impl DualMappedArena {
                 capacity,
                 cursor: AtomicUsize::new(0),
                 _backing: ArenaBacking::Mmap {
-                    rw: rw_map,
-                    rx: rx_map,
+                    _rw: rw_map,
+                    _rx: rx_map,
                 },
             })
         }

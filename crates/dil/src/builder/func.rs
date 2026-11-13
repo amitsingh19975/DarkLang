@@ -591,5 +591,4 @@ impl<'b> FuncBuilder<'b> {
     }
 }
 
-#[allow(unused)]
 fn _uses(_: (Block, TypeId, OpFlags, Use, ValueDef)) {}

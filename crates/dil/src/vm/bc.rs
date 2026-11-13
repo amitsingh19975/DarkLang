@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 use smallvec::SmallVec;
 
 use super::{
-    Callable, FuncId, IN_VM, Unit, Value, Vm, ffi::Signature, heap, code, code::{Bin, Dv, FBin, FPred, Fast, Mem, Pred, Sh}, num::{mask, sext}, osr,
+    Callable, FuncId, IN_VM, Unit, Value, Vm, heap, code, code::{Bin, Dv, FBin, FPred, Fast, Mem, Pred, Sh}, num::{mask, sext}, osr,
 };
 use crate::parser::ir::{ids::OpId, types::{FloatKind, Type}};
 
@@ -169,13 +169,24 @@ pub(super) struct Bc {
     slow: Vec<SlowSite>,
     /// Where each op is in the function: its block and its place in it (what a report of where memory was made names).
     origin: Vec<(u32, u32)>,
-    /// Whether it calls the allocator.
-    uses_heap: bool,
     sites: Vec<Site>,
     name: Arc<str>,
     unit: Arc<Unit>,
     func: OpId,
     code: Arc<code::FuncCode>,
+}
+
+/// The word `i` of the running frame (`r` is its first word; every slot an op names is inside the frame, which was sized when it was pushed).
+#[inline(always)]
+fn word_at(r: *mut i64, i: usize) -> i64 {
+    // SAFETY: as above
+    unsafe { *r.add(i) }
+}
+
+#[inline(always)]
+fn set_word(r: *mut i64, i: usize, v: i64) {
+    // SAFETY: as above
+    unsafe { *r.add(i) = v }
 }
 
 /// One call on the engine's stack.
@@ -345,7 +356,6 @@ impl Vm {
         let mut patches: Vec<(usize, u8, usize)> = Vec::new();
         let mut origin: Vec<(u32, u32)> = Vec::new();
         let mut slow: Vec<SlowSite> = Vec::new();
-        let mut uses_heap = false;
         let mut ret: Option<Ty> = None;
         let u = |s: usize| s as u32;
         for (bi, block) in fc.blocks.iter().enumerate() {
@@ -479,7 +489,6 @@ impl Vm {
                                         | super::HeapFn::Memcpy
                                 ) =>
                             {
-                                uses_heap = true;
                                 if args.iter().chain(result.iter()).any(|&s| hi[s] != NONE) {
                                     return None;
                                 }
@@ -533,7 +542,6 @@ impl Vm {
             nboxed: nboxed as usize,
             slow,
             origin,
-            uses_heap,
             sites,
             name: own_name,
             unit: unit.clone(),
@@ -722,12 +730,12 @@ impl Vm {
         let mut r: *mut i64 = regs.as_mut_ptr();
         macro_rules! rd {
             ($i:expr) => {
-                unsafe { *r.add($i as usize) }
+                word_at(r, $i as usize)
             };
         }
         macro_rules! wr {
             ($i:expr, $v:expr) => {
-                unsafe { *r.add($i as usize) = $v }
+                set_word(r, $i as usize, $v)
             };
         }
         macro_rules! rdw {
@@ -1353,8 +1361,6 @@ impl Vm {
     }
 }
 
-#[allow(unused)]
-fn _uses(_: Signature) {}
 
 impl Vm {
     /// Whether the function `name` runs on the other interpreter (see the module's rules): for tests and for tools that show what runs where.
