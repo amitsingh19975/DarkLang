@@ -1326,6 +1326,18 @@ impl Vm {
         self.add_checked(ctx, module, name)
     }
 
+    /// Adds a module made by the [`crate::builder::Builder`]: nothing is printed or parsed. The built module is copied, so it can go on to other VMs or to the JIT.
+    /// (Source added with [`Vm::add_source`] gets the declarations of `malloc`, `free`, `realloc` and `memcpy` that `memref` needs when it does not write
+    /// them; a built module declares what it calls itself.)
+    pub fn add_built(&self, built: &crate::builder::Built) -> Result<Vec<String>, String> {
+        self.add_built_named(built, "<built>")
+    }
+
+    /// [`Vm::add_built`] with a name for the stack traces.
+    pub fn add_built_named(&self, built: &crate::builder::Built, name: &str) -> Result<Vec<String>, String> {
+        self.add_module(built.ctx.clone(), built.module.clone(), name)
+    }
+
     /// Adds a module a front end made (its ops carry `Loc::Source` of the front end's tokens: the stack traces of errors point at that source, not at IR
     /// text). The standard checks are run on it here.
     pub fn add_module(

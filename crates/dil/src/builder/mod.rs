@@ -33,6 +33,10 @@
 //!
 //! let built = b.finish().unwrap();
 //! println!("{built}");
+//!
+//! // the VM and the JIT take the module as it is: nothing is printed and parsed
+//! // vm.add_built(&built)?;                                  (dark-lang-dil)
+//! // Tiering::start(runtime, &built, policy)?;               (dark-lang-mlir: `Program` is source text or a built module)
 //! ```
 //!
 //! # How it works
@@ -844,6 +848,7 @@ impl Builder {
 }
 
 /// A finished module and the context its types and attributes live in.
+#[derive(Clone)]
 pub struct Built {
     pub ctx: Arc<Context>,
     pub module: Module,

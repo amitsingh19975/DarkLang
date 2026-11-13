@@ -5255,3 +5255,128 @@ mod other_architectures {
         assert!(why.contains("cannot run here") && why.contains(foreign), "{why}");
     }
 }
+
+/// Programs made with the builder go to the VM and the JIT as they are: no text is printed and parsed.
+mod built_programs {
+    use super::*;
+    use dark_lang_dil::{
+        builder::prelude::*,
+        vm::{Value, Vm},
+    };
+
+    /// `sum_to(n)`, `add(a, b)` and `main` that calls them.
+    fn arithmetic() -> dark_lang_dil::builder::Built {
+        let mut b = Builder::new();
+        let i64 = b.i64();
+        let add = b.func("add").arg("a", i64).arg("b", i64).returns(&[i64]).define(|b, args| b.addi(args[0], args[1]));
+        b.func("sum_to").arg("n", i64).returns(&[i64]).define(|b, args| {
+            let (zero, one) = (b.const_int(i64, 0), b.const_int(i64, 1));
+            let total = b.for_loop(zero, args[0], one, &[zero], |b, i, carried| b.addi(carried[0], i));
+            total[0]
+        });
+        b.func("main").returns(&[i64]).define(|b, _| {
+            let (x, y) = (b.const_int(i64, 40), b.const_int(i64, 2));
+            b.call(&add, &[x, y]).one()
+        });
+        b.finish().unwrap()
+    }
+
+    #[test]
+    fn the_vm_runs_a_built_module() {
+        let built = arithmetic();
+        let vm = Vm::new();
+        let mut names = vm.add_built(&built).unwrap();
+        names.sort();
+        assert_eq!(names, ["add", "main", "sum_to"]);
+        assert_eq!(vm.call("main", &[]), Ok(Value::Int(42)));
+        assert_eq!(vm.call("sum_to", &[Value::Int(100)]), Ok(Value::Int(4950)));
+        // the same module goes to another VM too: it was copied
+        let other = Vm::new();
+        other.add_built(&built).unwrap();
+        assert_eq!(other.call("add", &[Value::Int(1), Value::Int(2)]), Ok(Value::Int(3)));
+    }
+
+    #[test]
+    fn the_jit_tiers_a_built_module_without_parsing() {
+        use crate::tier::{Policy, Tiering};
+        use dark_lang_common::runtime::Runtime;
+        let built = arithmetic();
+        let runtime = Arc::new(Runtime::new());
+        let vm = Vm::with_runtime(runtime.clone());
+        vm.add_built(&built).unwrap();
+        let tiering = Arc::new(
+            Tiering::start(
+                runtime,
+                &built,
+                Policy {
+                    threshold: 10,
+                    level: 1,
+                    check: false,
+                },
+            )
+            .unwrap(),
+        );
+        let calls = tiering.clone();
+        vm.set_call_hook(move |id| calls.called(id));
+        let id = vm.function_id("sum_to").unwrap();
+        for n in 0..30 {
+            assert_eq!(vm.call("sum_to", &[Value::Int(n)]), Ok(Value::Int(n * (n - 1) / 2)));
+        }
+        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+        assert!(crate::tier::is_native(vm.runtime(), id), "{:?}", tiering.outcome(id));
+        assert_eq!(vm.call("sum_to", &[Value::Int(1000)]), Ok(Value::Int(499500)));
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn an_asm_block_built_in_code_runs_in_the_vm_and_natively() {
+        use crate::tier::{Policy, Tiering};
+        use dark_lang_common::runtime::Runtime;
+        use dark_lang_dil::builder::asm::{hash_imm, label, reg};
+        let mut b = Builder::new();
+        let i64 = b.i64();
+        b.func("plus").arg("a", i64).arg("b", i64).returns(&[i64]).define(|b, a| {
+            let block = AsmBlock::new("aarch64").input("x0", a[0]).input("x1", a[1]).output("x0", i64).clobbers(["nzcv"]).volatile();
+            let sum = b.asm_block(block, |asm| {
+                asm.inst("adds", ["x0", "x0", "x1"]);
+            });
+            sum[0]
+        });
+        // a loop in assembly: sum 1..n with a label
+        b.func("sumto").arg("n", i64).returns(&[i64]).define(|b, a| {
+            let block = AsmBlock::new("aarch64").input("x0", a[0]).output("x1", i64).volatile();
+            let total = b.asm_block(block, |asm| {
+                asm.inst("mov", [reg("x1"), hash_imm(0)]);
+                asm.label("top");
+                asm.inst("cbz", [reg("x0"), label("end")]);
+                asm.inst("add", ["x1", "x1", "x0"]);
+                asm.inst("sub", [reg("x0"), reg("x0"), hash_imm(1)]);
+                asm.inst("b", [label("top")]);
+                asm.label("end");
+            });
+            total[0]
+        });
+        let built = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let runtime = Arc::new(Runtime::new());
+        let vm = Vm::with_runtime(runtime.clone());
+        vm.set_asm_compiler(Some(Arc::new(crate::asm_jit::AsmJit::lazy())));
+        vm.add_built(&built).unwrap_or_else(|e| panic!("{e}"));
+        // in the VM, each block compiled to a function of its own
+        assert_eq!(vm.call("plus", &[Value::Int(30), Value::Int(12)]), Ok(Value::Int(42)));
+        assert_eq!(vm.call("sumto", &[Value::Int(100)]), Ok(Value::Int(5050)));
+        // then natively: the whole function, the block inline
+        let tiering = Tiering::start(runtime, &built, Policy { threshold: u32::MAX, level: 2, check: false }).unwrap();
+        for name in ["plus", "sumto"] {
+            tiering.request(tiering.id(name).unwrap());
+        }
+        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+        let (plus, sumto) = (vm.function_id("plus").unwrap(), vm.function_id("sumto").unwrap());
+        assert!(crate::tier::is_native(vm.runtime(), plus), "{:?}", tiering.outcome(plus));
+        assert!(crate::tier::is_native(vm.runtime(), sumto), "{:?}", tiering.outcome(sumto));
+        let tiering = Arc::new(tiering);
+        let calls = tiering.clone();
+        vm.set_call_hook(move |id| calls.called(id));
+        assert_eq!(vm.call("plus", &[Value::Int(30), Value::Int(12)]), Ok(Value::Int(42)));
+        assert_eq!(vm.call("sumto", &[Value::Int(100)]), Ok(Value::Int(5050)));
+    }
+}

@@ -80,6 +80,71 @@ pub fn compile_for(src: &str, triple: &str) -> Result<Compiled, String> {
     compile_with(src, Some(triple), false)
 }
 
+/// A program for the JIT: source text, or a module the [`dark_lang_dil::builder::Builder`] made, which needs no parsing.
+///
+/// ```ignore
+/// let built = builder.finish()?;
+/// vm.add_built(&built)?;                         // the VM takes the module as it is
+/// let tiering = Tiering::start(runtime, &built, policy)?;   // so does the JIT
+/// ```
+#[derive(Clone)]
+pub enum Program {
+    Text(String),
+    Built(dark_lang_dil::builder::Built),
+}
+
+impl From<&str> for Program {
+    fn from(s: &str) -> Program {
+        Program::Text(s.to_owned())
+    }
+}
+
+impl From<&String> for Program {
+    fn from(s: &String) -> Program {
+        Program::Text(s.clone())
+    }
+}
+
+impl From<String> for Program {
+    fn from(s: String) -> Program {
+        Program::Text(s)
+    }
+}
+
+impl From<&dark_lang_dil::builder::Built> for Program {
+    fn from(b: &dark_lang_dil::builder::Built) -> Program {
+        Program::Built(b.clone())
+    }
+}
+
+impl Program {
+    /// Whether the program has any of these ops (by name).
+    pub fn mentions(&self, ops: &[&str]) -> bool {
+        match self {
+            Program::Text(text) => ops.iter().any(|o| text.contains(o)),
+            Program::Built(built) => built
+                .module
+                .ops
+                .iter()
+                .any(|(_, op)| ops.contains(&built.module.get_string(op.name))),
+        }
+    }
+
+    /// The program through the checks and the passes of the MLIR path, for the machine this runs on.
+    pub fn compile(&self, check: bool) -> Result<Compiled, String> {
+        match self {
+            Program::Text(text) => compile_checked(text, check),
+            // (the memory checks need declarations that are added as text: a program that asks for them is printed and read back, which gives the same module)
+            Program::Built(built) if check => compile_checked(&built.text(), check),
+            Program::Built(built) => {
+                let mut module = built.module.clone();
+                module.target = dark_lang_features::target::TargetSpec::host(true);
+                run_pipeline(built.ctx.clone(), module, check)
+            }
+        }
+    }
+}
+
 fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled, String> {
     let declared;
     let src = if check {
@@ -116,7 +181,18 @@ fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled
         Some(t) => t.parse().map_err(|e| format!("{e}"))?,
         None => dark_lang_features::target::TargetSpec::host(true),
     };
+    run_pipeline(ctx, converted.module, check)
+}
 
+/// The standard checks and the passes of the MLIR path on a module that is made (parsed or built).
+fn run_pipeline(
+    ctx: Arc<Context>,
+    mut module: dark_lang_dil::parser::ir::module::Module,
+    check: bool,
+) -> Result<Compiled, String> {
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
     let mut registry = PassRegistry::new();
     register_standard(&mut registry);
     let pipeline = Pipeline::parse(
@@ -130,16 +206,10 @@ fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled
     .map_err(|e| format!("{e}"))?;
     let mut manager = PassManager::new();
     manager.set_pipeline(pipeline).keep_going(true);
-    if manager
-        .run(&ctx, &mut converted.module, &consumer, &codes)
-        .is_err()
-    {
+    if manager.run(&ctx, &mut module, &consumer, &codes).is_err() {
         return Err(capture.take());
     }
-    Ok(Compiled {
-        ctx,
-        module: converted.module,
-    })
+    Ok(Compiled { ctx, module })
 }
 
 /// Both lowerings of one program: the MLIR module for the JIT, built from the IR as it is, and the IR lowered in place for the VM afterwards.

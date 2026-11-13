@@ -858,8 +858,12 @@ impl Native {
 impl Tiering {
     /// Starts tiering for the program `source`: every function it defines is declared in `runtime` (so the VM can give it an entry),
     /// and the ones marked `force-jit` are handed to the JIT now.
-    pub fn start(runtime: Arc<Runtime>, source: &str, policy: Policy) -> Result<Tiering, String> {
-        Tiering::start_with(runtime, None, source, policy)
+    pub fn start(
+        runtime: Arc<Runtime>,
+        program: impl Into<crate::frontend::Program>,
+        policy: Policy,
+    ) -> Result<Tiering, String> {
+        Tiering::start_with(runtime, None, program, policy)
     }
 
     /// [`Tiering::start`] on a JIT that something else shares: the VM's archive loader ([`crate::orc::ArchiveLoader`]) uses the same one, so
@@ -868,16 +872,17 @@ impl Tiering {
     pub fn start_with(
         runtime: Arc<Runtime>,
         jit: Option<Arc<OrcJit>>,
-        source: &str,
+        program: impl Into<crate::frontend::Program>,
         policy: Policy,
     ) -> Result<Tiering, String> {
+        let program: crate::frontend::Program = program.into();
         // checked native code that is refused an access is stopped from inside, and the call that started it gets the report as its error
         // (and a panic ends native code the same way: a program with one needs the guard too)
-        if policy.check || source.contains("cf.panic") || source.contains("cf.assert") {
+        if policy.check || program.mentions(&["cf.panic", "cf.assert"]) {
             crate::guard::install();
         }
         // the program is compiled here once to learn its functions; the worker compiles its own copy
-        let probe = frontend::compile_checked(source, policy.check)?;
+        let probe = program.compile(policy.check)?;
         let mut functions = Vec::new();
         let mut forced = Vec::new();
         for op in probe.module.block_ops(probe.module.module_block()) {
@@ -911,7 +916,7 @@ impl Tiering {
         let worker = {
             let (runtime, shared) = (runtime.clone(), shared.clone());
             let profiles_for_worker = profiles.clone();
-            let source = source.to_owned();
+            let source = program.clone();
             let names: HashMap<FuncId, String> =
                 functions.iter().map(|(n, id)| (*id, n.clone())).collect();
             std::thread::Builder::new()
@@ -1251,7 +1256,7 @@ fn worker(
     shared: Arc<Shared>,
     requests: Receiver<Asked>,
     jit: Option<Arc<OrcJit>>,
-    source: String,
+    source: crate::frontend::Program,
     names: HashMap<FuncId, String>,
     level: u8,
     check: bool,
@@ -1342,11 +1347,11 @@ fn worker(
 
 fn build_native(
     jit: Option<Arc<OrcJit>>,
-    source: &str,
+    source: &crate::frontend::Program,
     level: u8,
     check: bool,
 ) -> Result<Native, String> {
-    let compiled = frontend::compile_checked(source, check)?;
+    let compiled = source.compile(check)?;
     let orc = match jit {
         Some(shared) => shared,
         None => Arc::new(OrcJit::new()?),
