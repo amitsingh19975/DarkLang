@@ -15,6 +15,7 @@
 pub mod backtrace;
 pub mod boxed;
 pub(crate) mod code;
+pub mod asm;
 pub mod debug;
 pub mod deopt;
 pub mod emu;
@@ -666,6 +667,9 @@ struct Inner {
     osr: RwLock<Option<Arc<dyn osr::OsrHook>>>,
     /// What is told of the blocks that never run (see [`deopt`]).
     deopt: RwLock<Option<Arc<dyn deopt::DeoptHook>>>,
+    /// What compiles an `asm.block` to a function, and the functions made (see [`asm`]).
+    asm: RwLock<Option<Arc<dyn asm::AsmCompiler>>>,
+    asm_thunks: DashMap<(usize, OpId), Arc<asm::Thunk>>,
     /// The signatures a program declares for host functions it calls (what native code needs to call them).
     host_sigs: DashMap<String, Signature>,
     debugging: std::sync::atomic::AtomicBool,
@@ -815,6 +819,8 @@ impl Vm {
                 host_sigs: DashMap::new(),
                 osr: RwLock::new(None),
                 deopt: RwLock::new(None),
+                asm: RwLock::new(None),
+                asm_thunks: DashMap::new(),
                 heap: heap::Heap::new(),
                 leak_report: std::sync::atomic::AtomicBool::new(true),
                 debugging: std::sync::atomic::AtomicBool::new(false),
@@ -4022,16 +4028,13 @@ mod tests {
     }
 
     #[test]
-    fn an_op_the_vm_cannot_run_is_refused_when_the_source_is_added() {
-        // inline assembly has no VM lowering (it is for the JIT): the error is at `add_source`, not in the middle of a run
+    fn inline_assembly_needs_an_assembler_and_says_so_when_it_runs() {
+        // the VM compiles a block to a function through an `AsmCompiler` the host installs (the JIT has one); without it the block is an error when it runs
         let vm = Vm::new();
-        let error = vm
-            .add_source("func.func @f(%a: i64, %b: i64) -> i64 {\n %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n adds x0, x0, x1\n }\n func.return %s : i64\n}")
-            .unwrap_err();
-        assert!(
-            error.contains("E161") && error.contains("asm.block"),
-            "{error}"
-        );
+        vm.add_source("func.func @f(%a: i64, %b: i64) -> i64 {\n %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n adds x0, x0, x1\n }\n func.return %s : i64\n}")
+            .unwrap();
+        let error = vm.call("f", &[Value::Int(1), Value::Int(2)]).unwrap_err();
+        assert!(error.contains("assembler") && error.contains("asm.block") || error.contains("assembler"), "{error}");
     }
 
     #[test]

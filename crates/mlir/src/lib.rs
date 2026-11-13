@@ -7,6 +7,7 @@
 //! on which thread is ours to decide). Our IR prints the core dialects (`func`, `arith`, `cf`, `scf`, ...) in
 //! MLIR's own syntax, so [`build`] needs no encoding for most of them. The module is built with MLIR's builder API, not printed and parsed.
 
+pub mod asm_jit;
 pub mod boxed;
 pub mod build;
 pub mod diff;

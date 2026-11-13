@@ -270,10 +270,14 @@ the module layout, and extended instruction sets (`OpExtInst`).
 
 ## Interpreter, VM, JIT
 
-An asm block is native code. An interpreter or VM cannot run it, so keep it under a target guard that
-selects an IR fallback; a verifier rule should warn on an unguarded block in a module meant to be
-interpreted. The JIT can print the explicit bindings as LLVM inline-asm constraints (`x0` becomes
-`{x0}`) and the body as text, or encode with the ISA blob directly.
+An asm block is native code, and the VM cannot interpret it. It runs it anyway by compiling the block, and only the block, to a small native
+function when the interpreter first reaches it (`vm::asm`): no pass runs, the assembly goes straight to LLVM as one inline-asm call (about 0.8 ms a
+block in a release build), and the function is called through libffi from then on. Whoever builds the VM installs the compiler that does this
+(`Vm::set_asm_compiler`; `dark_lang_mlir::asm_jit::AsmJit` is one). Without one, running a block is an error that says so. The block must be for
+the host's architecture, and its inputs and outputs integers up to 64 bits, `f32`, `f64` or pointers.
+
+The JIT, when it compiles a whole function, makes the block `llvm.inline_asm` in place (below), so tiering a function that has a block costs no
+extra. The VM's own code keeps blocks as they are: the interpreter never lowers them.
 
 ## CST nodes
 

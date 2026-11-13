@@ -6,6 +6,7 @@
 //! run: the `LLJIT` itself is thread safe.
 
 use std::ffi::{CStr, CString, c_char};
+use std::sync::Arc;
 
 use llvm_sys::{
     core::{
@@ -392,7 +393,12 @@ pub struct OrcJit {
     platform: bool,
     /// The name the source goes by in the debug information of what is compiled (set by [`OrcJit::enable_debugger_support`]).
     debug_file: std::sync::Mutex<Option<String>>,
+    /// Where each module added to this JIT has LLVM's errors collected while it compiles (see [`on_diagnostic`]): `lookup` returns them. A JIT has its own
+    /// so the errors of one are not blamed on another.
+    sinks: std::sync::Mutex<Vec<Arc<Sink>>>,
 }
+
+type Sink = std::sync::Mutex<Vec<String>>;
 
 // SAFETY: the C API of `LLJIT` is thread safe (the execution session is internally locked); the target machine is only read.
 unsafe impl Send for OrcJit {}
@@ -493,6 +499,7 @@ impl OrcJit {
                 published: Default::default(),
                 platform: platform.is_some(),
                 debug_file: Default::default(),
+                sinks: Default::default(),
             })
         }
     }
@@ -504,7 +511,7 @@ impl OrcJit {
             let (context, ir) = translate(module)?;
             // (what LLVM reports as an error while it compiles this module, inline assembly its assembler refuses, is kept and returned by `lookup`:
             // its default is to print it and end the process)
-            llvm_sys::core::LLVMContextSetDiagnosticHandler(context, Some(on_diagnostic), std::ptr::null_mut());
+            self.watch(context);
             keep_frame_pointers(context, ir);
             LLVMSetTarget(ir, self.triple.as_ptr());
             LLVMSetDataLayout(ir, self.layout.as_ptr());
@@ -520,6 +527,50 @@ impl OrcJit {
             }
 
             // the thread safe context owns the LLVM context from here
+            let shared = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(context);
+            let tsm = LLVMOrcCreateNewThreadSafeModule(ir, shared);
+            LLVMOrcDisposeThreadSafeContext(shared);
+            let error =
+                LLVMOrcLLJITAddLLVMIRModule(self.jit, LLVMOrcLLJITGetMainJITDylib(self.jit), tsm);
+            if !error.is_null() {
+                LLVMOrcDisposeThreadSafeModule(tsm);
+                return Err(message(error));
+            }
+            Ok(())
+        }
+    }
+
+    /// Has LLVM's errors in `context` collected for [`OrcJit::lookup`] (its default is to print them and end the process).
+    unsafe fn watch(&self, context: LLVMContextRef) {
+        let sink = Arc::new(Sink::default());
+        // SAFETY: the sink is kept by this JIT, which outlives the context it compiles in
+        unsafe {
+            llvm_sys::core::LLVMContextSetDiagnosticHandler(
+                context,
+                Some(on_diagnostic),
+                Arc::as_ptr(&sink) as *mut std::ffi::c_void,
+            );
+        }
+        self.sinks.lock().expect("not poisoned").push(sink);
+    }
+
+    /// The errors LLVM reported compiling what this JIT has been given, since the last call.
+    fn take_diagnostics(&self) -> Vec<String> {
+        let mut all = Vec::new();
+        for sink in self.sinks.lock().expect("not poisoned").iter() {
+            all.append(&mut sink.lock().unwrap_or_else(|e| e.into_inner()));
+        }
+        all
+    }
+
+    /// Adds an LLVM module that was built directly (no MLIR, no pass): the JIT compiles it as it is. The context and the module belong to the JIT from here.
+    pub(crate) fn add_ir(&self, context: LLVMContextRef, ir: LLVMModuleRef) -> Result<(), String> {
+        unsafe {
+            // (what LLVM reports as an error while it compiles is returned by `lookup`)
+            self.watch(context);
+            keep_frame_pointers(context, ir);
+            LLVMSetTarget(ir, self.triple.as_ptr());
+            LLVMSetDataLayout(ir, self.layout.as_ptr());
             let shared = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(context);
             let tsm = LLVMOrcCreateNewThreadSafeModule(ir, shared);
             LLVMOrcDisposeThreadSafeContext(shared);
@@ -727,7 +778,7 @@ impl OrcJit {
         let mut address = 0u64;
         // (a function is compiled when it is first looked up: what LLVM objected to in it is reported by now)
         let error = unsafe { LLVMOrcLLJITLookup(self.jit, &mut address, name.as_ptr()) };
-        let objections = take_diagnostics();
+        let objections = self.take_diagnostics();
         if !objections.is_empty() {
             if !error.is_null() {
                 let _ = message(error);
@@ -785,15 +836,8 @@ impl dark_lang_dil::vm::library::ObjectLoader for ArchiveLoader {
     }
 }
 
-/// The errors LLVM reported while compiling, since the last [`take_diagnostics`].
-static DIAGNOSTICS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-fn take_diagnostics() -> Vec<String> {
-    std::mem::take(&mut *DIAGNOSTICS.lock().unwrap_or_else(|e| e.into_inner()))
-}
-
 /// LLVM's diagnostic handler: an error is kept for [`OrcJit::lookup`] to return (the default prints it and exits).
-extern "C" fn on_diagnostic(info: llvm_sys::prelude::LLVMDiagnosticInfoRef, _: *mut std::ffi::c_void) {
+extern "C" fn on_diagnostic(info: llvm_sys::prelude::LLVMDiagnosticInfoRef, sink: *mut std::ffi::c_void) {
     use llvm_sys::core::{LLVMDisposeMessage, LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity};
     // SAFETY: LLVM passes a live diagnostic; the description is a message we free
     unsafe {
@@ -803,6 +847,6 @@ extern "C" fn on_diagnostic(info: llvm_sys::prelude::LLVMDiagnosticInfoRef, _: *
         let text = LLVMGetDiagInfoDescription(info);
         let owned = CStr::from_ptr(text).to_string_lossy().into_owned();
         LLVMDisposeMessage(text);
-        DIAGNOSTICS.lock().unwrap_or_else(|e| e.into_inner()).push(owned);
+        (*(sink as *const Sink)).lock().unwrap_or_else(|e| e.into_inner()).push(owned);
     }
 }

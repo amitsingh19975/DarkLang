@@ -143,73 +143,171 @@ mod aarch64 {
         assert!(compiled.is_err(), "x86_64 asm on an aarch64 host must not compile");
     }
 
+    /// A VM that compiles the blocks it reaches to functions of their own.
+    fn vm_with_asm(source: &str) -> (dark_lang_dil::vm::Vm, Arc<crate::asm_jit::AsmJit>) {
+        let vm = dark_lang_dil::vm::Vm::new();
+        let jit = Arc::new(crate::asm_jit::AsmJit::new().expect("a JIT"));
+        vm.set_asm_compiler(Some(jit.clone()));
+        vm.add_source(source).unwrap_or_else(|e| panic!("{e}"));
+        (vm, jit)
+    }
+
     #[test]
-    fn an_asm_function_with_labels_is_inlined_twice_into_a_caller_and_still_runs() {
+    fn the_vm_runs_an_asm_block_through_a_function_of_its_own() {
+        use dark_lang_dil::vm::Value;
+        let (vm, _) = vm_with_asm(
+            "func.func @plus(%a: i64, %b: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n add x0, x0, x1\n }\n func.return %r : i64\n}",
+        );
+        assert_eq!(vm.call("plus", &[Value::Int(30), Value::Int(12)]), Ok(Value::Int(42)));
+        assert_eq!(vm.call("plus", &[Value::Int(-5), Value::Int(3)]), Ok(Value::Int(-2)));
+    }
+
+    #[test]
+    fn the_vm_runs_labels_branches_and_a_loop_in_a_block() {
+        use dark_lang_dil::vm::Value;
+        let (vm, _) = vm_with_asm(
+            "func.func @sumto(%n: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %n) outs(x1 : i64) {\n mov x1, #0\n loop:\n cbz x0, done\n add x1, x1, x0\n sub x0, x0, #1\n b loop\n done:\n }\n func.return %r : i64\n}",
+        );
+        for (n, want) in [(0, 0), (1, 1), (10, 55), (100, 5050)] {
+            assert_eq!(vm.call("sumto", &[Value::Int(n)]), Ok(Value::Int(want)));
+        }
+    }
+
+    #[test]
+    fn the_vm_gets_several_outputs_back() {
+        use dark_lang_dil::vm::Value;
+        let (vm, _) = vm_with_asm(
+            "func.func @pair(%a: i64) -> (i64, i64) {\n %x, %y = asm.block aarch64 ins(gp64 $a = %a) outs(gp64 $x : i64, gp64 $y : i64) {\n add $x, $a, #1\n add $y, $a, #2\n }\n func.return %x, %y : i64, i64\n}\n\
+             func.func @three(%a: i32, %b: i64) -> i64 {\n %x, %y, %z = asm.block aarch64 ins(gp32 $a = %a, gp64 $b = %b) outs(gp32 $x : i32, gp64 $y : i64, gp64 $z : i64) {\n add $x, $a, #5\n add $y, $b, $b\n mov $z, #7\n }\n %w = arith.extsi %x : i32 to i64\n %s = arith.addi %w, %y : i64\n %t = arith.addi %s, %z : i64\n func.return %t : i64\n}",
+        );
+        // (two results: the call gives the first)
+        assert_eq!(vm.call("pair", &[Value::Int(10)]), Ok(Value::Int(11)));
+        // 3 + 5, 20 + 20, 7
+        assert_eq!(vm.call("three", &[Value::Int(3), Value::Int(20)]), Ok(Value::Int(8 + 40 + 7)));
+    }
+
+    #[test]
+    fn the_vm_passes_memory_and_floats_to_a_block() {
+        use dark_lang_dil::vm::Value;
+        let (vm, _) = vm_with_asm(
+            "func.func @swap_add(%p: ptr, %v: i64) -> i64 {\n %old = asm.block aarch64 ins(x0 = %p, x1 = %v) outs(x2 : i64) clobbers(memory) volatile {\n ldr x2, [x0]\n add x3, x2, x1\n str x3, [x0]\n }\n func.return %old : i64\n}\n\
+             func.func @fadd(%a: f64, %b: f64) -> f64 {\n %r = asm.block aarch64 ins(d0 = %a, d1 = %b) outs(d0 : f64) {\n fadd d0, d0, d1\n }\n func.return %r : f64\n}",
+        );
+        let mut cell = 40i64;
+        assert_eq!(vm.call("swap_add", &[Value::Int(&mut cell as *mut i64 as i64), Value::Int(2)]), Ok(Value::Int(40)));
+        assert_eq!(cell, 42);
+        assert_eq!(vm.call("fadd", &[Value::Float(1.5), Value::Float(2.25)]), Ok(Value::Float(3.75)));
+    }
+
+    #[test]
+    fn a_block_in_an_interpreted_loop_is_compiled_once() {
+        use dark_lang_dil::vm::Value;
+        struct Counting(Arc<crate::asm_jit::AsmJit>, std::sync::atomic::AtomicUsize);
+        impl dark_lang_dil::vm::asm::AsmCompiler for Counting {
+            fn compile(&self, spec: &dark_lang_dil::vm::asm::AsmSpec) -> Result<usize, String> {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.0.compile(spec)
+            }
+        }
+        let vm = dark_lang_dil::vm::Vm::new();
+        let counting = Arc::new(Counting(Arc::new(crate::asm_jit::AsmJit::new().unwrap()), Default::default()));
+        vm.set_asm_compiler(Some(counting.clone()));
+        vm.add_source(
+            "func.func @loop(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n \
+             %r = scf.for %i = %z to %n step %one : i64 iter_args(%a = %z) -> (i64) {\n \
+             %t = asm.block aarch64 ins(gp64 $x = %a, gp64 $y = %i) outs(gp64 $r : i64) {\n add $r, $x, $y\n add $r, $r, #1\n }\n \
+             scf.yield %t : i64\n }\n func.return %r : i64\n}",
+        )
+        .unwrap();
+        assert_eq!(vm.call("loop", &[Value::Int(1000)]), Ok(Value::Int(500500)));
+        assert_eq!(counting.1.load(std::sync::atomic::Ordering::Relaxed), 1, "one function for the block, however often it runs");
+    }
+
+    #[test]
+    fn without_an_assembler_a_block_is_an_error_that_says_so() {
+        use dark_lang_dil::vm::Value;
+        let vm = dark_lang_dil::vm::Vm::new();
+        vm.add_source("func.func @f(%a: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %a) outs(x0 : i64) {\n add x0, x0, #1\n }\n func.return %r : i64\n}").unwrap();
+        let error = vm.call("f", &[Value::Int(1)]).unwrap_err();
+        assert!(error.contains("assembler"), "{error}");
+    }
+
+    #[test]
+    fn a_block_the_assembler_refuses_is_an_error_in_the_vm_too() {
+        use dark_lang_dil::vm::Value;
+        let (vm, _) = vm_with_asm(
+            "func.func @bad(%a: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %a) outs(x0 : i64) {\n cbz x0, nowhere\n add x0, x0, #1\n }\n func.return %r : i64\n}",
+        );
+        assert!(vm.call("bad", &[Value::Int(1)]).is_err());
+        // and the same VM goes on
+        assert!(vm.call("bad", &[Value::Int(2)]).is_err());
+    }
+
+    #[test]
+    fn an_asm_function_the_vm_ran_is_inlined_natively_with_its_own_labels() {
         use crate::tier::{Policy, Tiering};
         use dark_lang_common::runtime::Runtime;
         use dark_lang_dil::vm::{Value, Vm};
-        // `triple` loops in assembly (a label of its own each time it is inlined); `twice` calls it twice, in a loop
+        // `triple` loops in assembly; `twice` calls it twice in a loop. Both run in the VM first, then natively: `twice` gets a private copy of `triple`
         let source = "func.func @triple(%n: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %n) outs(x1 : i64) {\n mov x1, #0\n top:\n cbz x0, end\n add x1, x1, #3\n sub x0, x0, #1\n b top\n end:\n }\n func.return %r : i64\n}\n\
             func.func @twice(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %k = arith.constant 4 : i64\n \
             %r = scf.for %i = %z to %n step %one : i64 iter_args(%a = %z) -> (i64) {\n %x = func.call @triple(%k) : (i64) -> i64\n %y = func.call @triple(%i) : (i64) -> i64\n %s = arith.addi %x, %y : i64\n %t = arith.addi %a, %s : i64\n scf.yield %t : i64\n }\n func.return %r : i64\n}";
         let runtime = Arc::new(Runtime::new());
         let vm = Vm::with_runtime(runtime.clone());
+        vm.set_asm_compiler(Some(Arc::new(crate::asm_jit::AsmJit::new().unwrap())));
         vm.add_source(source).unwrap();
+        let expected = |n: i64| (0..n).map(|i| 12 + 3 * i).sum::<i64>();
+        // in the VM
+        for n in [0, 1, 7] {
+            assert_eq!(vm.call("twice", &[Value::Int(n)]), Ok(Value::Int(expected(n))));
+        }
         let tiering = Arc::new(
             Tiering::start(
                 runtime,
                 source,
                 Policy {
-                    threshold: 10,
+                    threshold: u32::MAX,
                     level: 2,
                     check: false,
                 },
             )
             .unwrap(),
         );
-        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
         let calls = tiering.clone();
         vm.set_call_hook(move |id| calls.called(id));
-        // `triple` is native (it has assembly); `twice` is requested after it, so it gets a private copy of `triple` to inline
+        tiering.request(tiering.id("triple").unwrap());
+        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
         tiering.request(tiering.id("twice").unwrap());
         assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
         let twice = vm.function_id("twice").unwrap();
         assert!(crate::tier::is_native(vm.runtime(), twice), "{:?}", tiering.outcome(twice));
-        // sum over i < n of (12 + 3 i)
-        let expected = |n: i64| (0..n).map(|i| 12 + 3 * i).sum::<i64>();
         for n in [0, 1, 7, 100] {
             assert_eq!(vm.call("twice", &[Value::Int(n)]), Ok(Value::Int(expected(n))), "n = {n}");
         }
     }
 
+    /// How long a block takes to become a function (`cargo test -p dark-lang-mlir --release asm_compile_cost -- --ignored --nocapture`).
     #[test]
-    fn an_asm_function_is_compiled_at_start_and_the_vm_calls_it_natively() {
-        use crate::tier::{Policy, Tiering};
-        use dark_lang_common::runtime::Runtime;
-        use dark_lang_dil::vm::{Value, Vm};
-        let source = "func.func @plus(%a: i64, %b: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n add x0, x0, x1\n }\n func.return %r : i64\n}";
-        let runtime = Arc::new(Runtime::new());
-        let vm = Vm::with_runtime(runtime.clone());
-        vm.add_source(source).unwrap();
-        let tiering = Arc::new(
-            Tiering::start(
-                runtime,
-                source,
-                Policy {
-                    threshold: 10,
-                    level: 1,
-                    check: false,
-                },
-            )
-            .unwrap(),
-        );
-        let calls = tiering.clone();
-        vm.set_call_hook(move |id| calls.called(id));
-        let id = vm.function_id("plus").unwrap();
-        // a function with inline assembly is compiled at start (the VM could not run it); once it is native the VM calls it like any other
-        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
-        assert!(crate::tier::is_native(vm.runtime(), id), "{:?}", tiering.outcome(id));
-        assert_eq!(vm.call("plus", &[Value::Int(30), Value::Int(12)]), Ok(Value::Int(42)));
+    #[ignore]
+    fn asm_compile_cost() {
+        use dark_lang_dil::vm::asm::{AsmCompiler, AsmSpec};
+        use dark_lang_dil::vm::ffi::Kind;
+        let jit = crate::asm_jit::AsmJit::new().unwrap();
+        let int = Kind::Int { bits: 64, signed: true };
+        let spec = |n: u32| AsmSpec {
+            arch: "aarch64".into(),
+            text: format!("add x0, x0, x1\nadd x0, x0, #{n}"),
+            constraints: "={x0},{x0},{x1},~{cc}".into(),
+            side_effects: true,
+            params: vec![int, int],
+            rets: vec![int],
+        };
+        let _ = jit.compile(&spec(1000)).unwrap();
+        let start = std::time::Instant::now();
+        for n in 0..200 {
+            jit.compile(&spec(n)).unwrap();
+        }
+        eprintln!("200 distinct blocks to functions: {:?} ({:?} each)", start.elapsed(), start.elapsed() / 200);
     }
 
     #[test]

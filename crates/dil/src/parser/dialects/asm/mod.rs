@@ -52,6 +52,23 @@ impl IrDialect for AsmDialect {
         crate::parser::passes::asm_to_llvm::convert(ctx, module, op, emit)
     }
 
+    /// The interpreter compiles the block to a function and calls it (see `vm::asm`).
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
+        if frame.op_name() != "asm.block" {
+            return Ok(None);
+        }
+        let args = frame.operands(op)?;
+        let results = frame.vm.run_asm(frame.ctx, frame.module, op, &args)?;
+        for (i, value) in results.into_iter().enumerate() {
+            frame.set(op, i, value)?;
+        }
+        Ok(Some(crate::vm::Flow::Next))
+    }
+
     fn name(&self) -> &'static str {
         "asm"
     }

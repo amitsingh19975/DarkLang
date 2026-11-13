@@ -792,6 +792,44 @@ fn lower_block(
     })
 }
 
+/// What the VM needs to compile an `asm.block` to a function of its own (see `vm::asm`).
+pub(crate) fn thunk_spec(
+    ctx: &Context,
+    module: &Module,
+    block: OpId,
+) -> Result<crate::vm::asm::AsmSpec, String> {
+    use crate::vm::ffi::Kind;
+    let arch = str_of(module, ctx, block, "arch").unwrap_or("");
+    let found = ctx.extension::<AsmArchs>().get(arch);
+    let isa = found.as_ref().and_then(|a| a.isa_arch()).map(|a| a.isa());
+    let l = lower_block(module, ctx, isa, block).map_err(|why| format!("{arch}: {why}"))?;
+    let data = module.op(block);
+    let plain = |ty: TypeId| -> Result<Kind, String> {
+        let kind = Kind::of(ctx, ty)?;
+        match kind {
+            Kind::Int { bits, .. } if bits <= 64 => Ok(kind),
+            Kind::F32 | Kind::F64 | Kind::Ptr => Ok(kind),
+            other => Err(format!("a {other:?} cannot go in or out of a block the VM runs")),
+        }
+    };
+    Ok(crate::vm::asm::AsmSpec {
+        arch: arch.to_owned(),
+        text: l.text,
+        constraints: l.constraints,
+        side_effects: l.side_effects,
+        params: data
+            .operands
+            .iter()
+            .map(|u| plain(module.value(u.value).ty))
+            .collect::<Result<_, _>>()?,
+        rets: data
+            .results
+            .iter()
+            .map(|(v, _)| plain(module.value(*v).ty))
+            .collect::<Result<_, _>>()?,
+    })
+}
+
 /// Converts an `asm.block` into the ops MLIR gets: one `llvm.inline_asm` (several outputs come back as a struct, taken apart by
 /// `llvm.extractvalue`). Nothing in the IR changes.
 pub(crate) fn convert(
