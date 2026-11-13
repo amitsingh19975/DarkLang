@@ -19,11 +19,27 @@ use crate::parser::ir::ids::OpId;
 const CHUNKS: i64 = 64;
 
 /// `f` for each chunk number below `n`, in parallel (or one after the other), the results in the order of the numbers.
-fn for_each_chunk<T: Send>(serial: bool, n: i64, f: impl Fn(i64) -> T + Sync + Send) -> Vec<T> {
-    if serial {
-        (0..n).map(f).collect()
-    } else {
-        (0..n).into_par_iter().map(f).collect()
+fn for_each_chunk<T: Send>(n: i64, f: impl Fn(i64) -> T + Sync + Send) -> Vec<T> {
+    (0..n).into_par_iter().map(f).collect()
+}
+
+/// Runs `f` where the iterations of a loop run: on rayon's threads, and under a debugger on a few threads of its own, named `worker-N`, so that a debugger
+/// lists them (and stops them all together) instead of running the loop in the thread that stepped into it.
+fn on_workers<R: Send>(debugging: bool, f: impl FnOnce() -> R + Send) -> R {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    if !debugging {
+        return f();
+    }
+    let pool = POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .thread_name(|i| format!("worker-{i}"))
+            .build()
+            .ok()
+    });
+    match pool {
+        Some(pool) => pool.install(f),
+        None => f(),
     }
 }
 
@@ -91,8 +107,8 @@ impl VmFrame<'_> {
             error
         };
         let count = count.max(0);
-        // a debugger steps in the thread that runs the loop: the iterations come one after another (in the same chunks, so the values are the same)
-        let serial = self
+        // a debugger sees the iterations on threads of their own (the same chunks, so the values are the same)
+        let debugging = self
             .vm
             .inner
             .debugging
@@ -127,7 +143,7 @@ impl VmFrame<'_> {
                 let size = (count + CHUNKS - 1) / CHUNKS.min(count.max(1));
                 let size = size.max(1);
                 let chunks = (count + size - 1) / size;
-                let partials = for_each_chunk(serial, chunks, |c| {
+                let partials = on_workers(debugging, || for_each_chunk(chunks, |c| {
                     let (first, end) = (c * size, ((c + 1) * size).min(count));
                     let mut total = contribution(first).map_err(&fail)?;
                     for k in first + 1..end {
@@ -135,7 +151,7 @@ impl VmFrame<'_> {
                         total = combine(total, next).map_err(&fail)?;
                     }
                     Ok::<Vec<Value>, String>(total)
-                });
+                }));
                 let mut total = reduction.init.clone();
                 let mut failed = None;
                 for partial in partials {
@@ -158,13 +174,12 @@ impl VmFrame<'_> {
                     None => Ok(Some(total)),
                 }
             }
-            None if serial => (0..count)
-                .try_for_each(|k| contribution(k).map(|_| ()).map_err(&fail))
-                .map(|()| None),
-            None => (0..count)
-                .into_par_iter()
-                .try_for_each(|k| contribution(k).map(|_| ()).map_err(&fail))
-                .map(|()| None),
+            None => on_workers(debugging, || {
+                (0..count)
+                    .into_par_iter()
+                    .try_for_each(|k| contribution(k).map(|_| ()).map_err(&fail))
+                    .map(|()| None)
+            }),
         };
         match done {
             Ok(values) => Ok(values),

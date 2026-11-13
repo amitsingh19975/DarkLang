@@ -389,8 +389,13 @@ fn register(inner: &mut Inner, me: u64) {
     }
     let number = inner.threads.len() + 1;
     let name = std::thread::current().name().unwrap_or("").to_owned();
-    // the first thread stops at its first op; threads that start later run until something stops them
-    let mode = if inner.first { Mode::Step } else { Mode::Run };
+    // the first thread stops at its first op; threads that start later run until something stops them, unless a thread is being stepped: the threads a loop
+    // starts while the user steps into it stop at their first op too, so they can be looked at (the stepped thread waits for them in the loop)
+    let stepping = inner
+        .threads
+        .values()
+        .any(|t| matches!(t.status, Status::Running) && !matches!(t.mode, Mode::Run));
+    let mode = if inner.first || stepping { Mode::Step } else { Mode::Run };
     inner.first = false;
     inner.threads.insert(
         me,

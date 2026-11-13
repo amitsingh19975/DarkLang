@@ -716,6 +716,95 @@ mod tests {
         }
     }
 
+    /// The iterations of a parallel loop run on threads of their own under the debugger, which lists them.
+    #[test]
+    fn the_iterations_of_a_parallel_loop_are_threads_of_the_debugger() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @fill(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %out = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n \
+             scf.forall (%i) = (%zero) to (%n) step (%one) {\n %at = ptr.offset %out, %i : i64\n %v = arith.index_cast %i : index to i64\n ptr.store %v, %at : i64\n }\n %last = arith.subi %n, %one : index\n %q = ptr.offset %out, %last : i64\n %r = ptr.load %q : i64\n func.return %r : i64\n}",
+        )
+        .unwrap();
+        let engine = Arc::new(Engine::new());
+        vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
+        let runner = std::thread::spawn({
+            let vm = vm.clone();
+            move || vm.call("fill", &[Value::Int(64)])
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut workers = 0;
+        while std::time::Instant::now() < deadline {
+            workers = engine.lock().threads.values().filter(|t| t.name.starts_with("worker-")).count();
+            if workers >= 1 {
+                break;
+            }
+            // (a thread that stopped is told to go on: the loop then reaches its workers)
+            if engine.lock().stopped.is_some() {
+                engine.exec("continue");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // (how many of the four take part depends on how fast they start: one is enough to show the loop is on threads of its own)
+        assert!(workers >= 1, "{workers} worker threads were listed");
+        engine.exec("delete");
+        engine.exec("continue");
+        let finish = std::time::Instant::now() + Duration::from_secs(30);
+        while !runner.is_finished() && std::time::Instant::now() < finish {
+            std::thread::sleep(Duration::from_millis(2));
+            if engine.lock().stopped.is_some() {
+                engine.exec("continue");
+            }
+        }
+        assert_eq!(runner.join().unwrap(), Ok(Value::Int(63)));
+    }
+
+    /// Stepping over a parallel loop: the threads it starts stop at their first op, so one of them can be selected and stepped.
+    #[test]
+    fn a_worker_of_a_loop_stepped_over_is_stopped_and_can_be_stepped() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @fill(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %out = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n \
+             scf.forall (%i) = (%zero) to (%n) step (%one) {\n %at = ptr.offset %out, %i : i64\n %v = arith.index_cast %i : index to i64\n ptr.store %v, %at : i64\n }\n %last = arith.subi %n, %one : index\n %q = ptr.offset %out, %last : i64\n %r = ptr.load %q : i64\n func.return %r : i64\n}",
+        )
+        .unwrap();
+        let engine = Arc::new(Engine::new());
+        vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
+        let runner = std::thread::spawn({
+            let vm = vm.clone();
+            move || vm.call("fill", &[Value::Int(64)])
+        });
+        wait_stopped(&engine);
+        // step until a worker has stopped (the loop is a few ops in)
+        let mut worker = None;
+        for _ in 0..40 {
+            go(&engine, "next");
+            let g = engine.lock();
+            worker = g
+                .threads
+                .iter()
+                .find(|(_, t)| t.name.starts_with("worker-") && matches!(t.status, crate::engine::Status::Stopped { .. }))
+                .map(|(k, t)| (*k, t.number));
+            if worker.is_some() {
+                break;
+            }
+        }
+        let (key, number) = worker.expect("a worker stopped");
+        engine.exec(&format!("thread {number}"));
+        assert_eq!(engine.lock().selected, Some(key));
+        go(&engine, "step");
+        assert_eq!(engine.lock().selected, Some(key), "the worker was stepped: {}", console(&engine));
+        engine.exec("delete");
+        engine.exec("continue");
+        let finish = std::time::Instant::now() + Duration::from_secs(30);
+        while !runner.is_finished() && std::time::Instant::now() < finish {
+            std::thread::sleep(Duration::from_millis(2));
+            if engine.lock().stopped.is_some() {
+                engine.exec("continue");
+            }
+        }
+        assert_eq!(runner.join().unwrap(), Ok(Value::Int(63)));
+    }
+
     #[test]
     fn next_steps_the_selected_thread_not_the_one_that_stopped_first() {
         two_threads(|e| {
