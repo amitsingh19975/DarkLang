@@ -428,10 +428,27 @@ fn memref_ops_lower() {
 /// no form of (its descriptors are made when its `memref` ops are converted). The source of each says what fails. The test below makes the list true: an op
 /// that starts to lower is to be moved to its dialect's table.
 const NOT_LOWERED: &[(&str, &str)] = &[
+    ("gpu.launch", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.thread_id", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.block_id", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.block_dim", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.grid_dim", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.global_id", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.barrier", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.terminator", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
 ];
 
 fn not_lowered_sources() -> Vec<(String, String)> {
+    let kernel = "func.func @f() {\n %one = arith.constant 1 : index\n gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) {\n %t = gpu.thread_id {dim = \"x\"}\n %b = gpu.block_id {dim = \"x\"}\n %d = gpu.block_dim {dim = \"x\"}\n %g = gpu.grid_dim {dim = \"x\"}\n %i = gpu.global_id {dim = \"x\"}\n gpu.barrier\n }\n func.return\n}";
     vec![
+        ("gpu.launch".to_owned(), kernel.to_owned()),
+        ("gpu.thread_id".to_owned(), kernel.to_owned()),
+        ("gpu.block_id".to_owned(), kernel.to_owned()),
+        ("gpu.block_dim".to_owned(), kernel.to_owned()),
+        ("gpu.grid_dim".to_owned(), kernel.to_owned()),
+        ("gpu.global_id".to_owned(), kernel.to_owned()),
+        ("gpu.barrier".to_owned(), kernel.to_owned()),
+        ("gpu.terminator".to_owned(), kernel.to_owned()),
     ]
 }
 
