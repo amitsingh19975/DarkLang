@@ -136,6 +136,11 @@ impl Types {
         self.intern(Type::Index)
     }
 
+    /// `ptr`
+    pub fn ptr(&self) -> Ty {
+        self.intern(Type::Ptr)
+    }
+
     pub fn float(&self, kind: FloatKind) -> Ty {
         self.intern(Type::Float(kind))
     }

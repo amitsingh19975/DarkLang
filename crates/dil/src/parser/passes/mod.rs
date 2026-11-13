@@ -57,6 +57,7 @@ mod purity;
 mod simplify;
 mod simplify_cfg;
 mod specialize;
+mod inject_runtime;
 mod split_slots;
 mod sroa;
 mod symbol_dce;
@@ -122,7 +123,7 @@ pub const LOWER: &str = "lower-control-vm, lower-packed, lower-unions, simplify-
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
-pub const VM_CHECKS: &str = "verify-structure, verify-types, bufferize, ownership, verify-purity, target-eval, specialize, ownership-instances, verify-dialects";
+pub const VM_CHECKS: &str = "inject-runtime, verify-structure, verify-types, bufferize, ownership, verify-purity, target-eval, specialize, ownership-instances, verify-dialects";
 
 /// What the VM runs to lower: only the lowerings it needs to run the IR (`LOWER` without its clean-up and its promotions).
 pub const VM_LOWER: &str = "lower-control-vm, lower-packed, lower-unions, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
@@ -232,6 +233,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("purity", PurityPass::default)
         .register("verify-purity", PurityVerifyPass::default)
         .register("symbol-dce", SymbolDcePass::default)
+        .register("inject-runtime", inject_runtime::InjectRuntimePass::default)
         .register("promote-allocs", PromoteAllocsPass::default)
         .register("simplify-cfg", SimplifyCfgPass::default)
         .register("convert-memref-types", ConvertMemrefTypesPass::default)

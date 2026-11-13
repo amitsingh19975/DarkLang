@@ -5327,6 +5327,60 @@ mod built_programs {
         assert_eq!(vm.call("sum_to", &[Value::Int(1000)]), Ok(Value::Int(499500)));
     }
 
+    /// A module that uses `memref` and declares nothing: the VM provides `malloc`, `free`, `realloc` and `memcpy`, so the builder does not make the author write them.
+    fn buffers() -> dark_lang_dil::builder::Built {
+        let mut b = Builder::new();
+        let index = b.index();
+        let buffer = b.memref(&[Dim::Dynamic], index);
+        b.func("buffer_sum").arg("n", index).returns(&[index]).define(|b, args| {
+            let (zero, one) = (b.const_index(0), b.const_index(1));
+            let m = b.alloc(buffer, &[args[0]]);
+            let total = b.for_loop(zero, args[0], one, &[zero], |b, i, carried| {
+                b.store(i, m, &[i]);
+                let v = b.load(m, &[i]);
+                b.addi(carried[0], v)
+            });
+            b.dealloc(m);
+            total[0]
+        });
+        b.finish().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn a_built_module_that_uses_memref_needs_no_declarations_of_the_vms_allocator() {
+        use crate::tier::{Policy, Tiering};
+        use dark_lang_common::runtime::Runtime;
+        let built = buffers();
+        // (nothing declared in the module: the VM and the JIT add the declarations when they run their passes)
+        assert!(!built.text().contains("@malloc"), "{}", built.text());
+        let runtime = Arc::new(Runtime::new());
+        let vm = Vm::with_runtime(runtime.clone());
+        vm.add_built(&built).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.call("buffer_sum", &[Value::Int(100)]), Ok(Value::Int(4950)));
+        // and natively, from the same module
+        let tiering = Arc::new(Tiering::start(runtime, &built, Policy { threshold: 5, level: 1, check: false }).unwrap());
+        let calls = tiering.clone();
+        vm.set_call_hook(move |id| calls.called(id));
+        let id = vm.function_id("buffer_sum").unwrap();
+        for n in 0..20 {
+            assert_eq!(vm.call("buffer_sum", &[Value::Int(n)]), Ok(Value::Int(n * (n - 1) / 2)));
+        }
+        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+        assert!(crate::tier::is_native(vm.runtime(), id), "{:?}", tiering.outcome(id));
+        assert_eq!(vm.call("buffer_sum", &[Value::Int(1000)]), Ok(Value::Int(499500)));
+        // a declaration the author wrote is kept, not doubled
+        let mut b = Builder::new();
+        let (index, ptr) = (b.index(), b.ptr());
+        b.func("malloc").private().arg("n", index).returns(&[ptr]).declare();
+        let m = b.memref(&[Dim::Dynamic], index);
+        b.func("f").arg("n", index).define(|b, a| {
+            let m = b.alloc(m, &[a[0]]);
+            b.dealloc(m);
+        });
+        let own = b.finish().unwrap();
+        Vm::new().add_built(&own).unwrap_or_else(|e| panic!("{e}"));
+    }
+
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn an_asm_block_built_in_code_runs_in_the_vm_and_natively() {
@@ -5380,3 +5434,4 @@ mod built_programs {
         assert_eq!(vm.call("sumto", &[Value::Int(100)]), Ok(Value::Int(5050)));
     }
 }
+

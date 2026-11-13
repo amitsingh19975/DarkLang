@@ -1296,17 +1296,9 @@ impl Vm {
 
     /// [`Vm::add_source`] for a source that has a name (a path): the stack traces of errors point at it.
     pub fn add_source_named(&self, source: &str, name: &str) -> Result<Vec<String>, String> {
-        // `memref.alloc`/`dealloc`/`copy` lower to calls of `malloc`, `free`, `realloc` and `memcpy`: the VM has them, so a program that does not declare
-        // them gets the declarations after its last line (nothing it wrote moves, so the lines of its stack traces stay right)
+        // (`memref.alloc`/`dealloc`/`copy` lower to calls of `malloc`, `free`, `realloc` and `memcpy`, which the VM has: the `inject-runtime` pass declares them
+        // for a program that does not)
         let mut text = String::new();
-        if source.contains("memref.") {
-            for (function, declaration) in heap::RUNTIME_DECLARATIONS {
-                if !source.contains(&format!("@{function}(")) {
-                    text.push('\n');
-                    text.push_str(declaration);
-                }
-            }
-        }
         // with memory checking on, the test of each `memref` index (see `passes::check_access::check_indices`) calls the runtime: it is declared too
         if source.contains("memref.")
             && self.inner.heap.checking()
@@ -1327,8 +1319,7 @@ impl Vm {
     }
 
     /// Adds a module made by the [`crate::builder::Builder`]: nothing is printed or parsed. The built module is copied, so it can go on to other VMs or to the JIT.
-    /// (Source added with [`Vm::add_source`] gets the declarations of `malloc`, `free`, `realloc` and `memcpy` that `memref` needs when it does not write
-    /// them; a built module declares what it calls itself.)
+    /// (`malloc`, `free`, `realloc` and `memcpy` need not be declared: the VM provides them, and `inject-runtime` declares what the module uses.)
     pub fn add_built(&self, built: &crate::builder::Built) -> Result<Vec<String>, String> {
         self.add_built_named(built, "<built>")
     }
@@ -4037,6 +4028,20 @@ mod tests {
         assert_eq!(vm.call("sum_to", &[Value::Int(3)]), Ok(Value::Int(6)));
         on.store(true, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(vm.call("sum_to", &[Value::Int(3)]), Ok(Value::Int(3000)));
+    }
+
+    #[test]
+    fn the_functions_the_vm_provides_need_no_declaration_where_memref_lowers_to_them() {
+        let vm = Vm::new();
+        vm.add_source("func.func @buffer(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %z = arith.constant 0 : index\n %c = arith.constant 5 : i32\n memref.store %c, %m[%z] : memref<?xi32>\n %r = memref.load %m[%z] : memref<?xi32>\n memref.dealloc %m : memref<?xi32>\n func.return %r : i32\n}")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.call("buffer", &[Value::Int(4)]), Ok(Value::Int(5)));
+        // one the program declares itself is not declared twice
+        let again = Vm::new();
+        again
+            .add_source("func.func private @malloc(index) -> ptr\nfunc.func @f(%n: index) -> index {\n %m = memref.alloc(%n) : memref<?xi32>\n memref.dealloc %m : memref<?xi32>\n func.return %n : index\n}")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(again.call("f", &[Value::Int(3)]), Ok(Value::Int(3)));
     }
 
     #[test]

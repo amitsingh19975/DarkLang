@@ -33,14 +33,6 @@ pub const NAMES: [&str; 6] = [
     "posix_memalign",
 ];
 
-/// What `memref.alloc`, `dealloc`, `realloc` and `copy` lower to (see `dialects/memref/lower.rs`): a program that uses them need not declare these.
-pub const RUNTIME_DECLARATIONS: [(&str, &str); 4] = [
-    ("malloc", "func.func private @malloc(index) -> ptr"),
-    ("free", "func.func private @free(ptr)"),
-    ("realloc", "func.func private @realloc(ptr, index) -> ptr"),
-    ("memcpy", "func.func private @memcpy(ptr, ptr, index)"),
-];
-
 /// Whether `name` is a function of the heap.
 pub fn is_heap_function(name: &str) -> bool {
     NAMES.contains(&name)
