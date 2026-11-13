@@ -16,7 +16,8 @@ use dark_lang_features::target::TargetSpec;
 use rayon::prelude::*;
 
 use super::VmFrame;
-use crate::parser::ir::{ids::OpId, ids::RegionId, module::Module};
+use crate::parser::ir::{context::Context, ids::{OpId, RegionId, ValueId}, module::Module};
+use super::{Value, Vm};
 
 /// Where a thread is in the grid, for the ops that ask (`gpu.thread_id`, …).
 #[derive(Clone)]
@@ -124,10 +125,44 @@ impl Group {
     }
 }
 
-/// The devices a kernel can run on, in the order they are tried. Only the CPU (the host's own target) is one today; a GPU is a target too
-/// (`nvptx64-nvidia-cuda:sm_90`), and will be found by asking the drivers.
-fn devices(host: &TargetSpec) -> Vec<TargetSpec> {
-    vec![host.clone()]
+/// A buffer a kernel uses: where it is in the host's memory and how big.
+#[derive(Clone, Copy, Debug)]
+pub struct Buffer {
+    /// The value that holds the address in the program.
+    pub value: ValueId,
+    pub address: usize,
+    pub bytes: usize,
+}
+
+/// A launch, for a device that compiles the body itself.
+pub struct Kernel<'a> {
+    pub ctx: &'a Context,
+    pub module: &'a Module,
+    /// The `gpu.launch`.
+    pub op: OpId,
+    pub grid: [i64; 3],
+    pub block: [i64; 3],
+    /// The `buffers` of the launch: the device copies them in before the kernel and back after it.
+    pub buffers: Vec<Buffer>,
+    /// The value of something the body uses that the function defined before the launch.
+    pub value: &'a dyn Fn(ValueId) -> Result<Value, String>,
+}
+
+/// A GPU the VM can run kernels on, installed by the host ([`Vm::add_gpu_device`]): the one with `dark-lang-webgpu` is `wgpu`'s.
+pub trait Device: Send + Sync {
+    /// The target of the device, as a `target.if` is answered against it and a launch names it (`air64-apple-macosx`, `nvptx64-nvidia-cuda:sm_90`).
+    /// `None`: there is no such device on this machine (found out, once, the first time a kernel is launched).
+    fn target(&self) -> Option<TargetSpec>;
+    /// Runs the kernel and returns when it has finished. `Ok(false)`: the device cannot take this kernel (an op it has no form for, a size it
+    /// does not have), so nothing ran; an error is a kernel that failed.
+    fn run(&self, kernel: &Kernel<'_>) -> Result<bool, String>;
+}
+
+impl Vm {
+    /// Adds a GPU kernels can run on. Devices are tried in the order they were added, before the CPU.
+    pub fn add_gpu_device(&self, device: Arc<dyn Device>) {
+        self.inner.gpus.write().expect("not poisoned").push(device);
+    }
 }
 
 /// Whether the device `have` is the one the target `want` names: the same architecture, system and environment, and the same chip when `want` names one.
@@ -154,18 +189,6 @@ fn wanted(frame: &VmFrame<'_>, op: OpId) -> Result<Option<(String, TargetSpec)>,
     }
 }
 
-/// The device a launch runs on: the one its target names (an error when there is none: an explicit target does not fall back), else the first there is.
-fn choose(frame: &VmFrame<'_>, op: OpId) -> Result<TargetSpec, String> {
-    let present = devices(&frame.module.target);
-    match wanted(frame, op)? {
-        Some((text, spec)) => present.iter().find(|d| names(&spec, d)).cloned().ok_or_else(|| {
-            let have: Vec<String> = present.iter().map(|d| d.triple.to_string()).collect();
-            format!("no device is the target \"{text}\" (present: {})", have.join(", "))
-        }),
-        None => present.into_iter().next().ok_or_else(|| "no device to run the kernel on".to_owned()),
-    }
-}
-
 fn has_barrier(module: &Module, region: RegionId) -> bool {
     module.region(region).blocks.iter().any(|&b| {
         module.block_ops(b).any(|op| {
@@ -181,15 +204,62 @@ fn size(v: &super::Value) -> Result<i64, String> {
 }
 
 impl VmFrame<'_> {
-    /// `gpu.launch` of `op`: the first three operands are the grid, the next three the block.
+    /// `gpu.launch` of `op`: the first three operands are the grid, the next three the block, then the address and size of each buffer. The devices are
+    /// tried in order (the GPUs installed, then the CPU); the one the launch names is the only one tried.
     pub fn launch(&self, op: OpId) -> Result<(), String> {
         let operands = self.operands(op)?;
-        if operands.len() != 6 {
+        if operands.len() < 6 || operands.len() % 2 != 0 {
             return Err("a gpu.launch needs a grid and a block of three sizes each".into());
         }
         let grid = [size(&operands[0])?, size(&operands[1])?, size(&operands[2])?];
         let block = [size(&operands[3])?, size(&operands[4])?, size(&operands[5])?];
-        let device = Arc::new(choose(self, op)?);
+        let want = wanted(self, op)?;
+        let gpus: Vec<(Arc<dyn Device>, TargetSpec)> = self
+            .vm
+            .inner
+            .gpus
+            .read()
+            .expect("not poisoned")
+            .iter()
+            .filter_map(|g| g.target().map(|t| (g.clone(), t)))
+            .collect();
+        let mut buffers = Vec::new();
+        for (i, pair) in operands[6..].chunks(2).enumerate() {
+            let value = self.module.op(op).operands[6 + 2 * i].value;
+            let bytes = usize::try_from(pair[1].int()?).map_err(|_| "a buffer of a negative size")?;
+            buffers.push(Buffer { value, address: pair[0].int()? as usize, bytes });
+        }
+        let lookup = |v: ValueId| self.reg(v).cloned();
+        let kernel = Kernel { ctx: self.ctx, module: self.module, op, grid, block, buffers, value: &lookup };
+        let mut tried: Vec<String> = Vec::new();
+        for (gpu, target) in &gpus {
+            if let Some((_, spec)) = &want {
+                if !names(spec, &target) {
+                    continue;
+                }
+            }
+            tried.push(target.triple.to_string());
+            if gpu.run(&kernel)? {
+                return Ok(());
+            }
+        }
+        let host = self.module.target.clone();
+        if let Some((text, spec)) = &want {
+            if !names(spec, &host) {
+                let mut present: Vec<String> = gpus.iter().map(|(_, t)| t.triple.to_string()).collect();
+                present.push(host.triple.to_string());
+                return Err(if tried.is_empty() {
+                    format!("no device is the target \"{text}\" (present: {})", present.join(", "))
+                } else {
+                    format!("the device \"{text}\" cannot run this kernel")
+                });
+            }
+        }
+        self.launch_cpu(op, Arc::new(host), grid, block)
+    }
+
+    /// The kernel on the CPU: see the module.
+    fn launch_cpu(&self, op: OpId, device: Arc<TargetSpec>, grid: [i64; 3], block: [i64; 3]) -> Result<(), String> {
         let body = self.region_code(op, 0)?;
         let region = *self.module.op(op).regions.first().ok_or("a gpu.launch with no body")?;
         let together = has_barrier(self.module, region);

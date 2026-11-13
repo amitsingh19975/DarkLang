@@ -1,0 +1,10 @@
+[package]
+name = "dark-lang-webgpu"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dark-lang-dil = { path = "../dil/" }
+dark-lang-features = { path = "../features/" }
+wgpu = "30"
+pollster = "0.4"

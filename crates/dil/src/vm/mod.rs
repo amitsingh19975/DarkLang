@@ -670,6 +670,8 @@ struct Inner {
     bytecode: std::sync::atomic::AtomicBool,
     /// What compiles an `asm.block` to a function, and the functions made (see [`asm`]).
     asm: RwLock<Option<Arc<dyn asm::AsmCompiler>>>,
+    /// The GPUs kernels can run on, in the order they are tried (`gpu`).
+    gpus: RwLock<Vec<Arc<dyn gpu::Device>>>,
     asm_thunks: DashMap<(usize, OpId), Arc<asm::Thunk>>,
     /// The signatures a program declares for host functions it calls (what native code needs to call them).
     host_sigs: DashMap<String, Signature>,
@@ -823,6 +825,7 @@ impl Vm {
                 deopting: std::sync::atomic::AtomicBool::new(false),
                 bytecode: std::sync::atomic::AtomicBool::new(std::env::var_os("DARK_VM_BYTECODE").is_none_or(|v| v != "0")),
                 asm: RwLock::new(None),
+                gpus: RwLock::new(Vec::new()),
                 asm_thunks: DashMap::new(),
                 heap: heap::Heap::new(),
                 leak_report: std::sync::atomic::AtomicBool::new(true),

@@ -5,7 +5,7 @@ use std::fmt;
 use dark_lang_diagnostics::errors::diganostic_error::UnexpectedOperandCount;
 
 use crate::{
-    lexer::tokens::IrTokenKind::{LParen, RParen},
+    lexer::tokens::IrTokenKind::{Comma, LBracket, LParen, RBracket, RParen},
     parser::{
         convert::dialect::OpConv,
         cst::{node::NodeKind, parser::Parser},
@@ -23,6 +23,18 @@ pub(super) fn parse(p: &mut Parser) {
     p.operands_in(LParen, RParen);
     p.expect_kw("threads");
     p.operands_in(LParen, RParen);
+    // buffers(%a[%bytes_a], %b[%bytes_b]): the memory the kernel reads and writes, for a device that has memory of its own
+    if p.opt_keyword("buffers") && p.expect(LParen) {
+        p.delimited(RParen, Some(Comma), |p| {
+            let item = p.start();
+            p.value_use();
+            if p.expect(LBracket) {
+                p.value_use();
+                p.expect(RBracket);
+            }
+            item.complete(p, NodeKind::ParamItem);
+        });
+    }
     p.region();
     p.opt_attributes();
 }
@@ -44,6 +56,17 @@ pub(super) fn convert(cx: &mut OpConv) {
             );
         }
     }
+    // after the sizes: each buffer's address and its size in bytes
+    for item in cx.find_all(NodeKind::ParamItem) {
+        let uses: Vec<_> = cx
+            .children(item)
+            .into_iter()
+            .filter(|&n| cx.kind(n) == NodeKind::ValueUse)
+            .collect();
+        for (i, u) in uses.into_iter().enumerate() {
+            cx.operand(u, if i == 1 { Some(index) } else { None });
+        }
+    }
     if let Some(region) = cx.find(NodeKind::Region) {
         let r = cx.region(region);
         cx.ensure_terminator(r, "gpu.terminator");
@@ -63,15 +86,29 @@ pub(super) fn dump(
     let DumpItem::Operation(op) = item else {
         return None;
     };
-    if module.get_string(op.name) != "gpu.launch" || op.operands.len() != 6 || op.regions.len() != 1 {
+    if module.get_string(op.name) != "gpu.launch" || op.operands.len() < 6 || op.operands.len() % 2 != 0 || op.regions.len() != 1 {
         return None;
     }
     Some((|| {
         w.write_str("gpu.launch blocks(")?;
         w.write_uses(module, &op.operands[..3])?;
         w.write_str(") threads(")?;
-        w.write_uses(module, &op.operands[3..])?;
-        w.write_str(") ")?;
+        w.write_uses(module, &op.operands[3..6])?;
+        w.write_str(")")?;
+        if op.operands.len() > 6 {
+            w.write_str(" buffers(")?;
+            for (i, pair) in op.operands[6..].chunks(2).enumerate() {
+                if i != 0 {
+                    w.write_str(", ")?;
+                }
+                w.write_uses(module, &pair[..1])?;
+                w.write_str("[")?;
+                w.write_uses(module, &pair[1..])?;
+                w.write_str("]")?;
+            }
+            w.write_str(")")?;
+        }
+        w.write_str(" ")?;
         w.write_region_body(ctx, module, op.regions[0], false, Some("gpu.terminator"))?;
         w.write_extra_attrs(ctx, module, op.attrs, &[], " attributes ")
     })())

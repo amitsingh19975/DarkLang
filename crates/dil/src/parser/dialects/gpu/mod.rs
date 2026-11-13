@@ -1,7 +1,7 @@
 //! The `gpu` dialect: a grid of blocks of threads, the model of a GPU kernel.
 //!
 //! ```text
-//! gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) {      the body runs once for each thread of each block
+//! gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) buffers(%a[%bytes_a], %b[%bytes_b]) {      the body runs once for each thread of each block
 //!   %t = gpu.thread_id {dim = "x"}                               a thread's place in its block:  x, y or z
 //!   %b = gpu.block_id {dim = "y"}                                a block's place in the grid
 //!   %n = gpu.block_dim {dim = "x"}                               the sizes of a block and of the grid
@@ -12,7 +12,8 @@
 //! }
 //! ```
 //!
-//! Sizes and ids are `index`. Blocks run in no particular order and share nothing but memory; the threads of
+//! `buffers` is optional: the `ptr`s the kernel reads and writes with their sizes in bytes, which a device with memory of its own copies to
+//! itself and back (the CPU uses them as they are). Sizes and ids are `index`. Blocks run in no particular order and share nothing but memory; the threads of
 //! a block run together, so a barrier can wait for all of them. The body ends in `gpu.terminator`
 //! (conversion adds it).
 //!

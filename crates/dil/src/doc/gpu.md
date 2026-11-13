@@ -18,7 +18,7 @@ gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) {
 
 | op | meaning |
 |---|---|
-| `gpu.launch blocks(x,y,z) threads(x,y,z) { … }` | the body runs for every thread of every block; sizes are `index` |
+| `gpu.launch blocks(x,y,z) threads(x,y,z) [buffers(%a[%bytes_a], …)] { … }` | the body runs for every thread of every block; sizes are `index`; `buffers` lists the `ptr`s the kernel uses with their sizes in bytes, for a device with memory of its own |
 | `gpu.thread_id`, `gpu.block_id`, `gpu.block_dim`, `gpu.grid_dim`, `gpu.global_id` `{dim = "x"\|"y"\|"z"}` | where the thread is; `index`, pure |
 | `%p = gpu.shared %bytes` | room the threads of a block share: a `ptr`, zeroed, the same address for each thread of the block, a different piece for each block and each `gpu.shared` op; gone when the block ends |
 | `gpu.barrier` | every thread of the block reaches it before any goes on |
@@ -38,6 +38,19 @@ device is the launch's `target` attribute (a triple, or `native`) or the `DIL_GP
 present device; an explicit target no device is gives an error that lists the ones there are. The only device
 today is the CPU (the host's target), so a `gpu = "nvidia"` arm never holds yet. Not built: the `--gpu` flag of
 the tool (`DIL_GPU` does it), a chip-aware probe of real devices.
+
+### Built: WebGPU (`crates/webgpu`)
+
+`dark_lang_webgpu::install(&vm)` adds a device (`vm::gpu::Device`) that asks `wgpu` for an adapter the first time a kernel is
+launched (software adapters are not taken: the CPU path beats them). Its target is `air64-apple-macosx` on Metal and
+`spirv64-unknown-vulkan1.3` otherwise (DX12 shares the second for now); a launch can name either, and the tool installs the device for
+every run. The body becomes WGSL (`webgpu::wgsl`): `i32`, `index` (as `u32`), `f32`, `i1`; `arith`, float `math`, `gpu.*`
+(`gpu.shared` is `var<workgroup>`, its size a constant, `gpu.barrier` is `workgroupBarrier()`), `ptr.offset`/`ptr.load`/`ptr.store` of 4-byte values,
+and `target.if` (answered against the device); one block, so no loop or branch yet. Each `buffers` entry the body uses is a storage buffer of
+`u32` words, copied in before and back after (all of them: which are written is not worked out yet); scalars the function made before
+the launch come in a `params` buffer. Pipelines are cached by their WGSL. What the device cannot say (an `i64`, a loop, a size past the
+device's limits, a shader that fails validation) is `Ok(false)`: the launch goes on to the next device and finally the CPU, unless a target was
+named. Division by zero, shifts past the width and float edge cases follow WGSL, not the VM (no trap).
 
 ## Devices
 
@@ -134,6 +147,6 @@ streams, a verifier for the `dim` attribute and for what a device body may hold.
 1. **built:** the `target` attribute (a triple) and device selection with the CPU as the only device; `target.if` kept in launch
    bodies and answered at launch.
 2. **built:** `gpu.shared`, so barriers have something to protect (a `ptr`; on WebGPU it becomes `var<workgroup>`, which needs a size known at compile time).
-3. WebGPU: outline, WGSL emitter, `wgpu` device, buffer copies. Runs on this machine.
+3. **built (kernels without a loop or branch):** WebGPU: WGSL emitter, `wgpu` device, buffer copies. Next here: `scf.for`/`cf` into WGSL control flow, which buffers are written, `f16`, atomics.
 4. Native text: outline, `llvm` lowering, PTX / AMDGCN text with golden tests. Needs no hardware.
 5. Native launch: CUDA / HIP through the driver. Tested on hardware only.

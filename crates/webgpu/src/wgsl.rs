@@ -1,0 +1,535 @@
+//! The body of a `gpu.launch` as a WGSL compute shader.
+//!
+//! What a kernel may hold (anything else is a kernel this device does not take, and the launch goes on to the next one):
+//!
+//! * `i32`, `index` (as `u32`), `f32` and `i1` values; no 64-bit, 8-bit or 16-bit ones (WGSL has none);
+//! * `arith` on them, `math` on floats, `gpu.*`, `ptr.offset`, `ptr.load` and `ptr.store` of 4-byte values, `target.if`;
+//! * one block, with no branch and no loop (yet).
+//!
+//! Memory: each `buffers(…)` entry the body uses is a storage buffer of `u32` words (floats are `bitcast`), so a `ptr` is a buffer and a word
+//! offset. A value the function made before the launch and the body uses (`%n`) comes in a `params` buffer. `gpu.shared` is a `var<workgroup>`
+//! array, so its size has to be a constant.
+
+use std::collections::HashMap;
+use std::fmt::Write;
+
+use dark_lang_dil::parser::ir::{
+    attr::AttrValue,
+    context::Context,
+    ids::{BlockId, OpId, ValueId},
+    module::Module,
+    types::{FloatKind, Type},
+    value::ValueDef,
+};
+use dark_lang_dil::vm::{Value, gpu::Kernel};
+use dark_lang_features::target::TargetSpec;
+
+/// A shader, and what to bind to it.
+pub struct Shader {
+    pub source: String,
+    /// The words of the `params` buffer (binding 0), absent when the body uses no scalar from outside.
+    pub params: Option<Vec<u32>>,
+    /// The `buffers` of the launch the body uses, in binding order (binding 1, 2, …), as indices into `Kernel::buffers`.
+    pub buffers: Vec<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ty {
+    I32,
+    U32,
+    F32,
+    Bool,
+}
+
+impl Ty {
+    fn wgsl(self) -> &'static str {
+        match self {
+            Ty::I32 => "i32",
+            Ty::U32 => "u32",
+            Ty::F32 => "f32",
+            Ty::Bool => "bool",
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Val {
+    Scalar(String, Ty),
+    /// An array (`buf0`, `shared0`) and the offset in words, a `u32` expression.
+    Ptr(String, String),
+}
+
+struct Emitter<'a> {
+    ctx: &'a Context,
+    module: &'a Module,
+    kernel: &'a Kernel<'a>,
+    target: &'a TargetSpec,
+    values: HashMap<ValueId, Val>,
+    /// The `buffers` entries used, in the order first met.
+    used: Vec<usize>,
+    params: Vec<u32>,
+    prologue: String,
+    body: String,
+    globals: String,
+    next: usize,
+}
+
+pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> {
+    let module = kernel.module;
+    let region = *module.op(kernel.op).regions.first().ok_or("a launch with no body")?;
+    let [block] = module.region(region).blocks.as_slice() else {
+        return Err("a kernel of more than one block (it branches or loops)".into());
+    };
+    let mut e = Emitter {
+        ctx: kernel.ctx,
+        module,
+        kernel,
+        target,
+        values: HashMap::new(),
+        used: Vec::new(),
+        params: Vec::new(),
+        prologue: String::new(),
+        body: String::new(),
+        globals: String::new(),
+        next: 0,
+    };
+    e.block(*block)?;
+    let mut src = String::new();
+    if !e.params.is_empty() {
+        src.push_str("@group(0) @binding(0) var<storage, read> params: array<u32>;\n");
+    }
+    for (i, _) in e.used.iter().enumerate() {
+        let _ = writeln!(src, "@group(0) @binding({}) var<storage, read_write> buf{i}: array<u32>;", i + 1);
+    }
+    src.push_str(&e.globals);
+    let [bx, by, bz] = kernel.block;
+    let _ = write!(
+        src,
+        "@compute @workgroup_size({bx}, {by}, {bz})\nfn main(@builtin(local_invocation_id) local_invocation_id: vec3<u32>, @builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) global_invocation_id: vec3<u32>) {{\n{}{}}}\n",
+        e.prologue, e.body
+    );
+    Ok(Shader { source: src, params: (!e.params.is_empty()).then_some(e.params), buffers: e.used })
+}
+
+impl Emitter<'_> {
+    fn name(&self, op: OpId) -> &'static str {
+        self.module.get_string(self.module.op(op).name)
+    }
+
+    fn attr(&self, op: OpId, key: &str) -> Option<&AttrValue> {
+        let key = self.module.attr_key(key);
+        match self.ctx.get_attr(self.module.op(op).attrs)? {
+            AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| self.ctx.get_attr(*v)),
+            _ => None,
+        }
+    }
+
+    fn attr_text(&self, op: OpId, key: &str) -> Option<String> {
+        match self.attr(op, key)? {
+            AttrValue::Id(id, _) => Some(self.module.get_ident(*id).to_owned()),
+            AttrValue::Str(id, _) => Some(self.module.get_string(*id).to_owned()),
+            _ => None,
+        }
+    }
+
+    fn scalar_ty(&self, ty: dark_lang_dil::parser::ir::ids::TypeId) -> Result<Ty, String> {
+        match self.ctx.get_type(ty.base()) {
+            Some(Type::Integer(32)) => Ok(Ty::I32),
+            Some(Type::Integer(1)) => Ok(Ty::Bool),
+            Some(Type::Index) => Ok(Ty::U32),
+            Some(Type::Float(FloatKind::F32)) => Ok(Ty::F32),
+            _ => Err("a type WGSL has no form for (only i32, index, f32 and i1 do)".into()),
+        }
+    }
+
+    fn fresh(&mut self) -> String {
+        self.next += 1;
+        format!("v{}", self.next)
+    }
+
+    /// Whether `op` is inside the kernel's body.
+    fn inside(&self, mut op: OpId) -> bool {
+        loop {
+            let block = self.module.op(op).parent;
+            if !block.is_valid() {
+                return false;
+            }
+            let owner = self.module.region(self.module.block(block).parent).parent;
+            if !owner.is_valid() {
+                return false;
+            }
+            if owner == self.kernel.op {
+                return true;
+            }
+            op = owner;
+        }
+    }
+
+    /// The value `v` as WGSL: something the body made, or something from before the launch (a buffer, or a scalar that goes in `params`).
+    fn val(&mut self, v: ValueId) -> Result<Val, String> {
+        if let Some(found) = self.values.get(&v) {
+            return Ok(found.clone());
+        }
+        if let ValueDef::OpResult { op } = self.module.value(v).def {
+            if self.inside(op) {
+                return Err(format!("{} is used before it is made", self.name(op)));
+            }
+        }
+        // from outside: a buffer of the launch, or a scalar
+        if let Some(at) = self.kernel.buffers.iter().position(|b| b.value == v) {
+            let slot = match self.used.iter().position(|&u| u == at) {
+                Some(slot) => slot,
+                None => {
+                    self.used.push(at);
+                    self.used.len() - 1
+                }
+            };
+            let val = Val::Ptr(format!("buf{slot}"), "0u".into());
+            self.values.insert(v, val.clone());
+            return Ok(val);
+        }
+        let ty = self.module.value(v).ty;
+        if matches!(self.ctx.get_type(ty.base()), Some(Type::Ptr)) {
+            return Err("a pointer the launch does not list in buffers(…)".into());
+        }
+        let ty = self.scalar_ty(ty)?;
+        let word = match ((self.kernel.value)(v)?, ty) {
+            (Value::Int(n), Ty::I32) => n as i32 as u32,
+            (Value::Int(n), Ty::U32) => u32::try_from(n).map_err(|_| "an index that does not fit 32 bits")?,
+            (Value::Int(n), Ty::Bool) => (n & 1) as u32,
+            (Value::Float(x), Ty::F32) => (x as f32).to_bits(),
+            _ => return Err("a captured value of a kind WGSL has no form for".into()),
+        };
+        let slot = self.params.len();
+        self.params.push(word);
+        let name = self.fresh();
+        let _ = match ty {
+            Ty::U32 => writeln!(self.prologue, "    let {name} = params[{slot}];"),
+            Ty::Bool => writeln!(self.prologue, "    let {name} = params[{slot}] != 0u;"),
+            _ => writeln!(self.prologue, "    let {name} = bitcast<{}>(params[{slot}]);", ty.wgsl()),
+        };
+        let val = Val::Scalar(name, ty);
+        self.values.insert(v, val.clone());
+        Ok(val)
+    }
+
+    fn scalar(&mut self, op: OpId, i: usize) -> Result<(String, Ty), String> {
+        let v = self.module.op(op).operands.get(i).ok_or("a missing operand")?.value;
+        match self.val(v)? {
+            Val::Scalar(s, t) => Ok((s, t)),
+            Val::Ptr(..) => Err("a pointer where a number is expected".into()),
+        }
+    }
+
+    fn ptr(&mut self, op: OpId, i: usize) -> Result<(String, String), String> {
+        let v = self.module.op(op).operands.get(i).ok_or("a missing operand")?.value;
+        match self.val(v)? {
+            Val::Ptr(b, o) => Ok((b, o)),
+            Val::Scalar(..) => Err("a number where a pointer is expected".into()),
+        }
+    }
+
+    fn result(&mut self, op: OpId, expr: String, ty: Ty) {
+        let name = self.fresh();
+        let _ = writeln!(self.body, "    let {name}: {} = {expr};", ty.wgsl());
+        let v = self.module.op(op).results[0].0;
+        self.values.insert(v, Val::Scalar(name, ty));
+    }
+
+    fn block(&mut self, block: BlockId) -> Result<(), String> {
+        let ops: Vec<OpId> = self.module.block_ops(block).collect();
+        for op in ops {
+            self.op(op)?;
+        }
+        Ok(())
+    }
+
+    fn dim(&self, op: OpId) -> Result<usize, String> {
+        match self.attr_text(op, "dim").as_deref() {
+            Some("x") => Ok(0),
+            Some("y") => Ok(1),
+            Some("z") => Ok(2),
+            _ => Err("a gpu op with no dim".into()),
+        }
+    }
+
+    fn constant(&self, v: ValueId) -> Option<u64> {
+        let ValueDef::OpResult { op } = self.module.value(v).def else {
+            return None;
+        };
+        if self.name(op) != "arith.constant" {
+            return None;
+        }
+        match self.attr(op, "value")? {
+            AttrValue::Int(id, _) => self.module.integer(*id)?.to_u64(),
+            AttrValue::Typed { value, .. } => match self.ctx.get_attr(*value)? {
+                AttrValue::Int(id, _) => self.module.integer(*id)?.to_u64(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn op(&mut self, op: OpId) -> Result<(), String> {
+        let name = self.name(op);
+        let xyz = ["x", "y", "z"];
+        match name {
+            "gpu.terminator" => {}
+            "gpu.barrier" => self.body.push_str("    workgroupBarrier();\n"),
+            "gpu.thread_id" => {
+                let d = self.dim(op)?;
+                self.result(op, format!("local_invocation_id.{}", xyz[d]), Ty::U32);
+            }
+            "gpu.block_id" => {
+                let d = self.dim(op)?;
+                self.result(op, format!("workgroup_id.{}", xyz[d]), Ty::U32);
+            }
+            "gpu.global_id" => {
+                let d = self.dim(op)?;
+                self.result(op, format!("global_invocation_id.{}", xyz[d]), Ty::U32);
+            }
+            "gpu.block_dim" => {
+                let d = self.dim(op)?;
+                self.result(op, format!("{}u", self.kernel.block[d]), Ty::U32);
+            }
+            "gpu.grid_dim" => {
+                let d = self.dim(op)?;
+                self.result(op, format!("{}u", self.kernel.grid[d]), Ty::U32);
+            }
+            "gpu.shared" => {
+                let bytes = self
+                    .constant(self.module.op(op).operands[0].value)
+                    .ok_or("a gpu.shared whose size is not a constant")?;
+                let words = bytes.div_ceil(4).max(1);
+                let array = format!("shared{}", self.next);
+                self.next += 1;
+                let _ = writeln!(self.globals, "var<workgroup> {array}: array<u32, {words}>;");
+                let v = self.module.op(op).results[0].0;
+                self.values.insert(v, Val::Ptr(array, "0u".into()));
+            }
+            "target.if" => {
+                let arm = dark_lang_dil::parser::dialects::target::answer_if(self.module, self.ctx, op, self.target)
+                    .map_err(|e| format!("a target.if that cannot be answered: {e:?}"))?;
+                if let Some(&region) = self.module.op(op).regions.get(arm) {
+                    let [block] = self.module.region(region).blocks.as_slice() else {
+                        return Err("a target.if arm of more than one block".into());
+                    };
+                    self.block(*block)?;
+                }
+            }
+            "target.yield" => {}
+            "arith.constant" => {
+                let ty = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                let expr = match (self.attr(op, "value"), ty) {
+                    (Some(a), Ty::F32) => {
+                        let x = self.real_of(a).ok_or("a float constant that is not a number")?;
+                        format!("f32({x:e})")
+                    }
+                    (Some(a), Ty::Bool) => format!("{}", self.int_of(a).ok_or("a bool constant")? != 0),
+                    (Some(a), Ty::I32) => format!("i32({})", self.int_of(a).ok_or("an integer constant")? as i32),
+                    (Some(a), Ty::U32) => format!("{}u", self.int_of(a).ok_or("an integer constant")? as u32),
+                    _ => return Err("a constant with no value".into()),
+                };
+                self.result(op, expr, ty);
+            }
+            "arith.addi" | "arith.subi" | "arith.muli" | "arith.andi" | "arith.ori" | "arith.xori" | "arith.divsi" | "arith.divui"
+            | "arith.remsi" | "arith.remui" | "arith.shli" | "arith.shrsi" | "arith.shrui" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let (b, tb) = self.scalar(op, 1)?;
+                if ta != tb || !matches!(ta, Ty::I32 | Ty::U32) {
+                    return Err(format!("{name} on a type WGSL has no form for"));
+                }
+                let signed_only = matches!(name, "arith.divsi" | "arith.remsi" | "arith.shrsi");
+                let unsigned_only = matches!(name, "arith.divui" | "arith.remui" | "arith.shrui");
+                if (signed_only && ta != Ty::I32) || (unsigned_only && ta != Ty::U32) {
+                    return Err(format!("{name} on the other signedness"));
+                }
+                let shift = |a: &str, op: &str, b: &str| {
+                    if ta == Ty::U32 { format!("({a} {op} ({b} & 31u))") } else { format!("({a} {op} (u32({b}) & 31u))") }
+                };
+                let expr = match name {
+                    "arith.addi" => format!("({a} + {b})"),
+                    "arith.subi" => format!("({a} - {b})"),
+                    "arith.muli" => format!("({a} * {b})"),
+                    "arith.andi" => format!("({a} & {b})"),
+                    "arith.ori" => format!("({a} | {b})"),
+                    "arith.xori" => format!("({a} ^ {b})"),
+                    "arith.divsi" | "arith.divui" => format!("({a} / {b})"),
+                    "arith.remsi" | "arith.remui" => format!("({a} % {b})"),
+                    "arith.shli" => shift(&a, "<<", &b),
+                    _ => shift(&a, ">>", &b),
+                };
+                self.result(op, expr, ta);
+            }
+            "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf" | "arith.maximumf" | "arith.minimumf" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let (b, _) = self.scalar(op, 1)?;
+                if ta != Ty::F32 {
+                    return Err(format!("{name} on a type WGSL has no form for"));
+                }
+                let expr = match name {
+                    "arith.addf" => format!("({a} + {b})"),
+                    "arith.subf" => format!("({a} - {b})"),
+                    "arith.mulf" => format!("({a} * {b})"),
+                    "arith.divf" => format!("({a} / {b})"),
+                    "arith.maximumf" => format!("max({a}, {b})"),
+                    _ => format!("min({a}, {b})"),
+                };
+                self.result(op, expr, Ty::F32);
+            }
+            "arith.negf" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                if ta != Ty::F32 {
+                    return Err("arith.negf on a type WGSL has no form for".into());
+                }
+                self.result(op, format!("(-{a})"), Ty::F32);
+            }
+            "arith.cmpi" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let (b, _) = self.scalar(op, 1)?;
+                let p = self.attr_text(op, "predicate").ok_or("a comparison with no predicate")?;
+                let (sym, signed) = match p.as_str() {
+                    "eq" => ("==", None),
+                    "ne" => ("!=", None),
+                    "slt" => ("<", Some(true)),
+                    "sle" => ("<=", Some(true)),
+                    "sgt" => (">", Some(true)),
+                    "sge" => (">=", Some(true)),
+                    "ult" => ("<", Some(false)),
+                    "ule" => ("<=", Some(false)),
+                    "ugt" => (">", Some(false)),
+                    "uge" => (">=", Some(false)),
+                    other => return Err(format!("the predicate `{other}`")),
+                };
+                let expr = match (signed, ta) {
+                    (Some(true), Ty::U32) => format!("(bitcast<i32>({a}) {sym} bitcast<i32>({b}))"),
+                    (Some(false), Ty::I32) => format!("(bitcast<u32>({a}) {sym} bitcast<u32>({b}))"),
+                    (_, Ty::I32 | Ty::U32 | Ty::Bool) => format!("({a} {sym} {b})"),
+                    _ => return Err("arith.cmpi on a type WGSL has no form for".into()),
+                };
+                self.result(op, expr, Ty::Bool);
+            }
+            "arith.cmpf" => {
+                let (a, _) = self.scalar(op, 0)?;
+                let (b, _) = self.scalar(op, 1)?;
+                let p = self.attr_text(op, "predicate").ok_or("a comparison with no predicate")?;
+                let expr = match p.as_str() {
+                    "oeq" => format!("({a} == {b})"),
+                    "olt" => format!("({a} < {b})"),
+                    "ole" => format!("({a} <= {b})"),
+                    "ogt" => format!("({a} > {b})"),
+                    "oge" => format!("({a} >= {b})"),
+                    "ord" => format!("(({a} == {a}) && ({b} == {b}))"),
+                    other => return Err(format!("the predicate `{other}` (only the ordered ones have a form)")),
+                };
+                self.result(op, expr, Ty::Bool);
+            }
+            "arith.select" => {
+                let (c, _) = self.scalar(op, 0)?;
+                let (t, tt) = self.scalar(op, 1)?;
+                let (f, _) = self.scalar(op, 2)?;
+                self.result(op, format!("select({f}, {t}, {c})"), tt);
+            }
+            "arith.index_cast" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let out = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                if ta == Ty::Bool || out == Ty::Bool {
+                    return Err(format!("{name} of a bool"));
+                }
+                self.result(op, format!("{}({a})", out.wgsl()), out);
+            }
+            "math.sqrt" | "math.rsqrt" | "math.sin" | "math.cos" | "math.tan" | "math.exp" | "math.exp2" | "math.log" | "math.log2" | "math.absf"
+            | "math.floor" | "math.ceil" | "math.tanh" | "math.trunc" | "math.round" | "math.fma" | "math.powf" => {
+                let wgsl = match name {
+                    "math.sqrt" => "sqrt",
+                    "math.rsqrt" => "inverseSqrt",
+                    "math.sin" => "sin",
+                    "math.cos" => "cos",
+                    "math.tan" => "tan",
+                    "math.exp" => "exp",
+                    "math.exp2" => "exp2",
+                    "math.log" => "log",
+                    "math.log2" => "log2",
+                    "math.absf" => "abs",
+                    "math.floor" => "floor",
+                    "math.ceil" => "ceil",
+                    "math.tanh" => "tanh",
+                    "math.trunc" => "trunc",
+                    "math.round" => "round",
+                    "math.fma" => "fma",
+                    _ => "pow",
+                };
+                let n = self.module.op(op).operands.len();
+                let mut args = Vec::new();
+                for i in 0..n {
+                    let (a, t) = self.scalar(op, i)?;
+                    if t != Ty::F32 {
+                        return Err(format!("{name} on a type WGSL has no form for"));
+                    }
+                    args.push(a);
+                }
+                self.result(op, format!("{wgsl}({})", args.join(", ")), Ty::F32);
+            }
+            "ptr.offset" => {
+                if !self.word_sized(op, "elem")? {
+                    return Err("ptr.offset over elements that are not 4 bytes".into());
+                }
+                let (buf, off) = self.ptr(op, 0)?;
+                let (n, tn) = self.scalar(op, 1)?;
+                let n = if tn == Ty::I32 { format!("u32({n})") } else { n };
+                let v = self.module.op(op).results[0].0;
+                self.values.insert(v, Val::Ptr(buf, format!("({off} + {n})")));
+            }
+            "ptr.load" => {
+                let (buf, off) = self.ptr(op, 0)?;
+                let ty = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                if !matches!(ty, Ty::I32 | Ty::F32) {
+                    return Err("ptr.load of a value that is not 4 bytes (i32 or f32)".into());
+                }
+                self.result(op, format!("bitcast<{}>({buf}[{off}])", ty.wgsl()), ty);
+            }
+            "ptr.store" => {
+                let (v, ty) = self.scalar(op, 0)?;
+                let (buf, off) = self.ptr(op, 1)?;
+                if !matches!(ty, Ty::I32 | Ty::F32) {
+                    return Err("ptr.store of a value that is not 4 bytes (i32 or f32)".into());
+                }
+                let _ = writeln!(self.body, "    {buf}[{off}] = bitcast<u32>({v});");
+            }
+            other => return Err(format!("{other} has no WebGPU form")),
+        }
+        Ok(())
+    }
+
+    fn word_sized(&self, op: OpId, key: &str) -> Result<bool, String> {
+        let Some(AttrValue::Type(elem, _)) = self.attr(op, key) else {
+            return Err("an op with no element type".into());
+        };
+        Ok(matches!(self.ctx.get_type(elem.base()), Some(Type::Integer(32) | Type::Float(FloatKind::F32))))
+    }
+
+    fn int_of(&self, a: &AttrValue) -> Option<i64> {
+        match a {
+            AttrValue::Int(id, _) => self.module.integer(*id)?.to_i64(),
+            AttrValue::Typed { value, .. } => self.int_of(self.ctx.get_attr(*value)?),
+            _ => None,
+        }
+    }
+
+    fn real_of(&self, a: &AttrValue) -> Option<f64> {
+        match a {
+            AttrValue::Real(id, _) => {
+                let r = self.module.real(*id)?;
+                Some(if r.is_decimal {
+                    r.to_string().parse().ok()?
+                } else {
+                    r.mantissa.to_f64() * 2f64.powi(r.exponent.to_i32().unwrap_or(0))
+                })
+            }
+            // `1 : f32` written as an integer
+            AttrValue::Int(id, _) => Some(self.module.integer(*id)?.to_f64()),
+            AttrValue::Typed { value, .. } => self.real_of(self.ctx.get_attr(*value)?),
+            _ => None,
+        }
+    }
+}

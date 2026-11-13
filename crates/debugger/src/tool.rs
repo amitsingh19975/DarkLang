@@ -4,6 +4,9 @@ use dark_lang_dil::vm::{Value, Vm};
 
 /// The host functions every program run by this tool can call: `log`, and the stack probes (`stack_used`, `stack_capacity`).
 fn host_functions(vm: &Vm) -> Result<(), String> {
+    // (the GPU is looked for when the first kernel is launched, so a program without one pays nothing)
+    #[cfg(feature = "webgpu")]
+    dark_lang_webgpu::install(vm);
     vm.add_host_function("log", |args| Ok(args[0].clone()))?;
     vm.add_stack_probes()
 }

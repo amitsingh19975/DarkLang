@@ -1,0 +1,209 @@
+//! A GPU for `gpu.launch` through WebGPU (`wgpu`): Metal, Vulkan or DX12, whichever the machine has. The body of the kernel becomes a WGSL compute
+//! shader ([`wgsl`]); a kernel the shader language cannot say is not taken, and the launch goes on to the CPU.
+//!
+//! ```ignore
+//! dark_lang_webgpu::install(&vm);   // the device is looked for the first time a kernel is launched
+//! ```
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use dark_lang_dil::vm::{
+    Vm,
+    gpu::{Device, Kernel},
+};
+use dark_lang_features::target::TargetSpec;
+
+pub mod wgsl;
+
+/// Makes the VM run its kernels on the GPU `wgpu` finds, when there is one.
+pub fn install(vm: &Vm) {
+    vm.add_gpu_device(Arc::new(WebGpu::default()));
+}
+
+struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    target: TargetSpec,
+    limits: wgpu::Limits,
+    pipelines: Mutex<HashMap<String, Arc<wgpu::ComputePipeline>>>,
+}
+
+#[derive(Default)]
+pub struct WebGpu {
+    gpu: OnceLock<Option<Gpu>>,
+}
+
+/// The target a `wgpu` backend is: Metal's GPUs are Apple's (`air`), Vulkan's are `spirv`.
+fn target_of(backend: wgpu::Backend) -> &'static str {
+    match backend {
+        wgpu::Backend::Metal => "air64-apple-macosx",
+        _ => "spirv64-unknown-vulkan1.3",
+    }
+}
+
+fn probe() -> Option<Gpu> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .ok()?;
+    let info = adapter.get_info();
+    // (a software renderer is not a GPU: the CPU path is faster than it)
+    if info.device_type == wgpu::DeviceType::Cpu {
+        return None;
+    }
+    let limits = adapter.limits();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("dark-lang"),
+        required_limits: limits.clone(),
+        ..Default::default()
+    }))
+    .ok()?;
+    let target: TargetSpec = target_of(info.backend).parse().ok()?;
+    Some(Gpu { device, queue, target, limits, pipelines: Mutex::new(HashMap::new()) })
+}
+
+impl WebGpu {
+    fn gpu(&self) -> Option<&Gpu> {
+        self.gpu.get_or_init(probe).as_ref()
+    }
+}
+
+impl Device for WebGpu {
+    fn target(&self) -> Option<TargetSpec> {
+        self.gpu().map(|g| g.target.clone())
+    }
+
+    fn run(&self, kernel: &Kernel<'_>) -> Result<bool, String> {
+        let Some(gpu) = self.gpu() else {
+            return Ok(false);
+        };
+        gpu.run(kernel)
+    }
+}
+
+impl Gpu {
+    fn run(&self, kernel: &Kernel<'_>) -> Result<bool, String> {
+        use wgpu::util::DeviceExt;
+        let threads: i64 = kernel.block.iter().product();
+        if threads > i64::from(self.limits.max_compute_invocations_per_workgroup)
+            || kernel.block[0] > i64::from(self.limits.max_compute_workgroup_size_x)
+            || kernel.block[1] > i64::from(self.limits.max_compute_workgroup_size_y)
+            || kernel.block[2] > i64::from(self.limits.max_compute_workgroup_size_z)
+            || kernel.grid.iter().any(|&g| g > i64::from(self.limits.max_compute_workgroups_per_dimension))
+        {
+            return Ok(false);
+        }
+        let shader = match wgsl::emit(kernel, &self.target) {
+            Ok(shader) => shader,
+            Err(_) => return Ok(false),
+        };
+        if shader.buffers.len() + usize::from(shader.params.is_some()) > self.limits.max_storage_buffers_per_shader_stage as usize {
+            return Ok(false);
+        }
+        for &i in &shader.buffers {
+            let b = &kernel.buffers[i];
+            if b.bytes % 4 != 0 || b.bytes == 0 || b.bytes as u64 > u64::from(self.limits.max_storage_buffer_binding_size) {
+                return Ok(false);
+            }
+        }
+        let pipeline = {
+            let mut cache = self.pipelines.lock().expect("not poisoned");
+            match cache.get(&shader.source) {
+                Some(p) => p.clone(),
+                None => {
+                    let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                    let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("kernel"),
+                        source: wgpu::ShaderSource::Wgsl(shader.source.as_str().into()),
+                    });
+                    let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("kernel"),
+                        layout: None,
+                        module: &module,
+                        entry_point: Some("main"),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    });
+                    if let Some(error) = pollster::block_on(scope.pop()) {
+                        // the shader did not validate: this device does not take the kernel
+                        let _ = error;
+                        return Ok(false);
+                    }
+                    let pipeline = Arc::new(pipeline);
+                    cache.insert(shader.source.clone(), pipeline.clone());
+                    pipeline
+                }
+            }
+        };
+        let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST;
+        let params = shader.params.as_ref().map(|words| {
+            self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("params"),
+                contents: &words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>(),
+                usage: wgpu::BufferUsages::STORAGE,
+            })
+        });
+        let buffers: Vec<wgpu::Buffer> = shader
+            .buffers
+            .iter()
+            .map(|&i| {
+                let b = &kernel.buffers[i];
+                // SAFETY: the launch gave this address and size as memory the program owns, and nothing else touches it while the kernel runs
+                let host = unsafe { std::slice::from_raw_parts(b.address as *const u8, b.bytes) };
+                self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("buffer"), contents: host, usage: storage })
+            })
+            .collect();
+        let mut entries = Vec::new();
+        if let Some(p) = &params {
+            entries.push(wgpu::BindGroupEntry { binding: 0, resource: p.as_entire_binding() });
+        }
+        for (i, b) in buffers.iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry { binding: i as u32 + 1, resource: b.as_entire_binding() });
+        }
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("kernel"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let staging: Vec<wgpu::Buffer> = buffers
+            .iter()
+            .map(|b| {
+                self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("staging"),
+                    size: b.size(),
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .collect();
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(kernel.grid[0] as u32, kernel.grid[1] as u32, kernel.grid[2] as u32);
+        }
+        for (b, s) in buffers.iter().zip(&staging) {
+            encoder.copy_buffer_to_buffer(b, 0, s, 0, b.size());
+        }
+        self.queue.submit([encoder.finish()]);
+        for s in &staging {
+            s.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+        }
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| format!("the GPU did not finish the kernel: {e}"))?;
+        for (&i, s) in shader.buffers.iter().zip(&staging) {
+            let b = &kernel.buffers[i];
+            let data = s.slice(..).get_mapped_range().map_err(|e| format!("the result of the kernel could not be read: {e}"))?;
+            // SAFETY: as above; the kernel has finished
+            unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), b.address as *mut u8, b.bytes) };
+            drop(data);
+            s.unmap();
+        }
+        Ok(true)
+    }
+}
