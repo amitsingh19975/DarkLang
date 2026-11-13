@@ -210,7 +210,8 @@ mod tests {
     fn go(engine: &Engine, command: &str) {
         let before = engine.lock().stops;
         engine.exec(command);
-        for _ in 0..2000 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             if engine.lock().stops > before {
                 return;
             }
@@ -229,7 +230,8 @@ mod tests {
     }
 
     fn wait_stopped(engine: &Engine) {
-        for _ in 0..2000 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             if engine.lock().stopped.is_some() {
                 return;
             }
@@ -659,7 +661,9 @@ mod tests {
     const WORK: &str = "func.func @work(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n cf.br ^head(%zero, %zero : i64, i64)\n^head(%i: i64, %acc: i64):\n %done = arith.cmpi sge, %i, %n : i64\n cf.cond_br %done, ^exit(%acc : i64), ^body(%i, %acc : i64, i64)\n^body(%j: i64, %t: i64):\n %one = arith.constant 1 : i64\n %next = arith.addi %j, %one : i64\n %sum = arith.addi %t, %next : i64\n cf.br ^head(%next, %sum : i64, i64)\n^exit(%r: i64):\n func.return %r : i64\n}";
 
     fn all_stopped(engine: &Engine, threads: usize) {
-        for _ in 0..3000 {
+        // (a deadline, not a count of sleeps: a loaded machine, as when every test of the workspace runs at once, makes a sleep longer than it says)
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while std::time::Instant::now() < deadline {
             {
                 let g = engine.lock();
                 if g.threads.len() == threads
@@ -694,9 +698,8 @@ mod tests {
         test(&engine);
         engine.exec("delete");
         engine.exec("continue");
-        let mut guard = 0;
-        while runners.iter().any(|r| !r.is_finished()) && guard < 4000 {
-            guard += 1;
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while runners.iter().any(|r| !r.is_finished()) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(2));
             if engine.lock().stopped.is_some() {
                 engine.exec("continue");

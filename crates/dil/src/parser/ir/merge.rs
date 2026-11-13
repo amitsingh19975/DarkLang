@@ -320,6 +320,7 @@ impl Module {
             root: self.root,
             target: self.target.clone(),
             symbols: Default::default(),
+            externs: self.externs.clone(),
             instances: self.instances.clone(),
             keys: self.keys,
             shard_hints: None,

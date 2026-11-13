@@ -920,68 +920,7 @@ impl Vm {
     /// Makes the heap functions the programs call (`malloc`, `free`, `realloc`, `calloc`, `aligned_alloc`, `posix_memalign`): C functions of the VM's
     /// own, that know every block. They are external functions to the interpreter and symbols of the runtime for native code.
     fn install_heap(&self) -> Result<(), String> {
-        use ffi::Kind;
-        let word = Kind::Int {
-            bits: 64,
-            signed: false,
-        };
-        let table: [(&str, HeapFn, Vec<Kind>, Kind); 12] = [
-            (
-                "__internal_dark_bounds",
-                HeapFn::Bounds,
-                vec![Kind::Ptr, Kind::Ptr, word, word, word],
-                Kind::Void,
-            ),
-            (
-                "__internal_dark_index",
-                HeapFn::Index,
-                vec![word, word, word, word],
-                Kind::Void,
-            ),
-            (
-                "__internal_dark_escape",
-                HeapFn::Escape,
-                vec![Kind::Ptr],
-                Kind::Void,
-            ),
-            (
-                "__internal_dark_check",
-                HeapFn::Check,
-                vec![Kind::Ptr, word, word, word],
-                Kind::Void,
-            ),
-            (
-                "__internal_dark_panic",
-                HeapFn::Panic,
-                vec![word, Kind::Ptr, word],
-                Kind::Void,
-            ),
-            (
-                "memcpy",
-                HeapFn::Memcpy,
-                vec![Kind::Ptr, Kind::Ptr, word],
-                Kind::Ptr,
-            ),
-            ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
-            ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
-            ("realloc", HeapFn::Realloc, vec![Kind::Ptr, word], Kind::Ptr),
-            ("calloc", HeapFn::Calloc, vec![word, word], Kind::Ptr),
-            (
-                "aligned_alloc",
-                HeapFn::AlignedAlloc,
-                vec![word, word],
-                Kind::Ptr,
-            ),
-            (
-                "posix_memalign",
-                HeapFn::PosixMemalign,
-                vec![Kind::Ptr, word, word],
-                Kind::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            ),
-        ];
+        let table = runtime_table();
         heap::set_fallback(&self.inner.heap);
         for (name, which, params, ret) in table {
             let sig = Signature {
@@ -1026,6 +965,24 @@ impl Vm {
 
     pub fn runtime(&self) -> &Arc<Runtime> {
         &self.inner.runtime
+    }
+
+    /// The names of every function the VM has (the heap's, the memory checks', the host's, the ones of the modules added before): the checks of a module being
+    /// added resolve a call of one of them though the module does not declare it.
+    pub fn exported_symbols(&self) -> Vec<(String, Option<ffi::Signature>)> {
+        self.inner
+            .functions
+            .iter()
+            .map(|entry| {
+                let sig = match &**entry.value() {
+                    Callable::Ir { sig, .. } => sig.clone(),
+                    Callable::Extern { sig, .. } => Some(sig.clone()),
+                    // (a host function has the signature a program declared it with, or the one it was added with)
+                    Callable::Host(_) => self.inner.host_sigs.get(entry.key()).map(|s| s.clone()),
+                };
+                (entry.key().clone(), sig)
+            })
+            .collect()
     }
 
     /// Sees every call of an IR function; returns the entry to use (`IN_VM` to interpret it, or the address of native code).
@@ -1285,6 +1242,18 @@ impl Vm {
         }
     }
 
+    /// [`Vm::add_host_function`] with its C signature: calls of it are checked against it before they run, and no program needs to declare it.
+    pub fn add_host_function_typed(
+        &self,
+        name: &str,
+        sig: ffi::Signature,
+        f: impl Fn(&[Value]) -> Result<Value, String> + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        self.add_host_function(name, f)?;
+        self.inner.host_sigs.insert(name.to_owned(), sig);
+        Ok(())
+    }
+
     /// Compiles IR source, lowers it for the VM, and adds the functions it defines (those with a body); returns their names. May be called
     /// again and again: later source can call earlier functions, and a name defined twice is an error.
     ///
@@ -1296,30 +1265,13 @@ impl Vm {
 
     /// [`Vm::add_source`] for a source that has a name (a path): the stack traces of errors point at it.
     pub fn add_source_named(&self, source: &str, name: &str) -> Result<Vec<String>, String> {
-        // (`memref.alloc`/`dealloc`/`copy` lower to calls of `malloc`, `free`, `realloc` and `memcpy`, which the VM has: the `inject-runtime` pass declares them
-        // for a program that does not)
-        let mut text = String::new();
-        // with memory checking on, the test of each `memref` index (see `passes::check_access::check_indices`) calls the runtime: it is declared too
-        if source.contains("memref.")
-            && self.inner.heap.checking()
-            && !source.contains(crate::parser::passes::check_access::INDEX)
-        {
-            text.push_str(&format!(
-                "\nfunc.func private @\"{}\"(index, index, index, i64)",
-                crate::parser::passes::check_access::INDEX
-            ));
-        }
-        let source: std::borrow::Cow<'_, str> = if text.is_empty() {
-            source.into()
-        } else {
-            format!("{source}\n{text}\n").into()
-        };
-        let (ctx, module) = compile_front(&source, name)?;
+        // (what the VM provides is exported to the checks: nothing is added to the program for the calls `memref` lowers to, or for the memory checks)
+        let (ctx, module) = compile_front(source, name, &self.exported_symbols())?;
         self.add_checked(ctx, module, name)
     }
 
     /// Adds a module made by the [`crate::builder::Builder`]: nothing is printed or parsed. The built module is copied, so it can go on to other VMs or to the JIT.
-    /// (`malloc`, `free`, `realloc` and `memcpy` need not be declared: the VM provides them, and `inject-runtime` declares what the module uses.)
+    /// (`malloc`, `free`, `realloc` and `memcpy` need not be declared: the VM exports them, and every function it has, to the checks.)
     pub fn add_built(&self, built: &crate::builder::Built) -> Result<Vec<String>, String> {
         self.add_built_named(built, "<built>")
     }
@@ -1338,6 +1290,7 @@ impl Vm {
         name: &str,
     ) -> Result<Vec<String>, String> {
         module.target = dark_lang_features::target::TargetSpec::host(true);
+        module.export_symbols(self.exported_symbols().iter().map(|(n, s)| (n.as_str(), s.clone())));
         standard_checks(&ctx, &mut module, VM_CHECKS)?;
         self.add_checked(ctx, module, name)
     }
@@ -2539,9 +2492,97 @@ fn owned_result(ctx: &Context, module: &Module, func: OpId) -> Option<OwnedKind>
     }
 }
 
+/// The functions of the VM's runtime: name, which one it is, and the C signature.
+fn runtime_table() -> [(&'static str, HeapFn, Vec<ffi::Kind>, ffi::Kind); 12] {
+        use ffi::Kind;
+        let word = Kind::Int {
+            bits: 64,
+            signed: false,
+        };
+        [
+            (
+                "__internal_dark_bounds",
+                HeapFn::Bounds,
+                vec![Kind::Ptr, Kind::Ptr, word, word, word],
+                Kind::Void,
+            ),
+            (
+                "__internal_dark_index",
+                HeapFn::Index,
+                vec![word, word, word, word],
+                Kind::Void,
+            ),
+            (
+                "__internal_dark_escape",
+                HeapFn::Escape,
+                vec![Kind::Ptr],
+                Kind::Void,
+            ),
+            (
+                "__internal_dark_check",
+                HeapFn::Check,
+                vec![Kind::Ptr, word, word, word],
+                Kind::Void,
+            ),
+            (
+                "__internal_dark_panic",
+                HeapFn::Panic,
+                vec![word, Kind::Ptr, word],
+                Kind::Void,
+            ),
+            (
+                "memcpy",
+                HeapFn::Memcpy,
+                vec![Kind::Ptr, Kind::Ptr, word],
+                Kind::Ptr,
+            ),
+            ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
+            ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
+            ("realloc", HeapFn::Realloc, vec![Kind::Ptr, word], Kind::Ptr),
+            ("calloc", HeapFn::Calloc, vec![word, word], Kind::Ptr),
+            (
+                "aligned_alloc",
+                HeapFn::AlignedAlloc,
+                vec![word, word],
+                Kind::Ptr,
+            ),
+            (
+                "posix_memalign",
+                HeapFn::PosixMemalign,
+                vec![Kind::Ptr, word, word],
+                Kind::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            ),
+        ]
+}
+
+/// What the runtime provides to every program (the allocator, `memcpy`, what the memory checks and `cf.panic` call), with the signatures: exported to the checks.
+pub fn runtime_symbols() -> Vec<(&'static str, Option<ffi::Signature>)> {
+    runtime_table()
+        .into_iter()
+        .map(|(name, _, params, ret)| {
+            (
+                name,
+                Some(ffi::Signature {
+                    params,
+                    ret,
+                    variadic: false,
+                    abi: None,
+                }),
+            )
+        })
+        .collect()
+}
+
 /// Source to IR that passed the checks, not lowered yet; the diagnostics are the error.
-fn compile_front(src: &str, name: &str) -> Result<(Arc<Context>, Module), String> {
-    compile_front_with(src, name, VM_CHECKS)
+fn compile_front(
+    src: &str,
+    name: &str,
+    exports: &[(String, Option<ffi::Signature>)],
+) -> Result<(Arc<Context>, Module), String> {
+    compile_front_with(src, name, VM_CHECKS, exports)
 }
 
 /// [`compile_front`] with the checks of `pipeline`.
@@ -2549,6 +2590,7 @@ fn compile_front_with(
     src: &str,
     name: &str,
     pipeline: &str,
+    exports: &[(String, Option<ffi::Signature>)],
 ) -> Result<(Arc<Context>, Module), String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
@@ -2573,6 +2615,7 @@ fn compile_front_with(
     }
     // the VM runs on the machine it is on
     converted.module.target = dark_lang_features::target::TargetSpec::host(true);
+    converted.module.export_symbols(exports.iter().map(|(n, s)| (n.as_str(), s.clone())));
     standard_checks(&ctx, &mut converted.module, pipeline)?;
     Ok((ctx, converted.module))
 }
@@ -3077,6 +3120,37 @@ mod tests {
     }
 
     #[test]
+    fn a_call_to_the_vms_allocator_needs_no_declaration_in_the_text() {
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source_named(
+            "func.func @once(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%p) : (ptr) -> ()\n %z = arith.constant 7 : i64\n func.return %z : i64\n}",
+            "undeclared.dil",
+        )
+        .unwrap();
+        assert_eq!(vm.call("once", &[Value::Int(8)]), Ok(Value::Int(7)));
+        assert!(vm.leak_report().leaks.is_empty());
+    }
+
+    #[test]
+    fn a_call_of_the_vms_function_is_checked_against_its_signature() {
+        let call = |body: &str| {
+            let vm = Vm::new();
+            vm.add_source_named(
+                &format!("func.func @f(%n: index) {{\n{body}\n func.return\n}}"),
+                "sig.dil",
+            )
+        };
+        assert!(call(" %p = func.call @malloc(%n) : (index) -> ptr").is_ok());
+        let wrong_count = call(" %p = func.call @malloc(%n, %n) : (index, index) -> ptr").unwrap_err();
+        assert!(wrong_count.contains("malloc"), "{wrong_count}");
+        let wrong_type = call(" %f = arith.constant 1.0 : f32\n %p = func.call @malloc(%f) : (f32) -> ptr").unwrap_err();
+        assert!(wrong_type.contains("f32") && wrong_type.contains("i64"), "{wrong_type}");
+        let no_result = call(" func.call @malloc(%n) : (index) -> ()").unwrap_err();
+        assert!(no_result.contains("malloc"), "{no_result}");
+    }
+
+    #[test]
     fn the_marker_of_a_call_is_on_the_symbol_it_calls() {
         let vm = Vm::new();
         vm.set_leak_report(false);
@@ -3514,7 +3588,7 @@ mod tests {
         }
         let run = |checks: &str, lower_with: &str| {
             let start = Instant::now();
-            let (ctx, mut module) = compile_front_with(&src, "p.dil", checks).unwrap();
+            let (ctx, mut module) = compile_front_with(&src, "p.dil", checks, &[]).unwrap();
             let checked = start.elapsed();
             run_passes(&ctx, &mut module, lower_with).unwrap();
             (checked, start.elapsed())
@@ -4421,6 +4495,28 @@ mod tests {
             Ok(Value::Int(14)),
             "and read it back (through a local alloca)"
         );
+    }
+
+    #[test]
+    fn a_typed_host_function_needs_no_declaration_and_its_calls_are_checked() {
+        use ffi::{Kind, Signature};
+        let word = Kind::Int { bits: 64, signed: true };
+        let vm = Vm::new();
+        vm.add_host_function_typed(
+            "twice",
+            Signature { params: vec![word], ret: word, variadic: false, abi: None },
+            |args| match args {
+                [Value::Int(n)] => Ok(Value::Int(n * 2)),
+                _ => Err("one integer".into()),
+            },
+        )
+        .unwrap();
+        vm.add_source("func.func @f(%n: i64) -> i64 {\n %r = func.call @twice(%n) : (i64) -> i64\n func.return %r : i64\n}").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.call("f", &[Value::Int(21)]), Ok(Value::Int(42)));
+        let error = vm
+            .add_source("func.func @g(%n: i64) -> i64 {\n %r = func.call @twice(%n, %n) : (i64, i64) -> i64\n func.return %r : i64\n}")
+            .unwrap_err();
+        assert!(error.contains("twice"), "{error}");
     }
 
     #[test]

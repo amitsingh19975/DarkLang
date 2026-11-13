@@ -221,6 +221,8 @@ impl SymbolTables {
         for (use_, result) in uses.into_iter().zip(results) {
             match result {
                 Ok(op) => self.resolved.push((use_, Some(op))),
+                // a name the host provides is there, though no op of the module is it
+                Err(_) if module.is_extern(&use_.path) => self.resolved.push((use_, None)),
                 Err((segment, table)) => {
                     errors.push(SymbolError::Unresolved {
                         use_: use_.clone(),

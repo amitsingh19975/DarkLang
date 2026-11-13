@@ -233,7 +233,32 @@ pub struct Signature {
     pub abi: Option<libffi::middle::FfiAbi>,
 }
 
+impl Kind {
+    /// The kind as a program writes the type (`i64`, `f32`, `ptr`).
+    pub fn describe(self) -> String {
+        match self {
+            Kind::Int { bits, .. } => format!("i{bits}"),
+            Kind::F16 => "f16".into(),
+            Kind::BF16 => "bf16".into(),
+            Kind::F32 => "f32".into(),
+            Kind::F64 => "f64".into(),
+            Kind::F80 => "f80".into(),
+            Kind::F128 => "f128".into(),
+            Kind::PpcF128 => "ppc_f128".into(),
+            Kind::Vector { lanes, .. } => format!("a vector of {lanes} lanes"),
+            Kind::Memref { rank } => format!("a memref of rank {rank}"),
+            Kind::Ptr => "ptr".into(),
+            Kind::Void => "nothing".into(),
+        }
+    }
+}
+
 impl Signature {
+    /// The result's kind, when there is one.
+    pub fn ret_kind(&self) -> Option<Kind> {
+        (self.ret != Kind::Void).then_some(self.ret)
+    }
+
     /// From a function type `(A, B) -> C`.
     pub fn of(ctx: &Context, function_type: TypeId, variadic: bool) -> Result<Signature, String> {
         let Some(Type::Func(sig)) = ctx.get_type(function_type.base()) else {

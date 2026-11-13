@@ -42,6 +42,9 @@ pub struct Module {
     pub target: dark_lang_features::target::TargetSpec,
     /// Symbol tables and resolved references; filled in by the converter.
     pub symbols: super::symbols::SymbolTables,
+    /// The names the host provides (the VM's own functions, the runtime's), with the C signature when it has one: a reference to one resolves although the
+    /// module does not define it, and a call of one with a signature is checked against it. They are not ops of the module, so nothing is added to the program; a definition of the same name in the module shadows the host's.
+    pub externs: ahash::AHashMap<IdentifierId, Option<crate::vm::ffi::Signature>>,
     /// The functions `specialize` made and no pass has looked at since: the second round of
     /// optimization visits just these. Empty for a module with no generic function.
     pub instances: Vec<OpId>,
@@ -73,6 +76,7 @@ impl Module {
             root: OpId::INVALID,
             target: dark_lang_features::target::TargetSpec::new(target_triple),
             symbols: Default::default(),
+            externs: Default::default(),
             instances: Vec::new(),
             keys,
             shard_hints: None,
@@ -440,6 +444,35 @@ impl Module {
 
 // MARK: Interning
 impl Module {
+    /// Says the host provides `name`, with its signature when it has one (see [`Module::externs`]).
+    pub fn export_symbol(&mut self, name: &str, sig: Option<crate::vm::ffi::Signature>) {
+        let id = self.intern_ident(name);
+        self.externs.insert(id, sig);
+    }
+
+    /// Says the host provides every function of `symbols`.
+    pub fn export_symbols<'a>(
+        &mut self,
+        symbols: impl IntoIterator<Item = (&'a str, Option<crate::vm::ffi::Signature>)>,
+    ) {
+        for (name, sig) in symbols {
+            self.export_symbol(name, sig);
+        }
+    }
+
+    /// Whether a one-name reference names something the host provides (and the module does not define).
+    pub fn is_extern(&self, path: &[IdentifierId]) -> bool {
+        matches!(path, [only] if self.externs.contains_key(only))
+    }
+
+    /// The signature the host gave the function a one-name reference names.
+    pub fn extern_signature(&self, path: &[IdentifierId]) -> Option<&crate::vm::ffi::Signature> {
+        match path {
+            [only] => self.externs.get(only)?.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn intern_ident(&self, name: &str) -> IdentifierId {
         self.buf.value_store.identifiers().intern(name)
     }

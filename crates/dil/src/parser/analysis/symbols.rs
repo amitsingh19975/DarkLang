@@ -359,6 +359,29 @@ fn first_token(module: &Module, span: TokenSpanIndex) -> TokenIndex {
     }
 }
 
+/// The last token of each segment of the reference written in `span` (`@a::@b`): the token after each `@`.
+fn segment_ends(module: &Module, span: TokenSpanIndex) -> SmallVec<[TokenIndex; 2]> {
+    let mut ends = SmallVec::new();
+    if !span.is_valid() {
+        return ends;
+    }
+    let tokens = module.get_token_span(span);
+    if !tokens.is_valid() {
+        return ends;
+    }
+    let (first, last) = (tokens.start_index(), tokens.end_index());
+    if !first.is_valid() || !last.is_valid() {
+        return ends;
+    }
+    for i in first.value()..last.value() {
+        let at = TokenIndex::from_raw(i as _);
+        if module.buf.get_kind(at) == crate::lexer::tokens::IrTokenKind::At {
+            ends.push(TokenIndex::from_raw((i + 1) as _));
+        }
+    }
+    ends
+}
+
 /// Every `@a::@b` in the attribute dictionary `attrs` of `op`.
 fn collect_references(
     module: &Module,
@@ -380,7 +403,7 @@ fn collect_references(
                 op,
                 path: path.iter().copied().collect(),
                 at: first_token(module, *span),
-                ends: SmallVec::new(),
+                ends: segment_ends(module, *span),
             }),
             AttrValue::Dict(items, _) => {
                 pending.extend(items.iter().rev().filter_map(|(_, id)| ctx.get_attr(*id)));

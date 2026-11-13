@@ -177,7 +177,7 @@ pub(super) fn check_buffer(
 
 /// `check-indices`: only the test of each `memref` index against the shape (what `check-accesses` does first for a `memref` access), for a module that is
 /// about to be lowered for the VM: the lowering turns the access into a `ptr` one, where the index and the shape are no longer known, so the test is put in
-/// first and goes through the lowering as code. The module must declare `__internal_dark_index` (`check_access::declarations()` has it); without it nothing is
+/// first and goes through the lowering as code. The module must have `__internal_dark_index` (declared, or exported by the host: the VM and the JIT do); without it nothing is
 /// done.
 pub fn check_indices() -> PatternPass {
     let mut set = PatternSet::new();
@@ -202,10 +202,10 @@ pub fn check_indices() -> PatternPass {
     })
 }
 
-/// Whether the module declares (or defines) a function called `name`.
+/// Whether the module declares (or defines) a function called `name`, or the host provides one (`Module::externs`).
 pub(super) fn declared(rw: &Rw<'_, '_>, name: &str) -> bool {
     let module = rw.module();
     module.block_ops(module.module_block()).any(|o| {
         module.op(o).sym_name.is_valid() && module.get_ident(module.op(o).sym_name) == name
-    })
+    }) || module.externs.keys().any(|&id| module.get_ident(id) == name)
 }

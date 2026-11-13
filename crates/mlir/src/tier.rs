@@ -481,7 +481,6 @@ impl Native {
                 job.func,
                 at,
                 &name,
-                self.check,
             )?;
             (module, sig, Some(plan.inputs.clone()))
         };

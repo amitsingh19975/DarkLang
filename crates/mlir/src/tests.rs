@@ -5381,6 +5381,52 @@ mod built_programs {
         Vm::new().add_built(&own).unwrap_or_else(|e| panic!("{e}"));
     }
 
+    #[test]
+    fn a_struct_that_escapes_runs_in_the_vm_and_natively() {
+        use crate::tier::{Policy, Tiering};
+        use dark_lang_common::runtime::Runtime;
+        let programs = [
+            ("through_call", "func.func @id(%s: struct<x: i64, y: i64>) -> struct<x: i64, y: i64> {\n func.return %s : struct<x: i64, y: i64>\n}\nfunc.func @f(%a: i64, %b: i64) -> i64 {\n %s = struct.make %a, %b : struct<x: i64, y: i64>\n %t = func.call @id(%s) : (struct<x: i64, y: i64>) -> struct<x: i64, y: i64>\n %y = struct.extract %t, y : struct<x: i64, y: i64>\n func.return %y : i64\n}"),
+            ("ptr_store", "func.func @f(%a: i64, %b: i64) -> i64 {\n %s = struct.make %a, %b : struct<x: i64, y: i64>\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n ptr.store %s, %p : struct<x: i64, y: i64>\n %t = ptr.load %p : struct<x: i64, y: i64>\n func.call @free(%p) : (ptr) -> ()\n %y = struct.extract %t, y : struct<x: i64, y: i64>\n func.return %y : i64\n}"),
+            ("field_ptr", "func.func @f(%a: i64, %b: i64) -> i64 {\n %s = struct.make %a, %b : struct<x: i64, y: i64>\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n ptr.store %s, %p : struct<x: i64, y: i64>\n %q = ptr.field %p, y : struct<x: i64, y: i64>\n %v = ptr.load %q : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %v : i64\n}"),
+        ];
+        for (name, src) in programs {
+            let runtime = Arc::new(Runtime::new());
+            let vm = Vm::with_runtime(runtime.clone());
+            vm.add_source(src).unwrap();
+            let t = Arc::new(Tiering::start(runtime, src, Policy { threshold: 3, level: 1, check: false }).unwrap());
+            let c = t.clone();
+            vm.set_call_hook(move |id| c.called(id));
+            let id = vm.function_id("f").unwrap();
+            for _ in 0..10 {
+                assert_eq!(vm.call("f", &[Value::Int(3), Value::Int(4)]), Ok(Value::Int(4)), "{name} in the VM");
+            }
+            assert!(t.wait_idle(std::time::Duration::from_secs(60)));
+            assert!(crate::tier::is_native(vm.runtime(), id), "{name}: {:?}", t.outcome(id));
+            assert_eq!(vm.call("f", &[Value::Int(3), Value::Int(4)]), Ok(Value::Int(4)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_text_program_that_calls_the_allocator_directly_needs_no_declaration() {
+        use crate::tier::{Policy, Tiering};
+        use dark_lang_common::runtime::Runtime;
+        let src = "func.func @once(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%p) : (ptr) -> ()\n %z = arith.constant 7 : i64\n func.return %z : i64\n}";
+        let runtime = Arc::new(Runtime::new());
+        let vm = Vm::with_runtime(runtime.clone());
+        vm.add_source(src).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.call("once", &[Value::Int(8)]), Ok(Value::Int(7)));
+        let tiering = Arc::new(Tiering::start(runtime, src, Policy { threshold: 5, level: 1, check: false }).unwrap());
+        let calls = tiering.clone();
+        vm.set_call_hook(move |id| calls.called(id));
+        let id = vm.function_id("once").unwrap();
+        for _ in 0..20 {
+            assert_eq!(vm.call("once", &[Value::Int(8)]), Ok(Value::Int(7)));
+        }
+        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+        assert!(crate::tier::is_native(vm.runtime(), id), "{:?}", tiering.outcome(id));
+    }
+
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn an_asm_block_built_in_code_runs_in_the_vm_and_natively() {

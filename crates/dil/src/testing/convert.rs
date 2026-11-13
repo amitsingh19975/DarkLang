@@ -71,6 +71,23 @@ pub(crate) fn run_with_dialects(
     }
 }
 
+/// [`run`], and the structural verifier on the result: what the passes report (an unresolved symbol, `E063`) is reported by it, not by the conversion.
+pub fn run_verified(src: &str) -> Converted {
+    use crate::parser::{pass::PassManager, verify::StructuralVerifyPass};
+    let mut c = run(src);
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut manager = PassManager::new();
+    manager.add(StructuralVerifyPass);
+    let failed = manager
+        .run(&c.ctx, &mut c.module, &consumer, &codes)
+        .is_err();
+    c.diagnostics.push_str(&capture.take());
+    c.has_error |= failed;
+    c
+}
+
 /// Converts, asserts no diagnostics, and returns the dump.
 pub fn dump(src: &str) -> String {
     let c = run(src);
@@ -764,7 +781,7 @@ mod symbols {
 
     #[test]
     fn unresolved_symbol() {
-        let c = run(&uses("@nope"));
+        let c = run_verified(&uses("@nope"));
         assert!(has_code(&c, "E063"), "{}", c.diagnostics);
         assert_eq!(
             c.diagnostics.matches("error[").count(),
@@ -777,9 +794,9 @@ mod symbols {
 
     #[test]
     fn unresolved_symbol_suggests_a_close_name() {
-        let c = run(&format!("{DEF_F}{}", uses("@g")));
+        let c = run_verified(&format!("{DEF_F}{}", uses("@g")));
         assert!(has_code(&c, "E063"));
-        let c = run(&format!(
+        let c = run_verified(&format!(
             "\"d.def\"() {{sym_name = \"counter\"}} : () -> ()\n{}",
             uses("@countr")
         ));
@@ -831,13 +848,13 @@ mod symbols {
     #[test]
     fn lookup_only_searches_the_nearest_table() {
         // `@f` is defined outside the module, and a module does not look outward
-        let c = run(&format!("{DEF_F}module @m {{ {} }}", uses("@f")));
+        let c = run_verified(&format!("{DEF_F}module @m {{ {} }}", uses("@f")));
         assert!(has_code(&c, "E063"), "{}", c.diagnostics);
     }
 
     #[test]
     fn a_path_through_a_missing_segment() {
-        let c = run(&format!(
+        let c = run_verified(&format!(
             "module @a {{ test.noop }}\n{}",
             uses("@a::@missing")
         ));
@@ -847,7 +864,7 @@ mod symbols {
 
     #[test]
     fn a_path_through_something_that_is_not_a_table() {
-        let c = run(&format!("{DEF_F}{}", uses("@f::@x")));
+        let c = run_verified(&format!("{DEF_F}{}", uses("@f::@x")));
         assert!(has_code(&c, "E063"), "{}", c.diagnostics);
         assert!(
             c.diagnostics.contains("does not contain symbols"),
@@ -875,7 +892,7 @@ mod symbols {
     #[test]
     fn attribute_aliases_with_symbols_are_checked_at_every_use() {
         // the alias mentions @f; the use inside @m cannot see it
-        let c = run(&format!(
+        let c = run_verified(&format!(
             "{DEF_F}#r = @f;\n{}\nmodule @m {{ {} }}",
             uses("#r"),
             uses("#r")
@@ -1401,7 +1418,7 @@ mod func {
 
     #[test]
     fn calling_nothing() {
-        let c = run(
+        let c = run_verified(
             "func.func @f(%x: i32) {\n %r = func.call @nope(%x) : (i32) -> i32\n func.return\n}",
         );
         assert!(has_code(&c, "E063"), "{}", c.diagnostics);
@@ -1415,7 +1432,7 @@ mod func {
 
     #[test]
     fn a_misspelled_callee_gets_a_suggestion() {
-        let c = run(&format!(
+        let c = run_verified(&format!(
             "{ADD}func.func @main(%x: i32) {{\n %r = func.call @ad(%x, %x) : (i32, i32) -> i32\n func.return\n}}"
         ));
         assert!(c.diagnostics.contains("@add"), "{}", c.diagnostics);
@@ -3121,10 +3138,10 @@ mod spans {
 
     #[test]
     fn a_symbol_path_is_marked_whole() {
-        let c = run("\"d.op\"() {k = @outer::@inner} : () -> ()");
+        let c = run_verified("\"d.op\"() {k = @outer::@inner} : () -> ()");
         assert!(has_code(&c, "E063"), "{}", c.diagnostics);
         assert_eq!(marker(&c), "@outer".len(), "{}", c.diagnostics);
-        let c = run("\"d.op\"() {k = @nothing} : () -> ()");
+        let c = run_verified("\"d.op\"() {k = @nothing} : () -> ()");
         assert_eq!(marker(&c), "@nothing".len(), "{}", c.diagnostics);
     }
 

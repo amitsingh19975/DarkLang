@@ -50,6 +50,8 @@ pub enum PassLoc {
     Region(RegionId),
     /// A token of the source (a symbol use, a definition): its own text.
     Token(TokenIndex),
+    /// A run of tokens on one line, from the start of the first to the end of the last (`@a::@b` up to the part that failed).
+    Tokens(TokenIndex, TokenIndex),
     /// A location of the module's table (a front end's tokens, a name, a call site).
     Loc(crate::parser::ir::loc::LocId),
     /// The `@symbol` a call names.
@@ -330,7 +332,7 @@ impl<'a> PassLocConverter<'a> {
             PassLoc::Loc(_) => return None,
             PassLoc::Callee(op) => self.module.ops.get(op)?.name_span,
             PassLoc::Value(v) => self.module.values.get(v)?.name_span,
-            PassLoc::Region(_) | PassLoc::Token(_) | PassLoc::Module => return None,
+            PassLoc::Region(_) | PassLoc::Token(_) | PassLoc::Tokens(..) | PassLoc::Module => return None,
         };
         span.is_valid().then_some(span)
     }
@@ -352,7 +354,7 @@ impl<'a> PassLocConverter<'a> {
                 }
                 ValueDef::FuncParam { .. } | ValueDef::Undefined => None,
             },
-            PassLoc::Token(_) => None,
+            PassLoc::Token(_) | PassLoc::Tokens(..) => None,
             PassLoc::Module => None,
         }
     }
@@ -474,30 +476,18 @@ impl PassLocConverter<'_> {
 
     /// The `@name` a call names, from the `@` to the end of the name.
     fn symbol_span(&self, op: OpId, context: &mut dyn DiagnosticBuilderContext) -> Option<Span> {
-        let data = self.module.ops.get(op)?;
-        if !data.name_span.is_valid() {
-            return None;
-        }
-        let first = self.module.get_token_span(data.name_span).start_index();
+        let (at, name) = callee_tokens(self.module, op)?;
         let buf = &self.module.buf;
-        let start = first.value() as usize;
-        let end = (start + 24).min(buf.size());
-        for i in start + 1..end.saturating_sub(1) {
-            let at = TokenIndex::from_raw(i as _);
-            if buf.get_kind(at) != IrTokenKind::At {
-                continue;
-            }
-            let name = TokenIndex::from_raw((i + 1) as _);
+        {
             let marker = self.tokens.convert(at, context)?;
             let stop = buf.get_token_offset(name) as usize + buf.get_token_text(name).len();
             let from = marker.start();
-            return Some(if stop > from && buf.get_line(at) == buf.get_line(name) {
+            Some(if stop > from && buf.get_line(at) == buf.get_line(name) {
                 Span::from_size(from, stop - from)
             } else {
                 marker
-            });
+            })
         }
-        None
     }
 
     /// The `%wanted` after token `from` (the `skip`-th one), as one span.
@@ -537,6 +527,22 @@ impl PassLocConverter<'_> {
         }
         None
     }
+}
+
+/// The tokens of the `@name` a call names: the `@` and the name after it, found after the call's own name in the source.
+pub(crate) fn callee_tokens(module: &Module, op: OpId) -> Option<(TokenIndex, TokenIndex)> {
+    let data = module.ops.get(op)?;
+    if !data.name_span.is_valid() {
+        return None;
+    }
+    let first = module.get_token_span(data.name_span).start_index();
+    let buf = &module.buf;
+    let start = first.value() as usize;
+    let end = (start + 24).min(buf.size());
+    (start + 1..end.saturating_sub(1))
+        .map(|i| TokenIndex::from_raw(i as _))
+        .find(|&at| buf.get_kind(at) == IrTokenKind::At)
+        .map(|at| (at, TokenIndex::from_raw((at.value() + 1) as _)))
 }
 
 impl LocationConverter for PassLocConverter<'_> {
@@ -583,6 +589,21 @@ impl LocationConverter for PassLocConverter<'_> {
                 .is_valid()
                 .then(|| self.tokens.convert(token, context))
                 .flatten();
+        }
+        if let PassLoc::Tokens(first, last) = loc {
+            let marker = first
+                .is_valid()
+                .then(|| self.tokens.convert(first, context))
+                .flatten()?;
+            let buf = &self.module.buf;
+            if last.is_valid() && last != first && buf.get_line(first) == buf.get_line(last) {
+                let end = buf.get_token_offset(last) as usize + buf.get_token_text(last).len();
+                let start = marker.start();
+                if end > start {
+                    return Some(Span::from_size(start, end - start));
+                }
+            }
+            return Some(marker);
         }
         if let Some(recorded) = self.recorded(loc) {
             let span = self.module.get_token_span(recorded);

@@ -348,6 +348,7 @@ impl Module {
                 root: OpId::INVALID,
                 target: self.target.clone(),
                 symbols: Default::default(),
+                externs: self.externs.clone(),
                 instances: Vec::new(),
                 keys: self.keys,
                 shard_hints: None,

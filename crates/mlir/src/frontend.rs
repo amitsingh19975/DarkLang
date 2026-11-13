@@ -134,8 +134,6 @@ impl Program {
     pub fn compile(&self, check: bool) -> Result<Compiled, String> {
         match self {
             Program::Text(text) => compile_checked(text, check),
-            // (the memory checks need declarations that are added as text: a program that asks for them is printed and read back, which gives the same module)
-            Program::Built(built) if check => compile_checked(&built.text(), check),
             Program::Built(built) => {
                 let mut module = built.module.clone();
                 module.target = dark_lang_features::target::TargetSpec::host(true);
@@ -146,16 +144,6 @@ impl Program {
 }
 
 fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled, String> {
-    let declared;
-    let src = if check {
-        declared = format!(
-            "{src}\n{}",
-            dark_lang_dil::parser::passes::check_access::declarations()
-        );
-        declared.as_str()
-    } else {
-        src
-    };
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let store = Arc::new(SharedValueStores::new());
@@ -190,6 +178,8 @@ fn run_pipeline(
     mut module: dark_lang_dil::parser::ir::module::Module,
     check: bool,
 ) -> Result<Compiled, String> {
+    // what the runtime provides (the allocator, the memory checks) resolves in the checks and is declared where the code is built: nothing is added to the program
+    module.export_symbols(dark_lang_dil::vm::runtime_symbols());
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
     let codes = dark_lang_diagnostics::code_registry();

@@ -105,14 +105,6 @@ pub const ESCAPE: &str = "__internal_dark_escape";
 /// The function that ends the program for an access the code has shown to be outside the block it was made from: `(block, address, bytes, write)`.
 pub const BOUNDS: &str = "__internal_dark_bounds";
 
-/// What the front end declares for the calls (after the last line of the program).
-pub fn declarations() -> String {
-    // (a name that starts with `__` is written in quotes)
-    format!(
-        "func.func private @\"{CHECK}\"(ptr, i64, i64, i64)\nfunc.func private @\"{INDEX}\"(index, index, index, i64) attributes {{passthrough = [\"noreturn\", \"cold\", \"nounwind\"]}}\nfunc.func private @\"{ESCAPE}\"(ptr)\nfunc.func private @\"{BOUNDS}\"(ptr, ptr, i64, i64, i64) attributes {{passthrough = [\"noreturn\", \"cold\", \"nounwind\"]}}\n"
-    )
-}
-
 /// The attribute that says an op has been through the pass.
 const DONE: &str = "checked";
 

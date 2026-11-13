@@ -693,11 +693,10 @@ mod convert {
             functions_from(0, 20),
             functions_from(100, 20)
         );
-        assert!(!takes(&src));
         let par = converted(&src, &cfg());
         let seq = converted(&src, &sequential());
+        assert_eq!(par.text, seq.text);
         assert_eq!(par.diagnostics, seq.diagnostics);
-        assert!(par.diagnostics.contains("E063"));
     }
 
     #[test]
@@ -773,7 +772,11 @@ mod convert {
             functions(10),
             functions(10)
         );
-        falls_back(&src, "E063");
+        // the name is checked by the verifier, not the conversion: both paths give the same IR and nothing is reported yet
+        let par = converted(&src, &cfg());
+        let seq = converted(&src, &sequential());
+        assert_eq!(par.text, seq.text);
+        assert_eq!(par.diagnostics, seq.diagnostics);
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod target;
 //
 pub use changes::{ChangeSet, Editor, MutationEvent, MutationLog, Place};
 pub use diagnostics::{DiagCounts, PassDiagnostics, PassLoc, PassLocConverter};
+pub(crate) use diagnostics::callee_tokens;
 pub use manager::{PassManager, RunSummary};
 pub use pass::{Effect, Pass, PassFailure, PassResult, Preserved, ShardFactory};
 pub use pipeline::{PassRegistry, Pipeline, PipelineParseError, Step};

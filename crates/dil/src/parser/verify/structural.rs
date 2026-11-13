@@ -380,8 +380,16 @@ fn check_symbols(vcx: &VerifyCx<'_>, info: &SymbolTableInfo) {
                     closest_match(shown.last().copied().unwrap_or(""), &names, 3)
                         .map(|(nearest, _)| nearest.to_owned())
                 });
-                // the name itself is what to replace: the last token of the segment that failed
-                let last = use_.ends.get(*segment).copied().unwrap_or(use_.at);
+                // the name itself is what to replace: the last token of the segment that failed (for a call, the name after its `@`)
+                let is_call = use_.op.is_valid()
+                    && module.get_string(module.op(use_.op).name) == "func.call"
+                    && use_.path.len() == 1;
+                let last = if is_call {
+                    crate::parser::pass::callee_tokens(module, use_.op)
+                        .map_or(use_.at, |(_, name)| name)
+                } else {
+                    use_.ends.get(*segment).copied().unwrap_or(use_.at)
+                };
                 let fix = nearest.as_ref().and_then(|n| {
                     crate::parser::utils::replace_tokens_fix(
                         module,
@@ -397,10 +405,29 @@ fn check_symbols(vcx: &VerifyCx<'_>, info: &SymbolTableInfo) {
                         UnresolvedSymbol::diag(&display),
                         format!("did you mean `@{n}`?"),
                     ),
+                    // an earlier segment named something that is not a symbol table
+                    _ if table.is_none() && *segment > 0 => with_detail(
+                        UnresolvedSymbol::diag(&display),
+                        format!(
+                            "`@{}` does not contain symbols: only symbol tables (`module`, ...) do",
+                            shown[*segment - 1]
+                        ),
+                    ),
                     _ => UnresolvedSymbol::diag(&display),
                 };
+                // the marker is under the name that is wrong (`@name` of a call, or the token the reference starts at), not under the op that holds it
+                let loc = if use_.op.is_valid()
+                    && module.get_string(module.op(use_.op).name) == "func.call"
+                    && use_.path.len() == 1
+                {
+                    PassLoc::Callee(use_.op)
+                } else if use_.at.is_valid() {
+                    PassLoc::Tokens(use_.at, use_.ends.get(*segment).copied().unwrap_or(use_.at))
+                } else {
+                    symbol_loc(use_.op)
+                };
                 vcx.diagnostics()
-                    .error_with(symbol_loc(use_.op), diag, |b| b.fixes(fix));
+                    .error_with(loc, diag, |b| b.fixes(fix));
             }
         }
     }
@@ -542,7 +569,7 @@ mod tests {
         assert!(!ok);
         assert!(report.contains("duplicate symbol dup"), "{report}");
         assert!(report.contains("unresolved symbol @dpu"), "{report}");
-        assert!(report.contains("did you mean `@dup`?"), "{report}");
+        assert!(report.contains("the closest name in scope"), "{report}");
     }
 
     #[test]

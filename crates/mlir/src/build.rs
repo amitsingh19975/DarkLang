@@ -274,6 +274,8 @@ pub fn build_rebet<'c>(
     Ok(module)
 }
 
+mod externs;
+
 fn build_impl<'c>(
     context: &'c Context,
     compiled: &Compiled,
@@ -425,6 +427,10 @@ fn build_impl_inlining<'c>(
                 Err(report) => errors.push(report),
             }
         }
+    }
+    // the functions the host provides, called by name and not declared in the program: declared here as the calls use them
+    if let Err(e) = externs::declare(context, &compiled.module, &compiled.ctx, &mut main, &body) {
+        errors.push(e);
     }
     // the helpers the converted ops call (emulated floats)
     for helper in &helpers {
@@ -613,9 +619,8 @@ pub fn build_osr<'c>(
     func: OpId,
     header: usize,
     name: &str,
-    checked: bool,
 ) -> Result<(Module<'c>, Signature), String> {
-    build_osr_with(context, dil, ours, func, header, name, checked, &HashMap::new())
+    build_osr_with(context, dil, ours, func, header, name, &HashMap::new())
 }
 
 /// Where native code gives a call back to the interpreter, at a block that never ran: the VM's entry that runs the function on from there, and how the values
@@ -642,7 +647,7 @@ pub fn build_deopt<'c>(
     name: &str,
     stubs: &HashMap<BlockId, DeoptStub>,
 ) -> Result<(Module<'c>, Signature), String> {
-    build_osr_with(context, dil, ours, func, 0, name, false, stubs)
+    build_osr_with(context, dil, ours, func, 0, name, stubs)
 }
 
 fn build_osr_with<'c>(
@@ -652,7 +657,6 @@ fn build_osr_with<'c>(
     func: OpId,
     header: usize,
     name: &str,
-    checked: bool,
     stubs: &HashMap<BlockId, DeoptStub>,
 ) -> Result<(Module<'c>, Signature), String> {
     let location = Location::unknown(context);
@@ -705,21 +709,9 @@ fn build_osr_with<'c>(
         }
     };
     helpers.extend(main.helpers.drain(..));
-    // (a module the `check-accesses` pass ran on calls the runtime's checks, which no declaration in it names)
-    if checked {
-        use dark_lang_dil::parser::passes::check_access::{BOUNDS, CHECK, ESCAPE, INDEX};
-        // (the index test is declared by the module when the VM put it in, and then it is not declared twice)
-        let declared: std::collections::HashSet<&str> = ours
-            .block_ops(ours.module_block())
-            .filter(|&o| ours.op(o).sym_name.is_valid())
-            .map(|o| ours.get_ident(ours.op(o).sym_name))
-            .collect();
-        helpers.extend(
-            [CHECK, INDEX, ESCAPE, BOUNDS]
-                .into_iter()
-                .filter(|n| !declared.contains(n))
-                .map(str::to_owned),
-        );
+    // (the runtime's checks the `check-accesses` pass put calls of, and what else the host provides, are declared as the calls use them)
+    if let Err(e) = externs::declare(context, ours, dil, &mut main, &body) {
+        errors.push(e);
     }
     for helper in &helpers {
         if let Err(e) = crate::boxed::declare_helper(context, &body, helper) {
@@ -1825,3 +1817,4 @@ impl<'c, 'm> Builder<'c, 'm> {
         Ok(region)
     }
 }
+

@@ -257,7 +257,7 @@ impl FuncDialect {
             at: dark_lang_common::lexer::token_buffer::TokenIndex::new(0),
             ends: Default::default(),
         };
-        if module.symbols.resolve(module, &use_).is_err() {
+        if module.symbols.resolve(module, &use_).is_err() && !module.is_extern(&use_.path) {
             let name: Vec<String> = path
                 .iter()
                 .map(|&id| format!("@{}", module.get_ident(id)))

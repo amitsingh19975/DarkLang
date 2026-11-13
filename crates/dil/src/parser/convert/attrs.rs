@@ -310,8 +310,17 @@ impl Converter<'_> {
             .filter(|&n| self.kind(n) == NodeKind::Name)
             .map(|n| self.loc(n).last)
             .collect();
-        self.record_symbol_use(path.iter().copied().collect(), at, ends);
-        self.intern_attr(AttrValue::SymbolRef(path, NO_SPAN))
+        self.record_symbol_use(path.iter().copied().collect(), at, ends.clone());
+        // where it was written, so what the passes find wrong with it is marked under it
+        let last = ends.last().copied().unwrap_or(at.last);
+        let count = (last.value() - at.first.value()).max(0) as usize;
+        let span = if at.first.is_valid() {
+            self.module
+                .intern_token_span(crate::parser::ir::loc::TokenSpan::new(at.first, count))
+        } else {
+            NO_SPAN
+        };
+        self.intern_attr(AttrValue::SymbolRef(path, span))
     }
 
     /// `#ns.name<…>` / `affine_map<…>`: kept generically, owned by the dialect that matches.

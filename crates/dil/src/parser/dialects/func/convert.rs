@@ -521,7 +521,11 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
             continue;
         };
         let Some(callee) = cx.resolve(call, &path) else {
-            continue; // unresolved: already reported
+            // a function the host provides: checked against the signature it gave, when it gave one; an unresolved name is already reported
+            if let Some(sig) = cx.module().extern_signature(&path).cloned() {
+                check_extern_call(cx, call, &path, &sig);
+            }
+            continue;
         };
         if cx.module().get_string(cx.module().op(callee).name) != "func.func" {
             continue;
@@ -693,6 +697,70 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
                 }
                 Some(_) => {}
             }
+        }
+    }
+}
+
+/// A call of a function the host provides against the C signature the host gave: how many values go in and come out, and what each is (an integer of the same
+/// width, a float of the same kind, a pointer, a memref of the same rank).
+fn check_extern_call(
+    cx: &mut CheckCx,
+    call: OpId,
+    path: &[dark_lang_common::value_store::IdentifierId],
+    sig: &crate::vm::ffi::Signature,
+) {
+    use crate::vm::ffi::Kind;
+    let name = format!("@{}", cx.module().get_ident(path[0]));
+    let (given_in, given_out): (Vec<TypeId>, Vec<TypeId>) = {
+        let op = cx.module().op(call);
+        (
+            op.operands.iter().map(|u| cx.module().value(u.value).ty).collect(),
+            op.results.iter().map(|(v, _)| cx.module().value(*v).ty).collect(),
+        )
+    };
+    let arity_ok = if sig.variadic {
+        given_in.len() >= sig.params.len()
+    } else {
+        given_in.len() == sig.params.len()
+    };
+    if !arity_ok {
+        cx.error_at_op(
+            call,
+            CallArityMismatch::diag(&name, &sig.params.len().to_string(), given_in.len()),
+        );
+        return;
+    }
+    let results = usize::from(sig.ret != Kind::Void);
+    if given_out.len() != results {
+        cx.error_at_op(
+            call,
+            CallTypeMismatch::diag("result count", &name, &results.to_string(), &given_out.len().to_string()),
+        );
+        return;
+    }
+    // (a width is the same whatever the sign: C does not say which a program means; a type with no C form is not compared)
+    let same = |want: Kind, got: Kind| match (want, got) {
+        (Kind::Int { bits: a, .. }, Kind::Int { bits: b, .. }) => a == b,
+        (a, b) => a == b,
+    };
+    let pairs = sig
+        .params
+        .iter()
+        .zip(&given_in)
+        .map(|(k, t)| ("argument", *k, *t))
+        .chain(sig.ret_kind().zip(given_out.first()).map(|(k, t)| ("result", k, *t)));
+    for (i, (what, want, ty)) in pairs.enumerate() {
+        let Ok(got) = Kind::of(cx.ctx(), ty) else {
+            continue;
+        };
+        if !same(want, got) {
+            let index = if what == "argument" { i } else { 0 };
+            let (expected, found) = (want.describe(), cx.type_string(ty));
+            cx.error_at_op(
+                call,
+                CallTypeMismatch::diag(&format!("{what} {}", index + 1), &name, &expected, &found),
+            );
+            return;
         }
     }
 }
