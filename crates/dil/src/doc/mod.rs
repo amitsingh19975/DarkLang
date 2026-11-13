@@ -42,6 +42,11 @@ pub mod asm {
     #![doc = include_str!("asm.md")]
 }
 
+/// GPU kernels: `gpu.launch`, choosing a device, native and WebGPU kernels.
+pub mod gpu {
+    #![doc = include_str!("gpu.md")]
+}
+
 /// CST to IR.
 pub mod converter {
     #![doc = include_str!("converter.md")]

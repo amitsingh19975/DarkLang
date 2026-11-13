@@ -1,0 +1,119 @@
+# GPU kernels
+
+`gpu.launch` runs its body once for each thread of a grid of blocks. Which device runs it is decided when the
+kernel is launched, not when the module is compiled. This document is the design; the first part is built.
+
+```text
+gpu.launch [device("nvidia")] blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) {
+  %i = gpu.global_id {dim = "x"}
+  target.if {gpu = "nvidia"} {
+    asm.block ptx ins(f32 $a = %x) outs(f32 $r) { … }
+  } else {
+    …                                                   the portable body
+  }
+}
+```
+
+## Built: the dialect and the CPU
+
+| op | meaning |
+|---|---|
+| `gpu.launch blocks(x,y,z) threads(x,y,z) { … }` | the body runs for every thread of every block; sizes are `index` |
+| `gpu.thread_id`, `gpu.block_id`, `gpu.block_dim`, `gpu.grid_dim`, `gpu.global_id` `{dim = "x"\|"y"\|"z"}` | where the thread is; `index`, pure |
+| `gpu.barrier` | every thread of the block reaches it before any goes on |
+| `gpu.terminator` | ends the body (conversion adds it) |
+
+Blocks share nothing but memory and run in no order. The threads of a block run together, so a barrier can wait
+for all of them. On the CPU (`vm/gpu.rs`) blocks run on rayon's threads; threads of a block run one after the
+other unless the body has a `gpu.barrier`, and then they are OS threads and the blocks run one at a time. A
+thread that fails wakes the others waiting at the barrier; a thread that returns leaves the group.
+
+## Devices
+
+Three ways to run a launch, tried in this order:
+
+1. **native**: NVIDIA (PTX, through the CUDA driver) or AMD (GCN code object, through HIP);
+2. **webgpu**: `wgpu` (Metal, Vulkan, DX12), the kernel written as WGSL;
+3. **cpu**: the VM, as built.
+
+A device is *present* when its driver loads and it reports a device. Probing happens once per VM, lazily, the
+first time a kernel is launched; nothing is loaded by a program without kernels.
+
+### Choosing
+
+`target.if` inside a launch body is **not** evaluated by `target-eval` (that pass answers against the module's
+target, the host, and a `gpu = "nvidia"` arm could never hold there). It stays until launch. Then, for each
+candidate device in the order above:
+
+1. the device is present;
+2. the `target.if` chains of the body are answered against the **device**: `gpu`, `cpu` (`sm_90`, `gfx942`),
+   `compute_capability`, `gpu_feature` name the device; `arch` is `nvptx64`, `amdgcn`, `wgsl` or the host's for
+   the CPU. In a chain the first arm that holds is taken, as everywhere else; the others are erased;
+3. what is left compiles for the device (every op has a form there, see below).
+
+The first candidate for which all three hold runs the kernel. The result is cached by (kernel, device), so a
+launch in a loop chooses once.
+
+Consequences that fall out of the rules rather than being special cases:
+
+* a `ptx` arm holds only on an NVIDIA device, so a kernel with device assembly runs natively or not at all; it
+  has no CPU form, and the launch fails with a diagnostic that names the arm and the devices it looked at when
+  none holds;
+* a body with no `target.if` runs on the first present device that can compile it;
+* a kernel the WebGPU emitter cannot express (`i64`, `f64`, a raw pointer, a call) is skipped by WebGPU and
+  falls to the CPU.
+
+### Choosing explicitly
+
+`gpu.launch device("nvidia" | "amd" | "webgpu" | "cpu")` (an attribute `device`) names the device. There is no
+fallback: if it is not present, no arm holds on it, or the kernel does not compile for it, the launch fails.
+The same name can be forced for every launch of a run (the `DIL_GPU` environment variable, and `--gpu` on the
+tool), which the attribute overrides. `device("cpu")` is how a test runs the reference.
+
+In automatic mode a matching arm that does not compile is not final: the next device is tried. (An error would
+hide a working portable path behind a device that cannot take the arm.) Explicit mode never moves on.
+
+## Compiling for a device
+
+The body is **outlined** into a `gpu.module` with a kernel function: the values the body uses from outside
+become kernel arguments (scalars by value, buffers as device buffers). Nothing in a kernel may call the host:
+`func.call` of a function without a device form, `ptr` into host memory, `cf.panic` are errors for a device, and
+the CPU takes them as it does now.
+
+**Native.** The kernel lowers to the `llvm` dialect, with `asm.block` as `llvm.inline_asm` (as the JIT does
+for the host), and LLVM's NVPTX or AMDGPU backend (the local LLVM has both) writes PTX or a code object. All
+device assembly in one kernel must be of one architecture. Launch is `cuLaunchKernel` / `hipModuleLaunchKernel`
+through `dlopen`ed `libcuda` / `libamdhip64`.
+
+**WebGPU.** The body becomes a WGSL compute shader: `workgroup_size` from the block sizes (they must be
+constants), ids from the builtins, `gpu.barrier` is `workgroupBarrier()`, shared memory `var<workgroup>`.
+WGSL has 32-bit integers and floats (`f16` by extension), no 64-bit scalars, no pointers into storage, so a
+body that needs them is not expressible and is skipped.
+
+**CPU.** As built. A device-only arm cannot run here.
+
+## Memory
+
+A kernel's buffers are `memref`s the launch captures. Native and WebGPU kernels need them on the device:
+
+* a captured buffer is copied to the device before the launch and the ones the kernel writes are copied back
+  after it (the launch is synchronous: the call returns when the kernel has finished);
+* which are written is found from the body (`memref.store`, `ptr.store`, `memref.copy` into them); a buffer
+  with the `{mut}` or `{out}` ownership mode says so itself;
+* zero-copy and asynchronous launches (`gpu.wait`, streams) come later, with `gpu.alloc`.
+
+On the CPU a buffer is the host's memory and nothing is copied.
+
+## Not yet
+
+`gpu.shared` (workgroup memory), `gpu.shuffle`, `gpu.all_reduce`, `gpu.subgroup_*`, matrix ops, `gpu.alloc` and
+streams, a verifier for the `dim` attribute and for what a device body may hold.
+
+## Build order
+
+1. `device(...)` attribute and device selection with the CPU as the only device; `target.if` kept in launch
+   bodies and answered at launch (testable now: a `cpu` arm and an `else`).
+2. `gpu.shared`, so barriers have something to protect.
+3. WebGPU: outline, WGSL emitter, `wgpu` device, buffer copies. Runs on this machine.
+4. Native text: outline, `llvm` lowering, PTX / AMDGCN text with golden tests. Needs no hardware.
+5. Native launch: CUDA / HIP through the driver. Tested on hardware only.
