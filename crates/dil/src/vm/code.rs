@@ -38,6 +38,68 @@ pub enum Bin {
     Xor,
 }
 
+/// A float comparison: the six orders, each ordered (false when a side is not a number) or unordered (true then), and the two tests for a number.
+#[derive(Clone, Copy)]
+pub enum FPred {
+    False,
+    True,
+    Ord,
+    Uno,
+    /// `(kind, unordered_is_true)`: 0 eq, 1 gt, 2 ge, 3 lt, 4 le, 5 ne
+    Cmp(u8, bool),
+}
+
+impl FPred {
+    pub fn parse(name: &str) -> Option<FPred> {
+        Some(match name {
+            "false" => FPred::False,
+            "true" => FPred::True,
+            "ord" => FPred::Ord,
+            "uno" => FPred::Uno,
+            _ => {
+                let unordered = name.starts_with('u');
+                let kind = match name.get(1..)? {
+                    "eq" => 0,
+                    "gt" => 1,
+                    "ge" => 2,
+                    "lt" => 3,
+                    "le" => 4,
+                    "ne" => 5,
+                    _ => return None,
+                };
+                if !name.starts_with('o') && !unordered {
+                    return None;
+                }
+                FPred::Cmp(kind, unordered)
+            }
+        })
+    }
+
+    #[inline]
+    pub fn test(self, x: f64, y: f64) -> bool {
+        let nan = x.is_nan() || y.is_nan();
+        match self {
+            FPred::False => false,
+            FPred::True => true,
+            FPred::Ord => !nan,
+            FPred::Uno => nan,
+            FPred::Cmp(kind, unordered) => {
+                if nan {
+                    return unordered;
+                }
+                match kind {
+                    0 => x == y,
+                    1 => x > y,
+                    2 => x >= y,
+                    3 => x < y,
+                    4 => x <= y,
+                    _ => x != y,
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Pred {
     Eq,
@@ -163,6 +225,13 @@ pub enum Fast {
         b: usize,
         dst: usize,
         bits: u32,
+    },
+    /// `arith.cmpf` of floats of up to 64 bits.
+    FCmp {
+        pred: FPred,
+        a: usize,
+        b: usize,
+        dst: usize,
     },
     /// `struct.extract` and `array.extract`: the field that is `at`, found when the code was built.
     Extract {
@@ -427,6 +496,14 @@ impl Fast {
                 put_int(&mut regs[*dst], r as i64);
                 Some(Step::Next)
             }
+            Fast::FCmp { pred, a, b, dst } => {
+                let (Value::Float(x), Value::Float(y)) = (&regs[*a], &regs[*b]) else {
+                    return None;
+                };
+                let r = pred.test(*x, *y);
+                put_int(&mut regs[*dst], r as i64);
+                Some(Step::Next)
+            }
             Fast::Extract { src, at, dst } => {
                 let Value::Struct(fields) = &regs[*src] else {
                     return None;
@@ -620,6 +697,8 @@ pub struct FuncCode {
     /// Every value of the function is a number (an integer of up to 64 bits, a float of up to 64, an address): its registers hold nothing that is freed, so
     /// the frame is dropped by moving the end of the register file back.
     pub scalar_only: bool,
+    /// The other interpreter's code for the function, when it qualifies for it (see [`super::bc`]).
+    pub(super) bc: std::sync::OnceLock<Option<std::sync::Arc<super::bc::Bc>>>,
     /// The plans for continuing the function in native code from a loop header (`osr`), made when a loop gets hot.
     osr: std::sync::Mutex<
         std::collections::HashMap<(usize, bool), Option<std::sync::Arc<super::osr::Plan>>>,
@@ -733,6 +812,7 @@ impl FuncCode {
             calls: Default::default(),
             uses_stack: true,
             scalar_only: false,
+            bc: Default::default(),
             osr: Default::default(),
         };
         code.scalar_only = ids.iter().all(|&v| {
@@ -780,6 +860,33 @@ impl FuncCode {
             Some((to, moves))
         };
         match name {
+            "arith.constant" if num::float_kind(ctx, module.value(data.results.first()?.0).ty).is_some() => {
+                let &(result, _) = data.results.first()?;
+                let kind = num::float_kind(ctx, module.value(result).ty)?;
+                let value = match attr_of(ctx, module, op, "value")? {
+                    AttrValue::Real(id, _) => {
+                        let r = module.real(*id)?;
+                        num::literal(kind, &r.mantissa, &r.exponent, r.is_decimal).ok()?
+                    }
+                    AttrValue::Typed { value, .. } => match ctx.get_attr(*value)? {
+                        AttrValue::Real(id, _) => {
+                            let r = module.real(*id)?;
+                            num::literal(kind, &r.mantissa, &r.exponent, r.is_decimal).ok()?
+                        }
+                        AttrValue::Int(id, _) => {
+                            num::literal(kind, module.integer(*id)?, &rug::Integer::from(0), true).ok()?
+                        }
+                        _ => return None,
+                    },
+                    AttrValue::Int(id, _) => num::literal(kind, module.integer(*id)?, &rug::Integer::from(0), true).ok()?,
+                    _ => return None,
+                };
+                matches!(value, Value::Float(_)).then_some(())?;
+                Some(Fast::Const {
+                    dst: slot(result)?,
+                    value,
+                })
+            }
             "arith.constant" => {
                 let &(result, _) = data.results.first()?;
                 let bits = bits_of(result)?;
@@ -901,6 +1008,25 @@ impl FuncCode {
                     b: slot(b.value)?,
                     dst: slot(result)?,
                     bits: bits_of(a.value)?,
+                })
+            }
+            "arith.cmpf" => {
+                let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
+                    return None;
+                };
+                num::float_kind(ctx, module.value(a.value).ty)?;
+                // (a float of up to 64 bits is an `f64` rounded to its type: it compares as one)
+                matches!(num::float_kind(ctx, module.value(a.value).ty)?, FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64).then_some(())?;
+                let name = match attr_of(ctx, module, op, "predicate")? {
+                    AttrValue::Id(id, _) => module.get_ident(*id).to_owned(),
+                    AttrValue::Str(id, _) => module.get_string(*id).to_owned(),
+                    _ => return None,
+                };
+                Some(Fast::FCmp {
+                    pred: FPred::parse(&name)?,
+                    a: slot(a.value)?,
+                    b: slot(b.value)?,
+                    dst: slot(result)?,
                 })
             }
             "ptr.load" | "ptr.store" => {
@@ -1124,7 +1250,7 @@ impl FuncCode {
     }
 }
 
-fn attr_of<'a>(ctx: &'a Context, module: &Module, op: OpId, key: &str) -> Option<&'a AttrValue> {
+pub(super) fn attr_of<'a>(ctx: &'a Context, module: &Module, op: OpId, key: &str) -> Option<&'a AttrValue> {
     let key = module.attr_key(key);
     match ctx.get_attr(module.op(op).attrs)? {
         AttrValue::Dict(items, _) => items
@@ -1135,7 +1261,7 @@ fn attr_of<'a>(ctx: &'a Context, module: &Module, op: OpId, key: &str) -> Option
     }
 }
 
-fn int_of(module: &Module, ctx: &Context, attr: &AttrValue) -> Option<i64> {
+pub(super) fn int_of(module: &Module, ctx: &Context, attr: &AttrValue) -> Option<i64> {
     match attr {
         AttrValue::Int(id, _) => module.get_int(*id).map(|n| n as i64),
         AttrValue::Bool(b, _) => Some(*b as i64),
@@ -1144,7 +1270,7 @@ fn int_of(module: &Module, ctx: &Context, attr: &AttrValue) -> Option<i64> {
     }
 }
 
-fn attr_integer(ctx: &Context, module: &Module, op: OpId, key: &str) -> Option<rug::Integer> {
+pub(super) fn attr_integer(ctx: &Context, module: &Module, op: OpId, key: &str) -> Option<rug::Integer> {
     fn of(ctx: &Context, module: &Module, attr: &AttrValue) -> Option<rug::Integer> {
         match attr {
             AttrValue::Int(id, _) => module.integer(*id).cloned(),

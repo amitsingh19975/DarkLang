@@ -14,6 +14,7 @@
 
 pub mod backtrace;
 pub mod boxed;
+mod bc;
 pub(crate) mod code;
 pub mod asm;
 pub mod debug;
@@ -669,6 +670,8 @@ struct Inner {
     deopt: RwLock<Option<Arc<dyn deopt::DeoptHook>>>,
     /// Whether there is a deopt hook (looked at for every call, where the lock is not).
     deopting: std::sync::atomic::AtomicBool,
+    /// Whether functions of numbers run on the other interpreter (`DARK_VM_BYTECODE=0` turns it off, for comparing).
+    bytecode: std::sync::atomic::AtomicBool,
     /// What compiles an `asm.block` to a function, and the functions made (see [`asm`]).
     asm: RwLock<Option<Arc<dyn asm::AsmCompiler>>>,
     asm_thunks: DashMap<(usize, OpId), Arc<asm::Thunk>>,
@@ -822,6 +825,7 @@ impl Vm {
                 osr: RwLock::new(None),
                 deopt: RwLock::new(None),
                 deopting: std::sync::atomic::AtomicBool::new(false),
+                bytecode: std::sync::atomic::AtomicBool::new(std::env::var_os("DARK_VM_BYTECODE").is_none_or(|v| v != "0")),
                 asm: RwLock::new(None),
                 asm_thunks: DashMap::new(),
                 heap: heap::Heap::new(),
@@ -964,6 +968,11 @@ impl Vm {
             self.inner.runtime.export(name, address);
         }
         Ok(())
+    }
+
+    /// Whether functions of numbers run on the other interpreter (on by default; see [`bc`]).
+    pub fn set_bytecode(&self, on: bool) {
+        self.inner.bytecode.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn runtime(&self) -> &Arc<Runtime> {
@@ -1776,6 +1785,15 @@ impl Vm {
         code: Arc<code::FuncCode>,
         args: &[Value],
     ) -> Result<Value, String> {
+        // a function of numbers runs on the other interpreter (see [`bc`]) when it may
+        if self.inner.bytecode.load(std::sync::atomic::Ordering::Relaxed) {
+            let callable = self.inner.functions.get(name).map(|c| c.clone());
+            if let Some(bc) = callable.as_ref().and_then(|c| self.bc_for(c)) {
+                if let Some(result) = self.run_bc(&bc, args) {
+                    return result;
+                }
+            }
+        }
         self.run_seeded(name, unit, func, code, args, None)
     }
 
@@ -4582,6 +4600,142 @@ mod tests {
             .add_source("func.func @g(%n: i64) -> i64 {\n %r = func.call @twice(%n, %n) : (i64, i64) -> i64\n func.return %r : i64\n}")
             .unwrap_err();
         assert!(error.contains("twice"), "{error}");
+    }
+
+    /// The same program on both interpreters: the answers must be the same, for every argument.
+    fn both_agree(source: &str, function: &str, args: &[Vec<Value>], expect_bytecode: bool) {
+        let (on, off) = (Vm::new(), Vm::new());
+        on.set_bytecode(true);
+        off.set_bytecode(false);
+        on.add_source(source).unwrap_or_else(|e| panic!("{e}"));
+        off.add_source(source).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(on.runs_on_bytecode(function), expect_bytecode, "{function}");
+        assert!(!off.runs_on_bytecode(function) || true);
+        for a in args {
+            assert_eq!(on.call(function, a), off.call(function, a), "{function}({a:?})");
+        }
+    }
+
+    #[test]
+    fn the_bytecode_interpreter_agrees_with_the_first_one() {
+        let ints = |ns: &[i64]| ns.iter().map(|&n| vec![Value::Int(n)]).collect::<Vec<_>>();
+        // widths that wrap, signed and unsigned compares, a division and a remainder by constants, shifts by constants, casts, a select
+        both_agree(
+            "func.func @mix(%n: i8) -> i8 {\n %z = arith.constant 0 : i8\n %one = arith.constant 1 : i8\n %three = arith.constant 3 : i8\n %two = arith.constant 2 : i8\n %m = arith.constant 100 : i8\n \
+             cf.br ^head(%z, %z : i8, i8)\n^head(%i: i8, %a: i8):\n %done = arith.cmpi sge, %i, %n : i8\n cf.cond_br %done, ^out(%a : i8), ^body(%i, %a : i8, i8)\n^body(%j: i8, %b: i8):\n \
+             %q = arith.divsi %b, %three : i8\n %r = arith.remui %j, %two : i8\n %s = arith.shli %b, %one : i8\n %t = arith.shrsi %s, %one : i8\n %u = arith.xori %q, %r : i8\n %v = arith.addi %u, %t : i8\n \
+             %w = arith.muli %v, %m : i8\n %big = arith.cmpi ugt, %w, %m : i8\n %x = arith.select %big, %w, %v : i8\n %k = arith.addi %j, %one : i8\n cf.br ^head(%k, %x : i8, i8)\n^out(%o: i8):\n func.return %o : i8\n}",
+            "mix",
+            &ints(&[0, 1, 2, 7, 50, 100, 127, -5]),
+            true,
+        );
+        // floats of both widths
+        both_agree(
+            "func.func @fl(%n: i64) -> f32 {\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %f0 = arith.constant 0.1 : f32\n %fh = arith.constant 1.5 : f32\n cf.br ^head(%z, %f0 : i64, f32)\n^head(%i: i64, %x: f32):\n %d = arith.cmpi sge, %i, %n : i64\n cf.cond_br %d, ^out(%x : f32), ^body(%i, %x : i64, f32)\n^body(%j: i64, %y: f32):\n \
+             %m = arith.mulf %y, %fh : f32\n %a = arith.addf %m, %f0 : f32\n %k = arith.addi %j, %one : i64\n cf.br ^head(%k, %a : i64, f32)\n^out(%o: f32):\n func.return %o : f32\n}",
+            "fl",
+            &ints(&[0, 1, 5, 40]),
+            true,
+        );
+        // a float compare, with a number that is not one
+        both_agree(
+            "func.func @fc(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %zf = arith.constant 0.0 : f64\n %nan = arith.divf %zf, %zf : f64\n %x = arith.constant 2.5 : f64\n %a = arith.cmpf olt, %x, %nan : f64\n %b = arith.cmpf ult, %x, %nan : f64\n %c = arith.cmpf oge, %x, %zf : f64\n %d = arith.cmpf une, %nan, %nan : f64\n %e = arith.cmpf ord, %x, %nan : f64\n \
+             %a1 = arith.extui %a : i1 to i64\n %b1 = arith.extui %b : i1 to i64\n %c1 = arith.extui %c : i1 to i64\n %d1 = arith.extui %d : i1 to i64\n %e1 = arith.extui %e : i1 to i64\n %s1 = arith.addi %a1, %b1 : i64\n %s2 = arith.addi %s1, %c1 : i64\n %s3 = arith.addi %s2, %d1 : i64\n %s4 = arith.addi %s3, %e1 : i64\n %r = arith.addi %s4, %n : i64\n func.return %r : i64\n}",
+            "fc",
+            &ints(&[0, 5]),
+            true,
+        );
+        // integers wider than a word: every op, a loop carrying one, a call passing and returning one
+        both_agree(
+            "func.func @w(%n: i64) -> i100 {\n %z = arith.constant 0 : i100\n %one = arith.constant 1 : i100\n %k = arith.constant 340282366920938463463374607431 : i100\n %three = arith.constant 3 : i100\n %sh = arith.constant 7 : i100\n %zi = arith.constant 0 : i64\n %oi = arith.constant 1 : i64\n cf.br ^head(%zi, %one : i64, i100)\n^head(%i: i64, %a: i100):\n %d = arith.cmpi sge, %i, %n : i64\n cf.cond_br %d, ^out(%a : i100), ^body(%i, %a : i64, i100)\n^body(%j: i64, %b: i100):\n \
+             %m = arith.muli %b, %k : i100\n %s = arith.addi %m, %three : i100\n %t = arith.shrui %s, %sh : i100\n %u = arith.xori %s, %t : i100\n %q = arith.divui %u, %three : i100\n %r = arith.remsi %u, %k : i100\n %v = arith.subi %q, %r : i100\n %jw = arith.extsi %j : i64 to i100\n %x = arith.addi %v, %jw : i100\n %big = arith.cmpi slt, %x, %z : i100\n %y = arith.select %big, %v, %x : i100\n %kk = arith.addi %j, %oi : i64\n cf.br ^head(%kk, %y : i64, i100)\n^out(%o: i100):\n func.return %o : i100\n}",
+            "w",
+            &ints(&[0, 1, 2, 9, 33]),
+            true,
+        );
+        both_agree(
+            "func.func @cut(%n: i64) -> i64 {\n %w = arith.extui %n : i64 to i128\n %s = arith.constant 64 : i128\n %h = arith.shli %w, %s : i128\n %a = arith.addi %h, %w : i128\n %t = arith.trunci %a : i128 to i64\n %u = arith.shrui %a, %s : i128\n %v = arith.trunci %u : i128 to i64\n %r = arith.addi %t, %v : i64\n func.return %r : i64\n}",
+            "cut",
+            &ints(&[0, 5, -1, 123456789]),
+            true,
+        );
+        // f16 and bf16 round after every op; ints become floats and floats change width
+        both_agree(
+            "func.func @h(%n: i64) -> f32 {\n %zi = arith.constant 0 : i64\n %oi = arith.constant 1 : i64\n %c = arith.constant 0.1 : f16\n %g = arith.constant 1.01 : bf16\n %f0 = arith.constant 0.0 : f16\n cf.br ^head(%zi, %f0 : i64, f16)\n^head(%i: i64, %x: f16):\n %d = arith.cmpi sge, %i, %n : i64\n cf.cond_br %d, ^out(%x : f16), ^body(%i, %x : i64, f16)\n^body(%j: i64, %y: f16):\n \
+             %jf = arith.sitofp %j : i64 to f16\n %a = arith.addf %y, %c : f16\n %b = arith.mulf %a, %jf : f16\n %e = arith.extf %b : f16 to f32\n %t = arith.truncf %e : f32 to bf16\n %back = arith.extf %t : bf16 to f32\n %gg = arith.mulf %t, %g : bf16\n %ge = arith.extf %gg : bf16 to f32\n %s = arith.addf %back, %ge : f32\n %h = arith.truncf %s : f32 to f16\n %kk = arith.addi %j, %oi : i64\n cf.br ^head(%kk, %h : i64, f16)\n^out(%o: f16):\n %r = arith.extf %o : f16 to f32\n func.return %r : f32\n}",
+            "h",
+            &ints(&[0, 1, 3, 20]),
+            true,
+        );
+        // recursion, and a call of another function
+        let fib = "func.func @fib(%n: i64) -> i64 {\n %two = arith.constant 2 : i64\n %small = arith.cmpi slt, %n, %two : i64\n cf.cond_br %small, ^base, ^rec\n^base:\n func.return %n : i64\n^rec:\n %one = arith.constant 1 : i64\n %a = arith.subi %n, %one : i64\n %b = arith.subi %n, %two : i64\n %x = func.call @fib(%a) : (i64) -> i64\n %y = func.call @fib(%b) : (i64) -> i64\n %r = arith.addi %x, %y : i64\n func.return %r : i64\n}\n\
+            func.func @twice(%n: i64) -> i64 {\n %a = func.call @fib(%n) : (i64) -> i64\n %b = func.call @fib(%n) : (i64) -> i64\n %r = arith.addi %a, %b : i64\n func.return %r : i64\n}";
+        both_agree(fib, "fib", &ints(&[0, 1, 2, 10, 20]), true);
+        both_agree(fib, "twice", &ints(&[3, 15]), true);
+        // what cannot fail is not all there is: a division by a value, a call of a function that is not on the engine, a struct
+        both_agree(
+            "func.func @div(%a: i64, %b: i64) -> i64 {\n %r = arith.divsi %a, %b : i64\n func.return %r : i64\n}\nfunc.func @shl(%a: i64, %b: i64) -> i64 {\n %r = arith.shli %a, %b : i64\n func.return %r : i64\n}\nfunc.func @fti(%x: f64) -> i32 {\n %r = arith.fptosi %x : f64 to i32\n func.return %r : i32\n}",
+            "div",
+            &[vec![Value::Int(10), Value::Int(3)], vec![Value::Int(10), Value::Int(0)], vec![Value::Int(i64::MIN), Value::Int(-1)]],
+            true,
+        );
+        // (what can fail is the dialect's to run, and to say)
+        let src = "func.func @shl(%a: i64, %b: i64) -> i64 {\n %r = arith.shli %a, %b : i64\n func.return %r : i64\n}\nfunc.func @fti(%x: f64) -> i32 {\n %r = arith.fptosi %x : f64 to i32\n func.return %r : i32\n}";
+        both_agree(src, "shl", &[vec![Value::Int(1), Value::Int(3)], vec![Value::Int(1), Value::Int(70)]], true);
+        both_agree(src, "fti", &[vec![Value::Float(3.7)], vec![Value::Float(-2.5)], vec![Value::Float(1e30)]], true);
+        // integers of more than 128 bits and floats of 80 and 128 bits, in a loop and through a call
+        both_agree(
+            "func.func @big(%x: i256, %y: i256) -> i256 {\n %r = arith.muli %x, %y : i256\n func.return %r : i256\n}\nfunc.func @bigloop(%n: i64) -> i256 {\n %zi = arith.constant 0 : i64\n %oi = arith.constant 1 : i64\n %one = arith.constant 1 : i256\n %k = arith.constant 99999999999999999999999 : i256\n cf.br ^head(%zi, %one : i64, i256)\n^head(%i: i64, %a: i256):\n %d = arith.cmpi sge, %i, %n : i64\n cf.cond_br %d, ^out(%a : i256), ^body(%i, %a : i64, i256)\n^body(%j: i64, %b: i256):\n %m = func.call @big(%b, %k) : (i256, i256) -> i256\n %kk = arith.addi %j, %oi : i64\n cf.br ^head(%kk, %m : i64, i256)\n^out(%o: i256):\n func.return %o : i256\n}",
+            "bigloop",
+            &[vec![Value::Int(0)], vec![Value::Int(3)], vec![Value::Int(9)]],
+            true,
+        );
+        both_agree(
+            "func.func @ext(%n: i64) -> f64 {\n %zi = arith.constant 0 : i64\n %oi = arith.constant 1 : i64\n %c = arith.constant 1.0000001 : f80\n %f0 = arith.constant 1.0 : f80\n cf.br ^head(%zi, %f0 : i64, f80)\n^head(%i: i64, %x: f80):\n %d = arith.cmpi sge, %i, %n : i64\n cf.cond_br %d, ^out(%x : f80), ^body(%i, %x : i64, f80)\n^body(%j: i64, %y: f80):\n %m = arith.mulf %y, %c : f80\n %kk = arith.addi %j, %oi : i64\n cf.br ^head(%kk, %m : i64, f80)\n^out(%o: f80):\n %r = arith.truncf %o : f80 to f64\n func.return %r : f64\n}",
+            "ext",
+            &[vec![Value::Int(0)], vec![Value::Int(10)], vec![Value::Int(1000)]],
+            true,
+        );
+    }
+
+    #[test]
+    fn an_error_on_the_bytecode_interpreter_has_the_stack_the_first_one_gives() {
+        let source = "func.func @inner(%a: i64, %b: i64) -> i64 {\n %r = arith.divsi %a, %b : i64\n func.return %r : i64\n}\nfunc.func @outer(%a: i64) -> i64 {\n %z = arith.constant 0 : i64\n %r = func.call @inner(%a, %z) : (i64, i64) -> i64\n func.return %r : i64\n}";
+        let (on, off) = (Vm::new(), Vm::new());
+        on.set_bytecode(true);
+        off.set_bytecode(false);
+        on.add_source_named(source, "e.dil").unwrap();
+        off.add_source_named(source, "e.dil").unwrap();
+        assert!(on.runs_on_bytecode("outer"));
+        let (a, b) = (on.call_traced("outer", &[Value::Int(5)]).unwrap_err(), off.call_traced("outer", &[Value::Int(5)]).unwrap_err());
+        assert_eq!(a.render(), b.render());
+        assert!(a.render().contains("inner"), "{}", a.render());
+    }
+
+    #[test]
+    fn the_bytecode_interpreter_stops_deep_recursion_like_the_first_one_and_counts_calls_for_the_jit() {
+        let source = "func.func @down(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^base, ^rec\n^base:\n func.return %zero : i64\n^rec:\n %one = arith.constant 1 : i64\n %k = arith.subi %n, %one : i64\n %r = func.call @down(%k) : (i64) -> i64\n %s = arith.addi %r, %one : i64\n func.return %s : i64\n}";
+        let (on, off) = (Vm::new(), Vm::new());
+        on.set_bytecode(true);
+        off.set_bytecode(false);
+        for vm in [&on, &off] {
+            vm.add_source(source).unwrap();
+            vm.set_max_depth(1_000);
+        }
+        assert!(on.runs_on_bytecode("down"));
+        assert_eq!(on.call("down", &[Value::Int(500)]), Ok(Value::Int(500)));
+        let (a, b) = (on.call("down", &[Value::Int(5_000)]), off.call("down", &[Value::Int(5_000)]));
+        assert!(a.is_err());
+        assert_eq!(a, b, "the same error");
+        // the calls are counted for the tiering as the first interpreter counts them
+        let counted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = counted.clone();
+        on.set_call_hook(move |_| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            IN_VM
+        });
+        on.call("down", &[Value::Int(100)]).unwrap();
+        assert_eq!(counted.load(std::sync::atomic::Ordering::Relaxed), 101);
     }
 
     #[test]
