@@ -79,6 +79,29 @@ use crate::parser::{
 pub struct TargetDialect;
 
 impl IrDialect for TargetDialect {
+    /// A `target.if` the VM meets is one inside a kernel (`target-eval` leaves those): the arm is chosen now, against the device the kernel runs on.
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        op: OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
+        match frame.op_name() {
+            "target.yield" => Ok(Some(crate::vm::Flow::Return(None))),
+            "target.if" => {
+                let spec = crate::vm::gpu::current()
+                    .map(|here| (*here.target).clone())
+                    .unwrap_or_else(|_| frame.module.target.clone());
+                let arm = answer_if(frame.module, frame.ctx, op, &spec)
+                    .map_err(|e| format!("a target.if that cannot be answered: {e:?}"))?;
+                if arm < frame.module.op(op).regions.len() {
+                    frame.run_region(op, arm)?;
+                }
+                Ok(Some(crate::vm::Flow::Next))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn name(&self) -> &'static str {
         "target"
     }

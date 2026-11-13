@@ -28,6 +28,16 @@ for all of them. On the CPU (`vm/gpu.rs`) blocks run on rayon's threads; threads
 other unless the body has a `gpu.barrier`, and then they are OS threads and the blocks run one at a time. A
 thread that fails wakes the others waiting at the barrier; a thread that returns leaves the group.
 
+### Built: choosing the device
+
+`target-eval` leaves `target.if` inside a launch body (`passes::target_eval::inside_launch`). The VM meets it
+while the kernel runs and answers it against the device the launch chose (`vm::gpu::choose`): the first arm that
+holds is run as a region of its own (what it defines is not visible outside it; it works through memory). The
+device is the launch's `target` attribute (a triple, or `native`) or the `DIL_GPU` variable, else the first
+present device; an explicit target no device is gives an error that lists the ones there are. The only device
+today is the CPU (the host's target), so a `gpu = "nvidia"` arm never holds yet. Not built: the `--gpu` flag of
+the tool (`DIL_GPU` does it), a chip-aware probe of real devices.
+
 ## Devices
 
 Three ways to run a launch, tried in this order:
@@ -120,8 +130,8 @@ streams, a verifier for the `dim` attribute and for what a device body may hold.
 
 ## Build order
 
-1. the `target` attribute (a triple) and device selection with the CPU as the only device; `target.if` kept in launch
-   bodies and answered at launch (testable now: a `cpu` arm and an `else`).
+1. **built:** the `target` attribute (a triple) and device selection with the CPU as the only device; `target.if` kept in launch
+   bodies and answered at launch.
 2. `gpu.shared`, so barriers have something to protect.
 3. WebGPU: outline, WGSL emitter, `wgpu` device, buffer copies. Runs on this machine.
 4. Native text: outline, `llvm` lowering, PTX / AMDGCN text with golden tests. Needs no hardware.

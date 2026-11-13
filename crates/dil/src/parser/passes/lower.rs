@@ -245,6 +245,9 @@ impl Pass for VerifyLoweredPass {
                     || name.starts_with("asm.")
                     // the parallel loops the VM interprets
                     || PARALLEL.contains(&name)
+                    // the arms of a kernel are chosen when it is launched
+                    || (name.starts_with("target.")
+                        && super::target_eval::inside_launch(module, op))
                 {
                     continue;
                 }

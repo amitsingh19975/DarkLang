@@ -60,7 +60,7 @@ mod specialize;
 mod split_slots;
 mod sroa;
 mod symbol_dce;
-mod target_eval;
+pub(crate) mod target_eval;
 pub mod to_mlir;
 pub mod trace;
 mod unions;

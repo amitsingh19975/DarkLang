@@ -26,6 +26,10 @@ pub fn target_eval() -> PatternPass {
 pub(super) fn add_patterns(patterns: &mut PatternSet) {
     // the arm the target takes replaces the `target.if`; the others go with it
     patterns.on("target.if").named("target-if").run(|rw, op| {
+        // inside a kernel the arm is chosen when it is launched, against the device it runs on (`vm::gpu`)
+        if inside_launch(rw.module(), op) {
+            return no_match();
+        }
         let arm = answer_if(rw.module(), rw.ctx(), op, &rw.module().target).ok()?;
         let scratch = rw.scratch();
         let regions = ArenaVec::from_slice_in(&rw.module().op(op).regions, scratch);
@@ -63,4 +67,23 @@ pub(super) fn add_patterns(patterns: &mut PatternSet) {
             }
             rw.erase(op)
         });
+}
+
+/// Whether `op` is somewhere inside the body of a `gpu.launch`.
+pub fn inside_launch(module: &crate::parser::ir::module::Module, op: crate::parser::ir::ids::OpId) -> bool {
+    let mut at = op;
+    loop {
+        let block = module.op(at).parent;
+        if !block.is_valid() {
+            return false;
+        }
+        let owner = module.region(module.block(block).parent).parent;
+        if !owner.is_valid() {
+            return false;
+        }
+        if module.get_string(module.op(owner).name) == "gpu.launch" {
+            return true;
+        }
+        at = owner;
+    }
 }

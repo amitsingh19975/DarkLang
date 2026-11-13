@@ -72,6 +72,16 @@ impl VmFrame<'_> {
         Ok(code)
     }
 
+    /// Runs region `index` of `op` once, on a register file that starts as a copy of this one: what it reads from outside is there, and what it defines
+    /// is its own (a `target.if` arm in a kernel: see `gpu`).
+    pub fn run_region(&self, op: OpId, index: usize) -> Result<(), String> {
+        let code = self.region_code(op, index)?;
+        let seed: Vec<Value> = self.regs.to_vec();
+        self.vm
+            .run_seeded(self.function, self.unit, self.func, code, &[], Some(&seed))
+            .map(|_| ())
+    }
+
     /// Runs region 0 of `op` for each index below `count`, with `args(k)` as the arguments of its first block, in parallel. A body that ends in a
     /// `scf.reduce` gives its values (a struct of them): with a `reduction` they are combined and returned, from its `init`.
     pub fn parallel(

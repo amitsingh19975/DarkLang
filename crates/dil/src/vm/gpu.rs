@@ -11,6 +11,8 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex};
 
+use dark_lang_features::target::TargetSpec;
+
 use rayon::prelude::*;
 
 use super::VmFrame;
@@ -23,6 +25,8 @@ pub struct ThreadCtx {
     pub block: [i64; 3],
     pub block_dim: [i64; 3],
     pub grid_dim: [i64; 3],
+    /// The device the kernel runs on: what a `target.if` in its body is answered against.
+    pub target: Arc<TargetSpec>,
     group: Option<Arc<Group>>,
 }
 
@@ -101,10 +105,46 @@ impl Group {
     }
 }
 
-/// Runs the kernel on a device, when there is one that can. `Ok(false)`: there is none, run it on the CPU. (No device is supported yet: a GPU needs the
-/// body compiled for it, from `gpu.launch` through the ISA the device speaks.)
-fn offload(_grid: [i64; 3], _block: [i64; 3]) -> Result<bool, String> {
-    Ok(false)
+/// The devices a kernel can run on, in the order they are tried. Only the CPU (the host's own target) is one today; a GPU is a target too
+/// (`nvptx64-nvidia-cuda:sm_90`), and will be found by asking the drivers.
+fn devices(host: &TargetSpec) -> Vec<TargetSpec> {
+    vec![host.clone()]
+}
+
+/// Whether the device `have` is the one the target `want` names: the same architecture, system and environment, and the same chip when `want` names one.
+fn names(want: &TargetSpec, have: &TargetSpec) -> bool {
+    want.triple.arch == have.triple.arch
+        && want.triple.os == have.triple.os
+        && want.triple.env == have.triple.env
+        && (want.cpu == TargetSpec::new(want.triple.clone()).cpu || want.cpu == have.cpu)
+}
+
+/// The target a launch names: its `target` attribute, else the `DIL_GPU` variable. `None`: choose among the devices there are.
+fn wanted(frame: &VmFrame<'_>, op: OpId) -> Result<Option<(String, TargetSpec)>, String> {
+    let text = frame
+        .attr_name(op, "target")
+        .or_else(|| std::env::var("DIL_GPU").ok().filter(|t| !t.is_empty()));
+    match text {
+        None => Ok(None),
+        Some(text) => {
+            let spec: TargetSpec = text
+                .parse()
+                .map_err(|e| format!("gpu.launch target \"{text}\": {e}"))?;
+            Ok(Some((text, spec)))
+        }
+    }
+}
+
+/// The device a launch runs on: the one its target names (an error when there is none: an explicit target does not fall back), else the first there is.
+fn choose(frame: &VmFrame<'_>, op: OpId) -> Result<TargetSpec, String> {
+    let present = devices(&frame.module.target);
+    match wanted(frame, op)? {
+        Some((text, spec)) => present.iter().find(|d| names(&spec, d)).cloned().ok_or_else(|| {
+            let have: Vec<String> = present.iter().map(|d| d.triple.to_string()).collect();
+            format!("no device is the target \"{text}\" (present: {})", have.join(", "))
+        }),
+        None => present.into_iter().next().ok_or_else(|| "no device to run the kernel on".to_owned()),
+    }
 }
 
 fn has_barrier(module: &Module, region: RegionId) -> bool {
@@ -130,9 +170,7 @@ impl VmFrame<'_> {
         }
         let grid = [size(&operands[0])?, size(&operands[1])?, size(&operands[2])?];
         let block = [size(&operands[3])?, size(&operands[4])?, size(&operands[5])?];
-        if offload(grid, block)? {
-            return Ok(());
-        }
+        let device = Arc::new(choose(self, op)?);
         let body = self.region_code(op, 0)?;
         let region = *self.module.op(op).regions.first().ok_or("a gpu.launch with no body")?;
         let together = has_barrier(self.module, region);
@@ -156,6 +194,7 @@ impl VmFrame<'_> {
                 block: block_id,
                 block_dim: block,
                 grid_dim: grid,
+                target: device.clone(),
                 group,
             };
             if !together || threads == 1 {
@@ -270,5 +309,48 @@ func.func @rotate() -> i64 {
     fn the_launch_round_trips_through_the_printer() {
         let vm = Vm::new();
         vm.add_source(SQUARES).unwrap();
+    }
+
+    /// A kernel whose body picks what to store by the device: the first arm that holds, as everywhere.
+    fn chooser(attributes: &str) -> String {
+        format!("
+func.func @pick() -> i64 {{
+  %eight = arith.constant 8 : index
+  %cell = ptr.alloca %eight
+  %one = arith.constant 1 : index
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) {{
+    target.if {{gpu = \"nvidia\"}} {{
+      %v = arith.constant 1 : i64
+      ptr.store %v, %cell : i64
+    }} else if {{pointer_width = \"64\"}} {{
+      %v = arith.constant 2 : i64
+      ptr.store %v, %cell : i64
+    }} else {{
+      %v = arith.constant 3 : i64
+      ptr.store %v, %cell : i64
+    }}
+  }} {attributes}
+  %r = ptr.load %cell : i64
+  func.return %r : i64
+}}")
+    }
+
+    #[test]
+    fn the_arm_of_a_target_if_in_a_kernel_is_chosen_at_launch() {
+        // the CPU is no nvidia GPU, so the first arm does not hold; the second does
+        assert_eq!(call(&chooser(""), "pick", &[]), Ok(Value::Int(2)));
+    }
+
+    #[test]
+    fn a_launch_can_name_its_target() {
+        // (`native` is the host, the CPU the kernel runs on)
+        let named = chooser("attributes {target = \"native\"}");
+        assert_eq!(call(&named, "pick", &[]), Ok(Value::Int(2)));
+    }
+
+    #[test]
+    fn a_target_no_device_is_does_not_fall_back() {
+        let error = call(&chooser("attributes {target = \"nvptx64-nvidia-cuda:sm_90\"}"), "pick", &[]).unwrap_err();
+        assert!(error.contains("no device is the target"), "{error}");
     }
 }
