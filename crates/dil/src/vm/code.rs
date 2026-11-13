@@ -114,6 +114,25 @@ pub enum Pred {
     Uge,
 }
 
+impl Pred {
+    /// The comparison of two integers, given as unsigned patterns (`u`) and as signed values (`s`), whatever width they have.
+    #[inline(always)]
+    pub fn test<U: Ord, S: Ord>(self, ux: U, uy: U, sx: S, sy: S) -> bool {
+        match self {
+            Pred::Eq => ux == uy,
+            Pred::Ne => ux != uy,
+            Pred::Slt => sx < sy,
+            Pred::Sle => sx <= sy,
+            Pred::Sgt => sx > sy,
+            Pred::Sge => sx >= sy,
+            Pred::Ult => ux < uy,
+            Pred::Ule => ux <= uy,
+            Pred::Ugt => ux > uy,
+            Pred::Uge => ux >= uy,
+        }
+    }
+}
+
 /// How a scalar sits in memory.
 #[derive(Clone, Copy)]
 pub enum Mem {
@@ -324,18 +343,7 @@ impl Fast {
                 };
                 let (ux, uy) = (*x as u64 & mask(*bits), *y as u64 & mask(*bits));
                 let (sx, sy) = (sext(*x, *bits), sext(*y, *bits));
-                let r = match pred {
-                    Pred::Eq => ux == uy,
-                    Pred::Ne => ux != uy,
-                    Pred::Slt => sx < sy,
-                    Pred::Sle => sx <= sy,
-                    Pred::Sgt => sx > sy,
-                    Pred::Sge => sx >= sy,
-                    Pred::Ult => ux < uy,
-                    Pred::Ule => ux <= uy,
-                    Pred::Ugt => ux > uy,
-                    Pred::Uge => ux >= uy,
-                };
+                let r = pred.test(ux, uy, sx, sy);
                 put_int(&mut regs[*dst], r as i64);
                 Some(Step::Next)
             }
@@ -981,27 +989,7 @@ impl FuncCode {
                 let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
                     return None;
                 };
-                const NAMES: [(&str, Pred); 10] = [
-                    ("eq", Pred::Eq),
-                    ("ne", Pred::Ne),
-                    ("slt", Pred::Slt),
-                    ("sle", Pred::Sle),
-                    ("sgt", Pred::Sgt),
-                    ("sge", Pred::Sge),
-                    ("ult", Pred::Ult),
-                    ("ule", Pred::Ule),
-                    ("ugt", Pred::Ugt),
-                    ("uge", Pred::Uge),
-                ];
-                let pred = match attr_of(ctx, module, op, "predicate")? {
-                    AttrValue::Id(id, _) => {
-                        NAMES.iter().find(|(n, _)| *n == module.get_ident(*id))?.1
-                    }
-                    AttrValue::Str(id, _) => {
-                        NAMES.iter().find(|(n, _)| *n == module.get_string(*id))?.1
-                    }
-                    other => NAMES.get(int_of(module, ctx, other)? as usize)?.1,
-                };
+                let pred = cmpi_predicate(ctx, module, op)?;
                 Some(Fast::Cmp {
                     pred,
                     a: slot(a.value)?,
@@ -1248,6 +1236,27 @@ impl FuncCode {
     pub fn value_base(&self) -> u32 {
         self.value_base
     }
+}
+
+/// The predicate of an `arith.cmpi` (named, or the number of its place in the list).
+pub(super) fn cmpi_predicate(ctx: &Context, module: &Module, op: OpId) -> Option<Pred> {
+    const NAMES: [(&str, Pred); 10] = [
+        ("eq", Pred::Eq),
+        ("ne", Pred::Ne),
+        ("slt", Pred::Slt),
+        ("sle", Pred::Sle),
+        ("sgt", Pred::Sgt),
+        ("sge", Pred::Sge),
+        ("ult", Pred::Ult),
+        ("ule", Pred::Ule),
+        ("ugt", Pred::Ugt),
+        ("uge", Pred::Uge),
+    ];
+    Some(match attr_of(ctx, module, op, "predicate")? {
+        AttrValue::Id(id, _) => NAMES.iter().find(|(n, _)| *n == module.get_ident(*id))?.1,
+        AttrValue::Str(id, _) => NAMES.iter().find(|(n, _)| *n == module.get_string(*id))?.1,
+        other => NAMES.get(int_of(module, ctx, other)? as usize)?.1,
+    })
 }
 
 pub(super) fn attr_of<'a>(ctx: &'a Context, module: &Module, op: OpId, key: &str) -> Option<&'a AttrValue> {

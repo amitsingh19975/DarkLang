@@ -4658,6 +4658,20 @@ mod tests {
             &ints(&[0, 1, 3, 20]),
             true,
         );
+        // structs and arrays of numbers: made, taken apart, changed, stored to memory and read back, passed through a block and a call, and a memref
+        both_agree(
+            "func.func @bump(%p: struct<x: i64, y: i64>, %d: i64) -> struct<x: i64, y: i64> {\n %x = struct.extract %p, x : struct<x: i64, y: i64>\n %y = struct.extract %p, y : struct<x: i64, y: i64>\n %nx = arith.addi %x, %d : i64\n %q = struct.make %nx, %y : struct<x: i64, y: i64>\n %r = struct.insert %d into %q, y : struct<x: i64, y: i64>\n func.return %r : struct<x: i64, y: i64>\n}\n\
+             func.func @agg(%n: i64) -> i64 {\n %zi = arith.constant 0 : i64\n %oi = arith.constant 1 : i64\n %s0 = struct.make %zi, %oi : struct<x: i64, y: i64>\n cf.br ^head(%zi, %s0 : i64, struct<x: i64, y: i64>)\n^head(%i: i64, %s: struct<x: i64, y: i64>):\n %d = arith.cmpi sge, %i, %n : i64\n cf.cond_br %d, ^out(%s : struct<x: i64, y: i64>), ^body(%i, %s : i64, struct<x: i64, y: i64>)\n^body(%j: i64, %t: struct<x: i64, y: i64>):\n %u = func.call @bump(%t, %j) : (struct<x: i64, y: i64>, i64) -> struct<x: i64, y: i64>\n %k = arith.addi %j, %oi : i64\n cf.br ^head(%k, %u : i64, struct<x: i64, y: i64>)\n^out(%o: struct<x: i64, y: i64>):\n %a = struct.extract %o, x : struct<x: i64, y: i64>\n %b = struct.extract %o, y : struct<x: i64, y: i64>\n %r = arith.addi %a, %b : i64\n func.return %r : i64\n}",
+            "agg",
+            &ints(&[0, 1, 5, 40]),
+            true,
+        );
+        both_agree(
+            "func.func @mem(%n: i64) -> i64 {\n %m = memref.alloc() : memref<8xi64>\n %z = arith.constant 0 : index\n %one = arith.constant 1 : index\n %eight = arith.constant 8 : index\n %nn = arith.index_cast %n : i64 to index\n %zi = arith.constant 0 : i64\n cf.br ^head(%z, %zi : index, i64)\n^head(%i: index, %a: i64):\n %d = arith.cmpi sge, %i, %nn : index\n cf.cond_br %d, ^out(%a : i64), ^body(%i, %a : index, i64)\n^body(%j: index, %b: i64):\n %k = arith.remui %j, %eight : index\n %v = arith.index_cast %j : index to i64\n memref.store %v, %m[%k] : memref<8xi64>\n %w = memref.load %m[%k] : memref<8xi64>\n %c = arith.addi %b, %w : i64\n %nj = arith.addi %j, %one : index\n cf.br ^head(%nj, %c : index, i64)\n^out(%o: i64):\n memref.dealloc %m : memref<8xi64>\n func.return %o : i64\n}",
+            "mem",
+            &ints(&[0, 3, 20]),
+            true,
+        );
         // recursion, and a call of another function
         let fib = "func.func @fib(%n: i64) -> i64 {\n %two = arith.constant 2 : i64\n %small = arith.cmpi slt, %n, %two : i64\n cf.cond_br %small, ^base, ^rec\n^base:\n func.return %n : i64\n^rec:\n %one = arith.constant 1 : i64\n %a = arith.subi %n, %one : i64\n %b = arith.subi %n, %two : i64\n %x = func.call @fib(%a) : (i64) -> i64\n %y = func.call @fib(%b) : (i64) -> i64\n %r = arith.addi %x, %y : i64\n func.return %r : i64\n}\n\
             func.func @twice(%n: i64) -> i64 {\n %a = func.call @fib(%n) : (i64) -> i64\n %b = func.call @fib(%n) : (i64) -> i64\n %r = arith.addi %a, %b : i64\n func.return %r : i64\n}";
@@ -4687,6 +4701,116 @@ mod tests {
             &[vec![Value::Int(0)], vec![Value::Int(10)], vec![Value::Int(1000)]],
             true,
         );
+    }
+
+    /// Random programs of integer and float ops, run on both interpreters: the answers (and the errors) must be the same.
+    #[test]
+    fn random_programs_agree_on_both_interpreters() {
+        // (a small deterministic generator: the same programs on every run)
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let widths = [8u32, 16, 32, 64];
+        let (mut built, mut on_engine) = (0, 0);
+        for case in 0..150 {
+            let bits = widths[next(4) as usize];
+            let ty = format!("i{bits}");
+            let mut body = String::new();
+            // %v0, %v1 are the parameters; every new value is made from earlier ones
+            let mut values: Vec<String> = vec!["a".into(), "b".into()];
+            let mut fresh = 0;
+            // a new value is made from earlier ones; only values of the program's type join the pool the next ones are picked from
+            let mut push = |body: &mut String, text: String, values: &mut Vec<String>, pool: bool| -> String {
+                let name = format!("v{fresh}");
+                fresh += 1;
+                body.push_str(&format!(" %{name} = {text}\n"));
+                if pool {
+                    values.push(name.clone());
+                }
+                name
+            };
+            for _ in 0..(4 + next(10)) {
+                let pick = |next: &mut dyn FnMut(u64) -> u64, values: &Vec<String>| format!("%{}", values[next(values.len() as u64) as usize]);
+                let (x, y) = (pick(&mut next, &values), pick(&mut next, &values));
+                match next(11) {
+                    0 => {
+                        push(&mut body, format!("arith.addi {x}, {y} : {ty}"), &mut values, true);
+                    }
+                    1 => {
+                        push(&mut body, format!("arith.subi {x}, {y} : {ty}"), &mut values, true);
+                    }
+                    2 => {
+                        push(&mut body, format!("arith.muli {x}, {y} : {ty}"), &mut values, true);
+                    }
+                    3 => {
+                        push(&mut body, format!("arith.andi {x}, {y} : {ty}"), &mut values, true);
+                    }
+                    4 => {
+                        push(&mut body, format!("arith.xori {x}, {y} : {ty}"), &mut values, true);
+                    }
+                    5 => {
+                        let c = 1 + next(bits as u64 - 1);
+                        let k = push(&mut body, format!("arith.constant {c} : {ty}"), &mut values, false);
+                        let op = ["shli", "shrui", "shrsi"][next(3) as usize];
+                        push(&mut body, format!("arith.{op} {x}, %{k} : {ty}"), &mut values, true);
+                    }
+                    6 => {
+                        let c = 2 + next(97);
+                        let k = push(&mut body, format!("arith.constant {c} : {ty}"), &mut values, false);
+                        let op = ["divsi", "divui", "remsi", "remui"][next(4) as usize];
+                        push(&mut body, format!("arith.{op} {x}, %{k} : {ty}"), &mut values, true);
+                    }
+                    7 => {
+                        let p = ["eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"][next(10) as usize];
+                        let c = push(&mut body, format!("arith.cmpi {p}, {x}, {y} : {ty}"), &mut values, false);
+                        push(&mut body, format!("arith.select %{c}, {x}, {y} : {ty}"), &mut values, true);
+                    }
+                    8 => {
+                        let wide = ["i128", "i100", "i70"][next(3) as usize];
+                        let w = push(&mut body, format!("arith.extsi {x} : {ty} to {wide}"), &mut values, false);
+                        let m = push(&mut body, format!("arith.muli %{w}, %{w} : {wide}"), &mut values, false);
+                        push(&mut body, format!("arith.trunci %{m} : {wide} to {ty}"), &mut values, true);
+                    }
+                    9 => {
+                        let f = push(&mut body, format!("arith.sitofp {x} : {ty} to f32"), &mut values, false);
+                        let g = push(&mut body, format!("arith.mulf %{f}, %{f} : f32"), &mut values, false);
+                        let c = push(&mut body, format!("arith.cmpf olt, %{g}, %{f} : f32"), &mut values, false);
+                        push(&mut body, format!("arith.select %{c}, {x}, {y} : {ty}"), &mut values, true);
+                    }
+                    _ => {
+                        let narrow = if bits > 8 { "i8" } else { "i1" };
+                        let t = push(&mut body, format!("arith.trunci {x} : {ty} to {narrow}"), &mut values, false);
+                        push(&mut body, format!("arith.extui %{t} : {narrow} to {ty}"), &mut values, true);
+                    }
+                }
+            }
+            // (the values before the last one are used: the result is made from all of them by xor)
+            let mut acc = values[2].clone();
+            for v in values.iter().skip(3) {
+                fresh += 1;
+                body.push_str(&format!(" %x{fresh} = arith.xori %{acc}, %{v} : {ty}\n"));
+                acc = format!("x{fresh}");
+            }
+            let source = format!("func.func @f(%a: {ty}, %b: {ty}) -> {ty} {{\n{body} func.return %{acc} : {ty}\n}}");
+            let (on, off) = (Vm::new(), Vm::new());
+            on.set_bytecode(true);
+            off.set_bytecode(false);
+            on.add_source(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
+            off.add_source(&source).unwrap();
+            built += 1;
+            on_engine += usize::from(on.runs_on_bytecode("f"));
+            for k in 0..6 {
+                let (a, b) = (next(1 << bits.min(62)) as i64, next(1 << bits.min(62)) as i64);
+                let args = [Value::Int(a ^ k), Value::Int(b)];
+                assert_eq!(on.call("f", &args), off.call("f", &args), "case {case} ({a}, {b}):\n{source}");
+            }
+        }
+        // (the programs are real ones, and the engine runs them)
+        assert_eq!(built, on_engine, "every program is on the engine");
     }
 
     #[test]
