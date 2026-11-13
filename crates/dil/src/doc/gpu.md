@@ -4,7 +4,7 @@
 kernel is launched, not when the module is compiled. This document is the design; the first part is built.
 
 ```text
-gpu.launch [device("nvidia")] blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) {
+gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) {
   %i = gpu.global_id {dim = "x"}
   target.if {gpu = "nvidia"} {
     asm.block ptx ins(f32 $a = %x) outs(f32 $r) { … }
@@ -46,9 +46,8 @@ target, the host, and a `gpu = "nvidia"` arm could never hold there). It stays u
 candidate device in the order above:
 
 1. the device is present;
-2. the `target.if` chains of the body are answered against the **device**: `gpu`, `cpu` (`sm_90`, `gfx942`),
-   `compute_capability`, `gpu_feature` name the device; `arch` is `nvptx64`, `amdgcn`, `wgsl` or the host's for
-   the CPU. In a chain the first arm that holds is taken, as everywhere else; the others are erased;
+2. the `target.if` chains of the body are answered against the **device's target** (its triple and chip): `arch` is `nvptx64`, `amdgcn`, `spirv64`,
+   `air64` or the host's for the CPU; `gpu`, `cpu` (`sm_90`, `gfx942`), `compute_capability`, `gpu_feature` read the chip. In a chain the first arm that holds is taken, as everywhere else; the others are erased;
 3. what is left compiles for the device (every op has a form there, see below).
 
 The first candidate for which all three hold runs the kernel. The result is cached by (kernel, device), so a
@@ -63,12 +62,22 @@ Consequences that fall out of the rules rather than being special cases:
 * a kernel the WebGPU emitter cannot express (`i64`, `f64`, a raw pointer, a call) is skipped by WebGPU and
   falls to the CPU.
 
-### Choosing explicitly
+### Choosing explicitly: a target triple
 
-`gpu.launch device("nvidia" | "amd" | "webgpu" | "cpu")` (an attribute `device`) names the device. There is no
-fallback: if it is not present, no arm holds on it, or the kernel does not compile for it, the launch fails.
-The same name can be forced for every launch of a run (the `DIL_GPU` environment variable, and `--gpu` on the
-tool), which the attribute overrides. `device("cpu")` is how a test runs the reference.
+A device is a target, named by a triple like any other (`nvptx64-nvidia-cuda:sm_90`, `amdgcn-amd-amdhsa:gfx942`,
+`spirv64-unknown-vulkan1.3`, `air64-apple-macosx`; the part after `:` is the chip, as in `dark-lang-features`).
+There is no separate device vocabulary: the same triple answers the `target.if` queries and says where to run.
+
+* **Present devices are targets.** Probing a driver gives each device's triple and chip (`sm_90` from the
+  compute capability, `gfx942` from the agent, the adapter's backend and vendor for WebGPU).
+* **The route comes from the triple's architecture:** `nvptx*` and `amdgcn` are native (PTX, GCN code object);
+  `spirv*` and `air*` are WebGPU (the Vulkan and Metal backends of `wgpu`); the host's own triple is the CPU.
+* **Explicit:** a `target` attribute on the launch, `gpu.launch … attributes {target = "nvptx64-nvidia-cuda:sm_90"}`,
+  names the target. Only a present device that matches runs it (a triple without a chip matches any chip), and
+  there is no fallback: if none is present, no arm holds on it, or the kernel does not compile for it, the launch
+  fails. For a whole run the same triple comes from `--gpu <triple>` on the tool or `DIL_GPU`; the attribute
+  overrides them. The host triple (`--gpu aarch64-apple-macosx`) is how a test runs the CPU reference.
+* **Automatic** (no triple anywhere): the candidates in the order above.
 
 In automatic mode a matching arm that does not compile is not final: the next device is tried. (An error would
 hide a working portable path behind a device that cannot take the arm.) Explicit mode never moves on.
@@ -111,7 +120,7 @@ streams, a verifier for the `dim` attribute and for what a device body may hold.
 
 ## Build order
 
-1. `device(...)` attribute and device selection with the CPU as the only device; `target.if` kept in launch
+1. the `target` attribute (a triple) and device selection with the CPU as the only device; `target.if` kept in launch
    bodies and answered at launch (testable now: a `cpu` arm and an `else`).
 2. `gpu.shared`, so barriers have something to protect.
 3. WebGPU: outline, WGSL emitter, `wgpu` device, buffer copies. Runs on this machine.
