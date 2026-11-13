@@ -892,7 +892,11 @@ impl Tiering {
             }
             let name = probe.module.get_ident(data.sym_name).to_owned();
             let id = runtime.declare_function(&name)?;
-            if ir_attr(&probe.ctx, &probe.module, op, "force-jit").is_some() {
+            // (a function with inline assembly can only run natively: it is compiled at start, the VM would refuse it)
+            let has_asm = dark_lang_dil::parser::ir::walk::ops_under(&probe.module, op)
+                .into_iter()
+                .any(|o| probe.module.get_string(probe.module.op(o).name) == "asm.block");
+            if has_asm || ir_attr(&probe.ctx, &probe.module, op, "force-jit").is_some() {
                 forced.push(id);
             }
             functions.push((name, id));

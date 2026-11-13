@@ -239,6 +239,8 @@ impl Pass for VerifyLoweredPass {
                     || name.starts_with("struct.")
                     || name.starts_with("array.")
                     || name.starts_with("layout.")
+                    // inline assembly stays: the VM cannot run it (a call says so), and the JIT turns it into `llvm.inline_asm`
+                    || name.starts_with("asm.")
                     // the parallel loops the VM interprets
                     || PARALLEL.contains(&name)
                 {

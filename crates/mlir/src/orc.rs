@@ -502,6 +502,9 @@ impl OrcJit {
     pub fn add_module(&self, module: &Module, level: u8) -> Result<(), String> {
         unsafe {
             let (context, ir) = translate(module)?;
+            // (what LLVM reports as an error while it compiles this module, inline assembly its assembler refuses, is kept and returned by `lookup`:
+            // its default is to print it and end the process)
+            llvm_sys::core::LLVMContextSetDiagnosticHandler(context, Some(on_diagnostic), std::ptr::null_mut());
             keep_frame_pointers(context, ir);
             LLVMSetTarget(ir, self.triple.as_ptr());
             LLVMSetDataLayout(ir, self.layout.as_ptr());
@@ -722,7 +725,15 @@ impl OrcJit {
     pub fn lookup(&self, name: &str) -> Result<usize, String> {
         let name = CString::new(name).map_err(|_| "a name with a NUL".to_owned())?;
         let mut address = 0u64;
+        // (a function is compiled when it is first looked up: what LLVM objected to in it is reported by now)
         let error = unsafe { LLVMOrcLLJITLookup(self.jit, &mut address, name.as_ptr()) };
+        let objections = take_diagnostics();
+        if !objections.is_empty() {
+            if !error.is_null() {
+                let _ = message(error);
+            }
+            return Err(format!("LLVM refused the code:\n{}", objections.join("\n")));
+        }
         if error.is_null() {
             Ok(address as usize)
         } else {
@@ -771,5 +782,27 @@ impl dark_lang_dil::vm::library::ObjectLoader for ArchiveLoader {
 
     fn define(&self, name: &str, address: usize) -> Result<(), String> {
         self.jit.define(name, address)
+    }
+}
+
+/// The errors LLVM reported while compiling, since the last [`take_diagnostics`].
+static DIAGNOSTICS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn take_diagnostics() -> Vec<String> {
+    std::mem::take(&mut *DIAGNOSTICS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// LLVM's diagnostic handler: an error is kept for [`OrcJit::lookup`] to return (the default prints it and exits).
+extern "C" fn on_diagnostic(info: llvm_sys::prelude::LLVMDiagnosticInfoRef, _: *mut std::ffi::c_void) {
+    use llvm_sys::core::{LLVMDisposeMessage, LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity};
+    // SAFETY: LLVM passes a live diagnostic; the description is a message we free
+    unsafe {
+        if LLVMGetDiagInfoSeverity(info) != llvm_sys::LLVMDiagnosticSeverity::LLVMDSError {
+            return;
+        }
+        let text = LLVMGetDiagInfoDescription(info);
+        let owned = CStr::from_ptr(text).to_string_lossy().into_owned();
+        LLVMDisposeMessage(text);
+        DIAGNOSTICS.lock().unwrap_or_else(|e| e.into_inner()).push(owned);
     }
 }

@@ -65,6 +65,154 @@ mod aarch64 {
     }
 
     #[test]
+    fn labels_and_branches_inside_a_block_run() {
+        let orc = jitted(
+            "func.func @sumto(%n: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %n) outs(x1 : i64) {\n mov x1, #0\n loop:\n cbz x0, done\n add x1, x1, x0\n sub x0, x0, #1\n b loop\n done:\n }\n func.return %r : i64\n}",
+        );
+        let f: extern "C" fn(i64) -> i64 = function(&orc, "sumto");
+        assert_eq!((f(0), f(1), f(10), f(100)), (0, 1, 55, 5050));
+    }
+
+    #[test]
+    fn a_block_reads_and_writes_memory_through_a_pointer() {
+        let orc = jitted(
+            "func.func @swap_add(%p: ptr, %v: i64) -> i64 {\n %old = asm.block aarch64 ins(x0 = %p, x1 = %v) outs(x2 : i64) clobbers(memory) volatile {\n ldr x2, [x0]\n add x3, x2, x1\n str x3, [x0]\n }\n func.return %old : i64\n}",
+        );
+        let f: extern "C" fn(*mut i64, i64) -> i64 = function(&orc, "swap_add");
+        let mut cell = 40i64;
+        assert_eq!(f(&mut cell, 2), 40);
+        assert_eq!(cell, 42);
+    }
+
+    #[test]
+    fn flags_set_inside_a_block_are_used_inside_it_and_the_callers_survive() {
+        let orc = jitted(
+            "func.func @less(%a: i64, %b: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x2 : i64) {\n cmp x0, x1\n cset x2, lt\n }\n %s = arith.addi %r, %r : i64\n func.return %s : i64\n}",
+        );
+        let f: extern "C" fn(i64, i64) -> i64 = function(&orc, "less");
+        assert_eq!((f(1, 2), f(2, 1), f(3, 3), f(-5, 4)), (2, 0, 0, 2));
+    }
+
+    #[test]
+    fn floating_point_registers_go_in_and_out() {
+        let orc = jitted(
+            "func.func @fadd(%a: f64, %b: f64) -> f64 {\n %r = asm.block aarch64 ins(d0 = %a, d1 = %b) outs(d0 : f64) {\n fadd d0, d0, d1\n }\n func.return %r : f64\n}",
+        );
+        let f: extern "C" fn(f64, f64) -> f64 = function(&orc, "fadd");
+        assert_eq!(f(1.5, 2.25), 3.75);
+    }
+
+    #[test]
+    fn a_block_in_a_loop_runs_each_trip_with_the_surrounding_code_intact() {
+        let orc = jitted(
+            "func.func @loop(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n \
+             %r = scf.for %i = %z to %n step %one : i64 iter_args(%a = %z) -> (i64) {\n \
+             %t = asm.block aarch64 ins(gp64 $x = %a, gp64 $y = %i) outs(gp64 $r : i64) {\n add $r, $x, $y\n add $r, $r, #1\n }\n \
+             scf.yield %t : i64\n }\n func.return %r : i64\n}",
+        );
+        let f: extern "C" fn(i64) -> i64 = function(&orc, "loop");
+        // sum of (i + 1) for i < n
+        assert_eq!((f(0), f(1), f(10), f(1000)), (0, 1, 55, 500500));
+    }
+
+    #[test]
+    fn a_block_the_assembler_refuses_is_an_error_not_the_end_of_the_process() {
+        // a conditional branch to a label nobody defines: the verifier does not know it, LLVM's assembler does
+        let compiled = frontend::compile(
+            "func.func @bad(%a: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %a) outs(x0 : i64) {\n cbz x0, nowhere\n add x0, x0, #1\n }\n func.return %r : i64\n}",
+        );
+        let compiled = compiled.expect("the verifier does not know the label, so it compiles");
+        let context = jit::context();
+        let mut module = crate::build::build(&context, &compiled).unwrap();
+        jit::lower(&context, &mut module).unwrap();
+        let orc = OrcJit::new().unwrap();
+        orc.add_module(&module, 2).unwrap();
+        let looked = orc.lookup("bad");
+        assert!(looked.is_err(), "the assembler's refusal comes back as an error");
+        // the JIT still works after it
+        let fine = jitted("func.func @ok(%a: i64) -> i64 {\n %r = arith.addi %a, %a : i64\n func.return %r : i64\n}");
+        let f: extern "C" fn(i64) -> i64 = function(&fine, "ok");
+        assert_eq!(f(21), 42);
+    }
+
+    #[test]
+    fn a_block_for_another_architecture_is_refused_not_run() {
+        let compiled = frontend::compile(
+            "func.func @wrong(%a: i64) -> i64 {\n %r = asm.block x86_64 ins(rax = %a) outs(rax : i64) {\n add rax, 1\n }\n func.return %r : i64\n}",
+        );
+        assert!(compiled.is_err(), "x86_64 asm on an aarch64 host must not compile");
+    }
+
+    #[test]
+    fn an_asm_function_with_labels_is_inlined_twice_into_a_caller_and_still_runs() {
+        use crate::tier::{Policy, Tiering};
+        use dark_lang_common::runtime::Runtime;
+        use dark_lang_dil::vm::{Value, Vm};
+        // `triple` loops in assembly (a label of its own each time it is inlined); `twice` calls it twice, in a loop
+        let source = "func.func @triple(%n: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %n) outs(x1 : i64) {\n mov x1, #0\n top:\n cbz x0, end\n add x1, x1, #3\n sub x0, x0, #1\n b top\n end:\n }\n func.return %r : i64\n}\n\
+            func.func @twice(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %k = arith.constant 4 : i64\n \
+            %r = scf.for %i = %z to %n step %one : i64 iter_args(%a = %z) -> (i64) {\n %x = func.call @triple(%k) : (i64) -> i64\n %y = func.call @triple(%i) : (i64) -> i64\n %s = arith.addi %x, %y : i64\n %t = arith.addi %a, %s : i64\n scf.yield %t : i64\n }\n func.return %r : i64\n}";
+        let runtime = Arc::new(Runtime::new());
+        let vm = Vm::with_runtime(runtime.clone());
+        vm.add_source(source).unwrap();
+        let tiering = Arc::new(
+            Tiering::start(
+                runtime,
+                source,
+                Policy {
+                    threshold: 10,
+                    level: 2,
+                    check: false,
+                },
+            )
+            .unwrap(),
+        );
+        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+        let calls = tiering.clone();
+        vm.set_call_hook(move |id| calls.called(id));
+        // `triple` is native (it has assembly); `twice` is requested after it, so it gets a private copy of `triple` to inline
+        tiering.request(tiering.id("twice").unwrap());
+        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+        let twice = vm.function_id("twice").unwrap();
+        assert!(crate::tier::is_native(vm.runtime(), twice), "{:?}", tiering.outcome(twice));
+        // sum over i < n of (12 + 3 i)
+        let expected = |n: i64| (0..n).map(|i| 12 + 3 * i).sum::<i64>();
+        for n in [0, 1, 7, 100] {
+            assert_eq!(vm.call("twice", &[Value::Int(n)]), Ok(Value::Int(expected(n))), "n = {n}");
+        }
+    }
+
+    #[test]
+    fn an_asm_function_is_compiled_at_start_and_the_vm_calls_it_natively() {
+        use crate::tier::{Policy, Tiering};
+        use dark_lang_common::runtime::Runtime;
+        use dark_lang_dil::vm::{Value, Vm};
+        let source = "func.func @plus(%a: i64, %b: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n add x0, x0, x1\n }\n func.return %r : i64\n}";
+        let runtime = Arc::new(Runtime::new());
+        let vm = Vm::with_runtime(runtime.clone());
+        vm.add_source(source).unwrap();
+        let tiering = Arc::new(
+            Tiering::start(
+                runtime,
+                source,
+                Policy {
+                    threshold: 10,
+                    level: 1,
+                    check: false,
+                },
+            )
+            .unwrap(),
+        );
+        let calls = tiering.clone();
+        vm.set_call_hook(move |id| calls.called(id));
+        let id = vm.function_id("plus").unwrap();
+        // a function with inline assembly is compiled at start (the VM could not run it); once it is native the VM calls it like any other
+        assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+        assert!(crate::tier::is_native(vm.runtime(), id), "{:?}", tiering.outcome(id));
+        assert_eq!(vm.call("plus", &[Value::Int(30), Value::Int(12)]), Ok(Value::Int(42)));
+    }
+
+    #[test]
     fn an_inferred_clobber_keeps_the_callers_registers_safe() {
         // the block uses x9 as scratch without declaring it: the inferred clobber makes LLVM keep nothing live there
         let orc = jitted(

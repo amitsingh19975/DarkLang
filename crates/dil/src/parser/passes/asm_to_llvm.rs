@@ -24,8 +24,10 @@
 //!   access, the implicit definitions (flags, `rdx:rax`), `memory` for a store, a call or an instruction the table does not know,
 //!   and the link register for a call. An output register is not a clobber, and a write to a register that is only an input is
 //!   reported (E188), since LLVM assumes inputs survive.
-//! - **labels** a block defines get `${:uid}` appended, so the block can be inlined or unrolled into one function twice;
-//!   numeric labels (`1:`, `1b`) are local already.
+//! - **labels** a block defines are written `${:private}name${:uid}`: the target's private-label prefix (`L` on Mach-O, `.L` on ELF),
+//!   which makes them local to the assembly (a conditional branch needs that on aarch64, and an external label is a fatal assembler
+//!   error), and a unique number appended, so the block can be inlined or unrolled into one function twice; numeric labels (`1:`,
+//!   `1b`) are local already.
 //! - `volatile`, or neither `pure` nor `readonly`, is `has_side_effects`.
 //!
 //! A block with several outputs gets the struct `llvm.inline_asm` returns, taken apart by `llvm.extractvalue`. `spirv` and `wasm` have no LLVM inline assembly and are reported (E187).
@@ -438,7 +440,7 @@ impl Emitter<'_> {
 
     fn label(&self, name: &'static str) -> String {
         if self.labels.contains(&name) {
-            format!("{}${{:uid}}", escape(name))
+            format!("${{:private}}{}${{:uid}}", escape(name))
         } else {
             escape(name)
         }
@@ -938,7 +940,7 @@ mod tests {
         let e = converted("func.func @f(%a: i64) -> i64 {\n %r = asm.block aarch64 ins(x0 = %a) outs(x0 : i64) {\n loop:\n sub x0, x0, #1\n cbnz x0, loop\n }\n func.return %r : i64\n}").unwrap();
         let text = string(&e, "asm_string");
         assert!(
-            text.contains("loop${:uid}:") && text.contains("cbnz x0, loop${:uid}"),
+            text.contains("${:private}loop${:uid}:") && text.contains("cbnz x0, ${:private}loop${:uid}"),
             "{text}"
         );
     }
