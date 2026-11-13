@@ -156,12 +156,14 @@ pub struct Inline {
     /// Which module of functions made again the copy is for (0 for the first making): a private copy of the same function in another module needs a name of its
     /// own, as the JIT keeps one namespace.
     pub generation: u32,
+    /// The function is not copied: it was made again earlier as `f$full`, and the calls of it in this module go there (a declaration of it is all that is made).
+    pub external: bool,
 }
 
 impl Inline {
     /// The name of the copy: `f$inl` (private, for the module that inlines it), or `f$full` (a function of its own, made again at another level).
     pub fn copy_name(&self) -> String {
-        match (self.public, self.generation) {
+        match (self.public || self.external, self.generation) {
             (true, _) => format!("{}$full", self.name),
             (false, 0) => format!("{}$inl", self.name),
             (false, g) => format!("{}$inl{g}", self.name),
@@ -376,7 +378,17 @@ fn build_impl_inlining<'c>(
         };
         // (the copy for inlining of a function is made here, once, and the function itself is declared or defined as usual)
         let copy = inlines.iter().find(|n| n.name == own_name);
-        if !own_name.is_empty() && copy.is_some() && is_function(op) {
+        if let Some(external) = copy.filter(|c| c.external && is_function(op)) {
+            main.rename = Some(external.copy_name());
+            main.declare_only = true;
+            let placed = main.place(op, &body);
+            main.rename = None;
+            main.declare_only = false;
+            if let Err(e) = placed {
+                errors.push(e);
+            }
+            main.reset();
+        } else if !own_name.is_empty() && copy.is_some() && is_function(op) {
             if leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
                 // (a copy that is a function of its own keeps its calls of itself: they go to the copy, not to the function it replaces)
                 let private = !copy.is_some_and(|c| c.public);

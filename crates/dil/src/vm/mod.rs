@@ -963,7 +963,7 @@ impl Vm {
         Ok(())
     }
 
-    /// Whether functions of numbers run on the other interpreter (on by default; see [`bc`]).
+    /// Whether functions of numbers run on the other interpreter (on by default; see the `vm` page of the reference).
     pub fn set_bytecode(&self, on: bool) {
         self.inner.bytecode.store(on, std::sync::atomic::Ordering::Relaxed);
     }
@@ -4672,6 +4672,20 @@ mod tests {
             &ints(&[0, 3, 20]),
             true,
         );
+        // functions that call each other
+        both_agree(
+            "func.func @even(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %is = arith.cmpi eq, %n, %z : i64\n cf.cond_br %is, ^yes, ^no\n^yes:\n func.return %one : i64\n^no:\n %m = arith.subi %n, %one : i64\n %r = func.call @odd(%m) : (i64) -> i64\n func.return %r : i64\n}\nfunc.func @odd(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %is = arith.cmpi eq, %n, %z : i64\n cf.cond_br %is, ^no, ^rec\n^no:\n func.return %z : i64\n^rec:\n %one = arith.constant 1 : i64\n %m = arith.subi %n, %one : i64\n %r = func.call @even(%m) : (i64) -> i64\n func.return %r : i64\n}",
+            "even",
+            &ints(&[0, 1, 2, 7, 100]),
+            true,
+        );
+        // vectors are values of the dialect's: the engine runs the function around them
+        both_agree(
+            "func.func @lanes(%x: i32) -> i32 {\n %c = arith.constant dense<[10, 20, 30, 40]> : vector<4xi32>\n %s = vector.splat %x : vector<4xi32>\n %r = arith.muli %c, %s : vector<4xi32>\n %e = vector.extract %r[2] : i32 from vector<4xi32>\n func.return %e : i32\n}",
+            "lanes",
+            &ints(&[0, 3, 100]),
+            true,
+        );
         // recursion, and a call of another function
         let fib = "func.func @fib(%n: i64) -> i64 {\n %two = arith.constant 2 : i64\n %small = arith.cmpi slt, %n, %two : i64\n cf.cond_br %small, ^base, ^rec\n^base:\n func.return %n : i64\n^rec:\n %one = arith.constant 1 : i64\n %a = arith.subi %n, %one : i64\n %b = arith.subi %n, %two : i64\n %x = func.call @fib(%a) : (i64) -> i64\n %y = func.call @fib(%b) : (i64) -> i64\n %r = arith.addi %x, %y : i64\n func.return %r : i64\n}\n\
             func.func @twice(%n: i64) -> i64 {\n %a = func.call @fib(%n) : (i64) -> i64\n %b = func.call @fib(%n) : (i64) -> i64\n %r = arith.addi %a, %b : i64\n func.return %r : i64\n}";
@@ -4811,6 +4825,28 @@ mod tests {
         }
         // (the programs are real ones, and the engine runs them)
         assert_eq!(built, on_engine, "every program is on the engine");
+    }
+
+    #[test]
+    fn the_bytecode_interpreter_checks_memory_as_the_first_one_does() {
+        let source = "func.func @fill(%n: i64) -> i64 {\n %sixteen = arith.constant 16 : index\n %p = func.call @malloc(%sixteen) : (index) -> ptr\n %zi = arith.constant 0 : i64\n %oi = arith.constant 1 : i64\n cf.br ^head(%zi : i64)\n^head(%i: i64):\n %d = arith.cmpi sge, %i, %n : i64\n cf.cond_br %d, ^out, ^body(%i : i64)\n^body(%j: i64):\n %at = arith.index_cast %j : i64 to index\n %q = ptr.offset %p, %at : i64\n ptr.store %j, %q : i64\n %k = arith.addi %j, %oi : i64\n cf.br ^head(%k : i64)\n^out:\n %r = ptr.load %p : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}";
+        let (on, off) = (Vm::new(), Vm::new());
+        on.set_bytecode(true);
+        off.set_bytecode(false);
+        for vm in [&on, &off] {
+            vm.set_leak_report(false);
+            vm.set_check_memory(true);
+            vm.add_source(source).unwrap();
+        }
+        assert!(on.runs_on_bytecode("fill"));
+        // (the blocks are at other addresses in the two VMs: the messages are compared without them)
+        let plain = |r: Result<Value, String>| r.map_err(|e| e.split("0x").map(|part| part.trim_start_matches(|c: char| c.is_ascii_hexdigit())).collect::<String>());
+        for n in [0, 1, 2, 3, 5] {
+            let (a, b) = (plain(on.call("fill", &[Value::Int(n)])), plain(off.call("fill", &[Value::Int(n)])));
+            assert_eq!(a, b, "n = {n}");
+            // (none written: an uninitialized read; one or two: fine; more: past the end of the block)
+            assert_eq!(a.is_err(), n == 0 || n > 2, "n = {n}: {a:?}");
+        }
     }
 
     #[test]

@@ -91,3 +91,18 @@ pub mod testing {
 pub mod differences {
     #![doc = include_str!("differences.md")]
 }
+
+/// The VM and its bytecode engine.
+pub mod vm {
+    #![doc = include_str!("vm.md")]
+}
+
+/// Tiering, loop continuation, bets, inlining, the two levels.
+pub mod jit {
+    #![doc = include_str!("jit.md")]
+}
+
+/// The perf tool and its numbers.
+pub mod performance {
+    #![doc = include_str!("performance.md")]
+}

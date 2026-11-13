@@ -14,6 +14,20 @@ fn set_word(r: *mut i64, i: usize, v: i64) {
 }
 
 
+/// How many bytes a word of type `mem` takes in memory.
+fn mem_bytes(mem: Mem) -> usize {
+    match mem {
+        Mem::Int(n) => n as usize,
+        Mem::F32 => 4,
+        Mem::F64 => 8,
+    }
+}
+
+/// The bytes a struct of numbers takes from its first word to the end of its last.
+fn extent(items: &[(u32, Mem)]) -> usize {
+    items.iter().map(|&(offset, mem)| offset as usize + mem_bytes(mem)).max().unwrap_or(0)
+}
+
 /// The word of type `mem` at `at`, as the engine holds it (the program's pointer, as in the first interpreter's `ptr.load`).
 #[inline(always)]
 fn load_word(at: usize, mem: Mem) -> i64 {
@@ -77,6 +91,9 @@ impl Vm {
         let max = self.inner.max_depth.load(std::sync::atomic::Ordering::Relaxed);
         let osr = self.inner.osr.read().expect("not poisoned").clone();
         let _current = heap::enter_native(&self.inner.heap);
+        // with memory checking on, the loads and stores of this run are checked against the heap, as the first interpreter checks them
+        let checking = self.inner.heap.checking();
+        let _checked = checking.then(|| heap::enter_check(self.inner.heap.tracker()));
         let mut regs: Vec<i64> = vec![0; top.slots.max(64)];
         let mut bregs: Vec<Value> = vec![Value::Int(0); top.nboxed];
         for (p, v) in top.params.iter().zip(args) {
@@ -277,12 +294,22 @@ impl Vm {
                 }
                 Op::LoadAgg { addr, d, items } => {
                     let at = rd!(*addr) as u64 as usize;
+                    if checking {
+                        if let Err(e) = heap::check_access(at, extent(items), false) {
+                            fail!(e);
+                        }
+                    }
                     for (k, &(offset, mem)) in items.iter().enumerate() {
                         wr!(*d as usize + k, load_word(at + offset as usize, mem));
                     }
                 }
                 Op::StoreAgg { v, addr, items } => {
                     let at = rd!(*addr) as u64 as usize;
+                    if checking {
+                        if let Err(e) = heap::check_access(at, extent(items), true) {
+                            fail!(e);
+                        }
+                    }
                     for (k, &(offset, mem)) in items.iter().enumerate() {
                         store_word(at + offset as usize, mem, rd!(*v as usize + k));
                     }
@@ -319,8 +346,24 @@ impl Vm {
                     wr!(*d, (if *single { v as f32 as f64 } else { v }).to_bits() as i64);
                 }
                 Op::Offset { d, base: b, count, step } => wr!(*d, rd!(*b).wrapping_add(rd!(*count).wrapping_mul(*step))),
-                Op::Load { d, addr, mem } => wr!(*d, load_word(rd!(*addr) as u64 as usize, *mem)),
-                Op::Store { v, addr, mem } => store_word(rd!(*addr) as u64 as usize, *mem, rd!(*v)),
+                Op::Load { d, addr, mem } => {
+                    let at = rd!(*addr) as u64 as usize;
+                    if checking {
+                        if let Err(e) = heap::check_access(at, mem_bytes(*mem), false) {
+                            fail!(e);
+                        }
+                    }
+                    wr!(*d, load_word(at, *mem));
+                }
+                Op::Store { v, addr, mem } => {
+                    let at = rd!(*addr) as u64 as usize;
+                    if checking {
+                        if let Err(e) = heap::check_access(at, mem_bytes(*mem), true) {
+                            fail!(e);
+                        }
+                    }
+                    store_word(at, *mem, rd!(*v));
+                }
                 Op::Jmp(e) => take!(e),
                 Op::JmpIf { c, then, otherwise } => {
                     let e: &Edge = if rd!(*c) != 0 { then } else { otherwise };
@@ -415,6 +458,12 @@ impl Vm {
                         frames.last_mut().expect("running").pc = pc;
                         let acts = site_activations(&frames);
                         heap::set_site(crate::vm::backtrace::Backtrace::capture_site(&acts));
+                    }
+                    // (what `memcpy` writes is initialized, as far as it goes)
+                    if checking && matches!(which, crate::vm::HeapFn::Memcpy) {
+                        if let [Value::Int(to), _, Value::Int(len)] = &values[..] {
+                            self.inner.heap.mark_init(*to as u64 as usize, *len as u64 as usize);
+                        }
                     }
                     let result = self.heap_direct(*which, &values);
                     if tracking {

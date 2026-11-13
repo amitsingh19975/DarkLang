@@ -685,15 +685,21 @@ mod tests {
         vm.add_source(WORK).unwrap();
         let engine = Arc::new(Engine::new());
         vm.set_debugger(Some(Arc::new(Hook(engine.clone()))));
-        let runners: Vec<_> = (0..2)
-            .map(|i| {
-                let vm = vm.clone();
+        // (the second thread starts once the first has stopped: it would otherwise be free to run all of `work` before the first one gets to stop, and there would
+        // be one thread to stop, not two)
+        let mut runners = Vec::new();
+        for i in 0..2 {
+            let vm = vm.clone();
+            runners.push(
                 std::thread::Builder::new()
                     .name(format!("w{i}"))
                     .spawn(move || vm.call("work", &[Value::Int(4)]))
-                    .unwrap()
-            })
-            .collect();
+                    .unwrap(),
+            );
+            if i == 0 {
+                all_stopped(&engine, 1);
+            }
+        }
         all_stopped(&engine, 2);
         test(&engine);
         engine.exec("delete");

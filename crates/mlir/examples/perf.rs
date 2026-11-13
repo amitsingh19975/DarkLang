@@ -4,6 +4,7 @@
 //! cargo run --release -p dark-lang-mlir --example perf                       # the table
 //! cargo run --release -p dark-lang-mlir --example perf -- --save base.tsv    # and keep it
 //! cargo run --release -p dark-lang-mlir --example perf -- --compare base.tsv # against a kept one
+//! cargo run --release -p dark-lang-mlir --example perf -- --check base.tsv   # and fail when a speed column is 40% slower
 //! cargo run --release -p dark-lang-mlir --example perf -- vm fib             # only the interpreter on one workload, for a profiler
 //! ```
 //!
@@ -527,7 +528,7 @@ fn main() {
     }
     let value_of = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let mut kept: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    if let Some(path) = value_of("--compare") {
+    if let Some(path) = value_of("--compare").or_else(|| value_of("--check")) {
         for line in std::fs::read_to_string(&path).expect("the kept numbers").lines() {
             let mut parts = line.split('\t');
             let name = parts.next().unwrap().to_owned();
@@ -539,6 +540,9 @@ fn main() {
         "", "load ms", "first ms", "vm ns/u", "compile ms", "jit ns/u", "tiered ns/u"
     );
     let mut table = String::new();
+    // `--check FILE [--max PERCENT]`: like `--compare`, and the exit status says whether a speed column went back by more than PERCENT (default 40)
+    let limit: f64 = value_of("--max").and_then(|m| m.parse().ok()).unwrap_or(40.0);
+    let mut slower: Vec<String> = Vec::new();
     for w in &all {
         let r = measure(w);
         let numbers = [ms(r.load), ms(r.first), r.vm_ns, ms(r.compile), r.jit_ns, r.tiered_ns];
@@ -546,6 +550,14 @@ fn main() {
             "{:<9} {:>9.2} {:>9.2} {:>10.2} {:>10.1} {:>9.3} {:>11.3}",
             w.name, numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5]
         );
+        if let (Some(old), true) = (kept.get(w.name), args.iter().any(|a| a == "--check")) {
+            // (the speed columns: the interpreter, the JIT's compile time, native code, the VM that tiers by itself)
+            for (i, label) in [(2, "vm"), (3, "compile"), (4, "jit"), (5, "tiered")] {
+                if numbers[i] > old[i] * (1.0 + limit / 100.0) {
+                    slower.push(format!("{} {label}: {:.2} against {:.2}", w.name, numbers[i], old[i]));
+                }
+            }
+        }
         if let Some(old) = kept.get(w.name) {
             let change: Vec<String> = numbers
                 .iter()
@@ -563,5 +575,9 @@ fn main() {
     if let Some(path) = value_of("--save") {
         std::fs::write(&path, table).expect("write the numbers");
         println!("saved to {path}");
+    }
+    if !slower.is_empty() {
+        eprintln!("slower by more than {limit}%:\n  {}", slower.join("\n  "));
+        std::process::exit(1);
     }
 }

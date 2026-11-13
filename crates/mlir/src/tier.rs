@@ -326,6 +326,8 @@ struct Native {
     osr_upgrades: std::collections::VecDeque<OsrJob>,
     /// How many modules have been made again (names the private copies of each).
     upgraded: u32,
+    /// The functions that have been made again (`f$full` exists).
+    full: std::collections::HashSet<String>,
 }
 
 struct Bet {
@@ -620,7 +622,17 @@ impl Native {
         if inlines.iter().any(|i| self.has_asm(&i.name)) {
             return true;
         }
-        inlines.extend(ready.iter().map(|(name, _)| build::Inline { name: name.clone(), speculation: None, public: true, generation: 0 }));
+        inlines.extend(ready.iter().map(|(name, _)| build::Inline { name: name.clone(), speculation: None, public: true, generation: 0, external: false }));
+        // (what the group calls that was made again before goes to the new code, not the quick one)
+        let mut called = std::collections::HashSet::new();
+        for name in &defining {
+            called.extend(reachable(&self.compiled, name, &std::collections::HashSet::new()));
+        }
+        for name in called {
+            if !defining.contains(&name) && self.full.contains(&name) && !inlines.iter().any(|i| i.name == name) {
+                inlines.push(build::Inline { name, speculation: None, public: false, generation: 0, external: true });
+            }
+        }
         let made = (|| {
             let mut module = build::build_with_inlines(
                 &self.context,
@@ -641,6 +653,7 @@ impl Native {
         })();
         // (copies that cannot be made leave the quick code where it is)
         if let Ok(addresses) = made {
+            self.full.extend(ready.iter().map(|(n, _)| n.clone()));
             for ((_, id), address) in ready.iter().zip(addresses) {
                 let seen = runtime.entry(*id);
                 runtime.patch_entry(*id, seen, address);
@@ -915,7 +928,7 @@ impl Native {
                 s.counters = 0;
                 s
             });
-            build::Inline { name, speculation, public: false, generation: 0 }
+            build::Inline { name, speculation, public: false, generation: 0, external: false }
         })
         .collect()
     }
@@ -1585,6 +1598,7 @@ fn build_native(
         upgrades_queued: 0,
         osr_upgrades: Default::default(),
         upgraded: 0,
+        full: Default::default(),
     })
 }
 

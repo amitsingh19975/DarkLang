@@ -239,9 +239,21 @@ struct Frame {
     hot: bool,
 }
 
+/// A function built while another is being built: its result waits for the outermost one, as it may rest on the assumption that a function on the way to it
+/// (one it calls, that calls it back) can be run here.
+struct Tentative {
+    code: Arc<code::FuncCode>,
+    built: Option<Arc<Bc>>,
+    /// It was built on that assumption.
+    assumed: bool,
+}
+
 thread_local! {
-    /// The functions being built, innermost last: a function that is asked for while it is being built is on a cycle.
+    /// The functions being built, innermost last.
     static BUILDING: std::cell::RefCell<Vec<FuncId>> = const { std::cell::RefCell::new(Vec::new()) };
+    static TENTATIVE: std::cell::RefCell<Vec<Tentative>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Whether what is being built called a function that is being built (and took it to be fine).
+    static ASSUMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 mod build;
@@ -300,21 +312,61 @@ impl Vm {
         if let Some(done) = fc.bc.get() {
             return done.clone();
         }
-        // asked for while it is being built: it is on a cycle of calls (which is not a function this engine runs)
+        // built a moment ago, in the same making: the result is waiting
+        if let Some(t) = TENTATIVE.with(|t| t.borrow().iter().find(|t| Arc::ptr_eq(&t.code, &fc)).map(|t| t.built.clone())) {
+            return t;
+        }
+        // asked for while it is being built: the caller takes it to be fine (see `callee_ok`)
         if BUILDING.with(|b| b.borrow().contains(id)) {
             return None;
         }
+        let outer = ASSUMED.with(|a| a.replace(false));
+        let waiting = TENTATIVE.with(|t| t.borrow().len());
         BUILDING.with(|b| b.borrow_mut().push(*id));
         let built = self.build_bc(unit, *op, *id, fc.clone());
-        BUILDING.with(|b| {
+        let outermost = BUILDING.with(|b| {
             b.borrow_mut().pop();
+            b.borrow().is_empty()
         });
-        fc.bc.get_or_init(|| built).clone()
+        let assumed = ASSUMED.with(|a| a.replace(outer));
+        if assumed {
+            ASSUMED.with(|a| a.set(true));
+        }
+        TENTATIVE.with(|t| {
+            let mut t = t.borrow_mut();
+            // a function that cannot be run here takes with it the ones built on the assumption that it could
+            if built.is_none() {
+                for entry in t.iter_mut().skip(waiting).filter(|e| e.assumed) {
+                    entry.built = None;
+                }
+            }
+            if outermost {
+                for entry in t.drain(..) {
+                    let _ = entry.code.bc.set(entry.built);
+                }
+            } else {
+                t.push(Tentative { code: fc.clone(), built: built.clone(), assumed });
+            }
+        });
+        if outermost { fc.bc.get_or_init(|| built).clone() } else { built }
+    }
+
+    /// Whether the function `callable` can be run here, for a function that calls it: one that is being built is taken to be fine (a cycle of calls: the
+    /// functions in it all are, or none is).
+    pub(super) fn callee_ok(&self, callable: &Arc<Callable>) -> bool {
+        if let Callable::Ir { id, .. } = &**callable {
+            if BUILDING.with(|b| b.borrow().contains(id)) {
+                ASSUMED.with(|a| a.set(true));
+                return true;
+            }
+        }
+        self.bc_for(callable).is_some()
     }
 
 
     pub(super) fn run_bc(&self, bc: &Arc<Bc>, args: &[Value]) -> Option<Result<Value, String>> {
-        if self.inner.debugging.load(std::sync::atomic::Ordering::Relaxed) || self.inner.heap.checking() {
+        // (a debugger steps each op of the first interpreter)
+        if self.inner.debugging.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
         if args.len() != bc.params.len() {

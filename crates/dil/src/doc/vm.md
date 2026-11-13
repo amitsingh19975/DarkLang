@@ -1,0 +1,40 @@
+# The VM
+
+The VM runs a module without compiling it to machine code: it is the fast start. `Vm::add_source` (text) and `Vm::add_built` (a module made with
+the builder (see its page)) run the checks (`VM_CHECKS`: structure, types, ownership, purity, target and generics), lower the module (`VM_LOWER`) and
+make each function callable by name. The calls of the allocator, the memory checks and the functions of the host need no declaration: the VM exports
+them to the checks (`Module::externs`), so `func.call @malloc` resolves in a module that does not declare it.
+
+```text
+let vm = Vm::new();
+vm.add_built(&built)?;
+vm.call("main", &[Value::Int(3)])?;
+```
+
+## Two interpreters
+
+* **The first** (`vm::run_core`) holds every value as a `Value` and asks the op's dialect to run each op that is not a plain scalar one. It runs
+  everything, under a debugger too, and gives every error a stack.
+* **The bytecode engine** (`vm::bc`) runs the functions that qualify: registers are plain 64 bit words, ops are a flat list, a call is a frame on one
+  stack. It is several times faster (`perf`: 14 to 60 ns per unit of work, against 40 to 560).
+
+A function qualifies when it holds only numbers (integers of any width, floats, addresses, vectors and unions as values of their dialect's) and
+structs and arrays of numbers (a memref descriptor is one), takes nothing from the stack of allocas, and every function it calls qualifies (functions
+that call each other too). An op the engine has no code for (a division by a value, `fptosi`, an `f80`, a vector op) is run by its dialect
+(`Op::Slow`), so the answer and the error are the first interpreter's.
+
+The engine is used when a call starts, except under a debugger. It does what the first one does at the same places: calls are counted for the JIT
+(a callee with native code is called as native code), block entries are counted (the JIT reads them to find blocks that never ran), a hot loop is
+offered to the OSR hook, memory is checked when checking is on, and an error carries the same stack.
+
+`Vm::set_bytecode(false)` (or `DARK_VM_BYTECODE=0`) turns it off; `Vm::runs_on_bytecode(name)` says where a function runs. The test
+`random_programs_agree_on_both_interpreters` runs random programs on both and compares.
+
+## Layout of the words
+
+| value | words |
+|---|---|
+| integer up to 64 bits, address, float up to 64 bits | one |
+| integer of 65 to 128 bits | two (low, high) |
+| struct, array | one word for each number in it, grouped by its shape |
+| integer over 128 bits, `f80`, `f128`, vector, union | a `Value` in the frame's boxed registers |

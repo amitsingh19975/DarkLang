@@ -529,6 +529,7 @@ dependencies = [
  "dark-lang-diagnostics",
  "dark-lang-dil",
  "dark-lang-features",
+ "libc",
  "llvm-sys",
  "melior",
  "mlir-sys",

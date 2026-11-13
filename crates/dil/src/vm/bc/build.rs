@@ -16,7 +16,11 @@ fn slow_op(
     if !data.regions.is_empty()
         || !data.successors.is_empty()
         || instr.dialect.is_none()
-        || !(name.starts_with("arith.") || name.starts_with("math.") || name.starts_with("ptr."))
+        || !(name.starts_with("arith.")
+            || name.starts_with("math.")
+            || name.starts_with("ptr.")
+            || name.starts_with("vector.")
+            || name.starts_with("union."))
         || name == "ptr.alloca"
     {
         return None;
@@ -106,6 +110,12 @@ impl Vm {
                     Ty::Boxed
                 }
                 Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64) => Ty::Float,
+                // a vector or a union is a value of its own, and the dialect that made it runs what is done to it
+                Type::Vector { .. } | Type::Aggregate { kind: crate::parser::ir::types::AggKind::Union, .. } => {
+                    hi[slot] = nboxed;
+                    nboxed += 1;
+                    Ty::Boxed
+                }
                 // a struct or an array of numbers: its numbers are slots of their own
                 Type::Aggregate { .. } | Type::Array { .. } => {
                     let shape = shape_of(ctx, module.value(v).ty)?;
@@ -296,8 +306,8 @@ impl Vm {
                         let callable = self.inner.functions.get(&**callee).map(|c| c.clone())?;
                         match &*callable {
                             Callable::Ir { id: callee_id, .. } => {
-                                if *callee_id != id {
-                                    self.bc_for(&callable)?;
+                                if *callee_id != id && !self.callee_ok(&callable) {
+                                    return None;
                                 }
                             }
                             // the allocator, run by the VM itself
