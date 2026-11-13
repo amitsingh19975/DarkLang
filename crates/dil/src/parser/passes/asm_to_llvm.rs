@@ -809,6 +809,8 @@ pub(crate) fn thunk_spec(
         match kind {
             Kind::Int { bits, .. } if bits <= 128 => Ok(kind),
             Kind::F16 | Kind::BF16 | Kind::F32 | Kind::F64 | Kind::Ptr => Ok(kind),
+            // (x87 extended, IEEE quad and the PowerPC double-double travel as the integer of their bits)
+            Kind::F80 | Kind::F128 | Kind::PpcF128 => Ok(kind),
             // a fixed vector of integers (a whole number of bytes each) or of `f16`, `bf16`, `f32`, `f64`
             Kind::Vector { elem, .. } => match elem {
                 crate::vm::ffi::Scalar::Int { bits, .. } if bits % 8 == 0 && bits <= 64 => Ok(kind),

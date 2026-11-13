@@ -230,6 +230,17 @@ mod aarch64 {
     }
 
     #[test]
+    fn the_vm_passes_an_f128_through_a_block() {
+        use dark_lang_dil::vm::Value;
+        // a quad float travels as the integer of its 128 bits: the block moves it between two vector registers
+        let (vm, _) = vm_with_asm(
+            "func.func @q(%a: f64) -> f64 {\n %x = arith.extf %a : f64 to f128\n %y = asm.block aarch64 ins(v0 = %x) outs(v1 : f128) {\n mov v1.16b, v0.16b\n }\n %r = arith.truncf %y : f128 to f64\n func.return %r : f64\n}",
+        );
+        assert_eq!(vm.call("q", &[Value::Float(1.5)]), Ok(Value::Float(1.5)));
+        assert_eq!(vm.call("q", &[Value::Float(-1234.5)]), Ok(Value::Float(-1234.5)));
+    }
+
+    #[test]
     fn a_block_in_an_interpreted_loop_is_compiled_once() {
         use dark_lang_dil::vm::Value;
         struct Counting(Arc<crate::asm_jit::AsmJit>, std::sync::atomic::AtomicUsize);
@@ -5152,9 +5163,13 @@ mod other_architectures {
         std::fs::write(
             dir.join("main.c"),
             "#include <stdint.h>\n#include <stdio.h>\ntypedef struct { uint64_t lo, hi; } Raw;\n\
+             #include <string.h>\n\
              extern void add(Raw *args, Raw *rets);\nextern void sum(Raw *args, Raw *rets);\n\
+             #ifdef HAVE_F80\nextern void dbl(Raw *args, Raw *rets);\n#endif\n\
              int main(void) {\n  Raw a[2] = {{40, 0}, {2, 0}}, r = {0, 0}, n = {10, 0}, s = {0, 0};\n  add(a, &r);\n  sum(&n, &s);\n  \
-             printf(\"%llu %llu\\n\", (unsigned long long)r.lo, (unsigned long long)s.lo);\n  return r.lo == 42 && s.lo == 55 ? 0 : 1;\n}\n",
+             int ok = r.lo == 42 && s.lo == 55;\n\
+             #ifdef HAVE_F80\n  { Raw x = {0, 0}, y = {0, 0}; long double v = 1.5L, w = 0; memcpy(&x, &v, 10); dbl(&x, &y); memcpy(&w, &y, 10); ok = ok && w == 3.0L; }\n#endif\n\
+             printf(\"%llu %llu\\n\", (unsigned long long)r.lo, (unsigned long long)s.lo);\n  return ok ? 0 : 1;\n}\n",
         )
         .unwrap();
         // (arch, docker platform, triple, the block that adds two numbers, the block that sums 1..n by looping with labels)
@@ -5202,10 +5217,27 @@ mod other_architectures {
             std::fs::copy(dir.join("main.c"), folder.join("main.c")).unwrap();
             std::fs::write(folder.join("add.o"), AsmJit::assemble_as(&add, triple, "add").unwrap()).unwrap();
             std::fs::write(folder.join("sum.o"), AsmJit::assemble_as(&sum, triple, "sum").unwrap()).unwrap();
+            // x87 extended exists on x86 only: a block that doubles the top of the x87 stack
+            let f80 = arch == "x86_64";
+            let mut objects = "add.o sum.o".to_owned();
+            if f80 {
+                let double = AsmSpec {
+                    arch: "x86_64".into(),
+                    text: ".intel_syntax noprefix\nfadd st(0), st(0)\n.att_syntax prefix".into(),
+                    constraints: "={st},0".into(),
+                    side_effects: true,
+                    params: vec![Kind::F80],
+                    rets: vec![Kind::F80],
+                };
+                std::fs::write(folder.join("dbl.o"), AsmJit::assemble_as(&double, triple, "dbl").unwrap()).unwrap();
+                objects += " dbl.o";
+            }
+            let define = if f80 { "-DHAVE_F80" } else { "" };
+            let command = format!("apk add --no-cache gcc musl-dev >/dev/null 2>&1 && gcc {define} main.c {objects} -o t && ./t");
             let out = std::process::Command::new("docker")
                 .args(["run", "--rm", "--platform", platform, "-v"])
                 .arg(format!("{}:/w", folder.display()))
-                .args(["-w", "/w", "alpine", "sh", "-c", "apk add --no-cache gcc musl-dev >/dev/null 2>&1 && gcc main.c add.o sum.o -o t && ./t"])
+                .args(["-w", "/w", "alpine", "sh", "-c", &command])
                 .output()
                 .unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);

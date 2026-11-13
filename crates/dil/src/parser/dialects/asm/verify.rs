@@ -37,7 +37,8 @@ use dark_lang_diagnostics::{
             AsmBoundTwice, AsmCannotClobber, AsmClassConflict, AsmClassMissing, AsmDuplicateLabel,
             AsmImmediateRange, AsmNoArch, AsmNotPrefix, AsmNotRegister, AsmOperandCount,
             AsmOperandWrong, AsmUndeclaredVirtual, AsmUnknownClass, AsmUnknownMnemonic,
-            AsmWrongArch, InstructionNeedsFeature, RegisterTooNarrow, UnknownCore,
+            AsmValueNotRegister, AsmWrongArch, InstructionNeedsFeature, RegisterTooNarrow,
+            UnknownCore,
         },
     },
 };
@@ -425,6 +426,36 @@ fn in_dead_function(cx: &VerifyCx<'_>, op: OpId) -> bool {
     crate::parser::passes::find_dead(module, cx.ctx(), module.root).contains(&func)
 }
 
+/// What goes in or out of a block is bound to registers, so it must be a value a register holds. A memref or a struct is not: the error says what to do instead.
+fn check_values_fit_registers(cx: &VerifyCx<'_>, block: OpId) {
+    use crate::parser::ir::types::Type;
+    let (module, ctx) = (cx.module(), cx.ctx());
+    let data = module.op(block);
+    let values = data
+        .operands
+        .iter()
+        .map(|u| ("input", u.value))
+        .chain(data.results.iter().map(|(v, _)| ("output", *v)));
+    for (what, value) in values {
+        let ty = module.value(value).ty;
+        let hint = match ctx.get_type(ty.base()) {
+            Some(Type::Memref { .. } | Type::Unranked { memref: true, .. }) => {
+                "take its address with ptr.from_memref and bind that"
+            }
+            Some(Type::Aggregate { .. } | Type::Array { .. }) => {
+                "bind its fields one at a time (struct.extract, array.extract), or put it in memory and bind the address"
+            }
+            Some(Type::Tensor { .. } | Type::Unranked { .. } | Type::Complex(_) | Type::Func(_)) => {
+                "bind numbers or pointers made from it"
+            }
+            _ => continue,
+        };
+        let mut shown = String::new();
+        let _ = crate::parser::ir::dumper::Writer::new(&mut shown).write_type(ctx, module, ty);
+        report_diag(cx, block, Severity::Error, AsmValueNotRegister::diag(what, &shown, hint));
+    }
+}
+
 fn verify_block(cx: &VerifyCx<'_>, block: OpId) {
     let (check_target, strict) = (cx.options().check_target, cx.options().strict_table);
     let diagnostics = cx.diagnostics();
@@ -460,6 +491,7 @@ fn verify_block(cx: &VerifyCx<'_>, block: OpId) {
         );
         return;
     };
+    check_values_fit_registers(cx, block);
     // an architecture without a blob (ptx, amdgcn) is checked by structure alone
     let table = arch.isa_arch().map(|a| (a, a.isa()));
     let (virtuals, plain_virtuals) = match table {
@@ -1178,6 +1210,31 @@ mod tests {
         manager.add(DialectVerifyPass::new());
         let ok = manager.run(&c.ctx, &mut c.module, &consumer, &codes).is_ok();
         (capture.take(), ok)
+    }
+
+    #[test]
+    fn a_memref_or_a_struct_cannot_be_bound_to_a_register() {
+        let said = |params: &str, body: &str| {
+            let src = format!("func.func @f({params}) -> i64 {{\n {body}\n func.return %r : i64\n}}");
+            let (report, ok) = verify_program(&src);
+            (flatten(&report), ok)
+        };
+        let (report, ok) = said(
+            "%m: memref<4xi64>",
+            "%r = asm.block aarch64 ins(x0 = %m) outs(x0 : i64) {\n add x0, x0, #1\n }",
+        );
+        assert!(!ok && report.contains("memref<4xi64>") && report.contains("ptr.from_memref"), "{report}");
+        let (report, ok) = said(
+            "%s: struct<a: i64, b: i64>",
+            "%r = asm.block aarch64 ins(x0 = %s) outs(x0 : i64) {\n add x0, x0, #1\n }",
+        );
+        assert!(!ok && report.contains("struct.extract"), "{report}");
+        // numbers, pointers and vectors are fine
+        let (report, ok) = said(
+            "%p: ptr, %v: vector<4xf32>, %q: f64",
+            "%r = asm.block aarch64 ins(x0 = %p) outs(x0 : i64) {\n add x0, x0, #1\n }",
+        );
+        assert!(ok, "{report}");
     }
 
     #[test]

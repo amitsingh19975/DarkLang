@@ -9,6 +9,7 @@
 //! (`ptr.field`) is lowered the normal way first (`ptr.field` is a `ptr.offset` of the layout's byte offset), and that is converted;
 //! `ptr.global` is a declaration of a symbol whose bytes the shared runtime holds, and `ptr.global_address` the address of it.
 
+use crate::parser::ir::mlir::MlirValue;
 use crate::parser::{
     dialects::llvm::LlvmTypes,
     ir::{
@@ -58,40 +59,8 @@ pub(super) fn convert(
             )
         }
         "ptr.from_memref" => {
-            // the address of the first element: the aligned pointer of the buffer, moved on by the offset (what `memref.extract_strided_metadata` gives with
-            // `memref.extract_aligned_pointer_as_index`). The metadata is the buffer, then the offset, then a size and a stride for each dimension.
             let source = module.value(module.op(op).operands[0].value).ty;
-            let Some(Type::Memref { elem, dims, .. }) = ctx.get_type(source.base()).cloned() else {
-                return Err("the operand is not a memref".into());
-            };
-            let index = ctx.intern_type(Type::Index);
-            let wide = ctx.intern_type(Type::Integer(module.target.pointer_width()));
-            let buffer = ctx.intern_type(Type::Memref {
-                elem,
-                dims: Default::default(),
-                attrs: crate::parser::ir::ids::AttrId::INVALID,
-            });
-            let mut types = vec![buffer, index];
-            types.extend(std::iter::repeat_n(index, 2 * dims.len()));
-            let metadata = emit.op("memref.extract_strided_metadata", &operands[..1], &types, vec![]);
-            let address = emit.op(
-                "memref.extract_aligned_pointer_as_index",
-                &metadata[..1],
-                &[index],
-                vec![],
-            );
-            let integer = emit.op("arith.index_cast", &address, &[wide], vec![]);
-            let base = emit.op("llvm.inttoptr", &integer, &[ty.ok_or("no result")?], vec![]);
-            let offset = emit.op("arith.index_cast", &metadata[1..2], &[wide], vec![]);
-            emit.op(
-                "llvm.getelementptr",
-                &[base[0], offset[0]],
-                &[ty.ok_or("no result")?],
-                vec![
-                    ("elem_type", MlirAttr::Type(elem)),
-                    ("rawConstantIndices", MlirAttr::DenseI32(vec![i32::MIN])),
-                ],
-            )
+            memref_address(ctx, module, emit, operands[0], source, ty.ok_or("no result")?)?
         }
         "ptr.to_int" => emit.op(
             "llvm.ptrtoint",
@@ -232,4 +201,48 @@ fn kind_of(ctx: &Context, module: &Module, op: OpId) -> Option<String> {
 /// `ptr` is `!llvm.ptr`.
 pub(super) fn convert_type(ctx: &Context, module: &Module, ty: TypeId) -> Option<TypeId> {
     matches!(ctx.get_type(ty.base()), Some(Type::Ptr)).then(|| LlvmTypes::ptr(ctx, module))
+}
+
+/// The address of the first element of the memref `value` (of type `source`): the aligned pointer of the buffer, moved on by the offset (what
+/// `memref.extract_strided_metadata` gives with `memref.extract_aligned_pointer_as_index`). The metadata is the buffer, then the offset, then a size and a
+/// stride for each dimension. `pointer` is the type of the result.
+pub(crate) fn memref_address(
+    ctx: &Context,
+    module: &Module,
+    emit: &mut MlirEmit,
+    value: MlirValue,
+    source: TypeId,
+    pointer: TypeId,
+) -> Result<Vec<MlirValue>, String> {
+    let Some(Type::Memref { elem, dims, .. }) = ctx.get_type(source.base()).cloned() else {
+        return Err("the operand is not a memref".into());
+    };
+    let index = ctx.intern_type(Type::Index);
+    let wide = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+    let buffer = ctx.intern_type(Type::Memref {
+        elem,
+        dims: Default::default(),
+        attrs: crate::parser::ir::ids::AttrId::INVALID,
+    });
+    let mut types = vec![buffer, index];
+    types.extend(std::iter::repeat_n(index, 2 * dims.len()));
+    let metadata = emit.op("memref.extract_strided_metadata", &[value], &types, vec![]);
+    let address = emit.op(
+        "memref.extract_aligned_pointer_as_index",
+        &metadata[..1],
+        &[index],
+        vec![],
+    );
+    let integer = emit.op("arith.index_cast", &address, &[wide], vec![]);
+    let base = emit.op("llvm.inttoptr", &integer, &[pointer], vec![]);
+    let offset = emit.op("arith.index_cast", &metadata[1..2], &[wide], vec![]);
+    Ok(emit.op(
+        "llvm.getelementptr",
+        &[base[0], offset[0]],
+        &[pointer],
+        vec![
+            ("elem_type", MlirAttr::Type(elem)),
+            ("rawConstantIndices", MlirAttr::DenseI32(vec![i32::MIN])),
+        ],
+    ))
 }

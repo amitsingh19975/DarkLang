@@ -273,7 +273,11 @@ the module layout, and extended instruction sets (`OpExtInst`).
 An asm block is native code, and the VM cannot interpret it. It runs it anyway by compiling the block, and only the block, to a small native
 function when the interpreter first reaches it (`vm::asm`): no pass runs, the assembly goes straight to LLVM as one inline-asm call (about 0.8 ms a
 block in a release build), and the function is kept for the next time. It is a boxed entry with a slot for each result, so what can go in and out is
-every integer up to 128 bits, `f16`, `bf16`, `f32`, `f64`, pointers and fixed vectors of those, not only what the C ABI has.
+every integer up to 128 bits, every float (`f16`, `bf16`, `f32`, `f64`, x87 `f80`, `f128`, `ppc_f128`, the last three as the integer of their bits),
+pointers and fixed vectors of those, not only what the C ABI has.
+
+A value that is not a register cannot be bound: a memref, a struct or an array is an error (`E198`) that says what to do instead (`ptr.from_memref` for its
+address, `struct.extract` for a field).
 
 Whoever builds the VM installs the compiler that does this (`Vm::set_asm_compiler`; `dark_lang_mlir::asm_jit::AsmJit` is one, and `AsmJit::lazy()` makes
 its JIT only when the first block runs; `dark-dbg` installs it). Without one, running a block is an error that says so.

@@ -82,6 +82,9 @@ unsafe fn type_of(context: LLVMContextRef, kind: Kind) -> Result<LLVMTypeRef, St
             Kind::BF16 => LLVMBFloatTypeInContext(context),
             Kind::F32 => LLVMFloatTypeInContext(context),
             Kind::F64 => LLVMDoubleTypeInContext(context),
+            Kind::F80 => LLVMX86FP80TypeInContext(context),
+            Kind::F128 => LLVMFP128TypeInContext(context),
+            Kind::PpcF128 => LLVMPPCFP128TypeInContext(context),
             Kind::Ptr => LLVMPointerTypeInContext(context, 0),
             Kind::Vector { elem, lanes } => {
                 let element = match elem {
@@ -139,6 +142,11 @@ unsafe fn decode(
                 let narrow = LLVMBuildTrunc(builder, load(wide, address, 8), LLVMIntTypeInContext(context, bits), c"".as_ptr());
                 LLVMBuildBitCast(builder, narrow, target, c"".as_ptr())
             }
+            Kind::F80 => {
+                let narrow = LLVMBuildTrunc(builder, load(wide, address, 8), LLVMIntTypeInContext(context, 80), c"".as_ptr());
+                LLVMBuildBitCast(builder, narrow, target, c"".as_ptr())
+            }
+            Kind::F128 | Kind::PpcF128 => LLVMBuildBitCast(builder, load(wide, address, 8), target, c"".as_ptr()),
             Kind::Ptr => {
                 let narrow = LLVMBuildTrunc(builder, load(wide, address, 8), word, c"".as_ptr());
                 LLVMBuildIntToPtr(builder, narrow, pointer, c"".as_ptr())
@@ -182,6 +190,11 @@ unsafe fn encode(
                 let as_int = LLVMBuildBitCast(builder, value, LLVMIntTypeInContext(context, bits), c"".as_ptr());
                 store(LLVMBuildZExt(builder, as_int, wide, c"".as_ptr()), address, 8);
             }
+            Kind::F80 => {
+                let as_int = LLVMBuildBitCast(builder, value, LLVMIntTypeInContext(context, 80), c"".as_ptr());
+                store(LLVMBuildZExt(builder, as_int, wide, c"".as_ptr()), address, 8);
+            }
+            Kind::F128 | Kind::PpcF128 => store(LLVMBuildBitCast(builder, value, wide, c"".as_ptr()), address, 8),
             Kind::Ptr => {
                 let as_int = LLVMBuildPtrToInt(builder, value, word, c"".as_ptr());
                 store(LLVMBuildZExt(builder, as_int, wide, c"".as_ptr()), address, 8);
@@ -276,7 +289,7 @@ impl AsmJit {
             if riscv {
                 LLVMTargetMachineOptionsSetABI(options, c"lp64d".as_ptr());
             }
-            LLVMTargetMachineOptionsSetCodeGenOptLevel(options, LLVMCodeGenOptLevel::LLVMCodeGenLevelNone);
+            LLVMTargetMachineOptionsSetCodeGenOptLevel(options, LLVMCodeGenOptLevel::LLVMCodeGenLevelDefault);
             LLVMTargetMachineOptionsSetRelocMode(options, LLVMRelocMode::LLVMRelocPIC);
             let machine = LLVMCreateTargetMachineWithOptions(target, triple_c.as_ptr(), options);
             LLVMDisposeTargetMachineOptions(options);

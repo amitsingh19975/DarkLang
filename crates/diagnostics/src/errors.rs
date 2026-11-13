@@ -747,6 +747,10 @@ pub mod diganostic_error {
             , help: ["the dialect of the op converts it (" code("mlir_convert") ") into ops MLIR has, and could not for this one"]
             , class: User
         };
+        AsmValueNotRegister("E198", what: &str, ty: &str, hint: &str) {
+            msg: ["the " val(what) " of this assembly is " code(ty) ", which does not fit a register"]
+            , help: ["a register holds an integer, a float, a pointer or a vector" "\n" val(hint)]
+        };
         ParallelWritesOnePlace("E196", op: &str) {
             msg: ["every iteration of this parallel loop writes the same place with " code(op)]
             , help: ["the iterations run at the same time, so the writes race\nindex the address by an induction variable of the loop, combine the values with " code("scf.reduce") " or write with an atomic (" code("ptr.atomic_rmw") "); a store that is fine as it is (the same value from every iteration) is marked " code("{unchecked}")]
