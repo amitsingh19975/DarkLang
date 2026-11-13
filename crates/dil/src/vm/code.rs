@@ -15,7 +15,7 @@ use crate::parser::ir::{
     dialect::reg::ArcDialect,
     ids::{BlockId, OpId, ValueId},
     module::Module,
-    types::FloatKind,
+    types::{FloatKind, Type},
 };
 
 /// One op of a block.
@@ -109,6 +109,8 @@ pub enum Fast {
     Call {
         callee: std::sync::Arc<str>,
         args: Vec<usize>,
+        /// The slot of the call's result, when it has one.
+        result: Option<usize>,
         cache: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<super::Callable>>>,
     },
     Load {
@@ -161,6 +163,28 @@ pub enum Fast {
         b: usize,
         dst: usize,
         bits: u32,
+    },
+    /// `struct.extract` and `array.extract`: the field that is `at`, found when the code was built.
+    Extract {
+        src: usize,
+        at: usize,
+        dst: usize,
+    },
+    /// A struct of scalars read from memory: each field's offset and how it sits.
+    LoadStruct {
+        addr: usize,
+        dst: usize,
+        fields: Vec<(usize, Mem)>,
+    },
+    StoreStruct {
+        value: usize,
+        addr: usize,
+        fields: Vec<(usize, Mem)>,
+    },
+    /// `struct.make` and `array.make`.
+    Make {
+        fields: Vec<usize>,
+        dst: usize,
     },
 }
 
@@ -216,7 +240,7 @@ impl Fast {
                     Bin::Or => x | y,
                     Bin::Xor => x ^ y,
                 } & mask(*bits);
-                regs[*dst] = Value::Int(r as i64);
+                put_int(&mut regs[*dst], r as i64);
                 Some(Step::Next)
             }
             Fast::Cmp {
@@ -243,7 +267,7 @@ impl Fast {
                     Pred::Ugt => ux > uy,
                     Pred::Uge => ux >= uy,
                 };
-                regs[*dst] = Value::Int(r as i64);
+                put_int(&mut regs[*dst], r as i64);
                 Some(Step::Next)
             }
             Fast::Br { to, moves } => {
@@ -274,17 +298,11 @@ impl Fast {
                 };
                 let at = *at as u64 as usize;
                 // SAFETY: the program's pointer, as in the dialect's `ptr.load`
-                let v = unsafe {
-                    match mem {
-                        Mem::Int(1) => Value::Int((at as *const u8).read_unaligned() as i64),
-                        Mem::Int(2) => Value::Int((at as *const u16).read_unaligned() as i64),
-                        Mem::Int(4) => Value::Int((at as *const u32).read_unaligned() as i64),
-                        Mem::Int(_) => Value::Int((at as *const u64).read_unaligned() as i64),
-                        Mem::F32 => Value::Float((at as *const f32).read_unaligned() as f64),
-                        Mem::F64 => Value::Float((at as *const f64).read_unaligned()),
-                    }
-                };
-                regs[*dst] = v;
+                match unsafe { read_mem(at, *mem) } {
+                    Value::Int(n) => put_int(&mut regs[*dst], n),
+                    Value::Float(f) => put_float(&mut regs[*dst], f),
+                    other => regs[*dst] = other,
+                }
                 Some(Step::Next)
             }
             Fast::Store { value, addr, mem } => {
@@ -319,7 +337,8 @@ impl Fast {
                 let (Value::Int(b), Value::Int(c)) = (&regs[*base], &regs[*count]) else {
                     return None;
                 };
-                regs[*dst] = Value::Int(b.wrapping_add(c.wrapping_mul(*step)));
+                let r = b.wrapping_add(c.wrapping_mul(*step));
+                put_int(&mut regs[*dst], r);
                 Some(Step::Next)
             }
             Fast::Cast {
@@ -337,7 +356,7 @@ impl Fast {
                 } else {
                     *x as u64 & mask(*from)
                 };
-                regs[*dst] = Value::Int((wide & mask(*to)) as i64);
+                put_int(&mut regs[*dst], (wide & mask(*to)) as i64);
                 Some(Step::Next)
             }
             Fast::Select { cond, a, b, dst } => {
@@ -372,7 +391,7 @@ impl Fast {
                     Sh::RightLogical => ux >> by,
                     Sh::RightArith => (sext(*x, *bits) >> by) as u64,
                 } & mask(*bits);
-                regs[*dst] = Value::Int(r as i64);
+                put_int(&mut regs[*dst], r as i64);
                 Some(Step::Next)
             }
             Fast::Div {
@@ -405,7 +424,59 @@ impl Fast {
                         }) as u64
                     }
                 } & mask(*bits);
-                regs[*dst] = Value::Int(r as i64);
+                put_int(&mut regs[*dst], r as i64);
+                Some(Step::Next)
+            }
+            Fast::Extract { src, at, dst } => {
+                let Value::Struct(fields) = &regs[*src] else {
+                    return None;
+                };
+                let field = fields.get(*at)?.clone();
+                match field {
+                    Value::Int(x) => put_int(&mut regs[*dst], x),
+                    other => regs[*dst] = other,
+                }
+                Some(Step::Next)
+            }
+            Fast::LoadStruct { addr, dst, fields } => {
+                if super::heap::active() {
+                    return None;
+                }
+                let Value::Int(at) = &regs[*addr] else {
+                    return None;
+                };
+                let at = *at as u64 as usize;
+                // SAFETY: the program's pointer, as in the dialect's `ptr.load`
+                let values: Vec<Value> =
+                    fields.iter().map(|&(offset, mem)| unsafe { read_mem(at + offset, mem) }).collect();
+                regs[*dst] = Value::Struct(std::sync::Arc::new(values));
+                Some(Step::Next)
+            }
+            Fast::StoreStruct { value, addr, fields } => {
+                if super::heap::active() {
+                    return None;
+                }
+                let Value::Int(at) = &regs[*addr] else {
+                    return None;
+                };
+                let at = *at as u64 as usize;
+                let Value::Struct(items) = &regs[*value] else {
+                    return None;
+                };
+                if items.len() != fields.len() {
+                    return None;
+                }
+                // SAFETY: as for the load
+                for (&(offset, mem), item) in fields.iter().zip(items.iter()) {
+                    if !unsafe { write_mem(at + offset, mem, item) } {
+                        return None;
+                    }
+                }
+                Some(Step::Next)
+            }
+            Fast::Make { fields, dst } => {
+                let values: Vec<Value> = fields.iter().map(|&f| regs[f].clone()).collect();
+                regs[*dst] = Value::Struct(std::sync::Arc::new(values));
                 Some(Step::Next)
             }
             Fast::Float {
@@ -424,10 +495,77 @@ impl Fast {
                     FBin::Mul => x * y,
                     FBin::Div => x / y,
                 };
-                regs[*dst] = Value::Float(if *single { r as f32 as f64 } else { r });
+                put_float(&mut regs[*dst], if *single { r as f32 as f64 } else { r });
                 Some(Step::Next)
             }
         }
+    }
+}
+
+/// The value of type `mem` at `at`.
+///
+/// # Safety
+/// `at` must be an address the program may read `mem` bytes from.
+#[inline(always)]
+unsafe fn read_mem(at: usize, mem: Mem) -> Value {
+    unsafe {
+        match mem {
+            Mem::Int(1) => Value::Int((at as *const u8).read_unaligned() as i64),
+            Mem::Int(2) => Value::Int((at as *const u16).read_unaligned() as i64),
+            Mem::Int(4) => Value::Int((at as *const u32).read_unaligned() as i64),
+            Mem::Int(_) => Value::Int((at as *const u64).read_unaligned() as i64),
+            Mem::F32 => Value::Float((at as *const f32).read_unaligned() as f64),
+            Mem::F64 => Value::Float((at as *const f64).read_unaligned()),
+        }
+    }
+}
+
+/// Writes `value` as `mem` at `at`; `false` when the value is not the kind `mem` is.
+///
+/// # Safety
+/// `at` must be an address the program may write `mem` bytes to.
+#[inline(always)]
+unsafe fn write_mem(at: usize, mem: Mem, value: &Value) -> bool {
+    unsafe {
+        match (mem, value) {
+            (Mem::Int(1), Value::Int(n)) => (at as *mut u8).write_unaligned(*n as u8),
+            (Mem::Int(2), Value::Int(n)) => (at as *mut u16).write_unaligned(*n as u16),
+            (Mem::Int(4), Value::Int(n)) => (at as *mut u32).write_unaligned(*n as u32),
+            (Mem::Int(_), Value::Int(n)) => (at as *mut u64).write_unaligned(*n as u64),
+            (Mem::F32, Value::Float(f)) => (at as *mut f32).write_unaligned(*f as f32),
+            (Mem::F64, Value::Float(f)) => (at as *mut f64).write_unaligned(*f),
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Writes an integer to a register: when it holds one already (a loop's registers do), only the number changes and nothing is dropped.
+#[inline(always)]
+fn put_int(slot: &mut Value, x: i64) {
+    if let Value::Int(old) = slot {
+        *old = x;
+    } else {
+        *slot = Value::Int(x);
+    }
+}
+
+#[inline(always)]
+fn put_float(slot: &mut Value, x: f64) {
+    if let Value::Float(old) = slot {
+        *old = x;
+    } else {
+        *slot = Value::Float(x);
+    }
+}
+
+/// `regs[to] = regs[from]`, the number copied when it is one.
+#[inline(always)]
+fn copy_reg(regs: &mut [Value], from: usize, to: usize) {
+    match regs[from] {
+        Value::Int(x) => put_int(&mut regs[to], x),
+        Value::Float(x) => put_float(&mut regs[to], x),
+        _ => regs[to] = regs[from].clone(),
     }
 }
 
@@ -435,7 +573,7 @@ impl Fast {
 #[inline]
 fn shuffle(regs: &mut [Value], moves: &Moves) {
     if let [(from, to)] = moves.as_slice() {
-        regs[*to] = regs[*from].clone();
+        copy_reg(regs, *from, *to);
         return;
     }
     // in order, when no write is read by a move after it (the usual loop: `%i+1` and an accumulator): no copies are held
@@ -445,7 +583,7 @@ fn shuffle(regs: &mut [Value], moves: &Moves) {
     {
         for (from, to) in moves_slice {
             if from != to {
-                regs[*to] = regs[*from].clone();
+                copy_reg(regs, *from, *to);
             }
         }
         return;
@@ -477,9 +615,14 @@ pub struct FuncCode {
     /// blocks that never run, see [`super::osr`]'s sibling, `deopt`).
     pub entries: Vec<std::sync::atomic::AtomicU32>,
     pub calls: std::sync::atomic::AtomicU32,
+    /// Whether the function takes from the stack of allocas (so its activation must give it back).
+    pub uses_stack: bool,
+    /// Every value of the function is a number (an integer of up to 64 bits, a float of up to 64, an address): its registers hold nothing that is freed, so
+    /// the frame is dropped by moving the end of the register file back.
+    pub scalar_only: bool,
     /// The plans for continuing the function in native code from a loop header (`osr`), made when a loop gets hot.
     osr: std::sync::Mutex<
-        std::collections::HashMap<usize, Option<std::sync::Arc<super::osr::Plan>>>,
+        std::collections::HashMap<(usize, bool), Option<std::sync::Arc<super::osr::Plan>>>,
     >,
 }
 
@@ -588,8 +731,18 @@ impl FuncCode {
             block_index,
             entries: (0..n_blocks).map(|_| Default::default()).collect(),
             calls: Default::default(),
+            uses_stack: true,
+            scalar_only: false,
             osr: Default::default(),
         };
+        code.scalar_only = ids.iter().all(|&v| {
+            let ty = module.value(v).ty;
+            matches!(
+                ctx.get_type(ty.base()),
+                Some(Type::Integer(1..=64) | Type::Index | Type::Ptr | Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64))
+            )
+        });
+        code.uses_stack = code.blocks.iter().any(|b| b.instrs.iter().any(|i| i.name.contains("alloca")));
         for b in 0..code.blocks.len() {
             for i in 0..code.blocks[b].instrs.len() {
                 let fast = code.fast_of(
@@ -764,17 +917,34 @@ impl FuncCode {
                         slot(data.operands.first()?.value)?,
                     )
                 };
-                let mem = if let Some(bits) = num::int_bits(ctx, ty, module.target.pointer_width())
-                    .filter(|b| matches!(b, 8 | 16 | 32 | 64))
-                {
-                    Mem::Int((bits / 8) as u8)
-                } else {
-                    match num::float_kind(ctx, ty)? {
-                        FloatKind::F32 => Mem::F32,
-                        FloatKind::F64 => Mem::F64,
-                        _ => return None,
+                let mem_of = |ty| -> Option<Mem> {
+                    if let Some(bits) = num::int_bits(ctx, ty, module.target.pointer_width())
+                        .filter(|b| matches!(b, 8 | 16 | 32 | 64))
+                    {
+                        Some(Mem::Int((bits / 8) as u8))
+                    } else {
+                        match num::float_kind(ctx, ty)? {
+                            FloatKind::F32 => Some(Mem::F32),
+                            FloatKind::F64 => Some(Mem::F64),
+                            _ => None,
+                        }
                     }
                 };
+                // a struct of scalars: each field at its offset
+                if let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()) {
+                    let offsets = crate::parser::ir::layout::field_offsets(module, ctx, ty)?;
+                    let fields: Vec<(usize, Mem)> = fields
+                        .iter()
+                        .zip(offsets)
+                        .map(|(f, at)| Some((at as usize, mem_of(f.ty)?)))
+                        .collect::<Option<_>>()?;
+                    return Some(if name == "ptr.load" {
+                        Fast::LoadStruct { addr, dst: value, fields }
+                    } else {
+                        Fast::StoreStruct { value, addr, fields }
+                    });
+                }
+                let mem = mem_of(ty)?;
                 Some(if name == "ptr.load" {
                     Fast::Load {
                         addr,
@@ -838,7 +1008,45 @@ impl FuncCode {
                 Some(Fast::Call {
                     callee: callee.into(),
                     args,
+                    result: match data.results.first() {
+                        Some(&(r, _)) => Some(slot(r)?),
+                        None => None,
+                    },
                     cache: Default::default(),
+                })
+            }
+            "struct.extract" | "array.extract" => {
+                let (&(result, _), [a]) = (data.results.first()?, &data.operands[..]) else {
+                    return None;
+                };
+                let ty = ctx.get_type(module.value(a.value).ty.base())?;
+                let wanted = match attr_of(ctx, module, op, "field")? {
+                    AttrValue::Str(s, _) => *s,
+                    _ => return None,
+                };
+                let at = match ty {
+                    Type::Array { .. } => module.get_string(wanted).parse().ok()?,
+                    Type::Aggregate { fields, .. } => {
+                        fields.iter().position(|f| f.name == wanted)?
+                    }
+                    _ => return None,
+                };
+                Some(Fast::Extract {
+                    src: slot(a.value)?,
+                    at,
+                    dst: slot(result)?,
+                })
+            }
+            "struct.make" | "array.make" => {
+                let &(result, _) = data.results.first()?;
+                let fields = data
+                    .operands
+                    .iter()
+                    .map(|u| slot(u.value))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(Fast::Make {
+                    fields,
+                    dst: slot(result)?,
                 })
             }
             "cf.br" => {
@@ -877,17 +1085,38 @@ impl FuncCode {
     }
 
     /// The plan for native code that continues the function from block number `header`, made once.
+    ///
+    /// With `native`, the plan of code that is built (see [`super::osr::native_plan`]); without, the one the interpreter needs.
     pub fn osr_plan(
         &self,
         module: &Module,
         func: OpId,
         header: usize,
+        native: bool,
     ) -> Option<std::sync::Arc<super::osr::Plan>> {
         let mut plans = self.osr.lock().expect("not poisoned");
         plans
-            .entry(header)
-            .or_insert_with(|| super::osr::plan(module, func, header).map(std::sync::Arc::new))
+            .entry((header, native))
+            .or_insert_with(|| {
+                if native {
+                    super::osr::native_plan(module, func, header)
+                } else {
+                    super::osr::plan(module, func, header)
+                }
+                .map(std::sync::Arc::new)
+            })
             .clone()
+    }
+
+    /// Counts one entry of block `to` by a branch. A count read by another thread (the JIT looking for blocks that never ran) need not be exact: a plain load
+    /// and store, not the locked add of an atomic increment, which a loop pays at every trip.
+    #[inline(always)]
+    pub fn note_entry(&self, to: usize) {
+        let count = &self.entries[to];
+        count.store(
+            count.load(std::sync::atomic::Ordering::Relaxed).wrapping_add(1),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     pub fn value_base(&self) -> u32 {

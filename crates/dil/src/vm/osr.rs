@@ -28,6 +28,23 @@ pub struct Plan {
     pub header_args: usize,
 }
 
+/// [`plan`] for native code: the function that starts at the header is built as code, so every value must be defined on every path to its uses (the
+/// interpreter that [`plan`] serves alone has a register for each value, and needs no such thing).
+pub fn native_plan(module: &Module, func: OpId, header_index: usize) -> Option<Plan> {
+    let plan = plan(module, func, header_index)?;
+    let mut defined = std::collections::HashSet::new();
+    for &b in &plan.blocks {
+        defined.extend(module.block(b).args.iter().copied());
+        for op in module.block_ops(b) {
+            defined.extend(module.op(op).results.iter().map(|&(r, _)| r));
+        }
+    }
+    // a value the blocks define is only the right one where the block that defines it dominates the use *in the function that starts at the header*: a use
+    // reached on a path that skips the definition would need the value from before the loop on that path and the new one on the others (a phi nothing
+    // makes), as when the header is a loop inside another and the code after it reads what the outer loop's header defines
+    defs_dominate_uses(module, &plan.blocks, plan.header, &defined).then_some(plan)
+}
+
 /// The plan for continuing `func` from its block number `header_index` (the position in the function's region), or `None` when that cannot be
 /// done (an op with regions of its own, a value used that nothing defines).
 pub fn plan(module: &Module, func: OpId, header_index: usize) -> Option<Plan> {
@@ -92,7 +109,6 @@ pub fn plan(module: &Module, func: OpId, header_index: usize) -> Option<Plan> {
     for v in &live_in {
         ordinal.get(v)?;
     }
-    live_in.sort_by_key(|v| ordinal[v]);
     let mut inputs: Vec<ValueId> = module.block(header).args.to_vec();
     let header_args = inputs.len();
     inputs.extend(live_in);
@@ -102,6 +118,89 @@ pub fn plan(module: &Module, func: OpId, header_index: usize) -> Option<Plan> {
         inputs,
         header_args,
     })
+}
+
+/// Whether every value defined in `blocks` is used only in blocks its definition dominates, in the graph of `blocks` entered at `header`.
+fn defs_dominate_uses(
+    module: &Module,
+    blocks: &[BlockId],
+    header: BlockId,
+    defined: &std::collections::HashSet<ValueId>,
+) -> bool {
+    use std::collections::{HashMap, HashSet};
+    let index: HashMap<BlockId, usize> = blocks.iter().enumerate().map(|(i, &b)| (b, i)).collect();
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
+    for (i, &b) in blocks.iter().enumerate() {
+        let tail = module.block(b).tail;
+        if tail.is_valid() {
+            for s in module.op(tail).successors.iter() {
+                if let Some(&j) = index.get(&s.block) {
+                    preds[j].push(i);
+                }
+            }
+        }
+    }
+    let entry = index[&header];
+    // dominator sets, to a fixed point (functions are small)
+    let all: HashSet<usize> = (0..blocks.len()).collect();
+    let mut dom: Vec<HashSet<usize>> = (0..blocks.len())
+        .map(|i| if i == entry { HashSet::from([entry]) } else { all.clone() })
+        .collect();
+    loop {
+        let mut changed = false;
+        for i in 0..blocks.len() {
+            if i == entry {
+                continue;
+            }
+            let mut next: Option<HashSet<usize>> = None;
+            for &p in &preds[i] {
+                next = Some(match next {
+                    None => dom[p].clone(),
+                    Some(n) => n.intersection(&dom[p]).copied().collect(),
+                });
+            }
+            let mut next = next.unwrap_or_default();
+            next.insert(i);
+            if next != dom[i] {
+                dom[i] = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // where each value is defined
+    let mut at: HashMap<ValueId, usize> = HashMap::new();
+    for (i, &b) in blocks.iter().enumerate() {
+        for &a in &module.block(b).args {
+            at.insert(a, i);
+        }
+        for op in module.block_ops(b) {
+            for &(r, _) in module.op(op).results.iter() {
+                at.insert(r, i);
+            }
+        }
+    }
+    for (i, &b) in blocks.iter().enumerate() {
+        for op in module.block_ops(b) {
+            let data = module.op(op);
+            for u in data
+                .operands
+                .iter()
+                .chain(data.successors.iter().flat_map(|s| s.args.iter()))
+            {
+                if defined.contains(&u.value) {
+                    if let Some(&d) = at.get(&u.value) {
+                        if !dom[i].contains(&d) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 /// A compiled piece of IR, to build native code from (what the VM interprets, lowered).

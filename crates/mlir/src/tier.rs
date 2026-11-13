@@ -472,7 +472,7 @@ impl Native {
                 .iter()
                 .position(|b| *b == header)
                 .ok_or("the loop header is gone from the optimized copy")?;
-            let plan = dark_lang_dil::vm::osr::plan(&copy, job.func, at)
+            let plan = dark_lang_dil::vm::osr::native_plan(&copy, job.func, at)
                 .ok_or("this loop cannot be continued in native code")?;
             let (module, sig) = build::build_osr(
                 &self.context,
@@ -901,7 +901,8 @@ impl Tiering {
             }
             functions.push((name, id));
         }
-        drop(probe);
+        // (the worker takes this one when the first function is asked for: the program is not put through the passes twice)
+        let precompiled = Some(probe);
 
         let shared = Arc::new(Shared::default());
         let profiles = Arc::new(Profiles::new(
@@ -931,6 +932,7 @@ impl Tiering {
                         policy.level,
                         policy.check,
                         profiles_for_worker,
+                        precompiled,
                     )
                 })
                 .map_err(|e| e.to_string())?
@@ -990,6 +992,17 @@ impl Tiering {
             .expect("not poisoned")
             .remove(&id);
         true
+    }
+
+    /// Connects the VM to the tiering with every hook there is: calls are counted (a hot function goes native), its first arguments are watched (the JIT bets
+    /// on them), a loop that runs hot continues natively from where it is, and a block that never ran is left out of native code and given back to the
+    /// interpreter if it is entered after all.
+    pub fn attach(self: &Arc<Self>, vm: &dark_lang_dil::vm::Vm) {
+        let (calls, profile) = (self.clone(), self.clone());
+        vm.set_call_hook(move |id| calls.called(id));
+        vm.set_arg_hook(move |id, args| profile.profile(id, args));
+        vm.set_osr_hook(Some(self.osr_hook()));
+        vm.set_deopt_hook(Some(self.deopt_hook()));
     }
 
     /// How many entries of a loop header the VM counts before it asks for native code to continue the loop in (default [`OSR_THRESHOLD`]).
@@ -1260,9 +1273,11 @@ fn worker(
     level: u8,
     check: bool,
     profiles: Arc<Profiles>,
+    mut precompiled: Option<crate::frontend::Compiled>,
 ) {
-    // built when the first request arrives; a failure to build fails every request the same way
-    let mut native: Option<Result<Native, String>> = None;
+    // built as soon as the thread starts, while the VM runs the program: the first request finds the JIT ready (a failure to build fails every request the same way)
+    let mut native: Option<Result<Native, String>> =
+        Some(build_native(jit.clone(), &source, level, check, precompiled.take()));
     let mut queue = Queue::default();
     loop {
         // everything asked for so far is ranked, and the hottest is compiled next; when nothing is waiting the thread sleeps until something is
@@ -1285,7 +1300,7 @@ fn worker(
         let Some(request) = queue.pop(&runtime) else {
             continue;
         };
-        let built = native.get_or_insert_with(|| build_native(jit.clone(), &source, level, check));
+        let built = native.get_or_insert_with(|| build_native(jit.clone(), &source, level, check, precompiled.take()));
         let id = match request {
             Request::Func(id) => {
                 // built without its rare blocks already: that is the native code it has
@@ -1349,8 +1364,12 @@ fn build_native(
     source: &crate::frontend::Program,
     level: u8,
     check: bool,
+    precompiled: Option<crate::frontend::Compiled>,
 ) -> Result<Native, String> {
-    let compiled = source.compile(check)?;
+    let compiled = match precompiled {
+        Some(compiled) => compiled,
+        None => source.compile(check)?,
+    };
     let orc = match jit {
         Some(shared) => shared,
         None => Arc::new(OrcJit::new()?),

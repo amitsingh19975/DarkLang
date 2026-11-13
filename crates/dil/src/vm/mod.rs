@@ -167,7 +167,7 @@ pub enum Flow {
     Jump(BlockId, Vec<Value>),
     /// Call the IR function `callee` and go on with the next op when it returns (its value is result 0 of the op, if the op has one). The VM does the call on its own
     /// stack, so a deep recursion is not a deep Rust stack.
-    Call { callee: Arc<str>, args: Vec<Value> },
+    Call { callee: Arc<str>, args: smallvec::SmallVec<[Value; 4]> },
     /// Leave the function.
     Return(Option<Value>),
 }
@@ -667,6 +667,8 @@ struct Inner {
     osr: RwLock<Option<Arc<dyn osr::OsrHook>>>,
     /// What is told of the blocks that never run (see [`deopt`]).
     deopt: RwLock<Option<Arc<dyn deopt::DeoptHook>>>,
+    /// Whether there is a deopt hook (looked at for every call, where the lock is not).
+    deopting: std::sync::atomic::AtomicBool,
     /// What compiles an `asm.block` to a function, and the functions made (see [`asm`]).
     asm: RwLock<Option<Arc<dyn asm::AsmCompiler>>>,
     asm_thunks: DashMap<(usize, OpId), Arc<asm::Thunk>>,
@@ -819,6 +821,7 @@ impl Vm {
                 host_sigs: DashMap::new(),
                 osr: RwLock::new(None),
                 deopt: RwLock::new(None),
+                deopting: std::sync::atomic::AtomicBool::new(false),
                 asm: RwLock::new(None),
                 asm_thunks: DashMap::new(),
                 heap: heap::Heap::new(),
@@ -1002,6 +1005,9 @@ impl Vm {
 
     /// Installs (or removes) what is told of the blocks of a function that its first interpreted calls never entered (see [`deopt`]).
     pub fn set_deopt_hook(&self, hook: Option<Arc<dyn deopt::DeoptHook>>) {
+        self.inner
+            .deopting
+            .store(hook.is_some(), std::sync::atomic::Ordering::Relaxed);
         *self.inner.deopt.write().expect("not poisoned") = hook;
     }
 
@@ -1013,16 +1019,21 @@ impl Vm {
         op: OpId,
         code: &std::sync::OnceLock<Arc<code::FuncCode>>,
     ) {
-        let Some(hook) = self.inner.deopt.read().expect("not poisoned").clone() else {
+        // (calls are counted while there is a hook to tell)
+        if !self.inner.deopting.load(std::sync::atomic::Ordering::Relaxed) {
             return;
-        };
+        }
         let Ok(built) = self.function_code(unit, op, code) else {
             return;
         };
         let calls = built.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        // (the hook is looked for only when the count says it is time: a lock for every call is most of what a small function costs)
         if calls != deopt::CALLS {
             return;
         }
+        let Some(hook) = self.inner.deopt.read().expect("not poisoned").clone() else {
+            return;
+        };
         let rare = deopt::rare_blocks(&built, &unit.module, op);
         if rare.is_empty() {
             return;
@@ -1050,7 +1061,7 @@ impl Vm {
         block: usize,
     ) -> Result<deopt::Resume, String> {
         let plan = code
-            .osr_plan(&unit.module, func, block)
+            .osr_plan(&unit.module, func, block, false)
             .ok_or("this block cannot be continued from")?;
         let ctx = &unit.ctx;
         let params = plan
@@ -1674,8 +1685,7 @@ impl Vm {
         {
             return IN_VM;
         }
-        let hook = self.inner.hook.read().expect("not poisoned").clone();
-        match hook {
+        match &*self.inner.hook.read().expect("not poisoned") {
             Some(hook) => hook(id),
             None => {
                 self.inner.runtime.note_call(id);
@@ -1832,12 +1842,18 @@ impl Vm {
         first.block = start;
         acts.push(first);
         loop {
+            // (the unit and the code are the top activation's own: it lives until this loop gives control back, so they are not cloned, and the
+            // atomic counts of two `Arc`s are not paid at every call and return)
             let (unit, code, base, mut block, mut pc) = {
                 let a = acts.last().expect("an activation is running");
-                (a.unit.clone(), a.code.clone(), a.base, a.block, a.pc)
+                // SAFETY: the activation is not popped while these are used; they are dropped without dropping (`ManuallyDrop`)
+                let unit = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(Arc::as_ptr(&a.unit)) });
+                let code = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(Arc::as_ptr(&a.code)) });
+                (unit, code, a.base, a.block, a.pc)
             };
             let (ctx, module) = (&unit.ctx, &unit.module);
             // runs ops of the top activation until it calls or returns
+            let mut pushed = false;
             let flow: Result<Flow, String> = loop {
                 let Some(instr) = code.blocks[block].instrs.get(pc) else {
                     break Err("a block does not end in a branch or a return".into());
@@ -1893,7 +1909,7 @@ impl Vm {
                             continue;
                         }
                         Some(code::Step::Jump(to)) => {
-                            code.entries[to].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            code.note_entry(to);
                             let from = block;
                             block = to;
                             pc = 0;
@@ -1909,21 +1925,24 @@ impl Vm {
                         }
                         Some(code::Step::Return(value)) => break Ok(Flow::Return(value)),
                         Some(code::Step::Call) => {
-                            let Some(code::Fast::Call {
-                                callee,
-                                args,
-                                cache,
-                            }) = &instr.fast
-                            else {
+                            let Some(code::Fast::Call { callee, args, .. }) = &instr.fast else {
                                 unreachable!("only a call asks for a call")
                             };
-                            let _ = cache;
-                            let values: Vec<Value> =
+                            let values: smallvec::SmallVec<[Value; 4]> =
                                 args.iter().map(|&a| regs[base + a].clone()).collect();
-                            break Ok(Flow::Call {
-                                callee: callee.clone(),
-                                args: values,
-                            });
+                            // the caller stays where the call is: it goes on after the call from here
+                            {
+                                let top = acts.last_mut().expect("running");
+                                top.block = block;
+                                top.pc = pc;
+                            }
+                            match self.start_call(&mut acts, &mut regs, max, callee.clone(), values) {
+                                Ok(()) => {
+                                    pushed = true;
+                                    break Ok(Flow::Next);
+                                }
+                                Err(e) => break Err(e),
+                            }
                         }
                         None => {}
                     }
@@ -1979,7 +1998,7 @@ impl Vm {
                         if let Err(e) = top.enter_block(&mut regs, to, values) {
                             break Err(e);
                         }
-                        code.entries[to].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        code.note_entry(to);
                         let from = block;
                         block = to;
                         pc = 0;
@@ -1995,6 +2014,10 @@ impl Vm {
                     Ok(Some(other)) => break Ok(other),
                 }
             };
+            // (a call that started an activation has saved the caller's place and is running the new one)
+            if pushed && flow.is_ok() {
+                continue;
+            }
             {
                 let top = acts.last_mut().expect("running");
                 top.block = block;
@@ -2003,9 +2026,18 @@ impl Vm {
             let done: Result<Option<Value>, String> = match flow {
                 Err(e) => Err(e),
                 Ok(Flow::Return(value)) => {
-                    let finished = acts.pop().expect("running");
-                    regs.truncate(finished.base);
-                    drop(finished);
+                    {
+                        let finished = acts.last().expect("running");
+                        let (base, scalar) = (finished.base, finished.code.scalar_only);
+                        if scalar {
+                            // SAFETY: every register of the frame holds a number (`scalar_only`): nothing in it is dropped
+                            unsafe { regs.set_len(base) };
+                        } else {
+                            regs.truncate(base);
+                        }
+                    }
+                    // (dropped where it is: the activation is not moved out of the stack)
+                    acts.truncate(acts.len() - 1);
                     match acts.last_mut() {
                         None => return Ok(value.unwrap_or(Value::Int(0))),
                         Some(caller) => caller.finish_call(&mut regs, value),
@@ -2044,16 +2076,26 @@ impl Vm {
         regs: &[Value],
         to: usize,
     ) -> Option<Result<Value, String>> {
-        if act.back.len() < act.code.blocks.len() {
-            act.back.resize(act.code.blocks.len(), 0);
+        let blocks = act.code.blocks.len();
+        let back = act.back.get_or_insert_with(Default::default);
+        if back.len() < blocks {
+            back.resize(blocks, 0);
         }
-        act.back[to] += 1;
-        let (count, threshold) = (act.back[to], hook.threshold());
-        // asked when the loop gets hot, and again every few hundred entries while the code is not ready
-        if count < threshold || (count - threshold) % 256 != 0 {
+        back[to] += 1;
+        let (count, threshold) = (back[to], hook.threshold());
+        // asked when the loop gets hot, and again every few hundred entries while the code is not ready; once an inner loop was hot and could not be
+        // continued in native code (see below), every entry of a loop that can is a place to go native
+        if !act.hot && (count < threshold || (count - threshold) % 256 != 0) {
             return None;
         }
-        let plan = act.code.osr_plan(&act.unit.module, act.func, to)?;
+        let Some(plan) = act.code.osr_plan(&act.unit.module, act.func, to, true) else {
+            // a loop nested in another may not be continued from the middle of the outer one (a value the outer loop makes would have two sources): when it
+            // is hot, the next loop that encloses it and can be entered from its header is where the function goes native, a trip of the outer loop later
+            if count >= threshold {
+                act.hot = true;
+            }
+            return None;
+        };
         let site = osr::OsrSite {
             unit: osr::OsrUnit(act.unit.clone()),
             function: &act.name,
@@ -2286,7 +2328,7 @@ impl Vm {
         regs: &mut Vec<Value>,
         max: usize,
         callee: Arc<str>,
-        args: Vec<Value>,
+        args: smallvec::SmallVec<[Value; 4]>,
     ) -> Result<(), String> {
         // the call site keeps what it found: the same name is the same function
         let site = acts
@@ -2327,9 +2369,12 @@ impl Vm {
                     return Err(format!("calls nested deeper than {max}"));
                 }
                 let built = self.function_code(unit, *op, code)?;
-                let act = Activation::new(callee, unit.clone(), *op, built, regs);
-                act.enter_block(regs, 0, args)?;
-                acts.push(act);
+                acts.push(Activation::new(callee, unit.clone(), *op, built, regs));
+                let act = acts.last().expect("just pushed");
+                if let Err(e) = act.enter_block(regs, 0, args) {
+                    acts.pop();
+                    return Err(e);
+                }
                 return Ok(());
             }
         }
@@ -2383,12 +2428,15 @@ struct Activation {
     block: usize,
     pc: usize,
     /// How many times each block has been entered by a backward branch (a loop header's heat); empty until the first one.
-    back: Vec<u32>,
+    back: Option<Box<Vec<u32>>>,
+    /// A loop in it ran hot and has no native continuation: the next loop header that has one is asked for it at once.
+    hot: bool,
     /// Releases its allocas when the activation ends (the activations end in reverse order, so the checkpoints nest).
-    _allocas: Frame,
+    _allocas: Option<Frame>,
 }
 
 impl Activation {
+    #[inline(always)]
     fn new(
         name: Arc<str>,
         unit: Arc<Unit>,
@@ -2397,7 +2445,9 @@ impl Activation {
         regs: &mut Vec<Value>,
     ) -> Activation {
         let base = regs.len();
-        regs.resize(base + code.slots, Value::Int(0));
+        regs.resize_with(base + code.slots, || Value::Int(0));
+        // (the stack of allocas is only touched by a function that takes from it)
+        let allocas = code.uses_stack.then(Frame::enter);
         Activation {
             name,
             unit,
@@ -2406,13 +2456,20 @@ impl Activation {
             base,
             block: 0,
             pc: 0,
-            back: Vec::new(),
-            _allocas: Frame::enter(),
+            back: None,
+            hot: false,
+            _allocas: allocas,
         }
     }
 
     /// Puts the values a branch passes into the arguments of block `to`.
-    fn enter_block(&self, regs: &mut [Value], to: usize, values: Vec<Value>) -> Result<(), String> {
+    fn enter_block(
+        &self,
+        regs: &mut [Value],
+        to: usize,
+        values: impl IntoIterator<Item = Value, IntoIter: ExactSizeIterator>,
+    ) -> Result<(), String> {
+        let values = values.into_iter();
         let params = &self.code.blocks[to].args;
         if params.len() != values.len() {
             return Err(format!(
@@ -2430,6 +2487,14 @@ impl Activation {
     /// The call at the current op returned `value`: it is the op's result, and the activation goes on after the call.
     fn finish_call(&mut self, regs: &mut [Value], value: Option<Value>) -> Result<(), String> {
         let instr = &self.code.blocks[self.block].instrs[self.pc];
+        // (a call made by the interpreter's own op knows its slot already)
+        if let Some(code::Fast::Call { result, .. }) = &instr.fast {
+            if let Some(slot) = result {
+                regs[self.base + slot] = value.unwrap_or(Value::Int(0));
+            }
+            self.pc += 1;
+            return Ok(());
+        }
         if let Some(&(result, _)) = self.unit.module.op(instr.op).results.first() {
             let slot = self
                 .code

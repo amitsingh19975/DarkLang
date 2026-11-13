@@ -14,7 +14,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             let args = frame.operands(op)?;
             Ok(Some(Flow::Call {
                 callee: callee.into(),
-                args,
+                args: args.into(),
             }))
         }
         // a function as a value is a C function pointer to it

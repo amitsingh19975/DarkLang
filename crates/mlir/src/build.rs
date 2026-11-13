@@ -1614,7 +1614,7 @@ impl<'c, 'm> Builder<'c, 'm> {
         module_body: &BlockRef<'c, '_>,
         stubs: &HashMap<BlockId, DeoptStub>,
     ) -> Result<(Vec<TypeId>, Vec<TypeId>), String> {
-        let plan = dark_lang_dil::vm::osr::plan(self.ours, func, header).ok_or("this loop cannot be continued in native code (it has ops with regions, or uses a value nothing defines)")?;
+        let plan = dark_lang_dil::vm::osr::native_plan(self.ours, func, header).ok_or("this loop cannot be continued in native code (it has ops with regions, or uses a value nothing defines)")?;
         let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
             ir_attr(self.dil, self.ours, func, "function_type")
         else {
@@ -1688,8 +1688,25 @@ impl<'c, 'm> Builder<'c, 'm> {
             }
             refs.push(appended);
         }
-        // the values the loop uses that were made before it are the parameters
+        // the values the loop uses that were made before it are the parameters, except the constants: those are made again at the entry, so the code sees
+        // the numbers (a division by a parameter that is 2 is a division, by the constant 2 a shift)
         for (i, v) in plan.inputs.iter().enumerate().skip(plan.header_args) {
+            let constant = match self.ours.value(*v).def {
+                dark_lang_dil::parser::ir::value::ValueDef::OpResult { op } => {
+                    let data = self.ours.op(op);
+                    (data.operands.is_empty()
+                        && data.regions.is_empty()
+                        && data.results.len() == 1
+                        && data.flags.contains(dark_lang_dil::parser::ir::flags::OpFlags::PURE))
+                    .then_some(op)
+                }
+                _ => None,
+            };
+            if let Some(op) = constant {
+                if self.place(op, &entry).is_ok() {
+                    continue;
+                }
+            }
             let argument = entry.argument(i).map_err(|e| e.to_string())?;
             self.values.insert(*v, Value::from(argument).to_raw());
         }

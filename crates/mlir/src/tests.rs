@@ -4870,7 +4870,7 @@ fn the_interpreter_finishes_a_loop_from_the_block_native_code_gave_back() {
         assert_eq!(vm.call("g", &[Value::Int(n)]), Ok(Value::Int(deopt_loop_expected(1_000_000, n))));
     }
     assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
-    assert!(crate::tier::is_native(vm.runtime(), id));
+    assert!(crate::tier::is_native(vm.runtime(), id), "{:?}", tiering.outcome(id));
     assert!(tiering.deopted(id).is_some_and(|b| !b.is_empty()));
     for n in [10, 5000, 1_000_000] {
         assert_eq!(vm.call("g", &[Value::Int(n)]), Ok(Value::Int(deopt_loop_expected(1_000_000, n))), "n = {n}");
