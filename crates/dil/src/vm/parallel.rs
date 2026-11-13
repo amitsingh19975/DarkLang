@@ -51,7 +51,7 @@ pub struct Reduction {
 
 impl VmFrame<'_> {
     /// The code of region `index` of `op`, made once.
-    fn region_code(&self, op: OpId, index: usize) -> Result<Arc<FuncCode>, String> {
+    pub(super) fn region_code(&self, op: OpId, index: usize) -> Result<Arc<FuncCode>, String> {
         let key = (self.module as *const _ as usize, op, index);
         if let Some(done) = self.vm.inner.regions.get(&key) {
             return Ok(done.clone());

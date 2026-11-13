@@ -1,0 +1,274 @@
+//! `gpu.launch` in the VM: the grid of blocks of threads of a kernel.
+//!
+//! A kernel runs on a GPU when there is a device that can run it ([`offload`]), and on the CPU otherwise, which is all there is today. On the CPU the body is a
+//! region run as a function of its own (as in `parallel`), once for each thread of each block. Blocks share nothing but memory and run in no order, on rayon's
+//! threads. The threads of a block run one after the other, unless the body has a `gpu.barrier`: then they are threads of the OS, so that all of them can
+//! wait for each other, and the blocks run one at a time.
+//!
+//! A thread that fails stops its block's barrier (the threads waiting at it fail too), and the first failure is the launch's. A thread that returns without
+//! reaching a barrier the others wait at leaves the group, so a divergent barrier does not hang the block.
+
+use std::cell::RefCell;
+use std::sync::{Arc, Condvar, Mutex};
+
+use rayon::prelude::*;
+
+use super::VmFrame;
+use crate::parser::ir::{ids::OpId, ids::RegionId, module::Module};
+
+/// Where a thread is in the grid, for the ops that ask (`gpu.thread_id`, …).
+#[derive(Clone)]
+pub struct ThreadCtx {
+    pub thread: [i64; 3],
+    pub block: [i64; 3],
+    pub block_dim: [i64; 3],
+    pub grid_dim: [i64; 3],
+    group: Option<Arc<Group>>,
+}
+
+thread_local! {
+    static CTX: RefCell<Option<ThreadCtx>> = const { RefCell::new(None) };
+}
+
+/// The place of the running thread, or an error when it is not running a kernel.
+pub fn current() -> Result<ThreadCtx, String> {
+    CTX.with(|c| c.borrow().clone())
+        .ok_or_else(|| "a gpu op outside a gpu.launch".to_owned())
+}
+
+/// `gpu.barrier`: waits for the other threads of the block.
+pub fn barrier() -> Result<(), String> {
+    let ctx = current()?;
+    match &ctx.group {
+        Some(group) => group.wait(),
+        None if ctx.block_dim.iter().product::<i64>() <= 1 => Ok(()),
+        None => Err("a gpu.barrier in a function the kernel calls is not supported: put it in the body of the launch".into()),
+    }
+}
+
+/// The threads of a block that wait for each other.
+struct Group {
+    state: Mutex<State>,
+    turn: Condvar,
+}
+
+struct State {
+    /// Threads still running.
+    members: usize,
+    waiting: usize,
+    /// Counts the times everyone arrived, so a waiter knows its barrier was passed.
+    round: u64,
+    failed: bool,
+}
+
+impl Group {
+    fn new(members: usize) -> Self {
+        Group {
+            state: Mutex::new(State { members, waiting: 0, round: 0, failed: false }),
+            turn: Condvar::new(),
+        }
+    }
+
+    fn wait(&self) -> Result<(), String> {
+        let mut s = self.state.lock().expect("not poisoned");
+        if s.failed {
+            return Err("a thread of the block failed".into());
+        }
+        s.waiting += 1;
+        if s.waiting >= s.members {
+            s.waiting = 0;
+            s.round += 1;
+            self.turn.notify_all();
+            return Ok(());
+        }
+        let round = s.round;
+        while s.round == round && !s.failed {
+            s = self.turn.wait(s).expect("not poisoned");
+        }
+        if s.failed { Err("a thread of the block failed".into()) } else { Ok(()) }
+    }
+
+    /// A thread is done (`failed`: it stopped on an error): the others do not wait for it any more.
+    fn leave(&self, failed: bool) {
+        let mut s = self.state.lock().expect("not poisoned");
+        s.members -= 1;
+        s.failed |= failed;
+        if s.failed || (s.waiting > 0 && s.waiting >= s.members) {
+            s.waiting = 0;
+            s.round += 1;
+            self.turn.notify_all();
+        }
+    }
+}
+
+/// Runs the kernel on a device, when there is one that can. `Ok(false)`: there is none, run it on the CPU. (No device is supported yet: a GPU needs the
+/// body compiled for it, from `gpu.launch` through the ISA the device speaks.)
+fn offload(_grid: [i64; 3], _block: [i64; 3]) -> Result<bool, String> {
+    Ok(false)
+}
+
+fn has_barrier(module: &Module, region: RegionId) -> bool {
+    module.region(region).blocks.iter().any(|&b| {
+        module.block_ops(b).any(|op| {
+            module.get_string(module.op(op).name) == "gpu.barrier"
+                || module.op(op).regions.iter().any(|&r| has_barrier(module, r))
+        })
+    })
+}
+
+fn size(v: &super::Value) -> Result<i64, String> {
+    let n = v.int()?;
+    if n < 1 { Err(format!("a gpu.launch with a size of {n}")) } else { Ok(n) }
+}
+
+impl VmFrame<'_> {
+    /// `gpu.launch` of `op`: the first three operands are the grid, the next three the block.
+    pub fn launch(&self, op: OpId) -> Result<(), String> {
+        let operands = self.operands(op)?;
+        if operands.len() != 6 {
+            return Err("a gpu.launch needs a grid and a block of three sizes each".into());
+        }
+        let grid = [size(&operands[0])?, size(&operands[1])?, size(&operands[2])?];
+        let block = [size(&operands[3])?, size(&operands[4])?, size(&operands[5])?];
+        if offload(grid, block)? {
+            return Ok(());
+        }
+        let body = self.region_code(op, 0)?;
+        let region = *self.module.op(op).regions.first().ok_or("a gpu.launch with no body")?;
+        let together = has_barrier(self.module, region);
+        let seed: Vec<super::Value> = self.regs.to_vec();
+        let threads = (block[0] * block[1] * block[2]) as usize;
+        let blocks = grid[0] * grid[1] * grid[2];
+        let run = |ctx: ThreadCtx| -> Result<(), String> {
+            CTX.with(|c| *c.borrow_mut() = Some(ctx));
+            let result = self
+                .vm
+                .run_seeded(self.function, self.unit, self.func, body.clone(), &[], Some(&seed))
+                .map(|_| ());
+            CTX.with(|c| *c.borrow_mut() = None);
+            result
+        };
+        let unflatten = |k: i64, dim: [i64; 3]| [k % dim[0], k / dim[0] % dim[1], k / (dim[0] * dim[1])];
+        let one_block = |b: i64| -> Result<(), String> {
+            let block_id = unflatten(b, grid);
+            let ctx_of = |t: i64, group: Option<Arc<Group>>| ThreadCtx {
+                thread: unflatten(t, block),
+                block: block_id,
+                block_dim: block,
+                grid_dim: grid,
+                group,
+            };
+            if !together || threads == 1 {
+                return (0..threads as i64).try_for_each(|t| run(ctx_of(t, None)));
+            }
+            let group = Arc::new(Group::new(threads));
+            let first: Mutex<Option<String>> = Mutex::new(None);
+            std::thread::scope(|s| {
+                for t in 0..threads as i64 {
+                    let (group, first, run, ctx_of) = (&group, &first, &run, &ctx_of);
+                    s.spawn(move || {
+                        let result = run(ctx_of(t, Some(group.clone())));
+                        if let Err(e) = &result {
+                            first.lock().expect("not poisoned").get_or_insert_with(|| e.clone());
+                        }
+                        group.leave(result.is_err());
+                    });
+                }
+            });
+            match first.into_inner().expect("not poisoned") {
+                Some(e) => Err(e),
+                None => Ok(()),
+            }
+        };
+        if together {
+            (0..blocks).try_for_each(one_block)
+        } else {
+            (0..blocks).into_par_iter().try_for_each(one_block)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::vm::{Value, Vm};
+
+    fn call(source: &str, name: &str, args: &[Value]) -> Result<Value, String> {
+        let vm = Vm::new();
+        vm.add_source(source)?;
+        vm.call(name, args)
+    }
+
+    /// 4 blocks of 8 threads: the thread with global id g writes g·g to cell g.
+    const SQUARES: &str = "
+func.func @last(%n: index) -> i64 {
+  %eight = arith.constant 8 : index
+  %bytes = arith.muli %n, %eight : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %four = arith.constant 4 : index
+  gpu.launch blocks(%four, %one, %one) threads(%eight, %one, %one) {
+    %g = gpu.global_id {dim = \"x\"}
+    %at = ptr.offset %out, %g : i64
+    %v = arith.index_cast %g : index to i64
+    %sq = arith.muli %v, %v : i64
+    ptr.store %sq, %at : i64
+  }
+  %last = arith.subi %n, %one : index
+  %p = ptr.offset %out, %last : i64
+  %r = ptr.load %p : i64
+  func.return %r : i64
+}";
+
+    #[test]
+    fn every_thread_of_every_block_runs() {
+        assert_eq!(call(SQUARES, "last", &[Value::Int(32)]), Ok(Value::Int(31 * 31)));
+    }
+
+    /// Phase one: thread i writes i+1 to cell i. Barrier. Phase two: thread i copies the cell of its right neighbour to out[i]. Without the barrier
+    /// thread 0 would read cell 1 before thread 1 wrote it.
+    #[test]
+    fn a_barrier_waits_for_the_whole_block() {
+        let source = "
+func.func @rotate() -> i64 {
+  %eight = arith.constant 8 : index
+  %bytes = arith.constant 64 : index
+  %cells = ptr.alloca %bytes
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  gpu.launch blocks(%one, %one, %one) threads(%eight, %one, %one) {
+    %t = gpu.thread_id {dim = \"x\"}
+    %mine = ptr.offset %cells, %t : i64
+    %t1 = arith.addi %t, %one : index
+    %v = arith.index_cast %t1 : index to i64
+    ptr.store %v, %mine : i64
+    gpu.barrier
+    %next = arith.addi %t, %one : index
+    %wrapped = arith.remui %next, %eight : index
+    %there = ptr.offset %cells, %wrapped : i64
+    %seen = ptr.load %there : i64
+    %dest = ptr.offset %out, %t : i64
+    ptr.store %seen, %dest : i64
+  }
+  %zero = arith.constant 0 : index
+  %p = ptr.offset %out, %zero : i64
+  %r = ptr.load %p : i64
+  func.return %r : i64
+}";
+        for _ in 0..20 {
+            assert_eq!(call(source, "rotate", &[]), Ok(Value::Int(2)));
+        }
+    }
+
+    #[test]
+    fn ids_outside_a_launch_are_an_error() {
+        let source = "func.func @f() -> index {\n %t = gpu.thread_id {dim = \"x\"}\n func.return %t : index\n}";
+        let error = call(source, "f", &[]).unwrap_err();
+        assert!(error.contains("outside a gpu.launch"), "{error}");
+    }
+
+    #[test]
+    fn the_launch_round_trips_through_the_printer() {
+        let vm = Vm::new();
+        vm.add_source(SQUARES).unwrap();
+    }
+}

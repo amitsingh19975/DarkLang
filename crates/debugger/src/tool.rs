@@ -333,7 +333,8 @@ fn run_job(job: Job) -> Result<(), Failure> {
     let _ = (ulps, &ignore);
     if mode == Mode::Run {
         #[cfg(feature = "jit")]
-        if tier {
+        // (a kernel is the VM's: it runs on a device or on the CPU there, and has no form for the JIT)
+        if tier && !source.contains("gpu.launch") {
             return run_tiered(&file, &source, &function, &values, level, eager, memory);
         }
         let _ = tier;

@@ -1,0 +1,51 @@
+// The `gpu` dialect: a grid of blocks of threads. A kernel runs on a GPU when the VM has a device that can run it, and on the CPU otherwise (today
+// always: no device is supported yet). Blocks share nothing but memory and run in no order; the threads of a block run together, so `gpu.barrier` can
+// wait for all of them.
+//
+//   dark examples/dil/gpu.dil --run squares --arg 32       thread g writes g·g to cell g; the last cell comes back      961
+//   dark examples/dil/gpu.dil --run rotate                 each thread reads its neighbour's cell after a barrier        2
+
+func.func @squares(%n: index) -> i64 {
+  %eight = arith.constant 8 : index
+  %bytes = arith.muli %n, %eight : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %four = arith.constant 4 : index
+  gpu.launch blocks(%four, %one, %one) threads(%eight, %one, %one) {
+    %g = gpu.global_id {dim = "x"}
+    %at = ptr.offset %out, %g : i64
+    %v = arith.index_cast %g : index to i64
+    %sq = arith.muli %v, %v : i64
+    ptr.store %sq, %at : i64
+  }
+  %last = arith.subi %n, %one : index
+  %p = ptr.offset %out, %last : i64
+  %r = ptr.load %p : i64
+  func.return %r : i64
+}
+
+// phase one: thread i writes i+1 to cell i; barrier; phase two: thread i copies its right neighbour's cell. Thread 0 gives cell 1, which is 2.
+func.func @rotate() -> i64 {
+  %eight = arith.constant 8 : index
+  %bytes = arith.constant 64 : index
+  %cells = ptr.alloca %bytes
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  gpu.launch blocks(%one, %one, %one) threads(%eight, %one, %one) {
+    %t = gpu.thread_id {dim = "x"}
+    %mine = ptr.offset %cells, %t : i64
+    %t1 = arith.addi %t, %one : index
+    %v = arith.index_cast %t1 : index to i64
+    ptr.store %v, %mine : i64
+    gpu.barrier
+    %wrapped = arith.remui %t1, %eight : index
+    %there = ptr.offset %cells, %wrapped : i64
+    %seen = ptr.load %there : i64
+    %dest = ptr.offset %out, %t : i64
+    ptr.store %seen, %dest : i64
+  }
+  %zero = arith.constant 0 : index
+  %p = ptr.offset %out, %zero : i64
+  %r = ptr.load %p : i64
+  func.return %r : i64
+}

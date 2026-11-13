@@ -188,6 +188,8 @@ impl Pass for LowerPass {
 /// op of one of them that is still there means a lowering is missing.
 const FINAL: &[&str] = &[
     "arith", "cf", "func", "ptr", "ub", "math", "vector", "builtin",
+    // a kernel: the VM runs it on a device or on the CPU (`vm::gpu`)
+    "gpu",
 ];
 // (and `struct.*` and `layout.*`: a backend takes structs by value, or runs `flatten-aggregates` first. A union has no
 // backend form, so `union.*` is not final.)

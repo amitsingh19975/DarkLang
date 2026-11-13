@@ -21,6 +21,7 @@ pub mod debug;
 pub mod deopt;
 pub mod emu;
 pub mod ffi;
+pub mod gpu;
 pub mod heap;
 pub mod lane;
 pub mod library;

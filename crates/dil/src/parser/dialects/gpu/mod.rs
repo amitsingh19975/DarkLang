@@ -1,0 +1,178 @@
+//! The `gpu` dialect: a grid of blocks of threads, the model of a GPU kernel.
+//!
+//! ```text
+//! gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) {      the body runs once for each thread of each block
+//!   %t = gpu.thread_id {dim = "x"}                               a thread's place in its block:  x, y or z
+//!   %b = gpu.block_id {dim = "y"}                                a block's place in the grid
+//!   %n = gpu.block_dim {dim = "x"}                               the sizes of a block and of the grid
+//!   %g = gpu.grid_dim {dim = "z"}
+//!   %i = gpu.global_id {dim = "x"}                               block_id * block_dim + thread_id
+//!   gpu.barrier                                                  every thread of the block reaches it before any goes on
+//! }
+//! ```
+//!
+//! Sizes and ids are `index`. Blocks run in no particular order and share nothing but memory; the threads of
+//! a block run together, so a barrier can wait for all of them. The body ends in `gpu.terminator`
+//! (conversion adds it).
+//!
+//! Where it runs: on a GPU when the VM has a device that can run the kernel, on the CPU otherwise (`vm::gpu`).
+
+use crate::parser::{
+    convert::dialect::{ConvertResult, IrConverter, OpConv},
+    cst::dialect::{CstParserResult, IrCstParser},
+    cst::parser::Parser,
+    declarative::{Constraint, Declarative, OpSpec, ResultSpec, TypeRule},
+    ir::{
+        dialect::{dialect::IrDialect, match_rule::MatchRule},
+        flags::OpFlags,
+    },
+};
+
+mod launch;
+mod vm;
+
+macro_rules! id_op {
+    ($($ident:ident, $name:literal;)*) => {$(
+        static $ident: OpSpec = OpSpec {
+            name: $name,
+            operands: &[],
+            results: &[ResultSpec { name: "out", ty: TypeRule::Index, constraint: Constraint::Any }],
+            format: "attr-dict",
+            flags: OpFlags::PURE,
+            hidden: &[],
+            type_attrs: &[],
+        };
+    )*};
+}
+
+id_op! {
+    THREAD_ID, "gpu.thread_id";
+    BLOCK_ID, "gpu.block_id";
+    BLOCK_DIM, "gpu.block_dim";
+    GRID_DIM, "gpu.grid_dim";
+    GLOBAL_ID, "gpu.global_id";
+}
+
+static BARRIER: OpSpec = OpSpec {
+    name: "gpu.barrier",
+    operands: &[],
+    results: &[],
+    format: "attr-dict",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
+static TERMINATOR: OpSpec = OpSpec {
+    name: "gpu.terminator",
+    operands: &[],
+    results: &[],
+    format: "attr-dict",
+    flags: OpFlags::TERMINATOR,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+fn find(name: &str) -> Option<&'static OpSpec> {
+    [&THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &BARRIER, &TERMINATOR]
+        .into_iter()
+        .find(|s| s.name == name)
+}
+
+#[derive(Debug, Default)]
+pub struct GpuDialect;
+
+impl Declarative for GpuDialect {
+    fn spec(&self, name: &str) -> Option<&'static OpSpec> {
+        find(name)
+    }
+}
+
+impl IrCstParser for GpuDialect {
+    fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
+        if name == "gpu.launch" {
+            launch::parse(p);
+            return CstParserResult::Success;
+        }
+        match find(name) {
+            Some(spec) => crate::parser::declarative::parse(p, spec),
+            None => CstParserResult::Skip,
+        }
+    }
+}
+
+impl IrConverter for GpuDialect {
+    fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+        if name == "gpu.launch" {
+            launch::convert(cx);
+            return ConvertResult::Success;
+        }
+        match find(name) {
+            Some(spec) => {
+                crate::parser::declarative::convert(cx, spec);
+                ConvertResult::Success
+            }
+            None => ConvertResult::Skip,
+        }
+    }
+}
+
+impl IrDialect for GpuDialect {
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
+        vm::exec(frame, op)
+    }
+
+    fn name(&self) -> &'static str {
+        "gpu"
+    }
+
+    fn match_rules(&self) -> &'static [MatchRule] {
+        &[MatchRule::Prefix("gpu.")]
+    }
+
+    fn valid_ops(&self) -> &'static [&'static str] {
+        &[
+            "gpu.launch",
+            "gpu.thread_id",
+            "gpu.block_id",
+            "gpu.block_dim",
+            "gpu.grid_dim",
+            "gpu.global_id",
+            "gpu.barrier",
+            "gpu.terminator",
+        ]
+    }
+
+    fn op_flags(&self, name: &str) -> OpFlags {
+        find(name).map_or(OpFlags::empty(), |spec| spec.flags)
+    }
+
+    fn op_spec(&self, name: &str) -> Option<&'static OpSpec> {
+        find(name)
+    }
+
+    fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
+        Some(self)
+    }
+
+    fn as_converter(&self) -> Option<&dyn IrConverter> {
+        Some(self)
+    }
+
+    fn dump(
+        &self,
+        writer: &mut crate::parser::ir::dumper::Writer<'_>,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        item: crate::parser::ir::dumper::DumpItem<'_>,
+    ) -> Option<std::fmt::Result> {
+        if let Some(done) = launch::dump(writer, ctx, module, &item) {
+            return Some(done);
+        }
+        crate::parser::declarative::dump_item(writer, ctx, module, item, find)
+    }
+}
