@@ -18,6 +18,20 @@ pub fn parse_value(arg: &str) -> Result<Value, String> {
     }
 }
 
+/// Lets the VM run inline assembly (it compiles each block to a function when it first runs it). The assembler makes its JIT only when a block runs, so a
+/// program without assembly pays nothing. Without the `jit` feature there is none, and a block is an error that says so.
+#[allow(unused_variables)]
+fn install_assembler(vm: &Vm, orc: Option<std::sync::Arc<dark_lang_mlir::orc::OrcJit>>) {
+    #[cfg(feature = "jit")]
+    {
+        let jit = match orc {
+            Some(orc) => dark_lang_mlir::asm_jit::AsmJit::with_jit(orc),
+            None => dark_lang_mlir::asm_jit::AsmJit::lazy(),
+        };
+        vm.set_asm_compiler(Some(std::sync::Arc::new(jit)));
+    }
+}
+
 #[cfg(feature = "jit")]
 struct Native(Vec<dark_lang_mlir::inspect::Stage>);
 
@@ -326,6 +340,7 @@ fn run_job(job: Job) -> Result<(), Failure> {
         let vm = Vm::new();
         memory.apply(&vm);
         host_functions(&vm)?;
+        install_assembler(&vm, None);
         vm.add_source_named(&source, &file)?;
         let result = vm.call_traced(&function, &values).map_err(|e| {
             // a run that failed freed nothing on its way out: what it left is said once, not as leaks
@@ -354,6 +369,7 @@ fn run_job(job: Job) -> Result<(), Failure> {
     memory.apply(&vm);
     vm.set_leak_report(false);
     host_functions(&vm)?;
+    install_assembler(&vm, None);
     vm.add_source_named(&source, &file)?;
     let debugger = crate::Debugger::attach(&vm)?;
     // the native stages take a moment to compile: the screen is up first and the tabs appear when they are ready
@@ -503,6 +519,7 @@ pub(crate) fn native_prepare(
     host_functions(&vm)?;
     vm.add_source_named(source, &path)?;
     let orc = Arc::new(dark_lang_mlir::orc::OrcJit::new()?);
+    install_assembler(&vm, Some(orc.clone()));
     // from here on what is compiled carries the file name and its line tables, and is registered with debuggers
     orc.enable_debugger_support(&path)?;
     let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start_with(
@@ -584,6 +601,7 @@ fn run_tiered(
     let vm = Vm::with_runtime(runtime.clone());
     memory.apply(&vm);
     host_functions(&vm)?;
+    install_assembler(&vm, None);
     vm.add_source_named(source, file)?;
     let tiering = Arc::new(dark_lang_mlir::tier::Tiering::start(
         runtime,

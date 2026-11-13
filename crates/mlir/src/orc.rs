@@ -398,7 +398,7 @@ pub struct OrcJit {
     sinks: std::sync::Mutex<Vec<Arc<Sink>>>,
 }
 
-type Sink = std::sync::Mutex<Vec<String>>;
+pub(crate) type Sink = std::sync::Mutex<Vec<String>>;
 
 // SAFETY: the C API of `LLJIT` is thread safe (the execution session is internally locked); the target machine is only read.
 unsafe impl Send for OrcJit {}
@@ -837,7 +837,7 @@ impl dark_lang_dil::vm::library::ObjectLoader for ArchiveLoader {
 }
 
 /// LLVM's diagnostic handler: an error is kept for [`OrcJit::lookup`] to return (the default prints it and exits).
-extern "C" fn on_diagnostic(info: llvm_sys::prelude::LLVMDiagnosticInfoRef, sink: *mut std::ffi::c_void) {
+pub(crate) extern "C" fn on_diagnostic(info: llvm_sys::prelude::LLVMDiagnosticInfoRef, sink: *mut std::ffi::c_void) {
     use llvm_sys::core::{LLVMDisposeMessage, LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity};
     // SAFETY: LLVM passes a live diagnostic; the description is a message we free
     unsafe {

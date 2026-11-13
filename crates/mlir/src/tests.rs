@@ -200,6 +200,36 @@ mod aarch64 {
     }
 
     #[test]
+    fn the_vm_passes_vectors_and_narrow_floats_to_a_block() {
+        use dark_lang_dil::vm::Value;
+        let (vm, _) = vm_with_asm(
+            "func.func @vadd(%a: vector<4xf32>, %b: vector<4xf32>) -> vector<4xf32> {\n %r = asm.block aarch64 ins(v0 = %a, v1 = %b) outs(v0 : vector<4xf32>) {\n fadd v0.4s, v0.4s, v1.4s\n }\n func.return %r : vector<4xf32>\n}\n\
+             func.func @iadd(%a: vector<2xi64>, %b: vector<2xi64>) -> vector<2xi64> {\n %r = asm.block aarch64 ins(v0 = %a, v1 = %b) outs(v0 : vector<2xi64>) {\n add v0.2d, v0.2d, v1.2d\n }\n func.return %r : vector<2xi64>\n}\n\
+             func.func @fadd32(%a: f32, %b: f32) -> f32 {\n %r = asm.block aarch64 ins(s0 = %a, s1 = %b) outs(s0 : f32) {\n fadd s0, s0, s1\n }\n func.return %r : f32\n}\n\
+             func.func @fadd16(%a: f16, %b: f16) -> f16 {\n %r = asm.block aarch64 ins(h0 = %a, h1 = %b) outs(h0 : f16) {\n fadd h0, h0, h1\n }\n func.return %r : f16\n}\n\
+             func.func @two_vectors(%a: vector<4xf32>) -> vector<4xf32> {\n %x, %y = asm.block aarch64 ins(v0 = %a) outs(v1 : vector<4xf32>, v2 : vector<4xf32>) {\n fadd v1.4s, v0.4s, v0.4s\n fmul v2.4s, v0.4s, v0.4s\n }\n %s = arith.addf %x, %y : vector<4xf32>\n func.return %s : vector<4xf32>\n}",
+        );
+        let lanes = |items: &[Value]| Value::Vector(Arc::new(items.to_vec()));
+        let f = |x: f64| Value::Float(x);
+        assert_eq!(
+            vm.call("vadd", &[lanes(&[f(1.0), f(2.0), f(3.0), f(4.0)]), lanes(&[f(10.0), f(20.0), f(30.0), f(40.0)])]),
+            Ok(lanes(&[f(11.0), f(22.0), f(33.0), f(44.0)]))
+        );
+        let i = |x: i64| Value::Int(x);
+        assert_eq!(
+            vm.call("iadd", &[lanes(&[i(1), i(-2)]), lanes(&[i(10), i(5)])]),
+            Ok(lanes(&[i(11), i(3)]))
+        );
+        assert_eq!(vm.call("fadd32", &[f(1.5), f(2.25)]), Ok(f(3.75)));
+        assert_eq!(vm.call("fadd16", &[f(1.5), f(2.25)]), Ok(f(3.75)));
+        // x + x + x * x for each lane
+        assert_eq!(
+            vm.call("two_vectors", &[lanes(&[f(1.0), f(2.0), f(3.0), f(4.0)])]),
+            Ok(lanes(&[f(3.0), f(8.0), f(15.0), f(24.0)]))
+        );
+    }
+
+    #[test]
     fn a_block_in_an_interpreted_loop_is_compiled_once() {
         use dark_lang_dil::vm::Value;
         struct Counting(Arc<crate::asm_jit::AsmJit>, std::sync::atomic::AtomicUsize);
@@ -5027,5 +5057,169 @@ fn a_float_argument_that_never_changed_is_a_bet_and_others_still_work() {
             Ok(Value::Float((x * k + k) as f64)),
             "{x} {k}"
         );
+    }
+}
+
+
+/// Blocks for other architectures are assembled for their own targets, as ELF objects, though this machine cannot run them (`AsmJit::assemble`): what
+/// LLVM's assembler accepts for x86_64 (Intel syntax), riscv64 and aarch64 on Linux, labels included.
+mod other_architectures {
+    use crate::asm_jit::AsmJit;
+    use dark_lang_dil::vm::{
+        asm::{AsmCompiler, AsmSpec},
+        ffi::Kind,
+    };
+
+    fn int() -> Kind {
+        Kind::Int { bits: 64, signed: true }
+    }
+
+    fn spec(arch: &str, text: &str, constraints: &str, params: usize) -> AsmSpec {
+        AsmSpec {
+            arch: arch.into(),
+            text: text.into(),
+            constraints: constraints.into(),
+            side_effects: true,
+            params: vec![int(); params],
+            rets: vec![int()],
+        }
+    }
+
+    fn assembles(spec: &AsmSpec, triple: &str) {
+        let object = AsmJit::assemble(spec, triple).unwrap_or_else(|e| panic!("{triple}: {e}"));
+        assert!(object.starts_with(b"\x7fELF"), "{triple}: an ELF object, got {:?}", &object[..object.len().min(8)]);
+    }
+
+    #[test]
+    fn x86_64_in_intel_syntax_with_a_label_assembles() {
+        assembles(
+            &spec(
+                "x86_64",
+                ".intel_syntax noprefix\nxor rbx, rbx\n${:private}top${:uid}:\ntest rax, rax\njz ${:private}end${:uid}\nadd rbx, rax\ndec rax\njmp ${:private}top${:uid}\n${:private}end${:uid}:\n.att_syntax prefix",
+                "={rbx},{rax},~{flags}",
+                1,
+            ),
+            "x86_64-unknown-linux-gnu",
+        );
+    }
+
+    #[test]
+    fn riscv64_assembles() {
+        assembles(
+            &spec(
+                "riscv64",
+                "li t0, 0\n${:private}top${:uid}:\nbeqz a0, ${:private}end${:uid}\nadd t0, t0, a0\naddi a0, a0, -1\nj ${:private}top${:uid}\n${:private}end${:uid}:\nmv a1, t0",
+                "={a1},{a0},~{t0}",
+                1,
+            ),
+            "riscv64-unknown-linux-gnu",
+        );
+    }
+
+    #[test]
+    fn aarch64_on_linux_gets_elf_local_labels() {
+        assembles(
+            &spec(
+                "aarch64",
+                "mov x1, #0\n${:private}top${:uid}:\ncbz x0, ${:private}end${:uid}\nadd x1, x1, x0\nsub x0, x0, #1\nb ${:private}top${:uid}\n${:private}end${:uid}:",
+                "={x1},{x0}",
+                1,
+            ),
+            "aarch64-unknown-linux-gnu",
+        );
+    }
+
+    #[test]
+    fn an_instruction_the_target_does_not_have_is_refused() {
+        let wrong = spec("x86_64", "add x0, x0, x1", "={rax},{rax}", 1);
+        let why = AsmJit::assemble(&wrong, "x86_64-unknown-linux-gnu").unwrap_err();
+        assert!(why.contains("refused") || why.contains("error"), "{why}");
+    }
+
+    /// The blocks run, under the emulators of Docker (Rosetta for amd64, qemu for riscv64, the VM's own aarch64 Linux): each is assembled to an ELF
+    /// object here, linked with a four line C program in an Alpine container of the architecture, and run. Needs Docker and the network for the image and
+    /// `gcc`; skipped when Docker does not answer (`cargo test -p dark-lang-mlir blocks_run_under -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn blocks_run_under_qemu_in_docker() {
+        let docker = std::process::Command::new("docker").arg("info").output();
+        if !docker.map(|o| o.status.success()).unwrap_or(false) {
+            eprintln!("docker does not answer: skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("dark-asm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("main.c"),
+            "#include <stdint.h>\n#include <stdio.h>\ntypedef struct { uint64_t lo, hi; } Raw;\n\
+             extern void add(Raw *args, Raw *rets);\nextern void sum(Raw *args, Raw *rets);\n\
+             int main(void) {\n  Raw a[2] = {{40, 0}, {2, 0}}, r = {0, 0}, n = {10, 0}, s = {0, 0};\n  add(a, &r);\n  sum(&n, &s);\n  \
+             printf(\"%llu %llu\\n\", (unsigned long long)r.lo, (unsigned long long)s.lo);\n  return r.lo == 42 && s.lo == 55 ? 0 : 1;\n}\n",
+        )
+        .unwrap();
+        // (arch, docker platform, triple, the block that adds two numbers, the block that sums 1..n by looping with labels)
+        let cases = [
+            (
+                "x86_64",
+                "linux/amd64",
+                "x86_64-unknown-linux-musl",
+                spec("x86_64", ".intel_syntax noprefix\nadd rax, rbx\n.att_syntax prefix", "={rax},{rax},{rbx},~{flags}", 2),
+                spec(
+                    "x86_64",
+                    ".intel_syntax noprefix\nxor rbx, rbx\n${:private}top${:uid}:\ntest rax, rax\njz ${:private}end${:uid}\nadd rbx, rax\ndec rax\njmp ${:private}top${:uid}\n${:private}end${:uid}:\n.att_syntax prefix",
+                    "={rbx},{rax},~{flags}",
+                    1,
+                ),
+            ),
+            (
+                "riscv64",
+                "linux/riscv64",
+                "riscv64-unknown-linux-musl",
+                spec("riscv64", "add a0, a0, a1", "={a0},{a0},{a1}", 2),
+                spec(
+                    "riscv64",
+                    "li t0, 0\n${:private}top${:uid}:\nbeqz a0, ${:private}end${:uid}\nadd t0, t0, a0\naddi a0, a0, -1\nj ${:private}top${:uid}\n${:private}end${:uid}:\nmv a1, t0",
+                    "={a1},{a0},~{t0}",
+                    1,
+                ),
+            ),
+            (
+                "aarch64",
+                "linux/arm64",
+                "aarch64-unknown-linux-musl",
+                spec("aarch64", "add x0, x0, x1", "={x0},{x0},{x1}", 2),
+                spec(
+                    "aarch64",
+                    "mov x1, #0\n${:private}top${:uid}:\ncbz x0, ${:private}end${:uid}\nadd x1, x1, x0\nsub x0, x0, #1\nb ${:private}top${:uid}\n${:private}end${:uid}:",
+                    "={x1},{x0}",
+                    1,
+                ),
+            ),
+        ];
+        for (arch, platform, triple, add, sum) in cases {
+            let folder = dir.join(arch);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::copy(dir.join("main.c"), folder.join("main.c")).unwrap();
+            std::fs::write(folder.join("add.o"), AsmJit::assemble_as(&add, triple, "add").unwrap()).unwrap();
+            std::fs::write(folder.join("sum.o"), AsmJit::assemble_as(&sum, triple, "sum").unwrap()).unwrap();
+            let out = std::process::Command::new("docker")
+                .args(["run", "--rm", "--platform", platform, "-v"])
+                .arg(format!("{}:/w", folder.display()))
+                .args(["-w", "/w", "alpine", "sh", "-c", "apk add --no-cache gcc musl-dev >/dev/null 2>&1 && gcc main.c add.o sum.o -o t && ./t"])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            eprintln!("{arch}: {}", text.trim());
+            assert!(out.status.success() && text.contains("42 55"), "{arch}: {text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_vm_says_so_when_a_block_is_for_another_architecture() {
+        let jit = AsmJit::lazy();
+        let foreign = if std::env::consts::ARCH == "x86_64" { "aarch64" } else { "x86_64" };
+        let why = jit.compile(&spec(foreign, "nop", "", 0)).unwrap_err();
+        assert!(why.contains("cannot run here") && why.contains(foreign), "{why}");
     }
 }

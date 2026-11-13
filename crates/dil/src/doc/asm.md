@@ -272,9 +272,16 @@ the module layout, and extended instruction sets (`OpExtInst`).
 
 An asm block is native code, and the VM cannot interpret it. It runs it anyway by compiling the block, and only the block, to a small native
 function when the interpreter first reaches it (`vm::asm`): no pass runs, the assembly goes straight to LLVM as one inline-asm call (about 0.8 ms a
-block in a release build), and the function is called through libffi from then on. Whoever builds the VM installs the compiler that does this
-(`Vm::set_asm_compiler`; `dark_lang_mlir::asm_jit::AsmJit` is one). Without one, running a block is an error that says so. The block must be for
-the host's architecture, and its inputs and outputs integers up to 64 bits, `f32`, `f64` or pointers.
+block in a release build), and the function is kept for the next time. It is a boxed entry with a slot for each result, so what can go in and out is
+every integer up to 128 bits, `f16`, `bf16`, `f32`, `f64`, pointers and fixed vectors of those, not only what the C ABI has.
+
+Whoever builds the VM installs the compiler that does this (`Vm::set_asm_compiler`; `dark_lang_mlir::asm_jit::AsmJit` is one, and `AsmJit::lazy()` makes
+its JIT only when the first block runs; `dark-dbg` installs it). Without one, running a block is an error that says so.
+
+A block can only run on its own architecture, and the error says so. To check one for another architecture, `AsmJit::assemble(spec, triple)` assembles it to
+an object for that target with LLVM's own assembler (an unknown instruction, a bad operand or a label that is not local is an error). The ignored test
+`blocks_run_under_qemu_in_docker` goes further: it links such objects with a small C program in an Alpine container per architecture (amd64, riscv64,
+arm64) and runs them, labels and a loop included.
 
 The JIT, when it compiles a whole function, makes the block `llvm.inline_asm` in place (below), so tiering a function that has a block costs no
 extra. The VM's own code keeps blocks as they are: the interpreter never lowers them.

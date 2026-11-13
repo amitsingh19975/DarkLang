@@ -807,8 +807,17 @@ pub(crate) fn thunk_spec(
     let plain = |ty: TypeId| -> Result<Kind, String> {
         let kind = Kind::of(ctx, ty)?;
         match kind {
-            Kind::Int { bits, .. } if bits <= 64 => Ok(kind),
-            Kind::F32 | Kind::F64 | Kind::Ptr => Ok(kind),
+            Kind::Int { bits, .. } if bits <= 128 => Ok(kind),
+            Kind::F16 | Kind::BF16 | Kind::F32 | Kind::F64 | Kind::Ptr => Ok(kind),
+            // a fixed vector of integers (a whole number of bytes each) or of `f16`, `bf16`, `f32`, `f64`
+            Kind::Vector { elem, .. } => match elem {
+                crate::vm::ffi::Scalar::Int { bits, .. } if bits % 8 == 0 && bits <= 64 => Ok(kind),
+                crate::vm::ffi::Scalar::F16
+                | crate::vm::ffi::Scalar::BF16
+                | crate::vm::ffi::Scalar::F32
+                | crate::vm::ffi::Scalar::F64 => Ok(kind),
+                other => Err(format!("a vector of {other:?} cannot go in or out of a block the VM runs")),
+            },
             other => Err(format!("a {other:?} cannot go in or out of a block the VM runs")),
         }
     };
