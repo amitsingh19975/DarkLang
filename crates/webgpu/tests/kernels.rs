@@ -548,3 +548,86 @@ func.func @run() -> i32 {{
         }
     }
 }
+
+fn vector_kernel(body: &str, target: &str, at: u32) -> String {
+    format!(
+        "
+func.func @run() -> i32 {{
+  %bytes = arith.constant 128 : index
+  %out = ptr.alloca %bytes
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%out[%bytes]) {{
+{body}
+  }} attributes {{target = \"{target}\"}}
+  %at = arith.constant {at} : index
+  %p = ptr.offset %out, %at : i32
+  %r = ptr.load %p : i32
+  func.return %r : i32
+}}"
+    )
+}
+
+/// vec4<f32>: [1,2,3,4]² + 1 through one vector store: lane 3 is 17.0.
+#[test]
+fn vectors_of_four_run_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let body = "
+    %a0 = arith.constant 1.0 : f32
+    %v = vector.splat %a0 : vector<4xf32>
+    %two = arith.constant 2.0 : f32
+    %three = arith.constant 3.0 : f32
+    %four = arith.constant 4.0 : f32
+    %i1 = arith.constant 1 : index
+    %i2 = arith.constant 2 : index
+    %i3 = arith.constant 3 : index
+    %v1 = vector.insertelement %two, %v[%i1] : vector<4xf32>
+    %v2 = vector.insertelement %three, %v1[%i2] : vector<4xf32>
+    %v3 = vector.insertelement %four, %v2[%i3] : vector<4xf32>
+    %sq = arith.mulf %v3, %v3 : vector<4xf32>
+    %plus = arith.addf %sq, %v : vector<4xf32>
+    ptr.store %plus, %out : vector<4xf32>";
+    assert_eq!(run(&vector_kernel(body, target, 3), "run"), Ok(Value::Int(17.0f32.to_bits() as i64)));
+}
+
+/// 8 lanes through the legalizer (two vec4s): load, multiply, store, reduce: 8 lanes of 2.0 give 32.0.
+#[test]
+fn wide_vectors_are_cut_and_run_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let body = "
+    %c = arith.constant 2.0 : f32
+    %v0 = vector.splat %c : vector<8xf32>
+    ptr.store %v0, %out : vector<8xf32>
+    %v = ptr.load %out : vector<8xf32>
+    %w = arith.mulf %v, %v : vector<8xf32>
+    %s = vector.reduction add, %w : vector<8xf32> into f32
+    %eight = arith.constant 8 : index
+    %dest = ptr.offset %out, %eight : f32
+    ptr.store %s, %dest : f32";
+    assert_eq!(run(&vector_kernel(body, target, 8), "run"), Ok(Value::Int(32.0f32.to_bits() as i64)));
+}
+
+/// i32 vectors with a compare and a select: [5, 1, 7, 3] against 4 gives [5, 4, 7, 4], summed 20.
+#[test]
+fn integer_vectors_run_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let body = "
+    %five = arith.constant 5 : i32
+    %base = vector.splat %five : vector<4xi32>
+    %one_i = arith.constant 1 : i32
+    %seven = arith.constant 7 : i32
+    %three = arith.constant 3 : i32
+    %i1 = arith.constant 1 : index
+    %i2 = arith.constant 2 : index
+    %i3 = arith.constant 3 : index
+    %a = vector.insertelement %one_i, %base[%i1] : vector<4xi32>
+    %b = vector.insertelement %seven, %a[%i2] : vector<4xi32>
+    %v = vector.insertelement %three, %b[%i3] : vector<4xi32>
+    %four = arith.constant 4 : i32
+    %fours = vector.splat %four : vector<4xi32>
+    %bigger = arith.cmpi sgt, %v, %fours : vector<4xi32>
+    %pick = arith.select %bigger, %v, %fours : vector<4xi32>
+    %sum = vector.reduction add, %pick : vector<4xi32> into i32
+    ptr.store %sum, %out : i32";
+    assert_eq!(run(&vector_kernel(body, target, 0), "run"), Ok(Value::Int(20)));
+}

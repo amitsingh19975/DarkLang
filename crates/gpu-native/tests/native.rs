@@ -347,3 +347,62 @@ func.func @run() {{
     let amd = compile("amdgcn-amd-amdhsa:gfx942", &kernel(", units = \"tensor\"")).unwrap_err();
     assert!(amd.contains("only NVIDIA"), "{amd}");
 }
+
+const VECTOR_KERNEL: &str = "
+func.func @run() {
+  %bytes = arith.constant 256 : index
+  %x = ptr.alloca %bytes
+  %y = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %i0 = arith.constant 0 : index
+  %threads = arith.constant 32 : index
+  %a = arith.constant 2.0 : f32
+  gpu.launch blocks(%one, %one, %one) threads(%threads, %one, %one) buffers(%x[%bytes], %y[%bytes]) {
+    %g = gpu.global_id {dim = \"x\"}
+    %four = arith.constant 4 : index
+    %at = arith.muli %g, %four : index
+    %px = ptr.offset %x, %at : f32
+    %py = ptr.offset %y, %at : f32
+    %vx = ptr.load %px : vector<4xf32>
+    %vy = ptr.load %py : vector<4xf32>
+    %va = vector.splat %a : vector<4xf32>
+    %r = vector.fma %va, %vx, %vy : vector<4xf32>
+    ptr.store %r, %py : vector<4xf32>
+    %s = vector.reduction add, %r : vector<4xf32> into f32
+    %e = vector.extractelement %r[%i0] : vector<4xf32>
+    %t = arith.addf %s, %e : f32
+    ptr.store %t, %px : f32
+  }
+  func.return
+}";
+
+#[test]
+fn vectors_compile_to_lanes_and_fused_adds() {
+    let ptx = compile("nvptx64-nvidia-cuda:sm_80", VECTOR_KERNEL).unwrap();
+    // the vectors are loaded as what they are in LLVM, aligned to a lane (a ptr is a byte address: nothing says more), so the backend loads lane by lane
+    assert!(ptx.llvm.contains("load <4 x float>, ptr") && ptx.llvm.contains("align 4"), "{}", ptx.llvm);
+    assert_eq!(ptx.assembly.matches("fma.rn.f32").count(), 4, "{}", ptx.assembly);
+    let gcn = compile("amdgcn-amd-amdhsa:gfx942", VECTOR_KERNEL).unwrap();
+    // (gfx942 even packs two lanes in one `v_pk_fma_f32`)
+    assert!(gcn.assembly.contains("v_pk_fma_f32") || gcn.assembly.contains("v_fma_f32") || gcn.assembly.contains("v_fmac_f32"), "{}", gcn.assembly);
+    assert_eq!(ptx.written, vec![true, true]);
+}
+
+#[test]
+fn vectors_wider_than_sixteen_lanes_are_cut_first() {
+    let source = "
+func.func @run() {
+  %bytes = arith.constant 512 : index
+  %buf = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%buf[%bytes]) {
+    %c = arith.constant 1.5 : f32
+    %v = vector.splat %c : vector<32xf32>
+    %w = arith.addf %v, %v : vector<32xf32>
+    ptr.store %w, %buf : vector<32xf32>
+  }
+  func.return
+}";
+    let c = compile("nvptx64-nvidia-cuda:sm_80", source).unwrap();
+    assert!(c.llvm.contains("<16 x float>") && !c.llvm.contains("<32 x float>"), "{}", c.llvm);
+}

@@ -209,3 +209,117 @@ fn half_and_brain_floats_run_through_metal() {
     assert_eq!(run(&kernel(1, 8, 256, body, 0)), Ok(Value::Int(0x40C9_40C9)));
     assert_eq!(run(&kernel(1, 8, 256, body, 32)), Ok(Value::Int(0x4200_4200)));
 }
+
+/// A kernel of one thread on `bytes` of buffer, returning word `at`.
+fn solo(bytes: u32, body: &str, at: u32) -> String {
+    format!(
+        "
+func.func @run() -> i32 {{
+  %bytes = arith.constant {bytes} : index
+  %out = ptr.alloca %bytes
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%out[%bytes]) {{
+{body}
+  }} attributes {{target = \"air64-apple-macosx\"}}
+  %at = arith.constant {at} : index
+  %p = ptr.offset %out, %at : i32
+  %r = ptr.load %p : i32
+  func.return %r : i32
+}}"
+    )
+}
+
+/// float4 arithmetic: [1,2,3,4] * [1,2,3,4] + 1 stored with one vector store: lane 3 is 17.0.
+#[test]
+fn vectors_of_four_run_through_metal() {
+    if !available() {
+        return;
+    }
+    let body = "
+    %a0 = arith.constant 1.0 : f32
+    %v = vector.splat %a0 : vector<4xf32>
+    %two = arith.constant 2.0 : f32
+    %three = arith.constant 3.0 : f32
+    %four = arith.constant 4.0 : f32
+    %i1 = arith.constant 1 : index
+    %i2 = arith.constant 2 : index
+    %i3 = arith.constant 3 : index
+    %v1 = vector.insertelement %two, %v[%i1] : vector<4xf32>
+    %v2 = vector.insertelement %three, %v1[%i2] : vector<4xf32>
+    %v3 = vector.insertelement %four, %v2[%i3] : vector<4xf32>
+    %sq = arith.mulf %v3, %v3 : vector<4xf32>
+    %plus = arith.addf %sq, %v : vector<4xf32>
+    ptr.store %plus, %out : vector<4xf32>";
+    assert_eq!(run(&solo(64, body, 3)), Ok(Value::Int(17.0f32.to_bits() as i64)));
+}
+
+/// 8 lanes through the legalizer (two float4s): a load, a multiply, a store and a reduction. Every lane of the input is 2.0, so the sum of squares is 32.
+#[test]
+fn wide_vectors_are_cut_and_run_through_metal() {
+    if !available() {
+        return;
+    }
+    let body = "
+    %c = arith.constant 2.0 : f32
+    %v0 = vector.splat %c : vector<8xf32>
+    ptr.store %v0, %out : vector<8xf32>
+    %v = ptr.load %out : vector<8xf32>
+    %w = arith.mulf %v, %v : vector<8xf32>
+    %s = vector.reduction add, %w : vector<8xf32> into f32
+    %eight = arith.constant 8 : index
+    %dest = ptr.offset %out, %eight : f32
+    ptr.store %s, %dest : f32";
+    assert_eq!(run(&solo(64, body, 8)), Ok(Value::Int(32.0f32.to_bits() as i64)));
+}
+
+/// Integer vectors with a compare and a select: lanes [5, 1, 7, 3] against 4: the larger of each lane and 4 is [5, 4, 7, 4], summed 20.
+#[test]
+fn integer_vectors_compare_and_select_through_metal() {
+    if !available() {
+        return;
+    }
+    let body = "
+    %five = arith.constant 5 : i32
+    %base = vector.splat %five : vector<4xi32>
+    %one = arith.constant 1 : i32
+    %seven = arith.constant 7 : i32
+    %three = arith.constant 3 : i32
+    %i1 = arith.constant 1 : index
+    %i2 = arith.constant 2 : index
+    %i3 = arith.constant 3 : index
+    %a = vector.insertelement %one, %base[%i1] : vector<4xi32>
+    %b = vector.insertelement %seven, %a[%i2] : vector<4xi32>
+    %v = vector.insertelement %three, %b[%i3] : vector<4xi32>
+    %four = arith.constant 4 : i32
+    %fours = vector.splat %four : vector<4xi32>
+    %bigger = arith.cmpi sgt, %v, %fours : vector<4xi32>
+    %pick = arith.select %bigger, %v, %fours : vector<4xi32>
+    %sum = vector.reduction add, %pick : vector<4xi32> into i32
+    ptr.store %sum, %out : i32";
+    assert_eq!(run(&solo(64, body, 0)), Ok(Value::Int(20)));
+}
+
+/// A 6-lane vector carried around a loop (pieces of 4 and 2): 0.5 doubled 3 times, six lanes: 24.0.
+#[test]
+fn a_wide_vector_carried_around_a_loop_runs_through_metal() {
+    if !available() {
+        return;
+    }
+    let body = "
+    %three = arith.constant 3 : index
+    %half = arith.constant 0.5 : f32
+    %start = vector.splat %half : vector<6xf32>
+    cf.br ^head(%zero, %start : index, vector<6xf32>)
+  ^head(%i: index, %acc: vector<6xf32>):
+    %go = arith.cmpi ult, %i, %three : index
+    cf.cond_br %go, ^body, ^done
+  ^body:
+    %next = arith.addf %acc, %acc : vector<6xf32>
+    %i1 = arith.addi %i, %one : index
+    cf.br ^head(%i1, %next : index, vector<6xf32>)
+  ^done:
+    %sum = vector.reduction add, %acc : vector<6xf32> into f32
+    ptr.store %sum, %out : f32";
+    assert_eq!(run(&solo(64, body, 0)), Ok(Value::Int(24.0f32.to_bits() as i64)));
+}

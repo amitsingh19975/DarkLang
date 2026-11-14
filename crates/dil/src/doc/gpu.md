@@ -100,9 +100,19 @@ what is left), and what reads or makes it is rewritten piece by piece: lane-wise
 and `insertelement` at a constant position, `vector.reduction` (the pieces' reductions combined in order with the `arith` op of the kind: a float sum is summed
 piece by piece, not lane by lane), `ptr.load` and `ptr.store` (a load or store of each piece, the address moved on by the lanes before it), and block
 arguments (a vector carried around a loop is carried in pieces). Anything else on a wide vector, or a wide vector made outside the kernel, is `E201`, found
-before anything is changed. Vectors of no more than `max_lanes`, and everything outside a launch, are left alone. The pass is not in a default pipeline: the
-device emitters do not take vector types yet (it is the first half of vector support: they will take what is left, at most `max_lanes` wide, as `vec4`,
-`float4` and `<4 x float>`).
+before anything is changed. Vectors of no more than `max_lanes`, and everything outside a launch, are left alone. The pass is not in a default pipeline: each device
+emitter runs it itself, on a copy of the module (`vm::gpu::legalize_vectors`), for the lanes its device has, and emits the copy.
+
+### Built: vectors on the devices
+
+The three emitters take vector types. **Metal**: `float4`, `half4`, `int4`, … of 2 to 4 lanes (wider ones are cut to 4; no `i64` or `bf16` vectors); lane-wise
+ops are the C operators, a compare gives `bool4` and `select` picks lane by lane, loads and stores go through the `packed_` types (no alignment beyond a lane's,
+so a vector may be anywhere in a buffer). **WGSL**: `vec2` to `vec4` of `i32`, `u32`, `f32`, `bool` (cut to 4); a vector is loaded and stored lane by lane from the `u32`
+words (so lanes are 4 bytes). **Native**: LLVM's `<n x elem>` of any lane count up to 16 (wider ones are cut to 16), loaded and stored with the alignment of a lane
+(a `ptr` is a byte address: the backend therefore loads lane by lane unless something promises more). All three: `vector.splat`/`broadcast` of a scalar, `fma`,
+`extractelement`, `insertelement`, `reduction` (the lanes taken out and combined in order), and lane-wise `arith` and `math`. Not done: vector constants (make one with
+`vector.splat`), shuffles and shape casts (`vector.shuffle`, `shape_cast`, `bitcast`, `transpose`), `vector.load`/`store` on memrefs, masks, and alignment attributes that would let
+the native backends load a whole vector at once.
 
 ## Devices
 

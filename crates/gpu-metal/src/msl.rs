@@ -35,6 +35,26 @@ pub struct Shader {
     pub written: Vec<bool>,
 }
 
+/// The element of a vector.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sc {
+    Bool,
+    Int(u32),
+    Half,
+    Float,
+}
+
+impl Sc {
+    fn ty(self) -> Ty {
+        match self {
+            Sc::Bool => Ty::Bool,
+            Sc::Int(b) => Ty::Int(b),
+            Sc::Half => Ty::Half,
+            Sc::Float => Ty::Float,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ty {
     Bool,
@@ -42,43 +62,75 @@ enum Ty {
     Half,
     Brain,
     Float,
+    /// A vector of 2 to 4 lanes (`float4`, `uint2`, …).
+    Vec(Sc, u32),
 }
 
 impl Ty {
-    fn msl(self) -> &'static str {
+    fn msl(self) -> String {
         match self {
-            Ty::Bool => "bool",
-            Ty::Int(8) => "uchar",
-            Ty::Int(16) => "ushort",
-            Ty::Int(32) => "uint",
-            Ty::Int(_) => "ulong",
-            Ty::Half => "half",
-            Ty::Brain => "bfloat",
-            Ty::Float => "float",
+            Ty::Bool => "bool".into(),
+            Ty::Int(8) => "uchar".into(),
+            Ty::Int(16) => "ushort".into(),
+            Ty::Int(32) => "uint".into(),
+            Ty::Int(_) => "ulong".into(),
+            Ty::Half => "half".into(),
+            Ty::Brain => "bfloat".into(),
+            Ty::Float => "float".into(),
+            Ty::Vec(sc, n) => format!("{}{n}", sc.ty().msl()),
         }
     }
 
     /// The signed type of the same width (what signed operations cast to).
-    fn signed(self) -> &'static str {
+    fn signed(self) -> String {
         match self {
-            Ty::Int(8) => "char",
-            Ty::Int(16) => "short",
-            Ty::Int(32) => "int",
-            Ty::Int(_) => "long",
+            Ty::Int(8) => "char".into(),
+            Ty::Int(16) => "short".into(),
+            Ty::Int(32) => "int".into(),
+            Ty::Int(_) => "long".into(),
+            Ty::Vec(Sc::Int(b), n) => format!("{}{n}", Ty::Int(b).signed()),
             other => other.msl(),
         }
     }
 
     fn is_float(self) -> bool {
-        matches!(self, Ty::Half | Ty::Brain | Ty::Float)
+        match self {
+            Ty::Vec(sc, _) => sc.ty().is_float(),
+            other => matches!(other, Ty::Half | Ty::Brain | Ty::Float),
+        }
     }
 
+    /// The bits of one lane (of the value itself when it is no vector).
     fn bits(self) -> u32 {
         match self {
             Ty::Bool => 8,
             Ty::Int(b) => b,
             Ty::Half | Ty::Brain => 16,
             Ty::Float => 32,
+            Ty::Vec(sc, _) => sc.ty().bits(),
+        }
+    }
+
+    fn lanes(self) -> u32 {
+        match self {
+            Ty::Vec(_, n) => n,
+            _ => 1,
+        }
+    }
+
+    /// The type of one lane.
+    fn lane(self) -> Ty {
+        match self {
+            Ty::Vec(sc, _) => sc.ty(),
+            other => other,
+        }
+    }
+
+    /// The same shape with `bool` lanes (what a comparison gives).
+    fn of_bool(self) -> Ty {
+        match self {
+            Ty::Vec(_, n) => Ty::Vec(Sc::Bool, n),
+            _ => Ty::Bool,
         }
     }
 }
@@ -124,6 +176,16 @@ struct Emitter<'a> {
 }
 
 pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> {
+    // vectors of more than 4 lanes are cut first (`legalize-gpu-vectors`, on a copy)
+    let legal = dark_lang_dil::vm::gpu::legalize_vectors(kernel, 4)?;
+    let owned;
+    let kernel = match &legal {
+        Some(copy) => {
+            owned = kernel.with_module(copy);
+            &owned
+        }
+        None => kernel,
+    };
     let module = kernel.module;
     let region = *module.op(kernel.op).regions.first().ok_or("a launch with no body")?;
     let blocks: Vec<BlockId> = module.region(region).blocks.to_vec();
@@ -219,6 +281,20 @@ impl Emitter<'_> {
             Some(Type::Float(FloatKind::F16)) => Ty::Half,
             Some(Type::Float(FloatKind::BF16)) => Ty::Brain,
             Some(Type::Float(FloatKind::F32)) => Ty::Float,
+            Some(Type::Vector { elem, dims }) => {
+                let n = match dims.as_slice() {
+                    [dark_lang_dil::parser::ir::types::VecDim::Fixed(n)] if (2..=4).contains(n) => *n,
+                    _ => return Err("a vector Metal has no form for (2 to 4 lanes: `legalize-gpu-vectors` cuts wider ones)".into()),
+                };
+                let sc = match self.ty(*elem)? {
+                    Ty::Bool => Sc::Bool,
+                    Ty::Int(b) if b < 64 => Sc::Int(b),
+                    Ty::Half => Sc::Half,
+                    Ty::Float => Sc::Float,
+                    _ => return Err("a vector of a type Metal has no vector form for (not i64, bf16)".into()),
+                };
+                Ty::Vec(sc, n)
+            }
             _ => return Err("a type Metal has no form for (i8 to i64, index, f16, bf16, f32, i1: Metal has no f64)".into()),
         })
     }
@@ -445,7 +521,8 @@ impl Emitter<'_> {
         let Some(AttrValue::Type(elem, _)) = attr_of(self.ctx, self.module, op, "elem") else {
             return Err("ptr.offset has no element type".into());
         };
-        Ok(u64::from(self.ty(*elem)?.bits() / 8))
+        let t = self.ty(*elem)?;
+        Ok(u64::from(t.bits() / 8) * u64::from(t.lanes()))
     }
 
     /// The expression that combines `a` and `b` with `kind`.
@@ -524,6 +601,7 @@ impl Emitter<'_> {
                     Ty::Float => format!("as_type<float>({}u)", (real_of(self.ctx, self.module, a).ok_or("a float constant")? as f32).to_bits()),
                     Ty::Half => format!("as_type<half>((ushort){})", half::f16::from_f64(real_of(self.ctx, self.module, a).ok_or("a float constant")?).to_bits()),
                     Ty::Brain => format!("as_type<bfloat>((ushort){})", half::bf16::from_f64(real_of(self.ctx, self.module, a).ok_or("a float constant")?).to_bits()),
+                    Ty::Vec(..) => return Err("a vector constant (make one with vector.splat)".into()),
                 };
                 self.result(op, expr, ty);
             }
@@ -531,9 +609,10 @@ impl Emitter<'_> {
             | "arith.remui" | "arith.shli" | "arith.shrsi" | "arith.shrui" => {
                 let (a, ta) = self.scalar(op, 0)?;
                 let (b, tb) = self.scalar(op, 1)?;
-                let (Ty::Int(bits), true) = (ta, ta == tb) else {
+                let (Ty::Int(_), true) = (ta.lane(), ta == tb) else {
                     return Err(format!("{name} on a type Metal has no form for"));
                 };
+                let bits = ta.bits();
                 let (t, s) = (ta.msl(), ta.signed());
                 let expr = match name {
                     "arith.addi" => format!("({t})({a} + {b})"),
@@ -544,11 +623,11 @@ impl Emitter<'_> {
                     "arith.xori" => format!("({t})({a} ^ {b})"),
                     "arith.divui" => format!("({t})({a} / {b})"),
                     "arith.remui" => format!("({t})({a} % {b})"),
-                    "arith.divsi" => format!("({t})(({s}){a} / ({s}){b})"),
-                    "arith.remsi" => format!("({t})(({s}){a} % ({s}){b})"),
+                    "arith.divsi" => format!("({t})({s}({a}) / {s}({b}))"),
+                    "arith.remsi" => format!("({t})({s}({a}) % {s}({b}))"),
                     "arith.shli" => format!("({t})({a} << ({b} & {}))", bits - 1),
                     "arith.shrui" => format!("({t})({a} >> ({b} & {}))", bits - 1),
-                    _ => format!("({t})(({s}){a} >> ({b} & {}))", bits - 1),
+                    _ => format!("({t})({s}({a}) >> ({b} & {}))", bits - 1),
                 };
                 self.result(op, expr, ta);
             }
@@ -582,20 +661,20 @@ impl Emitter<'_> {
                 let expr = match p.as_str() {
                     "eq" => format!("({a} == {b})"),
                     "ne" => format!("({a} != {b})"),
-                    "slt" => format!("(({s}){a} < ({s}){b})"),
-                    "sle" => format!("(({s}){a} <= ({s}){b})"),
-                    "sgt" => format!("(({s}){a} > ({s}){b})"),
-                    "sge" => format!("(({s}){a} >= ({s}){b})"),
+                    "slt" => format!("({s}({a}) < {s}({b}))"),
+                    "sle" => format!("({s}({a}) <= {s}({b}))"),
+                    "sgt" => format!("({s}({a}) > {s}({b}))"),
+                    "sge" => format!("({s}({a}) >= {s}({b}))"),
                     "ult" => format!("({a} < {b})"),
                     "ule" => format!("({a} <= {b})"),
                     "ugt" => format!("({a} > {b})"),
                     "uge" => format!("({a} >= {b})"),
                     other => return Err(format!("the predicate `{other}`")),
                 };
-                self.result(op, expr, Ty::Bool);
+                self.result(op, expr, ta.of_bool());
             }
             "arith.cmpf" => {
-                let (a, _) = self.scalar(op, 0)?;
+                let (a, ta) = self.scalar(op, 0)?;
                 let (b, _) = self.scalar(op, 1)?;
                 let p = attr_text(self.ctx, self.module, op, "predicate").ok_or("a comparison with no predicate")?;
                 let expr = match p.as_str() {
@@ -604,10 +683,10 @@ impl Emitter<'_> {
                     "ole" => format!("({a} <= {b})"),
                     "ogt" => format!("({a} > {b})"),
                     "oge" => format!("({a} >= {b})"),
-                    "one" => format!("({a} < {b} || {a} > {b})"),
-                    "ord" => format!("({a} == {a} && {b} == {b})"),
-                    "uno" => format!("!({a} == {a} && {b} == {b})"),
-                    "ueq" => format!("!({a} < {b} || {a} > {b})"),
+                    "one" => format!("(({a} < {b}) || ({a} > {b}))"),
+                    "ord" => format!("(({a} == {a}) && ({b} == {b}))"),
+                    "uno" => format!("!(({a} == {a}) && ({b} == {b}))"),
+                    "ueq" => format!("!(({a} < {b}) || ({a} > {b}))"),
                     "ult" => format!("!({a} >= {b})"),
                     "ule" => format!("!({a} > {b})"),
                     "ugt" => format!("!({a} <= {b})"),
@@ -615,26 +694,33 @@ impl Emitter<'_> {
                     "une" => format!("({a} != {b})"),
                     other => return Err(format!("the predicate `{other}`")),
                 };
-                self.result(op, expr, Ty::Bool);
+                self.result(op, expr, ta.of_bool());
             }
             "arith.select" => {
-                let (c, _) = self.scalar(op, 0)?;
+                let (c, tc) = self.scalar(op, 0)?;
                 let (t, tt) = self.scalar(op, 1)?;
                 let (f, _) = self.scalar(op, 2)?;
-                self.result(op, format!("({c} ? {t} : {f})"), tt);
+                // (a vector of conditions picks lane by lane: `select`; one condition picks a whole value)
+                let expr = if tc.lanes() > 1 { format!("metal::select({f}, {t}, {c})") } else { format!("({c} ? {t} : {f})") };
+                self.result(op, expr, tt);
             }
             "arith.index_cast" | "arith.extsi" | "arith.extui" | "arith.trunci" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui"
             | "arith.extf" | "arith.truncf" => {
                 let (a, from) = self.scalar(op, 0)?;
                 let to = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
-                let expr = match (name, from, to) {
-                    ("arith.index_cast" | "arith.extsi", Ty::Int(_), Ty::Int(_)) => format!("({})({})({}){a}", to.msl(), to.signed(), from.signed()),
-                    ("arith.extui" | "arith.trunci", Ty::Int(_), Ty::Int(_)) => format!("({}){a}", to.msl()),
-                    ("arith.sitofp", Ty::Int(_), t) if t.is_float() => format!("({})(({}){a})", to.msl(), from.signed()),
-                    ("arith.uitofp", Ty::Int(_), t) if t.is_float() => format!("({}){a}", to.msl()),
-                    ("arith.fptosi", f, Ty::Int(_)) if f.is_float() => format!("({})({}){a}", to.msl(), to.signed()),
-                    ("arith.fptoui", f, Ty::Int(_)) if f.is_float() => format!("({}){a}", to.msl()),
-                    ("arith.extf" | "arith.truncf", f, t) if f.is_float() && t.is_float() => format!("({}){a}", to.msl()),
+                if from.lanes() != to.lanes() {
+                    return Err(format!("{name} between vectors of different lanes"));
+                }
+                let (fl, tl) = (from.lane(), to.lane());
+                let (tm, ts, fs) = (to.msl(), to.signed(), from.signed());
+                let expr = match (name, fl, tl) {
+                    ("arith.index_cast" | "arith.extsi", Ty::Int(_), Ty::Int(_)) => format!("{tm}({ts}({fs}({a})))"),
+                    ("arith.extui" | "arith.trunci", Ty::Int(_), Ty::Int(_)) => format!("{tm}({a})"),
+                    ("arith.sitofp", Ty::Int(_), t) if t.is_float() => format!("{tm}({fs}({a}))"),
+                    ("arith.uitofp", Ty::Int(_), t) if t.is_float() => format!("{tm}({a})"),
+                    ("arith.fptosi", f, Ty::Int(_)) if f.is_float() => format!("{tm}({ts}({a}))"),
+                    ("arith.fptoui", f, Ty::Int(_)) if f.is_float() => format!("{tm}({a})"),
+                    ("arith.extf" | "arith.truncf", f, t) if f.is_float() && t.is_float() => format!("{tm}({a})"),
                     _ => return Err(format!("{name} between these types")),
                 };
                 self.result(op, expr, to);
@@ -671,18 +757,27 @@ impl Emitter<'_> {
             "ptr.load" => {
                 let (p, space, _) = self.ptr(op, 0)?;
                 let ty = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
-                let t = if ty == Ty::Bool { "uchar" } else { ty.msl() };
-                let load = format!("*(({} {t}*){p})", space.word());
-                let expr = if ty == Ty::Bool { format!("({load} != 0)") } else { load };
+                let t = if ty == Ty::Bool { "uchar".to_owned() } else { ty.msl() };
+                let expr = if let Ty::Vec(..) = ty {
+                    format!("{}(*(({} packed_{t}*){p}))", ty.msl(), space.word())
+                } else {
+                    let load = format!("*(({} {t}*){p})", space.word());
+                    if ty == Ty::Bool { format!("({load} != 0)") } else { load }
+                };
                 self.result(op, expr, ty);
             }
             "ptr.store" => {
                 let (v, ty) = self.scalar(op, 0)?;
                 let (p, space, slot) = self.ptr(op, 1)?;
                 self.mark_written(slot);
-                let t = if ty == Ty::Bool { "uchar" } else { ty.msl() };
-                let value = if ty == Ty::Bool { format!("(uchar)({v})") } else { v };
-                self.line(format!("*(({} {t}*){p}) = {value};", space.word()));
+                let t = if ty == Ty::Bool { "uchar".to_owned() } else { ty.msl() };
+                if let Ty::Vec(..) = ty {
+                    // (packed vectors have no alignment beyond their lanes', so they may be anywhere in a buffer)
+                    self.line(format!("*(({} packed_{t}*){p}) = packed_{t}({v});", space.word()));
+                } else {
+                    let value = if ty == Ty::Bool { format!("(uchar)({v})") } else { v };
+                    self.line(format!("*(({} {t}*){p}) = {value};", space.word()));
+                }
             }
             "ptr.atomic_rmw" => {
                 let (v, ty) = self.scalar(op, 0)?;
@@ -772,6 +867,54 @@ impl Emitter<'_> {
                 let _ = writeln!(self.decls, "    uint {src};");
                 self.line(format!("{src} = ({want} - {g}) < {width}u ? {want} : lane;"));
                 self.result(op, format!("simd_shuffle({v}, (ushort){src})"), ty);
+            }
+            "vector.splat" | "vector.broadcast" => {
+                let (x, tx) = self.scalar(op, 0)?;
+                let to = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                if tx.lanes() != 1 {
+                    return Err("a broadcast of a vector".into());
+                }
+                self.result(op, format!("{}({x})", to.msl()), to);
+            }
+            "vector.fma" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let (b, _) = self.scalar(op, 1)?;
+                let (c, _) = self.scalar(op, 2)?;
+                self.result(op, format!("metal::fma({a}, {b}, {c})"), ta);
+            }
+            "vector.extractelement" => {
+                let (v, tv) = self.scalar(op, 0)?;
+                let (i, _) = self.scalar(op, 1)?;
+                self.result(op, format!("{v}[(uint){i}]"), tv.lane());
+            }
+            "vector.insertelement" => {
+                let (x, _) = self.scalar(op, 0)?;
+                let (v, tv) = self.scalar(op, 1)?;
+                let (i, _) = self.scalar(op, 2)?;
+                let r = self.fresh();
+                let _ = writeln!(self.decls, "    {} {r};", tv.msl());
+                self.line(format!("{r} = {v};"));
+                self.line(format!("{r}[(uint){i}] = {x};"));
+                let result = self.module.op(op).results[0].0;
+                self.values.insert(result, Val::Scalar(r, tv));
+            }
+            "vector.reduction" => {
+                let (v, tv) = self.scalar(op, 0)?;
+                let kind = attr_text(self.ctx, self.module, op, "kind").ok_or("a reduction with no kind")?;
+                let lane = tv.lane();
+                let mut acc = format!("{v}[0]");
+                for i in 1..tv.lanes() {
+                    let b = format!("{v}[{i}]");
+                    acc = match kind.as_str() {
+                        "add" | "mul" | "and" | "or" | "xor" | "minsi" | "maxsi" => Self::combine(kind.trim_end_matches("si").trim_end_matches("ui"), lane, &acc, &b)?,
+                        "minui" => format!("({acc} < {b} ? {acc} : {b})"),
+                        "maxui" => format!("({acc} > {b} ? {acc} : {b})"),
+                        "minnumf" | "minimumf" => Self::combine("min", lane, &acc, &b)?,
+                        "maxnumf" | "maximumf" => Self::combine("max", lane, &acc, &b)?,
+                        other => return Err(format!("the reduction `{other}`")),
+                    };
+                }
+                self.result(op, acc, lane);
             }
             "gpu.mma" => self.mma(op)?,
             "gpu.alloc" | "gpu.dealloc" | "gpu.memcpy" | "gpu.wait" | "gpu.wait_on" | "gpu.launch" => return Err(format!("{name} is not for inside a kernel")),

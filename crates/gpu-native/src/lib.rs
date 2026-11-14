@@ -70,6 +70,16 @@ pub struct Compiled {
 
 /// Compiles the kernel for `target` (the chip is its cpu name: `sm_90`, `gfx942`).
 pub fn compile(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Compiled, String> {
+    // vectors wider than 16 lanes are cut first (`legalize-gpu-vectors`, on a copy): LLVM's backends take care of the rest
+    let legal = dark_lang_dil::vm::gpu::legalize_vectors(kernel, 16)?;
+    let owned;
+    let kernel = match &legal {
+        Some(copy) => {
+            owned = kernel.with_module(copy);
+            &owned
+        }
+        None => kernel,
+    };
     let arch = arch_of(kernel, target)?;
     let (llvm, args, written) = emit(kernel, target, arch)?;
     let cpu = {
@@ -162,6 +172,28 @@ fn real_of(ctx: &Context, module: &Module, a: &AttrValue) -> Option<f64> {
     }
 }
 
+/// The element of a vector.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sc {
+    Int(u32),
+    Half,
+    BFloat,
+    Float,
+    Double,
+}
+
+impl Sc {
+    fn ty(self) -> Ty {
+        match self {
+            Sc::Int(b) => Ty::Int(b),
+            Sc::Half => Ty::Half,
+            Sc::BFloat => Ty::BFloat,
+            Sc::Float => Ty::Float,
+            Sc::Double => Ty::Double,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ty {
     Int(u32),
@@ -170,6 +202,8 @@ enum Ty {
     Float,
     Double,
     Ptr,
+    /// `<n x elem>`
+    Vec(Sc, u32),
 }
 
 impl Ty {
@@ -181,19 +215,50 @@ impl Ty {
             Ty::Float => "float".into(),
             Ty::Double => "double".into(),
             Ty::Ptr => "ptr".into(),
+            Ty::Vec(sc, n) => format!("<{n} x {}>", sc.ty().ll()),
         }
     }
 
     fn is_float(self) -> bool {
-        matches!(self, Ty::Half | Ty::BFloat | Ty::Float | Ty::Double)
+        match self {
+            Ty::Vec(sc, _) => sc.ty().is_float(),
+            other => matches!(other, Ty::Half | Ty::BFloat | Ty::Float | Ty::Double),
+        }
     }
 
-    fn suffix(self) -> &'static str {
+    /// The name an intrinsic of this type has: `f32`, `v4f32`.
+    fn suffix(self) -> String {
         match self {
-            Ty::Half => "f16",
-            Ty::BFloat => "bf16",
-            Ty::Float => "f32",
-            _ => "f64",
+            Ty::Half => "f16".into(),
+            Ty::BFloat => "bf16".into(),
+            Ty::Float => "f32".into(),
+            Ty::Vec(sc, n) => format!("v{n}{}", sc.ty().suffix()),
+            _ => "f64".into(),
+        }
+    }
+
+    /// The type of one lane (the value's own when it is no vector).
+    fn lane(self) -> Ty {
+        match self {
+            Ty::Vec(sc, _) => sc.ty(),
+            other => other,
+        }
+    }
+
+    fn lanes(self) -> u32 {
+        match self {
+            Ty::Vec(_, n) => n,
+            _ => 1,
+        }
+    }
+
+    /// The bytes one lane takes (what a vector may be aligned to in memory).
+    fn lane_bytes(self) -> u32 {
+        match self.lane() {
+            Ty::Int(b) => b.div_ceil(8),
+            Ty::Half | Ty::BFloat => 2,
+            Ty::Float => 4,
+            _ => 8,
         }
     }
 }
@@ -320,6 +385,21 @@ impl Emitter<'_> {
             Some(Type::Float(FloatKind::F32)) => Ty::Float,
             Some(Type::Float(FloatKind::F64)) => Ty::Double,
             Some(Type::Ptr) => Ty::Ptr,
+            Some(Type::Vector { elem, dims }) => {
+                let n = match dims.as_slice() {
+                    [dark_lang_dil::parser::ir::types::VecDim::Fixed(n)] if *n >= 1 => *n,
+                    _ => return Err("a vector that is not of one fixed dimension".into()),
+                };
+                let sc = match self.ty(*elem)? {
+                    Ty::Int(b) => Sc::Int(b),
+                    Ty::Half => Sc::Half,
+                    Ty::BFloat => Sc::BFloat,
+                    Ty::Float => Sc::Float,
+                    Ty::Double => Sc::Double,
+                    _ => return Err("a vector of pointers".into()),
+                };
+                Ty::Vec(sc, n)
+            }
             _ => return Err("a type a GPU kernel has no form for (integers up to 64 bits, index, f16, bf16, f32, f64, ptr)".into()),
         })
     }
@@ -512,6 +592,9 @@ impl Emitter<'_> {
             }
             "arith.constant" => {
                 let ty = self.result_ty(op)?;
+                if let Ty::Vec(..) = ty {
+                    return Err("a vector constant (make one with vector.splat)".into());
+                }
                 let a = attr_of(self.ctx, self.module, op, "value").ok_or("a constant with no value")?;
                 let rhs = if ty.is_float() {
                     let x = real_of(self.ctx, self.module, a).ok_or("a float constant that is not a number")?;
@@ -572,16 +655,16 @@ impl Emitter<'_> {
                 self.put(op, format!("{ins} {p} {} {a}, {b}", ty.ll()));
             }
             "arith.select" => {
-                let (c, _) = self.operand(op, 0)?;
+                let (c, tc) = self.operand(op, 0)?;
                 let (t, ty) = self.operand(op, 1)?;
                 let (f, _) = self.operand(op, 2)?;
-                self.put(op, format!("select i1 {c}, {} {t}, {} {f}", ty.ll(), ty.ll()));
+                self.put(op, format!("select {} {c}, {} {t}, {} {f}", tc.ll(), ty.ll(), ty.ll()));
             }
             "arith.index_cast" | "arith.extsi" | "arith.extui" | "arith.trunci" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui"
             | "arith.extf" | "arith.truncf" => {
                 let (a, from) = self.operand(op, 0)?;
                 let to = self.result_ty(op)?;
-                let rhs = match (from, to) {
+                let rhs = match (from.lane(), to.lane()) {
                     (Ty::Int(x), Ty::Int(y)) if x == y => format!("add {} {a}, 0", to.ll()),
                     (Ty::Int(x), Ty::Int(y)) if x < y => format!("{} {} {a} to {}", if name == "arith.extui" { "zext" } else { "sext" }, from.ll(), to.ll()),
                     (Ty::Int(_), Ty::Int(_)) => format!("trunc {} {a} to {}", from.ll(), to.ll()),
@@ -633,13 +716,15 @@ impl Emitter<'_> {
             "ptr.load" => {
                 let (p, _) = self.operand(op, 0)?;
                 let ty = self.result_ty(op)?;
-                self.put(op, format!("load {}, ptr {p}", ty.ll()));
+                let align = if let Ty::Vec(..) = ty { format!(", align {}", ty.lane_bytes()) } else { String::new() };
+                self.put(op, format!("load {}, ptr {p}{align}", ty.ll()));
             }
             "ptr.store" => {
                 let (v, ty) = self.operand(op, 0)?;
                 let (p, _) = self.operand(op, 1)?;
                 self.note_store(op, 1, &p);
-                let _ = writeln!(self.body, "  store {} {v}, ptr {p}", ty.ll());
+                let align = if let Ty::Vec(..) = ty { format!(", align {}", ty.lane_bytes()) } else { String::new() };
+                let _ = writeln!(self.body, "  store {} {v}, ptr {p}{align}", ty.ll());
             }
             "ptr.atomic_rmw" => {
                 let (v, ty) = self.operand(op, 0)?;
@@ -673,6 +758,37 @@ impl Emitter<'_> {
                 let (old, ok) = (self.name(r[0].0), self.name(r[1].0));
                 let _ = writeln!(self.body, "  {old} = extractvalue {{ {}, i1 }} {t}, 0\n  {ok} = extractvalue {{ {}, i1 }} {t}, 1", ty.ll(), ty.ll());
             }
+            "vector.splat" | "vector.broadcast" => {
+                let (x, tx) = self.operand(op, 0)?;
+                let to = self.result_ty(op)?;
+                if tx.lanes() != 1 {
+                    return Err("a broadcast of a vector".into());
+                }
+                let id = op.index();
+                let (llt, lane) = (to.ll(), tx.ll());
+                let _ = writeln!(self.body, "  %sp{id} = insertelement {llt} poison, {lane} {x}, i32 0");
+                self.put(op, format!("shufflevector {llt} %sp{id}, {llt} poison, <{n} x i32> zeroinitializer", n = to.lanes()));
+            }
+            "vector.fma" => {
+                let (a, ty) = self.operand(op, 0)?;
+                let (b, _) = self.operand(op, 1)?;
+                let (c, _) = self.operand(op, 2)?;
+                let intr = format!("llvm.fma.{}", ty.suffix());
+                self.declare(format!("declare {0} @{intr}({0}, {0}, {0})", ty.ll()));
+                self.put(op, format!("call {0} @{intr}({0} {a}, {0} {b}, {0} {c})", ty.ll()));
+            }
+            "vector.extractelement" => {
+                let (v, tv) = self.operand(op, 0)?;
+                let (i, ti) = self.operand(op, 1)?;
+                self.put(op, format!("extractelement {} {v}, {} {i}", tv.ll(), ti.ll()));
+            }
+            "vector.insertelement" => {
+                let (x, tx) = self.operand(op, 0)?;
+                let (v, tv) = self.operand(op, 1)?;
+                let (i, ti) = self.operand(op, 2)?;
+                self.put(op, format!("insertelement {} {v}, {} {x}, {} {i}", tv.ll(), tx.ll(), ti.ll()));
+            }
+            "vector.reduction" => self.reduction(op)?,
             "asm.block" => self.asm(op)?,
             other => return Err(format!("{other} has no form on a GPU kernel")),
         }
@@ -759,6 +875,60 @@ impl Emitter<'_> {
             }
         };
         Ok(got)
+    }
+
+    /// `vector.reduction`: the lanes taken out and combined in order.
+    fn reduction(&mut self, op: OpId) -> Result<(), String> {
+        let (v, tv) = self.operand(op, 0)?;
+        let kind = attr_text(self.ctx, self.module, op, "kind").ok_or("a reduction with no kind")?;
+        let lane = tv.lane();
+        let (llv, lll) = (tv.ll(), lane.ll());
+        let id = op.index();
+        let mut acc = String::new();
+        for i in 0..tv.lanes() {
+            let x = format!("%rd{id}x{i}");
+            let _ = writeln!(self.body, "  {x} = extractelement {llv} {v}, i32 {i}");
+            if i == 0 {
+                acc = x;
+                continue;
+            }
+            let next = format!("%rd{id}n{i}");
+            let float = lane.is_float();
+            match (kind.as_str(), float) {
+                ("add" | "mul" | "and" | "or" | "xor", false) => {
+                    let _ = writeln!(self.body, "  {next} = {kind} {lll} {acc}, {x}");
+                }
+                ("add", true) => {
+                    let _ = writeln!(self.body, "  {next} = fadd {lll} {acc}, {x}");
+                }
+                ("mul", true) => {
+                    let _ = writeln!(self.body, "  {next} = fmul {lll} {acc}, {x}");
+                }
+                ("minsi" | "maxsi" | "minui" | "maxui", false) => {
+                    let cmp = match kind.as_str() {
+                        "minsi" => "slt",
+                        "maxsi" => "sgt",
+                        "minui" => "ult",
+                        _ => "ugt",
+                    };
+                    let _ = writeln!(self.body, "  {next}c = icmp {cmp} {lll} {acc}, {x}\n  {next} = select i1 {next}c, {lll} {acc}, {lll} {x}");
+                }
+                ("minnumf" | "maxnumf" | "minimumf" | "maximumf", true) => {
+                    let f = kind.trim_end_matches('f');
+                    let intr = format!("llvm.{f}.{}", lane.suffix());
+                    self.declare(format!("declare {lll} @{intr}({lll}, {lll})"));
+                    let _ = writeln!(self.body, "  {next} = call {lll} @{intr}({lll} {acc}, {lll} {x})");
+                }
+                (other, _) => return Err(format!("the reduction `{other}` on this type")),
+            }
+            acc = next;
+        }
+        if lane.is_float() {
+            self.put(op, format!("fadd {lll} {acc}, -0.0"));
+        } else {
+            self.put(op, format!("add {lll} {acc}, 0"));
+        }
+        Ok(())
     }
 
     /// `gpu.mma`: each thread takes the output elements `lin`, `lin + threads`, … and sums their products with `fma`, in loops of blocks of their own

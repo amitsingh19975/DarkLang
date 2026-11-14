@@ -43,6 +43,26 @@ pub struct Shader {
     pub uses_coop: bool,
 }
 
+/// The element of a vector.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sc {
+    I32,
+    U32,
+    F32,
+    Bool,
+}
+
+impl Sc {
+    fn ty(self) -> Ty {
+        match self {
+            Sc::I32 => Ty::I32,
+            Sc::U32 => Ty::U32,
+            Sc::F32 => Ty::F32,
+            Sc::Bool => Ty::Bool,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ty {
     I32,
@@ -54,18 +74,52 @@ enum Ty {
     /// An 8- or 16-bit integer, held as the `u32` of its bits (what is above the width is zero).
     Small(u32),
     Bool,
+    /// `vec2`, `vec3` or `vec4` of 32-bit numbers or bools.
+    Vec(Sc, u32),
 }
 
 impl Ty {
-    fn wgsl(self) -> &'static str {
+    fn wgsl(self) -> String {
         match self {
-            Ty::I32 => "i32",
-            Ty::U32 => "u32",
-            Ty::F32 => "f32",
-            Ty::F16 => "f16",
-            Ty::Brain => "f32",
-            Ty::Small(_) => "u32",
-            Ty::Bool => "bool",
+            Ty::I32 => "i32".into(),
+            Ty::U32 => "u32".into(),
+            Ty::F32 => "f32".into(),
+            Ty::F16 => "f16".into(),
+            Ty::Brain => "f32".into(),
+            Ty::Small(_) => "u32".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Vec(sc, n) => format!("vec{n}<{}>", sc.ty().wgsl()),
+        }
+    }
+
+    /// The type of one lane (the value's own when it is no vector).
+    fn lane(self) -> Ty {
+        match self {
+            Ty::Vec(sc, _) => sc.ty(),
+            other => other,
+        }
+    }
+
+    fn lanes(self) -> u32 {
+        match self {
+            Ty::Vec(_, n) => n,
+            _ => 1,
+        }
+    }
+
+    /// The same shape with `lane` lanes (`vec4<f32>` as `vec4<i32>`).
+    fn with_lane(self, lane: &str) -> String {
+        match self {
+            Ty::Vec(_, n) => format!("vec{n}<{lane}>"),
+            _ => lane.to_owned(),
+        }
+    }
+
+    /// The same shape of `bool` (what a comparison gives).
+    fn of_bool(self) -> Ty {
+        match self {
+            Ty::Vec(_, n) => Ty::Vec(Sc::Bool, n),
+            _ => Ty::Bool,
         }
     }
 }
@@ -103,6 +157,16 @@ struct Emitter<'a> {
 }
 
 pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> {
+    // vectors of more than 4 lanes are cut first (`legalize-gpu-vectors`, on a copy)
+    let legal = dark_lang_dil::vm::gpu::legalize_vectors(kernel, 4)?;
+    let owned;
+    let kernel = match &legal {
+        Some(copy) => {
+            owned = kernel.with_module(copy);
+            &owned
+        }
+        None => kernel,
+    };
     let module = kernel.module;
     let region = *module.op(kernel.op).regions.first().ok_or("a launch with no body")?;
     let blocks: Vec<BlockId> = module.region(region).blocks.to_vec();
@@ -228,6 +292,19 @@ impl Emitter<'_> {
             Some(Type::Float(FloatKind::F16)) => Ok(Ty::F16),
             Some(Type::Float(FloatKind::BF16)) => Ok(Ty::Brain),
             Some(Type::Integer(b @ (8 | 16))) => Ok(Ty::Small(*b)),
+            Some(Type::Vector { elem, dims }) => {
+                let n = match dims.as_slice() {
+                    [dark_lang_dil::parser::ir::types::VecDim::Fixed(n)] if (2..=4).contains(n) => *n,
+                    _ => return Err("a vector WGSL has no form for (2 to 4 lanes: `legalize-gpu-vectors` cuts wider ones)".into()),
+                };
+                match self.scalar_ty(*elem)? {
+                    Ty::I32 => Ok(Ty::Vec(Sc::I32, n)),
+                    Ty::U32 => Ok(Ty::Vec(Sc::U32, n)),
+                    Ty::F32 => Ok(Ty::Vec(Sc::F32, n)),
+                    Ty::Bool => Ok(Ty::Vec(Sc::Bool, n)),
+                    _ => Err("a vector of a type WGSL has no vector form for (i32, index, f32, i1)".into()),
+                }
+            }
             _ => Err("a type WGSL has no form for (only i32, index, f16, f32 and i1 do)".into()),
         }
     }
@@ -492,6 +569,60 @@ impl Emitter<'_> {
                 let d = self.dim(op)?;
                 self.result(op, format!("{}u", self.kernel.grid[d]), Ty::U32);
             }
+            "vector.splat" | "vector.broadcast" => {
+                let (x, tx) = self.scalar(op, 0)?;
+                let to = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                if tx.lanes() != 1 {
+                    return Err("a broadcast of a vector".into());
+                }
+                self.result(op, format!("{}({x})", to.wgsl()), to);
+            }
+            "vector.fma" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let (b, _) = self.scalar(op, 1)?;
+                let (c, _) = self.scalar(op, 2)?;
+                self.result(op, format!("fma({a}, {b}, {c})"), ta);
+            }
+            "vector.extractelement" => {
+                let (v, tv) = self.scalar(op, 0)?;
+                let (i, _) = self.scalar(op, 1)?;
+                self.result(op, format!("{v}[{i}]"), tv.lane());
+            }
+            "vector.insertelement" => {
+                let (x, _) = self.scalar(op, 0)?;
+                let (v, tv) = self.scalar(op, 1)?;
+                let (i, _) = self.scalar(op, 2)?;
+                let r = self.fresh();
+                let pad = if self.multi { "            " } else { "    " };
+                if self.multi {
+                    let _ = writeln!(self.decls, "    var {r}: {};", tv.wgsl());
+                    let _ = writeln!(self.body, "{pad}{r} = {v};\n{pad}{r}[{i}] = {x};");
+                } else {
+                    let _ = writeln!(self.body, "{pad}var {r}: {} = {v};\n{pad}{r}[{i}] = {x};", tv.wgsl());
+                }
+                let result = self.module.op(op).results[0].0;
+                self.values.insert(result, Val::Scalar(r, tv));
+            }
+            "vector.reduction" => {
+                let (v, tv) = self.scalar(op, 0)?;
+                let kind = self.attr_text(op, "kind").ok_or("a reduction with no kind")?;
+                let lane = tv.lane();
+                let mut acc = format!("{v}[0]");
+                for k in 1..tv.lanes() {
+                    let b = format!("{v}[{k}]");
+                    acc = match (kind.as_str(), lane) {
+                        ("add", _) => format!("({acc} + {b})"),
+                        ("mul", _) => format!("({acc} * {b})"),
+                        ("and", Ty::I32 | Ty::U32) => format!("({acc} & {b})"),
+                        ("or", Ty::I32 | Ty::U32) => format!("({acc} | {b})"),
+                        ("xor", Ty::I32 | Ty::U32) => format!("({acc} ^ {b})"),
+                        ("minsi", Ty::I32) | ("minui", Ty::U32) | ("minnumf" | "minimumf", Ty::F32) => format!("min({acc}, {b})"),
+                        ("maxsi", Ty::I32) | ("maxui", Ty::U32) | ("maxnumf" | "maximumf", Ty::F32) => format!("max({acc}, {b})"),
+                        (other, _) => return Err(format!("the reduction `{other}` on this type")),
+                    };
+                }
+                self.result(op, acc, lane);
+            }
             "gpu.mma" => {
                 let dim = |k: &str| self.attr(op, k).and_then(|a| self.int_of(a)).filter(|n| *n > 0).map(|n| n as u32).ok_or_else(|| format!("gpu.mma needs a positive {k}"));
                 let (m, n, k) = (dim("m")?, dim("n")?, dim("k")?);
@@ -719,16 +850,18 @@ impl Emitter<'_> {
                     self.result(op, expr, ta);
                     return Ok(());
                 }
-                if ta != tb || !matches!(ta, Ty::I32 | Ty::U32) {
+                if ta != tb || !matches!(ta.lane(), Ty::I32 | Ty::U32) {
                     return Err(format!("{name} on a type WGSL has no form for"));
                 }
                 let signed_only = matches!(name, "arith.divsi" | "arith.remsi" | "arith.shrsi");
                 let unsigned_only = matches!(name, "arith.divui" | "arith.remui" | "arith.shrui");
-                if (signed_only && ta != Ty::I32) || (unsigned_only && ta != Ty::U32) {
+                if (signed_only && ta.lane() != Ty::I32) || (unsigned_only && ta.lane() != Ty::U32) {
                     return Err(format!("{name} on the other signedness"));
                 }
+                // (the shift is taken modulo the width: `31` as a number or as a vector of them, in the lanes' unsigned type)
+                let uv = ta.with_lane("u32");
                 let shift = |a: &str, op: &str, b: &str| {
-                    if ta == Ty::U32 { format!("({a} {op} ({b} & 31u))") } else { format!("({a} {op} (u32({b}) & 31u))") }
+                    if ta.lane() == Ty::U32 { format!("({a} {op} ({b} & {uv}(31u)))") } else { format!("({a} {op} ({uv}({b}) & {uv}(31u)))") }
                 };
                 let expr = match name {
                     "arith.addi" => format!("({a} + {b})"),
@@ -747,7 +880,7 @@ impl Emitter<'_> {
             "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf" | "arith.maximumf" | "arith.minimumf" => {
                 let (a, ta) = self.scalar(op, 0)?;
                 let (b, _) = self.scalar(op, 1)?;
-                if !matches!(ta, Ty::F32 | Ty::F16 | Ty::Brain) {
+                if !matches!(ta.lane(), Ty::F32 | Ty::F16 | Ty::Brain) {
                     return Err(format!("{name} on a type WGSL has no form for"));
                 }
                 let expr = match name {
@@ -764,7 +897,7 @@ impl Emitter<'_> {
             }
             "arith.negf" => {
                 let (a, ta) = self.scalar(op, 0)?;
-                if !matches!(ta, Ty::F32 | Ty::F16 | Ty::Brain) {
+                if !matches!(ta.lane(), Ty::F32 | Ty::F16 | Ty::Brain) {
                     return Err("arith.negf on a type WGSL has no form for".into());
                 }
                 self.result(op, format!("(-{a})"), ta);
@@ -786,21 +919,22 @@ impl Emitter<'_> {
                     "uge" => (">=", Some(false)),
                     other => return Err(format!("the predicate `{other}`")),
                 };
-                let expr = match (signed, ta) {
+                let (iv, uv) = (ta.with_lane("i32"), ta.with_lane("u32"));
+                let expr = match (signed, ta.lane()) {
                     (Some(true), Ty::Small(n)) => {
                         let up = 32 - n;
                         format!("((bitcast<i32>({a} << {up}u) >> {up}u) {sym} (bitcast<i32>({b} << {up}u) >> {up}u))")
                     }
                     (_, Ty::Small(_)) => format!("({a} {sym} {b})"),
-                    (Some(true), Ty::U32) => format!("(bitcast<i32>({a}) {sym} bitcast<i32>({b}))"),
-                    (Some(false), Ty::I32) => format!("(bitcast<u32>({a}) {sym} bitcast<u32>({b}))"),
+                    (Some(true), Ty::U32) => format!("(bitcast<{iv}>({a}) {sym} bitcast<{iv}>({b}))"),
+                    (Some(false), Ty::I32) => format!("(bitcast<{uv}>({a}) {sym} bitcast<{uv}>({b}))"),
                     (_, Ty::I32 | Ty::U32 | Ty::Bool) => format!("({a} {sym} {b})"),
                     _ => return Err("arith.cmpi on a type WGSL has no form for".into()),
                 };
-                self.result(op, expr, Ty::Bool);
+                self.result(op, expr, ta.of_bool());
             }
             "arith.cmpf" => {
-                let (a, _) = self.scalar(op, 0)?;
+                let (a, ta) = self.scalar(op, 0)?;
                 let (b, _) = self.scalar(op, 1)?;
                 let p = self.attr_text(op, "predicate").ok_or("a comparison with no predicate")?;
                 let expr = match p.as_str() {
@@ -809,10 +943,10 @@ impl Emitter<'_> {
                     "ole" => format!("({a} <= {b})"),
                     "ogt" => format!("({a} > {b})"),
                     "oge" => format!("({a} >= {b})"),
-                    "ord" => format!("(({a} == {a}) && ({b} == {b}))"),
-                    other => return Err(format!("the predicate `{other}` (only the ordered ones have a form)")),
+                    "ord" if ta.lanes() == 1 => format!("(({a} == {a}) && ({b} == {b}))"),
+                    other => return Err(format!("the predicate `{other}` (only the ordered ones have a form, `ord` on scalars)")),
                 };
-                self.result(op, expr, Ty::Bool);
+                self.result(op, expr, ta.of_bool());
             }
             "arith.select" => {
                 let (c, _) = self.scalar(op, 0)?;
@@ -950,6 +1084,21 @@ impl Emitter<'_> {
             "ptr.load" => {
                 let (buf, off) = self.ptr(op, 0)?;
                 let ty = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                if let Ty::Vec(sc, n) = ty {
+                    if sc == Sc::Bool {
+                        return Err("ptr.load of a vector of bools".into());
+                    }
+                    let lane = sc.ty().wgsl();
+                    let lanes: Vec<String> = (0..n)
+                        .map(|k| {
+                            let at = format!("(({off} >> 2u) + {k}u)");
+                            let word = if self.is_atomic(&buf) { format!("atomicLoad(&{buf}[{at}])") } else { format!("{buf}[{at}]") };
+                            format!("bitcast<{lane}>({word})")
+                        })
+                        .collect();
+                    self.result(op, format!("{}({})", ty.wgsl(), lanes.join(", ")), ty);
+                    return Ok(());
+                }
                 if !matches!(ty, Ty::I32 | Ty::F32 | Ty::F16 | Ty::Brain | Ty::Small(_)) {
                     return Err("ptr.load of a value WGSL has no form for".into());
                 }
@@ -970,6 +1119,20 @@ impl Emitter<'_> {
                 let (v, ty) = self.scalar(op, 0)?;
                 let (buf, off) = self.ptr(op, 1)?;
                 self.mark_written(&buf);
+                if let Ty::Vec(sc, n) = ty {
+                    if sc == Sc::Bool {
+                        return Err("ptr.store of a vector of bools".into());
+                    }
+                    for k in 0..n {
+                        let at = format!("(({off} >> 2u) + {k}u)");
+                        if self.is_atomic(&buf) {
+                            let _ = writeln!(self.body, "    atomicStore(&{buf}[{at}], bitcast<u32>({v}[{k}]));");
+                        } else {
+                            let _ = writeln!(self.body, "    {buf}[{at}] = bitcast<u32>({v}[{k}]);");
+                        }
+                    }
+                    return Ok(());
+                }
                 if !matches!(ty, Ty::I32 | Ty::F32 | Ty::F16 | Ty::Brain | Ty::Small(_)) {
                     return Err("ptr.store of a value WGSL has no form for".into());
                 }
@@ -1015,6 +1178,10 @@ impl Emitter<'_> {
             return Err("an op with no element type".into());
         };
         match self.ctx.get_type(elem.base()) {
+            Some(Type::Vector { elem: lane, dims }) => match (dims.as_slice(), self.ctx.get_type(lane.base())) {
+                ([dark_lang_dil::parser::ir::types::VecDim::Fixed(n)], Some(Type::Integer(32) | Type::Float(FloatKind::F32))) => Ok(4 * n),
+                _ => Err("ptr.offset over vectors that are not of 32-bit numbers".into()),
+            },
             Some(Type::Integer(32) | Type::Float(FloatKind::F32)) => Ok(4),
             Some(Type::Float(FloatKind::F16 | FloatKind::BF16)) => Ok(2),
             Some(Type::Integer(16)) => Ok(2),

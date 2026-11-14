@@ -166,6 +166,8 @@ pub struct Buffer {
 /// A launch, for a device that compiles the body itself.
 pub struct Kernel<'a> {
     pub ctx: &'a Context,
+    /// The same context, shared (a pass over a copy of the module needs it).
+    pub shared: Arc<Context>,
     pub module: &'a Module,
     /// The `gpu.launch`.
     pub op: OpId,
@@ -175,6 +177,25 @@ pub struct Kernel<'a> {
     pub buffers: Vec<Buffer>,
     /// The value of something the body uses that the function defined before the launch.
     pub value: &'a dyn Fn(ValueId) -> Result<Value, String>,
+}
+
+impl<'a> Kernel<'a> {
+    /// The same launch in another module (a copy of the one it is in, legalized for a device): the ids of ops and values are the same in both.
+    pub fn with_module<'b>(&'b self, module: &'b Module) -> Kernel<'b>
+    where
+        'a: 'b,
+    {
+        Kernel {
+            ctx: self.ctx,
+            shared: self.shared.clone(),
+            module,
+            op: self.op,
+            grid: self.grid,
+            block: self.block,
+            buffers: self.buffers.clone(),
+            value: self.value,
+        }
+    }
 }
 
 /// A GPU the VM can run kernels on, installed by the host ([`Vm::add_gpu_device`]): the one with `dark-lang-webgpu` is `wgpu`'s.
@@ -192,6 +213,35 @@ impl Vm {
     pub fn add_gpu_device(&self, device: Arc<dyn Device>) {
         self.inner.gpus.write().expect("not poisoned").push(device);
     }
+}
+
+/// The kernel with the vectors in its body cut to at most `max_lanes` lanes (the width a device has), by `legalize-gpu-vectors` on a copy of the module:
+/// `None` when there is nothing to cut. A device emitter calls this first and emits what comes back.
+pub fn legalize_vectors(kernel: &Kernel<'_>, max_lanes: u32) -> Result<Option<Module>, String> {
+    use crate::parser::ir::types::{Type, VecDim};
+    let module = kernel.module;
+    let wide = |ty: crate::parser::ir::ids::TypeId| match kernel.ctx.get_type(ty.base()) {
+        Some(Type::Vector { dims, .. }) => dims.iter().any(|d| !matches!(d, VecDim::Fixed(n) if *n <= max_lanes)) || dims.len() > 1,
+        _ => false,
+    };
+    let any = crate::parser::ir::walk::ops_under(module, kernel.op).into_iter().any(|op| {
+        let data = module.op(op);
+        data.operands.iter().any(|u| wide(module.value(u.value).ty)) || data.results.iter().any(|(v, _)| wide(module.value(*v).ty))
+    });
+    if !any {
+        return Ok(None);
+    }
+    let mut copy = module.clone();
+    let capture = dark_lang_diagnostics::consumer::StringConsumer::new();
+    let consumer: Arc<dyn dark_lang_diagnostics::consumer::Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut registry = crate::parser::pass::PassRegistry::new();
+    registry.register("legalize-gpu-vectors", move || crate::parser::passes::LegalizeGpuVectorsPass { max_lanes });
+    let pipeline = crate::parser::pass::Pipeline::parse("legalize-gpu-vectors", &registry).map_err(|e| format!("{e:?}"))?;
+    let mut manager = crate::parser::pass::PassManager::new();
+    manager.set_pipeline(pipeline);
+    manager.run(&kernel.shared, &mut copy, &consumer, &codes).map_err(|_| capture.take())?;
+    Ok(Some(copy))
 }
 
 /// Whether the device `have` is the one the target `want` names: the same architecture, system and environment, and the same chip when `want` names one.
@@ -259,7 +309,7 @@ impl VmFrame<'_> {
             buffers.push(Buffer { value, address: pair[0].int()? as usize, bytes });
         }
         let lookup = |v: ValueId| self.reg(v).cloned();
-        let kernel = Kernel { ctx: self.ctx, module: self.module, op, grid, block, buffers, value: &lookup };
+        let kernel = Kernel { ctx: self.ctx, shared: self.unit.ctx.clone(), module: self.module, op, grid, block, buffers, value: &lookup };
         let mut tried: Vec<String> = Vec::new();
         for (gpu, target) in &gpus {
             if let Some((_, spec)) = &want {
