@@ -28,6 +28,8 @@ use crate::parser::{
 
 pub mod data;
 mod async_dialect;
+mod emitc;
+mod sequential;
 mod mpi;
 pub mod shape;
 pub mod tosa;
@@ -258,13 +260,13 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("arm_sve", data::ARM_SVE),
         TableDialect::new("async", data::ASYNC).with(async_dialect::hooks()),
         TableDialect::new("bufferization", data::BUFFERIZATION).with(bufferization::hooks()),
-        TableDialect::new("emitc", data::EMITC),
+        TableDialect::new("emitc", data::EMITC).with(emitc::hooks()),
         TableDialect::new("irdl", data::IRDL),
         TableDialect::new("mpi", data::MPI).with(mpi::hooks()),
         TableDialect::new("nvgpu", data::NVGPU),
         TableDialect::new("nvvm", data::NVVM),
-        TableDialect::new("acc", data::ACC),
-        TableDialect::new("omp", data::OMP),
+        TableDialect::new("acc", data::ACC).with(sequential::acc()),
+        TableDialect::new("omp", data::OMP).with(sequential::omp()),
         TableDialect::new("pdl_interp", data::PDL_INTERP),
         TableDialect::new("pdl", data::PDL),
         TableDialect::new("quant", data::QUANT),
@@ -301,3 +303,9 @@ mod shape_tests;
 
 #[cfg(test)]
 mod mpi_tests;
+
+#[cfg(test)]
+mod sequential_tests;
+
+#[cfg(test)]
+mod emitc_tests;

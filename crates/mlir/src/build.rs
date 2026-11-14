@@ -926,13 +926,9 @@ impl<'c, 'm> Builder<'c, 'm> {
             }
             DilType::Signed(n) => IntegerType::signed(self.ctx, n).into(),
             DilType::Unsigned(n) => IntegerType::unsigned(self.ctx, n).into(),
-            DilType::Mxi8 => Type::parse(self.ctx, "mxi8").ok_or("this MLIR has no mxi8")?,
-            DilType::Token => Type::parse(self.ctx, "token").ok_or("this MLIR has no token type")?,
-            DilType::Opaque { dialect, text } => Type::parse(
-                self.ctx,
-                &format!("!{}<{:?}>", self.ours.get_string(dialect), self.ours.get_string(text)),
-            )
-            .ok_or("MLIR does not take this opaque type")?,
+            DilType::Mxi8 | DilType::Token | DilType::Opaque { .. } => {
+                return Err("a storage type that MLIR's builder has no constructor for (the VM runs it)".to_owned());
+            }
             DilType::Index => Type::index(self.ctx),
             DilType::Func(sig) => {
                 let inputs = sig
@@ -1147,14 +1143,66 @@ impl<'c, 'm> Builder<'c, 'm> {
         Ok(value)
     }
 
-    /// An attribute that has no constructor here, written in MLIR's syntax by the IR's own writer and parsed by MLIR.
-    fn attr_from_text(&self, value: &AttrValue) -> Result<Attribute<'c>, String> {
-        use dark_lang_dil::parser::ir::dumper::{DumpOptions, Writer};
-        let mut text = String::new();
-        Writer::with_options(&mut text, DumpOptions { show_result_types: false, mlir: true })
-            .write_attr_value(self.dil, self.ours, value, true)
-            .map_err(|e| e.to_string())?;
-        Attribute::parse(self.ctx, &text).ok_or_else(|| format!("MLIR does not take the attribute `{text}`"))
+    /// The attributes of the dialect-free kinds that have no melior constructor: dense arrays, distinct and opaque attributes, built with the C API.
+    fn extra_attr(&self, value: &AttrValue) -> Result<Attribute<'c>, String> {
+        use dark_lang_dil::parser::ir::types::{FloatKind, Type as T};
+        let reference = |s: &str| mlir_sys::MlirStringRef { data: s.as_ptr() as *const std::os::raw::c_char, length: s.len() };
+        match value {
+            AttrValue::DenseArray { elem, values, .. } => {
+                let floats = values.iter().map(|v| match v {
+                    AttrValue::Real(id, _) => self.real_of(*id),
+                    other => self.int_of(other).map(|n| n as f64).ok_or_else(|| "an array element that is not a number".to_owned()),
+                });
+                let ints = values.iter().map(|v| self.int_of(v).ok_or_else(|| "an array element that is not an integer".to_owned()));
+                let (ctx, n) = (self.ctx.to_raw(), values.len() as isize);
+                // SAFETY: each constructor copies `n` values from a buffer that lives through the call
+                Ok(match self.dil.get_type(elem.base()) {
+                    Some(T::Integer(1)) => {
+                        let v: Vec<i32> = ints.map(|r| r.map(|n| n as i32)).collect::<Result<_, _>>()?;
+                        unsafe { Attribute::from_raw(mlir_sys::mlirDenseBoolArrayGet(ctx, n, v.as_ptr())) }
+                    }
+                    Some(T::Integer(8)) => {
+                        let v: Vec<i8> = ints.map(|r| r.map(|n| n as i8)).collect::<Result<_, _>>()?;
+                        unsafe { Attribute::from_raw(mlir_sys::mlirDenseI8ArrayGet(ctx, n, v.as_ptr())) }
+                    }
+                    Some(T::Integer(16)) => {
+                        let v: Vec<i16> = ints.map(|r| r.map(|n| n as i16)).collect::<Result<_, _>>()?;
+                        unsafe { Attribute::from_raw(mlir_sys::mlirDenseI16ArrayGet(ctx, n, v.as_ptr())) }
+                    }
+                    Some(T::Integer(32)) => {
+                        let v: Vec<i32> = ints.map(|r| r.map(|n| n as i32)).collect::<Result<_, _>>()?;
+                        DenseI32ArrayAttribute::new(self.ctx, &v).into()
+                    }
+                    Some(T::Integer(64)) | Some(T::Index) => {
+                        let v: Vec<i64> = ints.collect::<Result<_, _>>()?;
+                        DenseI64ArrayAttribute::new(self.ctx, &v).into()
+                    }
+                    Some(T::Float(FloatKind::F32)) => {
+                        let v: Vec<f32> = floats.map(|r| r.map(|x| x as f32)).collect::<Result<_, _>>()?;
+                        unsafe { Attribute::from_raw(mlir_sys::mlirDenseF32ArrayGet(ctx, n, v.as_ptr())) }
+                    }
+                    Some(T::Float(FloatKind::F64)) => {
+                        let v: Vec<f64> = floats.collect::<Result<_, _>>()?;
+                        unsafe { Attribute::from_raw(mlir_sys::mlirDenseF64ArrayGet(ctx, n, v.as_ptr())) }
+                    }
+                    _ => return Err("a dense array of this element type".into()),
+                })
+            }
+            AttrValue::Distinct { value, .. } => {
+                let inner = self.dil.get_attr(*value).ok_or("a missing attribute")?;
+                let inner = self.attr(inner, None)?;
+                // SAFETY: a plain constructor over an attribute of this context
+                Ok(unsafe { Attribute::from_raw(mlir_sys::mlirDisctinctAttrCreate(melior::ir::attribute::AttributeLike::to_raw(&inner))) })
+            }
+            AttrValue::Opaque { dialect, text, .. } => {
+                let (d, t) = (self.ours.get_string(*dialect), self.ours.get_string(*text));
+                // SAFETY: the strings live through the call, which copies them
+                Ok(unsafe {
+                    Attribute::from_raw(mlir_sys::mlirOpaqueAttrGet(self.ctx.to_raw(), reference(d), t.len() as isize, t.as_ptr() as *const std::os::raw::c_char, Type::none(self.ctx).to_raw()))
+                })
+            }
+            _ => Err("an attribute with no MLIR form here".into()),
+        }
     }
 
     /// `want`: the type an untyped literal is written in.
@@ -1267,8 +1315,22 @@ impl<'c, 'm> Builder<'c, 'm> {
                             .map_err(|e| e.to_string())?
                             .into()
                     }
-                    DenseData::Strings(_) | DenseData::Floats(_) | DenseData::Ints(_) => {
-                        self.attr_from_text(value)?
+                    DenseData::Strings(items) => {
+                        let texts: Vec<&str> = items.iter().map(|s| self.ours.get_string(*s)).collect();
+                        let mut refs: Vec<mlir_sys::MlirStringRef> = texts.iter().map(|t| mlir_sys::MlirStringRef { data: t.as_ptr() as *const std::os::raw::c_char, length: t.len() }).collect();
+                        // SAFETY: the references point at strings that live through the call, which copies them
+                        unsafe { Attribute::from_raw(mlir_sys::mlirDenseElementsAttrStringGet(shaped.to_raw(), refs.len() as isize, refs.as_mut_ptr())) }
+                    }
+                    DenseData::Floats(bits) => {
+                        let values: Vec<Attribute<'c>> = bits.iter().map(|b| FloatAttribute::new(self.ctx, elem, f64::from_bits(*b)).into()).collect();
+                        DenseElementsAttribute::new(shaped, &values).map_err(|e| e.to_string())?.into()
+                    }
+                    DenseData::Ints(ints) => {
+                        let values = ints
+                            .iter()
+                            .map(|&n| i64::try_from(n).map(|n| IntegerAttribute::new(elem, n).into()).map_err(|_| "a dense integer wider than 64 bits".to_owned()))
+                            .collect::<Result<Vec<Attribute<'c>>, _>>()?;
+                        DenseElementsAttribute::new(shaped, &values).map_err(|e| e.to_string())?.into()
                     }
                     DenseData::Packed { .. } => {
                         return Err(
@@ -1277,9 +1339,7 @@ impl<'c, 'm> Builder<'c, 'm> {
                     }
                 }
             }
-            AttrValue::DenseArray { .. } | AttrValue::Distinct { .. } | AttrValue::Opaque { .. } => {
-                self.attr_from_text(value)?
-            }
+            AttrValue::DenseArray { .. } | AttrValue::Distinct { .. } | AttrValue::Opaque { .. } => self.extra_attr(value)?,
             AttrValue::Dialect { payload, .. } => self.dialect_attr(*payload)?,
             AttrValue::Sparse { .. } | AttrValue::DenseResource { .. } => {
                 return Err("a sparse or resource attribute".into());
