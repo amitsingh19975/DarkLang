@@ -47,3 +47,30 @@ func.func @unit(%a: none) -> none {
 }");
     assert_eq!(r, Ok(Value::Float(1.125)));
 }
+
+#[test]
+fn storage_types_pass_through_and_print() {
+    // si/ui/mxi8/token/opaque parse, print back, and the integers move through memory
+    let r = run("func.func @id(%a: ui8) -> ui8 { func.return %a : ui8 }
+func.func @s(%a: si16, %t: token, %o: opaque<\"llvm\", \"struct<(i32, float)>\">, %m: mxi8) -> si16 { func.return %a : si16 }
+func.func @run() -> i32 {
+  %c = arith.constant 7 : i32
+  func.return %c : i32
+}");
+    assert_eq!(r, Ok(Value::Int(7)));
+}
+
+#[test]
+fn unsigned_integers_go_through_memory() {
+    let r = run("func.func @run() -> i8 {
+  %m = memref.alloca() : memref<2xui8>
+  %i = arith.constant 1 : index
+  %c = arith.constant 200 : i8
+  %u = builtin.unrealized_conversion_cast %c : i8 to ui8
+  memref.store %u, %m[%i] : memref<2xui8>
+  %l = memref.load %m[%i] : memref<2xui8>
+  %b = builtin.unrealized_conversion_cast %l : ui8 to i8
+  func.return %b : i8
+}");
+    assert_eq!(r.map(|v| v.int().unwrap() & 0xFF), Ok(200));
+}

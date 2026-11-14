@@ -26,6 +26,20 @@ use dark_lang_common::value_store::StringLiteralId;
 pub enum Type {
     /// `iN`: a signless integer. Whether it is signed is up to the operation (`divsi`, `divui`), as in MLIR.
     Integer(u32),
+    /// `siN`: a signed integer; storage only (`arith` works on `iN`), as in MLIR.
+    Signed(u32),
+    /// `uiN`: an unsigned integer; storage only.
+    Unsigned(u32),
+    /// `mxi8`: the INT8 element of OCP MXINT8: two's complement with six fractional bits (a multiple of 1/64 in [-2, 127/64]). Storage only; it is a byte
+    /// in memory and its value is the byte.
+    Mxi8,
+    /// `token`: names an operation or a region, carries no data and takes no space.
+    Token,
+    /// `opaque<"dialect", "text">`: a type of a dialect that is not registered, kept as its text; equal only to the same text.
+    Opaque {
+        dialect: StringLiteralId,
+        text: StringLiteralId,
+    },
     Float(FloatKind),
     /// Target-sized integer; its width is chosen by the `target` preprocessor.
     Index,

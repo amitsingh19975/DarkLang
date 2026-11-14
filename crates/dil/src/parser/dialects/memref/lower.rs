@@ -251,7 +251,8 @@ fn shape_of(rw: &Rewriter<'_, '_>, value: ValueId) -> Option<Shape> {
 fn bytes_of(rw: &Rewriter<'_, '_>, ty: TypeId) -> Option<i64> {
     let word = i64::from(rw.module().target.pointer_width() / 8);
     match rw.ctx().get_type(ty)?.clone() {
-        Type::Integer(n) if (1..=128).contains(&n) => {
+        Type::Mxi8 => Some(1),
+        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(&n) => {
             Some(i64::from(n.div_ceil(8).next_power_of_two()))
         }
         Type::Float(FloatKind::F16 | FloatKind::BF16) => Some(2),

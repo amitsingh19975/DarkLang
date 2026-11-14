@@ -34,6 +34,7 @@ impl IrDialect for BuiltinDialect {
             "array",
             "complex",
             "tuple",
+            "opaque",
             "struct",
             "union",
             "dense",
@@ -63,6 +64,21 @@ impl IrDialect for BuiltinDialect {
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
         crate::parser::declarative::dump_item(writer, ctx, module, item, specs::find)
+    }
+
+    /// `unrealized_conversion_cast` in the VM: the values pass through (the types it joins share a representation here: `i8` and `ui8`).
+    fn vm_exec(
+        &self,
+        frame: &mut crate::vm::VmFrame<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Result<Option<crate::vm::Flow>, String> {
+        if frame.op_name() != "builtin.unrealized_conversion_cast" {
+            return Ok(None);
+        }
+        for (i, v) in frame.operands(op)?.into_iter().enumerate() {
+            frame.set(op, i, v)?;
+        }
+        Ok(Some(crate::vm::Flow::Next))
     }
 
     fn op_flags(&self, name: &str) -> crate::parser::ir::flags::OpFlags {

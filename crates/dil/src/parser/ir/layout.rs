@@ -27,7 +27,8 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
     let word = u64::from(module.target.pointer_width() / 8);
     let scalar = |n: u64| Some(TypeLayout { size: n, align: n });
     match ctx.get_type(ty.base())?.clone() {
-        Type::Integer(n) if (1..=128).contains(&n) => {
+        Type::Mxi8 => scalar(1),
+        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(&n) => {
             scalar(u64::from(n.div_ceil(8).next_power_of_two()))
         }
         Type::Float(FloatKind::F16 | FloatKind::BF16) => scalar(2),
@@ -126,7 +127,8 @@ pub fn bit_size(module: &Module, ctx: &Context, ty: TypeId) -> Option<u64> {
     use super::types::Repr;
     let word = u64::from(module.target.pointer_width());
     match ctx.get_type(ty.base())?.clone() {
-        Type::Integer(n) => Some(u64::from(n)),
+        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) => Some(u64::from(n)),
+        Type::Mxi8 => Some(8),
         Type::Float(FloatKind::F16 | FloatKind::BF16) => Some(16),
         Type::Float(FloatKind::F32) => Some(32),
         Type::Float(FloatKind::F64) => Some(64),
@@ -157,6 +159,9 @@ pub fn packable(ctx: &Context, ty: TypeId) -> bool {
         ctx.get_type(ty.base()),
         Some(
             Type::Integer(_)
+                | Type::Signed(_)
+                | Type::Unsigned(_)
+                | Type::Mxi8
                 | Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64)
                 | Type::Float(FloatKind::TF32 | FloatKind::F8E3M4 | FloatKind::F8E4M3 | FloatKind::F8E4M3FN | FloatKind::F8E4M3FNUZ | FloatKind::F8E4M3B11FNUZ | FloatKind::F8E5M2 | FloatKind::F8E5M2FNUZ | FloatKind::F8E8M0FNU | FloatKind::F8E5M3FNU | FloatKind::F6E2M3FN | FloatKind::F6E3M2FN | FloatKind::F4E2M1FN)
                 | Type::Index

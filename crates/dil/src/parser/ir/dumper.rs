@@ -906,6 +906,16 @@ impl<'a> Writer<'a> {
 
         match ty {
             Type::Integer(bits) => write!(self.output, "i{bits}"),
+            Type::Signed(bits) => write!(self.output, "si{bits}"),
+            Type::Unsigned(bits) => write!(self.output, "ui{bits}"),
+            Type::Mxi8 => self.output.write_str("mxi8"),
+            Type::Token => self.output.write_str("token"),
+            Type::Opaque { dialect, text } => write!(
+                self.output,
+                "opaque<{:?}, {:?}>",
+                module.get_string(*dialect),
+                module.get_string(*text)
+            ),
             Type::Float(kind) => self.output.write_str(kind.name()),
             Type::Index => self.output.write_str("index"),
             Type::Ptr => self.output.write_str("ptr"),

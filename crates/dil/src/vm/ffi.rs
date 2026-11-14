@@ -110,6 +110,18 @@ impl Kind {
                 bits: *bits,
                 signed: true,
             },
+            Some(Type::Signed(bits)) if *bits >= 1 => Kind::Int {
+                bits: *bits,
+                signed: true,
+            },
+            Some(Type::Unsigned(bits)) if *bits >= 1 => Kind::Int {
+                bits: *bits,
+                signed: false,
+            },
+            Some(Type::Mxi8) => Kind::Int {
+                bits: 8,
+                signed: true,
+            },
             Some(Type::Index) => Kind::Int {
                 bits: 64,
                 signed: true,

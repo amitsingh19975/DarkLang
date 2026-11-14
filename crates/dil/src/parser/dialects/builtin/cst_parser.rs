@@ -43,6 +43,9 @@ impl IrCstParser for BuiltinDialect {
                 "struct" | "union" => {
                     type_params(p, Params::Fields);
                 }
+                "opaque" => {
+                    type_params(p, Params::Strings);
+                }
                 _ => return CstParserResult::Skip,
             },
             ParseContext::AttrAlias | ParseContext::AttrValue => match name {
@@ -123,6 +126,8 @@ enum Params {
     Types,
     /// `<name: type, ...>`
     Fields,
+    /// `<"text", "text">`
+    Strings,
 }
 
 /// `< ... >` of a builtin type, as a `TypeParams` node.
@@ -134,6 +139,15 @@ fn type_params(p: &mut Parser, kind: Params) -> CompletedMarker {
             p.delimited(RAngle, Some(Comma), |p| match kind {
                 Params::Types => {
                     p.ty();
+                }
+                Params::Strings => {
+                    let n = p.start();
+                    if p.at(StringLiteral) {
+                        p.bump_any();
+                    } else {
+                        p.err_bump("a string");
+                    }
+                    n.complete(p, NodeKind::Name);
                 }
                 // a bare word is how the type is laid out: `struct<packed, a: i8>`
                 Params::Fields

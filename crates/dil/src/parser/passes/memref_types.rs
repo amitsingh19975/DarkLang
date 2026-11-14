@@ -89,7 +89,12 @@ impl Pass for ConvertMemrefTypesPass {
             .named("memref-bridge")
             .run(|rw, op| {
                 let [from] = rw.operands::<1>(op)?;
-                rw.replace(op, &[from])
+                // a cast between types that are still different (`i8` to `ui8`) is the program's own
+                let result = rw.module().op(op).results.first().map(|r| r.0);
+                match result {
+                    Some(r) if rw.module().value(r).ty != rw.module().value(from).ty => None,
+                    _ => rw.replace(op, &[from]),
+                }
             });
         apply_patterns_once(cx, target, bridges)?;
         Ok(())
