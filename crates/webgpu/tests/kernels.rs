@@ -482,3 +482,69 @@ fn bfloat16_runs_on_the_gpu() {
     ptr.store %d, %at : bf16";
     assert_eq!(run(&small_kernel(body, target, 128), "run"), Ok(Value::Int(0x40C9_40C9)));
 }
+
+/// The matrix units: one 32-thread block, an 8×8×8 tile product asking for `units = "tensor"` (Metal's simdgroup matrices). Tile A is 1s, B[t][j] = j+1:
+/// every entry of column j is 8·(j+1); C[0][7] = 64.0. If the device has no cooperative matrices the kernel is not taken (the launch with a named target fails).
+#[test]
+fn matrix_units_run_on_the_gpu_when_there_are_any() {
+    let Some(target) = target() else { return };
+    let source = format!(
+        "
+func.func @run() -> i32 {{
+  %bytes = arith.constant 256 : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %warp = arith.constant 32 : index
+  %seven = arith.constant 7 : index
+  gpu.launch blocks(%one, %one, %one) threads(%warp, %one, %one) buffers(%out[%bytes]) {{
+    %a = gpu.shared %bytes
+    %b = gpu.shared %bytes
+    %c = gpu.shared %bytes
+    %t = gpu.thread_id {{dim = \"x\"}}
+    %eight = arith.constant 8 : index
+    %col = arith.remui %t, %eight : index
+    %col1 = arith.addi %col, %one : index
+    %colf = arith.index_cast %col1 : index to i32
+    %bv = arith.sitofp %colf : i32 to f32
+    %av = arith.constant 1.0 : f32
+    %pa = ptr.offset %a, %t : f32
+    %pb = ptr.offset %b, %t : f32
+    ptr.store %av, %pa : f32
+    ptr.store %bv, %pb : f32
+    %pa2 = arith.addi %t, %warp : index
+    %qa = ptr.offset %a, %pa2 : f32
+    %qb = ptr.offset %b, %pa2 : f32
+    %i2 = arith.remui %pa2, %eight : index
+    %i21 = arith.addi %i2, %one : index
+    %i2f = arith.index_cast %i21 : index to i32
+    %bv2 = arith.sitofp %i2f : i32 to f32
+    ptr.store %av, %qa : f32
+    ptr.store %bv2, %qb : f32
+    gpu.barrier
+    gpu.mma %a, %b, %c {{m = 8, n = 8, k = 8, units = \"tensor\"}}
+    %t2 = arith.addi %t, %warp : index
+    %pc = ptr.offset %c, %t : f32
+    %cv = ptr.load %pc : f32
+    %po = ptr.offset %out, %t : f32
+    ptr.store %cv, %po : f32
+    %pc2 = ptr.offset %c, %t2 : f32
+    %cv2 = ptr.load %pc2 : f32
+    %po2 = ptr.offset %out, %t2 : f32
+    ptr.store %cv2, %po2 : f32
+  }} attributes {{target = \"{target}\"}}
+  %p = ptr.offset %out, %seven : i32
+  %r = ptr.load %p : i32
+  func.return %r : i32
+}}"
+    );
+    match run(&source, "run") {
+        Ok(v) => {
+            eprintln!("the matrix units ran");
+            assert_eq!(v, Value::Int(64.0f32.to_bits() as i64))
+        }
+        Err(e) => {
+            eprintln!("the GPU did not take the matrix kernel: {e}");
+            assert!(e.contains("cannot run this kernel"), "{e}")
+        }
+    }
+}

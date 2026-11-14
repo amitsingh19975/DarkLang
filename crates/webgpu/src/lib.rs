@@ -30,6 +30,8 @@ struct Gpu {
     subgroup_min: Option<u32>,
     /// The device runs 16-bit floats in shaders.
     has_f16: bool,
+    /// The device has cooperative matrices (the matrix units: simdgroup matrices on Apple, cooperative matrices on Vulkan).
+    has_coop: bool,
     pipelines: Mutex<HashMap<String, Arc<wgpu::ComputePipeline>>>,
 }
 
@@ -59,17 +61,20 @@ fn probe() -> Option<Gpu> {
         return None;
     }
     let has_f16 = adapter.features().contains(wgpu::Features::SHADER_F16);
+    let has_coop = adapter.features().contains(wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX);
     let limits = adapter.limits();
     let subgroup_min = adapter.features().contains(wgpu::Features::SUBGROUP).then_some(info.limit_bucket.as_ref().map_or(info.subgroup_min_size, |b| b.raw_subgroup_min_size.max(1)));
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("dark-lang"),
-        required_features: adapter.features() & (wgpu::Features::SUBGROUP | wgpu::Features::SHADER_F16),
+        required_features: adapter.features() & (wgpu::Features::SUBGROUP | wgpu::Features::SHADER_F16 | wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX),
+        // SAFETY: an experimental feature (cooperative matrices) is only turned on where the adapter has it, and the shaders that use it are ours
+        experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
         required_limits: limits.clone(),
         ..Default::default()
     }))
     .ok()?;
     let target: TargetSpec = target_of(info.backend).parse().ok()?;
-    Some(Gpu { device, queue, target, limits, subgroup_min, has_f16, pipelines: Mutex::new(HashMap::new()) })
+    Some(Gpu { device, queue, target, limits, subgroup_min, has_f16, has_coop, pipelines: Mutex::new(HashMap::new()) })
 }
 
 impl WebGpu {
@@ -115,6 +120,9 @@ impl Gpu {
             Ok(shader) => shader,
             Err(why) => return skip(&format!("the kernel has no WGSL form: {why}")),
         };
+        if shader.uses_coop && !self.has_coop {
+            return skip("the device has no cooperative matrices");
+        }
         if shader.uses_f16 && !self.has_f16 {
             return skip("the device has no 16-bit floats in shaders");
         }

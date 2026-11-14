@@ -39,6 +39,8 @@ pub struct Shader {
     pub shuffle_width: Option<u32>,
     /// The body has 16-bit floats (`enable f16`: the device needs `SHADER_F16`).
     pub uses_f16: bool,
+    /// The body uses cooperative matrices (`enable wgpu_cooperative_matrix`: the device needs the experimental feature).
+    pub uses_coop: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -88,6 +90,7 @@ struct Emitter<'a> {
     written: Vec<bool>,
     shuffle_width: Option<u32>,
     uses_f16: bool,
+    uses_coop: bool,
     params: Vec<u32>,
     prologue: String,
     body: String,
@@ -118,6 +121,7 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         written: Vec::new(),
         shuffle_width: None,
         uses_f16: false,
+        uses_coop: false,
         params: Vec::new(),
         prologue: String::new(),
         body: String::new(),
@@ -137,6 +141,9 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
     e.uses_f16 |= e.body.contains("f16") || e.prologue.contains("f16") || e.decls.contains("f16");
     if e.uses_f16 {
         src.push_str("enable f16;\n");
+    }
+    if e.uses_coop {
+        src.push_str("enable wgpu_cooperative_matrix;\n");
     }
     // (naga takes the subgroup builtins without an `enable` when the device has the feature: it does not know `enable subgroups` yet)
     if !e.params.is_empty() {
@@ -159,7 +166,7 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         format!("{}{}", e.prologue, e.decls), e.body,
         subgroup = if e.shuffle_width.is_some() { "@builtin(subgroup_invocation_id) subgroup_invocation_id: u32, " } else { "" }
     );
-    Ok(Shader { source: src, params: (!e.params.is_empty()).then_some(e.params), shuffle_width: e.shuffle_width, uses_f16: e.uses_f16, written: { let mut w = e.written; w.resize(e.used.len(), false); w }, buffers: e.used })
+    Ok(Shader { source: src, params: (!e.params.is_empty()).then_some(e.params), shuffle_width: e.shuffle_width, uses_f16: e.uses_f16, uses_coop: e.uses_coop, written: { let mut w = e.written; w.resize(e.used.len(), false); w }, buffers: e.used })
 }
 
 /// The `buffers` entries (by index) that an atomic op of the body reaches: the pointer traced back through `ptr.offset` to the buffer.
@@ -495,6 +502,22 @@ impl Emitter<'_> {
                     return Err("gpu.mma on memory that is atomic".into());
                 }
                 self.mark_written(&cb);
+                if self.attr_text(op, "units").as_deref() == Some("tensor") {
+                    if (m, n, k) != (8, 8, 8) || self.kernel.block != [32, 1, 1] {
+                        return Err("tensor units on WebGPU: an 8×8×8 tile, by a block of one subgroup (32 × 1 × 1 threads)".into());
+                    }
+                    self.uses_coop = true;
+                    let id = self.next;
+                    self.next += 1;
+                    let _ = writeln!(self.globals, "var<workgroup> coop_a{id}: array<f32, 64>;\nvar<workgroup> coop_b{id}: array<f32, 64>;\nvar<workgroup> coop_c{id}: array<f32, 64>;");
+                    let (e, pad) = (self.fresh(), if self.multi { "            " } else { "    " });
+                    let (ma, mb, mc, md) = (self.fresh(), self.fresh(), self.fresh(), self.fresh());
+                    let _ = writeln!(
+                        self.body,
+                        "{pad}workgroupBarrier();\n{pad}for (var {e} = local_invocation_index; {e} < 64u; {e} += 32u) {{\n{pad}    coop_a{id}[{e}] = bitcast<f32>({ab}[({ao} >> 2u) + {e}]);\n{pad}    coop_b{id}[{e}] = bitcast<f32>({bb}[({bo} >> 2u) + {e}]);\n{pad}    coop_c{id}[{e}] = bitcast<f32>({cb}[({co} >> 2u) + {e}]);\n{pad}}}\n{pad}workgroupBarrier();\n{pad}let {ma} = coopLoadT<coop_mat8x8<f32, A>>(&coop_a{id}[0], 8u);\n{pad}let {mb} = coopLoadT<coop_mat8x8<f32, B>>(&coop_b{id}[0], 8u);\n{pad}let {mc} = coopLoadT<coop_mat8x8<f32, C>>(&coop_c{id}[0], 8u);\n{pad}let {md} = coopMultiplyAdd({ma}, {mb}, {mc});\n{pad}coopStoreT({md}, &coop_c{id}[0], 8u);\n{pad}workgroupBarrier();\n{pad}for (var {e}2 = local_invocation_index; {e}2 < 64u; {e}2 += 32u) {{\n{pad}    {cb}[({co} >> 2u) + {e}2] = bitcast<u32>(coop_c{id}[{e}2]);\n{pad}}}\n{pad}workgroupBarrier();"
+                    );
+                    return Ok(());
+                }
                 let threads: u32 = self.kernel.block.iter().product::<i64>() as u32;
                 let (e, i, j, acc, t) = (self.fresh(), self.fresh(), self.fresh(), self.fresh(), self.fresh());
                 let pad = if self.multi { "            " } else { "    " };
