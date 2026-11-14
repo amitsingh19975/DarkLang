@@ -48,6 +48,7 @@ mod lower;
 pub mod lower_asserts;
 mod legalize_gpu_vectors;
 mod lower_math;
+mod target_ops;
 mod mem2reg;
 mod mem_opt;
 mod memref_types;
@@ -81,6 +82,7 @@ pub use licm::LicmPass;
 pub use lower::{LowerPass, VerifyLoweredPass};
 pub use legalize_gpu_vectors::LegalizeGpuVectorsPass;
 pub use lower_math::lower_math;
+pub use target_ops::VerifyTargetOpsPass;
 pub use mem2reg::Mem2RegPass;
 pub use memref_types::ConvertMemrefTypesPass;
 pub use ownership::{AuditOwnershipPass, OwnershipVerifyPass, StripOwnershipPass};
@@ -105,13 +107,13 @@ use crate::parser::{
 
 /// The first pipeline, written as pass names: check, then optimize what needs no instance.
 pub const OPTIMIZE: &str =
-    "verify-structure, verify-types, bufferize, ownership, verify-purity, simplify";
+    "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, simplify";
 
 /// The second pipeline: specialize, apply the optimizing round again to what that made, check.
 pub const SPECIALIZE: &str = "specialize, simplify-instances, ownership-instances, verify-dialects";
 
 /// Both, one after the other: the pass names the standard pipeline is written with.
-pub const STANDARD: &str = "verify-structure, verify-types, bufferize, ownership, verify-purity, simplify, specialize, simplify-instances, ownership-instances, verify-dialects";
+pub const STANDARD: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, simplify, specialize, simplify-instances, ownership-instances, verify-dialects";
 
 /// The lowering pipeline, after the standard one (`dark --check --lower`), for what runs the IR itself (the VM, a
 /// debug build): every dialect but `memref` is lowered until none is left (structured control flow becomes blocks
@@ -124,7 +126,7 @@ pub const LOWER: &str = "lower-control-vm, lower-packed, lower-unions, simplify-
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
-pub const VM_CHECKS: &str = "verify-structure, verify-types, bufferize, ownership, verify-purity, target-eval, specialize, ownership-instances, verify-dialects";
+pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, target-eval, specialize, ownership-instances, verify-dialects";
 
 /// What the VM runs to lower: only the lowerings it needs to run the IR (`LOWER` without its clean-up and its promotions).
 pub const VM_LOWER: &str = "lower-control-vm, lower-packed, lower-unions, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
@@ -137,6 +139,7 @@ pub fn optimize_pipeline() -> Pipeline {
     pipeline
         .add(StructuralVerifyPass)
         .add(TypeVerifyPass)
+        .add(VerifyTargetOpsPass)
         .add(BufferizePass)
         .add(OwnershipVerifyPass {
             drops: true,
@@ -240,6 +243,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("convert-memref-types", ConvertMemrefTypesPass::default)
         .register("bufferize", BufferizePass::default)
         .register("lower-math", lower_math)
+        .register("verify-target-ops", VerifyTargetOpsPass::default)
         .register("check-accesses", check_access::check_accesses)
         .register(
             "check-accesses-in-place",
@@ -1186,7 +1190,7 @@ mod tests {
     fn the_standard_pipeline_is_the_two_pipelines_in_a_row() {
         assert_eq!(
             optimize_pipeline().describe(),
-            "module(verify-structure, verify-types, bufferize, ownership, verify-purity, simplify)"
+            "module(verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, simplify)"
         );
         assert_eq!(
             specialize_pipeline().describe(),
@@ -1282,7 +1286,7 @@ mod tests {
         assert_eq!(parsed.describe(), standard_pipeline().describe());
         assert_eq!(
             parsed.describe(),
-            "module(verify-structure, verify-types, bufferize, ownership, verify-purity, simplify, specialize, simplify-instances, ownership-instances, verify-dialects)"
+            "module(verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, simplify, specialize, simplify-instances, ownership-instances, verify-dialects)"
         );
     }
 
@@ -1294,7 +1298,7 @@ mod tests {
         pipeline.verify_each(&|| Box::new(crate::parser::verify::TypeVerifyPass));
         assert_eq!(
             pipeline.describe(),
-            "module(verify-structure, verify-types, bufferize, verify-types, ownership, verify-types, verify-purity, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, ownership-instances, verify-types, verify-dialects)"
+            "module(verify-structure, verify-types, verify-target-ops, bufferize, verify-types, ownership, verify-types, verify-purity, simplify, verify-types, specialize, verify-types, simplify-instances, verify-types, ownership-instances, verify-types, verify-dialects)"
         );
     }
 

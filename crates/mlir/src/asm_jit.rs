@@ -241,6 +241,7 @@ impl AsmJit {
         };
         static INIT: std::sync::Once = std::sync::Once::new();
         INIT.call_once(|| {
+            let _only_one = crate::orc::TARGET_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
             // SAFETY: LLVM's own initialization, once
             unsafe {
                 LLVM_InitializeAllTargetInfos();

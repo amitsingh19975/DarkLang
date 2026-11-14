@@ -406,10 +406,22 @@ impl VmFrame<'_> {
         }
         let lookup = |v: ValueId| self.reg(v).cloned();
         let kernel = Kernel { ctx: self.ctx, shared: self.unit.ctx.clone(), module: self.module, op, grid, block, buffers, value: &lookup };
+        // `device("nvidia")`: a device of that vendor; `any` (or no word) takes what there is, `cpu` takes no GPU
+        let kind = self.attr_name(op, "device").filter(|d| d != "any");
+        let only_cpu = kind.as_deref() == Some("cpu");
+        let vendor = kind.clone().filter(|d| d != "cpu");
         let mut tried: Vec<String> = Vec::new();
         for (gpu, target) in &gpus {
+            if only_cpu {
+                break;
+            }
             if let Some((_, spec)) = &want {
                 if !names(spec, &target) {
+                    continue;
+                }
+            }
+            if let Some(vendor) = &vendor {
+                if !crate::parser::dialects::target::evaluate("gpu", vendor, target).unwrap_or(false) {
                     continue;
                 }
             }
@@ -419,6 +431,14 @@ impl VmFrame<'_> {
             }
         }
         let host = self.module.target.clone();
+        // a launch for a kind of device does not fall back to the CPU
+        if let Some(vendor) = &vendor {
+            return Err(if tried.is_empty() {
+                format!("no {vendor} device is present (the launch says device(\"{vendor}\"))")
+            } else {
+                format!("the {vendor} device cannot run this kernel")
+            });
+        }
         if let Some((text, spec)) = &want {
             if !names(spec, &host) {
                 let mut present: Vec<String> = gpus.iter().map(|(_, t)| t.triple.to_string()).collect();

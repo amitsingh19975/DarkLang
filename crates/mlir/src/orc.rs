@@ -413,6 +413,9 @@ fn message(error: LLVMErrorRef) -> String {
     }
 }
 
+/// Held while targets are registered with LLVM: the registry is not thread safe.
+pub(crate) static TARGET_REGISTRATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl OrcJit {
     /// A JIT for the host, which resolves the symbols of the running process (libc and the like) too.
     pub fn new() -> Result<OrcJit, String> {
@@ -430,11 +433,15 @@ impl OrcJit {
 
     fn create(platform: Option<String>) -> Result<OrcJit, String> {
         unsafe {
-            // the asm parser is what assembles `llvm.inline_asm`
-            if LLVM_InitializeNativeTarget() != 0
-                || LLVM_InitializeNativeAsmPrinter() != 0
-                || LLVM_InitializeNativeAsmParser() != 0
-            {
+            // the asm parser is what assembles `llvm.inline_asm`. Registering a target changes LLVM's list of targets, which is not safe to do on two threads at once
+            // (two registrations of the same target make the list a ring, and `TargetRegistry::lookupTarget` then never ends): once for the process.
+            static NATIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let ready = *NATIVE.get_or_init(|| {
+                // (the other places that register targets take the same lock)
+                let _only_one = TARGET_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
+                LLVM_InitializeNativeTarget() == 0 && LLVM_InitializeNativeAsmPrinter() == 0 && LLVM_InitializeNativeAsmParser() == 0
+            });
+            if !ready {
                 return Err("LLVM has no code generator for this machine".into());
             }
             let mut jit: LLVMOrcLLJITRef = std::ptr::null_mut();

@@ -28,8 +28,7 @@ use crate::parser::{
 
 pub mod data;
 mod async_dialect;
-mod vector_isa;
-mod device;
+mod wasm;
 mod spirv;
 mod quant;
 mod emitc;
@@ -265,7 +264,7 @@ fn tosa_hooks() -> Hooks {
 pub fn all() -> Vec<TableDialect> {
     vec![
         TableDialect::new("amdgpu", data::AMDGPU),
-        TableDialect::new("arm_neon", data::ARM_NEON).with(vector_isa::arm_neon()),
+        TableDialect::new("arm_neon", data::ARM_NEON),
         TableDialect::new("arm_sme", data::ARM_SME),
         TableDialect::new("arm_sve", data::ARM_SVE),
         TableDialect::new("async", data::ASYNC).with(async_dialect::hooks()),
@@ -274,13 +273,13 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("irdl", data::IRDL),
         TableDialect::new("mpi", data::MPI).with(mpi::hooks()),
         TableDialect::new("nvgpu", data::NVGPU),
-        TableDialect::new("nvvm", data::NVVM).with(device::nvvm()),
+        TableDialect::new("nvvm", data::NVVM),
         TableDialect::new("acc", data::ACC).with(sequential::acc()),
         TableDialect::new("omp", data::OMP).with(sequential::omp()),
         TableDialect::new("pdl_interp", data::PDL_INTERP),
         TableDialect::new("pdl", data::PDL),
         TableDialect::new("quant", data::QUANT).with(quant::hooks()),
-        TableDialect::new("rocdl", data::ROCDL).with(device::rocdl()),
+        TableDialect::new("rocdl", data::ROCDL),
         TableDialect::new("smt", data::SMT),
         TableDialect::new("spirv", data::SPIRV).with(spirv_hooks()),
         TableDialect::new("shape", data::SHAPE).with(shape::hooks()),
@@ -289,8 +288,8 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("tosa", data::TOSA).with(tosa_hooks()),
         TableDialect::new("transform", data::TRANSFORM),
         TableDialect::new("vcix", data::VCIX),
-        TableDialect::new("wasmssa", data::WASMSSA),
-        TableDialect::new("x86", data::X86).with(vector_isa::x86()),
+        TableDialect::new("wasmssa", data::WASMSSA).with(wasm::hooks()),
+        TableDialect::new("x86", data::X86),
         TableDialect::new("xegpu", data::XEGPU),
         TableDialect::new("xevm", data::XEVM),
     ]
@@ -327,7 +326,7 @@ mod quant_tests;
 mod spirv_tests;
 
 #[cfg(test)]
-mod device_tests;
+mod wasm_tests;
 
 #[cfg(test)]
-mod vector_isa_tests;
+mod target_tests;

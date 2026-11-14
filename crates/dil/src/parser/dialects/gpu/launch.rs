@@ -10,6 +10,7 @@ use crate::{
         convert::dialect::OpConv,
         cst::{node::NodeKind, parser::Parser},
         ir::{
+            attr::AttrValue,
             context::Context,
             dumper::{DumpItem, Writer},
             module::Module,
@@ -19,6 +20,15 @@ use crate::{
 };
 
 pub(super) fn parse(p: &mut Parser) {
+    // device("nvidia"): which kind of device runs the kernel (`any`, the default, takes whatever there is, the CPU too)
+    if p.opt_keyword("device") {
+        let m = p.start();
+        if p.expect(LParen) {
+            p.attr_value();
+            p.expect(RParen);
+        }
+        m.complete(p, NodeKind::Field);
+    }
     p.expect_kw("blocks");
     p.operands_in(LParen, RParen);
     p.expect_kw("threads");
@@ -52,6 +62,13 @@ pub(super) fn parse(p: &mut Parser) {
 
 pub(super) fn convert(cx: &mut OpConv) {
     let index = cx.intern_type(Type::Index);
+    // the device the launch is for
+    if let Some(device) = cx.find(NodeKind::Field) {
+        if let Some(value) = cx.find_in(device, NodeKind::AttrValue) {
+            let attr = cx.attr(value);
+            cx.set_attr("device", attr);
+        }
+    }
     for list in cx.find_all(NodeKind::OperandList) {
         let got = cx
             .children(list)
@@ -109,7 +126,14 @@ pub(super) fn dump(
         return None;
     }
     Some((|| {
-        w.write_str("gpu.launch blocks(")?;
+        w.write_str("gpu.launch ")?;
+        if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(op.attrs) {
+            let key = module.attr_key("device");
+            if let Some(AttrValue::Str(id, _)) = items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)) {
+                write!(w, "device({:?}) ", module.get_string(*id))?;
+            }
+        }
+        w.write_str("blocks(")?;
         w.write_uses(module, &op.operands[..3])?;
         w.write_str(") threads(")?;
         w.write_uses(module, &op.operands[3..6])?;
@@ -146,6 +170,6 @@ pub(super) fn dump(
         }
         w.write_str(" ")?;
         w.write_region_body(ctx, module, op.regions[0], false, Some("gpu.terminator"))?;
-        w.write_extra_attrs(ctx, module, op.attrs, &[], " attributes ")
+        w.write_extra_attrs(ctx, module, op.attrs, &["device"], " attributes ")
     })())
 }

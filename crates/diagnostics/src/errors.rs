@@ -758,6 +758,12 @@ pub mod diganostic_error {
             , help: ["the shapes and attributes of the op have to fit, as " code("vector") " ops in MLIR require"]
             , class: User
         };
+        TargetOnlyOp("E203", op: &str, dialect: &str, needs: &str, target: &str) {
+            msg: [code(op) " is an instruction of " code(dialect) " (" val(needs) "), but the target is " val(target)]
+            , help: ["put it where only that target runs it: " code("target.if {key = \"value\"} { … }") " or " code("attributes {target = {key = \"value\"}}") " on the function"
+                     "\nan op of a target's dialect is not emulated: it runs on that target, or not at all"]
+            , class: User
+        };
         BadGpuDim("E199", op: &str, found: &str) {
             msg: [code(op) " needs " code("{dim = \"x\"}") ", " code("\"y\"") " or " code("\"z\"") ", found " val(found)]
             , help: ["the dimension of the grid or the block the op asks about: " code("x") ", " code("y") " or " code("z")]

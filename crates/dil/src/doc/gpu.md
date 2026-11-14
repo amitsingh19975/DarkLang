@@ -18,7 +18,7 @@ gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) {
 
 | op | meaning |
 |---|---|
-| `gpu.launch blocks(x,y,z) threads(x,y,z) [buffers(%a[%bytes_a], …)] { … }` | the body runs for every thread of every block; sizes are `index`; `buffers` lists the `ptr`s the kernel uses with their sizes in bytes, for a device with memory of its own |
+| `gpu.launch [device("nvidia")] blocks(x,y,z) threads(x,y,z) [buffers(%a[%bytes_a], …)] { … }` | the body runs for every thread of every block; sizes are `index`; `buffers` lists the `ptr`s the kernel uses with their sizes in bytes, for a device with memory of its own |
 | `gpu.thread_id`, `gpu.block_id`, `gpu.block_dim`, `gpu.grid_dim`, `gpu.global_id` `{dim = "x"\|"y"\|"z"}` | where the thread is; `index`, pure |
 | `%p = gpu.shared %bytes` | room the threads of a block share: a `ptr`, zeroed, the same address for each thread of the block, a different piece for each block and each `gpu.shared` op; gone when the block ends |
 | `%r = gpu.all_reduce %v {op = "add"} : T` | every thread of the block gets the combination of the `%v` of all (`add`, `mul`, `min`, `max`, `and`, `or`, `xor`), combined in thread order; a barrier (every thread must reach it) |
@@ -227,3 +227,9 @@ real run there.
 3. **built (kernels without a loop or branch):** WebGPU: WGSL emitter, `wgpu` device, buffer copies. Loops and branches done (the switch machine). Atomics: a buffer something updates atomically is `array<atomic<u32>>` and every access to it is atomic (`addi`, `andi`, `ori`, `assign`, `maxu`, `minu`, and compare-and-swap, which WGSL only has as a weak one: it may fail when the values are equal; no float or signed min/max). `gpu.shuffle` uses `subgroupShuffle` (naga takes it without `enable subgroups`; wgpu reports only a conservative narrowest subgroup of 4, so a wider group needs `limit_bucket` information the adapter often lacks). `f16` (`enable f16`, the device needs `SHADER_F16`): pointers are byte offsets, a 16-bit load unpacks half a word, and a 16-bit store clears and sets its half with atomics (the buffer becomes atomic), because the other half belongs to another thread. `gpu.subgroup_reduce` is butterfly `subgroupShuffleXor`; `gpu.mma` is two loops in the shader between `workgroupBarrier()`s. `bf16` is held as the `f32` of the same value and rounded to nearest-even after each operation (`brain_round`); 8- and 16-bit integers are held as a `u32` of their bits and wrapped after each operation (signed compares, divides and shifts sign-extend first); their loads are `extractBits` of a word and their stores clear and set the bits with atomics (the buffer is atomic), like `f16`. Conversions: `extsi`/`extui`/`trunci`, `extf`/`truncf` between `bf16` and `f32`, `index_cast`, `sitofp`/`uitofp` and `fptosi`/`fptoui` of these types.
 4. **built:** native text: LLVM IR from the body, PTX / AMDGCN text (asserted on instructions, not byte-for-byte: the backend's output changes with its version). Needs no hardware.
 5. **built, untested on hardware:** native launch: CUDA / HIP through the driver.
+
+### `device(…)`
+
+`gpu.launch device("nvidia")` says which kind of device runs the kernel: a vendor (`nvidia`, `amd`, `apple`, `khronos`), `cpu` (the VM's own threads, no GPU), or `any`. Without the word it is `any`: the first device
+that takes the kernel, the CPU last. A launch for a vendor never falls back to the CPU (`no nvidia device is present`). Its body is a context for that vendor: the instructions of `nvvm` may stand in it, and a
+function with `target = {gpu = "nvidia"}` may be called from it (`verify-target-ops`); in a launch for `any` they need a `target.if {gpu = "nvidia"}` of their own.

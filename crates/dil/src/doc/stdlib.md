@@ -280,3 +280,8 @@ to_extent_tensor`. Both are lowered before `bufferize`.
 Later additions: `linalg` also lowers `conv_1d`, `conv_2d`, `conv_2d_nhwc_hwcf` and `pooling_nhwc_sum/max/min` (strides and dilations as `dense` or arrays) and `generic` maps
 with sums of dimensions, constants and factors; `tosa` also lowers `reshape` (static), `concat`, `conv2d` and `max_pool2d`/`avg_pool2d` (no padding) and tensor `const`/`const_shape`;
 `mpi` runs with one process (rank 0 of 1; a collective is a copy).
+
+Target dependent dialects (`x86`, `arm_neon`, `arm_sve`, `arm_sme`, `vcix`, `nvvm`, `nvgpu`, `rocdl`, `amdgpu`, `xegpu`, `xevm`) are not emulated: their ops run on the target they are for. `verify-target-ops` (`E203`)
+wants such an op in a *context* for that target: the taken arm of a `target.if {gpu = "nvidia"}`, a function with `attributes {target = {gpu = "nvidia"}}`, or the body of a
+`gpu.launch device("nvidia")`; with no context it is allowed only when the module's target is what the dialect is for. A call of a function that has a `target` follows the same rule (the
+caller's context has to be at least as specific). They are written in the generic form (`"x86.avx.rsqrt"(%a) : …`) and cross to MLIR as they are.

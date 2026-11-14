@@ -40,6 +40,14 @@ impl crate::parser::verify::DialectVerify for GpuDialect {
                     report_diag(cx, op, Severity::Error, BadGpuWord::diag(name, key, &allowed.join(", "), &shown));
                 }
             }
+            if name == "gpu.launch" {
+                if let Some(device) = word("device") {
+                    let known = device == "any" || device == "cpu" || dark_lang_features::gpu::GpuVendor::from_name(&device).is_some();
+                    if !known {
+                        report_diag(cx, op, Severity::Error, BadGpuWord::diag(name, "device", "\"any\", \"cpu\", \"nvidia\", \"amd\", \"apple\" or \"khronos\"", &device));
+                    }
+                }
+            }
             if name == "gpu.mma" {
                 for key in ["m", "n", "k"] {
                     let k = module.attr_key(key);
