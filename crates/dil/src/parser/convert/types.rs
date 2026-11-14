@@ -77,6 +77,12 @@ impl Converter<'_> {
                     }
                 }
             }
+            // the unit type: a struct with no fields
+            "none" => self.intern(Type::Aggregate {
+                kind: AggKind::Struct,
+                fields: SmallVec::new(),
+                repr: crate::parser::ir::types::Repr::C,
+            }),
             "tuple" => {
                 // a tuple is a struct whose fields are named by position
                 let fields = self

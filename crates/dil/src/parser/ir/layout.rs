@@ -158,7 +158,7 @@ pub fn packable(ctx: &Context, ty: TypeId) -> bool {
         Some(
             Type::Integer(_)
                 | Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64)
-                | Type::Float(FloatKind::TF32 | FloatKind::F8E3M4 | FloatKind::F8E4M3 | FloatKind::F8E4M3FN | FloatKind::F8E4M3FNUZ | FloatKind::F8E4M3B11FNUZ | FloatKind::F8E5M2 | FloatKind::F8E5M2FNUZ | FloatKind::F8E8M0FNU | FloatKind::F6E2M3FN | FloatKind::F6E3M2FN | FloatKind::F4E2M1FN)
+                | Type::Float(FloatKind::TF32 | FloatKind::F8E3M4 | FloatKind::F8E4M3 | FloatKind::F8E4M3FN | FloatKind::F8E4M3FNUZ | FloatKind::F8E4M3B11FNUZ | FloatKind::F8E5M2 | FloatKind::F8E5M2FNUZ | FloatKind::F8E8M0FNU | FloatKind::F8E5M3FNU | FloatKind::F6E2M3FN | FloatKind::F6E3M2FN | FloatKind::F4E2M1FN)
                 | Type::Index
                 | Type::Ptr
         ) | Some(Type::Aggregate {

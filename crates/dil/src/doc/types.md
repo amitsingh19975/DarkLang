@@ -11,6 +11,7 @@ i1  i7  i32  i128  i4096     integers of ANY width, signless
 f16 bf16 f32 f64 f80 f128    floats
 tf32                         19-bit float, stored as an f32
 f8E5M2 f8E4M3 f8E4M3FN f8E4M3FNUZ f8E4M3B11FNUZ f8E5M2FNUZ f8E3M4 f8E8M0FNU
+f8E5M3FNU                    unsigned: 5 exponent, 3 mantissa bits, a negative is NaN
 f6E2M3FN f6E3M2FN f4E2M1FN   OCP micro-scaling floats (a byte each in memory)
 index  none                  target-width integer, unit
 ```
@@ -20,8 +21,8 @@ identifier. It does not know which names are valid; the converter's table decide
 digits is an integer of that width, and a width above `u32::MAX` is an error there).
 
 The small floats are modeled by `Format` (exponent, mantissa, bias, NaN style): arithmetic rounds the result to the grid (nearest-even; overflow is infinity, NaN, or
-saturates by the format). They live in the VM and in memory; the JIT does not take them, so a function using one stays in the VM. `none` and tuples are
-not types here (a `struct` is the tuple).
+saturates by the format). They live in the VM and in memory; the JIT does not take them, so a function using one stays in the VM. `none` is a `struct` with no fields and `tuple<..>` a struct named by position. Not
+added on purpose: `siN`/`uiN` (signless `iN`), `token`, `opaque`, `mxi8`.
 
 `iN` is **signless**, as in MLIR: it has no sign of its own, and the operation applied is what gives it one (`divsi` and `divui`, `shrsi` and `shrui`, `extsi`
 and `extui`, `cmpi slt` and `cmpi ult`). There are no `siN` or `uiN` types: a front end for a language with unsigned integers uses `iN` and the `…ui` operations,

@@ -33,3 +33,17 @@ fn small_floats_go_through_memory() {
 }");
     assert_eq!(r, Ok(Value::Float(3.0)));
 }
+
+#[test]
+fn unsigned_f8_and_none_parse() {
+    let r = run("func.func @run() -> f32 {
+  %x = arith.constant 1.07 : f32
+  %t = arith.truncf %x : f32 to f8E5M3FNU
+  %e = arith.extf %t : f8E5M3FNU to f32
+  func.return %e : f32
+}
+func.func @unit(%a: none) -> none {
+  func.return %a : none
+}");
+    assert_eq!(r, Ok(Value::Float(1.125)));
+}

@@ -230,6 +230,8 @@ pub enum FloatKind {
     F8E5M2,
     F8E5M2FNUZ,
     F8E8M0FNU,
+    /// 5 exponent and 3 mantissa bits, no sign: a negative number is NaN.
+    F8E5M3FNU,
     // The 6 and 4-bit floats of the OCP microscaling formats: finite only.
     F6E2M3FN,
     F6E3M2FN,
@@ -249,6 +251,8 @@ pub enum NanMode {
     Finite,
     /// `f8E8M0FNU`: an unsigned exponent alone, no zero; NaN is all ones.
     Scale,
+    /// `f8E5M3FNU`: like `AllOnes` with no sign bit; a negative number is NaN.
+    Unsigned,
 }
 
 /// The layout of a float that is a few bits wide.
@@ -274,6 +278,11 @@ impl Format {
         1 - self.bias
     }
 
+    /// Whether the type has a sign bit.
+    pub fn signed(&self) -> bool {
+        !matches!(self.nan, NanMode::Scale | NanMode::Unsigned)
+    }
+
     pub fn has_inf(&self) -> bool {
         self.nan == NanMode::Ieee
     }
@@ -290,7 +299,7 @@ impl Format {
         let all = (1i32 << self.exp) - 1;
         let (top, last_mantissa) = match self.nan {
             NanMode::Ieee => (all - 1, (1u64 << self.man) - 1),
-            NanMode::AllOnes => (all, (1u64 << self.man) - 2),
+            NanMode::AllOnes | NanMode::Unsigned => (all, (1u64 << self.man) - 2),
             _ => (all, (1u64 << self.man) - 1),
         };
         (1.0 + last_mantissa as f64 / (1u64 << self.man) as f64) * 2f64.powi(top - self.bias)
@@ -313,6 +322,9 @@ impl Format {
             let e = x.log2();
             let r = e.round_ties_even().clamp(-127.0, 127.0);
             return 2f64.powf(r);
+        }
+        if self.nan == NanMode::Unsigned && (x < 0.0 || (x.is_infinite() && x < 0.0)) {
+            return f64::NAN;
         }
         let overflow = |sign: f64| {
             if self.has_inf() {
@@ -343,7 +355,7 @@ impl Format {
 
     /// The bits of a value of this format (`x` is one: see [`Self::round`]).
     pub fn to_bits(&self, x: f64) -> u64 {
-        let sign_bit = 1u64 << (self.bits - 1);
+        let sign_bit = if self.signed() { 1u64 << (self.bits - 1) } else { 0 };
         if self.nan == NanMode::Scale {
             return if x.is_nan() { 0xFF } else { (x.log2().round() as i64 + 127) as u64 };
         }
@@ -351,6 +363,7 @@ impl Format {
             return match self.nan {
                 NanMode::Ieee => (((1u64 << self.exp) - 1) << self.man) | (1u64 << (self.man - 1)),
                 NanMode::AllOnes => (1u64 << (self.bits - 1)) - 1,
+                NanMode::Unsigned => (1u64 << self.bits) - 1,
                 NanMode::NegZero => sign_bit,
                 _ => 0,
             };
@@ -378,13 +391,13 @@ impl Format {
             return if bits & 0xFF == 0xFF { f64::NAN } else { 2f64.powi((bits & 0xFF) as i32 - 127) };
         }
         let sign_bit = 1u64 << (self.bits - 1);
-        let negative = bits & sign_bit != 0;
+        let negative = self.signed() && bits & sign_bit != 0;
         let e = ((bits >> self.man) & ((1u64 << self.exp) - 1)) as i32;
         let m = bits & ((1u64 << self.man) - 1);
         let all = (1i32 << self.exp) - 1;
         let special = match self.nan {
             NanMode::Ieee if e == all => Some(if m == 0 { f64::INFINITY } else { f64::NAN }),
-            NanMode::AllOnes if e == all && m == (1u64 << self.man) - 1 => Some(f64::NAN),
+            NanMode::AllOnes | NanMode::Unsigned if e == all && m == (1u64 << self.man) - 1 => Some(f64::NAN),
             NanMode::NegZero if bits & ((1u64 << self.bits) - 1) == sign_bit => Some(f64::NAN),
             _ => None,
         };
@@ -417,13 +430,14 @@ impl FloatKind {
             FloatKind::F8E5M2 => "f8E5M2",
             FloatKind::F8E5M2FNUZ => "f8E5M2FNUZ",
             FloatKind::F8E8M0FNU => "f8E8M0FNU",
+            FloatKind::F8E5M3FNU => "f8E5M3FNU",
             FloatKind::F6E2M3FN => "f6E2M3FN",
             FloatKind::F6E3M2FN => "f6E3M2FN",
             FloatKind::F4E2M1FN => "f4E2M1FN",
         }
     }
 
-    pub const ALL: [FloatKind; 19] = [
+    pub const ALL: [FloatKind; 20] = [
         FloatKind::F16,
         FloatKind::BF16,
         FloatKind::F32,
@@ -440,6 +454,7 @@ impl FloatKind {
         FloatKind::F8E5M2,
         FloatKind::F8E5M2FNUZ,
         FloatKind::F8E8M0FNU,
+        FloatKind::F8E5M3FNU,
         FloatKind::F6E2M3FN,
         FloatKind::F6E3M2FN,
         FloatKind::F4E2M1FN,
@@ -462,6 +477,7 @@ impl FloatKind {
             FloatKind::F8E5M2 => f(8, 5, 2, 15, NanMode::Ieee, 1),
             FloatKind::F8E5M2FNUZ => f(8, 5, 2, 16, NanMode::NegZero, 1),
             FloatKind::F8E8M0FNU => f(8, 8, 0, 127, NanMode::Scale, 1),
+            FloatKind::F8E5M3FNU => f(8, 5, 3, 15, NanMode::Unsigned, 1),
             FloatKind::F6E2M3FN => f(6, 2, 3, 1, NanMode::Finite, 1),
             FloatKind::F6E3M2FN => f(6, 3, 2, 3, NanMode::Finite, 1),
             FloatKind::F4E2M1FN => f(4, 2, 1, 1, NanMode::Finite, 1),
@@ -963,6 +979,11 @@ mod tests {
         let e5m2 = f(FloatKind::F8E5M2);
         assert_eq!(e5m2.max(), 57344.0);
         assert_eq!(e5m2.round(1e9), f64::INFINITY);
+        // e5m3fnu: unsigned, max 114688, a negative is NaN
+        let e5m3 = f(FloatKind::F8E5M3FNU);
+        assert_eq!(e5m3.max(), 114688.0);
+        assert!(e5m3.round(-1.0).is_nan());
+        assert_eq!(e5m3.round(1.07), 1.125);
         // e2m1: 0, .5, 1, 1.5, 2, 3, 4, 6
         let e2m1 = f(FloatKind::F4E2M1FN);
         assert_eq!(e2m1.max(), 6.0);
