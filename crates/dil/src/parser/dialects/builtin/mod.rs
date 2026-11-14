@@ -35,6 +35,7 @@ impl IrDialect for BuiltinDialect {
             "complex",
             "tuple",
             "opaque",
+            "distinct",
             "struct",
             "union",
             "dense",

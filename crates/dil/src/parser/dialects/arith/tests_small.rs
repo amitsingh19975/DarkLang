@@ -74,3 +74,20 @@ fn unsigned_integers_go_through_memory() {
 }");
     assert_eq!(r.map(|v| v.int().unwrap() & 0xFF), Ok(200));
 }
+
+#[test]
+fn builtin_attributes_round_trip() {
+    use crate::testing::convert::round_trip;
+    for attr in [
+        "array<i32: 1, 2, 3>",
+        "array<f32: 1.5, 2.5>",
+        "array<i64>",
+        "distinct[3]<unit>",
+        "distinct[0]<\"x\">",
+        "opaque<\"llvm\", \"struct<(i32, float)>\">",
+        "dense<[\"a\", \"b\"]> : tensor<2x!x.y>",
+    ] {
+        let text = round_trip(&format!("\"d.op\"() {{k = {attr}}} : () -> ()"));
+        assert!(text.contains(attr), "{attr} came back as {text}");
+    }
+}

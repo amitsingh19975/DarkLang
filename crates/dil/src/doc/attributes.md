@@ -52,6 +52,10 @@ Claimed by the builtin dialect when the identifier is first in attribute positio
 | `dense<values> : type` | elements; the type is optional (the converter infers it) |
 | `dense_resource<"blob"> : type` | elements stored out of line |
 | `sparse<indices, values> : type` | sparse elements |
+| `dense<["a", "b"]> : tensor<2x!x.y>` | string elements |
+| `array<i32: 1, 2>` | dense array of integers or floats |
+| `distinct[0]<attr>` | equal only to itself |
+| `opaque<"dialect", "text">` | an attribute of an unregistered dialect |
 | `loc(...)` | a location as an attribute (`#loc0 = loc("f.dil":1:2)`) |
 
 Anything else that is a bare identifier in attribute position is a **type** (`{ty = i32}`).

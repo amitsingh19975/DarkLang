@@ -56,6 +56,40 @@ impl IrCstParser for BuiltinDialect {
                     p.loc_rest();
                     m.complete(p, NodeKind::Loc);
                 }
+                // `array<i32: 1, 2>`: an element type, then the elements
+                "array" => {
+                    p.nested(|p| {
+                        let m = p.start();
+                        if p.expect(LAngle) {
+                            p.ty();
+                            if p.eat(Colon) {
+                                p.delimited(RAngle, Some(Comma), |p| {
+                                    p.attr_value();
+                                });
+                            } else {
+                                p.expect(RAngle);
+                            }
+                        }
+                        m.complete(p, NodeKind::AttrDialect)
+                    });
+                }
+                // `distinct[0]<attr>`
+                "distinct" => {
+                    if p.expect(LBracket) {
+                        let l = p.start();
+                        if p.at(IntLiteral) {
+                            p.bump_any();
+                        } else {
+                            p.err_bump("an integer");
+                        }
+                        l.complete(p, NodeKind::Literal);
+                        p.expect(RBracket);
+                    }
+                    attr_params(p);
+                }
+                "opaque" => {
+                    attr_params(p);
+                }
                 "dense" | "dense_resource" | "sparse" => {
                     attr_params(p);
                     if p.eat(Colon) {

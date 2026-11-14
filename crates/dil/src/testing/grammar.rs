@@ -602,11 +602,10 @@ mod builtin_attributes {
     }
 
     #[test]
-    fn there_is_no_special_array_attribute() {
-        // MLIR's compact `array<i32: 1, 2>` is not supported: use a list, or `dense<…>`.
-        // `array` is just a builtin type name followed by generic parameters.
-        let p = parse_ok("#a = array<1, 2>; #b = [1, 2]; #c = dense<[1, 2]> : tensor<2xi64>;");
-        // builtin types: `array` and `tensor` (`dense` is an attribute, `i64` sits in the shape)
+    fn the_compact_array_attribute_is_an_element_type_and_elements() {
+        // MLIR's `array<i32: 1, 2>`: the element type, then the elements.
+        let p = parse_ok("#a = array<i32: 1, 2>; #b = [1, 2]; #c = dense<[1, 2]> : tensor<2xi64>;");
+        // builtin types: `i32` (the array's) and `tensor`
         assert_eq!(p.count(K::BuiltinType), 2);
     }
 

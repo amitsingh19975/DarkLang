@@ -26,6 +26,7 @@ enum Scalar {
     Int(Integer),
     Real(Real),
     Bool(bool),
+    Str(dark_lang_common::value_store::StringLiteralId),
 }
 
 impl Converter<'_> {
@@ -144,6 +145,9 @@ impl Converter<'_> {
                     "dense" => self.dense(node, &nodes),
                     "dense_resource" => self.dense_resource(&nodes),
                     "sparse" => self.sparse(&nodes, at),
+                    "array" => self.dense_array(&nodes, at),
+                    "distinct" => self.distinct(&nodes, at),
+                    "opaque" => self.opaque_attr(&nodes, at),
                     _ => {
                         // a name with `<…>` after it may be an attribute its dialect reads
                         let has_body = nodes.iter().any(|&n| self.kind(n) == NodeKind::AttrDialect);
@@ -341,6 +345,78 @@ impl Converter<'_> {
 
     // MARK: Dense
 
+    /// `array<i32: 1, 2>`: the element type, then the elements.
+    fn dense_array(&mut self, nodes: &[NodeId], at: Where) -> AttrId {
+        let Some(body) = nodes.iter().copied().find(|&n| self.kind(n) == NodeKind::AttrDialect) else {
+            self.unsupported(at, "`array` without `<type: elements>`");
+            return self.poison_attr();
+        };
+        let parts = self.child_nodes(body);
+        let Some((&ty_node, rest)) = parts.split_first() else {
+            return self.poison_attr();
+        };
+        let elem = self.type_node(ty_node);
+        let numeric = matches!(
+            self.ctx.get_type(elem.base()),
+            Some(Type::Integer(_) | Type::Index | Type::Float(_))
+        );
+        if !numeric {
+            if elem != TypeId::POISON {
+                self.error(at, InvalidShape::diag("array<T: …> of an integer, index or float type"));
+            }
+            return self.poison_attr();
+        }
+        let values = rest.iter().map(|&n| self.attr_as_value(n)).collect();
+        self.intern_attr(AttrValue::DenseArray { elem, values, span: NO_SPAN })
+    }
+
+    /// `distinct[0]<attr>`.
+    fn distinct(&mut self, nodes: &[NodeId], at: Where) -> AttrId {
+        let id = nodes
+            .iter()
+            .copied()
+            .find(|&n| self.kind(n) == NodeKind::Literal)
+            .and_then(|n| match self.literal(n) {
+                Some(AttrValue::Int(id, _)) => self.buf.value_store.get_int(&id).to_u32(),
+                _ => None,
+            });
+        let body = nodes.iter().copied().find(|&n| self.kind(n) == NodeKind::AttrDialect);
+        let (Some(id), Some(body)) = (id, body) else {
+            self.unsupported(at, "`distinct[N]<attr>`");
+            return self.poison_attr();
+        };
+        let value = match self.child_nodes(body).first() {
+            Some(&n) => self.attr_node(n),
+            None => return self.poison_attr(),
+        };
+        self.intern_attr(AttrValue::Distinct { id, value, span: NO_SPAN })
+    }
+
+    /// `opaque<"dialect", "text">`.
+    fn opaque_attr(&mut self, nodes: &[NodeId], at: Where) -> AttrId {
+        let strings: Vec<_> = nodes
+            .iter()
+            .copied()
+            .find(|&n| self.kind(n) == NodeKind::AttrDialect)
+            .map(|b| {
+                self.child_nodes(b)
+                    .into_iter()
+                    .filter_map(|n| match self.attr_as_value(n) {
+                        AttrValue::Str(s, _) => Some(s),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        match strings.as_slice() {
+            [dialect, text] => self.intern_attr(AttrValue::Opaque { dialect: *dialect, text: *text, span: NO_SPAN }),
+            _ => {
+                self.unsupported(at, "`opaque<\"dialect\", \"text\">`");
+                self.poison_attr()
+            }
+        }
+    }
+
     fn dense_resource(&mut self, nodes: &[NodeId]) -> AttrId {
         let (Some(body), Some(ty)) = (
             nodes
@@ -510,6 +586,23 @@ impl Converter<'_> {
                 let bits = if kind == FloatKind::F32 { 32 } else { 64 };
                 self.dense_floats(&scalars, bits, count, was_list, at)
             }
+            _ if !scalars.is_empty() && scalars.iter().all(|s| matches!(s, Scalar::Str(_))) => {
+                if !self.element_count_ok(scalars.len(), count, was_list, at) {
+                    return self.poison_attr();
+                }
+                let mut texts: Vec<_> = scalars
+                    .iter()
+                    .filter_map(|s| match s {
+                        Scalar::Str(id) => Some(*id),
+                        _ => None,
+                    })
+                    .collect();
+                // a lone string is a splat of the whole shape
+                if texts.len() == 1 && count > 1 {
+                    texts = vec![texts[0]; count];
+                }
+                Some(DenseData::Strings(texts))
+            }
             _ => {
                 self.unsupported(at, "`dense` of this element type");
                 None
@@ -558,6 +651,10 @@ impl Converter<'_> {
                     out.push(Scalar::Bool(b));
                     true
                 }
+                Some(AttrValue::Str(s, _)) => {
+                    out.push(Scalar::Str(s));
+                    true
+                }
                 Some(_) => {
                     let at = self.at(inner);
                     self.unsupported(at, "this element in `dense`");
@@ -598,6 +695,10 @@ impl Converter<'_> {
             let v = match s {
                 Scalar::Int(i) => i.clone(),
                 Scalar::Bool(b) => Integer::from(*b as i32),
+                Scalar::Str(_) => {
+                    self.error(at, InvalidConstantLiteral::diag("a string", &format!("i{bits}")));
+                    return None;
+                }
                 Scalar::Real(r) => {
                     self.error(
                         at,
@@ -644,6 +745,10 @@ impl Converter<'_> {
             values.push(match s {
                 Scalar::Real(r) => real_to_f64(r),
                 Scalar::Int(i) => i.to_f64(),
+                Scalar::Str(_) => {
+                    self.error(at, InvalidConstantLiteral::diag("a string", &format!("f{bits}")));
+                    return None;
+                }
                 Scalar::Bool(_) => {
                     self.error(
                         at,

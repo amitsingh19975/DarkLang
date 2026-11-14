@@ -1250,12 +1250,18 @@ impl<'c, 'm> Builder<'c, 'm> {
                             .map_err(|e| e.to_string())?
                             .into()
                     }
+                    DenseData::Strings(_) => {
+                        return Err("dense string elements have no MLIR form here yet".into());
+                    }
                     DenseData::Packed { .. } => {
                         return Err(
                             "dense floats of a width that is not a whole number of bytes".into(),
                         );
                     }
                 }
+            }
+            AttrValue::DenseArray { .. } | AttrValue::Distinct { .. } | AttrValue::Opaque { .. } => {
+                return Err("this attribute has no MLIR form here yet".into());
             }
             AttrValue::Dialect { payload, .. } => self.dialect_attr(*payload)?,
             AttrValue::Sparse { .. } | AttrValue::DenseResource { .. } => {

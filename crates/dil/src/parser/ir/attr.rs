@@ -45,6 +45,24 @@ pub enum AttrValue {
         ty: TypeId,
         span: TokenSpanIndex,
     },
+    /// `array<i32: 1, 2>`: a dense array of integers or floats of one type (MLIR's `DenseArrayAttr`).
+    DenseArray {
+        elem: TypeId,
+        values: Vec<AttrValue>,
+        span: TokenSpanIndex,
+    },
+    /// `distinct[0]<attr>`: an attribute that is equal only to itself, whatever `value` is; `id` tells two apart.
+    Distinct {
+        id: u32,
+        value: AttrId,
+        span: TokenSpanIndex,
+    },
+    /// `opaque<"dialect", "text">`: the attribute of a dialect that is not registered, kept as its text.
+    Opaque {
+        dialect: StringLiteralId,
+        text: StringLiteralId,
+        span: TokenSpanIndex,
+    },
     Dialect {
         name: IdentifierId,
 
@@ -75,6 +93,8 @@ pub type AttrKey = StringLiteralId;
 pub enum DenseData {
     /// One element repeated for the whole shape: `dense<0> : tensor<1000000xi32>`.
     Splat(Box<AttrValue>),
+    /// String elements, which have no fixed size: `dense<["a", "b"]> : tensor<2x!x.y>`.
+    Strings(Vec<StringLiteralId>),
     /// `count` elements of `bits` bits each, little endian, back to back in `blob`.
     Packed {
         kind: ElemKind,

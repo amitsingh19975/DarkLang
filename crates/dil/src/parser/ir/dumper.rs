@@ -1164,6 +1164,16 @@ impl<'a> Writer<'a> {
                 self.output.write_str("dense<")?;
                 match data {
                     DenseData::Splat(v) => self.write_attr_value(ctx, module, v, false)?,
+                    DenseData::Strings(items) => {
+                        self.output.write_char('[')?;
+                        for (i, s) in items.iter().enumerate() {
+                            if i > 0 {
+                                self.output.write_str(", ")?;
+                            }
+                            self.write_quoted(module.get_string(*s))?;
+                        }
+                        self.output.write_char(']')?;
+                    }
                     DenseData::Packed { .. } => {
                         let dims: Vec<u64> = match ctx.get_type(ty.base()) {
                             Some(Type::Tensor { dims, .. }) | Some(Type::Memref { dims, .. }) => {
@@ -1197,6 +1207,29 @@ impl<'a> Writer<'a> {
                 }
                 self.output.write_str("> : ")?;
                 self.write_type(ctx, module, *ty)
+            }
+            AttrValue::DenseArray { elem, values, .. } => {
+                self.output.write_str("array<")?;
+                self.write_type(ctx, module, *elem)?;
+                for (i, v) in values.iter().enumerate() {
+                    self.output.write_str(if i == 0 { ": " } else { ", " })?;
+                    self.write_attr_value(ctx, module, v, true)?;
+                }
+                self.output.write_char('>')
+            }
+            AttrValue::Distinct { id, value, .. } => {
+                write!(self.output, "distinct[{id}]<")?;
+                if let Some(v) = ctx.get_attr(*value) {
+                    self.write_attr_value(ctx, module, v, true)?;
+                }
+                self.output.write_char('>')
+            }
+            AttrValue::Opaque { dialect, text, .. } => {
+                self.output.write_str("opaque<")?;
+                self.write_quoted(module.get_string(*dialect))?;
+                self.output.write_str(", ")?;
+                self.write_quoted(module.get_string(*text))?;
+                self.output.write_char('>')
             }
             AttrValue::DenseResource { name, ty, .. } => {
                 self.output.write_str("dense_resource<")?;
