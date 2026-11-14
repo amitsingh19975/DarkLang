@@ -205,6 +205,11 @@ impl<'a> VmFrame<'a> {
             .ok_or_else(|| "a value used before it is set".to_owned())
     }
 
+    /// The value of any value of the function (an op reading what is made outside the one it sits in: `vector.mask` reads the operands of its body).
+    pub fn value(&self, value: ValueId) -> Result<Value, String> {
+        self.reg(value).cloned()
+    }
+
     /// The value of operand `i` of `op`.
     pub fn operand(&self, op: OpId, i: usize) -> Result<Value, String> {
         let used = self

@@ -85,6 +85,9 @@ fn window(dims: &[usize], position: &[usize]) -> Result<(usize, usize), String> 
 
 pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
     let name = frame.op_name();
+    if let Some(done) = super::extra::exec(frame, op, name)? {
+        return Ok(Some(done));
+    }
     let result_ty = frame.result_type(op, 0).ok();
     let make = |frame: &VmFrame<'_>, lanes: Vec<Value>| -> Value {
         match result_ty {

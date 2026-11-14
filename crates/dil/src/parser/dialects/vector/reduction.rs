@@ -23,7 +23,14 @@ use crate::{
 };
 
 pub(super) fn parse(p: &mut Parser) -> CstParserResult {
-    p.expect(Identifier);
+    // `add` or MLIR's `<add>`
+    if p.at(LAngle) {
+        p.expect(LAngle);
+        p.expect(Identifier);
+        p.expect(RAngle);
+    } else {
+        p.expect(Identifier);
+    }
     p.expect(Comma);
     p.value_use();
     let m = p.start();
@@ -37,7 +44,9 @@ pub(super) fn parse(p: &mut Parser) -> CstParserResult {
 }
 
 pub(super) fn convert(cx: &mut OpConv) {
-    if let Some(&token) = cx.tokens().first() {
+    // the first word (past the `<` of `<add>`)
+    let first = cx.tokens().iter().copied().find(|&t| cx.token_text(t).chars().all(|c| c.is_ascii_alphabetic()) && !cx.token_text(t).is_empty());
+    if let Some(token) = first {
         let kind = cx.token_text(token);
         if !super::REDUCTIONS.contains(&kind.as_str()) {
             cx.error(
@@ -116,7 +125,7 @@ pub(super) fn dump(
             }
             _ => None,
         };
-        write!(w, "vector.reduction {}, ", kind.as_deref().unwrap_or("?"))?;
+        write!(w, "vector.reduction <{}>, ", kind.as_deref().unwrap_or("?"))?;
         w.write_uses(module, &op.operands)?;
         w.write_str(" : ")?;
         w.write_type(ctx, module, module.value(op.operands[0].value).ty)?;

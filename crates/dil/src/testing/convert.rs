@@ -3826,7 +3826,7 @@ mod vector {
         let t = round_trip(&lanes(
             " %s = vector.splat %x : vector<4xf32>\n %r = vector.broadcast %x : f32 to vector<4xf32>\n %f = vector.fma %a, %b, %s : vector<4xf32>\n \
              %e = vector.extractelement %f[%i] : vector<4xf32>\n %w = vector.insertelement %e, %r[%i] : vector<4xf32>\n \
-             %t = vector.reduction add, %w : vector<4xf32> into f32\n %m = vector.reduction maxnumf, %a : vector<4xf32> into f32",
+             %t = vector.reduction <add>, %w : vector<4xf32> into f32\n %m = vector.reduction maxnumf, %a : vector<4xf32> into f32",
         ));
         for needle in [
             "%s = vector.splat %x : vector<4xf32>",
@@ -3834,7 +3834,7 @@ mod vector {
             "%f = vector.fma %a, %b, %s : vector<4xf32>",
             "%e = vector.extractelement %f[%i] : vector<4xf32>",
             "%w = vector.insertelement %e, %r[%i] : vector<4xf32>",
-            "%t = vector.reduction add, %w : vector<4xf32> into f32",
+            "%t = vector.reduction <add>, %w : vector<4xf32> into f32",
         ] {
             assert!(t.contains(needle), "{needle}: {t}");
         }

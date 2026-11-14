@@ -1066,6 +1066,34 @@ impl<'a> OpConv<'_, 'a> {
     }
 
     /// The attribute a `{ … }`, `[ … ]` or value node stands for.
+    /// [`Self::ensure_terminator`] for a region whose end, when written without a terminator, gives what its last op gives (`vector.mask`): the `terminator`
+    /// that is added takes the results of the op before it as its operands.
+    pub fn ensure_terminator_yielding_last(&mut self, region: crate::parser::ir::ids::RegionId, terminator: &str) {
+        use crate::parser::ir::{flags::OpFlags, ids::BlockId, op::Use};
+        let blocks: Vec<BlockId> = self.conv.module.region(region).blocks.to_vec();
+        let had: Vec<bool> = blocks
+            .iter()
+            .map(|&b| {
+                let tail = self.conv.module.block_tail(b);
+                tail.is_valid() && self.conv.module.op(tail).flags.contains(OpFlags::TERMINATOR)
+            })
+            .collect();
+        self.ensure_terminator(region, terminator);
+        let blocks: Vec<BlockId> = self.conv.module.region(region).blocks.to_vec();
+        for (block, terminated) in blocks.into_iter().zip(had) {
+            if terminated {
+                continue;
+            }
+            let end = self.conv.module.block_tail(block);
+            let before = self.conv.module.op(end).prev;
+            if !before.is_valid() {
+                continue;
+            }
+            let values: Vec<_> = self.conv.module.op(before).results.iter().map(|(v, _)| *v).collect();
+            self.conv.module.op_mut(end).operands = values.into_iter().map(|value| Use { value, span: TokenSpanIndex::INVALID }).collect();
+        }
+    }
+
     pub fn attr_node_id(&mut self, node: NodeId) -> AttrId {
         self.conv.attr_node(node)
     }

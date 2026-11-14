@@ -168,9 +168,22 @@ pub(crate) const REDUCTIONS: &[&str] = &[
 ];
 
 fn find(name: &str) -> Option<&'static OpSpec> {
-    ALL.iter().copied().find(|s| s.name == name)
+    ALL.iter().copied().chain(extra::DECLARATIVE.iter().copied()).find(|s| s.name == name)
 }
 
+/// Every op of the dialect.
+fn all_names() -> &'static [&'static str] {
+    static NAMES_ALL: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    NAMES_ALL.get_or_init(|| {
+        let mut names: Vec<&'static str> = NAMES.to_vec();
+        extra::names(&mut names);
+        names
+    })
+}
+
+mod extra;
+#[cfg(test)]
+mod tests;
 mod fold;
 mod more;
 mod reduction;
@@ -226,6 +239,10 @@ impl IrDialect for VectorDialect {
         mlir::attrs(ctx, module, op, attrs)
     }
 
+    fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
+        Some(self)
+    }
+
     fn mlir_ops(&self) -> &'static [&'static str] {
         self.valid_ops()
     }
@@ -243,10 +260,13 @@ impl IrDialect for VectorDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        NAMES
+        all_names()
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
+        if let Some(flags) = extra::flags(name) {
+            return flags;
+        }
         match name {
             "vector.reduction" => return OpFlags::PURE,
             "vector.load" | "vector.transfer_read" => return OpFlags::MAY_LOAD,
@@ -276,9 +296,7 @@ impl IrDialect for VectorDialect {
         crate::parser::declarative::dump_item(writer, ctx, module, item, find)
             .or_else(|| reduction::dump(writer, ctx, module, item))
             .or_else(|| match item {
-                crate::parser::ir::dumper::DumpItem::Operation(op) => {
-                    more::dump(writer, ctx, module, op)
-                }
+                crate::parser::ir::dumper::DumpItem::Operation(op) => more::dump(writer, ctx, module, op).or_else(|| extra::dump(writer, ctx, module, op)),
                 _ => None,
             })
     }
@@ -290,6 +308,9 @@ impl IrCstParser for VectorDialect {
             return reduction::parse(p);
         }
         if let Some(done) = more::parse(p, name) {
+            return done;
+        }
+        if let Some(done) = extra::parse(p, name) {
             return done;
         }
         match find(name) {
@@ -311,6 +332,9 @@ impl crate::parser::convert::dialect::IrConverter for VectorDialect {
             return ConvertResult::Success;
         }
         if let Some(done) = more::convert(cx, name) {
+            return done;
+        }
+        if let Some(done) = extra::convert(cx, name) {
             return done;
         }
         match find(name) {

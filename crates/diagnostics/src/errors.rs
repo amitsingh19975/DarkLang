@@ -753,6 +753,11 @@ pub mod diganostic_error {
                      "\nwrite the op on pieces of the width the device has, or keep the vector out of the kernel"]
             , class: User
         };
+        BadVectorOp("E202", op: &str, why: &str) {
+            msg: [code(op) ": " val(why)]
+            , help: ["the shapes and attributes of the op have to fit, as " code("vector") " ops in MLIR require"]
+            , class: User
+        };
         BadGpuDim("E199", op: &str, found: &str) {
             msg: [code(op) " needs " code("{dim = \"x\"}") ", " code("\"y\"") " or " code("\"z\"") ", found " val(found)]
             , help: ["the dimension of the grid or the block the op asks about: " code("x") ", " code("y") " or " code("z")]
