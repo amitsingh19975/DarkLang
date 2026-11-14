@@ -4,7 +4,9 @@
 //!
 //! * `i32`, `index` (as `u32`), `f32` and `i1` values; no 64-bit, 8-bit or 16-bit ones (WGSL has none);
 //! * `arith` on them, `math` on floats, `gpu.*`, `ptr.offset`, `ptr.load` and `ptr.store` of 4-byte values, `target.if`;
-//! * one block, with no branch and no loop (yet).
+//! * `cf.br` and `cf.cond_br` (so loops and branches, which `scf` lowers to): a body of more than one block is a loop over a `switch` on the
+//!   block to run, with every value a `var` and the block arguments assigned before each jump. A `gpu.barrier` there does not pass WGSL's
+//!   uniformity check, so such a kernel is not taken (the launch goes on to the CPU).
 //!
 //! Memory: each `buffers(…)` entry the body uses is a storage buffer of `u32` words (floats are `bitcast`), so a `ptr` is a buffer and a word
 //! offset. A value the function made before the launch and the body uses (`%n`) comes in a `params` buffer. `gpu.shared` is a `var<workgroup>`
@@ -72,14 +74,19 @@ struct Emitter<'a> {
     body: String,
     globals: String,
     next: usize,
+    /// More than one block: every value is a `var`, declared in `decls`.
+    multi: bool,
+    index: HashMap<BlockId, usize>,
+    decls: String,
 }
 
 pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> {
     let module = kernel.module;
     let region = *module.op(kernel.op).regions.first().ok_or("a launch with no body")?;
-    let [block] = module.region(region).blocks.as_slice() else {
-        return Err("a kernel of more than one block (it branches or loops)".into());
-    };
+    let blocks: Vec<BlockId> = module.region(region).blocks.to_vec();
+    if blocks.is_empty() {
+        return Err("a kernel with no body".into());
+    }
     let mut e = Emitter {
         ctx: kernel.ctx,
         module,
@@ -92,8 +99,15 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         body: String::new(),
         globals: String::new(),
         next: 0,
+        multi: blocks.len() > 1,
+        index: blocks.iter().enumerate().map(|(i, &b)| (b, i)).collect(),
+        decls: String::new(),
     };
-    e.block(*block)?;
+    if e.multi {
+        e.machine(&blocks)?;
+    } else {
+        e.block(blocks[0])?;
+    }
     let mut src = String::new();
     if !e.params.is_empty() {
         src.push_str("@group(0) @binding(0) var<storage, read> params: array<u32>;\n");
@@ -106,7 +120,7 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
     let _ = write!(
         src,
         "@compute @workgroup_size({bx}, {by}, {bz})\nfn main(@builtin(local_invocation_id) local_invocation_id: vec3<u32>, @builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) global_invocation_id: vec3<u32>) {{\n{}{}}}\n",
-        e.prologue, e.body
+        format!("{}{}", e.prologue, e.decls), e.body
     );
     Ok(Shader { source: src, params: (!e.params.is_empty()).then_some(e.params), buffers: e.used })
 }
@@ -231,7 +245,12 @@ impl Emitter<'_> {
 
     fn result(&mut self, op: OpId, expr: String, ty: Ty) {
         let name = self.fresh();
-        let _ = writeln!(self.body, "    let {name}: {} = {expr};", ty.wgsl());
+        if self.multi {
+            let _ = writeln!(self.decls, "    var {name}: {};", ty.wgsl());
+            let _ = writeln!(self.body, "            {name} = {expr};");
+        } else {
+            let _ = writeln!(self.body, "    let {name}: {} = {expr};", ty.wgsl());
+        }
         let v = self.module.op(op).results[0].0;
         self.values.insert(v, Val::Scalar(name, ty));
     }
@@ -240,6 +259,85 @@ impl Emitter<'_> {
         let ops: Vec<OpId> = self.module.block_ops(block).collect();
         for op in ops {
             self.op(op)?;
+        }
+        Ok(())
+    }
+
+    /// The blocks as a loop over a `switch` on the one to run: `pc` names it, a jump sets it and goes round.
+    fn machine(&mut self, blocks: &[BlockId]) -> Result<(), String> {
+        // the arguments of each block are variables the jumps assign
+        for &b in blocks {
+            let args: Vec<ValueId> = self.module.block(b).args.to_vec();
+            for a in args {
+                let ty = self.scalar_ty(self.module.value(a).ty)?;
+                let name = self.fresh();
+                let _ = writeln!(self.decls, "    var {name}: {};", ty.wgsl());
+                self.values.insert(a, Val::Scalar(name, ty));
+            }
+        }
+        self.decls.push_str("    var pc = 0u;\n");
+        let mut cases = String::new();
+        for (i, &b) in blocks.iter().enumerate() {
+            self.body.clear();
+            let ops: Vec<OpId> = self.module.block_ops(b).collect();
+            for op in ops {
+                self.terminator_or_op(op)?;
+            }
+            let _ = write!(cases, "            case {i}u: {{\n{}            }}\n", self.body);
+        }
+        self.body = format!(
+            "    loop {{\n        switch pc {{\n{cases}            default: {{ return; }}\n        }}\n    }}\n"
+        );
+        Ok(())
+    }
+
+    /// Assigns the arguments of successor `i` of `op` and jumps there.
+    fn jump(&mut self, op: OpId, i: usize, pad: &str) -> Result<String, String> {
+        let target = self.module.op(op).successors.get(i).ok_or("a branch with no target")?.clone();
+        let params: Vec<ValueId> = self.module.block(target.block).args.to_vec();
+        if params.len() != target.args.len() {
+            return Err("a branch with the wrong number of arguments".into());
+        }
+        let at = *self.index.get(&target.block).ok_or("a branch out of the kernel")?;
+        let mut out = String::new();
+        // (every argument is read before any is written: `br ^loop(%b, %a)` swaps)
+        let mut temps = Vec::new();
+        for (u, p) in target.args.iter().zip(&params) {
+            let Val::Scalar(from, _) = self.val(u.value)? else {
+                return Err("a pointer passed to a block".into());
+            };
+            let Some(Val::Scalar(to, _)) = self.values.get(p).cloned() else {
+                return Err("a block argument that is not a number".into());
+            };
+            let t = self.fresh();
+            let _ = writeln!(out, "{pad}let {t} = {from};");
+            temps.push((to, t));
+        }
+        for (to, t) in temps {
+            let _ = writeln!(out, "{pad}{to} = {t};");
+        }
+        let _ = writeln!(out, "{pad}pc = {at}u;");
+        Ok(out)
+    }
+
+    fn terminator_or_op(&mut self, op: OpId) -> Result<(), String> {
+        match self.name(op) {
+            "cf.br" => {
+                let j = self.jump(op, 0, "            ")?;
+                self.body.push_str(&j);
+                self.body.push_str("            continue;\n");
+            }
+            "cf.cond_br" => {
+                let (c, tc) = self.scalar(op, 0)?;
+                if tc != Ty::Bool {
+                    return Err("cf.cond_br on something that is not a bool".into());
+                }
+                let a = self.jump(op, 0, "                ")?;
+                let b = self.jump(op, 1, "                ")?;
+                let _ = write!(self.body, "            if {c} {{\n{a}            }} else {{\n{b}            }}\n            continue;\n");
+            }
+            "gpu.terminator" => self.body.push_str("            return;\n"),
+            _ => self.op(op)?,
         }
         Ok(())
     }

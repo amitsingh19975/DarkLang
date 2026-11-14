@@ -97,3 +97,64 @@ func.func @wide() -> i64 {
 }";
     assert_eq!(run(source, "wide"), Ok(Value::Int(7)));
 }
+
+fn kernel_with(body: &str, target: &str) -> String {
+    format!(
+        "
+func.func @run() -> i32 {{
+  %bytes = arith.constant 256 : index
+  %buf = ptr.alloca %bytes
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  %four = arith.constant 4 : index
+  gpu.launch blocks(%eight, %one, %one) threads(%eight, %one, %one) buffers(%buf[%bytes]) {{
+    %g = gpu.global_id {{dim = \"x\"}}
+{body}
+  }} attributes {{target = \"{target}\"}}
+  %last = arith.constant 37 : index
+  %p = ptr.offset %buf, %last : i32
+  %r = ptr.load %p : i32
+  func.return %r : i32
+}}"
+    )
+}
+
+/// Thread g sums 0..g (a loop whose count depends on the thread): cell 37 holds 0+1+…+36 = 666.
+#[test]
+fn a_loop_runs_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let body = "
+    %zero_i = arith.constant 0 : i32
+    %n = arith.index_cast %g : index to i32
+    %total = scf.for %i = %zero to %g step %one iter_args(%acc = %zero_i) -> (i32) {
+      %ii = arith.index_cast %i : index to i32
+      %next = arith.addi %acc, %ii : i32
+      scf.yield %next : i32
+    }
+    %at = ptr.offset %buf, %g : i32
+    ptr.store %total, %at : i32";
+    assert_eq!(run(&kernel_with(body, target), "run"), Ok(Value::Int(666)));
+}
+
+/// A branch in the body: even threads store g, odd threads store -g, written with cf blocks (thread 37 is odd: -37).
+#[test]
+fn a_branch_runs_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let body = "
+    %two = arith.constant 2 : index
+    %odd = arith.remui %g, %two : index
+    %is_odd = arith.cmpi ne, %odd, %zero : index
+    %gi = arith.index_cast %g : index to i32
+    cf.cond_br %is_odd, ^neg, ^pos
+  ^neg:
+    %m1 = arith.constant -1 : i32
+    %n = arith.muli %gi, %m1 : i32
+    cf.br ^done(%n : i32)
+  ^pos:
+    cf.br ^done(%gi : i32)
+  ^done(%v: i32):
+    %at = ptr.offset %buf, %g : i32
+    ptr.store %v, %at : i32";
+    assert_eq!(run(&kernel_with(body, target), "run"), Ok(Value::Int(-37i32 as u32 as i64)));  // (the VM gives an i32 as its bit pattern)
+}
