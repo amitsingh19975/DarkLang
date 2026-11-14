@@ -22,7 +22,8 @@ gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) {
 | `gpu.thread_id`, `gpu.block_id`, `gpu.block_dim`, `gpu.grid_dim`, `gpu.global_id` `{dim = "x"\|"y"\|"z"}` | where the thread is; `index`, pure |
 | `%p = gpu.shared %bytes` | room the threads of a block share: a `ptr`, zeroed, the same address for each thread of the block, a different piece for each block and each `gpu.shared` op; gone when the block ends |
 | `%r = gpu.all_reduce %v {op = "add"} : T` | every thread of the block gets the combination of the `%v` of all (`add`, `mul`, `min`, `max`, `and`, `or`, `xor`), combined in thread order; a barrier (every thread must reach it) |
-| `%r = gpu.shuffle %v, %offset, %width {mode = "xor"} : T` | the `%v` of another thread, threads taken in groups of `%width` (`idx`, `up`, `down`, `xor`); a thread whose source is outside its group keeps its own; a barrier. CPU only: no GPU form yet |
+| `%r = gpu.shuffle %v, %offset, %width {mode = "xor"} : T` | the `%v` of another thread, threads taken in groups of `%width` (`idx`, `up`, `down`, `xor`); a thread whose source is outside its group keeps its own; a barrier. On a GPU the width is a constant power of two (up to 32 on NVIDIA/AMD, and no wider than the device's subgroups on WebGPU), the value 32 bits, and `idx` offsets below the width |
+| `%p = gpu.alloc %bytes`, `gpu.dealloc %p`, `gpu.memcpy %dst, %src, %bytes`, `gpu.wait` | outside a launch: zeroed memory for `buffers` (the host's heap, so the leak report and `--check-memory` see it), its free, a copy, and the end of the launches (each launch is synchronous: `gpu.wait` has nothing to wait for) |
 | `gpu.barrier` | every thread of the block reaches it before any goes on |
 | `gpu.terminator` | ends the body (conversion adds it) |
 
@@ -63,7 +64,7 @@ to 64 bits, `index` (`i64`), `f16`/`bf16`/`f32`/`f64`, `arith`, float `math` (LL
 `ptr.offset`/`load`/`store`, `gpu.*` (ids are the hardware registers; sizes are the launch's constants; `gpu.shared` is an `addrspace(3)`
 global; `gpu.barrier` is `bar.sync` / `s_barrier`), `target.if` (answered for the device) and `asm.block` as inline assembly with the
 constraints the host path gives (PTX classes `b32/u32/s32` → `r`, 64 → `l`, 16 → `h`, `f32` → `f`, `f64` → `d`; AMD `vgpr*` → `v`,
-`sgpr*` → `s`). Calls, `ptr.alloca` and anything else are errors. Tested as text with a recording device (no hardware needed). `gpu.all_reduce` is shared memory, a barrier and an unrolled combine (up to 64 threads). `Compiled::written` says which buffers the body stores to (a store through a pointer of unknown origin counts as all). Not built: a native `ptr` for 128-bit values, optimization levels.
+`sgpr*` → `s`). Calls, `ptr.alloca` and anything else are errors. Tested as text with a recording device (no hardware needed). Atomics are `atomicrmw` and `cmpxchg` (`addi`, `andi`, `ori`, `assign`, `maxs/u`, `mins/u`, `addf`, `maximumf`, `minimumf`). `gpu.shuffle` is `shfl.sync` (NVIDIA) and `ds.bpermute` (AMD). `gpu.all_reduce` is shared memory, a barrier and an unrolled combine (up to 64 threads). `Compiled::written` says which buffers the body stores to (a store through a pointer of unknown origin counts as all). Not built: a native `ptr` for 128-bit values, optimization levels.
 
 ### Built, not run: the drivers (`gpu_native::driver`)
 
@@ -163,13 +164,13 @@ On the CPU a buffer is the host's memory and nothing is copied.
 
 ## Not yet
 
-`gpu.shuffle` on a GPU (needs subgroup intrinsics: `shfl.sync`, WGSL's subgroup extension), `gpu.subgroup_*`, matrix ops, `gpu.alloc` and streams, `gpu.all_reduce` over more than 64 threads on a GPU (it is unrolled), a check of what a device body may hold before launch.
+`gpu.subgroup_*` reductions, matrix ops (`gpu.subgroup_mma_*`: WebGPU has no matrix type in the WGSL naga reads, and the NVIDIA/AMD forms are intrinsics per chip), `f16` on WebGPU (a 16-bit element needs half-word addressing in the `u32` buffers), streams and asynchronous launches, `gpu.all_reduce` over more than 64 threads on a GPU (it is unrolled), a check of what a device body may hold before launch.
 
 ## Build order
 
 1. **built:** the `target` attribute (a triple) and device selection with the CPU as the only device; `target.if` kept in launch
    bodies and answered at launch.
 2. **built:** `gpu.shared`, so barriers have something to protect (a `ptr`; on WebGPU it becomes `var<workgroup>`, which needs a size known at compile time).
-3. **built (kernels without a loop or branch):** WebGPU: WGSL emitter, `wgpu` device, buffer copies. Loops and branches done (the switch machine). Next here: `f16`, atomics.
+3. **built (kernels without a loop or branch):** WebGPU: WGSL emitter, `wgpu` device, buffer copies. Loops and branches done (the switch machine). Atomics: a buffer something updates atomically is `array<atomic<u32>>` and every access to it is atomic (`addi`, `andi`, `ori`, `assign`, `maxu`, `minu`, and compare-and-swap, which WGSL only has as a weak one: it may fail when the values are equal; no float or signed min/max). `gpu.shuffle` uses `subgroupShuffle` (naga takes it without `enable subgroups`; wgpu reports only a conservative narrowest subgroup of 4, so a wider group needs `limit_bucket` information the adapter often lacks). Next here: `f16`.
 4. **built:** native text: LLVM IR from the body, PTX / AMDGCN text (asserted on instructions, not byte-for-byte: the backend's output changes with its version). Needs no hardware.
 5. **built, untested on hardware:** native launch: CUDA / HIP through the driver.

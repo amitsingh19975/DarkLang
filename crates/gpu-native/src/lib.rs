@@ -460,6 +460,7 @@ impl Emitter<'_> {
                 self.put(op, format!("add i64 0, {}", self.kernel.grid[d]));
             }
             "gpu.all_reduce" => self.all_reduce(op)?,
+            "gpu.shuffle" => self.shuffle(op)?,
             "gpu.shared" => {
                 let bytes = self.constant_of(self.module.op(op).operands[0].value).ok_or("a gpu.shared whose size is not a constant")?;
                 let n = self.shared;
@@ -621,16 +622,119 @@ impl Emitter<'_> {
             "ptr.store" => {
                 let (v, ty) = self.operand(op, 0)?;
                 let (p, _) = self.operand(op, 1)?;
-                match self.root.get(&self.module.op(op).operands[1].value) {
-                    Some(&r) => self.written[r] = true,
-                    // (shared memory is not a buffer; any other pointer might be one)
-                    None if !p.starts_with("%v") || !self.is_shared(op) => self.writes_any = true,
-                    None => {}
-                }
+                self.note_store(op, 1, &p);
                 let _ = writeln!(self.body, "  store {} {v}, ptr {p}", ty.ll());
+            }
+            "ptr.atomic_rmw" => {
+                let (v, ty) = self.operand(op, 0)?;
+                let (p, _) = self.operand(op, 1)?;
+                self.note_store(op, 1, &p);
+                let kind = attr_text(self.ctx, self.module, op, "kind").ok_or("an atomic update with no kind")?;
+                let ins = match (kind.as_str(), ty.is_float()) {
+                    ("addi", false) => "add",
+                    ("andi", false) => "and",
+                    ("ori", false) => "or",
+                    ("assign", _) => "xchg",
+                    ("maxs", false) => "max",
+                    ("maxu", false) => "umax",
+                    ("mins", false) => "min",
+                    ("minu", false) => "umin",
+                    ("addf", true) => "fadd",
+                    ("maximumf", true) => "fmax",
+                    ("minimumf", true) => "fmin",
+                    (other, _) => return Err(format!("the atomic update `{other}` has no form on a GPU kernel")),
+                };
+                self.put(op, format!("atomicrmw {ins} ptr {p}, {} {v} seq_cst", ty.ll()));
+            }
+            "ptr.atomic_cas" => {
+                let (p, _) = self.operand(op, 0)?;
+                let (e, ty) = self.operand(op, 1)?;
+                let (n, _) = self.operand(op, 2)?;
+                self.note_store(op, 0, &p);
+                let t = format!("%cas{}", op.index());
+                let _ = writeln!(self.body, "  {t} = cmpxchg ptr {p}, {} {e}, {} {n} seq_cst seq_cst", ty.ll(), ty.ll());
+                let r = &self.module.op(op).results;
+                let (old, ok) = (self.name(r[0].0), self.name(r[1].0));
+                let _ = writeln!(self.body, "  {old} = extractvalue {{ {}, i1 }} {t}, 0\n  {ok} = extractvalue {{ {}, i1 }} {t}, 1", ty.ll(), ty.ll());
             }
             "asm.block" => self.asm(op)?,
             other => return Err(format!("{other} has no form on a GPU kernel")),
+        }
+        Ok(())
+    }
+
+    /// `gpu.shuffle` on a warp or a wave: `shfl.sync` on NVIDIA, `ds.bpermute` on AMD. The width is a constant power of two that divides the warp
+    /// (32), the value is 32 bits, and the block is a whole number of warps (or less than one: the mask names the threads there are). `idx` takes
+    /// offsets below the width.
+    fn shuffle(&mut self, op: OpId) -> Result<(), String> {
+        let (v, ty) = self.operand(op, 0)?;
+        let (off, offty) = self.operand(op, 1)?;
+        let width = self
+            .constant_of(self.module.op(op).operands[2].value)
+            .filter(|w| w.is_power_of_two() && *w <= 32)
+            .ok_or("a gpu.shuffle whose width is not a constant power of two up to 32")?;
+        let mode = attr_text(self.ctx, self.module, op, "mode").ok_or("gpu.shuffle has no mode")?;
+        if !matches!(ty, Ty::Int(32) | Ty::Float) {
+            return Err("gpu.shuffle of a value that is not 32 bits (i32 or f32)".into());
+        }
+        let id = op.index();
+        let off32 = if offty == Ty::Int(64) {
+            let _ = writeln!(self.body, "  %sh{id}o = trunc i64 {off} to i32");
+            format!("%sh{id}o")
+        } else {
+            off
+        };
+        let bits = if ty == Ty::Float {
+            let _ = writeln!(self.body, "  %sh{id}v = bitcast float {v} to i32");
+            format!("%sh{id}v")
+        } else {
+            v
+        };
+        let threads: i64 = self.kernel.block.iter().product();
+        if threads >= 32 && threads % 32 != 0 {
+            return Err("a gpu.shuffle in a block that is not a whole number of warps".into());
+        }
+        let got = match self.arch {
+            Arch::Nvptx => {
+                let kind = match mode.as_str() {
+                    "idx" => "idx",
+                    "up" => "up",
+                    "down" => "down",
+                    "xor" => "bfly",
+                    other => return Err(format!("the shuffle mode `{other}`")),
+                };
+                let intr = format!("llvm.nvvm.shfl.sync.{kind}.i32");
+                self.declare(format!("declare i32 @{intr}(i32, i32, i32, i32)"));
+                let mask: i64 = if threads >= 32 { -1 } else { (1i64 << threads) - 1 };
+                let hi = ((32 - width) << 8) as i64;
+                let clamp = if kind == "up" { hi } else { hi | 31 };
+                let _ = writeln!(self.body, "  %sh{id}r = call i32 @{intr}(i32 {mask}, i32 {bits}, i32 {off32}, i32 {clamp})");
+                format!("%sh{id}r")
+            }
+            Arch::Amdgcn => {
+                self.declare("declare i32 @llvm.amdgcn.mbcnt.lo(i32, i32)".into());
+                self.declare("declare i32 @llvm.amdgcn.mbcnt.hi(i32, i32)".into());
+                self.declare("declare i32 @llvm.amdgcn.ds.bpermute(i32, i32)".into());
+                let w = width as i64;
+                let _ = writeln!(self.body, "  %sh{id}lo = call i32 @llvm.amdgcn.mbcnt.lo(i32 -1, i32 0)\n  %sh{id}l = call i32 @llvm.amdgcn.mbcnt.hi(i32 -1, i32 %sh{id}lo)\n  %sh{id}g = and i32 %sh{id}l, {}", -w);
+                let want = match mode.as_str() {
+                    "idx" => format!("  %sh{id}w = add i32 %sh{id}g, {off32}"),
+                    "up" => format!("  %sh{id}w = sub i32 %sh{id}l, {off32}"),
+                    "down" => format!("  %sh{id}w = add i32 %sh{id}l, {off32}"),
+                    "xor" => format!("  %sh{id}w = xor i32 %sh{id}l, {off32}"),
+                    other => return Err(format!("the shuffle mode `{other}`")),
+                };
+                let _ = writeln!(
+                    self.body,
+                    "{want}\n  %sh{id}d = sub i32 %sh{id}w, %sh{id}g\n  %sh{id}ok = icmp ult i32 %sh{id}d, {w}\n  %sh{id}s = select i1 %sh{id}ok, i32 %sh{id}w, i32 %sh{id}l\n  %sh{id}a = shl i32 %sh{id}s, 2\n  %sh{id}r = call i32 @llvm.amdgcn.ds.bpermute(i32 %sh{id}a, i32 {bits})"
+                );
+                format!("%sh{id}r")
+            }
+        };
+        if ty == Ty::Float {
+            self.put(op, format!("bitcast i32 {got} to float"));
+        } else {
+            self.put(op, format!("add i32 {got}, 0"));
         }
         Ok(())
     }
@@ -700,9 +804,19 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// Records that `op` writes through its operand `at` (`p` is it as LLVM text): the buffer it is an address in, or any of them when that is not known.
+    fn note_store(&mut self, op: OpId, at: usize, p: &str) {
+        match self.root.get(&self.module.op(op).operands[at].value) {
+            Some(&r) => self.written[r] = true,
+            // (shared memory is not a buffer; any other pointer might be one)
+            None if !p.starts_with("%v") || !self.is_shared_at(op, at) => self.writes_any = true,
+            None => {}
+        }
+    }
+
     /// Whether the pointer a `ptr.store` writes through is shared memory (`gpu.shared`, or an offset of it).
-    fn is_shared(&self, store: OpId) -> bool {
-        let mut v = self.module.op(store).operands[1].value;
+    fn is_shared_at(&self, store: OpId, at: usize) -> bool {
+        let mut v = self.module.op(store).operands[at].value;
         loop {
             let ValueDef::OpResult { op } = self.module.value(v).def else {
                 return false;

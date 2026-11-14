@@ -202,3 +202,52 @@ func.func @run() {
     let gcn = compile("amdgcn-amd-amdhsa", source).unwrap();
     assert!(gcn.assembly.contains("s_barrier"), "{}", gcn.assembly);
 }
+
+#[test]
+fn atomics_compile() {
+    let source = "
+func.func @run() {
+  %bytes = arith.constant 64 : index
+  %cells = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  gpu.launch blocks(%eight, %one, %one) threads(%eight, %one, %one) buffers(%cells[%bytes]) {
+    %one_i = arith.constant 1 : i32
+    %old = ptr.atomic_rmw %one_i, %cells {kind = \"addi\"} : i32
+    %fone = arith.constant 1.0 : f32
+    %fo = ptr.atomic_rmw %fone, %cells {kind = \"addf\"} : f32
+    %none = arith.constant 0 : i32
+    %was, %ok = ptr.atomic_cas %cells, %none, %one_i : i32
+  }
+  func.return
+}";
+    let ptx = compile("nvptx64-nvidia-cuda:sm_80", source).unwrap();
+    assert!(ptx.assembly.contains("atom.") && ptx.assembly.contains("add"), "{}", ptx.assembly);
+    assert!(ptx.assembly.contains("cas"), "{}", ptx.assembly);
+    assert_eq!(ptx.written, vec![true]);
+    let gcn = compile("amdgcn-amd-amdhsa:gfx942", source).unwrap();
+    assert!(gcn.assembly.contains("atomic_add") || gcn.assembly.contains("atomic_cmpswap"), "{}", gcn.assembly);
+}
+
+#[test]
+fn a_shuffle_compiles_for_both_vendors() {
+    let source = "
+func.func @run() {
+  %bytes = arith.constant 256 : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %warp = arith.constant 32 : index
+  gpu.launch blocks(%one, %one, %one) threads(%warp, %one, %one) buffers(%out[%bytes]) {
+    %t = gpu.thread_id {dim = \"x\"}
+    %v = arith.index_cast %t : index to i32
+    %w = gpu.shuffle %v, %one, %warp {mode = \"xor\"} : i32
+    %at = ptr.offset %out, %t : i32
+    ptr.store %w, %at : i32
+  }
+  func.return
+}";
+    let ptx = compile("nvptx64-nvidia-cuda:sm_80", source).unwrap();
+    assert!(ptx.assembly.contains("shfl.sync.bfly"), "{}", ptx.assembly);
+    let gcn = compile("amdgcn-amd-amdhsa:gfx942", source).unwrap();
+    assert!(gcn.assembly.contains("ds_bpermute_b32"), "{}", gcn.assembly);
+}

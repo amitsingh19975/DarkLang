@@ -46,6 +46,27 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             frame.set(op, 0, all[source as usize].clone())?;
             return Ok(Some(Flow::Next));
         }
+        "gpu.alloc" => {
+            let bytes = usize::try_from(frame.operand(op, 0)?.int()?).map_err(|_| "a negative size")?;
+            let p = frame.vm.heap().calloc(1, bytes.max(1));
+            if p.is_null() {
+                return Err("gpu.alloc: out of memory".into());
+            }
+            frame.set(op, 0, Value::Int(p as i64))?;
+            return Ok(Some(Flow::Next));
+        }
+        "gpu.dealloc" => {
+            frame.vm.heap().free(frame.operand(op, 0)?.int()? as usize as *mut std::ffi::c_void);
+            return Ok(Some(Flow::Next));
+        }
+        "gpu.memcpy" => {
+            let (dst, src) = (frame.operand(op, 0)?.int()? as usize, frame.operand(op, 1)?.int()? as usize);
+            let bytes = usize::try_from(frame.operand(op, 2)?.int()?).map_err(|_| "a negative size")?;
+            // SAFETY: the program says these ranges are its own and do not overlap
+            unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, bytes) };
+            return Ok(Some(Flow::Next));
+        }
+        "gpu.wait" => return Ok(Some(Flow::Next)),
         "gpu.terminator" => return Ok(Some(Flow::Return(None))),
         "gpu.thread_id" | "gpu.block_id" | "gpu.block_dim" | "gpu.grid_dim" | "gpu.global_id" => {}
         _ => return Ok(None),

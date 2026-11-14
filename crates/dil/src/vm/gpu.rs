@@ -577,6 +577,37 @@ func.func @run() -> i64 {
 }
 
 #[cfg(test)]
+mod alloc_tests {
+    use crate::vm::{Value, Vm};
+
+    #[test]
+    fn memory_for_a_kernel_is_allocated_copied_and_freed() {
+        let source = "
+func.func @run() -> i32 {
+  %bytes = arith.constant 64 : index
+  %a = gpu.alloc %bytes
+  %b = gpu.alloc %bytes
+  %one = arith.constant 1 : index
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%a[%bytes]) {
+    %v = arith.constant 41 : i32
+    ptr.store %v, %a : i32
+  }
+  gpu.wait
+  gpu.memcpy %b, %a, %bytes
+  %x = ptr.load %b : i32
+  %y = arith.constant 1 : i32
+  %r = arith.addi %x, %y : i32
+  gpu.dealloc %a
+  gpu.dealloc %b
+  func.return %r : i32
+}";
+        let vm = Vm::new();
+        vm.add_source(source).unwrap();
+        assert_eq!(vm.call("run", &[]), Ok(Value::Int(42)));
+    }
+}
+
+#[cfg(test)]
 mod verify_tests {
     use crate::vm::Vm;
 

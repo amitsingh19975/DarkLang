@@ -199,3 +199,94 @@ func.func @run() -> i32 {{
     );
     assert_eq!(run(&source, "run"), Ok(Value::Int(3608)));
 }
+
+/// 8 blocks of 8 threads each add 1 to one cell: 64. And a compare-and-swap loop-free claim: thread 0 of every block tries to put its block id + 1 in cell 1
+/// (only the first to arrive wins, so it is non-zero).
+#[test]
+fn atomics_run_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let source = format!(
+        "
+func.func @run() -> i32 {{
+  %bytes = arith.constant 64 : index
+  %cells = ptr.alloca %bytes
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  gpu.launch blocks(%eight, %one, %one) threads(%eight, %one, %one) buffers(%cells[%bytes]) {{
+    %one_i = arith.constant 1 : i32
+    %old = ptr.atomic_rmw %one_i, %cells {{kind = \"addi\"}} : i32
+    %slot = ptr.offset %cells, %one : i32
+    %b = gpu.block_id {{dim = \"x\"}}
+    %b1 = arith.addi %b, %one : index
+    %claim = arith.index_cast %b1 : index to i32
+    %none = arith.constant 0 : i32
+    %was, %ok = ptr.atomic_cas %slot, %none, %claim : i32
+  }} attributes {{target = \"{target}\"}}
+  %p0 = ptr.load %cells : i32
+  %slot1 = ptr.offset %cells, %one : i32
+  %p1 = ptr.load %slot1 : i32
+  %big = arith.constant 1000 : i32
+  %winner_nonzero = arith.cmpi ne, %p1, %zero_i32 : i32
+  %w = arith.extui %winner_nonzero : i1 to i32
+  %scaled = arith.muli %w, %big : i32
+  %r = arith.addi %p0, %scaled : i32
+  func.return %r : i32
+}}"
+    )
+    .replace("%winner_nonzero = arith.cmpi ne, %p1, %zero_i32 : i32", "%zero_i32 = arith.constant 0 : i32\n  %winner_nonzero = arith.cmpi ne, %p1, %zero_i32 : i32");
+    // 64 increments, and a winner in cell 1
+    assert_eq!(run(&source, "run"), Ok(Value::Int(1064)));
+}
+
+/// 32 threads, groups of 4 (the narrowest subgroup any device has): a xor-1 shuffle swaps neighbours, `down` by 1 gives each lane the next one's value and the last of a group keeps its own.
+#[test]
+fn a_shuffle_runs_on_the_gpu_when_it_has_subgroups() {
+    let Some(target) = target() else { return };
+    let source = format!(
+        "
+func.func @run() -> i32 {{
+  %bytes = arith.constant 256 : index
+  %out = ptr.alloca %bytes
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %thirty_two = arith.constant 32 : index
+  %four = arith.constant 4 : index
+  gpu.launch blocks(%one, %one, %one) threads(%thirty_two, %one, %one) buffers(%out[%bytes]) {{
+    %t = gpu.thread_id {{dim = \"x\"}}
+    %v = arith.index_cast %t : index to i32
+    %swap = gpu.shuffle %v, %one, %four {{mode = \"xor\"}} : i32
+    %next = gpu.shuffle %v, %one, %four {{mode = \"down\"}} : i32
+    %two = arith.constant 2 : index
+    %base = arith.muli %t, %two : index
+    %a = ptr.offset %out, %base : i32
+    ptr.store %swap, %a : i32
+    %b0 = arith.addi %base, %one : index
+    %b = ptr.offset %out, %b0 : i32
+    ptr.store %next, %b : i32
+  }} attributes {{target = \"{target}\"}}
+  %i0 = arith.constant 0 : index
+  %i7 = arith.constant 15 : index
+  %p0 = ptr.offset %out, %i0 : i32
+  %p7 = ptr.offset %out, %i7 : i32
+  %swap0 = ptr.load %p0 : i32
+  %last = ptr.load %p7 : i32
+  %hundred = arith.constant 100 : i32
+  %x = arith.muli %swap0, %hundred : i32
+  %r = arith.addi %x, %last : i32
+  func.return %r : i32
+}}"
+    );
+    // thread 0 sees thread 1 (1); thread 7 is the last of its group of 4 for `down`, so it keeps its own 7
+    match run(&source, "run") {
+        Ok(v) => {
+            eprintln!("the shuffle ran on the GPU");
+            assert_eq!(v, Value::Int(107))
+        }
+        // a device without subgroups is told it cannot take the kernel: the launch with a named target fails
+        Err(e) => {
+            eprintln!("the GPU did not take the shuffle: {e}");
+            assert!(e.contains("cannot run this kernel"), "{e}")
+        }
+    }
+}

@@ -10,6 +10,7 @@
 //!   %s = gpu.shared %bytes                                       room the threads of the block share (a `ptr`, zeroed)
 //!   %s = gpu.all_reduce %v {op = "add"} : f32                   the combination of the %v of every thread of the block
 //!   %o = gpu.shuffle %v, %offset, %width {mode = "xor"} : f32   the %v of another thread (idx, up, down, xor)
+//!   %p = gpu.alloc %bytes   gpu.dealloc %p   gpu.memcpy %dst, %src, %bytes   gpu.wait     (outside a launch: memory for `buffers`, and the end of the launches)
 //!   gpu.barrier                                                  every thread of the block reaches it before any goes on
 //! }
 //! ```
@@ -98,6 +99,55 @@ static SHUFFLE: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
+/// `%p = gpu.alloc %bytes`: `%bytes` of zeroed memory a kernel can use (list it in `buffers`). The program frees it with `gpu.dealloc`. (Memory is the
+/// host's: a device gets a copy of what a launch lists, so what a kernel left is there after the launch.)
+static ALLOC: OpSpec = OpSpec {
+    name: "gpu.alloc",
+    operands: &[OperandSpec { name: "bytes", arity: Arity::One, constraint: Constraint::Index, ty: TypeRule::Index }],
+    results: &[ResultSpec { name: "out", ty: TypeRule::Ptr, constraint: Constraint::Any }],
+    format: "$bytes attr-dict",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `gpu.dealloc %p`
+static DEALLOC: OpSpec = OpSpec {
+    name: "gpu.dealloc",
+    operands: &[OperandSpec { name: "ptr", arity: Arity::One, constraint: Constraint::Ptr, ty: TypeRule::Ptr }],
+    results: &[],
+    format: "$ptr attr-dict",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `gpu.memcpy %dst, %src, %bytes`: copies `%bytes` bytes; the ranges must not overlap.
+static MEMCPY: OpSpec = OpSpec {
+    name: "gpu.memcpy",
+    operands: &[
+        OperandSpec { name: "dst", arity: Arity::One, constraint: Constraint::Ptr, ty: TypeRule::Ptr },
+        OperandSpec { name: "src", arity: Arity::One, constraint: Constraint::Ptr, ty: TypeRule::Ptr },
+        OperandSpec { name: "bytes", arity: Arity::One, constraint: Constraint::Index, ty: TypeRule::Index },
+    ],
+    results: &[],
+    format: "$dst, $src, $bytes attr-dict",
+    flags: OpFlags::MAY_LOAD.union(OpFlags::MAY_STORE),
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `gpu.wait`: returns when every launch before it has finished. A launch is synchronous, so it has nothing to wait for: it is where a program says so.
+static WAIT: OpSpec = OpSpec {
+    name: "gpu.wait",
+    operands: &[],
+    results: &[],
+    format: "attr-dict",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
 static BARRIER: OpSpec = OpSpec {
     name: "gpu.barrier",
     operands: &[],
@@ -119,7 +169,7 @@ static TERMINATOR: OpSpec = OpSpec {
 };
 
 fn find(name: &str) -> Option<&'static OpSpec> {
-    [&THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &SHARED, &ALL_REDUCE, &SHUFFLE, &BARRIER, &TERMINATOR]
+    [&THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &SHARED, &ALL_REDUCE, &SHUFFLE, &ALLOC, &DEALLOC, &MEMCPY, &WAIT, &BARRIER, &TERMINATOR]
         .into_iter()
         .find(|s| s.name == name)
 }
@@ -194,6 +244,10 @@ impl IrDialect for GpuDialect {
             "gpu.shared",
             "gpu.all_reduce",
             "gpu.shuffle",
+            "gpu.alloc",
+            "gpu.dealloc",
+            "gpu.memcpy",
+            "gpu.wait",
             "gpu.barrier",
             "gpu.terminator",
         ]

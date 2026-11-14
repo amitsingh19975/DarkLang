@@ -35,6 +35,8 @@ pub struct Shader {
     pub buffers: Vec<usize>,
     /// For each of `buffers`: whether the body stores to it (only those are copied back).
     pub written: Vec<bool>,
+    /// The widest group a `gpu.shuffle` takes (the device's subgroups must be at least this wide), when the body shuffles.
+    pub shuffle_width: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -71,7 +73,10 @@ struct Emitter<'a> {
     values: HashMap<ValueId, Val>,
     /// The `buffers` entries used, in the order first met.
     used: Vec<usize>,
+    /// The `buffers` entries something updates atomically: WGSL types them `atomic<u32>`, and every access to them is atomic.
+    atomic: std::collections::HashSet<usize>,
     written: Vec<bool>,
+    shuffle_width: Option<u32>,
     params: Vec<u32>,
     prologue: String,
     body: String,
@@ -90,6 +95,7 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
     if blocks.is_empty() {
         return Err("a kernel with no body".into());
     }
+    let atomic = atomic_buffers(kernel)?;
     let mut e = Emitter {
         ctx: kernel.ctx,
         module,
@@ -97,7 +103,9 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         target,
         values: HashMap::new(),
         used: Vec::new(),
+        atomic,
         written: Vec::new(),
+        shuffle_width: None,
         params: Vec::new(),
         prologue: String::new(),
         body: String::new(),
@@ -113,20 +121,49 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         e.block(blocks[0])?;
     }
     let mut src = String::new();
+    // (naga takes the subgroup builtins without an `enable` when the device has the feature: it does not know `enable subgroups` yet)
     if !e.params.is_empty() {
         src.push_str("@group(0) @binding(0) var<storage, read> params: array<u32>;\n");
     }
-    for (i, _) in e.used.iter().enumerate() {
-        let _ = writeln!(src, "@group(0) @binding({}) var<storage, read_write> buf{i}: array<u32>;", i + 1);
+    for (i, kernel_index) in e.used.iter().enumerate() {
+        let element = if e.atomic.contains(kernel_index) { "atomic<u32>" } else { "u32" };
+        let _ = writeln!(src, "@group(0) @binding({}) var<storage, read_write> buf{i}: array<{element}>;", i + 1);
     }
     src.push_str(&e.globals);
     let [bx, by, bz] = kernel.block;
     let _ = write!(
         src,
-        "@compute @workgroup_size({bx}, {by}, {bz})\nfn main(@builtin(local_invocation_id) local_invocation_id: vec3<u32>, @builtin(local_invocation_index) local_invocation_index: u32, @builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) global_invocation_id: vec3<u32>) {{\n{}{}}}\n",
-        format!("{}{}", e.prologue, e.decls), e.body
+        "@compute @workgroup_size({bx}, {by}, {bz})\nfn main({subgroup}@builtin(local_invocation_id) local_invocation_id: vec3<u32>, @builtin(local_invocation_index) local_invocation_index: u32, @builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) global_invocation_id: vec3<u32>) {{\n{}{}}}\n",
+        format!("{}{}", e.prologue, e.decls), e.body,
+        subgroup = if e.shuffle_width.is_some() { "@builtin(subgroup_invocation_id) subgroup_invocation_id: u32, " } else { "" }
     );
-    Ok(Shader { source: src, params: (!e.params.is_empty()).then_some(e.params), written: { let mut w = e.written; w.resize(e.used.len(), false); w }, buffers: e.used })
+    Ok(Shader { source: src, params: (!e.params.is_empty()).then_some(e.params), shuffle_width: e.shuffle_width, written: { let mut w = e.written; w.resize(e.used.len(), false); w }, buffers: e.used })
+}
+
+/// The `buffers` entries (by index) that an atomic op of the body reaches: the pointer traced back through `ptr.offset` to the buffer.
+fn atomic_buffers(kernel: &Kernel<'_>) -> Result<std::collections::HashSet<usize>, String> {
+    let module = kernel.module;
+    let mut found = std::collections::HashSet::new();
+    for op in dark_lang_dil::parser::ir::walk::ops_under(module, kernel.op) {
+        let name = module.get_string(module.op(op).name);
+        let at = match name {
+            "ptr.atomic_rmw" => 1,
+            "ptr.atomic_cas" => 0,
+            _ => continue,
+        };
+        let mut v = module.op(op).operands[at].value;
+        loop {
+            if let Some(i) = kernel.buffers.iter().position(|b| b.value == v) {
+                found.insert(i);
+                break;
+            }
+            match module.value(v).def {
+                ValueDef::OpResult { op: def } if module.get_string(module.op(def).name) == "ptr.offset" => v = module.op(def).operands[0].value,
+                _ => return Err("an atomic update of memory that is not a listed buffer".into()),
+            }
+        }
+    }
+    Ok(found)
 }
 
 impl Emitter<'_> {
@@ -346,6 +383,22 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    fn is_atomic(&self, buf: &str) -> bool {
+        buf.strip_prefix("buf")
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|slot| self.used.get(slot))
+            .is_some_and(|i| self.atomic.contains(i))
+    }
+
+    fn mark_written(&mut self, buf: &str) {
+        if let Some(slot) = buf.strip_prefix("buf").and_then(|n| n.parse::<usize>().ok()) {
+            if self.written.len() <= slot {
+                self.written.resize(slot + 1, false);
+            }
+            self.written[slot] = true;
+        }
+    }
+
     fn dim(&self, op: OpId) -> Result<usize, String> {
         match self.attr_text(op, "dim").as_deref() {
             Some("x") => Ok(0),
@@ -397,6 +450,37 @@ impl Emitter<'_> {
             "gpu.grid_dim" => {
                 let d = self.dim(op)?;
                 self.result(op, format!("{}u", self.kernel.grid[d]), Ty::U32);
+            }
+            "gpu.shuffle" => {
+                let (v, ty) = self.scalar(op, 0)?;
+                let (off, _) = self.scalar(op, 1)?;
+                if !matches!(ty, Ty::I32 | Ty::U32 | Ty::F32) {
+                    return Err("gpu.shuffle on a type WGSL has no form for".into());
+                }
+                let width = self
+                    .constant(self.module.op(op).operands[2].value)
+                    .filter(|w| w.is_power_of_two() && *w <= 128)
+                    .ok_or("a gpu.shuffle whose width is not a constant power of two")? as u32;
+                self.shuffle_width = Some(self.shuffle_width.unwrap_or(0).max(width));
+                let mode = self.attr_text(op, "mode").ok_or("gpu.shuffle has no mode")?;
+                let (l, g, src) = (self.fresh(), self.fresh(), self.fresh());
+                let pad = if self.multi { "            " } else { "    " };
+                let want = match mode.as_str() {
+                    "idx" => format!("({g} + {off})"),
+                    "up" => format!("({l} - {off})"),
+                    "down" => format!("({l} + {off})"),
+                    "xor" => format!("({l} ^ {off})"),
+                    other => return Err(format!("the shuffle mode `{other}`")),
+                };
+                let _ = writeln!(
+                    self.body,
+                    "{pad}let {l} = subgroup_invocation_id;\n{pad}let {g} = {l} & ~({width}u - 1u);\n{pad}let {src} = select({l}, {want}, ({want} - {g}) < {width}u);"
+                );
+                let shuffled = match ty {
+                    Ty::F32 | Ty::I32 | Ty::U32 => format!("subgroupShuffle({v}, {src})"),
+                    _ => unreachable!(),
+                };
+                self.result(op, shuffled, ty);
             }
             "gpu.all_reduce" => {
                 let threads: i64 = self.kernel.block.iter().product();
@@ -614,6 +698,48 @@ impl Emitter<'_> {
                 }
                 self.result(op, format!("{wgsl}({})", args.join(", ")), Ty::F32);
             }
+            "ptr.atomic_rmw" => {
+                let (v, ty) = self.scalar(op, 0)?;
+                let (buf, off) = self.ptr(op, 1)?;
+                if !matches!(ty, Ty::I32 | Ty::U32) || !self.is_atomic(&buf) {
+                    return Err("an atomic update WGSL has no form for (32-bit integers in a buffer)".into());
+                }
+                self.mark_written(&buf);
+                let kind = self.attr_text(op, "kind").ok_or("an atomic update with no kind")?;
+                let f = match kind.as_str() {
+                    "addi" => "atomicAdd",
+                    "andi" => "atomicAnd",
+                    "ori" => "atomicOr",
+                    "assign" => "atomicExchange",
+                    "maxu" => "atomicMax",
+                    "minu" => "atomicMin",
+                    other => return Err(format!("the atomic update `{other}` has no WGSL form")),
+                };
+                let word = format!("{f}(&{buf}[{off}], bitcast<u32>({v}))");
+                self.result(op, format!("bitcast<{}>({word})", ty.wgsl()), ty);
+            }
+            "ptr.atomic_cas" => {
+                let (buf, off) = self.ptr(op, 0)?;
+                let (e, ty) = self.scalar(op, 1)?;
+                let (n, _) = self.scalar(op, 2)?;
+                if !matches!(ty, Ty::I32 | Ty::U32) || !self.is_atomic(&buf) {
+                    return Err("an atomic swap WGSL has no form for (32-bit integers in a buffer)".into());
+                }
+                self.mark_written(&buf);
+                let t = self.fresh();
+                let pad = if self.multi { "            " } else { "    " };
+                let _ = writeln!(self.body, "{pad}let {t} = atomicCompareExchangeWeak(&{buf}[{off}], bitcast<u32>({e}), bitcast<u32>({n}));");
+                self.result(op, format!("bitcast<{}>({t}.old_value)", ty.wgsl()), ty);
+                let ok = self.fresh();
+                if self.multi {
+                    let _ = writeln!(self.decls, "    var {ok}: bool;");
+                    let _ = writeln!(self.body, "            {ok} = {t}.exchanged;");
+                } else {
+                    let _ = writeln!(self.body, "    let {ok}: bool = {t}.exchanged;");
+                }
+                let r = self.module.op(op).results[1].0;
+                self.values.insert(r, Val::Scalar(ok, Ty::Bool));
+            }
             "ptr.offset" => {
                 if !self.word_sized(op, "elem")? {
                     return Err("ptr.offset over elements that are not 4 bytes".into());
@@ -630,7 +756,8 @@ impl Emitter<'_> {
                 if !matches!(ty, Ty::I32 | Ty::F32) {
                     return Err("ptr.load of a value that is not 4 bytes (i32 or f32)".into());
                 }
-                self.result(op, format!("bitcast<{}>({buf}[{off}])", ty.wgsl()), ty);
+                let word = if self.is_atomic(&buf) { format!("atomicLoad(&{buf}[{off}])") } else { format!("{buf}[{off}]") };
+                self.result(op, format!("bitcast<{}>({word})", ty.wgsl()), ty);
             }
             "ptr.store" => {
                 let (v, ty) = self.scalar(op, 0)?;
@@ -644,7 +771,11 @@ impl Emitter<'_> {
                 if !matches!(ty, Ty::I32 | Ty::F32) {
                     return Err("ptr.store of a value that is not 4 bytes (i32 or f32)".into());
                 }
-                let _ = writeln!(self.body, "    {buf}[{off}] = bitcast<u32>({v});");
+                if self.is_atomic(&buf) {
+                    let _ = writeln!(self.body, "    atomicStore(&{buf}[{off}], bitcast<u32>({v}));");
+                } else {
+                    let _ = writeln!(self.body, "    {buf}[{off}] = bitcast<u32>({v});");
+                }
             }
             other => return Err(format!("{other} has no WebGPU form")),
         }

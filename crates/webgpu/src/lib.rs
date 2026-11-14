@@ -26,6 +26,8 @@ struct Gpu {
     queue: wgpu::Queue,
     target: TargetSpec,
     limits: wgpu::Limits,
+    /// The narrowest subgroup the device runs, when it has subgroups.
+    subgroup_min: Option<u32>,
     pipelines: Mutex<HashMap<String, Arc<wgpu::ComputePipeline>>>,
 }
 
@@ -55,14 +57,16 @@ fn probe() -> Option<Gpu> {
         return None;
     }
     let limits = adapter.limits();
+    let subgroup_min = adapter.features().contains(wgpu::Features::SUBGROUP).then_some(info.limit_bucket.as_ref().map_or(info.subgroup_min_size, |b| b.raw_subgroup_min_size.max(1)));
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("dark-lang"),
+        required_features: adapter.features() & wgpu::Features::SUBGROUP,
         required_limits: limits.clone(),
         ..Default::default()
     }))
     .ok()?;
     let target: TargetSpec = target_of(info.backend).parse().ok()?;
-    Some(Gpu { device, queue, target, limits, pipelines: Mutex::new(HashMap::new()) })
+    Some(Gpu { device, queue, target, limits, subgroup_min, pipelines: Mutex::new(HashMap::new()) })
 }
 
 impl WebGpu {
@@ -84,6 +88,14 @@ impl Device for WebGpu {
     }
 }
 
+/// The device does not take the kernel (`DARK_GPU_DEBUG` says why).
+fn skip(why: &str) -> Result<bool, String> {
+    if std::env::var_os("DARK_GPU_DEBUG").is_some() {
+        eprintln!("webgpu: {why}");
+    }
+    Ok(false)
+}
+
 impl Gpu {
     fn run(&self, kernel: &Kernel<'_>) -> Result<bool, String> {
         use wgpu::util::DeviceExt;
@@ -98,8 +110,14 @@ impl Gpu {
         }
         let shader = match wgsl::emit(kernel, &self.target) {
             Ok(shader) => shader,
-            Err(_) => return Ok(false),
+            Err(why) => return skip(&format!("the kernel has no WGSL form: {why}")),
         };
+        // a shuffle needs subgroups, as wide as the group it shuffles in
+        if let Some(width) = shader.shuffle_width {
+            if !self.subgroup_min.is_some_and(|m| m >= width) {
+                return skip(&format!("a shuffle of {width} lanes needs subgroups that wide (the device's narrowest: {:?})", self.subgroup_min));
+            }
+        }
         if shader.buffers.len() + usize::from(shader.params.is_some()) > self.limits.max_storage_buffers_per_shader_stage as usize {
             return Ok(false);
         }
@@ -129,8 +147,7 @@ impl Gpu {
                     });
                     if let Some(error) = pollster::block_on(scope.pop()) {
                         // the shader did not validate: this device does not take the kernel
-                        let _ = error;
-                        return Ok(false);
+                        return skip(&format!("the shader did not validate: {error}\n{}", shader.source));
                     }
                     let pipeline = Arc::new(pipeline);
                     cache.insert(shader.source.clone(), pipeline.clone());
