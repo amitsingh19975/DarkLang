@@ -8,6 +8,7 @@ pub mod complex;
 pub mod func;
 pub mod index;
 pub mod gpu;
+pub mod linalg;
 pub mod llvm;
 pub mod math;
 pub mod memref;

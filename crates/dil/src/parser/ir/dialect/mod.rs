@@ -41,6 +41,7 @@ pub fn builtins() -> Vec<ArcDialect> {
         Arc::new(IndexDialect),
         Arc::new(ComplexDialect),
         Arc::new(LlvmDialect),
+        Arc::new(crate::parser::dialects::linalg::LinalgDialect::default()),
     ];
     core.into_iter()
         .chain(crate::parser::dialects::tables::all().into_iter().map(|d| Arc::new(d) as ArcDialect))

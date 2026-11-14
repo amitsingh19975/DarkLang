@@ -97,6 +97,24 @@ impl Converter<'_> {
                 }
                 self.dialect_attr(&name, self.find(node, NodeKind::AttrDialect))
             }
+            // a bare word that is no type is an enumerator: `add` in `#linalg.elementwise_kind<add>`
+            NodeKind::BuiltinType
+                if self.find(node, NodeKind::TypeParams).is_none()
+                    && self
+                        .find(node, NodeKind::Name)
+                        .is_some_and(|n| {
+                            let text = self.name_text(n);
+                            !self.is_type_word(&text)
+                                && !matches!(
+                                    text.as_str(),
+                                    "tensor" | "memref" | "vector" | "array" | "complex" | "tuple" | "struct" | "union" | "none" | "token" | "mxi8" | "opaque"
+                                )
+                        }) =>
+            {
+                let text = self.find(node, NodeKind::Name).map(|n| self.name_text(n)).unwrap_or_default();
+                let id = self.module.intern_ident(&text);
+                self.intern_attr(AttrValue::Id(id, NO_SPAN))
+            }
             NodeKind::BuiltinType
             | NodeKind::Type
             | NodeKind::TypeRef

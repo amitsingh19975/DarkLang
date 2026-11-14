@@ -163,7 +163,6 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("bufferization", data::BUFFERIZATION),
         TableDialect::new("emitc", data::EMITC),
         TableDialect::new("irdl", data::IRDL),
-        TableDialect::new("linalg", data::LINALG),
         TableDialect::new("mpi", data::MPI),
         TableDialect::new("nvgpu", data::NVGPU),
         TableDialect::new("nvvm", data::NVVM),

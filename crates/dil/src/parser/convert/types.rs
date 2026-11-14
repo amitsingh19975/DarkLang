@@ -63,6 +63,12 @@ impl Converter<'_> {
         self.builtin_named(&name, params, at)
     }
 
+    /// Whether the bare word `name` names a type here (`i32`, `index`, a local alias, a generic parameter); a word that does not is an enumerator
+    /// in an attribute (`#linalg.elementwise_kind<add>`).
+    pub(super) fn is_type_word(&self, name: &str) -> bool {
+        scalar_type(name).is_some() || self.local_type(name).is_some() || self.type_param(name).is_some()
+    }
+
     fn builtin_named(&mut self, name: &str, params: Option<NodeId>, at: Where) -> TypeId {
         match name {
             "tensor" | "memref" | "vector" => self.shaped(name, params, at),
