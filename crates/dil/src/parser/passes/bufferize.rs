@@ -93,6 +93,9 @@ impl Pass for BufferizePass {
         if cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name) == "bufferization.to_tensor") {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::bufferization::lowering())?;
         }
+        if cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name).starts_with("shard.")) {
+            apply_patterns_once(cx, target, crate::parser::dialects::tables::shard::lowering())?;
+        }
         if tosa_ops {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::tosa::lowering())?;
         }

@@ -518,6 +518,12 @@ fn dialect_attr_inner(p: &mut Parser) -> CompletedMarker {
         if p.eat(Eq) {
             parse_attr_value(p, ParseContext::AttrValue);
             entry.complete(p, NodeKind::Field);
+        } else if p.at(Identifier) {
+            // `partial sum`: words one after another (`#shard<partial sum>`), one entry
+            while p.at(Identifier) {
+                parse_attr_value(p, ParseContext::AttrValue);
+            }
+            entry.complete(p, NodeKind::ParamItem);
         } else if p.at(Colon) {
             // `i8:f32`, `0.5:128`: values joined by colons (`!quant.uniform<i8:f32, 0.5:128>`), one entry
             while p.eat(Colon) {

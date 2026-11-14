@@ -28,6 +28,7 @@ use crate::parser::{
 
 pub mod data;
 mod async_dialect;
+pub mod shard;
 mod wasm;
 mod spirv;
 mod quant;
@@ -283,7 +284,7 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("smt", data::SMT),
         TableDialect::new("spirv", data::SPIRV).with(spirv_hooks()),
         TableDialect::new("shape", data::SHAPE).with(shape::hooks()),
-        TableDialect::new("shard", data::SHARD),
+        TableDialect::new("shard", data::SHARD).with(shard::hooks()),
         TableDialect::new("sparse_tensor", data::SPARSE_TENSOR),
         TableDialect::new("tosa", data::TOSA).with(tosa_hooks()),
         TableDialect::new("transform", data::TRANSFORM),
@@ -330,3 +331,6 @@ mod wasm_tests;
 
 #[cfg(test)]
 mod target_tests;
+
+#[cfg(test)]
+mod shard_tests;

@@ -30,7 +30,18 @@ const NEEDS: &[(&str, &str, &str)] = &[
     ("amdgpu", "gpu", "amd"),
     ("xegpu", "gpu", "any"),
     ("xevm", "gpu", "any"),
+    // only the ops that mean something on a device: the arithmetic of `spirv` is computation (see `device_bound`)
+    ("spirv", "gpu", "khronos"),
 ];
+
+/// The `spirv` ops that need a device: builtins, images, groups and subgroups, atomics, barriers, cooperative matrices, entry points and the vendor extensions.
+fn device_bound(name: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "Group", "Image", "Atomic", "Barrier", "KHR.", "INTEL.", "ARM.", "EXT.", "EntryPoint", "ExecutionMode", "GlobalVariable", "Sampled", "Kill", "EmitVertex",
+        "EndPrimitive", "Tosa.", "CooperativeMatrix", "Subgroup", "Ballot",
+    ];
+    WORDS.iter().any(|w| name.contains(w))
+}
 
 /// One `key = value` of a condition (with the alternatives of `key = ["a", "b"]`).
 type Entry = (String, Vec<String>);
@@ -139,6 +150,9 @@ fn attr_of(module: &Module, ctx: &Context, op: OpId, key: &str) -> Option<AttrVa
 }
 
 fn dialect_of(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    if name.starts_with("spirv.") && !device_bound(name) {
+        return None;
+    }
     NEEDS.iter().find(|(d, _, _)| name.strip_prefix(d).is_some_and(|rest| rest.starts_with('.'))).copied()
 }
 

@@ -154,3 +154,14 @@ fn a_launch_runs_on_the_cpu_for_any_or_cpu_and_not_for_a_vendor_that_is_absent()
     let absent = run_with("device(\"nvidia\")");
     assert!(absent.as_ref().is_err_and(|e| e.contains("no nvidia device")), "{absent:?}");
 }
+
+#[test]
+fn spirv_arithmetic_is_computation_and_its_device_ops_need_a_device() {
+    let add = "func.func @f(%a: i32) -> i32 {\n %r = spirv.IAdd %a, %a : i32\n func.return %r : i32\n}";
+    assert_eq!(checked(add, CpuArch::AArch64), "");
+    let group = "func.func @f(%a: i32) {\n %r = \"spirv.GroupNonUniformElect\"() <{execution_scope = 3 : i32}> : () -> i1\n func.return\n}";
+    let said = checked(group, CpuArch::AArch64);
+    assert!(said.contains("E203") && said.contains("spirv"), "{said}");
+    let guarded = "func.func @f(%a: i32) {\n target.if {gpu = \"khronos\"} {\n  %r = \"spirv.GroupNonUniformElect\"() <{execution_scope = 3 : i32}> : () -> i1\n  target.yield\n } else {\n  target.yield\n }\n func.return\n}";
+    assert_eq!(checked(guarded, CpuArch::AArch64), "");
+}
