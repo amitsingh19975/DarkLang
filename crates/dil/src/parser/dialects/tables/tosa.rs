@@ -119,6 +119,16 @@ pub(super) fn patterns(set: &mut PatternSet) {
     }
     set.on("tosa.matmul").named("tosa-to-tensor").run(matmul);
     set.on("tosa.reshape").named("tosa-to-tensor").run(reshape);
+    set.on("tosa.slice").named("tosa-to-tensor").run(slice);
+    set.on("tosa.pad").named("tosa-to-tensor").run(pad);
+    set.on("tosa.tile").named("tosa-to-tensor").run(tile);
+    set.on("tosa.reverse").named("tosa-to-tensor").run(reverse);
+    set.on("tosa.gather").named("tosa-to-tensor").run(gather);
+    set.on("tosa.argmax").named("tosa-to-tensor").run(|rw, op| arg(rw, op, true));
+    set.on("tosa.argmin").named("tosa-to-tensor").run(|rw, op| arg(rw, op, false));
+    for name in ["tosa.reduce_all", "tosa.reduce_any"] {
+        set.on(name).named("tosa-to-tensor").run(move |rw, op| reduce(rw, op, name));
+    }
     set.on("tosa.concat").named("tosa-to-tensor").run(concat);
     set.on("tosa.conv2d").named("tosa-to-tensor").run(conv2d);
     set.on("tosa.max_pool2d").named("tosa-to-tensor").run(|rw, op| pool(rw, op, true));
@@ -486,13 +496,15 @@ fn reduce(rw: &mut Rw, op: OpId, name: &'static str) -> Option<()> {
             ("tosa.reduce_sum", false) => "arith.addi",
             ("tosa.reduce_product", true) => "arith.mulf",
             ("tosa.reduce_product", false) => "arith.muli",
+            ("tosa.reduce_all", _) => "arith.andi",
+            ("tosa.reduce_any", _) => "arith.ori",
             ("tosa.reduce_max", true) => "arith.maximumf",
             ("tosa.reduce_max", false) => "arith.maxsi",
             ("tosa.reduce_min", true) => "arith.minimumf",
             _ => "arith.minsi",
         };
         // sums and products fold the whole axis from their identity; the first element is the identity of the others
-        let identity_first = matches!(name, "tosa.reduce_max" | "tosa.reduce_min");
+        let identity_first = matches!(name, "tosa.reduce_max" | "tosa.reduce_min" | "tosa.reduce_all" | "tosa.reduce_any");
         let start = if identity_first {
             init
         } else if matches!(name, "tosa.reduce_sum") {
@@ -756,5 +768,199 @@ fn pool(rw: &mut Rw, op: OpId, max: bool) -> Option<()> {
             let count = b.float_const(kh * kw, 0, elem);
             Some(b.make(OpSpec::new("arith.divf").operands(&[total, count]).result(elem)))
         }
+    })
+}
+
+/// The integers a shape operand holds when they are known: a `tosa.const_shape` or the elements it was made into.
+fn static_ints(rw: &Rw, v: ValueId) -> Option<Vec<i64>> {
+    use crate::parser::ir::{attr::DenseData, dense::unpack_int};
+    let def = rw.m().defining_op(v)?;
+    match rw.m().name(def) {
+        "tosa.const_shape" | "tosa.const" => match rw.m().attr(def, "values")? {
+            AttrValue::Dense { data: DenseData::Packed { count, .. }, .. } => {
+                let data = match rw.m().attr(def, "values")? {
+                    AttrValue::Dense { data, .. } => data,
+                    _ => return None,
+                };
+                (0..*count).map(|i| unpack_int(rw.ctx(), data, i)).collect()
+            }
+            AttrValue::Dense { data: DenseData::Ints(v), .. } => v.iter().map(|&n| i64::try_from(n).ok()).collect(),
+            // one value for the whole shape
+            AttrValue::Dense { data: DenseData::Splat(one), .. } => {
+                let AttrValue::Int(id, _) = &**one else { return None };
+                let n = rw.module().integer(*id)?.to_i64()?;
+                let (dims, _) = tensor(rw, *rw.results(def).first()?)?;
+                let count: i64 = static_dims(&dims)?.iter().product();
+                Some(vec![n; count as usize])
+            }
+            _ => None,
+        },
+        "tensor.splat" => {
+            let one = i64::try_from(rw.m().const_int(rw.module().op(def).operands.first()?.value)?).ok()?;
+            let (dims, _) = tensor(rw, *rw.results(def).first()?)?;
+            let count: i64 = static_dims(&dims)?.iter().product();
+            Some(vec![one; count as usize])
+        }
+        "tensor.from_elements" => rw.module().op(def).operands.iter().map(|u| rw.m().const_int(u.value).and_then(|n| i64::try_from(n).ok())).collect(),
+        _ => None,
+    }
+}
+
+fn slice(rw: &mut Rw, op: OpId) -> Option<()> {
+    let operands = operands_of(rw, op);
+    let x = *operands.first()?;
+    let start = static_ints(rw, *operands.get(1)?)?;
+    let (_, elem) = tensor(rw, x)?;
+    generate(rw, op, x, move |b, ivs, _| {
+        let mut args = vec![x];
+        for (d, &iv) in ivs.iter().enumerate() {
+            let s = b.index_const(*start.get(d)?);
+            args.push(index_binary(b, "arith.addi", iv, s));
+        }
+        Some(b.make(OpSpec::new("tensor.extract").operands(&args).result(elem)))
+    })
+}
+
+/// `tosa.pad %x, %padding, %value`: the padding is `[low0, high0, low1, high1, …]`.
+fn pad(rw: &mut Rw, op: OpId) -> Option<()> {
+    let operands = operands_of(rw, op);
+    let x = *operands.first()?;
+    let padding = static_ints(rw, *operands.get(1)?)?;
+    let fill = operands.get(2).copied();
+    let (in_dims, elem) = tensor(rw, x)?;
+    let sizes = static_dims(&in_dims)?;
+    let float = is_float(rw, elem);
+    generate(rw, op, x, move |b, ivs, _| {
+        let i1 = b.rw.ctx().intern_type(Type::Integer(1));
+        let mut inside: Option<ValueId> = None;
+        let mut args = vec![x];
+        for (d, &iv) in ivs.iter().enumerate() {
+            let low = b.index_const(*padding.get(2 * d)?);
+            let shifted = index_binary(b, "arith.subi", iv, low);
+            let (zero, last) = (b.index_const(0), b.index_const(sizes[d] - 1));
+            let held = {
+                let above = index_binary(b, "arith.maxsi", shifted, zero);
+                index_binary(b, "arith.minsi", above, last)
+            };
+            args.push(held);
+            // inside when the clamped position is the position itself
+            let text = b.rw.module().intern_string("eq");
+            let p = b.rw.ctx().intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
+            let same = b.make(OpSpec::new("arith.cmpi").operands(&[held, shifted]).result(i1).attr("predicate", p));
+            inside = Some(match inside {
+                None => same,
+                Some(p) => b.make(OpSpec::new("arith.andi").operands(&[p, same]).result(i1)),
+            });
+        }
+        let value = b.make(OpSpec::new("tensor.extract").operands(&args).result(elem));
+        let outside = match fill {
+            Some(f) => {
+                let zero = b.index_const(0);
+                let (fd, _) = tensor(b.rw, f)?;
+                let mut at = vec![f];
+                at.extend(std::iter::repeat(zero).take(fd.len()));
+                b.make(OpSpec::new("tensor.extract").operands(&at).result(elem))
+            }
+            None => {
+                if float {
+                    b.float_const(0, 0, elem)
+                } else {
+                    b.int_const(0, elem)
+                }
+            }
+        };
+        Some(b.make(OpSpec::new("arith.select").operands(&[inside?, value, outside]).result(elem)))
+    })
+}
+
+fn tile(rw: &mut Rw, op: OpId) -> Option<()> {
+    let x = *operands_of(rw, op).first()?;
+    let (dims, elem) = tensor(rw, x)?;
+    let sizes = static_dims(&dims)?;
+    generate(rw, op, x, move |b, ivs, _| {
+        let mut args = vec![x];
+        for (d, &iv) in ivs.iter().enumerate() {
+            let n = b.index_const(sizes[d]);
+            args.push(index_binary(b, "arith.remui", iv, n));
+        }
+        Some(b.make(OpSpec::new("tensor.extract").operands(&args).result(elem)))
+    })
+}
+
+fn reverse(rw: &mut Rw, op: OpId) -> Option<()> {
+    let x = *operands_of(rw, op).first()?;
+    let axis = axis(rw, op)?;
+    let (dims, elem) = tensor(rw, x)?;
+    let sizes = static_dims(&dims)?;
+    generate(rw, op, x, move |b, ivs, _| {
+        let mut args = vec![x];
+        for (d, &iv) in ivs.iter().enumerate() {
+            args.push(if d == axis {
+                let last = b.index_const(sizes[d] - 1);
+                index_binary(b, "arith.subi", last, iv)
+            } else {
+                iv
+            });
+        }
+        Some(b.make(OpSpec::new("tensor.extract").operands(&args).result(elem)))
+    })
+}
+
+/// `values[n, k, c]` read at `indices[n, w]`: `out[n, w, c]`.
+fn gather(rw: &mut Rw, op: OpId) -> Option<()> {
+    let operands = operands_of(rw, op);
+    let (values, indices) = (*operands.first()?, *operands.get(1)?);
+    let (_, elem) = tensor(rw, values)?;
+    let (_, idx_elem) = tensor(rw, indices)?;
+    generate(rw, op, values, move |b, ivs, _| {
+        let [n, w, c] = <[ValueId; 3]>::try_from(ivs.to_vec()).ok()?;
+        let raw = b.make(OpSpec::new("tensor.extract").operands(&[indices, n, w]).result(idx_elem));
+        let index = b.index;
+        let k = b.make(OpSpec::new("arith.index_cast").operand(raw).result(index));
+        Some(b.make(OpSpec::new("tensor.extract").operands(&[values, n, k, c]).result(elem)))
+    })
+}
+
+/// `tosa.argmax` / `tosa.argmin`: the first position along `axis` of the largest (smallest) element.
+fn arg(rw: &mut Rw, op: OpId, max: bool) -> Option<()> {
+    let x = *operands_of(rw, op).first()?;
+    let axis = axis(rw, op)?;
+    let (_, elem) = tensor(rw, x)?;
+    let (_, out_elem) = tensor(rw, *rw.results(op).first()?)?;
+    let float = is_float(rw, elem);
+    generate(rw, op, x, move |b, ivs, _| {
+        let n = size_of(b, x, axis)?;
+        let start = b.index_const(0);
+        let ivs = ivs.to_vec();
+        let found = fold(b, n, start, b.index, move |ib, k, best| {
+            // the output has no `axis`: its positions fill the other input dimensions
+            let mut at_k = vec![x];
+            let mut at_best = vec![x];
+            let mut rest = ivs.iter();
+            for d in 0..=ivs.len() {
+                if d == axis {
+                    at_k.push(k);
+                    at_best.push(best);
+                } else if let Some(&iv) = rest.next() {
+                    at_k.push(iv);
+                    at_best.push(iv);
+                }
+            }
+            let current = ib.make(OpSpec::new("tensor.extract").operands(&at_k).result(elem));
+            let top = ib.make(OpSpec::new("tensor.extract").operands(&at_best).result(elem));
+            let i1 = ib.rw.ctx().intern_type(Type::Integer(1));
+            let (name, predicate) = match (float, max) {
+                (true, true) => ("arith.cmpf", "ogt"),
+                (true, false) => ("arith.cmpf", "olt"),
+                (false, true) => ("arith.cmpi", "sgt"),
+                (false, false) => ("arith.cmpi", "slt"),
+            };
+            let text = ib.rw.module().intern_string(predicate);
+            let p = ib.rw.ctx().intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
+            let better = ib.make(OpSpec::new(name).operands(&[current, top]).result(i1).attr("predicate", p));
+            let index = ib.index;
+            Some(ib.make(OpSpec::new("arith.select").operands(&[better, k, best]).result(index)))
+        })?;
+        Some(b.make(OpSpec::new("arith.index_cast").operand(found).result(out_elem)))
     })
 }

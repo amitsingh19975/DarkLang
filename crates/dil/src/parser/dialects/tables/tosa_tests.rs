@@ -108,3 +108,42 @@ fn const_lists_its_elements() {
 }}"));
     assert_eq!(r, Ok(Value::Float(4.0)));
 }
+
+#[test]
+fn slice_pad_tile_reverse_gather_argmax() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %k = tosa.const {{values = dense<[1.0, 2.0, 3.0, 4.0]> : tensor<4xf32>}} : () -> tensor<4xf32>
+  %st = tosa.const_shape {{values = dense<[1]> : tensor<1xindex>}} : () -> tensor<1xindex>
+  %sz = tosa.const_shape {{values = dense<[2]> : tensor<1xindex>}} : () -> tensor<1xindex>
+  %s = tosa.slice %k, %st, %sz : (tensor<4xf32>, tensor<1xindex>, tensor<1xindex>) -> tensor<2xf32>
+  %t = tosa.tile %s {{multiples = array<i64: 2>}} : (tensor<2xf32>) -> tensor<4xf32>
+  %r = tosa.reverse %t {{axis = 0 : i32}} : (tensor<4xf32>) -> tensor<4xf32>
+  %x = tensor.extract %r[%c0] : tensor<4xf32>
+  func.return %x : f32
+}}"));
+    // slice [2,3], tiled [2,3,2,3], reversed [3,2,3,2]
+    assert_eq!(r, Ok(Value::Float(3.0)));
+    let r = run(&format!("func.func @run() -> index {{\n{T}
+  %k = tosa.const {{values = dense<[1.0, 9.0, 3.0, 4.0, 2.0, 0.0]> : tensor<2x3xf32>}} : () -> tensor<2x3xf32>
+  %a = tosa.argmax %k {{axis = 1 : i32}} : (tensor<2x3xf32>) -> tensor<2xindex>
+  %x = tensor.extract %a[%c0] : tensor<2xindex>
+  func.return %x : index
+}}"));
+    assert_eq!(r, Ok(Value::Int(1)));
+}
+
+#[test]
+fn pad_fills_with_the_constant() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %k = tosa.const {{values = dense<[5.0, 6.0]> : tensor<2xf32>}} : () -> tensor<2xf32>
+  %p = tosa.const_shape {{values = dense<[1, 1]> : tensor<2xindex>}} : () -> tensor<2xindex>
+  %v = tosa.const {{values = dense<[7.0]> : tensor<1xf32>}} : () -> tensor<1xf32>
+  %o = tosa.pad %k, %p, %v : (tensor<2xf32>, tensor<2xindex>, tensor<1xf32>) -> tensor<4xf32>
+  %a = tensor.extract %o[%c0] : tensor<4xf32>
+  %b = tensor.extract %o[%c1] : tensor<4xf32>
+  %s = arith.addf %a, %b : f32
+  func.return %s : f32
+}}"));
+    // [7, 5, 6, 7]
+    assert_eq!(r, Ok(Value::Float(12.0)));
+}
