@@ -1,0 +1,78 @@
+use crate::vm::{Value, Vm};
+
+fn run(source: &str) -> Result<Value, String> {
+    let vm = Vm::new();
+    vm.add_source(source)?;
+    vm.call("run", &[])
+}
+
+#[test]
+fn arithmetic_compare_and_select() {
+    let r = run("func.func @run() -> i32 {
+  %a = \"llvm.mlir.constant\"() <{value = 20 : i32}> : () -> i32
+  %b = \"llvm.mlir.constant\"() <{value = 6 : i32}> : () -> i32
+  %s = \"llvm.add\"(%a, %b) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+  %m = \"llvm.mul\"(%s, %b) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+  %d = \"llvm.sdiv\"(%m, %a) : (i32, i32) -> i32
+  %lt = \"llvm.icmp\"(%b, %a) <{predicate = 2 : i64}> : (i32, i32) -> i1
+  %r = \"llvm.select\"(%lt, %d, %b) : (i1, i32, i32) -> i32
+  func.return %r : i32
+}");
+    // 26 * 6 / 20 = 7, and 6 < 20
+    assert_eq!(r, Ok(Value::Int(7)));
+}
+
+#[test]
+fn memory_through_alloca_gep_load_and_store() {
+    let r = run("func.func @run() -> i32 {
+  %n = \"llvm.mlir.constant\"() <{value = 4 : i64}> : () -> i64
+  %one = \"llvm.mlir.constant\"() <{value = 1 : i64}> : () -> i64
+  %v = \"llvm.mlir.constant\"() <{value = 42 : i32}> : () -> i32
+  %p = \"llvm.alloca\"(%n) <{elem_type = i32, alignment = 4 : i64}> : (i64) -> !llvm.ptr
+  %q = \"llvm.getelementptr\"(%p, %one) <{elem_type = i32, rawConstantIndices = array<i32: -2147483648>}> : (!llvm.ptr, i64) -> !llvm.ptr
+  \"llvm.store\"(%v, %q) : (i32, !llvm.ptr) -> ()
+  %x = \"llvm.load\"(%q) : (!llvm.ptr) -> i32
+  func.return %x : i32
+}");
+    assert_eq!(r, Ok(Value::Int(42)));
+}
+
+#[test]
+fn branches_and_intrinsics() {
+    let r = run("func.func @run() -> f32 {
+  %a = \"llvm.mlir.constant\"() <{value = 9.0 : f32}> : () -> f32
+  %t = \"llvm.mlir.constant\"() <{value = true}> : () -> i1
+  \"llvm.cond_br\"(%t)[^yes, ^no] <{operandSegmentSizes = array<i32: 1, 0, 0>}> : (i1) -> ()
+^yes:
+  %r = \"llvm.intr.sqrt\"(%a) <{fastmathFlags = #llvm.fastmath<none>}> : (f32) -> f32
+  \"llvm.br\"()[^done(%r : f32)] : () -> ()
+^no:
+  \"llvm.br\"()[^done(%a : f32)] : () -> ()
+^done(%x: f32):
+  \"llvm.return\"(%x) : (f32) -> ()
+}");
+    assert_eq!(r, Ok(Value::Float(3.0)));
+}
+
+#[test]
+fn memcpy_memset_and_the_integer_intrinsics() {
+    let r = run("func.func @run() -> i32 {
+  %n = \"llvm.mlir.constant\"() <{value = 8 : i64}> : () -> i64
+  %four = \"llvm.mlir.constant\"() <{value = 4 : i64}> : () -> i64
+  %v = \"llvm.mlir.constant\"() <{value = 7 : i8}> : () -> i8
+  %a = \"llvm.alloca\"(%n) <{elem_type = i8}> : (i64) -> !llvm.ptr
+  %b = \"llvm.alloca\"(%n) <{elem_type = i8}> : (i64) -> !llvm.ptr
+  \"llvm.intr.memset\"(%a, %v, %four) <{isVolatile = false}> : (!llvm.ptr, i8, i64) -> ()
+  \"llvm.intr.memcpy\"(%b, %a, %four) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i64) -> ()
+  %x = \"llvm.load\"(%b) : (!llvm.ptr) -> i32
+  %big = \"llvm.mlir.constant\"() <{value = 5 : i32}> : () -> i32
+  %small = \"llvm.mlir.constant\"() <{value = 9 : i32}> : () -> i32
+  %m = \"llvm.intr.smax\"(%big, %small) : (i32, i32) -> i32
+  %c = \"llvm.intr.ucmp\"(%big, %small) : (i32, i32) -> i32
+  %s = \"llvm.add\"(%m, %c) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+  %r = \"llvm.add\"(%s, %x) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+  func.return %r : i32
+}");
+    // 9 + (-1) + 0x07070707
+    assert_eq!(r.map(|v| v.int().unwrap() as i32), Ok(8 + 0x0707_0707));
+}

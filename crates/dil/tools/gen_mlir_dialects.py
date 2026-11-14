@@ -15,7 +15,7 @@ DIALECTS = [
     ("rocdl", "ROCDLDialect", "ROCDL"), ("smt", "SMT", "SMT"), ("spirv", "SPIR-V", "SPIRV"), ("shape", "ShapeDialect", "SHAPE"),
     ("shard", "Shard", "SHARD"), ("sparse_tensor", "SparseTensorOps", "SPARSE_TENSOR"), ("tosa", "TOSA", "TOSA"),
     ("transform", "Transform", "TRANSFORM"), ("vcix", "VCIXDialect", "VCIX"), ("wasmssa", "WasmSSAOps", "WASMSSA"),
-    ("x86", "X86", "X86"), ("xegpu", "XeGPU", "XEGPU"), ("xevm", "XeVMDialect", "XEVM"),
+    ("x86", "X86", "X86"), ("llvm", "LLVM", "LLVM"), ("xegpu", "XeGPU", "XEGPU"), ("xevm", "XeVMDialect", "XEVM"),
 ]
 
 def fetch(page):

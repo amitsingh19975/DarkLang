@@ -12,6 +12,8 @@
 
 use std::sync::RwLock;
 
+mod lower;
+
 use crate::parser::ir::{
     attr::AttrValue,
     context::Context,
@@ -314,23 +316,50 @@ impl IrDialect for LlvmDialect {
         &[MatchRule::Prefix("llvm.")]
     }
 
+    /// Every op of MLIR's `llvm` dialect (the table is made from its documentation).
     fn valid_ops(&self) -> &'static [&'static str] {
-        &[
-            "llvm.inline_asm",
-            "llvm.extractvalue",
-            "llvm.insertvalue",
-            "llvm.mlir.undef",
-            "llvm.mlir.zero",
-            "llvm.load",
-            "llvm.store",
-            "llvm.getelementptr",
-            "llvm.ptrtoint",
-            "llvm.inttoptr",
-            "llvm.alloca",
-            "llvm.intr.assume",
-            "llvm.unreachable",
-            // the questions the checked code asks (see `passes::check_access`): calls of the runtime, made when the module is built for MLIR
-        ]
+        super::tables::LLVM_TABLE.valid_ops()
+    }
+
+    fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
+        super::tables::LLVM_TABLE.as_verifier()
+    }
+
+    /// The ops that have a meaning in the VM are lowered to what the VM has (`lower`); the JIT takes all of them as they are.
+    fn lowers_to(&self) -> &'static [&'static str] {
+        &["arith"]
+    }
+
+    /// The ops with no lowering are what a backend takes.
+    fn backend_ops(&self) -> &'static [&'static str] {
+        static REST: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
+        REST.get_or_init(|| {
+            let lowered = lower::lowered();
+            let rest: Vec<&'static str> = self.valid_ops().iter().copied().filter(|n| !lowered.contains(n)).collect();
+            Box::leak(rest.into_boxed_slice())
+        })
+    }
+
+    fn lowering_patterns(&self, to: &str, patterns: &mut crate::parser::rewrite::PatternSet) -> bool {
+        if to != "arith" {
+            return false;
+        }
+        lower::patterns(patterns);
+        true
+    }
+
+    /// `!llvm.ptr` is the `ptr` type of the IR.
+    fn builtin_types(&self) -> &'static [&'static str] {
+        &["llvm.ptr"]
+    }
+
+    fn builtin_type(
+        &self,
+        name: &str,
+        _params: &[TypeId],
+        _text: &str,
+    ) -> Option<crate::parser::ir::dialect::dialect::Builtin> {
+        (name == "llvm.ptr").then_some(crate::parser::ir::dialect::dialect::Builtin::New(Type::Ptr))
     }
 
     /// `llvm.intr.assume %c`: a fact LLVM may use (it is undefined behaviour when it is false). The VM takes it as given and does nothing.
@@ -351,7 +380,7 @@ impl IrDialect for LlvmDialect {
         use crate::parser::ir::flags::OpFlags;
         match name {
             "llvm.unreachable" => OpFlags::TERMINATOR | OpFlags::NORETURN,
-            _ => OpFlags::empty(),
+            _ => super::tables::LLVM_TABLE.op_flags(name),
         }
     }
 
@@ -363,6 +392,10 @@ impl IrDialect for LlvmDialect {
         op: crate::parser::ir::ids::OpId,
         attrs: &mut crate::parser::ir::mlir::MlirAttrs,
     ) -> Result<(), String> {
+        // flags that only tell the optimizer what may be assumed (`nsw`, `fast`): MLIR's builder has no constructor for them, and the op means what it says without them
+        for hint in ["overflowFlags", "fastmathFlags"] {
+            let _ = attrs.take(hint);
+        }
         if module.get_string(module.op(op).name) == "llvm.intr.assume" {
             attrs.set(
                 "operandSegmentSizes",
@@ -425,3 +458,6 @@ impl IrDialect for LlvmDialect {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

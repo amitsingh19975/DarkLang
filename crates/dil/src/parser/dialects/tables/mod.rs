@@ -27,6 +27,9 @@ use crate::parser::{
 };
 
 pub mod data;
+
+/// The ops of MLIR's `llvm` dialect, for the dialect that is written by hand (`dialects::llvm`): which ops exist, and their arity.
+pub static LLVM_TABLE: TableDialect = TableDialect::new("llvm", data::LLVM);
 mod async_dialect;
 pub mod shard;
 mod wasm;
