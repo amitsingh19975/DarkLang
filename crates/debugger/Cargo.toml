@@ -10,10 +10,13 @@ libc.workspace = true
 dark-lang-mlir = { path = "../mlir/", optional = true }
 dark-lang-common = { path = "../common/" }
 dark-lang-webgpu = { path = "../webgpu/", optional = true }
+dark-lang-gpu-native = { path = "../gpu-native/", optional = true }
 
 [features]
 # `dark-dbg` shows MLIR, LLVM IR and machine code of the functions (needs LLVM/MLIR)
-default = ["jit", "webgpu"]
+default = ["jit", "webgpu", "gpu-native"]
+# kernels run on NVIDIA (CUDA) and AMD (HIP) GPUs whose drivers are installed
+gpu-native = ["dep:dark-lang-gpu-native"]
 # kernels (`gpu.launch`) run on the GPU `wgpu` finds, when there is one
 webgpu = ["dep:dark-lang-webgpu"]
 jit = ["dep:dark-lang-mlir"]

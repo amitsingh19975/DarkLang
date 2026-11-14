@@ -510,6 +510,7 @@ dependencies = [
  "crossterm",
  "dark-lang-common",
  "dark-lang-dil",
+ "dark-lang-gpu-native",
  "dark-lang-mlir",
  "dark-lang-webgpu",
  "libc",
@@ -598,6 +599,7 @@ dependencies = [
  "dark-lang-adt",
  "dark-lang-dil",
  "dark-lang-features",
+ "libc",
  "llvm-sys",
 ]
 

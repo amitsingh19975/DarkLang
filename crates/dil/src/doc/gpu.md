@@ -65,6 +65,17 @@ constraints the host path gives (PTX classes `b32/u32/s32` → `r`, 64 → `l`, 
 `sgpr*` → `s`). Calls, `ptr.alloca` and anything else are errors. Tested as text with a recording device (no hardware needed). Not built: the
 `Device`s that load the result (step 5), a native `ptr` for 128-bit values, optimization levels.
 
+### Built, not run: the drivers (`gpu_native::driver`)
+
+`driver::install(&vm)` adds `Cuda` and `Hip`, each `dlopen`ing its library (`libcuda`, `libamdhip64`) the first time a kernel is launched. A machine
+without the driver has no such device, and the launch moves on. **CUDA**: `cuInit`, device 0's compute capability gives the target
+(`nvptx64-nvidia-cuda:sm_XY`), the PTX is loaded with `cuModuleLoadData` (the driver assembles it; modules are cached by kernel), buffers go to
+`cuMemAlloc`ed memory and back, `cuLaunchKernel`, `cuCtxSynchronize`. **HIP**: the same calls under HIP's names; the chip comes from
+`DARK_AMD_ARCH` (default `gfx90a`: HIP's way to ask is a struct that changes with the version), and the AMD object file is linked to a code
+object with `ld.lld` (on `PATH` or `DARK_LLD`). A kernel the backend cannot compile, one for the other vendor, or an argument type the launch has
+no bytes for (`f16`, odd integer widths) is not taken. **None of this has run: this Mac has neither GPU.** It follows the documented APIs, builds,
+and is checked to find no device; the first real run on hardware will likely need fixes.
+
 ## Devices
 
 Three ways to run a launch, tried in this order:
@@ -162,4 +173,4 @@ streams, a verifier for the `dim` attribute and for what a device body may hold.
 2. **built:** `gpu.shared`, so barriers have something to protect (a `ptr`; on WebGPU it becomes `var<workgroup>`, which needs a size known at compile time).
 3. **built (kernels without a loop or branch):** WebGPU: WGSL emitter, `wgpu` device, buffer copies. Loops and branches done (the switch machine). Next here: which buffers are written, `f16`, atomics.
 4. **built:** native text: LLVM IR from the body, PTX / AMDGCN text (asserted on instructions, not byte-for-byte: the backend's output changes with its version). Needs no hardware.
-5. Native launch: CUDA / HIP through the driver. Tested on hardware only.
+5. **built, untested on hardware:** native launch: CUDA / HIP through the driver.

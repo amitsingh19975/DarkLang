@@ -10,6 +10,15 @@ use llvm_sys::{
 };
 
 pub fn assemble(ir: &str, triple: &str, cpu: &str) -> Result<String, String> {
+    emit(ir, triple, cpu, false).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// The object file (for AMD: what a linker makes the code object from).
+pub fn object(ir: &str, triple: &str, cpu: &str) -> Result<Vec<u8>, String> {
+    emit(ir, triple, cpu, true)
+}
+
+fn emit(ir: &str, triple: &str, cpu: &str, object: bool) -> Result<Vec<u8>, String> {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
         // SAFETY: LLVM's own initialization, once
@@ -62,7 +71,7 @@ pub fn assemble(ir: &str, triple: &str, cpu: &str) -> Result<String, String> {
         llvm_sys::target::LLVMDisposeTargetData(layout);
         let mut out = std::ptr::null_mut();
         let mut error: *mut std::ffi::c_char = std::ptr::null_mut();
-        let failed = LLVMTargetMachineEmitToMemoryBuffer(machine, module, LLVMCodeGenFileType::LLVMAssemblyFile, &mut error, &mut out) != 0;
+        let failed = LLVMTargetMachineEmitToMemoryBuffer(machine, module, if object { LLVMCodeGenFileType::LLVMObjectFile } else { LLVMCodeGenFileType::LLVMAssemblyFile }, &mut error, &mut out) != 0;
         let result = if failed {
             let why = CStr::from_ptr(error).to_string_lossy().into_owned();
             LLVMDisposeMessage(error);
@@ -71,7 +80,7 @@ pub fn assemble(ir: &str, triple: &str, cpu: &str) -> Result<String, String> {
             let start = LLVMGetBufferStart(out) as *const u8;
             let bytes = std::slice::from_raw_parts(start, LLVMGetBufferSize(out)).to_vec();
             LLVMDisposeMemoryBuffer(out);
-            Ok(String::from_utf8_lossy(&bytes).into_owned())
+            Ok(bytes)
         };
         LLVMDisposeTargetMachine(machine);
         LLVMDisposeModule(module);

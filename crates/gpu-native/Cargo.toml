@@ -7,4 +7,5 @@ edition = "2024"
 dark-lang-dil = { path = "../dil/" }
 dark-lang-features = { path = "../features/" }
 llvm-sys.workspace = true
+libc.workspace = true
 dark-lang-adt = { path = "../adt/" }

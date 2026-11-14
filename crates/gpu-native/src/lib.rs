@@ -62,6 +62,8 @@ pub struct Compiled {
     pub llvm: String,
     /// PTX or AMD GCN assembly.
     pub assembly: String,
+    /// The chip it was made for.
+    pub cpu: String,
 }
 
 /// Compiles the kernel for `target` (the chip is its cpu name: `sm_90`, `gfx942`).
@@ -73,7 +75,7 @@ pub fn compile(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Compiled, Str
         if named.is_empty() || named == "generic" { arch.default_cpu().to_owned() } else { named.to_owned() }
     };
     let assembly = backend::assemble(&llvm, arch.triple(), &cpu)?;
-    Ok(Compiled { arch, name: "kernel".into(), args, llvm, assembly })
+    Ok(Compiled { arch, name: "kernel".into(), args, llvm, assembly, cpu })
 }
 
 fn name_of(module: &Module, op: OpId) -> &'static str {
@@ -680,3 +682,9 @@ fn escape(text: &str) -> String {
 }
 
 mod backend;
+pub mod driver;
+
+/// The object file of a compiled kernel, for a linker (AMD).
+pub fn object(c: &Compiled, cpu: &str) -> Result<Vec<u8>, String> {
+    backend::object(&c.llvm, c.arch.triple(), cpu)
+}

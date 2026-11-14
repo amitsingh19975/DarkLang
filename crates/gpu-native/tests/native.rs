@@ -139,3 +139,36 @@ func.func @run() {
     let error = compile("amdgcn-amd-amdhsa", source).unwrap_err();
     assert!(error.contains("another device"), "{error}");
 }
+
+/// This machine has no NVIDIA or AMD driver: the devices say so, and a launch goes on to the next one (here the recorder's CPU, then the VM's).
+#[test]
+fn without_a_driver_there_is_no_device() {
+    use dark_lang_gpu_native::driver::{Cuda, Hip};
+    if std::path::Path::new("/usr/lib/x86_64-linux-gnu/libcuda.so.1").exists() {
+        return;
+    }
+    if cfg!(not(target_os = "linux")) {
+        assert!(Cuda::default().target().is_none());
+        assert!(Hip::default().target().is_none());
+    }
+    // a kernel still runs, on the CPU, with both installed
+    let vm = Vm::new();
+    dark_lang_gpu_native::driver::install(&vm);
+    vm.add_source(
+        "func.func @run() -> i32 {
+  %bytes = arith.constant 64 : index
+  %buf = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%buf[%bytes]) {
+    %v = arith.constant 7 : i32
+    ptr.store %v, %buf : i32
+  }
+  %r = ptr.load %buf : i32
+  func.return %r : i32
+}",
+    )
+    .unwrap();
+    if Cuda::default().target().is_none() && Hip::default().target().is_none() {
+        assert_eq!(vm.call("run", &[]), Ok(dark_lang_dil::vm::Value::Int(7)));
+    }
+}
