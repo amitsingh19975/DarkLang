@@ -83,9 +83,18 @@ impl Pass for BufferizePass {
             apply_patterns_once(cx, target, gone)?;
         }
         // `tosa` becomes `tensor.generate` before the tensors are buffers
-        let tosa_ops = cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name).starts_with("tosa."));
+        let (tosa_ops, shape_ops) = {
+            let m = cx.module();
+            (
+                m.ops.iter().any(|(_, op)| m.get_string(op.name).starts_with("tosa.")),
+                m.ops.iter().any(|(_, op)| m.get_string(op.name).starts_with("shape.")),
+            )
+        };
         if tosa_ops {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::tosa::lowering())?;
+        }
+        if shape_ops {
+            apply_patterns_once(cx, target, crate::parser::dialects::tables::shape::lowering())?;
         }
         let (module, ctx) = (cx.module(), cx.ctx());
         // most programs have no tensor: one look at the values

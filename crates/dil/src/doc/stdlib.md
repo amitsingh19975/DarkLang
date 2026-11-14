@@ -274,3 +274,6 @@ here: the VM does not run them, and the passes that lower `linalg`, `tosa`, `asy
 What runs of them: `linalg` on memrefs (`fill copy elementwise matmul matvec vecmat dot batch_matmul transpose broadcast`, and `generic` with indexing maps that are
 dimensions or 0), `async` in sequence (`execute yield await`: a token is `i1`, `!async.value<T>` is `T`), `bufferization` (`alloc_tensor clone dealloc_tensor
 materialize_in_destination`). Every other op of these dialects is known and checked but has no meaning here yet.
+`tosa` on tensors runs through `tensor.generate` (elementwise, compare, clamp, cast, select, matmul, reduce_sum/max/min/product, transpose, const; zero points and shifts taken as
+zero), and `shape` as data (`!shape.size` is `index`, a shape an extent tensor): `const_size const_shape shape_of get_extent rank num_elements add mul div from_extents
+to_extent_tensor`. Both are lowered before `bufferize`.

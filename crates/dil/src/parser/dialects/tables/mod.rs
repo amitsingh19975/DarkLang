@@ -28,6 +28,7 @@ use crate::parser::{
 
 pub mod data;
 mod async_dialect;
+pub mod shape;
 pub mod tosa;
 mod bufferization;
 
@@ -264,7 +265,7 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("rocdl", data::ROCDL),
         TableDialect::new("smt", data::SMT),
         TableDialect::new("spirv", data::SPIRV),
-        TableDialect::new("shape", data::SHAPE),
+        TableDialect::new("shape", data::SHAPE).with(shape::hooks()),
         TableDialect::new("shard", data::SHARD),
         TableDialect::new("sparse_tensor", data::SPARSE_TENSOR),
         TableDialect::new("tosa", data::TOSA).with(tosa_hooks()),
@@ -288,3 +289,6 @@ mod async_tests;
 
 #[cfg(test)]
 mod tosa_tests;
+
+#[cfg(test)]
+mod shape_tests;
