@@ -592,6 +592,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dark-lang-gpu-native"
+version = "0.1.0"
+dependencies = [
+ "dark-lang-adt",
+ "dark-lang-dil",
+ "dark-lang-features",
+ "llvm-sys",
+]
+
+[[package]]
 name = "dark-lang-isa"
 version = "0.1.0"
 dependencies = [

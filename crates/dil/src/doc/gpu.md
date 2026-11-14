@@ -52,6 +52,19 @@ the launch come in a `params` buffer. Pipelines are cached by their WGSL. What t
 device's limits, a shader that fails validation) is `Ok(false)`: the launch goes on to the next device and finally the CPU, unless a target was
 named. Division by zero, shifts past the width and float edge cases follow WGSL, not the VM (no trap).
 
+### Built: native text (`crates/gpu-native`)
+
+`dark_lang_gpu_native::compile(&kernel, &target)` writes LLVM IR from the body and has LLVM's NVPTX or AMDGPU backend emit PTX or AMD GCN
+assembly (`Compiled { arch, args, llvm, assembly }`; `args` says which kernel parameter is which `buffers` entry or captured scalar, for the
+launch). The device is the one the body's `asm.block` names (`ptx`, `amdgcn`; two device architectures, or one that disagrees with the
+target, is an error), else the target's. The chip is the target's cpu (`sm_90`, `gfx942`; defaults `sm_70`, `gfx90a`). Supported: integers
+to 64 bits, `index` (`i64`), `f16`/`bf16`/`f32`/`f64`, `arith`, float `math` (LLVM intrinsics), `cf` blocks (block arguments are phis),
+`ptr.offset`/`load`/`store`, `gpu.*` (ids are the hardware registers; sizes are the launch's constants; `gpu.shared` is an `addrspace(3)`
+global; `gpu.barrier` is `bar.sync` / `s_barrier`), `target.if` (answered for the device) and `asm.block` as inline assembly with the
+constraints the host path gives (PTX classes `b32/u32/s32` → `r`, 64 → `l`, 16 → `h`, `f32` → `f`, `f64` → `d`; AMD `vgpr*` → `v`,
+`sgpr*` → `s`). Calls, `ptr.alloca` and anything else are errors. Tested as text with a recording device (no hardware needed). Not built: the
+`Device`s that load the result (step 5), a native `ptr` for 128-bit values, optimization levels.
+
 ## Devices
 
 Three ways to run a launch, tried in this order:
@@ -148,5 +161,5 @@ streams, a verifier for the `dim` attribute and for what a device body may hold.
    bodies and answered at launch.
 2. **built:** `gpu.shared`, so barriers have something to protect (a `ptr`; on WebGPU it becomes `var<workgroup>`, which needs a size known at compile time).
 3. **built (kernels without a loop or branch):** WebGPU: WGSL emitter, `wgpu` device, buffer copies. Loops and branches done (the switch machine). Next here: which buffers are written, `f16`, atomics.
-4. Native text: outline, `llvm` lowering, PTX / AMDGCN text with golden tests. Needs no hardware.
+4. **built:** native text: LLVM IR from the body, PTX / AMDGCN text (asserted on instructions, not byte-for-byte: the backend's output changes with its version). Needs no hardware.
 5. Native launch: CUDA / HIP through the driver. Tested on hardware only.

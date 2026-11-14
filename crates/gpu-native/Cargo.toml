@@ -1,0 +1,10 @@
+[package]
+name = "dark-lang-gpu-native"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dark-lang-dil = { path = "../dil/" }
+dark-lang-features = { path = "../features/" }
+llvm-sys.workspace = true
+dark-lang-adt = { path = "../adt/" }

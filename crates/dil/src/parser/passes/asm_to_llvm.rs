@@ -153,6 +153,18 @@ fn class_letter(arch: &str, class: &str) -> Result<&'static str, String> {
                 Err(format!("no constraint letter for the class `{class}`"))
             }
         }
+        // NVPTX: the letter is the width of the register (`r` 32 bits, `l` 64, `h` 16, `f` and `d` floats)
+        "ptx" => match c.trim_start_matches(['b', 'u', 's', 'f']) {
+            "32" if c.starts_with('f') => Ok("f"),
+            "64" if c.starts_with('f') => Ok("d"),
+            "32" => Ok("r"),
+            "64" => Ok("l"),
+            "16" => Ok("h"),
+            _ => Err(format!("no constraint letter for the class `{class}` on ptx")),
+        },
+        // AMDGPU: `v` vector registers, `s` scalar ones
+        "amdgcn" if c.starts_with("vgpr") => Ok("v"),
+        "amdgcn" if c.starts_with("sgpr") => Ok("s"),
         "x86_64" | "x86" => match c.as_str() {
             "xmm" | "ymm" => Ok("x"),
             "zmm" => Ok("v"),

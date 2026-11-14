@@ -13,6 +13,7 @@ members = [
     "crates/mlir",
     "crates/debugger",
     "crates/webgpu",
+    "crates/gpu-native",
 ]
 
 [workspace.dependencies]

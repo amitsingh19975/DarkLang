@@ -45,6 +45,11 @@ pub(super) struct Thunk {
     rets: Vec<Kind>,
 }
 
+/// What an `asm.block` is for an assembler: its text, constraints and the types it takes and gives (a device compiler reads it too).
+pub fn spec_of(ctx: &Context, module: &Module, block: OpId) -> Result<AsmSpec, String> {
+    crate::parser::passes::asm_to_llvm::thunk_spec(ctx, module, block)
+}
+
 impl Vm {
     /// Installs (or removes) what compiles the `asm.block`s the interpreter reaches. Without one, a block is an error when it runs.
     pub fn set_asm_compiler(&self, compiler: Option<Arc<dyn AsmCompiler>>) {

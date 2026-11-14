@@ -1,0 +1,141 @@
+//! Kernels compiled for NVIDIA and AMD, checked as text (nothing is run: that needs the hardware). A recording device stands in for a GPU: the VM
+//! launches the kernel on it, it compiles the kernel and keeps the result.
+
+use std::sync::{Arc, Mutex};
+
+use dark_lang_dil::vm::{
+    Vm,
+    gpu::{Device, Kernel},
+};
+use dark_lang_features::target::TargetSpec;
+use dark_lang_gpu_native::Compiled;
+
+struct Recorder {
+    target: &'static str,
+    out: Arc<Mutex<Vec<Result<Compiled, String>>>>,
+}
+
+impl Device for Recorder {
+    fn target(&self) -> Option<TargetSpec> {
+        self.target.parse().ok()
+    }
+
+    fn run(&self, kernel: &Kernel<'_>) -> Result<bool, String> {
+        let target: TargetSpec = self.target.parse().unwrap();
+        self.out.lock().unwrap().push(dark_lang_gpu_native::compile(kernel, &target));
+        Ok(true)
+    }
+}
+
+fn compile(target: &'static str, source: &str) -> Result<Compiled, String> {
+    let vm = Vm::new();
+    let out = Arc::new(Mutex::new(Vec::new()));
+    vm.add_gpu_device(Arc::new(Recorder { target, out: out.clone() }));
+    vm.add_source(source)?;
+    vm.call("run", &[])?;
+    let mut results = out.lock().unwrap();
+    results.pop().ok_or_else(|| "the kernel was not launched".to_owned())?
+}
+
+const SAXPY: &str = "
+func.func @run() {
+  %bytes = arith.constant 4096 : index
+  %x = ptr.alloca %bytes
+  %y = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %blocks = arith.constant 4 : index
+  %threads = arith.constant 256 : index
+  %a = arith.constant 2.5 : f32
+  gpu.launch blocks(%blocks, %one, %one) threads(%threads, %one, %one) buffers(%x[%bytes], %y[%bytes]) {
+    %i = gpu.global_id {dim = \"x\"}
+    %px = ptr.offset %x, %i : f32
+    %py = ptr.offset %y, %i : f32
+    %vx = ptr.load %px : f32
+    %vy = ptr.load %py : f32
+    %ax = arith.mulf %a, %vx : f32
+    %r = arith.addf %ax, %vy : f32
+    ptr.store %r, %py : f32
+  }
+  func.return
+}";
+
+#[test]
+fn a_kernel_becomes_ptx() {
+    let c = compile("nvptx64-nvidia-cuda:sm_90", SAXPY).unwrap();
+    assert!(c.assembly.contains(".visible .entry kernel("), "{}", c.assembly);
+    assert!(c.assembly.contains(".target sm_90"), "{}", c.assembly);
+    assert!(c.assembly.contains("%tid.x") && c.assembly.contains("%ctaid.x"), "{}", c.assembly);
+    assert!(c.assembly.contains("fma.rn.f32") || c.assembly.contains("mul.rn.f32"), "{}", c.assembly);
+    assert!(c.assembly.contains("st.global.b32") || c.assembly.contains("st.global.f32"), "{}", c.assembly);
+    // two buffers and the scalar `a` the body took from outside
+    assert_eq!(c.args.len(), 3, "{:?}", c.args);
+}
+
+#[test]
+fn the_same_kernel_becomes_amd_gcn() {
+    let c = compile("amdgcn-amd-amdhsa:gfx942", SAXPY).unwrap();
+    assert!(c.assembly.contains("kernel:"), "{}", c.assembly);
+    assert!(c.assembly.contains("global_load_dword") || c.assembly.contains("flat_load_dword"), "{}", c.assembly);
+    assert!(c.assembly.contains("v_fma_f32") || c.assembly.contains("v_mul_f32"), "{}", c.assembly);
+}
+
+#[test]
+fn a_loop_and_a_barrier_with_shared_memory_compile() {
+    let source = "
+func.func @run() {
+  %bytes = arith.constant 1024 : index
+  %out = ptr.alloca %bytes
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  %room = arith.constant 64 : index
+  gpu.launch blocks(%one, %one, %one) threads(%eight, %one, %one) buffers(%out[%bytes]) {
+    %cells = gpu.shared %room
+    %t = gpu.thread_id {dim = \"x\"}
+    %zi = arith.constant 0 : i32
+    %total = scf.for %i = %zero to %t step %one iter_args(%acc = %zi) -> (i32) {
+      %ii = arith.index_cast %i : index to i32
+      %n = arith.addi %acc, %ii : i32
+      scf.yield %n : i32
+    }
+    %mine = ptr.offset %cells, %t : i32
+    ptr.store %total, %mine : i32
+    gpu.barrier
+    %dest = ptr.offset %out, %t : i32
+    %v = ptr.load %mine : i32
+    ptr.store %v, %dest : i32
+  }
+  func.return
+}";
+    let ptx = compile("nvptx64-nvidia-cuda", source).unwrap();
+    assert!(ptx.assembly.contains("bar.sync"), "{}", ptx.assembly);
+    assert!(ptx.assembly.contains(".shared"), "{}", ptx.assembly);
+    let gcn = compile("amdgcn-amd-amdhsa", source).unwrap();
+    assert!(gcn.assembly.contains("s_barrier"), "{}", gcn.assembly);
+}
+
+#[test]
+fn device_assembly_in_the_body_picks_the_device_and_is_inline() {
+    let source = "
+func.func @run() {
+  %bytes = arith.constant 64 : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %a = arith.constant 40 : i32
+  %b = arith.constant 2 : i32
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%out[%bytes]) {
+    %s = asm.block ptx ins(b32 $a = %a, b32 $b = %b) outs(b32 $r : i32) {
+      add.s32 $r, $a, $b
+    }
+    ptr.store %s, %out : i32
+  }
+  func.return
+}";
+    // the target says only that it is NVIDIA; the block says PTX
+    let c = compile("nvptx64-nvidia-cuda:sm_80", source).unwrap();
+    assert!(c.llvm.contains("asm sideeffect"), "{}", c.llvm);
+    assert!(c.assembly.contains("add.s32"), "{}", c.assembly);
+    // assembly for NVIDIA in a kernel aimed at AMD is refused
+    let error = compile("amdgcn-amd-amdhsa", source).unwrap_err();
+    assert!(error.contains("another device"), "{error}");
+}

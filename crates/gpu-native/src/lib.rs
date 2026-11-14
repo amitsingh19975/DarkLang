@@ -1,0 +1,682 @@
+//! A kernel (`gpu.launch`) compiled for an NVIDIA or AMD GPU: the body becomes LLVM IR, and LLVM's NVPTX or AMDGPU backend writes PTX or AMD GCN
+//! assembly. This is the compile half; loading the result into a driver and launching it is the next step (it needs the hardware).
+//!
+//! The device is the one the body's assembly names (`asm.block ptx`, `asm.block amdgcn`), else the target the launch runs for. The body lowers like
+//! the host's code does, to LLVM: integers of any width up to 64, `index` as `i64`, `f16`/`f32`/`f64`, `arith`, float `math`, `cf` blocks (block
+//! arguments are phis), `ptr.offset`/`load`/`store`, `gpu.*` and `target.if` (answered for the device); an `asm.block` is inline assembly with the
+//! constraints the host path gives it. A `ptr` is a flat pointer, so a buffer is a kernel argument. Calls and anything else are errors.
+
+use std::collections::HashMap;
+use std::fmt::Write;
+
+use dark_lang_dil::parser::ir::{
+    attr::AttrValue,
+    context::Context,
+    ids::{BlockId, OpId, TypeId, ValueId},
+    module::Module,
+    types::{FloatKind, Type},
+    value::ValueDef,
+};
+use dark_lang_adt::arena::ArenaKey;
+use dark_lang_dil::vm::gpu::Kernel;
+use dark_lang_features::target::TargetSpec;
+
+/// Which GPU family a kernel is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Arch {
+    Nvptx,
+    Amdgcn,
+}
+
+impl Arch {
+    pub fn triple(self) -> &'static str {
+        match self {
+            Arch::Nvptx => "nvptx64-nvidia-cuda",
+            Arch::Amdgcn => "amdgcn-amd-amdhsa",
+        }
+    }
+
+    fn default_cpu(self) -> &'static str {
+        match self {
+            Arch::Nvptx => "sm_70",
+            Arch::Amdgcn => "gfx90a",
+        }
+    }
+}
+
+/// What a kernel argument is, in the order of the kernel's parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Arg {
+    /// The `buffers` entry with this index.
+    Buffer(usize),
+    /// A value the function made before the launch.
+    Scalar(ValueId),
+}
+
+#[derive(Debug)]
+pub struct Compiled {
+    pub arch: Arch,
+    pub name: String,
+    pub args: Vec<Arg>,
+    /// The LLVM IR the backend was given.
+    pub llvm: String,
+    /// PTX or AMD GCN assembly.
+    pub assembly: String,
+}
+
+/// Compiles the kernel for `target` (the chip is its cpu name: `sm_90`, `gfx942`).
+pub fn compile(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Compiled, String> {
+    let arch = arch_of(kernel, target)?;
+    let (llvm, args) = emit(kernel, target, arch)?;
+    let cpu = {
+        let named = target.cpu.as_str();
+        if named.is_empty() || named == "generic" { arch.default_cpu().to_owned() } else { named.to_owned() }
+    };
+    let assembly = backend::assemble(&llvm, arch.triple(), &cpu)?;
+    Ok(Compiled { arch, name: "kernel".into(), args, llvm, assembly })
+}
+
+fn name_of(module: &Module, op: OpId) -> &'static str {
+    module.get_string(module.op(op).name)
+}
+
+/// The operations in the body of the launch, nested ones too.
+fn body_ops(module: &Module, launch: OpId) -> Vec<OpId> {
+    dark_lang_dil::parser::ir::walk::ops_under(module, launch)
+}
+
+fn arch_of(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Arch, String> {
+    let module = kernel.module;
+    let mut found: Option<Arch> = None;
+    for op in body_ops(module, kernel.op) {
+        if name_of(module, op) != "asm.block" {
+            continue;
+        }
+        let here = match attr_text(kernel.ctx, module, op, "arch").as_deref() {
+            Some("ptx") => Arch::Nvptx,
+            Some("amdgcn") => Arch::Amdgcn,
+            Some(other) => return Err(format!("`asm.block {other}` in a kernel: only ptx and amdgcn are device assembly")),
+            None => continue,
+        };
+        match found {
+            Some(prev) if prev != here => return Err("a kernel with assembly for two device architectures".into()),
+            _ => found = Some(here),
+        }
+    }
+    let by_target = match target.triple.arch.llvm_name() {
+        n if n.starts_with("nvptx") => Some(Arch::Nvptx),
+        "amdgcn" => Some(Arch::Amdgcn),
+        _ => None,
+    };
+    match (found, by_target) {
+        (Some(a), Some(b)) if a != b => Err("the assembly in the kernel is for another device than the target".into()),
+        (Some(a), _) | (None, Some(a)) => Ok(a),
+        (None, None) => Err("the target is not a native GPU (nvptx64 or amdgcn)".into()),
+    }
+}
+
+fn attr_of<'a>(ctx: &'a Context, module: &Module, op: OpId, key: &str) -> Option<&'a AttrValue> {
+    let key = module.attr_key(key);
+    match ctx.get_attr(module.op(op).attrs)? {
+        AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)),
+        _ => None,
+    }
+}
+
+fn attr_text(ctx: &Context, module: &Module, op: OpId, key: &str) -> Option<String> {
+    match attr_of(ctx, module, op, key)? {
+        AttrValue::Id(id, _) => Some(module.get_ident(*id).to_owned()),
+        AttrValue::Str(id, _) => Some(module.get_string(*id).to_owned()),
+        _ => None,
+    }
+}
+
+fn int_of(ctx: &Context, module: &Module, a: &AttrValue) -> Option<i128> {
+    match a {
+        AttrValue::Int(id, _) => module.integer(*id)?.to_i128(),
+        AttrValue::Typed { value, .. } => int_of(ctx, module, ctx.get_attr(*value)?),
+        _ => None,
+    }
+}
+
+fn real_of(ctx: &Context, module: &Module, a: &AttrValue) -> Option<f64> {
+    match a {
+        AttrValue::Real(id, _) => {
+            let r = module.real(*id)?;
+            Some(if r.is_decimal {
+                r.to_string().parse().ok()?
+            } else {
+                r.mantissa.to_f64() * 2f64.powi(r.exponent.to_i32().unwrap_or(0))
+            })
+        }
+        AttrValue::Int(id, _) => Some(module.integer(*id)?.to_f64()),
+        AttrValue::Typed { value, .. } => real_of(ctx, module, ctx.get_attr(*value)?),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ty {
+    Int(u32),
+    Half,
+    BFloat,
+    Float,
+    Double,
+    Ptr,
+}
+
+impl Ty {
+    fn ll(self) -> String {
+        match self {
+            Ty::Int(b) => format!("i{b}"),
+            Ty::Half => "half".into(),
+            Ty::BFloat => "bfloat".into(),
+            Ty::Float => "float".into(),
+            Ty::Double => "double".into(),
+            Ty::Ptr => "ptr".into(),
+        }
+    }
+
+    fn is_float(self) -> bool {
+        matches!(self, Ty::Half | Ty::BFloat | Ty::Float | Ty::Double)
+    }
+
+    fn suffix(self) -> &'static str {
+        match self {
+            Ty::Half => "f16",
+            Ty::BFloat => "bf16",
+            Ty::Float => "f32",
+            _ => "f64",
+        }
+    }
+}
+
+struct Emitter<'a> {
+    ctx: &'a Context,
+    module: &'a Module,
+    kernel: &'a Kernel<'a>,
+    target: &'a TargetSpec,
+    arch: Arch,
+    /// Values from before the launch: their name as a kernel parameter.
+    outside: HashMap<ValueId, (String, Ty)>,
+    args: Vec<Arg>,
+    params: Vec<String>,
+    globals: String,
+    body: String,
+    shared: usize,
+    /// Edges into blocks: (from block label, the values passed), for the phis.
+    incoming: HashMap<BlockId, Vec<(String, Vec<ValueId>)>>,
+    labels: HashMap<BlockId, String>,
+    /// Declarations of intrinsics used.
+    declared: Vec<String>,
+}
+
+fn emit(kernel: &Kernel<'_>, target: &TargetSpec, arch: Arch) -> Result<(String, Vec<Arg>), String> {
+    let module = kernel.module;
+    let region = *module.op(kernel.op).regions.first().ok_or("a launch with no body")?;
+    let blocks: Vec<BlockId> = module.region(region).blocks.to_vec();
+    if blocks.is_empty() {
+        return Err("a kernel with no body".into());
+    }
+    let mut e = Emitter {
+        ctx: kernel.ctx,
+        module,
+        kernel,
+        target,
+        arch,
+        outside: HashMap::new(),
+        args: Vec::new(),
+        params: Vec::new(),
+        globals: String::new(),
+        body: String::new(),
+        shared: 0,
+        incoming: HashMap::new(),
+        labels: blocks.iter().enumerate().map(|(i, &b)| (b, format!("bb{i}"))).collect(),
+        declared: Vec::new(),
+    };
+    // buffers first, in the order the launch lists them, then scalars as the body meets them
+    for (i, b) in kernel.buffers.iter().enumerate() {
+        let name = format!("%b{i}");
+        e.params.push(format!("ptr {name}"));
+        e.args.push(Arg::Buffer(i));
+        e.outside.insert(b.value, (name, Ty::Ptr));
+    }
+    e.find_edges(&blocks)?;
+    for (i, &b) in blocks.iter().enumerate() {
+        let label = e.labels[&b].clone();
+        let _ = writeln!(e.body, "{label}:");
+        // the arguments of a block are phis over the edges into it
+        let args: Vec<ValueId> = module.block(b).args.to_vec();
+        for (k, a) in args.iter().enumerate() {
+            let ty = e.ty(module.value(*a).ty)?;
+            let mut arms = Vec::new();
+            for (from, passed) in e.incoming.get(&b).cloned().unwrap_or_default() {
+                let v = e.val(passed[k])?;
+                arms.push(format!("[ {v}, %{from} ]"));
+            }
+            if i == 0 || arms.is_empty() {
+                return Err("a kernel whose first block takes arguments".into());
+            }
+            let _ = writeln!(e.body, "  {} = phi {} {}", e.name(*a), ty.ll(), arms.join(", "));
+        }
+        let ops: Vec<OpId> = module.block_ops(b).collect();
+        for op in ops {
+            e.op(op)?;
+        }
+    }
+    let kind = match arch {
+        Arch::Nvptx => "define void",
+        Arch::Amdgcn => "define amdgpu_kernel void",
+    };
+    let mut out = String::new();
+    out.push_str(&e.globals);
+    for d in &e.declared {
+        let _ = writeln!(out, "{d}");
+    }
+    let _ = writeln!(out, "{kind} @kernel({}) {{\n{}}}", e.params.join(", "), e.body);
+    if arch == Arch::Nvptx {
+        out.push_str("!nvvm.annotations = !{!0}\n!0 = !{ptr @kernel, !\"kernel\", i32 1}\n");
+    }
+    Ok((out, e.args))
+}
+
+impl Emitter<'_> {
+    fn name(&self, v: ValueId) -> String {
+        format!("%v{}", v.index())
+    }
+
+    fn ty(&self, ty: TypeId) -> Result<Ty, String> {
+        Ok(match self.ctx.get_type(ty.base()) {
+            Some(Type::Integer(b)) if (1..=64).contains(b) => Ty::Int(*b),
+            Some(Type::Index) => Ty::Int(64),
+            Some(Type::Float(FloatKind::F16)) => Ty::Half,
+            Some(Type::Float(FloatKind::BF16)) => Ty::BFloat,
+            Some(Type::Float(FloatKind::F32)) => Ty::Float,
+            Some(Type::Float(FloatKind::F64)) => Ty::Double,
+            Some(Type::Ptr) => Ty::Ptr,
+            _ => return Err("a type a GPU kernel has no form for (integers up to 64 bits, index, f16, bf16, f32, f64, ptr)".into()),
+        })
+    }
+
+    fn declare(&mut self, line: String) {
+        if !self.declared.contains(&line) {
+            self.declared.push(line);
+        }
+    }
+
+    /// The value `v` as an operand of LLVM IR: made in the body (named), or from before the launch (a parameter).
+    fn val(&mut self, v: ValueId) -> Result<String, String> {
+        if let Some((name, _)) = self.outside.get(&v) {
+            return Ok(name.clone());
+        }
+        if let ValueDef::OpResult { op } = self.module.value(v).def {
+            if self.inside(op) {
+                return Ok(self.name(v));
+            }
+        }
+        if let ValueDef::BlockArg { block, .. } = self.module.value(v).def {
+            if self.labels.contains_key(&block) {
+                return Ok(self.name(v));
+            }
+        }
+        // from outside, and not a buffer: a scalar the launch takes as an argument
+        let ty = self.ty(self.module.value(v).ty)?;
+        if ty == Ty::Ptr {
+            return Err("a pointer the launch does not list in buffers(…)".into());
+        }
+        let n = self.args.iter().filter(|a| matches!(a, Arg::Scalar(_))).count();
+        let name = format!("%s{n}");
+        self.params.push(format!("{} {name}", ty.ll()));
+        self.args.push(Arg::Scalar(v));
+        self.outside.insert(v, (name.clone(), ty));
+        Ok(name)
+    }
+
+    fn inside(&self, mut op: OpId) -> bool {
+        loop {
+            let block = self.module.op(op).parent;
+            if !block.is_valid() {
+                return false;
+            }
+            let owner = self.module.region(self.module.block(block).parent).parent;
+            if !owner.is_valid() {
+                return false;
+            }
+            if owner == self.kernel.op {
+                return true;
+            }
+            op = owner;
+        }
+    }
+
+    fn find_edges(&mut self, blocks: &[BlockId]) -> Result<(), String> {
+        for &b in blocks {
+            let tail = self.module.block_tail(b);
+            if !tail.is_valid() {
+                continue;
+            }
+            let from = self.labels[&b].clone();
+            for s in self.module.op(tail).successors.iter() {
+                let passed: Vec<ValueId> = s.args.iter().map(|u| u.value).collect();
+                self.incoming.entry(s.block).or_default().push((from.clone(), passed));
+            }
+        }
+        Ok(())
+    }
+
+    fn operand(&mut self, op: OpId, i: usize) -> Result<(String, Ty), String> {
+        let v = self.module.op(op).operands.get(i).ok_or("a missing operand")?.value;
+        let ty = self.ty(self.module.value(v).ty)?;
+        Ok((self.val(v)?, ty))
+    }
+
+    fn result_ty(&self, op: OpId) -> Result<Ty, String> {
+        self.ty(self.module.value(self.module.op(op).results.first().ok_or("no result")?.0).ty)
+    }
+
+    fn put(&mut self, op: OpId, rhs: String) {
+        let v = self.module.op(op).results[0].0;
+        let _ = writeln!(self.body, "  {} = {rhs}", self.name(v));
+    }
+
+    fn dim(&self, op: OpId) -> Result<usize, String> {
+        match attr_text(self.ctx, self.module, op, "dim").as_deref() {
+            Some("x") => Ok(0),
+            Some("y") => Ok(1),
+            Some("z") => Ok(2),
+            _ => Err("a gpu op with no dim".into()),
+        }
+    }
+
+    /// A special register or intrinsic that gives an `i32`, widened to the `index` of the program.
+    fn sreg(&mut self, op: OpId, intrinsic: &str) {
+        self.declare(format!("declare i32 @{intrinsic}()"));
+        let v = self.module.op(op).results[0].0;
+        let raw = format!("%r{}", v.index());
+        let _ = writeln!(self.body, "  {raw} = call i32 @{intrinsic}()");
+        self.put(op, format!("zext i32 {raw} to i64"));
+    }
+
+    fn op(&mut self, op: OpId) -> Result<(), String> {
+        let name = name_of(self.module, op);
+        let xyz = ["x", "y", "z"];
+        match name {
+            "gpu.terminator" => self.body.push_str("  ret void\n"),
+            "gpu.barrier" => {
+                let intrinsic = match self.arch {
+                    Arch::Nvptx => "llvm.nvvm.barrier0",
+                    Arch::Amdgcn => "llvm.amdgcn.s.barrier",
+                };
+                self.declare(format!("declare void @{intrinsic}()"));
+                let _ = writeln!(self.body, "  call void @{intrinsic}()");
+            }
+            "gpu.thread_id" => {
+                let d = self.dim(op)?;
+                let i = match self.arch {
+                    Arch::Nvptx => format!("llvm.nvvm.read.ptx.sreg.tid.{}", xyz[d]),
+                    Arch::Amdgcn => format!("llvm.amdgcn.workitem.id.{}", xyz[d]),
+                };
+                self.sreg(op, &i);
+            }
+            "gpu.block_id" => {
+                let d = self.dim(op)?;
+                let i = match self.arch {
+                    Arch::Nvptx => format!("llvm.nvvm.read.ptx.sreg.ctaid.{}", xyz[d]),
+                    Arch::Amdgcn => format!("llvm.amdgcn.workgroup.id.{}", xyz[d]),
+                };
+                self.sreg(op, &i);
+            }
+            "gpu.global_id" => {
+                let d = self.dim(op)?;
+                let (tid, bid) = match self.arch {
+                    Arch::Nvptx => (format!("llvm.nvvm.read.ptx.sreg.tid.{}", xyz[d]), format!("llvm.nvvm.read.ptx.sreg.ctaid.{}", xyz[d])),
+                    Arch::Amdgcn => (format!("llvm.amdgcn.workitem.id.{}", xyz[d]), format!("llvm.amdgcn.workgroup.id.{}", xyz[d])),
+                };
+                self.declare(format!("declare i32 @{tid}()"));
+                self.declare(format!("declare i32 @{bid}()"));
+                let v = self.module.op(op).results[0].0.index();
+                let _ = writeln!(self.body, "  %t{v} = call i32 @{tid}()\n  %c{v} = call i32 @{bid}()");
+                let _ = writeln!(self.body, "  %m{v} = mul i32 %c{v}, {}\n  %s{v} = add i32 %m{v}, %t{v}", self.kernel.block[d]);
+                self.put(op, format!("zext i32 %s{v} to i64"));
+            }
+            "gpu.block_dim" => {
+                let d = self.dim(op)?;
+                self.put(op, format!("add i64 0, {}", self.kernel.block[d]));
+            }
+            "gpu.grid_dim" => {
+                let d = self.dim(op)?;
+                self.put(op, format!("add i64 0, {}", self.kernel.grid[d]));
+            }
+            "gpu.shared" => {
+                let bytes = self.constant_of(self.module.op(op).operands[0].value).ok_or("a gpu.shared whose size is not a constant")?;
+                let n = self.shared;
+                self.shared += 1;
+                let _ = writeln!(self.globals, "@shared{n} = internal addrspace(3) global [{} x i8] undef, align 16", bytes.max(1));
+                self.put(op, format!("addrspacecast ptr addrspace(3) @shared{n} to ptr"));
+            }
+            "target.if" => {
+                let arm = dark_lang_dil::parser::dialects::target::answer_if(self.module, self.ctx, op, self.target)
+                    .map_err(|e| format!("a target.if that cannot be answered: {e:?}"))?;
+                if let Some(&region) = self.module.op(op).regions.get(arm) {
+                    let [block] = self.module.region(region).blocks.as_slice() else {
+                        return Err("a target.if arm of more than one block".into());
+                    };
+                    let ops: Vec<OpId> = self.module.block_ops(*block).collect();
+                    for inner in ops {
+                        self.op(inner)?;
+                    }
+                }
+            }
+            "target.yield" => {}
+            "cf.br" => {
+                let s = &self.module.op(op).successors[0];
+                let _ = writeln!(self.body, "  br label %{}", self.labels[&s.block]);
+            }
+            "cf.cond_br" => {
+                let (c, _) = self.operand(op, 0)?;
+                let (a, b) = {
+                    let s = &self.module.op(op).successors;
+                    (self.labels[&s[0].block].clone(), self.labels[&s[1].block].clone())
+                };
+                let _ = writeln!(self.body, "  br i1 {c}, label %{a}, label %{b}");
+            }
+            "arith.constant" => {
+                let ty = self.result_ty(op)?;
+                let a = attr_of(self.ctx, self.module, op, "value").ok_or("a constant with no value")?;
+                let rhs = if ty.is_float() {
+                    let x = real_of(self.ctx, self.module, a).ok_or("a float constant that is not a number")?;
+                    format!("fadd {} 0.0, 0x{:016X}", ty.ll(), x.to_bits())
+                } else {
+                    let n = int_of(self.ctx, self.module, a).ok_or("an integer constant")?;
+                    format!("add {} 0, {n}", ty.ll())
+                };
+                self.put(op, rhs);
+            }
+            "arith.addi" | "arith.subi" | "arith.muli" | "arith.andi" | "arith.ori" | "arith.xori" | "arith.divsi" | "arith.divui" | "arith.remsi"
+            | "arith.remui" | "arith.shli" | "arith.shrsi" | "arith.shrui" | "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf"
+            | "arith.remf" => {
+                let (a, ty) = self.operand(op, 0)?;
+                let (b, _) = self.operand(op, 1)?;
+                let ins = match name {
+                    "arith.addi" => "add",
+                    "arith.subi" => "sub",
+                    "arith.muli" => "mul",
+                    "arith.andi" => "and",
+                    "arith.ori" => "or",
+                    "arith.xori" => "xor",
+                    "arith.divsi" => "sdiv",
+                    "arith.divui" => "udiv",
+                    "arith.remsi" => "srem",
+                    "arith.remui" => "urem",
+                    "arith.shli" => "shl",
+                    "arith.shrsi" => "ashr",
+                    "arith.shrui" => "lshr",
+                    "arith.addf" => "fadd",
+                    "arith.subf" => "fsub",
+                    "arith.mulf" => "fmul",
+                    "arith.divf" => "fdiv",
+                    _ => "frem",
+                };
+                self.put(op, format!("{ins} {} {a}, {b}", ty.ll()));
+            }
+            "arith.negf" => {
+                let (a, ty) = self.operand(op, 0)?;
+                self.put(op, format!("fneg {} {a}", ty.ll()));
+            }
+            "arith.maximumf" | "arith.minimumf" => {
+                let (a, ty) = self.operand(op, 0)?;
+                let (b, _) = self.operand(op, 1)?;
+                let f = if name == "arith.maximumf" { "maximum" } else { "minimum" };
+                let intr = format!("llvm.{f}.{}", ty.suffix());
+                self.declare(format!("declare {0} @{intr}({0}, {0})", ty.ll()));
+                self.put(op, format!("call {} @{intr}({} {a}, {} {b})", ty.ll(), ty.ll(), ty.ll()));
+            }
+            "arith.cmpi" | "arith.cmpf" => {
+                let (a, ty) = self.operand(op, 0)?;
+                let (b, _) = self.operand(op, 1)?;
+                let p = attr_text(self.ctx, self.module, op, "predicate").ok_or("a comparison with no predicate")?;
+                if p == "true" || p == "false" {
+                    return Err(format!("the predicate `{p}`"));
+                }
+                let ins = if name == "arith.cmpi" { "icmp" } else { "fcmp" };
+                self.put(op, format!("{ins} {p} {} {a}, {b}", ty.ll()));
+            }
+            "arith.select" => {
+                let (c, _) = self.operand(op, 0)?;
+                let (t, ty) = self.operand(op, 1)?;
+                let (f, _) = self.operand(op, 2)?;
+                self.put(op, format!("select i1 {c}, {} {t}, {} {f}", ty.ll(), ty.ll()));
+            }
+            "arith.index_cast" | "arith.extsi" | "arith.extui" | "arith.trunci" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui"
+            | "arith.extf" | "arith.truncf" => {
+                let (a, from) = self.operand(op, 0)?;
+                let to = self.result_ty(op)?;
+                let rhs = match (from, to) {
+                    (Ty::Int(x), Ty::Int(y)) if x == y => format!("add {} {a}, 0", to.ll()),
+                    (Ty::Int(x), Ty::Int(y)) if x < y => format!("{} {} {a} to {}", if name == "arith.extui" { "zext" } else { "sext" }, from.ll(), to.ll()),
+                    (Ty::Int(_), Ty::Int(_)) => format!("trunc {} {a} to {}", from.ll(), to.ll()),
+                    (Ty::Int(_), t) if t.is_float() => format!("{} {} {a} to {}", if name == "arith.uitofp" { "uitofp" } else { "sitofp" }, from.ll(), to.ll()),
+                    (f, Ty::Int(_)) if f.is_float() => format!("{} {} {a} to {}", if name == "arith.fptoui" { "fptoui" } else { "fptosi" }, from.ll(), to.ll()),
+                    (f, t) if f.is_float() && t.is_float() => {
+                        format!("{} {} {a} to {}", if name == "arith.extf" { "fpext" } else { "fptrunc" }, from.ll(), to.ll())
+                    }
+                    _ => return Err(format!("{name} between these types")),
+                };
+                self.put(op, rhs);
+            }
+            "math.sqrt" | "math.sin" | "math.cos" | "math.exp" | "math.exp2" | "math.log" | "math.log2" | "math.log10" | "math.absf" | "math.floor"
+            | "math.ceil" | "math.trunc" | "math.round" | "math.fma" | "math.powf" => {
+                let base = match name {
+                    "math.absf" => "fabs",
+                    "math.powf" => "pow",
+                    other => &other["math.".len()..],
+                };
+                let n = self.module.op(op).operands.len();
+                let mut args = Vec::new();
+                let mut ty = Ty::Float;
+                for i in 0..n {
+                    let (a, t) = self.operand(op, i)?;
+                    if !t.is_float() {
+                        return Err(format!("{name} on a type that is not a float"));
+                    }
+                    ty = t;
+                    args.push(format!("{} {a}", t.ll()));
+                }
+                let intr = format!("llvm.{base}.{}", ty.suffix());
+                let sig = vec![ty.ll(); n].join(", ");
+                self.declare(format!("declare {} @{intr}({sig})", ty.ll()));
+                self.put(op, format!("call {} @{intr}({})", ty.ll(), args.join(", ")));
+            }
+            "ptr.offset" => {
+                let Some(AttrValue::Type(elem, _)) = attr_of(self.ctx, self.module, op, "elem") else {
+                    return Err("ptr.offset has no element type".into());
+                };
+                let elem = self.ty(*elem)?;
+                let (p, _) = self.operand(op, 0)?;
+                let (n, nt) = self.operand(op, 1)?;
+                self.put(op, format!("getelementptr {}, ptr {p}, {} {n}", elem.ll(), nt.ll()));
+            }
+            "ptr.load" => {
+                let (p, _) = self.operand(op, 0)?;
+                let ty = self.result_ty(op)?;
+                self.put(op, format!("load {}, ptr {p}", ty.ll()));
+            }
+            "ptr.store" => {
+                let (v, ty) = self.operand(op, 0)?;
+                let (p, _) = self.operand(op, 1)?;
+                let _ = writeln!(self.body, "  store {} {v}, ptr {p}", ty.ll());
+            }
+            "asm.block" => self.asm(op)?,
+            other => return Err(format!("{other} has no form on a GPU kernel")),
+        }
+        Ok(())
+    }
+
+    fn constant_of(&self, v: ValueId) -> Option<u64> {
+        let ValueDef::OpResult { op } = self.module.value(v).def else {
+            return None;
+        };
+        if name_of(self.module, op) != "arith.constant" {
+            return None;
+        }
+        int_of(self.ctx, self.module, attr_of(self.ctx, self.module, op, "value")?)?.try_into().ok()
+    }
+
+    /// Inline assembly: the text and constraints the host path gives the block, called with the operands.
+    fn asm(&mut self, op: OpId) -> Result<(), String> {
+        let spec = dark_lang_dil::vm::asm::spec_of(self.ctx, self.module, op)?;
+        let n = self.module.op(op).operands.len();
+        let mut args = Vec::new();
+        for i in 0..n {
+            let (a, t) = self.operand(op, i)?;
+            args.push(format!("{} {a}", t.ll()));
+        }
+        let rets: Vec<Ty> = self
+            .module
+            .op(op)
+            .results
+            .iter()
+            .map(|(v, _)| self.ty(self.module.value(*v).ty))
+            .collect::<Result<_, _>>()?;
+        let ret = match rets.as_slice() {
+            [] => "void".to_owned(),
+            [one] => one.ll(),
+            many => format!("{{ {} }}", many.iter().map(|t| t.ll()).collect::<Vec<_>>().join(", ")),
+        };
+        let side = if spec.side_effects { " sideeffect" } else { "" };
+        let call = format!("call {ret} asm{side} \"{}\", \"{}\"({})", escape(&spec.text), escape(&spec.constraints), args.join(", "));
+        match rets.as_slice() {
+            [] => {
+                let _ = writeln!(self.body, "  {call}");
+            }
+            [_] => self.put(op, call),
+            many => {
+                let packed = format!("%asm{}", op.index());
+                let _ = writeln!(self.body, "  {packed} = {call}");
+                for (i, (v, _)) in self.module.op(op).results.iter().enumerate() {
+                    let _ = writeln!(self.body, "  {} = extractvalue {ret} {packed}, {i}", self.name(*v));
+                    let _ = many;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        match b {
+            b'\\' => out.push_str("\\5C"),
+            b'"' => out.push_str("\\22"),
+            b'\n' => out.push_str("\\0A"),
+            0x20..=0x7e => out.push(b as char),
+            _ => {
+                let _ = write!(out, "\\{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+mod backend;
