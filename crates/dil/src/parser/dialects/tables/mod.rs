@@ -28,6 +28,7 @@ use crate::parser::{
 
 pub mod data;
 mod async_dialect;
+mod vector_isa;
 mod device;
 mod spirv;
 mod quant;
@@ -264,7 +265,7 @@ fn tosa_hooks() -> Hooks {
 pub fn all() -> Vec<TableDialect> {
     vec![
         TableDialect::new("amdgpu", data::AMDGPU),
-        TableDialect::new("arm_neon", data::ARM_NEON),
+        TableDialect::new("arm_neon", data::ARM_NEON).with(vector_isa::arm_neon()),
         TableDialect::new("arm_sme", data::ARM_SME),
         TableDialect::new("arm_sve", data::ARM_SVE),
         TableDialect::new("async", data::ASYNC).with(async_dialect::hooks()),
@@ -289,7 +290,7 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("transform", data::TRANSFORM),
         TableDialect::new("vcix", data::VCIX),
         TableDialect::new("wasmssa", data::WASMSSA),
-        TableDialect::new("x86", data::X86),
+        TableDialect::new("x86", data::X86).with(vector_isa::x86()),
         TableDialect::new("xegpu", data::XEGPU),
         TableDialect::new("xevm", data::XEVM),
     ]
@@ -327,3 +328,6 @@ mod spirv_tests;
 
 #[cfg(test)]
 mod device_tests;
+
+#[cfg(test)]
+mod vector_isa_tests;
