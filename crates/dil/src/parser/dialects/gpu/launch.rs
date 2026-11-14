@@ -35,6 +35,15 @@ pub(super) fn parse(p: &mut Parser) {
             item.complete(p, NodeKind::ParamItem);
         });
     }
+    // stream(%s): the stream the launch is on (launches on one stream run in order, and so do all of them: each finishes before it returns)
+    if p.opt_keyword("stream") {
+        let m = p.start();
+        if p.expect(LParen) {
+            p.value_use();
+            p.expect(RParen);
+        }
+        m.complete(p, NodeKind::ParamList);
+    }
     // -> i64: the launch is asynchronous and gives a token for `gpu.wait`
     p.opt_result_types();
     p.region();
@@ -69,6 +78,13 @@ pub(super) fn convert(cx: &mut OpConv) {
             cx.operand(u, if i == 1 { Some(index) } else { None });
         }
     }
+    // the stream comes last
+    if let Some(list) = cx.find(NodeKind::ParamList) {
+        let uses: Vec<_> = cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
+        for u in uses {
+            cx.operand(u, None);
+        }
+    }
     if let Some(region) = cx.find(NodeKind::Region) {
         let r = cx.region(region);
         cx.ensure_terminator(r, "gpu.terminator");
@@ -89,7 +105,7 @@ pub(super) fn dump(
     let DumpItem::Operation(op) = item else {
         return None;
     };
-    if module.get_string(op.name) != "gpu.launch" || op.operands.len() < 6 || op.operands.len() % 2 != 0 || op.regions.len() != 1 {
+    if module.get_string(op.name) != "gpu.launch" || op.operands.len() < 6 || op.regions.len() != 1 {
         return None;
     }
     Some((|| {
@@ -98,9 +114,12 @@ pub(super) fn dump(
         w.write_str(") threads(")?;
         w.write_uses(module, &op.operands[3..6])?;
         w.write_str(")")?;
-        if op.operands.len() > 6 {
+        // an odd count: the last operand is the stream
+        let streamed = op.operands.len() % 2 == 1;
+        let buffers = &op.operands[6..op.operands.len() - usize::from(streamed)];
+        if !buffers.is_empty() {
             w.write_str(" buffers(")?;
-            for (i, pair) in op.operands[6..].chunks(2).enumerate() {
+            for (i, pair) in buffers.chunks(2).enumerate() {
                 if i != 0 {
                     w.write_str(", ")?;
                 }
@@ -109,6 +128,11 @@ pub(super) fn dump(
                 w.write_uses(module, &pair[1..])?;
                 w.write_str("]")?;
             }
+            w.write_str(")")?;
+        }
+        if streamed {
+            w.write_str(" stream(")?;
+            w.write_uses(module, &op.operands[op.operands.len() - 1..])?;
             w.write_str(")")?;
         }
         if !op.results.is_empty() {

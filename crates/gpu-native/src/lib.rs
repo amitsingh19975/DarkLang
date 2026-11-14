@@ -592,8 +592,25 @@ impl Emitter<'_> {
             }
             "arith.constant" => {
                 let ty = self.result_ty(op)?;
-                if let Ty::Vec(..) = ty {
-                    return Err("a vector constant (make one with vector.splat)".into());
+                if let Ty::Vec(sc, _) = ty {
+                    use dark_lang_dil::vm::gpu::{Lane, constant_lanes};
+                    let lanes = constant_lanes(self.ctx, self.module, op).ok_or("a vector constant that is not dense")?;
+                    let lane_ll = sc.ty().ll();
+                    let parts = lanes
+                        .into_iter()
+                        .map(|l| {
+                            Ok(match (sc.ty(), l) {
+                                (Ty::Int(b), Lane::Int(i)) => {
+                                    let up = 128 - b.min(128);
+                                    format!("{lane_ll} {}", (i << up) >> up)
+                                }
+                                (t, Lane::Float(x)) if t.is_float() => format!("{lane_ll} 0x{:016X}", x.to_bits()),
+                                _ => return Err("a vector constant of lanes that do not fit its type".to_owned()),
+                            })
+                        })
+                        .collect::<Result<Vec<_>, String>>()?;
+                    self.put(op, format!("bitcast {} <{}> to {}", ty.ll(), parts.join(", "), ty.ll()));
+                    return Ok(());
                 }
                 let a = attr_of(self.ctx, self.module, op, "value").ok_or("a constant with no value")?;
                 let rhs = if ty.is_float() {
@@ -716,14 +733,14 @@ impl Emitter<'_> {
             "ptr.load" => {
                 let (p, _) = self.operand(op, 0)?;
                 let ty = self.result_ty(op)?;
-                let align = if let Ty::Vec(..) = ty { format!(", align {}", ty.lane_bytes()) } else { String::new() };
+                let align = self.align_of(op, ty);
                 self.put(op, format!("load {}, ptr {p}{align}", ty.ll()));
             }
             "ptr.store" => {
                 let (v, ty) = self.operand(op, 0)?;
                 let (p, _) = self.operand(op, 1)?;
                 self.note_store(op, 1, &p);
-                let align = if let Ty::Vec(..) = ty { format!(", align {}", ty.lane_bytes()) } else { String::new() };
+                let align = self.align_of(op, ty);
                 let _ = writeln!(self.body, "  store {} {v}, ptr {p}{align}", ty.ll());
             }
             "ptr.atomic_rmw" => {
@@ -789,6 +806,38 @@ impl Emitter<'_> {
                 self.put(op, format!("insertelement {} {v}, {} {x}, {} {i}", tv.ll(), tx.ll(), ti.ll()));
             }
             "vector.reduction" => self.reduction(op)?,
+            "vector.shuffle" => {
+                let (a, ta) = self.operand(op, 0)?;
+                let (b, tb) = self.operand(op, 1)?;
+                let mask = dark_lang_dil::vm::gpu::int_list(self.ctx, self.module, op, "mask").ok_or("a shuffle with no mask")?;
+                if ta != tb {
+                    return Err("a shuffle of vectors of different lengths".into());
+                }
+                let lanes: Vec<String> = mask.iter().map(|&m| if m < 0 { "i32 poison".to_owned() } else { format!("i32 {m}") }).collect();
+                self.put(op, format!("shufflevector {0} {a}, {0} {b}, <{1} x i32> <{2}>", ta.ll(), mask.len(), lanes.join(", ")));
+            }
+            "vector.shape_cast" => {
+                let (a, ta) = self.operand(op, 0)?;
+                if ta != self.result_ty(op)? {
+                    return Err("a shape cast that changes the vector".into());
+                }
+                self.put(op, format!("bitcast {0} {a} to {0}", ta.ll()));
+            }
+            "vector.bitcast" => {
+                let (a, ta) = self.operand(op, 0)?;
+                let to = self.result_ty(op)?;
+                self.put(op, format!("bitcast {} {a} to {}", ta.ll(), to.ll()));
+            }
+            "vector.create_mask" => {
+                let (n, tn) = self.operand(op, 0)?;
+                let to = self.result_ty(op)?;
+                let id = op.index();
+                let k = to.lanes();
+                let iota: Vec<String> = (0..k).map(|i| format!("{} {i}", tn.ll())).collect();
+                let vt = format!("<{k} x {}>", tn.ll());
+                let _ = writeln!(self.body, "  %cm{id}a = insertelement {vt} poison, {} {n}, i32 0\n  %cm{id}b = shufflevector {vt} %cm{id}a, {vt} poison, <{k} x i32> zeroinitializer", tn.ll());
+                self.put(op, format!("icmp ult {vt} <{}>, %cm{id}b", iota.join(", ")));
+            }
             "asm.block" => self.asm(op)?,
             other => return Err(format!("{other} has no form on a GPU kernel")),
         }
@@ -875,6 +924,16 @@ impl Emitter<'_> {
             }
         };
         Ok(got)
+    }
+
+    /// The `, align N` of a load or store: what `{align = N}` on the op promises, else a lane's for a vector (a `ptr` is a byte address), else none.
+    fn align_of(&self, op: OpId, ty: Ty) -> String {
+        let promised = attr_of(self.ctx, self.module, op, "align").and_then(|a| int_of(self.ctx, self.module, a)).filter(|n| *n > 0 && (*n as u128).is_power_of_two());
+        match (promised, ty) {
+            (Some(n), _) => format!(", align {n}"),
+            (None, Ty::Vec(..)) => format!(", align {}", ty.lane_bytes()),
+            _ => String::new(),
+        }
     }
 
     /// `vector.reduction`: the lanes taken out and combined in order.
@@ -977,8 +1036,8 @@ impl Emitter<'_> {
     /// in memory. The inputs are rounded to tf32, so the product is not the fused-`f32` one of the loops. **Not run: the layout and the
     /// intrinsic follow PTX's documentation, and LLVM accepts the text, but no tensor core has been tried.**
     fn mma_tensor(&mut self, op: OpId, (m, n, k): (i128, i128, i128), (a, b, c): (&str, &str, &str)) -> Result<(), String> {
-        if self.arch != Arch::Nvptx {
-            return Err("tensor units: only NVIDIA's are used so far".into());
+        if self.arch == Arch::Amdgcn {
+            return self.mma_mfma(op, (m, n, k), (a, b, c));
         }
         let sm = self.target.cpu.as_str().strip_prefix("sm_").and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
         if sm < 80 {
@@ -1029,6 +1088,64 @@ impl Emitter<'_> {
             let _ = writeln!(self.body, "  %{p}o{i} = extractvalue {{ float, float, float, float }} %{p}d, {i}\n  store float %{p}o{i}, ptr %{p}{tag}p");
         }
         let _ = writeln!(self.body, "  call void @llvm.nvvm.barrier0()");
+        Ok(())
+    }
+
+    /// `gpu.mma {units = "tensor"}` on an AMD chip with MFMA (the CDNA ones: gfx908, gfx90a, gfx94x): `v_mfma_f32_16x16x4f32` on 16×16 output tiles and steps of 4 along
+    /// `k`, one wave of 64 lanes (the block is 64 × 1 × 1). Lane `l` holds A[l % 16][l / 16] and B[l / 16][l % 16] for a step, and four rows of the
+    /// accumulator: C[4·(l / 16) + r][l % 16]. The steps are unrolled (at most 64 of them). **Not run: the layout follows AMD's matrix instruction
+    /// documentation, and LLVM accepts the text, but no MFMA has been tried.**
+    fn mma_mfma(&mut self, op: OpId, (m, n, k): (i128, i128, i128), (a, b, c): (&str, &str, &str)) -> Result<(), String> {
+        let chip = self.target.cpu.as_str();
+        if !matches!(chip, "gfx908" | "gfx90a" | "gfx940" | "gfx941" | "gfx942" | "gfx950") {
+            return Err("tensor units on AMD need a CDNA chip with MFMA (gfx908, gfx90a, gfx94x: name it in the target)".into());
+        }
+        if m % 16 != 0 || n % 16 != 0 || k % 4 != 0 || self.kernel.block != [64, 1, 1] || (m / 16) * (n / 16) * (k / 4) > 64 {
+            return Err("tensor units on AMD: a tile of multiples of 16 × 16 × 4 (at most 64 steps), by a block of one wave (64 × 1 × 1 threads)".into());
+        }
+        self.declare("declare void @llvm.amdgcn.s.barrier()".into());
+        self.declare("declare i32 @llvm.amdgcn.workitem.id.x()".into());
+        self.declare("declare <4 x float> @llvm.amdgcn.mfma.f32.16x16x4f32(float, float, <4 x float>, i32 immarg, i32 immarg, i32 immarg)".into());
+        let p = format!("mf{}", op.index());
+        let _ = writeln!(
+            self.body,
+            "  %{p}lane = call i32 @llvm.amdgcn.workitem.id.x()\n  %{p}col = and i32 %{p}lane, 15\n  %{p}g = lshr i32 %{p}lane, 4\n  %{p}g4 = shl i32 %{p}g, 2\n  call void @llvm.amdgcn.s.barrier()"
+        );
+        let mut tile = 0;
+        for ti in 0..(m / 16) {
+            for tj in 0..(n / 16) {
+                let t = format!("{p}t{tile}");
+                tile += 1;
+                // the accumulator: four rows of this lane's column
+                let mut vec = String::from("zeroinitializer");
+                for r in 0..4 {
+                    let _ = writeln!(
+                        self.body,
+                        "  %{t}cr{r} = add i32 %{p}g4, {row}\n  %{t}cm{r} = mul i32 %{t}cr{r}, {n}\n  %{t}ci{r} = add i32 %{t}cm{r}, %{p}col\n  %{t}ca{r} = add i32 %{t}ci{r}, {off}\n  %{t}cp{r} = getelementptr float, ptr {c}, i32 %{t}ca{r}\n  %{t}cv{r} = load float, ptr %{t}cp{r}",
+                        row = r + ti * 16,
+                        off = tj * 16
+                    );
+                    let _ = writeln!(self.body, "  %{t}ins{r} = insertelement <4 x float> {}, float %{t}cv{r}, i32 {r}", if r == 0 { "zeroinitializer".to_owned() } else { format!("%{t}ins{}", r - 1) });
+                    vec = format!("%{t}ins{r}");
+                }
+                let mut acc = vec;
+                for ks in 0..(k / 4) {
+                    let _ = writeln!(
+                        self.body,
+                        "  %{t}ar{ks} = add i32 %{p}col, {arow}\n  %{t}am{ks} = mul i32 %{t}ar{ks}, {k}\n  %{t}ak{ks} = add i32 %{p}g, {kc}\n  %{t}ai{ks} = add i32 %{t}am{ks}, %{t}ak{ks}\n  %{t}ap{ks} = getelementptr float, ptr {a}, i32 %{t}ai{ks}\n  %{t}av{ks} = load float, ptr %{t}ap{ks}\n  %{t}br{ks} = add i32 %{p}g, {kr}\n  %{t}bm{ks} = mul i32 %{t}br{ks}, {n}\n  %{t}bj{ks} = add i32 %{p}col, {bcol}\n  %{t}bi{ks} = add i32 %{t}bm{ks}, %{t}bj{ks}\n  %{t}bp{ks} = getelementptr float, ptr {b}, i32 %{t}bi{ks}\n  %{t}bv{ks} = load float, ptr %{t}bp{ks}\n  %{t}mf{ks} = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x4f32(float %{t}av{ks}, float %{t}bv{ks}, <4 x float> {acc}, i32 0, i32 0, i32 0)",
+                        arow = ti * 16,
+                        kc = ks * 4,
+                        kr = ks * 4,
+                        bcol = tj * 16
+                    );
+                    acc = format!("%{t}mf{ks}");
+                }
+                for r in 0..4 {
+                    let _ = writeln!(self.body, "  %{t}o{r} = extractelement <4 x float> {acc}, i32 {r}\n  store float %{t}o{r}, ptr %{t}cp{r}");
+                }
+            }
+        }
+        let _ = writeln!(self.body, "  call void @llvm.amdgcn.s.barrier()");
         Ok(())
     }
 

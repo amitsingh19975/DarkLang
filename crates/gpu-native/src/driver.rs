@@ -352,3 +352,127 @@ pub fn install(vm: &dark_lang_dil::vm::Vm) {
     vm.add_gpu_device(std::sync::Arc::new(Cuda::default()));
     vm.add_gpu_device(std::sync::Arc::new(Hip::default()));
 }
+
+#[cfg(test)]
+mod tests {
+    //! The marshaling of a launch (device memory made and filled, arguments as pointers to their bytes, only what the kernel writes copied back) against a
+    //! driver made of Rust functions: no GPU is needed to check what the code does around the calls.
+
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+    use dark_lang_dil::vm::Vm;
+
+    static SCALAR: AtomicU32 = AtomicU32::new(0);
+    static MODULES: AtomicU32 = AtomicU32::new(0);
+
+    unsafe extern "C" fn alloc(out: *mut u64, n: usize) -> c_int {
+        let block = vec![0u8; n.max(8)].into_boxed_slice();
+        // SAFETY: an out pointer the API gives
+        unsafe { *out = Box::leak(block).as_mut_ptr() as u64 };
+        0
+    }
+    unsafe extern "C" fn free(_: u64) -> c_int {
+        0
+    }
+    unsafe extern "C" fn h2d(dst: u64, src: *const c_void, n: usize) -> c_int {
+        // SAFETY: the sizes the launch gave
+        unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, n) };
+        0
+    }
+    unsafe extern "C" fn d2h(dst: *mut c_void, src: u64, n: usize) -> c_int {
+        // SAFETY: as above
+        unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, n) };
+        0
+    }
+    unsafe extern "C" fn load(out: *mut *mut c_void, _image: *const c_void) -> c_int {
+        MODULES.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: an out pointer
+        unsafe { *out = 1 as *mut c_void };
+        0
+    }
+    unsafe extern "C" fn function(out: *mut *mut c_void, _m: *mut c_void, _name: *const c_char) -> c_int {
+        // SAFETY: an out pointer
+        unsafe { *out = 2 as *mut c_void };
+        0
+    }
+    /// A "kernel" that writes 0xFFFFFFFF into the first word of both buffers and notes the scalar it was given.
+    unsafe extern "C" fn launch(_f: *mut c_void, _gx: c_uint, _gy: c_uint, _gz: c_uint, bx: c_uint, _by: c_uint, _bz: c_uint, _shared: c_uint, _s: *mut c_void, params: *mut *mut c_void, _extra: *mut *mut c_void) -> c_int {
+        assert_eq!(bx, 4);
+        // SAFETY: the pointers are those of the arguments: two device addresses and an f32
+        unsafe {
+            for i in 0..2 {
+                let device = *(*params.add(i) as *const u64);
+                *(device as *mut u32) = 0xFFFF_FFFF;
+            }
+            SCALAR.store(*(*params.add(2) as *const u32), Ordering::SeqCst);
+        }
+        0
+    }
+    unsafe extern "C" fn sync() -> c_int {
+        0
+    }
+
+    struct Fake;
+
+    impl Device for Fake {
+        fn target(&self) -> Option<TargetSpec> {
+            "nvptx64-nvidia-cuda:sm_80".parse().ok()
+        }
+
+        fn run(&self, kernel: &Kernel<'_>) -> Result<bool, String> {
+            let api = Api {
+                _lib: Lib(std::ptr::null_mut()),
+                alloc,
+                free,
+                h2d,
+                d2h,
+                load,
+                function,
+                launch,
+                sync,
+                bind: Box::new(|| 0),
+                modules: Mutex::new(HashMap::new()),
+            };
+            let compiled = crate::compile(kernel, &self.target().unwrap())?;
+            let mut ptx = compiled.assembly.clone().into_bytes();
+            ptx.push(0);
+            api.run(kernel, &compiled, &ptx)?;
+            // the same kernel again finds its module in the cache
+            api.run(kernel, &compiled, &ptx)
+        }
+    }
+
+    #[test]
+    fn a_launch_copies_buffers_in_passes_arguments_and_copies_back_only_what_is_written() {
+        let source = "
+func.func @run() -> i32 {
+  %bytes = arith.constant 64 : index
+  %x = ptr.alloca %bytes
+  %y = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %four = arith.constant 4 : index
+  %a = arith.constant 2.5 : f32
+  %f1 = arith.constant 1.0 : f32
+  ptr.store %f1, %x : f32
+  gpu.launch blocks(%one, %one, %one) threads(%four, %one, %one) buffers(%x[%bytes], %y[%bytes]) {
+    %v = ptr.load %x : f32
+    %scaled = arith.mulf %a, %v : f32
+    ptr.store %scaled, %y : f32
+  }
+  %px = ptr.load %x : i32
+  %py = ptr.load %y : i32
+  %r = arith.xori %px, %py : i32
+  func.return %r : i32
+}";
+        let vm = Vm::new();
+        vm.add_gpu_device(std::sync::Arc::new(Fake));
+        vm.add_source(source).unwrap();
+        // x (only read) keeps 1.0 = 0x3F800000 although the "device" wrote its copy; y (written) is what the device left, 0xFFFFFFFF
+        assert_eq!(vm.call("run", &[]), Ok(Value::Int(0xFFFF_FFFFu32 as i64 ^ 0x3F80_0000)));
+        // the scalar went by its bytes
+        assert_eq!(SCALAR.load(Ordering::SeqCst), 2.5f32.to_bits());
+        // the PTX was loaded once for the two launches
+        assert_eq!(MODULES.load(Ordering::SeqCst), 1);
+    }
+}

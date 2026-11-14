@@ -444,12 +444,14 @@ const NOT_LOWERED: &[(&str, &str)] = &[
     ("gpu.wait", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
     ("gpu.subgroup_reduce", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
     ("gpu.mma", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.create_stream", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.destroy_stream", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
     ("gpu.barrier", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
     ("gpu.terminator", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
 ];
 
 fn not_lowered_sources() -> Vec<(String, String)> {
-    let kernel = "func.func @f() {\n %one = arith.constant 1 : index\n %gm = gpu.alloc %one\n %gn = gpu.alloc %one\n gpu.memcpy %gm, %gn, %one\n gpu.dealloc %gn\n gpu.dealloc %gm\n gpu.wait\n gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) {\n %t = gpu.thread_id {dim = \"x\"}\n %b = gpu.block_id {dim = \"x\"}\n %d = gpu.block_dim {dim = \"x\"}\n %g = gpu.grid_dim {dim = \"x\"}\n %i = gpu.global_id {dim = \"x\"}\n %s = gpu.shared %one\n %rv = arith.index_cast %t : index to i32\n %ra = gpu.all_reduce %rv {op = \"add\"} : i32\n %sh = gpu.shuffle %rv, %one, %one {mode = \"xor\"} : i32\n %sg = gpu.subgroup_reduce %rv, %one {op = \"add\"} : i32\n gpu.mma %gm, %gm, %gm {m = 1, n = 1, k = 1}\n gpu.barrier\n }\n func.return\n}";
+    let kernel = "func.func @f() {\n %one = arith.constant 1 : index\n %gm = gpu.alloc %one\n %gs = gpu.create_stream : i64\n gpu.destroy_stream %gs : i64\n %gn = gpu.alloc %one\n gpu.memcpy %gm, %gn, %one\n gpu.dealloc %gn\n gpu.dealloc %gm\n gpu.wait\n gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) {\n %t = gpu.thread_id {dim = \"x\"}\n %b = gpu.block_id {dim = \"x\"}\n %d = gpu.block_dim {dim = \"x\"}\n %g = gpu.grid_dim {dim = \"x\"}\n %i = gpu.global_id {dim = \"x\"}\n %s = gpu.shared %one\n %rv = arith.index_cast %t : index to i32\n %ra = gpu.all_reduce %rv {op = \"add\"} : i32\n %sh = gpu.shuffle %rv, %one, %one {mode = \"xor\"} : i32\n %sg = gpu.subgroup_reduce %rv, %one {op = \"add\"} : i32\n gpu.mma %gm, %gm, %gm {m = 1, n = 1, k = 1}\n gpu.barrier\n }\n func.return\n}";
     vec![
         ("gpu.launch".to_owned(), kernel.to_owned()),
         ("gpu.thread_id".to_owned(), kernel.to_owned()),
@@ -467,6 +469,8 @@ fn not_lowered_sources() -> Vec<(String, String)> {
         ("gpu.wait".to_owned(), kernel.to_owned()),
         ("gpu.subgroup_reduce".to_owned(), kernel.to_owned()),
         ("gpu.mma".to_owned(), kernel.to_owned()),
+        ("gpu.create_stream".to_owned(), kernel.to_owned()),
+        ("gpu.destroy_stream".to_owned(), kernel.to_owned()),
         ("gpu.barrier".to_owned(), kernel.to_owned()),
         ("gpu.terminator".to_owned(), kernel.to_owned()),
     ]

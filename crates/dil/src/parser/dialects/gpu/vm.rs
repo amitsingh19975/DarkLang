@@ -117,7 +117,12 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, bytes) };
             return Ok(Some(Flow::Next));
         }
-        "gpu.wait" | "gpu.wait_on" => return Ok(Some(Flow::Next)),
+        "gpu.create_stream" => {
+            static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+            frame.set(op, 0, Value::Int(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))?;
+            return Ok(Some(Flow::Next));
+        }
+        "gpu.destroy_stream" | "gpu.wait" | "gpu.wait_on" => return Ok(Some(Flow::Next)),
         "gpu.terminator" => return Ok(Some(Flow::Return(None))),
         "gpu.thread_id" | "gpu.block_id" | "gpu.block_dim" | "gpu.grid_dim" | "gpu.global_id" => {}
         _ => return Ok(None),

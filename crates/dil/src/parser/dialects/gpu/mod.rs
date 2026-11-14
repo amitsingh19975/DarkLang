@@ -1,7 +1,7 @@
 //! The `gpu` dialect: a grid of blocks of threads, the model of a GPU kernel.
 //!
 //! ```text
-//! gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) buffers(%a[%bytes_a], %b[%bytes_b]) {      the body runs once for each thread of each block
+//! gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) buffers(%a[%bytes_a], %b[%bytes_b]) stream(%s) {      the body runs once for each thread of each block
 //!   %t = gpu.thread_id {dim = "x"}                               a thread's place in its block:  x, y or z
 //!   %b = gpu.block_id {dim = "y"}                                a block's place in the grid
 //!   %n = gpu.block_dim {dim = "x"}                               the sizes of a block and of the grid
@@ -174,6 +174,29 @@ static MEMCPY: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
+/// `%s = gpu.create_stream : i64`: a stream to put launches on (`gpu.launch … stream(%s)`). A launch finishes before it returns, so streams only name an order that is
+/// already kept; a front end that wants overlap writes them, and a device that gives it will use them.
+static CREATE_STREAM: OpSpec = OpSpec {
+    name: "gpu.create_stream",
+    operands: &[],
+    results: &[ResultSpec { name: "out", ty: TypeRule::Free, constraint: Constraint::Any }],
+    format: "attr-dict : type($out)",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `gpu.destroy_stream %s : i64`
+static DESTROY_STREAM: OpSpec = OpSpec {
+    name: "gpu.destroy_stream",
+    operands: &[OperandSpec { name: "stream", arity: Arity::One, constraint: Constraint::Any, ty: TypeRule::Free }],
+    results: &[],
+    format: "$stream attr-dict : type($stream)",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
 /// `gpu.wait`: returns when every launch before it has finished. A launch finishes before it returns (an asynchronous one, `%t = gpu.launch … -> i64 { … }`,
 /// is allowed to and does), so there is nothing to wait for: it is where a program says so, and what a front end that wants the overlap writes.
 static WAIT: OpSpec = OpSpec {
@@ -218,7 +241,7 @@ static TERMINATOR: OpSpec = OpSpec {
 };
 
 fn find(name: &str) -> Option<&'static OpSpec> {
-    [&THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &SHARED, &ALL_REDUCE, &SUBGROUP_REDUCE, &MMA, &SHUFFLE, &ALLOC, &DEALLOC, &MEMCPY, &WAIT, &WAIT_ON, &BARRIER, &TERMINATOR]
+    [&THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &SHARED, &ALL_REDUCE, &SUBGROUP_REDUCE, &MMA, &SHUFFLE, &ALLOC, &DEALLOC, &MEMCPY, &CREATE_STREAM, &DESTROY_STREAM, &WAIT, &WAIT_ON, &BARRIER, &TERMINATOR]
         .into_iter()
         .find(|s| s.name == name)
 }
@@ -298,6 +321,8 @@ impl IrDialect for GpuDialect {
             "gpu.alloc",
             "gpu.dealloc",
             "gpu.memcpy",
+            "gpu.create_stream",
+            "gpu.destroy_stream",
             "gpu.wait",
             "gpu.wait_on",
             "gpu.barrier",

@@ -323,3 +323,43 @@ fn a_wide_vector_carried_around_a_loop_runs_through_metal() {
     ptr.store %sum, %out : f32";
     assert_eq!(run(&solo(64, body, 0)), Ok(Value::Int(24.0f32.to_bits() as i64)));
 }
+
+/// Constants, shuffle, shape cast, bitcast and mask: [1,10,4,40] kept for the first two lanes: 1 + 10 = 11.0.
+#[test]
+fn vector_constants_shuffles_and_masks_run_through_metal() {
+    if !available() {
+        return;
+    }
+    let body = "
+    %k = arith.constant dense<[1.0, 2.0, 3.0, 4.0]> : vector<4xf32>
+    %k2 = arith.constant dense<[10.0, 20.0, 30.0, 40.0]> : vector<4xf32>
+    %sh = vector.shuffle %k, %k2 [0, 4, 3, 7] : vector<4xf32>, vector<4xf32>
+    %sc = vector.shape_cast %sh : vector<4xf32> to vector<4xf32>
+    %bits = vector.bitcast %sc : vector<4xf32> to vector<4xi32>
+    %back = vector.bitcast %bits : vector<4xi32> to vector<4xf32>
+    %two = arith.constant 2 : index
+    %mask = vector.create_mask %two : vector<4xi1>
+    %z = arith.constant 0.0 : f32
+    %zero = vector.splat %z : vector<4xf32>
+    %sel = arith.select %mask, %back, %zero : vector<4xf32>
+    %sum = vector.reduction add, %sel : vector<4xf32> into f32
+    ptr.store %sum, %out : f32";
+    assert_eq!(run(&solo(64, body, 0)), Ok(Value::Int(11.0f32.to_bits() as i64)));
+}
+
+/// `{align = 16}` says a vector is aligned: Metal then loads it as a `float4`, not a packed one.
+#[test]
+fn an_aligned_vector_is_loaded_whole_through_metal() {
+    if !available() {
+        return;
+    }
+    let body = "
+    %k = arith.constant dense<[1.0, 2.0, 3.0, 4.0]> : vector<4xf32>
+    ptr.store %k, %out {align = 16} : vector<4xf32>
+    %v = ptr.load %out {align = 16} : vector<4xf32>
+    %s = vector.reduction add, %v : vector<4xf32> into f32
+    %four = arith.constant 4 : index
+    %dest = ptr.offset %out, %four : f32
+    ptr.store %s, %dest : f32";
+    assert_eq!(run(&solo(64, body, 4)), Ok(Value::Int(10.0f32.to_bits() as i64)));
+}

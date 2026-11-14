@@ -631,3 +631,45 @@ fn integer_vectors_run_on_the_gpu() {
     ptr.store %sum, %out : i32";
     assert_eq!(run(&vector_kernel(body, target, 0), "run"), Ok(Value::Int(20)));
 }
+
+/// Conversions of small integers and bf16: thread g's byte g·3 (an i8) becomes an f32 (signed), is doubled, goes back to an i8 and is stored as a byte.
+/// For g = 100 the byte is 300 & 0xFF = 44 (an i8 of 44 is itself): 44·2 = 88; the cell of byte 0 gives 0.
+#[test]
+fn small_integers_convert_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let body = "
+    %gi = arith.index_cast %g : index to i32
+    %three = arith.constant 3 : i32
+    %m = arith.muli %gi, %three : i32
+    %b = arith.trunci %m : i32 to i8
+    %f = arith.sitofp %b : i8 to f32
+    %two = arith.constant 2.0 : f32
+    %d = arith.mulf %f, %two : f32
+    %back = arith.fptosi %d : f32 to i8
+    %idx = arith.index_cast %back : i8 to index
+    %at = ptr.offset %cells, %g : i8
+    %wide = arith.index_cast %idx : index to i8
+    ptr.store %wide, %at : i8";
+    // thread 0..3 give bytes 0, 6, 12, 18: the first word is 0x120C0600
+    assert_eq!(run(&small_kernel(body, target, 64), "run"), Ok(Value::Int(0x120C_0600)));
+}
+
+#[test]
+fn vector_constants_shuffles_and_masks_run_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let body = "
+    %k = arith.constant dense<[1.0, 2.0, 3.0, 4.0]> : vector<4xf32>
+    %k2 = arith.constant dense<[10.0, 20.0, 30.0, 40.0]> : vector<4xf32>
+    %sh = vector.shuffle %k, %k2 [0, 4, 3, 7] : vector<4xf32>, vector<4xf32>
+    %sc = vector.shape_cast %sh : vector<4xf32> to vector<4xf32>
+    %bits = vector.bitcast %sc : vector<4xf32> to vector<4xi32>
+    %back = vector.bitcast %bits : vector<4xi32> to vector<4xf32>
+    %two = arith.constant 2 : index
+    %mask = vector.create_mask %two : vector<4xi1>
+    %z = arith.constant 0.0 : f32
+    %zero = vector.splat %z : vector<4xf32>
+    %sel = arith.select %mask, %back, %zero : vector<4xf32>
+    %sum = vector.reduction add, %sel : vector<4xf32> into f32
+    ptr.store %sum, %out : f32";
+    assert_eq!(run(&vector_kernel(body, target, 0), "run"), Ok(Value::Int(11.0f32.to_bits() as i64)));
+}

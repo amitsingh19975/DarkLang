@@ -341,11 +341,12 @@ func.func @run() {{
     // without the request it is loops of fused adds, on any chip
     let loops = compile("nvptx64-nvidia-cuda:sm_80", &kernel("")).unwrap();
     assert!(!loops.assembly.contains("mma.sync"), "{}", loops.assembly);
-    // asked for on a chip without them, or for AMD: not a kernel this device takes
+    // asked for on a chip without them, or in a shape AMD's matrix cores do not take: not a kernel this device takes
     let old = compile("nvptx64-nvidia-cuda:sm_70", &kernel(", units = \"tensor\"")).unwrap_err();
     assert!(old.contains("sm_80"), "{old}");
     let amd = compile("amdgcn-amd-amdhsa:gfx942", &kernel(", units = \"tensor\"")).unwrap_err();
-    assert!(amd.contains("only NVIDIA"), "{amd}");
+    // (AMD has its own tensor path now, with its own shape: a 16×8×8 tile by one warp is not one)
+    assert!(amd.contains("on AMD"), "{amd}");
 }
 
 const VECTOR_KERNEL: &str = "
@@ -405,4 +406,108 @@ func.func @run() {
 }";
     let c = compile("nvptx64-nvidia-cuda:sm_80", source).unwrap();
     assert!(c.llvm.contains("<16 x float>") && !c.llvm.contains("<32 x float>"), "{}", c.llvm);
+}
+
+#[test]
+fn vector_constants_shuffles_and_masks_compile_and_aligned_vectors_load_whole() {
+    let source = "
+func.func @run() {
+  %bytes = arith.constant 64 : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%out[%bytes]) {
+    %k = arith.constant dense<[1.0, 2.0, 3.0, 4.0]> : vector<4xf32>
+    %k2 = arith.constant dense<[10.0, 20.0, 30.0, 40.0]> : vector<4xf32>
+    %sh = vector.shuffle %k, %k2 [0, 4, 3, 7] : vector<4xf32>, vector<4xf32>
+    %sc = vector.shape_cast %sh : vector<4xf32> to vector<4xf32>
+    %bits = vector.bitcast %sc : vector<4xf32> to vector<4xi32>
+    %back = vector.bitcast %bits : vector<4xi32> to vector<4xf32>
+    %two = arith.constant 2 : index
+    %mask = vector.create_mask %two : vector<4xi1>
+    %z = arith.constant 0.0 : f32
+    %zero = vector.splat %z : vector<4xf32>
+    %sel = arith.select %mask, %back, %zero : vector<4xf32>
+    %sum = vector.reduction add, %sel : vector<4xf32> into f32
+    ptr.store %sum, %out : f32
+    %v = ptr.load %out {align = 16} : vector<4xf32>
+    ptr.store %v, %out {align = 16} : vector<4xf32>
+  }
+  func.return
+}";
+    let ptx = compile("nvptx64-nvidia-cuda:sm_80", source).unwrap();
+    assert!(ptx.llvm.contains("shufflevector") && ptx.llvm.contains("icmp ult <4 x i64>"), "{}", ptx.llvm);
+    assert!(compile("amdgcn-amd-amdhsa:gfx942", source).is_ok());
+}
+
+#[test]
+fn an_aligned_vector_is_loaded_and_stored_whole() {
+    let source = "
+func.func @run() {
+  %bytes = arith.constant 256 : index
+  %x = ptr.alloca %bytes
+  %y = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%x[%bytes], %y[%bytes]) {
+    %v = ptr.load %x {align = 16} : vector<4xf32>
+    %w = arith.addf %v, %v : vector<4xf32>
+    ptr.store %w, %y {align = 16} : vector<4xf32>
+  }
+  func.return
+}";
+    let ptx = compile("nvptx64-nvidia-cuda:sm_80", source).unwrap();
+    assert!(ptx.assembly.contains("ld.global.v4") && ptx.assembly.contains("st.global.v4"), "{}", ptx.assembly);
+    let gcn = compile("amdgcn-amd-amdhsa:gfx942", source).unwrap();
+    assert!(gcn.assembly.contains("dwordx4"), "{}", gcn.assembly);
+}
+
+#[test]
+fn matrix_cores_of_amd_are_used_when_asked_for_on_a_chip_that_has_them() {
+    let kernel = |units: &str, threads: u32| {
+        format!(
+            "
+func.func @run() {{
+  %bytes = arith.constant 4096 : index
+  %one = arith.constant 1 : index
+  %wave = arith.constant {threads} : index
+  gpu.launch blocks(%one, %one, %one) threads(%wave, %one, %one) {{
+    %a = gpu.shared %bytes
+    %b = gpu.shared %bytes
+    %c = gpu.shared %bytes
+    gpu.mma %a, %b, %c {{m = 32, n = 16, k = 8{units}}}
+  }}
+  func.return
+}}"
+        )
+    };
+    let gcn = compile("amdgcn-amd-amdhsa:gfx942", &kernel(", units = \"tensor\"", 64)).unwrap();
+    // 2 tiles of 16×16, 2 steps of 4 along k each
+    assert_eq!(gcn.assembly.matches("v_mfma_f32_16x16x4_f32").count(), 4, "{}", gcn.assembly);
+    let old = compile("amdgcn-amd-amdhsa:gfx1100", &kernel(", units = \"tensor\"", 64)).unwrap_err();
+    assert!(old.contains("CDNA"), "{old}");
+    let narrow = compile("amdgcn-amd-amdhsa:gfx942", &kernel(", units = \"tensor\"", 32)).unwrap_err();
+    assert!(narrow.contains("one wave"), "{narrow}");
+    // without the request it is loops of fused adds
+    let loops = compile("amdgcn-amd-amdhsa:gfx942", &kernel("", 64)).unwrap();
+    assert!(!loops.assembly.contains("mfma"), "{}", loops.assembly);
+}
+
+/// What HIP loads is a code object: the backend's object file is an ELF for the chip, and `ld.lld` (when there is one) links it into a shared object.
+#[test]
+fn the_amd_object_is_an_elf_and_links_when_lld_is_there() {
+    let c = compile("amdgcn-amd-amdhsa:gfx942", SAXPY).unwrap();
+    let object = dark_lang_gpu_native::object(&c, &c.cpu).unwrap();
+    assert_eq!(&object[..4], b"\x7fELF");
+    let lld = ["/opt/homebrew/opt/llvm/bin/ld.lld", "/usr/bin/ld.lld", "/usr/local/bin/ld.lld"].into_iter().find(|p| std::path::Path::new(p).exists());
+    let Some(lld) = lld else {
+        eprintln!("no ld.lld here: the link is skipped");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("dark-lld-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("k.o"), &object).unwrap();
+    let status = std::process::Command::new(lld).args(["-shared", "-o"]).arg(dir.join("k.hsaco")).arg(dir.join("k.o")).status().unwrap();
+    assert!(status.success());
+    let linked = std::fs::read(dir.join("k.hsaco")).unwrap();
+    assert_eq!(&linked[..4], b"\x7fELF");
+    let _ = std::fs::remove_dir_all(&dir);
 }

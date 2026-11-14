@@ -798,6 +798,62 @@ impl Emitter<'_> {
                 }
             }
             "target.yield" => {}
+            "arith.constant" if matches!(self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty), Ok(Ty::Vec(..))) => {
+                use dark_lang_dil::vm::gpu::{Lane, constant_lanes};
+                let ty = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                let Ty::Vec(sc, n) = ty else { unreachable!() };
+                let lanes = constant_lanes(self.ctx, self.module, op).ok_or("a vector constant that is not dense")?;
+                if lanes.len() != n as usize {
+                    return Err("a vector constant of the wrong number of lanes".into());
+                }
+                let parts = lanes
+                    .into_iter()
+                    .map(|l| {
+                        Ok(match (sc, l) {
+                            (Sc::Bool, Lane::Int(i)) => format!("{}", i != 0),
+                            (Sc::I32, Lane::Int(i)) => format!("i32({})", i as i32),
+                            (Sc::U32, Lane::Int(i)) => format!("{}u", i as u32),
+                            (Sc::F32, Lane::Float(x)) => format!("f32({:e})", x as f32),
+                            _ => return Err("a vector constant of lanes that do not fit its type".to_owned()),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                self.result(op, format!("{}({})", ty.wgsl(), parts.join(", ")), ty);
+            }
+            "vector.shuffle" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let (b, tb) = self.scalar(op, 1)?;
+                let to = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                let mask = dark_lang_dil::vm::gpu::int_list(self.ctx, self.module, op, "mask").ok_or("a shuffle with no mask")?;
+                if ta.lane() != tb.lane() {
+                    return Err("a shuffle of vectors of different elements".into());
+                }
+                let na = i64::from(ta.lanes());
+                let pick: Vec<String> = mask
+                    .iter()
+                    .map(|&m| if m < 0 { format!("{}(0)", ta.lane().wgsl()) } else if m < na { format!("{a}[{m}]") } else { format!("{b}[{}]", m - na) })
+                    .collect();
+                self.result(op, format!("{}({})", to.wgsl(), pick.join(", ")), to);
+            }
+            "vector.shape_cast" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let to = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                if ta != to {
+                    return Err("a shape cast that changes the vector".into());
+                }
+                self.result(op, a, to);
+            }
+            "vector.bitcast" => {
+                let (a, _) = self.scalar(op, 0)?;
+                let to = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                self.result(op, format!("bitcast<{}>({a})", to.wgsl()), to);
+            }
+            "vector.create_mask" => {
+                let (n, _) = self.scalar(op, 0)?;
+                let to = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                let lanes: Vec<String> = (0..to.lanes()).map(|i| format!("({i}u < {n})")).collect();
+                self.result(op, format!("{}({})", to.wgsl(), lanes.join(", ")), to);
+            }
             "arith.constant" => {
                 let ty = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
                 let expr = match (self.attr(op, "value"), ty) {
@@ -985,6 +1041,41 @@ impl Emitter<'_> {
                     }
                     ("arith.truncf", Ty::F32, Ty::Brain) => {
                         self.result(op, format!("brain_round({a})"), out);
+                        return Ok(());
+                    }
+                    ("arith.index_cast", Ty::Small(n), Ty::I32 | Ty::U32) => {
+                        let up = 32 - n;
+                        let signed = format!("(bitcast<i32>({a} << {up}u) >> {up}u)");
+                        let expr = if out == Ty::I32 { signed } else { format!("bitcast<u32>({signed})") };
+                        self.result(op, expr, out);
+                        return Ok(());
+                    }
+                    ("arith.index_cast", Ty::I32 | Ty::U32, Ty::Small(n)) => {
+                        let word = if ta == Ty::I32 { format!("bitcast<u32>({a})") } else { a };
+                        self.result(op, format!("({word} & {}u)", (1u32 << n) - 1), out);
+                        return Ok(());
+                    }
+                    ("arith.sitofp", Ty::Small(n), Ty::F32 | Ty::Brain) => {
+                        let up = 32 - n;
+                        let expr = format!("f32(bitcast<i32>({a} << {up}u) >> {up}u)");
+                        self.result(op, if out == Ty::Brain { format!("brain_round({expr})") } else { expr }, out);
+                        return Ok(());
+                    }
+                    ("arith.uitofp", Ty::Small(_), Ty::F32 | Ty::Brain) | ("arith.sitofp" | "arith.uitofp", Ty::I32 | Ty::U32, Ty::Brain) => {
+                        let expr = format!("f32({a})");
+                        self.result(op, if out == Ty::Brain { format!("brain_round({expr})") } else { expr }, out);
+                        return Ok(());
+                    }
+                    ("arith.fptosi", Ty::F32 | Ty::Brain, Ty::Small(n)) => {
+                        self.result(op, format!("(bitcast<u32>(i32({a})) & {}u)", (1u32 << n) - 1), out);
+                        return Ok(());
+                    }
+                    ("arith.fptoui", Ty::F32 | Ty::Brain, Ty::Small(n)) => {
+                        self.result(op, format!("(u32({a}) & {}u)", (1u32 << n) - 1), out);
+                        return Ok(());
+                    }
+                    ("arith.fptosi" | "arith.fptoui", Ty::Brain, Ty::I32 | Ty::U32) => {
+                        self.result(op, format!("{}({a})", out.wgsl()), out);
                         return Ok(());
                     }
                     (_, Ty::Small(_) | Ty::Brain, _) | (_, _, Ty::Small(_) | Ty::Brain) => {

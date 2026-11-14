@@ -517,6 +517,13 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether `{align = N}` on the load or store promises the vector's own alignment (its size rounded up to a power of two).
+    fn vector_aligned(&self, op: OpId, ty: Ty) -> bool {
+        let Ty::Vec(..) = ty else { return false };
+        let need = (u64::from(ty.bits() / 8) * u64::from(ty.lanes())).next_power_of_two();
+        attr_of(self.ctx, self.module, op, "align").and_then(|a| int_of(self.ctx, self.module, a)).is_some_and(|n| n as u64 >= need)
+    }
+
     fn elem_bytes(&self, op: OpId) -> Result<u64, String> {
         let Some(AttrValue::Type(elem, _)) = attr_of(self.ctx, self.module, op, "elem") else {
             return Err("ptr.offset has no element type".into());
@@ -590,6 +597,25 @@ impl Emitter<'_> {
             "target.yield" => {}
             "arith.constant" => {
                 let ty = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                if let Ty::Vec(sc, n) = ty {
+                    use dark_lang_dil::vm::gpu::{Lane, constant_lanes};
+                    let lanes = constant_lanes(self.ctx, self.module, op).ok_or("a vector constant that is not dense")?;
+                    if lanes.len() != n as usize {
+                        return Err("a vector constant of the wrong number of lanes".into());
+                    }
+                    let lit = |l: Lane| -> Result<String, String> {
+                        Ok(match (sc, l) {
+                            (Sc::Bool, Lane::Int(i)) => format!("{}", i != 0),
+                            (Sc::Int(b), Lane::Int(i)) => format!("({}){}ul", sc.ty().msl(), (i as u64) & if b < 64 { (1u64 << b) - 1 } else { u64::MAX }),
+                            (Sc::Float, Lane::Float(x)) => format!("as_type<float>({}u)", (x as f32).to_bits()),
+                            (Sc::Half, Lane::Float(x)) => format!("as_type<half>((ushort){})", half::f16::from_f64(x).to_bits()),
+                            _ => return Err("a vector constant of lanes that do not fit its type".into()),
+                        })
+                    };
+                    let parts = lanes.into_iter().map(lit).collect::<Result<Vec<_>, _>>()?;
+                    self.result(op, format!("{}({})", ty.msl(), parts.join(", ")), ty);
+                    return Ok(());
+                }
                 let a = attr_of(self.ctx, self.module, op, "value").ok_or("a constant with no value")?;
                 let expr = match ty {
                     Ty::Bool => format!("{}", int_of(self.ctx, self.module, a).ok_or("a bool constant")? != 0),
@@ -758,8 +784,9 @@ impl Emitter<'_> {
                 let (p, space, _) = self.ptr(op, 0)?;
                 let ty = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
                 let t = if ty == Ty::Bool { "uchar".to_owned() } else { ty.msl() };
+                let aligned = self.vector_aligned(op, ty);
                 let expr = if let Ty::Vec(..) = ty {
-                    format!("{}(*(({} packed_{t}*){p}))", ty.msl(), space.word())
+                    if aligned { format!("*(({} {t}*){p})", space.word()) } else { format!("{}(*(({} packed_{t}*){p}))", ty.msl(), space.word()) }
                 } else {
                     let load = format!("*(({} {t}*){p})", space.word());
                     if ty == Ty::Bool { format!("({load} != 0)") } else { load }
@@ -771,9 +798,14 @@ impl Emitter<'_> {
                 let (p, space, slot) = self.ptr(op, 1)?;
                 self.mark_written(slot);
                 let t = if ty == Ty::Bool { "uchar".to_owned() } else { ty.msl() };
+                let aligned = self.vector_aligned(op, ty);
                 if let Ty::Vec(..) = ty {
-                    // (packed vectors have no alignment beyond their lanes', so they may be anywhere in a buffer)
-                    self.line(format!("*(({} packed_{t}*){p}) = packed_{t}({v});", space.word()));
+                    // (packed vectors have no alignment beyond their lanes', so they may be anywhere in a buffer; `{align = N}` with N the size of the vector says it is aligned)
+                    if aligned {
+                        self.line(format!("*(({} {t}*){p}) = {v};", space.word()));
+                    } else {
+                        self.line(format!("*(({} packed_{t}*){p}) = packed_{t}({v});", space.word()));
+                    }
                 } else {
                     let value = if ty == Ty::Bool { format!("(uchar)({v})") } else { v };
                     self.line(format!("*(({} {t}*){p}) = {value};", space.word()));
@@ -915,6 +947,40 @@ impl Emitter<'_> {
                     };
                 }
                 self.result(op, acc, lane);
+            }
+            "vector.shuffle" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let (b, tb) = self.scalar(op, 1)?;
+                let to = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                let mask = dark_lang_dil::vm::gpu::int_list(self.ctx, self.module, op, "mask").ok_or("a shuffle with no mask")?;
+                if ta.lane() != tb.lane() {
+                    return Err("a shuffle of vectors of different elements".into());
+                }
+                let na = i64::from(ta.lanes());
+                let pick: Vec<String> = mask
+                    .iter()
+                    .map(|&m| if m < 0 { format!("{}(0)", ta.lane().msl()) } else if m < na { format!("{a}[{m}]") } else { format!("{b}[{}]", m - na) })
+                    .collect();
+                self.result(op, format!("{}({})", to.msl(), pick.join(", ")), to);
+            }
+            "vector.shape_cast" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let to = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                if ta != to {
+                    return Err("a shape cast that changes the vector".into());
+                }
+                self.result(op, a, to);
+            }
+            "vector.bitcast" => {
+                let (a, _) = self.scalar(op, 0)?;
+                let to = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                self.result(op, format!("as_type<{}>({a})", to.msl()), to);
+            }
+            "vector.create_mask" => {
+                let (n, _) = self.scalar(op, 0)?;
+                let to = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                let lanes: Vec<String> = (0..to.lanes()).map(|i| format!("((ulong){i}ul < (ulong){n})")).collect();
+                self.result(op, format!("{}({})", to.msl(), lanes.join(", ")), to);
             }
             "gpu.mma" => self.mma(op)?,
             "gpu.alloc" | "gpu.dealloc" | "gpu.memcpy" | "gpu.wait" | "gpu.wait_on" | "gpu.launch" => return Err(format!("{name} is not for inside a kernel")),

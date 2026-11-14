@@ -179,6 +179,97 @@ pub struct Kernel<'a> {
     pub value: &'a dyn Fn(ValueId) -> Result<Value, String>,
 }
 
+/// One lane of a vector constant.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lane {
+    /// The bits of an integer (not sign-extended: the width of the lane says how many matter).
+    Int(i128),
+    Float(f64),
+}
+
+fn half_to_f64(bits: u16, brain: bool) -> f64 {
+    if brain {
+        return f64::from(f32::from_bits(u32::from(bits) << 16));
+    }
+    let (sign, exp, frac) = (f64::from(if bits >> 15 == 1 { -1.0 } else { 1.0 }), i32::from((bits >> 10) & 0x1f), f64::from(bits & 0x3ff));
+    match exp {
+        0 => sign * frac * 2f64.powi(-24),
+        0x1f => if frac == 0.0 { sign * f64::INFINITY } else { f64::NAN },
+        _ => sign * (1.0 + frac / 1024.0) * 2f64.powi(exp - 15),
+    }
+}
+
+/// The lanes of `arith.constant dense<…> : vector<…>` (`op`), or `None` when it is not a constant of a vector.
+pub fn constant_lanes(ctx: &Context, module: &Module, op: OpId) -> Option<Vec<Lane>> {
+    use crate::parser::ir::attr::{AttrValue, DenseData, ElemKind};
+    use crate::parser::ir::types::{Type, VecDim};
+    let key = module.attr_key("value");
+    let attr = match ctx.get_attr(module.op(op).attrs)? {
+        AttrValue::Dict(items, _) => ctx.get_attr(items.iter().find(|(k, _)| *k == key)?.1)?,
+        _ => return None,
+    };
+    let AttrValue::Dense { ty, data, .. } = attr else { return None };
+    let Some(Type::Vector { elem, dims }) = ctx.get_type(ty.base()) else { return None };
+    let n: u32 = dims.iter().map(|d| if let VecDim::Fixed(n) = d { *n } else { 0 }).product();
+    let float = matches!(ctx.get_type(elem.base()), Some(Type::Float(_)));
+    let scalar = |a: &AttrValue| -> Option<Lane> {
+        fn walk(ctx: &Context, module: &Module, a: &AttrValue) -> Option<Lane> {
+            match a {
+                AttrValue::Int(id, _) => module.integer(*id)?.to_i128().map(Lane::Int),
+                AttrValue::Real(id, _) => {
+                    let r = module.real(*id)?;
+                    Some(Lane::Float(if r.is_decimal { r.to_string().parse().ok()? } else { r.mantissa.to_f64() * 2f64.powi(r.exponent.to_i32().unwrap_or(0)) }))
+                }
+                AttrValue::Bool(b, _) => Some(Lane::Int(i128::from(*b))),
+                AttrValue::Typed { value, .. } => walk(ctx, module, ctx.get_attr(*value)?),
+                _ => None,
+            }
+        }
+        let lane = walk(ctx, module, a)?;
+        Some(match (lane, float) {
+            (Lane::Int(i), true) => Lane::Float(i as f64),
+            (other, _) => other,
+        })
+    };
+    match data {
+        DenseData::Splat(inner) => Some(vec![scalar(inner)?; n as usize]),
+        DenseData::Packed { kind, bits, count, blob } => {
+            let bytes = ctx.get_blob(*blob)?;
+            let width = (*bits as usize).div_ceil(8);
+            (0..*count as usize)
+                .map(|i| {
+                    let mut raw = 0u128;
+                    for (k, b) in bytes.get(i * width..(i + 1) * width)?.iter().enumerate() {
+                        raw |= u128::from(*b) << (8 * k);
+                    }
+                    Some(match (kind, bits) {
+                        (ElemKind::Int, _) => Lane::Int(raw as i128),
+                        (ElemKind::Float, 16) => Lane::Float(half_to_f64(raw as u16, matches!(ctx.get_type(elem.base()), Some(Type::Float(crate::parser::ir::types::FloatKind::BF16))))),
+                        (ElemKind::Float, 32) => Lane::Float(f64::from(f32::from_bits(raw as u32))),
+                        (ElemKind::Float, 64) => Lane::Float(f64::from_bits(raw as u64)),
+                        _ => return None,
+                    })
+                })
+                .collect()
+        }
+    }
+}
+
+/// The integers of the list attribute `key` of `op` (`vector.shuffle`'s `mask`).
+pub fn int_list(ctx: &Context, module: &Module, op: OpId, key: &str) -> Option<Vec<i64>> {
+    use crate::parser::ir::attr::AttrValue;
+    let k = module.attr_key(key);
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(op).attrs)? else { return None };
+    let AttrValue::List(values, _) = ctx.get_attr(items.iter().find(|(x, _)| *x == k)?.1)? else { return None };
+    values
+        .iter()
+        .map(|v| match v {
+            AttrValue::Int(id, _) => module.integer(*id)?.to_i64(),
+            _ => None,
+        })
+        .collect()
+}
+
 impl<'a> Kernel<'a> {
     /// The same launch in another module (a copy of the one it is in, legalized for a device): the ids of ops and values are the same in both.
     pub fn with_module<'b>(&'b self, module: &'b Module) -> Kernel<'b>
@@ -287,9 +378,11 @@ impl VmFrame<'_> {
     /// tried in order (the GPUs installed, then the CPU); the one the launch names is the only one tried.
     pub fn launch(&self, op: OpId) -> Result<(), String> {
         let operands = self.operands(op)?;
-        if operands.len() < 6 || operands.len() % 2 != 0 {
+        if operands.len() < 6 {
             return Err("a gpu.launch needs a grid and a block of three sizes each".into());
         }
+        // an odd count: the last operand is the stream (launches are in order whatever it is)
+        let buffer_operands = operands.len() - usize::from(operands.len() % 2 == 1);
         let grid = [size(&operands[0])?, size(&operands[1])?, size(&operands[2])?];
         let block = [size(&operands[3])?, size(&operands[4])?, size(&operands[5])?];
         let want = wanted(self, op)?;
@@ -303,7 +396,7 @@ impl VmFrame<'_> {
             .filter_map(|g| g.target().map(|t| (g.clone(), t)))
             .collect();
         let mut buffers = Vec::new();
-        for (i, pair) in operands[6..].chunks(2).enumerate() {
+        for (i, pair) in operands[6..buffer_operands].chunks(2).enumerate() {
             let value = self.module.op(op).operands[6 + 2 * i].value;
             let bytes = usize::try_from(pair[1].int()?).map_err(|_| "a buffer of a negative size")?;
             buffers.push(Buffer { value, address: pair[0].int()? as usize, bytes });
@@ -732,6 +825,12 @@ func.func @run() -> i32 {
     ptr.store %w, %a : i32
   }
   gpu.wait_on %t
+  %stream = gpu.create_stream : i64
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%a[%bytes]) stream(%stream) {
+    %w2 = arith.constant 41 : i32
+    ptr.store %w2, %a : i32
+  }
+  gpu.destroy_stream %stream : i64
   gpu.memcpy %b, %a, %bytes
   %x = ptr.load %b : i32
   %y = arith.constant 1 : i32

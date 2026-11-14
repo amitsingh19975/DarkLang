@@ -70,3 +70,25 @@ func.func @triples() -> i32 {
   %r = ptr.load %p : i32
   func.return %r : i32
 }
+
+// Vectors: 8 lanes are cut to what the device has (two `vec4`/`float4`), a reduction sums the pieces, and `{align = 16}` lets a device load a 4-lane vector whole.
+//   dark examples/dil/gpu.dil --run vectors                 8 lanes of 2.0, squared and summed: 32.0 (as the bits of the f32)    1107296256
+func.func @vectors() -> i32 {
+  %bytes = arith.constant 64 : index
+  %buf = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%buf[%bytes]) {
+    %c = arith.constant 2.0 : f32
+    %v0 = vector.splat %c : vector<8xf32>
+    ptr.store %v0, %buf : vector<8xf32>
+    %v = ptr.load %buf : vector<8xf32>
+    %w = arith.mulf %v, %v : vector<8xf32>
+    %s = vector.reduction add, %w : vector<8xf32> into f32
+    %dest = ptr.offset %buf, %eight : f32
+    ptr.store %s, %dest : f32
+  }
+  %p = ptr.offset %buf, %eight : i32
+  %r = ptr.load %p : i32
+  func.return %r : i32
+}

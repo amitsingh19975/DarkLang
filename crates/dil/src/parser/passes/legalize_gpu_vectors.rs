@@ -342,6 +342,34 @@ impl Split<'_> {
                 }
                 return Ok(true);
             }
+            "arith.constant" => {
+                use crate::parser::ir::attr::DenseData;
+                let (elem, n) = vector_of(self.ctx, ty_of(editor, results[0])).ok_or("a constant that is not of a vector")?;
+                let key = editor.module().attr_key("value");
+                let dense = match self.ctx.get_attr(editor.module().op(op).attrs) {
+                    Some(AttrValue::Dict(items, _)) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| self.ctx.get_attr(*v)).cloned(),
+                    _ => None,
+                };
+                let Some(AttrValue::Dense { data, span, .. }) = dense else { return Err("a vector constant that is not dense".into()) };
+                let mut made = Vec::new();
+                for (first, lanes) in pieces(n, self.max) {
+                    let ty = narrow(self.ctx, elem, lanes);
+                    let data = match &data {
+                        DenseData::Splat(inner) => DenseData::Splat(inner.clone()),
+                        DenseData::Packed { kind, bits, blob, .. } => {
+                            let width = (*bits as usize).div_ceil(8);
+                            let bytes = self.ctx.get_blob(*blob).ok_or("a constant whose data is missing")?;
+                            let part = bytes.get(first as usize * width..(first + lanes) as usize * width).ok_or("a constant with too little data")?.to_vec();
+                            DenseData::Packed { kind: *kind, bits: *bits, count: u64::from(lanes), blob: self.ctx.intern_blob(part) }
+                        }
+                    };
+                    let attr = self.ctx.intern_attr(AttrValue::Dense { ty, data, span });
+                    let c = editor.create_op_before(self.ctx, op, "arith.constant", &[], &[ty], &[("value", attr)]);
+                    made.push(editor.module().op(c).results[0].0);
+                }
+                self.parts.insert(results[0], made);
+                return Ok(true);
+            }
             "vector.splat" | "vector.broadcast" => {
                 let (elem, n) = vector_of(self.ctx, ty_of(editor, results[0])).ok_or("a splat that is not of a vector")?;
                 let attrs = attrs_of(editor.module(), self.ctx, op);
@@ -673,5 +701,30 @@ func.func @run() {
             t
         };
         assert_eq!(after(&src, "legalize-gpu-vectors").unwrap(), before);
+    }
+
+    #[test]
+    fn a_wide_constant_is_cut_with_its_data() {
+        let src = "
+func.func @run() -> f32 {
+  %one = arith.constant 1 : index
+  %bytes = arith.constant 64 : index
+  %buf = ptr.alloca %bytes
+  gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%buf[%bytes]) {
+    %k = arith.constant dense<[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]> : vector<6xf32>
+    %s = vector.reduction add, %k : vector<6xf32> into f32
+    ptr.store %s, %buf : f32
+  }
+  %r = ptr.load %buf : f32
+  func.return %r : f32
+}";
+        let whole = Vm::new();
+        whole.add_source(src).unwrap();
+        assert_eq!(whole.call("run", &[]).unwrap(), Value::Float(21.0));
+        let legal = after(src, "legalize-gpu-vectors").unwrap();
+        assert!(!legal.contains("vector<6xf32>") && legal.contains("vector<4xf32>") && legal.contains("vector<2xf32>"), "{legal}");
+        let split = Vm::new();
+        split.add_source(&legal).unwrap();
+        assert_eq!(split.call("run", &[]).unwrap(), Value::Float(21.0));
     }
 }
