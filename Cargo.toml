@@ -14,6 +14,7 @@ members = [
     "crates/debugger",
     "crates/webgpu",
     "crates/gpu-native",
+    "crates/gpu-metal",
 ]
 
 [workspace.dependencies]

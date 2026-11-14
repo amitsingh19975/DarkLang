@@ -8,6 +8,9 @@ fn host_functions(vm: &Vm) -> Result<(), String> {
     // (the vendors' own drivers first: PTX or GCN from the body, and the assembly a kernel writes, only run there)
     #[cfg(feature = "gpu-native")]
     dark_lang_gpu_native::driver::install(vm);
+    // (Metal itself before WebGPU: the same GPU, with what WGSL cannot say)
+    #[cfg(feature = "gpu-metal")]
+    dark_lang_gpu_metal::install(vm);
     #[cfg(feature = "webgpu")]
     dark_lang_webgpu::install(vm);
     vm.add_host_function("log", |args| Ok(args[0].clone()))?;

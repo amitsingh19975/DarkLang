@@ -11,10 +11,13 @@ dark-lang-mlir = { path = "../mlir/", optional = true }
 dark-lang-common = { path = "../common/" }
 dark-lang-webgpu = { path = "../webgpu/", optional = true }
 dark-lang-gpu-native = { path = "../gpu-native/", optional = true }
+dark-lang-gpu-metal = { path = "../gpu-metal/", optional = true }
 
 [features]
 # `dark-dbg` shows MLIR, LLVM IR and machine code of the functions (needs LLVM/MLIR)
-default = ["jit", "webgpu", "gpu-native"]
+default = ["jit", "webgpu", "gpu-native", "gpu-metal"]
+# kernels run on a Mac's GPU through Metal itself (MSL source compiled by Metal)
+gpu-metal = ["dep:dark-lang-gpu-metal"]
 # kernels run on NVIDIA (CUDA) and AMD (HIP) GPUs whose drivers are installed
 gpu-native = ["dep:dark-lang-gpu-native"]
 # kernels (`gpu.launch`) run on the GPU `wgpu` finds, when there is one

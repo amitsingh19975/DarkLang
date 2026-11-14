@@ -1,0 +1,820 @@
+//! The body of a `gpu.launch` as a Metal Shading Language kernel. LLVM has no backend for Apple's GPUs (AIR is undocumented), so the text is Metal's own: the
+//! Metal compiler turns it into a library (a metallib in memory) when the kernel is first launched.
+//!
+//! What a kernel may hold: integers up to 64 bits (held as the unsigned type of their width, signed operations cast), `index` (`ulong`), `half`, `bfloat`,
+//! `float` and `bool` (no `f64`: Metal has none); `arith`, float `math`, `cf` blocks (more than one block is a loop over a `switch`, as in WGSL, but a
+//! barrier may be in it), `ptr` loads and stores of those, 32-bit atomics, `gpu.*` (ids, sizes, shared memory in `threadgroup` arrays, barrier, all-reduce,
+//! subgroup reduce and shuffle on the simdgroup, `gpu.mma` as loops or as `simdgroup_matrix`), and `target.if` (answered for the device). No inline assembly.
+//!
+//! A `ptr` is a `device` or `threadgroup` pointer to bytes, with the space known where the pointer is made, so a pointer cannot be a block argument. Each
+//! `buffers(…)` entry the body uses is a `device uchar*` argument, and the scalars the function made before the launch come in one `constant` buffer, 8 bytes
+//! each.
+
+use std::collections::HashMap;
+use std::fmt::Write;
+
+use dark_lang_dil::parser::ir::{
+    attr::AttrValue,
+    context::Context,
+    ids::{BlockId, OpId, ValueId},
+    module::Module,
+    types::{FloatKind, Type},
+    value::ValueDef,
+};
+use dark_lang_dil::vm::{Value, gpu::Kernel};
+use dark_lang_features::target::TargetSpec;
+
+/// A kernel, and what to bind to it.
+pub struct Shader {
+    pub source: String,
+    /// The 8-byte slots of the `constant` buffer (binding 0).
+    pub params: Vec<u64>,
+    /// The `buffers` of the launch the body uses, in binding order (binding 1, 2, …), as indices into `Kernel::buffers`.
+    pub buffers: Vec<usize>,
+    /// For each of `buffers`: whether the body stores to it (only those are copied back).
+    pub written: Vec<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ty {
+    Bool,
+    Int(u32),
+    Half,
+    Brain,
+    Float,
+}
+
+impl Ty {
+    fn msl(self) -> &'static str {
+        match self {
+            Ty::Bool => "bool",
+            Ty::Int(8) => "uchar",
+            Ty::Int(16) => "ushort",
+            Ty::Int(32) => "uint",
+            Ty::Int(_) => "ulong",
+            Ty::Half => "half",
+            Ty::Brain => "bfloat",
+            Ty::Float => "float",
+        }
+    }
+
+    /// The signed type of the same width (what signed operations cast to).
+    fn signed(self) -> &'static str {
+        match self {
+            Ty::Int(8) => "char",
+            Ty::Int(16) => "short",
+            Ty::Int(32) => "int",
+            Ty::Int(_) => "long",
+            other => other.msl(),
+        }
+    }
+
+    fn is_float(self) -> bool {
+        matches!(self, Ty::Half | Ty::Brain | Ty::Float)
+    }
+
+    fn bits(self) -> u32 {
+        match self {
+            Ty::Bool => 8,
+            Ty::Int(b) => b,
+            Ty::Half | Ty::Brain => 16,
+            Ty::Float => 32,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Space {
+    Device,
+    Threadgroup,
+}
+
+impl Space {
+    fn word(self) -> &'static str {
+        match self {
+            Space::Device => "device",
+            Space::Threadgroup => "threadgroup",
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Val {
+    Scalar(String, Ty),
+    /// A pointer as an expression of type `<space> uchar*`.
+    Ptr(String, Space, Option<usize>),
+}
+
+struct Emitter<'a> {
+    ctx: &'a Context,
+    module: &'a Module,
+    kernel: &'a Kernel<'a>,
+    target: &'a TargetSpec,
+    values: HashMap<ValueId, Val>,
+    used: Vec<usize>,
+    written: Vec<bool>,
+    params: Vec<u64>,
+    prologue: String,
+    decls: String,
+    body: String,
+    next: usize,
+    multi: bool,
+    index: HashMap<BlockId, usize>,
+    pad: String,
+}
+
+pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> {
+    let module = kernel.module;
+    let region = *module.op(kernel.op).regions.first().ok_or("a launch with no body")?;
+    let blocks: Vec<BlockId> = module.region(region).blocks.to_vec();
+    if blocks.is_empty() {
+        return Err("a kernel with no body".into());
+    }
+    let mut e = Emitter {
+        ctx: kernel.ctx,
+        module,
+        kernel,
+        target,
+        values: HashMap::new(),
+        used: Vec::new(),
+        written: Vec::new(),
+        params: Vec::new(),
+        prologue: String::new(),
+        decls: String::new(),
+        body: String::new(),
+        next: 0,
+        multi: blocks.len() > 1,
+        index: blocks.iter().enumerate().map(|(i, &b)| (b, i)).collect(),
+        pad: "    ".into(),
+    };
+    if e.multi {
+        e.machine(&blocks)?;
+    } else {
+        e.block(blocks[0])?;
+    }
+    let mut args = String::from("constant uchar* params [[buffer(0)]]");
+    for i in 0..e.used.len() {
+        let _ = write!(args, ",\n    device uchar* b{i} [[buffer({})]]", i + 1);
+    }
+    args.push_str(",\n    uint3 tid3 [[thread_position_in_threadgroup]],\n    uint3 bid3 [[threadgroup_position_in_grid]],\n    uint lin [[thread_index_in_threadgroup]],\n    uint lane [[thread_index_in_simdgroup]]");
+    let mut source = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
+    let _ = write!(source, "kernel void kernel_main(\n    {args}) {{\n{}{}{}}}\n", e.decls, e.prologue, e.body);
+    let mut written = e.written;
+    written.resize(e.used.len(), false);
+    Ok(Shader { source, params: e.params, buffers: e.used, written })
+}
+
+fn attr_of<'a>(ctx: &'a Context, module: &Module, op: OpId, key: &str) -> Option<&'a AttrValue> {
+    let key = module.attr_key(key);
+    match ctx.get_attr(module.op(op).attrs)? {
+        AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)),
+        _ => None,
+    }
+}
+
+fn attr_text(ctx: &Context, module: &Module, op: OpId, key: &str) -> Option<String> {
+    match attr_of(ctx, module, op, key)? {
+        AttrValue::Id(id, _) => Some(module.get_ident(*id).to_owned()),
+        AttrValue::Str(id, _) => Some(module.get_string(*id).to_owned()),
+        _ => None,
+    }
+}
+
+fn int_of(ctx: &Context, module: &Module, a: &AttrValue) -> Option<i128> {
+    match a {
+        AttrValue::Int(id, _) => module.integer(*id)?.to_i128(),
+        AttrValue::Typed { value, .. } => int_of(ctx, module, ctx.get_attr(*value)?),
+        _ => None,
+    }
+}
+
+fn real_of(ctx: &Context, module: &Module, a: &AttrValue) -> Option<f64> {
+    match a {
+        AttrValue::Real(id, _) => {
+            let r = module.real(*id)?;
+            Some(if r.is_decimal {
+                r.to_string().parse().ok()?
+            } else {
+                r.mantissa.to_f64() * 2f64.powi(r.exponent.to_i32().unwrap_or(0))
+            })
+        }
+        AttrValue::Int(id, _) => Some(module.integer(*id)?.to_f64()),
+        AttrValue::Typed { value, .. } => real_of(ctx, module, ctx.get_attr(*value)?),
+        _ => None,
+    }
+}
+
+const BARRIER: &str = "threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);";
+
+impl Emitter<'_> {
+    fn name_of(&self, op: OpId) -> &'static str {
+        self.module.get_string(self.module.op(op).name)
+    }
+
+    fn ty(&self, ty: dark_lang_dil::parser::ir::ids::TypeId) -> Result<Ty, String> {
+        Ok(match self.ctx.get_type(ty.base()) {
+            Some(Type::Integer(1)) => Ty::Bool,
+            Some(Type::Integer(b)) if matches!(*b, 8 | 16 | 32 | 64) => Ty::Int(*b),
+            Some(Type::Index) => Ty::Int(64),
+            Some(Type::Float(FloatKind::F16)) => Ty::Half,
+            Some(Type::Float(FloatKind::BF16)) => Ty::Brain,
+            Some(Type::Float(FloatKind::F32)) => Ty::Float,
+            _ => return Err("a type Metal has no form for (i8 to i64, index, f16, bf16, f32, i1: Metal has no f64)".into()),
+        })
+    }
+
+    fn fresh(&mut self) -> String {
+        self.next += 1;
+        format!("v{}", self.next)
+    }
+
+    fn inside(&self, mut op: OpId) -> bool {
+        loop {
+            let block = self.module.op(op).parent;
+            if !block.is_valid() {
+                return false;
+            }
+            let owner = self.module.region(self.module.block(block).parent).parent;
+            if !owner.is_valid() {
+                return false;
+            }
+            if owner == self.kernel.op {
+                return true;
+            }
+            op = owner;
+        }
+    }
+
+    fn line(&mut self, text: String) {
+        let pad = self.pad.clone();
+        let _ = writeln!(self.body, "{pad}{text}");
+    }
+
+    /// The value `v`: made in the body, or from before the launch (a buffer, or a scalar of the `constant` buffer).
+    fn val(&mut self, v: ValueId) -> Result<Val, String> {
+        if let Some(found) = self.values.get(&v) {
+            return Ok(found.clone());
+        }
+        if let ValueDef::OpResult { op } = self.module.value(v).def {
+            if self.inside(op) {
+                return Err(format!("{} is used before it is made", self.name_of(op)));
+            }
+        }
+        if let Some(at) = self.kernel.buffers.iter().position(|b| b.value == v) {
+            let slot = match self.used.iter().position(|&u| u == at) {
+                Some(slot) => slot,
+                None => {
+                    self.used.push(at);
+                    self.used.len() - 1
+                }
+            };
+            let val = Val::Ptr(format!("b{slot}"), Space::Device, Some(slot));
+            self.values.insert(v, val.clone());
+            return Ok(val);
+        }
+        let ty = self.module.value(v).ty;
+        if matches!(self.ctx.get_type(ty.base()), Some(Type::Ptr)) {
+            return Err("a pointer the launch does not list in buffers(…)".into());
+        }
+        let ty = self.ty(ty)?;
+        let bits: u64 = match ((self.kernel.value)(v)?, ty) {
+            (Value::Int(n), Ty::Int(b)) if b < 64 => (n as u64) & ((1u64 << b) - 1),
+            (Value::Int(n), Ty::Int(_)) => n as u64,
+            (Value::Int(n), Ty::Bool) => (n & 1) as u64,
+            (Value::Float(x), Ty::Float) => u64::from((x as f32).to_bits()),
+            (Value::Float(x), Ty::Half) => u64::from(half::f16::from_f64(x).to_bits()),
+            (Value::Float(x), Ty::Brain) => u64::from(half::bf16::from_f64(x).to_bits()),
+            _ => return Err("a captured value of a kind Metal has no form for".into()),
+        };
+        let slot = self.params.len();
+        self.params.push(bits);
+        let name = self.fresh();
+        let read = match ty {
+            Ty::Half | Ty::Brain | Ty::Float => format!("as_type<{}>(*((constant {}*)(params + {})))", ty.msl(), unsigned_of(ty), slot * 8),
+            _ => format!("*((constant {}*)(params + {}))", ty.msl(), slot * 8),
+        };
+        let _ = writeln!(self.prologue, "    const {} {name} = {read};", ty.msl());
+        let val = Val::Scalar(name, ty);
+        self.values.insert(v, val.clone());
+        Ok(val)
+    }
+
+    fn scalar(&mut self, op: OpId, i: usize) -> Result<(String, Ty), String> {
+        let v = self.module.op(op).operands.get(i).ok_or("a missing operand")?.value;
+        match self.val(v)? {
+            Val::Scalar(s, t) => Ok((s, t)),
+            Val::Ptr(..) => Err("a pointer where a number is expected".into()),
+        }
+    }
+
+    fn ptr(&mut self, op: OpId, i: usize) -> Result<(String, Space, Option<usize>), String> {
+        let v = self.module.op(op).operands.get(i).ok_or("a missing operand")?.value;
+        match self.val(v)? {
+            Val::Ptr(p, s, b) => Ok((p, s, b)),
+            Val::Scalar(..) => Err("a number where a pointer is expected".into()),
+        }
+    }
+
+    /// Makes result `i` of `op` a variable holding `expr`.
+    fn result_at(&mut self, op: OpId, i: usize, expr: String, ty: Ty) {
+        let name = self.fresh();
+        let _ = writeln!(self.decls, "    {} {name};", ty.msl());
+        self.line(format!("{name} = {expr};"));
+        let v = self.module.op(op).results[i].0;
+        self.values.insert(v, Val::Scalar(name, ty));
+    }
+
+    fn result(&mut self, op: OpId, expr: String, ty: Ty) {
+        self.result_at(op, 0, expr, ty);
+    }
+
+    fn block(&mut self, block: BlockId) -> Result<(), String> {
+        let ops: Vec<OpId> = self.module.block_ops(block).collect();
+        for op in ops {
+            self.op(op)?;
+        }
+        Ok(())
+    }
+
+    /// The blocks as a loop over a `switch` on the one to run.
+    fn machine(&mut self, blocks: &[BlockId]) -> Result<(), String> {
+        for &b in blocks {
+            let args: Vec<ValueId> = self.module.block(b).args.to_vec();
+            for a in args {
+                let ty = self.ty(self.module.value(a).ty)?;
+                let name = self.fresh();
+                let _ = writeln!(self.decls, "    {} {name};", ty.msl());
+                self.values.insert(a, Val::Scalar(name, ty));
+            }
+        }
+        self.decls.push_str("    uint pc = 0;\n");
+        let mut cases = String::new();
+        self.pad = "            ".into();
+        for (i, &b) in blocks.iter().enumerate() {
+            self.body.clear();
+            let ops: Vec<OpId> = self.module.block_ops(b).collect();
+            for op in ops {
+                self.terminator_or_op(op)?;
+            }
+            let _ = write!(cases, "        case {i}: {{\n{}        }}\n", self.body);
+        }
+        self.pad = "    ".into();
+        self.body = format!("    while (true) {{\n        switch (pc) {{\n{cases}        default: return;\n        }}\n    }}\n");
+        Ok(())
+    }
+
+    fn jump(&mut self, op: OpId, i: usize) -> Result<String, String> {
+        let target = self.module.op(op).successors.get(i).ok_or("a branch with no target")?.clone();
+        let params: Vec<ValueId> = self.module.block(target.block).args.to_vec();
+        if params.len() != target.args.len() {
+            return Err("a branch with the wrong number of arguments".into());
+        }
+        let at = *self.index.get(&target.block).ok_or("a branch out of the kernel")?;
+        let mut out = String::new();
+        let mut temps = Vec::new();
+        for (u, p) in target.args.iter().zip(&params) {
+            let Val::Scalar(from, ty) = self.val(u.value)? else {
+                return Err("a pointer passed to a block".into());
+            };
+            let Some(Val::Scalar(to, _)) = self.values.get(p).cloned() else {
+                return Err("a block argument that is not a number".into());
+            };
+            let t = self.fresh();
+            let _ = writeln!(out, "                {} {t} = {from};", ty.msl());
+            temps.push((to, t));
+        }
+        for (to, t) in temps {
+            let _ = writeln!(out, "                {to} = {t};");
+        }
+        let _ = writeln!(out, "                pc = {at};");
+        Ok(out)
+    }
+
+    fn terminator_or_op(&mut self, op: OpId) -> Result<(), String> {
+        match self.name_of(op) {
+            "cf.br" => {
+                let j = self.jump(op, 0)?;
+                self.body.push_str("            {\n");
+                self.body.push_str(&j);
+                self.body.push_str("            }\n            continue;\n");
+            }
+            "cf.cond_br" => {
+                let (c, tc) = self.scalar(op, 0)?;
+                if tc != Ty::Bool {
+                    return Err("cf.cond_br on something that is not a bool".into());
+                }
+                let a = self.jump(op, 0)?;
+                let b = self.jump(op, 1)?;
+                let _ = write!(self.body, "            if ({c}) {{\n{a}            }} else {{\n{b}            }}\n            continue;\n");
+            }
+            "gpu.terminator" => self.body.push_str("            return;\n"),
+            _ => self.op(op)?,
+        }
+        Ok(())
+    }
+
+    fn dim(&self, op: OpId) -> Result<usize, String> {
+        match attr_text(self.ctx, self.module, op, "dim").as_deref() {
+            Some("x") => Ok(0),
+            Some("y") => Ok(1),
+            Some("z") => Ok(2),
+            _ => Err("a gpu op with no dim".into()),
+        }
+    }
+
+    fn constant(&self, v: ValueId) -> Option<u64> {
+        let ValueDef::OpResult { op } = self.module.value(v).def else {
+            return None;
+        };
+        if self.name_of(op) != "arith.constant" {
+            return None;
+        }
+        int_of(self.ctx, self.module, attr_of(self.ctx, self.module, op, "value")?)?.try_into().ok()
+    }
+
+    fn mark_written(&mut self, slot: Option<usize>) {
+        if let Some(slot) = slot {
+            if self.written.len() <= slot {
+                self.written.resize(slot + 1, false);
+            }
+            self.written[slot] = true;
+        }
+    }
+
+    fn elem_bytes(&self, op: OpId) -> Result<u64, String> {
+        let Some(AttrValue::Type(elem, _)) = attr_of(self.ctx, self.module, op, "elem") else {
+            return Err("ptr.offset has no element type".into());
+        };
+        Ok(u64::from(self.ty(*elem)?.bits() / 8))
+    }
+
+    /// The expression that combines `a` and `b` with `kind`.
+    fn combine(kind: &str, ty: Ty, a: &str, b: &str) -> Result<String, String> {
+        let t = ty.msl();
+        Ok(match kind {
+            "add" => format!("({t})({a} + {b})"),
+            "mul" => format!("({t})({a} * {b})"),
+            "min" if ty.is_float() => format!("metal::min({a}, {b})"),
+            "max" if ty.is_float() => format!("metal::max({a}, {b})"),
+            "min" => format!("(({s})({a}) < ({s})({b}) ? {a} : {b})", s = ty.signed()),
+            "max" => format!("(({s})({a}) > ({s})({b}) ? {a} : {b})", s = ty.signed()),
+            "and" | "or" | "xor" if ty.is_float() => return Err("a bit operation on floats".into()),
+            "and" => format!("({t})({a} & {b})"),
+            "or" => format!("({t})({a} | {b})"),
+            "xor" => format!("({t})({a} ^ {b})"),
+            other => return Err(format!("the reduction `{other}`")),
+        })
+    }
+
+    fn op(&mut self, op: OpId) -> Result<(), String> {
+        let name = self.name_of(op);
+        let xyz = ["x", "y", "z"];
+        match name {
+            "gpu.terminator" => {}
+            "gpu.barrier" => self.line(BARRIER.into()),
+            "gpu.thread_id" => {
+                let d = self.dim(op)?;
+                self.result(op, format!("(ulong)tid3.{}", xyz[d]), Ty::Int(64));
+            }
+            "gpu.block_id" => {
+                let d = self.dim(op)?;
+                self.result(op, format!("(ulong)bid3.{}", xyz[d]), Ty::Int(64));
+            }
+            "gpu.global_id" => {
+                let d = self.dim(op)?;
+                self.result(op, format!("(ulong)bid3.{0} * {1}ul + (ulong)tid3.{0}", xyz[d], self.kernel.block[d]), Ty::Int(64));
+            }
+            "gpu.block_dim" => {
+                let d = self.dim(op)?;
+                self.result(op, format!("{}ul", self.kernel.block[d]), Ty::Int(64));
+            }
+            "gpu.grid_dim" => {
+                let d = self.dim(op)?;
+                self.result(op, format!("{}ul", self.kernel.grid[d]), Ty::Int(64));
+            }
+            "gpu.shared" => {
+                let bytes = self.constant(self.module.op(op).operands[0].value).ok_or("a gpu.shared whose size is not a constant")?;
+                let n = self.next;
+                self.next += 1;
+                let _ = writeln!(self.decls, "    threadgroup uchar shared{n}[{}] __attribute__((aligned(16)));", bytes.max(1));
+                let v = self.module.op(op).results[0].0;
+                self.values.insert(v, Val::Ptr(format!("(&shared{n}[0])"), Space::Threadgroup, None));
+            }
+            "target.if" => {
+                let arm = dark_lang_dil::parser::dialects::target::answer_if(self.module, self.ctx, op, self.target)
+                    .map_err(|e| format!("a target.if that cannot be answered: {e:?}"))?;
+                if let Some(&region) = self.module.op(op).regions.get(arm) {
+                    let [block] = self.module.region(region).blocks.as_slice() else {
+                        return Err("a target.if arm of more than one block".into());
+                    };
+                    self.block(*block)?;
+                }
+            }
+            "target.yield" => {}
+            "arith.constant" => {
+                let ty = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                let a = attr_of(self.ctx, self.module, op, "value").ok_or("a constant with no value")?;
+                let expr = match ty {
+                    Ty::Bool => format!("{}", int_of(self.ctx, self.module, a).ok_or("a bool constant")? != 0),
+                    Ty::Int(b) => {
+                        let n = int_of(self.ctx, self.module, a).ok_or("an integer constant")? as u64;
+                        let n = if b < 64 { n & ((1u64 << b) - 1) } else { n };
+                        format!("({}){n}ul", ty.msl())
+                    }
+                    Ty::Float => format!("as_type<float>({}u)", (real_of(self.ctx, self.module, a).ok_or("a float constant")? as f32).to_bits()),
+                    Ty::Half => format!("as_type<half>((ushort){})", half::f16::from_f64(real_of(self.ctx, self.module, a).ok_or("a float constant")?).to_bits()),
+                    Ty::Brain => format!("as_type<bfloat>((ushort){})", half::bf16::from_f64(real_of(self.ctx, self.module, a).ok_or("a float constant")?).to_bits()),
+                };
+                self.result(op, expr, ty);
+            }
+            "arith.addi" | "arith.subi" | "arith.muli" | "arith.andi" | "arith.ori" | "arith.xori" | "arith.divsi" | "arith.divui" | "arith.remsi"
+            | "arith.remui" | "arith.shli" | "arith.shrsi" | "arith.shrui" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let (b, tb) = self.scalar(op, 1)?;
+                let (Ty::Int(bits), true) = (ta, ta == tb) else {
+                    return Err(format!("{name} on a type Metal has no form for"));
+                };
+                let (t, s) = (ta.msl(), ta.signed());
+                let expr = match name {
+                    "arith.addi" => format!("({t})({a} + {b})"),
+                    "arith.subi" => format!("({t})({a} - {b})"),
+                    "arith.muli" => format!("({t})({a} * {b})"),
+                    "arith.andi" => format!("({t})({a} & {b})"),
+                    "arith.ori" => format!("({t})({a} | {b})"),
+                    "arith.xori" => format!("({t})({a} ^ {b})"),
+                    "arith.divui" => format!("({t})({a} / {b})"),
+                    "arith.remui" => format!("({t})({a} % {b})"),
+                    "arith.divsi" => format!("({t})(({s}){a} / ({s}){b})"),
+                    "arith.remsi" => format!("({t})(({s}){a} % ({s}){b})"),
+                    "arith.shli" => format!("({t})({a} << ({b} & {}))", bits - 1),
+                    "arith.shrui" => format!("({t})({a} >> ({b} & {}))", bits - 1),
+                    _ => format!("({t})(({s}){a} >> ({b} & {}))", bits - 1),
+                };
+                self.result(op, expr, ta);
+            }
+            "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf" | "arith.remf" | "arith.maximumf" | "arith.minimumf" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let (b, _) = self.scalar(op, 1)?;
+                if !ta.is_float() {
+                    return Err(format!("{name} on a type that is not a float"));
+                }
+                let t = ta.msl();
+                let expr = match name {
+                    "arith.addf" => format!("({t})({a} + {b})"),
+                    "arith.subf" => format!("({t})({a} - {b})"),
+                    "arith.mulf" => format!("({t})({a} * {b})"),
+                    "arith.divf" => format!("({t})({a} / {b})"),
+                    "arith.remf" => format!("({t})metal::fmod({a}, {b})"),
+                    "arith.maximumf" => format!("metal::max({a}, {b})"),
+                    _ => format!("metal::min({a}, {b})"),
+                };
+                self.result(op, expr, ta);
+            }
+            "arith.negf" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                self.result(op, format!("({})(-{a})", ta.msl()), ta);
+            }
+            "arith.cmpi" => {
+                let (a, ta) = self.scalar(op, 0)?;
+                let (b, _) = self.scalar(op, 1)?;
+                let p = attr_text(self.ctx, self.module, op, "predicate").ok_or("a comparison with no predicate")?;
+                let s = ta.signed();
+                let expr = match p.as_str() {
+                    "eq" => format!("({a} == {b})"),
+                    "ne" => format!("({a} != {b})"),
+                    "slt" => format!("(({s}){a} < ({s}){b})"),
+                    "sle" => format!("(({s}){a} <= ({s}){b})"),
+                    "sgt" => format!("(({s}){a} > ({s}){b})"),
+                    "sge" => format!("(({s}){a} >= ({s}){b})"),
+                    "ult" => format!("({a} < {b})"),
+                    "ule" => format!("({a} <= {b})"),
+                    "ugt" => format!("({a} > {b})"),
+                    "uge" => format!("({a} >= {b})"),
+                    other => return Err(format!("the predicate `{other}`")),
+                };
+                self.result(op, expr, Ty::Bool);
+            }
+            "arith.cmpf" => {
+                let (a, _) = self.scalar(op, 0)?;
+                let (b, _) = self.scalar(op, 1)?;
+                let p = attr_text(self.ctx, self.module, op, "predicate").ok_or("a comparison with no predicate")?;
+                let expr = match p.as_str() {
+                    "oeq" => format!("({a} == {b})"),
+                    "olt" => format!("({a} < {b})"),
+                    "ole" => format!("({a} <= {b})"),
+                    "ogt" => format!("({a} > {b})"),
+                    "oge" => format!("({a} >= {b})"),
+                    "one" => format!("({a} < {b} || {a} > {b})"),
+                    "ord" => format!("({a} == {a} && {b} == {b})"),
+                    "uno" => format!("!({a} == {a} && {b} == {b})"),
+                    "ueq" => format!("!({a} < {b} || {a} > {b})"),
+                    "ult" => format!("!({a} >= {b})"),
+                    "ule" => format!("!({a} > {b})"),
+                    "ugt" => format!("!({a} <= {b})"),
+                    "uge" => format!("!({a} < {b})"),
+                    "une" => format!("({a} != {b})"),
+                    other => return Err(format!("the predicate `{other}`")),
+                };
+                self.result(op, expr, Ty::Bool);
+            }
+            "arith.select" => {
+                let (c, _) = self.scalar(op, 0)?;
+                let (t, tt) = self.scalar(op, 1)?;
+                let (f, _) = self.scalar(op, 2)?;
+                self.result(op, format!("({c} ? {t} : {f})"), tt);
+            }
+            "arith.index_cast" | "arith.extsi" | "arith.extui" | "arith.trunci" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui"
+            | "arith.extf" | "arith.truncf" => {
+                let (a, from) = self.scalar(op, 0)?;
+                let to = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                let expr = match (name, from, to) {
+                    ("arith.index_cast" | "arith.extsi", Ty::Int(_), Ty::Int(_)) => format!("({})({})({}){a}", to.msl(), to.signed(), from.signed()),
+                    ("arith.extui" | "arith.trunci", Ty::Int(_), Ty::Int(_)) => format!("({}){a}", to.msl()),
+                    ("arith.sitofp", Ty::Int(_), t) if t.is_float() => format!("({})(({}){a})", to.msl(), from.signed()),
+                    ("arith.uitofp", Ty::Int(_), t) if t.is_float() => format!("({}){a}", to.msl()),
+                    ("arith.fptosi", f, Ty::Int(_)) if f.is_float() => format!("({})({}){a}", to.msl(), to.signed()),
+                    ("arith.fptoui", f, Ty::Int(_)) if f.is_float() => format!("({}){a}", to.msl()),
+                    ("arith.extf" | "arith.truncf", f, t) if f.is_float() && t.is_float() => format!("({}){a}", to.msl()),
+                    _ => return Err(format!("{name} between these types")),
+                };
+                self.result(op, expr, to);
+            }
+            "math.sqrt" | "math.rsqrt" | "math.sin" | "math.cos" | "math.tan" | "math.exp" | "math.exp2" | "math.log" | "math.log2" | "math.log10"
+            | "math.absf" | "math.floor" | "math.ceil" | "math.trunc" | "math.round" | "math.fma" | "math.powf" | "math.tanh" => {
+                let f = match name {
+                    "math.absf" => "fabs",
+                    "math.powf" => "pow",
+                    other => &other["math.".len()..],
+                };
+                let n = self.module.op(op).operands.len();
+                let mut args = Vec::new();
+                let mut ty = Ty::Float;
+                for i in 0..n {
+                    let (a, t) = self.scalar(op, i)?;
+                    if !t.is_float() {
+                        return Err(format!("{name} on a type that is not a float"));
+                    }
+                    ty = t;
+                    args.push(a);
+                }
+                self.result(op, format!("({})metal::{f}({})", ty.msl(), args.join(", ")), ty);
+            }
+            "ptr.offset" => {
+                let size = self.elem_bytes(op)?;
+                let (p, space, slot) = self.ptr(op, 0)?;
+                let (n, tn) = self.scalar(op, 1)?;
+                let n = format!("((ulong){n})");
+                let _ = tn;
+                let v = self.module.op(op).results[0].0;
+                self.values.insert(v, Val::Ptr(format!("({p} + {n} * {size}ul)"), space, slot));
+            }
+            "ptr.load" => {
+                let (p, space, _) = self.ptr(op, 0)?;
+                let ty = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                let t = if ty == Ty::Bool { "uchar" } else { ty.msl() };
+                let load = format!("*(({} {t}*){p})", space.word());
+                let expr = if ty == Ty::Bool { format!("({load} != 0)") } else { load };
+                self.result(op, expr, ty);
+            }
+            "ptr.store" => {
+                let (v, ty) = self.scalar(op, 0)?;
+                let (p, space, slot) = self.ptr(op, 1)?;
+                self.mark_written(slot);
+                let t = if ty == Ty::Bool { "uchar" } else { ty.msl() };
+                let value = if ty == Ty::Bool { format!("(uchar)({v})") } else { v };
+                self.line(format!("*(({} {t}*){p}) = {value};", space.word()));
+            }
+            "ptr.atomic_rmw" => {
+                let (v, ty) = self.scalar(op, 0)?;
+                let (p, space, slot) = self.ptr(op, 1)?;
+                self.mark_written(slot);
+                let Ty::Int(32) = ty else {
+                    return Err("an atomic update on a type Metal has no form for (32-bit integers)".into());
+                };
+                let kind = attr_text(self.ctx, self.module, op, "kind").ok_or("an atomic update with no kind")?;
+                let (f, signed) = match kind.as_str() {
+                    "addi" => ("add", false),
+                    "andi" => ("and", false),
+                    "ori" => ("or", false),
+                    "assign" => ("exchange", false),
+                    "maxu" => ("max", false),
+                    "minu" => ("min", false),
+                    "maxs" => ("max", true),
+                    "mins" => ("min", true),
+                    other => return Err(format!("the atomic update `{other}` has no Metal form")),
+                };
+                let at = if signed { "atomic_int" } else { "atomic_uint" };
+                let cast = if signed { "int" } else { "uint" };
+                let func = if f == "exchange" { "atomic_exchange_explicit".to_owned() } else { format!("atomic_fetch_{f}_explicit") };
+                self.result(op, format!("(uint){func}(({} {at}*){p}, ({cast}){v}, memory_order_relaxed)", space.word()), ty);
+            }
+            "ptr.atomic_cas" => {
+                let (p, space, slot) = self.ptr(op, 0)?;
+                let (e, ty) = self.scalar(op, 1)?;
+                let (n, _) = self.scalar(op, 2)?;
+                self.mark_written(slot);
+                let Ty::Int(32) = ty else {
+                    return Err("an atomic swap on a type Metal has no form for (32-bit integers)".into());
+                };
+                let t = self.fresh();
+                self.line(format!("uint {t} = {e};"));
+                let ok = format!("atomic_compare_exchange_weak_explicit(({} atomic_uint*){p}, &{t}, {n}, memory_order_relaxed, memory_order_relaxed)", space.word());
+                self.result_at(op, 1, ok, Ty::Bool);
+                self.result_at(op, 0, t, ty);
+            }
+            "gpu.all_reduce" => {
+                let (v, ty) = self.scalar(op, 0)?;
+                let kind = attr_text(self.ctx, self.module, op, "op").ok_or("gpu.all_reduce has no op")?;
+                let threads: i64 = self.kernel.block.iter().product();
+                let n = self.next;
+                self.next += 1;
+                let _ = writeln!(self.decls, "    threadgroup {} reduce{n}[{threads}];", ty.msl());
+                let acc = self.fresh();
+                let _ = writeln!(self.decls, "    {} {acc};", ty.msl());
+                let i = self.fresh();
+                self.line(format!("reduce{n}[lin] = {v};\n{p}{BARRIER}\n{p}{acc} = reduce{n}[0];\n{p}for (uint {i} = 1; {i} < {threads}; {i}++) {{ {acc} = {}; }}\n{p}{BARRIER}", Self::combine(&kind, ty, &acc, &format!("reduce{n}[{i}]"))?, p = self.pad));
+                let r = self.module.op(op).results[0].0;
+                self.values.insert(r, Val::Scalar(acc, ty));
+            }
+            "gpu.subgroup_reduce" => {
+                let (v, ty) = self.scalar(op, 0)?;
+                let width = self.constant(self.module.op(op).operands[1].value).filter(|w| w.is_power_of_two() && *w <= 32).ok_or("a gpu.subgroup_reduce whose width is not a constant power of two up to 32")?;
+                let kind = attr_text(self.ctx, self.module, op, "op").ok_or("gpu.subgroup_reduce has no op")?;
+                let acc = self.fresh();
+                let _ = writeln!(self.decls, "    {} {acc};", ty.msl());
+                self.line(format!("{acc} = {v};"));
+                let mut stride = 1u64;
+                while stride < width {
+                    let (other, lo, hi) = (self.fresh(), self.fresh(), self.fresh());
+                    let _ = writeln!(self.decls, "    {t} {other}; {t} {lo}; {t} {hi};", t = ty.msl());
+                    let ord = format!("((lane & {stride}) == 0)");
+                    let combined = Self::combine(&kind, ty, &lo, &hi)?;
+                    self.line(format!("{other} = simd_shuffle_xor({acc}, (ushort){stride});\n{p}{lo} = {ord} ? {acc} : {other};\n{p}{hi} = {ord} ? {other} : {acc};\n{p}{acc} = {combined};", p = self.pad));
+                    stride *= 2;
+                }
+                let r = self.module.op(op).results[0].0;
+                self.values.insert(r, Val::Scalar(acc, ty));
+            }
+            "gpu.shuffle" => {
+                let (v, ty) = self.scalar(op, 0)?;
+                let (off, _) = self.scalar(op, 1)?;
+                let width = self.constant(self.module.op(op).operands[2].value).filter(|w| w.is_power_of_two() && *w <= 32).ok_or("a gpu.shuffle whose width is not a constant power of two up to 32")?;
+                let mode = attr_text(self.ctx, self.module, op, "mode").ok_or("gpu.shuffle has no mode")?;
+                let g = format!("(lane & ~{}u)", width - 1);
+                let want = match mode.as_str() {
+                    "idx" => format!("({g} + (uint){off})"),
+                    "up" => format!("(lane - (uint){off})"),
+                    "down" => format!("(lane + (uint){off})"),
+                    "xor" => format!("(lane ^ (uint){off})"),
+                    other => return Err(format!("the shuffle mode `{other}`")),
+                };
+                let src = self.fresh();
+                let _ = writeln!(self.decls, "    uint {src};");
+                self.line(format!("{src} = ({want} - {g}) < {width}u ? {want} : lane;"));
+                self.result(op, format!("simd_shuffle({v}, (ushort){src})"), ty);
+            }
+            "gpu.mma" => self.mma(op)?,
+            "gpu.alloc" | "gpu.dealloc" | "gpu.memcpy" | "gpu.wait" | "gpu.wait_on" | "gpu.launch" => return Err(format!("{name} is not for inside a kernel")),
+            other => return Err(format!("{other} has no Metal form")),
+        }
+        Ok(())
+    }
+
+    /// `gpu.mma`: loops of the threads' own, or with `units = "tensor"` the simdgroup's 8×8 matrices (any tile of multiples of 8, by a block of one
+    /// simdgroup: 32 threads).
+    fn mma(&mut self, op: OpId) -> Result<(), String> {
+        let dim = |k: &str| attr_of(self.ctx, self.module, op, k).and_then(|a| int_of(self.ctx, self.module, a)).filter(|n| *n > 0).ok_or_else(|| format!("gpu.mma needs a positive {k}"));
+        let (m, n, k) = (dim("m")?, dim("n")?, dim("k")?);
+        let (ap, asp, _) = self.ptr(op, 0)?;
+        let (bp, bsp, _) = self.ptr(op, 1)?;
+        let (cp, csp, cslot) = self.ptr(op, 2)?;
+        self.mark_written(cslot);
+        let (a, b, c) = (format!("(({} float*){ap})", asp.word()), format!("(({} float*){bp})", bsp.word()), format!("(({} float*){cp})", csp.word()));
+        let p = self.pad.clone();
+        let (i, j, t) = (self.fresh(), self.fresh(), self.fresh());
+        if attr_text(self.ctx, self.module, op, "units").as_deref() == Some("tensor") {
+            if m % 8 != 0 || n % 8 != 0 || k % 8 != 0 || self.kernel.block != [32, 1, 1] {
+                return Err("tensor units on Metal: a tile of multiples of 8, by a block of one simdgroup (32 × 1 × 1 threads)".into());
+            }
+            let (acc, x, y) = (self.fresh(), self.fresh(), self.fresh());
+            self.line(format!(
+                "{BARRIER}\n{p}for (uint {i} = 0; {i} < {m}; {i} += 8) {{ for (uint {j} = 0; {j} < {n}; {j} += 8) {{\n{p}    simdgroup_float8x8 {acc}; simdgroup_float8x8 {x}; simdgroup_float8x8 {y};\n{p}    simdgroup_load({acc}, {c} + {i} * {n} + {j}, {n});\n{p}    for (uint {t} = 0; {t} < {k}; {t} += 8) {{\n{p}        simdgroup_load({x}, {a} + {i} * {k} + {t}, {k});\n{p}        simdgroup_load({y}, {b} + {t} * {n} + {j}, {n});\n{p}        simdgroup_multiply_accumulate({acc}, {x}, {y}, {acc});\n{p}    }}\n{p}    simdgroup_store({acc}, {c} + {i} * {n} + {j}, {n});\n{p}}} }}\n{p}{BARRIER}"
+            ));
+            return Ok(());
+        }
+        let threads: i64 = self.kernel.block.iter().product();
+        let acc = self.fresh();
+        self.line(format!(
+            "{BARRIER}\n{p}for (uint {i} = lin; {i} < {mn}u; {i} += {threads}u) {{\n{p}    float {acc} = {c}[{i}];\n{p}    for (uint {t} = 0; {t} < {k}u; {t}++) {{ {acc} = fma({a}[({i} / {n}u) * {k}u + {t}], {b}[{t} * {n}u + ({i} % {n}u)], {acc}); }}\n{p}    {c}[{i}] = {acc};\n{p}}}\n{p}{BARRIER}",
+            mn = m * n
+        ));
+        Ok(())
+    }
+}
+
+fn unsigned_of(ty: Ty) -> &'static str {
+    match ty {
+        Ty::Float => "uint",
+        _ => "ushort",
+    }
+}

@@ -80,6 +80,18 @@ object with `ld.lld` (on `PATH` or `DARK_LLD`). A kernel the backend cannot comp
 no bytes for (`f16`, odd integer widths) is not taken. **None of this has run: this Mac has neither GPU.** It follows the documented APIs, builds,
 and is checked to find no device; the first real run on hardware will likely need fixes.
 
+### Built: Metal itself (`crates/gpu-metal`)
+
+LLVM has no backend for Apple's GPUs (AIR is undocumented), so this device writes **Metal Shading Language** and lets the Metal compiler make the library
+(`newLibraryWithSource`: what `xcrun metal` writes as a `.metallib`, made in memory, one pipeline for each distinct kernel). Its target is
+`air64-apple-macosx`, the same as the WebGPU device's on a Mac: the tool installs it first, so a kernel it takes never reaches WebGPU, and one it does not
+take (`Ok(false)`) goes on to WebGPU and then the CPU; `DARK_GPU_DEBUG=1` says why a device passed. What it takes that WGSL cannot say: 64-bit integers, `f16` and
+`bf16` natively, a barrier inside a loop, the real 32-lane simdgroup for `gpu.shuffle` and `gpu.subgroup_reduce`, all-reduce over any block size, and
+`gpu.mma {units = "tensor"}` as `simdgroup_float8x8` tiles for any tile of multiples of 8 by a block of one simdgroup (verified on this Mac). Control flow
+is the same switch machine as WGSL. Pointers are `device` or `threadgroup` byte pointers with the space known where they are made (so a pointer cannot be a
+block argument); buffers are `device uchar*` arguments copied in and (only the written ones) out; scalars come in one `constant` buffer. No `f64` (Metal has
+none), no inline assembly, 32-bit atomics only (no float atomics).
+
 ## Devices
 
 Three ways to run a launch, tried in this order:
