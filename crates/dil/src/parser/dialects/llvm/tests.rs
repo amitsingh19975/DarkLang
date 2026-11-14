@@ -112,3 +112,20 @@ func.func @run() -> i32 {
     .unwrap();
     assert_eq!(vm.call("run", &[]), Ok(Value::Int(42)));
 }
+
+#[test]
+fn struct_and_array_values() {
+    let r = run("func.func @run() -> i32 {
+  %zero = \"llvm.mlir.zero\"() : () -> !llvm.struct<(i32, f32)>
+  %a = \"llvm.mlir.constant\"() <{value = 40 : i32}> : () -> i32
+  %s = \"llvm.insertvalue\"(%zero, %a) <{position = array<i64: 0>}> : (!llvm.struct<(i32, f32)>, i32) -> !llvm.struct<(i32, f32)>
+  %x = \"llvm.extractvalue\"(%s) <{position = array<i64: 0>}> : (!llvm.struct<(i32, f32)>) -> i32
+  %arr = \"llvm.mlir.zero\"() : () -> !llvm.array<3 x i32>
+  %two = \"llvm.mlir.constant\"() <{value = 2 : i32}> : () -> i32
+  %b = \"llvm.insertvalue\"(%arr, %two) <{position = array<i64: 2>}> : (!llvm.array<3 x i32>, i32) -> !llvm.array<3 x i32>
+  %y = \"llvm.extractvalue\"(%b) <{position = array<i64: 2>}> : (!llvm.array<3 x i32>) -> i32
+  %r = \"llvm.add\"(%x, %y) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+  func.return %r : i32
+}");
+    assert_eq!(r, Ok(Value::Int(42)));
+}

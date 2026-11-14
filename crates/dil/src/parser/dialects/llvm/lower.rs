@@ -178,6 +178,7 @@ const FLOAT_PREDICATES: [&str; 16] = ["false", "oeq", "ogt", "oge", "olt", "ole"
 
 pub fn patterns(set: &mut PatternSet) {
     more_patterns(set);
+    aggregate_patterns(set);
     for &(name, to) in ARITH {
         set.on(name).named("llvm-to-core").run(move |rw, op| {
             let operands = operands_of(rw, op);
@@ -227,22 +228,8 @@ pub fn patterns(set: &mut PatternSet) {
     }
     set.on("llvm.mlir.zero").named("llvm-to-core").run(|rw, op| {
         let ty = result_ty(rw, op)?;
-        match rw.ctx().get_type(ty.base())? {
-            Type::Integer(_) | Type::Index => {
-                let c = int_const(rw, op, 0, ty);
-                rw.replace(op, &[c])
-            }
-            Type::Ptr => rw.replace_with(op, OpSpec::new("ptr.null").result(ty)),
-            Type::Float(_) => {
-                let real = dark_lang_common::value_store::Real::new(rug::Integer::from(0), rug::Integer::from(0), true);
-                let id = rw.module().buf.value_store.intern_real(real);
-                let inner = rw.ctx().intern_attr(AttrValue::Real(id, TokenSpanIndex::INVALID));
-                let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
-                let c = rw.constant(op, typed, ty);
-                rw.replace(op, &[c])
-            }
-            _ => None,
-        }
+        let zero = zero_of(rw, op, ty)?;
+        rw.replace(op, &[zero])
     });
     set.on("llvm.extractelement").named("llvm-to-core").run(|rw, op| {
         let [v, i] = rw.operands::<2>(op)?;
@@ -582,5 +569,106 @@ pub fn more_patterns(set: &mut PatternSet) {
     set.on("llvm.intr.arithmetic.fence").named("llvm-to-core").run(|rw, op| {
         let [x] = rw.operands::<1>(op)?;
         rw.replace(op, &[x])
+    });
+}
+
+/// The zero of a type: a number's, the null pointer, or the aggregate of the zeros of its parts.
+fn zero_of(rw: &mut Rw, op: OpId, ty: TypeId) -> Option<ValueId> {
+    match rw.ctx().get_type(ty.base())?.clone() {
+        Type::Integer(_) | Type::Index => Some(int_const(rw, op, 0, ty)),
+        Type::Ptr => Some(made(rw, op, OpSpec::new("ptr.null").result(ty))),
+        Type::Float(_) => {
+            let real = dark_lang_common::value_store::Real::new(rug::Integer::from(0), rug::Integer::from(0), true);
+            let id = rw.module().buf.value_store.intern_real(real);
+            let inner = rw.ctx().intern_attr(AttrValue::Real(id, TokenSpanIndex::INVALID));
+            let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+            Some(rw.constant(op, typed, ty))
+        }
+        Type::Aggregate { fields, .. } => {
+            let parts: Vec<ValueId> = fields.iter().map(|f| zero_of(rw, op, f.ty)).collect::<Option<_>>()?;
+            Some(made(rw, op, OpSpec::new("struct.make").operands(&parts).result(ty)))
+        }
+        Type::Array { elem, len } => {
+            let n = len.value()? as usize;
+            let one = zero_of(rw, op, elem)?;
+            Some(made(rw, op, OpSpec::new("array.make").operands(&vec![one; n]).result(ty)))
+        }
+        _ => None,
+    }
+}
+
+/// The name of position `i` in an aggregate (`"0"`, `"1"`), and the type of that part.
+fn part(rw: &Rw, ty: TypeId, i: usize) -> Option<(&'static str, TypeId)> {
+    let name = |i: usize| -> &'static str { Box::leak(i.to_string().into_boxed_str()) };
+    match rw.ctx().get_type(ty.base())? {
+        Type::Aggregate { fields, .. } => Some((name(i), fields.get(i)?.ty)),
+        Type::Array { elem, .. } => Some((name(i), *elem)),
+        _ => None,
+    }
+}
+
+fn positions(rw: &Rw, op: OpId) -> Option<Vec<usize>> {
+    match rw.m().attr(op, "position")? {
+        AttrValue::DenseArray { values, .. } | AttrValue::List(values, _) => values
+            .iter()
+            .map(|v| match v {
+                AttrValue::Int(id, _) => rw.module().integer(*id).and_then(|n| n.to_usize()),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+fn is_array(rw: &Rw, ty: TypeId) -> bool {
+    matches!(rw.ctx().get_type(ty.base()), Some(Type::Array { .. }))
+}
+
+pub fn aggregate_patterns(set: &mut PatternSet) {
+    // `extractvalue %agg[1, 0]`: one extraction for each position
+    set.on("llvm.extractvalue").named("llvm-to-core").run(|rw, op| {
+        let [mut current] = <[ValueId; 1]>::try_from(operands_of(rw, op)).ok()?;
+        let path = positions(rw, op)?;
+        let (last, init) = path.split_last()?;
+        for &i in init {
+            let ty = rw.module().value(current).ty;
+            let (field, inner) = part(rw, ty, i)?;
+            let f = str_attr(rw, field);
+            let name = if is_array(rw, ty) { "array.extract" } else { "struct.extract" };
+            current = made(rw, op, OpSpec::new(name).operand(current).result(inner).attr("field", f));
+        }
+        let ty = rw.module().value(current).ty;
+        let (field, inner) = part(rw, ty, *last)?;
+        let f = str_attr(rw, field);
+        let name = if is_array(rw, ty) { "array.extract" } else { "struct.extract" };
+        rw.replace_with(op, OpSpec::new(name).operand(current).result(inner).attr("field", f))
+    });
+    // `insertvalue %v, %agg[1, 0]`: the innermost part is replaced, and each container above it takes the new one
+    set.on("llvm.insertvalue").named("llvm-to-core").run(|rw, op| {
+        let [container, value] = rw.operands::<2>(op)?;
+        let path = positions(rw, op)?;
+        // the containers on the way down
+        let mut chain = vec![container];
+        for &i in &path[..path.len().checked_sub(1)?] {
+            let ty = rw.module().value(*chain.last()?).ty;
+            let (field, inner) = part(rw, ty, i)?;
+            let f = str_attr(rw, field);
+            let name = if is_array(rw, ty) { "array.extract" } else { "struct.extract" };
+            chain.push(made(rw, op, OpSpec::new(name).operand(*chain.last()?).result(inner).attr("field", f)));
+        }
+        let mut new = value;
+        for (depth, &i) in path.iter().enumerate().rev() {
+            let c = chain[depth];
+            let ty = rw.module().value(c).ty;
+            let (field, _) = part(rw, ty, i)?;
+            let f = str_attr(rw, field);
+            let name = if is_array(rw, ty) { "array.insert" } else { "struct.insert" };
+            let spec = OpSpec::new(name).operands(&[new, c]).result(ty).attr("field", f);
+            if depth == 0 {
+                return rw.replace_with(op, spec);
+            }
+            new = made(rw, op, spec);
+        }
+        None
     });
 }

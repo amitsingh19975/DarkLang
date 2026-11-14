@@ -525,6 +525,17 @@ impl Converter<'_> {
             match d.builtin_type(&name, &params, &text) {
                 Some(crate::parser::ir::dialect::dialect::Builtin::Of(ty)) => return ty,
                 Some(crate::parser::ir::dialect::dialect::Builtin::New(ty)) => return self.intern(ty),
+                Some(crate::parser::ir::dialect::dialect::Builtin::Tuple(fields)) => {
+                    let fields = fields
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, ty)| Field { name: self.module.intern_string(&i.to_string()), ty })
+                        .collect();
+                    return self.intern(Type::Aggregate { kind: AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C });
+                }
+                Some(crate::parser::ir::dialect::dialect::Builtin::Array(elem, len)) => {
+                    return self.intern(Type::Array { elem, len: Dim::Fixed(len) });
+                }
                 Some(crate::parser::ir::dialect::dialect::Builtin::Cell(elem)) => {
                     let elem = self.intern(elem);
                     return self.intern(Type::Memref { elem, dims: SmallVec::new(), attrs: AttrId::INVALID });

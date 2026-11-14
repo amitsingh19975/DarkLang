@@ -309,6 +309,54 @@ fn memory(
 
 /// `llvm.func [linkage] @name(%a: i32) -> i32 { … }` is written as a `func.func` is, and is one: the body is `llvm` ops, which are lowered like any others.
 impl crate::parser::cst::dialect::IrCstParser for LlvmDialect {
+    /// `!llvm.struct<(i32, f32)>` and `!llvm.array<4 x i32>`: the types inside, as the body of the type.
+    fn parse(
+        &self,
+        p: &mut crate::parser::cst::parser::Parser,
+        name: &str,
+        ctx: crate::parser::ir::dialect::dialect::ParseContext,
+    ) -> crate::parser::cst::dialect::CstParserResult {
+        use crate::{
+            lexer::tokens::IrTokenKind::*,
+            parser::cst::{dialect::CstParserResult, node::NodeKind},
+        };
+        if ctx != crate::parser::ir::dialect::dialect::ParseContext::TypeInner || !p.at(LAngle) {
+            return CstParserResult::Skip;
+        }
+        match name {
+            "llvm.struct" => {
+                let m = p.start();
+                p.bump_any();
+                // `packed` and a name of an identified struct are not kept
+                while p.at(Identifier) || p.at(StringLiteral) {
+                    p.bump_any();
+                    p.eat(Comma);
+                }
+                if p.expect(LParen) {
+                    p.delimited(RParen, Some(Comma), |p| {
+                        p.ty();
+                    });
+                }
+                p.expect(RAngle);
+                m.complete(p, NodeKind::AttrDialect);
+                CstParserResult::Success
+            }
+            "llvm.array" => {
+                let m = p.start();
+                p.bump_any();
+                if p.at(IntLiteral) {
+                    p.bump_any();
+                }
+                p.expect_kw("x");
+                p.ty();
+                p.expect(RAngle);
+                m.complete(p, NodeKind::AttrDialect);
+                CstParserResult::Success
+            }
+            _ => CstParserResult::Skip,
+        }
+    }
+
     fn parse_op(&self, p: &mut crate::parser::cst::parser::Parser, name: &str) -> crate::parser::cst::dialect::CstParserResult {
         use crate::lexer::tokens::IrTokenKind::{At, Identifier};
         if name != "llvm.func" {
@@ -384,16 +432,26 @@ impl IrDialect for LlvmDialect {
 
     /// `!llvm.ptr` is the `ptr` type of the IR.
     fn builtin_types(&self) -> &'static [&'static str] {
-        &["llvm.ptr"]
+        &["llvm.ptr", "llvm.struct", "llvm.array"]
     }
 
     fn builtin_type(
         &self,
         name: &str,
-        _params: &[TypeId],
-        _text: &str,
+        params: &[TypeId],
+        text: &str,
     ) -> Option<crate::parser::ir::dialect::dialect::Builtin> {
-        (name == "llvm.ptr").then_some(crate::parser::ir::dialect::dialect::Builtin::New(Type::Ptr))
+        use crate::parser::ir::dialect::dialect::Builtin;
+        match name {
+            "llvm.ptr" => Some(Builtin::New(Type::Ptr)),
+            // a struct is its fields' types, in order: a field that was not a type is not a struct here
+            "llvm.struct" => Some(Builtin::Tuple(params.to_vec())),
+            "llvm.array" => {
+                let len = text.strip_prefix('<')?.split('x').next()?.parse::<u64>().ok()?;
+                Some(Builtin::Array(*params.first()?, len))
+            }
+            _ => None,
+        }
     }
 
     /// `llvm.intr.assume %c`: a fact LLVM may use (it is undefined behaviour when it is false). The VM takes it as given and does nothing.

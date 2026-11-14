@@ -24,6 +24,10 @@ pub enum Builtin {
     New(crate::parser::ir::types::Type),
     /// A buffer of no dimensions that holds one value of this type (`!async.group` is a counter).
     Cell(crate::parser::ir::types::Type),
+    /// A struct whose fields have no names but their positions (`!llvm.struct<(i32, f32)>`).
+    Tuple(Vec<crate::parser::ir::ids::TypeId>),
+    /// A fixed number of elements of one type (`!llvm.array<4 x i32>`).
+    Array(crate::parser::ir::ids::TypeId, u64),
 }
 
 pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
