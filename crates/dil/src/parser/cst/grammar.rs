@@ -487,7 +487,15 @@ fn dialect_attr_inner(p: &mut Parser) -> CompletedMarker {
     let m = p.start();
     p.bump(LAngle);
     p.delimited(RAngle, Some(Comma), |p| {
+        // `key = value`: an entry of a map (`#dlti.map<"a" = 1 : i32>`, `#dlti.dl_spec<i64 = 64 : i32>`)
+        let entry = p.start();
         parse_attr_value(p, ParseContext::AttrValue);
+        if p.eat(Eq) {
+            parse_attr_value(p, ParseContext::AttrValue);
+            entry.complete(p, NodeKind::Field);
+        } else {
+            entry.abandon(p);
+        }
     });
     m.complete(p, NodeKind::AttrDialect)
 }

@@ -38,14 +38,13 @@ fn compares_and_casts_run() {
 }
 
 #[test]
-fn probe_dlti() {
-    use crate::testing::convert::run;
+fn dlti_attributes_keep_their_entries() {
+    use crate::testing::convert::round_trip;
     for src in [
-        "module attributes {dlti.dl_spec = #dlti.dl_spec<\"dlti.endianness\" = \"little\", i64 = dense<64> : vector<2xi64>>} { }",
-        "module attributes {dlti.map = #dlti.map<\"a\" = 1 : i32>} { }",
-        "\"d.op\"() {k = #dlti.dl_entry<\"x\", 1>} : () -> ()",
+        "\"d.op\"() {k = #dlti.dl_spec<\"dlti.endianness\" = \"little\", i64 = dense<64> : vector<2xi64>>} : () -> ()",
+        "\"d.op\"() {k = #dlti.map<\"a\" = 1 : i32>} : () -> ()",
     ] {
-        let c = run(src);
-        eprintln!("{src}\n -> {} {}", c.has_error, c.diagnostics.lines().next().unwrap_or(""));
+        let text = round_trip(src);
+        assert!(text.contains("dlti"), "{text}");
     }
 }

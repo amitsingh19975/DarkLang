@@ -50,6 +50,21 @@ impl Converter<'_> {
             NodeKind::SymboldRef => self.symbol_ref(node),
             NodeKind::AttrDict => self.dict(node),
             NodeKind::AttrList => self.list(node),
+            // `key = value` in the body of a dialect attribute: a map of one entry
+            NodeKind::Field => {
+                let parts = self.child_nodes(node);
+                let [key, value] = parts.as_slice() else {
+                    return self.poison_attr();
+                };
+                let key_attr = self.attr_node(*key);
+                let text = match self.ctx.get_attr(key_attr) {
+                    Some(AttrValue::Str(id, _)) => self.module.get_string(*id).to_owned(),
+                    _ => self.node_spelling(*key),
+                };
+                let key = self.module.intern_string(&text);
+                let value = self.attr_node(*value);
+                self.intern_attr(AttrValue::Dict(vec![(key, value)], NO_SPAN))
+            }
             NodeKind::AttrRef => {
                 let at = self.loc(node);
                 match self.find(node, NodeKind::Name) {
@@ -268,6 +283,18 @@ impl Converter<'_> {
             }
         }
         self.intern_attr(AttrValue::Dict(entries, NO_SPAN))
+    }
+
+    /// The tokens under `node`, source order, run together.
+    fn node_spelling(&self, node: NodeId) -> String {
+        let mut out = String::new();
+        for c in self.children(node) {
+            match c {
+                crate::parser::cst::CstChild::Token(t) => out.push_str(&self.tok_str(t)),
+                crate::parser::cst::CstChild::Node(n) => out.push_str(&self.node_spelling(n)),
+            }
+        }
+        out
     }
 
     /// An `AttrKey`: an identifier path or a string.
