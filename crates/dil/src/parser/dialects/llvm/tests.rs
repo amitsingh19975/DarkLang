@@ -129,3 +129,23 @@ fn struct_and_array_values() {
 }");
     assert_eq!(r, Ok(Value::Int(42)));
 }
+
+#[test]
+fn compare_exchange_and_atomic_add() {
+    let r = run("func.func @run() -> i32 {
+  %one = \"llvm.mlir.constant\"() <{value = 1 : i64}> : () -> i64
+  %five = \"llvm.mlir.constant\"() <{value = 5 : i32}> : () -> i32
+  %nine = \"llvm.mlir.constant\"() <{value = 9 : i32}> : () -> i32
+  %p = \"llvm.alloca\"(%one) <{elem_type = i32}> : (i64) -> !llvm.ptr
+  \"llvm.store\"(%five, %p) : (i32, !llvm.ptr) -> ()
+  %pair = \"llvm.cmpxchg\"(%p, %five, %nine) <{success_ordering = 5 : i64, failure_ordering = 5 : i64}> : (!llvm.ptr, i32, i32) -> !llvm.struct<(i32, i1)>
+  %old = \"llvm.extractvalue\"(%pair) <{position = array<i64: 0>}> : (!llvm.struct<(i32, i1)>) -> i32
+  %added = \"llvm.atomicrmw\"(%p, %five) <{bin_op = 1 : i64, ordering = 5 : i64}> : (!llvm.ptr, i32) -> i32
+  %now = \"llvm.load\"(%p) : (!llvm.ptr) -> i32
+  %s = \"llvm.add\"(%old, %added) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+  %r = \"llvm.add\"(%s, %now) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+  func.return %r : i32
+}");
+    // old 5, then the cell is 9 and the add returns 9 and leaves 14: 5 + 9 + 14
+    assert_eq!(r, Ok(Value::Int(28)));
+}

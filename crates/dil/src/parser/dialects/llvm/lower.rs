@@ -118,7 +118,7 @@ pub fn lowered() -> &'static [&'static str] {
         let mut names: Vec<&'static str> = ARITH.iter().map(|(n, _)| *n).chain(REDUCTIONS.iter().map(|(n, _)| *n)).collect();
         names.extend([
             "llvm.icmp", "llvm.fcmp", "llvm.freeze", "llvm.mlir.constant", "llvm.mlir.zero", "llvm.mlir.undef", "llvm.mlir.poison", "llvm.extractelement", "llvm.insertelement",
-            "llvm.shufflevector", "llvm.load", "llvm.store", "llvm.getelementptr", "llvm.alloca", "llvm.ptrtoint", "llvm.inttoptr", "llvm.atomicrmw", "llvm.fence", "llvm.br",
+            "llvm.shufflevector", "llvm.load", "llvm.store", "llvm.getelementptr", "llvm.alloca", "llvm.ptrtoint", "llvm.inttoptr", "llvm.atomicrmw", "llvm.cmpxchg", "llvm.fence", "llvm.br",
             "llvm.cond_br", "llvm.switch", "llvm.return", "llvm.call", "llvm.intr.abs", "llvm.intr.memcpy", "llvm.intr.memset", "llvm.intr.expect", "llvm.intr.lifetime.start",
             "llvm.intr.lifetime.end", "llvm.intr.ctlz", "llvm.intr.cttz", "llvm.intr.memcpy.inline", "llvm.intr.memset.inline", "llvm.intr.smulh", "llvm.intr.umulh",
             "llvm.intr.lrint", "llvm.intr.llrint", "llvm.intr.lround", "llvm.intr.llround", "llvm.intr.ucmp", "llvm.intr.scmp", "llvm.intr.fshl", "llvm.intr.fshr", "llvm.intr.trap",
@@ -332,6 +332,19 @@ pub fn patterns(set: &mut PatternSet) {
         let ty = result_ty(rw, op)?;
         let k = str_attr(rw, kind);
         rw.replace_with(op, OpSpec::new("ptr.atomic_rmw").operands(&[v, p]).result(ty).attr("kind", k))
+    });
+    // `cmpxchg %p, %expected, %new`: the old value and whether it was swapped, as the struct MLIR gives
+    set.on("llvm.cmpxchg").named("llvm-to-core").run(|rw, op| {
+        let [p, expected, new] = rw.operands::<3>(op)?;
+        let pair = result_ty(rw, op)?;
+        let (old_ty, ok_ty) = match rw.ctx().get_type(pair.base())?.clone() {
+            Type::Aggregate { fields, .. } if fields.len() == 2 => (fields[0].ty, fields[1].ty),
+            _ => return None,
+        };
+        let cas = rw.create_before(op, OpSpec::new("ptr.atomic_cas").operands(&[p, expected, new]).result(old_ty).result(ok_ty));
+        let results = rw.results(cas);
+        let (old, ok) = (*results.first()?, *results.get(1)?);
+        rw.replace_with(op, OpSpec::new("struct.make").operands(&[old, ok]).result(pair))
     });
     set.on("llvm.fence").named("llvm-to-core").run(|rw, op| rw.erase(op));
     // control flow
