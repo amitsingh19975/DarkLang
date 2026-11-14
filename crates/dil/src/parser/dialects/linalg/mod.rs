@@ -78,6 +78,20 @@ impl IrCstParser for LinalgDialect {
                 p.opt_result_types();
                 // `permutation = [1, 0]`, `dimensions = [0]`
                 keyword_attrs(p);
+                // `(%in: f32, %init: f32) { … }`: the names of the body's arguments, then the body
+                if p.at(LParen) {
+                    let args = p.start();
+                    p.bump_any();
+                    p.delimited(RParen, Some(Comma), |p| {
+                        let a = p.start();
+                        p.value_def();
+                        if p.expect(Colon) {
+                            p.ty();
+                        }
+                        a.complete(p, NodeKind::BlockArg);
+                    });
+                    args.complete(p, NodeKind::BlockArgList);
+                }
                 if p.at(LBrace) {
                     p.region();
                 }
@@ -200,7 +214,22 @@ impl IrConverter for LinalgDialect {
                 let segments = cx.intern_attr(AttrValue::DenseArray { elem: i32t, values: sizes, span: TokenSpanIndex::INVALID });
                 cx.set_attr("operandSegmentSizes", segments);
                 if let Some(region) = region {
-                    cx.region(region);
+                    // the arguments may be named in front of the body
+                    let mut entry: Vec<(String, TypeId)> = Vec::new();
+                    if let Some(list) = cx.find(NodeKind::BlockArgList) {
+                        for a in cx.children(list) {
+                            if cx.kind(a) != NodeKind::BlockArg {
+                                continue;
+                            }
+                            let def = cx.find_in(a, NodeKind::ValueDef);
+                            let ty = cx.children(a).into_iter().find(|&n| is_type_node(cx.kind(n)));
+                            if let (Some(def), Some(ty)) = (def, ty) {
+                                let name: String = cx.tokens_of(def).iter().skip(1).map(|&t| cx.token_text(t)).collect();
+                                entry.push((name, cx.ty(ty)));
+                            }
+                        }
+                    }
+                    cx.region_with(region, crate::parser::ir::op::RegionKind::SsaCfg, &entry);
                 }
                 cx.results(&results);
             }

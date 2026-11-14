@@ -165,3 +165,27 @@ fn generic_with_a_strided_map() {
 }}"));
     assert_eq!(r, Ok(Value::Float(3.0)));
 }
+
+#[test]
+fn map_and_reduce() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %a = memref.alloca() : memref<2x3xf32>
+  %b = memref.alloca() : memref<2x3xf32>
+  %s = memref.alloca() : memref<2xf32>
+  %z = arith.constant 0.0 : f32
+  linalg.fill ins(%f2 : f32) outs(%a : memref<2x3xf32>)
+  linalg.map ins(%a : memref<2x3xf32>) outs(%b : memref<2x3xf32>) (%x: f32) {{
+    %y = arith.addf %x, %f1 : f32
+    linalg.yield %y : f32
+  }}
+  linalg.fill ins(%z : f32) outs(%s : memref<2xf32>)
+  linalg.reduce ins(%b : memref<2x3xf32>) outs(%s : memref<2xf32>) dimensions = [1] (%in: f32, %init: f32) {{
+    %t = arith.addf %in, %init : f32
+    linalg.yield %t : f32
+  }}
+  %v = memref.load %s[%c1] : memref<2xf32>
+  func.return %v : f32
+}}"));
+    // each element is 3, summed over three
+    assert_eq!(r, Ok(Value::Float(9.0)));
+}

@@ -76,6 +76,8 @@ pub(super) fn patterns(set: &mut PatternSet) {
     }
     set.on("linalg.broadcast").named("linalg-to-loops").run(|rw, op| lower(rw, op, "linalg.broadcast"));
     set.on("linalg.generic").named("linalg-generic-to-loops").run(lower_generic);
+    set.on("linalg.map").named("linalg-map-to-loops").run(lower_map);
+    set.on("linalg.reduce").named("linalg-reduce-to-loops").run(lower_reduce);
 }
 
 fn operands_of(rw: &Rw, op: OpId) -> Vec<ValueId> {
@@ -470,6 +472,31 @@ fn lower_generic(rw: &mut Rw, op: OpId) -> Option<()> {
         dims = map.dims as usize;
         access.push(map.results.iter().map(|&e| terms(&store, e)).collect::<Option<Vec<_>>>()?);
     }
+    let all: Vec<usize> = (0..operands.len()).collect();
+    lower_region(rw, op, &operands, access, dims, &all)
+}
+
+/// `linalg.map`: every iteration reads the inputs, the body gives the output.
+fn lower_map(rw: &mut Rw, op: OpId) -> Option<()> {
+    let operands = operands_of(rw, op);
+    let r = memref(rw, *operands.last()?)?.0.len();
+    let access: Vec<Access> = vec![dims_of(&(0..r).collect::<Vec<_>>()); operands.len()];
+    let n_in = operands.len() - 1;
+    lower_region(rw, op, &operands, access, r, &(0..n_in).collect::<Vec<_>>())
+}
+
+/// `linalg.reduce`: the body combines an input element and the output element, along `dimensions`.
+fn lower_reduce(rw: &mut Rw, op: OpId) -> Option<()> {
+    let operands = operands_of(rw, op);
+    let removed = ints(rw, op, "dimensions")?;
+    let r = memref(rw, *operands.first()?)?.0.len();
+    let kept: Vec<usize> = (0..r).filter(|d| !removed.contains(d)).collect();
+    let access = vec![dims_of(&(0..r).collect::<Vec<_>>()), dims_of(&kept)];
+    lower_region(rw, op, &operands, access, r, &[0, 1])
+}
+
+/// The loop nest of `access`, with the body region of `op` moved into the innermost loop: its arguments are the operands `arg_from` loaded.
+fn lower_region(rw: &mut Rw, op: OpId, operands: &[ValueId], access: Vec<Access>, dims: usize, arg_from: &[usize]) -> Option<()> {
     if access.len() != operands.len() || dims == 0 {
         return None;
     }
@@ -478,11 +505,13 @@ fn lower_generic(rw: &mut Rw, op: OpId) -> Option<()> {
             return None;
         }
     }
+    let operands = operands.to_vec();
     let n = nest(rw, op, &operands, &access, dims)?;
     let body = *n.blocks.last()?;
     let anchor = rw.create_at_end(body, OpSpec::new("scf.yield"));
     let mut loaded = Vec::new();
-    for (o, &buffer) in operands.iter().enumerate() {
+    for &o in arg_from {
+        let buffer = operands[o];
         let (_, elem) = memref(rw, buffer)?;
         let mut args = vec![buffer];
         args.extend(subs_in(&mut Maker { rw, index: n.index }, Place::Before(anchor), &n, &access[o]));
