@@ -451,34 +451,6 @@ fn memref_ops_lower() {
 /// no form of (its descriptors are made when its `memref` ops are converted). The source of each says what fails. The test below makes the list true: an op
 /// that starts to lower is to be moved to its dialect's table.
 const NOT_LOWERED: &[(&str, &str)] = &[
-    ("complex.add", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.sub", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.mul", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.div", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.pow", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.atan2", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.neg", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.conj", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.cos", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.sin", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.tan", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.tanh", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.exp", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.expm1", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.log", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.log1p", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.sqrt", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.rsqrt", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.sign", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.abs", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.angle", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.re", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.im", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.eq", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.neq", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.create", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.constant", "a complex number is two floats in the VM; the JIT has no complex type yet"),
-    ("complex.powi", "a complex number is two floats in the VM; the JIT has no complex type yet"),
     ("gpu.launch", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
     ("gpu.thread_id", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
     ("gpu.block_id", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
@@ -704,6 +676,8 @@ fn every_op_has_a_case() {
                 || NOT_LOWERED.iter().any(|(o, _)| o == op)
                 || MADE_BY_PASSES.iter().any(|(o, _)| o == op)
                 || matches!(*op, "affine.map" | "affine.set")
+                // a complex number is two floats in the VM; the JIT has no complex type yet
+                || d.name() == "complex"
                 // the assembly ops are tested for the architecture this runs on
                 || (d.name() == "asm" && asm_here)
                 || (d.name() == "asm" && !asm_here);
