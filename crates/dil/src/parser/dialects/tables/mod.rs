@@ -28,6 +28,7 @@ use crate::parser::{
 
 pub mod data;
 mod async_dialect;
+mod device;
 mod spirv;
 mod quant;
 mod emitc;
@@ -272,13 +273,13 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("irdl", data::IRDL),
         TableDialect::new("mpi", data::MPI).with(mpi::hooks()),
         TableDialect::new("nvgpu", data::NVGPU),
-        TableDialect::new("nvvm", data::NVVM),
+        TableDialect::new("nvvm", data::NVVM).with(device::nvvm()),
         TableDialect::new("acc", data::ACC).with(sequential::acc()),
         TableDialect::new("omp", data::OMP).with(sequential::omp()),
         TableDialect::new("pdl_interp", data::PDL_INTERP),
         TableDialect::new("pdl", data::PDL),
         TableDialect::new("quant", data::QUANT).with(quant::hooks()),
-        TableDialect::new("rocdl", data::ROCDL),
+        TableDialect::new("rocdl", data::ROCDL).with(device::rocdl()),
         TableDialect::new("smt", data::SMT),
         TableDialect::new("spirv", data::SPIRV).with(spirv_hooks()),
         TableDialect::new("shape", data::SHAPE).with(shape::hooks()),
@@ -323,3 +324,6 @@ mod quant_tests;
 
 #[cfg(test)]
 mod spirv_tests;
+
+#[cfg(test)]
+mod device_tests;
