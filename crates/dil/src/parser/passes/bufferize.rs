@@ -75,6 +75,13 @@ impl Pass for BufferizePass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        // a tensor is a value here, so freeing one is nothing
+        let dealloc = cx.module().intern_string("bufferization.dealloc_tensor");
+        if cx.module().ops.iter().any(|(_, op)| op.name == dealloc) {
+            let mut gone = PatternSet::new();
+            gone.on("bufferization.dealloc_tensor").named("dealloc-tensor-is-nothing").run(|rw, op| rw.erase(op));
+            apply_patterns_once(cx, target, gone)?;
+        }
         let (module, ctx) = (cx.module(), cx.ctx());
         // most programs have no tensor: one look at the values
         if !module.values.iter().any(|(_, v)| has_tensor(ctx, v.ty))

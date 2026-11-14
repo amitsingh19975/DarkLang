@@ -12,6 +12,12 @@
 use std::{collections::HashMap, sync::OnceLock};
 
 use crate::parser::{
+    convert::dialect::{ConvertResult, IrConverter, OpConv},
+    cst::{
+        dialect::{CstParserResult, IrCstParser},
+        parser::Parser,
+    },
+    rewrite::PatternSet,
     ir::{
         dialect::{dialect::IrDialect, match_rule::MatchRule},
         flags::OpFlags,
@@ -21,6 +27,17 @@ use crate::parser::{
 };
 
 pub mod data;
+mod bufferization;
+
+/// What a dialect of a table does beyond knowing its ops: custom syntax, a converter, a lowering into other dialects, an interpretation in the VM.
+#[derive(Clone, Copy, Default)]
+pub struct Hooks {
+    pub parse: Option<fn(&mut Parser, &str) -> CstParserResult>,
+    pub convert: Option<fn(&mut OpConv<'_, '_>, &str) -> ConvertResult>,
+    /// The dialect the lowering produces and the patterns that make it.
+    pub lower: Option<(&'static str, fn(&mut PatternSet))>,
+    pub exec: Option<fn(&mut crate::vm::VmFrame<'_>, OpId) -> Result<Option<crate::vm::Flow>, String>>,
+}
 
 struct Info {
     operands: usize,
@@ -41,11 +58,17 @@ pub struct TableDialect {
     rows: &'static [&'static str],
     parsed: OnceLock<Parsed>,
     rules: OnceLock<&'static [MatchRule]>,
+    hooks: Hooks,
 }
 
 impl TableDialect {
     pub const fn new(name: &'static str, rows: &'static [&'static str]) -> Self {
-        Self { name, rows, parsed: OnceLock::new(), rules: OnceLock::new() }
+        Self { name, rows, parsed: OnceLock::new(), rules: OnceLock::new(), hooks: Hooks { parse: None, convert: None, lower: None, exec: None } }
+    }
+
+    pub const fn with(mut self, hooks: Hooks) -> Self {
+        self.hooks = hooks;
+        self
     }
 
     fn parsed(&self) -> &Parsed {
@@ -129,6 +152,56 @@ impl IrDialect for TableDialect {
     fn as_verifier(&self) -> Option<&dyn DialectVerify> {
         Some(self)
     }
+
+    fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
+        self.hooks.parse.map(|_| self as &dyn IrCstParser)
+    }
+
+    fn as_converter(&self) -> Option<&dyn IrConverter> {
+        self.hooks.convert.map(|_| self as &dyn IrConverter)
+    }
+
+    fn lowers_to(&self) -> &'static [&'static str] {
+        match self.hooks.lower {
+            Some((to, _)) => Box::leak(Box::new([to])),
+            None => &[],
+        }
+    }
+
+    fn lowering_patterns(&self, to: &str, patterns: &mut PatternSet) -> bool {
+        match self.hooks.lower {
+            Some((target, make)) if target == to => {
+                make(patterns);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn vm_exec(&self, frame: &mut crate::vm::VmFrame<'_>, op: OpId) -> Result<Option<crate::vm::Flow>, String> {
+        match self.hooks.exec {
+            Some(run) => run(frame, op),
+            None => Ok(None),
+        }
+    }
+}
+
+impl IrCstParser for TableDialect {
+    fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
+        match self.hooks.parse {
+            Some(parse) if self.parsed().info.contains_key(name) => parse(p, name),
+            _ => CstParserResult::Skip,
+        }
+    }
+}
+
+impl IrConverter for TableDialect {
+    fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+        match self.hooks.convert {
+            Some(convert) if self.parsed().info.contains_key(name) => convert(cx, name),
+            _ => ConvertResult::Skip,
+        }
+    }
 }
 
 impl DialectVerify for TableDialect {
@@ -160,7 +233,7 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("arm_sme", data::ARM_SME),
         TableDialect::new("arm_sve", data::ARM_SVE),
         TableDialect::new("async", data::ASYNC),
-        TableDialect::new("bufferization", data::BUFFERIZATION),
+        TableDialect::new("bufferization", data::BUFFERIZATION).with(bufferization::hooks()),
         TableDialect::new("emitc", data::EMITC),
         TableDialect::new("irdl", data::IRDL),
         TableDialect::new("mpi", data::MPI),
@@ -189,3 +262,6 @@ pub fn all() -> Vec<TableDialect> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bufferization_tests;
