@@ -94,6 +94,17 @@ impl IrConverter for TensorDialect {
                 if let Some(&v) = op_uses(cx).first() {
                     cx.operand(v, Some(s.elem));
                 }
+                // one size, an index, for each `?` of the result
+                let sizes = cx.find(NodeKind::OperandList).map(|l| uses_of(cx, l)).unwrap_or_default();
+                let wanted = s.dims.iter().filter(|d| !d.is_fixed()).count();
+                if sizes.len() != wanted {
+                    let at = cx.at();
+                    cx.error(at, UnexpectedOperandCount::diag(name, &format!("{wanted} (a size for each `?`)"), sizes.len()));
+                }
+                let index = cx.intern_type(crate::parser::ir::types::Type::Index);
+                for u in sizes {
+                    cx.operand(u, Some(index));
+                }
                 cx.results(&[ty]);
             }
             "tensor.from_elements" => {

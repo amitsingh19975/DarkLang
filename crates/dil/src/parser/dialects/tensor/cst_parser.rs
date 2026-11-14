@@ -50,6 +50,10 @@ impl IrCstParser for TensorDialect {
             // tensor.splat %v : tensor<…>
             "tensor.splat" => {
                 p.value_use();
+                // tensor.splat %v[%n] : tensor<?xf32>: one size for each `?`
+                if p.at(LBracket) {
+                    p.operands_in(LBracket, RBracket);
+                }
                 p.colon_type();
             }
             // tensor.from_elements %a, %b : tensor<…>
@@ -117,6 +121,8 @@ impl IrCstParser for TensorDialect {
             "tensor.expand_shape" => {
                 p.value_use();
                 parse_reassociation(p);
+                // (MLIR writes the sizes after `output_shape`; the older form without it is read too)
+                p.opt_keyword("output_shape");
                 parse_flat_list(p);
                 parse_type_pair(p, "into");
             }

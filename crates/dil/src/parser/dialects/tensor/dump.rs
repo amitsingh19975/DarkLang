@@ -66,9 +66,14 @@ pub(super) fn dump(
             w.write_str(" : ")?;
             w.write_type(ctx, module, ty_of(1))
         })(),
-        "tensor.splat" if n == 1 && one_result => (|| {
+        "tensor.splat" if n >= 1 && one_result => (|| {
             w.write_str("tensor.splat ")?;
-            w.write_uses(module, &op.operands)?;
+            w.write_uses(module, &op.operands[0..1])?;
+            if n > 1 {
+                w.write_str("[")?;
+                w.write_uses(module, &op.operands[1..])?;
+                w.write_str("]")?;
+            }
             w.write_str(" : ")?;
             w.write_type(ctx, module, result_ty())
         })(),
@@ -204,7 +209,7 @@ pub(super) fn dump(
                         op,
                         "static_output_shape",
                     ) {
-                        w.write_str(" ")?;
+                        w.write_str(" output_shape ")?;
                         crate::parser::dialects::shaped::write_entries(w, module, op, &shape, 1)?;
                     }
                 }

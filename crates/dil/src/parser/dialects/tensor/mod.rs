@@ -22,7 +22,7 @@
 //! Indices are `index`, one per dimension. `empty` is given one size per `?`.
 //!
 //! A slice is `[offsets][sizes][strides]`, one entry per dimension in each: an integer, or an `index` value.
-//! The slice keeps the rank (a slice that drops dimensions is not written yet). `concat` joins its operands
+//! A slice may drop dimensions of size 1 (its result has a lower rank). `concat` joins its operands
 //! along `dim`; the other dimensions are the same.
 
 use crate::parser::{
@@ -38,6 +38,8 @@ mod cst_parser;
 mod dump;
 mod more;
 mod regions;
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Default)]
 pub struct TensorDialect;

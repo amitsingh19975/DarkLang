@@ -47,6 +47,7 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> Option<CstParserResult> {
         }
         "tensor.pad" => {
             p.value_use();
+            p.opt_keyword("nofold");
             p.expect_kw("low");
             parse_flat_list(p);
             p.expect_kw("high");
@@ -98,6 +99,11 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             };
             if let Some(&t) = op_uses(cx).first() {
                 cx.operand(t, Some(a.0));
+            }
+            // `nofold`: the padding is kept even when it is of nothing
+            if cx.tokens().iter().any(|&t| cx.token_text(t) == "nofold") {
+                let unit = cx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+                cx.set_attr("nofold", unit);
             }
             let lists: Vec<_> = cx
                 .children(cx.node())
@@ -206,6 +212,10 @@ pub(super) fn dump(
         "tensor.pad" if op.regions.len() == 1 && !op.operands.is_empty() => {
             w.write_str("tensor.pad ")?;
             w.write_uses(module, &op.operands[0..1])?;
+            let key = module.attr_key("nofold");
+            if matches!(ctx.get_attr(op.attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key)) {
+                w.write_str(" nofold")?;
+            }
             let low = list_attr(ctx, module, op, "static_low").unwrap_or_default();
             let high = list_attr(ctx, module, op, "static_high").unwrap_or_default();
             w.write_str(" low")?;

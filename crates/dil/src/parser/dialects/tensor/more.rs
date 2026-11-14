@@ -82,6 +82,18 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> Option<CstParserResult> {
         }
         "tensor.pack" | "tensor.unpack" => {
             p.value_use();
+            // padding_value(%v : T): what a tile that sticks out of the source is filled with
+            if p.opt_keyword("padding_value") && p.expect(LParen) {
+                p.value_use();
+                p.expect(Colon);
+                p.ty();
+                p.expect(RParen);
+            }
+            // outer_dims_perm = […]: the order of the outer dimensions of the packed side
+            if p.opt_keyword("outer_dims_perm") {
+                p.expect(Eq);
+                parse_flat_list(p);
+            }
             p.expect_kw("inner_dims_pos");
             p.expect(Eq);
             parse_flat_list(p);
@@ -274,16 +286,31 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             };
             let (from, to) = (cx.ty(*a), cx.ty(*b));
             let lists = flat_lists(cx);
+            // three lists: the permutation of the outer dimensions comes first
+            let (perm, lists) = if lists.len() >= 3 { (Some(lists[0].clone()), &lists[1..]) } else { (None, &lists[..]) };
             let (positions, tiles) = (
                 lists.first().cloned().unwrap_or_default(),
                 lists.get(1).cloned().unwrap_or_default(),
             );
+            if let Some(perm) = &perm {
+                set_ints(cx, "outer_dims_perm", perm);
+            }
             set_ints(cx, "inner_dims_pos", &positions);
             set_ints(cx, "inner_tiles", &tiles);
+            // the operands are the source, the destination and (a pack's) padding value; written, the padding comes between
             let uses = op_uses(cx);
-            if let (Some(&src), Some(&dest)) = (uses.first(), uses.get(1)) {
+            let padded = uses.len() == 3;
+            let (src, dest, pad) = if padded { (uses.first(), uses.get(2), uses.get(1)) } else { (uses.first(), uses.get(1), None) };
+            if let (Some(&src), Some(&dest)) = (src, dest) {
                 cx.operand(src, Some(from));
                 cx.operand(dest, Some(to));
+                if let (Some(&pad), Some(e)) = (pad, shaped(cx.ctx(), from, Kind::Tensor).map(|f| f.elem)) {
+                    cx.operand(pad, Some(e));
+                }
+            }
+            if padded && !pack {
+                let at = cx.at();
+                cx.error(at, TypeMismatch::diag("the operands", name, "a padding value", "an unpack has none"));
             }
             let (Some(f), Some(t)) = (
                 shaped(cx.ctx(), from, Kind::Tensor),
@@ -299,7 +326,15 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             // the packed side has the tiles after the outer dimensions, the unpacked side the dimensions they came from
             let (plain, packed) = if pack { (&f, &t) } else { (&t, &f) };
             let outer = plain.rank();
-            let mut ok = f.elem == t.elem
+            let perm: Vec<i64> = perm.clone().unwrap_or_else(|| (0..outer as i64).collect());
+            let is_perm = perm.len() == outer && {
+                let mut seen = vec![false; outer];
+                perm.iter().all(|&p| p >= 0 && (p as usize) < outer && !std::mem::replace(&mut seen[p as usize], true))
+            };
+            // the packed side's outer dimension that holds plain dimension `d`
+            let at_outer = |d: usize| perm.iter().position(|&p| p as usize == d).unwrap_or(d);
+            let mut ok = is_perm
+                && f.elem == t.elem
                 && positions.len() == tiles.len()
                 && positions.iter().all(|&p| p >= 0 && (p as usize) < outer)
                 && packed.rank() == outer + tiles.len();
@@ -311,7 +346,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
                             .is_none_or(|n| n as i64 == tile);
                     if let (Some(d), Some(o)) = (
                         plain.dims[p as usize].value(),
-                        packed.dims[p as usize].value(),
+                        packed.dims[at_outer(p as usize)].value(),
                     ) {
                         ok &= (d as i64 + tile - 1) / tile == o as i64;
                     }
@@ -417,15 +452,26 @@ pub(super) fn dump(
             w.write_str(" to ")?;
             w.write_type(ctx, module, result())
         }
-        "tensor.pack" | "tensor.unpack" if n == 2 => {
+        "tensor.pack" | "tensor.unpack" if n == 2 || n == 3 => {
             write!(w, "{name} ")?;
             w.write_uses(module, &op.operands[0..1])?;
+            if n == 3 {
+                w.write_str(" padding_value(")?;
+                w.write_uses(module, &op.operands[2..3])?;
+                w.write_str(" : ")?;
+                w.write_type(ctx, module, module.value(op.operands[2].value).ty)?;
+                w.write_str(")")?;
+            }
+            if list_attr(ctx, module, op, "outer_dims_perm").is_some() {
+                w.write_str(" outer_dims_perm = ")?;
+                write_ints(w, ctx, module, op, "outer_dims_perm")?;
+            }
             w.write_str(" inner_dims_pos = ")?;
             write_ints(w, ctx, module, op, "inner_dims_pos")?;
             w.write_str(" inner_tiles = ")?;
             write_ints(w, ctx, module, op, "inner_tiles")?;
             w.write_str(" into ")?;
-            w.write_uses(module, &op.operands[1..])?;
+            w.write_uses(module, &op.operands[1..2])?;
             w.write_str(" : ")?;
             w.write_type(ctx, module, ty(0))?;
             w.write_str(" -> ")?;

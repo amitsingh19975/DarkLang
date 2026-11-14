@@ -228,8 +228,8 @@ fn analyse(module: &Module, ctx: &Context, root: OpId) -> Result<Plan, Vec<(OpId
                 "an op on tensors that has no buffer form yet".to_owned(),
             ));
         }
-        if matches!(name, "tensor.pack" | "tensor.unpack") {
-            // only whole tiles: a static dimension has to be a multiple of its tile
+        if name == "tensor.pack" && d.operands.len() == 2 {
+            // without a padding value only whole tiles: a static dimension has to be a multiple of its tile
             let (plain, tiles, positions) = (
                 if name == "tensor.pack" {
                     d.operands.first()
@@ -260,7 +260,9 @@ fn analyse(module: &Module, ctx: &Context, root: OpId) -> Result<Plan, Vec<(OpId
                 }
             }
         }
-        if name == "tensor.splat" || name == "tensor.from_elements" {
+        // (a splat that is given its sizes is a loop, whatever the shape: only the ones written out element by element have a limit)
+        let sized_splat = name == "tensor.splat" && d.operands.len() > 1;
+        if (name == "tensor.splat" && !sized_splat) || name == "tensor.from_elements" {
             let ty = d.results.first().map(|(r, _)| module.value(*r).ty);
             if elements(ctx, ty).is_none_or(|n| n > SPLAT_LIMIT) {
                 bad.push((
@@ -560,6 +562,27 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
         .run(|rw, op| {
             let ty = rw.module().value(rw.results(op)[0]).ty;
             let v = rw.module().op(op).operands.first()?.value;
+            // a `?` in the shape: the sizes come with the op, and a loop over every index stores the value
+            let sizes: Vec<ValueId> = rw.module().op(op).operands.iter().skip(1).map(|u| u.value).collect();
+            if !sizes.is_empty() {
+                let dims = memref_dims(rw.ctx(), ty)?;
+                let buffer = alloc_for(rw, op, ty, &sizes);
+                let mut next = sizes.iter().copied();
+                let mut bounds = Vec::new();
+                for d in &dims {
+                    bounds.push(match d.value().and_then(|n| i64::try_from(n).ok()) {
+                        Some(n) => index_const(rw, op, n),
+                        None => next.next()?,
+                    });
+                }
+                element_loop(rw, op, &bounds, |rw, block, ivs| {
+                    let mut operands = vec![v, buffer];
+                    operands.extend_from_slice(ivs);
+                    rw.create_at_end(block, OpSpec::new("memref.store").operands(&operands));
+                    Some(())
+                })?;
+                return rw.replace(op, &[buffer]);
+            }
             let buffer = alloc_for(rw, op, ty, &[]);
             let shape = static_shape(rw.ctx(), ty)?;
             let total: i64 = shape.iter().product();
@@ -790,15 +813,13 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
                 .map(|u| u.value)
                 .collect();
             let (from, shape) = (*given.first()?, *given.get(1)?);
+            let pad = given.get(2).copied();
             let ty = rw.module().value(rw.results(op)[0]).ty;
-            let (positions, tiles) = (
+            let (positions, tiles, perm) = (
                 int_attr_list(rw, op, "inner_dims_pos"),
                 int_attr_list(rw, op, "inner_tiles"),
+                int_attr_list(rw, op, "outer_dims_perm"),
             );
-            // the loop runs over the packed side, which is the destination of a pack and the source of an unpack
-            let packed = if packing { shape } else { from };
-            let bounds = extents(rw, op, packed)?;
-            let plain_rank = bounds.len().checked_sub(tiles.len())?;
             let dims = memref_dims(rw.ctx(), ty)?;
             let shape_sizes = extents(rw, op, shape)?;
             let dynamic: Vec<ValueId> = dims
@@ -808,27 +829,85 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
                 .map(|(k, _)| shape_sizes[k])
                 .collect();
             let buffer = alloc_for(rw, op, ty, &dynamic);
-            element_loop(rw, op, &bounds, |rw, block, ivs| {
-                let mut at = Vec::new();
-                for d in 0..plain_rank {
-                    at.push(match positions.iter().position(|&p| p as usize == d) {
-                        Some(k) => {
-                            let tile = const_in(rw, block, tiles[k]);
-                            let base = bin_in(rw, block, "arith.muli", ivs[d], tile);
-                            bin_in(rw, block, "arith.addi", base, ivs[plain_rank + k])
+            // the outer position, on the packed side, of plain dimension `d`
+            let outer_of = move |d: usize| -> usize {
+                if perm.is_empty() { d } else { perm.iter().position(|&p| p as usize == d).unwrap_or(d) }
+            };
+            if packing {
+                // the loop runs over the packed side (the destination); a tile that sticks out of the source takes the padding value
+                let bounds = shape_sizes.clone();
+                let plain_rank = bounds.len().checked_sub(tiles.len())?;
+                let source_extents = extents(rw, op, from)?;
+                let i1 = rw.ctx().intern_type(Type::Integer(1));
+                let index = rw.ctx().intern_type(Type::Index);
+                let ult = {
+                    let id = rw.module().intern_string("ult");
+                    rw.ctx().intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID))
+                };
+                element_loop(rw, op, &bounds, |rw, block, ivs| {
+                    let mut at = Vec::new();
+                    for d in 0..plain_rank {
+                        let o = ivs[outer_of(d)];
+                        at.push(match positions.iter().position(|&p| p as usize == d) {
+                            Some(k) => {
+                                let tile = const_in(rw, block, tiles[k]);
+                                let base = bin_in(rw, block, "arith.muli", o, tile);
+                                bin_in(rw, block, "arith.addi", base, ivs[plain_rank + k])
+                            }
+                            None => o,
+                        });
+                    }
+                    let Some(pad) = pad else {
+                        let value = load_in(rw, block, from, &at)?;
+                        store_in(rw, block, value, buffer, ivs);
+                        return Some(());
+                    };
+                    // in bounds: every index below the source's size; out of bounds the index is clamped for the load, and the padding is what is stored
+                    let mut inside: Option<ValueId> = None;
+                    let mut safe = Vec::new();
+                    let one = const_in(rw, block, 1);
+                    for d in 0..plain_rank {
+                        let below = made_in(rw, block, OpSpec::new("arith.cmpi").operands(&[at[d], source_extents[d]]).result(i1).attr("predicate", ult));
+                        let last = bin_in(rw, block, "arith.subi", source_extents[d], one);
+                        safe.push(made_in(rw, block, OpSpec::new("arith.select").operands(&[below, at[d], last]).result(index)));
+                        inside = Some(match inside {
+                            None => below,
+                            Some(all) => made_in(rw, block, OpSpec::new("arith.andi").operands(&[all, below]).result(i1)),
+                        });
+                    }
+                    let loaded = load_in(rw, block, from, &safe)?;
+                    let value = match inside {
+                        Some(all) => {
+                            let elem = rw.module().value(pad).ty;
+                            made_in(rw, block, OpSpec::new("arith.select").operands(&[all, loaded, pad]).result(elem))
                         }
-                        None => ivs[d],
-                    });
-                }
-                if packing {
-                    let value = load_in(rw, block, from, &at)?;
+                        None => loaded,
+                    };
                     store_in(rw, block, value, buffer, ivs);
-                } else {
-                    let value = load_in(rw, block, from, ivs)?;
-                    store_in(rw, block, value, buffer, &at);
-                }
-                Some(())
-            })?;
+                    Some(())
+                })?;
+            } else {
+                // an unpack runs over the plain side (the destination): each element is read from its tile, so a partial tile at the edge is fine
+                let bounds = shape_sizes.clone();
+                let plain_rank = bounds.len();
+                let packed_rank = plain_rank + tiles.len();
+                element_loop(rw, op, &bounds, |rw, block, ivs| {
+                    let mut from_at = vec![ivs[0]; packed_rank];
+                    for d in 0..plain_rank {
+                        match positions.iter().position(|&p| p as usize == d) {
+                            Some(k) => {
+                                let tile = const_in(rw, block, tiles[k]);
+                                from_at[outer_of(d)] = bin_in(rw, block, "arith.divui", ivs[d], tile);
+                                from_at[plain_rank + k] = bin_in(rw, block, "arith.remui", ivs[d], tile);
+                            }
+                            None => from_at[outer_of(d)] = ivs[d],
+                        }
+                    }
+                    let value = load_in(rw, block, from, &from_at)?;
+                    store_in(rw, block, value, buffer, ivs);
+                    Some(())
+                })?;
+            }
             rw.replace(op, &[buffer])
         });
     }
