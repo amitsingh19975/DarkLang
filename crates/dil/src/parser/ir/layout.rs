@@ -36,6 +36,11 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
         Type::Float(FloatKind::F64) => scalar(8),
         // the small floats: a byte (or the four of an f32 for tf32)
         Type::Float(k) if k.format().is_some() => scalar(u64::from(k.storage_bytes())),
+        // a complex number: the real part and the imaginary part, one after the other
+        Type::Complex(inner) => {
+            let l = layout_of(module, ctx, inner)?;
+            Some(TypeLayout { size: 2 * l.size, align: l.align })
+        }
         Type::Index | Type::Ptr => scalar(word),
         // a memref in memory is its descriptor: two addresses, the offset, and a size and a stride a dimension
         Type::Memref { dims, .. } => Some(TypeLayout {

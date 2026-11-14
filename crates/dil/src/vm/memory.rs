@@ -154,6 +154,15 @@ pub unsafe fn load(
                 .collect::<Result<_, _>>()?,
         )));
     }
+    // a complex number: its two parts
+    if let Some(Type::Complex(part)) = ctx.get_type(ty.base()).cloned() {
+        let step = size_of(module, ctx, part)?;
+        // SAFETY: as above
+        return Ok(Value::Struct(Arc::new(vec![
+            unsafe { load(module, ctx, address, part) }?,
+            unsafe { load(module, ctx, address + step, part) }?,
+        ])));
+    }
     if let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()).cloned() {
         let offsets = field_offsets(module, ctx, ty).ok_or("an aggregate with no layout")?;
         // SAFETY: as above
@@ -217,6 +226,17 @@ pub unsafe fn store(
         for (i, item) in items.iter().enumerate() {
             // SAFETY: as above
             unsafe { store(module, ctx, address + i * step, elem, item)? };
+        }
+        return Ok(());
+    }
+    if let Some(Type::Complex(part)) = ctx.get_type(ty.base()).cloned() {
+        let Value::Struct(items) = value else {
+            return Err("a complex type holds two parts".into());
+        };
+        let step = size_of(module, ctx, part)?;
+        for (i, item) in items.iter().take(2).enumerate() {
+            // SAFETY: as above
+            unsafe { store(module, ctx, address + i * step, part, item)? };
         }
         return Ok(());
     }

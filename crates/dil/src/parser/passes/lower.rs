@@ -187,7 +187,7 @@ impl Pass for LowerPass {
 /// (`tensor` is bufferized, `scf` and `affine` are blocks, `memref` is pointers, `target` and `type` are chosen), so an
 /// op of one of them that is still there means a lowering is missing.
 const FINAL: &[&str] = &[
-    "arith", "cf", "func", "ptr", "ub", "math", "vector", "builtin",
+    "arith", "cf", "func", "ptr", "ub", "math", "vector", "builtin", "complex",
     // a kernel: the VM runs it on a device or on the CPU (`vm::gpu`)
     "gpu",
 ];
