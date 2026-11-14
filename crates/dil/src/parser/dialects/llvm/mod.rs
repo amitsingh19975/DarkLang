@@ -307,7 +307,41 @@ fn memory(
     })())
 }
 
+/// `llvm.func [linkage] @name(%a: i32) -> i32 { … }` is written as a `func.func` is, and is one: the body is `llvm` ops, which are lowered like any others.
+impl crate::parser::cst::dialect::IrCstParser for LlvmDialect {
+    fn parse_op(&self, p: &mut crate::parser::cst::parser::Parser, name: &str) -> crate::parser::cst::dialect::CstParserResult {
+        use crate::lexer::tokens::IrTokenKind::{At, Identifier};
+        if name != "llvm.func" {
+            return crate::parser::cst::dialect::CstParserResult::Skip;
+        }
+        // the linkage (`internal`, `external`, …) is not kept
+        if p.at(Identifier) && p.nth_at(1, At) {
+            p.bump_any();
+        }
+        crate::parser::cst::dialect::IrCstParser::parse_op(&crate::parser::dialects::func::FuncDialect, p, "func.func")
+    }
+}
+
+impl crate::parser::convert::dialect::IrConverter for LlvmDialect {
+    fn convert_op(&self, cx: &mut crate::parser::convert::dialect::OpConv<'_, '_>, name: &str) -> crate::parser::convert::dialect::ConvertResult {
+        if name != "llvm.func" {
+            return crate::parser::convert::dialect::ConvertResult::Skip;
+        }
+        let done = crate::parser::convert::dialect::IrConverter::convert_op(&crate::parser::dialects::func::FuncDialect, cx, "func.func");
+        cx.rename("func.func");
+        done
+    }
+}
+
 impl IrDialect for LlvmDialect {
+    fn as_cst_parser(&self) -> Option<&dyn crate::parser::cst::dialect::IrCstParser> {
+        Some(self)
+    }
+
+    fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
+        Some(self)
+    }
+
     fn name(&self) -> &'static str {
         "llvm"
     }

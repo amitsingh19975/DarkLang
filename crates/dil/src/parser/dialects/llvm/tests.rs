@@ -76,3 +76,39 @@ fn memcpy_memset_and_the_integer_intrinsics() {
     // 9 + (-1) + 0x07070707
     assert_eq!(r.map(|v| v.int().unwrap() as i32), Ok(8 + 0x0707_0707));
 }
+
+#[test]
+fn a_switch_takes_its_case() {
+    let r = run("func.func @run() -> i32 {
+  %x = \"llvm.mlir.constant\"() <{value = 2 : i32}> : () -> i32
+  \"llvm.switch\"(%x)[^other, ^one, ^two] <{case_operand_segments = array<i32: 0, 0>, case_values = dense<[1, 2]> : vector<2xi32>, operandSegmentSizes = array<i32: 1, 0, 0>}> : (i32) -> ()
+^other:
+  %z = \"llvm.mlir.constant\"() <{value = 0 : i32}> : () -> i32
+  \"llvm.return\"(%z) : (i32) -> ()
+^one:
+  %a = \"llvm.mlir.constant\"() <{value = 10 : i32}> : () -> i32
+  \"llvm.return\"(%a) : (i32) -> ()
+^two:
+  %b = \"llvm.mlir.constant\"() <{value = 20 : i32}> : () -> i32
+  \"llvm.return\"(%b) : (i32) -> ()
+}");
+    assert_eq!(r, Ok(Value::Int(20)));
+}
+
+#[test]
+fn llvm_func_is_a_function() {
+    let vm = Vm::new();
+    vm.add_source(
+        "llvm.func @double(%x: i32) -> i32 {
+  %t = \"llvm.add\"(%x, %x) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+  \"llvm.return\"(%t) : (i32) -> ()
+}
+func.func @run() -> i32 {
+  %a = \"llvm.mlir.constant\"() <{value = 21 : i32}> : () -> i32
+  %r = \"llvm.call\"(%a) <{callee = @double, operandSegmentSizes = array<i32: 1, 0>, op_bundle_sizes = array<i32>}> : (i32) -> i32
+  func.return %r : i32
+}",
+    )
+    .unwrap();
+    assert_eq!(vm.call("run", &[]), Ok(Value::Int(42)));
+}

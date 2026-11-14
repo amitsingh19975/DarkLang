@@ -119,7 +119,7 @@ pub fn lowered() -> &'static [&'static str] {
         names.extend([
             "llvm.icmp", "llvm.fcmp", "llvm.freeze", "llvm.mlir.constant", "llvm.mlir.zero", "llvm.mlir.undef", "llvm.mlir.poison", "llvm.extractelement", "llvm.insertelement",
             "llvm.shufflevector", "llvm.load", "llvm.store", "llvm.getelementptr", "llvm.alloca", "llvm.ptrtoint", "llvm.inttoptr", "llvm.atomicrmw", "llvm.fence", "llvm.br",
-            "llvm.cond_br", "llvm.return", "llvm.call", "llvm.intr.abs", "llvm.intr.memcpy", "llvm.intr.memset", "llvm.intr.expect", "llvm.intr.lifetime.start",
+            "llvm.cond_br", "llvm.switch", "llvm.return", "llvm.call", "llvm.intr.abs", "llvm.intr.memcpy", "llvm.intr.memset", "llvm.intr.expect", "llvm.intr.lifetime.start",
             "llvm.intr.lifetime.end", "llvm.intr.ctlz", "llvm.intr.cttz", "llvm.intr.memcpy.inline", "llvm.intr.memset.inline", "llvm.intr.smulh", "llvm.intr.umulh",
             "llvm.intr.lrint", "llvm.intr.llrint", "llvm.intr.lround", "llvm.intr.llround", "llvm.intr.ucmp", "llvm.intr.scmp", "llvm.intr.fshl", "llvm.intr.fshr", "llvm.intr.trap",
             "llvm.intr.debugtrap", "llvm.intr.ubsantrap", "llvm.intr.prefetch", "llvm.intr.annotation", "llvm.intr.dbg.declare", "llvm.intr.dbg.value", "llvm.intr.dbg.label",
@@ -360,6 +360,45 @@ pub fn patterns(set: &mut PatternSet) {
         let (yb, ya) = (yes.block, yes.args.iter().map(|u| u.value).collect::<Vec<_>>());
         let (nb, na) = (no.block, no.args.iter().map(|u| u.value).collect::<Vec<_>>());
         rw.replace_with(op, OpSpec::new("cf.cond_br").operand(c).successor(yb, &ya).successor(nb, &na))
+    });
+    set.on("llvm.switch").named("llvm-to-core").run(|rw, op| {
+        use crate::parser::ir::{attr::DenseData, dense::unpack_int};
+        let [flag] = <[ValueId; 1]>::try_from(operands_of(rw, op)).ok()?;
+        let flag_ty = rw.module().value(flag).ty;
+        // the case values: `dense<[1, 2]>`, one per successor after the default
+        let values: Vec<i128> = match rw.m().attr(op, "case_values")? {
+            AttrValue::Dense { data: DenseData::Packed { count, .. }, .. } => {
+                let data = match rw.m().attr(op, "case_values")? {
+                    AttrValue::Dense { data, .. } => data,
+                    _ => return None,
+                };
+                (0..*count).map(|i| unpack_int(rw.ctx(), data, i).map(i128::from)).collect::<Option<_>>()?
+            }
+            AttrValue::Dense { data: DenseData::Ints(v), .. } => v.clone(),
+            AttrValue::Dense { data: DenseData::Splat(one), .. } => match &**one {
+                AttrValue::Int(id, _) => vec![rw.module().integer(*id)?.to_i128()?],
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let successors: Vec<_> = rw.module().op(op).successors.iter().map(|s| (s.block, s.args.iter().map(|u| u.value).collect::<Vec<_>>())).collect();
+        if successors.len() != values.len() + 1 {
+            return None;
+        }
+        let typed: Vec<AttrValue> = values
+            .iter()
+            .map(|&n| {
+                let id = rw.module().intern_int(n);
+                let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+                AttrValue::Typed { value: inner, ty: flag_ty, span: TokenSpanIndex::INVALID }
+            })
+            .collect();
+        let list = rw.ctx().intern_attr(AttrValue::List(typed, TokenSpanIndex::INVALID));
+        let mut spec = OpSpec::new("cf.switch").operand(flag).attr("case_values", list);
+        for (block, args) in &successors {
+            spec = spec.successor(*block, args);
+        }
+        rw.replace_with(op, spec)
     });
     set.on("llvm.return").named("llvm-to-core").run(|rw, op| {
         let operands = operands_of(rw, op);
