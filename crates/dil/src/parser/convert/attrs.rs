@@ -65,6 +65,12 @@ impl Converter<'_> {
                 let value = self.attr_node(*value);
                 self.intern_attr(AttrValue::Dict(vec![(key, value)], NO_SPAN))
             }
+            // a shape run in a dialect type or attribute (`16x64xi8`): kept as the word it is
+            NodeKind::ShapeDims => {
+                let text = self.node_spelling(node);
+                let id = self.module.intern_ident(&text);
+                self.intern_attr(AttrValue::Id(id, NO_SPAN))
+            }
             NodeKind::AttrRef => {
                 let at = self.loc(node);
                 match self.find(node, NodeKind::Name) {

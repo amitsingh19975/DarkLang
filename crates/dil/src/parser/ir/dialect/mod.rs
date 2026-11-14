@@ -20,7 +20,7 @@ pub mod match_rule;
 pub mod reg;
 
 pub fn builtins() -> Vec<ArcDialect> {
-    vec![
+    let core: Vec<ArcDialect> = vec![
         Arc::new(BuiltinDialect),
         Arc::new(AffineDialect),
         Arc::new(AsmDialect),
@@ -41,7 +41,10 @@ pub fn builtins() -> Vec<ArcDialect> {
         Arc::new(IndexDialect),
         Arc::new(ComplexDialect),
         Arc::new(LlvmDialect),
-    ]
+    ];
+    core.into_iter()
+        .chain(crate::parser::dialects::tables::all().into_iter().map(|d| Arc::new(d) as ArcDialect))
+        .collect()
 }
 
 pub fn register_builtins(registery: &mut DialectRegistry, ctx: &Context) {

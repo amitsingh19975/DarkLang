@@ -261,3 +261,12 @@ Names for types, in scope in the signature and the body of that function only.
 `Asm` holding `asm.inst`, `asm.label`, `asm.directive` and `asm.raw` ops; operand lists live in
 `Module::asm_operands`. Dumping reproduces the source (the whole `asm_reference.dil` example
 round-trips).
+
+## Dialects from MLIR that are tables
+
+`amdgpu arm_neon arm_sme arm_sve async bufferization emitc irdl linalg mpi nvgpu nvvm acc omp pdl_interp pdl quant rocdl smt spirv shape shard
+sparse_tensor tosa transform vcix wasmssa x86 xegpu xevm` (2241 ops, `parser/dialects/tables`, made by `tools/gen_mlir_dialects.py` from the pages of
+mlir.llvm.org; run it again to follow MLIR). They are written in the generic form, which MLIR takes as it is. The dialect knows which ops exist, that an
+op has no more operands or results than its definition names, and which ops are pure or end a block; the ops cross to MLIR unchanged. Their meaning is not
+here: the VM does not run them, and the passes that lower `linalg`, `tosa`, `async`, `shape` and the others are separate work. `ml_program` is not included
+(it is in active development).

@@ -1,0 +1,192 @@
+//! The dialects of MLIR that are described by a table: `amdgpu`, `arm_neon`, `arm_sme`, `arm_sve`, `async`, `bufferization`, `emitc`, `irdl`,
+//! `linalg`, `mpi`, `nvgpu`, `nvvm`, `acc`, `omp`, `pdl_interp`, `pdl`, `quant`, `rocdl`, `smt`, `spirv`, `shape`, `shard`, `sparse_tensor`, `tosa`,
+//! `transform`, `vcix`, `wasmssa`, `x86`, `xegpu`, `xevm`.
+//!
+//! Each op is a row of [`data`] (made from the dialect pages of mlir.llvm.org by `tools/gen_mlir_dialects.py`): its name, the names of its operands and
+//! results (`x?` for an optional one, `x*` for a variadic one) and what its traits say. They are written in the generic form (`"x86.avx.rsqrt"(%a) : …`),
+//! which is MLIR's own and always parses; the dialect knows which ops exist (a misspelled one is reported), that an op is not given more operands
+//! or results than it has, which are pure and which end a block, and the ops cross to MLIR as they are, so the JIT hands them to MLIR.
+//! The VM does not run them: they are the instructions of a device, a vector unit or another compiler (`E161` when one reaches the VM's lowering).
+//! The semantics of the ones that have some to lower (`linalg`, `tosa`, `async`, `shape`, …) belong to their own passes, which are separate work.
+
+use std::{collections::HashMap, sync::OnceLock};
+
+use crate::parser::{
+    ir::{
+        dialect::{dialect::IrDialect, match_rule::MatchRule},
+        flags::OpFlags,
+        ids::OpId,
+    },
+    verify::{DialectVerify, VerifyCx},
+};
+
+pub mod data;
+
+struct Info {
+    operands: usize,
+    results: usize,
+    /// More than the named ones may be given (a variadic slot, or segments).
+    open_operands: bool,
+    open_results: bool,
+    flags: OpFlags,
+}
+
+struct Parsed {
+    names: &'static [&'static str],
+    info: HashMap<&'static str, Info>,
+}
+
+pub struct TableDialect {
+    name: &'static str,
+    rows: &'static [&'static str],
+    parsed: OnceLock<Parsed>,
+    rules: OnceLock<&'static [MatchRule]>,
+}
+
+impl TableDialect {
+    pub const fn new(name: &'static str, rows: &'static [&'static str]) -> Self {
+        Self { name, rows, parsed: OnceLock::new(), rules: OnceLock::new() }
+    }
+
+    fn parsed(&self) -> &Parsed {
+        self.parsed.get_or_init(|| {
+            let mut names = Vec::new();
+            let mut info = HashMap::new();
+            for row in self.rows {
+                let mut cols = row.split('|');
+                let name = cols.next().unwrap_or_default();
+                let slots = |c: Option<&str>| -> (usize, bool) {
+                    let c = c.unwrap_or_default();
+                    if c.is_empty() {
+                        return (0, false);
+                    }
+                    let list: Vec<&str> = c.split(',').collect();
+                    (list.len(), list.iter().any(|s| s.ends_with('*')))
+                };
+                let (operands, variadic_in) = slots(cols.next());
+                let (results, variadic_out) = slots(cols.next());
+                let _regions = cols.next();
+                let _successors = cols.next();
+                let letters = cols.next().unwrap_or_default();
+                let mut flags = OpFlags::empty();
+                if letters.contains('P') {
+                    flags |= OpFlags::PURE;
+                }
+                if letters.contains('T') {
+                    flags |= OpFlags::TERMINATOR;
+                }
+                if letters.contains('I') {
+                    flags |= OpFlags::ISOLATED_FROM_ABOVE;
+                }
+                let segments = letters.contains('A');
+                names.push(name);
+                info.insert(
+                    name,
+                    Info {
+                        operands,
+                        results,
+                        open_operands: variadic_in || segments,
+                        open_results: variadic_out || segments,
+                        flags,
+                    },
+                );
+            }
+            Parsed { names: Box::leak(names.into_boxed_slice()), info }
+        })
+    }
+}
+
+impl std::fmt::Debug for TableDialect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TableDialect({})", self.name)
+    }
+}
+
+impl IrDialect for TableDialect {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn match_rules(&self) -> &'static [MatchRule] {
+        self.rules.get_or_init(|| {
+            let prefix: &'static str = Box::leak(format!("{}.", self.name).into_boxed_str());
+            Box::leak(vec![MatchRule::Prefix(prefix)].into_boxed_slice())
+        })
+    }
+
+    fn valid_ops(&self) -> &'static [&'static str] {
+        self.parsed().names
+    }
+
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        self.parsed().names
+    }
+
+    fn op_flags(&self, name: &str) -> OpFlags {
+        self.parsed().info.get(name).map_or(OpFlags::empty(), |i| i.flags)
+    }
+
+    fn as_verifier(&self) -> Option<&dyn DialectVerify> {
+        Some(self)
+    }
+}
+
+impl DialectVerify for TableDialect {
+    fn verify(&self, cx: &VerifyCx<'_>, ops: &[OpId]) {
+        let module = cx.module();
+        let parsed = self.parsed();
+        for &op in ops {
+            let name = module.get_string(module.op(op).name);
+            let Some(info) = parsed.info.get(name) else {
+                cx.error(op, format!("`{name}` is not an op of the `{}` dialect", self.name));
+                continue;
+            };
+            let (got_in, got_out) = (module.op(op).operands.len(), module.op(op).results.len());
+            if !info.open_operands && got_in > info.operands {
+                cx.error(op, format!("`{name}` takes at most {} operand(s), got {got_in}", info.operands));
+            }
+            if !info.open_results && got_out > info.results {
+                cx.error(op, format!("`{name}` has at most {} result(s), got {got_out}", info.results));
+            }
+        }
+    }
+}
+
+/// One dialect for each table.
+pub fn all() -> Vec<TableDialect> {
+    vec![
+        TableDialect::new("amdgpu", data::AMDGPU),
+        TableDialect::new("arm_neon", data::ARM_NEON),
+        TableDialect::new("arm_sme", data::ARM_SME),
+        TableDialect::new("arm_sve", data::ARM_SVE),
+        TableDialect::new("async", data::ASYNC),
+        TableDialect::new("bufferization", data::BUFFERIZATION),
+        TableDialect::new("emitc", data::EMITC),
+        TableDialect::new("irdl", data::IRDL),
+        TableDialect::new("linalg", data::LINALG),
+        TableDialect::new("mpi", data::MPI),
+        TableDialect::new("nvgpu", data::NVGPU),
+        TableDialect::new("nvvm", data::NVVM),
+        TableDialect::new("acc", data::ACC),
+        TableDialect::new("omp", data::OMP),
+        TableDialect::new("pdl_interp", data::PDL_INTERP),
+        TableDialect::new("pdl", data::PDL),
+        TableDialect::new("quant", data::QUANT),
+        TableDialect::new("rocdl", data::ROCDL),
+        TableDialect::new("smt", data::SMT),
+        TableDialect::new("spirv", data::SPIRV),
+        TableDialect::new("shape", data::SHAPE),
+        TableDialect::new("shard", data::SHARD),
+        TableDialect::new("sparse_tensor", data::SPARSE_TENSOR),
+        TableDialect::new("tosa", data::TOSA),
+        TableDialect::new("transform", data::TRANSFORM),
+        TableDialect::new("vcix", data::VCIX),
+        TableDialect::new("wasmssa", data::WASMSSA),
+        TableDialect::new("x86", data::X86),
+        TableDialect::new("xegpu", data::XEGPU),
+        TableDialect::new("xevm", data::XEVM),
+    ]
+}
+
+#[cfg(test)]
+mod tests;

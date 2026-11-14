@@ -1480,6 +1480,13 @@ impl<'a> Writer<'a> {
 
     fn write_identifier(&mut self, module: &Module, id: IdentifierId) -> fmt::Result {
         let name = module.get_ident(id);
+        // a shape run of a dialect type (`16x64xi8`, `?x4xf32`, `[4]xf32`) is written as it was read
+        let run = name.contains('x')
+            && name.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '?' | '*' | '['))
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '?' | '*' | '[' | ']' | '_' | '!' | '.' | '<' | '>' | ','));
+        if run {
+            return self.output.write_str(name);
+        }
         self.write_name(name)
     }
 

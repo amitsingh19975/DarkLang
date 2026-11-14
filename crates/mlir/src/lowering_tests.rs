@@ -678,6 +678,8 @@ fn every_op_has_a_case() {
                 || matches!(*op, "affine.map" | "affine.set")
                 // a complex number is two floats in the VM; the JIT has no complex type yet
                 || d.name() == "complex"
+                // the dialects that are tables of generic ops: they cross to MLIR as they are, and the table dialect's own tests cover them
+                || dark_lang_dil::parser::dialects::tables::all().iter().any(|t| dark_lang_dil::parser::ir::dialect::dialect::IrDialect::name(t) == d.name())
                 // the assembly ops are tested for the architecture this runs on
                 || (d.name() == "asm" && asm_here)
                 || (d.name() == "asm" && !asm_here);
