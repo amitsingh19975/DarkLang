@@ -28,6 +28,8 @@ struct Gpu {
     limits: wgpu::Limits,
     /// The narrowest subgroup the device runs, when it has subgroups.
     subgroup_min: Option<u32>,
+    /// The device runs 16-bit floats in shaders.
+    has_f16: bool,
     pipelines: Mutex<HashMap<String, Arc<wgpu::ComputePipeline>>>,
 }
 
@@ -56,17 +58,18 @@ fn probe() -> Option<Gpu> {
     if info.device_type == wgpu::DeviceType::Cpu {
         return None;
     }
+    let has_f16 = adapter.features().contains(wgpu::Features::SHADER_F16);
     let limits = adapter.limits();
     let subgroup_min = adapter.features().contains(wgpu::Features::SUBGROUP).then_some(info.limit_bucket.as_ref().map_or(info.subgroup_min_size, |b| b.raw_subgroup_min_size.max(1)));
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("dark-lang"),
-        required_features: adapter.features() & wgpu::Features::SUBGROUP,
+        required_features: adapter.features() & (wgpu::Features::SUBGROUP | wgpu::Features::SHADER_F16),
         required_limits: limits.clone(),
         ..Default::default()
     }))
     .ok()?;
     let target: TargetSpec = target_of(info.backend).parse().ok()?;
-    Some(Gpu { device, queue, target, limits, subgroup_min, pipelines: Mutex::new(HashMap::new()) })
+    Some(Gpu { device, queue, target, limits, subgroup_min, has_f16, pipelines: Mutex::new(HashMap::new()) })
 }
 
 impl WebGpu {
@@ -112,6 +115,9 @@ impl Gpu {
             Ok(shader) => shader,
             Err(why) => return skip(&format!("the kernel has no WGSL form: {why}")),
         };
+        if shader.uses_f16 && !self.has_f16 {
+            return skip("the device has no 16-bit floats in shaders");
+        }
         // a shuffle needs subgroups, as wide as the group it shuffles in
         if let Some(width) = shader.shuffle_width {
             if !self.subgroup_min.is_some_and(|m| m >= width) {

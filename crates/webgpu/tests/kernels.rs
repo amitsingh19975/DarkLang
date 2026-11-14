@@ -290,3 +290,126 @@ func.func @run() -> i32 {{
         }
     }
 }
+
+/// Groups of 4 (the narrowest subgroup any device has) of 8 threads: the sums 10 and 26.
+#[test]
+fn a_subgroup_reduction_runs_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let source = format!("
+func.func @run() -> i32 {{
+  %bytes = arith.constant 128 : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  %four = arith.constant 4 : index
+  gpu.launch blocks(%one, %one, %one) threads(%eight, %one, %one) buffers(%out[%bytes]) {{
+    %t = gpu.thread_id {{dim = \"x\"}}
+    %t1 = arith.addi %t, %one : index
+    %v = arith.index_cast %t1 : index to i32
+    %s = gpu.subgroup_reduce %v, %four {{op = \"add\"}} : i32
+    %at = ptr.offset %out, %t : i32
+    ptr.store %s, %at : i32
+  }} attributes {{target = \"{target}\"}}
+  %i0 = arith.constant 0 : index
+  %i7 = arith.constant 7 : index
+  %p0 = ptr.offset %out, %i0 : i32
+  %p7 = ptr.offset %out, %i7 : i32
+  %a = ptr.load %p0 : i32
+  %b = ptr.load %p7 : i32
+  %hundred = arith.constant 100 : i32
+  %x = arith.muli %a, %hundred : i32
+  %r = arith.addi %x, %b : i32
+  func.return %r : i32
+}}");
+    match run(&source, "run") {
+        Ok(v) => {
+            eprintln!("the subgroup reduction ran on the GPU");
+            assert_eq!(v, Value::Int(1026))
+        }
+        Err(e) => {
+            eprintln!("the GPU did not take the reduction: {e}");
+            assert!(e.contains("cannot run this kernel"), "{e}")
+        }
+    }
+}
+
+/// 16-bit floats: 64 threads each double their f16 (written by the host as 1.5 in every cell, here from a constant) and store it; neighbouring threads share
+/// a 32-bit word, so the stores are half-word. Cell 63 holds 3.0, which the host reads as the bit pattern 0x4200.
+#[test]
+fn half_floats_run_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let source = format!(
+        "
+func.func @run() -> i32 {{
+  %bytes = arith.constant 128 : index
+  %cells = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  gpu.launch blocks(%eight, %one, %one) threads(%eight, %one, %one) buffers(%cells[%bytes]) {{
+    %g = gpu.global_id {{dim = \"x\"}}
+    %h = arith.constant 1.5 : f16
+    %d = arith.addf %h, %h : f16
+    %at = ptr.offset %cells, %g : f16
+    ptr.store %d, %at : f16
+    %back = ptr.load %at : f16
+    %e = arith.addf %back, %h : f16
+    ptr.store %e, %at : f16
+  }} attributes {{target = \"{target}\"}}
+  %i0 = arith.constant 0 : index
+  %i31 = arith.constant 31 : index
+  %p0 = ptr.offset %cells, %i0 : i32
+  %w = ptr.load %p0 : i32
+  func.return %w : i32
+}}"
+    );
+    // each cell: 1.5 + 1.5 = 3.0, then + 1.5 = 4.5 (0x4480); two cells share the first word
+    match run(&source, "run") {
+        Ok(v) => {
+            eprintln!("the f16 kernel ran on the GPU");
+            assert_eq!(v, Value::Int(0x4480_4480))
+        }
+        Err(e) => {
+            eprintln!("the GPU did not take the f16 kernel: {e}");
+            assert!(e.contains("cannot run this kernel"), "{e}")
+        }
+    }
+}
+
+/// The same tile product on the GPU (the threads' own loops, fused terms, so the same bits as the CPU).
+#[test]
+fn a_tile_product_runs_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let source = format!("
+func.func @run() -> i32 {{
+  %bytes = arith.constant 64 : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %sixteen = arith.constant 16 : index
+  %three = arith.constant 3 : index
+  gpu.launch blocks(%one, %one, %one) threads(%sixteen, %one, %one) buffers(%out[%bytes]) {{
+    %a = gpu.shared %bytes
+    %b = gpu.shared %bytes
+    %c = gpu.shared %bytes
+    %t = gpu.thread_id {{dim = \"x\"}}
+    %four = arith.constant 4 : index
+    %col = arith.remui %t, %four : index
+    %col1 = arith.addi %col, %one : index
+    %colf = arith.index_cast %col1 : index to i32
+    %bv = arith.sitofp %colf : i32 to f32
+    %av = arith.constant 1.0 : f32
+    %pa = ptr.offset %a, %t : f32
+    %pb = ptr.offset %b, %t : f32
+    ptr.store %av, %pa : f32
+    ptr.store %bv, %pb : f32
+    gpu.mma %a, %b, %c {{m = 4, n = 4, k = 4}}
+    %pc = ptr.offset %c, %t : f32
+    %cv = ptr.load %pc : f32
+    %po = ptr.offset %out, %t : f32
+    ptr.store %cv, %po : f32
+  }} attributes {{target = \"{target}\"}}
+  %p = ptr.offset %out, %three : i32
+  %r = ptr.load %p : i32
+  func.return %r : i32
+}}");
+    assert_eq!(run(&source, "run"), Ok(Value::Int(16.0f32.to_bits() as i64)));
+}

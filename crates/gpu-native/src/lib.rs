@@ -76,6 +76,9 @@ pub fn compile(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Compiled, Str
         let named = target.cpu.as_str();
         if named.is_empty() || named == "generic" { arch.default_cpu().to_owned() } else { named.to_owned() }
     };
+    if std::env::var_os("DARK_GPU_DEBUG").is_some() {
+        eprintln!("gpu-native: LLVM IR\n{llvm}");
+    }
     let assembly = backend::assemble(&llvm, arch.triple(), &cpu)?;
     Ok(Compiled { arch, name: "kernel".into(), args, written, llvm, assembly, cpu })
 }
@@ -211,6 +214,10 @@ struct Emitter<'a> {
     /// Edges into blocks: (from block label, the values passed), for the phis.
     incoming: HashMap<BlockId, Vec<(String, Vec<ValueId>)>>,
     labels: HashMap<BlockId, String>,
+    /// The label of the block being written: an op that makes blocks of its own (`gpu.mma`) moves it.
+    cur: String,
+    /// For each label of a block of the body, the label its code ends in (what a phi names for the edge out of it).
+    finals: HashMap<String, String>,
     /// Declarations of intrinsics used.
     declared: Vec<String>,
     /// The buffer a pointer value is an address in, when it is known (`ptr.offset` of one); a store through any other pointer may write any buffer.
@@ -241,6 +248,8 @@ fn emit(kernel: &Kernel<'_>, target: &TargetSpec, arch: Arch) -> Result<(String,
         incoming: HashMap::new(),
         labels: blocks.iter().enumerate().map(|(i, &b)| (b, format!("bb{i}"))).collect(),
         declared: Vec::new(),
+        cur: String::new(),
+        finals: HashMap::new(),
         root: kernel.buffers.iter().enumerate().map(|(i, b)| (b.value, i)).collect(),
         written: vec![false; kernel.buffers.len()],
         writes_any: false,
@@ -256,6 +265,7 @@ fn emit(kernel: &Kernel<'_>, target: &TargetSpec, arch: Arch) -> Result<(String,
     for (i, &b) in blocks.iter().enumerate() {
         let label = e.labels[&b].clone();
         let _ = writeln!(e.body, "{label}:");
+        e.cur = label.clone();
         // the arguments of a block are phis over the edges into it
         let args: Vec<ValueId> = module.block(b).args.to_vec();
         for (k, a) in args.iter().enumerate() {
@@ -263,7 +273,7 @@ fn emit(kernel: &Kernel<'_>, target: &TargetSpec, arch: Arch) -> Result<(String,
             let mut arms = Vec::new();
             for (from, passed) in e.incoming.get(&b).cloned().unwrap_or_default() {
                 let v = e.val(passed[k])?;
-                arms.push(format!("[ {v}, %{from} ]"));
+                arms.push(format!("[ {v}, %@@{from}@@ ]"));
             }
             if i == 0 || arms.is_empty() {
                 return Err("a kernel whose first block takes arguments".into());
@@ -274,6 +284,10 @@ fn emit(kernel: &Kernel<'_>, target: &TargetSpec, arch: Arch) -> Result<(String,
         for op in ops {
             e.op(op)?;
         }
+        e.finals.insert(label, e.cur.clone());
+    }
+    for (from, last) in e.finals.clone() {
+        e.body = e.body.replace(&format!("@@{from}@@"), &last);
     }
     let kind = match arch {
         Arch::Nvptx => "define void",
@@ -461,6 +475,8 @@ impl Emitter<'_> {
             }
             "gpu.all_reduce" => self.all_reduce(op)?,
             "gpu.shuffle" => self.shuffle(op)?,
+            "gpu.subgroup_reduce" => self.subgroup_reduce(op)?,
+            "gpu.mma" => self.mma(op)?,
             "gpu.shared" => {
                 let bytes = self.constant_of(self.module.op(op).operands[0].value).ok_or("a gpu.shared whose size is not a constant")?;
                 let n = self.shared;
@@ -690,13 +706,24 @@ impl Emitter<'_> {
         } else {
             v
         };
+        let got = self.shuffle_i32(&format!("sh{id}"), &bits, &off32, &mode, width)?;
+        if ty == Ty::Float {
+            self.put(op, format!("bitcast i32 {got} to float"));
+        } else {
+            self.put(op, format!("add i32 {got}, 0"));
+        }
+        Ok(())
+    }
+
+    /// One shuffle of a 32-bit pattern `bits` by `off32` in `mode` among `width` lanes: the name of the result. `tag` makes the names of this one.
+    fn shuffle_i32(&mut self, tag: &str, bits: &str, off32: &str, mode: &str, width: u64) -> Result<String, String> {
         let threads: i64 = self.kernel.block.iter().product();
         if threads >= 32 && threads % 32 != 0 {
             return Err("a gpu.shuffle in a block that is not a whole number of warps".into());
         }
         let got = match self.arch {
             Arch::Nvptx => {
-                let kind = match mode.as_str() {
+                let kind = match mode {
                     "idx" => "idx",
                     "up" => "up",
                     "down" => "down",
@@ -708,33 +735,146 @@ impl Emitter<'_> {
                 let mask: i64 = if threads >= 32 { -1 } else { (1i64 << threads) - 1 };
                 let hi = ((32 - width) << 8) as i64;
                 let clamp = if kind == "up" { hi } else { hi | 31 };
-                let _ = writeln!(self.body, "  %sh{id}r = call i32 @{intr}(i32 {mask}, i32 {bits}, i32 {off32}, i32 {clamp})");
-                format!("%sh{id}r")
+                let _ = writeln!(self.body, "  %{tag}r = call i32 @{intr}(i32 {mask}, i32 {bits}, i32 {off32}, i32 {clamp})");
+                format!("%{tag}r")
             }
             Arch::Amdgcn => {
                 self.declare("declare i32 @llvm.amdgcn.mbcnt.lo(i32, i32)".into());
                 self.declare("declare i32 @llvm.amdgcn.mbcnt.hi(i32, i32)".into());
                 self.declare("declare i32 @llvm.amdgcn.ds.bpermute(i32, i32)".into());
                 let w = width as i64;
-                let _ = writeln!(self.body, "  %sh{id}lo = call i32 @llvm.amdgcn.mbcnt.lo(i32 -1, i32 0)\n  %sh{id}l = call i32 @llvm.amdgcn.mbcnt.hi(i32 -1, i32 %sh{id}lo)\n  %sh{id}g = and i32 %sh{id}l, {}", -w);
-                let want = match mode.as_str() {
-                    "idx" => format!("  %sh{id}w = add i32 %sh{id}g, {off32}"),
-                    "up" => format!("  %sh{id}w = sub i32 %sh{id}l, {off32}"),
-                    "down" => format!("  %sh{id}w = add i32 %sh{id}l, {off32}"),
-                    "xor" => format!("  %sh{id}w = xor i32 %sh{id}l, {off32}"),
+                let _ = writeln!(self.body, "  %{tag}lo = call i32 @llvm.amdgcn.mbcnt.lo(i32 -1, i32 0)\n  %{tag}l = call i32 @llvm.amdgcn.mbcnt.hi(i32 -1, i32 %{tag}lo)\n  %{tag}g = and i32 %{tag}l, {}", -w);
+                let want = match mode {
+                    "idx" => format!("  %{tag}w = add i32 %{tag}g, {off32}"),
+                    "up" => format!("  %{tag}w = sub i32 %{tag}l, {off32}"),
+                    "down" => format!("  %{tag}w = add i32 %{tag}l, {off32}"),
+                    "xor" => format!("  %{tag}w = xor i32 %{tag}l, {off32}"),
                     other => return Err(format!("the shuffle mode `{other}`")),
                 };
                 let _ = writeln!(
                     self.body,
-                    "{want}\n  %sh{id}d = sub i32 %sh{id}w, %sh{id}g\n  %sh{id}ok = icmp ult i32 %sh{id}d, {w}\n  %sh{id}s = select i1 %sh{id}ok, i32 %sh{id}w, i32 %sh{id}l\n  %sh{id}a = shl i32 %sh{id}s, 2\n  %sh{id}r = call i32 @llvm.amdgcn.ds.bpermute(i32 %sh{id}a, i32 {bits})"
+                    "{want}\n  %{tag}d = sub i32 %{tag}w, %{tag}g\n  %{tag}ok = icmp ult i32 %{tag}d, {w}\n  %{tag}s = select i1 %{tag}ok, i32 %{tag}w, i32 %{tag}l\n  %{tag}a = shl i32 %{tag}s, 2\n  %{tag}r = call i32 @llvm.amdgcn.ds.bpermute(i32 %{tag}a, i32 {bits})"
                 );
-                format!("%sh{id}r")
+                format!("%{tag}r")
             }
         };
-        if ty == Ty::Float {
-            self.put(op, format!("bitcast i32 {got} to float"));
+        Ok(got)
+    }
+
+    /// `gpu.mma`: each thread takes the output elements `lin`, `lin + threads`, … and sums their products with `fma`, in loops of blocks of their own
+    /// (`self.cur` moves to the last of them), between two barriers.
+    fn mma(&mut self, op: OpId) -> Result<(), String> {
+        let dim = |k: &str| attr_of(self.ctx, self.module, op, k).and_then(|a| int_of(self.ctx, self.module, a)).filter(|n| *n > 0).ok_or_else(|| format!("gpu.mma needs a positive {k}"));
+        let (m, n, k) = (dim("m")?, dim("n")?, dim("k")?);
+        let (a, _) = self.operand(op, 0)?;
+        let (b, _) = self.operand(op, 1)?;
+        let (c, _) = self.operand(op, 2)?;
+        self.note_store(op, 2, &c);
+        let threads: i64 = self.kernel.block.iter().product();
+        let id = op.index();
+        let (tid, barrier) = match self.arch {
+            Arch::Nvptx => (["llvm.nvvm.read.ptx.sreg.tid.x", "llvm.nvvm.read.ptx.sreg.tid.y", "llvm.nvvm.read.ptx.sreg.tid.z"], "llvm.nvvm.barrier0"),
+            Arch::Amdgcn => (["llvm.amdgcn.workitem.id.x", "llvm.amdgcn.workitem.id.y", "llvm.amdgcn.workitem.id.z"], "llvm.amdgcn.s.barrier"),
+        };
+        self.declare(format!("declare void @{barrier}()"));
+        self.declare("declare float @llvm.fma.f32(float, float, float)".into());
+        for t in tid {
+            self.declare(format!("declare i32 @{t}()"));
+        }
+        let [bx, by, _] = self.kernel.block;
+        let p = format!("mma{id}");
+        let prev = self.cur.clone();
+        let _ = writeln!(
+            self.body,
+            "  %{p}x = call i32 @{}()\n  %{p}y = call i32 @{}()\n  %{p}z = call i32 @{}()\n  %{p}a = mul i32 %{p}y, {bx}\n  %{p}b = mul i32 %{p}z, {}\n  %{p}c = add i32 %{p}x, %{p}a\n  %{p}lin = add i32 %{p}c, %{p}b\n  call void @{barrier}()\n  br label %{p}_e",
+            tid[0], tid[1], tid[2], bx * by
+        );
+        let prev_ref = prev.clone();
+        let _ = writeln!(
+            self.body,
+            "{p}_e:\n  %{p}e = phi i32 [ %{p}lin, %{prev_ref} ], [ %{p}en, %{p}_next ]\n  %{p}go = icmp ult i32 %{p}e, {mn}\n  br i1 %{p}go, label %{p}_body, label %{p}_done\n{p}_body:\n  %{p}i = udiv i32 %{p}e, {n}\n  %{p}j = urem i32 %{p}e, {n}\n  %{p}cp = getelementptr float, ptr {c}, i32 %{p}e\n  %{p}c0 = load float, ptr %{p}cp\n  %{p}ir = mul i32 %{p}i, {k}\n  br label %{p}_k\n{p}_k:\n  %{p}t = phi i32 [ 0, %{p}_body ], [ %{p}tn, %{p}_k ]\n  %{p}acc = phi float [ %{p}c0, %{p}_body ], [ %{p}an, %{p}_k ]\n  %{p}ai = add i32 %{p}ir, %{p}t\n  %{p}ap = getelementptr float, ptr {a}, i32 %{p}ai\n  %{p}av = load float, ptr %{p}ap\n  %{p}tm = mul i32 %{p}t, {n}\n  %{p}bi = add i32 %{p}tm, %{p}j\n  %{p}bp = getelementptr float, ptr {b}, i32 %{p}bi\n  %{p}bv = load float, ptr %{p}bp\n  %{p}an = call float @llvm.fma.f32(float %{p}av, float %{p}bv, float %{p}acc)\n  %{p}tn = add i32 %{p}t, 1\n  %{p}kd = icmp ult i32 %{p}tn, {k}\n  br i1 %{p}kd, label %{p}_k, label %{p}_next\n{p}_next:\n  store float %{p}an, ptr %{p}cp\n  %{p}en = add i32 %{p}e, {threads}\n  br label %{p}_e\n{p}_done:\n  call void @{barrier}()",
+            mn = m * n
+        );
+        self.cur = format!("{p}_done");
+        Ok(())
+    }
+
+    /// `gpu.subgroup_reduce`: a tree of pairs with the lane xor 1, xor 2, … (the lower lane's value first), each step a butterfly shuffle.
+    fn subgroup_reduce(&mut self, op: OpId) -> Result<(), String> {
+        let (v, ty) = self.operand(op, 0)?;
+        let width = self
+            .constant_of(self.module.op(op).operands[1].value)
+            .filter(|w| w.is_power_of_two() && *w <= 32)
+            .ok_or("a gpu.subgroup_reduce whose width is not a constant power of two up to 32")?;
+        let kind = attr_text(self.ctx, self.module, op, "op").ok_or("gpu.subgroup_reduce has no op")?;
+        if !matches!(ty, Ty::Int(32) | Ty::Float) {
+            return Err("gpu.subgroup_reduce of a value that is not 32 bits (i32 or f32)".into());
+        }
+        let threads: i64 = self.kernel.block.iter().product();
+        if threads >= 32 && threads % 32 != 0 {
+            return Err("a gpu.subgroup_reduce in a block that is not a whole number of warps".into());
+        }
+        let id = op.index();
+        let (tid_intr, _) = match self.arch {
+            Arch::Nvptx => ("llvm.nvvm.read.ptx.sreg.tid.x", ()),
+            Arch::Amdgcn => ("llvm.amdgcn.workitem.id.x", ()),
+        };
+        self.declare(format!("declare i32 @{tid_intr}()"));
+        // (the lane that breaks ties is the thread's number in the warp, from the x id: a block is one warp row)
+        let _ = writeln!(self.body, "  %sr{id}t = call i32 @{tid_intr}()");
+        let llty = ty.ll();
+        let mut acc = v;
+        let mut stride = 1u64;
+        while stride < width {
+            let tag = format!("sr{id}s{stride}");
+            let bits = if ty == Ty::Float {
+                let _ = writeln!(self.body, "  %{tag}b = bitcast float {acc} to i32");
+                format!("%{tag}b")
+            } else {
+                acc.clone()
+            };
+            let got = self.shuffle_i32(&tag, &bits, &stride.to_string(), "xor", width)?;
+            let other = if ty == Ty::Float {
+                let _ = writeln!(self.body, "  %{tag}o = bitcast i32 {got} to float");
+                format!("%{tag}o")
+            } else {
+                got
+            };
+            let _ = writeln!(
+                self.body,
+                "  %{tag}m = and i32 %sr{id}t, {stride}\n  %{tag}q = icmp eq i32 %{tag}m, 0\n  %{tag}xl = select i1 %{tag}q, {llty} {acc}, {llty} {other}\n  %{tag}xh = select i1 %{tag}q, {llty} {other}, {llty} {acc}"
+            );
+            let next = format!("%{tag}n");
+            let (lo, hi) = (format!("%{tag}xl"), format!("%{tag}xh"));
+            match (kind.as_str(), ty.is_float()) {
+                ("add" | "mul" | "and" | "or" | "xor", false) => {
+                    let _ = writeln!(self.body, "  {next} = {kind} {llty} {lo}, {hi}");
+                }
+                ("add", true) => {
+                    let _ = writeln!(self.body, "  {next} = fadd {llty} {lo}, {hi}");
+                }
+                ("mul", true) => {
+                    let _ = writeln!(self.body, "  {next} = fmul {llty} {lo}, {hi}");
+                }
+                ("min" | "max", false) => {
+                    let cmp = if kind == "min" { "slt" } else { "sgt" };
+                    let _ = writeln!(self.body, "  {next}c = icmp {cmp} {llty} {lo}, {hi}\n  {next} = select i1 {next}c, {llty} {lo}, {llty} {hi}");
+                }
+                ("min" | "max", true) => {
+                    let f = if kind == "min" { "minnum" } else { "maxnum" };
+                    let intr = format!("llvm.{f}.{}", ty.suffix());
+                    self.declare(format!("declare {llty} @{intr}({llty}, {llty})"));
+                    let _ = writeln!(self.body, "  {next} = call {llty} @{intr}({llty} {lo}, {llty} {hi})");
+                }
+                (other, _) => return Err(format!("gpu.subgroup_reduce `{other}` on this type")),
+            }
+            acc = next;
+            stride *= 2;
+        }
+        if ty.is_float() {
+            self.put(op, format!("fadd {llty} {acc}, -0.0"));
         } else {
-            self.put(op, format!("add i32 {got}, 0"));
+            self.put(op, format!("add {llty} {acc}, 0"));
         }
         Ok(())
     }

@@ -9,6 +9,8 @@
 //!   %i = gpu.global_id {dim = "x"}                               block_id * block_dim + thread_id
 //!   %s = gpu.shared %bytes                                       room the threads of the block share (a `ptr`, zeroed)
 //!   %s = gpu.all_reduce %v {op = "add"} : f32                   the combination of the %v of every thread of the block
+//!   %g = gpu.subgroup_reduce %v, %width {op = "add"} : f32     the same over the threads of a group of %width
+//!   gpu.mma %a, %b, %c {m = 16, n = 16, k = 16}                  C += A·B on f32 tiles in memory, done by the threads of the block
 //!   %o = gpu.shuffle %v, %offset, %width {mode = "xor"} : f32   the %v of another thread (idx, up, down, xor)
 //!   %p = gpu.alloc %bytes   gpu.dealloc %p   gpu.memcpy %dst, %src, %bytes   gpu.wait     (outside a launch: memory for `buffers`, and the end of the launches)
 //!   gpu.barrier                                                  every thread of the block reaches it before any goes on
@@ -82,6 +84,41 @@ static ALL_REDUCE: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
+/// `%r = gpu.subgroup_reduce %v, %width {op = "add"} : f32`: like `all_reduce` over the threads of a group of `%width` (a constant power of two): the
+/// threads taken in groups by their number, each thread getting the combination of its group's values. The values are combined as a tree of pairs (the
+/// thread `i` with `i xor 1`, then with `i xor 2`, …), so a float sum is the same on every thread and on every device that does it this way. Every thread
+/// must reach it, as a barrier.
+static SUBGROUP_REDUCE: OpSpec = OpSpec {
+    name: "gpu.subgroup_reduce",
+    operands: &[
+        OperandSpec { name: "value", arity: Arity::One, constraint: Constraint::Sized, ty: TypeRule::Free },
+        OperandSpec { name: "width", arity: Arity::One, constraint: Constraint::Index, ty: TypeRule::Index },
+    ],
+    results: &[ResultSpec { name: "out", ty: TypeRule::Same("value"), constraint: Constraint::Any }],
+    format: "$value, $width attr-dict : type($value)",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `gpu.mma %a, %b, %c {m = 16, n = 16, k = 16}`: the threads of the block together do `C += A·B` on row-major `f32` tiles in memory (`%a` is `m×k`, `%b` `k×n`,
+/// `%c` `m×n`; a `ptr` to global or shared memory), each term fused (`fma`) in order of `k`, so the result is the same on every device. A barrier before
+/// (the tiles are what the threads wrote) and after (the product is there for all): every thread must reach it. Today it is the threads' own loops, not the
+/// matrix units of a chip.
+static MMA: OpSpec = OpSpec {
+    name: "gpu.mma",
+    operands: &[
+        OperandSpec { name: "a", arity: Arity::One, constraint: Constraint::Ptr, ty: TypeRule::Ptr },
+        OperandSpec { name: "b", arity: Arity::One, constraint: Constraint::Ptr, ty: TypeRule::Ptr },
+        OperandSpec { name: "c", arity: Arity::One, constraint: Constraint::Ptr, ty: TypeRule::Ptr },
+    ],
+    results: &[],
+    format: "$a, $b, $c attr-dict",
+    flags: OpFlags::MAY_LOAD.union(OpFlags::MAY_STORE),
+    hidden: &[],
+    type_attrs: &[],
+};
+
 /// `%r = gpu.shuffle %v, %offset, %width {mode = "xor"} : f32`: the `%v` of another thread of the block, the threads taken in groups of `%width` by their
 /// number (`idx`: the thread `offset` in the group, `up`/`down`: that far below/above, `xor`: the thread whose number differs by `offset`'s bits). A
 /// thread whose source is outside its group gets its own value. Every thread must reach it, as a barrier. (The CPU runs it; no GPU form yet.)
@@ -137,12 +174,24 @@ static MEMCPY: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
-/// `gpu.wait`: returns when every launch before it has finished. A launch is synchronous, so it has nothing to wait for: it is where a program says so.
+/// `gpu.wait`: returns when every launch before it has finished. A launch finishes before it returns (an asynchronous one, `%t = gpu.launch … -> i64 { … }`,
+/// is allowed to and does), so there is nothing to wait for: it is where a program says so, and what a front end that wants the overlap writes.
 static WAIT: OpSpec = OpSpec {
     name: "gpu.wait",
     operands: &[],
     results: &[],
     format: "attr-dict",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `gpu.wait_on %t, %u`: the same for the launches whose tokens are named.
+static WAIT_ON: OpSpec = OpSpec {
+    name: "gpu.wait_on",
+    operands: &[OperandSpec { name: "tokens", arity: Arity::Variadic, constraint: Constraint::Any, ty: TypeRule::Free }],
+    results: &[],
+    format: "$tokens attr-dict",
     flags: OpFlags::empty(),
     hidden: &[],
     type_attrs: &[],
@@ -169,7 +218,7 @@ static TERMINATOR: OpSpec = OpSpec {
 };
 
 fn find(name: &str) -> Option<&'static OpSpec> {
-    [&THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &SHARED, &ALL_REDUCE, &SHUFFLE, &ALLOC, &DEALLOC, &MEMCPY, &WAIT, &BARRIER, &TERMINATOR]
+    [&THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &SHARED, &ALL_REDUCE, &SUBGROUP_REDUCE, &MMA, &SHUFFLE, &ALLOC, &DEALLOC, &MEMCPY, &WAIT, &WAIT_ON, &BARRIER, &TERMINATOR]
         .into_iter()
         .find(|s| s.name == name)
 }
@@ -243,11 +292,14 @@ impl IrDialect for GpuDialect {
             "gpu.global_id",
             "gpu.shared",
             "gpu.all_reduce",
+            "gpu.subgroup_reduce",
+            "gpu.mma",
             "gpu.shuffle",
             "gpu.alloc",
             "gpu.dealloc",
             "gpu.memcpy",
             "gpu.wait",
+            "gpu.wait_on",
             "gpu.barrier",
             "gpu.terminator",
         ]

@@ -251,3 +251,67 @@ func.func @run() {
     let gcn = compile("amdgcn-amd-amdhsa:gfx942", source).unwrap();
     assert!(gcn.assembly.contains("ds_bpermute_b32"), "{}", gcn.assembly);
 }
+
+#[test]
+fn a_subgroup_reduction_compiles_for_both_vendors() {
+    let source = "
+func.func @run() {
+  %bytes = arith.constant 128 : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  %four = arith.constant 4 : index
+  gpu.launch blocks(%one, %one, %one) threads(%eight, %one, %one) buffers(%out[%bytes]) {
+    %t = gpu.thread_id {dim = \"x\"}
+    %t1 = arith.addi %t, %one : index
+    %v = arith.index_cast %t1 : index to i32
+    %s = gpu.subgroup_reduce %v, %four {op = \"add\"} : i32
+    %at = ptr.offset %out, %t : i32
+    ptr.store %s, %at : i32
+  }
+  func.return
+}";
+    let ptx = compile("nvptx64-nvidia-cuda:sm_80", source).unwrap();
+    assert!(ptx.assembly.matches("shfl.sync.bfly").count() >= 2, "{}", ptx.assembly);
+    let gcn = compile("amdgcn-amd-amdhsa:gfx942", source).unwrap();
+    assert!(gcn.assembly.matches("ds_bpermute_b32").count() >= 2, "{}", gcn.assembly);
+}
+
+#[test]
+fn a_tile_product_compiles_for_both_vendors() {
+    let source = "
+func.func @run() {
+  %bytes = arith.constant 64 : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %sixteen = arith.constant 16 : index
+  %three = arith.constant 3 : index
+  gpu.launch blocks(%one, %one, %one) threads(%sixteen, %one, %one) buffers(%out[%bytes]) {
+    %a = gpu.shared %bytes
+    %b = gpu.shared %bytes
+    %c = gpu.shared %bytes
+    %t = gpu.thread_id {dim = \"x\"}
+    %four = arith.constant 4 : index
+    %col = arith.remui %t, %four : index
+    %col1 = arith.addi %col, %one : index
+    %colf = arith.index_cast %col1 : index to i32
+    %bv = arith.sitofp %colf : i32 to f32
+    %av = arith.constant 1.0 : f32
+    %pa = ptr.offset %a, %t : f32
+    %pb = ptr.offset %b, %t : f32
+    ptr.store %av, %pa : f32
+    ptr.store %bv, %pb : f32
+    gpu.mma %a, %b, %c {m = 4, n = 4, k = 4}
+    %pc = ptr.offset %c, %t : f32
+    %cv = ptr.load %pc : f32
+    %po = ptr.offset %out, %t : f32
+    ptr.store %cv, %po : f32
+  }
+  func.return
+}";
+    let ptx = compile("nvptx64-nvidia-cuda:sm_80", source).unwrap();
+    assert!(ptx.assembly.contains("fma.rn.f32"), "{}", ptx.assembly);
+    assert!(ptx.assembly.matches("bar.sync").count() == 2, "{}", ptx.assembly);
+    let gcn = compile("amdgcn-amd-amdhsa:gfx942", source).unwrap();
+    assert!(gcn.assembly.contains("v_fma_f32") || gcn.assembly.contains("v_fmac_f32"), "{}", gcn.assembly);
+}

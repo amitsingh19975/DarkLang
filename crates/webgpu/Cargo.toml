@@ -8,3 +8,4 @@ dark-lang-dil = { path = "../dil/" }
 dark-lang-features = { path = "../features/" }
 wgpu = "30"
 pollster = "0.4"
+half.workspace = true

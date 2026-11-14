@@ -37,6 +37,8 @@ pub struct Shader {
     pub written: Vec<bool>,
     /// The widest group a `gpu.shuffle` takes (the device's subgroups must be at least this wide), when the body shuffles.
     pub shuffle_width: Option<u32>,
+    /// The body has 16-bit floats (`enable f16`: the device needs `SHADER_F16`).
+    pub uses_f16: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,6 +46,7 @@ enum Ty {
     I32,
     U32,
     F32,
+    F16,
     Bool,
 }
 
@@ -53,6 +56,7 @@ impl Ty {
             Ty::I32 => "i32",
             Ty::U32 => "u32",
             Ty::F32 => "f32",
+            Ty::F16 => "f16",
             Ty::Bool => "bool",
         }
     }
@@ -77,6 +81,7 @@ struct Emitter<'a> {
     atomic: std::collections::HashSet<usize>,
     written: Vec<bool>,
     shuffle_width: Option<u32>,
+    uses_f16: bool,
     params: Vec<u32>,
     prologue: String,
     body: String,
@@ -106,6 +111,7 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         atomic,
         written: Vec::new(),
         shuffle_width: None,
+        uses_f16: false,
         params: Vec::new(),
         prologue: String::new(),
         body: String::new(),
@@ -121,6 +127,11 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         e.block(blocks[0])?;
     }
     let mut src = String::new();
+    // (any 16-bit float in the text: a constant, a parameter, arithmetic, a load)
+    e.uses_f16 |= e.body.contains("f16") || e.prologue.contains("f16") || e.decls.contains("f16");
+    if e.uses_f16 {
+        src.push_str("enable f16;\n");
+    }
     // (naga takes the subgroup builtins without an `enable` when the device has the feature: it does not know `enable subgroups` yet)
     if !e.params.is_empty() {
         src.push_str("@group(0) @binding(0) var<storage, read> params: array<u32>;\n");
@@ -137,7 +148,7 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         format!("{}{}", e.prologue, e.decls), e.body,
         subgroup = if e.shuffle_width.is_some() { "@builtin(subgroup_invocation_id) subgroup_invocation_id: u32, " } else { "" }
     );
-    Ok(Shader { source: src, params: (!e.params.is_empty()).then_some(e.params), shuffle_width: e.shuffle_width, written: { let mut w = e.written; w.resize(e.used.len(), false); w }, buffers: e.used })
+    Ok(Shader { source: src, params: (!e.params.is_empty()).then_some(e.params), shuffle_width: e.shuffle_width, uses_f16: e.uses_f16, written: { let mut w = e.written; w.resize(e.used.len(), false); w }, buffers: e.used })
 }
 
 /// The `buffers` entries (by index) that an atomic op of the body reaches: the pointer traced back through `ptr.offset` to the buffer.
@@ -149,6 +160,8 @@ fn atomic_buffers(kernel: &Kernel<'_>) -> Result<std::collections::HashSet<usize
         let at = match name {
             "ptr.atomic_rmw" => 1,
             "ptr.atomic_cas" => 0,
+            // (half a word is written with atomics: see `ptr.store`)
+            "ptr.store" if matches!(kernel.ctx.get_type(module.value(module.op(op).operands[0].value).ty.base()), Some(Type::Float(FloatKind::F16))) => 1,
             _ => continue,
         };
         let mut v = module.op(op).operands[at].value;
@@ -188,12 +201,14 @@ impl Emitter<'_> {
     }
 
     fn scalar_ty(&self, ty: dark_lang_dil::parser::ir::ids::TypeId) -> Result<Ty, String> {
+        // (the result is noted by `note`, which has the `&mut`)
         match self.ctx.get_type(ty.base()) {
             Some(Type::Integer(32)) => Ok(Ty::I32),
             Some(Type::Integer(1)) => Ok(Ty::Bool),
             Some(Type::Index) => Ok(Ty::U32),
             Some(Type::Float(FloatKind::F32)) => Ok(Ty::F32),
-            _ => Err("a type WGSL has no form for (only i32, index, f32 and i1 do)".into()),
+            Some(Type::Float(FloatKind::F16)) => Ok(Ty::F16),
+            _ => Err("a type WGSL has no form for (only i32, index, f16, f32 and i1 do)".into()),
         }
     }
 
@@ -239,7 +254,7 @@ impl Emitter<'_> {
                     self.used.len() - 1
                 }
             };
-            let val = Val::Ptr(format!("buf{slot}"), "0u".into());
+            let val = Val::Ptr(format!("buf{slot}"), "0u".into()); // (offsets are in bytes)
             self.values.insert(v, val.clone());
             return Ok(val);
         }
@@ -253,6 +268,7 @@ impl Emitter<'_> {
             (Value::Int(n), Ty::U32) => u32::try_from(n).map_err(|_| "an index that does not fit 32 bits")?,
             (Value::Int(n), Ty::Bool) => (n & 1) as u32,
             (Value::Float(x), Ty::F32) => (x as f32).to_bits(),
+            (Value::Float(x), Ty::F16) => u32::from(half::f16::from_f64(x).to_bits()),
             _ => return Err("a captured value of a kind WGSL has no form for".into()),
         };
         let slot = self.params.len();
@@ -261,6 +277,7 @@ impl Emitter<'_> {
         let _ = match ty {
             Ty::U32 => writeln!(self.prologue, "    let {name} = params[{slot}];"),
             Ty::Bool => writeln!(self.prologue, "    let {name} = params[{slot}] != 0u;"),
+            Ty::F16 => writeln!(self.prologue, "    let {name} = f16(unpack2x16float(params[{slot}]).x);"),
             _ => writeln!(self.prologue, "    let {name} = bitcast<{}>(params[{slot}]);", ty.wgsl()),
         };
         let val = Val::Scalar(name, ty);
@@ -451,6 +468,70 @@ impl Emitter<'_> {
                 let d = self.dim(op)?;
                 self.result(op, format!("{}u", self.kernel.grid[d]), Ty::U32);
             }
+            "gpu.mma" => {
+                let dim = |k: &str| self.attr(op, k).and_then(|a| self.int_of(a)).filter(|n| *n > 0).map(|n| n as u32).ok_or_else(|| format!("gpu.mma needs a positive {k}"));
+                let (m, n, k) = (dim("m")?, dim("n")?, dim("k")?);
+                let (ab, ao) = self.ptr(op, 0)?;
+                let (bb, bo) = self.ptr(op, 1)?;
+                let (cb, co) = self.ptr(op, 2)?;
+                if [&ab, &bb, &cb].iter().any(|b| self.is_atomic(b)) {
+                    return Err("gpu.mma on memory that is atomic".into());
+                }
+                self.mark_written(&cb);
+                let threads: u32 = self.kernel.block.iter().product::<i64>() as u32;
+                let (e, i, j, acc, t) = (self.fresh(), self.fresh(), self.fresh(), self.fresh(), self.fresh());
+                let pad = if self.multi { "            " } else { "    " };
+                let _ = writeln!(
+                    self.body,
+                    "{pad}workgroupBarrier();\n{pad}for (var {e} = local_invocation_index; {e} < {mn}u; {e} += {threads}u) {{\n{pad}    let {i} = {e} / {n}u;\n{pad}    let {j} = {e} % {n}u;\n{pad}    var {acc} = bitcast<f32>({cb}[({co} >> 2u) + {e}]);\n{pad}    for (var {t} = 0u; {t} < {k}u; {t} += 1u) {{\n{pad}        {acc} = fma(bitcast<f32>({ab}[({ao} >> 2u) + {i} * {k}u + {t}]), bitcast<f32>({bb}[({bo} >> 2u) + {t} * {n}u + {j}]), {acc});\n{pad}    }}\n{pad}    {cb}[({co} >> 2u) + {e}] = bitcast<u32>({acc});\n{pad}}}\n{pad}workgroupBarrier();",
+                    mn = m * n
+                );
+            }
+            "gpu.subgroup_reduce" => {
+                let (v, ty) = self.scalar(op, 0)?;
+                if !matches!(ty, Ty::I32 | Ty::U32 | Ty::F32) {
+                    return Err("gpu.subgroup_reduce on a type WGSL has no form for".into());
+                }
+                let width = self
+                    .constant(self.module.op(op).operands[1].value)
+                    .filter(|w| w.is_power_of_two() && *w <= 128)
+                    .ok_or("a gpu.subgroup_reduce whose width is not a constant power of two")? as u32;
+                self.shuffle_width = Some(self.shuffle_width.unwrap_or(0).max(width));
+                let kind = self.attr_text(op, "op").ok_or("gpu.subgroup_reduce has no op")?;
+                let pad = if self.multi { "            " } else { "    " };
+                // a tree of pairs: with the lane xor 1, then xor 2, ... (the lower lane's value first, so both lanes of a pair compute the same thing)
+                let lane = self.fresh();
+                let _ = writeln!(self.body, "{pad}let {lane} = subgroup_invocation_id;");
+                let mut acc = v;
+                let mut stride = 1u32;
+                while stride < width {
+                    let other = self.fresh();
+                    let next = self.fresh();
+                    let (lo, hi) = (self.fresh(), self.fresh());
+                    let ordered = format!("(({lane} & {stride}u) == 0u)");
+                    let combine = |a: &str, b: &str| -> Result<String, String> {
+                        Ok(match (kind.as_str(), ty) {
+                            ("add", _) => format!("({a} + {b})"),
+                            ("mul", _) => format!("({a} * {b})"),
+                            ("min", _) => format!("min({a}, {b})"),
+                            ("max", _) => format!("max({a}, {b})"),
+                            ("and" | "or" | "xor", Ty::F32) => return Err("a bit operation on floats".into()),
+                            ("and", _) => format!("({a} & {b})"),
+                            ("or", _) => format!("({a} | {b})"),
+                            ("xor", _) => format!("({a} ^ {b})"),
+                            (other, _) => return Err(format!("gpu.subgroup_reduce `{other}`")),
+                        })
+                    };
+                    let expr = combine(&lo, &hi)?;
+                    let _ = writeln!(
+                        self.body,
+                        "{pad}let {other} = subgroupShuffleXor({acc}, {stride}u);\n{pad}let {lo} = select({other}, {acc}, {ordered});\n{pad}let {hi} = select({acc}, {other}, {ordered});\n{pad}let {next} = {expr};"
+                    );
+                    acc = next;
+                    stride *= 2;
+                }
+                self.result(op, acc, ty);
+            }
             "gpu.shuffle" => {
                 let (v, ty) = self.scalar(op, 0)?;
                 let (off, _) = self.scalar(op, 1)?;
@@ -553,6 +634,10 @@ impl Emitter<'_> {
                         let x = self.real_of(a).ok_or("a float constant that is not a number")?;
                         format!("f32({x:e})")
                     }
+                    (Some(a), Ty::F16) => {
+                        let x = self.real_of(a).ok_or("a float constant that is not a number")?;
+                        format!("f16({x:e})")
+                    }
                     (Some(a), Ty::Bool) => format!("{}", self.int_of(a).ok_or("a bool constant")? != 0),
                     (Some(a), Ty::I32) => format!("i32({})", self.int_of(a).ok_or("an integer constant")? as i32),
                     (Some(a), Ty::U32) => format!("{}u", self.int_of(a).ok_or("an integer constant")? as u32),
@@ -592,7 +677,7 @@ impl Emitter<'_> {
             "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf" | "arith.maximumf" | "arith.minimumf" => {
                 let (a, ta) = self.scalar(op, 0)?;
                 let (b, _) = self.scalar(op, 1)?;
-                if ta != Ty::F32 {
+                if !matches!(ta, Ty::F32 | Ty::F16) {
                     return Err(format!("{name} on a type WGSL has no form for"));
                 }
                 let expr = match name {
@@ -603,14 +688,14 @@ impl Emitter<'_> {
                     "arith.maximumf" => format!("max({a}, {b})"),
                     _ => format!("min({a}, {b})"),
                 };
-                self.result(op, expr, Ty::F32);
+                self.result(op, expr, ta);
             }
             "arith.negf" => {
                 let (a, ta) = self.scalar(op, 0)?;
-                if ta != Ty::F32 {
+                if !matches!(ta, Ty::F32 | Ty::F16) {
                     return Err("arith.negf on a type WGSL has no form for".into());
                 }
-                self.result(op, format!("(-{a})"), Ty::F32);
+                self.result(op, format!("(-{a})"), ta);
             }
             "arith.cmpi" => {
                 let (a, ta) = self.scalar(op, 0)?;
@@ -658,7 +743,7 @@ impl Emitter<'_> {
                 let (f, _) = self.scalar(op, 2)?;
                 self.result(op, format!("select({f}, {t}, {c})"), tt);
             }
-            "arith.index_cast" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui" => {
+            "arith.index_cast" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui" | "arith.extf" | "arith.truncf" => {
                 let (a, ta) = self.scalar(op, 0)?;
                 let out = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
                 if ta == Ty::Bool || out == Ty::Bool {
@@ -689,14 +774,16 @@ impl Emitter<'_> {
                 };
                 let n = self.module.op(op).operands.len();
                 let mut args = Vec::new();
+                let mut ty = Ty::F32;
                 for i in 0..n {
                     let (a, t) = self.scalar(op, i)?;
-                    if t != Ty::F32 {
+                    if !matches!(t, Ty::F32 | Ty::F16) {
                         return Err(format!("{name} on a type WGSL has no form for"));
                     }
+                    ty = t;
                     args.push(a);
                 }
-                self.result(op, format!("{wgsl}({})", args.join(", ")), Ty::F32);
+                self.result(op, format!("{wgsl}({})", args.join(", ")), ty);
             }
             "ptr.atomic_rmw" => {
                 let (v, ty) = self.scalar(op, 0)?;
@@ -715,7 +802,7 @@ impl Emitter<'_> {
                     "minu" => "atomicMin",
                     other => return Err(format!("the atomic update `{other}` has no WGSL form")),
                 };
-                let word = format!("{f}(&{buf}[{off}], bitcast<u32>({v}))");
+                let word = format!("{f}(&{buf}[({off} >> 2u)], bitcast<u32>({v}))");
                 self.result(op, format!("bitcast<{}>({word})", ty.wgsl()), ty);
             }
             "ptr.atomic_cas" => {
@@ -728,7 +815,7 @@ impl Emitter<'_> {
                 self.mark_written(&buf);
                 let t = self.fresh();
                 let pad = if self.multi { "            " } else { "    " };
-                let _ = writeln!(self.body, "{pad}let {t} = atomicCompareExchangeWeak(&{buf}[{off}], bitcast<u32>({e}), bitcast<u32>({n}));");
+                let _ = writeln!(self.body, "{pad}let {t} = atomicCompareExchangeWeak(&{buf}[({off} >> 2u)], bitcast<u32>({e}), bitcast<u32>({n}));");
                 self.result(op, format!("bitcast<{}>({t}.old_value)", ty.wgsl()), ty);
                 let ok = self.fresh();
                 if self.multi {
@@ -741,40 +828,51 @@ impl Emitter<'_> {
                 self.values.insert(r, Val::Scalar(ok, Ty::Bool));
             }
             "ptr.offset" => {
-                if !self.word_sized(op, "elem")? {
-                    return Err("ptr.offset over elements that are not 4 bytes".into());
-                }
+                let size = self.elem_bytes(op, "elem")?;
                 let (buf, off) = self.ptr(op, 0)?;
                 let (n, tn) = self.scalar(op, 1)?;
                 let n = if tn == Ty::I32 { format!("u32({n})") } else { n };
                 let v = self.module.op(op).results[0].0;
-                self.values.insert(v, Val::Ptr(buf, format!("({off} + {n})")));
+                self.values.insert(v, Val::Ptr(buf, format!("({off} + {n} * {size}u)")));
             }
             "ptr.load" => {
                 let (buf, off) = self.ptr(op, 0)?;
                 let ty = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
-                if !matches!(ty, Ty::I32 | Ty::F32) {
-                    return Err("ptr.load of a value that is not 4 bytes (i32 or f32)".into());
+                if !matches!(ty, Ty::I32 | Ty::F32 | Ty::F16) {
+                    return Err("ptr.load of a value WGSL has no form for (i32, f32 or f16)".into());
                 }
-                let word = if self.is_atomic(&buf) { format!("atomicLoad(&{buf}[{off}])") } else { format!("{buf}[{off}]") };
-                self.result(op, format!("bitcast<{}>({word})", ty.wgsl()), ty);
+                let at = format!("({off} >> 2u)");
+                let word = if self.is_atomic(&buf) { format!("atomicLoad(&{buf}[{at}])") } else { format!("{buf}[{at}]") };
+                if ty == Ty::F16 {
+                    self.uses_f16 = true;
+                    self.result(op, format!("f16(unpack2x16float({word})[({off} >> 1u) & 1u])"), ty);
+                } else {
+                    self.result(op, format!("bitcast<{}>({word})", ty.wgsl()), ty);
+                }
             }
             "ptr.store" => {
                 let (v, ty) = self.scalar(op, 0)?;
                 let (buf, off) = self.ptr(op, 1)?;
-                if let Some(slot) = buf.strip_prefix("buf").and_then(|n| n.parse::<usize>().ok()) {
-                    if self.written.len() <= slot {
-                        self.written.resize(slot + 1, false);
+                self.mark_written(&buf);
+                if !matches!(ty, Ty::I32 | Ty::F32 | Ty::F16) {
+                    return Err("ptr.store of a value WGSL has no form for (i32, f32 or f16)".into());
+                }
+                let at = format!("({off} >> 2u)");
+                if ty == Ty::F16 {
+                    // half a word: the other half belongs to another thread, so the half is cleared and set with atomics (the buffer is atomic)
+                    if !self.is_atomic(&buf) {
+                        return Err("a store of an f16 to memory that is not atomic".into());
                     }
-                    self.written[slot] = true;
-                }
-                if !matches!(ty, Ty::I32 | Ty::F32) {
-                    return Err("ptr.store of a value that is not 4 bytes (i32 or f32)".into());
-                }
-                if self.is_atomic(&buf) {
-                    let _ = writeln!(self.body, "    atomicStore(&{buf}[{off}], bitcast<u32>({v}));");
+                    self.uses_f16 = true;
+                    let sh = self.fresh();
+                    let _ = writeln!(
+                        self.body,
+                        "    let {sh} = ({off} & 2u) * 8u;\n    atomicAnd(&{buf}[{at}], ~(0xFFFFu << {sh}));\n    atomicOr(&{buf}[{at}], (pack2x16float(vec2<f32>(f32({v}), 0.0)) & 0xFFFFu) << {sh});"
+                    );
+                } else if self.is_atomic(&buf) {
+                    let _ = writeln!(self.body, "    atomicStore(&{buf}[{at}], bitcast<u32>({v}));");
                 } else {
-                    let _ = writeln!(self.body, "    {buf}[{off}] = bitcast<u32>({v});");
+                    let _ = writeln!(self.body, "    {buf}[{at}] = bitcast<u32>({v});");
                 }
             }
             other => return Err(format!("{other} has no WebGPU form")),
@@ -782,11 +880,16 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    fn word_sized(&self, op: OpId, key: &str) -> Result<bool, String> {
+    /// The size in bytes of the element type of `ptr.offset`: 4 (`i32`, `f32`) or 2 (`f16`).
+    fn elem_bytes(&self, op: OpId, key: &str) -> Result<u32, String> {
         let Some(AttrValue::Type(elem, _)) = self.attr(op, key) else {
             return Err("an op with no element type".into());
         };
-        Ok(matches!(self.ctx.get_type(elem.base()), Some(Type::Integer(32) | Type::Float(FloatKind::F32))))
+        match self.ctx.get_type(elem.base()) {
+            Some(Type::Integer(32) | Type::Float(FloatKind::F32)) => Ok(4),
+            Some(Type::Float(FloatKind::F16)) => Ok(2),
+            _ => Err("ptr.offset over elements that are not i32, f32 or f16".into()),
+        }
     }
 
     fn int_of(&self, a: &AttrValue) -> Option<i64> {

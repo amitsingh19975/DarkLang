@@ -35,6 +35,8 @@ pub(super) fn parse(p: &mut Parser) {
             item.complete(p, NodeKind::ParamItem);
         });
     }
+    // -> i64: the launch is asynchronous and gives a token for `gpu.wait`
+    p.opt_result_types();
     p.region();
     p.opt_attributes();
 }
@@ -74,7 +76,8 @@ pub(super) fn convert(cx: &mut OpConv) {
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);
     }
-    cx.results(&[]);
+    let declared = crate::parser::dialects::scf::convert::result_types(cx);
+    cx.results(&declared);
 }
 
 pub(super) fn dump(
@@ -107,6 +110,15 @@ pub(super) fn dump(
                 w.write_str("]")?;
             }
             w.write_str(")")?;
+        }
+        if !op.results.is_empty() {
+            w.write_str(" -> ")?;
+            for (i, (v, _)) in op.results.iter().enumerate() {
+                if i != 0 {
+                    w.write_str(", ")?;
+                }
+                w.write_type(ctx, module, module.value(*v).ty)?;
+            }
         }
         w.write_str(" ")?;
         w.write_region_body(ctx, module, op.regions[0], false, Some("gpu.terminator"))?;

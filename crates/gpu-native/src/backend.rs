@@ -45,6 +45,15 @@ fn emit(ir: &str, triple: &str, cpu: &str, object: bool) -> Result<Vec<u8>, Stri
             LLVMContextDispose(context);
             return Err(format!("the kernel is not valid LLVM IR: {why}"));
         }
+        // (code generation crashes on IR that is not valid: say what is wrong instead)
+        let mut problem: *mut std::ffi::c_char = std::ptr::null_mut();
+        if llvm_sys::analysis::LLVMVerifyModule(module, llvm_sys::analysis::LLVMVerifierFailureAction::LLVMReturnStatusAction, &mut problem) != 0 {
+            let why = CStr::from_ptr(problem).to_string_lossy().into_owned();
+            LLVMDisposeMessage(problem);
+            LLVMDisposeModule(module);
+            LLVMContextDispose(context);
+            return Err(format!("the kernel is not valid LLVM IR: {why}"));
+        }
         LLVMSetTarget(module, triple_c.as_ptr());
         let mut target = std::ptr::null_mut();
         let mut error: *mut std::ffi::c_char = std::ptr::null_mut();

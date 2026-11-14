@@ -221,7 +221,7 @@ fn wanted(frame: &VmFrame<'_>, op: OpId) -> Result<Option<(String, TargetSpec)>,
 fn has_barrier(module: &Module, region: RegionId) -> bool {
     module.region(region).blocks.iter().any(|&b| {
         module.block_ops(b).any(|op| {
-            matches!(module.get_string(module.op(op).name), "gpu.barrier" | "gpu.all_reduce" | "gpu.shuffle")
+            matches!(module.get_string(module.op(op).name), "gpu.barrier" | "gpu.all_reduce" | "gpu.subgroup_reduce" | "gpu.shuffle" | "gpu.mma")
                 || module.op(op).regions.iter().any(|&r| has_barrier(module, r))
         })
     })
@@ -577,6 +577,90 @@ func.func @run() -> i64 {
 }
 
 #[cfg(test)]
+mod subgroup_tests {
+    use crate::vm::{Value, Vm};
+
+    /// 8 threads giving 1..8 in groups of 4: the groups sum to 10 and 26; thread 0 has 10 and thread 7 has 26.
+    #[test]
+    fn a_group_of_threads_reduces() {
+        let source = "
+func.func @run() -> i32 {
+  %bytes = arith.constant 128 : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  %four = arith.constant 4 : index
+  gpu.launch blocks(%one, %one, %one) threads(%eight, %one, %one) buffers(%out[%bytes]) {
+    %t = gpu.thread_id {dim = \"x\"}
+    %t1 = arith.addi %t, %one : index
+    %v = arith.index_cast %t1 : index to i32
+    %s = gpu.subgroup_reduce %v, %four {op = \"add\"} : i32
+    %at = ptr.offset %out, %t : i32
+    ptr.store %s, %at : i32
+  }
+  %i0 = arith.constant 0 : index
+  %i7 = arith.constant 7 : index
+  %p0 = ptr.offset %out, %i0 : i32
+  %p7 = ptr.offset %out, %i7 : i32
+  %a = ptr.load %p0 : i32
+  %b = ptr.load %p7 : i32
+  %hundred = arith.constant 100 : i32
+  %x = arith.muli %a, %hundred : i32
+  %r = arith.addi %x, %b : i32
+  func.return %r : i32
+}";
+        let vm = Vm::new();
+        vm.add_source(source).unwrap();
+        assert_eq!(vm.call("run", &[]), Ok(Value::Int(10 * 100 + 26)));
+    }
+}
+
+#[cfg(test)]
+mod mma_tests {
+    use crate::vm::{Value, Vm};
+
+    /// 16 threads fill 4×4 tiles (A all ones, B[t][j] = j+1) and `gpu.mma` multiplies them into C: every entry of column j is 4·(j+1), so C[0][3] = 16.0.
+    #[test]
+    fn a_block_multiplies_tiles() {
+        let source = "
+func.func @run() -> i32 {
+  %bytes = arith.constant 64 : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %sixteen = arith.constant 16 : index
+  %three = arith.constant 3 : index
+  gpu.launch blocks(%one, %one, %one) threads(%sixteen, %one, %one) buffers(%out[%bytes]) {
+    %a = gpu.shared %bytes
+    %b = gpu.shared %bytes
+    %c = gpu.shared %bytes
+    %t = gpu.thread_id {dim = \"x\"}
+    %four = arith.constant 4 : index
+    %col = arith.remui %t, %four : index
+    %col1 = arith.addi %col, %one : index
+    %colf = arith.index_cast %col1 : index to i32
+    %bv = arith.sitofp %colf : i32 to f32
+    %av = arith.constant 1.0 : f32
+    %pa = ptr.offset %a, %t : f32
+    %pb = ptr.offset %b, %t : f32
+    ptr.store %av, %pa : f32
+    ptr.store %bv, %pb : f32
+    gpu.mma %a, %b, %c {m = 4, n = 4, k = 4}
+    %pc = ptr.offset %c, %t : f32
+    %cv = ptr.load %pc : f32
+    %po = ptr.offset %out, %t : f32
+    ptr.store %cv, %po : f32
+  }
+  %p = ptr.offset %out, %three : i32
+  %r = ptr.load %p : i32
+  func.return %r : i32
+}";
+        let vm = Vm::new();
+        vm.add_source(source).unwrap();
+        assert_eq!(vm.call("run", &[]), Ok(Value::Int(16.0f32.to_bits() as i64)));
+    }
+}
+
+#[cfg(test)]
 mod alloc_tests {
     use crate::vm::{Value, Vm};
 
@@ -593,6 +677,11 @@ func.func @run() -> i32 {
     ptr.store %v, %a : i32
   }
   gpu.wait
+  %t = gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%a[%bytes]) -> i64 {
+    %w = arith.constant 41 : i32
+    ptr.store %w, %a : i32
+  }
+  gpu.wait_on %t
   gpu.memcpy %b, %a, %bytes
   %x = ptr.load %b : i32
   %y = arith.constant 1 : i32

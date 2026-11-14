@@ -29,7 +29,7 @@ impl crate::parser::verify::DialectVerify for GpuDialect {
                 }
             };
             let (key, allowed): (&str, &[&str]) = match name {
-                "gpu.all_reduce" => ("op", &["add", "mul", "min", "max", "and", "or", "xor"]),
+                "gpu.all_reduce" | "gpu.subgroup_reduce" => ("op", &["add", "mul", "min", "max", "and", "or", "xor"]),
                 "gpu.shuffle" => ("mode", &["idx", "up", "down", "xor"]),
                 _ => ("", &[]),
             };
@@ -38,6 +38,23 @@ impl crate::parser::verify::DialectVerify for GpuDialect {
                 if !found.as_deref().is_some_and(|f| allowed.contains(&f)) {
                     let shown = found.unwrap_or_else(|| "nothing".to_owned());
                     report_diag(cx, op, Severity::Error, BadGpuWord::diag(name, key, &allowed.join(", "), &shown));
+                }
+            }
+            if name == "gpu.mma" {
+                for key in ["m", "n", "k"] {
+                    let k = module.attr_key(key);
+                    let value = match cx.ctx().get_attr(module.op(op).attrs) {
+                        Some(AttrValue::Dict(items, _)) => items.iter().find(|(x, _)| *x == k).and_then(|(_, v)| cx.ctx().get_attr(*v)),
+                        _ => None,
+                    };
+                    let positive = match value {
+                        Some(AttrValue::Int(id, _)) => module.integer(*id).is_some_and(|n| *n > 0),
+                        Some(AttrValue::Typed { value, .. }) => matches!(cx.ctx().get_attr(*value), Some(AttrValue::Int(id, _)) if module.integer(*id).is_some_and(|n| *n > 0)),
+                        _ => false,
+                    };
+                    if !positive {
+                        report_diag(cx, op, Severity::Error, BadGpuWord::diag(name, key, "a positive integer", "something else"));
+                    }
                 }
             }
             if WITH_DIM.contains(&name) {
