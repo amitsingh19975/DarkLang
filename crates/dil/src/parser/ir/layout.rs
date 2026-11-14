@@ -33,6 +33,8 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
         Type::Float(FloatKind::F16 | FloatKind::BF16) => scalar(2),
         Type::Float(FloatKind::F32) => scalar(4),
         Type::Float(FloatKind::F64) => scalar(8),
+        // the small floats: a byte (or the four of an f32 for tf32)
+        Type::Float(k) if k.format().is_some() => scalar(u64::from(k.storage_bytes())),
         Type::Index | Type::Ptr => scalar(word),
         // a memref in memory is its descriptor: two addresses, the offset, and a size and a stride a dimension
         Type::Memref { dims, .. } => Some(TypeLayout {
@@ -128,6 +130,7 @@ pub fn bit_size(module: &Module, ctx: &Context, ty: TypeId) -> Option<u64> {
         Type::Float(FloatKind::F16 | FloatKind::BF16) => Some(16),
         Type::Float(FloatKind::F32) => Some(32),
         Type::Float(FloatKind::F64) => Some(64),
+        Type::Float(k) if k.format().is_some() => Some(u64::from(k.width())),
         Type::Index | Type::Ptr => Some(word),
         Type::Aggregate {
             kind: AggKind::Struct,
@@ -155,6 +158,7 @@ pub fn packable(ctx: &Context, ty: TypeId) -> bool {
         Some(
             Type::Integer(_)
                 | Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64)
+                | Type::Float(FloatKind::TF32 | FloatKind::F8E3M4 | FloatKind::F8E4M3 | FloatKind::F8E4M3FN | FloatKind::F8E4M3FNUZ | FloatKind::F8E4M3B11FNUZ | FloatKind::F8E5M2 | FloatKind::F8E5M2FNUZ | FloatKind::F8E8M0FNU | FloatKind::F6E2M3FN | FloatKind::F6E3M2FN | FloatKind::F4E2M1FN)
                 | Type::Index
                 | Type::Ptr
         ) | Some(Type::Aggregate {

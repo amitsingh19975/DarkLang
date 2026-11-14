@@ -44,6 +44,7 @@ pub fn precision(kind: FloatKind) -> Result<u32, String> {
         FloatKind::F128 => 113,
         // double-double: a pair of f64 whose sum is the value; computed with 106 bits and split again (see `boxed`)
         FloatKind::PpcF128 => 106,
+        other => other.format().map_or(53, |f| f.precision()),
     })
 }
 
@@ -137,7 +138,11 @@ pub fn round(kind: FloatKind, x: f64) -> f64 {
         FloatKind::F16 => round_small(x, 11, -14, 65504.0),
         FloatKind::BF16 => round_small(x, 8, -126, 3.3895313892515355e38),
         FloatKind::F32 => x as f32 as f64,
-        _ => x,
+        // the 8-bit, 6-bit and 4-bit floats and tf32
+        other => match other.format() {
+            Some(format) => format.round(x),
+            None => x,
+        },
     }
 }
 

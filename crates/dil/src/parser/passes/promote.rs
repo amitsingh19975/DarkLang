@@ -126,6 +126,7 @@ fn bytes_of(module: &Module, ctx: &Context, ty: crate::parser::ir::ids::TypeId) 
         }
         Type::Float(FloatKind::F16 | FloatKind::BF16) => Some(2),
         Type::Float(FloatKind::F32) => Some(4),
+        Type::Float(k) if k.format().is_some() => Some(u64::from(k.storage_bytes())),
         Type::Float(FloatKind::F64) => Some(8),
         Type::Index | Type::Ptr => Some(word),
         _ => None,

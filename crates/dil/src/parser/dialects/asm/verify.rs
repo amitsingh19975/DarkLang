@@ -677,16 +677,10 @@ fn type_bits(
     ctx: &crate::parser::ir::context::Context,
     ty: crate::parser::ir::ids::TypeId,
 ) -> Option<u32> {
-    use crate::parser::ir::types::{FloatKind, Type};
+    use crate::parser::ir::types::Type;
     match ctx.get_type(ty)? {
         Type::Integer(bits) => Some(*bits),
-        Type::Float(kind) => Some(match kind {
-            FloatKind::F16 | FloatKind::BF16 => 16,
-            FloatKind::F32 => 32,
-            FloatKind::F64 => 64,
-            FloatKind::F80 => 80,
-            FloatKind::F128 | FloatKind::PpcF128 => 128,
-        }),
+        Type::Float(kind) => Some(kind.width()),
         _ => None,
     }
 }

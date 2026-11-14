@@ -111,6 +111,8 @@ fn is_normal_in(kind: crate::parser::ir::types::FloatKind, x: &Float) -> bool {
         BF16 | F32 => -126,
         F64 => -1022,
         F80 | F128 | PpcF128 => -16382,
+        // the small floats: the format says
+        other => other.format().map_or(-126, |f| f.emin()),
     };
     x.get_exp().is_some_and(|e| e - 1 >= minimum_exponent)
 }

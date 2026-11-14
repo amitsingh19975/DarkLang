@@ -121,6 +121,7 @@ fn bits(cx: &OpConv, ty: TypeId) -> Option<u32> {
         Type::Float(FloatKind::F16 | FloatKind::BF16) => 16,
         Type::Float(FloatKind::F32) => 32,
         Type::Float(FloatKind::F64) => 64,
+        Type::Float(k) if k.format().is_some() => k.width(),
         _ => return None,
     })
 }

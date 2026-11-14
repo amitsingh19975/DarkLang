@@ -3,7 +3,6 @@
 use std::panic::Location;
 
 use super::super::{Attr, Builder, IntValue, OpBuilder, Ty, TyKind, Value};
-use crate::parser::ir::types::FloatKind;
 
 /// An integer comparison: `arith.cmpi slt, %a, %b`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,13 +82,7 @@ fn width(b: &Builder, ty: Ty) -> Option<u32> {
     match b.kind(b.element(ty)) {
         TyKind::Int(bits) => Some(bits),
         TyKind::Index => Some(64),
-        TyKind::Float(kind) => Some(match kind {
-            FloatKind::F16 | FloatKind::BF16 => 16,
-            FloatKind::F32 => 32,
-            FloatKind::F64 => 64,
-            FloatKind::F80 => 80,
-            FloatKind::F128 | FloatKind::PpcF128 => 128,
-        }),
+        TyKind::Float(kind) => Some(kind.width()),
         _ => None,
     }
 }

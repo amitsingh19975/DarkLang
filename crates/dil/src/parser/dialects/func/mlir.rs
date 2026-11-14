@@ -284,6 +284,7 @@ pub(super) fn convert(
                         };
                         emit.op("llvm.zext", &[narrow], &[i128t], vec![])[0]
                     }
+                    Kind::Narrow(_) => return Err("a small float is not passed to native code".into()),
                     Kind::F128 => emit.op("llvm.bitcast", &[*value], &[i128t], vec![])[0],
                     Kind::F16 | Kind::BF16 | Kind::F32 | Kind::F64 | Kind::F80 | Kind::PpcF128 => {
                         let as_int =
@@ -556,6 +557,7 @@ pub(super) fn convert(
                                 Kind::Memref { .. } | Kind::Vector { .. } => {
                                     return Err("a result in memory is read from its buffer".into());
                                 }
+                                Kind::Narrow(_) => return Err("a small float is not returned from native code".into()),
                                 Kind::Void => return Err("a void result".into()),
                             }
                         }

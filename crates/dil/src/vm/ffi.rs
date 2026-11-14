@@ -20,6 +20,8 @@ pub enum Kind {
     },
     F16,
     BF16,
+    /// One of the small floats (`f8E5M2`, `f4E2M1FN`, `tf32`, …).
+    Narrow(FloatKind),
     F32,
     F64,
     /// x87 extended (80 bits).
@@ -122,6 +124,8 @@ impl Kind {
             Some(Type::Float(FloatKind::F80)) => Kind::F80,
             Some(Type::Float(FloatKind::F128)) => Kind::F128,
             Some(Type::Float(FloatKind::PpcF128)) => Kind::PpcF128,
+            // the 8-bit, 6-bit and 4-bit floats and tf32: in memory and in the boxed entries, not in C
+            Some(Type::Float(k)) if k.format().is_some() => Kind::Narrow(*k),
             other => {
                 return Err(format!(
                     "{other:?} has no C representation (integers, f16 to f128, ptr)"
@@ -149,6 +153,7 @@ impl Kind {
             // not C types (`call` refuses them first): they travel in the boxed entry
             Kind::F16
             | Kind::BF16
+            | Kind::Narrow(_)
             | Kind::F80
             | Kind::F128
             | Kind::PpcF128
@@ -163,6 +168,7 @@ impl Kind {
             Kind::Int { bits, .. } => bits <= 64,
             Kind::F16
             | Kind::BF16
+            | Kind::Narrow(_)
             | Kind::F80
             | Kind::F128
             | Kind::PpcF128
@@ -239,6 +245,7 @@ impl Kind {
         match self {
             Kind::Int { bits, .. } => format!("i{bits}"),
             Kind::F16 => "f16".into(),
+            Kind::Narrow(k) => k.name().into(),
             Kind::BF16 => "bf16".into(),
             Kind::F32 => "f32".into(),
             Kind::F64 => "f64".into(),
@@ -318,6 +325,7 @@ fn slot(kind: Kind, value: &Value) -> Result<Slot, String> {
         Kind::Ptr => Slot::Ptr(value.int()? as usize),
         Kind::F16
         | Kind::BF16
+        | Kind::Narrow(_)
         | Kind::F80
         | Kind::F128
         | Kind::PpcF128
@@ -406,6 +414,7 @@ pub unsafe fn call(entry: usize, sig: &Signature, args: &[Value]) -> Result<Valu
             Kind::Ptr => Value::Int(cif.call::<usize>(code, &passed) as i64),
             Kind::F16
             | Kind::BF16
+            | Kind::Narrow(_)
             | Kind::F80
             | Kind::F128
             | Kind::PpcF128

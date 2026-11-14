@@ -257,6 +257,7 @@ fn bytes_of(rw: &Rewriter<'_, '_>, ty: TypeId) -> Option<i64> {
         Type::Float(FloatKind::F16 | FloatKind::BF16) => Some(2),
         Type::Float(FloatKind::F32) => Some(4),
         Type::Float(FloatKind::F64) => Some(8),
+        Type::Float(k) if k.format().is_some() => Some(i64::from(k.storage_bytes())),
         // a memref in memory is its descriptor: two addresses, the offset, and a size and a stride a dimension
         Type::Memref { dims, .. } => Some(word * (3 + 2 * dims.len() as i64)),
         Type::Unranked { memref: true, .. } => Some(word * 2),

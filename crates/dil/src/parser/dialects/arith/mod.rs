@@ -247,3 +247,6 @@ impl crate::parser::verify::TypeVerify for ArithDialect {
         }
     }
 }
+
+#[cfg(test)]
+mod tests_small;

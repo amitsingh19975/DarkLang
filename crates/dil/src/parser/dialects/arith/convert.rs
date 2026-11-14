@@ -28,17 +28,10 @@ use crate::parser::declarative::shape::{
 
 /// Bit width of an integer or float element, if it has one.
 fn width(cx: &OpConv, ty: TypeId) -> Option<u32> {
-    use crate::parser::ir::types::FloatKind::*;
     match cx.type_of(element(cx, ty))? {
         Type::Integer(bits) => Some(bits),
         Type::Index => Some(64),
-        Type::Float(kind) => Some(match kind {
-            F16 | BF16 => 16,
-            F32 => 32,
-            F64 => 64,
-            F80 => 80,
-            F128 | PpcF128 => 128,
-        }),
+        Type::Float(kind) => Some(kind.width()),
         _ => None,
     }
 }

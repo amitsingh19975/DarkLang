@@ -315,6 +315,10 @@ pub fn to_raw(
             lo: value.int()? as u64 & mask(bits),
             hi: 0,
         },
+        Kind::Narrow(k) => RawValue {
+            lo: k.to_storage_bits(value.float()?),
+            hi: 0,
+        },
         Kind::F16 => RawValue {
             lo: f16_bits(value.float()?) as u64,
             hi: 0,
@@ -408,6 +412,7 @@ pub unsafe fn from_raw(kind: Kind, raw: RawValue) -> Value {
             Value::Wide(Arc::new(from_words(&[raw.lo, raw.hi], bits)))
         }
         Kind::Int { bits, .. } => Value::Int((raw.lo & mask(bits)) as i64),
+        Kind::Narrow(k) => Value::Float(k.from_storage_bits(raw.lo)),
         Kind::F16 => Value::Float(f16_from_bits(raw.lo as u16)),
         Kind::BF16 => Value::Float(f32::from_bits((raw.lo as u32) << 16) as f64),
         Kind::F32 => Value::Float(f32::from_bits(raw.lo as u32) as f64),

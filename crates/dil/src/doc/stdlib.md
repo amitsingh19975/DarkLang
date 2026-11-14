@@ -168,6 +168,19 @@ the op produces (`E087`, `E088`); results need an `else` (`E104`).
 One index per dimension (`E052`), indices are `index` (`E051`), an allocation is given one size per
 `?`, a cast may only forget or fix dimensions (`E059`).
 
+## `vector`
+
+```text
+%v = vector.from_elements %a, %b : vector<2xf32>    vector.splat / broadcast / extract / insert / shuffle / bitcast
+%s = vector.extract_strided_slice %v {offsets = [1], sizes = [2], strides = [1]} : vector<4xf32> to vector<2xf32>
+vector.insert_strided_slice, interleave, deinterleave, step, vscale, flat_transpose, matrix_multiply
+vector.reduction <add>, %v : vector<4xf32> into f32     multi_reduction, scan, outerproduct, contract
+vector.load / store / maskedload / maskedstore / expandload / compressstore / gather / scatter, transfer_read / write
+vector.mask %m { op } : vector<4xi1> -> T            create_mask, constant_mask
+```
+
+Same ops as MLIR, verified by `E202`. Not done: `warp_execute_on_lane_0`, scalable extract/insert.
+
 ## `struct` and `union`
 
 ```text
