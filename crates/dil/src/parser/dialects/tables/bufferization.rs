@@ -26,7 +26,7 @@ use crate::{
 use super::Hooks;
 
 pub(super) fn hooks() -> Hooks {
-    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("memref", patterns)), exec: None }
+    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("memref", patterns)), exec: None, types: None }
 }
 
 fn parse(p: &mut Parser, name: &str) -> CstParserResult {

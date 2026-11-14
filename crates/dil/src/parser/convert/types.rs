@@ -507,6 +507,26 @@ impl Converter<'_> {
         }
 
         let dialect = self.lookup_dialect(&name, ParseContext::TypeInner);
+        if let Some(d) = self.module.resolve_dialect(self.ctx, dialect).filter(|d| d.builtin_types().contains(&name.as_str())) {
+            let params: Vec<TypeId> = match body {
+                Some(b) => {
+                    let nodes: Vec<NodeId> = self
+                        .child_nodes(b)
+                        .into_iter()
+                        // a parameter is an attribute value; a type written there is its first child
+                        .map(|n| if self.kind(n) == NodeKind::AttrValue { self.child_nodes(n).first().copied().unwrap_or(n) } else { n })
+                        .filter(|&n| matches!(self.kind(n), NodeKind::BuiltinType | NodeKind::Type | NodeKind::TypeRef | NodeKind::FuncType))
+                        .collect();
+                    nodes.into_iter().map(|n| self.type_node(n)).collect()
+                }
+                None => Vec::new(),
+            };
+            match d.builtin_type(&name, &params) {
+                Some(crate::parser::ir::dialect::dialect::Builtin::Of(ty)) => return ty,
+                Some(crate::parser::ir::dialect::dialect::Builtin::New(ty)) => return self.intern(ty),
+                None => {}
+            }
+        }
         let payload = match body {
             Some(body) => {
                 let params = self.attr_params(body);

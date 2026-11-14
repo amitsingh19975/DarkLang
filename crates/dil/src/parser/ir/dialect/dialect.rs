@@ -17,6 +17,13 @@ pub enum ParseContext {
     TypeInner,
 }
 
+/// What a dialect type is for what runs here (see [`IrDialect::builtin_type`]).
+pub enum Builtin {
+    /// A type that already exists (`!async.value<f32>` is the `f32`).
+    Of(crate::parser::ir::ids::TypeId),
+    New(crate::parser::ir::types::Type),
+}
+
 pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     fn name(&self) -> &'static str;
     fn match_rules(&self) -> &'static [MatchRule];
@@ -82,6 +89,21 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     /// per op of the dialect.
     /// How the dialect checks its own ops once everything else has been checked and the target is
     /// settled (see [`DialectVerify`](crate::parser::verify::DialectVerify)).
+    /// The dialect types that are builtin ones for what runs here: `!async.value<f32>` is an `f32`, `!async.token` an `i1`. They are read as
+    /// [`Self::builtin_type`] says.
+    fn builtin_types(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The type that the dialect type `name` (one of [`Self::builtin_types`]) is, given the types written in its `<…>`.
+    fn builtin_type(
+        &self,
+        _name: &str,
+        _params: &[crate::parser::ir::ids::TypeId],
+    ) -> Option<Builtin> {
+        None
+    }
+
     fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
         None
     }

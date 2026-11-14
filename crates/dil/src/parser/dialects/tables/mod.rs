@@ -27,6 +27,7 @@ use crate::parser::{
 };
 
 pub mod data;
+mod async_dialect;
 mod bufferization;
 
 /// What a dialect of a table does beyond knowing its ops: custom syntax, a converter, a lowering into other dialects, an interpretation in the VM.
@@ -37,6 +38,8 @@ pub struct Hooks {
     /// The dialect the lowering produces and the patterns that make it.
     pub lower: Option<(&'static str, fn(&mut PatternSet))>,
     pub exec: Option<fn(&mut crate::vm::VmFrame<'_>, OpId) -> Result<Option<crate::vm::Flow>, String>>,
+    /// The dialect types that are builtin ones here, and what each is.
+    pub types: Option<(&'static [&'static str], fn(&str, &[crate::parser::ir::ids::TypeId]) -> Option<crate::parser::ir::dialect::dialect::Builtin>)>,
 }
 
 struct Info {
@@ -63,7 +66,7 @@ pub struct TableDialect {
 
 impl TableDialect {
     pub const fn new(name: &'static str, rows: &'static [&'static str]) -> Self {
-        Self { name, rows, parsed: OnceLock::new(), rules: OnceLock::new(), hooks: Hooks { parse: None, convert: None, lower: None, exec: None } }
+        Self { name, rows, parsed: OnceLock::new(), rules: OnceLock::new(), hooks: Hooks { parse: None, convert: None, lower: None, exec: None, types: None } }
     }
 
     pub const fn with(mut self, hooks: Hooks) -> Self {
@@ -153,6 +156,14 @@ impl IrDialect for TableDialect {
         Some(self)
     }
 
+    fn builtin_types(&self) -> &'static [&'static str] {
+        self.hooks.types.map_or(&[], |(names, _)| names)
+    }
+
+    fn builtin_type(&self, name: &str, params: &[crate::parser::ir::ids::TypeId]) -> Option<crate::parser::ir::dialect::dialect::Builtin> {
+        self.hooks.types.and_then(|(_, make)| make(name, params))
+    }
+
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
         self.hooks.parse.map(|_| self as &dyn IrCstParser)
     }
@@ -232,7 +243,7 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("arm_neon", data::ARM_NEON),
         TableDialect::new("arm_sme", data::ARM_SME),
         TableDialect::new("arm_sve", data::ARM_SVE),
-        TableDialect::new("async", data::ASYNC),
+        TableDialect::new("async", data::ASYNC).with(async_dialect::hooks()),
         TableDialect::new("bufferization", data::BUFFERIZATION).with(bufferization::hooks()),
         TableDialect::new("emitc", data::EMITC),
         TableDialect::new("irdl", data::IRDL),
@@ -265,3 +276,6 @@ mod tests;
 
 #[cfg(test)]
 mod bufferization_tests;
+
+#[cfg(test)]
+mod async_tests;
