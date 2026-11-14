@@ -115,3 +115,53 @@ fn broadcast_repeats_along_the_added_dimension() {
 }}"));
     assert_eq!(r, Ok(Value::Float(3.0)));
 }
+
+#[test]
+fn conv_and_pooling_with_strides() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %i = memref.alloca() : memref<1x4x4x1xf32>
+  %k = memref.alloca() : memref<2x2x1x1xf32>
+  %o = memref.alloca() : memref<1x2x2x1xf32>
+  linalg.fill ins(%f2 : f32) outs(%i : memref<1x4x4x1xf32>)
+  linalg.fill ins(%f3 : f32) outs(%k : memref<2x2x1x1xf32>)
+  linalg.fill ins(%f1 : f32) outs(%o : memref<1x2x2x1xf32>)
+  linalg.conv_2d_nhwc_hwcf {{strides = dense<2> : tensor<2xi64>}} ins(%i, %k : memref<1x4x4x1xf32>, memref<2x2x1x1xf32>) outs(%o : memref<1x2x2x1xf32>)
+  %x = memref.load %o[%c0, %c1, %c1, %c0] : memref<1x2x2x1xf32>
+  func.return %x : f32
+}}"));
+    // 1 + 4 taps of 2 * 3
+    assert_eq!(r, Ok(Value::Float(25.0)));
+}
+
+#[test]
+fn max_pooling() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %i = memref.alloca() : memref<1x2x2x1xf32>
+  %w = memref.alloca() : memref<2x2xf32>
+  %o = memref.alloca() : memref<1x1x1x1xf32>
+  linalg.fill ins(%f2 : f32) outs(%i : memref<1x2x2x1xf32>)
+  memref.store %f3, %i[%c0, %c1, %c0, %c0] : memref<1x2x2x1xf32>
+  linalg.fill ins(%f1 : f32) outs(%o : memref<1x1x1x1xf32>)
+  linalg.pooling_nhwc_max ins(%i, %w : memref<1x2x2x1xf32>, memref<2x2xf32>) outs(%o : memref<1x1x1x1xf32>)
+  %x = memref.load %o[%c0, %c0, %c0, %c0] : memref<1x1x1x1xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(3.0)));
+}
+
+#[test]
+fn generic_with_a_strided_map() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %a = memref.alloca() : memref<4xf32>
+  %b = memref.alloca() : memref<2xf32>
+  linalg.fill ins(%f2 : f32) outs(%a : memref<4xf32>)
+  memref.store %f3, %a[%c1] : memref<4xf32>
+  linalg.generic {{indexing_maps = [#affine.map<(d0) -> (d0 * 2 + 1)>, #affine.map<(d0) -> (d0)>], iterator_types = [\"parallel\"]}} ins(%a : memref<4xf32>) outs(%b : memref<2xf32>) {{
+  ^bb0(%x: f32, %y: f32):
+    linalg.yield %x : f32
+  }}
+  %v = memref.load %b[%c0] : memref<2xf32>
+  func.return %v : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(3.0)));
+}

@@ -28,6 +28,7 @@ use crate::parser::{
 
 pub mod data;
 mod async_dialect;
+mod mpi;
 pub mod shape;
 pub mod tosa;
 mod bufferization;
@@ -254,7 +255,7 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("bufferization", data::BUFFERIZATION).with(bufferization::hooks()),
         TableDialect::new("emitc", data::EMITC),
         TableDialect::new("irdl", data::IRDL),
-        TableDialect::new("mpi", data::MPI),
+        TableDialect::new("mpi", data::MPI).with(mpi::hooks()),
         TableDialect::new("nvgpu", data::NVGPU),
         TableDialect::new("nvvm", data::NVVM),
         TableDialect::new("acc", data::ACC),
@@ -292,3 +293,6 @@ mod tosa_tests;
 
 #[cfg(test)]
 mod shape_tests;
+
+#[cfg(test)]
+mod mpi_tests;

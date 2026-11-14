@@ -277,3 +277,6 @@ materialize_in_destination`). Every other op of these dialects is known and chec
 `tosa` on tensors runs through `tensor.generate` (elementwise, compare, clamp, cast, select, matmul, reduce_sum/max/min/product, transpose, const; zero points and shifts taken as
 zero), and `shape` as data (`!shape.size` is `index`, a shape an extent tensor): `const_size const_shape shape_of get_extent rank num_elements add mul div from_extents
 to_extent_tensor`. Both are lowered before `bufferize`.
+Later additions: `linalg` also lowers `conv_1d`, `conv_2d`, `conv_2d_nhwc_hwcf` and `pooling_nhwc_sum/max/min` (strides and dilations as `dense` or arrays) and `generic` maps
+with sums of dimensions, constants and factors; `tosa` also lowers `reshape` (static), `concat`, `conv2d` and `max_pool2d`/`avg_pool2d` (no padding) and tensor `const`/`const_shape`;
+`mpi` runs with one process (rank 0 of 1; a collective is a copy).

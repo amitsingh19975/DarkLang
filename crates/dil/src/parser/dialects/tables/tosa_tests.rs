@@ -60,3 +60,51 @@ fn transpose_and_cast() {
 }}"));
     assert_eq!(r, Ok(Value::Int(3)));
 }
+
+#[test]
+fn reshape_concat_and_pooling() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %a = tensor.splat %f2 : tensor<2x2xf32>
+  %b = tensor.splat %f3 : tensor<2x1xf32>
+  %c = tosa.concat %a, %b {{axis = 1 : i32}} : (tensor<2x2xf32>, tensor<2x1xf32>) -> tensor<2x3xf32>
+  %s = tosa.const_shape {{values = dense<[3, 2]> : tensor<2xindex>}} : () -> tensor<2xindex>
+  %r = tosa.reshape %c, %s : (tensor<2x3xf32>, tensor<2xindex>) -> tensor<3x2xf32>
+  %x = tensor.extract %r[%c1, %c1] : tensor<3x2xf32>
+  func.return %x : f32
+}}"));
+    // the concat is [[2,2,3],[2,2,3]]; reshaped to 3x2, element (1,1) is flat index 3, the 3 of the first row's end... (row 1 starts at flat 3)
+    assert_eq!(r, Ok(Value::Float(2.0)));
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %a = tensor.splat %f2 : tensor<1x2x2x1xf32>
+  %p = tosa.max_pool2d %a {{kernel = array<i64: 2, 2>, stride = array<i64: 1, 1>, pad = array<i64: 0, 0, 0, 0>}} : (tensor<1x2x2x1xf32>) -> tensor<1x1x1x1xf32>
+  %x = tensor.extract %p[%c0, %c0, %c0, %c0] : tensor<1x1x1x1xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(2.0)));
+}
+
+#[test]
+fn conv2d_sums_the_window() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %i = tensor.splat %f2 : tensor<1x3x3x1xf32>
+  %w = tensor.splat %f3 : tensor<1x2x2x1xf32>
+  %b = tensor.splat %f2 : tensor<1xf32>
+  %z = arith.constant 0.0 : f32
+  %zp = tensor.splat %z : tensor<1xf32>
+  %o = tosa.conv2d %i, %w, %b, %zp, %zp {{pad = array<i64: 0, 0, 0, 0>, stride = array<i64: 1, 1>, dilation = array<i64: 1, 1>}} : (tensor<1x3x3x1xf32>, tensor<1x2x2x1xf32>, tensor<1xf32>, tensor<1xf32>, tensor<1xf32>) -> tensor<1x2x2x1xf32>
+  %x = tensor.extract %o[%c0, %c1, %c1, %c0] : tensor<1x2x2x1xf32>
+  func.return %x : f32
+}}"));
+    // 2 + 4 taps of 2 * 3
+    assert_eq!(r, Ok(Value::Float(26.0)));
+}
+
+#[test]
+fn const_lists_its_elements() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %k = tosa.const {{values = dense<[1.5, 2.5, 4.0, 8.0]> : tensor<2x2xf32>}} : () -> tensor<2x2xf32>
+  %x = tensor.extract %k[%c1, %c0] : tensor<2x2xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(4.0)));
+}

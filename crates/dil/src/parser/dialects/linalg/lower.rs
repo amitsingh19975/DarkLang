@@ -15,7 +15,20 @@ use crate::parser::{
 type Rw<'a, 'b> = Rewriter<'a, 'b>;
 
 /// Which iteration dimension each subscript of an operand is (a scalar has no subscripts).
-type Access = Vec<usize>;
+/// A term that is a constant, not a dimension.
+const CONSTANT: usize = usize::MAX;
+
+/// The iteration dimensions a subscript is the sum of, each with its factor (`oh * 2 + kh` is `[(1, 2), (4, 1)]`); empty is the constant 0.
+type Sub = Vec<(usize, i64)>;
+type Access = Vec<Sub>;
+
+fn pure(d: usize) -> Sub {
+    vec![(d, 1)]
+}
+
+fn dims_of(v: &[usize]) -> Access {
+    v.iter().map(|&d| pure(d)).collect()
+}
 
 /// What the body computes from the values loaded (`ins`, then the `outs` as they were), for the values stored (`outs`).
 #[derive(Clone, Copy)]
@@ -26,6 +39,8 @@ enum Body {
     Unary(&'static str),
     /// `out + a * b`
     MulAdd,
+    /// `combine(out, in)`: a pooling window's sum, maximum or minimum.
+    Fold(&'static str),
 }
 
 struct Plan {
@@ -35,6 +50,8 @@ struct Plan {
     body: Body,
     /// Whether the outputs are read (a reduction).
     reads_out: bool,
+    /// Operands that give only a size (a pooling window), not read.
+    skip: &'static [usize],
 }
 
 pub(super) fn patterns(set: &mut PatternSet) {
@@ -48,6 +65,12 @@ pub(super) fn patterns(set: &mut PatternSet) {
         "linalg.dot",
         "linalg.batch_matmul",
         "linalg.transpose",
+        "linalg.conv_1d",
+        "linalg.conv_2d",
+        "linalg.conv_2d_nhwc_hwcf",
+        "linalg.pooling_nhwc_sum",
+        "linalg.pooling_nhwc_max",
+        "linalg.pooling_nhwc_min",
     ] {
         set.on(name).named("linalg-to-loops").run(move |rw, op| lower(rw, op, name));
     }
@@ -76,6 +99,18 @@ fn ints(rw: &Rw, op: OpId, key: &str) -> Option<Vec<usize>> {
     let ctx = rw.ctx();
     let attr = match rw.m().attr(op, key)? {
         AttrValue::DenseArray { values, .. } | AttrValue::List(values, _) => values,
+        // `strides = dense<[2, 2]> : tensor<2xi64>`
+        AttrValue::Dense { data, .. } => {
+            use crate::parser::ir::{attr::DenseData, dense::unpack_int};
+            return match data {
+                DenseData::Splat(v) => match &**v {
+                    AttrValue::Int(id, _) => rw.module().integer(*id).and_then(|n| n.to_usize()).map(|n| vec![n; 2]),
+                    _ => None,
+                },
+                DenseData::Packed { count, .. } => (0..*count).map(|i| unpack_int(ctx, data, i).and_then(|v| usize::try_from(v).ok())).collect(),
+                _ => None,
+            };
+        }
         _ => return None,
     };
     attr.iter()
@@ -111,15 +146,15 @@ fn lower(rw: &mut Rw, op: OpId, name: &str) -> Option<()> {
     }
     let ranks: Vec<Option<usize>> = operands.iter().map(|&v| memref(rw, v).map(|(d, _)| d.len())).collect();
     let rank_of = |i: usize| ranks.get(i).copied().flatten();
-    let identity = |n: usize| (0..n).collect::<Vec<_>>();
+    let identity = |n: usize| dims_of(&(0..n).collect::<Vec<_>>());
     let plan = match name {
         "linalg.fill" => {
             let r = rank_of(1)?;
-            Plan { dims: r, access: vec![vec![], identity(r)], body: Body::Copy, reads_out: false }
+            Plan { dims: r, access: vec![vec![], identity(r)], body: Body::Copy, reads_out: false, skip: &[] }
         }
         "linalg.copy" => {
             let r = rank_of(1)?;
-            Plan { dims: r, access: vec![identity(r), identity(r)], body: Body::Copy, reads_out: false }
+            Plan { dims: r, access: vec![identity(r), identity(r)], body: Body::Copy, reads_out: false, skip: &[] }
         }
         "linalg.elementwise" => {
             let kind = elementwise_kind(rw, op)?;
@@ -152,22 +187,23 @@ fn lower(rw: &mut Rw, op: OpId, name: &str) -> Option<()> {
                     a.clear();
                 }
             }
-            Plan { dims: r, access, body, reads_out: false }
+            Plan { dims: r, access, body, reads_out: false, skip: &[] }
         }
         // C[m, n] += A[m, k] * B[k, n]  with the iteration space (m, n, k)
-        "linalg.matmul" => Plan { dims: 3, access: vec![vec![0, 2], vec![2, 1], vec![0, 1]], body: Body::MulAdd, reads_out: true },
+        "linalg.matmul" => Plan { dims: 3, access: vec![dims_of(&[0, 2]), dims_of(&[2, 1]), dims_of(&[0, 1])], body: Body::MulAdd, reads_out: true, skip: &[] },
         // y[m] += A[m, k] * x[k]
-        "linalg.matvec" => Plan { dims: 2, access: vec![vec![0, 1], vec![1], vec![0]], body: Body::MulAdd, reads_out: true },
+        "linalg.matvec" => Plan { dims: 2, access: vec![dims_of(&[0, 1]), dims_of(&[1]), dims_of(&[0])], body: Body::MulAdd, reads_out: true, skip: &[] },
         // y[n] += x[k] * B[k, n]
-        "linalg.vecmat" => Plan { dims: 2, access: vec![vec![1], vec![1, 0], vec![0]], body: Body::MulAdd, reads_out: true },
+        "linalg.vecmat" => Plan { dims: 2, access: vec![dims_of(&[1]), dims_of(&[1, 0]), dims_of(&[0])], body: Body::MulAdd, reads_out: true, skip: &[] },
         // c[] += a[k] * b[k]
-        "linalg.dot" => Plan { dims: 1, access: vec![vec![0], vec![0], vec![]], body: Body::MulAdd, reads_out: true },
+        "linalg.dot" => Plan { dims: 1, access: vec![dims_of(&[0]), dims_of(&[0]), vec![]], body: Body::MulAdd, reads_out: true, skip: &[] },
         // C[b, m, n] += A[b, m, k] * B[b, k, n]  with (b, m, n, k)
         "linalg.batch_matmul" => Plan {
             dims: 4,
-            access: vec![vec![0, 1, 3], vec![0, 3, 2], vec![0, 1, 2]],
+            access: vec![dims_of(&[0, 1, 3]), dims_of(&[0, 3, 2]), dims_of(&[0, 1, 2])],
             body: Body::MulAdd,
             reads_out: true,
+            skip: &[],
         },
         // out[i0, i1, …] = in[…] with the input's subscript d of the output's dimension permutation[d]
         "linalg.transpose" => {
@@ -178,14 +214,58 @@ fn lower(rw: &mut Rw, op: OpId, name: &str) -> Option<()> {
             for (j, &p) in permutation.iter().enumerate() {
                 *input.get_mut(p)? = j;
             }
-            Plan { dims: r, access: vec![input, identity(r)], body: Body::Copy, reads_out: false }
+            Plan { dims: r, access: vec![dims_of(&input), identity(r)], body: Body::Copy, reads_out: false, skip: &[] }
         }
         // out[…] = in[the output's dimensions that are not in `dimensions`]
         "linalg.broadcast" => {
             let added = ints(rw, op, "dimensions")?;
             let r = rank_of(1)?;
             let kept: Vec<usize> = (0..r).filter(|d| !added.contains(d)).collect();
-            Plan { dims: r, access: vec![kept, identity(r)], body: Body::Copy, reads_out: false }
+            Plan { dims: r, access: vec![dims_of(&kept), identity(r)], body: Body::Copy, reads_out: false, skip: &[] }
+        }
+        "linalg.conv_1d" => Plan { dims: 2, access: vec![vec![vec![(0, 1), (1, 1)]], dims_of(&[1]), dims_of(&[0])], body: Body::MulAdd, reads_out: true, skip: &[] },
+        "linalg.conv_2d" => Plan {
+            dims: 4,
+            access: vec![vec![vec![(0, 1), (2, 1)], vec![(1, 1), (3, 1)]], dims_of(&[2, 3]), dims_of(&[0, 1])],
+            body: Body::MulAdd,
+            reads_out: true,
+            skip: &[],
+        },
+        "linalg.conv_2d_nhwc_hwcf" | "linalg.pooling_nhwc_sum" | "linalg.pooling_nhwc_max" | "linalg.pooling_nhwc_min" => {
+            let strides = ints(rw, op, "strides").unwrap_or_else(|| vec![1, 1]);
+            let dilations = ints(rw, op, "dilations").unwrap_or_else(|| vec![1, 1]);
+            let (sh, sw, dh, dw) = (*strides.first()? as i64, *strides.get(1)? as i64, *dilations.first()? as i64, *dilations.get(1)? as i64);
+            if name == "linalg.conv_2d_nhwc_hwcf" {
+                // dimensions (n, oh, ow, f, kh, kw, c)
+                Plan {
+                    dims: 7,
+                    access: vec![
+                        vec![pure(0), vec![(1, sh), (4, dh)], vec![(2, sw), (5, dw)], pure(6)],
+                        dims_of(&[4, 5, 6, 3]),
+                        dims_of(&[0, 1, 2, 3]),
+                    ],
+                    body: Body::MulAdd,
+                    reads_out: true,
+                    skip: &[],
+                }
+            } else {
+                // dimensions (n, oh, ow, c, kh, kw); the window operand only gives the size of the window
+                Plan {
+                    dims: 6,
+                    access: vec![
+                        vec![pure(0), vec![(1, sh), (4, dh)], vec![(2, sw), (5, dw)], pure(3)],
+                        dims_of(&[4, 5]),
+                        dims_of(&[0, 1, 2, 3]),
+                    ],
+                    body: Body::Fold(match name {
+                        "linalg.pooling_nhwc_sum" => "sum",
+                        "linalg.pooling_nhwc_max" => "max",
+                        _ => "min",
+                    }),
+                    reads_out: true,
+                    skip: &[1],
+                }
+            }
         }
         _ => return None,
     };
@@ -232,9 +312,6 @@ enum Place {
     End(BlockId),
 }
 
-/// A subscript that is the constant 0 (a broadcast dimension, `affine_map<(d0) -> (0)>`).
-const ZERO: usize = usize::MAX;
-
 /// The loop nest over `dims` iteration dimensions, before `op`: every `scf.for` is made with its body empty but for the next loop; `blocks` are the bodies,
 /// outermost first, `ivs` the induction variables, `zero` the constant 0.
 struct Nest {
@@ -249,9 +326,12 @@ fn nest(rw: &mut Rw, op: OpId, operands: &[ValueId], access: &[Access], dims: us
     // the number of iterations of each dimension: the size of the first buffer dimension that is subscripted by it
     let mut source: Vec<Option<(usize, usize)>> = vec![None; dims];
     for (o, a) in access.iter().enumerate() {
-        for (pos, &d) in a.iter().enumerate() {
-            if d != ZERO && source.get(d)?.is_none() {
-                source[d] = Some((o, pos));
+        for (pos, sub) in a.iter().enumerate() {
+            // a dimension's size is that of the buffer dimension it alone subscripts
+            if let [(d, 1)] = sub.as_slice() {
+                if *d != CONSTANT && source.get(*d)?.is_none() {
+                    source[*d] = Some((o, pos));
+                }
             }
         }
     }
@@ -286,8 +366,50 @@ fn nest(rw: &mut Rw, op: OpId, operands: &[ValueId], access: &[Access], dims: us
     Some(Nest { blocks, ivs, zero, index })
 }
 
-fn subscripts(n: &Nest, a: &Access) -> Vec<ValueId> {
-    a.iter().map(|&d| if d == ZERO { n.zero } else { n.ivs[d] }).collect()
+/// The subscripts of an operand: sums of the induction variables, made at `place`.
+fn subs_in(m: &mut Maker, place: Place, n: &Nest, a: &Access) -> Vec<ValueId> {
+    let mut out = Vec::new();
+    for sub in a {
+        let mut total: Option<ValueId> = None;
+        for &(d, factor) in sub {
+            let term = if d == CONSTANT {
+                m.constant(place, factor)
+            } else if factor == 1 {
+                n.ivs[d]
+            } else {
+                let iv = n.ivs[d];
+                let k = m.constant(place, factor);
+                m.make(place, OpSpec::new("arith.muli").operands(&[iv, k]).result(n.index))
+            };
+            total = Some(match total {
+                None => term,
+                Some(p) => m.make(place, OpSpec::new("arith.addi").operands(&[p, term]).result(n.index)),
+            });
+        }
+        out.push(total.unwrap_or(n.zero));
+    }
+    out
+}
+
+/// The terms of an affine expression of dimensions: `d0 * 2 + d1` is `[(0, 2), (1, 1)]`; `None` when it is more than that.
+fn terms(store: &AffineStore, e: crate::parser::dialects::affine::AffineExprId) -> Option<Sub> {
+    use crate::parser::dialects::affine::AffineBinOp;
+    match store.expr(e) {
+        AffineExpr::Dim(d) => Some(pure(*d as usize)),
+        AffineExpr::Const(0) => Some(Vec::new()),
+        AffineExpr::Const(c) => Some(vec![(CONSTANT, *c)]),
+        AffineExpr::Binary { op: AffineBinOp::Add, lhs, rhs } => {
+            let mut t = terms(store, *lhs)?;
+            t.extend(terms(store, *rhs)?);
+            Some(t)
+        }
+        AffineExpr::Binary { op: AffineBinOp::Mul, lhs, rhs } => match (store.expr(*lhs), store.expr(*rhs)) {
+            (AffineExpr::Const(c), _) => Some(terms(store, *rhs)?.into_iter().map(|(d, f)| (d, f * c)).collect()),
+            (_, AffineExpr::Const(c)) => Some(terms(store, *lhs)?.into_iter().map(|(d, f)| (d, f * c)).collect()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn emit(rw: &mut Rw, op: OpId, operands: &[ValueId], plan: &Plan) -> Option<()> {
@@ -299,10 +421,13 @@ fn emit(rw: &mut Rw, op: OpId, operands: &[ValueId], plan: &Plan) -> Option<()> 
     let n_in = count - 1;
     let mut loaded = Vec::new();
     for o in 0..count {
+        if plan.skip.contains(&o) {
+            continue;
+        }
         if o < n_in || plan.reads_out {
             if let Some((_, elem)) = memref(m.rw, operands[o]) {
                 let mut args = vec![operands[o]];
-                args.extend(subscripts(&n, &plan.access[o]));
+                args.extend(subs_in(&mut m, Place::End(body), &n, &plan.access[o]));
                 loaded.push(m.make(Place::End(body), OpSpec::new("memref.load").operands(&args).result(elem)));
             } else {
                 loaded.push(operands[o]);
@@ -311,9 +436,9 @@ fn emit(rw: &mut Rw, op: OpId, operands: &[ValueId], plan: &Plan) -> Option<()> 
     }
     let (_, elem) = memref(m.rw, operands[count - 1])?;
     let float = matches!(m.rw.ctx().get_type(elem.base()), Some(Type::Float(_)));
-    let value = compute(&mut m, body, plan.body, &loaded, elem, float, n_in)?;
+    let value = compute(&mut m, body, plan.body, &loaded, elem, float)?;
     let mut args = vec![value, operands[count - 1]];
-    args.extend(subscripts(&n, &plan.access[count - 1]));
+    args.extend(subs_in(&mut m, Place::End(body), &n, &plan.access[count - 1]));
     m.rw.create_at_end(body, OpSpec::new("memref.store").operands(&args));
     // every loop ends in its yield, the innermost first
     for &block in n.blocks.iter().rev() {
@@ -343,16 +468,7 @@ fn lower_generic(rw: &mut Rw, op: OpId) -> Option<()> {
             return None;
         }
         dims = map.dims as usize;
-        access.push(
-            map.results
-                .iter()
-                .map(|&e| match store.expr(e) {
-                    AffineExpr::Dim(d) => Some(*d as usize),
-                    AffineExpr::Const(0) => Some(ZERO),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()?,
-        );
+        access.push(map.results.iter().map(|&e| terms(&store, e)).collect::<Option<Vec<_>>>()?);
     }
     if access.len() != operands.len() || dims == 0 {
         return None;
@@ -369,7 +485,7 @@ fn lower_generic(rw: &mut Rw, op: OpId) -> Option<()> {
     for (o, &buffer) in operands.iter().enumerate() {
         let (_, elem) = memref(rw, buffer)?;
         let mut args = vec![buffer];
-        args.extend(subscripts(&n, &access[o]));
+        args.extend(subs_in(&mut Maker { rw, index: n.index }, Place::Before(anchor), &n, &access[o]));
         let made = rw.create_before(anchor, OpSpec::new("memref.load").operands(&args).result(elem));
         loaded.push(rw.results(made)[0]);
     }
@@ -396,7 +512,7 @@ fn lower_generic(rw: &mut Rw, op: OpId) -> Option<()> {
     for (j, &value) in results.iter().enumerate() {
         let o = first_out + j;
         let mut args = vec![value, operands[o]];
-        args.extend(subscripts(&n, &access[o]));
+        args.extend(subs_in(&mut Maker { rw, index: n.index }, Place::Before(anchor), &n, &access[o]));
         rw.create_before(anchor, OpSpec::new("memref.store").operands(&args));
     }
     for &block in n.blocks.iter().rev().skip(1) {
@@ -406,14 +522,25 @@ fn lower_generic(rw: &mut Rw, op: OpId) -> Option<()> {
     rw.erase(op)
 }
 
-fn compute(m: &mut Maker, body: BlockId, how: Body, loaded: &[ValueId], elem: TypeId, float: bool, n_in: usize) -> Option<ValueId> {
+fn compute(m: &mut Maker, body: BlockId, how: Body, loaded: &[ValueId], elem: TypeId, float: bool) -> Option<ValueId> {
     let end = Place::End(body);
     let ty = |spec: OpSpec| spec.result(elem);
     Some(match how {
         Body::Copy => loaded[0],
         Body::MulAdd => {
             let product = m.make(end, ty(OpSpec::new(if float { "arith.mulf" } else { "arith.muli" }).operands(&[loaded[0], loaded[1]])));
-            m.make(end, ty(OpSpec::new(if float { "arith.addf" } else { "arith.addi" }).operands(&[loaded[n_in], product])))
+            m.make(end, ty(OpSpec::new(if float { "arith.addf" } else { "arith.addi" }).operands(&[*loaded.last()?, product])))
+        }
+        Body::Fold(kind) => {
+            let name = match (kind, float) {
+                ("sum", true) => "arith.addf",
+                ("sum", false) => "arith.addi",
+                ("max", true) => "arith.maximumf",
+                ("max", false) => "arith.maxsi",
+                ("min", true) => "arith.minimumf",
+                _ => "arith.minsi",
+            };
+            m.make(end, ty(OpSpec::new(name).operands(&[*loaded.last()?, loaded[0]])))
         }
         Body::Binary(kind) => {
             let name = match (kind, float) {
