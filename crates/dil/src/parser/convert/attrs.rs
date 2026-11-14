@@ -71,6 +71,11 @@ impl Converter<'_> {
                 let id = self.module.intern_ident(&text);
                 self.intern_attr(AttrValue::Id(id, NO_SPAN))
             }
+            // values joined by colons in a dialect type or attribute: a list
+            NodeKind::ParamItem => {
+                let items: Vec<AttrValue> = self.child_nodes(node).into_iter().map(|n| self.attr_as_value(n)).collect();
+                self.intern_attr(AttrValue::List(items, NO_SPAN))
+            }
             NodeKind::AttrRef => {
                 let at = self.loc(node);
                 match self.find(node, NodeKind::Name) {
@@ -310,7 +315,7 @@ impl Converter<'_> {
     }
 
     /// The tokens under `node`, source order, run together.
-    fn node_spelling(&self, node: NodeId) -> String {
+    pub(super) fn node_spelling(&self, node: NodeId) -> String {
         let mut out = String::new();
         for c in self.children(node) {
             match c {

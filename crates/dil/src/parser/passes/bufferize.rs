@@ -90,6 +90,9 @@ impl Pass for BufferizePass {
                 m.ops.iter().any(|(_, op)| m.get_string(op.name).starts_with("shape.")),
             )
         };
+        if cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name) == "bufferization.to_tensor") {
+            apply_patterns_once(cx, target, crate::parser::dialects::tables::bufferization::lowering())?;
+        }
         if tosa_ops {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::tosa::lowering())?;
         }
@@ -213,7 +216,8 @@ fn bufferizable(name: &str) -> bool {
     name.starts_with("tensor.")
         || matches!(
             name,
-            "scf.forall"
+            "bufferization.to_buffer"
+                | "scf.forall"
                 | "scf.forall.in_parallel"
                 | "func.call"
                 | "func.return"
@@ -547,6 +551,15 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
             .map(|u| u.value)
             .collect();
         rw.replace_with(op, OpSpec::new("memref.dim").operands(&ops).result(ty))
+    });
+    // the buffer of a tensor is what the tensor became
+    set.on("bufferization.to_buffer").named("bufferize-to-buffer").run(|rw, op| {
+        let [buffer] = rw.operands::<1>(op)?;
+        let want = rw.module().value(rw.results(op)[0]).ty;
+        if rw.module().value(buffer).ty == want {
+            return rw.replace(op, &[buffer]);
+        }
+        rw.replace_with(op, OpSpec::new("memref.cast").operand(buffer).result(want))
     });
     set.on("tensor.cast").named("bufferize-cast").run(|rw, op| {
         let ty = rw.module().value(rw.results(op)[0]).ty;

@@ -508,10 +508,22 @@ fn dialect_attr_inner(p: &mut Parser) -> CompletedMarker {
             entry.abandon(p);
             return;
         }
-        parse_attr_value(p, ParseContext::AttrValue);
+        // `0.5:128`: a number, a colon and a number are two values, not a literal with a type
+        let pair = matches!(p.peek(), IntLiteral | FloatLiteral) && p.nth_at(1, Colon) && (p.nth_at(2, IntLiteral) || p.nth_at(2, FloatLiteral));
+        if pair {
+            attr_value_with(p, ParseContext::AttrValue, false);
+        } else {
+            parse_attr_value(p, ParseContext::AttrValue);
+        }
         if p.eat(Eq) {
             parse_attr_value(p, ParseContext::AttrValue);
             entry.complete(p, NodeKind::Field);
+        } else if p.at(Colon) {
+            // `i8:f32`, `0.5:128`: values joined by colons (`!quant.uniform<i8:f32, 0.5:128>`), one entry
+            while p.eat(Colon) {
+                parse_attr_value(p, ParseContext::AttrValue);
+            }
+            entry.complete(p, NodeKind::ParamItem);
         } else {
             entry.abandon(p);
         }

@@ -35,7 +35,7 @@ pub(super) fn hooks() -> Hooks {
     }
 }
 
-fn builtin(name: &str, params: &[TypeId]) -> Option<Builtin> {
+fn builtin(name: &str, params: &[TypeId], _text: &str) -> Option<Builtin> {
     match name {
         "emitc.size_t" | "emitc.ssize_t" | "emitc.ptrdiff_t" => Some(Builtin::New(Type::Index)),
         "emitc.lvalue" => params.first().map(|&elem| Builtin::New(Type::Memref { elem, dims: smallvec::SmallVec::new(), attrs: AttrId::INVALID })),

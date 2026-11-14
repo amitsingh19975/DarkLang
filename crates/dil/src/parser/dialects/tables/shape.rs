@@ -30,7 +30,7 @@ pub(super) fn hooks() -> Hooks {
     Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("tensor", patterns)), exec: None, lowered: &["shape.const_size", "shape.add", "shape.mul", "shape.div", "shape.const_shape", "shape.from_extents", "shape.get_extent", "shape.rank", "shape.shape_of", "shape.to_extent_tensor", "shape.num_elements"], types: Some((&["shape.size", "shape.shape"], builtin)) }
 }
 
-fn builtin(name: &str, _params: &[TypeId]) -> Option<Builtin> {
+fn builtin(name: &str, _params: &[TypeId], _text: &str) -> Option<Builtin> {
     match name {
         "shape.size" => Some(Builtin::New(Type::Index)),
         // `tensor<?xindex>`: made where the index type is known

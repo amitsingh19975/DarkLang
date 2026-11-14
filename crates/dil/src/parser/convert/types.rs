@@ -521,9 +521,14 @@ impl Converter<'_> {
                 }
                 None => Vec::new(),
             };
-            match d.builtin_type(&name, &params) {
+            let text = body.map(|b| self.node_spelling(b)).unwrap_or_default();
+            match d.builtin_type(&name, &params, &text) {
                 Some(crate::parser::ir::dialect::dialect::Builtin::Of(ty)) => return ty,
                 Some(crate::parser::ir::dialect::dialect::Builtin::New(ty)) => return self.intern(ty),
+                Some(crate::parser::ir::dialect::dialect::Builtin::Cell(elem)) => {
+                    let elem = self.intern(elem);
+                    return self.intern(Type::Memref { elem, dims: SmallVec::new(), attrs: AttrId::INVALID });
+                }
                 None => {}
             }
         }

@@ -63,3 +63,18 @@ func.func @t_other() -> index {
 }").unwrap();
     assert_eq!(vm.call("t_async", &[]), Ok(Value::Float(3.0)));
 }
+
+#[test]
+fn a_group_counts_its_tokens() {
+    let r = run("func.func @run() -> index {
+  %n = arith.constant 2 : index
+  %g = async.create_group %n : !async.group
+  %t1 = async.execute { async.yield }
+  %t2 = async.execute { async.yield }
+  %r1 = async.add_to_group %t1, %g : !async.token
+  %r2 = async.add_to_group %t2, %g : !async.token
+  async.await_all %g
+  func.return %r2 : index
+}");
+    assert_eq!(r, Ok(Value::Int(1)));
+}

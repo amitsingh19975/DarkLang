@@ -28,7 +28,7 @@ use super::Hooks;
 pub(super) fn hooks() -> Hooks {
     Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("memref", patterns)),
         exec: None,
-        lowered: &["bufferization.clone", "bufferization.dealloc_tensor", "bufferization.materialize_in_destination"],
+        lowered: &["bufferization.clone", "bufferization.dealloc_tensor", "bufferization.materialize_in_destination", "bufferization.to_tensor", "bufferization.to_buffer"],
         types: None,
     }
 }
@@ -49,6 +49,13 @@ fn parse(p: &mut Parser, name: &str) -> CstParserResult {
             p.value_use();
             p.opt_attr_dict();
             p.colon_type();
+        }
+        "bufferization.to_tensor" | "bufferization.to_buffer" => {
+            p.value_use();
+            p.opt_keyword("restrict");
+            p.opt_keyword("writable");
+            p.opt_attr_dict();
+            cast_sign(p);
         }
         "bufferization.materialize_in_destination" => {
             p.value_use();
@@ -91,7 +98,7 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             // a tensor with only a shape is `tensor.empty`
             cx.rename("tensor.empty");
         }
-        "bufferization.clone" => {
+        "bufferization.to_tensor" | "bufferization.to_buffer" | "bufferization.clone" => {
             let Some(sign) = cx.find(NodeKind::CastTypeSig) else { return ConvertResult::Success };
             let tys: Vec<_> = cx.children(sign).into_iter().map(|n| cx.ty(n)).collect();
             let [src, dst] = tys.as_slice() else { return ConvertResult::Success };
@@ -157,4 +164,39 @@ fn patterns(set: &mut PatternSet) {
         }
         rw.replace_with(op, OpSpec::new("memref.copy").operands(&[src, dst]))
     });
+}
+
+/// `bufferization.to_tensor %m : memref<…> to tensor<…>`, before the tensors are buffers: the tensor is the memref's elements as they are now, read by a
+/// `tensor.generate` (a tensor is a value, so what is read is a snapshot).
+pub fn lowering() -> PatternSet {
+    let mut set = PatternSet::new();
+    set.on("bufferization.to_tensor").named("to-tensor-is-a-snapshot").run(|rw, op| {
+        let [buffer] = rw.operands::<1>(op)?;
+        let result = *rw.results(op).first()?;
+        let result_ty = rw.module().value(result).ty;
+        let Some(Type::Memref { elem, dims, .. }) = rw.ctx().get_type(rw.module().value(buffer).ty.base()).cloned() else { return None };
+        let index = rw.ctx().intern_type(Type::Index);
+        let mut sizes: Vec<ValueId> = Vec::new();
+        for (d, dim) in dims.iter().enumerate() {
+            if !matches!(dim, Dim::Fixed(_)) {
+                let id = rw.module().intern_int(d as i128);
+                let inner = rw.ctx().intern_attr(crate::parser::ir::attr::AttrValue::Int(id, crate::parser::ir::loc::TokenSpanIndex::INVALID));
+                let typed = rw.ctx().intern_attr(crate::parser::ir::attr::AttrValue::Typed { value: inner, ty: index, span: crate::parser::ir::loc::TokenSpanIndex::INVALID });
+                let at = rw.constant(op, typed, index);
+                let made = rw.create_before(op, OpSpec::new("memref.dim").operands(&[buffer, at]).result(index));
+                sizes.push(rw.results(made)[0]);
+            }
+        }
+        let each = rw.create_before(op, OpSpec::new("tensor.generate").operands(&sizes).result(result_ty));
+        let (_, block) = rw.create_region(each, &vec![index; dims.len()]);
+        let ivs: Vec<ValueId> = rw.block_args(block).to_vec();
+        let mut args = vec![buffer];
+        args.extend(ivs);
+        let load = rw.create_at_end(block, OpSpec::new("memref.load").operands(&args).result(elem));
+        let value = rw.results(load)[0];
+        rw.create_at_end(block, OpSpec::new("tensor.yield").operand(value));
+        let made = rw.results(each)[0];
+        rw.replace(op, &[made])
+    });
+    set
 }

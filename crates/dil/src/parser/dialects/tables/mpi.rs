@@ -47,7 +47,7 @@ pub(super) fn hooks() -> Hooks {
         lower: Some(("memref", patterns)),
         exec: None,
         lowered: OPS,
-        types: Some((&["mpi.comm", "mpi.retval", "mpi.request"], |_, _| Some(Builtin::New(Type::Integer(32))))),
+        types: Some((&["mpi.comm", "mpi.retval", "mpi.request"], |_, _, _| Some(Builtin::New(Type::Integer(32))))),
     }
 }
 

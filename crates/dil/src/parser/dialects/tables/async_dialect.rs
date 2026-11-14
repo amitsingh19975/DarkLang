@@ -35,15 +35,17 @@ pub(super) fn hooks() -> Hooks {
         convert: Some(convert),
         lower: Some(("scf", patterns)),
         exec: None,
-        lowered: &["async.execute", "async.yield", "async.await"],
-        types: Some((&["async.token", "async.value"], builtin)),
+        lowered: &["async.execute", "async.yield", "async.await", "async.create_group", "async.add_to_group", "async.await_all"],
+        types: Some((&["async.token", "async.value", "async.group"], builtin)),
     }
 }
 
-fn builtin(name: &str, params: &[TypeId]) -> Option<Builtin> {
+fn builtin(name: &str, params: &[TypeId], _text: &str) -> Option<Builtin> {
     match name {
         "async.token" => Some(Builtin::New(Type::Integer(1))),
         "async.value" => params.first().map(|t| Builtin::Of(*t)),
+        // a group counts the tokens added to it
+        "async.group" => Some(Builtin::Cell(Type::Index)),
         _ => None,
     }
 }
@@ -64,8 +66,21 @@ fn parse(p: &mut Parser, name: &str) -> CstParserResult {
                 p.colon_types();
             }
         }
-        "async.await" => {
+        "async.await" | "async.await_all" => {
             p.value_use();
+            p.opt_attr_dict();
+            if p.at(Colon) {
+                p.colon_type();
+            }
+        }
+        "async.create_group" => {
+            p.value_use();
+            p.opt_attr_dict();
+            p.colon_type();
+        }
+        // `%rank = async.add_to_group %token, %group : !async.token`
+        "async.add_to_group" => {
+            p.operands();
             p.opt_attr_dict();
             p.colon_type();
         }
@@ -138,6 +153,35 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
                 _ => cx.results(&[]),
             }
         }
+        "async.create_group" => {
+            let index = cx.intern_type(Type::Index);
+            let cell = cx.intern_type(Type::Memref { elem: index, dims: smallvec::SmallVec::new(), attrs: crate::parser::ir::ids::AttrId::INVALID });
+            let _ = cx.colon_type();
+            if let Some(u) = cx.find(NodeKind::ValueUse) {
+                cx.operand(u, Some(index));
+            }
+            cx.results(&[cell]);
+        }
+        "async.add_to_group" => {
+            let index = cx.intern_type(Type::Index);
+            let cell = cx.intern_type(Type::Memref { elem: index, dims: smallvec::SmallVec::new(), attrs: crate::parser::ir::ids::AttrId::INVALID });
+            let _ = cx.colon_type();
+            if let Some(list) = cx.find(NodeKind::OperandList) {
+                let uses: Vec<_> = cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
+                for (i, u) in uses.into_iter().enumerate() {
+                    cx.operand(u, Some(if i == 0 { i1 } else { cell }));
+                }
+            }
+            cx.results(&[index]);
+        }
+        "async.await_all" => {
+            let index = cx.intern_type(Type::Index);
+            let cell = cx.intern_type(Type::Memref { elem: index, dims: smallvec::SmallVec::new(), attrs: crate::parser::ir::ids::AttrId::INVALID });
+            if let Some(u) = cx.find(NodeKind::ValueUse) {
+                cx.operand(u, Some(cell));
+            }
+            cx.results(&[]);
+        }
         _ => return ConvertResult::Skip,
     }
     ConvertResult::Success
@@ -156,6 +200,35 @@ fn patterns(set: &mut PatternSet) {
             _ => None,
         }
     });
+    // a group is a counter of the tokens added to it, in a buffer
+    set.on("async.create_group").named("async-group").run(|rw, op| {
+        let cell = rw.module().value(*rw.results(op).first()?).ty;
+        let index = rw.ctx().intern_type(Type::Index);
+        let made = rw.create_before(op, OpSpec::new("memref.alloca").result(cell));
+        let buffer = rw.results(made)[0];
+        let id = rw.module().intern_int(0);
+        let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+        let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
+        let zero = rw.constant(op, typed, index);
+        rw.create_before(op, OpSpec::new("memref.store").operands(&[zero, buffer]));
+        rw.replace(op, &[buffer])
+    });
+    set.on("async.add_to_group").named("async-group").run(|rw, op| {
+        let operands = rw.module().op(op).operands.iter().map(|u| u.value).collect::<Vec<_>>();
+        let group = *operands.get(1)?;
+        let index = rw.ctx().intern_type(Type::Index);
+        let old = rw.create_before(op, OpSpec::new("memref.load").operand(group).result(index));
+        let old = rw.results(old)[0];
+        let id = rw.module().intern_int(1);
+        let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+        let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
+        let one = rw.constant(op, typed, index);
+        let next = rw.create_before(op, OpSpec::new("arith.addi").operands(&[old, one]).result(index));
+        let next = rw.results(next)[0];
+        rw.create_before(op, OpSpec::new("memref.store").operands(&[next, group]));
+        rw.replace(op, &[old])
+    });
+    set.on("async.await_all").named("async-group").run(|rw, op| rw.erase(op));
     set.on("async.execute").named("async-execute").run(|rw, op| {
         if rw.module().op(op).regions.len() != 1 {
             return None;

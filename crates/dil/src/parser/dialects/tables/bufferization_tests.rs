@@ -34,3 +34,27 @@ fn alloc_tensor_is_an_empty_tensor() {
 }");
     assert_eq!(r, Ok(Value::Int(5)));
 }
+
+#[test]
+fn to_tensor_snapshots_and_to_buffer_gives_the_buffer_back() {
+    let r = run("func.func @run() -> f32 {
+  %c0 = arith.constant 0 : index
+  %f = arith.constant 6.5 : f32
+  %m = memref.alloca() : memref<3xf32>
+  memref.store %f, %m[%c0] : memref<3xf32>
+  %t = bufferization.to_tensor %m : memref<3xf32> to tensor<3xf32>
+  memref.store %f, %m[%c0] : memref<3xf32>
+  %x = tensor.extract %t[%c0] : tensor<3xf32>
+  func.return %x : f32
+}");
+    assert_eq!(r, Ok(Value::Float(6.5)));
+    let r = run("func.func @run() -> f32 {
+  %c0 = arith.constant 0 : index
+  %f = arith.constant 2.5 : f32
+  %t = tensor.splat %f : tensor<3xf32>
+  %b = bufferization.to_buffer %t : tensor<3xf32> to memref<3xf32>
+  %x = memref.load %b[%c0] : memref<3xf32>
+  func.return %x : f32
+}");
+    assert_eq!(r, Ok(Value::Float(2.5)));
+}

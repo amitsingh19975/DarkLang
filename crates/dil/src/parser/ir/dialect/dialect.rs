@@ -22,6 +22,8 @@ pub enum Builtin {
     /// A type that already exists (`!async.value<f32>` is the `f32`).
     Of(crate::parser::ir::ids::TypeId),
     New(crate::parser::ir::types::Type),
+    /// A buffer of no dimensions that holds one value of this type (`!async.group` is a counter).
+    Cell(crate::parser::ir::types::Type),
 }
 
 pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
@@ -95,11 +97,12 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         &[]
     }
 
-    /// The type that the dialect type `name` (one of [`Self::builtin_types`]) is, given the types written in its `<…>`.
+    /// The type that the dialect type `name` (one of [`Self::builtin_types`]) is, given the types written in its `<…>` and the text of what is written there (without spaces).
     fn builtin_type(
         &self,
         _name: &str,
         _params: &[crate::parser::ir::ids::TypeId],
+        _text: &str,
     ) -> Option<Builtin> {
         None
     }

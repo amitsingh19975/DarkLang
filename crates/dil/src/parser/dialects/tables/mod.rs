@@ -28,12 +28,13 @@ use crate::parser::{
 
 pub mod data;
 mod async_dialect;
+mod quant;
 mod emitc;
 mod sequential;
 mod mpi;
 pub mod shape;
 pub mod tosa;
-mod bufferization;
+pub mod bufferization;
 
 /// What a dialect of a table does beyond knowing its ops: custom syntax, a converter, a lowering into other dialects, an interpretation in the VM.
 #[derive(Clone, Copy, Default)]
@@ -46,7 +47,7 @@ pub struct Hooks {
     /// The dialect types that are builtin ones here, and what each is.
     /// The ops the lowering removes: they do not cross to MLIR as they are (the others of the dialect do).
     pub lowered: &'static [&'static str],
-    pub types: Option<(&'static [&'static str], fn(&str, &[crate::parser::ir::ids::TypeId]) -> Option<crate::parser::ir::dialect::dialect::Builtin>)>,
+    pub types: Option<(&'static [&'static str], fn(&str, &[crate::parser::ir::ids::TypeId], &str) -> Option<crate::parser::ir::dialect::dialect::Builtin>)>,
 }
 
 struct Info {
@@ -170,8 +171,8 @@ impl IrDialect for TableDialect {
         self.hooks.types.map_or(&[], |(names, _)| names)
     }
 
-    fn builtin_type(&self, name: &str, params: &[crate::parser::ir::ids::TypeId]) -> Option<crate::parser::ir::dialect::dialect::Builtin> {
-        self.hooks.types.and_then(|(_, make)| make(name, params))
+    fn builtin_type(&self, name: &str, params: &[crate::parser::ir::ids::TypeId], text: &str) -> Option<crate::parser::ir::dialect::dialect::Builtin> {
+        self.hooks.types.and_then(|(_, make)| make(name, params, text))
     }
 
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
@@ -269,7 +270,7 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("omp", data::OMP).with(sequential::omp()),
         TableDialect::new("pdl_interp", data::PDL_INTERP),
         TableDialect::new("pdl", data::PDL),
-        TableDialect::new("quant", data::QUANT),
+        TableDialect::new("quant", data::QUANT).with(quant::hooks()),
         TableDialect::new("rocdl", data::ROCDL),
         TableDialect::new("smt", data::SMT),
         TableDialect::new("spirv", data::SPIRV),
@@ -309,3 +310,6 @@ mod sequential_tests;
 
 #[cfg(test)]
 mod emitc_tests;
+
+#[cfg(test)]
+mod quant_tests;
