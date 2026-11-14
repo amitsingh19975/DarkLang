@@ -770,6 +770,9 @@ impl Emitter<'_> {
         let (b, _) = self.operand(op, 1)?;
         let (c, _) = self.operand(op, 2)?;
         self.note_store(op, 2, &c);
+        if attr_text(self.ctx, self.module, op, "units").as_deref() == Some("tensor") {
+            return self.mma_tensor(op, (m, n, k), (&a, &b, &c));
+        }
         let threads: i64 = self.kernel.block.iter().product();
         let id = op.index();
         let (tid, barrier) = match self.arch {
@@ -796,6 +799,66 @@ impl Emitter<'_> {
             mn = m * n
         );
         self.cur = format!("{p}_done");
+        Ok(())
+    }
+
+    /// `gpu.mma {units = "tensor"}` on an NVIDIA chip with tensor cores (`sm_80` and later): one `mma.sync.m16n8k8` of tf32 inputs by the one warp of
+    /// the block. Each lane loads its fragments of the tiles by the layout PTX gives (`gid = lane / 4`, `tig = lane % 4`), so the tiles stay row-major
+    /// in memory. The inputs are rounded to tf32, so the product is not the fused-`f32` one of the loops. **Not run: the layout and the
+    /// intrinsic follow PTX's documentation, and LLVM accepts the text, but no tensor core has been tried.**
+    fn mma_tensor(&mut self, op: OpId, (m, n, k): (i128, i128, i128), (a, b, c): (&str, &str, &str)) -> Result<(), String> {
+        if self.arch != Arch::Nvptx {
+            return Err("tensor units: only NVIDIA's are used so far".into());
+        }
+        let sm = self.target.cpu.as_str().strip_prefix("sm_").and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+        if sm < 80 {
+            return Err("tensor units need an NVIDIA chip of sm_80 or later (name it in the target)".into());
+        }
+        if (m, n, k) != (16, 8, 8) || self.kernel.block != [32, 1, 1] {
+            return Err("tensor units: a 16×8×8 tile, by a block of one warp (32 × 1 × 1 threads)".into());
+        }
+        let id = op.index();
+        let p = format!("tc{id}");
+        self.declare("declare void @llvm.nvvm.barrier0()".into());
+        self.declare("declare i32 @llvm.nvvm.read.ptx.sreg.tid.x()".into());
+        self.declare("declare i32 @llvm.nvvm.f2tf32.rna(float)".into());
+        self.declare("declare { float, float, float, float } @llvm.nvvm.mma.m16n8k8.row.col.tf32(i32, i32, i32, i32, i32, i32, float, float, float, float)".into());
+        let _ = writeln!(
+            self.body,
+            "  %{p}lane = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()\n  %{p}g = lshr i32 %{p}lane, 2\n  %{p}t = and i32 %{p}lane, 3\n  %{p}g8 = add i32 %{p}g, 8\n  %{p}t4 = add i32 %{p}t, 4\n  %{p}t2 = shl i32 %{p}t, 1\n  %{p}t21 = add i32 %{p}t2, 1\n  call void @llvm.nvvm.barrier0()"
+        );
+        // element (row, col) of a tile with 8 columns
+        let at = |body: &mut String, tag: &str, base: &str, row: &str, col: &str, tf32: bool| -> String {
+            let _ = writeln!(
+                body,
+                "  %{p}{tag}r = shl i32 {row}, 3\n  %{p}{tag}i = add i32 %{p}{tag}r, {col}\n  %{p}{tag}p = getelementptr float, ptr {base}, i32 %{p}{tag}i\n  %{p}{tag}f = load float, ptr %{p}{tag}p"
+            );
+            if tf32 {
+                let _ = writeln!(body, "  %{p}{tag}v = call i32 @llvm.nvvm.f2tf32.rna(float %{p}{tag}f)");
+                format!("%{p}{tag}v")
+            } else {
+                format!("%{p}{tag}f")
+            }
+        };
+        let (g, g8, t, t4, t2, t21) = (format!("%{p}g"), format!("%{p}g8"), format!("%{p}t"), format!("%{p}t4"), format!("%{p}t2"), format!("%{p}t21"));
+        let a0 = at(&mut self.body, "a0", a, &g, &t, true);
+        let a1 = at(&mut self.body, "a1", a, &g8, &t, true);
+        let a2 = at(&mut self.body, "a2", a, &g, &t4, true);
+        let a3 = at(&mut self.body, "a3", a, &g8, &t4, true);
+        let b0 = at(&mut self.body, "b0", b, &t, &g, true);
+        let b1 = at(&mut self.body, "b1", b, &t4, &g, true);
+        let c0 = at(&mut self.body, "c0", c, &g, &t2, false);
+        let c1 = at(&mut self.body, "c1", c, &g, &t21, false);
+        let c2 = at(&mut self.body, "c2", c, &g8, &t2, false);
+        let c3 = at(&mut self.body, "c3", c, &g8, &t21, false);
+        let _ = writeln!(
+            self.body,
+            "  %{p}d = call {{ float, float, float, float }} @llvm.nvvm.mma.m16n8k8.row.col.tf32(i32 {a0}, i32 {a1}, i32 {a2}, i32 {a3}, i32 {b0}, i32 {b1}, float {c0}, float {c1}, float {c2}, float {c3})"
+        );
+        for (i, tag) in ["c0", "c1", "c2", "c3"].iter().enumerate() {
+            let _ = writeln!(self.body, "  %{p}o{i} = extractvalue {{ float, float, float, float }} %{p}d, {i}\n  store float %{p}o{i}, ptr %{p}{tag}p");
+        }
+        let _ = writeln!(self.body, "  call void @llvm.nvvm.barrier0()");
         Ok(())
     }
 

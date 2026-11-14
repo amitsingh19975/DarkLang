@@ -315,3 +315,35 @@ func.func @run() {
     let gcn = compile("amdgcn-amd-amdhsa:gfx942", source).unwrap();
     assert!(gcn.assembly.contains("v_fma_f32") || gcn.assembly.contains("v_fmac_f32"), "{}", gcn.assembly);
 }
+
+#[test]
+fn tensor_cores_are_used_when_asked_for_on_a_chip_that_has_them() {
+    let kernel = |units: &str| {
+        format!(
+            "
+func.func @run() {{
+  %bytes = arith.constant 1024 : index
+  %one = arith.constant 1 : index
+  %warp = arith.constant 32 : index
+  gpu.launch blocks(%one, %one, %one) threads(%warp, %one, %one) {{
+    %a = gpu.shared %bytes
+    %b = gpu.shared %bytes
+    %c = gpu.shared %bytes
+    gpu.mma %a, %b, %c {{m = 16, n = 8, k = 8{units}}}
+  }}
+  func.return
+}}"
+        )
+    };
+    let ptx = compile("nvptx64-nvidia-cuda:sm_80", &kernel(", units = \"tensor\"")).unwrap();
+    assert!(ptx.assembly.contains("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32"), "{}", ptx.assembly);
+    assert!(ptx.assembly.contains("cvt.rna.tf32.f32"), "{}", ptx.assembly);
+    // without the request it is loops of fused adds, on any chip
+    let loops = compile("nvptx64-nvidia-cuda:sm_80", &kernel("")).unwrap();
+    assert!(!loops.assembly.contains("mma.sync"), "{}", loops.assembly);
+    // asked for on a chip without them, or for AMD: not a kernel this device takes
+    let old = compile("nvptx64-nvidia-cuda:sm_70", &kernel(", units = \"tensor\"")).unwrap_err();
+    assert!(old.contains("sm_80"), "{old}");
+    let amd = compile("amdgcn-amd-amdhsa:gfx942", &kernel(", units = \"tensor\"")).unwrap_err();
+    assert!(amd.contains("only NVIDIA"), "{amd}");
+}

@@ -413,3 +413,72 @@ func.func @run() -> i32 {{
 }}");
     assert_eq!(run(&source, "run"), Ok(Value::Int(16.0f32.to_bits() as i64)));
 }
+
+fn small_kernel(body: &str, target: &str, elem_count: usize) -> String {
+    format!(
+        "
+func.func @run() -> i32 {{
+  %bytes = arith.constant {bytes} : index
+  %cells = ptr.alloca %bytes
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  gpu.launch blocks(%eight, %one, %one) threads(%eight, %one, %one) buffers(%cells[%bytes]) {{
+    %g = gpu.global_id {{dim = \"x\"}}
+{body}
+  }} attributes {{target = \"{target}\"}}
+  %p0 = ptr.offset %cells, %zero : i32
+  %w = ptr.load %p0 : i32
+  func.return %w : i32
+}}",
+        bytes = elem_count.max(4)
+    )
+}
+
+/// Bytes: thread g stores g·5 as an i8, read back, doubled in 8 bits (wraps), stored again: the first word is 0, 10, 20, 30.
+#[test]
+fn eight_bit_integers_run_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let body = "
+    %gi = arith.index_cast %g : index to i32
+    %five = arith.constant 5 : i32
+    %m = arith.muli %gi, %five : i32
+    %v = arith.trunci %m : i32 to i8
+    %at = ptr.offset %cells, %g : i8
+    ptr.store %v, %at : i8
+    %back = ptr.load %at : i8
+    %d = arith.addi %back, %back : i8
+    ptr.store %d, %at : i8";
+    assert_eq!(run(&small_kernel(body, target, 64), "run"), Ok(Value::Int(0x1E140A00)));
+}
+
+/// 16 bits, signed: thread g gives g - 40 (wraps in 16 bits); thread 0 and 1 share the first word: 0xFFD8 and 0xFFD9. A signed compare picks the max with 0.
+#[test]
+fn sixteen_bit_integers_run_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let body = "
+    %gi = arith.index_cast %g : index to i32
+    %g16 = arith.trunci %gi : i32 to i16
+    %forty = arith.constant 40 : i16
+    %v = arith.subi %g16, %forty : i16
+    %neg = arith.cmpi slt, %v, %zero16 : i16
+    %at = ptr.offset %cells, %g : i16
+    ptr.store %v, %at : i16";
+    let body = body.replace("    %neg = arith.cmpi slt, %v, %zero16 : i16\n", "    %zero16 = arith.constant 0 : i16\n    %neg = arith.cmpi slt, %v, %zero16 : i16\n");
+    assert_eq!(run(&small_kernel(&body, target, 128), "run"), Ok(Value::Int(0xFFD9_FFD8u32 as i64)));
+}
+
+/// bfloat16: pi as an f32 rounds to 3.140625 (0x4049); the doubled value is exact (6.28125 = 0x40C9).
+#[test]
+fn bfloat16_runs_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let body = "
+    %pi = arith.constant 3.14159265 : f32
+    %h = arith.truncf %pi : f32 to bf16
+    %at = ptr.offset %cells, %g : bf16
+    ptr.store %h, %at : bf16
+    %back = ptr.load %at : bf16
+    %d = arith.addf %back, %back : bf16
+    ptr.store %d, %at : bf16";
+    assert_eq!(run(&small_kernel(body, target, 128), "run"), Ok(Value::Int(0x40C9_40C9)));
+}

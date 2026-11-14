@@ -47,6 +47,10 @@ enum Ty {
     U32,
     F32,
     F16,
+    /// A bfloat16, held as the `f32` of the same value (rounded to bf16 after each operation).
+    Brain,
+    /// An 8- or 16-bit integer, held as the `u32` of its bits (what is above the width is zero).
+    Small(u32),
     Bool,
 }
 
@@ -57,6 +61,8 @@ impl Ty {
             Ty::U32 => "u32",
             Ty::F32 => "f32",
             Ty::F16 => "f16",
+            Ty::Brain => "f32",
+            Ty::Small(_) => "u32",
             Ty::Bool => "bool",
         }
     }
@@ -141,6 +147,11 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         let _ = writeln!(src, "@group(0) @binding({}) var<storage, read_write> buf{i}: array<{element}>;", i + 1);
     }
     src.push_str(&e.globals);
+    if e.body.contains("brain_") || e.prologue.contains("brain_") {
+        src.push_str(
+            "fn brain_bits(x: f32) -> u32 {\n    let b = bitcast<u32>(x);\n    if ((b & 0x7FFFFFFFu) > 0x7F800000u) { return 0x7FC0u; }\n    return (b + 0x7FFFu + ((b >> 16u) & 1u)) >> 16u;\n}\nfn brain_round(x: f32) -> f32 { return bitcast<f32>(brain_bits(x) << 16u); }\n",
+        );
+    }
     let [bx, by, bz] = kernel.block;
     let _ = write!(
         src,
@@ -161,7 +172,7 @@ fn atomic_buffers(kernel: &Kernel<'_>) -> Result<std::collections::HashSet<usize
             "ptr.atomic_rmw" => 1,
             "ptr.atomic_cas" => 0,
             // (half a word is written with atomics: see `ptr.store`)
-            "ptr.store" if matches!(kernel.ctx.get_type(module.value(module.op(op).operands[0].value).ty.base()), Some(Type::Float(FloatKind::F16))) => 1,
+            "ptr.store" if matches!(kernel.ctx.get_type(module.value(module.op(op).operands[0].value).ty.base()), Some(Type::Float(FloatKind::F16 | FloatKind::BF16) | Type::Integer(8 | 16))) => 1,
             _ => continue,
         };
         let mut v = module.op(op).operands[at].value;
@@ -208,6 +219,8 @@ impl Emitter<'_> {
             Some(Type::Index) => Ok(Ty::U32),
             Some(Type::Float(FloatKind::F32)) => Ok(Ty::F32),
             Some(Type::Float(FloatKind::F16)) => Ok(Ty::F16),
+            Some(Type::Float(FloatKind::BF16)) => Ok(Ty::Brain),
+            Some(Type::Integer(b @ (8 | 16))) => Ok(Ty::Small(*b)),
             _ => Err("a type WGSL has no form for (only i32, index, f16, f32 and i1 do)".into()),
         }
     }
@@ -269,6 +282,8 @@ impl Emitter<'_> {
             (Value::Int(n), Ty::Bool) => (n & 1) as u32,
             (Value::Float(x), Ty::F32) => (x as f32).to_bits(),
             (Value::Float(x), Ty::F16) => u32::from(half::f16::from_f64(x).to_bits()),
+            (Value::Float(x), Ty::Brain) => u32::from(half::bf16::from_f64(x).to_bits()),
+            (Value::Int(n), Ty::Small(b)) => (n as u32) & ((1u32 << b) - 1),
             _ => return Err("a captured value of a kind WGSL has no form for".into()),
         };
         let slot = self.params.len();
@@ -278,6 +293,8 @@ impl Emitter<'_> {
             Ty::U32 => writeln!(self.prologue, "    let {name} = params[{slot}];"),
             Ty::Bool => writeln!(self.prologue, "    let {name} = params[{slot}] != 0u;"),
             Ty::F16 => writeln!(self.prologue, "    let {name} = f16(unpack2x16float(params[{slot}]).x);"),
+            Ty::Brain => writeln!(self.prologue, "    let {name} = bitcast<f32>(params[{slot}] << 16u);"),
+            Ty::Small(_) => writeln!(self.prologue, "    let {name} = params[{slot}];"),
             _ => writeln!(self.prologue, "    let {name} = bitcast<{}>(params[{slot}]);", ty.wgsl()),
         };
         let val = Val::Scalar(name, ty);
@@ -638,6 +655,11 @@ impl Emitter<'_> {
                         let x = self.real_of(a).ok_or("a float constant that is not a number")?;
                         format!("f16({x:e})")
                     }
+                    (Some(a), Ty::Brain) => {
+                        let x = self.real_of(a).ok_or("a float constant that is not a number")?;
+                        format!("{:e}", half::bf16::from_f64(x).to_f32())
+                    }
+                    (Some(a), Ty::Small(b)) => format!("{}u", (self.int_of(a).ok_or("an integer constant")? as u32) & ((1u32 << b) - 1)),
                     (Some(a), Ty::Bool) => format!("{}", self.int_of(a).ok_or("a bool constant")? != 0),
                     (Some(a), Ty::I32) => format!("i32({})", self.int_of(a).ok_or("an integer constant")? as i32),
                     (Some(a), Ty::U32) => format!("{}u", self.int_of(a).ok_or("an integer constant")? as u32),
@@ -649,6 +671,31 @@ impl Emitter<'_> {
             | "arith.remsi" | "arith.remui" | "arith.shli" | "arith.shrsi" | "arith.shrui" => {
                 let (a, ta) = self.scalar(op, 0)?;
                 let (b, tb) = self.scalar(op, 1)?;
+                if let Ty::Small(n) = ta {
+                    if ta != tb {
+                        return Err(format!("{name} on a type WGSL has no form for"));
+                    }
+                    let mask = (1u32 << n) - 1;
+                    let up = 32 - n;
+                    let sx = |x: &str| format!("(bitcast<i32>({x} << {up}u) >> {up}u)");
+                    let expr = match name {
+                        "arith.addi" => format!("(({a} + {b}) & {mask}u)"),
+                        "arith.subi" => format!("(({a} - {b}) & {mask}u)"),
+                        "arith.muli" => format!("(({a} * {b}) & {mask}u)"),
+                        "arith.andi" => format!("({a} & {b})"),
+                        "arith.ori" => format!("({a} | {b})"),
+                        "arith.xori" => format!("({a} ^ {b})"),
+                        "arith.divui" => format!("({a} / {b})"),
+                        "arith.remui" => format!("({a} % {b})"),
+                        "arith.divsi" => format!("(bitcast<u32>({} / {}) & {mask}u)", sx(&a), sx(&b)),
+                        "arith.remsi" => format!("(bitcast<u32>({} % {}) & {mask}u)", sx(&a), sx(&b)),
+                        "arith.shli" => format!("(({a} << ({b} & 31u)) & {mask}u)"),
+                        "arith.shrui" => format!("({a} >> ({b} & 31u))"),
+                        _ => format!("(bitcast<u32>({} >> ({b} & 31u)) & {mask}u)", sx(&a)),
+                    };
+                    self.result(op, expr, ta);
+                    return Ok(());
+                }
                 if ta != tb || !matches!(ta, Ty::I32 | Ty::U32) {
                     return Err(format!("{name} on a type WGSL has no form for"));
                 }
@@ -677,7 +724,7 @@ impl Emitter<'_> {
             "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf" | "arith.maximumf" | "arith.minimumf" => {
                 let (a, ta) = self.scalar(op, 0)?;
                 let (b, _) = self.scalar(op, 1)?;
-                if !matches!(ta, Ty::F32 | Ty::F16) {
+                if !matches!(ta, Ty::F32 | Ty::F16 | Ty::Brain) {
                     return Err(format!("{name} on a type WGSL has no form for"));
                 }
                 let expr = match name {
@@ -688,11 +735,13 @@ impl Emitter<'_> {
                     "arith.maximumf" => format!("max({a}, {b})"),
                     _ => format!("min({a}, {b})"),
                 };
+                // (a bfloat16 is an f32 rounded after each operation)
+                let expr = if ta == Ty::Brain && !matches!(name, "arith.maximumf" | "arith.minimumf") { format!("brain_round({expr})") } else { expr };
                 self.result(op, expr, ta);
             }
             "arith.negf" => {
                 let (a, ta) = self.scalar(op, 0)?;
-                if !matches!(ta, Ty::F32 | Ty::F16) {
+                if !matches!(ta, Ty::F32 | Ty::F16 | Ty::Brain) {
                     return Err("arith.negf on a type WGSL has no form for".into());
                 }
                 self.result(op, format!("(-{a})"), ta);
@@ -715,6 +764,11 @@ impl Emitter<'_> {
                     other => return Err(format!("the predicate `{other}`")),
                 };
                 let expr = match (signed, ta) {
+                    (Some(true), Ty::Small(n)) => {
+                        let up = 32 - n;
+                        format!("((bitcast<i32>({a} << {up}u) >> {up}u) {sym} (bitcast<i32>({b} << {up}u) >> {up}u))")
+                    }
+                    (_, Ty::Small(_)) => format!("({a} {sym} {b})"),
                     (Some(true), Ty::U32) => format!("(bitcast<i32>({a}) {sym} bitcast<i32>({b}))"),
                     (Some(false), Ty::I32) => format!("(bitcast<u32>({a}) {sym} bitcast<u32>({b}))"),
                     (_, Ty::I32 | Ty::U32 | Ty::Bool) => format!("({a} {sym} {b})"),
@@ -743,9 +797,44 @@ impl Emitter<'_> {
                 let (f, _) = self.scalar(op, 2)?;
                 self.result(op, format!("select({f}, {t}, {c})"), tt);
             }
-            "arith.index_cast" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui" | "arith.extf" | "arith.truncf" => {
+            "arith.index_cast" | "arith.sitofp" | "arith.uitofp" | "arith.fptosi" | "arith.fptoui" | "arith.extf" | "arith.truncf" | "arith.extsi" | "arith.extui" | "arith.trunci" => {
                 let (a, ta) = self.scalar(op, 0)?;
                 let out = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
+                // sub-word integers and bfloat16 have their own conversions
+                match (name, ta, out) {
+                    ("arith.extsi", Ty::Small(n), Ty::I32 | Ty::U32) => {
+                        let up = 32 - n;
+                        let signed = format!("(bitcast<i32>({a} << {up}u) >> {up}u)");
+                        let expr = if out == Ty::I32 { signed } else { format!("bitcast<u32>({signed})") };
+                        self.result(op, expr, out);
+                        return Ok(());
+                    }
+                    ("arith.extui", Ty::Small(_), Ty::I32) => {
+                        self.result(op, format!("bitcast<i32>({a})"), out);
+                        return Ok(());
+                    }
+                    ("arith.extui", Ty::Small(_), Ty::U32) => {
+                        self.result(op, a, out);
+                        return Ok(());
+                    }
+                    ("arith.trunci", Ty::I32 | Ty::U32, Ty::Small(n)) => {
+                        let word = if ta == Ty::I32 { format!("bitcast<u32>({a})") } else { a };
+                        self.result(op, format!("({word} & {}u)", (1u32 << n) - 1), out);
+                        return Ok(());
+                    }
+                    ("arith.extf", Ty::Brain, Ty::F32) => {
+                        self.result(op, a, out);
+                        return Ok(());
+                    }
+                    ("arith.truncf", Ty::F32, Ty::Brain) => {
+                        self.result(op, format!("brain_round({a})"), out);
+                        return Ok(());
+                    }
+                    (_, Ty::Small(_) | Ty::Brain, _) | (_, _, Ty::Small(_) | Ty::Brain) => {
+                        return Err(format!("{name} between these types has no WGSL form"));
+                    }
+                    _ => {}
+                }
                 if ta == Ty::Bool || out == Ty::Bool {
                     return Err(format!("{name} of a bool"));
                 }
@@ -838,12 +927,16 @@ impl Emitter<'_> {
             "ptr.load" => {
                 let (buf, off) = self.ptr(op, 0)?;
                 let ty = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
-                if !matches!(ty, Ty::I32 | Ty::F32 | Ty::F16) {
-                    return Err("ptr.load of a value WGSL has no form for (i32, f32 or f16)".into());
+                if !matches!(ty, Ty::I32 | Ty::F32 | Ty::F16 | Ty::Brain | Ty::Small(_)) {
+                    return Err("ptr.load of a value WGSL has no form for".into());
                 }
                 let at = format!("({off} >> 2u)");
                 let word = if self.is_atomic(&buf) { format!("atomicLoad(&{buf}[{at}])") } else { format!("{buf}[{at}]") };
-                if ty == Ty::F16 {
+                if let Ty::Small(n) = ty {
+                    self.result(op, format!("extractBits({word}, ({off} & 3u) * 8u, {n}u)"), ty);
+                } else if ty == Ty::Brain {
+                    self.result(op, format!("bitcast<f32>(extractBits({word}, ({off} & 3u) * 8u, 16u) << 16u)"), ty);
+                } else if ty == Ty::F16 {
                     self.uses_f16 = true;
                     self.result(op, format!("f16(unpack2x16float({word})[({off} >> 1u) & 1u])"), ty);
                 } else {
@@ -854,11 +947,24 @@ impl Emitter<'_> {
                 let (v, ty) = self.scalar(op, 0)?;
                 let (buf, off) = self.ptr(op, 1)?;
                 self.mark_written(&buf);
-                if !matches!(ty, Ty::I32 | Ty::F32 | Ty::F16) {
-                    return Err("ptr.store of a value WGSL has no form for (i32, f32 or f16)".into());
+                if !matches!(ty, Ty::I32 | Ty::F32 | Ty::F16 | Ty::Brain | Ty::Small(_)) {
+                    return Err("ptr.store of a value WGSL has no form for".into());
                 }
                 let at = format!("({off} >> 2u)");
-                if ty == Ty::F16 {
+                if matches!(ty, Ty::Brain | Ty::Small(_)) {
+                    if !self.is_atomic(&buf) {
+                        return Err("a store of less than a word to memory that is not atomic".into());
+                    }
+                    let (mask, bits) = match (ty, v.as_str()) {
+                        (Ty::Small(n), v) => ((1u32 << n) - 1, v.to_owned()),
+                        _ => (0xFFFF, format!("brain_bits({v})")),
+                    };
+                    let sh = self.fresh();
+                    let _ = writeln!(
+                        self.body,
+                        "    let {sh} = ({off} & 3u) * 8u;\n    atomicAnd(&{buf}[{at}], ~({mask}u << {sh}));\n    atomicOr(&{buf}[{at}], ({bits} & {mask}u) << {sh});"
+                    );
+                } else if ty == Ty::F16 {
                     // half a word: the other half belongs to another thread, so the half is cleared and set with atomics (the buffer is atomic)
                     if !self.is_atomic(&buf) {
                         return Err("a store of an f16 to memory that is not atomic".into());
@@ -887,8 +993,10 @@ impl Emitter<'_> {
         };
         match self.ctx.get_type(elem.base()) {
             Some(Type::Integer(32) | Type::Float(FloatKind::F32)) => Ok(4),
-            Some(Type::Float(FloatKind::F16)) => Ok(2),
-            _ => Err("ptr.offset over elements that are not i32, f32 or f16".into()),
+            Some(Type::Float(FloatKind::F16 | FloatKind::BF16)) => Ok(2),
+            Some(Type::Integer(16)) => Ok(2),
+            Some(Type::Integer(8)) => Ok(1),
+            _ => Err("ptr.offset over elements that are not 8, 16 or 32 bits".into()),
         }
     }
 
