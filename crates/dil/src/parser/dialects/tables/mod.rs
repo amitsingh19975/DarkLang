@@ -28,6 +28,7 @@ use crate::parser::{
 
 pub mod data;
 mod async_dialect;
+pub mod tosa;
 mod bufferization;
 
 /// What a dialect of a table does beyond knowing its ops: custom syntax, a converter, a lowering into other dialects, an interpretation in the VM.
@@ -236,6 +237,11 @@ impl DialectVerify for TableDialect {
     }
 }
 
+fn tosa_hooks() -> Hooks {
+    let (parse, convert) = tosa::syntax();
+    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("tensor", tosa::patterns)), exec: None, types: None }
+}
+
 /// One dialect for each table.
 pub fn all() -> Vec<TableDialect> {
     vec![
@@ -261,7 +267,7 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("shape", data::SHAPE),
         TableDialect::new("shard", data::SHARD),
         TableDialect::new("sparse_tensor", data::SPARSE_TENSOR),
-        TableDialect::new("tosa", data::TOSA),
+        TableDialect::new("tosa", data::TOSA).with(tosa_hooks()),
         TableDialect::new("transform", data::TRANSFORM),
         TableDialect::new("vcix", data::VCIX),
         TableDialect::new("wasmssa", data::WASMSSA),
@@ -279,3 +285,6 @@ mod bufferization_tests;
 
 #[cfg(test)]
 mod async_tests;
+
+#[cfg(test)]
+mod tosa_tests;

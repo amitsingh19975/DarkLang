@@ -82,6 +82,11 @@ impl Pass for BufferizePass {
             gone.on("bufferization.dealloc_tensor").named("dealloc-tensor-is-nothing").run(|rw, op| rw.erase(op));
             apply_patterns_once(cx, target, gone)?;
         }
+        // `tosa` becomes `tensor.generate` before the tensors are buffers
+        let tosa_ops = cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name).starts_with("tosa."));
+        if tosa_ops {
+            apply_patterns_once(cx, target, crate::parser::dialects::tables::tosa::lowering())?;
+        }
         let (module, ctx) = (cx.module(), cx.ctx());
         // most programs have no tensor: one look at the values
         if !module.values.iter().any(|(_, v)| has_tensor(ctx, v.ty))
