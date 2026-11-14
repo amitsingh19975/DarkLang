@@ -24,4 +24,6 @@ pub mod tier;
 #[cfg(test)]
 mod lowering_tests;
 #[cfg(test)]
+mod dialect_tests;
+#[cfg(test)]
 mod tests;

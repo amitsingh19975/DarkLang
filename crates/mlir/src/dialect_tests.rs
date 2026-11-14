@@ -1,0 +1,102 @@
+//! The dialects added from MLIR's list (`index`, `linalg`, `bufferization`, `async`, `tosa`, `shape`, `mpi`, …) through the whole JIT path: each program is lowered
+//! to the core dialects, to MLIR, to LLVM and to machine code (`lowers`), and then its native result is the VM's result (`agree`). The programs are the
+//! ones the dialects' own tests run in the VM, as functions of no arguments.
+//!
+//! A dialect with no entry here has no JIT form: `complex` (the JIT has no complex type) and the table dialects whose ops only name an instruction.
+
+use crate::{frontend, jit, orc::OrcJit};
+
+fn lowers(source: &str) -> Result<(), String> {
+    let compiled = frontend::compile(source)?;
+    let context = jit::context();
+    let mut module = crate::build::build(&context, &compiled).map_err(|e| format!("building the MLIR module: {e}"))?;
+    jit::lower(&context, &mut module).map_err(|e| format!("MLIR's lowering: {e}"))?;
+    let orc = OrcJit::new()?;
+    orc.add_module(&module, 0).map_err(|e| format!("compiling: {e}"))
+}
+
+const P: &str = " %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %f1 = arith.constant 1.0 : f32\n %f2 = arith.constant 2.0 : f32\n %f3 = arith.constant 3.0 : f32\n";
+
+fn f32_fn(name: &str, body: &str) -> String {
+    format!("func.func @{name}() -> f32 {{\n{P}{body}\n}}")
+}
+
+fn programs() -> Vec<(&'static str, String)> {
+    vec![
+        ("index", "func.func @t_index() -> index {\n %a = index.constant 20\n %b = index.constant 6\n %s = index.add %a, %b\n %m = index.mul %s, %b\n %d = index.floordivs %m, %a\n %w = index.sizeof\n %x = index.add %d, %w\n %lt = index.cmp slt(%a, %b)\n %t = index.bool.constant true\n %n = arith.andi %lt, %t : i1\n %z = index.constant 1\n %r = arith.select %n, %z, %x : index\n func.return %r : index\n}".to_owned()),
+        ("linalg.fill/copy", f32_fn("t_fillcopy", " %a = memref.alloca() : memref<2x3xf32>\n %b = memref.alloca() : memref<2x3xf32>\n linalg.fill ins(%f3 : f32) outs(%a : memref<2x3xf32>)\n linalg.copy ins(%a : memref<2x3xf32>) outs(%b : memref<2x3xf32>)\n %x = memref.load %b[%c1, %c1] : memref<2x3xf32>\n func.return %x : f32")),
+        ("linalg.matmul", f32_fn("t_matmul2", " %a = memref.alloca() : memref<2x2xf32>\n %b = memref.alloca() : memref<2x2xf32>\n %c = memref.alloca() : memref<2x2xf32>\n linalg.fill ins(%f2 : f32) outs(%a : memref<2x2xf32>)\n linalg.fill ins(%f3 : f32) outs(%b : memref<2x2xf32>)\n linalg.fill ins(%f1 : f32) outs(%c : memref<2x2xf32>)\n linalg.matmul ins(%a, %b : memref<2x2xf32>, memref<2x2xf32>) outs(%c : memref<2x2xf32>)\n %x = memref.load %c[%c0, %c1] : memref<2x2xf32>\n func.return %x : f32")),
+        ("linalg.transpose/elementwise", f32_fn("t_transpose2", " %a = memref.alloca() : memref<2x3xf32>\n %t = memref.alloca() : memref<3x2xf32>\n %s = memref.alloca() : memref<3x2xf32>\n linalg.fill ins(%f2 : f32) outs(%a : memref<2x3xf32>)\n memref.store %f3, %a[%c0, %c1] : memref<2x3xf32>\n linalg.transpose ins(%a : memref<2x3xf32>) outs(%t : memref<3x2xf32>) permutation = [1, 0]\n linalg.elementwise kind=#linalg.elementwise_kind<add> ins(%t, %t : memref<3x2xf32>, memref<3x2xf32>) outs(%s : memref<3x2xf32>)\n %x = memref.load %s[%c1, %c0] : memref<3x2xf32>\n func.return %x : f32")),
+        ("linalg.dot", f32_fn("t_dot", " %a = memref.alloca() : memref<4xf32>\n %b = memref.alloca() : memref<4xf32>\n %o = memref.alloca() : memref<f32>\n linalg.fill ins(%f2 : f32) outs(%a : memref<4xf32>)\n linalg.fill ins(%f3 : f32) outs(%b : memref<4xf32>)\n memref.store %f1, %o[] : memref<f32>\n linalg.dot ins(%a, %b : memref<4xf32>, memref<4xf32>) outs(%o : memref<f32>)\n %x = memref.load %o[] : memref<f32>\n func.return %x : f32")),
+        ("linalg.conv_2d_nhwc_hwcf", f32_fn("t_conv", " %i = memref.alloca() : memref<1x4x4x1xf32>\n %k = memref.alloca() : memref<2x2x1x1xf32>\n %o = memref.alloca() : memref<1x2x2x1xf32>\n linalg.fill ins(%f2 : f32) outs(%i : memref<1x4x4x1xf32>)\n linalg.fill ins(%f3 : f32) outs(%k : memref<2x2x1x1xf32>)\n linalg.fill ins(%f1 : f32) outs(%o : memref<1x2x2x1xf32>)\n linalg.conv_2d_nhwc_hwcf {strides = dense<2> : tensor<2xi64>} ins(%i, %k : memref<1x4x4x1xf32>, memref<2x2x1x1xf32>) outs(%o : memref<1x2x2x1xf32>)\n %x = memref.load %o[%c0, %c1, %c1, %c0] : memref<1x2x2x1xf32>\n func.return %x : f32")),
+        ("linalg.pooling_nhwc_max", f32_fn("t_pool", " %i = memref.alloca() : memref<1x2x2x1xf32>\n %w = memref.alloca() : memref<2x2xf32>\n %o = memref.alloca() : memref<1x1x1x1xf32>\n linalg.fill ins(%f2 : f32) outs(%i : memref<1x2x2x1xf32>)\n memref.store %f3, %i[%c0, %c1, %c0, %c0] : memref<1x2x2x1xf32>\n linalg.fill ins(%f1 : f32) outs(%o : memref<1x1x1x1xf32>)\n linalg.pooling_nhwc_max ins(%i, %w : memref<1x2x2x1xf32>, memref<2x2xf32>) outs(%o : memref<1x1x1x1xf32>)\n %x = memref.load %o[%c0, %c0, %c0, %c0] : memref<1x1x1x1xf32>\n func.return %x : f32")),
+        ("linalg.generic", f32_fn("t_generic", " %a = memref.alloca() : memref<4xf32>\n %b = memref.alloca() : memref<4xf32>\n %s = memref.alloca() : memref<f32>\n linalg.fill ins(%f2 : f32) outs(%a : memref<4xf32>)\n memref.store %f1, %a[%c1] : memref<4xf32>\n linalg.generic {indexing_maps = [#affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>], iterator_types = [\"parallel\"]} ins(%a : memref<4xf32>) outs(%b : memref<4xf32>) {\n ^bb0(%x: f32, %y: f32):\n %r = arith.addf %x, %x : f32\n linalg.yield %r : f32\n }\n memref.store %f1, %s[] : memref<f32>\n linalg.generic {indexing_maps = [#affine.map<(d0) -> (d0)>, #affine.map<(d0) -> ()>], iterator_types = [\"reduction\"]} ins(%b : memref<4xf32>) outs(%s : memref<f32>) {\n ^bb0(%x: f32, %acc: f32):\n %r = arith.addf %x, %acc : f32\n linalg.yield %r : f32\n }\n %v = memref.load %s[] : memref<f32>\n func.return %v : f32")),
+        ("linalg.map/reduce/broadcast", f32_fn("t_mapreduce", " %a = memref.alloca() : memref<2x3xf32>\n %b = memref.alloca() : memref<2x3xf32>\n %s = memref.alloca() : memref<2xf32>\n %z = arith.constant 0.0 : f32\n linalg.fill ins(%f2 : f32) outs(%a : memref<2x3xf32>)\n linalg.map ins(%a : memref<2x3xf32>) outs(%b : memref<2x3xf32>) (%x: f32) {\n %y = arith.addf %x, %f1 : f32\n linalg.yield %y : f32\n }\n linalg.fill ins(%z : f32) outs(%s : memref<2xf32>)\n linalg.reduce ins(%b : memref<2x3xf32>) outs(%s : memref<2xf32>) dimensions = [1] (%in: f32, %init: f32) {\n %t = arith.addf %in, %init : f32\n linalg.yield %t : f32\n }\n %v = memref.load %s[%c1] : memref<2xf32>\n func.return %v : f32")),
+        ("bufferization.clone/materialize", f32_fn("t_clone", " %f = arith.constant 4.5 : f32\n %m = memref.alloca() : memref<2xf32>\n memref.store %f, %m[%c0] : memref<2xf32>\n %c = bufferization.clone %m : memref<2xf32> to memref<2xf32>\n %d = memref.alloca() : memref<2xf32>\n bufferization.materialize_in_destination %c in %d : (memref<2xf32>, memref<2xf32>) -> ()\n %x = memref.load %d[%c0] : memref<2xf32>\n memref.dealloc %c : memref<2xf32>\n func.return %x : f32")),
+        ("bufferization.alloc_tensor", "func.func @t_alloc() -> index {\n %n = arith.constant 5 : index\n %c0 = arith.constant 0 : index\n %t = bufferization.alloc_tensor(%n) : tensor<?xf32>\n %d = tensor.dim %t, %c0 : tensor<?xf32>\n bufferization.dealloc_tensor %t : tensor<?xf32>\n func.return %d : index\n}".to_owned()),
+        ("async.execute/await", f32_fn("t_async", " %a = arith.constant 1.5 : f32\n %t, %v = async.execute -> !async.value<f32> {\n %b = arith.addf %a, %a : f32\n async.yield %b : f32\n }\n async.await %t : !async.token\n %r = async.await %v : !async.value<f32>\n func.return %r : f32")),
+        ("tosa elementwise", f32_fn("t_tosa_add", " %a = tensor.splat %f2 : tensor<2x3xf32>\n %b = tensor.splat %f3 : tensor<1x3xf32>\n %s = tosa.add %a, %b : (tensor<2x3xf32>, tensor<1x3xf32>) -> tensor<2x3xf32>\n %x = tensor.extract %s[%c1, %c1] : tensor<2x3xf32>\n func.return %x : f32")),
+        ("tosa.matmul/reduce", f32_fn("t_tosa_matmul", " %a = tensor.splat %f2 : tensor<1x2x3xf32>\n %b = tensor.splat %f3 : tensor<1x3x2xf32>\n %m = tosa.matmul %a, %b : (tensor<1x2x3xf32>, tensor<1x3x2xf32>) -> tensor<1x2x2xf32>\n %r = tosa.reduce_sum %m {axis = 1 : i32} : (tensor<1x2x2xf32>) -> tensor<1x1x2xf32>\n %x = tensor.extract %r[%c0, %c0, %c1] : tensor<1x1x2xf32>\n func.return %x : f32")),
+        ("tosa.conv2d", f32_fn("t_tosa_conv", " %i = tensor.splat %f2 : tensor<1x3x3x1xf32>\n %w = tensor.splat %f3 : tensor<1x2x2x1xf32>\n %b = tensor.splat %f2 : tensor<1xf32>\n %z = arith.constant 0.0 : f32\n %zp = tensor.splat %z : tensor<1xf32>\n %o = tosa.conv2d %i, %w, %b, %zp, %zp {pad = array<i64: 0, 0, 0, 0>, stride = array<i64: 1, 1>, dilation = array<i64: 1, 1>} : (tensor<1x3x3x1xf32>, tensor<1x2x2x1xf32>, tensor<1xf32>, tensor<1xf32>, tensor<1xf32>) -> tensor<1x2x2x1xf32>\n %x = tensor.extract %o[%c0, %c1, %c1, %c0] : tensor<1x2x2x1xf32>\n func.return %x : f32")),
+        ("tosa.slice/tile/reverse", f32_fn("t_tosa_views", " %k = tosa.const {values = dense<[1.0, 2.0, 3.0, 4.0]> : tensor<4xf32>} : () -> tensor<4xf32>\n %st = tosa.const_shape {values = dense<[1]> : tensor<1xindex>} : () -> tensor<1xindex>\n %sz = tosa.const_shape {values = dense<[2]> : tensor<1xindex>} : () -> tensor<1xindex>\n %s = tosa.slice %k, %st, %sz : (tensor<4xf32>, tensor<1xindex>, tensor<1xindex>) -> tensor<2xf32>\n %t = tosa.tile %s {multiples = array<i64: 2>} : (tensor<2xf32>) -> tensor<4xf32>\n %r = tosa.reverse %t {axis = 0 : i32} : (tensor<4xf32>) -> tensor<4xf32>\n %x = tensor.extract %r[%c0] : tensor<4xf32>\n func.return %x : f32")),
+        ("shape", "func.func @t_shape() -> index {\n %c1 = arith.constant 1 : index\n %n = arith.constant 6 : index\n %t = tensor.empty(%n) : tensor<?x4xf32>\n %s = shape.shape_of %t : tensor<?x4xf32> -> tensor<2xindex>\n %e0 = shape.get_extent %s, %c1 : tensor<2xindex>, index -> index\n %k = shape.const_size 10\n %sum = shape.add %e0, %k : index, index -> index\n %sh = shape.const_shape [2, 3, 5] : tensor<3xindex>\n %ne = shape.num_elements %sh : tensor<3xindex> -> index\n %r = shape.add %sum, %ne : index, index -> index\n func.return %r : index\n}".to_owned()),
+        ("mpi", f32_fn("t_mpi", " %send = memref.alloca() : memref<2xf32>\n %recv = memref.alloca() : memref<2xf32>\n memref.store %f2, %send[%c0] : memref<2xf32>\n %rc0 = mpi.init : !mpi.retval\n %comm = mpi.comm_world : !mpi.comm\n %rc1, %size = mpi.comm_size(%comm) : !mpi.retval, i32\n %rc2 = mpi.allreduce(%send, %recv, MPI_SUM, %comm) : memref<2xf32>, memref<2xf32> -> !mpi.retval\n %x = memref.load %recv[%c0] : memref<2xf32>\n func.return %x : f32")),
+    ]
+}
+
+fn name_of(source: &str) -> String {
+    let start = source.find("@t_").map(|i| i + 1).unwrap_or(0);
+    source[start..].split('(').next().unwrap_or("").to_owned()
+}
+
+/// Every program through MLIR's lowering and machine code; all the failures at once.
+#[test]
+fn the_new_dialects_lower_to_mlir_and_compile() {
+    let failures: Vec<String> = programs()
+        .iter()
+        .filter_map(|(what, source)| {
+            lowers(source).err().map(|why| {
+                let why: String = why.lines().take(3).collect::<Vec<_>>().join(" | ");
+                format!("{what}: {why}")
+            })
+        })
+        .collect();
+    assert!(failures.is_empty(), "{} of {} programs do not lower:\n{}", failures.len(), programs().len(), failures.join("\n"));
+}
+
+/// The native result of each program is the VM's.
+#[test]
+fn the_new_dialects_run_natively_as_in_the_vm() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::Vm;
+    use std::sync::Arc;
+    let only = std::env::var("ONLY").ok();
+    let programs: Vec<_> = programs().into_iter().filter(|(_, s)| only.as_deref().is_none_or(|o| o.split(',').any(|n| name_of(s) == n))).collect();
+    let source = programs.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>().join("\n");
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.add_source(&source).unwrap();
+    let names: Vec<String> = programs.iter().map(|(_, s)| name_of(s)).collect();
+    let want: Vec<_> = names.iter().map(|f| vm.call(f, &[])).collect();
+    for (f, w) in names.iter().zip(&want) {
+        assert!(w.is_ok(), "{f} runs in the VM: {w:?}");
+    }
+    let tiering = Arc::new(Tiering::start(runtime, &source, Policy { threshold: 1, level: 0, check: false }).unwrap());
+    for (_, id) in tiering.functions().to_vec() {
+        tiering.request(id);
+    }
+    tiering.wait_idle(std::time::Duration::from_secs(120));
+    let hook = tiering.clone();
+    vm.set_call_hook(move |id| hook.called(id));
+    for f in &names {
+        assert!(crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()), "{f} runs natively");
+    }
+    for (f, w) in names.iter().zip(&want) {
+        let got = vm.call(f, &[]);
+        match (&got, w) {
+            (Ok(dark_lang_dil::vm::Value::Float(a)), Ok(dark_lang_dil::vm::Value::Float(b))) => assert!((a - b).abs() <= 1e-6 * b.abs().max(1.0), "{f}: {a} against {b}"),
+            _ => assert_eq!(&got, w, "{f}"),
+        }
+    }
+}

@@ -328,7 +328,7 @@ impl Checks<'_> {
             .is_some_and(|d| {
                 matches!(
                     module.get_string(module.op(d).name),
-                    "memref.alloc" | "memref.alloca"
+                    "memref.alloc" | "memref.alloca" | "bufferization.clone"
                 )
             });
         Some(Slot {
@@ -897,7 +897,7 @@ impl Checks<'_> {
                                 flow.kind(r, Kind::Alias, PassLoc::Op(op), rep::Origin::Global);
                             }
                         }
-                        "memref.alloc" | "memref.alloca" | "memref.realloc" => {
+                        "memref.alloc" | "memref.alloca" | "memref.realloc" | "bufferization.clone" => {
                             if let Some(&(r, _)) = d.results.first() {
                                 let heap = module.get_string(d.name) != "memref.alloca";
                                 let kind = if heap { Kind::Owned } else { Kind::Stack };

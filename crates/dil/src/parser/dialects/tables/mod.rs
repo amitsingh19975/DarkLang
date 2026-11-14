@@ -42,6 +42,8 @@ pub struct Hooks {
     pub lower: Option<(&'static str, fn(&mut PatternSet))>,
     pub exec: Option<fn(&mut crate::vm::VmFrame<'_>, OpId) -> Result<Option<crate::vm::Flow>, String>>,
     /// The dialect types that are builtin ones here, and what each is.
+    /// The ops the lowering removes: they do not cross to MLIR as they are (the others of the dialect do).
+    pub lowered: &'static [&'static str],
     pub types: Option<(&'static [&'static str], fn(&str, &[crate::parser::ir::ids::TypeId]) -> Option<crate::parser::ir::dialect::dialect::Builtin>)>,
 }
 
@@ -56,6 +58,8 @@ struct Info {
 
 struct Parsed {
     names: &'static [&'static str],
+    /// The ops that cross to MLIR as they are: those the lowering does not remove.
+    mlir_names: &'static [&'static str],
     info: HashMap<&'static str, Info>,
 }
 
@@ -69,7 +73,7 @@ pub struct TableDialect {
 
 impl TableDialect {
     pub const fn new(name: &'static str, rows: &'static [&'static str]) -> Self {
-        Self { name, rows, parsed: OnceLock::new(), rules: OnceLock::new(), hooks: Hooks { parse: None, convert: None, lower: None, exec: None, types: None } }
+        Self { name, rows, parsed: OnceLock::new(), rules: OnceLock::new(), hooks: Hooks { parse: None, convert: None, lower: None, exec: None, lowered: &[], types: None } }
     }
 
     pub const fn with(mut self, hooks: Hooks) -> Self {
@@ -120,7 +124,8 @@ impl TableDialect {
                     },
                 );
             }
-            Parsed { names: Box::leak(names.into_boxed_slice()), info }
+            let mlir: Vec<&'static str> = names.iter().copied().filter(|n| !self.hooks.lowered.contains(n)).collect();
+            Parsed { names: Box::leak(names.into_boxed_slice()), mlir_names: Box::leak(mlir.into_boxed_slice()), info }
         })
     }
 }
@@ -148,7 +153,7 @@ impl IrDialect for TableDialect {
     }
 
     fn mlir_ops(&self) -> &'static [&'static str] {
-        self.parsed().names
+        self.parsed().mlir_names
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
@@ -241,7 +246,7 @@ impl DialectVerify for TableDialect {
 
 fn tosa_hooks() -> Hooks {
     let (parse, convert) = tosa::syntax();
-    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("tensor", tosa::patterns)), exec: None, types: None }
+    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("tensor", tosa::patterns)), exec: None, lowered: tosa::LOWERED, types: None }
 }
 
 /// One dialect for each table.

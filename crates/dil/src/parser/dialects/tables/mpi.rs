@@ -46,6 +46,7 @@ pub(super) fn hooks() -> Hooks {
         convert: Some(convert),
         lower: Some(("memref", patterns)),
         exec: None,
+        lowered: OPS,
         types: Some((&["mpi.comm", "mpi.retval", "mpi.request"], |_, _| Some(Builtin::New(Type::Integer(32))))),
     }
 }

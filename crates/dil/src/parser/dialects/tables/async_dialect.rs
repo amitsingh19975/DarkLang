@@ -35,6 +35,7 @@ pub(super) fn hooks() -> Hooks {
         convert: Some(convert),
         lower: Some(("scf", patterns)),
         exec: None,
+        lowered: &["async.execute", "async.yield", "async.await"],
         types: Some((&["async.token", "async.value"], builtin)),
     }
 }
@@ -166,7 +167,14 @@ fn patterns(set: &mut PatternSet) {
             spec = spec.result(*t);
         }
         let region = rw.create_before(op, spec);
-        rw.adopt_region(region, op, 0)?;
+        let adopted = rw.adopt_region(region, op, 0)?;
+        // the body ends in `scf.yield` before the region is lowered further: a rewrite that comes first must find a whole `scf.execute_region`
+        for block in rw.blocks_of(adopted) {
+            if let Some(term) = rw.terminator(block).filter(|&t| rw.module().get_string(rw.module().op(t).name) == "async.yield") {
+                let values: Vec<ValueId> = rw.module().op(term).operands.iter().map(|u| u.value).collect();
+                rw.replace_with(term, OpSpec::new("scf.yield").operands(&values))?;
+            }
+        }
         let i1 = rw.ctx().intern_type(Type::Integer(1));
         let done = {
             let inner = rw.ctx().intern_attr(AttrValue::Bool(true, TokenSpanIndex::INVALID));

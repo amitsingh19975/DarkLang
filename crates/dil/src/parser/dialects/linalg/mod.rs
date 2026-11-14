@@ -38,6 +38,29 @@ use super::tables::{TableDialect, data};
 
 mod lower;
 
+/// The ops [`lower`] removes.
+const LOWERED: &[&str] = &[
+    "linalg.fill",
+    "linalg.copy",
+    "linalg.elementwise",
+    "linalg.matmul",
+    "linalg.matvec",
+    "linalg.vecmat",
+    "linalg.dot",
+    "linalg.batch_matmul",
+    "linalg.transpose",
+    "linalg.conv_1d",
+    "linalg.conv_2d",
+    "linalg.conv_2d_nhwc_hwcf",
+    "linalg.pooling_nhwc_sum",
+    "linalg.pooling_nhwc_max",
+    "linalg.pooling_nhwc_min",
+    "linalg.broadcast",
+    "linalg.generic",
+    "linalg.map",
+    "linalg.reduce",
+];
+
 #[derive(Debug)]
 pub struct LinalgDialect {
     table: TableDialect,
@@ -258,8 +281,13 @@ impl IrDialect for LinalgDialect {
         self.table.valid_ops()
     }
 
+    /// What crosses to MLIR as it is: the ops that are not lowered to loops.
     fn mlir_ops(&self) -> &'static [&'static str] {
-        self.table.mlir_ops()
+        static OPS: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
+        OPS.get_or_init(|| {
+            let rest: Vec<&'static str> = self.table.mlir_ops().iter().copied().filter(|n| !LOWERED.contains(n)).collect();
+            Box::leak(rest.into_boxed_slice())
+        })
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
