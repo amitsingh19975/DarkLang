@@ -237,6 +237,12 @@ struct Args {
     )]
     jit_eager: bool,
 
+    /// With `--run`: the device the `gpu.launch`es run on, as a target triple (`nvptx64-nvidia-cuda:sm_90`, `amdgcn-amd-amdhsa:gfx942`,
+    /// `air64-apple-macosx`, `spirv64-unknown-vulkan1.3`, or `native` for the CPU). There is no fallback when it is named; a launch's own `target`
+    /// attribute wins. Without it the first device that can run the kernel does (the GPUs, then the CPU).
+    #[arg(long, value_name = "TRIPLE", requires = "run")]
+    gpu: Option<String>,
+
     /// With `--run`: interpret only (no JIT for hot functions and loops).
     #[arg(long, default_value_t = false, requires = "run")]
     no_jit: bool,
@@ -396,6 +402,10 @@ fn run_function(args: &Args, function: &str) -> ! {
 
 fn main() {
     let args = Args::parse();
+    if let Some(gpu) = &args.gpu {
+        // SAFETY: before anything else runs, so no other thread reads the environment
+        unsafe { std::env::set_var("DIL_GPU", gpu) };
+    }
     if let Some(function) = &args.run {
         #[cfg(feature = "run")]
         run_function(&args, function);

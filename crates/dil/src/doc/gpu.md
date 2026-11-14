@@ -21,6 +21,8 @@ gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) {
 | `gpu.launch blocks(x,y,z) threads(x,y,z) [buffers(%a[%bytes_a], …)] { … }` | the body runs for every thread of every block; sizes are `index`; `buffers` lists the `ptr`s the kernel uses with their sizes in bytes, for a device with memory of its own |
 | `gpu.thread_id`, `gpu.block_id`, `gpu.block_dim`, `gpu.grid_dim`, `gpu.global_id` `{dim = "x"\|"y"\|"z"}` | where the thread is; `index`, pure |
 | `%p = gpu.shared %bytes` | room the threads of a block share: a `ptr`, zeroed, the same address for each thread of the block, a different piece for each block and each `gpu.shared` op; gone when the block ends |
+| `%r = gpu.all_reduce %v {op = "add"} : T` | every thread of the block gets the combination of the `%v` of all (`add`, `mul`, `min`, `max`, `and`, `or`, `xor`), combined in thread order; a barrier (every thread must reach it) |
+| `%r = gpu.shuffle %v, %offset, %width {mode = "xor"} : T` | the `%v` of another thread, threads taken in groups of `%width` (`idx`, `up`, `down`, `xor`); a thread whose source is outside its group keeps its own; a barrier. CPU only: no GPU form yet |
 | `gpu.barrier` | every thread of the block reaches it before any goes on |
 | `gpu.terminator` | ends the body (conversion adds it) |
 
@@ -36,8 +38,7 @@ while the kernel runs and answers it against the device the launch chose (`vm::g
 holds is run as a region of its own (what it defines is not visible outside it; it works through memory). The
 device is the launch's `target` attribute (a triple, or `native`) or the `DIL_GPU` variable, else the first
 present device; an explicit target no device is gives an error that lists the ones there are. The only device
-today is the CPU (the host's target), so a `gpu = "nvidia"` arm never holds yet. Not built: the `--gpu` flag of
-the tool (`DIL_GPU` does it), a chip-aware probe of real devices.
+today is the CPU (the host's target), so a `gpu = "nvidia"` arm never holds yet. `--gpu <triple>` on the tool sets it (`DIL_GPU`). Not built: a chip-aware probe of real devices. The verifier (`E199`, `E200`) checks the `dim`, `op` and `mode` attributes.
 
 ### Built: WebGPU (`crates/webgpu`)
 
@@ -47,7 +48,7 @@ launched (software adapters are not taken: the CPU path beats them). Its target 
 every run. The body becomes WGSL (`webgpu::wgsl`): `i32`, `index` (as `u32`), `f32`, `i1`; `arith`, float `math`, `gpu.*`
 (`gpu.shared` is `var<workgroup>`, its size a constant, `gpu.barrier` is `workgroupBarrier()`), `ptr.offset`/`ptr.load`/`ptr.store` of 4-byte values,
 and `target.if` (answered against the device); `cf.br` / `cf.cond_br` too, so loops and branches (`scf` lowers to them): more than one block becomes a `loop` over a `switch` on the block to run, every value a `var`, block arguments assigned before each jump. A `gpu.barrier` in such a body fails WGSL's uniformity check, so that kernel is not taken (it runs on the CPU). Each `buffers` entry the body uses is a storage buffer of
-`u32` words, copied in before and back after (all of them: which are written is not worked out yet); scalars the function made before
+`u32` words, copied in before and back after (only the ones the body stores to come back); scalars the function made before
 the launch come in a `params` buffer. Pipelines are cached by their WGSL. What the device cannot say (an `i64`, a loop, a size past the
 device's limits, a shader that fails validation) is `Ok(false)`: the launch goes on to the next device and finally the CPU, unless a target was
 named. Division by zero, shifts past the width and float edge cases follow WGSL, not the VM (no trap).
@@ -62,8 +63,7 @@ to 64 bits, `index` (`i64`), `f16`/`bf16`/`f32`/`f64`, `arith`, float `math` (LL
 `ptr.offset`/`load`/`store`, `gpu.*` (ids are the hardware registers; sizes are the launch's constants; `gpu.shared` is an `addrspace(3)`
 global; `gpu.barrier` is `bar.sync` / `s_barrier`), `target.if` (answered for the device) and `asm.block` as inline assembly with the
 constraints the host path gives (PTX classes `b32/u32/s32` → `r`, 64 → `l`, 16 → `h`, `f32` → `f`, `f64` → `d`; AMD `vgpr*` → `v`,
-`sgpr*` → `s`). Calls, `ptr.alloca` and anything else are errors. Tested as text with a recording device (no hardware needed). Not built: the
-`Device`s that load the result (step 5), a native `ptr` for 128-bit values, optimization levels.
+`sgpr*` → `s`). Calls, `ptr.alloca` and anything else are errors. Tested as text with a recording device (no hardware needed). `gpu.all_reduce` is shared memory, a barrier and an unrolled combine (up to 64 threads). `Compiled::written` says which buffers the body stores to (a store through a pointer of unknown origin counts as all). Not built: a native `ptr` for 128-bit values, optimization levels.
 
 ### Built, not run: the drivers (`gpu_native::driver`)
 
@@ -163,14 +163,13 @@ On the CPU a buffer is the host's memory and nothing is copied.
 
 ## Not yet
 
-`gpu.shuffle`, `gpu.all_reduce`, `gpu.subgroup_*`, matrix ops, `gpu.alloc` and
-streams, a verifier for the `dim` attribute and for what a device body may hold.
+`gpu.shuffle` on a GPU (needs subgroup intrinsics: `shfl.sync`, WGSL's subgroup extension), `gpu.subgroup_*`, matrix ops, `gpu.alloc` and streams, `gpu.all_reduce` over more than 64 threads on a GPU (it is unrolled), a check of what a device body may hold before launch.
 
 ## Build order
 
 1. **built:** the `target` attribute (a triple) and device selection with the CPU as the only device; `target.if` kept in launch
    bodies and answered at launch.
 2. **built:** `gpu.shared`, so barriers have something to protect (a `ptr`; on WebGPU it becomes `var<workgroup>`, which needs a size known at compile time).
-3. **built (kernels without a loop or branch):** WebGPU: WGSL emitter, `wgpu` device, buffer copies. Loops and branches done (the switch machine). Next here: which buffers are written, `f16`, atomics.
+3. **built (kernels without a loop or branch):** WebGPU: WGSL emitter, `wgpu` device, buffer copies. Loops and branches done (the switch machine). Next here: `f16`, atomics.
 4. **built:** native text: LLVM IR from the body, PTX / AMDGCN text (asserted on instructions, not byte-for-byte: the backend's output changes with its version). Needs no hardware.
 5. **built, untested on hardware:** native launch: CUDA / HIP through the driver.

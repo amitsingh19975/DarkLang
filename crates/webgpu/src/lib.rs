@@ -168,14 +168,18 @@ impl Gpu {
             layout: &pipeline.get_bind_group_layout(0),
             entries: &entries,
         });
-        let staging: Vec<wgpu::Buffer> = buffers
+        // (only what the kernel stores to comes back)
+        let staging: Vec<Option<wgpu::Buffer>> = buffers
             .iter()
-            .map(|b| {
-                self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("staging"),
-                    size: b.size(),
-                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
+            .zip(&shader.written)
+            .map(|(b, &written)| {
+                written.then(|| {
+                    self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("staging"),
+                        size: b.size(),
+                        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
                 })
             })
             .collect();
@@ -187,16 +191,19 @@ impl Gpu {
             pass.dispatch_workgroups(kernel.grid[0] as u32, kernel.grid[1] as u32, kernel.grid[2] as u32);
         }
         for (b, s) in buffers.iter().zip(&staging) {
-            encoder.copy_buffer_to_buffer(b, 0, s, 0, b.size());
+            if let Some(s) = s {
+                encoder.copy_buffer_to_buffer(b, 0, s, 0, b.size());
+            }
         }
         self.queue.submit([encoder.finish()]);
-        for s in &staging {
+        for s in staging.iter().flatten() {
             s.slice(..).map_async(wgpu::MapMode::Read, |_| ());
         }
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| format!("the GPU did not finish the kernel: {e}"))?;
         for (&i, s) in shader.buffers.iter().zip(&staging) {
+            let Some(s) = s else { continue };
             let b = &kernel.buffers[i];
             let data = s.slice(..).get_mapped_range().map_err(|e| format!("the result of the kernel could not be read: {e}"))?;
             // SAFETY: as above; the kernel has finished

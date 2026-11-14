@@ -139,7 +139,10 @@ impl Api {
             )?;
             // SAFETY: waits for the device
             check(unsafe { (self.sync)() }, "running the kernel")?;
-            for (b, &p) in kernel.buffers.iter().zip(&device) {
+            for ((b, &p), &written) in kernel.buffers.iter().zip(&device).zip(&compiled.written) {
+                if !written {
+                    continue;
+                }
                 // SAFETY: the host memory the launch gave
                 check(unsafe { (self.d2h)(b.address as *mut c_void, p, b.bytes) }, "copying a buffer back")?;
             }

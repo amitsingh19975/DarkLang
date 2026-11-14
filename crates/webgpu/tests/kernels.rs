@@ -158,3 +158,44 @@ fn a_branch_runs_on_the_gpu() {
     ptr.store %v, %at : i32";
     assert_eq!(run(&kernel_with(body, target), "run"), Ok(Value::Int(-37i32 as u32 as i64)));  // (the VM gives an i32 as its bit pattern)
 }
+
+/// Thread t of 8 gives t+1; every thread writes the block's sum (36) and max (8): cells 0..16. The buffer that is only read stays as it was.
+#[test]
+fn a_block_reduction_runs_on_the_gpu() {
+    let Some(target) = target() else { return };
+    let source = format!(
+        "
+func.func @run() -> i32 {{
+  %bytes = arith.constant 128 : index
+  %out = ptr.alloca %bytes
+  %input = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  %two = arith.constant 2 : index
+  gpu.launch blocks(%one, %one, %one) threads(%eight, %one, %one) buffers(%out[%bytes], %input[%bytes]) {{
+    %t = gpu.thread_id {{dim = \"x\"}}
+    %t1 = arith.addi %t, %one : index
+    %v = arith.index_cast %t1 : index to i32
+    %sum = gpu.all_reduce %v {{op = \"add\"}} : i32
+    %max = gpu.all_reduce %v {{op = \"max\"}} : i32
+    %base = arith.muli %t, %two : index
+    %a = ptr.offset %out, %base : i32
+    ptr.store %sum, %a : i32
+    %b0 = arith.addi %base, %one : index
+    %b = ptr.offset %out, %b0 : i32
+    ptr.store %max, %b : i32
+  }} attributes {{target = \"{target}\"}}
+  %q0 = arith.constant 14 : index
+  %q = ptr.offset %out, %q0 : i32
+  %x = arith.constant 15 : index
+  %p = ptr.offset %out, %x : i32
+  %s = ptr.load %q : i32
+  %m = ptr.load %p : i32
+  %hundred = arith.constant 100 : i32
+  %r0 = arith.muli %s, %hundred : i32
+  %r = arith.addi %r0, %m : i32
+  func.return %r : i32
+}}"
+    );
+    assert_eq!(run(&source, "run"), Ok(Value::Int(3608)));
+}

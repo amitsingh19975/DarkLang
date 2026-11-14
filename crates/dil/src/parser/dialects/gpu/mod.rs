@@ -8,6 +8,8 @@
 //!   %g = gpu.grid_dim {dim = "z"}
 //!   %i = gpu.global_id {dim = "x"}                               block_id * block_dim + thread_id
 //!   %s = gpu.shared %bytes                                       room the threads of the block share (a `ptr`, zeroed)
+//!   %s = gpu.all_reduce %v {op = "add"} : f32                   the combination of the %v of every thread of the block
+//!   %o = gpu.shuffle %v, %offset, %width {mode = "xor"} : f32   the %v of another thread (idx, up, down, xor)
 //!   gpu.barrier                                                  every thread of the block reaches it before any goes on
 //! }
 //! ```
@@ -31,6 +33,7 @@ use crate::parser::{
 };
 
 mod launch;
+mod verify;
 mod vm;
 
 macro_rules! id_op {
@@ -66,6 +69,35 @@ static SHARED: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
+/// `%r = gpu.all_reduce %v {op = "add"} : f32`: every thread of the block gets the combination of the `%v` of all of them (`add`, `mul`, `min`, `max`,
+/// `and`, `or`, `xor`), combined in the order of the threads. Every thread must reach it, as a barrier.
+static ALL_REDUCE: OpSpec = OpSpec {
+    name: "gpu.all_reduce",
+    operands: &[OperandSpec { name: "value", arity: Arity::One, constraint: Constraint::Sized, ty: TypeRule::Free }],
+    results: &[ResultSpec { name: "out", ty: TypeRule::Same("value"), constraint: Constraint::Any }],
+    format: "$value attr-dict : type($value)",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `%r = gpu.shuffle %v, %offset, %width {mode = "xor"} : f32`: the `%v` of another thread of the block, the threads taken in groups of `%width` by their
+/// number (`idx`: the thread `offset` in the group, `up`/`down`: that far below/above, `xor`: the thread whose number differs by `offset`'s bits). A
+/// thread whose source is outside its group gets its own value. Every thread must reach it, as a barrier. (The CPU runs it; no GPU form yet.)
+static SHUFFLE: OpSpec = OpSpec {
+    name: "gpu.shuffle",
+    operands: &[
+        OperandSpec { name: "value", arity: Arity::One, constraint: Constraint::Sized, ty: TypeRule::Free },
+        OperandSpec { name: "offset", arity: Arity::One, constraint: Constraint::Index, ty: TypeRule::Index },
+        OperandSpec { name: "width", arity: Arity::One, constraint: Constraint::Index, ty: TypeRule::Index },
+    ],
+    results: &[ResultSpec { name: "out", ty: TypeRule::Same("value"), constraint: Constraint::Any }],
+    format: "$value, $offset, $width attr-dict : type($value)",
+    flags: OpFlags::empty(),
+    hidden: &[],
+    type_attrs: &[],
+};
+
 static BARRIER: OpSpec = OpSpec {
     name: "gpu.barrier",
     operands: &[],
@@ -87,7 +119,7 @@ static TERMINATOR: OpSpec = OpSpec {
 };
 
 fn find(name: &str) -> Option<&'static OpSpec> {
-    [&THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &SHARED, &BARRIER, &TERMINATOR]
+    [&THREAD_ID, &BLOCK_ID, &BLOCK_DIM, &GRID_DIM, &GLOBAL_ID, &SHARED, &ALL_REDUCE, &SHUFFLE, &BARRIER, &TERMINATOR]
         .into_iter()
         .find(|s| s.name == name)
 }
@@ -139,6 +171,10 @@ impl IrDialect for GpuDialect {
         vm::exec(frame, op)
     }
 
+    fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
+        Some(self)
+    }
+
     fn name(&self) -> &'static str {
         "gpu"
     }
@@ -156,6 +192,8 @@ impl IrDialect for GpuDialect {
             "gpu.grid_dim",
             "gpu.global_id",
             "gpu.shared",
+            "gpu.all_reduce",
+            "gpu.shuffle",
             "gpu.barrier",
             "gpu.terminator",
         ]

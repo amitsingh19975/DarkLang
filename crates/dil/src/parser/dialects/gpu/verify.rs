@@ -1,0 +1,61 @@
+//! Checks of the `gpu` ops: the dimension an id asks about. (An id outside a `gpu.launch` is allowed: a function a kernel calls reads them.)
+
+use dark_lang_diagnostics::errors::diganostic_error::{BadGpuDim, BadGpuWord};
+
+use crate::parser::{
+    ir::{attr::AttrValue, ids::OpId},
+    verify::{Severity, VerifyCx, report_diag},
+};
+
+use super::GpuDialect;
+
+/// The ops that ask about a dimension.
+const WITH_DIM: &[&str] = &["gpu.thread_id", "gpu.block_id", "gpu.block_dim", "gpu.grid_dim", "gpu.global_id"];
+
+impl crate::parser::verify::DialectVerify for GpuDialect {
+    fn verify(&self, cx: &VerifyCx<'_>, ops: &[OpId]) {
+        let module = cx.module();
+        for &op in ops {
+            let name = module.get_string(module.op(op).name);
+            let word = |key: &str| {
+                let k = module.attr_key(key);
+                match cx.ctx().get_attr(module.op(op).attrs) {
+                    Some(AttrValue::Dict(items, _)) => items.iter().find(|(x, _)| *x == k).and_then(|(_, v)| cx.ctx().get_attr(*v)).and_then(|a| match a {
+                        AttrValue::Str(id, _) => Some(module.get_string(*id).to_owned()),
+                        AttrValue::Id(id, _) => Some(module.get_ident(*id).to_owned()),
+                        _ => None,
+                    }),
+                    _ => None,
+                }
+            };
+            let (key, allowed): (&str, &[&str]) = match name {
+                "gpu.all_reduce" => ("op", &["add", "mul", "min", "max", "and", "or", "xor"]),
+                "gpu.shuffle" => ("mode", &["idx", "up", "down", "xor"]),
+                _ => ("", &[]),
+            };
+            if !key.is_empty() {
+                let found = word(key);
+                if !found.as_deref().is_some_and(|f| allowed.contains(&f)) {
+                    let shown = found.unwrap_or_else(|| "nothing".to_owned());
+                    report_diag(cx, op, Severity::Error, BadGpuWord::diag(name, key, &allowed.join(", "), &shown));
+                }
+            }
+            if WITH_DIM.contains(&name) {
+                let key = module.attr_key("dim");
+                let found = match cx.ctx().get_attr(module.op(op).attrs) {
+                    Some(AttrValue::Dict(items, _)) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| cx.ctx().get_attr(*v)),
+                    _ => None,
+                };
+                let text = match found {
+                    Some(AttrValue::Str(id, _)) => Some(module.get_string(*id).to_owned()),
+                    Some(AttrValue::Id(id, _)) => Some(module.get_ident(*id).to_owned()),
+                    _ => None,
+                };
+                if !matches!(text.as_deref(), Some("x" | "y" | "z")) {
+                    let shown = text.unwrap_or_else(|| "nothing".to_owned());
+                    report_diag(cx, op, Severity::Error, BadGpuDim::diag(name, &shown));
+                }
+            }
+        }
+    }
+}

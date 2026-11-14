@@ -172,3 +172,33 @@ fn without_a_driver_there_is_no_device() {
         assert_eq!(vm.call("run", &[]), Ok(dark_lang_dil::vm::Value::Int(7)));
     }
 }
+
+#[test]
+fn only_the_buffers_a_kernel_writes_are_copied_back() {
+    // saxpy reads x and reads and writes y
+    let c = compile("nvptx64-nvidia-cuda", SAXPY).unwrap();
+    assert_eq!(c.written, vec![false, true]);
+}
+
+#[test]
+fn a_block_reduction_compiles() {
+    let source = "
+func.func @run() {
+  %bytes = arith.constant 128 : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  gpu.launch blocks(%one, %one, %one) threads(%eight, %one, %one) buffers(%out[%bytes]) {
+    %t = gpu.thread_id {dim = \"x\"}
+    %v = arith.index_cast %t : index to i32
+    %sum = gpu.all_reduce %v {op = \"add\"} : i32
+    %at = ptr.offset %out, %t : i32
+    ptr.store %sum, %at : i32
+  }
+  func.return
+}";
+    let ptx = compile("nvptx64-nvidia-cuda", source).unwrap();
+    assert!(ptx.assembly.contains("bar.sync"), "{}", ptx.assembly);
+    let gcn = compile("amdgcn-amd-amdhsa", source).unwrap();
+    assert!(gcn.assembly.contains("s_barrier"), "{}", gcn.assembly);
+}

@@ -33,6 +33,8 @@ pub struct Shader {
     pub params: Option<Vec<u32>>,
     /// The `buffers` of the launch the body uses, in binding order (binding 1, 2, …), as indices into `Kernel::buffers`.
     pub buffers: Vec<usize>,
+    /// For each of `buffers`: whether the body stores to it (only those are copied back).
+    pub written: Vec<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,6 +71,7 @@ struct Emitter<'a> {
     values: HashMap<ValueId, Val>,
     /// The `buffers` entries used, in the order first met.
     used: Vec<usize>,
+    written: Vec<bool>,
     params: Vec<u32>,
     prologue: String,
     body: String,
@@ -94,6 +97,7 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         target,
         values: HashMap::new(),
         used: Vec::new(),
+        written: Vec::new(),
         params: Vec::new(),
         prologue: String::new(),
         body: String::new(),
@@ -119,10 +123,10 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
     let [bx, by, bz] = kernel.block;
     let _ = write!(
         src,
-        "@compute @workgroup_size({bx}, {by}, {bz})\nfn main(@builtin(local_invocation_id) local_invocation_id: vec3<u32>, @builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) global_invocation_id: vec3<u32>) {{\n{}{}}}\n",
+        "@compute @workgroup_size({bx}, {by}, {bz})\nfn main(@builtin(local_invocation_id) local_invocation_id: vec3<u32>, @builtin(local_invocation_index) local_invocation_index: u32, @builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(global_invocation_id) global_invocation_id: vec3<u32>) {{\n{}{}}}\n",
         format!("{}{}", e.prologue, e.decls), e.body
     );
-    Ok(Shader { source: src, params: (!e.params.is_empty()).then_some(e.params), buffers: e.used })
+    Ok(Shader { source: src, params: (!e.params.is_empty()).then_some(e.params), written: { let mut w = e.written; w.resize(e.used.len(), false); w }, buffers: e.used })
 }
 
 impl Emitter<'_> {
@@ -394,6 +398,48 @@ impl Emitter<'_> {
                 let d = self.dim(op)?;
                 self.result(op, format!("{}u", self.kernel.grid[d]), Ty::U32);
             }
+            "gpu.all_reduce" => {
+                let threads: i64 = self.kernel.block.iter().product();
+                if threads > 64 {
+                    return Err("gpu.all_reduce over more than 64 threads".into());
+                }
+                let (v, ty) = self.scalar(op, 0)?;
+                if !matches!(ty, Ty::I32 | Ty::U32 | Ty::F32) {
+                    return Err("gpu.all_reduce on a type WGSL has no form for".into());
+                }
+                let kind = self.attr_text(op, "op").ok_or("gpu.all_reduce has no op")?;
+                let array = format!("reduce{}", self.next);
+                self.next += 1;
+                let _ = writeln!(self.globals, "var<workgroup> {array}: array<{}, {threads}>;", ty.wgsl());
+                let combine = |a: &str, b: &str| -> Result<String, String> {
+                    Ok(match (kind.as_str(), ty) {
+                        ("add", _) => format!("({a} + {b})"),
+                        ("mul", _) => format!("({a} * {b})"),
+                        ("min", _) => format!("min({a}, {b})"),
+                        ("max", _) => format!("max({a}, {b})"),
+                        ("and", Ty::F32) | ("or", Ty::F32) | ("xor", Ty::F32) => return Err("a bit operation on floats".into()),
+                        ("and", _) => format!("({a} & {b})"),
+                        ("or", _) => format!("({a} | {b})"),
+                        ("xor", _) => format!("({a} ^ {b})"),
+                        (other, _) => return Err(format!("gpu.all_reduce `{other}`")),
+                    })
+                };
+                let pad = if self.multi { "            " } else { "    " };
+                let acc = self.fresh();
+                let _ = writeln!(self.body, "{pad}{array}[local_invocation_index] = {v};\n{pad}workgroupBarrier();");
+                let mut expr = format!("{array}[0]");
+                for i in 1..threads {
+                    expr = combine(&expr, &format!("{array}[{i}]"))?;
+                }
+                if self.multi {
+                    let _ = writeln!(self.decls, "    var {acc}: {};", ty.wgsl());
+                    let _ = writeln!(self.body, "{pad}{acc} = {expr};\n{pad}workgroupBarrier();");
+                } else {
+                    let _ = writeln!(self.body, "{pad}let {acc}: {} = {expr};\n{pad}workgroupBarrier();", ty.wgsl());
+                }
+                let r = self.module.op(op).results[0].0;
+                self.values.insert(r, Val::Scalar(acc, ty));
+            }
             "gpu.shared" => {
                 let bytes = self
                     .constant(self.module.op(op).operands[0].value)
@@ -589,6 +635,12 @@ impl Emitter<'_> {
             "ptr.store" => {
                 let (v, ty) = self.scalar(op, 0)?;
                 let (buf, off) = self.ptr(op, 1)?;
+                if let Some(slot) = buf.strip_prefix("buf").and_then(|n| n.parse::<usize>().ok()) {
+                    if self.written.len() <= slot {
+                        self.written.resize(slot + 1, false);
+                    }
+                    self.written[slot] = true;
+                }
                 if !matches!(ty, Ty::I32 | Ty::F32) {
                     return Err("ptr.store of a value that is not 4 bytes (i32 or f32)".into());
                 }

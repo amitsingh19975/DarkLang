@@ -747,6 +747,16 @@ pub mod diganostic_error {
             , help: ["the dialect of the op converts it (" code("mlir_convert") ") into ops MLIR has, and could not for this one"]
             , class: User
         };
+        BadGpuDim("E199", op: &str, found: &str) {
+            msg: [code(op) " needs " code("{dim = \"x\"}") ", " code("\"y\"") " or " code("\"z\"") ", found " val(found)]
+            , help: ["the dimension of the grid or the block the op asks about: " code("x") ", " code("y") " or " code("z")]
+            , class: User
+        };
+        BadGpuWord("E200", op: &str, key: &str, allowed: &str, found: &str) {
+            msg: [code(op) " needs " code(key) " to be one of " val(allowed) ", found " val(found)]
+            , help: ["write it as an attribute: " code("{key = \"…\"}")]
+            , class: User
+        };
         AsmValueNotRegister("E198", what: &str, ty: &str, hint: &str) {
             msg: ["the " val(what) " of this assembly is " code(ty) ", which does not fit a register"]
             , help: ["a register holds an integer, a float, a pointer or a vector" "\n" val(hint)]

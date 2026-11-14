@@ -435,12 +435,14 @@ const NOT_LOWERED: &[(&str, &str)] = &[
     ("gpu.grid_dim", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
     ("gpu.global_id", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
     ("gpu.shared", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.all_reduce", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
+    ("gpu.shuffle", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
     ("gpu.barrier", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
     ("gpu.terminator", "a kernel: the VM runs it on a device or on the CPU (`vm::gpu`); it has no JIT form yet"),
 ];
 
 fn not_lowered_sources() -> Vec<(String, String)> {
-    let kernel = "func.func @f() {\n %one = arith.constant 1 : index\n gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) {\n %t = gpu.thread_id {dim = \"x\"}\n %b = gpu.block_id {dim = \"x\"}\n %d = gpu.block_dim {dim = \"x\"}\n %g = gpu.grid_dim {dim = \"x\"}\n %i = gpu.global_id {dim = \"x\"}\n %s = gpu.shared %one\n gpu.barrier\n }\n func.return\n}";
+    let kernel = "func.func @f() {\n %one = arith.constant 1 : index\n gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) {\n %t = gpu.thread_id {dim = \"x\"}\n %b = gpu.block_id {dim = \"x\"}\n %d = gpu.block_dim {dim = \"x\"}\n %g = gpu.grid_dim {dim = \"x\"}\n %i = gpu.global_id {dim = \"x\"}\n %s = gpu.shared %one\n %rv = arith.index_cast %t : index to i32\n %ra = gpu.all_reduce %rv {op = \"add\"} : i32\n %sh = gpu.shuffle %rv, %one, %one {mode = \"xor\"} : i32\n gpu.barrier\n }\n func.return\n}";
     vec![
         ("gpu.launch".to_owned(), kernel.to_owned()),
         ("gpu.thread_id".to_owned(), kernel.to_owned()),
@@ -449,6 +451,8 @@ fn not_lowered_sources() -> Vec<(String, String)> {
         ("gpu.grid_dim".to_owned(), kernel.to_owned()),
         ("gpu.global_id".to_owned(), kernel.to_owned()),
         ("gpu.shared".to_owned(), kernel.to_owned()),
+        ("gpu.all_reduce".to_owned(), kernel.to_owned()),
+        ("gpu.shuffle".to_owned(), kernel.to_owned()),
         ("gpu.barrier".to_owned(), kernel.to_owned()),
         ("gpu.terminator".to_owned(), kernel.to_owned()),
     ]

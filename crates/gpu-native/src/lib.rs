@@ -58,6 +58,8 @@ pub struct Compiled {
     pub arch: Arch,
     pub name: String,
     pub args: Vec<Arg>,
+    /// For each `buffers` entry of the launch: whether the body may store to it (only those need copying back).
+    pub written: Vec<bool>,
     /// The LLVM IR the backend was given.
     pub llvm: String,
     /// PTX or AMD GCN assembly.
@@ -69,13 +71,13 @@ pub struct Compiled {
 /// Compiles the kernel for `target` (the chip is its cpu name: `sm_90`, `gfx942`).
 pub fn compile(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Compiled, String> {
     let arch = arch_of(kernel, target)?;
-    let (llvm, args) = emit(kernel, target, arch)?;
+    let (llvm, args, written) = emit(kernel, target, arch)?;
     let cpu = {
         let named = target.cpu.as_str();
         if named.is_empty() || named == "generic" { arch.default_cpu().to_owned() } else { named.to_owned() }
     };
     let assembly = backend::assemble(&llvm, arch.triple(), &cpu)?;
-    Ok(Compiled { arch, name: "kernel".into(), args, llvm, assembly, cpu })
+    Ok(Compiled { arch, name: "kernel".into(), args, written, llvm, assembly, cpu })
 }
 
 fn name_of(module: &Module, op: OpId) -> &'static str {
@@ -211,9 +213,13 @@ struct Emitter<'a> {
     labels: HashMap<BlockId, String>,
     /// Declarations of intrinsics used.
     declared: Vec<String>,
+    /// The buffer a pointer value is an address in, when it is known (`ptr.offset` of one); a store through any other pointer may write any buffer.
+    root: HashMap<ValueId, usize>,
+    written: Vec<bool>,
+    writes_any: bool,
 }
 
-fn emit(kernel: &Kernel<'_>, target: &TargetSpec, arch: Arch) -> Result<(String, Vec<Arg>), String> {
+fn emit(kernel: &Kernel<'_>, target: &TargetSpec, arch: Arch) -> Result<(String, Vec<Arg>, Vec<bool>), String> {
     let module = kernel.module;
     let region = *module.op(kernel.op).regions.first().ok_or("a launch with no body")?;
     let blocks: Vec<BlockId> = module.region(region).blocks.to_vec();
@@ -235,6 +241,9 @@ fn emit(kernel: &Kernel<'_>, target: &TargetSpec, arch: Arch) -> Result<(String,
         incoming: HashMap::new(),
         labels: blocks.iter().enumerate().map(|(i, &b)| (b, format!("bb{i}"))).collect(),
         declared: Vec::new(),
+        root: kernel.buffers.iter().enumerate().map(|(i, b)| (b.value, i)).collect(),
+        written: vec![false; kernel.buffers.len()],
+        writes_any: false,
     };
     // buffers first, in the order the launch lists them, then scalars as the body meets them
     for (i, b) in kernel.buffers.iter().enumerate() {
@@ -279,7 +288,8 @@ fn emit(kernel: &Kernel<'_>, target: &TargetSpec, arch: Arch) -> Result<(String,
     if arch == Arch::Nvptx {
         out.push_str("!nvvm.annotations = !{!0}\n!0 = !{ptr @kernel, !\"kernel\", i32 1}\n");
     }
-    Ok((out, e.args))
+    let written = if e.writes_any { vec![true; e.written.len()] } else { e.written.clone() };
+    Ok((out, e.args, written))
 }
 
 impl Emitter<'_> {
@@ -449,6 +459,7 @@ impl Emitter<'_> {
                 let d = self.dim(op)?;
                 self.put(op, format!("add i64 0, {}", self.kernel.grid[d]));
             }
+            "gpu.all_reduce" => self.all_reduce(op)?,
             "gpu.shared" => {
                 let bytes = self.constant_of(self.module.op(op).operands[0].value).ok_or("a gpu.shared whose size is not a constant")?;
                 let n = self.shared;
@@ -596,6 +607,10 @@ impl Emitter<'_> {
                 let elem = self.ty(*elem)?;
                 let (p, _) = self.operand(op, 0)?;
                 let (n, nt) = self.operand(op, 1)?;
+                if let Some(&r) = self.root.get(&self.module.op(op).operands[0].value) {
+                    let result = self.module.op(op).results[0].0;
+                    self.root.insert(result, r);
+                }
                 self.put(op, format!("getelementptr {}, ptr {p}, {} {n}", elem.ll(), nt.ll()));
             }
             "ptr.load" => {
@@ -606,12 +621,98 @@ impl Emitter<'_> {
             "ptr.store" => {
                 let (v, ty) = self.operand(op, 0)?;
                 let (p, _) = self.operand(op, 1)?;
+                match self.root.get(&self.module.op(op).operands[1].value) {
+                    Some(&r) => self.written[r] = true,
+                    // (shared memory is not a buffer; any other pointer might be one)
+                    None if !p.starts_with("%v") || !self.is_shared(op) => self.writes_any = true,
+                    None => {}
+                }
                 let _ = writeln!(self.body, "  store {} {v}, ptr {p}", ty.ll());
             }
             "asm.block" => self.asm(op)?,
             other => return Err(format!("{other} has no form on a GPU kernel")),
         }
         Ok(())
+    }
+
+    /// `gpu.all_reduce`: each thread stores its value in a shared array, all wait, each reads every slot in thread order and combines them, all wait.
+    fn all_reduce(&mut self, op: OpId) -> Result<(), String> {
+        let threads: i64 = self.kernel.block.iter().product();
+        if threads > 64 {
+            return Err("gpu.all_reduce over more than 64 threads".into());
+        }
+        let (v, ty) = self.operand(op, 0)?;
+        let kind = attr_text(self.ctx, self.module, op, "op").ok_or("gpu.all_reduce has no op")?;
+        let id = op.index();
+        let llty = ty.ll();
+        let n = self.shared;
+        self.shared += 1;
+        let _ = writeln!(self.globals, "@shared{n} = internal addrspace(3) global [{threads} x {llty}] undef, align 16");
+        let (tid, barrier) = match self.arch {
+            Arch::Nvptx => (["llvm.nvvm.read.ptx.sreg.tid.x", "llvm.nvvm.read.ptx.sreg.tid.y", "llvm.nvvm.read.ptx.sreg.tid.z"], "llvm.nvvm.barrier0"),
+            Arch::Amdgcn => (["llvm.amdgcn.workitem.id.x", "llvm.amdgcn.workitem.id.y", "llvm.amdgcn.workitem.id.z"], "llvm.amdgcn.s.barrier"),
+        };
+        self.declare(format!("declare void @{barrier}()"));
+        for t in tid {
+            self.declare(format!("declare i32 @{t}()"));
+        }
+        let [bx, by, _] = self.kernel.block;
+        let _ = writeln!(
+            self.body,
+            "  %rt{id}x = call i32 @{}()\n  %rt{id}y = call i32 @{}()\n  %rt{id}z = call i32 @{}()\n  %rt{id}a = mul i32 %rt{id}y, {bx}\n  %rt{id}b = mul i32 %rt{id}z, {}\n  %rt{id}c = add i32 %rt{id}x, %rt{id}a\n  %rt{id}lin = add i32 %rt{id}c, %rt{id}b\n  %rt{id}base = addrspacecast ptr addrspace(3) @shared{n} to ptr\n  %rt{id}mine = getelementptr {llty}, ptr %rt{id}base, i32 %rt{id}lin\n  store {llty} {v}, ptr %rt{id}mine\n  call void @{barrier}()",
+            tid[0], tid[1], tid[2], bx * by
+        );
+        let mut acc = String::new();
+        for i in 0..threads {
+            let _ = writeln!(self.body, "  %rt{id}p{i} = getelementptr {llty}, ptr %rt{id}base, i32 {i}\n  %rt{id}l{i} = load {llty}, ptr %rt{id}p{i}");
+            if i == 0 {
+                acc = format!("%rt{id}l0");
+                continue;
+            }
+            let next = format!("%rt{id}c{i}");
+            let b = format!("%rt{id}l{i}");
+            match (kind.as_str(), ty.is_float()) {
+                ("add", false) | ("mul", false) | ("and", false) | ("or", false) | ("xor", false) => {
+                    let _ = writeln!(self.body, "  {next} = {kind} {llty} {acc}, {b}");
+                }
+                ("add", true) => {
+                    let _ = writeln!(self.body, "  {next} = fadd {llty} {acc}, {b}");
+                }
+                ("mul", true) => {
+                    let _ = writeln!(self.body, "  {next} = fmul {llty} {acc}, {b}");
+                }
+                ("min" | "max", false) => {
+                    let cmp = if kind == "min" { "slt" } else { "sgt" };
+                    let _ = writeln!(self.body, "  {next}c = icmp {cmp} {llty} {acc}, {b}\n  {next} = select i1 {next}c, {llty} {acc}, {llty} {b}");
+                }
+                ("min" | "max", true) => {
+                    let f = if kind == "min" { "minnum" } else { "maxnum" };
+                    let intr = format!("llvm.{f}.{}", ty.suffix());
+                    self.declare(format!("declare {llty} @{intr}({llty}, {llty})"));
+                    let _ = writeln!(self.body, "  {next} = call {llty} @{intr}({llty} {acc}, {llty} {b})");
+                }
+                (other, _) => return Err(format!("gpu.all_reduce `{other}` on this type")),
+            }
+            acc = next;
+        }
+        let _ = writeln!(self.body, "  call void @{barrier}()");
+        self.put(op, format!("add {llty} {acc}, 0").replace("add float", "fadd float").replace("add double", "fadd double").replace("add half", "fadd half").replace(", 0", if ty.is_float() { ", -0.0" } else { ", 0" }));
+        Ok(())
+    }
+
+    /// Whether the pointer a `ptr.store` writes through is shared memory (`gpu.shared`, or an offset of it).
+    fn is_shared(&self, store: OpId) -> bool {
+        let mut v = self.module.op(store).operands[1].value;
+        loop {
+            let ValueDef::OpResult { op } = self.module.value(v).def else {
+                return false;
+            };
+            match name_of(self.module, op) {
+                "gpu.shared" => return true,
+                "ptr.offset" => v = self.module.op(op).operands[0].value,
+                _ => return false,
+            }
+        }
     }
 
     fn constant_of(&self, v: ValueId) -> Option<u64> {

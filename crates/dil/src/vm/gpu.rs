@@ -36,6 +36,35 @@ pub struct ThreadCtx {
 #[derive(Default)]
 struct Shared {
     cells: Mutex<std::collections::HashMap<OpId, Vec<u128>>>,
+    /// What each thread gave to a `gpu.all_reduce` or `gpu.shuffle` op, by the number of the thread.
+    exchange: Mutex<std::collections::HashMap<OpId, Vec<Option<Value>>>>,
+}
+
+/// The number of the thread in its block, and how many there are.
+pub fn lane() -> Result<(usize, usize), String> {
+    let h = current()?;
+    let t = h.thread;
+    let b = h.block_dim;
+    Ok(((t[0] + t[1] * b[0] + t[2] * b[0] * b[1]) as usize, (b[0] * b[1] * b[2]) as usize))
+}
+
+/// Every thread of the block gives `value` at `op` and gets what all of them gave, by thread number (a barrier before and after, so a thread cannot
+/// give twice before the others have read).
+pub fn exchange(op: OpId, value: Value) -> Result<Vec<Value>, String> {
+    let (me, n) = lane()?;
+    let here = current()?;
+    {
+        let mut all = here.shared.exchange.lock().expect("not poisoned");
+        let slots = all.entry(op).or_insert_with(|| vec![None; n]);
+        slots[me] = Some(value);
+    }
+    barrier()?;
+    let all: Vec<Value> = {
+        let all = here.shared.exchange.lock().expect("not poisoned");
+        all[&op].iter().map(|v| v.clone().unwrap_or(Value::Int(0))).collect()
+    };
+    barrier()?;
+    Ok(all)
 }
 
 /// `gpu.shared`: the address of the `bytes` of `op` that this thread's block shares.
@@ -192,7 +221,7 @@ fn wanted(frame: &VmFrame<'_>, op: OpId) -> Result<Option<(String, TargetSpec)>,
 fn has_barrier(module: &Module, region: RegionId) -> bool {
     module.region(region).blocks.iter().any(|&b| {
         module.block_ops(b).any(|op| {
-            module.get_string(module.op(op).name) == "gpu.barrier"
+            matches!(module.get_string(module.op(op).name), "gpu.barrier" | "gpu.all_reduce" | "gpu.shuffle")
                 || module.op(op).regions.iter().any(|&r| has_barrier(module, r))
         })
     })
@@ -486,5 +515,79 @@ func.func @sums() -> i64 {
         for _ in 0..10 {
             assert_eq!(call(source, "sums", &[]), Ok(Value::Int(4 * 36)));
         }
+    }
+}
+
+#[cfg(test)]
+mod reduce_tests {
+    use crate::vm::{Value, Vm};
+
+    fn call(source: &str, name: &str, args: &[Value]) -> Result<Value, String> {
+        let vm = Vm::new();
+        vm.add_source(source)?;
+        vm.call(name, args)
+    }
+
+    /// Thread t gives t+1; every thread gets the sum of all (8·9/2 = 36) and the max, and a xor-shuffle swaps neighbours (thread 0 sees thread 1's 2).
+    #[test]
+    fn a_block_reduces_and_shuffles() {
+        let source = "
+func.func @run() -> i64 {
+  %bytes = arith.constant 192 : index
+  %out = ptr.alloca %bytes
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  %two = arith.constant 2 : index
+  gpu.launch blocks(%one, %one, %one) threads(%eight, %one, %one) {
+    %t = gpu.thread_id {dim = \"x\"}
+    %t1 = arith.addi %t, %one : index
+    %v = arith.index_cast %t1 : index to i64
+    %sum = gpu.all_reduce %v {op = \"add\"} : i64
+    %max = gpu.all_reduce %v {op = \"max\"} : i64
+    %swap = gpu.shuffle %v, %one, %two {mode = \"xor\"} : i64
+    %base = arith.muli %t, %three : index
+    %a = ptr.offset %out, %base : i64
+    ptr.store %sum, %a : i64
+    %b0 = arith.addi %base, %one : index
+    %b = ptr.offset %out, %b0 : i64
+    ptr.store %max, %b : i64
+    %c0 = arith.addi %b0, %one : index
+    %c = ptr.offset %out, %c0 : i64
+    ptr.store %swap, %c : i64
+  }
+  %zero = arith.constant 0 : index
+  %p = ptr.offset %out, %zero : i64
+  %x = ptr.load %p : i64
+  %q0 = arith.constant 1 : index
+  %q = ptr.offset %out, %q0 : i64
+  %y = ptr.load %q : i64
+  %r0 = arith.constant 2 : index
+  %r = ptr.offset %out, %r0 : i64
+  %z = ptr.load %r : i64
+  %hundred = arith.constant 100 : i64
+  %xs = arith.muli %x, %hundred : i64
+  %s1 = arith.addi %xs, %y : i64
+  %k = arith.muli %s1, %hundred : i64
+  %res = arith.addi %k, %z : i64
+  func.return %res : i64
+}".replace("%one = arith.constant 1 : index\n  %eight","%one = arith.constant 1 : index\n  %three = arith.constant 3 : index\n  %eight");
+        // sum 36, max 8, thread 0's swap is thread 1's value 2
+        assert_eq!(call(&source, "run", &[]), Ok(Value::Int(36_08_02)));
+    }
+}
+
+#[cfg(test)]
+mod verify_tests {
+    use crate::vm::Vm;
+
+    #[test]
+    fn a_bad_dim_is_reported() {
+        for dim in ["\"w\"", "7"] {
+            let source = format!("func.func @f() -> index {{\n %t = gpu.thread_id {{dim = {dim}}}\n func.return %t : index\n}}");
+            let error = Vm::new().add_source(&source).unwrap_err();
+            assert!(error.contains("E199"), "{error}");
+        }
+        let error = Vm::new().add_source("func.func @f() -> index {\n %t = gpu.thread_id\n func.return %t : index\n}").unwrap_err();
+        assert!(error.contains("E199") && error.contains("nothing"), "{error}");
     }
 }
