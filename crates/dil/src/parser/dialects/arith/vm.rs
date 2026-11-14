@@ -588,6 +588,11 @@ fn dense_constant(
             vec![v; n]
         }
         DenseData::Strings(_) => return Err("a vector constant of strings".into()),
+        DenseData::Floats(bits) => bits.iter().map(|b| Value::Float(f64::from_bits(*b))).collect(),
+        DenseData::Ints(values) => {
+            let bits = frame.int_bits(element)?;
+            values.iter().map(|v| from_integer(Integer::from(*v), bits)).collect()
+        }
         DenseData::Packed { .. } => (0..n as u64)
             .map(|i| {
                 if let Some(kind) = float_kind(frame.ctx, element) {

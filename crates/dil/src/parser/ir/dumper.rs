@@ -1174,7 +1174,7 @@ impl<'a> Writer<'a> {
                         }
                         self.output.write_char(']')?;
                     }
-                    DenseData::Packed { .. } => {
+                    DenseData::Packed { .. } | DenseData::Floats(_) | DenseData::Ints(_) => {
                         let dims: Vec<u64> = match ctx.get_type(ty.base()) {
                             Some(Type::Tensor { dims, .. }) | Some(Type::Memref { dims, .. }) => {
                                 dims.iter().map(|d| d.value().unwrap_or(0)).collect()
@@ -1295,6 +1295,21 @@ impl<'a> Writer<'a> {
 
     fn write_dense_scalar(&mut self, ctx: &Context, data: &DenseData, i: u64) -> fmt::Result {
         use super::dense::{unpack_float, unpack_int};
+        match data {
+            DenseData::Floats(v) => {
+                return match v.get(i as usize) {
+                    Some(b) => write!(self.output, "{:?}", f64::from_bits(*b)),
+                    None => Err(fmt::Error),
+                };
+            }
+            DenseData::Ints(v) => {
+                return match v.get(i as usize) {
+                    Some(n) => write!(self.output, "{n}"),
+                    None => Err(fmt::Error),
+                };
+            }
+            _ => {}
+        }
         let DenseData::Packed { kind, bits, .. } = data else {
             return Ok(());
         };

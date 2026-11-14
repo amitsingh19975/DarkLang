@@ -234,6 +234,8 @@ pub fn constant_lanes(ctx: &Context, module: &Module, op: OpId) -> Option<Vec<La
     match data {
         DenseData::Splat(inner) => Some(vec![scalar(inner)?; n as usize]),
         DenseData::Strings(_) => None,
+        DenseData::Floats(bits) => Some(bits.iter().map(|b| Lane::Float(f64::from_bits(*b))).collect()),
+        DenseData::Ints(values) => Some(values.iter().map(|v| Lane::Int(*v)).collect()),
         DenseData::Packed { kind, bits, count, blob } => {
             let bytes = ctx.get_blob(*blob)?;
             let width = (*bits as usize).div_ceil(8);

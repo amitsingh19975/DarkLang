@@ -586,6 +586,61 @@ impl Converter<'_> {
                 let bits = if kind == FloatKind::F32 { 32 } else { 64 };
                 self.dense_floats(&scalars, bits, count, was_list, at)
             }
+            // the floats the packed form has no width for: rounded to the type
+            Some(Type::Float(kind)) if !matches!(kind, FloatKind::F32 | FloatKind::F64) => {
+                if !self.element_count_ok(scalars.len(), count, was_list, at) {
+                    return self.poison_attr();
+                }
+                let mut bits = Vec::with_capacity(count);
+                for s in &scalars {
+                    bits.push(match s {
+                        Scalar::Real(r) => crate::vm::num::round(kind, real_to_f64(r)).to_bits(),
+                        Scalar::Int(i) => crate::vm::num::round(kind, i.to_f64()).to_bits(),
+                        _ => {
+                            self.error(at, InvalidConstantLiteral::diag("a non-number", kind.name()));
+                            return self.poison_attr();
+                        }
+                    });
+                }
+                if bits.len() == 1 && count > 1 {
+                    bits = vec![bits[0]; count];
+                }
+                Some(DenseData::Floats(bits))
+            }
+            // integers wider than 64 bits and the signed and unsigned ones
+            Some(Type::Integer(bits) | Type::Signed(bits) | Type::Unsigned(bits)) if (1..=128).contains(&bits) => {
+                if !self.element_count_ok(scalars.len(), count, was_list, at) {
+                    return self.poison_attr();
+                }
+                let unsigned = matches!(elem_ty, Some(Type::Unsigned(_)));
+                let mut values = Vec::with_capacity(count);
+                for s in &scalars {
+                    let v = match s {
+                        Scalar::Int(i) => i.clone(),
+                        Scalar::Bool(b) => Integer::from(*b as i32),
+                        _ => {
+                            self.error(at, InvalidConstantLiteral::diag("a non-integer", &format!("i{bits}")));
+                            return self.poison_attr();
+                        }
+                    };
+                    if !int_fits(&v, bits) {
+                        self.error(at, IntegerLiteralOutOfRange::diag(&v.to_string(), &format!("i{bits}")));
+                        return self.poison_attr();
+                    }
+                    let raw = v.to_i128().unwrap_or(0);
+                    values.push(if bits >= 128 {
+                        raw
+                    } else if unsigned {
+                        raw & ((1i128 << bits) - 1)
+                    } else {
+                        (raw << (128 - bits)) >> (128 - bits)
+                    });
+                }
+                if values.len() == 1 && count > 1 {
+                    values = vec![values[0]; count];
+                }
+                Some(DenseData::Ints(values))
+            }
             _ if !scalars.is_empty() && scalars.iter().all(|s| matches!(s, Scalar::Str(_))) => {
                 if !self.element_count_ok(scalars.len(), count, was_list, at) {
                     return self.poison_attr();

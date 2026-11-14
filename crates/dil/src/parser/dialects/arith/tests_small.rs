@@ -91,3 +91,19 @@ fn builtin_attributes_round_trip() {
         assert!(text.contains(attr), "{attr} came back as {text}");
     }
 }
+
+#[test]
+fn dense_of_other_floats_and_integers() {
+    use crate::testing::convert::round_trip;
+    for (src, want) in [
+        ("dense<[1.0, 2.5]> : tensor<2xf16>", "dense<[1.0, 2.5]> : tensor<2xf16>"),
+        ("dense<[1.0, 2.0]> : tensor<2xbf16>", "dense<[1.0, 2.0]> : tensor<2xbf16>"),
+        ("dense<[1.0, 0.5]> : tensor<2xf8E4M3FN>", "dense<[1.0, 0.5]> : tensor<2xf8E4M3FN>"),
+        ("dense<[1, -2]> : tensor<2xsi8>", "dense<[1, -2]> : tensor<2xsi8>"),
+        ("dense<[1, 300]> : tensor<2xui16>", "dense<[1, 300]> : tensor<2xui16>"),
+        ("dense<[1, 2]> : tensor<2xi128>", "dense<[1, 2]> : tensor<2xi128>"),
+    ] {
+        let text = round_trip(&format!("\"d.op\"() {{k = {src}}} : () -> ()"));
+        assert!(text.contains(want), "{src} came back as {text}");
+    }
+}

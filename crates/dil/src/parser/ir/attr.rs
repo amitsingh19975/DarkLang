@@ -93,6 +93,10 @@ pub type AttrKey = StringLiteralId;
 pub enum DenseData {
     /// One element repeated for the whole shape: `dense<0> : tensor<1000000xi32>`.
     Splat(Box<AttrValue>),
+    /// Floats the packed form has no width for (`f16`, `bf16`, the small floats), already rounded to the element type: the bits of each as an `f64`.
+    Floats(Vec<u64>),
+    /// Integers the packed form has no case for (wider than 64 bits, `siN`, `uiN`).
+    Ints(Vec<i128>),
     /// String elements, which have no fixed size: `dense<["a", "b"]> : tensor<2x!x.y>`.
     Strings(Vec<StringLiteralId>),
     /// `count` elements of `bits` bits each, little endian, back to back in `blob`.

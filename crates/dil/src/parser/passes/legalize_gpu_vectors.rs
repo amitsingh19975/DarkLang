@@ -357,6 +357,8 @@ impl Split<'_> {
                     let data = match &data {
                         DenseData::Splat(inner) => DenseData::Splat(inner.clone()),
                         DenseData::Strings(_) => return Err("a vector constant of strings".into()),
+                        DenseData::Floats(v) => DenseData::Floats(v.get(first as usize..(first + lanes) as usize).ok_or("a constant with too little data")?.to_vec()),
+                        DenseData::Ints(v) => DenseData::Ints(v.get(first as usize..(first + lanes) as usize).ok_or("a constant with too little data")?.to_vec()),
                         DenseData::Packed { kind, bits, blob, .. } => {
                             let width = (*bits as usize).div_ceil(8);
                             let bytes = self.ctx.get_blob(*blob).ok_or("a constant whose data is missing")?;

@@ -920,12 +920,19 @@ impl<'c, 'm> Builder<'c, 'm> {
             DilType::Float(FloatKind::F64) => Type::float64(self.ctx),
             DilType::Float(FloatKind::F80) => float80(self.ctx),
             DilType::Float(FloatKind::F128) => float128(self.ctx),
+            // the VM keeps the rounding of these exact; the CPU has no registers for them
             DilType::Float(other) => {
-                return Err(format!(
-                    "the type {} (MLIR's C API has no constructor for it)",
-                    other.name()
-                ));
+                return Err(format!("the type {} (the VM runs it)", other.name()));
             }
+            DilType::Signed(n) => IntegerType::signed(self.ctx, n).into(),
+            DilType::Unsigned(n) => IntegerType::unsigned(self.ctx, n).into(),
+            DilType::Mxi8 => Type::parse(self.ctx, "mxi8").ok_or("this MLIR has no mxi8")?,
+            DilType::Token => Type::parse(self.ctx, "token").ok_or("this MLIR has no token type")?,
+            DilType::Opaque { dialect, text } => Type::parse(
+                self.ctx,
+                &format!("!{}<{:?}>", self.ours.get_string(dialect), self.ours.get_string(text)),
+            )
+            .ok_or("MLIR does not take this opaque type")?,
             DilType::Index => Type::index(self.ctx),
             DilType::Func(sig) => {
                 let inputs = sig
@@ -1140,6 +1147,16 @@ impl<'c, 'm> Builder<'c, 'm> {
         Ok(value)
     }
 
+    /// An attribute that has no constructor here, written in MLIR's syntax by the IR's own writer and parsed by MLIR.
+    fn attr_from_text(&self, value: &AttrValue) -> Result<Attribute<'c>, String> {
+        use dark_lang_dil::parser::ir::dumper::{DumpOptions, Writer};
+        let mut text = String::new();
+        Writer::with_options(&mut text, DumpOptions { show_result_types: false, mlir: true })
+            .write_attr_value(self.dil, self.ours, value, true)
+            .map_err(|e| e.to_string())?;
+        Attribute::parse(self.ctx, &text).ok_or_else(|| format!("MLIR does not take the attribute `{text}`"))
+    }
+
     /// `want`: the type an untyped literal is written in.
     fn attr(&self, value: &AttrValue, want: Option<Type<'c>>) -> Result<Attribute<'c>, String> {
         Ok(match value {
@@ -1250,8 +1267,8 @@ impl<'c, 'm> Builder<'c, 'm> {
                             .map_err(|e| e.to_string())?
                             .into()
                     }
-                    DenseData::Strings(_) => {
-                        return Err("dense string elements have no MLIR form here yet".into());
+                    DenseData::Strings(_) | DenseData::Floats(_) | DenseData::Ints(_) => {
+                        self.attr_from_text(value)?
                     }
                     DenseData::Packed { .. } => {
                         return Err(
@@ -1261,7 +1278,7 @@ impl<'c, 'm> Builder<'c, 'm> {
                 }
             }
             AttrValue::DenseArray { .. } | AttrValue::Distinct { .. } | AttrValue::Opaque { .. } => {
-                return Err("this attribute has no MLIR form here yet".into());
+                self.attr_from_text(value)?
             }
             AttrValue::Dialect { payload, .. } => self.dialect_attr(*payload)?,
             AttrValue::Sparse { .. } | AttrValue::DenseResource { .. } => {
