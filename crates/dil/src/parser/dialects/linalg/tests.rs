@@ -75,3 +75,43 @@ fn dot_reduces_to_a_scalar_buffer() {
 }}"));
     assert_eq!(r, Ok(Value::Float(25.0)));
 }
+
+#[test]
+fn generic_elementwise_and_reduction() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %a = memref.alloca() : memref<4xf32>
+  %b = memref.alloca() : memref<4xf32>
+  %s = memref.alloca() : memref<f32>
+  linalg.fill ins(%f2 : f32) outs(%a : memref<4xf32>)
+  memref.store %f1, %a[%c1] : memref<4xf32>
+  linalg.generic {{indexing_maps = [#affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>], iterator_types = [\"parallel\"]}} ins(%a : memref<4xf32>) outs(%b : memref<4xf32>) {{
+  ^bb0(%x: f32, %y: f32):
+    %r = arith.addf %x, %x : f32
+    linalg.yield %r : f32
+  }}
+  memref.store %f1, %s[] : memref<f32>
+  linalg.generic {{indexing_maps = [#affine.map<(d0) -> (d0)>, #affine.map<(d0) -> ()>], iterator_types = [\"reduction\"]}} ins(%b : memref<4xf32>) outs(%s : memref<f32>) {{
+  ^bb0(%x: f32, %acc: f32):
+    %r = arith.addf %x, %acc : f32
+    linalg.yield %r : f32
+  }}
+  %v = memref.load %s[] : memref<f32>
+  func.return %v : f32
+}}"));
+    // b = [4, 2, 4, 4], 1 + 14
+    assert_eq!(r, Ok(Value::Float(15.0)));
+}
+
+#[test]
+fn broadcast_repeats_along_the_added_dimension() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %a = memref.alloca() : memref<3xf32>
+  %b = memref.alloca() : memref<2x3xf32>
+  linalg.fill ins(%f2 : f32) outs(%a : memref<3xf32>)
+  memref.store %f3, %a[%c1] : memref<3xf32>
+  linalg.broadcast ins(%a : memref<3xf32>) outs(%b : memref<2x3xf32>) dimensions = [0]
+  %x = memref.load %b[%c1, %c1] : memref<2x3xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(3.0)));
+}

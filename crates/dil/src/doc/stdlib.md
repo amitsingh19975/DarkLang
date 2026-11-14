@@ -270,3 +270,7 @@ mlir.llvm.org; run it again to follow MLIR). They are written in the generic for
 op has no more operands or results than its definition names, and which ops are pure or end a block; the ops cross to MLIR unchanged. Their meaning is not
 here: the VM does not run them, and the passes that lower `linalg`, `tosa`, `async`, `shape` and the others are separate work. `ml_program` is not included
 (it is in active development).
+
+What runs of them: `linalg` on memrefs (`fill copy elementwise matmul matvec vecmat dot batch_matmul transpose broadcast`, and `generic` with indexing maps that are
+dimensions or 0), `async` in sequence (`execute yield await`: a token is `i1`, `!async.value<T>` is `T`), `bufferization` (`alloc_tensor clone dealloc_tensor
+materialize_in_destination`). Every other op of these dialects is known and checked but has no meaning here yet.

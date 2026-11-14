@@ -2,6 +2,7 @@
 //! `scf.for`, so a reduction is right), loading what it reads, computing, and storing what it writes.
 
 use crate::parser::{
+    dialects::affine::{AffineExpr, AffineMapId, AffineStore, MAP_KIND},
     ir::{
         attr::AttrValue,
         ids::{BlockId, OpId, TypeId, ValueId},
@@ -50,6 +51,8 @@ pub(super) fn patterns(set: &mut PatternSet) {
     ] {
         set.on(name).named("linalg-to-loops").run(move |rw, op| lower(rw, op, name));
     }
+    set.on("linalg.broadcast").named("linalg-to-loops").run(|rw, op| lower(rw, op, "linalg.broadcast"));
+    set.on("linalg.generic").named("linalg-generic-to-loops").run(lower_generic);
 }
 
 fn operands_of(rw: &Rw, op: OpId) -> Vec<ValueId> {
@@ -177,6 +180,13 @@ fn lower(rw: &mut Rw, op: OpId, name: &str) -> Option<()> {
             }
             Plan { dims: r, access: vec![input, identity(r)], body: Body::Copy, reads_out: false }
         }
+        // out[…] = in[the output's dimensions that are not in `dimensions`]
+        "linalg.broadcast" => {
+            let added = ints(rw, op, "dimensions")?;
+            let r = rank_of(1)?;
+            let kept: Vec<usize> = (0..r).filter(|d| !added.contains(d)).collect();
+            Plan { dims: r, access: vec![kept, identity(r)], body: Body::Copy, reads_out: false }
+        }
         _ => return None,
     };
     if plan.access.len() != operands.len() || plan.dims == 0 {
@@ -222,13 +232,25 @@ enum Place {
     End(BlockId),
 }
 
-fn emit(rw: &mut Rw, op: OpId, operands: &[ValueId], plan: &Plan) -> Option<()> {
+/// A subscript that is the constant 0 (a broadcast dimension, `affine_map<(d0) -> (0)>`).
+const ZERO: usize = usize::MAX;
+
+/// The loop nest over `dims` iteration dimensions, before `op`: every `scf.for` is made with its body empty but for the next loop; `blocks` are the bodies,
+/// outermost first, `ivs` the induction variables, `zero` the constant 0.
+struct Nest {
+    blocks: Vec<BlockId>,
+    ivs: Vec<ValueId>,
+    zero: ValueId,
+    index: TypeId,
+}
+
+fn nest(rw: &mut Rw, op: OpId, operands: &[ValueId], access: &[Access], dims: usize) -> Option<Nest> {
     let index = rw.ctx().intern_type(Type::Index);
     // the number of iterations of each dimension: the size of the first buffer dimension that is subscripted by it
-    let mut source: Vec<Option<(usize, usize)>> = vec![None; plan.dims];
-    for (o, a) in plan.access.iter().enumerate() {
+    let mut source: Vec<Option<(usize, usize)>> = vec![None; dims];
+    for (o, a) in access.iter().enumerate() {
         for (pos, &d) in a.iter().enumerate() {
-            if source[d].is_none() {
+            if d != ZERO && source.get(d)?.is_none() {
                 source[d] = Some((o, pos));
             }
         }
@@ -239,8 +261,8 @@ fn emit(rw: &mut Rw, op: OpId, operands: &[ValueId], plan: &Plan) -> Option<()> 
     let mut bounds = Vec::new();
     for s in &source {
         let (o, pos) = (*s)?;
-        let (dims, _) = memref(m.rw, operands[o])?;
-        bounds.push(match dims.get(pos)? {
+        let (sizes, _) = memref(m.rw, operands[o])?;
+        bounds.push(match sizes.get(pos)? {
             Dim::Fixed(n) => m.constant(Place::Before(op), *n as i64),
             _ => {
                 let at = m.constant(Place::Before(op), pos as i64);
@@ -248,7 +270,6 @@ fn emit(rw: &mut Rw, op: OpId, operands: &[ValueId], plan: &Plan) -> Option<()> 
             }
         });
     }
-    // the loop nest, outermost first
     let mut place = Place::Before(op);
     let mut ivs = Vec::new();
     let mut blocks = Vec::new();
@@ -262,37 +283,127 @@ fn emit(rw: &mut Rw, op: OpId, operands: &[ValueId], plan: &Plan) -> Option<()> 
         place = Place::End(block);
         blocks.push(block);
     }
-    let body = *blocks.last()?;
-    // the subscripts of operand `o`
-    let subscripts = |o: usize| -> Vec<ValueId> { plan.access[o].iter().map(|&d| ivs[d]).collect() };
-    let n = operands.len();
+    Some(Nest { blocks, ivs, zero, index })
+}
+
+fn subscripts(n: &Nest, a: &Access) -> Vec<ValueId> {
+    a.iter().map(|&d| if d == ZERO { n.zero } else { n.ivs[d] }).collect()
+}
+
+fn emit(rw: &mut Rw, op: OpId, operands: &[ValueId], plan: &Plan) -> Option<()> {
+    let n = nest(rw, op, operands, &plan.access, plan.dims)?;
+    let body = *n.blocks.last()?;
+    let mut m = Maker { rw, index: n.index };
+    let count = operands.len();
     // every op writes one buffer, the last operand
-    let n_in = n - 1;
+    let n_in = count - 1;
     let mut loaded = Vec::new();
-    for o in 0..n {
-        let is_buffer = memref(m.rw, operands[o]).is_some();
+    for o in 0..count {
         if o < n_in || plan.reads_out {
-            if is_buffer {
-                let (_, elem) = memref(m.rw, operands[o])?;
+            if let Some((_, elem)) = memref(m.rw, operands[o]) {
                 let mut args = vec![operands[o]];
-                args.extend(subscripts(o));
+                args.extend(subscripts(&n, &plan.access[o]));
                 loaded.push(m.make(Place::End(body), OpSpec::new("memref.load").operands(&args).result(elem)));
             } else {
                 loaded.push(operands[o]);
             }
         }
     }
-    let (_, elem) = memref(m.rw, operands[n - 1])?;
+    let (_, elem) = memref(m.rw, operands[count - 1])?;
     let float = matches!(m.rw.ctx().get_type(elem.base()), Some(Type::Float(_)));
     let value = compute(&mut m, body, plan.body, &loaded, elem, float, n_in)?;
-    let mut args = vec![value, operands[n - 1]];
-    args.extend(subscripts(n - 1));
+    let mut args = vec![value, operands[count - 1]];
+    args.extend(subscripts(&n, &plan.access[count - 1]));
     m.rw.create_at_end(body, OpSpec::new("memref.store").operands(&args));
     // every loop ends in its yield, the innermost first
-    for &block in blocks.iter().rev() {
+    for &block in n.blocks.iter().rev() {
         m.rw.create_at_end(block, OpSpec::new("scf.yield"));
     }
     m.rw.erase(op)
+}
+
+/// `linalg.generic`: the loop nest of its maps, with its body moved into the innermost loop.
+fn lower_generic(rw: &mut Rw, op: OpId) -> Option<()> {
+    if !rw.module().op(op).results.is_empty() || rw.module().op(op).regions.len() != 1 {
+        return None;
+    }
+    let operands = operands_of(rw, op);
+    let AttrValue::List(maps, _) = rw.m().attr(op, "indexing_maps")?.clone() else { return None };
+    let store = rw.ctx().extension::<AffineStore>();
+    let mut access: Vec<Access> = Vec::new();
+    let mut dims = 0usize;
+    for m in &maps {
+        let AttrValue::Dialect { payload, .. } = m else { return None };
+        let (kind, id) = payload.to_u32s();
+        if kind != MAP_KIND {
+            return None;
+        }
+        let map = store.map(AffineMapId::new(id as i32)).clone();
+        if map.symbols != 0 {
+            return None;
+        }
+        dims = map.dims as usize;
+        access.push(
+            map.results
+                .iter()
+                .map(|&e| match store.expr(e) {
+                    AffineExpr::Dim(d) => Some(*d as usize),
+                    AffineExpr::Const(0) => Some(ZERO),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?,
+        );
+    }
+    if access.len() != operands.len() || dims == 0 {
+        return None;
+    }
+    for (i, a) in access.iter().enumerate() {
+        if memref(rw, operands[i]).map(|(d, _)| d.len()) != Some(a.len()) {
+            return None;
+        }
+    }
+    let n = nest(rw, op, &operands, &access, dims)?;
+    let body = *n.blocks.last()?;
+    let anchor = rw.create_at_end(body, OpSpec::new("scf.yield"));
+    let mut loaded = Vec::new();
+    for (o, &buffer) in operands.iter().enumerate() {
+        let (_, elem) = memref(rw, buffer)?;
+        let mut args = vec![buffer];
+        args.extend(subscripts(&n, &access[o]));
+        let made = rw.create_before(anchor, OpSpec::new("memref.load").operands(&args).result(elem));
+        loaded.push(rw.results(made)[0]);
+    }
+    let region = rw.module().op(op).regions[0];
+    let block = *rw.blocks_of(region).first()?;
+    let params = rw.block_args(block);
+    if params.len() != loaded.len() {
+        return None;
+    }
+    for (p, l) in params.iter().zip(&loaded) {
+        rw.replace_all_uses(*p, *l);
+    }
+    let ops: Vec<OpId> = rw.module().block_ops(block).collect();
+    let (&yield_op, inner) = ops.split_last()?;
+    if rw.module().get_string(rw.module().op(yield_op).name) != "linalg.yield" {
+        return None;
+    }
+    let results = operands_of(rw, yield_op);
+    for &o in inner {
+        rw.move_before(o, anchor)?;
+    }
+    // the values yielded are written to the outputs: the last operands, as many as are yielded
+    let first_out = operands.len().checked_sub(results.len())?;
+    for (j, &value) in results.iter().enumerate() {
+        let o = first_out + j;
+        let mut args = vec![value, operands[o]];
+        args.extend(subscripts(&n, &access[o]));
+        rw.create_before(anchor, OpSpec::new("memref.store").operands(&args));
+    }
+    for &block in n.blocks.iter().rev().skip(1) {
+        rw.create_at_end(block, OpSpec::new("scf.yield"));
+    }
+    rw.erase(yield_op)?;
+    rw.erase(op)
 }
 
 fn compute(m: &mut Maker, body: BlockId, how: Body, loaded: &[ValueId], elem: TypeId, float: bool, n_in: usize) -> Option<ValueId> {
