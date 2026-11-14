@@ -92,6 +92,18 @@ is the same switch machine as WGSL. Pointers are `device` or `threadgroup` byte 
 block argument); buffers are `device uchar*` arguments copied in and (only the written ones) out; scalars come in one `constant` buffer. No `f64` (Metal has
 none), no inline assembly, 32-bit atomics only (no float atomics).
 
+### Built: `legalize-gpu-vectors`
+
+Vectors in a kernel are cut to the width a device has by a pass (`passes/legalize_gpu_vectors.rs`, registered by name; `LegalizeGpuVectorsPass { max_lanes }`,
+4 by default: WGSL's `vec4`). Inside each `gpu.launch` a vector of more lanes than that stands for a list of pieces (`max_lanes` lanes each, the last with
+what is left), and what reads or makes it is rewritten piece by piece: lane-wise `arith.*` / `math.*` / `vector.fma` / `vector.splat`, `vector.extractelement`
+and `insertelement` at a constant position, `vector.reduction` (the pieces' reductions combined in order with the `arith` op of the kind: a float sum is summed
+piece by piece, not lane by lane), `ptr.load` and `ptr.store` (a load or store of each piece, the address moved on by the lanes before it), and block
+arguments (a vector carried around a loop is carried in pieces). Anything else on a wide vector, or a wide vector made outside the kernel, is `E201`, found
+before anything is changed. Vectors of no more than `max_lanes`, and everything outside a launch, are left alone. The pass is not in a default pipeline: the
+device emitters do not take vector types yet (it is the first half of vector support: they will take what is left, at most `max_lanes` wide, as `vec4`,
+`float4` and `<4 x float>`).
+
 ## Devices
 
 Three ways to run a launch, tried in this order:

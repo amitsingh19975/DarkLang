@@ -747,6 +747,12 @@ pub mod diganostic_error {
             , help: ["the dialect of the op converts it (" code("mlir_convert") ") into ops MLIR has, and could not for this one"]
             , class: User
         };
+        NoVectorSplit("E201", op: &str, lanes: u64, why: &str) {
+            msg: ["a vector of " val(lanes) " lanes at " code(op) " cannot be split for the device: " val(why)]
+            , help: ["a kernel's vectors are cut into pieces the device has, and only lane-wise ops, " code("vector.splat") ", " code("vector.reduction") ", constant-position element ops and " code("ptr.load") " and " code("ptr.store") " can be"
+                     "\nwrite the op on pieces of the width the device has, or keep the vector out of the kernel"]
+            , class: User
+        };
         BadGpuDim("E199", op: &str, found: &str) {
             msg: [code(op) " needs " code("{dim = \"x\"}") ", " code("\"y\"") " or " code("\"z\"") ", found " val(found)]
             , help: ["the dimension of the grid or the block the op asks about: " code("x") ", " code("y") " or " code("z")]

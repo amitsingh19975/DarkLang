@@ -46,6 +46,7 @@ mod inline;
 mod licm;
 mod lower;
 pub mod lower_asserts;
+mod legalize_gpu_vectors;
 mod lower_math;
 mod mem2reg;
 mod mem_opt;
@@ -78,6 +79,7 @@ pub use gvn::GvnPass;
 pub use inline::InlinePass;
 pub use licm::LicmPass;
 pub use lower::{LowerPass, VerifyLoweredPass};
+pub use legalize_gpu_vectors::LegalizeGpuVectorsPass;
 pub use lower_math::lower_math;
 pub use mem2reg::Mem2RegPass;
 pub use memref_types::ConvertMemrefTypesPass;
@@ -212,6 +214,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("licm", LicmPass::default)
         .register("inline", InlinePass::default)
         .register("sroa", SroaPass::default)
+        .register("legalize-gpu-vectors", LegalizeGpuVectorsPass::default)
         .register("gvn", GvnPass::default)
         .register("export-facts", ExportFactsPass::default)
         .register("affine-loop-fusion", fusion)
