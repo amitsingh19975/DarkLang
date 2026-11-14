@@ -28,6 +28,7 @@ use crate::parser::{
 
 pub mod data;
 mod async_dialect;
+mod spirv;
 mod quant;
 mod emitc;
 mod sequential;
@@ -247,6 +248,12 @@ impl DialectVerify for TableDialect {
     }
 }
 
+fn spirv_hooks() -> Hooks {
+    let mut hooks = spirv::hooks();
+    hooks.lowered = spirv::lowered();
+    hooks
+}
+
 fn tosa_hooks() -> Hooks {
     let (parse, convert) = tosa::syntax();
     Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("tensor", tosa::patterns)), exec: None, lowered: tosa::LOWERED, types: None }
@@ -273,7 +280,7 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("quant", data::QUANT).with(quant::hooks()),
         TableDialect::new("rocdl", data::ROCDL),
         TableDialect::new("smt", data::SMT),
-        TableDialect::new("spirv", data::SPIRV),
+        TableDialect::new("spirv", data::SPIRV).with(spirv_hooks()),
         TableDialect::new("shape", data::SHAPE).with(shape::hooks()),
         TableDialect::new("shard", data::SHARD),
         TableDialect::new("sparse_tensor", data::SPARSE_TENSOR),
@@ -313,3 +320,6 @@ mod emitc_tests;
 
 #[cfg(test)]
 mod quant_tests;
+
+#[cfg(test)]
+mod spirv_tests;
