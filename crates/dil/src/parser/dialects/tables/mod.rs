@@ -34,6 +34,7 @@ mod async_dialect;
 pub mod shard;
 mod wasm;
 mod spirv;
+mod spirv_composite;
 mod quant;
 mod emitc;
 mod sequential;
@@ -215,6 +216,14 @@ impl IrDialect for TableDialect {
 }
 
 impl IrCstParser for TableDialect {
+    /// The dialects that have types written in their own way (`!spirv.array<4 x i32>`).
+    fn parse(&self, p: &mut Parser, name: &str, ctx: crate::parser::ir::dialect::dialect::ParseContext) -> CstParserResult {
+        match self.name {
+            "spirv" => spirv::parse_type(p, name, ctx),
+            _ => CstParserResult::Skip,
+        }
+    }
+
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
         match self.hooks.parse {
             Some(parse) if self.parsed().info.contains_key(name) => parse(p, name),
