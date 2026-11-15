@@ -41,6 +41,11 @@ mod mpi;
 pub mod shape;
 pub mod tosa;
 pub mod bufferization;
+mod smt;
+pub mod sparse;
+pub mod sparse_storage;
+mod smt_sat;
+pub mod smt_solver;
 
 /// What a dialect of a table does beyond knowing its ops: custom syntax, a converter, a lowering into other dialects, an interpretation in the VM.
 #[derive(Clone, Copy, Default)]
@@ -215,6 +220,15 @@ impl IrDialect for TableDialect {
 }
 
 impl IrCstParser for TableDialect {
+    /// The bodies of the dialect types that are not a plain `<…>` list (`!smt.array<[K -> V]>`).
+    fn parse(&self, p: &mut Parser, name: &str, ctx: crate::parser::ir::dialect::dialect::ParseContext) -> CstParserResult {
+        match ctx {
+            crate::parser::ir::dialect::dialect::ParseContext::TypeInner if self.name == "smt" => smt::parse_type(p, name),
+            _ if self.name == "sparse_tensor" => sparse::parse_attr(p, name),
+            _ => CstParserResult::Skip,
+        }
+    }
+
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
         match self.hooks.parse {
             Some(parse) if self.parsed().info.contains_key(name) => parse(p, name),
@@ -284,11 +298,11 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("pdl", data::PDL),
         TableDialect::new("quant", data::QUANT).with(quant::hooks()),
         TableDialect::new("rocdl", data::ROCDL),
-        TableDialect::new("smt", data::SMT),
+        TableDialect::new("smt", data::SMT).with(smt::hooks()),
         TableDialect::new("spirv", data::SPIRV).with(spirv_hooks()),
         TableDialect::new("shape", data::SHAPE).with(shape::hooks()),
         TableDialect::new("shard", data::SHARD).with(shard::hooks()),
-        TableDialect::new("sparse_tensor", data::SPARSE_TENSOR),
+        TableDialect::new("sparse_tensor", data::SPARSE_TENSOR).with(sparse::hooks()),
         TableDialect::new("tosa", data::TOSA).with(tosa_hooks()),
         TableDialect::new("transform", data::TRANSFORM),
         TableDialect::new("vcix", data::VCIX),
@@ -337,3 +351,9 @@ mod target_tests;
 
 #[cfg(test)]
 mod shard_tests;
+
+#[cfg(test)]
+mod smt_tests;
+
+#[cfg(test)]
+mod sparse_tests;
