@@ -166,7 +166,7 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     }
 
     /// Called for each top-level op of a source added to the VM, after lowering: a dialect that defines things the VM must hold (the data of a
-    /// `ptr.global`) puts them in the runtime.
+    /// `llvm.mlir.global`) puts them in the runtime.
     fn vm_define(
         &self,
         _ctx: &crate::parser::ir::context::Context,

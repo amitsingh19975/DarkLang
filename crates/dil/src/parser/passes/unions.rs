@@ -3,7 +3,7 @@
 //! The fields of a union share storage, so it has no fields to pass one by one (as a struct has). When every field is a
 //! scalar (an integer, a float, `index` or a pointer) and the union is 1, 2, 4, 8 or 16 bytes, the union is the integer
 //! of that many bits: it lives in a register, costs no memory, and passes through calls, returns and blocks as any
-//! integer does. `union.make` widens the field's bits into it (a float is `arith.bitcast`, a pointer `ptr.to_int`), and
+//! integer does. `union.make` widens the field's bits into it (a float is `arith.bitcast`, a pointer `llvm.ptrtoint`), and
 //! `union.extract` narrows them out again (`arith.trunci` and the cast back). The fields are the low bits, as they are in
 //! memory on a little endian target; on a big endian one a narrower field is the high bits (a shift away), because the
 //! first bytes of the union are the most significant, so the bits read back as they would from memory.
@@ -23,8 +23,8 @@
 //! %r = union.extract %u, f : union<i: i32, f: f32>   =>  %fi = memref.field %s, i     memref.store %x, %fi[]
 //!                                                        %ff = memref.field %s, f     %r = memref.load %ff[]
 //!
-//! %v = ptr.load %p : union<…>                            a copy of the buffer at %p in a new slot (`memref.copy`)
-//! ptr.store %u, %p : union<…>                            a copy of the slot to %p
+//! %v = llvm.load %p : !llvm.ptr -> union<…>                            a copy of the buffer at %p in a new slot (`memref.copy`)
+//! llvm.store %u, %p : union<…>                            a copy of the slot to %p, !llvm.ptr
 //! func.func @f(…) -> union<…>                        =>  func.func @f(%out: memref<union<…>>, …)   what it returns is
 //! %u = func.call @f(…)                                   copied into %out; the caller makes the slot and passes it
 //! ```
@@ -428,10 +428,10 @@ impl Pass for LowerUnionsPass {
                 }
                 // a union read or written whole, in memory
                 let value_ty = match name {
-                    "ptr.load" | "memref.load" => {
+                    "llvm.load" | "memref.load" => {
                         data.results.first().map(|(v, _)| module.value(*v).ty)
                     }
-                    "ptr.store" | "memref.store" => {
+                    "llvm.store" | "memref.store" => {
                         data.operands.first().map(|u| module.value(u.value).ty)
                     }
                     _ => None,
@@ -756,11 +756,7 @@ fn view(
 /// The address of the first element of `slot`, made before `before`.
 fn address_of(rw: &mut Rewriter<'_, '_>, before: OpId, slot: ValueId) -> ValueId {
     let ptr = rw.ctx().intern_type(Type::Ptr);
-    let made = rw.create_before(
-        before,
-        OpSpec::new("ptr.from_memref").operand(slot).result(ptr),
-    );
-    rw.results(made)[0]
+    crate::parser::dialects::memref::address_of(rw, before, slot, ptr).expect("a slot is a memref")
 }
 
 /// A copy of `bytes` bytes from one address to another, made before `before`: a call of `@memcpy`, which the program declares as it does `@malloc`.
@@ -814,7 +810,7 @@ pub(super) fn to_bits(
         ) => ("arith.bitcast", 16),
         Type::Float(crate::parser::ir::types::FloatKind::F32) => ("arith.bitcast", 32),
         Type::Float(crate::parser::ir::types::FloatKind::F64) => ("arith.bitcast", 64),
-        Type::Ptr => ("ptr.to_int", 64),
+        Type::Ptr => ("llvm.ptrtoint", 64),
         Type::Index => ("arith.index_castui", 64),
         _ => return None,
     };
@@ -826,7 +822,7 @@ pub(super) fn to_bits(
         anchor,
         OpSpec::new(match kind {
             "arith.bitcast" => "arith.bitcast",
-            "ptr.to_int" => "ptr.to_int",
+            "llvm.ptrtoint" => "llvm.ptrtoint",
             _ => "arith.index_castui",
         })
         .operand(x)
@@ -845,7 +841,7 @@ pub(super) fn from_bits(
     let kind = match rw.ctx().get_type(ty.base())? {
         Type::Integer(_) => return Some(bits),
         Type::Float(_) => "arith.bitcast",
-        Type::Ptr => "ptr.from_int",
+        Type::Ptr => "llvm.inttoptr",
         Type::Index => "arith.index_castui",
         _ => return None,
     };
@@ -1042,7 +1038,7 @@ fn patterns(set: &mut PatternSet, little: bool) {
             rw.replace(op, &[value])
         });
     // a union read whole from memory: held as an integer it is an integer load; a slot gets a copy of what is there
-    for name in ["ptr.load", "memref.load"] {
+    for name in ["llvm.load", "memref.load"] {
         set.on(name).named("union-load").run(move |rw, op| {
             if !marked(rw, op) {
                 return None;
@@ -1064,7 +1060,7 @@ fn patterns(set: &mut PatternSet, little: bool) {
                 return rw.modify(op, |m| m.remove_attr("union_value"));
             }
             let [from] = operands[..] else { return None };
-            let is_ptr = rw.m().name(op) == "ptr.load";
+            let is_ptr = rw.m().name(op) == "llvm.load";
             let copy = new_slot(rw, op, ty);
             if is_ptr {
                 // the bytes behind the address go to the slot
@@ -1078,7 +1074,7 @@ fn patterns(set: &mut PatternSet, little: bool) {
         });
     }
     // and one written whole
-    for name in ["ptr.store", "memref.store"] {
+    for name in ["llvm.store", "memref.store"] {
         set.on(name).named("union-store").run(move |rw, op| {
             if !marked(rw, op) {
                 return None;
@@ -1099,7 +1095,7 @@ fn patterns(set: &mut PatternSet, little: bool) {
                 return rw.modify(op, |m| m.remove_attr("union_value"));
             }
             let [_, to] = operands[..] else { return None };
-            let is_ptr = rw.m().name(op) == "ptr.store";
+            let is_ptr = rw.m().name(op) == "llvm.store";
             if is_ptr {
                 // the slot's bytes go behind the address
                 let bytes = layout_of(rw.module(), rw.ctx(), ty)?.size;

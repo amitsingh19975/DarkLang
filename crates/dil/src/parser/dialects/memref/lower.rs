@@ -15,25 +15,24 @@
 //! %v = memref.load %m[%i, %j] : memref<4x8xf32>
 //!   => %d = builtin.unrealized_conversion_cast %m     %a = struct.extract %d, aligned
 //!      %n = %i * stride0 + %j * stride1      (a static stride is a constant, a `?` one is read)
-//!      %p = ptr.offset %a, %n : f32          %v = ptr.load %p : f32
+//!      %p = llvm.getelementptr %a[%n] : (!llvm.ptr, index) -> !llvm.ptr, f32          %v = llvm.load %p : !llvm.ptr -> f32
 //!
 //! %m = memref.alloc(%n) : memref<?xi32>
 //!   => %p = func.call @malloc(%bytes)  %d = struct.make %p, %p, 0, %n, 1  %m = builtin.unrealized_conversion_cast %d
 //! memref.dealloc %m   => func.call @free(alloc field)
 //! memref.copy %a, %b  => func.call @memcpy(dst aligned, src aligned, %bytes)
-//! memref.alloca       => ptr.alloca %bytes, then the same descriptor
+//! memref.alloca       => llvm.alloca %bytes x i8 : (index) -> !llvm.ptr, then the same descriptor
 //! memref.dim %m, 0    => a constant, or the size field
-//! ptr.from_memref     => the aligned field, moved on by the offset
 //! ```
 //!
-//! `@malloc : (index) -> ptr`, `@free : (ptr) -> ()` and `@memcpy : (ptr, ptr, index) -> ()` are
+//! `@malloc : (index) -> ptr`, `@free : (!llvm.ptr) -> ()` and `@memcpy : (!llvm.ptr, !llvm.ptr, index) -> ()` are
 //! symbols the program declares: which allocator backs a `memref` is its choice, not the IR's.
-//! `@realloc : (ptr, index) -> ptr` is declared too when `memref.realloc` is used. A copy between memrefs that are not
+//! `@realloc : (!llvm.ptr, index) -> ptr` is declared too when `memref.realloc` is used. A copy between memrefs that are not
 //! both contiguous is a loop over the elements. `rank`, `assume_alignment` and `prefetch` leave nothing behind but a
 //! constant; the views that change the shape (`transpose`, `collapse_shape`, `expand_shape`, `reshape`, `reinterpret_cast`,
 //! `view`) are descriptors of their own over the same buffer. a `dma_start` is a `@memcpy` of the elements from where its indices say (the copy is done when it returns, so `dma_wait` is
-//! nothing). `global` becomes a `ptr.global` of the bytes it takes, `get_global` the address of it under a descriptor, and
-//! `atomic_rmw` a `ptr.atomic_rmw` on the address of the element.
+//! nothing). `global` becomes an `llvm.mlir.global` of the bytes it takes, `get_global` the address of it under a descriptor, and
+//! `atomic_rmw` an `llvm.atomicrmw` on the address of the element.
 //! A memref with a layout, an unranked one, an element whose size is not known here, or a `dim`
 //! with an index that is not a constant is left as it is.
 
@@ -157,12 +156,39 @@ pub(super) fn patterns(set: &mut PatternSet) {
     });
 }
 
-/// The `ptr` op that names a `memref` (and `ptr.field`).
-pub(crate) fn lower_ptr_bridges(set: &mut PatternSet) {
-    set.on("ptr.from_memref")
-        .named("ptr-from-memref")
-        .run(lower_from_memref);
-    set.on("ptr.field").named("ptr-field").run(lower_ptr_field);
+/// The address of the first element of the memref `buffer`: the aligned pointer, moved on by the offset (`memref.extract_aligned_pointer_as_index`
+/// with `memref.extract_strided_metadata`, as MLIR does it), made before `before`.
+pub(crate) fn address_of(rw: &mut Rewriter<'_, '_>, before: OpId, buffer: ValueId, ptr: TypeId) -> Option<ValueId> {
+    let ty = rw.module().value(buffer).ty;
+    let Some(Type::Memref { elem, dims, attrs }) = rw.ctx().get_type(ty.base()).cloned() else {
+        return None;
+    };
+    let index = rw.ctx().intern_type(Type::Index);
+    let aligned = rw.create_before(before, OpSpec::new("memref.extract_aligned_pointer_as_index").operand(buffer).result(index));
+    let aligned = rw.results(aligned)[0];
+    let made = rw.create_before(before, OpSpec::new("llvm.inttoptr").operand(aligned).result(ptr));
+    let mut address = rw.results(made)[0];
+    if attrs.is_valid() {
+        let base = rw.ctx().intern_type(Type::Memref { elem, dims: Default::default(), attrs: crate::parser::ir::ids::AttrId::INVALID });
+        let mut spec = OpSpec::new("memref.extract_strided_metadata").operand(buffer).result(base).result(index);
+        for _ in 0..2 * dims.len() {
+            spec = spec.result(index);
+        }
+        let meta = rw.create_before(before, spec);
+        let offset = rw.results(meta)[1];
+        let step = rw.ctx().intern_attr(AttrValue::Type(elem, TokenSpanIndex::INVALID));
+        let marker = crate::parser::dialects::llvm::build::dynamic_index(rw.ctx(), rw.module());
+        let moved = rw.create_before(
+            before,
+            OpSpec::new("llvm.getelementptr")
+                .operands(&[address, offset])
+                .result(ptr)
+                .attr("elem_type", step)
+                .attr("rawConstantIndices", marker),
+        );
+        address = rw.results(moved)[0];
+    }
+    Some(address)
 }
 
 /// An unranked memref: its rank, and the address of the descriptor of a ranked one.
@@ -338,7 +364,7 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
     fn make_store(&mut self, value: ValueId, address: ValueId) {
         self.rw.create_before(
             self.anchor,
-            OpSpec::new("ptr.store").operands(&[value, address]),
+            OpSpec::new("llvm.store").operands(&[value, address]),
         );
     }
 
@@ -510,10 +536,11 @@ impl<'a, 'e, 'd> Emit<'a, 'e, 'd> {
             .intern_attr(AttrValue::Type(shape.elem, TokenSpanIndex::INVALID));
         Some(
             self.make(
-                OpSpec::new("ptr.offset")
+                OpSpec::new("llvm.getelementptr")
                     .operands(&[aligned, linear])
                     .result(self.ptr)
-                    .attr("elem", elem),
+                    .attr("elem_type", elem)
+                    .attr("rawConstantIndices", crate::parser::dialects::llvm::build::dynamic_index(self.rw.ctx(), self.rw.module())),
             ),
         )
     }
@@ -604,9 +631,9 @@ fn lower_load(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         .map(|a| rw.ctx().intern_attr(a));
     let mut emit = Emit::new(rw, op);
     let at = emit.element(m, &shape, indices)?;
-    let mut load = OpSpec::new("ptr.load").operand(at).result(result);
+    let mut load = OpSpec::new("llvm.load").operand(at).result(result);
     if let Some(a) = align {
-        load = load.attr("align", a);
+        load = load.attr("alignment", a);
     }
     if let Some(a) = readonly {
         load = load.attr("readonly", a);
@@ -630,9 +657,9 @@ fn lower_store(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         .map(|a| rw.ctx().intern_attr(a));
     let mut emit = Emit::new(rw, op);
     let at = emit.element(*m, &shape, indices)?;
-    let mut store = OpSpec::new("ptr.store").operands(&[*value, at]);
+    let mut store = OpSpec::new("llvm.store").operands(&[*value, at]);
     if let Some(a) = align {
-        store = store.attr("align", a);
+        store = store.attr("alignment", a);
     }
     rw.replace_with(op, store)
 }
@@ -650,7 +677,7 @@ fn lower_alloc(rw: &mut Rewriter<'_, '_>, op: OpId, on_stack: bool) -> Outcome {
     let bytes = emit.total_bytes(&sizes, elem_bytes);
     let address = if on_stack {
         let ptr = emit.ptr;
-        emit.make(OpSpec::new("ptr.alloca").operand(bytes).result(ptr))
+        emit.make(crate::parser::dialects::llvm::build::alloca_bytes(emit.rw.ctx(), bytes, ptr))
     } else {
         let ptr = emit.ptr;
         let call = emit.call("malloc", &[bytes], Some(ptr));
@@ -765,7 +792,7 @@ fn lower_cast(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
             let d = emit.descriptor(m, rank);
             let size = emit.constant(bytes);
             let ptr = emit.ptr;
-            let slot = emit.make(OpSpec::new("ptr.alloca").operand(size).result(ptr));
+            let slot = emit.make(crate::parser::dialects::llvm::build::alloca_bytes(emit.rw.ctx(), size, ptr));
             emit.make_store(d, slot);
             let count = emit.constant(rank as i64);
             let ty = unranked_descriptor_type(emit.rw.ctx(), emit.rw.module());
@@ -800,7 +827,7 @@ fn lower_cast(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
                     .attr("field", attr),
             );
             let desc_ty = emit.descriptor_ty(rank);
-            let d = emit.make(OpSpec::new("ptr.load").operand(address).result(desc_ty));
+            let d = emit.make(OpSpec::new("llvm.load").operand(address).result(desc_ty));
             let cast = emit.make(
                 OpSpec::new("builtin.unrealized_conversion_cast")
                     .operand(d)
@@ -825,33 +852,6 @@ fn lower_cast(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         }
     }
 }
-
-fn lower_from_memref(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
-    let [m] = operands(rw, op)[..] else {
-        return None;
-    };
-    let shape = shape_of(rw, m)?;
-    let mut emit = Emit::new(rw, op);
-    let rank = shape.dims.len();
-    let d = emit.descriptor(m, rank);
-    let mut address = emit.field(d, rank, ALIGNED);
-    // the first element is `offset` elements on
-    if let Some(offset) = emit.offset(d, &shape) {
-        let elem = emit
-            .rw
-            .ctx()
-            .intern_attr(AttrValue::Type(shape.elem, TokenSpanIndex::INVALID));
-        let ptr = emit.ptr;
-        address = emit.make(
-            OpSpec::new("ptr.offset")
-                .operands(&[address, offset])
-                .result(ptr)
-                .attr("elem", elem),
-        );
-    }
-    rw.replace(op, &[address])
-}
-
 
 /// The window of a memref: the same buffer, a new offset, sizes and strides.
 ///
@@ -963,10 +963,11 @@ fn lower_field(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         let k = emit.constant(offset);
         let ptr = emit.ptr;
         emit.make(
-            OpSpec::new("ptr.offset")
+            OpSpec::new("llvm.getelementptr")
                 .operands(&[aligned, k])
                 .result(ptr)
-                .attr("elem", step),
+                .attr("elem_type", step)
+                .attr("rawConstantIndices", crate::parser::dialects::llvm::build::dynamic_index(emit.rw.ctx(), emit.rw.module())),
         )
     };
     let zero = emit.constant(0);
@@ -982,44 +983,6 @@ fn lower_field(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
             .result(ty),
     );
     rw.replace(op, &[view])
-}
-
-/// `ptr.field %p, b : S`: the address moved on by the byte offset the layout gives the field.
-fn lower_ptr_field(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
-    use crate::parser::ir::layout::field_offsets;
-    let [p] = operands(rw, op)[..] else {
-        return None;
-    };
-    let AttrValue::Type(ty, _) = rw.m().attr(op, "type")?.clone() else {
-        return None;
-    };
-    let name = match rw.m().attr(op, "field")? {
-        AttrValue::Str(s, _) => rw.module().get_string(*s).to_owned(),
-        _ => return None,
-    };
-    let at = rw
-        .ctx()
-        .get_type(ty)?
-        .clone()
-        .field_index(rw.module(), &name)?;
-    let offset = i64::try_from(*field_offsets(rw.module(), rw.ctx(), ty)?.get(at)?).ok()?;
-    if offset == 0 {
-        return rw.replace(op, &[p]);
-    }
-    let byte = rw.ctx().intern_type(Type::Integer(8));
-    let step = rw
-        .ctx()
-        .intern_attr(AttrValue::Type(byte, TokenSpanIndex::INVALID));
-    let mut emit = Emit::new(rw, op);
-    let k = emit.constant(offset);
-    let ptr = emit.ptr;
-    let moved = emit.make(
-        OpSpec::new("ptr.offset")
-            .operands(&[p, k])
-            .result(ptr)
-            .attr("elem", step),
-    );
-    rw.replace(op, &[moved])
 }
 
 // MARK: ranks, hints, and views that change the shape
@@ -1267,7 +1230,7 @@ fn lower_reshape(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         let at = emit.constant(k as i64);
         let address = emit.element(shape_m, &shape_shape, &[at])?;
         let index = emit.index;
-        sizes.push(emit.make(OpSpec::new("ptr.load").operand(address).result(index)));
+        sizes.push(emit.make(OpSpec::new("llvm.load").operand(address).result(index)));
     }
     let strides = emit.strides_of(&to.dims, &sizes)?;
     let view = view_over(&mut emit, d, rank, offset, &sizes, &strides, ty);
@@ -1334,10 +1297,11 @@ fn lower_view(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         .intern_attr(AttrValue::Type(from.elem, TokenSpanIndex::INVALID));
     let ptr = emit.ptr;
     let address = emit.make(
-        OpSpec::new("ptr.offset")
+        OpSpec::new("llvm.getelementptr")
             .operands(&[aligned, shift])
             .result(ptr)
-            .attr("elem", bytes_elem),
+            .attr("elem_type", bytes_elem)
+            .attr("rawConstantIndices", crate::parser::dialects::llvm::build::dynamic_index(emit.rw.ctx(), emit.rw.module())),
     );
     let made = emit.build(address, &to.dims, &sizes, None)?;
     let m = emit.make(
@@ -1429,7 +1393,7 @@ fn lower_copy_loop(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         }
         let read = emit.element(src, &from, &at)?;
         let write = emit.element(dst, &to, &at)?;
-        let value = emit.make(OpSpec::new("ptr.load").operand(read).result(from.elem));
+        let value = emit.make(OpSpec::new("llvm.load").operand(read).result(from.elem));
         emit.make_store(value, write);
         let one = emit.constant(1);
         emit.binary("arith.addi", counter, one)
@@ -1447,19 +1411,21 @@ fn lower_global(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         _ => return None,
     };
     let shape = shape_of_type(rw, ty)?;
-    let elem_bytes = bytes_of(rw, shape.elem)?;
+    bytes_of(rw, shape.elem)?;
     let count = shape
         .dims
         .iter()
         .try_fold(1i64, |n, d| n.checked_mul(i64::try_from(d.value()?).ok()?))?;
-    let bytes = count.checked_mul(elem_bytes)?;
-    let id = rw.module().intern_int(i128::from(bytes));
-    let attr = rw
-        .ctx()
-        .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    let held = rw.ctx().intern_type(Type::Array { elem: shape.elem, len: Dim::Fixed(u64::try_from(count).ok()?) });
+    let held = rw.ctx().intern_attr(AttrValue::Type(held, TokenSpanIndex::INVALID));
+    let initial = rw.m().attr(op, "initial_value").cloned().map(|a| rw.ctx().intern_attr(a));
     rw.modify(op, |m| {
-        m.rename("ptr.global");
-        m.set_attr("bytes", attr);
+        m.rename("llvm.mlir.global");
+        m.set_attr("global_type", held);
+        if let Some(v) = initial {
+            m.set_attr("value", v);
+            m.remove_attr("initial_value");
+        }
         m.remove_attr("type");
     })
 }
@@ -1476,9 +1442,9 @@ fn lower_get_global(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let mut emit = Emit::new(rw, op);
     let ptr = emit.ptr;
     let address = emit.make(
-        OpSpec::new("ptr.global_address")
+        OpSpec::new("llvm.mlir.addressof")
             .result(ptr)
-            .attr("name", name),
+            .attr("global_name", name),
     );
     let sizes = emit.sizes_from(&shape.dims, &mut std::iter::empty())?;
     let made = emit.build(address, &shape.dims, &sizes, None)?;
@@ -1490,7 +1456,7 @@ fn lower_get_global(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     rw.replace(op, &[m])
 }
 
-/// `memref.atomic_rmw kind %v, %m[idx]`: `ptr.atomic_rmw` on the address of the element.
+/// `memref.atomic_rmw kind %v, %m[idx]`: `llvm.atomicrmw` on the address of the element.
 fn lower_atomic_rmw(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let given = operands(rw, op);
     let [value, m, indices @ ..] = given.as_slice() else {
@@ -1501,21 +1467,27 @@ fn lower_atomic_rmw(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         return None;
     }
     let ty = rw.module().value(*value).ty;
-    let kind = rw.m().attr(op, "kind")?.clone();
-    let kind = rw.ctx().intern_attr(kind);
+    let kind = match rw.m().attr(op, "kind")? {
+        AttrValue::Str(s, _) => rw.module().get_string(*s).to_owned(),
+        AttrValue::Id(i, _) => rw.module().get_ident(*i).to_owned(),
+        _ => return None,
+    };
+    let code = crate::parser::dialects::llvm::build::atomic_bin_op(&kind)?;
+    let [(k0, v0), (k1, v1)] = crate::parser::dialects::llvm::build::atomic_attrs(rw.ctx(), rw.module(), code);
     let mut emit = Emit::new(rw, op);
     let at = emit.element(*m, &shape, indices)?;
     rw.replace_with(
         op,
-        OpSpec::new("ptr.atomic_rmw")
-            .operands(&[*value, at])
+        OpSpec::new("llvm.atomicrmw")
+            .operands(&[at, *value])
             .result(ty)
-            .attr("kind", kind),
+            .attr(k0, v0)
+            .attr(k1, v1),
     )
 }
 
 /// `memref.generic_atomic_rmw %m[idx] { ^bb(%cur): … atomic_yield %new }`: read the element, run the body on it, and
-/// try to swap the result in with `ptr.atomic_cas`; if another thread got there first, go round again with what it left.
+/// try to swap the result in with `llvm.cmpxchg`; if another thread got there first, go round again with what it left.
 fn lower_generic_atomic_rmw(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let given = operands(rw, op);
     let (&m, indices) = given.split_first()?;
@@ -1538,7 +1510,7 @@ fn lower_generic_atomic_rmw(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let end = rw.split_block(next);
     let done = rw.add_block_arg(end, elem);
     let at = Emit::new(rw, op).element(m, &shape, indices)?;
-    let first = rw.create_before(op, OpSpec::new("ptr.load").operand(at).result(elem));
+    let first = rw.create_before(op, OpSpec::new("llvm.load").operand(at).result(elem));
     let first = rw.results(first)[0];
     rw.inline_region_after(body, block);
     for b in body_blocks {
@@ -1550,14 +1522,32 @@ fn lower_generic_atomic_rmw(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         };
         let new = operands(rw, term)[0];
         let current = rw.block_args(entry)[0];
+        let pair = {
+            let fields = [elem, i1]
+                .iter()
+                .enumerate()
+                .map(|(i, &ty)| Field { name: rw.module().intern_string(&i.to_string()), ty })
+                .collect();
+            rw.ctx().intern_type(Type::Aggregate { kind: AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C })
+        };
+        let seven = crate::parser::dialects::llvm::build::i64_attr(rw.ctx(), rw.module(), 7);
         let cas = rw.create_before(
             term,
-            OpSpec::new("ptr.atomic_cas")
+            OpSpec::new("llvm.cmpxchg")
                 .operands(&[at, current, new])
-                .result(elem)
-                .result(i1),
+                .result(pair)
+                .attr("success_ordering", seven)
+                .attr("failure_ordering", seven),
         );
-        let (seen, ok) = (rw.results(cas)[0], rw.results(cas)[1]);
+        let pair_value = rw.results(cas)[0];
+        let i64t = rw.ctx().intern_type(Type::Integer(64));
+        let part = |rw: &mut Rewriter<'_, '_>, i: i64, ty: TypeId| {
+            let id = rw.module().intern_int(i128::from(i));
+            let list = rw.ctx().intern_attr(AttrValue::DenseArray { elem: i64t, values: vec![AttrValue::Int(id, TokenSpanIndex::INVALID)], span: TokenSpanIndex::INVALID });
+            let e = rw.create_before(term, OpSpec::new("llvm.extractvalue").operand(pair_value).result(ty).attr("position", list));
+            rw.results(e)[0]
+        };
+        let (seen, ok) = (part(rw, 0, elem), part(rw, 1, i1));
         rw.create_before(
             term,
             OpSpec::new("cf.cond_br")
@@ -1581,7 +1571,7 @@ fn lower_aligned_pointer(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
     let d = emit.descriptor(m, rank);
     let aligned = emit.field(d, rank, ALIGNED);
     let index = emit.index;
-    let address = emit.make(OpSpec::new("ptr.to_int").operand(aligned).result(index));
+    let address = emit.make(OpSpec::new("llvm.ptrtoint").operand(aligned).result(index));
     rw.replace(op, &[address])
 }
 

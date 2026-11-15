@@ -96,8 +96,8 @@ pub(super) fn facts(module: &Module, ctx: &Context, target: OpId) -> Option<Fact
     let names = [
         "memref.load",
         "memref.store",
-        "ptr.load",
-        "ptr.store",
+        "llvm.load",
+        "llvm.store",
         "func.call",
     ]
     .map(|n| module.intern_string(n));
@@ -183,7 +183,7 @@ fn load_pre(
             let module = ed.module();
             let data = module.op(op);
             let name = module.get_string(data.name);
-            let load = matches!(name, "memref.load" | "ptr.load")
+            let load = matches!(name, "memref.load" | "llvm.load")
                 && data.results.len() == 1
                 && !data.operands.is_empty();
             if !load {
@@ -591,7 +591,7 @@ fn block(
         let alias = Alias { module, roots };
         let m = Matchers::new(module, ctx);
         match name.as_str() {
-            "memref.load" | "ptr.load" if !operands.is_empty() && data.results.len() == 1 => {
+            "memref.load" | "llvm.load" if !operands.is_empty() && data.results.len() == 1 => {
                 let key = key_of(&m, operands[0], &operands[1..]);
                 let result = data.results[0].0;
                 match facts.iter().find(|(k, _)| *k == key) {
@@ -623,7 +623,7 @@ fn block(
                     }
                 }
             }
-            "memref.store" | "ptr.store" if operands.len() >= 2 => {
+            "memref.store" | "llvm.store" if operands.len() >= 2 => {
                 let key = key_of(&m, operands[1], &operands[2..]);
                 calls.retain(|c| !c.reads_memory);
                 let mut earlier: Option<OpId> = None;

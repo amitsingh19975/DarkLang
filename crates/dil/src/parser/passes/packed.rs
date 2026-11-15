@@ -10,9 +10,9 @@
 //! %t = struct.insert %y into %s, a                             %t = (%s ^ (%s & mask)) | (zext %y)
 //! ```
 //!
-//! Floats and pointers go in as their bits (`arith.bitcast`, `ptr.to_int`), a field that is a packed struct as its integer,
+//! Floats and pointers go in as their bits (`arith.bitcast`, `llvm.ptrtoint`), a field that is a packed struct as its integer,
 //! and every value, parameter, result, block argument and `memref` element of the type becomes the integer. A field of one
-//! is not an address, so `memref.field` and `ptr.field` of a packed struct are reported.
+//! is not an address, so `memref.field` and `llvm.getelementptr` of a packed struct are reported.
 
 use ahash::AHashMap;
 use dark_lang_diagnostics::errors::diganostic_error::NoLowering;
@@ -216,7 +216,7 @@ impl Pass for LowerPackedPass {
                     "struct.extract" | "struct.unpack" => {
                         data.operands.first().map(|u| module.value(u.value).ty)
                     }
-                    "memref.field" | "ptr.field" => {
+                    "memref.field" | "llvm.getelementptr" => {
                         let ty = data.operands.first().map(|u| module.value(u.value).ty);
                         if ty.is_some_and(|t| has_packed(ctx, t)) && name == "memref.field" {
                             views.push(op);

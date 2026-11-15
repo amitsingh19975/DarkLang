@@ -163,6 +163,8 @@ struct Emitter<'a> {
     kernel: &'a Kernel<'a>,
     target: &'a TargetSpec,
     values: HashMap<ValueId, Val>,
+    /// The flag of a `cmpxchg` (its result is `{old, swapped}`: the value stands for `old`).
+    swapped: HashMap<ValueId, Val>,
     used: Vec<usize>,
     written: Vec<bool>,
     params: Vec<u64>,
@@ -198,6 +200,7 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         kernel,
         target,
         values: HashMap::new(),
+        swapped: HashMap::new(),
         used: Vec::new(),
         written: Vec::new(),
         params: Vec::new(),
@@ -521,12 +524,12 @@ impl Emitter<'_> {
     fn vector_aligned(&self, op: OpId, ty: Ty) -> bool {
         let Ty::Vec(..) = ty else { return false };
         let need = (u64::from(ty.bits() / 8) * u64::from(ty.lanes())).next_power_of_two();
-        attr_of(self.ctx, self.module, op, "align").and_then(|a| int_of(self.ctx, self.module, a)).is_some_and(|n| n as u64 >= need)
+        attr_of(self.ctx, self.module, op, "alignment").and_then(|a| int_of(self.ctx, self.module, a)).is_some_and(|n| n as u64 >= need)
     }
 
     fn elem_bytes(&self, op: OpId) -> Result<u64, String> {
-        let Some(AttrValue::Type(elem, _)) = attr_of(self.ctx, self.module, op, "elem") else {
-            return Err("ptr.offset has no element type".into());
+        let Some(AttrValue::Type(elem, _)) = attr_of(self.ctx, self.module, op, "elem_type") else {
+            return Err("llvm.getelementptr has no element type".into());
         };
         let t = self.ty(*elem)?;
         Ok(u64::from(t.bits() / 8) * u64::from(t.lanes()))
@@ -771,7 +774,7 @@ impl Emitter<'_> {
                 }
                 self.result(op, format!("({})metal::{f}({})", ty.msl(), args.join(", ")), ty);
             }
-            "ptr.offset" => {
+            "llvm.getelementptr" => {
                 let size = self.elem_bytes(op)?;
                 let (p, space, slot) = self.ptr(op, 0)?;
                 let (n, tn) = self.scalar(op, 1)?;
@@ -780,7 +783,7 @@ impl Emitter<'_> {
                 let v = self.module.op(op).results[0].0;
                 self.values.insert(v, Val::Ptr(format!("({p} + {n} * {size}ul)"), space, slot));
             }
-            "ptr.load" => {
+            "llvm.load" => {
                 let (p, space, _) = self.ptr(op, 0)?;
                 let ty = self.ty(self.module.value(self.module.op(op).results[0].0).ty)?;
                 let t = if ty == Ty::Bool { "uchar".to_owned() } else { ty.msl() };
@@ -793,7 +796,7 @@ impl Emitter<'_> {
                 };
                 self.result(op, expr, ty);
             }
-            "ptr.store" => {
+            "llvm.store" => {
                 let (v, ty) = self.scalar(op, 0)?;
                 let (p, space, slot) = self.ptr(op, 1)?;
                 self.mark_written(slot);
@@ -811,31 +814,31 @@ impl Emitter<'_> {
                     self.line(format!("*(({} {t}*){p}) = {value};", space.word()));
                 }
             }
-            "ptr.atomic_rmw" => {
-                let (v, ty) = self.scalar(op, 0)?;
-                let (p, space, slot) = self.ptr(op, 1)?;
+            "llvm.atomicrmw" => {
+                let (v, ty) = self.scalar(op, 1)?;
+                let (p, space, slot) = self.ptr(op, 0)?;
                 self.mark_written(slot);
                 let Ty::Int(32) = ty else {
                     return Err("an atomic update on a type Metal has no form for (32-bit integers)".into());
                 };
-                let kind = attr_text(self.ctx, self.module, op, "kind").ok_or("an atomic update with no kind")?;
-                let (f, signed) = match kind.as_str() {
-                    "addi" => ("add", false),
-                    "andi" => ("and", false),
-                    "ori" => ("or", false),
-                    "assign" => ("exchange", false),
-                    "maxu" => ("max", false),
-                    "minu" => ("min", false),
-                    "maxs" => ("max", true),
-                    "mins" => ("min", true),
-                    other => return Err(format!("the atomic update `{other}` has no Metal form")),
+                let code = attr_of(self.ctx, self.module, op, "bin_op").and_then(|a| int_of(self.ctx, self.module, a)).ok_or("an atomic update with no bin_op")?;
+                let (f, signed) = match code {
+                    1 => ("add", false),
+                    3 => ("and", false),
+                    5 => ("or", false),
+                    0 => ("exchange", false),
+                    9 => ("max", false),
+                    10 => ("min", false),
+                    7 => ("max", true),
+                    8 => ("min", true),
+                    other => return Err(format!("the atomic update {other} has no Metal form")),
                 };
                 let at = if signed { "atomic_int" } else { "atomic_uint" };
                 let cast = if signed { "int" } else { "uint" };
                 let func = if f == "exchange" { "atomic_exchange_explicit".to_owned() } else { format!("atomic_fetch_{f}_explicit") };
                 self.result(op, format!("(uint){func}(({} {at}*){p}, ({cast}){v}, memory_order_relaxed)", space.word()), ty);
             }
-            "ptr.atomic_cas" => {
+            "llvm.cmpxchg" => {
                 let (p, space, slot) = self.ptr(op, 0)?;
                 let (e, ty) = self.scalar(op, 1)?;
                 let (n, _) = self.scalar(op, 2)?;
@@ -846,8 +849,28 @@ impl Emitter<'_> {
                 let t = self.fresh();
                 self.line(format!("uint {t} = {e};"));
                 let ok = format!("atomic_compare_exchange_weak_explicit(({} atomic_uint*){p}, &{t}, {n}, memory_order_relaxed, memory_order_relaxed)", space.word());
-                self.result_at(op, 1, ok, Ty::Bool);
-                self.result_at(op, 0, t, ty);
+                let flag = self.fresh();
+                let _ = writeln!(self.decls, "    bool {flag};");
+                self.line(format!("{flag} = {ok};"));
+                let r = self.module.op(op).results[0].0;
+                self.values.insert(r, Val::Scalar(t, ty));
+                self.swapped.insert(r, Val::Scalar(flag, Ty::Bool));
+            }
+            "struct.extract" => {
+                // a part of what `cmpxchg` gives
+                let held = self.module.op(op).operands.first().ok_or("a missing operand")?.value;
+                let field = attr_text(self.ctx, self.module, op, "field").unwrap_or_default();
+                let r = self.module.op(op).results[0].0;
+                match (field.as_str(), self.swapped.get(&held).cloned()) {
+                    ("1", Some(flag)) => {
+                        self.values.insert(r, flag);
+                    }
+                    ("0", Some(_)) => {
+                        let old = self.val(held)?;
+                        self.values.insert(r, old);
+                    }
+                    _ => return Err("a struct value in a kernel".into()),
+                }
             }
             "gpu.all_reduce" => {
                 let (v, ty) = self.scalar(op, 0)?;

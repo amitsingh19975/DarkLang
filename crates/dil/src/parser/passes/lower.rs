@@ -341,7 +341,7 @@ mod tests {
           %a = arith.addi %acc, %i : index\n scf.yield %a : index\n }\n\
         func.return %s : index\n}";
 
-    const PRELUDE: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\nfunc.func private @realloc(ptr, index) -> ptr\n";
+    const PRELUDE: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\nfunc.func private @realloc(!llvm.ptr, index) -> !llvm.ptr\n";
 
     #[test]
     fn a_global_is_static_bytes_and_an_atomic_update_is_one_on_the_address() {
@@ -356,14 +356,14 @@ mod tests {
         assert!(!text.contains("memref."), "{text}");
         assert!(
             text.contains(
-                "ptr.global @table {constant, bytes = 8} = dense<[1.0, 2.0]> : tensor<2xf32>"
+                "llvm.mlir.global external constant @table(dense<[1.0, 2.0]> : tensor<2xf32>) : array<2xf32>"
             ),
             "{text}"
         );
         assert!(
-            text.contains("ptr.global_address @table")
-                && text.contains("ptr.atomic_rmw %v")
-                && text.contains("{kind = \"addf\"}"),
+            text.contains("llvm.mlir.addressof @table : !llvm.ptr")
+                && text.contains("llvm.atomicrmw fadd ")
+                && text.contains(", %v seq_cst : !llvm.ptr, f32"),
             "{text}"
         );
     }
@@ -377,7 +377,7 @@ mod tests {
         );
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref."), "{text}");
-        assert!(text.contains("ptr.to_int"), "{text}");
+        assert!(text.contains("llvm.ptrtoint"), "{text}");
     }
 
     #[test]
@@ -415,7 +415,7 @@ mod tests {
         assert!(ok, "{report}\n{text}");
         assert!(
             !text.contains("memref.")
-                && text.contains("ptr.atomic_cas")
+                && text.contains("llvm.cmpxchg")
                 && text.contains("cf.cond_br"),
             "{text}"
         );
@@ -437,8 +437,8 @@ mod tests {
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("affine."), "{text}");
         assert!(
-            text.contains("ptr.load")
-                && text.contains("ptr.store")
+            text.contains("llvm.load")
+                && text.contains("llvm.store")
                 && text.contains("arith.minsi")
                 && text.contains("arith.maxsi"),
             "{text}"
@@ -567,24 +567,24 @@ mod tests {
     fn an_access_may_say_how_its_address_is_aligned_and_it_goes_through_lowering() {
         let (text, report, ok) = lowered(
             &format!(
-                "{PRELUDE}func.func @f(%m: memref<?xi8> {{borrow}}, %p: ptr, %i: index) -> i8 {{\n %a = ptr.load %p {{align = 1}} : i32\n %b = memref.load %m[%i] {{align = 1}} : memref<?xi8>\n ptr.store %a, %p {{align = 2}} : i32\n func.return %b : i8\n}}"
+                "{PRELUDE}func.func @f(%m: memref<?xi8> {{borrow}}, %p: !llvm.ptr, %i: index) -> i8 {{\n %a = llvm.load %p {{alignment = 1 : i64}} : !llvm.ptr -> i32\n %b = memref.load %m[%i] {{align = 1}} : memref<?xi8>\n llvm.store %a, %p {{alignment = 2 : i64}} : i32, !llvm.ptr\n func.return %b : i8\n}}"
             ),
             "lower, verify-structure, verify-types",
         );
         assert!(ok, "{report}\n{text}");
-        assert_eq!(text.matches("{align = 1}").count(), 2, "{text}");
-        assert!(text.contains("{align = 2}"), "{text}");
+        assert_eq!(text.matches("{alignment = 1").count(), 2, "{text}");
+        assert!(text.contains("{alignment = 2"), "{text}");
     }
 
     #[test]
     fn a_bad_alignment_is_reported() {
         for body in [
-            "%a = ptr.load %p {align = 3} : i32",
-            "%a = ptr.load %p {align = 0} : i32",
-            "%a = ptr.atomic_rmw %v, %p {kind = \"addi\", align = 2} : i32",
+            "%a = llvm.load %p {alignment = 3 : i64} : !llvm.ptr -> i32",
+            "%a = llvm.load %p {alignment = 0 : i64} : !llvm.ptr -> i32",
+            "%a = llvm.atomicrmw add %p, %v seq_cst {alignment = 2 : i64} : !llvm.ptr, i32",
         ] {
             let (_, report, ok) = lowered(
-                &format!("{PRELUDE}func.func @f(%p: ptr, %v: i32) {{\n {body}\n func.return\n}}"),
+                &format!("{PRELUDE}func.func @f(%p: !llvm.ptr, %v: i32) {{\n {body}\n func.return\n}}"),
                 "verify-structure, verify-types",
             );
             assert!(!ok && report.contains("E186"), "{body}: {report}");
@@ -740,8 +740,8 @@ mod tests {
         // the copy walks the elements; a contiguous copy would call memcpy
         assert!(
             text.contains("arith.cmpi slt")
-                && text.contains("ptr.load")
-                && text.contains("ptr.store")
+                && text.contains("llvm.load")
+                && text.contains("llvm.store")
                 && !text.contains("func.call @memcpy"),
             "{text}"
         );
@@ -1023,7 +1023,7 @@ mod tests {
         assert_eq!(text.matches("arith.cmpi slt").count(), 2, "{text}");
     }
 
-    const RUNTIME: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n";
+    const RUNTIME: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\n";
     const FULL: &str = "lower, convert-memref-types, verify-structure, verify-types";
 
     #[test]
@@ -1035,9 +1035,9 @@ mod tests {
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(!text.contains("memref."), "{text}");
-        assert_eq!(text.matches("ptr.offset").count(), 2, "{text}");
+        assert_eq!(text.matches("llvm.getelementptr").count(), 2, "{text}");
         assert!(
-            text.contains("ptr.load") && text.contains("ptr.store"),
+            text.contains("llvm.load") && text.contains("llvm.store"),
             "{text}"
         );
         assert!(
@@ -1054,8 +1054,8 @@ mod tests {
         );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
-        // the row length is fixed (4); the loads need no `dim`, and the scalar no `ptr.offset`
-        assert_eq!(text.matches("ptr.offset").count(), 1, "{text}");
+        // the row length is fixed (4); the loads need no `dim`, and the scalar no `llvm.getelementptr`
+        assert_eq!(text.matches("llvm.getelementptr").count(), 1, "{text}");
         let src = format!(
             "{RUNTIME}func.func @g(%m: memref<4x?xi32>, %i: index, %j: index) -> i32 {{\n \
             %v = memref.load %m[%i, %j] : memref<4x?xi32>\n func.return %v : i32\n}}"
@@ -1103,7 +1103,7 @@ mod tests {
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(
-            text.contains("ptr.alloca") && !text.contains("memref."),
+            text.contains("llvm.alloca") && !text.contains("memref."),
             "{text}"
         );
     }
@@ -1120,7 +1120,7 @@ mod tests {
         assert!(!text.contains("memref"), "{text}");
         assert!(
             text.contains(
-                "%m: struct<alloc: ptr, aligned: ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>>"
+                "%m: struct<alloc: !llvm.ptr, aligned: !llvm.ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>>"
             ),
             "{text}"
         );
@@ -1129,13 +1129,13 @@ mod tests {
     #[test]
     fn the_address_of_a_buffer_lowers() {
         let src = format!(
-            "{RUNTIME}func.func @f(%m: memref<4xi32>) -> ptr {{\n \
-            %a = ptr.from_memref %m : memref<4xi32> to ptr\n func.return %a : ptr\n}}"
+            "{RUNTIME}func.func @f(%m: memref<4xi32>) -> !llvm.ptr {{\n \
+            %a_aligned = memref.extract_aligned_pointer_as_index %m : memref<4xi32>\n %a = llvm.inttoptr %a_aligned : index to !llvm.ptr\n func.return %a : !llvm.ptr\n}}"
         );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(
-            !text.contains("memref") && !text.contains("ptr.from_memref"),
+            !text.contains("memref") && !text.contains("memref.extract_aligned_pointer_as_index"),
             "{text}"
         );
     }
@@ -1226,11 +1226,11 @@ mod tests {
         assert!(!text.contains("memref"), "{text}");
         // the ranked one is kept in the frame; the unranked one is its rank and that address
         assert!(
-            text.contains("ptr.alloca") && text.contains("ptr.store") && text.contains("ptr.load"),
+            text.contains("llvm.alloca") && text.contains("llvm.store") && text.contains("llvm.load"),
             "{text}"
         );
         assert!(
-            text.contains("struct<rank: index, descriptor: ptr>"),
+            text.contains("struct<rank: index, descriptor: !llvm.ptr>"),
             "{text}"
         );
     }
@@ -1291,7 +1291,7 @@ mod tests {
         assert!(ok, "{report}\n{text}");
         // b is at 4 (after the byte and its padding): the address is moved on by that many bytes
         assert!(
-            !text.contains("memref") && text.contains("ptr.offset") && text.contains(": i8"),
+            !text.contains("memref") && text.contains("llvm.getelementptr") && text.contains(", i8"),
             "{text}"
         );
         assert!(text.contains("arith.constant 4 : index"), "{text}");
@@ -1304,7 +1304,7 @@ mod tests {
         );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("ptr.offset"), "{text}");
+        assert!(!text.contains("llvm.getelementptr"), "{text}");
         for bad in [
             "%f = memref.field %s, nope : memref<struct<a: i32>> to memref<i32>",
             "%f = memref.field %s, a : memref<struct<a: i32>> to memref<i64>",
@@ -1380,15 +1380,16 @@ mod tests {
     }
 
     #[test]
-    fn the_address_of_a_strided_memref_starts_at_its_offset() {
+    fn the_offset_of_a_strided_memref_is_the_one_in_its_type_and_the_address_is_the_aligned_pointer() {
         let src = format!(
-            "{RUNTIME}func.func @f(%m: memref<4xi32, strided<[1], offset: 8>>) -> ptr {{\n \
-            %a = ptr.from_memref %m : memref<4xi32, strided<[1], offset: 8>> to ptr\n func.return %a : ptr\n}}"
+            "{RUNTIME}func.func @f(%m: memref<4xi32, strided<[1], offset: 8>>) -> (index, !llvm.ptr) {{\n \
+            %b, %o, %s, %t = memref.extract_strided_metadata %m : memref<4xi32, strided<[1], offset: 8>>\n \
+            %a_aligned = memref.extract_aligned_pointer_as_index %m : memref<4xi32, strided<[1], offset: 8>>\n %a = llvm.inttoptr %a_aligned : index to !llvm.ptr\n func.return %o, %a : index, !llvm.ptr\n}}"
         );
         let (text, report, ok) = lowered(&src, FULL);
         assert!(ok, "{report}\n{text}");
         assert!(
-            text.contains("ptr.offset") && text.contains("arith.constant 8 : index"),
+            text.contains("llvm.ptrtoint") && text.contains("llvm.inttoptr") && !text.contains("memref"),
             "{text}"
         );
     }

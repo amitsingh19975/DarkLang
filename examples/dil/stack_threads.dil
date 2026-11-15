@@ -2,7 +2,7 @@
 //
 //   cargo run --example vm -- examples/dil/stack_threads.dil run 8 200       // 8 threads, 200 rounds each: prints the number of violations (0)
 //
-// Every thread, for each round, calls @dive: a recursion of some depth in which every frame takes an alloca of 16 to 80 words (`ptr.alloca`), fills it
+// Every thread, for each round, calls @dive: a recursion of some depth in which every frame takes an alloca of 16 to 80 words (`llvm.alloca`), fills it
 // with a pattern of the thread, the depth and the word, calls deeper, and on the way back checks that its own words are still what it wrote. A frame
 // that another frame (or another thread) wrote into, or freed under, is counted as corrupted. After each round the thread also checks that the stack
 // shrank back to where it was (`stack_used`, a host function: the bytes this thread's stack has allocated) and that it did not need more room than the
@@ -13,15 +13,15 @@
 
 func.func private @stack_used() -> i64
 func.func private @stack_capacity() -> i64
-func.func private @pthread_create(ptr, ptr, (ptr) -> ptr, ptr) -> i32 attributes {lib = "c", cc = "c"}
-func.func private @pthread_join(i64, ptr) -> i32 attributes {lib = "c", cc = "c"}
+func.func private @pthread_create(!llvm.ptr, !llvm.ptr, (!llvm.ptr) -> !llvm.ptr, !llvm.ptr) -> i32 attributes {lib = "c", cc = "c"}
+func.func private @pthread_join(i64, !llvm.ptr) -> i32 attributes {lib = "c", cc = "c"}
 
-ptr.global @rounds {bytes = 8}
-ptr.global @threads {bytes = 1024}
-ptr.global @report {bytes = 4096}
+llvm.mlir.global @rounds() : !llvm.array<8 x i8>
+llvm.mlir.global @threads() : !llvm.array<1024 x i8>
+llvm.mlir.global @report() : !llvm.array<4096 x i8>
 
 // Writes seed + k into word k.
-func.func @fill(%buf: ptr, %words: i64, %seed: i64) {
+func.func @fill(%buf: !llvm.ptr, %words: i64, %seed: i64) {
   %zero = arith.constant 0 : i64
   %one = arith.constant 1 : i64
   cf.br ^head(%zero : i64)
@@ -30,9 +30,9 @@ func.func @fill(%buf: ptr, %words: i64, %seed: i64) {
   cf.cond_br %more, ^body, ^done
 ^body:
   %at = arith.index_cast %k : i64 to index
-  %slot = ptr.offset %buf, %at : i64
+  %slot = llvm.getelementptr %buf[%at] : (!llvm.ptr, index) -> !llvm.ptr, i64
   %value = arith.addi %seed, %k : i64
-  ptr.store %value, %slot : i64
+  llvm.store %value, %slot : i64, !llvm.ptr
   %next = arith.addi %k, %one : i64
   cf.br ^head(%next : i64)
 ^done:
@@ -40,7 +40,7 @@ func.func @fill(%buf: ptr, %words: i64, %seed: i64) {
 }
 
 // The number of words that are not seed + k.
-func.func @check(%buf: ptr, %words: i64, %seed: i64) -> i64 {
+func.func @check(%buf: !llvm.ptr, %words: i64, %seed: i64) -> i64 {
   %zero = arith.constant 0 : i64
   %one = arith.constant 1 : i64
   cf.br ^head(%zero, %zero : i64, i64)
@@ -49,8 +49,8 @@ func.func @check(%buf: ptr, %words: i64, %seed: i64) -> i64 {
   cf.cond_br %more, ^body, ^done
 ^body:
   %at = arith.index_cast %k : i64 to index
-  %slot = ptr.offset %buf, %at : i64
-  %found = ptr.load %slot : i64
+  %slot = llvm.getelementptr %buf[%at] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %found = llvm.load %slot : !llvm.ptr -> i64
   %wanted = arith.addi %seed, %k : i64
   %same = arith.cmpi eq, %found, %wanted : i64
   %wrong = arith.select %same, %zero, %one : i64
@@ -75,27 +75,27 @@ func.func @dive(%depth: i64, %tag: i64) -> i64 {
   %words = arith.muli %m1, %sixteen : i64
   %bytes = arith.muli %words, %eight : i64
   %size = arith.index_cast %bytes : i64 to index
-  %buf = ptr.alloca %size
+  %buf = llvm.alloca %size x i8 : (index) -> !llvm.ptr
   %t = arith.muli %tag, %scale : i64
   %d = arith.muli %depth, %step : i64
   %seed = arith.addi %t, %d : i64
-  func.call @fill(%buf, %words, %seed) : (ptr, i64, i64) -> ()
+  func.call @fill(%buf, %words, %seed) : (!llvm.ptr, i64, i64) -> ()
   %bottom = arith.cmpi eq, %depth, %zero : i64
   cf.cond_br %bottom, ^base, ^deeper
 ^base:
-  %bad0 = func.call @check(%buf, %words, %seed) : (ptr, i64, i64) -> i64
+  %bad0 = func.call @check(%buf, %words, %seed) : (!llvm.ptr, i64, i64) -> i64
   func.return %bad0 : i64
 ^deeper:
   %below = arith.subi %depth, %one : i64
   %inner = func.call @dive(%below, %tag) : (i64, i64) -> i64
-  %bad1 = func.call @check(%buf, %words, %seed) : (ptr, i64, i64) -> i64
+  %bad1 = func.call @check(%buf, %words, %seed) : (!llvm.ptr, i64, i64) -> i64
   %sum = arith.addi %inner, %bad1 : i64
   func.return %sum : i64
 }
 
 // The body of a thread; its argument is its tag (1, 2, ...).
-func.func @worker(%arg: ptr) -> ptr {
-  %tag = ptr.to_int %arg : ptr to i64
+func.func @worker(%arg: !llvm.ptr) -> !llvm.ptr {
+  %tag = llvm.ptrtoint %arg : !llvm.ptr to i64
   %zero = arith.constant 0 : i64
   %one = arith.constant 1 : i64
   %four = arith.constant 4 : i64
@@ -104,8 +104,8 @@ func.func @worker(%arg: ptr) -> ptr {
   %seven = arith.constant 7 : i64
   %span = arith.constant 36 : i64
   %five = arith.constant 5 : i64
-  %rounds_at = ptr.global_address @rounds
-  %rounds = ptr.load %rounds_at : i64
+  %rounds_at = llvm.mlir.addressof @rounds : !llvm.ptr
+  %rounds = llvm.load %rounds_at : !llvm.ptr -> i64
   %baseline = func.call @stack_used() : () -> i64
   // the deepest round first: the stack takes all the room it will ever need
   %warm = func.call @dive(%deepest, %tag) : (i64, i64) -> i64
@@ -131,47 +131,47 @@ func.func @worker(%arg: ptr) -> ptr {
   %next = arith.addi %r, %one : i64
   cf.br ^head(%next, %corrupt2, %stuck2, %grew2 : i64, i64, i64, i64)
 ^done:
-  %report = ptr.global_address @report
+  %report = llvm.mlir.addressof @report : !llvm.ptr
   %first = arith.muli %tag, %four : i64
   %at0 = arith.index_cast %first : i64 to index
-  %slot0 = ptr.offset %report, %at0 : i64
-  ptr.store %corrupt, %slot0 : i64
+  %slot0 = llvm.getelementptr %report[%at0] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  llvm.store %corrupt, %slot0 : i64, !llvm.ptr
   %second = arith.addi %first, %one : i64
   %at1 = arith.index_cast %second : i64 to index
-  %slot1 = ptr.offset %report, %at1 : i64
-  ptr.store %stuck, %slot1 : i64
+  %slot1 = llvm.getelementptr %report[%at1] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  llvm.store %stuck, %slot1 : i64, !llvm.ptr
   %third = arith.addi %second, %one : i64
   %at2 = arith.index_cast %third : i64 to index
-  %slot2 = ptr.offset %report, %at2 : i64
-  ptr.store %grew, %slot2 : i64
+  %slot2 = llvm.getelementptr %report[%at2] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  llvm.store %grew, %slot2 : i64, !llvm.ptr
   %fourth = arith.addi %third, %one : i64
   %at3 = arith.index_cast %fourth : i64 to index
-  %slot3 = ptr.offset %report, %at3 : i64
-  ptr.store %rounds, %slot3 : i64
-  %nothing = ptr.null
-  func.return %nothing : ptr
+  %slot3 = llvm.getelementptr %report[%at3] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  llvm.store %rounds, %slot3 : i64, !llvm.ptr
+  %nothing = llvm.mlir.zero : !llvm.ptr
+  func.return %nothing : !llvm.ptr
 }
 
 func.func @run(%n: i64, %rounds: i64) -> i64 attributes { "force-jit" } {
   %zero = arith.constant 0 : i64
   %one = arith.constant 1 : i64
   %four = arith.constant 4 : i64
-  %rounds_at = ptr.global_address @rounds
-  %table = ptr.global_address @threads
-  %report = ptr.global_address @report
-  %null = ptr.null
-  ptr.store %rounds, %rounds_at : i64
-  %body = func.constant @worker : (ptr) -> ptr
+  %rounds_at = llvm.mlir.addressof @rounds : !llvm.ptr
+  %table = llvm.mlir.addressof @threads : !llvm.ptr
+  %report = llvm.mlir.addressof @report : !llvm.ptr
+  %null = llvm.mlir.zero : !llvm.ptr
+  llvm.store %rounds, %rounds_at : i64, !llvm.ptr
+  %body = func.constant @worker : (!llvm.ptr) -> !llvm.ptr
   cf.br ^start(%zero : i64)
 ^start(%i: i64):
   %more = arith.cmpi slt, %i, %n : i64
   cf.cond_br %more, ^spawn, ^wait
 ^spawn:
   %number = arith.addi %i, %one : i64
-  %argument = ptr.from_int %number : i64 to ptr
+  %argument = llvm.inttoptr %number : i64 to !llvm.ptr
   %at = arith.index_cast %i : i64 to index
-  %slot = ptr.offset %table, %at : i64
-  %created = func.call @pthread_create(%slot, %null, %body, %argument) : (ptr, ptr, (ptr) -> ptr, ptr) -> i32
+  %slot = llvm.getelementptr %table[%at] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %created = func.call @pthread_create(%slot, %null, %body, %argument) : (!llvm.ptr, !llvm.ptr, (!llvm.ptr) -> !llvm.ptr, !llvm.ptr) -> i32
   cf.br ^start(%number : i64)
 ^wait:
   cf.br ^join(%zero : i64)
@@ -180,9 +180,9 @@ func.func @run(%n: i64, %rounds: i64) -> i64 attributes { "force-jit" } {
   cf.cond_br %left, ^reap, ^count
 ^reap:
   %from = arith.index_cast %j : i64 to index
-  %where = ptr.offset %table, %from : i64
-  %thread = ptr.load %where : i64
-  %joined = func.call @pthread_join(%thread, %null) : (i64, ptr) -> i32
+  %where = llvm.getelementptr %table[%from] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %thread = llvm.load %where : !llvm.ptr -> i64
+  %joined = func.call @pthread_join(%thread, %null) : (i64, !llvm.ptr) -> i32
   %after = arith.addi %j, %one : i64
   cf.br ^join(%after : i64)
 ^count:
@@ -194,16 +194,16 @@ func.func @run(%n: i64, %rounds: i64) -> i64 attributes { "force-jit" } {
 ^add:
   %base = arith.muli %tag, %four : i64
   %b0 = arith.index_cast %base : i64 to index
-  %s0 = ptr.offset %report, %b0 : i64
-  %v0 = ptr.load %s0 : i64
+  %s0 = llvm.getelementptr %report[%b0] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %v0 = llvm.load %s0 : !llvm.ptr -> i64
   %n1 = arith.addi %base, %one : i64
   %b1 = arith.index_cast %n1 : i64 to index
-  %s1 = ptr.offset %report, %b1 : i64
-  %v1 = ptr.load %s1 : i64
+  %s1 = llvm.getelementptr %report[%b1] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %v1 = llvm.load %s1 : !llvm.ptr -> i64
   %n2 = arith.addi %n1, %one : i64
   %b2 = arith.index_cast %n2 : i64 to index
-  %s2 = ptr.offset %report, %b2 : i64
-  %v2 = ptr.load %s2 : i64
+  %s2 = llvm.getelementptr %report[%b2] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %v2 = llvm.load %s2 : !llvm.ptr -> i64
   %t01 = arith.addi %v0, %v1 : i64
   %t012 = arith.addi %t01, %v2 : i64
   %total2 = arith.addi %total, %t012 : i64

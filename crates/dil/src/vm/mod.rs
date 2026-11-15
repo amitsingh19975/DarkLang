@@ -275,7 +275,7 @@ impl<'a> VmFrame<'a> {
         }
     }
 
-    /// Allocates `bytes` of zeroed memory, 16-byte aligned, that lives until the function returns (`ptr.alloca`): a bump allocation in the
+    /// Allocates `bytes` of zeroed memory, 16-byte aligned, that lives until the function returns (`llvm.alloca`): a bump allocation in the
     /// thread's arena, released with the function's checkpoint.
     pub fn alloca(&mut self, bytes: usize) -> usize {
         bump_alloc(bytes)
@@ -739,7 +739,7 @@ impl Drop for Frame {
     }
 }
 
-/// How much of the calling thread's stack (the arena `ptr.alloca` takes from) is in use, and how much room it has taken from the system. `used` goes
+/// How much of the calling thread's stack (the arena `llvm.alloca` takes from) is in use, and how much room it has taken from the system. `used` goes
 /// back to what it was when a function returns; `capacity` is the most room the thread has needed so far (the chunks are kept for the next call).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StackStats {
@@ -1344,7 +1344,7 @@ impl Vm {
             module,
             name: name.to_owned(),
         });
-        // what the dialects define for the VM to hold (the data of `ptr.global`)
+        // what the dialects define for the VM to hold (the data of `llvm.mlir.global`)
         for op in unit.module.block_ops(unit.module.module_block()) {
             if let Some(dialect) = unit
                 .module
@@ -2887,10 +2887,10 @@ mod tests {
         assert!(none.backtrace.frames.is_empty());
     }
 
-    const HEAP_PROGRAM: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\n\
+    const HEAP_PROGRAM: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @realloc(!llvm.ptr, index) -> !llvm.ptr\n\
         func.func @leaky(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> ptr\n %q = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%q) : (ptr) -> ()\n func.call @free(%q) : (ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}\n\
-        func.func @make(%n: index) -> ptr {\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 42 : i64\n ptr.store %v, %p : i64\n func.return %p : ptr\n}\n\
-        func.func @grow(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> ptr\n %two = arith.constant 2 : index\n %m = arith.muli %n, %two : index\n %q = func.call @realloc(%p, %m) : (ptr, index) -> ptr\n func.call @free(%q) : (ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}";
+        func.func @make(%n: index) -> ptr {\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 42 : i64\n llvm.store %v, %p : i64, !llvm.ptr\n func.return %p : ptr\n}\n\
+        func.func @grow(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> !llvm.ptr\n %two = arith.constant 2 : index\n %m = arith.muli %n, %two : index\n %q = func.call @realloc(%p, %m) : (!llvm.ptr, index) -> !llvm.ptr\n func.call @free(%q) : (!llvm.ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}";
 
     #[test]
     fn the_heap_knows_what_a_program_leaks_and_frees_wrongly() {
@@ -2956,7 +2956,7 @@ mod tests {
         vm.set_leak_report(false);
         // `strdup` allocates with libc's malloc, which the heap does not see; the program frees the copy with `free`: the VM's `free` asks the system
         // allocator, which says the block is its own, and passes it on (no bad free, no crash)
-        vm.add_source("func.func private @strdup(ptr) -> ptr attributes {lib = \"c\", cc = \"c\"}\nfunc.func private @free(ptr)\nfunc.func @dup(%s: ptr) -> i64 {\n %c = func.call @strdup(%s) : (ptr) -> ptr\n func.call @free(%c) : (ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}").unwrap();
+        vm.add_source("func.func private @strdup(!llvm.ptr) -> !llvm.ptr attributes {lib = \"c\", cc = \"c\"}\nfunc.func private @free(!llvm.ptr)\nfunc.func @dup(%s: !llvm.ptr) -> i64 {\n %c = func.call @strdup(%s) : (!llvm.ptr) -> !llvm.ptr\n func.call @free(%c) : (!llvm.ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}").unwrap();
         let text = vm.add_data("text", b"hello\0").unwrap();
         assert_eq!(vm.call("dup", &[text]), Ok(Value::Int(0)));
         let report = vm.leak_report();
@@ -3000,7 +3000,7 @@ mod tests {
         let vm = Vm::new();
         vm.set_leak_report(false);
         // `make` gives its caller a block to free; `view` returns a pointer that is not the caller's to free
-        let source = "func.func private @malloc(index) -> ptr\nfunc.func @make(%n: index) -> ptr attributes {res_attrs = [{own}]} {\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 9 : i64\n ptr.store %v, %p : i64\n func.return %p : ptr\n}\nfunc.func @view(%n: index) -> ptr {\n %p = func.call @malloc(%n) : (index) -> ptr\n func.return %p : ptr\n}";
+        let source = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func @make(%n: index) -> !llvm.ptr attributes {res_attrs = [{own}]} {\n %p = func.call @malloc(%n) : (index) -> !llvm.ptr\n %v = arith.constant 9 : i64\n llvm.store %v, %p : i64, !llvm.ptr\n func.return %p : !llvm.ptr\n}\nfunc.func @view(%n: index) -> !llvm.ptr {\n %p = func.call @malloc(%n) : (index) -> !llvm.ptr\n func.return %p : !llvm.ptr\n}";
         vm.add_source(source).unwrap();
         let (value, owned) = vm.call_owned("make", &[Value::Int(24)]).unwrap();
         let block = owned.block().expect("an `own` result is the host's");
@@ -3020,7 +3020,7 @@ mod tests {
         let vm = Vm::new();
         vm.set_leak_report(false);
         // a 2 x 3 buffer of i32 with some elements set (the rest is whatever malloc gave: the test reads only the ones that were stored)
-        let source = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n\
+        let source = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\n\
             func.func @grid() -> memref<2x3xi32> attributes {res_attrs = [{own}]} {\n %m = memref.alloc() : memref<2x3xi32>\n \
             %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %c2 = arith.constant 2 : index\n \
             %v0 = arith.constant 5 : i32\n %v1 = arith.constant 6 : i32\n %v2 = arith.constant 7 : i32\n %v3 = arith.constant 15 : i32\n \
@@ -3053,14 +3053,14 @@ mod tests {
         assert!(vm.leak_report().is_clean());
     }
 
-    const THREADED_HEAP: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\n\
+    const THREADED_HEAP: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @realloc(!llvm.ptr, index) -> !llvm.ptr\n\
         func.func @churn(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %size = arith.constant 24 : index\n cf.br ^head(%zero : i64)\n\
         ^head(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
-        ^body:\n %p = func.call @malloc(%size) : (index) -> ptr\n ptr.store %i, %p : i64\n %big = arith.constant 96 : index\n %q = func.call @realloc(%p, %big) : (ptr, index) -> ptr\n %back = ptr.load %q : i64\n %same = arith.cmpi eq, %back, %i : i64\n func.call @free(%q) : (ptr) -> ()\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
+        ^body:\n %p = func.call @malloc(%size) : (index) -> ptr\n llvm.store %i, %p : i64, !llvm.ptr\n %big = arith.constant 96 : index\n %q = func.call @realloc(%p, %big) : (ptr, index) -> ptr\n %back = llvm.load %q : !llvm.ptr -> i64\n %same = arith.cmpi eq, %back, %i : i64\n func.call @free(%q) : (ptr) -> ()\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
         ^done:\n func.return %zero : i64\n}\n\
         func.func @leak_one() -> i64 {\n %size = arith.constant 8 : index\n %p = func.call @malloc(%size) : (index) -> ptr\n %z = arith.constant 0 : i64\n func.return %z : i64\n}\n\
         func.func @make(%n: index) -> ptr {\n %p = func.call @malloc(%n) : (index) -> ptr\n func.return %p : ptr\n}\n\
-        func.func @release(%p: ptr) {\n func.call @free(%p) : (ptr) -> ()\n func.return\n}";
+        func.func @release(%p: !llvm.ptr) {\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return\n}";
 
     #[test]
     fn the_heap_is_exact_under_threads() {
@@ -3165,7 +3165,7 @@ mod tests {
         assert!(report.leaks.is_empty());
     }
 
-    const MEMREF_HEAP: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n\
+    const MEMREF_HEAP: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\n\
         func.func @by_hand(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 7 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n memref.dealloc %m : memref<?xi32>\n func.return %r : i32\n}\n\
         func.func @forgotten(%n: index) -> i32 {\n %m = memref.alloc(%n) : memref<?xi32>\n %c0 = arith.constant 0 : index\n %v = arith.constant 9 : i32\n memref.store %v, %m[%c0] : memref<?xi32>\n %r = memref.load %m[%c0] : memref<?xi32>\n func.return %r : i32\n}\n\
         func.func @fixed() -> i32 {\n %m = memref.alloc() : memref<4x4xi32>\n %c1 = arith.constant 1 : index\n %v = arith.constant 3 : i32\n memref.store %v, %m[%c1, %c1] : memref<4x4xi32>\n %r = memref.load %m[%c1, %c1] : memref<4x4xi32>\n memref.dealloc %m : memref<4x4xi32>\n func.return %r : i32\n}\n\
@@ -3207,7 +3207,7 @@ mod tests {
         let vm = Vm::new();
         vm.set_leak_report(false);
         vm.add_source_named(
-            "func.func @once(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%p) : (ptr) -> ()\n %z = arith.constant 7 : i64\n func.return %z : i64\n}",
+            "func.func @once(%n: index) -> i64 {\n %p = func.call @malloc(%n) : (index) -> !llvm.ptr\n func.call @free(%p) : (!llvm.ptr) -> ()\n %z = arith.constant 7 : i64\n func.return %z : i64\n}",
             "undeclared.dil",
         )
         .unwrap();
@@ -3224,10 +3224,10 @@ mod tests {
                 "sig.dil",
             )
         };
-        assert!(call(" %p = func.call @malloc(%n) : (index) -> ptr").is_ok());
+        assert!(call(" %p = func.call @malloc(%n) : (index) -> !llvm.ptr").is_ok());
         let wrong_count = call(" %p = func.call @malloc(%n, %n) : (index, index) -> ptr").unwrap_err();
         assert!(wrong_count.contains("malloc"), "{wrong_count}");
-        let wrong_type = call(" %f = arith.constant 1.0 : f32\n %p = func.call @malloc(%f) : (f32) -> ptr").unwrap_err();
+        let wrong_type = call(" %f = arith.constant 1.0 : f32\n %p = func.call @malloc(%f) : (f32) -> !llvm.ptr").unwrap_err();
         assert!(wrong_type.contains("f32") && wrong_type.contains("i64"), "{wrong_type}");
         let no_result = call(" func.call @malloc(%n) : (index) -> ()").unwrap_err();
         assert!(no_result.contains("malloc"), "{no_result}");
@@ -3291,10 +3291,10 @@ mod tests {
         );
     }
 
-    const TIERS: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\n\
+    const TIERS: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @realloc(!llvm.ptr, index) -> !llvm.ptr\n\
         func.func @three_one_freed() -> i64 {\n %n = arith.constant 64 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n %b = func.call @malloc(%n) : (index) -> ptr\n %c = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%a) : (ptr) -> ()\n %r = arith.constant 1 : i64\n func.return %r : i64\n}\n\
-        func.func @balanced() -> i64 {\n %n = arith.constant 64 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n %big = arith.constant 4096 : index\n %b = func.call @realloc(%a, %big) : (ptr, index) -> ptr\n %v = arith.constant 7 : i64\n ptr.store %v, %b : i64\n %r = ptr.load %b : i64\n func.call @free(%b) : (ptr) -> ()\n func.return %r : i64\n}\n\
-        func.func @gift() -> ptr attributes {res_attrs = [{own}]} {\n %n = arith.constant 48 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n func.return %a : ptr\n}";
+        func.func @balanced() -> i64 {\n %n = arith.constant 64 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n %big = arith.constant 4096 : index\n %b = func.call @realloc(%a, %big) : (ptr, index) -> ptr\n %v = arith.constant 7 : i64\n llvm.store %v, %b : i64, !llvm.ptr\n %r = llvm.load %b : !llvm.ptr -> i64\n func.call @free(%b) : (ptr) -> ()\n func.return %r : i64\n}\n\
+        func.func @gift() -> !llvm.ptr attributes {res_attrs = [{own}]} {\n %n = arith.constant 48 : index\n %a = func.call @malloc(%n) : (index) -> !llvm.ptr\n func.return %a : !llvm.ptr\n}";
 
     fn tiered(level: heap::Accounting) -> Vm {
         let vm = Vm::new();
@@ -3472,7 +3472,7 @@ mod tests {
             "~w = [ whole = loc(\"g.dk\":1:1 to 1:20), index = loc(\"g.dk\":1:9 to 1:14) ]\n";
         let program = |body: &str, tag: &str| {
             format!(
-                "{table}func.func @f(%ok: i1, %i: index, %x: f64, %m: memref<4xi32>, %p: ptr, %v: vector<4xf32>) {{\n {body} {tag}\n func.return\n}}"
+                "{table}func.func @f(%ok: i1, %i: index, %x: f64, %m: memref<4xi32>, %p: !llvm.ptr, %v: vector<4xf32>) {{\n {body} {tag}\n func.return\n}}"
             )
         };
         let vm = Vm::new();
@@ -3662,7 +3662,7 @@ mod tests {
     #[ignore]
     fn startup_cost_of_the_vm_passes_against_the_optimizing_ones() {
         use std::time::Instant;
-        let mut src = String::from("func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n");
+        let mut src = String::from("func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\n");
         for i in 0..200 {
             src.push_str(&format!(
                 "func.func @f{i}(%n: index, %m: memref<?xi32>) -> i32 {{\n %z = arith.constant 0 : i32\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n \
@@ -3687,9 +3687,9 @@ mod tests {
         let vm = Vm::new();
         vm.set_leak_report(false);
         vm.add_source(
-            "func.func private @malloc(index) -> ptr\n\
+            "func.func private @malloc(index) -> !llvm.ptr\n\
              func.func @leak() -> i64 {\n %n = arith.constant 8 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %z = arith.constant 0 : i64\n func.return %z : i64\n}\n\
-             func.func @panics() {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %m = arith.constant 24 : index\n %q = func.call @malloc(%m) : (index) -> ptr\n cf.panic \"stopped here\"\n}",
+             func.func @panics() {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> !llvm.ptr\n %m = arith.constant 24 : index\n %q = func.call @malloc(%m) : (index) -> !llvm.ptr\n cf.panic \"stopped here\"\n}",
         )
         .unwrap();
         assert!(vm.call("panics", &[]).is_err());
@@ -3757,7 +3757,7 @@ mod tests {
         assert_eq!(vm.call("poison", &[]), Ok(Value::Int(0)));
     }
 
-    const CLOSURE_BODY: &str = "func.func @add(%e: ptr, %x: i64) -> i64 {\n %a = ptr.field %e, c0 : struct<c0: i64, c1: i64>\n %av = ptr.load %a : i64\n %b = ptr.field %e, c1 : struct<c0: i64, c1: i64>\n %bv = ptr.load %b : i64\n %s = arith.addi %x, %av : i64\n %r = arith.addi %s, %bv : i64\n func.return %r : i64\n}\n";
+    const CLOSURE_BODY: &str = "func.func @add(%e: !llvm.ptr, %x: i64) -> i64 {\n %a = llvm.getelementptr %e[0, 0] : (!llvm.ptr) -> !llvm.ptr, struct<c0: i64, c1: i64>\n %av = llvm.load %a : !llvm.ptr -> i64\n %b = llvm.getelementptr %e[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<c0: i64, c1: i64>\n %bv = llvm.load %b : !llvm.ptr -> i64\n %s = arith.addi %x, %av : i64\n %r = arith.addi %s, %bv : i64\n func.return %r : i64\n}\n";
 
     #[test]
     fn a_closure_is_a_function_and_the_values_it_captured() {
@@ -3767,7 +3767,7 @@ mod tests {
             "{CLOSURE_BODY}\
              func.func @direct(%x: i64) -> i64 {{\n %k = arith.constant 5 : i64\n %m = arith.constant 100 : i64\n %c = func.closure @add(%k, %m) : (i64) -> i64\n %r = func.call_closure %c(%x) : (i64) -> i64\n func.return %r : i64\n}}\n\
              func.func @apply(%c: struct<fn: (ptr, i64) -> i64, env: ptr>, %x: i64) -> i64 {{\n %r = func.call_closure %c(%x) : (i64) -> i64\n func.return %r : i64\n}}\n\
-             func.func @passed(%x: i64) -> i64 {{\n %k = arith.constant 7 : i64\n %m = arith.constant 1000 : i64\n %c = func.closure @add(%k, %m) : (i64) -> i64\n %r = func.call @apply(%c, %x) : (struct<fn: (ptr, i64) -> i64, env: ptr>, i64) -> i64\n func.return %r : i64\n}}"
+             func.func @passed(%x: i64) -> i64 {{\n %k = arith.constant 7 : i64\n %m = arith.constant 1000 : i64\n %c = func.closure @add(%k, %m) : (i64) -> i64\n %r = func.call @apply(%c, %x) : (struct<fn: (!llvm.ptr, i64) -> i64, env: !llvm.ptr>, i64) -> i64\n func.return %r : i64\n}}"
         ))
         .unwrap();
         // called where it is made (a direct call), and passed on as a value (a call through the function it holds)
@@ -3780,12 +3780,12 @@ mod tests {
         let vm = Vm::new();
         vm.set_leak_report(false);
         vm.add_source(
-            "func.func @squares(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %out = ptr.alloca %bytes\n %z = arith.constant 0 : index\n %o = arith.constant 1 : index\n \
-             scf.forall (%i) = (%z) to (%n) step (%o) {\n %at = ptr.offset %out, %i : i64\n %v = arith.index_cast %i : index to i64\n %sq = arith.muli %v, %v : i64\n ptr.store %sq, %at : i64\n }\n \
-             %last = arith.constant 999 : index\n %p = ptr.offset %out, %last : i64\n %r = ptr.load %p : i64\n func.return %r : i64\n}\n\
-             func.func @grid(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %cells = arith.muli %n, %n : index\n %bytes = arith.muli %cells, %eight : index\n %out = ptr.alloca %bytes\n %z = arith.constant 0 : index\n %o = arith.constant 1 : index\n \
-             scf.parallel (%i, %j) = (%z, %z) to (%n, %n) step (%o, %o) {\n %row = arith.muli %i, %n : index\n %cell = arith.addi %row, %j : index\n %at = ptr.offset %out, %cell : i64\n %a = arith.index_cast %i : index to i64\n %b = arith.index_cast %j : index to i64\n %ten = arith.constant 100 : i64\n %x = arith.muli %a, %ten : i64\n %v = arith.addi %x, %b : i64\n ptr.store %v, %at : i64\n scf.reduce()\n }\n \
-             %k = arith.constant 7 : index\n %cellk = arith.muli %k, %n : index\n %cell2 = arith.addi %cellk, %k : index\n %p = ptr.offset %out, %cell2 : i64\n %r = ptr.load %p : i64\n func.return %r : i64\n}",
+            "func.func @squares(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr\n %z = arith.constant 0 : index\n %o = arith.constant 1 : index\n \
+             scf.forall (%i) = (%z) to (%n) step (%o) {\n %at = llvm.getelementptr %out[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = arith.index_cast %i : index to i64\n %sq = arith.muli %v, %v : i64\n llvm.store %sq, %at : i64, !llvm.ptr\n }\n \
+             %last = arith.constant 999 : index\n %p = llvm.getelementptr %out[%last] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %r = llvm.load %p : !llvm.ptr -> i64\n func.return %r : i64\n}\n\
+             func.func @grid(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %cells = arith.muli %n, %n : index\n %bytes = arith.muli %cells, %eight : index\n %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr\n %z = arith.constant 0 : index\n %o = arith.constant 1 : index\n \
+             scf.parallel (%i, %j) = (%z, %z) to (%n, %n) step (%o, %o) {\n %row = arith.muli %i, %n : index\n %cell = arith.addi %row, %j : index\n %at = llvm.getelementptr %out[%cell] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %a = arith.index_cast %i : index to i64\n %b = arith.index_cast %j : index to i64\n %ten = arith.constant 100 : i64\n %x = arith.muli %a, %ten : i64\n %v = arith.addi %x, %b : i64\n llvm.store %v, %at : i64, !llvm.ptr\n scf.reduce()\n }\n \
+             %k = arith.constant 7 : index\n %cellk = arith.muli %k, %n : index\n %cell2 = arith.addi %cellk, %k : index\n %p = llvm.getelementptr %out[%cell2] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %r = llvm.load %p : !llvm.ptr -> i64\n func.return %r : i64\n}",
         )
         .unwrap();
         assert_eq!(vm.call("squares", &[Value::Int(1000)]), Ok(Value::Int(998001)));
@@ -3860,9 +3860,9 @@ mod tests {
         vm.set_leak_report(false);
         vm.add_source(
             // a parallel loop inside a parallel loop, each cell written by one iteration of the inner one
-            "func.func @nested(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %cells = arith.muli %n, %n : index\n %bytes = arith.muli %cells, %eight : index\n %out = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %hundred = arith.constant 100 : i64\n \
-             scf.parallel (%i) = (%zero) to (%n) step (%one) {\n scf.parallel (%j) = (%zero) to (%n) step (%one) {\n %row = arith.muli %i, %n : index\n %cell = arith.addi %row, %j : index\n %at = ptr.offset %out, %cell : i64\n %a = arith.index_cast %i : index to i64\n %b = arith.index_cast %j : index to i64\n %t = arith.muli %a, %hundred : i64\n %v = arith.addi %t, %b : i64\n ptr.store %v, %at : i64\n scf.reduce()\n }\n scf.reduce()\n }\n \
-             %k = arith.constant 5 : index\n %rk = arith.muli %k, %n : index\n %ck = arith.addi %rk, %k : index\n %p = ptr.offset %out, %ck : i64\n %r = ptr.load %p : i64\n func.return %r : i64\n}\n\
+            "func.func @nested(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %cells = arith.muli %n, %n : index\n %bytes = arith.muli %cells, %eight : index\n %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %hundred = arith.constant 100 : i64\n \
+             scf.parallel (%i) = (%zero) to (%n) step (%one) {\n scf.parallel (%j) = (%zero) to (%n) step (%one) {\n %row = arith.muli %i, %n : index\n %cell = arith.addi %row, %j : index\n %at = llvm.getelementptr %out[%cell] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %a = arith.index_cast %i : index to i64\n %b = arith.index_cast %j : index to i64\n %t = arith.muli %a, %hundred : i64\n %v = arith.addi %t, %b : i64\n llvm.store %v, %at : i64, !llvm.ptr\n scf.reduce()\n }\n scf.reduce()\n }\n \
+             %k = arith.constant 5 : index\n %rk = arith.muli %k, %n : index\n %ck = arith.addi %rk, %k : index\n %p = llvm.getelementptr %out[%ck] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %r = llvm.load %p : !llvm.ptr -> i64\n func.return %r : i64\n}\n\
              func.func @rows(%n: index, %m: index) -> i64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %start = arith.constant 0 : i64\n \
              %total = scf.parallel (%i) = (%zero) to (%n) step (%one) init (%start) -> i64 {\n %row = scf.for %j = %zero to %m step %one iter_args(%acc = %start) -> (i64) {\n %a = arith.index_cast %i : index to i64\n %b = arith.index_cast %j : index to i64\n %p = arith.muli %a, %b : i64\n %s = arith.addi %acc, %p : i64\n scf.yield %s : i64\n }\n scf.reduce(%row : i64) {\n ^bb0(%x: i64, %y: i64):\n %z = arith.addi %x, %y : i64\n scf.reduce.return %z : i64\n }\n }\n func.return %total : i64\n}\n\
              func.func @inner_reduce(%n: index) -> i64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %start = arith.constant 0 : i64\n \
@@ -3880,25 +3880,25 @@ mod tests {
     fn a_parallel_loop_that_writes_one_place_from_every_iteration_is_refused() {
         let loop_with = |body: &str| {
             format!(
-                "func.func @f(%n: index, %p: ptr) {{\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %v = arith.constant 7 : i64\n \
+                "func.func @f(%n: index, %p: !llvm.ptr) {{\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %v = arith.constant 7 : i64\n \
                  scf.parallel (%i) = (%zero) to (%n) step (%one) {{\n {body}\n scf.reduce()\n }}\n func.return\n}}"
             )
         };
         // the same address for every iteration
         let error = Vm::new()
-            .add_source(&loop_with("ptr.store %v, %p : i64"))
+            .add_source(&loop_with("llvm.store %v, %p : i64, !llvm.ptr"))
             .unwrap_err();
-        assert!(error.contains("E196") && error.contains("ptr.store"), "{error}");
+        assert!(error.contains("E196") && error.contains("llvm.store"), "{error}");
         let error = Vm::new()
-            .add_source(&loop_with("%q = ptr.offset %p, %one : i64\n ptr.store %v, %q : i64"))
+            .add_source(&loop_with("%q = llvm.getelementptr %p[%one] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %v, %q : i64, !llvm.ptr"))
             .unwrap_err();
         assert!(error.contains("E196"), "{error}");
         // an address of the iteration's own, scratch memory of its own, a store marked as knowing better, and an atomic
         for ok in [
-            "%q = ptr.offset %p, %i : i64\n ptr.store %v, %q : i64",
-            "%eight = arith.constant 8 : index\n %mine = ptr.alloca %eight\n ptr.store %v, %mine : i64",
-            "ptr.store %v, %p {unchecked} : i64",
-            "%old = ptr.atomic_rmw %v, %p {kind = \"addi\"} : i64",
+            "%q = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %v, %q : i64, !llvm.ptr",
+            "%eight = arith.constant 8 : index\n %mine = llvm.alloca %eight x i8 : (index) -> !llvm.ptr\n llvm.store %v, %mine : i64, !llvm.ptr",
+            "llvm.store %v, %p {unchecked} : i64, !llvm.ptr",
+            "%old = llvm.atomicrmw add %p, %v seq_cst : !llvm.ptr, i64",
         ] {
             Vm::new().add_source(&loop_with(ok)).unwrap_or_else(|e| panic!("{ok}: {e}"));
         }
@@ -3945,12 +3945,12 @@ mod tests {
     fn a_parallel_loop_whose_stores_overlap_between_iterations_is_refused() {
         let one_dimension = |body: &str| {
             format!(
-                "func.func @f(%n: index, %p: ptr, %q: ptr) {{\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %two = arith.constant 2 : index\n %v = arith.constant 7 : i64\n \
+                "func.func @f(%n: index, %p: !llvm.ptr, %q: !llvm.ptr) {{\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %two = arith.constant 2 : index\n %v = arith.constant 7 : i64\n \
                  scf.parallel (%i) = (%zero) to (%n) step (%one) {{\n {body}\n scf.reduce()\n }}\n func.return\n}}"
             )
         };
-        let same_cell = "%a = ptr.offset %p, %i : i64\n ptr.store %v, %a : i64\n";
-        let next_cell = "%j = arith.addi %i, %one : index\n %b = ptr.offset %p, %j : i64\n ptr.store %v, %b : i64\n";
+        let same_cell = "%a = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %v, %a : i64, !llvm.ptr\n";
+        let next_cell = "%j = arith.addi %i, %one : index\n %b = llvm.getelementptr %p[%j] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %v, %b : i64, !llvm.ptr\n";
         // cell i, and cell i + 1: iteration i + 1 writes what iteration i wrote
         let error = Vm::new()
             .add_source(&one_dimension(&format!("{same_cell}{next_cell}")))
@@ -3967,16 +3967,16 @@ mod tests {
         // one induction variable of two: the iterations that differ in the other write the same cell
         let error = Vm::new()
             .add_source(
-                "func.func @h(%n: index, %p: ptr) {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %v = arith.constant 7 : i64\n \
-                 scf.parallel (%i, %j) = (%zero, %zero) to (%n, %n) step (%one, %one) {\n %a = ptr.offset %p, %i : i64\n ptr.store %v, %a : i64\n scf.reduce()\n }\n func.return\n}",
+                "func.func @h(%n: index, %p: !llvm.ptr) {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %v = arith.constant 7 : i64\n \
+                 scf.parallel (%i, %j) = (%zero, %zero) to (%n, %n) step (%one, %one) {\n %a = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %v, %a : i64, !llvm.ptr\n scf.reduce()\n }\n func.return\n}",
             )
             .unwrap_err();
         assert!(error.contains("E197") && error.contains("other induction variables"), "{error}");
         // fine: the same cell written twice by the same iteration, another base, and a store marked as knowing better
         for ok in [
-            format!("{same_cell}%a2 = ptr.offset %p, %i : i64\n ptr.store %v, %a2 : i64\n"),
-            format!("{same_cell}%j = arith.addi %i, %one : index\n %b = ptr.offset %q, %j : i64\n ptr.store %v, %b : i64\n"),
-            format!("{same_cell}%j = arith.addi %i, %one : index\n %b = ptr.offset %p, %j : i64\n ptr.store %v, %b {{unchecked}} : i64\n"),
+            format!("{same_cell}%a2 = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %v, %a2 : i64, !llvm.ptr\n"),
+            format!("{same_cell}%j = arith.addi %i, %one : index\n %b = llvm.getelementptr %q[%j] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %v, %b : i64, !llvm.ptr\n"),
+            format!("{same_cell}%j = arith.addi %i, %one : index\n %b = llvm.getelementptr %p[%j] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %v, %b {{unchecked}} : i64, !llvm.ptr\n"),
         ] {
             Vm::new().add_source(&one_dimension(&ok)).unwrap_or_else(|e| panic!("{ok}: {e}"));
         }
@@ -4063,16 +4063,16 @@ mod tests {
         assert!(!shown.contains("half.dil"), "{shown}");
     }
 
-    const CHECKED: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @calloc(index, index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @realloc(ptr, index) -> ptr\nfunc.func private @memcpy(ptr, ptr, index)\nfunc.func private @fill(ptr)\n\
-        func.func @oob_write() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %two = arith.constant 2 : index\n %q = ptr.offset %p, %two : i64\n %v = arith.constant 1 : i64\n ptr.store %v, %q : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %v : i64\n}\n\
-        func.func @before() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %m = arith.constant -1 : index\n %q = ptr.offset %p, %m : i64\n %v = ptr.load %q : i64\n func.return %v : i64\n}\n\
-        func.func @use_after_free() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 5 : i64\n ptr.store %v, %p : i64\n func.call @free(%p) : (ptr) -> ()\n %r = ptr.load %p : i64\n func.return %r : i64\n}\n\
-        func.func @uninitialized() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %r = ptr.load %p : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
-        func.func @fine() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %one = arith.constant 1 : index\n %q = ptr.offset %p, %one : i64\n %a = arith.constant 3 : i64\n %b = arith.constant 4 : i64\n ptr.store %a, %p : i64\n ptr.store %b, %q : i64\n %x = ptr.load %p : i64\n %y = ptr.load %q : i64\n %r = arith.addi %x, %y : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
-        func.func @zeroed() -> i64 {\n %n = arith.constant 4 : index\n %eight = arith.constant 8 : index\n %p = func.call @calloc(%n, %eight) : (index, index) -> ptr\n %r = ptr.load %p : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
-        func.func @grown() -> i64 {\n %eight = arith.constant 8 : index\n %p = func.call @malloc(%eight) : (index) -> ptr\n %v = arith.constant 7 : i64\n ptr.store %v, %p : i64\n %big = arith.constant 64 : index\n %q = func.call @realloc(%p, %big) : (ptr, index) -> ptr\n %kept = ptr.load %q : i64\n %one = arith.constant 1 : index\n %r = ptr.offset %q, %one : i64\n %new = ptr.load %r : i64\n func.call @free(%q) : (ptr) -> ()\n func.return %new : i64\n}\n\
-        func.func @copied() -> i64 {\n %n = arith.constant 16 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n %b = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 9 : i64\n ptr.store %v, %a : i64\n %one = arith.constant 1 : index\n %a1 = ptr.offset %a, %one : i64\n ptr.store %v, %a1 : i64\n func.call @memcpy(%b, %a, %n) : (ptr, ptr, index) -> ()\n %r = ptr.load %b : i64\n func.call @free(%a) : (ptr) -> ()\n func.call @free(%b) : (ptr) -> ()\n func.return %r : i64\n}\n\
-        func.func @filled_by_the_host() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n func.call @fill(%p) : (ptr) -> ()\n %r = ptr.load %p : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}";
+    const CHECKED: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @calloc(index, index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @realloc(!llvm.ptr, index) -> !llvm.ptr\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\nfunc.func private @fill(!llvm.ptr)\n\
+        func.func @oob_write() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %two = arith.constant 2 : index\n %q = llvm.getelementptr %p[%two] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = arith.constant 1 : i64\n llvm.store %v, %q : i64, !llvm.ptr\n func.call @free(%p) : (ptr) -> ()\n func.return %v : i64\n}\n\
+        func.func @before() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %m = arith.constant -1 : index\n %q = llvm.getelementptr %p[%m] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = llvm.load %q : !llvm.ptr -> i64\n func.return %v : i64\n}\n\
+        func.func @use_after_free() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 5 : i64\n llvm.store %v, %p : i64, !llvm.ptr\n func.call @free(%p) : (ptr) -> ()\n %r = llvm.load %p : !llvm.ptr -> i64\n func.return %r : i64\n}\n\
+        func.func @uninitialized() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %r = llvm.load %p : !llvm.ptr -> i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
+        func.func @fine() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %one = arith.constant 1 : index\n %q = llvm.getelementptr %p[%one] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %a = arith.constant 3 : i64\n %b = arith.constant 4 : i64\n llvm.store %a, %p : i64, !llvm.ptr\n llvm.store %b, %q : i64, !llvm.ptr\n %x = llvm.load %p : !llvm.ptr -> i64\n %y = llvm.load %q : !llvm.ptr -> i64\n %r = arith.addi %x, %y : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
+        func.func @zeroed() -> i64 {\n %n = arith.constant 4 : index\n %eight = arith.constant 8 : index\n %p = func.call @calloc(%n, %eight) : (index, index) -> ptr\n %r = llvm.load %p : !llvm.ptr -> i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
+        func.func @grown() -> i64 {\n %eight = arith.constant 8 : index\n %p = func.call @malloc(%eight) : (index) -> ptr\n %v = arith.constant 7 : i64\n llvm.store %v, %p : i64, !llvm.ptr\n %big = arith.constant 64 : index\n %q = func.call @realloc(%p, %big) : (ptr, index) -> ptr\n %kept = llvm.load %q : !llvm.ptr -> i64\n %one = arith.constant 1 : index\n %r = llvm.getelementptr %q[%one] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %new = llvm.load %r : !llvm.ptr -> i64\n func.call @free(%q) : (ptr) -> ()\n func.return %new : i64\n}\n\
+        func.func @copied() -> i64 {\n %n = arith.constant 16 : index\n %a = func.call @malloc(%n) : (index) -> ptr\n %b = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 9 : i64\n llvm.store %v, %a : i64, !llvm.ptr\n %one = arith.constant 1 : index\n %a1 = llvm.getelementptr %a[%one] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %v, %a1 : i64, !llvm.ptr\n func.call @memcpy(%b, %a, %n) : (ptr, ptr, index) -> ()\n %r = llvm.load %b : !llvm.ptr -> i64\n func.call @free(%a) : (ptr) -> ()\n func.call @free(%b) : (ptr) -> ()\n func.return %r : i64\n}\n\
+        func.func @filled_by_the_host() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> !llvm.ptr\n func.call @fill(%p) : (!llvm.ptr) -> ()\n %r = llvm.load %p : !llvm.ptr -> i64\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return %r : i64\n}";
 
     fn checked_vm(check: bool) -> Vm {
         let vm = Vm::new();
@@ -4137,7 +4137,7 @@ mod tests {
         assert!(
             text.contains("@uninitialized")
                 && text.contains("checked.dil:")
-                && text.contains("ptr.load"),
+                && text.contains("llvm.load"),
             "{text}"
         );
         // what is fine stays fine: written then read, calloc, a block kept across realloc, memcpy, and a block a C function wrote
@@ -4196,7 +4196,7 @@ mod tests {
         // one the program declares itself is not declared twice
         let again = Vm::new();
         again
-            .add_source("func.func private @malloc(index) -> ptr\nfunc.func @f(%n: index) -> index {\n %m = memref.alloc(%n) : memref<?xi32>\n memref.dealloc %m : memref<?xi32>\n func.return %n : index\n}")
+            .add_source("func.func private @malloc(index) -> !llvm.ptr\nfunc.func @f(%n: index) -> index {\n %m = memref.alloc(%n) : memref<?xi32>\n memref.dealloc %m : memref<?xi32>\n func.return %n : index\n}")
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(again.call("f", &[Value::Int(3)]), Ok(Value::Int(3)));
     }
@@ -4216,10 +4216,10 @@ mod tests {
         let vm = Vm::new();
         let text = vm.add_data("text", b"hello, dlopen\0").unwrap();
         vm.add_source(
-            "func.func private @strlen(ptr) -> i64 attributes {lib = \"c\", cc = \"c\"}\n\
+            "func.func private @strlen(!llvm.ptr) -> i64 attributes {lib = \"c\", cc = \"c\"}\n\
              func.func private @abs(i32) -> i32 attributes {lib = \"c\", cc = \"c\"}\n\
              func.func private @cos(f64) -> f64 attributes {lib = \"m\", cc = \"c\"}\n\
-             func.func @len(%p: ptr) -> i64 {\n %n = func.call @strlen(%p) : (ptr) -> i64\n func.return %n : i64\n}")
+             func.func @len(%p: !llvm.ptr) -> i64 {\n %n = func.call @strlen(%p) : (!llvm.ptr) -> i64\n func.return %n : i64\n}")
         .unwrap();
         assert_eq!(vm.call("strlen", &[text.clone()]), Ok(Value::Int(13)));
         assert_eq!(vm.call("abs", &[Value::Int(-7)]), Ok(Value::Int(7)));
@@ -4234,7 +4234,7 @@ mod tests {
         let out = vm.add_buffer("out", 64).unwrap();
         let format = vm.add_data("format", b"%ld-%ld\0").unwrap();
         vm.add_source(
-            "func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = \"c\", cc = \"c\", variadic}")
+            "func.func private @snprintf(!llvm.ptr, i64, !llvm.ptr) -> i32 attributes {lib = \"c\", cc = \"c\", variadic}")
         .unwrap();
         let written = vm
             .call(
@@ -4838,7 +4838,7 @@ mod tests {
 
     #[test]
     fn the_bytecode_interpreter_checks_memory_as_the_first_one_does() {
-        let source = "func.func @fill(%n: i64) -> i64 {\n %sixteen = arith.constant 16 : index\n %p = func.call @malloc(%sixteen) : (index) -> ptr\n %zi = arith.constant 0 : i64\n %oi = arith.constant 1 : i64\n cf.br ^head(%zi : i64)\n^head(%i: i64):\n %d = arith.cmpi sge, %i, %n : i64\n cf.cond_br %d, ^out, ^body(%i : i64)\n^body(%j: i64):\n %at = arith.index_cast %j : i64 to index\n %q = ptr.offset %p, %at : i64\n ptr.store %j, %q : i64\n %k = arith.addi %j, %oi : i64\n cf.br ^head(%k : i64)\n^out:\n %r = ptr.load %p : i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}";
+        let source = "func.func @fill(%n: i64) -> i64 {\n %sixteen = arith.constant 16 : index\n %p = func.call @malloc(%sixteen) : (index) -> !llvm.ptr\n %zi = arith.constant 0 : i64\n %oi = arith.constant 1 : i64\n cf.br ^head(%zi : i64)\n^head(%i: i64):\n %d = arith.cmpi sge, %i, %n : i64\n cf.cond_br %d, ^out, ^body(%i : i64)\n^body(%j: i64):\n %at = arith.index_cast %j : i64 to index\n %q = llvm.getelementptr %p[%at] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %j, %q : i64, !llvm.ptr\n %k = arith.addi %j, %oi : i64\n cf.br ^head(%k : i64)\n^out:\n %r = llvm.load %p : !llvm.ptr -> i64\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return %r : i64\n}";
         let (on, off) = (Vm::new(), Vm::new());
         on.set_bytecode(true);
         off.set_bytecode(false);
@@ -4904,8 +4904,8 @@ mod tests {
         vm.add_source(
             "func.func @pair(%a: i64, %b: i64) -> i64 {\n %s = struct.make %a, %b : struct<x: i64, y: i64>\n %y = struct.extract %s, y : struct<x: i64, y: i64>\n \
              %t = struct.insert %y into %s, x : struct<x: i64, y: i64>\n %x = struct.extract %t, x : struct<x: i64, y: i64>\n %r = arith.addi %x, %y : i64\n func.return %r : i64\n}\n\
-             ptr.global @table {bytes = 16, constant} = dense<[10, 20, 30, 40]> : tensor<4xi32>\n\
-             func.func @third() -> i32 {\n %a = ptr.global_address @table\n %i = arith.constant 2 : index\n %p = ptr.offset %a, %i : i32\n %v = ptr.load %p : i32\n func.return %v : i32\n}")
+             llvm.mlir.global constant @table(dense<[10, 20, 30, 40]> : tensor<4xi32>) : !llvm.array<4 x i32>\n\
+             func.func @third() -> i32 {\n %a = llvm.mlir.addressof @table : !llvm.ptr\n %i = arith.constant 2 : index\n %p = llvm.getelementptr %a[%i] : (!llvm.ptr, index) -> !llvm.ptr, i32\n %v = llvm.load %p : !llvm.ptr -> i32\n func.return %v : i32\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             vm.call("pair", &[Value::Int(3), Value::Int(4)]),
@@ -5030,8 +5030,8 @@ mod tests {
     fn atomic_updates_are_indivisible_across_threads() {
         let vm = Vm::new();
         vm.add_source(
-            "func.func @bump(%p: ptr) -> i64 {\n %one = arith.constant 1 : i64\n %old = ptr.atomic_rmw %one, %p {kind = \"addi\"} : i64\n func.return %old : i64\n}\n\
-             func.func @swap(%p: ptr, %e: i64, %n: i64) -> i1 {\n %old, %ok = ptr.atomic_cas %p, %e, %n : i64\n func.return %ok : i1\n}")
+            "func.func @bump(%p: !llvm.ptr) -> i64 {\n %one = arith.constant 1 : i64\n %old = llvm.atomicrmw add %p, %one seq_cst : !llvm.ptr, i64\n func.return %old : i64\n}\n\
+             func.func @swap(%p: !llvm.ptr, %e: i64, %n: i64) -> i1 {\n %old_cas = llvm.cmpxchg %p, %e, %n seq_cst seq_cst : !llvm.ptr, i64\n %old = llvm.extractvalue %old_cas[0] : !llvm.struct<(i64, i1)>\n %ok = llvm.extractvalue %old_cas[1] : !llvm.struct<(i64, i1)>\n func.return %ok : i1\n}")
         .unwrap_or_else(|e| panic!("{e}"));
         let counter = vm.add_buffer("counter", 8).unwrap();
         let handles: Vec<_> = (0..4)
@@ -5624,8 +5624,8 @@ mod tests {
         })
         .unwrap();
         let scribbled = STACK_THREADS
-            .replace("func.func private @stack_used() -> i64", "func.func private @stack_used() -> i64\nfunc.func private @scribble(ptr) -> i64")
-            .replace("func.call @fill(%buf, %words, %seed) : (ptr, i64, i64) -> ()", "func.call @fill(%buf, %words, %seed) : (ptr, i64, i64) -> ()\n  %hit = func.call @scribble(%buf) : (ptr) -> i64");
+            .replace("func.func private @stack_used() -> i64", "func.func private @stack_used() -> i64\nfunc.func private @scribble(!llvm.ptr) -> i64")
+            .replace("func.call @fill(%buf, %words, %seed) : (!llvm.ptr, i64, i64) -> ()", "func.call @fill(%buf, %words, %seed) : (!llvm.ptr, i64, i64) -> ()\n  %hit = func.call @scribble(%buf) : (!llvm.ptr) -> i64");
         vm.add_source(&scribbled).unwrap_or_else(|e| panic!("{e}"));
         assert_ne!(
             vm.call("run", &[Value::Int(3), Value::Int(rounds)]),
@@ -5652,7 +5652,7 @@ mod tests {
         vm.add_source(&format!("{LOOP}\nfunc.func @fib(%n: i64) -> i64 {{\n %two = arith.constant 2 : i64\n %small = arith.cmpi slt, %n, %two : i64\n cf.cond_br %small, ^base, ^rec\n^base:\n func.return %n : i64\n^rec:\n %one = arith.constant 1 : i64\n %a = arith.subi %n, %one : i64\n %b = arith.subi %n, %two : i64\n %x = func.call @fib(%a) : (i64) -> i64\n %y = func.call @fib(%b) : (i64) -> i64\n %r = arith.addi %x, %y : i64\n func.return %r : i64\n}}\n\
             func.func @down(%n: i64) -> i64 {{\n %zero = arith.constant 0 : i64\n %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^base, ^rec\n^base:\n func.return %zero : i64\n^rec:\n %one = arith.constant 1 : i64\n %k = arith.subi %n, %one : i64\n %r = func.call @down(%k) : (i64) -> i64\n %s = arith.addi %r, %one : i64\n func.return %s : i64\n}}")).unwrap();
         // fills a buffer of f64 and sums it: loads, stores, offsets and float ops
-        vm.add_source("func.func @fsum(%n: index) -> f64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %buf = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %fz = arith.constant 0.0 : f64\n %fh = arith.constant 0.5 : f64\n cf.br ^fill(%zero, %fz : index, f64)\n^fill(%i: index, %x: f64):\n %d = arith.cmpi sge, %i, %n : index\n cf.cond_br %d, ^sum0, ^fb(%i, %x : index, f64)\n^fb(%j: index, %y: f64):\n %p = ptr.offset %buf, %j : f64\n ptr.store %y, %p : f64\n %one = arith.constant 1 : index\n %k = arith.addi %j, %one : index\n %y2 = arith.addf %y, %fh : f64\n cf.br ^fill(%k, %y2 : index, f64)\n^sum0:\n cf.br ^sum(%zero, %fz : index, f64)\n^sum(%a: index, %acc: f64):\n %e = arith.cmpi sge, %a, %n : index\n cf.cond_br %e, ^out(%acc : f64), ^sb(%a, %acc : index, f64)\n^sb(%b: index, %t: f64):\n %q = ptr.offset %buf, %b : f64\n %v = ptr.load %q : f64\n %t2 = arith.addf %t, %v : f64\n %o = arith.constant 1 : index\n %b2 = arith.addi %b, %o : index\n cf.br ^sum(%b2, %t2 : index, f64)\n^out(%r: f64):\n func.return %r : f64\n}").unwrap();
+        vm.add_source("func.func @fsum(%n: index) -> f64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %buf = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr\n %zero = arith.constant 0 : index\n %fz = arith.constant 0.0 : f64\n %fh = arith.constant 0.5 : f64\n cf.br ^fill(%zero, %fz : index, f64)\n^fill(%i: index, %x: f64):\n %d = arith.cmpi sge, %i, %n : index\n cf.cond_br %d, ^sum0, ^fb(%i, %x : index, f64)\n^fb(%j: index, %y: f64):\n %p = llvm.getelementptr %buf[%j] : (!llvm.ptr, index) -> !llvm.ptr, f64\n llvm.store %y, %p : f64, !llvm.ptr\n %one = arith.constant 1 : index\n %k = arith.addi %j, %one : index\n %y2 = arith.addf %y, %fh : f64\n cf.br ^fill(%k, %y2 : index, f64)\n^sum0:\n cf.br ^sum(%zero, %fz : index, f64)\n^sum(%a: index, %acc: f64):\n %e = arith.cmpi sge, %a, %n : index\n cf.cond_br %e, ^out(%acc : f64), ^sb(%a, %acc : index, f64)\n^sb(%b: index, %t: f64):\n %q = llvm.getelementptr %buf[%b] : (!llvm.ptr, index) -> !llvm.ptr, f64\n %v = llvm.load %q : !llvm.ptr -> f64\n %t2 = arith.addf %t, %v : f64\n %o = arith.constant 1 : index\n %b2 = arith.addi %b, %o : index\n cf.br ^sum(%b2, %t2 : index, f64)\n^out(%r: f64):\n func.return %r : f64\n}").unwrap();
         let time = |label: &str, f: &dyn Fn() -> Result<Value, String>| {
             let start = std::time::Instant::now();
             let value = f();

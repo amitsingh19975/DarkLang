@@ -295,6 +295,10 @@ pub(super) fn dump(
     op: &Op,
 ) -> Option<fmt::Result> {
     let name = module.get_string(op.name);
+    // (an op that did not convert has no operands: it is printed as any op is)
+    if op.operands.is_empty() {
+        return None;
+    }
     let ty_of = |i: usize| module.value(op.operands[i].value).ty;
     let rank_of = |i: usize| match ctx.get_type(ty_of(i).base()) {
         Some(Type::Memref { dims, .. }) => dims.len(),

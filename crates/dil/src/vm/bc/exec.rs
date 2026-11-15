@@ -28,7 +28,7 @@ fn extent(items: &[(u32, Mem)]) -> usize {
     items.iter().map(|&(offset, mem)| offset as usize + mem_bytes(mem)).max().unwrap_or(0)
 }
 
-/// The word of type `mem` at `at`, as the engine holds it (the program's pointer, as in the first interpreter's `ptr.load`).
+/// The word of type `mem` at `at`, as the engine holds it (the program's pointer, as in the first interpreter's `llvm.load`).
 #[inline(always)]
 fn load_word(at: usize, mem: Mem) -> i64 {
     // SAFETY: the program's pointer

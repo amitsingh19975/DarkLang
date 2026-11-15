@@ -1,9 +1,9 @@
 //! `legalize-gpu-vectors`: a vector of more lanes than a device has becomes several vectors of the lanes it has, inside the body of a `gpu.launch`.
 //!
 //! ```text
-//! %v = ptr.load %p : vector<8xf32>                       %v0 = ptr.load %p : vector<4xf32>
-//! %w = arith.mulf %v, %v : vector<8xf32>          =>     %q = ptr.offset %p, 4 : f32   %v1 = ptr.load %q : vector<4xf32>
-//! ptr.store %w, %p : vector<8xf32>                       %w0 = arith.mulf %v0, %v0 …   %w1 = arith.mulf %v1, %v1 …   (two stores)
+//! %v = llvm.load %p : !llvm.ptr -> vector<8xf32>                       %v0 = llvm.load %p : vector<4xf32>
+//! %w = arith.mulf %v, %v : vector<8xf32>          =>     %q = llvm.getelementptr %p, 4 : f32   %v1 = llvm.load %q : !llvm.ptr -> vector<4xf32>
+//! llvm.store %w, %p : vector<8xf32>                       %w0 = arith.mulf %v0, %v0 …   %w1 = arith.mulf %v1, %v1 …   (two stores), !llvm.ptr
 //! %s = vector.reduction add, %w : vector<8xf32> into f32     %s0, %s1 = the reductions of the pieces, then `arith.addf %s0, %s1`
 //! ```
 //!
@@ -14,7 +14,7 @@
 //! * `vector.extractelement` and `vector.insertelement` at a constant position: the piece the lane is in, at its place there;
 //! * `vector.reduction`: the reductions of the pieces, combined in order of the pieces with the `arith` op of the kind (a float sum is therefore summed
 //!   piece by piece, not lane by lane);
-//! * `ptr.load` and `ptr.store`: a load or store of each piece, the address moved on by the lanes before it;
+//! * `llvm.load` and `llvm.store`: a load or store of each piece, the address moved on by the lanes before it;
 //! * a block argument (a vector carried around a loop): one argument for each piece, and each branch passes the pieces.
 //!
 //! Any other op on a wide vector (or a wide vector from outside the launch) is an error (`E201`), found before anything is changed. A vector of no more
@@ -161,7 +161,7 @@ fn unsupported(module: &Module, ctx: &Context, op: OpId, max: u32) -> Option<(u6
             constant(module, ctx, at).is_none().then(|| (n, "the position is not a constant".to_owned()))
         }
         "vector.reduction" => (data.operands.len() != 1).then(|| (n, "a reduction with a starting value".to_owned())),
-        "ptr.load" | "ptr.store" => None,
+        "llvm.load" | "llvm.store" => None,
         "vector.broadcast" if !wide_operands.is_empty() => Some((n, "a broadcast of a vector".into())),
         _ if lane_wise => None,
         _ => Some((n, format!("{name} has no split"))),
@@ -316,7 +316,7 @@ impl Split<'_> {
                 editor.replace_all_uses(results[0], total.ok_or("a vector with no piece")?);
                 return Ok(true);
             }
-            "ptr.load" => {
+            "llvm.load" => {
                 let ptr = operands[0];
                 let (elem, n) = vector_of(self.ctx, ty_of(editor, results[0])).ok_or("a load that is not of a vector")?;
                 let attrs = attrs_of(editor.module(), self.ctx, op);
@@ -324,13 +324,13 @@ impl Split<'_> {
                 let mut made = Vec::new();
                 for (first, lanes) in pieces(n, self.max) {
                     let at = self.moved(editor, op, ptr, elem, first);
-                    let l = editor.create_op_before(self.ctx, op, "ptr.load", &[at], &[narrow(self.ctx, elem, lanes)], &attrs);
+                    let l = editor.create_op_before(self.ctx, op, "llvm.load", &[at], &[narrow(self.ctx, elem, lanes)], &attrs);
                     made.push(editor.module().op(l).results[0].0);
                 }
                 self.parts.insert(results[0], made);
                 return Ok(true);
             }
-            "ptr.store" => {
+            "llvm.store" => {
                 let (value, ptr) = (operands[0], operands[1]);
                 let (elem, n) = vector_of(self.ctx, ty_of(editor, value)).ok_or("a store that is not of a vector")?;
                 let attrs = attrs_of(editor.module(), self.ctx, op);
@@ -338,7 +338,7 @@ impl Split<'_> {
                 let parts = self.parts_of(value)?.clone();
                 for ((first, _), part) in pieces(n, self.max).into_iter().zip(parts) {
                     let at = self.moved(editor, op, ptr, elem, first);
-                    editor.create_op_before(self.ctx, op, "ptr.store", &[part, at], &[], &attrs);
+                    editor.create_op_before(self.ctx, op, "llvm.store", &[part, at], &[], &attrs);
                 }
                 return Ok(true);
             }
@@ -397,9 +397,8 @@ impl Split<'_> {
             return ptr;
         }
         let count = self.index_constant(editor, before, i128::from(first));
-        let elem_attr = self.ctx.intern_attr(AttrValue::Type(elem, TokenSpanIndex::INVALID));
         let ptr_ty = editor.module().value(ptr).ty;
-        let made = editor.create_op_before(self.ctx, before, "ptr.offset", &[ptr, count], &[ptr_ty], &[("elem", elem_attr)]);
+        let made = editor.create_op_before(self.ctx, before, "llvm.getelementptr", &[ptr, count], &[ptr_ty], &crate::parser::dialects::llvm::build::gep_attrs(self.ctx, editor.module(), elem));
         editor.module().op(made).results[0].0
     }
 }
@@ -583,25 +582,25 @@ mod tests {
     const KERNEL: &str = "
 func.func @run() -> f32 {
   %bytes = arith.constant 128 : index
-  %buf = ptr.alloca %bytes
+  %buf = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %zero = arith.constant 0 : index
   %c = arith.constant 2.0 : f32
   %v0 = vector.splat %c : vector<8xf32>
-  ptr.store %v0, %buf : vector<8xf32>
+  llvm.store %v0, %buf : vector<8xf32>, !llvm.ptr
   gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%buf[%bytes]) {
-    %v = ptr.load %buf : vector<8xf32>
+    %v = llvm.load %buf : !llvm.ptr -> vector<8xf32>
     %w = arith.mulf %v, %v : vector<8xf32>
     %s = vector.reduction add, %w : vector<8xf32> into f32
     %e = vector.extractelement %w[%three] : vector<8xf32>
     %t = arith.addf %s, %e : f32
-    ptr.store %w, %buf : vector<8xf32>
-    %out = ptr.offset %buf, %eight : f32
-    ptr.store %t, %out : f32
+    llvm.store %w, %buf : vector<8xf32>, !llvm.ptr
+    %out = llvm.getelementptr %buf[%eight] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    llvm.store %t, %out : f32, !llvm.ptr
   }
   %at = arith.constant 8 : index
-  %p = ptr.offset %buf, %at : f32
-  %r = ptr.load %p : f32
+  %p = llvm.getelementptr %buf[%at] : (!llvm.ptr, index) -> !llvm.ptr, f32
+  %r = llvm.load %p : !llvm.ptr -> f32
   func.return %r : f32
 }";
 
@@ -615,7 +614,7 @@ func.func @run() -> f32 {
         let launch = &text[text.find("gpu.launch").unwrap()..];
         let body = &launch[..launch.find("\n  }").unwrap()];
         assert!(!body.contains("vector<8xf32>"), "{text}");
-        assert_eq!(body.matches("ptr.load").count(), 2, "{text}");
+        assert_eq!(body.matches("llvm.load").count(), 2, "{text}");
         assert_eq!(body.matches("arith.mulf").count(), 2, "{text}");
         assert_eq!(body.matches("vector.reduction").count(), 2, "{text}");
         // outside the kernel the vector stays whole
@@ -643,7 +642,7 @@ func.func @run() -> f32 {
   %three = arith.constant 3 : index
   %zero = arith.constant 0 : index
   %bytes = arith.constant 64 : index
-  %buf = ptr.alloca %bytes
+  %buf = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%buf[%bytes]) {
     %half = arith.constant 0.5 : f32
     %start = vector.splat %half : vector<6xf32>
@@ -657,9 +656,9 @@ func.func @run() -> f32 {
     cf.br ^head(%i1, %next : index, vector<6xf32>)
   ^done:
     %sum = vector.reduction add, %acc : vector<6xf32> into f32
-    ptr.store %sum, %buf : f32
+    llvm.store %sum, %buf : f32, !llvm.ptr
   }
-  %r = ptr.load %buf : f32
+  %r = llvm.load %buf : !llvm.ptr -> f32
   func.return %r : f32
 }";
         let whole = Vm::new();
@@ -681,12 +680,12 @@ func.func @run() -> f32 {
 func.func @run() {
   %one = arith.constant 1 : index
   %bytes = arith.constant 64 : index
-  %buf = ptr.alloca %bytes
+  %buf = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%buf[%bytes]) {
     %x = arith.constant 1.0 : f32
     %v = vector.splat %x : vector<8xf32>
     %w = vector.transpose %v, [0] : vector<8xf32> to vector<8xf32>
-    ptr.store %w, %buf : vector<8xf32>
+    llvm.store %w, %buf : vector<8xf32>, !llvm.ptr
   }
   func.return
 }";
@@ -712,13 +711,13 @@ func.func @run() {
 func.func @run() -> f32 {
   %one = arith.constant 1 : index
   %bytes = arith.constant 64 : index
-  %buf = ptr.alloca %bytes
+  %buf = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%buf[%bytes]) {
     %k = arith.constant dense<[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]> : vector<6xf32>
     %s = vector.reduction add, %k : vector<6xf32> into f32
-    ptr.store %s, %buf : f32
+    llvm.store %s, %buf : f32, !llvm.ptr
   }
-  %r = ptr.load %buf : f32
+  %r = llvm.load %buf : !llvm.ptr -> f32
   func.return %r : f32
 }";
         let whole = Vm::new();

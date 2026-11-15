@@ -2142,7 +2142,7 @@ mod tests {
             "{text}"
         );
         let lowered = through(
-            "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n\
+            "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\n\
              func.func @g(%n: index) -> tensor<?xindex> {\n %g = tensor.generate %n {\n ^bb0(%i: index):\n tensor.yield %i : index\n } : tensor<?xindex>\n func.return %g : tensor<?xindex>\n}",
             "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
         );
@@ -2192,7 +2192,7 @@ mod tests {
         // and all of it lowers
         let lowered = through(
             &format!(
-                "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n{src}"
+                "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\n{src}"
             ),
             "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
         );
@@ -2218,7 +2218,7 @@ mod tests {
         );
         let lowered = through(
             &format!(
-                "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n{PARALLEL}"
+                "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\n{PARALLEL}"
             ),
             "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
         );
@@ -2315,7 +2315,7 @@ mod tests {
         assert_eq!(lines(&text, "memref.copy"), 1, "{text}");
         let lowered = through(
             &format!(
-                "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n{src}"
+                "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\n{src}"
             ),
             "verify-structure, verify-types, bufferize, verify-types, ownership, lower, convert-memref-types, verify-structure, verify-types",
         );

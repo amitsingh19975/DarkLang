@@ -986,7 +986,7 @@ mod tests {
 
     #[test]
     fn x86_is_intel_syntax_with_sized_memory_operands() {
-        let e = converted("func.func @f(%a: i64, %p: ptr) -> i64 {\n %r = asm.block x86_64 ins(rax = %a, rbx = %p) outs(rax : i64) clobbers(cc) {\n add rax, [rbx + 8] : i64\n }\n func.return %r : i64\n}").unwrap();
+        let e = converted("func.func @f(%a: i64, %p: !llvm.ptr) -> i64 {\n %r = asm.block x86_64 ins(rax = %a, rbx = %p) outs(rax : i64) clobbers(cc) {\n add rax, [rbx + 8] : i64\n }\n func.return %r : i64\n}").unwrap();
         let text = string(&e, "asm_string");
         assert!(
             text.starts_with(".intel_syntax noprefix\n") && text.ends_with("\n.att_syntax prefix"),
@@ -1034,7 +1034,7 @@ mod tests {
 
     #[test]
     fn stores_calls_and_writeback_are_found() {
-        let e = converted("func.func @f(%p: ptr) {\n asm.block aarch64 ins(x1 = %p) {\n str x1, [x1]\n ldr x2, [x1], #8\n ldp x3, x4, [x1, #16]!\n }\n func.return\n}").unwrap();
+        let e = converted("func.func @f(%p: !llvm.ptr) {\n asm.block aarch64 ins(x1 = %p) {\n str x1, [x1]\n ldr x2, [x1], #8\n ldp x3, x4, [x1, #16]!\n }\n func.return\n}").unwrap();
         // the store: memory; `ldr x2, [x1], #8`: x2 and the base x1; `ldp`: x3, x4 and the base again
         assert_eq!(constraints(&e), "{x1},~{x2},~{x1},~{x3},~{x4},~{memory}");
         let c = converted("func.func @f() {\n asm.block aarch64 {\n bl @g\n }\n func.return\n}")

@@ -261,7 +261,7 @@ impl Env<'_, '_> {
                 set(&mut roles, 0, Role::Read);
                 set(&mut roles, 1, Role::Write);
             }
-            "ptr.store" => set(&mut roles, 0, Role::Consume),
+            "llvm.store" => set(&mut roles, 0, Role::Consume),
             // what a region yields leaves it: the value that receives it owns it
             "scf.yield"
             | "affine.yield"

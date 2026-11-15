@@ -1,4 +1,4 @@
-//! Typed memory for the VM: reading and writing a value of an IR type at an address (`ptr.load`, `ptr.store`), by the layout the IR gives the
+//! Typed memory for the VM: reading and writing a value of an IR type at an address (`llvm.load`, `llvm.store`), by the layout the IR gives the
 //! type (`ir::layout`: C rules for a struct, the target's pointer width), so what the VM writes is what native code reads and the other way.
 //! Reads and writes are unaligned-safe. Addresses are real addresses: the memory is the program's (allocas, the runtime's data, what the host gave).
 

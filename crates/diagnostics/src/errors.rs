@@ -749,7 +749,7 @@ pub mod diganostic_error {
         };
         NoVectorSplit("E201", op: &str, lanes: u64, why: &str) {
             msg: ["a vector of " val(lanes) " lanes at " code(op) " cannot be split for the device: " val(why)]
-            , help: ["a kernel's vectors are cut into pieces the device has, and only lane-wise ops, " code("vector.splat") ", " code("vector.reduction") ", constant-position element ops and " code("ptr.load") " and " code("ptr.store") " can be"
+            , help: ["a kernel's vectors are cut into pieces the device has, and only lane-wise ops, " code("vector.splat") ", " code("vector.reduction") ", constant-position element ops and " code("llvm.load") " and " code("llvm.store") " can be"
                      "\nwrite the op on pieces of the width the device has, or keep the vector out of the kernel"]
             , class: User
         };
@@ -780,7 +780,7 @@ pub mod diganostic_error {
         };
         ParallelWritesOnePlace("E196", op: &str) {
             msg: ["every iteration of this parallel loop writes the same place with " code(op)]
-            , help: ["the iterations run at the same time, so the writes race\nindex the address by an induction variable of the loop, combine the values with " code("scf.reduce") " or write with an atomic (" code("ptr.atomic_rmw") "); a store that is fine as it is (the same value from every iteration) is marked " code("{unchecked}")]
+            , help: ["the iterations run at the same time, so the writes race\nindex the address by an induction variable of the loop, combine the values with " code("scf.reduce") " or write with an atomic (" code("llvm.atomicrmw") "); a store that is fine as it is (the same value from every iteration) is marked " code("{unchecked}")]
             , class: User
         };
         ParallelWritesOverlap("E197", op: &str, why: &str) {

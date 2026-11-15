@@ -369,7 +369,7 @@ pub(super) fn same_value(rw: &Rw<'_, '_>, a: ValueId, b: ValueId, depth: usize) 
     let name = rw.m().name(x);
     if dx.name != dy.name
         || !(name.starts_with("arith.")
-            || matches!(name, "ptr.offset" | "ptr.from_memref" | "memref.dim"))
+            || matches!(name, "llvm.getelementptr" | "llvm.inttoptr" | "memref.extract_aligned_pointer_as_index" | "memref.extract_strided_metadata" | "memref.dim"))
         || dx.attrs != dy.attrs
         || dx.operands.len() != dy.operands.len()
         || !dx.regions.is_empty()

@@ -381,12 +381,10 @@ pub fn more_patterns(set: &mut PatternSet) {
             let ptr = rw.module().value(dst).ty;
             let elem = byte_attr(rw, i8t);
             byte_loop(rw, op, len, |rw, block, iv| {
-                let index = rw.ctx().intern_type(Type::Index);
-                let _ = index;
-                let from = at_end(rw, block, OpSpec::new("ptr.offset").operands(&[src, iv]).result(ptr).attr("elem", elem));
-                let to = at_end(rw, block, OpSpec::new("ptr.offset").operands(&[dst, iv]).result(ptr).attr("elem", elem));
-                let byte = at_end(rw, block, OpSpec::new("ptr.load").operand(from).result(i8t));
-                rw.create_at_end(block, OpSpec::new("ptr.store").operands(&[byte, to]));
+                let from = at_end(rw, block, OpSpec::new("llvm.getelementptr").operands(&[src, iv]).result(ptr).attr("elem_type", elem).attr("rawConstantIndices", crate::parser::dialects::llvm::build::dynamic_index(rw.ctx(), rw.module())));
+                let to = at_end(rw, block, OpSpec::new("llvm.getelementptr").operands(&[dst, iv]).result(ptr).attr("elem_type", elem).attr("rawConstantIndices", crate::parser::dialects::llvm::build::dynamic_index(rw.ctx(), rw.module())));
+                let byte = at_end(rw, block, OpSpec::new("llvm.load").operand(from).result(i8t));
+                rw.create_at_end(block, OpSpec::new("llvm.store").operands(&[byte, to]));
                 Some(())
             })?;
             rw.erase(op)
@@ -399,8 +397,8 @@ pub fn more_patterns(set: &mut PatternSet) {
             let ptr = rw.module().value(dst).ty;
             let elem = byte_attr(rw, i8t);
             byte_loop(rw, op, len, |rw, block, iv| {
-                let to = at_end(rw, block, OpSpec::new("ptr.offset").operands(&[dst, iv]).result(ptr).attr("elem", elem));
-                rw.create_at_end(block, OpSpec::new("ptr.store").operands(&[value, to]));
+                let to = at_end(rw, block, OpSpec::new("llvm.getelementptr").operands(&[dst, iv]).result(ptr).attr("elem_type", elem).attr("rawConstantIndices", crate::parser::dialects::llvm::build::dynamic_index(rw.ctx(), rw.module())));
+                rw.create_at_end(block, OpSpec::new("llvm.store").operands(&[value, to]));
                 Some(())
             })?;
             rw.erase(op)

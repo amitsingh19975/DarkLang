@@ -1045,7 +1045,7 @@ mod arith {
 
     #[test]
     fn a_closure_prints_and_reads_back() {
-        let source = "func.func @add(%e: ptr, %x: i64) -> i64 {\n func.return %x : i64\n}\n\
+        let source = "func.func @add(%e: !llvm.ptr, %x: i64) -> i64 {\n func.return %x : i64\n}\n\
             func.func @f(%x: i64) -> i64 {\n %k = arith.constant 5 : i64\n %c = func.closure @add(%k, %k) : (i64) -> i64\n %r = func.call_closure %c(%x) : (i64) -> i64\n func.return %r : i64\n}";
         let t = round_trip(source);
         assert!(
@@ -1054,7 +1054,7 @@ mod arith {
             "{t}"
         );
         // a call with the wrong number of arguments is refused
-        let c = run("func.func @f(%c: struct<fn: (ptr, i64) -> i64, env: ptr>) {\n %r = func.call_closure %c() : (i64) -> i64\n func.return\n}");
+        let c = run("func.func @f(%c: struct<fn: (!llvm.ptr, i64) -> i64, env: !llvm.ptr>) {\n %r = func.call_closure %c() : (i64) -> i64\n func.return\n}");
         assert!(c.has_error, "{}", c.diagnostics);
     }
 
@@ -4047,7 +4047,7 @@ mod panics {
     #[test]
     fn the_values_of_a_message_are_operands_of_the_op() {
         let c = run(
-            "func.func @f(%ok: i1, %p: ptr, %n: index, %i: index) {\n cf.assert %ok, f\"{(%p, %n):str} at {%i}\" label x f\"{%i}\"\n}",
+            "func.func @f(%ok: i1, %p: !llvm.ptr, %n: index, %i: index) {\n cf.assert %ok, f\"{(%p, %n):str} at {%i}\" label x f\"{%i}\"\n}",
         );
         assert!(!c.has_error, "{}", c.diagnostics);
         assert!(

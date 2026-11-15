@@ -3,7 +3,7 @@
 //!
 //! The device is the one the body's assembly names (`asm.block ptx`, `asm.block amdgcn`), else the target the launch runs for. The body lowers like
 //! the host's code does, to LLVM: integers of any width up to 64, `index` as `i64`, `f16`/`f32`/`f64`, `arith`, float `math`, `cf` blocks (block
-//! arguments are phis), `ptr.offset`/`load`/`store`, `gpu.*` and `target.if` (answered for the device); an `asm.block` is inline assembly with the
+//! arguments are phis), `llvm.getelementptr`/`load`/`store`, `gpu.*` and `target.if` (answered for the device); an `asm.block` is inline assembly with the
 //! constraints the host path gives it. A `ptr` is a flat pointer, so a buffer is a kernel argument. Calls and anything else are errors.
 
 use std::collections::HashMap;
@@ -285,10 +285,12 @@ struct Emitter<'a> {
     finals: HashMap<String, String>,
     /// Declarations of intrinsics used.
     declared: Vec<String>,
-    /// The buffer a pointer value is an address in, when it is known (`ptr.offset` of one); a store through any other pointer may write any buffer.
+    /// The buffer a pointer value is an address in, when it is known (`llvm.getelementptr` of one); a store through any other pointer may write any buffer.
     root: HashMap<ValueId, usize>,
     written: Vec<bool>,
     writes_any: bool,
+    /// The type of what a `cmpxchg` gives, `{ old, swapped }`.
+    pairs: HashMap<ValueId, String>,
 }
 
 fn emit(kernel: &Kernel<'_>, target: &TargetSpec, arch: Arch) -> Result<(String, Vec<Arg>, Vec<bool>), String> {
@@ -318,6 +320,7 @@ fn emit(kernel: &Kernel<'_>, target: &TargetSpec, arch: Arch) -> Result<(String,
         root: kernel.buffers.iter().enumerate().map(|(i, b)| (b.value, i)).collect(),
         written: vec![false; kernel.buffers.len()],
         writes_any: false,
+        pairs: HashMap::new(),
     };
     // buffers first, in the order the launch lists them, then scalars as the body meets them
     for (i, b) in kernel.buffers.iter().enumerate() {
@@ -717,9 +720,9 @@ impl Emitter<'_> {
                 self.declare(format!("declare {} @{intr}({sig})", ty.ll()));
                 self.put(op, format!("call {} @{intr}({})", ty.ll(), args.join(", ")));
             }
-            "ptr.offset" => {
-                let Some(AttrValue::Type(elem, _)) = attr_of(self.ctx, self.module, op, "elem") else {
-                    return Err("ptr.offset has no element type".into());
+            "llvm.getelementptr" => {
+                let Some(AttrValue::Type(elem, _)) = attr_of(self.ctx, self.module, op, "elem_type") else {
+                    return Err("llvm.getelementptr has no element type".into());
                 };
                 let elem = self.ty(*elem)?;
                 let (p, _) = self.operand(op, 0)?;
@@ -730,50 +733,57 @@ impl Emitter<'_> {
                 }
                 self.put(op, format!("getelementptr {}, ptr {p}, {} {n}", elem.ll(), nt.ll()));
             }
-            "ptr.load" => {
+            "llvm.load" => {
                 let (p, _) = self.operand(op, 0)?;
                 let ty = self.result_ty(op)?;
                 let align = self.align_of(op, ty);
                 self.put(op, format!("load {}, ptr {p}{align}", ty.ll()));
             }
-            "ptr.store" => {
+            "llvm.store" => {
                 let (v, ty) = self.operand(op, 0)?;
                 let (p, _) = self.operand(op, 1)?;
                 self.note_store(op, 1, &p);
                 let align = self.align_of(op, ty);
                 let _ = writeln!(self.body, "  store {} {v}, ptr {p}{align}", ty.ll());
             }
-            "ptr.atomic_rmw" => {
-                let (v, ty) = self.operand(op, 0)?;
-                let (p, _) = self.operand(op, 1)?;
-                self.note_store(op, 1, &p);
-                let kind = attr_text(self.ctx, self.module, op, "kind").ok_or("an atomic update with no kind")?;
-                let ins = match (kind.as_str(), ty.is_float()) {
-                    ("addi", false) => "add",
-                    ("andi", false) => "and",
-                    ("ori", false) => "or",
-                    ("assign", _) => "xchg",
-                    ("maxs", false) => "max",
-                    ("maxu", false) => "umax",
-                    ("mins", false) => "min",
-                    ("minu", false) => "umin",
-                    ("addf", true) => "fadd",
-                    ("maximumf", true) => "fmax",
-                    ("minimumf", true) => "fmin",
-                    (other, _) => return Err(format!("the atomic update `{other}` has no form on a GPU kernel")),
+            "llvm.atomicrmw" => {
+                let (v, ty) = self.operand(op, 1)?;
+                let (p, _) = self.operand(op, 0)?;
+                self.note_store(op, 0, &p);
+                let code = attr_of(self.ctx, self.module, op, "bin_op").and_then(|a| int_of(self.ctx, self.module, a)).ok_or("an atomic update with no bin_op")?;
+                let ins = match (code, ty.is_float()) {
+                    (1, false) => "add",
+                    (3, false) => "and",
+                    (5, false) => "or",
+                    (6, false) => "xor",
+                    (0, _) => "xchg",
+                    (7, false) => "max",
+                    (9, false) => "umax",
+                    (8, false) => "min",
+                    (10, false) => "umin",
+                    (11, true) => "fadd",
+                    (13 | 19, true) => "fmax",
+                    (14 | 20, true) => "fmin",
+                    (other, _) => return Err(format!("the atomic update {other} has no form on a GPU kernel")),
                 };
                 self.put(op, format!("atomicrmw {ins} ptr {p}, {} {v} seq_cst", ty.ll()));
             }
-            "ptr.atomic_cas" => {
+            "llvm.cmpxchg" => {
                 let (p, _) = self.operand(op, 0)?;
                 let (e, ty) = self.operand(op, 1)?;
                 let (n, _) = self.operand(op, 2)?;
                 self.note_store(op, 0, &p);
-                let t = format!("%cas{}", op.index());
+                let t = self.name(self.module.op(op).results[0].0);
                 let _ = writeln!(self.body, "  {t} = cmpxchg ptr {p}, {} {e}, {} {n} seq_cst seq_cst", ty.ll(), ty.ll());
-                let r = &self.module.op(op).results;
-                let (old, ok) = (self.name(r[0].0), self.name(r[1].0));
-                let _ = writeln!(self.body, "  {old} = extractvalue {{ {}, i1 }} {t}, 0\n  {ok} = extractvalue {{ {}, i1 }} {t}, 1", ty.ll(), ty.ll());
+                // the result is `{old, swapped}`: what is taken out of it is `extractvalue`
+                self.pairs.insert(self.module.op(op).results[0].0, format!("{{ {}, i1 }}", ty.ll()));
+            }
+            "struct.extract" => {
+                let held = self.module.op(op).operands.first().ok_or("a missing operand")?.value;
+                let pair = self.pairs.get(&held).cloned().ok_or("a struct value in a kernel")?;
+                let field = attr_text(self.ctx, self.module, op, "field").unwrap_or_default();
+                let (r, h) = (self.name(self.module.op(op).results[0].0), self.name(held));
+                let _ = writeln!(self.body, "  {r} = extractvalue {pair} {h}, {field}");
             }
             "vector.splat" | "vector.broadcast" => {
                 let (x, tx) = self.operand(op, 0)?;
@@ -928,7 +938,7 @@ impl Emitter<'_> {
 
     /// The `, align N` of a load or store: what `{align = N}` on the op promises, else a lane's for a vector (a `ptr` is a byte address), else none.
     fn align_of(&self, op: OpId, ty: Ty) -> String {
-        let promised = attr_of(self.ctx, self.module, op, "align").and_then(|a| int_of(self.ctx, self.module, a)).filter(|n| *n > 0 && (*n as u128).is_power_of_two());
+        let promised = attr_of(self.ctx, self.module, op, "alignment").and_then(|a| int_of(self.ctx, self.module, a)).filter(|n| *n > 0 && (*n as u128).is_power_of_two());
         match (promised, ty) {
             (Some(n), _) => format!(", align {n}"),
             (None, Ty::Vec(..)) => format!(", align {}", ty.lane_bytes()),
@@ -1304,7 +1314,7 @@ impl Emitter<'_> {
         }
     }
 
-    /// Whether the pointer a `ptr.store` writes through is shared memory (`gpu.shared`, or an offset of it).
+    /// Whether the pointer a `llvm.store` writes through is shared memory (`gpu.shared`, or an offset of it).
     fn is_shared_at(&self, store: OpId, at: usize) -> bool {
         let mut v = self.module.op(store).operands[at].value;
         loop {
@@ -1313,7 +1323,7 @@ impl Emitter<'_> {
             };
             match name_of(self.module, op) {
                 "gpu.shared" => return true,
-                "ptr.offset" => v = self.module.op(op).operands[0].value,
+                "llvm.getelementptr" => v = self.module.op(op).operands[0].value,
                 _ => return false,
             }
         }

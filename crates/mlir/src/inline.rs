@@ -112,7 +112,7 @@ pub fn choose(
         // no static data of its own, no call of itself
         ops_under(module, op).into_iter().all(|inner| {
             let n = module.get_string(module.op(inner).name);
-            n != "ptr.global" && n != "memref.global" && n != "memref.get_global"
+            n != "llvm.mlir.global" && n != "memref.global" && n != "memref.get_global"
                 && !(n == "func.call" && callee_of(compiled, inner).as_deref() == Some(name))
         })
     };

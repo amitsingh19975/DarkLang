@@ -93,7 +93,7 @@ fn shared_write<'m>(ctx: &Context, module: &'m Module, loop_op: OpId, store: OpI
     let data = module.op(store);
     let name = module.get_string(data.name);
     let address: Vec<ValueId> = match name {
-        "ptr.store" => data.operands.get(1).map(|u| vec![u.value])?,
+        "llvm.store" => data.operands.get(1).map(|u| vec![u.value])?,
         // the memref, then the indices
         "memref.store" => data.operands.iter().skip(1).map(|u| u.value).collect(),
         // the destination
@@ -176,13 +176,13 @@ fn overlapping_write(
         "memref.store" if data.operands.len() == 3 => {
             (data.operands[1].value, data.attrs, data.operands[2].value)
         }
-        "ptr.store" => {
-            // `ptr.offset %base, %index : T`
+        "llvm.store" => {
+            // `llvm.getelementptr %base[%index] : (!llvm.ptr, index) -> !llvm.ptr, T`
             let ValueDef::OpResult { op } = module.value(data.operands.get(1)?.value).def else {
                 return None;
             };
             let at = module.op(op);
-            if module.get_string(at.name) != "ptr.offset" || at.operands.len() != 2 {
+            if module.get_string(at.name) != "llvm.getelementptr" || at.operands.len() != 2 {
                 return None;
             }
             (at.operands[0].value, at.attrs, at.operands[1].value)

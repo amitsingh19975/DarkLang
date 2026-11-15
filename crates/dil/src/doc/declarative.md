@@ -41,7 +41,7 @@ where a type parameter counts as what its trait allows. `Sized` reports with a m
 (`E162`: `Constraint::custom_diag`). A result has a constraint too, for a type the
 format writes. An operand group with a fixed count reports a wrong one as `E052`.
 
-A type that belongs to no value is a `TypeAttrSpec`: `ptr.offset %p, %n : i32` steps over `i32`s. The format names it `type($elem)`; it is kept in the
+A type that belongs to no value is a `TypeAttrSpec`: `llvm.getelementptr %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, i32` steps over `i32`s. The format names it `type($elem)`; it is kept in the
 attribute the spec names and hidden from `attr-dict`.
 
 ## Using it

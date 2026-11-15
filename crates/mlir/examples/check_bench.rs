@@ -11,7 +11,7 @@ use dark_lang_common::runtime::Runtime;
 use dark_lang_dil::vm::{Value, Vm};
 use dark_lang_mlir::tier::{Policy, Tiering};
 
-const PROGRAM: &str = "func.func private @malloc(index) -> ptr
+const PROGRAM: &str = "func.func private @malloc(index) -> !llvm.ptr
 func.func private @free(ptr)
 // stores into a block of a size only known at run time (every store is asked about)
 func.func @store_loop(%n: i64) -> i64 {
@@ -27,15 +27,15 @@ func.func @store_loop(%n: i64) -> i64 {
   cf.cond_br %more, ^body, ^done
 ^body:
   %at = arith.index_cast %i : i64 to index
-  %q = ptr.offset %p, %at : i64
-  ptr.store %i, %q : i64
+  %q = llvm.getelementptr %p[%at] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  llvm.store %i, %q : i64, !llvm.ptr
   %next = arith.addi %i, %one : i64
   cf.br ^head(%next : i64)
 ^done:
   %last = arith.subi %n, %one : i64
   %lat = arith.index_cast %last : i64 to index
-  %lq = ptr.offset %p, %lat : i64
-  %r = ptr.load %lq : i64
+  %lq = llvm.getelementptr %p[%lat] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %r = llvm.load %lq : !llvm.ptr -> i64
   func.call @free(%p) : (ptr) -> ()
   func.return %r : i64
 }
@@ -53,16 +53,16 @@ func.func @store_until(%n: i64) -> i64 {
   cf.cond_br %more, ^body, ^done
 ^body:
   %at = arith.index_cast %i : i64 to index
-  %q = ptr.offset %p, %at : i64
-  ptr.store %i, %q : i64
+  %q = llvm.getelementptr %p[%at] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  llvm.store %i, %q : i64, !llvm.ptr
   %next = arith.addi %i, %one : i64
   %stop = arith.cmpi eq, %next, %n : i64
   cf.cond_br %stop, ^done, ^head(%next : i64)
 ^done:
   %last = arith.subi %n, %one : i64
   %lat = arith.index_cast %last : i64 to index
-  %lq = ptr.offset %p, %lat : i64
-  %r = ptr.load %lq : i64
+  %lq = llvm.getelementptr %p[%lat] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %r = llvm.load %lq : !llvm.ptr -> i64
   func.call @free(%p) : (ptr) -> ()
   func.return %r : i64
 }
@@ -98,8 +98,8 @@ func.func @churn(%n: i64) -> i64 {
   cf.cond_br %more, ^body, ^done
 ^body:
   %p = func.call @malloc(%eight) : (index) -> ptr
-  ptr.store %i, %p : i64
-  %got = ptr.load %p : i64
+  llvm.store %i, %p : i64, !llvm.ptr
+  %got = llvm.load %p : !llvm.ptr -> i64
   func.call @free(%p) : (ptr) -> ()
   %sum = arith.addi %acc, %got : i64
   %next = arith.addi %i, %one : i64

@@ -761,34 +761,34 @@ mod tests {
     #[test]
     fn a_ptr_load_of_an_address_just_stored_or_loaded_is_the_value() {
         let text = after(
-            "func.func @f(%p: ptr, %x: i32) -> i32 {\n ptr.store %x, %p : i32\n %a = ptr.load %p : i32\n %b = ptr.load %p : i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}",
+            "func.func @f(%p: !llvm.ptr, %x: i32) -> i32 {\n llvm.store %x, %p : i32, !llvm.ptr\n %a = llvm.load %p : !llvm.ptr -> i32\n %b = llvm.load %p : !llvm.ptr -> i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}",
             CHECKS,
         );
-        assert_eq!(text.matches("ptr.load").count(), 0, "{text}");
+        assert_eq!(text.matches("llvm.load").count(), 0, "{text}");
         let text = after(
-            "func.func @f(%p: ptr) -> i32 {\n %a = ptr.load %p : i32\n %b = ptr.load %p : i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}",
+            "func.func @f(%p: !llvm.ptr) -> i32 {\n %a = llvm.load %p : !llvm.ptr -> i32\n %b = llvm.load %p : !llvm.ptr -> i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}",
             CHECKS,
         );
-        assert_eq!(text.matches("ptr.load").count(), 1, "{text}");
+        assert_eq!(text.matches("llvm.load").count(), 1, "{text}");
     }
 
     #[test]
     fn a_ptr_store_through_another_address_ends_what_is_known() {
         // %q may be %p
         let text = after(
-            "func.func @f(%p: ptr, %q: ptr, %x: i32) -> i32 {\n %a = ptr.load %p : i32\n ptr.store %x, %q : i32\n %b = ptr.load %p : i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}",
+            "func.func @f(%p: !llvm.ptr, %q: !llvm.ptr, %x: i32) -> i32 {\n %a = llvm.load %p : !llvm.ptr -> i32\n llvm.store %x, %q : i32, !llvm.ptr\n %b = llvm.load %p : !llvm.ptr -> i32\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}",
             CHECKS,
         );
-        assert_eq!(text.matches("ptr.load").count(), 2, "{text}");
+        assert_eq!(text.matches("llvm.load").count(), 2, "{text}");
     }
 
     #[test]
     fn a_ptr_load_is_forwarded_across_blocks() {
         let text = after(
-            "func.func @f(%c: i1, %p: ptr) -> i32 {\n %a = ptr.load %p : i32\n cf.cond_br %c, ^t, ^j\n^t:\n cf.br ^j\n^j:\n %y = ptr.load %p : i32\n %s = arith.addi %a, %y : i32\n func.return %s : i32\n}",
+            "func.func @f(%c: i1, %p: !llvm.ptr) -> i32 {\n %a = llvm.load %p : !llvm.ptr -> i32\n cf.cond_br %c, ^t, ^j\n^t:\n cf.br ^j\n^j:\n %y = llvm.load %p : !llvm.ptr -> i32\n %s = arith.addi %a, %y : i32\n func.return %s : i32\n}",
             CHECKS,
         );
-        assert_eq!(text.matches("ptr.load").count(), 1, "{text}");
+        assert_eq!(text.matches("llvm.load").count(), 1, "{text}");
     }
 
     #[test]

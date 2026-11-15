@@ -2921,8 +2921,8 @@ fn a_loan_that_is_live_on_one_way_only_is_held_where_it_is_made() {
     assert!(!ok && report.contains("E176"), "{report}");
 }
 
-const CLOSURE: &str = "struct<fn: (ptr, i64) -> i64, env: ptr>";
-const BODY: &str = "func.func private @body(ptr, i64) -> i64\n";
+const CLOSURE: &str = "struct<fn: (ptr, i64) -> i64, env: !llvm.ptr>";
+const BODY: &str = "func.func private @body(!llvm.ptr, i64) -> i64\n";
 
 #[test]
 fn a_closure_is_the_frames_and_cannot_leave_it() {
@@ -2941,7 +2941,7 @@ fn a_closure_is_the_frames_and_cannot_leave_it() {
     // stored
     fails(
         &format!(
-            "{BODY}func.func @f(%k: i64, %p: ptr) {{\n %c = func.closure @body(%k) : (i64) -> i64\n ptr.store %c, %p : {CLOSURE}\n func.return\n}}"
+            "{BODY}func.func @f(%k: i64, %p: !llvm.ptr) {{\n %c = func.closure @body(%k) : (i64) -> i64\n llvm.store %c, %p : {CLOSURE}, !llvm.ptr\n func.return\n}}"
         ),
         "E173",
     );
@@ -2966,7 +2966,7 @@ fn a_closure_is_the_frames_and_cannot_leave_it() {
 
 #[test]
 fn naming_the_parameters_of_a_declaration_points_at_the_name() {
-    let c = crate::testing::convert::run("func.func private @body(%e: ptr, %x: i64) -> i64\n");
+    let c = crate::testing::convert::run("func.func private @body(%e: !llvm.ptr, %x: i64) -> i64\n");
     assert!(c.has_error);
     // the caret is under `%e`, not under the keyword that begins the line
     let line = c

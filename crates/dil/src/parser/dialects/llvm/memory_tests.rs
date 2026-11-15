@@ -74,8 +74,8 @@ fn the_memory_ops_print_in_mlir_syntax() {
         "llvm.mlir.addressof @table : !llvm.ptr",
         "llvm.mlir.global external constant @table(dense<[10, 20, 30, 40]> : tensor<4xi32>) : !llvm.array<4 x i32>",
     ] {
-        // (`ptr` and `array<…>` are how the IR writes its own types)
-        let part = part.replace("!llvm.ptr", "ptr").replace("!llvm.array<4 x i32>", "array<4xi32>");
+        // (`array<…>` is how the IR writes its own array type)
+        let part = part.replace("!llvm.array<4 x i32>", "array<4xi32>");
         assert!(text.contains(&part), "{part}\n{text}");
     }
 }

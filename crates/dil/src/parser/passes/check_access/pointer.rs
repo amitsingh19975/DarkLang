@@ -1,8 +1,8 @@
-//! The questions for `ptr.load` and `ptr.store`.
+//! The questions for `llvm.load` and `llvm.store`.
 
 use super::*;
 
-/// `ptr.load` and `ptr.store`: the address goes through `__internal_dark_check`, unless the access is proven.
+/// `llvm.load` and `llvm.store`: the address goes through `__internal_dark_check`, unless the access is proven.
 pub(super) fn check_pointer(rw: &mut Rw<'_, '_>, op: OpId, write: bool, hoist: bool) -> Option<()> {
     if rw.m().attr(op, DONE).is_some() {
         return None;

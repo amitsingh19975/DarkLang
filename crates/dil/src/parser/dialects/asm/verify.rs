@@ -440,7 +440,7 @@ fn check_values_fit_registers(cx: &VerifyCx<'_>, block: OpId) {
         let ty = module.value(value).ty;
         let hint = match ctx.get_type(ty.base()) {
             Some(Type::Memref { .. } | Type::Unranked { memref: true, .. }) => {
-                "take its address with ptr.from_memref and bind that"
+                "take its address with memref.extract_aligned_pointer_as_index and bind that"
             }
             Some(Type::Aggregate { .. } | Type::Array { .. }) => {
                 "bind its fields one at a time (struct.extract, array.extract), or put it in memory and bind the address"
@@ -1217,7 +1217,7 @@ mod tests {
             "%m: memref<4xi64>",
             "%r = asm.block aarch64 ins(x0 = %m) outs(x0 : i64) {\n add x0, x0, #1\n }",
         );
-        assert!(!ok && report.contains("memref<4xi64>") && report.contains("ptr.from_memref"), "{report}");
+        assert!(!ok && report.contains("memref<4xi64>") && report.contains("memref.extract_aligned_pointer_as_index"), "{report}");
         let (report, ok) = said(
             "%s: struct<a: i64, b: i64>",
             "%r = asm.block aarch64 ins(x0 = %s) outs(x0 : i64) {\n add x0, x0, #1\n }",
@@ -1225,7 +1225,7 @@ mod tests {
         assert!(!ok && report.contains("struct.extract"), "{report}");
         // numbers, pointers and vectors are fine
         let (report, ok) = said(
-            "%p: ptr, %v: vector<4xf32>, %q: f64",
+            "%p: !llvm.ptr, %v: vector<4xf32>, %q: f64",
             "%r = asm.block aarch64 ins(x0 = %p) outs(x0 : i64) {\n add x0, x0, #1\n }",
         );
         assert!(ok, "{report}");

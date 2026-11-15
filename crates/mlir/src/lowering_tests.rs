@@ -242,8 +242,8 @@ fn control_cases() -> Vec<(String, String)> {
         raw("func.call", "func.func @g(%a: i64) -> i64 {\n func.return %a : i64\n}\nfunc.func @f(%a: i64) -> i64 {\n %r = func.call @g(%a) : (i64) -> i64\n func.return %r : i64\n}"),
         raw("func.constant", "func.func @g(%a: i64) -> i64 {\n func.return %a : i64\n}\nfunc.func @f() -> i64 {\n %fn = func.constant @g : (i64) -> i64\n %n = arith.constant 3 : i64\n %r = func.call_indirect %fn(%n) : (i64) -> i64\n func.return %r : i64\n}"),
         raw("func.call_indirect", "func.func @g(%a: i64) -> i64 {\n func.return %a : i64\n}\nfunc.func @f(%n: i64) -> i64 {\n %fn = func.constant @g : (i64) -> i64\n %r = func.call_indirect %fn(%n) : (i64) -> i64\n func.return %r : i64\n}"),
-        raw("func.closure", "func.func @body(%e: ptr, %x: i64) -> i64 {\n func.return %x : i64\n}\nfunc.func @f(%k: i64) -> i64 {\n %c = func.closure @body(%k) : (i64) -> i64\n %r = func.call_closure %c(%k) : (i64) -> i64\n func.return %r : i64\n}"),
-        raw("func.call_closure", "func.func @body(%e: ptr, %x: i64) -> i64 {\n func.return %x : i64\n}\nfunc.func @f(%k: i64) -> i64 {\n %c = func.closure @body() : (i64) -> i64\n %r = func.call_closure %c(%k) : (i64) -> i64\n func.return %r : i64\n}"),
+        raw("func.closure", "func.func @body(%e: !llvm.ptr, %x: i64) -> i64 {\n func.return %x : i64\n}\nfunc.func @f(%k: i64) -> i64 {\n %c = func.closure @body(%k) : (i64) -> i64\n %r = func.call_closure %c(%k) : (i64) -> i64\n func.return %r : i64\n}"),
+        raw("func.call_closure", "func.func @body(%e: !llvm.ptr, %x: i64) -> i64 {\n func.return %x : i64\n}\nfunc.func @f(%k: i64) -> i64 {\n %c = func.closure @body() : (i64) -> i64\n %r = func.call_closure %c(%k) : (i64) -> i64\n func.return %r : i64\n}"),
         raw("ub.poison", "func.func @f() -> i32 {\n %p = ub.poison : i32\n func.return %p : i32\n}"),
     ]
 }
@@ -258,31 +258,38 @@ fn control_flow_func_and_ub_ops_lower() {
     cases.clear();
 }
 
-// MARK: ptr
+// MARK: llvm memory
 
-fn ptr_cases() -> Vec<(String, String)> {
+fn llvm_memory_cases() -> Vec<(String, String)> {
     vec![
-        raw("ptr.null", "func.func @f() -> ptr {\n %p = ptr.null\n func.return %p : ptr\n}"),
-        raw("ptr.load", "func.func @f(%p: ptr) -> i64 {\n %v = ptr.load %p : i64\n func.return %v : i64\n}"),
-        raw("ptr.store", "func.func @f(%p: ptr, %v: i64) {\n ptr.store %v, %p : i64\n func.return\n}"),
-        raw("ptr.offset", "func.func @f(%p: ptr, %n: index) -> ptr {\n %q = ptr.offset %p, %n : i64\n func.return %q : ptr\n}"),
-        raw("ptr.to_int", "func.func @f(%p: ptr) -> i64 {\n %i = ptr.to_int %p : ptr to i64\n func.return %i : i64\n}"),
-        raw("ptr.from_int", "func.func @f(%i: i64) -> ptr {\n %p = ptr.from_int %i : i64 to ptr\n func.return %p : ptr\n}"),
-        raw("ptr.from_memref", "func.func @f(%m: memref<4xi32>) -> ptr {\n %p = ptr.from_memref %m : memref<4xi32> to ptr\n func.return %p : ptr\n}"),
-        raw("ptr.alloca", "func.func @f() -> i64 {\n %n = arith.constant 16 : index\n %p = ptr.alloca %n\n %v = ptr.load %p : i64\n func.return %v : i64\n}"),
-        raw("ptr.field", "func.func @f(%p: ptr) -> ptr {\n %q = ptr.field %p, b : struct<a: i32, b: f64>\n func.return %q : ptr\n}"),
-        raw("ptr.atomic_rmw", "func.func @f(%p: ptr, %v: i64) -> i64 {\n %old = ptr.atomic_rmw %v, %p {kind = \"addi\"} : i64\n func.return %old : i64\n}"),
-        raw("ptr.atomic_cas", "func.func @f(%p: ptr, %e: i64, %n: i64) -> i64 {\n %old, %ok = ptr.atomic_cas %p, %e, %n : i64\n func.return %old : i64\n}"),
-        raw("ptr.global", "ptr.global @table {bytes = 8, constant} = dense<[1.0, 2.0]> : tensor<2xf32>\nfunc.func @f() -> f32 {\n %p = ptr.global_address @table\n %v = ptr.load %p : f32\n func.return %v : f32\n}"),
-        raw("ptr.global_address", "ptr.global @scratch {bytes = 64}\nfunc.func @f() -> ptr {\n %p = ptr.global_address @scratch\n func.return %p : ptr\n}"),
+        raw("llvm.mlir.zero", "func.func @f() -> !llvm.ptr {\n %p = llvm.mlir.zero : !llvm.ptr\n func.return %p : !llvm.ptr\n}"),
+        raw("llvm.load", "func.func @f(%p: !llvm.ptr) -> i64 {\n %v = llvm.load %p : !llvm.ptr -> i64\n func.return %v : i64\n}"),
+        raw("llvm.store", "func.func @f(%p: !llvm.ptr, %v: i64) {\n llvm.store %v, %p : i64, !llvm.ptr\n func.return\n}"),
+        raw("llvm.getelementptr", "func.func @f(%p: !llvm.ptr, %n: index) -> !llvm.ptr {\n %q = llvm.getelementptr %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, i64\n func.return %q : !llvm.ptr\n}"),
+        raw("llvm.ptrtoint", "func.func @f(%p: !llvm.ptr) -> i64 {\n %i = llvm.ptrtoint %p : !llvm.ptr to i64\n func.return %i : i64\n}"),
+        raw("llvm.inttoptr", "func.func @f(%i: i64) -> !llvm.ptr {\n %p = llvm.inttoptr %i : i64 to !llvm.ptr\n func.return %p : !llvm.ptr\n}"),
+        raw("memref.extract_aligned_pointer_as_index", "func.func @f(%m: memref<4xi32>) -> !llvm.ptr {\n %p_aligned = memref.extract_aligned_pointer_as_index %m : memref<4xi32>\n %p = llvm.inttoptr %p_aligned : index to !llvm.ptr\n func.return %p : !llvm.ptr\n}"),
+        raw("llvm.alloca", "func.func @f() -> i64 {\n %n = arith.constant 16 : index\n %p = llvm.alloca %n x i8 : (index) -> !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> i64\n func.return %v : i64\n}"),
+        raw("llvm.getelementptr", "func.func @f(%p: !llvm.ptr) -> !llvm.ptr {\n %q = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<a: i32, b: f64>\n func.return %q : !llvm.ptr\n}"),
+        raw("llvm.atomicrmw", "func.func @f(%p: !llvm.ptr, %v: i64) -> i64 {\n %old = llvm.atomicrmw add %p, %v seq_cst : !llvm.ptr, i64\n func.return %old : i64\n}"),
+        raw("llvm.cmpxchg", "func.func @f(%p: !llvm.ptr, %e: i64, %n: i64) -> i64 {\n %old_cas = llvm.cmpxchg %p, %e, %n seq_cst seq_cst : !llvm.ptr, i64\n %old = llvm.extractvalue %old_cas[0] : !llvm.struct<(i64, i1)>\n %ok = llvm.extractvalue %old_cas[1] : !llvm.struct<(i64, i1)>\n func.return %old : i64\n}"),
+        raw("llvm.mlir.global", "llvm.mlir.global constant @table(dense<[1.0, 2.0]> : tensor<2xf32>) : !llvm.array<2 x f32>\nfunc.func @f() -> f32 {\n %p = llvm.mlir.addressof @table : !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> f32\n func.return %v : f32\n}"),
+        raw("llvm.mlir.addressof", "llvm.mlir.global @scratch() : !llvm.array<64 x i8>\nfunc.func @f() -> !llvm.ptr {\n %p = llvm.mlir.addressof @scratch : !llvm.ptr\n func.return %p : !llvm.ptr\n}"),
     ]
 }
 
+/// The memory ops of the `llvm` dialect, which the VM runs and the JIT is handed as they are.
+const MEMORY_OPS: &[&str] = &[
+    "llvm.mlir.zero", "llvm.load", "llvm.store", "llvm.getelementptr", "llvm.ptrtoint", "llvm.inttoptr", "llvm.alloca", "llvm.atomicrmw", "llvm.cmpxchg",
+    "llvm.mlir.global", "llvm.mlir.addressof",
+];
+
 #[test]
-fn ptr_ops_lower() {
-    let cases = ptr_cases();
-    assert_eq!(unaccounted("ptr", &cases), Vec::<&str>::new(), "ptr ops without a case");
-    check("ptr", &cases);
+fn llvm_memory_ops_lower() {
+    let cases = llvm_memory_cases();
+    let without: Vec<&str> = MEMORY_OPS.iter().copied().filter(|op| !cases.iter().any(|(c, _)| c == op)).collect();
+    assert_eq!(without, Vec::<&str>::new(), "llvm memory ops without a case");
+    check("llvm memory", &cases);
 }
 
 // MARK: scf, aggregate
@@ -291,7 +298,7 @@ fn scf_cases() -> Vec<(String, String)> {
     let for_loop = "func.func @f(%n: index) -> index {\n %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n %r = scf.for %i = %c0 to %n step %c1 iter_args(%a = %c0) -> (index) {\n %b = arith.addi %a, %i : index\n scf.yield %b : index\n }\n func.return %r : index\n}";
     let while_loop = "func.func @f(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %r = scf.while (%a = %z) : (i64) -> i64 {\n %c = arith.cmpi slt, %a, %n : i64\n scf.condition(%c) %a : i64\n } do {\n ^bb0(%b: i64):\n %o = arith.constant 1 : i64\n %x = arith.addi %b, %o : i64\n scf.yield %x : i64\n }\n func.return %r : i64\n}";
     let parallel = "func.func @f(%n: index) -> i64 {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %start = arith.constant 0 : i64\n %total = scf.parallel (%i) = (%zero) to (%n) step (%one) init (%start) -> i64 {\n %v = arith.index_cast %i : index to i64\n scf.reduce(%v : i64) {\n ^bb0(%a: i64, %b: i64):\n %s = arith.addi %a, %b : i64\n scf.reduce.return %s : i64\n }\n }\n func.return %total : i64\n}";
-    let forall = "func.func @f(%n: index, %p: ptr) {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n scf.forall (%i) = (%zero) to (%n) step (%one) {\n %v = arith.index_cast %i : index to i64\n %at = ptr.offset %p, %i : i64\n ptr.store %v, %at : i64\n }\n func.return\n}";
+    let forall = "func.func @f(%n: index, %p: !llvm.ptr) {\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n scf.forall (%i) = (%zero) to (%n) step (%one) {\n %v = arith.index_cast %i : index to i64\n %at = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %v, %at : i64, !llvm.ptr\n }\n func.return\n}";
     vec![
         raw("scf.for", for_loop),
         raw("scf.yield", for_loop),
@@ -411,7 +418,7 @@ fn memref_cases() -> Vec<(String, String)> {
         raw("memref.dim", "func.func @f(%m: memref<?xi64>) -> index {\n %c = arith.constant 0 : index\n %d = memref.dim %m, %c : memref<?xi64>\n func.return %d : index\n}"),
         raw("memref.cast", "func.func @f(%m: memref<8xi64>) -> memref<?xi64> {\n %s = memref.cast %m : memref<8xi64> to memref<?xi64>\n func.return %s : memref<?xi64>\n}"),
         raw("memref.copy", "func.func @f(%a: memref<4xi64>, %b: memref<4xi64>) {\n memref.copy %a, %b : memref<4xi64> to memref<4xi64>\n func.return\n}"),
-        raw("builtin.unrealized_conversion_cast", "func.func @f(%m: memref<4xi32>) -> memref<4xi32> {\n %d = builtin.unrealized_conversion_cast %m : memref<4xi32> to struct<alloc: ptr, aligned: ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>>\n %n = builtin.unrealized_conversion_cast %d : struct<alloc: ptr, aligned: ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>> to memref<4xi32>\n func.return %n : memref<4xi32>\n}"),
+        raw("builtin.unrealized_conversion_cast", "func.func @f(%m: memref<4xi32>) -> memref<4xi32> {\n %d = builtin.unrealized_conversion_cast %m : memref<4xi32> to struct<alloc: !llvm.ptr, aligned: !llvm.ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>>\n %n = builtin.unrealized_conversion_cast %d : struct<alloc: !llvm.ptr, aligned: !llvm.ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>> to memref<4xi32>\n func.return %n : memref<4xi32>\n}"),
         raw("memref.field", "func.func @f() -> i32 {\n %s = memref.alloca() : memref<struct<a: i32, b: i32>>\n %a = memref.field %s, a : memref<struct<a: i32, b: i32>> to memref<i32>\n %v = memref.load %a[] : memref<i32>\n func.return %v : i32\n}"),
         raw("memref.subview", "func.func @f(%m: memref<8xi64>) -> memref<4xi64, strided<[1], offset: 2>> {\n %s = memref.subview %m[2][4][1] : memref<8xi64> to memref<4xi64, strided<[1], offset: 2>>\n func.return %s : memref<4xi64, strided<[1], offset: 2>>\n}"),
         raw("memref.leak", "func.func @f() {\n %m = memref.alloc() : memref<4xi64>\n %l = memref.leak %m : memref<4xi64>\n func.return\n}"),
@@ -519,7 +526,7 @@ fn the_ops_that_are_not_lowered_still_are_not() {
 // MARK: tensor
 
 fn tensor_cases() -> Vec<(String, String)> {
-    let prelude = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n";
+    let prelude = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\n";
     let t = |body: &str| format!("{prelude}func.func @f(%n: index, %x: f32) -> f32 {{\n %k = arith.constant 1 : index\n {body}\n}}");
     vec![
         raw("tensor.splat", &t("%t = tensor.splat %x : tensor<4xf32>\n %v = tensor.extract %t[%k] : tensor<4xf32>\n func.return %v : f32")),
@@ -642,13 +649,6 @@ const MADE_BY_PASSES: &[(&str, &str)] = &[
     ("llvm.extractvalue", "struct.extract (`aggregate_ops_lower`)"),
     ("llvm.insertvalue", "struct.make and struct.insert (`aggregate_ops_lower`)"),
     ("llvm.mlir.undef", "struct.make (`aggregate_ops_lower`)"),
-    ("llvm.mlir.zero", "ptr.null (`ptr_ops_lower`)"),
-    ("llvm.load", "ptr.load (`ptr_ops_lower`)"),
-    ("llvm.store", "ptr.store (`ptr_ops_lower`)"),
-    ("llvm.getelementptr", "ptr.offset (`ptr_ops_lower`)"),
-    ("llvm.ptrtoint", "ptr.to_int (`ptr_ops_lower`)"),
-    ("llvm.inttoptr", "ptr.from_int (`ptr_ops_lower`)"),
-    ("llvm.alloca", "ptr.alloca (`ptr_ops_lower`)"),
     ("llvm.intr.assume", "the `assume` pass's ops (`memref.assume_alignment`, `memref_ops_lower`)"),
     ("llvm.unreachable", "cf.panic (`control_flow_func_and_ub_ops_lower`)"),
 ];
@@ -660,7 +660,7 @@ fn every_op_has_a_case() {
     cases.extend(arith_cases());
     cases.extend(math_cases());
     cases.extend(control_cases());
-    cases.extend(ptr_cases());
+    cases.extend(llvm_memory_cases());
     cases.extend(scf_cases());
     cases.extend(aggregate_cases());
     cases.extend(vector_cases());
@@ -682,6 +682,8 @@ fn every_op_has_a_case() {
                 || d.name() == "linalg"
                 // the `llvm` dialect is MLIR's own: its ops cross as they are, and `dialect_tests` runs the ones with a meaning here against the VM
                 || d.name() == "llvm"
+                // (the `ptr` dialect is going: its ops are the `llvm` ones now)
+                || d.name() == "ptr"
                 // the dialects that are tables of generic ops: they cross to MLIR as they are, and the table dialect's own tests cover them
                 || dark_lang_dil::parser::dialects::tables::all().iter().any(|t| dark_lang_dil::parser::ir::dialect::dialect::IrDialect::name(t) == d.name())
                 // the assembly ops are tested for the architecture this runs on
@@ -713,10 +715,10 @@ fn the_ops_lowered_for_mlir_agree_with_the_vm() {
         func.func @t_ipowi(%a: i64, %b: i64) -> i64 {\n %r = math.ipowi %a, %b : i64\n func.return %r : i64\n}\n\
         func.func @t_cbrt(%a: f64) -> f64 {\n %r = math.cbrt %a : f64\n func.return %r : f64\n}\n\
         func.func @t_acosh(%a: f64) -> f64 {\n %r = math.acosh %a : f64\n func.return %r : f64\n}\n\
-        func.func @t_rmw(%v: i64) -> i64 {\n %n = arith.constant 8 : index\n %p = ptr.alloca %n\n %z = arith.constant 5 : i64\n ptr.store %z, %p : i64\n %old = ptr.atomic_rmw %v, %p {kind = \"addi\"} : i64\n %now = ptr.load %p : i64\n %r = arith.addi %old, %now : i64\n func.return %r : i64\n}\n\
-        func.func @t_cas(%e: i64, %n: i64) -> i64 {\n %sz = arith.constant 8 : index\n %p = ptr.alloca %sz\n %z = arith.constant 5 : i64\n ptr.store %z, %p : i64\n %old, %ok = ptr.atomic_cas %p, %e, %n : i64\n %now = ptr.load %p : i64\n %r = arith.addi %old, %now : i64\n func.return %r : i64\n}\n\
+        func.func @t_rmw(%v: i64) -> i64 {\n %n = arith.constant 8 : index\n %p = llvm.alloca %n x i8 : (index) -> !llvm.ptr\n %z = arith.constant 5 : i64\n llvm.store %z, %p : i64, !llvm.ptr\n %old = llvm.atomicrmw add %p, %v seq_cst : !llvm.ptr, i64\n %now = llvm.load %p : !llvm.ptr -> i64\n %r = arith.addi %old, %now : i64\n func.return %r : i64\n}\n\
+        func.func @t_cas(%e: i64, %n: i64) -> i64 {\n %sz = arith.constant 8 : index\n %p = llvm.alloca %sz x i8 : (index) -> !llvm.ptr\n %z = arith.constant 5 : i64\n llvm.store %z, %p : i64, !llvm.ptr\n %old_cas = llvm.cmpxchg %p, %e, %n seq_cst seq_cst : !llvm.ptr, i64\n %old = llvm.extractvalue %old_cas[0] : !llvm.struct<(i64, i1)>\n %ok = llvm.extractvalue %old_cas[1] : !llvm.struct<(i64, i1)>\n %now = llvm.load %p : !llvm.ptr -> i64\n %r = arith.addi %old, %now : i64\n func.return %r : i64\n}\n\
         func.func @t_window(%i: index) -> i64 {\n %m = memref.alloca() : memref<8xi64>\n %zero = arith.constant 0 : i64\n affine.for %k = 0 to 8 {\n %kk = arith.index_cast %k : index to i64\n affine.store %kk, %m, #affine.map<(d0) -> (d0)>(%k) : memref<8xi64>\n }\n %s = memref.subview %m[2][4][1] : memref<8xi64> to memref<4xi64, strided<[1], offset: 2>>\n %v = memref.load %s[%i] : memref<4xi64, strided<[1], offset: 2>>\n func.return %v : i64\n}\n\
-        func.func @t_addr(%i: index) -> i64 {\n %m = memref.alloca() : memref<8xi64>\n affine.for %k = 0 to 8 {\n %kk = arith.index_cast %k : index to i64\n affine.store %kk, %m, #affine.map<(d0) -> (d0)>(%k) : memref<8xi64>\n }\n %s = memref.subview %m[2][4][1] : memref<8xi64> to memref<4xi64, strided<[1], offset: 2>>\n %p = ptr.from_memref %s : memref<4xi64, strided<[1], offset: 2>> to ptr\n %q = ptr.offset %p, %i : i64\n %v = ptr.load %q : i64\n func.return %v : i64\n}\n\
+        func.func @t_addr(%i: index) -> i64 {\n %m = memref.alloca() : memref<8xi64>\n affine.for %k = 0 to 8 {\n %kk = arith.index_cast %k : index to i64\n affine.store %kk, %m, #affine.map<(d0) -> (d0)>(%k) : memref<8xi64>\n }\n %s = memref.subview %m[2][4][1] : memref<8xi64> to memref<4xi64, strided<[1], offset: 2>>\n %p_aligned = memref.extract_aligned_pointer_as_index %s : memref<4xi64, strided<[1], offset: 2>>\n %p = llvm.inttoptr %p_aligned : index to !llvm.ptr\n %q = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = llvm.load %q : !llvm.ptr -> i64\n func.return %v : i64\n}\n\
         func.func @t_array(%a: i64, %b: i64) -> i64 {\n %r = array.make %a, %b : array<2xi64>\n %s = array.insert %b into %r, 0 : array<2xi64>\n %x = array.extract %s, 0 : array<2xi64>\n %y = array.extract %s, 1 : array<2xi64>\n %d = struct.make %s, %x : struct<xs: array<2xi64>, first: i64>\n %e = struct.extract %d, xs : struct<xs: array<2xi64>, first: i64>\n %f = array.extract %e, 1 : array<2xi64>\n %z = arith.addi %x, %y : i64\n %w = arith.addi %z, %f : i64\n func.return %w : i64\n}\n\
         func.func @t_asum(%x: i64) -> i64 {\n %z = arith.constant 0 : i64\n %r = affine.for %i = 0 to 5 iter_args(%a = %z) -> (i64) {\n %k = arith.index_cast %i : index to i64\n %m = arith.muli %k, %x : i64\n %n = arith.addi %a, %m : i64\n affine.yield %n : i64\n }\n func.return %r : i64\n}\n\
         func.func @t_flip(%i: index, %j: index) -> f32 {\n %m = memref.alloca() : memref<2x3xf32>\n %c = arith.constant 7.5 : f32\n memref.store %c, %m[%i, %j] : memref<2x3xf32>\n %t = memref.transpose %m [1, 0] : memref<2x3xf32> to memref<3x2xf32, strided<[1, 3]>>\n %v = memref.load %t[%j, %i] : memref<3x2xf32, strided<[1, 3]>>\n func.return %v : f32\n}\n\
@@ -841,7 +843,7 @@ fn every_case_is_accepted_by_the_vm_too() {
     cases.extend(arith_cases());
     cases.extend(math_cases());
     cases.extend(control_cases());
-    cases.extend(ptr_cases());
+    cases.extend(llvm_memory_cases());
     cases.extend(scf_cases());
     cases.extend(aggregate_cases());
     cases.extend(vector_cases());
@@ -856,7 +858,7 @@ fn every_case_is_accepted_by_the_vm_too() {
             let vm = Vm::new();
             vm.set_leak_report(false);
             // (a program declares what it calls from the runtime, as it does `malloc`)
-            let declared = format!("func.func private @memcpy(ptr, ptr, index) -> ptr\n{source}");
+            let declared = format!("func.func private @memcpy(!llvm.ptr, !llvm.ptr, index) -> !llvm.ptr\n{source}");
             vm.add_source(&declared).err().map(|why| {
                 let why: String = why.lines().take(2).collect::<Vec<_>>().join(" | ");
                 format!("{op}: {why}")

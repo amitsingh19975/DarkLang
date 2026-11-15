@@ -87,7 +87,7 @@ pub(crate) fn float128(ctx: &Context) -> Type<'_> {
     unsafe { Type::from_raw(dark_mlir_f128(ctx.to_raw())) }
 }
 
-/// [`build`], and the static data the program defines (`ptr.global`, what `memref.global` lowers to) goes into the shared `runtime`:
+/// [`build`], and the static data the program defines (`llvm.mlir.global`, what `memref.global` lowers to) goes into the shared `runtime`:
 /// the module only declares those symbols, [`crate::orc::OrcJit::publish`] makes them resolve to the runtime's bytes.
 pub fn build_with<'c>(
     context: &'c Context,
@@ -900,7 +900,7 @@ impl<'c, 'm> Builder<'c, 'm> {
 
     // ── types ───────────────────────────────────────────────────────────────────────────────────────────────────
     fn ty(&self, id: TypeId) -> Result<Type<'c>, String> {
-        // the types are the IR's own: the dialects write them as MLIR does (`ptr` is `!llvm.ptr`)
+        // the types are the IR's own: the dialects write them as MLIR does (`ptr` is `ptr`)
         let id = self.types.convert(id);
         let Some(ty) = self.dil.get_type(id.base()).cloned() else {
             return Err("a type that is not there".into());

@@ -129,11 +129,13 @@ pub(super) const RMW: &str = "llvm.atomicrmw";
 pub(super) const CAS: &str = "llvm.cmpxchg";
 pub(super) const GLOBAL: &str = "llvm.mlir.global";
 pub(super) const ADDRESSOF: &str = "llvm.mlir.addressof";
+pub(super) const EXTRACT: &str = "llvm.extractvalue";
+pub(super) const INSERT: &str = "llvm.insertvalue";
 
 /// The ops this file knows the syntax of.
 pub(super) fn handles(name: &str) -> bool {
     find(name).is_some()
-        || matches!(name, GEP | ALLOCA | RMW | CAS | GLOBAL | ADDRESSOF)
+        || matches!(name, GEP | ALLOCA | RMW | CAS | GLOBAL | ADDRESSOF | EXTRACT | INSERT)
 }
 
 /// What an op of this file does to memory (and what else it may do).
@@ -282,6 +284,19 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> CstParserResult {
         }
         ADDRESSOF => {
             p.symbol_ref();
+            p.colon_type();
+        }
+        EXTRACT | INSERT => {
+            p.value_use();
+            if name == INSERT {
+                p.expect(Comma);
+                p.value_use();
+            }
+            p.expect(LBracket);
+            p.delimited(RBracket, Some(Comma), |p| {
+                p.expect(IntLiteral);
+            });
+            p.opt_attr_dict();
             p.colon_type();
         }
         _ => return CstParserResult::Skip,
@@ -460,6 +475,62 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
                 cx.set_attr("global_type", attr);
             }
             cx.results(&[]);
+            ConvertResult::Success
+        }
+        EXTRACT | INSERT => {
+            let uses = cx.find_all(NodeKind::ValueUse);
+            let positions: Vec<i64> = cx
+                .items()
+                .into_iter()
+                .filter_map(|i| match i {
+                    Item::Token(t) if cx.token_kind(t) == IntLiteral => {
+                        cx.token_text(t).replace('_', "").parse().ok()
+                    }
+                    _ => None,
+                })
+                .collect();
+            let Some(container) = cx.colon_type() else {
+                return ConvertResult::Success;
+            };
+            // the type the positions lead to
+            let mut part = container;
+            for &i in &positions {
+                part = match cx.type_of(part) {
+                    Some(Type::Aggregate { fields, .. }) => match fields.get(i as usize) {
+                        Some(f) => f.ty,
+                        None => break,
+                    },
+                    Some(Type::Array { elem, .. }) => elem,
+                    _ => break,
+                };
+            }
+            if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                cx.attrs_from(dict);
+            }
+            let i64t = cx.intern_type(Type::Integer(64));
+            let values = positions
+                .iter()
+                .map(|&n| AttrValue::Int(cx.int_id(i128::from(n)), TokenSpanIndex::INVALID))
+                .collect();
+            let array = cx.intern_attr(AttrValue::DenseArray {
+                elem: i64t,
+                values,
+                span: TokenSpanIndex::INVALID,
+            });
+            cx.set_attr("position", array);
+            if name == INSERT {
+                // `llvm.insertvalue %value, %container[…]`: the container is the first operand
+                if let [value, held] = uses[..] {
+                    cx.operand(held, Some(container));
+                    cx.operand(value, Some(part));
+                }
+                cx.results(&[container]);
+            } else {
+                if let [held] = uses[..] {
+                    cx.operand(held, Some(container));
+                }
+                cx.results(&[part]);
+            }
             ConvertResult::Success
         }
         ADDRESSOF => {
@@ -864,6 +935,27 @@ pub(super) fn mlir_convert(
             let made = emit.op(GEP, &[at], &[ty], as_refs(&attrs));
             emit.replace_with(&made);
             Ok(true)
+        }
+        // an `index` is not an integer for LLVM: it is an address-wide one
+        "llvm.inttoptr" => {
+            let from = wide(ctx, module, emit, data.operands[0].value);
+            let ty = result_type(module, op, 0).ok_or("no result")?;
+            let made = emit.op("llvm.inttoptr", &[from], &[ty], as_refs(&own));
+            emit.replace_with(&made);
+            Ok(true)
+        }
+        "llvm.ptrtoint" => {
+            let ty = result_type(module, op, 0).ok_or("no result")?;
+            if matches!(ctx.get_type(ty.base()), Some(Type::Index)) {
+                let w = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+                let operands = operands_of(module, op);
+                let int = emit.op("llvm.ptrtoint", &operands, &[w], as_refs(&own));
+                let made = emit.op("arith.index_cast", &int, &[ty], vec![]);
+                emit.replace_with(&made);
+                Ok(true)
+            } else {
+                Ok(false)
+            }
         }
         GLOBAL => {
             // the bytes live in the shared runtime; the module only declares the symbol

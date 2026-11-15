@@ -24,8 +24,12 @@ pub(super) fn root_of(
     for _ in 0..8 {
         let op = def_op(rw, cur)?;
         match rw.m().name(op) {
-            "ptr.offset" => {
-                let AttrValue::Type(elem, _) = rw.m().attr(op, "elem")? else {
+            "llvm.getelementptr" => {
+                // (a part of an aggregate is not an offset this follows)
+                if rw.module().op(op).operands.len() != 2 {
+                    return Some((cur, offset));
+                }
+                let AttrValue::Type(elem, _) = rw.m().attr(op, "elem_type")? else {
                     return None;
                 };
                 let size = crate::vm::memory::size_of(rw.module(), rw.ctx(), *elem).ok()? as i128;
@@ -50,7 +54,7 @@ pub(super) fn root_of(
 pub(super) fn own_block(rw: &Rw<'_, '_>, root: ValueId) -> Option<Owned> {
     let op = def_op(rw, root)?;
     let sized = match rw.m().name(op) {
-        "ptr.alloca" => rw.module().op(op).operands.first()?.value,
+        "llvm.alloca" => rw.module().op(op).operands.first()?.value,
         "func.call" => {
             let AttrValue::SymbolRef(path, _) = rw.m().attr(op, "callee")? else {
                 return None;
@@ -74,7 +78,7 @@ pub(super) fn own_block(rw: &Rw<'_, '_>, root: ValueId) -> Option<Owned> {
         }
         None => return None,
     };
-    let is_stack = rw.m().name(op) == "ptr.alloca";
+    let is_stack = rw.m().name(op) == "llvm.alloca";
     // every use of the block, and of the addresses made from it, must be an access, an offset, or a call that may free it
     let mut kills = Vec::new();
     let mut work = vec![root];
@@ -92,9 +96,9 @@ pub(super) fn own_block(rw: &Rw<'_, '_>, root: ValueId) -> Option<Owned> {
                 .map(|u| u.value)
                 .collect();
             match rw.m().name(user) {
-                "ptr.offset" if operands.first() == Some(&v) => work.push(rw.results(user)[0]),
-                "ptr.load" => {}
-                "ptr.store" if operands.get(1) == Some(&v) && operands.first() != Some(&v) => {}
+                "llvm.getelementptr" if operands.first() == Some(&v) => work.push(rw.results(user)[0]),
+                "llvm.load" => {}
+                "llvm.store" if operands.get(1) == Some(&v) && operands.first() != Some(&v) => {}
                 // the checks themselves: they only look
                 "func.call" if is_check_call(rw, user) => {}
                 "func.call" if !is_stack => kills.push(user),
@@ -158,14 +162,9 @@ pub(super) fn own_memref(rw: &mut Rw<'_, '_>, buffer: ValueId, op: OpId) -> bool
                 }
             }
             "memref.dealloc" => kills.push(user),
-            "ptr.from_memref" => {
+            "memref.extract_aligned_pointer_as_index" => {
                 // the pass's own: the address handed to its questions
-                let results = rw.results(user).to_vec();
-                if !results.iter().all(|&r| {
-                    rw.user_ops(r)
-                        .into_iter()
-                        .all(|u| is_check_call(rw, u) || rw.m().name(u) == "ptr.offset")
-                }) {
+                if !is_buffer_address(rw, user) {
                     return false;
                 }
             }
@@ -176,18 +175,24 @@ pub(super) fn own_memref(rw: &mut Rw<'_, '_>, buffer: ValueId, op: OpId) -> bool
         return false;
     }
     let told = rw.user_ops(buffer).into_iter().any(|u| {
-        rw.m().name(u) == "ptr.from_memref" && rw.results(u).iter().any(|&r| rw.user_ops(r).into_iter().any(|c| matches!(rw.m().attr(c, "callee"), Some(AttrValue::SymbolRef(path, _)) if path.last().is_some_and(|id| rw.module().get_ident(*id) == ESCAPE))))
+        rw.m().name(u) == "memref.extract_aligned_pointer_as_index"
+            && rw.results(u).iter().any(|&r| {
+                rw.user_ops(r).into_iter().any(|cast| {
+                    rw.results(cast).iter().any(|&a| {
+                        rw.user_ops(a).into_iter().any(|c| matches!(rw.m().attr(c, "callee"), Some(AttrValue::SymbolRef(path, _)) if path.last().is_some_and(|id| rw.module().get_ident(*id) == ESCAPE)))
+                    })
+                })
+            })
     });
     if !told && rw.module().op(alloc).next.is_valid() {
         let ptr = rw.ctx().intern_type(Type::Ptr);
-        let address = rw.create_after(
-            alloc,
-            OpSpec::new("ptr.from_memref").operand(buffer).result(ptr),
-        );
-        let address_value = rw.results(address)[0];
+        let next = rw.module().op(alloc).next;
+        let Some(address_value) = crate::parser::dialects::memref::address_of(rw, next, buffer, ptr) else {
+            return false;
+        };
         let sym = symbol(rw, ESCAPE);
-        let call = rw.create_after(
-            address,
+        let call = rw.create_before(
+            next,
             OpSpec::new("func.call")
                 .operand(address_value)
                 .attr("callee", sym),
@@ -355,10 +360,13 @@ pub(super) fn place(rw: &Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128) ->
         let Some(def) = def_op(rw, cur) else {
             return Place::Unknown;
         };
-        if rw.m().name(def) != "ptr.offset" {
+        if rw.m().name(def) != "llvm.getelementptr" {
             break;
         }
-        let Some(AttrValue::Type(elem, _)) = rw.m().attr(def, "elem") else {
+        if rw.module().op(def).operands.len() != 2 {
+            return Place::Unknown;
+        }
+        let Some(AttrValue::Type(elem, _)) = rw.m().attr(def, "elem_type") else {
             return Place::Unknown;
         };
         let Ok(size) = crate::vm::memory::size_of(rw.module(), rw.ctx(), *elem) else {
@@ -404,4 +412,18 @@ pub(super) fn place(rw: &Rw<'_, '_>, op: OpId, address: ValueId, bytes: i128) ->
         };
     }
     Place::Unknown
+}
+
+/// The pass's own address of a buffer: the aligned pointer made an address, which only its questions and offsets use.
+fn is_buffer_address(rw: &Rw<'_, '_>, aligned: OpId) -> bool {
+    rw.results(aligned).iter().all(|&r| {
+        rw.user_ops(r).into_iter().all(|cast| {
+            rw.m().name(cast) == "llvm.inttoptr"
+                && rw.results(cast).iter().all(|&a| {
+                    rw.user_ops(a)
+                        .into_iter()
+                        .all(|u| is_check_call(rw, u) || rw.m().name(u) == "llvm.getelementptr")
+                })
+        })
+    })
 }

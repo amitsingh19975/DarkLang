@@ -40,21 +40,21 @@ fn compile(target: &'static str, source: &str) -> Result<Compiled, String> {
 const SAXPY: &str = "
 func.func @run() {
   %bytes = arith.constant 4096 : index
-  %x = ptr.alloca %bytes
-  %y = ptr.alloca %bytes
+  %x = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
+  %y = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %blocks = arith.constant 4 : index
   %threads = arith.constant 256 : index
   %a = arith.constant 2.5 : f32
   gpu.launch blocks(%blocks, %one, %one) threads(%threads, %one, %one) buffers(%x[%bytes], %y[%bytes]) {
     %i = gpu.global_id {dim = \"x\"}
-    %px = ptr.offset %x, %i : f32
-    %py = ptr.offset %y, %i : f32
-    %vx = ptr.load %px : f32
-    %vy = ptr.load %py : f32
+    %px = llvm.getelementptr %x[%i] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    %py = llvm.getelementptr %y[%i] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    %vx = llvm.load %px : !llvm.ptr -> f32
+    %vy = llvm.load %py : !llvm.ptr -> f32
     %ax = arith.mulf %a, %vx : f32
     %r = arith.addf %ax, %vy : f32
-    ptr.store %r, %py : f32
+    llvm.store %r, %py : f32, !llvm.ptr
   }
   func.return
 }";
@@ -84,7 +84,7 @@ fn a_loop_and_a_barrier_with_shared_memory_compile() {
     let source = "
 func.func @run() {
   %bytes = arith.constant 1024 : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %zero = arith.constant 0 : index
   %one = arith.constant 1 : index
   %eight = arith.constant 8 : index
@@ -98,12 +98,12 @@ func.func @run() {
       %n = arith.addi %acc, %ii : i32
       scf.yield %n : i32
     }
-    %mine = ptr.offset %cells, %t : i32
-    ptr.store %total, %mine : i32
+    %mine = llvm.getelementptr %cells[%t] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    llvm.store %total, %mine : i32, !llvm.ptr
     gpu.barrier
-    %dest = ptr.offset %out, %t : i32
-    %v = ptr.load %mine : i32
-    ptr.store %v, %dest : i32
+    %dest = llvm.getelementptr %out[%t] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    %v = llvm.load %mine : !llvm.ptr -> i32
+    llvm.store %v, %dest : i32, !llvm.ptr
   }
   func.return
 }";
@@ -119,7 +119,7 @@ fn device_assembly_in_the_body_picks_the_device_and_is_inline() {
     let source = "
 func.func @run() {
   %bytes = arith.constant 64 : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %a = arith.constant 40 : i32
   %b = arith.constant 2 : i32
@@ -127,7 +127,7 @@ func.func @run() {
     %s = asm.block ptx ins(b32 $a = %a, b32 $b = %b) outs(b32 $r : i32) {
       add.s32 $r, $a, $b
     }
-    ptr.store %s, %out : i32
+    llvm.store %s, %out : i32, !llvm.ptr
   }
   func.return
 }";
@@ -157,13 +157,13 @@ fn without_a_driver_there_is_no_device() {
     vm.add_source(
         "func.func @run() -> i32 {
   %bytes = arith.constant 64 : index
-  %buf = ptr.alloca %bytes
+  %buf = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%buf[%bytes]) {
     %v = arith.constant 7 : i32
-    ptr.store %v, %buf : i32
+    llvm.store %v, %buf : i32, !llvm.ptr
   }
-  %r = ptr.load %buf : i32
+  %r = llvm.load %buf : !llvm.ptr -> i32
   func.return %r : i32
 }",
     )
@@ -185,15 +185,15 @@ fn a_block_reduction_compiles() {
     let source = "
 func.func @run() {
   %bytes = arith.constant 128 : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %eight = arith.constant 8 : index
   gpu.launch blocks(%one, %one, %one) threads(%eight, %one, %one) buffers(%out[%bytes]) {
     %t = gpu.thread_id {dim = \"x\"}
     %v = arith.index_cast %t : index to i32
     %sum = gpu.all_reduce %v {op = \"add\"} : i32
-    %at = ptr.offset %out, %t : i32
-    ptr.store %sum, %at : i32
+    %at = llvm.getelementptr %out[%t] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    llvm.store %sum, %at : i32, !llvm.ptr
   }
   func.return
 }";
@@ -208,16 +208,18 @@ fn atomics_compile() {
     let source = "
 func.func @run() {
   %bytes = arith.constant 64 : index
-  %cells = ptr.alloca %bytes
+  %cells = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %eight = arith.constant 8 : index
   gpu.launch blocks(%eight, %one, %one) threads(%eight, %one, %one) buffers(%cells[%bytes]) {
     %one_i = arith.constant 1 : i32
-    %old = ptr.atomic_rmw %one_i, %cells {kind = \"addi\"} : i32
+    %old = llvm.atomicrmw add %cells, %one_i seq_cst : !llvm.ptr, i32
     %fone = arith.constant 1.0 : f32
-    %fo = ptr.atomic_rmw %fone, %cells {kind = \"addf\"} : f32
+    %fo = llvm.atomicrmw fadd %cells, %fone seq_cst : !llvm.ptr, f32
     %none = arith.constant 0 : i32
-    %was, %ok = ptr.atomic_cas %cells, %none, %one_i : i32
+    %was_cas = llvm.cmpxchg %cells, %none, %one_i seq_cst seq_cst : !llvm.ptr, i32
+    %was = llvm.extractvalue %was_cas[0] : !llvm.struct<(i32, i1)>
+    %ok = llvm.extractvalue %was_cas[1] : !llvm.struct<(i32, i1)>
   }
   func.return
 }";
@@ -234,15 +236,15 @@ fn a_shuffle_compiles_for_both_vendors() {
     let source = "
 func.func @run() {
   %bytes = arith.constant 256 : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %warp = arith.constant 32 : index
   gpu.launch blocks(%one, %one, %one) threads(%warp, %one, %one) buffers(%out[%bytes]) {
     %t = gpu.thread_id {dim = \"x\"}
     %v = arith.index_cast %t : index to i32
     %w = gpu.shuffle %v, %one, %warp {mode = \"xor\"} : i32
-    %at = ptr.offset %out, %t : i32
-    ptr.store %w, %at : i32
+    %at = llvm.getelementptr %out[%t] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    llvm.store %w, %at : i32, !llvm.ptr
   }
   func.return
 }";
@@ -257,7 +259,7 @@ fn a_subgroup_reduction_compiles_for_both_vendors() {
     let source = "
 func.func @run() {
   %bytes = arith.constant 128 : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %eight = arith.constant 8 : index
   %four = arith.constant 4 : index
@@ -266,8 +268,8 @@ func.func @run() {
     %t1 = arith.addi %t, %one : index
     %v = arith.index_cast %t1 : index to i32
     %s = gpu.subgroup_reduce %v, %four {op = \"add\"} : i32
-    %at = ptr.offset %out, %t : i32
-    ptr.store %s, %at : i32
+    %at = llvm.getelementptr %out[%t] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    llvm.store %s, %at : i32, !llvm.ptr
   }
   func.return
 }";
@@ -282,7 +284,7 @@ fn a_tile_product_compiles_for_both_vendors() {
     let source = "
 func.func @run() {
   %bytes = arith.constant 64 : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %sixteen = arith.constant 16 : index
   %three = arith.constant 3 : index
@@ -297,15 +299,15 @@ func.func @run() {
     %colf = arith.index_cast %col1 : index to i32
     %bv = arith.sitofp %colf : i32 to f32
     %av = arith.constant 1.0 : f32
-    %pa = ptr.offset %a, %t : f32
-    %pb = ptr.offset %b, %t : f32
-    ptr.store %av, %pa : f32
-    ptr.store %bv, %pb : f32
+    %pa = llvm.getelementptr %a[%t] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    %pb = llvm.getelementptr %b[%t] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    llvm.store %av, %pa : f32, !llvm.ptr
+    llvm.store %bv, %pb : f32, !llvm.ptr
     gpu.mma %a, %b, %c {m = 4, n = 4, k = 4}
-    %pc = ptr.offset %c, %t : f32
-    %cv = ptr.load %pc : f32
-    %po = ptr.offset %out, %t : f32
-    ptr.store %cv, %po : f32
+    %pc = llvm.getelementptr %c[%t] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    %cv = llvm.load %pc : !llvm.ptr -> f32
+    %po = llvm.getelementptr %out[%t] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    llvm.store %cv, %po : f32, !llvm.ptr
   }
   func.return
 }";
@@ -352,8 +354,8 @@ func.func @run() {{
 const VECTOR_KERNEL: &str = "
 func.func @run() {
   %bytes = arith.constant 256 : index
-  %x = ptr.alloca %bytes
-  %y = ptr.alloca %bytes
+  %x = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
+  %y = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %i0 = arith.constant 0 : index
   %threads = arith.constant 32 : index
@@ -362,17 +364,17 @@ func.func @run() {
     %g = gpu.global_id {dim = \"x\"}
     %four = arith.constant 4 : index
     %at = arith.muli %g, %four : index
-    %px = ptr.offset %x, %at : f32
-    %py = ptr.offset %y, %at : f32
-    %vx = ptr.load %px : vector<4xf32>
-    %vy = ptr.load %py : vector<4xf32>
+    %px = llvm.getelementptr %x[%at] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    %py = llvm.getelementptr %y[%at] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    %vx = llvm.load %px : !llvm.ptr -> vector<4xf32>
+    %vy = llvm.load %py : !llvm.ptr -> vector<4xf32>
     %va = vector.splat %a : vector<4xf32>
     %r = vector.fma %va, %vx, %vy : vector<4xf32>
-    ptr.store %r, %py : vector<4xf32>
+    llvm.store %r, %py : vector<4xf32>, !llvm.ptr
     %s = vector.reduction add, %r : vector<4xf32> into f32
     %e = vector.extractelement %r[%i0] : vector<4xf32>
     %t = arith.addf %s, %e : f32
-    ptr.store %t, %px : f32
+    llvm.store %t, %px : f32, !llvm.ptr
   }
   func.return
 }";
@@ -394,13 +396,13 @@ fn vectors_wider_than_sixteen_lanes_are_cut_first() {
     let source = "
 func.func @run() {
   %bytes = arith.constant 512 : index
-  %buf = ptr.alloca %bytes
+  %buf = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%buf[%bytes]) {
     %c = arith.constant 1.5 : f32
     %v = vector.splat %c : vector<32xf32>
     %w = arith.addf %v, %v : vector<32xf32>
-    ptr.store %w, %buf : vector<32xf32>
+    llvm.store %w, %buf : vector<32xf32>, !llvm.ptr
   }
   func.return
 }";
@@ -413,7 +415,7 @@ fn vector_constants_shuffles_and_masks_compile_and_aligned_vectors_load_whole() 
     let source = "
 func.func @run() {
   %bytes = arith.constant 64 : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%out[%bytes]) {
     %k = arith.constant dense<[1.0, 2.0, 3.0, 4.0]> : vector<4xf32>
@@ -428,9 +430,9 @@ func.func @run() {
     %zero = vector.splat %z : vector<4xf32>
     %sel = arith.select %mask, %back, %zero : vector<4xf32>
     %sum = vector.reduction add, %sel : vector<4xf32> into f32
-    ptr.store %sum, %out : f32
-    %v = ptr.load %out {align = 16} : vector<4xf32>
-    ptr.store %v, %out {align = 16} : vector<4xf32>
+    llvm.store %sum, %out : f32, !llvm.ptr
+    %v = llvm.load %out {alignment = 16 : i64} : !llvm.ptr -> vector<4xf32>
+    llvm.store %v, %out {alignment = 16 : i64} : vector<4xf32>, !llvm.ptr
   }
   func.return
 }";
@@ -444,13 +446,13 @@ fn an_aligned_vector_is_loaded_and_stored_whole() {
     let source = "
 func.func @run() {
   %bytes = arith.constant 256 : index
-  %x = ptr.alloca %bytes
-  %y = ptr.alloca %bytes
+  %x = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
+  %y = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%x[%bytes], %y[%bytes]) {
-    %v = ptr.load %x {align = 16} : vector<4xf32>
+    %v = llvm.load %x {alignment = 16 : i64} : !llvm.ptr -> vector<4xf32>
     %w = arith.addf %v, %v : vector<4xf32>
-    ptr.store %w, %y {align = 16} : vector<4xf32>
+    llvm.store %w, %y {alignment = 16 : i64} : vector<4xf32>, !llvm.ptr
   }
   func.return
 }";

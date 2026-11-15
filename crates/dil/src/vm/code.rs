@@ -374,7 +374,7 @@ impl Fast {
                     return None;
                 };
                 let at = *at as u64 as usize;
-                // SAFETY: the program's pointer, as in the dialect's `ptr.load`
+                // SAFETY: the program's pointer, as in the dialect's `llvm.load`
                 match unsafe { read_mem(at, *mem) } {
                     Value::Int(n) => put_int(&mut regs[*dst], n),
                     Value::Float(f) => put_float(&mut regs[*dst], f),
@@ -531,7 +531,7 @@ impl Fast {
                     return None;
                 };
                 let at = *at as u64 as usize;
-                // SAFETY: the program's pointer, as in the dialect's `ptr.load`
+                // SAFETY: the program's pointer, as in the dialect's `llvm.load`
                 let values: Vec<Value> =
                     fields.iter().map(|&(offset, mem)| unsafe { read_mem(at + offset, mem) }).collect();
                 regs[*dst] = Value::Struct(std::sync::Arc::new(values));
@@ -1017,8 +1017,8 @@ impl FuncCode {
                     dst: slot(result)?,
                 })
             }
-            "ptr.load" | "ptr.store" => {
-                let (ty, addr, value) = if name == "ptr.load" {
+            "llvm.load" | "llvm.store" => {
+                let (ty, addr, value) = if name == "llvm.load" {
                     (
                         module.value(data.results.first()?.0).ty,
                         slot(data.operands.first()?.value)?,
@@ -1052,14 +1052,14 @@ impl FuncCode {
                         .zip(offsets)
                         .map(|(f, at)| Some((at as usize, mem_of(f.ty)?)))
                         .collect::<Option<_>>()?;
-                    return Some(if name == "ptr.load" {
+                    return Some(if name == "llvm.load" {
                         Fast::LoadStruct { addr, dst: value, fields }
                     } else {
                         Fast::StoreStruct { value, addr, fields }
                     });
                 }
                 let mem = mem_of(ty)?;
-                Some(if name == "ptr.load" {
+                Some(if name == "llvm.load" {
                     Fast::Load {
                         addr,
                         dst: value,
@@ -1069,14 +1069,21 @@ impl FuncCode {
                     Fast::Store { value, addr, mem }
                 })
             }
-            "ptr.offset" => {
-                let AttrValue::Type(elem, _) = attr_of(ctx, module, op, "elem")? else {
+            "llvm.getelementptr" => {
+                let AttrValue::Type(elem, _) = attr_of(ctx, module, op, "elem_type")? else {
                     return None;
                 };
                 let step = super::memory::size_of(module, ctx, *elem).ok()? as i64;
                 let [base, count] = &data.operands[..] else {
                     return None;
                 };
+                // one index, which is the operand
+                let Some(AttrValue::DenseArray { values, .. } | AttrValue::List(values, _)) = attr_of(ctx, module, op, "rawConstantIndices") else {
+                    return None;
+                };
+                if values.len() != 1 {
+                    return None;
+                }
                 Some(Fast::Offset {
                     base: slot(base.value)?,
                     count: slot(count.value)?,

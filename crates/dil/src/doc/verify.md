@@ -42,7 +42,7 @@ Structs stay values in the lowered IR (MLIR takes them by value; a backend with 
 struct in a struct recursively, and reads and writes a struct in memory a field at a time at the offsets `ir::layout`
 gives). A union has no form in any backend, so `lower-unions` (first after `lower-control`) always removes it. One whose
 fields are all scalars and that is 1, 2, 4, 8 or 16 bytes is the integer of that many bits: it lives in a register,
-`union.make` widens a field's bits into it (`arith.bitcast`, `ptr.to_int`, `arith.extui`) and `union.extract` narrows them
+`union.make` widens a field's bits into it (`arith.bitcast`, `llvm.ptrtoint`, `arith.extui`) and `union.extract` narrows them
 out (`arith.trunci` and the cast back), and it passes through calls, returns and blocks as any integer. Any other union
 is the rank 0 `memref` of its stack slot (never the heap): `union.make` is a store through a `memref.field` view,
 `union.extract` a load through another view of the same bytes, one read or written whole in memory a `memref.copy`, and
@@ -69,10 +69,10 @@ than a chain of dialects is long (two dialects that lower into each other never 
 `memref` lowers the way MLIR's does: to a descriptor, `struct<alloc: ptr, aligned: ptr, offset: index,
 size0.., stride0..>` (it depends on the rank only, so `memref.cast` changes nothing). The ops that
 read or make a memref work on the fields: `memref.load` and `store` become `struct.extract`s of the
-aligned address and the strides (a static stride is a constant), `ptr.offset`, and `ptr.load` /
-`ptr.store`; `alloc` is `func.call @malloc(bytes) : (index) -> ptr` and a `struct.make`; `alloca`
-is `ptr.alloca` and a `struct.make`; `dealloc` calls `@free` with the `alloc` field; `copy` calls
-`@memcpy`; `dim` is a constant or the size field; `ptr.from_memref` reads
+aligned address and the strides (a static stride is a constant), `llvm.getelementptr`, and `llvm.load` /
+`llvm.store`; `alloc` is `func.call @malloc(bytes) : (index) -> ptr` and a `struct.make`; `alloca`
+is `llvm.alloca` and a `struct.make`; `dealloc` calls `@free` with the `alloc` field; `copy` calls
+`@memcpy`; `dim` is a constant or the size field; `memref.extract_aligned_pointer_as_index` reads
 the descriptor. The program declares `@malloc`, `@free` and `@memcpy` (`func.func private`):
 which allocator backs a memref is its choice, not the IR's. `builtin.unrealized_conversion_cast`
 (MLIR's) joins the old and new sides while the ops are
@@ -84,7 +84,7 @@ is never built. A layout (`memref<4x8xf32, strided<[16, 1], offset: 2>>`, `?` fo
 by `load` / `store` as `aligned + offset + Σ index · stride`; `memref.subview %m[offsets][sizes][strides]`
 (an entry is a value or an integer) is a new descriptor over the same buffer; an unranked
 `memref<*xf32>` is `struct<rank: index, descriptor: ptr>`, and `memref.cast` to or from one keeps the
-ranked descriptor in the frame (`ptr.alloca`, `ptr.store`) or reads it back (`ptr.load`); `memref.dim`
+ranked descriptor in the frame (`llvm.alloca`, `llvm.store`) or reads it back (`llvm.load`); `memref.dim`
 with an index known only at run time is a chain of `arith.select`s over the sizes. A buffer made
 (`alloc`, `alloca`) or copied has the identity layout; an element of unknown size is reported with
 `E161`.
@@ -216,7 +216,7 @@ The aggregate ops are `struct.make` / `extract` / `insert`, `union.make` / `extr
 kind: `tuple<i32, f32>` is the struct whose fields are named `0` and `1` (a field may be named by its
 position), so the struct ops do for it, the layout queries `layout.size_of`, `layout.align_of` and
 `layout.offset_of` (an `index`, folded to a constant by `simplify` once the type is concrete), and the
-address ops `memref.field` (a memref view of a field) and `ptr.field` (the address of a field, the
+address ops `memref.field` (a memref view of a field) and `llvm.getelementptr` (the address of a field, the
 pointer moved on by the layout's byte offset). `simplify` forwards a field or element of what was just
 made, through `make` and `unpack`.
 

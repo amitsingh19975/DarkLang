@@ -24,8 +24,8 @@ func.func @tracked(%n: i64) -> i64 {
 ^b(%j: i64):
   %sz = arith.constant 64 : index
   %p = func.call @malloc(%sz) : (index) -> ptr
-  ptr.store %j, %p : i64
-  %v = ptr.load %p : i64
+  llvm.store %j, %p : i64, !llvm.ptr
+  %v = llvm.load %p : !llvm.ptr -> i64
   func.call @free(%p) : (ptr) -> ()
   %one = arith.constant 1 : i64
   %k = arith.addi %v, %one : i64
@@ -42,8 +42,8 @@ func.func @raw(%n: i64) -> i64 {
 ^b(%j: i64):
   %sz = arith.constant 64 : index
   %p = func.call @rmalloc(%sz) : (index) -> ptr
-  ptr.store %j, %p : i64
-  %v = ptr.load %p : i64
+  llvm.store %j, %p : i64, !llvm.ptr
+  %v = llvm.load %p : !llvm.ptr -> i64
   func.call @rfree(%p) : (ptr) -> ()
   %one = arith.constant 1 : i64
   %k = arith.addi %v, %one : i64

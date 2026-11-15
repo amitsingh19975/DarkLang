@@ -1,9 +1,9 @@
 //! Dynamic libraries: opened by the VM itself (`dlopen`), so an external function is patched to the address `dlsym` gives.
 //!
 //! ```text
-//! func.func private @strlen(ptr) -> i64 attributes {lib = "c", cc = "c"}
+//! func.func private @strlen(!llvm.ptr) -> i64 attributes {lib = "c", cc = "c"}
 //! func.func private @cos(f64) -> f64 attributes {lib = "m", cc = "c", symbol = "cos"}
-//! func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = "c", cc = "c", variadic}
+//! func.func private @snprintf(!llvm.ptr, i64, !llvm.ptr) -> i32 attributes {lib = "c", cc = "c", variadic}
 //! ```
 //!
 //! `lib` is a library name (`"c"`, `"libm"`), a file name or a path; `"process"` is the running program itself. `symbol` is the name in the

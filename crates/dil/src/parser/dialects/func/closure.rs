@@ -5,13 +5,13 @@
 //! %r = func.call_closure %c(%i) : (index) -> i64
 //! ```
 //!
-//! `@body` is an ordinary function that takes the address of the captured values first: `@body(%env: ptr, %i: index) -> i64`, which reads what it
-//! captured from `%env` (a struct of the captured values, in the order they are written, `ptr.field` finds each). The value of a closure is a
+//! `@body` is an ordinary function that takes the address of the captured values first: `@body(%env: !llvm.ptr, %i: index) -> i64`, which reads what it
+//! captured from `%env` (a struct of the captured values, in the order they are written, `llvm.getelementptr` finds each). The value of a closure is a
 //! `struct<fn: (ptr, index) -> i64, env: ptr>`: the function and the address of its environment, which is room in the frame of the function that made
-//! the closure (`ptr.alloca`). So a closure lives as long as that function runs, which is all a parallel loop or a callback that is called and forgotten
+//! the closure (`llvm.alloca`). So a closure lives as long as that function runs, which is all a parallel loop or a callback that is called and forgotten
 //! needs; one that outlives it is to be made with the captures on the heap by the front end, as a plain struct of these two.
 //!
-//! Both ops are lowered to what the IR already has (`ptr.alloca`, `ptr.field`, `ptr.store`, `func.constant`, `struct.make`, `struct.extract`,
+//! Both ops are lowered to what the IR already has (`llvm.alloca`, `llvm.getelementptr`, `llvm.store`, `func.constant`, `struct.make`, `struct.extract`,
 //! `func.call_indirect`), so the VM and the JIT need nothing of their own.
 
 use smallvec::{SmallVec, smallvec};
@@ -126,7 +126,7 @@ fn lower_closure(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
 
     // the environment: room for the captures in the frame, each stored where the layout puts it
     let env = if captured.is_empty() {
-        let null = rw.create_before(op, OpSpec::new("ptr.null").result(ptr));
+        let null = rw.create_before(op, OpSpec::new("llvm.mlir.zero").result(ptr));
         rw.results(null)[0]
     } else {
         let env_ty = env_type(rw, &types);
@@ -142,21 +142,13 @@ fn lower_closure(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
             span: TokenSpanIndex::INVALID,
         });
         let bytes = rw.constant(op, typed, index);
-        let room = rw.create_before(op, OpSpec::new("ptr.alloca").operand(bytes).result(ptr));
+        let room = rw.create_before(op, crate::parser::dialects::llvm::build::alloca_bytes(rw.ctx(), bytes, ptr));
         let env = rw.results(room)[0];
-        let env_attr = rw.ctx().intern_attr(AttrValue::Type(env_ty, TokenSpanIndex::INVALID));
         for (i, &value) in captured.iter().enumerate() {
-            let at = string_attr(rw, &format!("c{i}"));
-            let field = rw.create_before(
-                op,
-                OpSpec::new("ptr.field")
-                    .operand(env)
-                    .result(ptr)
-                    .attr("type", env_attr)
-                    .attr("field", at),
-            );
+            let spec = crate::parser::dialects::llvm::build::gep_part(rw.ctx(), rw.module(), env, env_ty, &[i as i32], ptr);
+            let field = rw.create_before(op, spec);
             let place = rw.results(field)[0];
-            rw.create_before(op, OpSpec::new("ptr.store").operands(&[value, place]));
+            rw.create_before(op, OpSpec::new("llvm.store").operands(&[value, place]));
         }
         env
     };

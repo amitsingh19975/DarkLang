@@ -69,7 +69,7 @@ pub fn compile(src: &str) -> Result<Compiled, String> {
     compile_with(src, None, false)
 }
 
-/// [`compile`], and with `check` a call before each `ptr.load` and `ptr.store` that asks the runtime whether the access is to memory the program has (the
+/// [`compile`], and with `check` a call before each `llvm.load` and `llvm.store` that asks the runtime whether the access is to memory the program has (the
 /// `check-accesses` pass; the declaration of what it calls is added after the program's last line, so nothing it wrote moves).
 pub fn compile_checked(src: &str, check: bool) -> Result<Compiled, String> {
     compile_with(src, None, check)

@@ -10,16 +10,16 @@
 //
 //   cargo run -p dark-lang-dil --example heap
 
-func.func private @malloc(index) -> ptr
-func.func private @free(ptr)
-func.func private @realloc(ptr, index) -> ptr
+func.func private @malloc(index) -> !llvm.ptr
+func.func private @free(!llvm.ptr)
+func.func private @realloc(!llvm.ptr, index) -> !llvm.ptr
 
 // one block of `n` bytes with `n` stored in its first word
-func.func @make(%n: index) -> ptr {
-  %p = func.call @malloc(%n) : (index) -> ptr
+func.func @make(%n: index) -> !llvm.ptr {
+  %p = func.call @malloc(%n) : (index) -> !llvm.ptr
   %v = arith.index_cast %n : index to i64
-  ptr.store %v, %p : i64
-  func.return %p : ptr
+  llvm.store %v, %p : i64, !llvm.ptr
+  func.return %p : !llvm.ptr
 }
 
 // makes `count` blocks and drops them all on the floor: three leaks from one place, with the stack of `make` called by `fill` called by `main`
@@ -32,7 +32,7 @@ func.func @fill(%count: i64) -> i64 {
   %more = arith.cmpi slt, %i, %count : i64
   cf.cond_br %more, ^body, ^done
 ^body:
-  %p = func.call @make(%size) : (index) -> ptr
+  %p = func.call @make(%size) : (index) -> !llvm.ptr
   %next = arith.addi %i, %one : i64
   cf.br ^head(%next : i64)
 ^done:
@@ -42,12 +42,12 @@ func.func @fill(%count: i64) -> i64 {
 // a free that is not a free: the block is freed twice, and an address that was never a block is freed once
 func.func @bad_frees() -> i64 {
   %size = arith.constant 32 : index
-  %p = func.call @make(%size) : (index) -> ptr
-  func.call @free(%p) : (ptr) -> ()
-  func.call @free(%p) : (ptr) -> ()
+  %p = func.call @make(%size) : (index) -> !llvm.ptr
+  func.call @free(%p) : (!llvm.ptr) -> ()
+  func.call @free(%p) : (!llvm.ptr) -> ()
   %nowhere = arith.constant 4096 : i64
-  %q = ptr.from_int %nowhere : i64 to ptr
-  func.call @free(%q) : (ptr) -> ()
+  %q = llvm.inttoptr %nowhere : i64 to !llvm.ptr
+  func.call @free(%q) : (!llvm.ptr) -> ()
   %z = arith.constant 0 : i64
   func.return %z : i64
 }
@@ -55,18 +55,18 @@ func.func @bad_frees() -> i64 {
 // allocates, grows, checks what it stored, and frees: nothing to report
 func.func @clean() -> i64 {
   %size = arith.constant 16 : index
-  %p = func.call @make(%size) : (index) -> ptr
+  %p = func.call @make(%size) : (index) -> !llvm.ptr
   %big = arith.constant 4096 : index
-  %q = func.call @realloc(%p, %big) : (ptr, index) -> ptr
-  %v = ptr.load %q : i64
-  func.call @free(%q) : (ptr) -> ()
+  %q = func.call @realloc(%p, %big) : (!llvm.ptr, index) -> !llvm.ptr
+  %v = llvm.load %q : !llvm.ptr -> i64
+  func.call @free(%q) : (!llvm.ptr) -> ()
   func.return %v : i64
 }
 
 // a block the caller must free (`own`): `Vm::call_owned` gives it to the host, which frees it by dropping it
-func.func @gift(%n: index) -> ptr attributes {res_attrs = [{own}]} {
-  %p = func.call @make(%n) : (index) -> ptr
-  func.return %p : ptr
+func.func @gift(%n: index) -> !llvm.ptr attributes {res_attrs = [{own}]} {
+  %p = func.call @make(%n) : (index) -> !llvm.ptr
+  func.return %p : !llvm.ptr
 }
 
 // an error deep in the calls: the message, then the stack with the source line, a caret and the values the op reads

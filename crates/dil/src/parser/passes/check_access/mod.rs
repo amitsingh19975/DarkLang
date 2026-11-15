@@ -4,8 +4,8 @@
 //! access, and asking twice is asking once.
 //!
 //! ```text
-//! %v = ptr.load %p : i64            func.call @__internal_dark_check(%p, 8, 0)        looks; does not come back if the access is refused
-//!                              =>   %v = ptr.load %p : i64
+//! %v = llvm.load %p : !llvm.ptr -> i64            func.call @__internal_dark_check(%p, 8, 0)        looks; does not come back if the access is refused
+//!                              =>   %v = llvm.load %p : !llvm.ptr -> i64
 //!
 //! %v = memref.load %m[%i, %j]       %ok = arith.cmpi ult, %i, %rows                   a comparison, that LLVM folds when it can show it true
 //!                              =>   cf.cond_br %ok, ^go, ^bad                          ^bad: func.call @__internal_dark_index(%i, %rows, 0)
@@ -29,7 +29,7 @@
 //!
 //! # How an access is decided
 //!
-//! For a `ptr.load` / `ptr.store` (`pointer`), in this order; the first that applies wins:
+//! For a `llvm.load` / `llvm.store` (`pointer`), in this order; the first that applies wins:
 //!
 //! 1. **Proven** (`own::proven`): inside a block of constant size that this function made and no `free` or call can have ended before the access. Nothing is
 //!    asked, and the block is told once, right after it is made, that its bytes are not followed (`__internal_dark_escape`).
@@ -181,10 +181,10 @@ pub fn check_accesses_in_place() -> PatternPass {
 
 fn accesses(name: &'static str, hoist: bool) -> PatternPass {
     let mut set = PatternSet::new();
-    set.on("ptr.load")
+    set.on("llvm.load")
         .named("check-load")
         .run(move |rw, op| check_pointer(rw, op, false, hoist));
-    set.on("ptr.store")
+    set.on("llvm.store")
         .named("check-store")
         .run(move |rw, op| check_pointer(rw, op, true, hoist));
     set.on("memref.load")

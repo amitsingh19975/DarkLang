@@ -434,8 +434,8 @@ impl Pass for FlattenAggregatesPass {
 
         // 5. a struct read or written in memory is read or written a field at a time
         let (load, store) = (
-            ed.module().intern_string("ptr.load"),
-            ed.module().intern_string("ptr.store"),
+            ed.module().intern_string("llvm.load"),
+            ed.module().intern_string("llvm.store"),
         );
         let mut work: Vec<OpId> = ops_under(ed.module(), target)
             .into_iter()
@@ -543,23 +543,22 @@ fn at_offset(
         &[("value", typed)],
     );
     let k = ed.module().op(k).results[0].0;
-    let step = ctx.intern_attr(AttrValue::Type(byte, TokenSpanIndex::INVALID));
     let moved = ed.create_op_before(
         ctx,
         anchor,
-        "ptr.offset",
+        "llvm.getelementptr",
         &[base, k],
         &[ptr],
-        &[("elem", step)],
+        &crate::parser::dialects::llvm::build::gep_attrs(ctx, ed.module(), byte),
     );
     ed.module().op(moved).results[0].0
 }
 
-/// `ptr.store %s, %p` of a struct is a store of each field at its offset, and `ptr.load` a load of each field and a
+/// `llvm.store %s, %p` of a struct is a store of each field at its offset, and `llvm.load` a load of each field and a
 /// `struct.make`. Returns the accesses it made that are of a struct again (a struct in a struct).
 fn split_access(ed: &mut Editor<'_>, ctx: &Context, op: OpId) -> Option<Vec<OpId>> {
     use crate::parser::ir::layout::field_offsets;
-    let storing = ed.module().get_string(ed.module().op(op).name) == "ptr.store";
+    let storing = ed.module().get_string(ed.module().op(op).name) == "llvm.store";
     let (value, address, ty) = if storing {
         let [v, p] = ed.module().op(op).operands[..] else {
             return None;
@@ -595,9 +594,9 @@ fn split_access(ed: &mut Editor<'_>, ctx: &Context, op: OpId) -> Option<Vec<OpId
     for (i, &fty) in tys.iter().enumerate() {
         let at = at_offset(ed, ctx, op, address, i64::try_from(*offsets.get(i)?).ok()?);
         if storing {
-            made.push(ed.create_op_before(ctx, op, "ptr.store", &[parts[i], at], &[], &[]));
+            made.push(ed.create_op_before(ctx, op, "llvm.store", &[parts[i], at], &[], &[]));
         } else {
-            let l = ed.create_op_before(ctx, op, "ptr.load", &[at], &[fty], &[]);
+            let l = ed.create_op_before(ctx, op, "llvm.load", &[at], &[fty], &[]);
             loaded.push(ed.module().op(l).results[0].0);
             made.push(l);
         }
@@ -615,7 +614,7 @@ fn split_access(ed: &mut Editor<'_>, ctx: &Context, op: OpId) -> Option<Vec<OpId
         made.into_iter()
             .filter(|&o| {
                 let m = ed.module();
-                let t = if m.get_string(m.op(o).name) == "ptr.store" {
+                let t = if m.get_string(m.op(o).name) == "llvm.store" {
                     m.value(m.op(o).operands[0].value).ty
                 } else {
                     m.value(m.op(o).results[0].0).ty
@@ -745,15 +744,15 @@ mod tests {
     fn a_struct_in_memory_is_read_and_written_a_field_at_a_time() {
         let (text, ok) = after(
             &format!(
-                "func.func @f(%p: ptr, %x: i32, %y: f32) -> f32 {{\n %s = struct.make %x, %y : {S}\n ptr.store %s, %p : {S}\n %t = ptr.load %p : {S}\n %r = struct.extract %t, b : {S}\n func.return %r : f32\n}}"
+                "func.func @f(%p: !llvm.ptr, %x: i32, %y: f32) -> f32 {{\n %s = struct.make %x, %y : {S}\n llvm.store %s, %p : {S}, !llvm.ptr\n %t = llvm.load %p : !llvm.ptr -> {S}\n %r = struct.extract %t, b : {S}\n func.return %r : f32\n}}"
             ),
             CLEAN,
         );
         assert!(ok, "{text}");
         assert!(
             !text.contains("struct.")
-                && text.contains("ptr.store %x")
-                && text.contains("ptr.offset"),
+                && text.contains("llvm.store %x")
+                && text.contains("llvm.getelementptr"),
             "{text}"
         );
     }
@@ -779,7 +778,7 @@ mod tests {
     // 12 bytes and a struct field: no register holds it
     const BIG: &str = "union<a: struct<x: i32, y: i32, z: i32>, b: i32>";
     const ALL: &str = "lower-unions, lower, convert-memref-types, flatten-aggregates, sroa, simplify, verify-structure, verify-types, verify-lowered";
-    const DECLS: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\nfunc.func private @memcpy(ptr, ptr, index)\n";
+    const DECLS: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\n";
 
     #[test]
     fn a_union_of_scalars_is_an_integer_and_a_field_is_its_bits() {
@@ -793,8 +792,8 @@ mod tests {
         // no memory: the bits of %x are the float
         assert!(
             !text.contains("union.")
-                && !text.contains("ptr.alloca")
-                && !text.contains("ptr.load")
+                && !text.contains("llvm.alloca")
+                && !text.contains("llvm.load")
                 && text.contains("arith.bitcast %x : i32 to f32"),
             "{text}"
         );
@@ -843,13 +842,13 @@ mod tests {
         let w = "union<p: ptr, n: i64>";
         let (text, ok) = after(
             &format!(
-                "func.func @f(%p: ptr) -> i64 {{\n %u = union.make %p, p : {w}\n %r = union.extract %u, n : {w}\n func.return %r : i64\n}}"
+                "func.func @f(%p: !llvm.ptr) -> i64 {{\n %u = union.make %p, p : {w}\n %r = union.extract %u, n : {w}\n func.return %r : i64\n}}"
             ),
             ALL,
         );
         assert!(ok, "{text}");
         assert!(
-            text.contains("ptr.to_int") && !text.contains("union."),
+            text.contains("llvm.ptrtoint") && !text.contains("union."),
             "{text}"
         );
     }
@@ -858,15 +857,15 @@ mod tests {
     fn a_union_loaded_and_stored_whole_is_an_integer_in_memory() {
         let (text, ok) = after(
             &format!(
-                "func.func @f(%p: ptr, %x: i32) -> f32 {{\n %u = union.make %x, i : {U}\n ptr.store %u, %p : {U}\n %v = ptr.load %p : {U}\n %r = union.extract %v, f : {U}\n func.return %r : f32\n}}"
+                "func.func @f(%p: !llvm.ptr, %x: i32) -> f32 {{\n %u = union.make %x, i : {U}\n llvm.store %u, %p : {U}, !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> {U}\n %r = union.extract %v, f : {U}\n func.return %r : f32\n}}"
             ),
             ALL,
         );
         assert!(ok, "{text}");
         assert!(
             !text.contains("union.")
-                && text.contains("ptr.store %x, %p : i32")
-                && text.contains("ptr.load %p : i32"),
+                && text.contains("llvm.store %x, %p : i32, !llvm.ptr")
+                && text.contains("llvm.load %p : !llvm.ptr -> i32"),
             "{text}"
         );
     }
@@ -884,7 +883,7 @@ mod tests {
         assert!(
             !text.contains("union.")
                 && !text.contains("memref")
-                && !text.contains("ptr.alloca")
+                && !text.contains("llvm.alloca")
                 && !text.contains("memcpy"),
             "{text}"
         );
@@ -908,7 +907,7 @@ mod tests {
         // the callee fills the slot the caller gave; the stack holds it, never the heap
         assert!(
             !text.contains("union.")
-                && text.contains("ptr.alloca")
+                && text.contains("llvm.alloca")
                 && !text.contains("func.call @malloc"),
             "{text}"
         );
@@ -1031,14 +1030,14 @@ mod tests {
     fn a_packed_struct_crosses_calls_and_memory_as_its_integer() {
         let (text, ok) = after(
             &format!(
-                "func.func @id(%s: {PK}) -> {PK} {{\n func.return %s : {PK}\n}}\nfunc.func @f(%p: ptr, %a: i3, %b: i5) -> i5 {{\n %s = struct.make %a, %b : {PK}\n %t = func.call @id(%s) : ({PK}) -> {PK}\n ptr.store %t, %p : {PK}\n %u = ptr.load %p : {PK}\n %x = struct.extract %u, b : {PK}\n func.return %x : i5\n}}"
+                "func.func @id(%s: {PK}) -> {PK} {{\n func.return %s : {PK}\n}}\nfunc.func @f(%p: !llvm.ptr, %a: i3, %b: i5) -> i5 {{\n %s = struct.make %a, %b : {PK}\n %t = func.call @id(%s) : ({PK}) -> {PK}\n llvm.store %t, %p : {PK}, !llvm.ptr\n %u = llvm.load %p : !llvm.ptr -> {PK}\n %x = struct.extract %u, b : {PK}\n func.return %x : i5\n}}"
             ),
             PACKED,
         );
         assert!(ok, "{text}");
         assert!(
             text.contains("func.func @id(%s: i8) -> i8")
-                && text.contains("ptr.store")
+                && text.contains("llvm.store")
                 && text.contains(": i8")
                 && !text.contains("struct."),
             "{text}"
@@ -1050,19 +1049,19 @@ mod tests {
         let st = "struct<packed, f: f32, p: ptr>";
         let (text, ok) = after(
             &format!(
-                "func.func @f(%f: f32, %p: ptr) -> f32 {{\n %s = struct.make %f, %p : {st}\n %x = struct.extract %s, f : {st}\n func.return %x : f32\n}}"
+                "func.func @f(%f: f32, %p: !llvm.ptr) -> f32 {{\n %s = struct.make %f, %p : {st}\n %x = struct.extract %s, f : {st}\n func.return %x : f32\n}}"
             ),
             PACKED,
         );
         assert!(ok, "{text}");
         let (text, ok) = after(
             &format!(
-                "func.func @f(%s: {st}) -> ptr {{\n %x = struct.extract %s, p : {st}\n func.return %x : ptr\n}}"
+                "func.func @f(%s: {st}) -> !llvm.ptr {{\n %x = struct.extract %s, p : {st}\n func.return %x : !llvm.ptr\n}}"
             ),
             PACKED,
         );
         assert!(
-            ok && text.contains("%s: i96") && text.contains("ptr.from_int"),
+            ok && text.contains("%s: i96") && text.contains("llvm.inttoptr"),
             "{text}"
         );
     }
@@ -1224,7 +1223,7 @@ mod tests {
         let (text, ok) = after(&src, ALL);
         assert!(ok, "{text}");
         assert!(
-            !text.contains("union.") && !text.contains("ptr.alloca"),
+            !text.contains("union.") && !text.contains("llvm.alloca"),
             "{text}"
         );
     }

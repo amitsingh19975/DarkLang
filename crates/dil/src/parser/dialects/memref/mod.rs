@@ -49,7 +49,7 @@ pub use layout::Layout;
 mod lower;
 mod specs;
 
-pub(crate) use lower::{descriptor_type, lower_ptr_bridges, unranked_descriptor_type};
+pub(crate) use lower::{address_of, descriptor_type, unranked_descriptor_type};
 
 mod mlir;
 

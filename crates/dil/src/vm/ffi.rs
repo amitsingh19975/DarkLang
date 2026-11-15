@@ -140,7 +140,7 @@ impl Kind {
             Some(Type::Float(k)) if k.format().is_some() => Kind::Narrow(*k),
             other => {
                 return Err(format!(
-                    "{other:?} has no C representation (integers, f16 to f128, ptr)"
+                    "{other:?} has no C representation (integers, f16 to f128, !llvm.ptr)"
                 ));
             }
         })

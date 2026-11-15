@@ -46,10 +46,10 @@ func.func @fib(%n: i64) -> i64 {
 
 // the host's function, and functions of libc and libm opened with dlopen
 func.func private @log(i64) -> i64
-func.func private @strlen(ptr) -> i64 attributes {lib = \"c\", cc = \"c\"}
+func.func private @strlen(!llvm.ptr) -> i64 attributes {lib = \"c\", cc = \"c\"}
 func.func private @labs(i64) -> i64 attributes {lib = \"c\", cc = \"c\"}
 func.func private @cos(f64) -> f64 attributes {lib = \"m\", cc = \"c\"}
-func.func private @snprintf(ptr, i64, ptr) -> i32 attributes {lib = \"c\", cc = \"c\", variadic}
+func.func private @snprintf(!llvm.ptr, i64, !llvm.ptr) -> i32 attributes {lib = \"c\", cc = \"c\", variadic}
 
 func.func @shout(%x: i64) -> i64 {
   %r = func.call @log(%x) : (i64) -> i64

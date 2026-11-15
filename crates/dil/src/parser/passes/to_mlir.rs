@@ -371,11 +371,11 @@ mod tests {
     #[test]
     fn an_op_with_no_mlir_form_is_announced_when_the_normal_lowering_has_one() {
         let (report, ok) = checked(
-            "func.func @f(%p: ptr) -> ptr {\n %q = ptr.field %p, b : struct<a: i8, b: i32>\n func.return %q : ptr\n}",
+            "func.func @f(%s: memref<struct<a: i8, b: i32>>) -> memref<i32> {\n %b = memref.field %s, b : memref<struct<a: i8, b: i32>> to memref<i32>\n func.return %b : memref<i32>\n}",
         );
         assert!(ok, "{report}");
         assert!(
-            report.contains("E190") && report.contains("ptr.field"),
+            report.contains("E190") && report.contains("memref.field"),
             "{report}"
         );
     }
@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn the_fallback_lowers_a_copy_and_leaves_the_function_alone() {
         let c = run(
-            "func.func @f(%p: ptr) -> ptr {\n %q = ptr.field %p, b : struct<a: i8, b: i32>\n func.return %q : ptr\n}",
+            "func.func @f(%s: memref<struct<a: i8, b: i32>>) -> memref<i32> {\n %b = memref.field %s, b : memref<struct<a: i8, b: i32>> to memref<i32>\n func.return %b : memref<i32>\n}",
         );
         let f = ops_under(&c.module, c.module.root)
             .into_iter()
@@ -458,7 +458,7 @@ mod tests {
             .unwrap();
         let before = c.text.clone();
         let (copy, root) = fallback_copy(&c.ctx, &c.module, f).unwrap();
-        // the original is as it was, the copy has the ops of `ptr.offset`
+        // the original is as it was, the copy has the ops of the lowering of `memref.field`
         let mut after = String::new();
         crate::parser::ir::dumper::Writer::new(&mut after)
             .write_module(&c.ctx, &c.module)
@@ -470,7 +470,7 @@ mod tests {
             .map(|o| copy.get_string(copy.op(o).name))
             .collect();
         assert!(
-            names.contains(&"ptr.offset") && !names.contains(&"ptr.field"),
+            names.contains(&"llvm.getelementptr") && !names.contains(&"memref.field"),
             "{names:?}"
         );
     }
@@ -548,7 +548,7 @@ mod tests {
     #[test]
     fn a_function_asks_for_hints_on_the_pointer_and_nothing_on_its_parameters() {
         let a = asked(
-            "func.func @f(%a: memref<8xf32> {mut}, %p: ptr {borrow}, %v: f32) attributes {pure} {\n func.return\n}",
+            "func.func @f(%a: memref<8xf32> {mut}, %p: !llvm.ptr {borrow}, %v: f32) attributes {pure} {\n func.return\n}",
             "func.func",
         );
         assert!(a.get("arg_attrs").is_none());
@@ -605,7 +605,7 @@ mod tests {
                 let ty = rw.module().value(rw.results(op)[0]).ty;
                 rw.replace_with(
                     op,
-                    crate::parser::rewrite::OpSpec::new("ptr.null").result(ty),
+                    crate::parser::rewrite::OpSpec::new("llvm.mlir.zero").result(ty),
                 )
             });
             true
@@ -616,7 +616,7 @@ mod tests {
     fn a_dialect_chooses_what_its_ops_are_lowered_to_for_mlir() {
         use crate::testing::convert::run_with;
         let mut c = run_with(
-            "func.func @f() -> ptr {\n %p = \"fb.op\"() : () -> ptr\n func.return %p : ptr\n}",
+            "func.func @f() -> !llvm.ptr {\n %p = \"fb.op\"() : () -> !llvm.ptr\n func.return %p : !llvm.ptr\n}",
             Arc::new(Fb),
         );
         assert!(!c.has_error, "{}", c.diagnostics);

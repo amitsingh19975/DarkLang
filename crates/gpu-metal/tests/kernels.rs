@@ -26,7 +26,7 @@ fn kernel(blocks: u32, threads: u32, bytes: u32, body: &str, at: u32) -> String 
         "
 func.func @run() -> i32 {{
   %bytes = arith.constant {bytes} : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %zero = arith.constant 0 : index
   %one = arith.constant 1 : index
   %blocks = arith.constant {blocks} : index
@@ -37,8 +37,8 @@ func.func @run() -> i32 {{
 {body}
   }} attributes {{target = \"air64-apple-macosx\"}}
   %at = arith.constant {at} : index
-  %p = ptr.offset %out, %at : i32
-  %r = ptr.load %p : i32
+  %p = llvm.getelementptr %out[%at] : (!llvm.ptr, index) -> !llvm.ptr, i32
+  %r = llvm.load %p : !llvm.ptr -> i32
   func.return %r : i32
 }}"
     )
@@ -53,8 +53,8 @@ fn a_kernel_runs_through_metal() {
     %gi = arith.index_cast %g : index to i32
     %k = arith.constant 3 : i32
     %v = arith.muli %gi, %k : i32
-    %at = ptr.offset %out, %g : i32
-    ptr.store %v, %at : i32";
+    %at = llvm.getelementptr %out[%g] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    llvm.store %v, %at : i32, !llvm.ptr";
     assert_eq!(run(&kernel(8, 8, 256, body, 63)), Ok(Value::Int(189)));
 }
 
@@ -70,8 +70,8 @@ fn sixty_four_bit_integers_run_through_metal() {
     %v0 = arith.index_cast %m : index to i64
     %one64 = arith.constant 1 : i64
     %v = arith.addi %v0, %one64 : i64
-    %at = ptr.offset %out, %g : i64
-    ptr.store %v, %at : i64";
+    %at = llvm.getelementptr %out[%g] : (!llvm.ptr, index) -> !llvm.ptr, i64
+    llvm.store %v, %at : i64, !llvm.ptr";
     assert_eq!(run(&kernel(8, 8, 1024, body, 75)), Ok(Value::Int(74)));
 }
 
@@ -85,25 +85,25 @@ fn a_barrier_inside_a_loop_runs_through_metal() {
     let body = "
     %shared = gpu.shared %bytes
     %eight = arith.constant 8 : index
-    %mine = ptr.offset %shared, %t : i32
+    %mine = llvm.getelementptr %shared[%t] : (!llvm.ptr, index) -> !llvm.ptr, i32
     %t1 = arith.addi %t, %one : index
     %n = arith.remui %t1, %eight : index
-    %theirs = ptr.offset %shared, %n : i32
+    %theirs = llvm.getelementptr %shared[%n] : (!llvm.ptr, index) -> !llvm.ptr, i32
     %one_i = arith.constant 1 : i32
-    ptr.store %one_i, %mine : i32
+    llvm.store %one_i, %mine : i32, !llvm.ptr
     gpu.barrier
     %rounds = arith.constant 3 : index
     scf.for %r = %zero to %rounds step %one {
-      %a = ptr.load %mine : i32
-      %b = ptr.load %theirs : i32
+      %a = llvm.load %mine : !llvm.ptr -> i32
+      %b = llvm.load %theirs : !llvm.ptr -> i32
       gpu.barrier
       %s = arith.addi %a, %b : i32
-      ptr.store %s, %mine : i32
+      llvm.store %s, %mine : i32, !llvm.ptr
       gpu.barrier
     }
-    %final = ptr.load %mine : i32
-    %dest = ptr.offset %out, %t : i32
-    ptr.store %final, %dest : i32";
+    %final = llvm.load %mine : !llvm.ptr -> i32
+    %dest = llvm.getelementptr %out[%t] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    llvm.store %final, %dest : i32, !llvm.ptr";
     // every cell starts at 1 and each round every cell becomes its own plus its neighbour's: 1, 2, 4, 8
     assert_eq!(run(&kernel(1, 8, 256, body, 0)), Ok(Value::Int(8)));
 }
@@ -116,14 +116,14 @@ fn atomics_and_a_wide_reduction_run_through_metal() {
     // 8 blocks of 128 threads: every thread adds 1 to cell 0; thread t of a block gives t+1 and every thread of the block gets the sum, 128·129/2 = 8256, into cell 1+block
     let body = "
     %one_i = arith.constant 1 : i32
-    %old = ptr.atomic_rmw %one_i, %out {kind = \"addi\"} : i32
+    %old = llvm.atomicrmw add %out, %one_i seq_cst : !llvm.ptr, i32
     %t1 = arith.addi %t, %one : index
     %v = arith.index_cast %t1 : index to i32
     %sum = gpu.all_reduce %v {op = \"add\"} : i32
     %b = gpu.block_id {dim = \"x\"}
     %slot0 = arith.addi %b, %one : index
-    %slot = ptr.offset %out, %slot0 : i32
-    ptr.store %sum, %slot : i32";
+    %slot = llvm.getelementptr %out[%slot0] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    llvm.store %sum, %slot : i32, !llvm.ptr";
     let source = kernel(8, 128, 256, body, 0);
     assert_eq!(run(&source), Ok(Value::Int(1024)));
     assert_eq!(run(&source.replace("%at = arith.constant 0 : index", "%at = arith.constant 5 : index")), Ok(Value::Int(8256)));
@@ -143,11 +143,11 @@ fn a_full_simdgroup_shuffles_and_reduces_through_metal() {
     %sum = gpu.subgroup_reduce %ti, %thirty_two {op = \"add\"} : i32
     %two = arith.constant 2 : index
     %base = arith.muli %t, %two : index
-    %pa = ptr.offset %out, %base : i32
-    ptr.store %swap, %pa : i32
+    %pa = llvm.getelementptr %out[%base] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    llvm.store %swap, %pa : i32, !llvm.ptr
     %b1 = arith.addi %base, %one : index
-    %pb = ptr.offset %out, %b1 : i32
-    ptr.store %sum, %pb : i32";
+    %pb = llvm.getelementptr %out[%b1] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    llvm.store %sum, %pb : i32, !llvm.ptr";
     // thread 0's partner is 16; thread 0's group sum is 496
     assert_eq!(run(&kernel(1, 32, 256, body, 0)), Ok(Value::Int(16)));
     assert_eq!(run(&kernel(1, 32, 256, body, 1)), Ok(Value::Int(496)));
@@ -172,18 +172,18 @@ fn matrix_units_of_any_size_run_through_metal() {
       %col1 = arith.addi %col, %one : index
       %colf = arith.index_cast %col1 : index to i32
       %bv = arith.sitofp %colf : i32 to f32
-      %pa = ptr.offset %a, %e : f32
-      %pb = ptr.offset %b, %e : f32
-      ptr.store %av, %pa : f32
-      ptr.store %bv, %pb : f32
+      %pa = llvm.getelementptr %a[%e] : (!llvm.ptr, index) -> !llvm.ptr, f32
+      %pb = llvm.getelementptr %b[%e] : (!llvm.ptr, index) -> !llvm.ptr, f32
+      llvm.store %av, %pa : f32, !llvm.ptr
+      llvm.store %bv, %pb : f32, !llvm.ptr
     }
     gpu.barrier
     gpu.mma %a, %b, %c {m = 16, n = 16, k = 16, units = \"tensor\"}
     scf.for %e2 = %t to %n256 step %threads {
-      %pc = ptr.offset %c, %e2 : f32
-      %cv = ptr.load %pc : f32
-      %po = ptr.offset %out, %e2 : f32
-      ptr.store %cv, %po : f32
+      %pc = llvm.getelementptr %c[%e2] : (!llvm.ptr, index) -> !llvm.ptr, f32
+      %cv = llvm.load %pc : !llvm.ptr -> f32
+      %po = llvm.getelementptr %out[%e2] : (!llvm.ptr, index) -> !llvm.ptr, f32
+      llvm.store %cv, %po : f32, !llvm.ptr
     }";
     assert_eq!(run(&kernel(1, 32, 1024, body, 15)), Ok(Value::Int(256.0f32.to_bits() as i64)));
 }
@@ -197,14 +197,14 @@ fn half_and_brain_floats_run_through_metal() {
     %pi = arith.constant 3.14159265 : f32
     %h = arith.truncf %pi : f32 to bf16
     %d = arith.addf %h, %h : bf16
-    %at = ptr.offset %out, %g : bf16
-    ptr.store %d, %at : bf16
+    %at = llvm.getelementptr %out[%g] : (!llvm.ptr, index) -> !llvm.ptr, bf16
+    llvm.store %d, %at : bf16, !llvm.ptr
     %x = arith.constant 1.5 : f16
     %y = arith.addf %x, %x : f16
     %q0 = arith.constant 64 : index
     %q = arith.addi %g, %q0 : index
-    %pq = ptr.offset %out, %q : f16
-    ptr.store %y, %pq : f16";
+    %pq = llvm.getelementptr %out[%q] : (!llvm.ptr, index) -> !llvm.ptr, f16
+    llvm.store %y, %pq : f16, !llvm.ptr";
     // 6.28125 = 0x40C9 for two threads in word 0; 3.0 = 0x4200 for the f16s from half-word 64 (word 32)
     assert_eq!(run(&kernel(1, 8, 256, body, 0)), Ok(Value::Int(0x40C9_40C9)));
     assert_eq!(run(&kernel(1, 8, 256, body, 32)), Ok(Value::Int(0x4200_4200)));
@@ -216,15 +216,15 @@ fn solo(bytes: u32, body: &str, at: u32) -> String {
         "
 func.func @run() -> i32 {{
   %bytes = arith.constant {bytes} : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %zero = arith.constant 0 : index
   %one = arith.constant 1 : index
   gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%out[%bytes]) {{
 {body}
   }} attributes {{target = \"air64-apple-macosx\"}}
   %at = arith.constant {at} : index
-  %p = ptr.offset %out, %at : i32
-  %r = ptr.load %p : i32
+  %p = llvm.getelementptr %out[%at] : (!llvm.ptr, index) -> !llvm.ptr, i32
+  %r = llvm.load %p : !llvm.ptr -> i32
   func.return %r : i32
 }}"
     )
@@ -250,7 +250,7 @@ fn vectors_of_four_run_through_metal() {
     %v3 = vector.insertelement %four, %v2[%i3] : vector<4xf32>
     %sq = arith.mulf %v3, %v3 : vector<4xf32>
     %plus = arith.addf %sq, %v : vector<4xf32>
-    ptr.store %plus, %out : vector<4xf32>";
+    llvm.store %plus, %out : vector<4xf32>, !llvm.ptr";
     assert_eq!(run(&solo(64, body, 3)), Ok(Value::Int(17.0f32.to_bits() as i64)));
 }
 
@@ -263,13 +263,13 @@ fn wide_vectors_are_cut_and_run_through_metal() {
     let body = "
     %c = arith.constant 2.0 : f32
     %v0 = vector.splat %c : vector<8xf32>
-    ptr.store %v0, %out : vector<8xf32>
-    %v = ptr.load %out : vector<8xf32>
+    llvm.store %v0, %out : vector<8xf32>, !llvm.ptr
+    %v = llvm.load %out : !llvm.ptr -> vector<8xf32>
     %w = arith.mulf %v, %v : vector<8xf32>
     %s = vector.reduction add, %w : vector<8xf32> into f32
     %eight = arith.constant 8 : index
-    %dest = ptr.offset %out, %eight : f32
-    ptr.store %s, %dest : f32";
+    %dest = llvm.getelementptr %out[%eight] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    llvm.store %s, %dest : f32, !llvm.ptr";
     assert_eq!(run(&solo(64, body, 8)), Ok(Value::Int(32.0f32.to_bits() as i64)));
 }
 
@@ -296,7 +296,7 @@ fn integer_vectors_compare_and_select_through_metal() {
     %bigger = arith.cmpi sgt, %v, %fours : vector<4xi32>
     %pick = arith.select %bigger, %v, %fours : vector<4xi32>
     %sum = vector.reduction add, %pick : vector<4xi32> into i32
-    ptr.store %sum, %out : i32";
+    llvm.store %sum, %out : i32, !llvm.ptr";
     assert_eq!(run(&solo(64, body, 0)), Ok(Value::Int(20)));
 }
 
@@ -320,7 +320,7 @@ fn a_wide_vector_carried_around_a_loop_runs_through_metal() {
     cf.br ^head(%i1, %next : index, vector<6xf32>)
   ^done:
     %sum = vector.reduction add, %acc : vector<6xf32> into f32
-    ptr.store %sum, %out : f32";
+    llvm.store %sum, %out : f32, !llvm.ptr";
     assert_eq!(run(&solo(64, body, 0)), Ok(Value::Int(24.0f32.to_bits() as i64)));
 }
 
@@ -343,7 +343,7 @@ fn vector_constants_shuffles_and_masks_run_through_metal() {
     %zero = vector.splat %z : vector<4xf32>
     %sel = arith.select %mask, %back, %zero : vector<4xf32>
     %sum = vector.reduction add, %sel : vector<4xf32> into f32
-    ptr.store %sum, %out : f32";
+    llvm.store %sum, %out : f32, !llvm.ptr";
     assert_eq!(run(&solo(64, body, 0)), Ok(Value::Int(11.0f32.to_bits() as i64)));
 }
 
@@ -355,11 +355,11 @@ fn an_aligned_vector_is_loaded_whole_through_metal() {
     }
     let body = "
     %k = arith.constant dense<[1.0, 2.0, 3.0, 4.0]> : vector<4xf32>
-    ptr.store %k, %out {align = 16} : vector<4xf32>
-    %v = ptr.load %out {align = 16} : vector<4xf32>
+    llvm.store %k, %out {alignment = 16 : i64} : vector<4xf32>, !llvm.ptr
+    %v = llvm.load %out {alignment = 16 : i64} : !llvm.ptr -> vector<4xf32>
     %s = vector.reduction add, %v : vector<4xf32> into f32
     %four = arith.constant 4 : index
-    %dest = ptr.offset %out, %four : f32
-    ptr.store %s, %dest : f32";
+    %dest = llvm.getelementptr %out[%four] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    llvm.store %s, %dest : f32, !llvm.ptr";
     assert_eq!(run(&solo(64, body, 4)), Ok(Value::Int(10.0f32.to_bits() as i64)));
 }

@@ -71,7 +71,7 @@ pub struct ResultSpec {
 }
 
 /// A type that is part of the op's syntax but belongs to no operand or result: it is kept in an
-/// attribute (`ptr.offset %p, %n : i32` steps over `i32`s).
+/// attribute (`llvm.getelementptr %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, i32` steps over `i32`s).
 /// The format names it as `type($name)`, like any other type.
 #[derive(Debug)]
 pub struct TypeAttrSpec {

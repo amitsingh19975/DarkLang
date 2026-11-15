@@ -528,19 +528,19 @@ mod tests {
 func.func @last(%n: index) -> i64 {
   %eight = arith.constant 8 : index
   %bytes = arith.muli %n, %eight : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %four = arith.constant 4 : index
   gpu.launch blocks(%four, %one, %one) threads(%eight, %one, %one) {
     %g = gpu.global_id {dim = \"x\"}
-    %at = ptr.offset %out, %g : i64
+    %at = llvm.getelementptr %out[%g] : (!llvm.ptr, index) -> !llvm.ptr, i64
     %v = arith.index_cast %g : index to i64
     %sq = arith.muli %v, %v : i64
-    ptr.store %sq, %at : i64
+    llvm.store %sq, %at : i64, !llvm.ptr
   }
   %last = arith.subi %n, %one : index
-  %p = ptr.offset %out, %last : i64
-  %r = ptr.load %p : i64
+  %p = llvm.getelementptr %out[%last] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %r = llvm.load %p : !llvm.ptr -> i64
   func.return %r : i64
 }";
 
@@ -557,26 +557,26 @@ func.func @last(%n: index) -> i64 {
 func.func @rotate() -> i64 {
   %eight = arith.constant 8 : index
   %bytes = arith.constant 64 : index
-  %cells = ptr.alloca %bytes
-  %out = ptr.alloca %bytes
+  %cells = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   gpu.launch blocks(%one, %one, %one) threads(%eight, %one, %one) {
     %t = gpu.thread_id {dim = \"x\"}
-    %mine = ptr.offset %cells, %t : i64
+    %mine = llvm.getelementptr %cells[%t] : (!llvm.ptr, index) -> !llvm.ptr, i64
     %t1 = arith.addi %t, %one : index
     %v = arith.index_cast %t1 : index to i64
-    ptr.store %v, %mine : i64
+    llvm.store %v, %mine : i64, !llvm.ptr
     gpu.barrier
     %next = arith.addi %t, %one : index
     %wrapped = arith.remui %next, %eight : index
-    %there = ptr.offset %cells, %wrapped : i64
-    %seen = ptr.load %there : i64
-    %dest = ptr.offset %out, %t : i64
-    ptr.store %seen, %dest : i64
+    %there = llvm.getelementptr %cells[%wrapped] : (!llvm.ptr, index) -> !llvm.ptr, i64
+    %seen = llvm.load %there : !llvm.ptr -> i64
+    %dest = llvm.getelementptr %out[%t] : (!llvm.ptr, index) -> !llvm.ptr, i64
+    llvm.store %seen, %dest : i64, !llvm.ptr
   }
   %zero = arith.constant 0 : index
-  %p = ptr.offset %out, %zero : i64
-  %r = ptr.load %p : i64
+  %p = llvm.getelementptr %out[%zero] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %r = llvm.load %p : !llvm.ptr -> i64
   func.return %r : i64
 }";
         for _ in 0..20 {
@@ -602,21 +602,21 @@ func.func @rotate() -> i64 {
         format!("
 func.func @pick() -> i64 {{
   %eight = arith.constant 8 : index
-  %cell = ptr.alloca %eight
+  %cell = llvm.alloca %eight x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) {{
     target.if {{gpu = \"nvidia\"}} {{
       %v = arith.constant 1 : i64
-      ptr.store %v, %cell : i64
+      llvm.store %v, %cell : i64, !llvm.ptr
     }} else if {{pointer_width = \"64\"}} {{
       %v = arith.constant 2 : i64
-      ptr.store %v, %cell : i64
+      llvm.store %v, %cell : i64, !llvm.ptr
     }} else {{
       %v = arith.constant 3 : i64
-      ptr.store %v, %cell : i64
+      llvm.store %v, %cell : i64, !llvm.ptr
     }}
   }} {attributes}
-  %r = ptr.load %cell : i64
+  %r = llvm.load %cell : !llvm.ptr -> i64
   func.return %r : i64
 }}")
     }
@@ -649,7 +649,7 @@ func.func @sums() -> i64 {
   %bytes = arith.constant 64 : index
   %four = arith.constant 4 : index
   %out_bytes = arith.constant 32 : index
-  %out = ptr.alloca %out_bytes
+  %out = llvm.alloca %out_bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %zero = arith.constant 0 : index
   gpu.launch blocks(%four, %one, %one) threads(%eight, %one, %one) {
@@ -660,22 +660,22 @@ func.func @sums() -> i64 {
     %t1 = arith.addi %t, %one : index
     %prod = arith.muli %b1, %t1 : index
     %v = arith.index_cast %prod : index to i64
-    %mine = ptr.offset %cells, %t : i64
-    ptr.store %v, %mine : i64
+    %mine = llvm.getelementptr %cells[%t] : (!llvm.ptr, index) -> !llvm.ptr, i64
+    llvm.store %v, %mine : i64, !llvm.ptr
     gpu.barrier
     %total0 = arith.constant 0 : i64
     %total = scf.for %i = %zero to %eight step %one iter_args(%acc = %total0) -> (i64) {
-      %at = ptr.offset %cells, %i : i64
-      %x = ptr.load %at : i64
+      %at = llvm.getelementptr %cells[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64
+      %x = llvm.load %at : !llvm.ptr -> i64
       %next = arith.addi %acc, %x : i64
       scf.yield %next : i64
     }
-    %slot = ptr.offset %out, %b : i64
-    ptr.store %total, %slot : i64
+    %slot = llvm.getelementptr %out[%b] : (!llvm.ptr, index) -> !llvm.ptr, i64
+    llvm.store %total, %slot : i64, !llvm.ptr
   }
   %three = arith.constant 3 : index
-  %p = ptr.offset %out, %three : i64
-  %r = ptr.load %p : i64
+  %p = llvm.getelementptr %out[%three] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %r = llvm.load %p : !llvm.ptr -> i64
   func.return %r : i64
 }";
         for _ in 0..10 {
@@ -700,7 +700,7 @@ mod reduce_tests {
         let source = "
 func.func @run() -> i64 {
   %bytes = arith.constant 192 : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %eight = arith.constant 8 : index
   %two = arith.constant 2 : index
@@ -712,24 +712,24 @@ func.func @run() -> i64 {
     %max = gpu.all_reduce %v {op = \"max\"} : i64
     %swap = gpu.shuffle %v, %one, %two {mode = \"xor\"} : i64
     %base = arith.muli %t, %three : index
-    %a = ptr.offset %out, %base : i64
-    ptr.store %sum, %a : i64
+    %a = llvm.getelementptr %out[%base] : (!llvm.ptr, index) -> !llvm.ptr, i64
+    llvm.store %sum, %a : i64, !llvm.ptr
     %b0 = arith.addi %base, %one : index
-    %b = ptr.offset %out, %b0 : i64
-    ptr.store %max, %b : i64
+    %b = llvm.getelementptr %out[%b0] : (!llvm.ptr, index) -> !llvm.ptr, i64
+    llvm.store %max, %b : i64, !llvm.ptr
     %c0 = arith.addi %b0, %one : index
-    %c = ptr.offset %out, %c0 : i64
-    ptr.store %swap, %c : i64
+    %c = llvm.getelementptr %out[%c0] : (!llvm.ptr, index) -> !llvm.ptr, i64
+    llvm.store %swap, %c : i64, !llvm.ptr
   }
   %zero = arith.constant 0 : index
-  %p = ptr.offset %out, %zero : i64
-  %x = ptr.load %p : i64
+  %p = llvm.getelementptr %out[%zero] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %x = llvm.load %p : !llvm.ptr -> i64
   %q0 = arith.constant 1 : index
-  %q = ptr.offset %out, %q0 : i64
-  %y = ptr.load %q : i64
+  %q = llvm.getelementptr %out[%q0] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %y = llvm.load %q : !llvm.ptr -> i64
   %r0 = arith.constant 2 : index
-  %r = ptr.offset %out, %r0 : i64
-  %z = ptr.load %r : i64
+  %r = llvm.getelementptr %out[%r0] : (!llvm.ptr, index) -> !llvm.ptr, i64
+  %z = llvm.load %r : !llvm.ptr -> i64
   %hundred = arith.constant 100 : i64
   %xs = arith.muli %x, %hundred : i64
   %s1 = arith.addi %xs, %y : i64
@@ -752,7 +752,7 @@ mod subgroup_tests {
         let source = "
 func.func @run() -> i32 {
   %bytes = arith.constant 128 : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %eight = arith.constant 8 : index
   %four = arith.constant 4 : index
@@ -761,15 +761,15 @@ func.func @run() -> i32 {
     %t1 = arith.addi %t, %one : index
     %v = arith.index_cast %t1 : index to i32
     %s = gpu.subgroup_reduce %v, %four {op = \"add\"} : i32
-    %at = ptr.offset %out, %t : i32
-    ptr.store %s, %at : i32
+    %at = llvm.getelementptr %out[%t] : (!llvm.ptr, index) -> !llvm.ptr, i32
+    llvm.store %s, %at : i32, !llvm.ptr
   }
   %i0 = arith.constant 0 : index
   %i7 = arith.constant 7 : index
-  %p0 = ptr.offset %out, %i0 : i32
-  %p7 = ptr.offset %out, %i7 : i32
-  %a = ptr.load %p0 : i32
-  %b = ptr.load %p7 : i32
+  %p0 = llvm.getelementptr %out[%i0] : (!llvm.ptr, index) -> !llvm.ptr, i32
+  %p7 = llvm.getelementptr %out[%i7] : (!llvm.ptr, index) -> !llvm.ptr, i32
+  %a = llvm.load %p0 : !llvm.ptr -> i32
+  %b = llvm.load %p7 : !llvm.ptr -> i32
   %hundred = arith.constant 100 : i32
   %x = arith.muli %a, %hundred : i32
   %r = arith.addi %x, %b : i32
@@ -791,7 +791,7 @@ mod mma_tests {
         let source = "
 func.func @run() -> i32 {
   %bytes = arith.constant 64 : index
-  %out = ptr.alloca %bytes
+  %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %sixteen = arith.constant 16 : index
   %three = arith.constant 3 : index
@@ -806,18 +806,18 @@ func.func @run() -> i32 {
     %colf = arith.index_cast %col1 : index to i32
     %bv = arith.sitofp %colf : i32 to f32
     %av = arith.constant 1.0 : f32
-    %pa = ptr.offset %a, %t : f32
-    %pb = ptr.offset %b, %t : f32
-    ptr.store %av, %pa : f32
-    ptr.store %bv, %pb : f32
+    %pa = llvm.getelementptr %a[%t] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    %pb = llvm.getelementptr %b[%t] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    llvm.store %av, %pa : f32, !llvm.ptr
+    llvm.store %bv, %pb : f32, !llvm.ptr
     gpu.mma %a, %b, %c {m = 4, n = 4, k = 4}
-    %pc = ptr.offset %c, %t : f32
-    %cv = ptr.load %pc : f32
-    %po = ptr.offset %out, %t : f32
-    ptr.store %cv, %po : f32
+    %pc = llvm.getelementptr %c[%t] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    %cv = llvm.load %pc : !llvm.ptr -> f32
+    %po = llvm.getelementptr %out[%t] : (!llvm.ptr, index) -> !llvm.ptr, f32
+    llvm.store %cv, %po : f32, !llvm.ptr
   }
-  %p = ptr.offset %out, %three : i32
-  %r = ptr.load %p : i32
+  %p = llvm.getelementptr %out[%three] : (!llvm.ptr, index) -> !llvm.ptr, i32
+  %r = llvm.load %p : !llvm.ptr -> i32
   func.return %r : i32
 }";
         let vm = Vm::new();
@@ -840,22 +840,22 @@ func.func @run() -> i32 {
   %one = arith.constant 1 : index
   gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%a[%bytes]) {
     %v = arith.constant 41 : i32
-    ptr.store %v, %a : i32
+    llvm.store %v, %a : i32, !llvm.ptr
   }
   gpu.wait
   %t = gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%a[%bytes]) -> i64 {
     %w = arith.constant 41 : i32
-    ptr.store %w, %a : i32
+    llvm.store %w, %a : i32, !llvm.ptr
   }
   gpu.wait_on %t
   %stream = gpu.create_stream : i64
   gpu.launch blocks(%one, %one, %one) threads(%one, %one, %one) buffers(%a[%bytes]) stream(%stream) {
     %w2 = arith.constant 41 : i32
-    ptr.store %w2, %a : i32
+    llvm.store %w2, %a : i32, !llvm.ptr
   }
   gpu.destroy_stream %stream : i64
   gpu.memcpy %b, %a, %bytes
-  %x = ptr.load %b : i32
+  %x = llvm.load %b : !llvm.ptr -> i32
   %y = arith.constant 1 : i32
   %r = arith.addi %x, %y : i32
   gpu.dealloc %a

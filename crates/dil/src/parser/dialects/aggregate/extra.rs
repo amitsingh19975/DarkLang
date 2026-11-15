@@ -446,43 +446,24 @@ mod tests {
     }
 
     #[test]
-    fn the_address_of_a_field_is_the_pointer_moved_by_its_offset() {
+    fn the_address_of_a_field_is_a_gep_by_its_position_and_stays_one() {
         let src = format!(
-            "func.func @f(%p: ptr) -> ptr {{\n %q = ptr.field %p, b : {S}\n func.return %q : ptr\n}}"
+            "func.func @f(%p: !llvm.ptr) -> !llvm.ptr {{\n %q = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, {S}\n func.return %q : !llvm.ptr\n}}"
         );
         let text = round_trip(&src);
         assert!(
-            text.contains("ptr.field %p, b : struct<a: i8, b: i32>"),
+            text.contains(&format!("llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, {S}")),
             "{text}"
         );
+        // the layout moves it by the offset where it runs (the VM, and the JIT as a byte offset): lowering leaves it as it is
         let text = after(&src, "lower, verify-structure, verify-types");
-        assert!(
-            !text.contains("ptr.field")
-                && text.contains("ptr.offset")
-                && text.contains("arith.constant 4 : index"),
-            "{text}"
-        );
-        // the first field is at 0: the address itself
+        assert!(text.contains("llvm.getelementptr %p[0, 1]"), "{text}");
+        // a union's parts are all at 0
         let text = after(
-            &format!(
-                "func.func @f(%p: ptr) -> ptr {{\n %q = ptr.field %p, a : {S}\n func.return %q : ptr\n}}"
-            ),
+            "func.func @f(%p: !llvm.ptr) -> !llvm.ptr {\n %q = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, union<i: i32, f: f64>\n func.return %q : !llvm.ptr\n}",
             "lower, verify-structure, verify-types",
         );
-        assert!(
-            !text.contains("ptr.offset") && !text.contains("ptr.field"),
-            "{text}"
-        );
-        // a union's fields are all at 0
-        let text = after(
-            "func.func @f(%p: ptr) -> ptr {\n %q = ptr.field %p, f : union<i: i32, f: f64>\n func.return %q : ptr\n}",
-            "lower, verify-structure, verify-types",
-        );
-        assert!(!text.contains("ptr.offset"), "{text}");
-        let c = run(&format!(
-            "func.func @f(%p: ptr) {{\n %q = ptr.field %p, nope : {S}\n func.return\n}}"
-        ));
-        assert!(c.has_error);
+        assert!(text.contains("llvm.getelementptr %p[0, 1]"), "{text}");
     }
 
     #[test]

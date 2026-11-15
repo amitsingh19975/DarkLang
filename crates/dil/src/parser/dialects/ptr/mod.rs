@@ -154,7 +154,7 @@ impl IrDialect for PtrDialect {
         if to != "ptr" {
             return false;
         }
-        crate::parser::dialects::memref::lower_ptr_bridges(patterns);
+        let _ = patterns;
         true
     }
 

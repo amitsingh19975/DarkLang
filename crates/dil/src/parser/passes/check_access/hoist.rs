@@ -10,7 +10,7 @@ use super::*;
 ///        cf.br ^head(%a)         =>            %n = bound - a
 /// head(%i): %c = cmpi slt %i, %n               cf.cond_br (n > 0), ^ask, ^head(%a)
 ///        cf.cond_br %c, ^body, ^out     ask:   func.call @check(base + a*k, (n-1)*k + bytes, …)   cf.br ^head(%a)
-/// body:  ptr.store %v, base[%i] …       body:  ptr.store …           (no question)
+/// body:  llvm.store %v, base[%i] …       body:  llvm.store …           (no question)
 /// ```
 ///
 /// It is the same answer as asking at each trip when the loop runs to its test every time, which this form guarantees (no other exit, no call in the loop
@@ -103,7 +103,7 @@ pub(super) fn hoist_loop_check(
             let is_call = name == "func.call" && !is_check_call(rw, o);
             let writes = matches!(
                 name,
-                "ptr.store" | "memref.store" | "memref.copy" | "memref.dealloc" | "memref.realloc"
+                "llvm.store" | "memref.store" | "memref.copy" | "memref.dealloc" | "memref.realloc"
             );
             if is_call || (writes && !write) {
                 return None;
@@ -111,7 +111,7 @@ pub(super) fn hoist_loop_check(
         }
     }
     // the address: `base[i]`, with the base the same on every trip
-    let offset = def_op(rw, address).filter(|&o| rw.m().name(o) == "ptr.offset")?;
+    let offset = def_op(rw, address).filter(|&o| rw.m().name(o) == "llvm.getelementptr" && rw.module().op(o).operands.len() == 2)?;
     let (base, mut index) = (
         rw.module().op(offset).operands[0].value,
         rw.module().op(offset).operands[1].value,
@@ -127,7 +127,7 @@ pub(super) fn hoist_loop_check(
     if index != iv || !outside(rw, base) {
         return None;
     }
-    let AttrValue::Type(elem, _) = rw.m().attr(offset, "elem")?.clone() else {
+    let AttrValue::Type(elem, _) = rw.m().attr(offset, "elem_type")?.clone() else {
         return None;
     };
     let scale = crate::vm::memory::size_of(rw.module(), rw.ctx(), elem).ok()? as i128;
@@ -181,10 +181,11 @@ pub(super) fn hoist_loop_check(
         .intern_attr(AttrValue::Type(elem, TokenSpanIndex::INVALID));
     let start = rw.create_before(
         pre_term,
-        OpSpec::new("ptr.offset")
+        OpSpec::new("llvm.getelementptr")
             .operands(&[base, init_index])
             .result(ptr)
-            .attr("elem", elem_attr),
+            .attr("elem_type", elem_attr)
+            .attr("rawConstantIndices", crate::parser::dialects::llvm::build::dynamic_index(rw.ctx(), rw.module())),
     );
     let flag = constant_before(rw, pre_term, i128::from(write), i64t);
     let site = site_for(rw, pre_term, op);

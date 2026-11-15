@@ -592,30 +592,30 @@ mod tests {
 
     #[test]
     fn a_pointer_reads_writes_and_steps_over_the_type_the_op_names() {
-        // the dialect does not allocate: memory comes from memref (`ptr.alloca` is only what
+        // the dialect does not allocate: memory comes from memref (`llvm.alloca` is only what
         // `memref.alloca` lowers to)
         for gone in ["ptr.alloc", "ptr.free"] {
             assert!(!crate::parser::dialects::ptr::OPS.contains(&gone), "{gone}");
         }
-        let src = "func.func @f(%n: index) -> i64 {\n %m = memref.alloca(%n) : memref<?xi64>\n %a = ptr.from_memref %m : memref<?xi64> to ptr\n %one = arith.constant 1 : index\n %z = arith.constant 7 : i64\n \
-            ptr.store %z, %a : i64\n %q = ptr.offset %a, %one : i64\n %v = ptr.load %q : i64\n %i = ptr.to_int %q : ptr to i64\n \
-            %p = ptr.from_int %i : i64 to ptr\n %null = ptr.null\n func.return %v : i64\n}";
+        let src = "func.func @f(%n: index) -> i64 {\n %m = memref.alloca(%n) : memref<?xi64>\n %a_aligned = memref.extract_aligned_pointer_as_index %m : memref<?xi64>\n %a = llvm.inttoptr %a_aligned : index to !llvm.ptr\n %one = arith.constant 1 : index\n %z = arith.constant 7 : i64\n \
+            llvm.store %z, %a : i64, !llvm.ptr\n %q = llvm.getelementptr %a[%one] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = llvm.load %q : !llvm.ptr -> i64\n %i = llvm.ptrtoint %q : !llvm.ptr to i64\n \
+            %p = llvm.inttoptr %i : i64 to !llvm.ptr\n %null = llvm.mlir.zero : !llvm.ptr\n func.return %v : i64\n}";
         let text = crate::testing::convert::round_trip(src);
         for line in [
-            "ptr.from_memref %m : memref<?xi64> to ptr",
-            "ptr.store %z, %a : i64",
-            "ptr.offset %a, %one : i64",
-            "ptr.load %q : i64",
-            "ptr.to_int %q : ptr to i64",
-            "ptr.from_int %i : i64 to ptr",
-            "ptr.null",
+            "memref.extract_aligned_pointer_as_index %m : memref<?xi64>",
+            "llvm.store %z, %a : i64, !llvm.ptr",
+            "llvm.getelementptr %a[%one] : (!llvm.ptr, index) -> !llvm.ptr, i64",
+            "llvm.load %q : !llvm.ptr -> i64",
+            "llvm.ptrtoint %q : !llvm.ptr to i64",
+            "llvm.inttoptr %i : i64 to !llvm.ptr",
+            "llvm.mlir.zero",
         ] {
             assert!(text.contains(line), "{line} in\n{text}");
         }
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
         // the trait `type` fits it
-        let src = "func.func @id<T: type>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%p: ptr) {\n %q = func.call @id(%p) : (ptr) -> ptr\n func.return\n}";
+        let src = "func.func @id<T: type>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%p: !llvm.ptr) {\n %q = func.call @id(%p) : (!llvm.ptr) -> !llvm.ptr\n func.return\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
     }
@@ -632,9 +632,9 @@ mod tests {
 
     #[test]
     fn a_buffers_address_converts_and_only_a_memref_has_one() {
-        let src = "func.func @f(%m: memref<4xi32>) {\n %a = ptr.from_memref %m : memref<4xi32> to ptr\n func.return\n}";
+        let src = "func.func @f(%m: memref<4xi32>) {\n %a_aligned = memref.extract_aligned_pointer_as_index %m : memref<4xi32>\n %a = llvm.inttoptr %a_aligned : index to !llvm.ptr\n func.return\n}";
         let text = crate::testing::convert::round_trip(src);
-        for line in ["ptr.from_memref %m : memref<4xi32> to ptr"] {
+        for line in ["%a_aligned = memref.extract_aligned_pointer_as_index %m : memref<4xi32>", "llvm.inttoptr %a_aligned : index to !llvm.ptr"] {
             assert!(text.contains(line), "{line} in\n{text}");
         }
         let (_, report, ok) = standard(src, CpuArch::AArch64);
@@ -649,8 +649,8 @@ mod tests {
                 .join(" ")
         };
         assert!(
-            said("func.func @f(%x: i32) {\n %a = ptr.from_memref %x : i32 to ptr\n func.return\n}")
-                .contains("must be a memref, found i32")
+            said("func.func @f(%x: i32) {\n %a_aligned = memref.extract_aligned_pointer_as_index %x : i32\n %a = llvm.inttoptr %a_aligned : index to !llvm.ptr\n func.return\n}")
+                .contains("memref")
         );
     }
 
@@ -776,31 +776,25 @@ mod tests {
                 .join(" ")
         };
         assert!(
-            said("func.func @f(%x: i32) {\n %v = ptr.load %x : i32\n func.return\n}")
+            said("func.func @f(%x: i32) {\n %v = llvm.load %x : i32 -> i32\n func.return\n}")
                 .contains("must be ptr, found i32")
         );
         assert!(
-            said(
-                "func.func @f(%p: ptr, %x: i32) {\n %q = ptr.offset %p, %x : i32\n func.return\n}"
-            )
-            .contains("must be index, found i32")
-        );
-        assert!(
-            said("func.func @f(%x: i32) {\n %r = ptr.to_int %x : i32 to i64\n func.return\n}")
+            said("func.func @f(%x: i32) {\n %r = llvm.ptrtoint %x : i32 to i64\n func.return\n}")
                 .contains("must be ptr, found i32")
         );
         assert!(
-            said("func.func @f(%p: ptr) {\n %r = ptr.from_int %p : ptr to ptr\n func.return\n}")
-                .contains("must be an integer type, found ptr")
+            said("func.func @f(%p: !llvm.ptr) {\n %r = llvm.inttoptr %p : !llvm.ptr to !llvm.ptr\n func.return\n}")
+                .contains("must be an integer type, found !llvm.ptr")
         );
         assert!(
-            said("func.func @f(%p: ptr) {\n %v = ptr.load %p : (i32) -> i32\n func.return\n}")
+            said("func.func @f(%p: !llvm.ptr) {\n %v = llvm.load %p : !llvm.ptr -> (i32) -> i32\n func.return\n}")
                 .contains("cannot lead to")
         );
         // arithmetic on an address goes through an integer
         assert!(
-            said("func.func @f(%p: ptr) {\n %s = arith.addi %p, %p : ptr\n func.return\n}")
-                .contains("must be an integer type, found ptr")
+            said("func.func @f(%p: !llvm.ptr) {\n %s = arith.addi %p, %p : !llvm.ptr\n func.return\n}")
+                .contains("must be an integer type, found !llvm.ptr")
         );
     }
 
@@ -839,12 +833,12 @@ mod tests {
         assert!(text.contains("func.func @mix<T>("), "{text}");
         // a type that no arm names takes the `else`
         let src = format!(
-            "{YIELDING}func.func @main(%b: ptr) {{\n %c = func.call @mix(%b, %b) : (ptr, ptr) -> ptr\n func.return\n}}"
+            "{YIELDING}func.func @main(%b: !llvm.ptr) {{\n %c = func.call @mix(%b, %b) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr\n func.return\n}}"
         );
         let (text, report, ok) = standard(&src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
         assert!(
-            text.contains("func.func @\"mix$ptr\"(%a: ptr, %b: ptr) -> ptr"),
+            text.contains("func.func @\"mix$_llvm_ptr\"(%a: !llvm.ptr, %b: !llvm.ptr) -> !llvm.ptr"),
             "{text}"
         );
     }

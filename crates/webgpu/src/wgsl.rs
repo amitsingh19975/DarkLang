@@ -3,7 +3,7 @@
 //! What a kernel may hold (anything else is a kernel this device does not take, and the launch goes on to the next one):
 //!
 //! * `i32`, `index` (as `u32`), `f32` and `i1` values; no 64-bit, 8-bit or 16-bit ones (WGSL has none);
-//! * `arith` on them, `math` on floats, `gpu.*`, `ptr.offset`, `ptr.load` and `ptr.store` of 4-byte values, `target.if`;
+//! * `arith` on them, `math` on floats, `gpu.*`, `llvm.getelementptr`, `llvm.load` and `llvm.store` of 4-byte values, `target.if`;
 //! * `cf.br` and `cf.cond_br` (so loops and branches, which `scf` lowers to): a body of more than one block is a loop over a `switch` on the
 //!   block to run, with every value a `var` and the block arguments assigned before each jump. A `gpu.barrier` there does not pass WGSL's
 //!   uniformity check, so such a kernel is not taken (the launch goes on to the CPU).
@@ -137,6 +137,8 @@ struct Emitter<'a> {
     kernel: &'a Kernel<'a>,
     target: &'a TargetSpec,
     values: HashMap<ValueId, Val>,
+    /// The flag of a `cmpxchg` (its result is `{old, swapped}`: the value stands for `old`).
+    swapped: HashMap<ValueId, Val>,
     /// The `buffers` entries used, in the order first met.
     used: Vec<usize>,
     /// The `buffers` entries something updates atomically: WGSL types them `atomic<u32>`, and every access to them is atomic.
@@ -180,6 +182,7 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
         kernel,
         target,
         values: HashMap::new(),
+        swapped: HashMap::new(),
         used: Vec::new(),
         atomic,
         written: Vec::new(),
@@ -233,17 +236,17 @@ pub fn emit(kernel: &Kernel<'_>, target: &TargetSpec) -> Result<Shader, String> 
     Ok(Shader { source: src, params: (!e.params.is_empty()).then_some(e.params), shuffle_width: e.shuffle_width, uses_f16: e.uses_f16, uses_coop: e.uses_coop, written: { let mut w = e.written; w.resize(e.used.len(), false); w }, buffers: e.used })
 }
 
-/// The `buffers` entries (by index) that an atomic op of the body reaches: the pointer traced back through `ptr.offset` to the buffer.
+/// The `buffers` entries (by index) that an atomic op of the body reaches: the pointer traced back through `llvm.getelementptr` to the buffer.
 fn atomic_buffers(kernel: &Kernel<'_>) -> Result<std::collections::HashSet<usize>, String> {
     let module = kernel.module;
     let mut found = std::collections::HashSet::new();
     for op in dark_lang_dil::parser::ir::walk::ops_under(module, kernel.op) {
         let name = module.get_string(module.op(op).name);
         let at = match name {
-            "ptr.atomic_rmw" => 1,
-            "ptr.atomic_cas" => 0,
-            // (half a word is written with atomics: see `ptr.store`)
-            "ptr.store" if matches!(kernel.ctx.get_type(module.value(module.op(op).operands[0].value).ty.base()), Some(Type::Float(FloatKind::F16 | FloatKind::BF16) | Type::Integer(8 | 16))) => 1,
+            "llvm.atomicrmw" => 0,
+            "llvm.cmpxchg" => 0,
+            // (half a word is written with atomics: see `llvm.store`)
+            "llvm.store" if matches!(kernel.ctx.get_type(module.value(module.op(op).operands[0].value).ty.base()), Some(Type::Float(FloatKind::F16 | FloatKind::BF16) | Type::Integer(8 | 16))) => 1,
             _ => continue,
         };
         let mut v = module.op(op).operands[at].value;
@@ -253,7 +256,7 @@ fn atomic_buffers(kernel: &Kernel<'_>) -> Result<std::collections::HashSet<usize
                 break;
             }
             match module.value(v).def {
-                ValueDef::OpResult { op: def } if module.get_string(module.op(def).name) == "ptr.offset" => v = module.op(def).operands[0].value,
+                ValueDef::OpResult { op: def } if module.get_string(module.op(def).name) == "llvm.getelementptr" => v = module.op(def).operands[0].value,
                 _ => return Err("an atomic update of memory that is not a listed buffer".into()),
             }
         }
@@ -1122,27 +1125,35 @@ impl Emitter<'_> {
                 }
                 self.result(op, format!("{wgsl}({})", args.join(", ")), ty);
             }
-            "ptr.atomic_rmw" => {
-                let (v, ty) = self.scalar(op, 0)?;
-                let (buf, off) = self.ptr(op, 1)?;
+            "llvm.atomicrmw" => {
+                let (v, ty) = self.scalar(op, 1)?;
+                let (buf, off) = self.ptr(op, 0)?;
                 if !matches!(ty, Ty::I32 | Ty::U32) || !self.is_atomic(&buf) {
                     return Err("an atomic update WGSL has no form for (32-bit integers in a buffer)".into());
                 }
                 self.mark_written(&buf);
-                let kind = self.attr_text(op, "kind").ok_or("an atomic update with no kind")?;
-                let f = match kind.as_str() {
-                    "addi" => "atomicAdd",
-                    "andi" => "atomicAnd",
-                    "ori" => "atomicOr",
-                    "assign" => "atomicExchange",
-                    "maxu" => "atomicMax",
-                    "minu" => "atomicMin",
-                    other => return Err(format!("the atomic update `{other}` has no WGSL form")),
+                let code = match self.attr(op, "bin_op") {
+                    Some(AttrValue::Int(id, _)) => self.module.get_int(*id),
+                    Some(AttrValue::Typed { value, .. }) => match self.kernel.ctx.get_attr(*value) {
+                        Some(AttrValue::Int(id, _)) => self.module.get_int(*id),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+                .ok_or("an atomic update with no bin_op")?;
+                let f = match code {
+                    1 => "atomicAdd",
+                    3 => "atomicAnd",
+                    5 => "atomicOr",
+                    0 => "atomicExchange",
+                    9 => "atomicMax",
+                    10 => "atomicMin",
+                    other => return Err(format!("the atomic update {other} has no WGSL form")),
                 };
                 let word = format!("{f}(&{buf}[({off} >> 2u)], bitcast<u32>({v}))");
                 self.result(op, format!("bitcast<{}>({word})", ty.wgsl()), ty);
             }
-            "ptr.atomic_cas" => {
+            "llvm.cmpxchg" => {
                 let (buf, off) = self.ptr(op, 0)?;
                 let (e, ty) = self.scalar(op, 1)?;
                 let (n, _) = self.scalar(op, 2)?;
@@ -1161,23 +1172,39 @@ impl Emitter<'_> {
                 } else {
                     let _ = writeln!(self.body, "    let {ok}: bool = {t}.exchanged;");
                 }
-                let r = self.module.op(op).results[1].0;
-                self.values.insert(r, Val::Scalar(ok, Ty::Bool));
+                let r = self.module.op(op).results[0].0;
+                self.swapped.insert(r, Val::Scalar(ok, Ty::Bool));
             }
-            "ptr.offset" => {
-                let size = self.elem_bytes(op, "elem")?;
+            "struct.extract" => {
+                // a part of what `cmpxchg` gives
+                let held = self.module.op(op).operands.first().ok_or("a missing operand")?.value;
+                let field = self.attr_text(op, "field").unwrap_or_default();
+                let r = self.module.op(op).results[0].0;
+                match (field.as_str(), self.swapped.get(&held).cloned()) {
+                    ("1", Some(flag)) => {
+                        self.values.insert(r, flag);
+                    }
+                    ("0", Some(_)) => {
+                        let old = self.val(held)?;
+                        self.values.insert(r, old);
+                    }
+                    _ => return Err("a struct value in a kernel".into()),
+                }
+            }
+            "llvm.getelementptr" => {
+                let size = self.elem_bytes(op, "elem_type")?;
                 let (buf, off) = self.ptr(op, 0)?;
                 let (n, tn) = self.scalar(op, 1)?;
                 let n = if tn == Ty::I32 { format!("u32({n})") } else { n };
                 let v = self.module.op(op).results[0].0;
                 self.values.insert(v, Val::Ptr(buf, format!("({off} + {n} * {size}u)")));
             }
-            "ptr.load" => {
+            "llvm.load" => {
                 let (buf, off) = self.ptr(op, 0)?;
                 let ty = self.scalar_ty(self.module.value(self.module.op(op).results[0].0).ty)?;
                 if let Ty::Vec(sc, n) = ty {
                     if sc == Sc::Bool {
-                        return Err("ptr.load of a vector of bools".into());
+                        return Err("llvm.load of a vector of bools".into());
                     }
                     let lane = sc.ty().wgsl();
                     let lanes: Vec<String> = (0..n)
@@ -1191,7 +1218,7 @@ impl Emitter<'_> {
                     return Ok(());
                 }
                 if !matches!(ty, Ty::I32 | Ty::F32 | Ty::F16 | Ty::Brain | Ty::Small(_)) {
-                    return Err("ptr.load of a value WGSL has no form for".into());
+                    return Err("llvm.load of a value WGSL has no form for".into());
                 }
                 let at = format!("({off} >> 2u)");
                 let word = if self.is_atomic(&buf) { format!("atomicLoad(&{buf}[{at}])") } else { format!("{buf}[{at}]") };
@@ -1206,13 +1233,13 @@ impl Emitter<'_> {
                     self.result(op, format!("bitcast<{}>({word})", ty.wgsl()), ty);
                 }
             }
-            "ptr.store" => {
+            "llvm.store" => {
                 let (v, ty) = self.scalar(op, 0)?;
                 let (buf, off) = self.ptr(op, 1)?;
                 self.mark_written(&buf);
                 if let Ty::Vec(sc, n) = ty {
                     if sc == Sc::Bool {
-                        return Err("ptr.store of a vector of bools".into());
+                        return Err("llvm.store of a vector of bools".into());
                     }
                     for k in 0..n {
                         let at = format!("(({off} >> 2u) + {k}u)");
@@ -1225,7 +1252,7 @@ impl Emitter<'_> {
                     return Ok(());
                 }
                 if !matches!(ty, Ty::I32 | Ty::F32 | Ty::F16 | Ty::Brain | Ty::Small(_)) {
-                    return Err("ptr.store of a value WGSL has no form for".into());
+                    return Err("llvm.store of a value WGSL has no form for".into());
                 }
                 let at = format!("({off} >> 2u)");
                 if matches!(ty, Ty::Brain | Ty::Small(_)) {
@@ -1263,7 +1290,7 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The size in bytes of the element type of `ptr.offset`: 4 (`i32`, `f32`) or 2 (`f16`).
+    /// The size in bytes of the element type of `llvm.getelementptr`: 4 (`i32`, `f32`) or 2 (`f16`).
     fn elem_bytes(&self, op: OpId, key: &str) -> Result<u32, String> {
         let Some(AttrValue::Type(elem, _)) = self.attr(op, key) else {
             return Err("an op with no element type".into());
@@ -1271,13 +1298,13 @@ impl Emitter<'_> {
         match self.ctx.get_type(elem.base()) {
             Some(Type::Vector { elem: lane, dims }) => match (dims.as_slice(), self.ctx.get_type(lane.base())) {
                 ([dark_lang_dil::parser::ir::types::VecDim::Fixed(n)], Some(Type::Integer(32) | Type::Float(FloatKind::F32))) => Ok(4 * n),
-                _ => Err("ptr.offset over vectors that are not of 32-bit numbers".into()),
+                _ => Err("llvm.getelementptr over vectors that are not of 32-bit numbers".into()),
             },
             Some(Type::Integer(32) | Type::Float(FloatKind::F32)) => Ok(4),
             Some(Type::Float(FloatKind::F16 | FloatKind::BF16)) => Ok(2),
             Some(Type::Integer(16)) => Ok(2),
             Some(Type::Integer(8)) => Ok(1),
-            _ => Err("ptr.offset over elements that are not 8, 16 or 32 bits".into()),
+            _ => Err("llvm.getelementptr over elements that are not 8, 16 or 32 bits".into()),
         }
     }
 

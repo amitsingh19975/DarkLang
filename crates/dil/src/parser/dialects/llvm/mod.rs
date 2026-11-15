@@ -12,6 +12,7 @@
 
 use std::sync::RwLock;
 
+pub mod build;
 mod lower;
 mod memory;
 mod vm;
@@ -174,30 +175,39 @@ fn inline_asm(
     })())
 }
 
+/// The positions of an `extractvalue` or `insertvalue`: a dense array (as MLIR's), or one number.
+fn positions(ctx: &Context, module: &Module, op: &Op) -> Option<Vec<i128>> {
+    match attr(ctx, module, op, "position")? {
+        AttrValue::Int(id, _) => Some(vec![module.get_int(*id)?]),
+        AttrValue::DenseArray { values, .. } | AttrValue::List(values, _) => values
+            .iter()
+            .map(|v| match v {
+                AttrValue::Int(id, _) => module.get_int(*id),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+fn spell(positions: &[i128]) -> String {
+    positions.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ")
+}
+
 fn extractvalue(
     w: &mut Writer<'_>,
     ctx: &Context,
     module: &Module,
     op: &Op,
 ) -> Option<std::fmt::Result> {
-    let position = match attr(ctx, module, op, "position")? {
-        AttrValue::Int(id, _) => module.get_int(*id)?,
-        _ => return None,
-    };
+    let position = positions(ctx, module, op)?;
     let source = op.operands.first()?.value;
     Some((|| {
         w.write_str("llvm.extractvalue ")?;
         w.write_uses(module, &op.operands)?;
-        write!(w, "[{position}] : ")?;
+        write!(w, "[{}] : ", spell(&position))?;
         w.write_type(ctx, module, module.value(source).ty)
     })())
-}
-
-fn int_attr(ctx: &Context, module: &Module, op: &Op, key: &str) -> Option<i128> {
-    match attr(ctx, module, op, key)? {
-        AttrValue::Int(id, _) => module.get_int(*id),
-        _ => None,
-    }
 }
 
 fn ty_of(
@@ -236,7 +246,7 @@ fn memory(
             write!(
                 w,
                 "[{}] : ",
-                int_attr(ctx, module, op, "position").ok_or(std::fmt::Error)?
+                spell(&positions(ctx, module, op).ok_or(std::fmt::Error)?)
             )?;
             let _ = value;
             ty_of(w, ctx, module, container)
@@ -494,8 +504,8 @@ impl IrDialect for LlvmDialect {
             DumpItem::Operation(op) => match module.get_string(op.name) {
                 "llvm.inline_asm" => inline_asm(w, ctx, module, op),
                 "llvm.extractvalue" => extractvalue(w, ctx, module, op),
-                name if self::memory::handles(name) => self::memory::dump(w, ctx, module, op),
                 name @ ("llvm.insertvalue" | "llvm.mlir.undef") => memory(w, ctx, module, op, name),
+                name if self::memory::handles(name) => self::memory::dump(w, ctx, module, op),
                 _ => None,
             },
             DumpItem::Type {

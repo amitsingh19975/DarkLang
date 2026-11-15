@@ -51,7 +51,7 @@ today is the CPU (the host's target), so a `gpu = "nvidia"` arm never holds yet.
 launched (software adapters are not taken: the CPU path beats them). Its target is `air64-apple-macosx` on Metal and
 `spirv64-unknown-vulkan1.3` otherwise (DX12 shares the second for now); a launch can name either, and the tool installs the device for
 every run. The body becomes WGSL (`webgpu::wgsl`): `i32`, `index` (as `u32`), `f32`, `i1`; `arith`, float `math`, `gpu.*`
-(`gpu.shared` is `var<workgroup>`, its size a constant, `gpu.barrier` is `workgroupBarrier()`), `ptr.offset`/`ptr.load`/`ptr.store` of 4-byte values,
+(`gpu.shared` is `var<workgroup>`, its size a constant, `gpu.barrier` is `workgroupBarrier()`), `llvm.getelementptr`/`llvm.load`/`llvm.store` of 4-byte values,
 and `target.if` (answered against the device); `cf.br` / `cf.cond_br` too, so loops and branches (`scf` lowers to them): more than one block becomes a `loop` over a `switch` on the block to run, every value a `var`, block arguments assigned before each jump. A `gpu.barrier` in such a body fails WGSL's uniformity check, so that kernel is not taken (it runs on the CPU). Each `buffers` entry the body uses is a storage buffer of
 `u32` words, copied in before and back after (only the ones the body stores to come back); scalars the function made before
 the launch come in a `params` buffer. Pipelines are cached by their WGSL. What the device cannot say (an `i64`, a loop, a size past the
@@ -65,10 +65,10 @@ assembly (`Compiled { arch, args, llvm, assembly }`; `args` says which kernel pa
 launch). The device is the one the body's `asm.block` names (`ptx`, `amdgcn`; two device architectures, or one that disagrees with the
 target, is an error), else the target's. The chip is the target's cpu (`sm_90`, `gfx942`; defaults `sm_70`, `gfx90a`). Supported: integers
 to 64 bits, `index` (`i64`), `f16`/`bf16`/`f32`/`f64`, `arith`, float `math` (LLVM intrinsics), `cf` blocks (block arguments are phis),
-`ptr.offset`/`load`/`store`, `gpu.*` (ids are the hardware registers; sizes are the launch's constants; `gpu.shared` is an `addrspace(3)`
+`llvm.getelementptr`/`load`/`store`, `gpu.*` (ids are the hardware registers; sizes are the launch's constants; `gpu.shared` is an `addrspace(3)`
 global; `gpu.barrier` is `bar.sync` / `s_barrier`), `target.if` (answered for the device) and `asm.block` as inline assembly with the
 constraints the host path gives (PTX classes `b32/u32/s32` → `r`, 64 → `l`, 16 → `h`, `f32` → `f`, `f64` → `d`; AMD `vgpr*` → `v`,
-`sgpr*` → `s`). Calls, `ptr.alloca` and anything else are errors. Tested as text with a recording device (no hardware needed). Atomics are `atomicrmw` and `cmpxchg` (`addi`, `andi`, `ori`, `assign`, `maxs/u`, `mins/u`, `addf`, `maximumf`, `minimumf`). `gpu.shuffle` is `shfl.sync` (NVIDIA) and `ds.bpermute` (AMD). `gpu.subgroup_reduce` is the butterfly of `shfl.sync`/`ds.bpermute`. `gpu.mma` is loops of blocks of its own (the label a phi names for the edge out of a block is resolved after all blocks are written). `gpu.mma {units = "tensor"}` is `mma.sync` (see above; not run on a tensor core). The module is verified before the backend runs, so invalid IR is an error, not a crash. `gpu.all_reduce` is shared memory, a barrier and an unrolled combine (up to 64 threads). `Compiled::written` says which buffers the body stores to (a store through a pointer of unknown origin counts as all). Not built: a native `ptr` for 128-bit values, optimization levels.
+`sgpr*` → `s`). Calls, `llvm.alloca` and anything else are errors. Tested as text with a recording device (no hardware needed). Atomics are `atomicrmw` and `cmpxchg` (`addi`, `andi`, `ori`, `assign`, `maxs/u`, `mins/u`, `addf`, `maximumf`, `minimumf`). `gpu.shuffle` is `shfl.sync` (NVIDIA) and `ds.bpermute` (AMD). `gpu.subgroup_reduce` is the butterfly of `shfl.sync`/`ds.bpermute`. `gpu.mma` is loops of blocks of its own (the label a phi names for the edge out of a block is resolved after all blocks are written). `gpu.mma {units = "tensor"}` is `mma.sync` (see above; not run on a tensor core). The module is verified before the backend runs, so invalid IR is an error, not a crash. `gpu.all_reduce` is shared memory, a barrier and an unrolled combine (up to 64 threads). `Compiled::written` says which buffers the body stores to (a store through a pointer of unknown origin counts as all). Not built: a native `ptr` for 128-bit values, optimization levels.
 
 ### Built, not run: the drivers (`gpu_native::driver`)
 
@@ -99,7 +99,7 @@ Vectors in a kernel are cut to the width a device has by a pass (`passes/legaliz
 4 by default: WGSL's `vec4`). Inside each `gpu.launch` a vector of more lanes than that stands for a list of pieces (`max_lanes` lanes each, the last with
 what is left), and what reads or makes it is rewritten piece by piece: lane-wise `arith.*` / `math.*` / `vector.fma` / `vector.splat`, `vector.extractelement`
 and `insertelement` at a constant position, `vector.reduction` (the pieces' reductions combined in order with the `arith` op of the kind: a float sum is summed
-piece by piece, not lane by lane), `ptr.load` and `ptr.store` (a load or store of each piece, the address moved on by the lanes before it), and block
+piece by piece, not lane by lane), `llvm.load` and `llvm.store` (a load or store of each piece, the address moved on by the lanes before it), and block
 arguments (a vector carried around a loop is carried in pieces). Anything else on a wide vector, or a wide vector made outside the kernel, is `E201`, found
 before anything is changed. Vectors of no more than `max_lanes`, and everything outside a launch, are left alone. The pass is not in a default pipeline: each device
 emitter runs it itself, on a copy of the module (`vm::gpu::legalize_vectors`), for the lanes its device has, and emits the copy.
@@ -112,7 +112,7 @@ so a vector may be anywhere in a buffer). **WGSL**: `vec2` to `vec4` of `i32`, `
 words (so lanes are 4 bytes). **Native**: LLVM's `<n x elem>` of any lane count up to 16 (wider ones are cut to 16), loaded and stored with the alignment of a lane
 (a `ptr` is a byte address: the backend therefore loads lane by lane unless something promises more). All three: `vector.splat`/`broadcast` of a scalar, `fma`,
 `extractelement`, `insertelement`, `reduction` (the lanes taken out and combined in order), and lane-wise `arith` and `math`. Also on all three: dense vector constants (a wide one is cut with its data by the legalizer), `vector.shuffle` of vectors of one length (not for wide ones), `shape_cast` that changes nothing,
-`bitcast`, and `create_mask`. `{align = N}` on a `ptr.load` or `ptr.store` promises the address is aligned: native then loads a vector whole (`ld.global.v4`, `dwordx4`), and Metal as a `float4` instead of a `packed_float4`.
+`bitcast`, and `create_mask`. `{align = N}` on a `llvm.load` or `llvm.store` promises the address is aligned: native then loads a vector whole (`ld.global.v4`, `dwordx4`), and Metal as a `float4` instead of a `packed_float4`.
 
 ## Devices
 
@@ -193,7 +193,7 @@ A kernel's buffers are `memref`s the launch captures. Native and WebGPU kernels 
 
 * a captured buffer is copied to the device before the launch and the ones the kernel writes are copied back
   after it (the launch is synchronous: the call returns when the kernel has finished);
-* which are written is found from the body (`memref.store`, `ptr.store`, `memref.copy` into them); a buffer
+* which are written is found from the body (`memref.store`, `llvm.store`, `memref.copy` into them); a buffer
   with the `{mut}` or `{out}` ownership mode says so itself;
 * zero-copy and asynchronous launches (`gpu.wait`, streams) come later, with `gpu.alloc`.
 
@@ -208,12 +208,12 @@ real run there.
 **Not done, and why**
 
 * **Real asynchrony.** A launch finishes before it returns; tokens (`-> i64`) and streams (`gpu.create_stream`, `stream(%s)`) name an order that is already
-  kept. Running a kernel after the caller has gone on would let it outlive the caller's stack memory (`ptr.alloca` buffers), and the GPU devices copy buffers
+  kept. Running a kernel after the caller has gone on would let it outlive the caller's stack memory (`llvm.alloca` buffers), and the GPU devices copy buffers
   on every launch, so there is nothing to overlap.
 * **`f64`.** Metal and WGSL have no double; native kernels have it.
 * **Inline assembly on Metal and WebGPU.** Neither has any (AIR is undocumented; WGSL has none). Device assembly is `asm.block ptx` and `asm.block amdgcn`.
 * **Apple's matrix units beyond `simdgroup_float8x8`** and NVIDIA's/AMD's in other shapes or types than the ones above (`gpu.mma` is loops everywhere else).
-* **`memref` in kernels.** A kernel reads and writes `ptr`s the launch lists in `buffers(…)`; a front end that has a `memref` gets its `ptr` with `ptr.from_memref`.
+* **`memref` in kernels.** A kernel reads and writes `ptr`s the launch lists in `buffers(…)`; a front end that has a `memref` gets its `ptr` with `memref.extract_aligned_pointer_as_index`.
 * **Vectors of more than one dimension**, and the ops that need them (`vector.transpose`, `outerproduct`, `contract`); scalable vectors; `vector.transfer_*`.
 * **DX12** has no triple of its own in the `features` crate: its adapters report the Vulkan one.
 * **`gpu.shuffle` over a group wider than 32 lanes** on NVIDIA/AMD, and `gpu.all_reduce` over more than 64 threads on NVIDIA/AMD/WebGPU (it is unrolled; Metal's is a loop).

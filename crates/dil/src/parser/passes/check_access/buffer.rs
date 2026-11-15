@@ -120,11 +120,7 @@ pub(super) fn check_buffer(
                     }
                 });
             }
-            let base = rw.create_before(
-                op,
-                OpSpec::new("ptr.from_memref").operand(buffer).result(ptr),
-            );
-            let base = rw.results(base)[0];
+            let base = crate::parser::dialects::memref::address_of(rw, op, buffer, ptr)?;
             let address = match linear {
                 Some(n) => {
                     let elem_attr = rw
@@ -132,10 +128,11 @@ pub(super) fn check_buffer(
                         .intern_attr(AttrValue::Type(elem, TokenSpanIndex::INVALID));
                     let made = rw.create_before(
                         op,
-                        OpSpec::new("ptr.offset")
+                        OpSpec::new("llvm.getelementptr")
                             .operands(&[base, n])
                             .result(ptr)
-                            .attr("elem", elem_attr),
+                            .attr("elem_type", elem_attr)
+                            .attr("rawConstantIndices", crate::parser::dialects::llvm::build::dynamic_index(rw.ctx(), rw.module())),
                     );
                     rw.results(made)[0]
                 }

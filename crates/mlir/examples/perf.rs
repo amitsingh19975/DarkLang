@@ -44,18 +44,18 @@ fn call(b: &mut Builder, name: &str, args: &[Value], results: &[Ty]) -> Values {
     b.op("func.call").operands(args).results(results).attr("callee", Attr::sym(name)).build()
 }
 
-/// `ptr.offset %p, %at : elem`
+/// `llvm.getelementptr %p[%at] : (!llvm.ptr, index) -> !llvm.ptr, elem`
 fn offset(b: &mut Builder, p: Value, at: Value, elem: Ty) -> Value {
     let ptr = b.ptr();
-    b.op("ptr.offset").operands(&[p, at]).result(ptr).attr("elem", Attr::ty(elem)).build().one()
+    b.op("llvm.getelementptr").operands(&[p, at]).result(ptr).attr("elem_type", Attr::ty(elem)).attr("rawConstantIndices", Attr::list([Attr::int(i32::MIN)])).build().one()
 }
 
 fn load(b: &mut Builder, p: Value, ty: Ty) -> Value {
-    b.op("ptr.load").operand(p).result(ty).build().one()
+    b.op("llvm.load").operand(p).result(ty).build().one()
 }
 
 fn store(b: &mut Builder, v: Value, p: Value) {
-    b.op("ptr.store").operands(&[v, p]).build();
+    b.op("llvm.store").operands(&[v, p]).build();
 }
 
 /// Recursion: calls and returns, compares, adds.

@@ -111,10 +111,10 @@ func.func @tiles(%a: memref<64xf32>, %n: index) {
 // MARK: ownership
 
 // `--lower` turns memref.alloc / dealloc / copy into calls to these: the program says what allocates.
-func.func private @malloc(index) -> ptr
-func.func private @free(ptr)
-func.func private @memcpy(ptr, ptr, index)
-func.func private @realloc(ptr, index) -> ptr
+func.func private @malloc(index) -> !llvm.ptr
+func.func private @free(!llvm.ptr)
+func.func private @memcpy(!llvm.ptr, !llvm.ptr, index)
+func.func private @realloc(!llvm.ptr, index) -> !llvm.ptr
 
 // {own}: the callee takes the value and frees it. A destructor is only a function like this one.
 func.func @own_drop(%b: memref<?xi32> {own}) attributes {inline} {
@@ -379,9 +379,9 @@ func.func @layout_of_pair() -> index {
 }
 
 // the address of a field of what a raw pointer points at (lowers to the pointer plus 4 bytes)
-func.func @field_address(%p: ptr) -> ptr {
-    %q = ptr.field %p, b : struct<a: i8, b: i32>
-    func.return %q : ptr
+func.func @field_address(%p: !llvm.ptr) -> !llvm.ptr {
+    %q = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<a: i8, b: i32>
+    func.return %q : !llvm.ptr
 }
 
 // MARK: leaking on purpose
@@ -719,8 +719,8 @@ func.func @wide(%a: i32, %b: i32) -> i32 {
 // `rank`, `realloc`, `collapse_shape`, `expand_shape`, `transpose`, `reshape`, `reinterpret_cast`, `view`,
 // `assume_alignment` and `prefetch` check, print, take part in the ownership check (a reshaped view borrows its
 // buffer like a window; `realloc` consumes the old buffer) and lower: a view is a descriptor of its own over the
-// same buffer, a `realloc` calls `@realloc`. `global` and `get_global` become `ptr.global` and a descriptor over its address, and `atomic_rmw` a
-// `ptr.atomic_rmw`.
+// same buffer, a `realloc` calls `@realloc`. `global` and `get_global` become `llvm.mlir.global` and a descriptor over its address, and `atomic_rmw` a
+// `llvm.atomicrmw`.
 func.func @grow(%b: memref<?xf32> {own}, %n: index) -> memref<?xf32> attributes {res_attrs = [{own}]} {
     %big = memref.realloc %b(%n) : memref<?xf32> to memref<?xf32>
     func.return %big : memref<?xf32>

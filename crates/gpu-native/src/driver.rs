@@ -448,20 +448,20 @@ mod tests {
         let source = "
 func.func @run() -> i32 {
   %bytes = arith.constant 64 : index
-  %x = ptr.alloca %bytes
-  %y = ptr.alloca %bytes
+  %x = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
+  %y = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr
   %one = arith.constant 1 : index
   %four = arith.constant 4 : index
   %a = arith.constant 2.5 : f32
   %f1 = arith.constant 1.0 : f32
-  ptr.store %f1, %x : f32
+  llvm.store %f1, %x : f32, !llvm.ptr
   gpu.launch blocks(%one, %one, %one) threads(%four, %one, %one) buffers(%x[%bytes], %y[%bytes]) {
-    %v = ptr.load %x : f32
+    %v = llvm.load %x : !llvm.ptr -> f32
     %scaled = arith.mulf %a, %v : f32
-    ptr.store %scaled, %y : f32
+    llvm.store %scaled, %y : f32, !llvm.ptr
   }
-  %px = ptr.load %x : i32
-  %py = ptr.load %y : i32
+  %px = llvm.load %x : !llvm.ptr -> i32
+  %py = llvm.load %y : !llvm.ptr -> i32
   %r = arith.xori %px, %py : i32
   func.return %r : i32
 }";

@@ -7,7 +7,7 @@
 //! ```
 //!
 //! A struct of the `reorder` repr lists its fields in the order the layout puts them (`ir::layout`), so the layout LLVM
-//! computes for the struct is the one `ptr.field` uses. A packed struct is an integer by now (`lower-packed`), and a `union`
+//! computes for the struct is the one `llvm.getelementptr` uses. A packed struct is an integer by now (`lower-packed`), and a `union`
 //! has no form here: it is an integer (`lower-unions`) or it is reported.
 
 use crate::parser::{

@@ -250,9 +250,9 @@ mod tests {
             .join("\n")
     }
 
-    const HEAP_PROGRAM: &str = "func.func private @malloc(index) -> ptr\nfunc.func private @free(ptr)\n\
+    const HEAP_PROGRAM: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\n\
         func.func @main(%n: index) -> i64 {\n %a = func.call @malloc(%n) : (index) -> ptr\n %b = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%a) : (ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}\n\
-        func.func @bad(%n: index) -> i64 {\n %a = func.call @malloc(%n) : (index) -> ptr\n %two = arith.constant 2 : index\n %q = ptr.offset %a, %two : i64\n %v = arith.constant 1 : i64\n ptr.store %v, %q : i64\n func.call @free(%a) : (ptr) -> ()\n func.return %v : i64\n}";
+        func.func @bad(%n: index) -> i64 {\n %a = func.call @malloc(%n) : (index) -> !llvm.ptr\n %two = arith.constant 2 : index\n %q = llvm.getelementptr %a[%two] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = arith.constant 1 : i64\n llvm.store %v, %q : i64, !llvm.ptr\n func.call @free(%a) : (!llvm.ptr) -> ()\n func.return %v : i64\n}";
 
     fn tracked(vm: &Vm) {
         vm.set_leak_report(false);
@@ -721,8 +721,8 @@ mod tests {
     fn the_iterations_of_a_parallel_loop_are_threads_of_the_debugger() {
         let vm = Vm::new();
         vm.add_source(
-            "func.func @fill(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %out = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n \
-             scf.forall (%i) = (%zero) to (%n) step (%one) {\n %at = ptr.offset %out, %i : i64\n %v = arith.index_cast %i : index to i64\n ptr.store %v, %at : i64\n }\n %last = arith.subi %n, %one : index\n %q = ptr.offset %out, %last : i64\n %r = ptr.load %q : i64\n func.return %r : i64\n}",
+            "func.func @fill(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n \
+             scf.forall (%i) = (%zero) to (%n) step (%one) {\n %at = llvm.getelementptr %out[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = arith.index_cast %i : index to i64\n llvm.store %v, %at : i64, !llvm.ptr\n }\n %last = arith.subi %n, %one : index\n %q = llvm.getelementptr %out[%last] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %r = llvm.load %q : !llvm.ptr -> i64\n func.return %r : i64\n}",
         )
         .unwrap();
         let engine = Arc::new(Engine::new());
@@ -763,8 +763,8 @@ mod tests {
     fn a_worker_of_a_loop_stepped_over_is_stopped_and_can_be_stepped() {
         let vm = Vm::new();
         vm.add_source(
-            "func.func @fill(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %out = ptr.alloca %bytes\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n \
-             scf.forall (%i) = (%zero) to (%n) step (%one) {\n %at = ptr.offset %out, %i : i64\n %v = arith.index_cast %i : index to i64\n ptr.store %v, %at : i64\n }\n %last = arith.subi %n, %one : index\n %q = ptr.offset %out, %last : i64\n %r = ptr.load %q : i64\n func.return %r : i64\n}",
+            "func.func @fill(%n: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %n, %eight : index\n %out = llvm.alloca %bytes x i8 : (index) -> !llvm.ptr\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n \
+             scf.forall (%i) = (%zero) to (%n) step (%one) {\n %at = llvm.getelementptr %out[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = arith.index_cast %i : index to i64\n llvm.store %v, %at : i64, !llvm.ptr\n }\n %last = arith.subi %n, %one : index\n %q = llvm.getelementptr %out[%last] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %r = llvm.load %q : !llvm.ptr -> i64\n func.return %r : i64\n}",
         )
         .unwrap();
         let engine = Arc::new(Engine::new());
@@ -1097,7 +1097,7 @@ mod tests {
         let mut cell = [0u8; 16];
         let at = cell.as_mut_ptr() as usize;
         session_of(
-            "func.func @poke(%p: ptr) -> i64 {\n %v = arith.constant 7 : i64\n ptr.store %v, %p : i64\n func.return %v : i64\n}",
+            "func.func @poke(%p: !llvm.ptr) -> i64 {\n %v = arith.constant 7 : i64\n llvm.store %v, %p : i64, !llvm.ptr\n func.return %v : i64\n}",
             "poke",
             &[Value::Int(at as i64)],
             |e| {

@@ -18,10 +18,18 @@ fn slow_op(
         || instr.dialect.is_none()
         || !(name.starts_with("arith.")
             || name.starts_with("math.")
-            || name.starts_with("ptr.")
+            || matches!(
+                name,
+                "llvm.load"
+                    | "llvm.store"
+                    | "llvm.getelementptr"
+                    | "llvm.ptrtoint"
+                    | "llvm.inttoptr"
+                    | "llvm.atomicrmw"
+                    | "llvm.mlir.addressof"
+            )
             || name.starts_with("vector.")
             || name.starts_with("union."))
-        || name == "ptr.alloca"
     {
         return None;
     }

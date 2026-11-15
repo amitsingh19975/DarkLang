@@ -137,4 +137,4 @@ test dialect (`testing/dialect.rs`) converts a dozen ops as worked examples (bin
 branches, a loop with an induction variable, a region).
 
 
-`ptr.load`, `ptr.store` and the atomics take `{align = N}`: the address is a multiple of N bytes (a power of two, 1 for any address). Without it the address is aligned as its type is; an atomic access cannot be less aligned (`E186`). `memref.load` and `memref.store` pass it on when they lower.
+`llvm.load`, `llvm.store` and the atomics take `{align = N}`: the address is a multiple of N bytes (a power of two, 1 for any address). Without it the address is aligned as its type is; an atomic access cannot be less aligned (`E186`). `memref.load` and `memref.store` pass it on when they lower.

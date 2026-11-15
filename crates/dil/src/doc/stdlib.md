@@ -64,19 +64,20 @@ func.func @fill<T: type, N: index>(%a: tensor<NxT>) -> tensor<NxT> { … }
 ## `ptr`
 
 ```text
-%p = ptr.null                       %i = ptr.to_int %p : ptr to i64      %p = ptr.from_int %i : i64 to ptr
-%v = ptr.load %p : i32              %p = ptr.from_memref %m : memref<4xi32> to ptr    a buffer's first address
-ptr.store %v, %p : i32
-%q = ptr.offset %p, %n : i32
+%p = llvm.mlir.zero : !llvm.ptr                       %i = llvm.ptrtoint %p : !llvm.ptr to i64      %p = llvm.inttoptr %i : i64 to !llvm.ptr
+%v = llvm.load %p : !llvm.ptr -> i32              %p_aligned = memref.extract_aligned_pointer_as_index %m : memref<4xi32>
+%p = llvm.inttoptr %p_aligned : index to !llvm.ptr    a buffer's first address
+llvm.store %v, %p : i32, !llvm.ptr
+%q = llvm.getelementptr %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, i32
 ```
 
 `ptr` is one type: an address says where, not what, so the type an op reads, writes or steps over is
-written on the op. `ptr.offset` moves by `%n` values of that type (`%n` is an `index`). Arithmetic and
-comparisons on an address go through `ptr.to_int`, and `ptr` has the trait `type` only. `E162` is a
+written on the op. `llvm.getelementptr` moves by `%n` values of that type (`%n` is an `index`). Arithmetic and
+comparisons on an address go through `llvm.ptrtoint`, and `ptr` has the trait `type` only. `E162` is a
 type an address cannot lead to (a function type).
 
-`ptr` does not allocate (`ptr.alloca` is only what `memref.alloca` lowers to). Memory is made and freed by `memref` (`alloca`, `alloc`, `dealloc`), and an
-address of it comes from `ptr.from_memref`; a byte count is a `memref<?xi8>`. There is no way back from an address to a `memref` (MLIR has none either). The `lower` pass does the
+`ptr` does not allocate (`llvm.alloca` is only what `memref.alloca` lowers to). Memory is made and freed by `memref` (`alloca`, `alloc`, `dealloc`), and an
+address of it comes from `memref.extract_aligned_pointer_as_index`; a byte count is a `memref<?xi8>`. There is no way back from an address to a `memref` (MLIR has none either). The `lower` pass does the
 lowering of a `memref` to `ptr` plus index arithmetic (see `verify.md`; `alloc`, `dealloc` and `copy` call
 the program's `@malloc`, `@free` and `@memcpy`).
 
