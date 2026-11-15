@@ -77,6 +77,10 @@ impl IrDialect for ScfDialect {
         mlir::attrs(ctx, module, op, attrs)
     }
 
+    fn mlir_last_region_first(&self, module: &crate::parser::ir::module::Module, op: crate::parser::ir::ids::OpId) -> bool {
+        module.get_string(module.op(op).name) == "scf.index_switch"
+    }
+
     fn name(&self) -> &'static str {
         "scf"
     }

@@ -230,6 +230,11 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         Ok(())
     }
 
+    /// Whether MLIR's version of `op` has the last region of the IR's first (`scf.index_switch` has its default region first; ours is written last).
+    fn mlir_last_region_first(&self, _module: &crate::parser::ir::module::Module, _op: crate::parser::ir::ids::OpId) -> bool {
+        false
+    }
+
     /// How many regions MLIR's version of `op` (an op of this dialect) has: the IR's own, unless MLIR wants more (a function without a body
     /// still has an empty one).
     fn mlir_region_count(

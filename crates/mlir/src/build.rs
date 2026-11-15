@@ -1682,8 +1682,8 @@ impl<'c, 'm> Builder<'c, 'm> {
                 regions.push(self.region(r)?);
             }
         }
-        // MLIR's `scf.index_switch` has its default region first, then one per case
-        if name == "scf.index_switch" && regions.len() > 1 {
+        // (an op may want its last region first)
+        if regions.len() > 1 && self.dialect(op.dialect).is_some_and(|d| d.mlir_last_region_first(self.ours, id)) {
             let default = regions.pop();
             regions.splice(0..0, default);
         }
