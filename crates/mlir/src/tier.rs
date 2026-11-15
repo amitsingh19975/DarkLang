@@ -1025,7 +1025,8 @@ impl Tiering {
         let mut forced = Vec::new();
         for op in probe.module.block_ops(probe.module.module_block()) {
             let data = probe.module.op(op);
-            let defined = probe.module.get_string(data.name) == "func.func"
+            // a function of any dialect that has a type of one (`func.func`, and `wasmssa.func` or `spirv.func`, which are lowered to it)
+            let defined = ir_attr(&probe.ctx, &probe.module, op, "function_type").is_some()
                 && data
                     .regions
                     .iter()

@@ -33,8 +33,12 @@ pub static LLVM_TABLE: TableDialect = TableDialect::new("llvm", data::LLVM);
 mod async_dialect;
 pub mod shard;
 mod wasm;
+mod wasm_flow;
+mod wasm_syntax;
 mod spirv;
 pub mod quant;
+mod spirv_composite;
+mod spirv_flow;
 mod emitc;
 mod sequential;
 mod mpi;
@@ -159,7 +163,9 @@ impl IrDialect for TableDialect {
     fn match_rules(&self) -> &'static [MatchRule] {
         self.rules.get_or_init(|| {
             let prefix: &'static str = Box::leak(format!("{}.", self.name).into_boxed_str());
-            Box::leak(vec![MatchRule::Prefix(prefix)].into_boxed_slice())
+            // the type of a local is written `!wasmssa<local ref to i32>`: the name is the dialect's alone
+            let rules = if self.name == "wasmssa" { vec![MatchRule::Prefix(prefix), MatchRule::Exact("wasmssa")] } else { vec![MatchRule::Prefix(prefix)] };
+            Box::leak(rules.into_boxed_slice())
         })
     }
 
@@ -221,14 +227,17 @@ impl IrDialect for TableDialect {
 }
 
 impl IrCstParser for TableDialect {
-    /// The bodies of the dialect types that are not a plain `<…>` list (`!smt.array<[K -> V]>`, quant types).
+    /// The dialects that have types written in their own way (`!spirv.array<4 x i32>`, `!smt.array<[K -> V]>`, quant types).
     fn parse(&self, p: &mut Parser, name: &str, ctx: crate::parser::ir::dialect::dialect::ParseContext) -> CstParserResult {
         use crate::parser::ir::dialect::dialect::ParseContext;
-        match ctx {
-            ParseContext::TypeInner if self.name == "smt" => smt::parse_type(p, name),
+        match self.name {
+            "spirv" => spirv::parse_type(p, name, ctx),
+            "wasmssa" => wasm_syntax::parse_type(p, name, ctx),
+            "smt" if ctx == ParseContext::TypeInner => smt::parse_type(p, name),
             // the types of `quant` have bodies of their own (`{0.5:10, 0.25:5}`, `i8<-8:7>`): taken as they are written
-            ParseContext::TypeInner if self.name == "quant" || (self.name == "emitc" && name == "emitc.array") => quant::parse_type(p, name),
-            _ if self.name == "sparse_tensor" => sparse::parse_attr(p, name),
+            "quant" if ctx == ParseContext::TypeInner => quant::parse_type(p, name),
+            "emitc" if ctx == ParseContext::TypeInner && name == "emitc.array" => quant::parse_type(p, name),
+            "sparse_tensor" => sparse::parse_attr(p, name),
             _ => CstParserResult::Skip,
         }
     }
@@ -346,6 +355,9 @@ mod quant_tests;
 
 #[cfg(test)]
 mod spirv_tests;
+
+#[cfg(test)]
+mod spirv_flow_tests;
 
 #[cfg(test)]
 mod wasm_tests;

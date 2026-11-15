@@ -48,6 +48,23 @@ enum How {
     Constant,
     /// `min(max(x, lo), hi)`
     Clamp(&'static str, &'static str),
+    /// `SMod` (the result takes the sign of the divisor) and `FMod`.
+    SMod,
+    FMod,
+    /// A test of a float: `IsNan`, `IsInf`, `IsFinite`, `IsNormal`.
+    FloatTest(&'static str),
+    BitReverse,
+    /// `BitFieldInsert`, and the two extracts (`true` for the signed one).
+    FieldInsert,
+    FieldExtract(bool),
+    /// The two results of an add with carry or a subtract with borrow, as a struct `(low, high)`.
+    CarryBorrow(bool),
+    /// `SMulExtended` (`true`) and `UMulExtended`: the low and high halves of the product.
+    MulExtended(bool),
+    Undef,
+    /// A shift: the specification leaves a shift by the width or more undefined, and the VM stops on it, so here it is the result the shift has in the limit (zero, or
+    /// the sign for a right shift of the arithmetic kind). `true` for that kind.
+    Shift(&'static str, bool),
 }
 
 const OPS: &[(&str, How)] = &[
@@ -66,9 +83,9 @@ const OPS: &[(&str, How)] = &[
     ("spirv.BitwiseAnd", How::Same("arith.andi")),
     ("spirv.BitwiseOr", How::Same("arith.ori")),
     ("spirv.BitwiseXor", How::Same("arith.xori")),
-    ("spirv.ShiftLeftLogical", How::Same("arith.shli")),
-    ("spirv.ShiftRightLogical", How::Same("arith.shrui")),
-    ("spirv.ShiftRightArithmetic", How::Same("arith.shrsi")),
+    ("spirv.ShiftLeftLogical", How::Shift("arith.shli", false)),
+    ("spirv.ShiftRightLogical", How::Shift("arith.shrui", false)),
+    ("spirv.ShiftRightArithmetic", How::Shift("arith.shrsi", true)),
     ("spirv.LogicalAnd", How::Same("arith.andi")),
     ("spirv.LogicalOr", How::Same("arith.ori")),
     ("spirv.LogicalEqual", How::IntCompare("eq")),
@@ -107,6 +124,24 @@ const OPS: &[(&str, How)] = &[
     ("spirv.ConvertFToS", How::Cast("arith.fptosi")),
     ("spirv.ConvertFToU", How::Cast("arith.fptoui")),
     ("spirv.Bitcast", How::Cast("arith.bitcast")),
+    ("spirv.SMod", How::SMod),
+    ("spirv.FMod", How::FMod),
+    ("spirv.IsNan", How::FloatTest("nan")),
+    ("spirv.IsInf", How::FloatTest("inf")),
+    ("spirv.IsFinite", How::FloatTest("finite")),
+    ("spirv.IsNormal", How::FloatTest("normal")),
+    ("spirv.Ordered", How::FloatCompare("ord")),
+    ("spirv.Unordered", How::FloatCompare("uno")),
+    ("spirv.BitCount", How::Same("math.ctpop")),
+    ("spirv.BitReverse", How::BitReverse),
+    ("spirv.BitFieldInsert", How::FieldInsert),
+    ("spirv.BitFieldSExtract", How::FieldExtract(true)),
+    ("spirv.BitFieldUExtract", How::FieldExtract(false)),
+    ("spirv.IAddCarry", How::CarryBorrow(true)),
+    ("spirv.ISubBorrow", How::CarryBorrow(false)),
+    ("spirv.SMulExtended", How::MulExtended(true)),
+    ("spirv.UMulExtended", How::MulExtended(false)),
+    ("spirv.Undef", How::Undef),
     ("spirv.Select", How::Select),
     ("spirv.Constant", How::Constant),
     ("spirv.GL.Sqrt", How::Same("math.sqrt")),
@@ -202,14 +237,108 @@ fn table() -> &'static HashMap<&'static str, How> {
 
 pub(super) fn lowered() -> &'static [&'static str] {
     static L: OnceLock<&'static [&'static str]> = OnceLock::new();
-    L.get_or_init(|| Box::leak(OPS.iter().map(|(n, _)| *n).collect::<Vec<_>>().into_boxed_slice()))
+    L.get_or_init(|| {
+        let names: Vec<&'static str> = OPS.iter().map(|(n, _)| *n).chain(super::spirv_composite::names()).chain(super::spirv_flow::NAMES.iter().copied()).collect();
+        Box::leak(names.into_boxed_slice())
+    })
 }
 
 pub(super) fn hooks() -> Hooks {
-    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("arith", patterns)), exec: None, lowered: &[], types: None }
+    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("arith", all_patterns)), exec: None, lowered: &[], types: Some((&["spirv.ptr", "spirv.array", "spirv.struct", "spirv.matrix"], builtin)) }
+}
+
+/// What the types are here: a pointer is an address (the type it leads to is written on the ops that use it), a struct is its fields in order, an array is its elements, and
+/// a matrix is the array of its columns.
+fn builtin(name: &str, params: &[TypeId], text: &str) -> Option<crate::parser::ir::dialect::dialect::Builtin> {
+    use crate::parser::ir::dialect::dialect::Builtin;
+    match name {
+        "spirv.ptr" => Some(Builtin::New(Type::Ptr)),
+        "spirv.struct" => Some(Builtin::Tuple(params.to_vec())),
+        // `<4 x i32, stride = 4>`
+        "spirv.array" | "spirv.matrix" => {
+            let len = text.strip_prefix('<')?.split('x').next()?.trim().parse::<u64>().ok()?;
+            Some(Builtin::Array(*params.first()?, len))
+        }
+        _ => None,
+    }
+}
+
+/// `!spirv.array<4 x i32, stride = 4>`, `!spirv.matrix<3 x vector<2xf32>>`, `!spirv.struct<(f32, i32)>` (or `<f32, i32>`, with `[offset]` decorations that are not kept) and
+/// `!spirv.ptr<i32, Function>`: the types inside are the body of the type.
+pub(super) fn parse_type(p: &mut Parser, name: &str, ctx: crate::parser::ir::dialect::dialect::ParseContext) -> CstParserResult {
+    use crate::lexer::tokens::IrTokenKind::*;
+    if ctx != crate::parser::ir::dialect::dialect::ParseContext::TypeInner || !p.at(LAngle) {
+        return CstParserResult::Skip;
+    }
+    // what is left of the body after the types: `, stride = 4`, a storage class
+    let skip_to_end = |p: &mut Parser| {
+        while !p.at(RAngle) && !p.at_eof() {
+            p.bump_any();
+        }
+    };
+    match name {
+        "spirv.array" | "spirv.matrix" => {
+            let m = p.start();
+            p.bump_any();
+            if p.at(IntLiteral) {
+                p.bump_any();
+            }
+            p.expect_kw("x");
+            p.ty();
+            skip_to_end(p);
+            p.expect(RAngle);
+            m.complete(p, NodeKind::AttrDialect);
+        }
+        "spirv.struct" => {
+            let m = p.start();
+            p.bump_any();
+            let parenthesized = p.eat(LParen);
+            let end = if parenthesized { RParen } else { RAngle };
+            while !p.at(end) && !p.at_eof() {
+                p.ty();
+                // `[0]`, `[0 NonWritable]`: where the member is, not what it is
+                if p.eat(LBracket) {
+                    while !p.at(RBracket) && !p.at_eof() {
+                        p.bump_any();
+                    }
+                    p.expect(RBracket);
+                }
+                if !p.eat(Comma) {
+                    break;
+                }
+            }
+            if parenthesized {
+                p.expect(RParen);
+            }
+            p.expect(RAngle);
+            m.complete(p, NodeKind::AttrDialect);
+        }
+        "spirv.ptr" => {
+            let m = p.start();
+            p.bump_any();
+            p.ty();
+            skip_to_end(p);
+            p.expect(RAngle);
+            m.complete(p, NodeKind::AttrDialect);
+        }
+        _ => return CstParserResult::Skip,
+    }
+    CstParserResult::Success
+}
+
+fn all_patterns(set: &mut PatternSet) {
+    patterns(set);
+    super::spirv_composite::patterns(set);
+    super::spirv_flow::patterns(set);
 }
 
 fn parse(p: &mut Parser, name: &str) -> CstParserResult {
+    if let CstParserResult::Success = super::spirv_composite::parse(p, name) {
+        return CstParserResult::Success;
+    }
+    if let CstParserResult::Success = super::spirv_flow::parse(p, name) {
+        return CstParserResult::Success;
+    }
     let Some(how) = table().get(name) else { return CstParserResult::Skip };
     if matches!(how, How::Constant) {
         p.opt_attr_dict();
@@ -235,6 +364,12 @@ fn is_type_node(kind: NodeKind) -> bool {
 }
 
 fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+    if let ConvertResult::Success = super::spirv_composite::convert(cx, name) {
+        return ConvertResult::Success;
+    }
+    if let ConvertResult::Success = super::spirv_flow::convert(cx, name) {
+        return ConvertResult::Success;
+    }
     let Some(&how) = table().get(name) else { return ConvertResult::Skip };
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);
@@ -284,19 +419,35 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             let want = match how {
                 // `spirv.Select %c, %a, %b : i1, f32`: the condition then the values
                 How::Select => Some(if i == 0 { first } else { inputs.get(1).copied().unwrap_or(first) }),
+                // `: vector<3xi32>, i8, i8`: the base (and the inserted bits), then the offset and the count
+                How::FieldInsert => Some(match i {
+                    0 | 1 => first,
+                    n => inputs.get(n - 1).copied().unwrap_or(first),
+                }),
+                How::FieldExtract(_) => Some(inputs.get(i).copied().unwrap_or(first)),
+                // `: !spirv.struct<(i32, i32)>`: the operands are the first field
+                How::CarryBorrow(_) | How::MulExtended(_) => Some(pair_part(cx, first)),
                 _ => Some(first),
             };
             cx.operand(u, want);
         }
     }
     let result = match how {
-        How::IntCompare(_) | How::FloatCompare(_) => shaped_bool(cx, first, i1),
+        How::IntCompare(_) | How::FloatCompare(_) | How::FloatTest(_) => shaped_bool(cx, first, i1),
         How::Cast(_) | How::IntConvert(_) | How::FloatConvert => to.unwrap_or(first),
         How::Select => inputs.get(1).copied().unwrap_or(first),
         _ => first,
     };
     cx.results(&[result]);
     ConvertResult::Success
+}
+
+/// The type of the parts of the pair `(T, T)` that `IAddCarry` and the like give.
+fn pair_part(cx: &mut OpConv, pair: TypeId) -> TypeId {
+    match cx.type_of(pair) {
+        Some(Type::Aggregate { fields, .. }) if !fields.is_empty() => fields[0].ty,
+        _ => pair,
+    }
 }
 
 /// `i1`, or the vector of `i1` that a comparison of vectors gives.
@@ -396,6 +547,151 @@ fn lower(rw: &mut Rw, op: crate::parser::ir::ids::OpId, how: How) -> Option<()> 
             let attr = rw.ctx().intern_attr(value);
             rw.replace_with(op, OpSpec::new("arith.constant").result(ty).attr("value", attr))
         }
+        How::SMod | How::FMod => {
+            let [a, b] = <[ValueId; 2]>::try_from(operands).ok()?;
+            let float = matches!(how, How::FMod);
+            let rem = made(rw, op, OpSpec::new(if float { "arith.remf" } else { "arith.remsi" }).operands(&[a, b]).result(ty));
+            let zero = if float { float_k(rw, op, 0, 0, ty)? } else { int_k(rw, op, 0, ty)? };
+            let bool_ty = bool_of(rw, ty)?;
+            let (ne, lt) = if float { (("arith.cmpf", "une"), ("arith.cmpf", "olt")) } else { (("arith.cmpi", "ne"), ("arith.cmpi", "slt")) };
+            let nonzero = compare(rw, op, ne, rem, zero, bool_ty);
+            let rem_neg = compare(rw, op, lt, rem, zero, bool_ty);
+            let div_neg = compare(rw, op, lt, b, zero, bool_ty);
+            let signs = compare(rw, op, ("arith.cmpi", "ne"), rem_neg, div_neg, bool_ty);
+            let fix = made(rw, op, OpSpec::new("arith.andi").operands(&[nonzero, signs]).result(bool_ty));
+            let shifted = made(rw, op, OpSpec::new(if float { "arith.addf" } else { "arith.addi" }).operands(&[rem, b]).result(ty));
+            rw.replace_with(op, OpSpec::new("arith.select").operands(&[fix, shifted, rem]).result(ty))
+        }
+        How::FloatTest(kind) => {
+            let [x] = <[ValueId; 1]>::try_from(operands).ok()?;
+            let xty = rw.module().value(x).ty;
+            let zero = float_k(rw, op, 0, 0, xty)?;
+            let diff = made(rw, op, OpSpec::new("arith.subf").operands(&[x, x]).result(xty));
+            let finite = compare(rw, op, ("arith.cmpf", "oeq"), diff, zero, ty);
+            match kind {
+                "nan" => {
+                    let p = predicate(rw, "uno");
+                    rw.replace_with(op, OpSpec::new("arith.cmpf").operands(&[x, x]).result(ty).attr("predicate", p))
+                }
+                "finite" => rw.replace(op, &[finite]),
+                "inf" => {
+                    let ordered = compare(rw, op, ("arith.cmpf", "ord"), x, x, ty);
+                    let unequal = compare(rw, op, ("arith.cmpf", "une"), diff, zero, ty);
+                    rw.replace_with(op, OpSpec::new("arith.andi").operands(&[ordered, unequal]).result(ty))
+                }
+                _ => {
+                    // finite, and not smaller than the smallest normal number
+                    let (mantissa, exponent) = match width(rw, xty)? {
+                        16 => (6_103_515_625, -14),
+                        32 => (117_549_435, -46),
+                        64 => (22_250_738_585_072_014, -324),
+                        _ => return None,
+                    };
+                    let least = float_k(rw, op, mantissa, exponent, xty)?;
+                    let abs = made(rw, op, OpSpec::new("math.absf").operand(x).result(xty));
+                    let big = compare(rw, op, ("arith.cmpf", "oge"), abs, least, ty);
+                    rw.replace_with(op, OpSpec::new("arith.andi").operands(&[finite, big]).result(ty))
+                }
+            }
+        }
+        How::BitReverse => {
+            let [x] = <[ValueId; 1]>::try_from(operands).ok()?;
+            let w = width(rw, ty)?;
+            if !w.is_power_of_two() || w < 2 {
+                return None;
+            }
+            let mut x = x;
+            let mut k = 1u32;
+            while k < w {
+                // swap the groups of `k` bits that are next to each other
+                let mut mask: i128 = 0;
+                for i in 0..w {
+                    if (i / k) % 2 == 0 {
+                        mask |= 1 << i;
+                    }
+                }
+                if mask >= 1 << (w - 1) {
+                    mask -= 1 << w;
+                }
+                let (m, by) = (int_k(rw, op, mask, ty)?, int_k(rw, op, i128::from(k), ty)?);
+                let low = made(rw, op, OpSpec::new("arith.andi").operands(&[x, m]).result(ty));
+                let low = made(rw, op, OpSpec::new("arith.shli").operands(&[low, by]).result(ty));
+                let high = made(rw, op, OpSpec::new("arith.shrui").operands(&[x, by]).result(ty));
+                let high = made(rw, op, OpSpec::new("arith.andi").operands(&[high, m]).result(ty));
+                x = made(rw, op, OpSpec::new("arith.ori").operands(&[low, high]).result(ty));
+                k *= 2;
+            }
+            rw.replace(op, &[x])
+        }
+        How::FieldInsert => {
+            let [base, insert, offset, count] = <[ValueId; 4]>::try_from(operands).ok()?;
+            let w = width(rw, ty)?;
+            let (offset, count) = (as_type(rw, op, offset, ty)?, as_type(rw, op, count, ty)?);
+            let (zero, ones, wide) = (int_k(rw, op, 0, ty)?, int_k(rw, op, -1, ty)?, int_k(rw, op, i128::from(w), ty)?);
+            let bool_ty = bool_of(rw, ty)?;
+            let none = compare(rw, op, ("arith.cmpi", "eq"), count, zero, bool_ty);
+            let by = made(rw, op, OpSpec::new("arith.subi").operands(&[wide, count]).result(ty));
+            let by = made(rw, op, OpSpec::new("arith.select").operands(&[none, zero, by]).result(ty));
+            let run = made(rw, op, OpSpec::new("arith.shrui").operands(&[ones, by]).result(ty));
+            let run = made(rw, op, OpSpec::new("arith.select").operands(&[none, zero, run]).result(ty));
+            let mask = made(rw, op, OpSpec::new("arith.shli").operands(&[run, offset]).result(ty));
+            let keep = made(rw, op, OpSpec::new("arith.xori").operands(&[mask, ones]).result(ty));
+            let kept = made(rw, op, OpSpec::new("arith.andi").operands(&[base, keep]).result(ty));
+            let put = made(rw, op, OpSpec::new("arith.shli").operands(&[insert, offset]).result(ty));
+            let put = made(rw, op, OpSpec::new("arith.andi").operands(&[put, mask]).result(ty));
+            rw.replace_with(op, OpSpec::new("arith.ori").operands(&[kept, put]).result(ty))
+        }
+        How::FieldExtract(signed) => {
+            let [base, offset, count] = <[ValueId; 3]>::try_from(operands).ok()?;
+            let w = width(rw, ty)?;
+            let (offset, count) = (as_type(rw, op, offset, ty)?, as_type(rw, op, count, ty)?);
+            let (zero, wide) = (int_k(rw, op, 0, ty)?, int_k(rw, op, i128::from(w), ty)?);
+            let bool_ty = bool_of(rw, ty)?;
+            let none = compare(rw, op, ("arith.cmpi", "eq"), count, zero, bool_ty);
+            // the field is moved to the top of the word, then down again
+            let right = made(rw, op, OpSpec::new("arith.subi").operands(&[wide, count]).result(ty));
+            let left = made(rw, op, OpSpec::new("arith.subi").operands(&[right, offset]).result(ty));
+            let left = made(rw, op, OpSpec::new("arith.select").operands(&[none, zero, left]).result(ty));
+            let right = made(rw, op, OpSpec::new("arith.select").operands(&[none, zero, right]).result(ty));
+            let up = made(rw, op, OpSpec::new("arith.shli").operands(&[base, left]).result(ty));
+            let down = made(rw, op, OpSpec::new(if signed { "arith.shrsi" } else { "arith.shrui" }).operands(&[up, right]).result(ty));
+            rw.replace_with(op, OpSpec::new("arith.select").operands(&[none, zero, down]).result(ty))
+        }
+        How::CarryBorrow(add) => {
+            let [a, b] = <[ValueId; 2]>::try_from(operands).ok()?;
+            let part = rw.module().value(a).ty;
+            let low = made(rw, op, OpSpec::new(if add { "arith.addi" } else { "arith.subi" }).operands(&[a, b]).result(part));
+            let bool_ty = bool_of(rw, part)?;
+            let wrapped = if add { compare(rw, op, ("arith.cmpi", "ult"), low, a, bool_ty) } else { compare(rw, op, ("arith.cmpi", "ult"), a, b, bool_ty) };
+            let high = made(rw, op, OpSpec::new("arith.extui").operand(wrapped).result(part));
+            rw.replace_with(op, OpSpec::new("struct.make").operands(&[low, high]).result(ty))
+        }
+        How::MulExtended(signed) => {
+            let [a, b] = <[ValueId; 2]>::try_from(operands).ok()?;
+            let part = rw.module().value(a).ty;
+            let product = rw.create_before(op, OpSpec::new(if signed { "arith.mulsi_extended" } else { "arith.mului_extended" }).operands(&[a, b]).result(part).result(part));
+            let halves = rw.results(product);
+            rw.replace_with(op, OpSpec::new("struct.make").operands(&[halves[0], halves[1]]).result(ty))
+        }
+        How::Shift(name, arithmetic) => {
+            let [x, by] = <[ValueId; 2]>::try_from(operands).ok()?;
+            let w = width(rw, ty)?;
+            // the amount has the type of the operand in the IR (SPIR-V lets it have another width)
+            let by = as_type(rw, op, by, ty)?;
+            let wide = int_k(rw, op, i128::from(w), ty)?;
+            let bool_ty = bool_of(rw, ty)?;
+            let over = compare(rw, op, ("arith.cmpi", "uge"), by, wide, bool_ty);
+            let limit = int_k(rw, op, if arithmetic { i128::from(w) - 1 } else { 0 }, ty)?;
+            let by = made(rw, op, OpSpec::new("arith.select").operands(&[over, limit, by]).result(ty));
+            let shifted = made(rw, op, OpSpec::new(name).operands(&[x, by]).result(ty));
+            if arithmetic {
+                rw.replace(op, &[shifted])
+            } else {
+                let zero = int_k(rw, op, 0, ty)?;
+                rw.replace_with(op, OpSpec::new("arith.select").operands(&[over, zero, shifted]).result(ty))
+            }
+        }
+        How::Undef => rw.replace_with(op, OpSpec::new("ub.poison").result(ty)),
         How::Clamp(min, max) => {
             let [x, lo, hi] = <[ValueId; 3]>::try_from(operands).ok()?;
             let upper = rw.create_before(op, OpSpec::new(min).operands(&[x, hi]).result(ty));
@@ -403,6 +699,68 @@ fn lower(rw: &mut Rw, op: crate::parser::ir::ids::OpId, how: How) -> Option<()> 
             rw.replace_with(op, OpSpec::new(max).operands(&[upper, lo]).result(ty))
         }
     }
+}
+
+fn made(rw: &mut Rw, op: crate::parser::ir::ids::OpId, spec: OpSpec) -> ValueId {
+    let o = rw.create_before(op, spec);
+    rw.results(o)[0]
+}
+
+fn predicate(rw: &Rw, word: &str) -> crate::parser::ir::ids::AttrId {
+    let text = rw.module().intern_string(word);
+    rw.ctx().intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID))
+}
+
+fn compare(rw: &mut Rw, op: crate::parser::ir::ids::OpId, (name, word): (&'static str, &str), a: ValueId, b: ValueId, ty: TypeId) -> ValueId {
+    let p = predicate(rw, word);
+    made(rw, op, OpSpec::new(name).operands(&[a, b]).result(ty).attr("predicate", p))
+}
+
+/// `i1`, or the vector of `i1`, in the shape of `ty`.
+fn bool_of(rw: &mut Rw, ty: TypeId) -> Option<TypeId> {
+    let i1 = rw.ctx().intern_type(Type::Integer(1));
+    Some(match rw.ctx().get_type(ty.base())?.clone() {
+        Type::Vector { dims, .. } => rw.ctx().intern_type(Type::Vector { elem: i1, dims }),
+        _ => i1,
+    })
+}
+
+/// The integer `n` of type `ty` (a scalar, or a vector of it).
+fn int_k(rw: &mut Rw, op: crate::parser::ir::ids::OpId, n: i128, ty: TypeId) -> Option<ValueId> {
+    let id = rw.module().intern_int(n);
+    let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+    splat_if_shaped(rw, op, typed, ty)
+}
+
+/// The decimal `mantissa * 10^exponent` of the float type `ty` (or a vector of it).
+fn float_k(rw: &mut Rw, op: crate::parser::ir::ids::OpId, mantissa: i128, exponent: i64, ty: TypeId) -> Option<ValueId> {
+    let real = dark_lang_common::value_store::Real::new(rug::Integer::from(mantissa), rug::Integer::from(exponent), true);
+    let id = rw.module().buf.value_store.intern_real(real);
+    let inner = rw.ctx().intern_attr(AttrValue::Real(id, TokenSpanIndex::INVALID));
+    let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+    splat_if_shaped(rw, op, typed, ty)
+}
+
+/// `v`, an integer of any width, as an integer of the type of `like` (a scalar, or the vector of it).
+fn as_type(rw: &mut Rw, op: crate::parser::ir::ids::OpId, v: ValueId, like: TypeId) -> Option<ValueId> {
+    let have = rw.module().value(v).ty;
+    if have == like {
+        return Some(v);
+    }
+    let scalar_like = match rw.ctx().get_type(like.base())?.clone() {
+        Type::Vector { elem, .. } => elem,
+        _ => like,
+    };
+    let (from, to) = (width(rw, have)?, width(rw, scalar_like)?);
+    let mut v = v;
+    if from != to {
+        v = made(rw, op, OpSpec::new(if to < from { "arith.trunci" } else { "arith.extui" }).operand(v).result(scalar_like));
+    }
+    if scalar_like != like {
+        v = made(rw, op, OpSpec::new("vector.splat").operand(v).result(like));
+    }
+    Some(v)
 }
 
 /// A constant of a scalar type as it is; of a vector type, the vector of it.
