@@ -102,6 +102,9 @@ impl Pass for BufferizePass {
         if shape_ops {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::shape::lowering())?;
         }
+        if cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name).starts_with("sparse_tensor.")) {
+            crate::parser::dialects::tables::sparse::run(cx, target)?;
+        }
         let (module, ctx) = (cx.module(), cx.ctx());
         // most programs have no tensor: one look at the values
         if !module.values.iter().any(|(_, v)| has_tensor(ctx, v.ty))

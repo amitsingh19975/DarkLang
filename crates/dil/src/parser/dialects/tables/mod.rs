@@ -42,6 +42,8 @@ pub mod shape;
 pub mod tosa;
 pub mod bufferization;
 mod smt;
+pub mod sparse;
+pub mod sparse_storage;
 mod smt_sat;
 pub mod smt_solver;
 
@@ -222,6 +224,7 @@ impl IrCstParser for TableDialect {
     fn parse(&self, p: &mut Parser, name: &str, ctx: crate::parser::ir::dialect::dialect::ParseContext) -> CstParserResult {
         match ctx {
             crate::parser::ir::dialect::dialect::ParseContext::TypeInner if self.name == "smt" => smt::parse_type(p, name),
+            _ if self.name == "sparse_tensor" => sparse::parse_attr(p, name),
             _ => CstParserResult::Skip,
         }
     }
@@ -299,7 +302,7 @@ pub fn all() -> Vec<TableDialect> {
         TableDialect::new("spirv", data::SPIRV).with(spirv_hooks()),
         TableDialect::new("shape", data::SHAPE).with(shape::hooks()),
         TableDialect::new("shard", data::SHARD).with(shard::hooks()),
-        TableDialect::new("sparse_tensor", data::SPARSE_TENSOR),
+        TableDialect::new("sparse_tensor", data::SPARSE_TENSOR).with(sparse::hooks()),
         TableDialect::new("tosa", data::TOSA).with(tosa_hooks()),
         TableDialect::new("transform", data::TRANSFORM),
         TableDialect::new("vcix", data::VCIX),
@@ -351,3 +354,6 @@ mod shard_tests;
 
 #[cfg(test)]
 mod smt_tests;
+
+#[cfg(test)]
+mod sparse_tests;
