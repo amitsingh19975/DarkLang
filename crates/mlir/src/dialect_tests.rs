@@ -64,6 +64,8 @@ fn programs() -> Vec<(&'static str, String)> {
 fn completed() -> Vec<(&'static str, String)> {
     vec![
         ("mpi.send/recv", f32_fn("t_mpi_msg", " %rank = arith.constant 0 : i32\n %tag = arith.constant 7 : i32\n %a = memref.alloca() : memref<2xf32>\n %b = memref.alloca() : memref<2xf32>\n memref.store %f3, %a[%c0] : memref<2xf32>\n %comm = mpi.comm_world : !mpi.comm\n %rc = mpi.send(%a, %tag, %rank, %comm) : memref<2xf32>, i32, i32 -> !mpi.retval\n memref.store %f1, %a[%c0] : memref<2xf32>\n %rc2 = mpi.recv(%b, %tag, %rank, %comm) : memref<2xf32>, i32, i32 -> !mpi.retval\n %ok = mpi.retval_check %rc2 = MPI_SUCCESS : i1\n %x = memref.load %b[%c0] : memref<2xf32>\n %y = arith.select %ok, %x, %f1 : f32\n func.return %y : f32")),
+        ("bufferization.dealloc", "func.func @t_dealloc() -> i32 {\n %t = arith.constant true\n %a = memref.alloc() : memref<4xf32>\n %b = memref.alloc() : memref<4xf32>\n %own = bufferization.dealloc (%a, %b : memref<4xf32>, memref<4xf32>) if (%t, %t) retain (%b : memref<4xf32>)\n memref.dealloc %b : memref<4xf32>\n %one = arith.constant 1 : i32\n %zero = arith.constant 0 : i32\n %r = arith.select %own, %one, %zero : i32\n func.return %r : i32\n}".to_owned()),
+        ("bufferization.alloc_tensor copy", f32_fn("t_alloc_copy", " %t = tensor.splat %f3 : tensor<3xf32>\n %u = bufferization.alloc_tensor() copy(%t) : tensor<3xf32>\n %x = tensor.extract %u[%c0] : tensor<3xf32>\n func.return %x : f32")),
     ]
 }
 
