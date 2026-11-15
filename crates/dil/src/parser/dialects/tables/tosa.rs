@@ -262,14 +262,14 @@ fn operands_of(rw: &Rw, op: OpId) -> Vec<ValueId> {
     rw.module().op(op).operands.iter().map(|u| u.value).collect()
 }
 
-fn tensor(rw: &Rw, v: ValueId) -> Option<(Vec<Dim>, TypeId)> {
+pub(super) fn tensor(rw: &Rw, v: ValueId) -> Option<(Vec<Dim>, TypeId)> {
     match rw.ctx().get_type(rw.module().value(v).ty.base())? {
         Type::Tensor { elem, dims, .. } => Some((dims.to_vec(), *elem)),
         _ => None,
     }
 }
 
-fn is_float(rw: &Rw, ty: TypeId) -> bool {
+pub(super) fn is_float(rw: &Rw, ty: TypeId) -> bool {
     matches!(rw.ctx().get_type(ty.base()), Some(Type::Float(_)))
 }
 
@@ -281,31 +281,31 @@ fn int_width(rw: &Rw, ty: TypeId) -> Option<u32> {
 }
 
 /// Builds the body of one `tensor.generate`.
-struct Body<'r, 'a, 'b> {
-    rw: &'r mut Rw<'a, 'b>,
-    block: BlockId,
-    index: TypeId,
+pub(super) struct Body<'r, 'a, 'b> {
+    pub(super) rw: &'r mut Rw<'a, 'b>,
+    pub(super) block: BlockId,
+    pub(super) index: TypeId,
 }
 
 impl Body<'_, '_, '_> {
-    fn make(&mut self, spec: OpSpec) -> ValueId {
+    pub(super) fn make(&mut self, spec: OpSpec) -> ValueId {
         let made = self.rw.create_at_end(self.block, spec);
         self.rw.results(made).first().copied().unwrap_or(ValueId::INVALID)
     }
 
-    fn constant(&mut self, attr: AttrValue, ty: TypeId) -> ValueId {
+    pub(super) fn constant(&mut self, attr: AttrValue, ty: TypeId) -> ValueId {
         let inner = self.rw.ctx().intern_attr(attr);
         let typed = self.rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
         self.make(OpSpec::new("arith.constant").result(ty).attr("value", typed))
     }
 
-    fn index_const(&mut self, n: i64) -> ValueId {
+    pub(super) fn index_const(&mut self, n: i64) -> ValueId {
         let id = self.rw.module().intern_int(i128::from(n));
         let ty = self.index;
         self.constant(AttrValue::Int(id, TokenSpanIndex::INVALID), ty)
     }
 
-    fn int_const(&mut self, n: i128, ty: TypeId) -> ValueId {
+    pub(super) fn int_const(&mut self, n: i128, ty: TypeId) -> ValueId {
         let id = self.rw.module().intern_int(n);
         self.constant(AttrValue::Int(id, TokenSpanIndex::INVALID), ty)
     }
@@ -317,7 +317,7 @@ impl Body<'_, '_, '_> {
     }
 
     /// The element of `t` at the position `ivs` of the output (a dimension of size 1 is broadcast).
-    fn load(&mut self, t: ValueId, out: &[Dim], ivs: &[ValueId]) -> Option<ValueId> {
+    pub(super) fn load(&mut self, t: ValueId, out: &[Dim], ivs: &[ValueId]) -> Option<ValueId> {
         let (dims, elem) = tensor(self.rw, t)?;
         if dims.len() != ivs.len() {
             return None;
@@ -332,7 +332,7 @@ impl Body<'_, '_, '_> {
 }
 
 /// Replaces `op` by a `tensor.generate` of its result type whose element is `body(ivs, out dims)`.
-fn generate(rw: &mut Rw, op: OpId, sizes_from: ValueId, body: impl FnOnce(&mut Body, &[ValueId], &[Dim]) -> Option<ValueId>) -> Option<()> {
+pub(super) fn generate(rw: &mut Rw, op: OpId, sizes_from: ValueId, body: impl FnOnce(&mut Body, &[ValueId], &[Dim]) -> Option<ValueId>) -> Option<()> {
     let result = *rw.results(op).first()?;
     let (out, _) = tensor(rw, result)?;
     let result_ty = rw.module().value(result).ty;

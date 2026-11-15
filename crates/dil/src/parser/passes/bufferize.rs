@@ -96,6 +96,9 @@ impl Pass for BufferizePass {
         if cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name).starts_with("shard.")) {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::shard::lowering())?;
         }
+        if cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name).starts_with("quant.")) {
+            apply_patterns_once(cx, target, crate::parser::dialects::tables::quant::lowering())?;
+        }
         if tosa_ops {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::tosa::lowering())?;
         }

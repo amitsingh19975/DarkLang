@@ -34,7 +34,7 @@ mod async_dialect;
 pub mod shard;
 mod wasm;
 mod spirv;
-mod quant;
+pub mod quant;
 mod emitc;
 mod sequential;
 mod mpi;
@@ -215,6 +215,14 @@ impl IrDialect for TableDialect {
 }
 
 impl IrCstParser for TableDialect {
+    fn parse(&self, p: &mut Parser, name: &str, ctx: crate::parser::ir::dialect::dialect::ParseContext) -> CstParserResult {
+        // the types of `quant` have bodies of their own (`{0.5:10, 0.25:5}`, `i8<-8:7>`): taken as they are written
+        if ctx == crate::parser::ir::dialect::dialect::ParseContext::TypeInner && self.name == "quant" {
+            return quant::parse_type(p, name);
+        }
+        CstParserResult::Skip
+    }
+
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
         match self.hooks.parse {
             Some(parse) if self.parsed().info.contains_key(name) => parse(p, name),
