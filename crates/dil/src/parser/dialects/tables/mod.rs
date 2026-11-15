@@ -217,7 +217,7 @@ impl IrDialect for TableDialect {
 impl IrCstParser for TableDialect {
     fn parse(&self, p: &mut Parser, name: &str, ctx: crate::parser::ir::dialect::dialect::ParseContext) -> CstParserResult {
         // the types of `quant` have bodies of their own (`{0.5:10, 0.25:5}`, `i8<-8:7>`): taken as they are written
-        if ctx == crate::parser::ir::dialect::dialect::ParseContext::TypeInner && self.name == "quant" {
+        if ctx == crate::parser::ir::dialect::dialect::ParseContext::TypeInner && (self.name == "quant" || (self.name == "emitc" && name == "emitc.array")) {
             return quant::parse_type(p, name);
         }
         CstParserResult::Skip

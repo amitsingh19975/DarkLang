@@ -30,6 +30,8 @@ pub enum Builtin {
     Array(crate::parser::ir::ids::TypeId, u64),
     /// A tensor of `index` of unknown length (`!shape.shape` is an extent tensor).
     Extents,
+    /// A buffer of these sizes of this element (`!emitc.array<2x3xi32>`).
+    Shaped(crate::parser::ir::types::Type, Vec<u64>),
 }
 
 pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {

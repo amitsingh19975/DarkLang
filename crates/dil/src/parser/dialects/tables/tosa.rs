@@ -637,7 +637,7 @@ fn transpose(rw: &mut Rw, op: OpId) -> Option<()> {
 }
 
 /// The ints of an array attribute (`stride = array<i64: 1, 1>`).
-fn ints(rw: &Rw, op: OpId, key: &str) -> Option<Vec<i64>> {
+pub(super) fn ints(rw: &Rw, op: OpId, key: &str) -> Option<Vec<i64>> {
     match rw.m().attr(op, key)? {
         AttrValue::DenseArray { values, .. } | AttrValue::List(values, _) => values
             .iter()
