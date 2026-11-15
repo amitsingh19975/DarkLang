@@ -536,6 +536,10 @@ impl Converter<'_> {
                 Some(crate::parser::ir::dialect::dialect::Builtin::Array(elem, len)) => {
                     return self.intern(Type::Array { elem, len: Dim::Fixed(len) });
                 }
+                Some(crate::parser::ir::dialect::dialect::Builtin::Extents) => {
+                    let elem = self.intern(Type::Index);
+                    return self.intern(Type::Tensor { elem, dims: smallvec::smallvec![Dim::Dynamic], attrs: AttrId::INVALID });
+                }
                 Some(crate::parser::ir::dialect::dialect::Builtin::Cell(elem)) => {
                     let elem = self.intern(elem);
                     return self.intern(Type::Memref { elem, dims: SmallVec::new(), attrs: AttrId::INVALID });

@@ -28,6 +28,8 @@ pub enum Builtin {
     Tuple(Vec<crate::parser::ir::ids::TypeId>),
     /// A fixed number of elements of one type (`!llvm.array<4 x i32>`).
     Array(crate::parser::ir::ids::TypeId, u64),
+    /// A tensor of `index` of unknown length (`!shape.shape` is an extent tensor).
+    Extents,
 }
 
 pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
