@@ -65,7 +65,10 @@ pub fn parse(p: &mut Parser, spec: &OpSpec) -> CstParserResult {
                     let joins =
                         matches!(
                             items.get(i).map(|n| &n.elem),
-                            Some(Elem::Keyword(_) | Elem::Punct(IrTokenKind::Comma, _))
+                            Some(
+                                Elem::Keyword(_)
+                                    | Elem::Punct(IrTokenKind::Comma | IrTokenKind::Arrow, _)
+                            )
                         ) && matches!(items.get(i + 1).map(|n| &n.elem), Some(Elem::Type(_)));
                     if !joins {
                         break;

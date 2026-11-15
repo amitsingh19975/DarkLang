@@ -13,6 +13,8 @@
 use std::sync::RwLock;
 
 mod lower;
+mod memory;
+mod vm;
 
 use crate::parser::ir::{
     attr::AttrValue,
@@ -207,14 +209,6 @@ fn ty_of(
     w.write_type(ctx, module, module.value(v).ty)
 }
 
-/// `{alignment = N : i64}` for an op that carries `align`.
-fn alignment(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> std::fmt::Result {
-    if let Some(n) = int_attr(ctx, module, op, "align") {
-        write!(w, " {{alignment = {n} : i64}}")?;
-    }
-    Ok(())
-}
-
 /// The memory and aggregate ops, in MLIR's custom syntax.
 fn memory(
     w: &mut Writer<'_>,
@@ -226,7 +220,7 @@ fn memory(
     let result = op.results.first().map(|(r, _)| *r);
     let operand = |i: usize| op.operands.get(i).map(|u| u.value);
     Some((|| match name {
-        "llvm.mlir.undef" | "llvm.mlir.zero" => {
+        "llvm.mlir.undef" => {
             write!(w, "{name} : ")?;
             ty_of(w, ctx, module, result.ok_or(std::fmt::Error)?)
         }
@@ -246,62 +240,6 @@ fn memory(
             )?;
             let _ = value;
             ty_of(w, ctx, module, container)
-        }
-        "llvm.load" => {
-            w.write_str("llvm.load ")?;
-            w.write_uses(module, &op.operands)?;
-            alignment(w, ctx, module, op)?;
-            w.write_str(" : ")?;
-            ty_of(w, ctx, module, operand(0).ok_or(std::fmt::Error)?)?;
-            w.write_str(" -> ")?;
-            ty_of(w, ctx, module, result.ok_or(std::fmt::Error)?)
-        }
-        "llvm.store" => {
-            let value = operand(0).ok_or(std::fmt::Error)?;
-            w.write_str("llvm.store ")?;
-            w.write_uses(module, &op.operands)?;
-            alignment(w, ctx, module, op)?;
-            w.write_str(" : ")?;
-            ty_of(w, ctx, module, value)?;
-            w.write_str(", ")?;
-            ty_of(w, ctx, module, operand(1).ok_or(std::fmt::Error)?)
-        }
-        "llvm.getelementptr" => {
-            w.write_str("llvm.getelementptr ")?;
-            w.write_uses(module, &op.operands[..1])?;
-            match int_attr(ctx, module, op, "constant_index") {
-                Some(n) => write!(w, "[{n}] : (")?,
-                None => {
-                    w.write_str("[")?;
-                    w.write_uses(module, &op.operands[1..2])?;
-                    w.write_str("] : (")?;
-                }
-            }
-            ty_of(w, ctx, module, operand(0).ok_or(std::fmt::Error)?)?;
-            if let (None, Some(index)) = (int_attr(ctx, module, op, "constant_index"), operand(1)) {
-                w.write_str(", ")?;
-                ty_of(w, ctx, module, index)?;
-            }
-            w.write_str(") -> !llvm.ptr, ")?;
-            match attr(ctx, module, op, "elem") {
-                Some(AttrValue::Type(t, _)) => w.write_type(ctx, module, *t),
-                _ => Err(std::fmt::Error),
-            }
-        }
-        "llvm.ptrtoint" | "llvm.inttoptr" => {
-            write!(w, "{name} ")?;
-            w.write_uses(module, &op.operands)?;
-            w.write_str(" : ")?;
-            ty_of(w, ctx, module, operand(0).ok_or(std::fmt::Error)?)?;
-            w.write_str(" to ")?;
-            ty_of(w, ctx, module, result.ok_or(std::fmt::Error)?)
-        }
-        "llvm.alloca" => {
-            w.write_str("llvm.alloca ")?;
-            w.write_uses(module, &op.operands)?;
-            w.write_str(" x i8 : (")?;
-            ty_of(w, ctx, module, operand(0).ok_or(std::fmt::Error)?)?;
-            w.write_str(") -> !llvm.ptr")
         }
         _ => Err(std::fmt::Error),
     })())
@@ -359,6 +297,9 @@ impl crate::parser::cst::dialect::IrCstParser for LlvmDialect {
 
     fn parse_op(&self, p: &mut crate::parser::cst::parser::Parser, name: &str) -> crate::parser::cst::dialect::CstParserResult {
         use crate::lexer::tokens::IrTokenKind::{At, Identifier};
+        if memory::handles(name) {
+            return memory::parse(p, name);
+        }
         if name != "llvm.func" {
             return crate::parser::cst::dialect::CstParserResult::Skip;
         }
@@ -372,6 +313,9 @@ impl crate::parser::cst::dialect::IrCstParser for LlvmDialect {
 
 impl crate::parser::convert::dialect::IrConverter for LlvmDialect {
     fn convert_op(&self, cx: &mut crate::parser::convert::dialect::OpConv<'_, '_>, name: &str) -> crate::parser::convert::dialect::ConvertResult {
+        if memory::handles(name) {
+            return memory::convert(cx, name);
+        }
         if name != "llvm.func" {
             return crate::parser::convert::dialect::ConvertResult::Skip;
         }
@@ -459,8 +403,11 @@ impl IrDialect for LlvmDialect {
     fn vm_exec(
         &self,
         frame: &mut crate::vm::VmFrame<'_>,
-        _op: crate::parser::ir::ids::OpId,
+        op: crate::parser::ir::ids::OpId,
     ) -> Result<Option<crate::vm::Flow>, String> {
+        if memory::handles(frame.op_name()) {
+            return vm::exec(frame, op);
+        }
         match frame.op_name() {
             "llvm.intr.assume" => Ok(Some(crate::vm::Flow::Next)),
             "llvm.unreachable" => Err("reached an unreachable".into()),
@@ -468,8 +415,35 @@ impl IrDialect for LlvmDialect {
         }
     }
 
+    fn vm_define(
+        &self,
+        ctx: &Context,
+        module: &Module,
+        op: crate::parser::ir::ids::OpId,
+        runtime: &dark_lang_common::runtime::Runtime,
+    ) -> Result<(), String> {
+        vm::define(ctx, module, op, runtime)
+    }
+
+    fn mlir_convert(
+        &self,
+        ctx: &Context,
+        module: &Module,
+        op: crate::parser::ir::ids::OpId,
+        emit: &mut crate::parser::ir::mlir::MlirEmit,
+    ) -> Result<bool, String> {
+        memory::mlir_convert(ctx, module, op, emit)
+    }
+
+    fn as_type_verifier(&self) -> Option<&dyn crate::parser::verify::TypeVerify> {
+        Some(self)
+    }
+
     fn op_flags(&self, name: &str) -> crate::parser::ir::flags::OpFlags {
         use crate::parser::ir::flags::OpFlags;
+        if let Some(flags) = memory::flags(name) {
+            return flags;
+        }
         match name {
             "llvm.unreachable" => OpFlags::TERMINATOR | OpFlags::NORETURN,
             _ => super::tables::LLVM_TABLE.op_flags(name),
@@ -520,9 +494,8 @@ impl IrDialect for LlvmDialect {
             DumpItem::Operation(op) => match module.get_string(op.name) {
                 "llvm.inline_asm" => inline_asm(w, ctx, module, op),
                 "llvm.extractvalue" => extractvalue(w, ctx, module, op),
-                name @ ("llvm.insertvalue" | "llvm.mlir.undef" | "llvm.mlir.zero" | "llvm.load"
-                | "llvm.store" | "llvm.getelementptr" | "llvm.ptrtoint"
-                | "llvm.inttoptr" | "llvm.alloca") => memory(w, ctx, module, op, name),
+                name if self::memory::handles(name) => self::memory::dump(w, ctx, module, op),
+                name @ ("llvm.insertvalue" | "llvm.mlir.undef") => memory(w, ctx, module, op, name),
                 _ => None,
             },
             DumpItem::Type {
@@ -551,5 +524,23 @@ impl IrDialect for LlvmDialect {
     }
 }
 
+impl crate::parser::verify::TypeVerify for LlvmDialect {
+    fn checks_op(&self, name: &str) -> bool {
+        memory::ACCESSES.contains(&name)
+    }
+
+    fn type_findings(
+        &self,
+        env: &crate::parser::verify::TypeEnv<'_>,
+        op: crate::parser::ir::ids::OpId,
+        out: &mut Vec<crate::parser::verify::Finding>,
+    ) {
+        memory::alignment(env, op, out);
+    }
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod memory_tests;

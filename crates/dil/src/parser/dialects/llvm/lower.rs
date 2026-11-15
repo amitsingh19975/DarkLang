@@ -117,8 +117,8 @@ pub fn lowered() -> &'static [&'static str] {
     L.get_or_init(|| {
         let mut names: Vec<&'static str> = ARITH.iter().map(|(n, _)| *n).chain(REDUCTIONS.iter().map(|(n, _)| *n)).collect();
         names.extend([
-            "llvm.icmp", "llvm.fcmp", "llvm.freeze", "llvm.mlir.constant", "llvm.mlir.zero", "llvm.mlir.undef", "llvm.mlir.poison", "llvm.extractelement", "llvm.insertelement",
-            "llvm.shufflevector", "llvm.load", "llvm.store", "llvm.getelementptr", "llvm.alloca", "llvm.ptrtoint", "llvm.inttoptr", "llvm.atomicrmw", "llvm.cmpxchg", "llvm.fence", "llvm.br",
+            "llvm.icmp", "llvm.fcmp", "llvm.freeze", "llvm.mlir.constant", "llvm.mlir.zero", "llvm.extractvalue", "llvm.insertvalue", "llvm.mlir.undef", "llvm.mlir.poison", "llvm.extractelement", "llvm.insertelement",
+            "llvm.shufflevector", "llvm.fence", "llvm.br",
             "llvm.cond_br", "llvm.switch", "llvm.return", "llvm.call", "llvm.intr.abs", "llvm.intr.memcpy", "llvm.intr.memset", "llvm.intr.expect", "llvm.intr.lifetime.start",
             "llvm.intr.lifetime.end", "llvm.intr.ctlz", "llvm.intr.cttz", "llvm.intr.memcpy.inline", "llvm.intr.memset.inline", "llvm.intr.smulh", "llvm.intr.umulh",
             "llvm.intr.lrint", "llvm.intr.llrint", "llvm.intr.lround", "llvm.intr.llround", "llvm.intr.ucmp", "llvm.intr.scmp", "llvm.intr.fshl", "llvm.intr.fshr", "llvm.intr.trap",
@@ -144,13 +144,6 @@ fn int_attr(rw: &Rw, op: OpId, key: &str) -> Option<i64> {
             AttrValue::Int(id, _) => rw.module().integer(*id)?.to_i64(),
             _ => None,
         },
-        _ => None,
-    }
-}
-
-fn type_attr(rw: &Rw, op: OpId, key: &str) -> Option<TypeId> {
-    match rw.m().attr(op, key)? {
-        AttrValue::Type(t, _) => Some(*t),
         _ => None,
     }
 }
@@ -255,96 +248,6 @@ pub fn patterns(set: &mut PatternSet) {
         }
         let mask = rw.ctx().intern_attr(AttrValue::List(values, span));
         rw.replace_with(op, OpSpec::new("vector.shuffle").operands(&[a, b]).result(ty).attr("mask", mask))
-    });
-    // memory
-    set.on("llvm.load").named("llvm-to-core").run(|rw, op| {
-        let [p] = rw.operands::<1>(op)?;
-        let ty = result_ty(rw, op)?;
-        rw.replace_with(op, OpSpec::new("ptr.load").operand(p).result(ty))
-    });
-    set.on("llvm.store").named("llvm-to-core").run(|rw, op| {
-        let [v, p] = rw.operands::<2>(op)?;
-        rw.replace_with(op, OpSpec::new("ptr.store").operands(&[v, p]))
-    });
-    set.on("llvm.getelementptr").named("llvm-to-core").run(|rw, op| {
-        let operands = operands_of(rw, op);
-        let p = *operands.first()?;
-        let elem = type_attr(rw, op, "elem_type")?;
-        let raw: Vec<i64> = match rw.m().attr(op, "rawConstantIndices")? {
-            AttrValue::DenseArray { values, .. } => values
-                .iter()
-                .map(|v| match v {
-                    AttrValue::Int(id, _) => rw.module().integer(*id).and_then(|n| n.to_i64()),
-                    _ => None,
-                })
-                .collect::<Option<_>>()?,
-            _ => return None,
-        };
-        let [first] = raw.as_slice() else { return None };
-        let index_ty = rw.ctx().intern_type(Type::Index);
-        // the marker of an index that is an operand
-        let at = if *first == i64::from(i32::MIN) {
-            let dynamic = *operands.get(1)?;
-            made(rw, op, OpSpec::new("arith.index_cast").operand(dynamic).result(index_ty))
-        } else {
-            int_const(rw, op, i128::from(*first), index_ty)
-        };
-        let ptr_ty = result_ty(rw, op)?;
-        let elem_attr = rw.ctx().intern_attr(AttrValue::Type(elem, TokenSpanIndex::INVALID));
-        rw.replace_with(op, OpSpec::new("ptr.offset").operands(&[p, at]).result(ptr_ty).attr("elem", elem_attr))
-    });
-    set.on("llvm.alloca").named("llvm-to-core").run(|rw, op| {
-        let [n] = rw.operands::<1>(op)?;
-        let elem = type_attr(rw, op, "elem_type")?;
-        let size = crate::parser::ir::layout::layout_of(rw.module(), rw.ctx(), elem)?.size as i128;
-        let index_ty = rw.ctx().intern_type(Type::Index);
-        let count = made(rw, op, OpSpec::new("arith.index_cast").operand(n).result(index_ty));
-        let each = int_const(rw, op, size, index_ty);
-        let bytes = made(rw, op, OpSpec::new("arith.muli").operands(&[count, each]).result(index_ty));
-        let ty = result_ty(rw, op)?;
-        rw.replace_with(op, OpSpec::new("ptr.alloca").operand(bytes).result(ty))
-    });
-    set.on("llvm.ptrtoint").named("llvm-to-core").run(|rw, op| {
-        let [p] = rw.operands::<1>(op)?;
-        let ty = result_ty(rw, op)?;
-        rw.replace_with(op, OpSpec::new("ptr.to_int").operand(p).result(ty))
-    });
-    set.on("llvm.inttoptr").named("llvm-to-core").run(|rw, op| {
-        let [i] = rw.operands::<1>(op)?;
-        let ty = result_ty(rw, op)?;
-        rw.replace_with(op, OpSpec::new("ptr.from_int").operand(i).result(ty))
-    });
-    // `bin_op`: 0 xchg, 1 add, 2 sub, 3 and, 5 or, 6 xor, 7 max, 8 min, 9 umax, 10 umin
-    set.on("llvm.atomicrmw").named("llvm-to-core").run(|rw, op| {
-        let [p, v] = rw.operands::<2>(op)?;
-        let kind = match int_attr(rw, op, "bin_op")? {
-            0 => "xchg",
-            1 => "addi",
-            3 => "andi",
-            5 => "ori",
-            6 => "xori",
-            7 => "maxs",
-            8 => "mins",
-            9 => "maxu",
-            10 => "minu",
-            _ => return None,
-        };
-        let ty = result_ty(rw, op)?;
-        let k = str_attr(rw, kind);
-        rw.replace_with(op, OpSpec::new("ptr.atomic_rmw").operands(&[v, p]).result(ty).attr("kind", k))
-    });
-    // `cmpxchg %p, %expected, %new`: the old value and whether it was swapped, as the struct MLIR gives
-    set.on("llvm.cmpxchg").named("llvm-to-core").run(|rw, op| {
-        let [p, expected, new] = rw.operands::<3>(op)?;
-        let pair = result_ty(rw, op)?;
-        let (old_ty, ok_ty) = match rw.ctx().get_type(pair.base())?.clone() {
-            Type::Aggregate { fields, .. } if fields.len() == 2 => (fields[0].ty, fields[1].ty),
-            _ => return None,
-        };
-        let cas = rw.create_before(op, OpSpec::new("ptr.atomic_cas").operands(&[p, expected, new]).result(old_ty).result(ok_ty));
-        let results = rw.results(cas);
-        let (old, ok) = (*results.first()?, *results.get(1)?);
-        rw.replace_with(op, OpSpec::new("struct.make").operands(&[old, ok]).result(pair))
     });
     set.on("llvm.fence").named("llvm-to-core").run(|rw, op| rw.erase(op));
     // control flow
@@ -589,7 +492,12 @@ pub fn more_patterns(set: &mut PatternSet) {
 fn zero_of(rw: &mut Rw, op: OpId, ty: TypeId) -> Option<ValueId> {
     match rw.ctx().get_type(ty.base())?.clone() {
         Type::Integer(_) | Type::Index => Some(int_const(rw, op, 0, ty)),
-        Type::Ptr => Some(made(rw, op, OpSpec::new("ptr.null").result(ty))),
+        Type::Ptr => {
+            // the null address: the integer 0 of an address's width, as an address
+            let wide = rw.ctx().intern_type(Type::Integer(rw.module().target.pointer_width()));
+            let zero = int_const(rw, op, 0, wide);
+            Some(made(rw, op, OpSpec::new("llvm.inttoptr").operand(zero).result(ty)))
+        }
         Type::Float(_) => {
             let real = dark_lang_common::value_store::Real::new(rug::Integer::from(0), rug::Integer::from(0), true);
             let id = rw.module().buf.value_store.intern_real(real);

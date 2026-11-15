@@ -1,0 +1,928 @@
+//! The memory ops of the `llvm` dialect, in MLIR's own syntax, and what they are for the VM and the JIT.
+//!
+//! ```text
+//! %v = llvm.load %p {alignment = 8 : i64} : !llvm.ptr -> i64
+//! llvm.store %v, %p : i64, !llvm.ptr
+//! %q = llvm.getelementptr %p[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i32          the address `%i` values of `i32` further on
+//! %f = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i8, i32)>     the address of a part
+//! %p = llvm.alloca %n x i32 : (i64) -> !llvm.ptr
+//! %p = llvm.mlir.zero : !llvm.ptr
+//! %i = llvm.ptrtoint %p : !llvm.ptr to i64        %p = llvm.inttoptr %i : i64 to !llvm.ptr
+//! %o = llvm.atomicrmw add %p, %v seq_cst : !llvm.ptr, i32
+//! %r = llvm.cmpxchg %p, %expected, %new seq_cst seq_cst : !llvm.ptr, i32      `%r` is `{old, swapped}`
+//! llvm.mlir.global constant @t(dense<[1.0, 2.0]> : tensor<2xf32>) : !llvm.array<2 x f32>      %a = llvm.mlir.addressof @t : !llvm.ptr
+//! ```
+//!
+//! A GEP index or an `alloca` count may be an `index` here (the IR's own addresses are that); it is cast to an address-wide integer when the op goes to
+//! MLIR. A GEP of an aggregate with several indices goes to MLIR as the byte offset the IR's layout gives (`ir::layout`), so that the JIT and the VM agree.
+
+use std::fmt;
+
+use dark_lang_common::index::Index as _;
+
+use crate::{
+    lexer::tokens::IrTokenKind::*,
+    parser::{
+        convert::dialect::{ConvertResult, Item, OpConv},
+        cst::{
+            dialect::CstParserResult,
+            node::NodeKind,
+            parser::Parser,
+        },
+        declarative::{Arity, Constraint, OpSpec, OperandSpec, ResultSpec, TypeRule},
+        ir::{
+            attr::AttrValue,
+            context::Context,
+            dumper::Writer,
+            flags::OpFlags,
+            ids::{OpId, TypeId},
+            loc::TokenSpanIndex,
+            mlir::{MlirAttr, MlirEmit, MlirValue, operands_of, result_type},
+            module::Module,
+            op::Op,
+            types::{Field, Type},
+        },
+    },
+};
+
+use super::vm::{int_of, raw_indices};
+
+const fn one(name: &'static str, constraint: Constraint, ty: TypeRule) -> OperandSpec {
+    OperandSpec {
+        name,
+        arity: Arity::One,
+        constraint,
+        ty,
+    }
+}
+
+const fn result(ty: TypeRule, constraint: Constraint) -> ResultSpec {
+    ResultSpec {
+        name: "res",
+        ty,
+        constraint,
+    }
+}
+
+static LOAD: OpSpec = OpSpec {
+    name: "llvm.load",
+    operands: &[one("addr", Constraint::Ptr, TypeRule::Free)],
+    results: &[result(TypeRule::Free, Constraint::Sized)],
+    format: "$addr attr-dict : type($addr) -> type($res)",
+    flags: OpFlags::MAY_LOAD.union(OpFlags::MAY_TRAP),
+    hidden: &[],
+    type_attrs: &[],
+};
+
+static STORE: OpSpec = OpSpec {
+    name: "llvm.store",
+    operands: &[
+        one("value", Constraint::Sized, TypeRule::Free),
+        one("addr", Constraint::Ptr, TypeRule::Free),
+    ],
+    results: &[],
+    format: "$value, $addr attr-dict : type($value), type($addr)",
+    flags: OpFlags::MAY_STORE.union(OpFlags::MAY_TRAP),
+    hidden: &[],
+    type_attrs: &[],
+};
+
+static PTRTOINT: OpSpec = OpSpec {
+    name: "llvm.ptrtoint",
+    operands: &[one("arg", Constraint::Ptr, TypeRule::Free)],
+    results: &[result(TypeRule::Free, Constraint::IntLike)],
+    format: "$arg attr-dict : type($arg) to type($res)",
+    flags: OpFlags::PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+static INTTOPTR: OpSpec = OpSpec {
+    name: "llvm.inttoptr",
+    operands: &[one("arg", Constraint::IntLike, TypeRule::Free)],
+    results: &[result(TypeRule::Free, Constraint::Ptr)],
+    format: "$arg attr-dict : type($arg) to type($res)",
+    flags: OpFlags::PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+static ZERO: OpSpec = OpSpec {
+    name: "llvm.mlir.zero",
+    operands: &[],
+    results: &[result(TypeRule::Free, Constraint::Any)],
+    format: "attr-dict : type($res)",
+    flags: OpFlags::PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+static ALL: &[&OpSpec] = &[&LOAD, &STORE, &PTRTOINT, &INTTOPTR, &ZERO];
+
+pub(super) fn find(name: &str) -> Option<&'static OpSpec> {
+    ALL.iter().copied().find(|s| s.name == name)
+}
+
+pub(super) const GEP: &str = "llvm.getelementptr";
+pub(super) const ALLOCA: &str = "llvm.alloca";
+pub(super) const RMW: &str = "llvm.atomicrmw";
+pub(super) const CAS: &str = "llvm.cmpxchg";
+pub(super) const GLOBAL: &str = "llvm.mlir.global";
+pub(super) const ADDRESSOF: &str = "llvm.mlir.addressof";
+
+/// The ops this file knows the syntax of.
+pub(super) fn handles(name: &str) -> bool {
+    find(name).is_some()
+        || matches!(name, GEP | ALLOCA | RMW | CAS | GLOBAL | ADDRESSOF)
+}
+
+/// What an op of this file does to memory (and what else it may do).
+pub(super) fn flags(name: &str) -> Option<OpFlags> {
+    Some(match name {
+        GEP | ADDRESSOF => OpFlags::PURE,
+        ALLOCA => OpFlags::empty(),
+        RMW | CAS => OpFlags::MAY_LOAD | OpFlags::MAY_STORE | OpFlags::MAY_TRAP,
+        GLOBAL => OpFlags::SYMBOL | OpFlags::PURE,
+        _ => return find(name).map(|s| s.flags),
+    })
+}
+
+/// LLVM's `AtomicBinOp`, by the word MLIR writes.
+const BIN_OPS: &[(&str, i64)] = &[
+    ("xchg", 0),
+    ("add", 1),
+    ("sub", 2),
+    ("_and", 3),
+    ("nand", 4),
+    ("_or", 5),
+    ("xor", 6),
+    ("max", 7),
+    ("min", 8),
+    ("umax", 9),
+    ("umin", 10),
+    ("fadd", 11),
+    ("fsub", 12),
+    ("fmax", 13),
+    ("fmin", 14),
+    ("uinc_wrap", 15),
+    ("udec_wrap", 16),
+    ("usub_cond", 17),
+    ("usub_sat", 18),
+    ("fmaximum", 19),
+    ("fminimum", 20),
+];
+
+/// LLVM's `AtomicOrdering`.
+const ORDERINGS: &[(&str, i64)] = &[
+    ("not_atomic", 0),
+    ("unordered", 1),
+    ("monotonic", 2),
+    ("acquire", 4),
+    ("release", 5),
+    ("acq_rel", 6),
+    ("seq_cst", 7),
+];
+
+// MARK: Parsing
+
+fn type_clause_list(p: &mut Parser) {
+    let m = p.start();
+    p.expect(Colon);
+    p.types();
+    m.complete(p, NodeKind::TypeSign);
+}
+
+pub(super) fn parse(p: &mut Parser, name: &str) -> CstParserResult {
+    if let Some(spec) = find(name) {
+        return crate::parser::declarative::parse(p, spec);
+    }
+    match name {
+        GEP => {
+            // `inbounds`, `nusw`, `nuw`
+            while p.at(Identifier) {
+                p.bump_any();
+            }
+            p.value_use();
+            p.expect(LBracket);
+            p.delimited(RBracket, Some(Comma), |p| {
+                if p.at(Percentage) {
+                    p.value_use();
+                } else {
+                    p.eat(Minus);
+                    p.expect(IntLiteral);
+                }
+            });
+            p.opt_attr_dict();
+            let m = p.start();
+            p.expect(Colon);
+            p.expect(LParen);
+            p.delimited(RParen, Some(Comma), |p| {
+                p.ty();
+            });
+            p.expect(Arrow);
+            p.ty();
+            while p.eat(Comma) {
+                p.ty();
+            }
+            m.complete(p, NodeKind::TypeSign);
+        }
+        ALLOCA => {
+            p.value_use();
+            p.expect_kw("x");
+            p.ty();
+            p.opt_attr_dict();
+            let m = p.start();
+            p.expect(Colon);
+            p.expect(LParen);
+            p.delimited(RParen, Some(Comma), |p| {
+                p.ty();
+            });
+            p.expect(Arrow);
+            p.ty();
+            m.complete(p, NodeKind::TypeSign);
+        }
+        RMW => {
+            p.expect(Identifier);
+            p.value_use();
+            p.expect(Comma);
+            p.value_use();
+            while p.at(Identifier) {
+                p.bump_any();
+            }
+            p.opt_attr_dict();
+            type_clause_list(p);
+        }
+        CAS => {
+            p.value_use();
+            p.expect(Comma);
+            p.value_use();
+            p.expect(Comma);
+            p.value_use();
+            while p.at(Identifier) {
+                p.bump_any();
+            }
+            p.opt_attr_dict();
+            type_clause_list(p);
+        }
+        GLOBAL => {
+            while p.at(Identifier) {
+                p.bump_any();
+            }
+            p.symbol_ref();
+            if p.eat(LParen) {
+                if !p.at(RParen) {
+                    let init = p.start();
+                    p.attr_value();
+                    init.complete(p, NodeKind::ExprList);
+                }
+                p.expect(RParen);
+            }
+            p.opt_attr_dict();
+            p.colon_type();
+        }
+        ADDRESSOF => {
+            p.symbol_ref();
+            p.colon_type();
+        }
+        _ => return CstParserResult::Skip,
+    }
+    CstParserResult::Success
+}
+
+// MARK: Converting
+
+fn is_type_node(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::BuiltinType
+            | NodeKind::Type
+            | NodeKind::TypeRef
+            | NodeKind::FuncType
+            | NodeKind::SymbolType
+    )
+}
+
+/// The types of the `TypeSign` of the op, in order.
+fn sign_types(cx: &mut OpConv<'_, '_>) -> Vec<TypeId> {
+    let Some(sign) = cx.find(NodeKind::TypeSign) else {
+        return Vec::new();
+    };
+    let nodes: Vec<_> = cx
+        .children(sign)
+        .into_iter()
+        .filter(|&c| is_type_node(cx.kind(c)))
+        .collect();
+    nodes.into_iter().map(|n| cx.ty(n)).collect()
+}
+
+fn word_attr(cx: &mut OpConv<'_, '_>, table: &[(&str, i64)], word: &str) -> Option<crate::parser::ir::ids::AttrId> {
+    let code = table.iter().find(|(w, _)| *w == word)?.1;
+    let i64t = cx.intern_type(Type::Integer(64));
+    let id = cx.int_id(i128::from(code));
+    let inner = cx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    Some(cx.typed_attr(inner, i64t))
+}
+
+/// The identifiers after the op's name (`add`, `seq_cst`, `constant`), in order.
+fn words(cx: &OpConv<'_, '_>) -> Vec<String> {
+    cx.items()
+        .into_iter()
+        .filter_map(|i| match i {
+            Item::Token(t) if cx.token_kind(t) == Identifier => Some(cx.token_text(t)),
+            _ => None,
+        })
+        .filter(|w| !w.contains('.'))
+        .collect()
+}
+
+pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+    if let Some(spec) = find(name) {
+        crate::parser::declarative::convert(cx, spec);
+        return ConvertResult::Success;
+    }
+    match name {
+        GEP => convert_gep(cx),
+        ALLOCA => {
+            let types = sign_types(cx);
+            let elem = cx
+                .nodes()
+                .into_iter()
+                .find(|&n| is_type_node(cx.kind(n)));
+            let (Some(elem), Some(count)) = (elem, cx.find(NodeKind::ValueUse)) else {
+                return ConvertResult::Success;
+            };
+            let elem = cx.ty(elem);
+            if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                cx.attrs_from(dict);
+            }
+            let attr = cx.type_attr(elem);
+            cx.set_attr("elem_type", attr);
+            cx.operand(count, types.first().copied());
+            if let Some(&ptr) = types.get(1) {
+                cx.results(&[ptr]);
+            }
+            ConvertResult::Success
+        }
+        RMW => {
+            let types = sign_types_list(cx);
+            let uses = cx.find_all(NodeKind::ValueUse);
+            if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                cx.attrs_from(dict);
+            }
+            let w = words(cx);
+            if let Some(a) = w.first().and_then(|w| word_attr(cx, BIN_OPS, w)) {
+                cx.set_attr("bin_op", a);
+            } else if let Some(first) = w.first() {
+                let at = cx.at();
+                cx.unsupported(at, &format!("the atomic update `{first}`"));
+            }
+            let ordering = w.iter().skip(1).find_map(|w| word_attr(cx, ORDERINGS, w));
+            if let Some(a) = ordering {
+                cx.set_attr("ordering", a);
+            }
+            for (i, n) in uses.into_iter().enumerate() {
+                cx.operand(n, types.get(i).copied());
+            }
+            if let Some(&value) = types.get(1) {
+                cx.results(&[value]);
+            }
+            ConvertResult::Success
+        }
+        CAS => {
+            let types = sign_types_list(cx);
+            let uses = cx.find_all(NodeKind::ValueUse);
+            if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                cx.attrs_from(dict);
+            }
+            let w = words(cx);
+            let orders: Vec<_> = w.iter().filter_map(|w| word_attr(cx, ORDERINGS, w)).collect();
+            if let Some(&a) = orders.first() {
+                cx.set_attr("success_ordering", a);
+            }
+            if let Some(&a) = orders.get(1) {
+                cx.set_attr("failure_ordering", a);
+            }
+            for (i, n) in uses.into_iter().enumerate() {
+                cx.operand(n, types.get(i.min(1)).copied());
+            }
+            if let Some(&value) = types.get(1) {
+                let i1 = cx.intern_type(Type::Integer(1));
+                let fields = [value, i1]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, ty)| Field {
+                        name: cx.string_id(&i.to_string()),
+                        ty,
+                    })
+                    .collect();
+                let pair = cx.intern_type(Type::Aggregate {
+                    kind: crate::parser::ir::types::AggKind::Struct,
+                    fields,
+                    repr: crate::parser::ir::types::Repr::C,
+                });
+                cx.results(&[pair]);
+            }
+            ConvertResult::Success
+        }
+        GLOBAL => {
+            if let Some(sym) = cx.find(NodeKind::SymboldRef) {
+                if let Some(name_node) = cx.find_in(sym, NodeKind::Name) {
+                    let text = cx.name_text(name_node);
+                    let at = cx.at_node(name_node);
+                    cx.set_sym_name_at(&text, at);
+                    let attr = cx.str_attr(&text);
+                    cx.set_attr("sym_name", attr);
+                }
+            }
+            if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                cx.attrs_from(dict);
+            }
+            for w in words(cx) {
+                if w == "constant" {
+                    let unit = cx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+                    cx.set_attr("constant", unit);
+                } else {
+                    let attr = cx.str_attr(&w);
+                    cx.set_attr("linkage", attr);
+                }
+            }
+            let init = cx
+                .children(cx.node())
+                .into_iter()
+                .find(|&n| cx.kind(n) == NodeKind::ExprList)
+                .and_then(|l| cx.children(l).into_iter().next());
+            if let Some(init) = init {
+                let value = cx.attr(init);
+                cx.set_attr("value", value);
+            }
+            if let Some(ty) = cx.colon_type() {
+                let attr = cx.type_attr(ty);
+                cx.set_attr("global_type", attr);
+            }
+            cx.results(&[]);
+            ConvertResult::Success
+        }
+        ADDRESSOF => {
+            if let Some(sym) = cx.find(NodeKind::SymboldRef) {
+                let value = cx.attr(sym);
+                cx.set_attr("global_name", value);
+            }
+            let ptr = cx.colon_type().unwrap_or_else(|| cx.intern_type(Type::Ptr));
+            cx.results(&[ptr]);
+            ConvertResult::Success
+        }
+        _ => ConvertResult::Skip,
+    }
+}
+
+fn sign_types_list(cx: &mut OpConv<'_, '_>) -> Vec<TypeId> {
+    cx.colon_types()
+}
+
+enum Part {
+    Dynamic(crate::parser::cst::NodeId),
+    Constant(i64),
+}
+
+fn convert_gep(cx: &mut OpConv<'_, '_>) -> ConvertResult {
+    let mut inside = false;
+    let mut negative = false;
+    let mut base = None;
+    let mut parts = Vec::new();
+    for item in cx.items() {
+        match item {
+            Item::Token(t) => match cx.token_kind(t) {
+                LBracket => inside = true,
+                RBracket => inside = false,
+                Minus if inside => negative = true,
+                IntLiteral if inside => {
+                    let n = cx.token_text(t).replace('_', "").parse::<i64>().unwrap_or(0);
+                    parts.push(Part::Constant(if negative { -n } else { n }));
+                    negative = false;
+                }
+                _ => {}
+            },
+            Item::Node(n) if cx.kind(n) == NodeKind::ValueUse => {
+                if base.is_none() {
+                    base = Some(n);
+                } else {
+                    parts.push(Part::Dynamic(n));
+                }
+            }
+            Item::Node(_) => {}
+        }
+    }
+    let types = sign_types(cx);
+    let dynamic = parts
+        .iter()
+        .filter(|p| matches!(p, Part::Dynamic(_)))
+        .count();
+    let (Some(base), true) = (base, types.len() == 3 + dynamic) else {
+        let at = cx.at();
+        cx.unsupported(at, "a getelementptr whose types do not match its indices");
+        return ConvertResult::Success;
+    };
+    if let Some(dict) = cx.find(NodeKind::AttrDict) {
+        cx.attrs_from(dict);
+    }
+    cx.operand(base, Some(types[0]));
+    let i32t = cx.intern_type(Type::Integer(32));
+    let mut raw = Vec::new();
+    let mut seen = 0;
+    for part in parts {
+        match part {
+            Part::Dynamic(n) => {
+                seen += 1;
+                cx.operand(n, Some(types[seen]));
+                raw.push(i32::MIN);
+            }
+            Part::Constant(n) => raw.push(n as i32),
+        }
+    }
+    let values = raw
+        .into_iter()
+        .map(|n| AttrValue::Int(cx.int_id(i128::from(n)), TokenSpanIndex::INVALID))
+        .collect();
+    let array = cx.intern_attr(AttrValue::DenseArray {
+        elem: i32t,
+        values,
+        span: TokenSpanIndex::INVALID,
+    });
+    cx.set_attr("rawConstantIndices", array);
+    let elem = cx.type_attr(types[types.len() - 1]);
+    cx.set_attr("elem_type", elem);
+    cx.results(&[types[types.len() - 2]]);
+    ConvertResult::Success
+}
+
+// MARK: Printing
+
+fn attr<'c>(ctx: &'c Context, module: &Module, op: &Op, key: &str) -> Option<&'c AttrValue> {
+    let key = module.attr_key(key);
+    match ctx.get_attr(op.attrs)? {
+        AttrValue::Dict(items, _) => ctx.get_attr(items.iter().find(|(k, _)| *k == key)?.1),
+        _ => None,
+    }
+}
+
+fn word_of(table: &[(&'static str, i64)], code: i128) -> Option<&'static str> {
+    table.iter().find(|(_, c)| i128::from(*c) == code).map(|(w, _)| *w)
+}
+
+fn ty_of(w: &mut Writer<'_>, ctx: &Context, module: &Module, v: crate::parser::ir::ids::ValueId) -> fmt::Result {
+    w.write_type(ctx, module, module.value(v).ty)
+}
+
+/// `None` for an op of this file that does not have the shape its syntax needs (it is printed as any op is).
+pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
+    let name = module.get_string(op.name);
+    if let Some(spec) = find(name) {
+        return crate::parser::declarative::dump(w, ctx, module, op, spec);
+    }
+    let int = |key: &str| attr(ctx, module, op, key).and_then(|a| int_of(ctx, module, a));
+    match name {
+        GEP => {
+            let AttrValue::Type(elem, _) = attr(ctx, module, op, "elem_type")? else {
+                return None;
+            };
+            let raw = raw_indices(ctx, module, attr(ctx, module, op, "rawConstantIndices")?)?;
+            let dynamic = raw.iter().filter(|r| r.is_none()).count();
+            if op.operands.len() != 1 + dynamic || op.results.len() != 1 {
+                return None;
+            }
+            Some((|| {
+                w.write_str("llvm.getelementptr ")?;
+                w.write_uses(module, &op.operands[..1])?;
+                w.write_str("[")?;
+                let mut next = 1;
+                for (i, r) in raw.iter().enumerate() {
+                    if i != 0 {
+                        w.write_str(", ")?;
+                    }
+                    match r {
+                        Some(n) => write!(w, "{n}")?,
+                        None => {
+                            w.write_uses(module, &op.operands[next..next + 1])?;
+                            next += 1;
+                        }
+                    }
+                }
+                w.write_str("]")?;
+                w.write_extra_attrs(ctx, module, op.attrs, &["elem_type", "rawConstantIndices"], " ")?;
+                w.write_str(" : (")?;
+                for (i, o) in op.operands.iter().enumerate() {
+                    if i != 0 {
+                        w.write_str(", ")?;
+                    }
+                    ty_of(w, ctx, module, o.value)?;
+                }
+                w.write_str(") -> ")?;
+                ty_of(w, ctx, module, op.results[0].0)?;
+                w.write_str(", ")?;
+                w.write_type(ctx, module, *elem)
+            })())
+        }
+        ALLOCA if op.operands.len() == 1 && op.results.len() == 1 => {
+            let AttrValue::Type(elem, _) = attr(ctx, module, op, "elem_type")? else {
+                return None;
+            };
+            Some((|| {
+                w.write_str("llvm.alloca ")?;
+                w.write_uses(module, &op.operands)?;
+                w.write_str(" x ")?;
+                w.write_type(ctx, module, *elem)?;
+                w.write_extra_attrs(ctx, module, op.attrs, &["elem_type"], " ")?;
+                w.write_str(" : (")?;
+                ty_of(w, ctx, module, op.operands[0].value)?;
+                w.write_str(") -> ")?;
+                ty_of(w, ctx, module, op.results[0].0)
+            })())
+        }
+        RMW if op.operands.len() == 2 && op.results.len() == 1 => {
+            let word = word_of(BIN_OPS, int("bin_op")?)?;
+            let order = word_of(ORDERINGS, int("ordering").unwrap_or(7))?;
+            Some((|| {
+                write!(w, "llvm.atomicrmw {word} ")?;
+                w.write_uses(module, &op.operands)?;
+                write!(w, " {order}")?;
+                w.write_extra_attrs(ctx, module, op.attrs, &["bin_op", "ordering"], " ")?;
+                w.write_str(" : ")?;
+                ty_of(w, ctx, module, op.operands[0].value)?;
+                w.write_str(", ")?;
+                ty_of(w, ctx, module, op.operands[1].value)
+            })())
+        }
+        CAS if op.operands.len() == 3 => {
+            let success = word_of(ORDERINGS, int("success_ordering").unwrap_or(7))?;
+            let failure = word_of(ORDERINGS, int("failure_ordering").unwrap_or(7))?;
+            Some((|| {
+                w.write_str("llvm.cmpxchg ")?;
+                w.write_uses(module, &op.operands)?;
+                write!(w, " {success} {failure}")?;
+                w.write_extra_attrs(
+                    ctx,
+                    module,
+                    op.attrs,
+                    &["success_ordering", "failure_ordering"],
+                    " ",
+                )?;
+                w.write_str(" : ")?;
+                ty_of(w, ctx, module, op.operands[0].value)?;
+                w.write_str(", ")?;
+                ty_of(w, ctx, module, op.operands[1].value)
+            })())
+        }
+        GLOBAL if op.sym_name.is_valid() => {
+            let AttrValue::Type(ty, _) = attr(ctx, module, op, "global_type")? else {
+                return None;
+            };
+            let linkage = match attr(ctx, module, op, "linkage") {
+                Some(AttrValue::Str(s, _)) => module.get_string(*s).to_owned(),
+                _ => "external".to_owned(),
+            };
+            Some((|| {
+                write!(w, "llvm.mlir.global {linkage} ")?;
+                if attr(ctx, module, op, "constant").is_some() {
+                    w.write_str("constant ")?;
+                }
+                w.write_symbol_ref(module, &[op.sym_name])?;
+                w.write_str("(")?;
+                if let Some(value) = attr(ctx, module, op, "value") {
+                    w.write_attr_value(ctx, module, value, false)?;
+                }
+                w.write_str(")")?;
+                w.write_extra_attrs(
+                    ctx,
+                    module,
+                    op.attrs,
+                    &["sym_name", "value", "global_type", "constant", "linkage"],
+                    " ",
+                )?;
+                w.write_str(" : ")?;
+                w.write_type(ctx, module, *ty)
+            })())
+        }
+        ADDRESSOF if op.results.len() == 1 => {
+            let value = attr(ctx, module, op, "global_name")?;
+            Some((|| {
+                w.write_str("llvm.mlir.addressof ")?;
+                w.write_attr_value(ctx, module, value, false)?;
+                w.write_str(" : ")?;
+                ty_of(w, ctx, module, op.results[0].0)
+            })())
+        }
+        _ => None,
+    }
+}
+
+// MARK: Data
+
+/// The bytes an `llvm.mlir.global` holds: `value` laid out (little endian) up to the size of `global_type`, or zeros.
+pub(super) fn global_data(
+    ctx: &Context,
+    module: &Module,
+    op: OpId,
+) -> Result<crate::parser::ir::mlir::MlirData, String> {
+    use crate::parser::ir::attr::DenseData;
+    let data = module.op(op);
+    let name = module.get_ident(data.sym_name).to_owned();
+    let size = match attr(ctx, module, data, "global_type") {
+        Some(AttrValue::Type(ty, _)) => crate::vm::memory::size_of(module, ctx, *ty)?,
+        _ => return Err("a global needs a type".into()),
+    };
+    let mut bytes = vec![0u8; size];
+    match attr(ctx, module, data, "value") {
+        None => {}
+        Some(AttrValue::Dense {
+            data: DenseData::Packed { bits, blob, .. },
+            ..
+        }) if bits % 8 == 0 => {
+            let packed = ctx.get_blob(*blob).ok_or("a dense value with no data")?;
+            if packed.len() > size {
+                return Err(format!(
+                    "{} bytes of initial value for a global of {size}",
+                    packed.len()
+                ));
+            }
+            bytes[..packed.len()].copy_from_slice(packed);
+        }
+        Some(AttrValue::Dense {
+            data: DenseData::Splat(v),
+            ..
+        }) if matches!(&**v, AttrValue::Int(id, _) if module.get_int(*id) == Some(0)) => {}
+        Some(_) => {
+            return Err(
+                "this initial value is not laid out yet (dense data of whole bytes, or a zero splat)"
+                    .into(),
+            );
+        }
+    }
+    let constant = attr(ctx, module, data, "constant").is_some();
+    let align = if size >= 16 {
+        16
+    } else {
+        size.next_power_of_two().max(1)
+    };
+    Ok(crate::parser::ir::mlir::MlirData {
+        name,
+        bytes,
+        align,
+        constant,
+    })
+}
+
+// MARK: MLIR
+
+fn own_attrs(ctx: &Context, module: &Module, op: OpId) -> Vec<(String, MlirAttr)> {
+    crate::parser::passes::to_mlir::own_attrs(ctx, module, op).into_vec()
+}
+
+fn as_refs(attrs: &[(String, MlirAttr)]) -> Vec<(&str, MlirAttr)> {
+    attrs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect()
+}
+
+/// An `index` becomes an integer as wide as an address; anything else is as it is.
+fn wide(
+    ctx: &Context,
+    module: &Module,
+    emit: &mut MlirEmit,
+    value: crate::parser::ir::ids::ValueId,
+) -> MlirValue {
+    let ty = module.value(value).ty;
+    if matches!(ctx.get_type(ty.base()), Some(Type::Index)) {
+        let w = ctx.intern_type(Type::Integer(module.target.pointer_width()));
+        emit.op("arith.index_cast", &[MlirValue::Ir(value)], &[w], vec![])[0]
+    } else {
+        MlirValue::Ir(value)
+    }
+}
+
+/// What the ops of this file become for MLIR, when it is not themselves: `Ok(false)` for one that crosses as it is.
+pub(super) fn mlir_convert(
+    ctx: &Context,
+    module: &Module,
+    op: OpId,
+    emit: &mut MlirEmit,
+) -> Result<bool, String> {
+    let name = module.get_string(module.op(op).name);
+    let data = module.op(op);
+    let own = own_attrs(ctx, module, op);
+    match name {
+        ALLOCA => {
+            let count = wide(ctx, module, emit, data.operands[0].value);
+            let ty = result_type(module, op, 0).ok_or("no result")?;
+            let made = emit.op(ALLOCA, &[count], &[ty], as_refs(&own));
+            emit.replace_with(&made);
+            Ok(true)
+        }
+        GEP => {
+            let Some(AttrValue::Type(elem, _)) = attr(ctx, module, data, "elem_type") else {
+                return Err("no element type".into());
+            };
+            let elem = *elem;
+            let raw = attr(ctx, module, data, "rawConstantIndices")
+                .and_then(|a| raw_indices(ctx, module, a))
+                .ok_or("no indices")?;
+            let ty = result_type(module, op, 0).ok_or("no result")?;
+            let base = operands_of(module, op)[0];
+            let dynamic: Vec<MlirValue> = data.operands[1..]
+                .iter()
+                .map(|u| wide(ctx, module, emit, u.value))
+                .collect();
+            let mut keep = own.clone();
+            if raw.len() == 1 {
+                let mut operands = vec![base];
+                operands.extend(dynamic);
+                let made = emit.op(GEP, &operands, &[ty], as_refs(&keep));
+                emit.replace_with(&made);
+                return Ok(true);
+            }
+            // several indices: the first steps over `elem`s, the rest go into it by the layout the VM uses, which is a byte offset to MLIR
+            let rest: Vec<i64> = raw[1..]
+                .iter()
+                .map(|r| r.ok_or("an index into an aggregate that is not a constant"))
+                .collect::<Result<_, _>>()?;
+            let offset = super::vm::gep_offset(ctx, module, elem, &[0].into_iter().chain(rest).collect::<Vec<_>>())?;
+            let byte = ctx.intern_type(Type::Integer(8));
+            keep.retain(|(k, _)| k != "elem_type" && k != "rawConstantIndices");
+            let mut at = base;
+            if let Some(None) = raw.first() {
+                let mut attrs = keep.clone();
+                attrs.push(("elem_type".into(), MlirAttr::Type(elem)));
+                attrs.push(("rawConstantIndices".into(), MlirAttr::DenseI32(vec![i32::MIN])));
+                at = emit.op(GEP, &[at, dynamic[0]], &[ty], as_refs(&attrs))[0];
+            } else if let Some(Some(n)) = raw.first() {
+                let first = *n * crate::vm::memory::size_of(module, ctx, elem)? as i64;
+                let mut attrs = keep.clone();
+                attrs.push(("elem_type".into(), MlirAttr::Type(byte)));
+                attrs.push(("rawConstantIndices".into(), MlirAttr::DenseI32(vec![first as i32])));
+                at = emit.op(GEP, &[at], &[ty], as_refs(&attrs))[0];
+            }
+            let mut attrs = keep;
+            attrs.push(("elem_type".into(), MlirAttr::Type(byte)));
+            attrs.push(("rawConstantIndices".into(), MlirAttr::DenseI32(vec![offset as i32])));
+            let made = emit.op(GEP, &[at], &[ty], as_refs(&attrs));
+            emit.replace_with(&made);
+            Ok(true)
+        }
+        GLOBAL => {
+            // the bytes live in the shared runtime; the module only declares the symbol
+            let data = global_data(ctx, module, op)?;
+            let byte = ctx.intern_type(Type::Integer(8));
+            let mut attrs = vec![
+                ("sym_name", MlirAttr::Str(data.name.clone())),
+                ("global_type", MlirAttr::Type(byte)),
+                ("linkage", MlirAttr::ExternalLinkage),
+            ];
+            if data.constant {
+                attrs.push(("constant", MlirAttr::Unit));
+            }
+            emit.data.push(data);
+            emit.declare(GLOBAL, &[], attrs, 1);
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+// MARK: Checks
+
+/// The ops that read or write memory at an address: each may say how that address is aligned.
+pub(super) const ACCESSES: &[&str] = &["llvm.load", "llvm.store", RMW, CAS];
+
+/// `{alignment = N}`: a power of two; an atomic access is aligned at least as the type is.
+pub(super) fn alignment(
+    env: &crate::parser::verify::TypeEnv<'_>,
+    op: OpId,
+    out: &mut Vec<crate::parser::verify::Finding>,
+) {
+    use dark_lang_diagnostics::errors::diganostic_error::BadAlignment;
+    let module = env.module;
+    let data = module.op(op);
+    let name = module.get_string(data.name);
+    let Some(attr) = attr(env.ctx, module, data, "alignment") else {
+        return;
+    };
+    let given = int_of(env.ctx, module, attr).and_then(|n| u64::try_from(n).ok());
+    let mut push = |why: &str| {
+        out.push(crate::parser::verify::Finding {
+            op,
+            diag: BadAlignment::diag(name, why),
+        })
+    };
+    let Some(n) = given.filter(|n| n.is_power_of_two()) else {
+        push("a power of two, at least 1");
+        return;
+    };
+    let accessed = match name {
+        "llvm.store" => data.operands.first().map(|u| env.ty(u.value)),
+        RMW | CAS => data.operands.get(1).map(|u| env.ty(u.value)),
+        _ => data.results.first().map(|(v, _)| env.ty(*v)),
+    };
+    let natural = accessed
+        .and_then(|t| crate::parser::ir::layout::layout_of(module, env.ctx, t))
+        .map(|l| l.align);
+    if matches!(name, RMW | CAS) && natural.is_some_and(|a| n < a) {
+        push("an atomic access is aligned at least as its type is");
+    }
+}

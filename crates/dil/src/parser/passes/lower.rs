@@ -237,6 +237,16 @@ impl Pass for VerifyLoweredPass {
                         "llvm.inline_asm"
                             | "llvm.unreachable"
                             | "llvm.intr.assume"
+                            | "llvm.load"
+                            | "llvm.store"
+                            | "llvm.getelementptr"
+                            | "llvm.alloca"
+                            | "llvm.ptrtoint"
+                            | "llvm.inttoptr"
+                            | "llvm.atomicrmw"
+                            | "llvm.cmpxchg"
+                            | "llvm.mlir.global"
+                            | "llvm.mlir.addressof"
                     )
                     || name.starts_with("struct.")
                     || name.starts_with("array.")
