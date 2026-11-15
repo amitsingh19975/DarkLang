@@ -3,12 +3,18 @@
 //!
 //! ```text
 //! %t = async.execute { … async.yield }
-//! %t, %v = async.execute [%dep] -> !async.value<f32> { %x = … async.yield %x : f32 }
+//! %t, %v = async.execute [%dep] (%a as %b: f32) -> !async.value<f32> { %x = … async.yield %x : f32 }
 //! async.await %t : !async.token                 %r = async.await %v : !async.value<f32>
+//! async.func @f(%a: f32) -> !async.token, !async.value<f32> { … async.return %x : f32 }
+//! %t, %v = async.call @f(%a) : (f32) -> (!async.token, !async.value<f32>)
 //! ```
 //!
-//! Not here: `async.execute` that names captured operands (`(%a as %b: T)`), groups, `async.func`/`call`/`return` and the runtime and coroutine ops (the
-//! coroutine is the compiler's own: `async-coroutine-lowering`).
+//! An `async.func` is a `func.func` that returns its values (the operands of `async.return`, which names only the values: a token is not returned, it is `true`
+//! where the call is), and `async.call` is a `func.call` of it that gives `true` for each token it is written to return. Groups are counters. The ops of the runtime that make sense in one thread are run (`runtime.add_ref`
+//! and `drop_ref` do nothing, `runtime.await` and `set_available` do nothing, `is_error` is false, `num_worker_threads` is 1, `load` is the value,
+//! `create_group` and `add_to_group` are the groups'). Not here: `async.coro.*`, `runtime.resume`, `runtime.await_and_resume`, `runtime.create`, `runtime.store`
+//! and `runtime.set_error` (a runtime value is a buffer that someone else fills; here a value is the `T` itself and nothing can fail): they are what the compiler
+//! makes of `async.execute` (`async-coroutine-lowering`), and what it makes is already run, as above.
 
 use crate::{
     lexer::tokens::IrTokenKind::*,
@@ -35,7 +41,11 @@ pub(super) fn hooks() -> Hooks {
         convert: Some(convert),
         lower: Some(("scf", patterns)),
         exec: None,
-        lowered: &["async.execute", "async.yield", "async.await", "async.create_group", "async.add_to_group", "async.await_all"],
+        lowered: &[
+            "async.execute", "async.yield", "async.await", "async.create_group", "async.add_to_group", "async.await_all", "async.return", "async.call", "async.runtime.add_ref",
+            "async.runtime.drop_ref", "async.runtime.await", "async.runtime.set_available", "async.runtime.is_error", "async.runtime.num_worker_threads",
+            "async.runtime.load", "async.runtime.create_group", "async.runtime.add_to_group",
+        ],
         types: Some((&["async.token", "async.value", "async.group"], builtin)),
     }
 }
@@ -56,9 +66,74 @@ fn parse(p: &mut Parser, name: &str) -> CstParserResult {
             if p.at(LBracket) {
                 p.operands_in(LBracket, RBracket);
             }
+            // `(%a as %b: T, …)`: values the body takes in under another name
+            if p.at(LParen) {
+                let m = p.start();
+                p.bump_any();
+                p.delimited(RParen, Some(Comma), |p| {
+                    let item = p.start();
+                    p.value_use();
+                    p.expect_kw("as");
+                    p.value_def();
+                    if p.expect(Colon) {
+                        p.ty();
+                    }
+                    item.complete(p, NodeKind::ParamItem);
+                });
+                m.complete(p, NodeKind::ParamList);
+            }
             p.opt_result_types();
             p.region();
             p.opt_attributes();
+        }
+        // `async.func @name(%a: T, …) -> !async.token, !async.value<T> { … }`
+        "async.func" => {
+            p.symbol_ref();
+            let m = p.start();
+            if p.expect(LParen) {
+                p.delimited(RParen, Some(Comma), |p| {
+                    let item = p.start();
+                    p.value_def();
+                    if p.expect(Colon) {
+                        p.ty();
+                    }
+                    item.complete(p, NodeKind::ParamItem);
+                });
+            }
+            m.complete(p, NodeKind::ParamList);
+            if p.eat(Arrow) {
+                let m = p.start();
+                p.types();
+                m.complete(p, NodeKind::Field);
+            }
+            p.opt_attributes();
+            p.region();
+        }
+        // `%r = async.call @f(%a, %b) : (f32, f32) -> !async.value<f32>`
+        "async.call" => {
+            p.symbol_ref();
+            p.operands_in(LParen, RParen);
+            p.opt_attr_dict();
+            p.colon_type();
+        }
+        "async.return" => {
+            p.operands();
+            p.opt_attr_dict();
+            if p.at(Colon) {
+                p.colon_types();
+            }
+        }
+        "async.runtime.add_ref" | "async.runtime.drop_ref" | "async.runtime.await" | "async.runtime.set_available" | "async.runtime.is_error" | "async.runtime.load"
+        | "async.runtime.num_worker_threads" | "async.runtime.create_group" | "async.runtime.add_to_group" => {
+            p.operands();
+            if p.opt_keyword("count") {
+                p.expect(Eq);
+                p.attr_value();
+            }
+            p.opt_attr_dict();
+            if p.at(Colon) {
+                p.colon_type();
+            }
         }
         "async.yield" => {
             p.operands();
@@ -100,9 +175,11 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             let mut types = Vec::new();
             let mut region = None;
             let mut deps = None;
+            let mut captured = None;
             for n in cx.nodes() {
                 match cx.kind(n) {
                     NodeKind::OperandList => deps = Some(n),
+                    NodeKind::ParamList => captured = Some(n),
                     NodeKind::Region => region = Some(n),
                     NodeKind::ExprList => types = cx.types(n),
                     k if is_type_node(k) => types.push(cx.ty(n)),
@@ -112,13 +189,193 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             if let Some(list) = deps {
                 cx.operands(list, Some(i1));
             }
+            // what the body takes in: the operands, and the names they have inside
+            let mut entry: Vec<(String, TypeId)> = Vec::new();
+            if let Some(list) = captured {
+                for item in cx.children(list) {
+                    if cx.kind(item) != NodeKind::ParamItem {
+                        continue;
+                    }
+                    let parts = cx.children(item);
+                    let ty = parts.iter().copied().find(|&n| is_type_node(cx.kind(n))).map(|n| cx.ty(n));
+                    if let Some(u) = cx.find_in(item, NodeKind::ValueUse) {
+                        cx.operand(u, ty);
+                    }
+                    if let (Some(def), Some(ty)) = (cx.find_in(item, NodeKind::ValueDef), ty) {
+                        let name: String = cx.tokens_of(def).iter().skip(1).map(|&t| cx.token_text(t)).collect();
+                        entry.push((name, ty));
+                    }
+                }
+            }
             if let Some(r) = region {
-                let r = cx.region(r);
+                let r = cx.region_with(r, crate::parser::ir::op::RegionKind::SsaCfg, &entry);
                 cx.ensure_terminator(r, "async.yield");
             }
             let mut results = vec![i1];
             results.extend(types);
             cx.results(&results);
+        }
+        "async.call" => {
+            if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                cx.attrs_from(dict);
+            }
+            let sig = cx.colon_type().and_then(|t| cx.type_of(t));
+            let Some(Type::Func(sig)) = sig else {
+                let at = cx.at();
+                cx.unsupported(at, "an `async.call` without `: (inputs) -> results`");
+                return ConvertResult::Success;
+            };
+            if let Some(callee) = cx.find(NodeKind::SymboldRef) {
+                let callee = cx.attr(callee);
+                cx.set_attr("callee", callee);
+            }
+            if let Some(list) = cx.find(NodeKind::OperandList) {
+                let uses: Vec<_> = cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
+                for (k, u) in uses.into_iter().enumerate() {
+                    cx.operand(u, sig.inputs.get(k).copied());
+                }
+            }
+            cx.results(&sig.outputs);
+            // which of the results are tokens: they are not returned by the function
+            let written = cx.find(NodeKind::TypeSign).map(|n| cx.text_of(n)).unwrap_or_default();
+            let tail = written.split_once("->").map_or("", |(_, t)| t).trim().trim_start_matches('(').trim_end_matches(')').to_owned();
+            let mut flags = String::new();
+            let mut depth = 0i32;
+            let mut piece = String::new();
+            for c in tail.chars().chain(std::iter::once(',')) {
+                match c {
+                    '<' => depth += 1,
+                    '>' => depth -= 1,
+                    _ => {}
+                }
+                if c == ',' && depth == 0 {
+                    flags.push(if piece.contains("async.token") { '1' } else { '0' });
+                    piece.clear();
+                } else {
+                    piece.push(c);
+                }
+            }
+            let marks = cx.str_attr(&flags);
+            cx.set_attr("tokens", marks);
+        }
+        "async.func" => {
+            let Some(sym) = cx.find(NodeKind::SymboldRef) else { return ConvertResult::Success };
+            let Some(name_node) = cx.find_in(sym, NodeKind::Name) else { return ConvertResult::Success };
+            let sym_name = cx.name_text(name_node);
+            let at = cx.at_node(name_node);
+            cx.set_sym_name_at(&sym_name, at);
+            let sym_attr = cx.str_attr(&sym_name);
+            let mut inputs: smallvec::SmallVec<[TypeId; 1]> = smallvec::SmallVec::new();
+            let mut named: Vec<(String, TypeId)> = Vec::new();
+            if let Some(list) = cx.find(NodeKind::ParamList) {
+                for item in cx.children(list) {
+                    if cx.kind(item) != NodeKind::ParamItem {
+                        continue;
+                    }
+                    let parts = cx.children(item);
+                    let ty = parts.iter().copied().find(|&n| is_type_node(cx.kind(n))).map(|n| cx.ty(n)).unwrap_or(TypeId::POISON);
+                    inputs.push(ty);
+                    if let Some(def) = cx.find_in(item, NodeKind::ValueDef) {
+                        let pname: String = cx.tokens_of(def).iter().skip(1).map(|&t| cx.token_text(t)).collect();
+                        named.push((pname, ty));
+                    }
+                }
+            }
+            // the results as written: a token is `true` when it returns, a value is an operand of `async.return`
+            let mut outputs: smallvec::SmallVec<[TypeId; 1]> = smallvec::SmallVec::new();
+            let mut tokens = String::new();
+            if let Some(f) = cx.find(NodeKind::Field) {
+                for list in cx.children(f) {
+                    if cx.kind(list) == NodeKind::ExprList {
+                        let types = cx.children(list);
+                        let texts: Vec<String> = types.iter().map(|&n| cx.text_of(n)).collect();
+                        let tys = cx.types(list);
+                        for (k, t) in tys.into_iter().enumerate() {
+                            let token = texts.get(k).is_some_and(|x| x.contains("async.token"));
+                            if !token {
+                                outputs.push(t);
+                            }
+                            tokens.push(if token { '1' } else { '0' });
+                        }
+                    } else if is_type_node(cx.kind(list)) {
+                        // a single result is the type itself
+                        let text = cx.text_of(list);
+                        let token = text.contains("async.token");
+                        let t = cx.ty(list);
+                        if !token {
+                            outputs.push(t);
+                        }
+                        tokens.push(if token { '1' } else { '0' });
+                    }
+                }
+            }
+            let func_ty = cx.intern_type(Type::Func(crate::parser::ir::types::TypeSig { inputs, outputs }));
+            let ty_attr = cx.type_attr(func_ty);
+            cx.set_attrs(&[("sym_name", sym_attr), ("function_type", ty_attr)]);
+            let tokens = cx.str_attr(&tokens);
+            cx.set_attr("async_tokens", tokens);
+            if let Some(region) = cx.find(NodeKind::Region) {
+                let r = cx.region_with(region, crate::parser::ir::op::RegionKind::SsaCfg, &named);
+                cx.ensure_terminator(r, "async.return");
+            }
+            cx.results(&[]);
+            cx.rename("func.func");
+            return ConvertResult::Success;
+        }
+        "async.return" => {
+            let mut types = Vec::new();
+            let mut list = None;
+            for n in cx.nodes() {
+                match cx.kind(n) {
+                    NodeKind::OperandList => list = Some(n),
+                    NodeKind::TypeSign => {
+                        if let Some(l) = cx.find_in(n, NodeKind::ExprList) {
+                            types = cx.types(l);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(list) = list {
+                let uses: Vec<_> = cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
+                for (k, u) in uses.into_iter().enumerate() {
+                    cx.operand(u, types.get(k).copied());
+                }
+            }
+            cx.results(&[]);
+            cx.add_flags(OpFlags::TERMINATOR);
+        }
+        "async.runtime.add_ref" | "async.runtime.drop_ref" | "async.runtime.await" | "async.runtime.set_available" | "async.runtime.is_error" | "async.runtime.load"
+        | "async.runtime.num_worker_threads" | "async.runtime.create_group" | "async.runtime.add_to_group" => {
+            let ty = cx.colon_type();
+            let index = cx.intern_type(Type::Index);
+            if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                cx.attrs_from(dict);
+            }
+            if let Some(list) = cx.find(NodeKind::OperandList) {
+                let uses: Vec<_> = cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
+                for (k, u) in uses.into_iter().enumerate() {
+                    let want = match name {
+                        "async.runtime.create_group" => Some(index),
+                        // a token or a value, then the group
+                        "async.runtime.add_to_group" => if k == 0 { ty } else { None },
+                        _ => ty,
+                    };
+                    cx.operand(u, want);
+                }
+            }
+            let group = |cx: &mut OpConv<'_, '_>| cx.intern_type(Type::Memref { elem: index, dims: smallvec::SmallVec::new(), attrs: crate::parser::ir::ids::AttrId::INVALID });
+            match name {
+                "async.runtime.is_error" => cx.results(&[i1]),
+                "async.runtime.num_worker_threads" | "async.runtime.add_to_group" => cx.results(&[index]),
+                "async.runtime.create_group" => {
+                    let g = group(cx);
+                    cx.results(&[g]);
+                }
+                // the value a runtime value holds is the value
+                "async.runtime.load" => cx.results(&[ty.unwrap_or(index)]),
+                _ => cx.results(&[]),
+            }
         }
         "async.yield" => {
             let mut types = Vec::new();
@@ -229,6 +486,93 @@ fn patterns(set: &mut PatternSet) {
         rw.replace(op, &[old])
     });
     set.on("async.await_all").named("async-group").run(|rw, op| rw.erase(op));
+    // `async.return` returns the values: the tokens are not returned
+    set.on("async.return").named("async-func").run(|rw, op| {
+        let values: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+        rw.replace_with(op, OpSpec::new("func.return").operands(&values))
+    });
+    // a call of the function: its values, and `true` for each token
+    set.on("async.call").named("async-func").run(|rw, op| {
+        let callee = rw.m().attr(op, "callee")?.clone();
+        let tokens = match rw.m().attr(op, "tokens") {
+            Some(AttrValue::Str(id, _)) => rw.module().get_string(*id).to_owned(),
+            _ => return None,
+        };
+        let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+        let results = rw.results(op).to_vec();
+        let mut spec = OpSpec::new("func.call").operands(&operands);
+        let callee = rw.ctx().intern_attr(callee);
+        spec = spec.attr("callee", callee);
+        for (k, c) in tokens.chars().enumerate() {
+            if c != '1' {
+                spec = spec.result(rw.module().value(*results.get(k)?).ty);
+            }
+        }
+        let call = rw.create_before(op, spec);
+        let returned = rw.results(call).to_vec();
+        let i1 = rw.ctx().intern_type(Type::Integer(1));
+        let mut next = returned.into_iter();
+        let mut all = Vec::new();
+        for c in tokens.chars() {
+            if c == '1' {
+                let inner = rw.ctx().intern_attr(AttrValue::Bool(true, TokenSpanIndex::INVALID));
+                let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: i1, span: TokenSpanIndex::INVALID });
+                all.push(rw.constant(op, typed, i1));
+            } else {
+                all.push(next.next()?);
+            }
+        }
+        rw.replace(op, &all)
+    });
+    for name in ["async.runtime.add_ref", "async.runtime.drop_ref", "async.runtime.await", "async.runtime.set_available"] {
+        set.on(name).named("async-runtime").run(|rw, op| rw.erase(op));
+    }
+    set.on("async.runtime.is_error").named("async-runtime").run(|rw, op| {
+        let i1 = rw.ctx().intern_type(Type::Integer(1));
+        let inner = rw.ctx().intern_attr(AttrValue::Bool(false, TokenSpanIndex::INVALID));
+        let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: i1, span: TokenSpanIndex::INVALID });
+        let no = rw.constant(op, typed, i1);
+        rw.replace(op, &[no])
+    });
+    set.on("async.runtime.num_worker_threads").named("async-runtime").run(|rw, op| {
+        let index = rw.ctx().intern_type(Type::Index);
+        let id = rw.module().intern_int(1);
+        let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+        let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
+        let one = rw.constant(op, typed, index);
+        rw.replace(op, &[one])
+    });
+    set.on("async.runtime.load").named("async-runtime").run(|rw, op| {
+        let [v] = rw.operands::<1>(op)?;
+        rw.replace(op, &[v])
+    });
+    set.on("async.runtime.create_group").named("async-group").run(|rw, op| {
+        let cell = rw.module().value(*rw.results(op).first()?).ty;
+        let index = rw.ctx().intern_type(Type::Index);
+        let made = rw.create_before(op, OpSpec::new("memref.alloca").result(cell));
+        let buffer = rw.results(made)[0];
+        let id = rw.module().intern_int(0);
+        let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+        let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
+        let zero = rw.constant(op, typed, index);
+        rw.create_before(op, OpSpec::new("memref.store").operands(&[zero, buffer]));
+        rw.replace(op, &[buffer])
+    });
+    set.on("async.runtime.add_to_group").named("async-group").run(|rw, op| {
+        let operands = rw.module().op(op).operands.iter().map(|u| u.value).collect::<Vec<_>>();
+        let group = *operands.get(1)?;
+        let index = rw.ctx().intern_type(Type::Index);
+        let old = rw.create_before(op, OpSpec::new("memref.load").operand(group).result(index));
+        let old = rw.results(old)[0];
+        let id = rw.module().intern_int(1);
+        let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+        let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: index, span: TokenSpanIndex::INVALID });
+        let one = rw.constant(op, typed, index);
+        let next = rw.create_before(op, OpSpec::new("arith.addi").operands(&[old, one]).result(index));
+        let next = rw.results(next)[0];
+        rw.create_before(op, OpSpec::new("memref.store").operands(&[next, group]));
+        rw.replace(op, &[old])
+    });
     set.on("async.execute").named("async-execute").run(|rw, op| {
         if rw.module().op(op).regions.len() != 1 {
             return None;
@@ -238,6 +582,29 @@ fn patterns(set: &mut PatternSet) {
         let mut spec = OpSpec::new("scf.execute_region");
         for t in &values {
             spec = spec.result(*t);
+        }
+        // the operands the body takes in under other names (`(%a as %b: T)`) come after the dependencies: the body, of one block, is then written where the op stands
+        let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+        let body = rw.module().op(op).regions[0];
+        if let Some(&entry) = rw.blocks_of(body).first().filter(|&&b| !rw.block_args(b).is_empty()) {
+            let args = rw.block_args(entry).to_vec();
+            let first = operands.len().checked_sub(args.len())?;
+            for (k, &a) in args.iter().enumerate() {
+                rw.replace_all_uses(a, operands[first + k]);
+            }
+            let ops: Vec<OpId> = rw.module().block_ops(entry).collect();
+            let (last, rest) = ops.split_last()?;
+            for &o in rest {
+                rw.move_before(o, op);
+            }
+            let yielded: Vec<ValueId> = rw.module().op(*last).operands.iter().map(|u| u.value).collect();
+            let i1 = rw.ctx().intern_type(Type::Integer(1));
+            let inner = rw.ctx().intern_attr(AttrValue::Bool(true, TokenSpanIndex::INVALID));
+            let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: i1, span: TokenSpanIndex::INVALID });
+            let done = rw.constant(op, typed, i1);
+            let mut all = vec![done];
+            all.extend(yielded);
+            return rw.replace(op, &all);
         }
         let region = rw.create_before(op, spec);
         let adopted = rw.adopt_region(region, op, 0)?;
