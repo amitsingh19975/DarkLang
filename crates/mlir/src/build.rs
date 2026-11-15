@@ -439,7 +439,12 @@ fn build_impl_inlining<'c>(
             continue;
         }
         if leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
-            let name = compiled.module.get_ident(compiled.module.op(op).sym_name);
+            // an op that defines no symbol (a top-level operation of some dialect) has no name to match
+            let name = if compiled.module.op(op).defines_symbol() {
+                compiled.module.get_ident(compiled.module.op(op).sym_name)
+            } else {
+                ""
+            };
             let speculate = speculation
                 .filter(|s| {
                     s.function == name && is_function(op) && !(s.args.is_empty() && s.dims.is_empty() && s.floats.is_empty())

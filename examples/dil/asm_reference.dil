@@ -16,6 +16,8 @@
 //   8. Placement                         inside functions, generic form, other ops around it
 // ═════════════════════════════════════════════════════════════════════════════
 
+// Sections 1 to 7 are the body of one function whose parameters are the values they use.
+func.func @reference(%a: i64, %b: i64, %dst: i64, %i: i64, %leaf: i32, %m: i64, %n: i64, %p: i64, %src: i64, %sub: i32, %v: i64, %x: f32, %y: f32) {
 // ── 1. The block ─────────────────────────────────────────────────────────────
 
 // Full shape:
@@ -284,6 +286,9 @@ asm.block aarch64 outs(x0 : i64) {
   .reg .f32 %f1, %f2, %f3, %f4
   ld.global.v4.f32 {%f1, %f2, %f3, %f4}, [$addr + 16]
   mov.f32 $x, %f1
+}
+
+  func.return
 }
 
 // ── 8. Placement ─────────────────────────────────────────────────────────────

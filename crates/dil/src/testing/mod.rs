@@ -41,6 +41,8 @@ mod declarative;
 #[cfg(test)]
 mod dialect;
 #[cfg(test)]
+mod examples;
+#[cfg(test)]
 mod expr;
 #[cfg(test)]
 mod generics;

@@ -12,6 +12,7 @@
 // brackets. An access size is an IR type after the bracket, only where no register fixes it.
 // Architectures: aarch64, x86_64, riscv64, mips, powerpc, ptx.
 
+func.func @examples(%p: i64, %v: i64, %a: i64, %b: i64, %c: i64, %src: i64, %dst: i64, %n: i64, %m: i64, %leaf: i32, %sub: i32, %x: f32, %y: f32) {
 // ── aarch64 ──────────────────────────────────────────────────────────────────
 
 // pinned registers; clobbers (nzcv) are inferred from `adds`
@@ -65,11 +66,11 @@ asm.block aarch64 clobbers exact(memory) volatile {
 %lo, %hi = asm.block x86_64 outs(eax : i32, edx : i32) volatile { rdtsc }
 
 // cpuid: ecx is both an input and an output
-%a, %b, %c, %d = asm.block x86_64 ins(eax = %leaf, ecx = %sub)
+%eax, %ebx, %ecx, %edx = asm.block x86_64 ins(eax = %leaf, ecx = %sub)
                    outs(eax : i32, ebx : i32, ecx : i32, edx : i32) volatile { cpuid }
 
 // memory operands carry their access size as an IR type; `lock` and `rep` are prefixes
-%v = asm.block x86_64 ins(rdi = %p) outs(rax : i64) {
+%loaded = asm.block x86_64 ins(rdi = %p) outs(rax : i64) {
   mov rax, [rdi + 8] : i64
   lea rdx, [rax + rax*2]
 }
@@ -84,7 +85,7 @@ asm.block x86_64 ins(k1 = %m) volatile {
 
 // ── riscv64, mips, powerpc ───────────────────────────────────────────────────
 
-%c = asm.block riscv64 outs(a2 : i64) volatile { rdcycle a2 }
+%cycles = asm.block riscv64 outs(a2 : i64) volatile { rdcycle a2 }
 asm.block riscv64 ins(a1 = %p) volatile { ld t0, 8(a1); sd t0, -16(sp) }
 asm.block mips { lw $t0, 4($sp) }
 asm.block powerpc { lwz r3, 8(r1) }
@@ -101,6 +102,9 @@ asm.block powerpc { lwz r3, 8(r1) }
 
 %w = asm.block ptx ins(u64 $addr = %p) outs(f32 $v : f32) {
   ld.global.f32 $v, [$addr + 16]
+}
+
+  func.return
 }
 
 // ── inside a function, with an attribute dictionary on the block ─────────────

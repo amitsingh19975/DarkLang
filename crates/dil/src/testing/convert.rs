@@ -3192,19 +3192,7 @@ mod asm {
             "/../../examples/dil/asm_reference.dil"
         ))
         .unwrap();
-        // the example uses values it never defines: make them parameters
-        let free = run(&src);
-        let mut names: Vec<String> = free
-            .diagnostics
-            .lines()
-            .filter_map(|l| l.split("use of undefined SSA value ").nth(1))
-            .map(|s| s.trim().to_owned())
-            .collect();
-        names.sort();
-        names.dedup();
-        let params: Vec<String> = names.iter().map(|n| format!("%{n}: i64")).collect();
-        let wrapped = format!("func.func @all({}) {{\n{src}\n}}", params.join(", "));
-        round_trip(&wrapped);
+        round_trip(&src);
     }
 
     #[test]

@@ -654,6 +654,13 @@ fn check_bindings(
 /// The width a register class holds, from its name: the first run of digits (`GPR64`, `GR32_NOREX`,
 /// `VReg_128`). `None` for a class that names none (`GPR` on RISC-V is as wide as the machine).
 fn class_bits(class: &str) -> Option<u32> {
+    // PowerPC names its classes by size in bytes: `G8RC` and `F8RC` hold 64 bits, `F4RC` 32
+    if class.starts_with("G8RC") || class.starts_with("F8RC") {
+        return Some(64);
+    }
+    if class.starts_with("F4RC") {
+        return Some(32);
+    }
     let start = class.find(|c: char| c.is_ascii_digit())?;
     class[start..]
         .split(|c: char| !c.is_ascii_digit())
@@ -1448,10 +1455,7 @@ mod tests {
             let src = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             let mut c = run_with(&src, Arc::new(AsmDialect));
-            if c.has_error {
-                // the reference files leave their inputs undefined: only the asm matters here
-                eprintln!("{file}: converted with diagnostics, verifying anyway");
-            }
+            assert!(!c.has_error, "{file}: {}", c.diagnostics);
             let capture = StringConsumer::new();
             let consumer: Arc<dyn Consumer> = capture.clone();
             let codes = dark_lang_diagnostics::code_registry();
@@ -1798,6 +1802,15 @@ mod tests {
         // a result the block declares must be made by it
         let report = on("asm.block spirv outs(%missing : i32) { %int = OpTypeInt 32 1 }");
         assert!(report.contains("%missing is declared as a result by outs(...), but no instruction in the block defines it"), "{report}");
+    }
+
+    #[test]
+    fn class_widths_come_from_the_name() {
+        assert_eq!(class_bits("GPR64"), Some(64));
+        assert_eq!(class_bits("VReg_128"), Some(128));
+        assert_eq!(class_bits("G8RC_NOX0"), Some(64));
+        assert_eq!(class_bits("F4RC"), Some(32));
+        assert_eq!(class_bits("GPRC"), None);
     }
 
     #[test]

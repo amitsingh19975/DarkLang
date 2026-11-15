@@ -8,13 +8,24 @@
 //   %results = "dialect.op"(operands) [successors] <{properties}> ({regions}) {attributes}
 //              : (operand types) -> result types  loc(...)
 
+// the operands used below
+%a = "d.source"() : () -> i32
+%b = "d.source"() : () -> i32
+%x = "d.source"() : () -> i32
+%y = "d.source"() : () -> i32
+%n = "d.source"() : () -> i64
+%m = "d.source"() : () -> i64
+%wide = "d.source"() : () -> i64
+%init = "d.source"() : () -> i32
+%go = "d.source"() : () -> i1
+
 // minimal
 "d.noop"() : () -> ()
 
 // results, operands, and a function type
 %sum = "arith.addi"(%a, %b) : (i32, i32) -> i32
 %flag = "arith.cmpi"(%x, %y) <{predicate = 2 : i64}> : (i32, i32) -> i1
-%c = "arith.constant"() <{value = 42 : i32}> : () -> i32
+%k = "arith.constant"() <{value = 42 : i32}> : () -> i32
 
 // several results, and a group `%r:2` whose members are used as `%r#0`, `%r#1`
 %q, %r = "d.divrem"(%n, %m) : (i64, i64) -> (i64, i64)
@@ -22,11 +33,18 @@
 %total = "arith.addi"(%pair#0, %pair#1) : (i32, i32) -> i32
 
 // successors: references to blocks, optionally with operands
-"cf.br"(%v)[^next] : (i32) -> ()
-"cf.cond_br"(%c, %a)[^yes, ^no] <{operandSegmentSizes = [1, 1, 0]}> : (i1, i32) -> ()
+func.func @branches(%v: i32, %c: i1, %a: i32) {
+  "cf.cond_br"(%c)[^yes(%a : i32), ^no] <{operandSegmentSizes = [1, 1, 0]}> : (i1) -> ()
+^yes(%w: i32):
+  "cf.br"()[^next(%w : i32)] : () -> ()
+^no:
+  "cf.br"()[^next(%v : i32)] : () -> ()
+^next(%z: i32):
+  func.return
+}
 
 // attributes and properties may hold any attribute
-%v = "d.op"(%a) {map = #affine.map<(d0)[s0] -> (d0 + s0)>, ty = i32, sym = @f, shape = dense<[1, 2]> : tensor<2xi32>} : (i32) -> i32
+%v = "d.op"(%a) {map = #affine.map<(d0)[s0] -> (d0 + s0)>, ty = i32, sym = @add, shape = dense<[1, 2]> : tensor<2xi32>} : (i32) -> i32
 
 // regions: a function, with its entry block and typed block arguments
 "func.func"() <{function_type = (i32, i32) -> i32, sym_name = "add"}> ({
@@ -45,14 +63,14 @@
 }) : (i32) -> i32
 
 // dialects nobody registered are fine in the generic form
-%x = "mydialect.thing"(%a) {tag = "x"} : (i32) -> f32
+%thing = "mydialect.thing"(%a) {tag = "x"} : (i32) -> f32
 
 // locations: file, name, unknown, call site, fused, and an alias
 #loc0 = loc("kernel.dil":12:5)
 %l = "d.op"() : () -> i32 loc("kernel.dil":3:7)
-%m = "d.op"() : () -> i32 loc(#loc0)
-%n = "d.op"() : () -> i32 loc(callsite("callee" at "caller.dil":4:2))
-%o = "d.op"() : () -> i32 loc(fused["a", "b":1:2, unknown])
+%m0 = "d.op"() : () -> i32 loc(#loc0)
+%n0 = "d.op"() : () -> i32 loc(callsite("callee" at "caller.dil":4:2))
+%o0 = "d.op"() : () -> i32 loc(fused["a", "b":1:2, unknown])
 
 // the builtin `module` op, with a name and attributes
 module @kernels attributes {version = 1 : i32} {
