@@ -2921,7 +2921,7 @@ fn a_loan_that_is_live_on_one_way_only_is_held_where_it_is_made() {
     assert!(!ok && report.contains("E176"), "{report}");
 }
 
-const CLOSURE: &str = "struct<fn: (ptr, i64) -> i64, env: !llvm.ptr>";
+const CLOSURE: &str = "struct<fn: (!llvm.ptr, i64) -> i64, env: !llvm.ptr>";
 const BODY: &str = "func.func private @body(!llvm.ptr, i64) -> i64\n";
 
 #[test]

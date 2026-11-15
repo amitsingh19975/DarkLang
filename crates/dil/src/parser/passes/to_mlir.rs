@@ -588,7 +588,7 @@ mod tests {
             &["fb.op"]
         }
         fn lowers_to(&self) -> &'static [&'static str] {
-            &["ptr", "arith"]
+            &["llvm", "arith"]
         }
         fn mlir_lowers_to(&self) -> &'static [&'static str] {
             &["arith"]
@@ -598,7 +598,7 @@ mod tests {
             to: &str,
             patterns: &mut crate::parser::rewrite::PatternSet,
         ) -> bool {
-            if !matches!(to, "ptr" | "arith") {
+            if !matches!(to, "llvm" | "arith") {
                 return false;
             }
             patterns.on("fb.op").named("fb-op").run(|rw, op| {

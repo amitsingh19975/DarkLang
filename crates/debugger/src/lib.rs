@@ -251,7 +251,7 @@ mod tests {
     }
 
     const HEAP_PROGRAM: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\n\
-        func.func @main(%n: index) -> i64 {\n %a = func.call @malloc(%n) : (index) -> ptr\n %b = func.call @malloc(%n) : (index) -> ptr\n func.call @free(%a) : (ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}\n\
+        func.func @main(%n: index) -> i64 {\n %a = func.call @malloc(%n) : (index) -> !llvm.ptr\n %b = func.call @malloc(%n) : (index) -> !llvm.ptr\n func.call @free(%a) : (!llvm.ptr) -> ()\n %z = arith.constant 0 : i64\n func.return %z : i64\n}\n\
         func.func @bad(%n: index) -> i64 {\n %a = func.call @malloc(%n) : (index) -> !llvm.ptr\n %two = arith.constant 2 : index\n %q = llvm.getelementptr %a[%two] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = arith.constant 1 : i64\n llvm.store %v, %q : i64, !llvm.ptr\n func.call @free(%a) : (!llvm.ptr) -> ()\n func.return %v : i64\n}";
 
     fn tracked(vm: &Vm) {

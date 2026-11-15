@@ -2,7 +2,7 @@
 //! one work on its fields.
 //!
 //! ```text
-//! memref<?x4xf32>  =>  struct<alloc: ptr, aligned: ptr, offset: index,
+//! memref<?x4xf32>  =>  struct<alloc: !llvm.ptr, aligned: !llvm.ptr, offset: index,
 //!                             size0: index, size1: index, stride0: index, stride1: index>
 //! ```
 //!

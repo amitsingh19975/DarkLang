@@ -192,12 +192,12 @@ impl IrDialect for MemrefDialect {
     }
 
     fn lowers_to(&self) -> &'static [&'static str] {
-        &["ptr"]
+        &["llvm"]
     }
 
     /// The DMA ops go to a copy of windows, which MLIR has, before the way the VM lowers memrefs (pointers and descriptors, which MLIR has no form of).
     fn mlir_lowers_to(&self) -> &'static [&'static str] {
-        &["memref", "ptr"]
+        &["memref", "llvm"]
     }
 
     fn lowering_patterns(
@@ -206,7 +206,7 @@ impl IrDialect for MemrefDialect {
         patterns: &mut crate::parser::rewrite::PatternSet,
     ) -> bool {
         match to {
-            "ptr" => lower::patterns(patterns),
+            "llvm" => lower::patterns(patterns),
             // (for MLIR: see `mlir_lowers_to`)
             "memref" => lower::mlir_patterns(patterns),
             _ => return false,

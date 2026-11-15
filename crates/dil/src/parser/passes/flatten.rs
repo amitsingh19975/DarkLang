@@ -839,7 +839,7 @@ mod tests {
 
     #[test]
     fn a_union_with_a_pointer_in_a_register_goes_through_to_int() {
-        let w = "union<p: ptr, n: i64>";
+        let w = "union<p: !llvm.ptr, n: i64>";
         let (text, ok) = after(
             &format!(
                 "func.func @f(%p: !llvm.ptr) -> i64 {{\n %u = union.make %p, p : {w}\n %r = union.extract %u, n : {w}\n func.return %r : i64\n}}"
@@ -1046,7 +1046,7 @@ mod tests {
 
     #[test]
     fn floats_and_pointers_go_into_a_packed_struct_as_their_bits() {
-        let st = "struct<packed, f: f32, p: ptr>";
+        let st = "struct<packed, f: f32, p: !llvm.ptr>";
         let (text, ok) = after(
             &format!(
                 "func.func @f(%f: f32, %p: !llvm.ptr) -> f32 {{\n %s = struct.make %f, %p : {st}\n %x = struct.extract %s, f : {st}\n func.return %x : f32\n}}"

@@ -398,8 +398,8 @@ mod dialects {
     fn pointers_load_store_and_step() {
         let orc = jitted(
             "func.func @load(%p: !llvm.ptr) -> i64 {\n %v = llvm.load %p : !llvm.ptr -> i64\n func.return %v : i64\n}\n\
-             func.func @store(%p: ptr, %v: i64) {\n llvm.store %v, %p : i64, !llvm.ptr\n func.return\n}\n\
-             func.func @at(%p: ptr, %i: index) -> i64 {\n %q = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = llvm.load %q : !llvm.ptr -> i64\n func.return %v : i64\n}\n\
+             func.func @store(%p: !llvm.ptr, %v: i64) {\n llvm.store %v, %p : i64, !llvm.ptr\n func.return\n}\n\
+             func.func @at(%p: !llvm.ptr, %i: index) -> i64 {\n %q = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = llvm.load %q : !llvm.ptr -> i64\n func.return %v : i64\n}\n\
              func.func @null() -> i1 {\n %p = llvm.mlir.zero : !llvm.ptr\n %i = llvm.ptrtoint %p : !llvm.ptr to i64\n %z = arith.constant 0 : i64\n %e = arith.cmpi eq, %i, %z : i64\n func.return %e : i1\n}",
         );
         let store: extern "C" fn(*mut i64, i64) = function(&orc, "store");
@@ -2965,12 +2965,12 @@ fn native_code_allocates_through_the_vm_heap() {
 
 /// The programs native code is checked on.
 const NATIVE_CHECKED: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\n\
-    func.func @fine() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 7 : i64\n llvm.store %v, %p : i64, !llvm.ptr\n %r = llvm.load %p : !llvm.ptr -> i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
-    func.func @past_the_end() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %two = arith.constant 2 : index\n %q = llvm.getelementptr %p[%two] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = arith.constant 1 : i64\n llvm.store %v, %q : i64, !llvm.ptr\n func.call @free(%p) : (ptr) -> ()\n func.return %v : i64\n}\n\
-    func.func @after_free() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %v = arith.constant 5 : i64\n llvm.store %v, %p : i64, !llvm.ptr\n func.call @free(%p) : (ptr) -> ()\n %r = llvm.load %p : !llvm.ptr -> i64\n func.return %r : i64\n}\n\
-    func.func @unwritten() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> ptr\n %r = llvm.load %p : !llvm.ptr -> i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
-    func.func @make(%n: index) -> ptr {\n %p = func.call @malloc(%n) : (index) -> ptr\n func.return %p : ptr\n}\n\
-    func.func @unwritten_of_a_size_that_is_not_known(%n: index) -> i64 {\n %p = func.call @make(%n) : (index) -> ptr\n %r = llvm.load %p : !llvm.ptr -> i64\n func.call @free(%p) : (ptr) -> ()\n func.return %r : i64\n}\n\
+    func.func @fine() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> !llvm.ptr\n %v = arith.constant 7 : i64\n llvm.store %v, %p : i64, !llvm.ptr\n %r = llvm.load %p : !llvm.ptr -> i64\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return %r : i64\n}\n\
+    func.func @past_the_end() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> !llvm.ptr\n %two = arith.constant 2 : index\n %q = llvm.getelementptr %p[%two] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = arith.constant 1 : i64\n llvm.store %v, %q : i64, !llvm.ptr\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return %v : i64\n}\n\
+    func.func @after_free() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> !llvm.ptr\n %v = arith.constant 5 : i64\n llvm.store %v, %p : i64, !llvm.ptr\n func.call @free(%p) : (!llvm.ptr) -> ()\n %r = llvm.load %p : !llvm.ptr -> i64\n func.return %r : i64\n}\n\
+    func.func @unwritten() -> i64 {\n %n = arith.constant 16 : index\n %p = func.call @malloc(%n) : (index) -> !llvm.ptr\n %r = llvm.load %p : !llvm.ptr -> i64\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return %r : i64\n}\n\
+    func.func @make(%n: index) -> !llvm.ptr {\n %p = func.call @malloc(%n) : (index) -> !llvm.ptr\n func.return %p : !llvm.ptr\n}\n\
+    func.func @unwritten_of_a_size_that_is_not_known(%n: index) -> i64 {\n %p = func.call @make(%n) : (index) -> !llvm.ptr\n %r = llvm.load %p : !llvm.ptr -> i64\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return %r : i64\n}\n\
     func.func @buffer_past_the_end(%i: index) -> i32 {\n %m = memref.alloc() : memref<4xi32>\n %v = arith.constant 3 : i32\n %z = arith.constant 0 : index\n memref.store %v, %m[%z] : memref<4xi32>\n %r = memref.load %m[%i] : memref<4xi32>\n memref.dealloc %m : memref<4xi32>\n func.return %r : i32\n}\n\
     func.func @buffer_after_dealloc() -> i32 {\n %m = memref.alloc() : memref<4xi32>\n %v = arith.constant 3 : i32\n %z = arith.constant 0 : index\n memref.store %v, %m[%z] : memref<4xi32>\n memref.dealloc %m : memref<4xi32>\n %r = memref.load %m[%z] {unchecked} : memref<4xi32>\n func.return %r : i32\n}\n\
     func.func @poke(%i: index) -> i64 {\n %bytes = arith.constant 32 : index\n %p = func.call @malloc(%bytes) : (index) -> !llvm.ptr\n %q = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = arith.constant 7 : i64\n llvm.store %v, %q : i64, !llvm.ptr\n %r = llvm.load %q : !llvm.ptr -> i64\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return %r : i64\n}";
@@ -3121,11 +3121,11 @@ fn native_code_is_checked_against_the_heaps_blocks() {
 const ALLOC_LOOPS: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\n\
     func.func @free_loop(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %size = arith.constant 8 : index\n cf.br ^head(%zero : i64)\n\
     ^head(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
-    ^body:\n %p = func.call @malloc(%size) : (index) -> ptr\n llvm.store %i, %p : i64, !llvm.ptr\n func.call @free(%p) : (ptr) -> ()\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
+    ^body:\n %p = func.call @malloc(%size) : (index) -> !llvm.ptr\n llvm.store %i, %p : i64, !llvm.ptr\n func.call @free(%p) : (!llvm.ptr) -> ()\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
     ^done:\n func.return %zero : i64\n}\n\
     func.func @leak_loop(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %size = arith.constant 8 : index\n cf.br ^head(%zero : i64)\n\
     ^head(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
-    ^body:\n %p = func.call @malloc(%size) : (index) -> ptr\n llvm.store %i, %p : i64, !llvm.ptr\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
+    ^body:\n %p = func.call @malloc(%size) : (index) -> !llvm.ptr\n llvm.store %i, %p : i64, !llvm.ptr\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
     ^done:\n func.return %zero : i64\n}";
 
 /// A VM with the heap programs, and the JIT with on-stack replacement at a low threshold.
@@ -3186,7 +3186,7 @@ fn a_hot_loop_that_goes_native_is_checked_like_the_interpreter_checks_it() {
     use dark_lang_dil::vm::{Value, Vm};
     // writes `n` words into a block of ten
     let source = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\n\
-        func.func @fill(%n: index) -> i64 {\n %bytes = arith.constant 80 : index\n %p = func.call @malloc(%bytes) : (index) -> ptr\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %v = arith.constant 1 : i64\n cf.br ^head(%zero : index)\n\
+        func.func @fill(%n: index) -> i64 {\n %bytes = arith.constant 80 : index\n %p = func.call @malloc(%bytes) : (index) -> !llvm.ptr\n %zero = arith.constant 0 : index\n %one = arith.constant 1 : index\n %v = arith.constant 1 : i64\n cf.br ^head(%zero : index)\n\
         ^head(%i: index):\n %more = arith.cmpi slt, %i, %n : index\n cf.cond_br %more, ^body, ^done\n\
         ^body:\n %q = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %v, %q : i64, !llvm.ptr\n %next = arith.addi %i, %one : index\n cf.br ^head(%next : index)\n\
         ^done:\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return %v : i64\n}";
@@ -3395,7 +3395,7 @@ fn memref_alloc_and_dealloc_in_native_code_use_the_vm_heap() {
 }
 
 const CHECKED_LOOP: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\n\
-    func.func @scan(%n: i64) -> i64 {\n %bytes = arith.constant 8000 : index\n %p = func.call @malloc(%bytes) : (index) -> ptr\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n cf.br ^head(%zero : i64)\n\
+    func.func @scan(%n: i64) -> i64 {\n %bytes = arith.constant 8000 : index\n %p = func.call @malloc(%bytes) : (index) -> !llvm.ptr\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n cf.br ^head(%zero : i64)\n\
     ^head(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
     ^body:\n %at = arith.index_cast %i : i64 to index\n %q = llvm.getelementptr %p[%at] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %i, %q : i64, !llvm.ptr\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
     ^done:\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return %zero : i64\n}";
@@ -3513,11 +3513,11 @@ fn a_memref_index_is_tested_in_the_interpreter_and_in_a_loop_that_went_native() 
 }
 
 const HOISTED: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\n\
-    func.func @fill(%n: i64, %m: i64) -> i64 {\n %eight = arith.constant 8 : index\n %len = arith.index_cast %m : i64 to index\n %bytes = arith.muli %len, %eight : index\n %p = func.call @malloc(%bytes) : (index) -> ptr\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n cf.br ^head(%zero : i64)\n\
+    func.func @fill(%n: i64, %m: i64) -> i64 {\n %eight = arith.constant 8 : index\n %len = arith.index_cast %m : i64 to index\n %bytes = arith.muli %len, %eight : index\n %p = func.call @malloc(%bytes) : (index) -> !llvm.ptr\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n cf.br ^head(%zero : i64)\n\
     ^head(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
     ^body:\n %at = arith.index_cast %i : i64 to index\n %q = llvm.getelementptr %p[%at] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %i, %q : i64, !llvm.ptr\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next : i64)\n\
-    ^done:\n func.call @free(%p) : (ptr) -> ()\n func.return %zero : i64\n}\n\
-    func.func @fill_until(%n: i64, %m: i64) -> i64 {\n %eight = arith.constant 8 : index\n %len = arith.index_cast %m : i64 to index\n %bytes = arith.muli %len, %eight : index\n %p = func.call @malloc(%bytes) : (index) -> ptr\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n cf.br ^head(%zero : i64)\n\
+    ^done:\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return %zero : i64\n}\n\
+    func.func @fill_until(%n: i64, %m: i64) -> i64 {\n %eight = arith.constant 8 : index\n %len = arith.index_cast %m : i64 to index\n %bytes = arith.muli %len, %eight : index\n %p = func.call @malloc(%bytes) : (index) -> !llvm.ptr\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n cf.br ^head(%zero : i64)\n\
     ^head(%i: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
     ^body:\n %at = arith.index_cast %i : i64 to index\n %q = llvm.getelementptr %p[%at] : (!llvm.ptr, index) -> !llvm.ptr, i64\n llvm.store %i, %q : i64, !llvm.ptr\n %next = arith.addi %i, %one : i64\n %stop = arith.cmpi eq, %next, %m : i64\n cf.cond_br %stop, ^done, ^head(%next : i64)\n\
     ^done:\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return %zero : i64\n}";
@@ -3551,7 +3551,7 @@ fn a_counted_loop_asks_once_before_it_and_a_loop_with_another_way_out_asks_at_ea
 }
 
 const DYNAMIC: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\n\
-    func.func @poke_at(%words: index, %i: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %words, %eight : index\n %p = func.call @malloc(%bytes) : (index) -> ptr\n %q = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = arith.constant 7 : i64\n llvm.store %v, %q : i64, !llvm.ptr\n func.call @free(%p) : (ptr) -> ()\n func.return %v : i64\n}\n\
+    func.func @poke_at(%words: index, %i: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %words, %eight : index\n %p = func.call @malloc(%bytes) : (index) -> !llvm.ptr\n %q = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = arith.constant 7 : i64\n llvm.store %v, %q : i64, !llvm.ptr\n func.call @free(%p) : (!llvm.ptr) -> ()\n func.return %v : i64\n}\n\
     func.func @poke_after_free(%words: index, %i: index) -> i64 {\n %eight = arith.constant 8 : index\n %bytes = arith.muli %words, %eight : index\n %p = func.call @malloc(%bytes) : (index) -> !llvm.ptr\n func.call @free(%p) : (!llvm.ptr) -> ()\n %q = llvm.getelementptr %p[%i] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = arith.constant 7 : i64\n llvm.store %v, %q : i64, !llvm.ptr\n func.return %v : i64\n}";
 
 #[test]

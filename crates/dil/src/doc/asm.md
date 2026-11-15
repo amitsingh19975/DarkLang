@@ -423,7 +423,7 @@ External functions (`lib = ...`) carry `cc` is required: `c` (the platform's C c
 
 ## Memory, structs and vectors in the VM
 
-After the VM lowering a `memref` is a `struct<alloc, aligned, offset, size.., stride..>` and its loads and stores are `ptr` ops, so the VM runs memref (and affine/scf, once lowered) programs on real memory:
+After the VM lowering a `memref` is a `struct<alloc, aligned, offset, size.., stride..>` and its loads and stores are `llvm` memory ops, so the VM runs memref (and affine/scf, once lowered) programs on real memory:
 
 - `Value::Struct` holds the fields in declared order (`struct.make`/`extract`/`insert`/`unpack`); `Value::Vector` holds the lanes. A memref argument from the host is a `Value::Struct` descriptor over an address (`Vm::add_buffer` gives one).
 - `llvm.load`/`store`/`offset`/`field`/`alloca`/`to_int`/`from_int`/`null` read and write by the IR type's layout (`vm::memory`, the same C rules native code uses). `llvm.mlir.global` data is put in the runtime when the source is added (`IrDialect::vm_define`), where `llvm.mlir.addressof` and the JIT find it. Atomics are not interpreted.

@@ -104,7 +104,7 @@ inlinable one is inlined into after that one, so a function that calls itself, o
 other, are never inlined. A descriptor passed to an inlined function is never passed, so `sroa`
 removes it.
 
-`lower-control` is `lower` without `memref` and the `ptr` ops that name one: `mem2reg` must see the slots before they are pointers,
+`lower-control` is `lower` without `memref` and the memory ops that name one: `mem2reg` must see the slots before they are pointers,
 so the second `lower` turns what was not promoted into `ptr`.
 
 `mem2reg` comes after the control lowering because it only sees accesses that are in one CFG region: a slot

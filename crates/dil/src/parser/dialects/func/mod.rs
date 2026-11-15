@@ -119,7 +119,7 @@ impl IrDialect for FuncDialect {
     }
 
     fn lowers_to(&self) -> &'static [&'static str] {
-        &["ptr"]
+        &["llvm"]
     }
 
     /// Only the closures are lowered; the other ops are the backend's.
@@ -138,7 +138,7 @@ impl IrDialect for FuncDialect {
         to: &str,
         patterns: &mut crate::parser::rewrite::PatternSet,
     ) -> bool {
-        if to != "ptr" {
+        if to != "llvm" {
             return false;
         }
         closure::patterns(patterns);

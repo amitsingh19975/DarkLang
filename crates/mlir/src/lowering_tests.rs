@@ -682,8 +682,6 @@ fn every_op_has_a_case() {
                 || d.name() == "linalg"
                 // the `llvm` dialect is MLIR's own: its ops cross as they are, and `dialect_tests` runs the ones with a meaning here against the VM
                 || d.name() == "llvm"
-                // (the `ptr` dialect is going: its ops are the `llvm` ones now)
-                || d.name() == "ptr"
                 // the dialects that are tables of generic ops: they cross to MLIR as they are, and the table dialect's own tests cover them
                 || dark_lang_dil::parser::dialects::tables::all().iter().any(|t| dark_lang_dil::parser::ir::dialect::dialect::IrDialect::name(t) == d.name())
                 // the assembly ops are tested for the architecture this runs on

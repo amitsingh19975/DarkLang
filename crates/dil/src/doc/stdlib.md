@@ -71,7 +71,7 @@ llvm.store %v, %p : i32, !llvm.ptr
 %q = llvm.getelementptr %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, i32
 ```
 
-`ptr` is one type: an address says where, not what, so the type an op reads, writes or steps over is
+`!llvm.ptr` is one type, and the memory ops are those of MLIR's `llvm` dialect: an address says where, not what, so the type an op reads, writes or steps over is
 written on the op. `llvm.getelementptr` moves by `%n` values of that type (`%n` is an `index`). Arithmetic and
 comparisons on an address go through `llvm.ptrtoint`, and `ptr` has the trait `type` only. `E162` is a
 type an address cannot lead to (a function type).

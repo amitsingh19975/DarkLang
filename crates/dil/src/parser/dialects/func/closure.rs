@@ -7,7 +7,7 @@
 //!
 //! `@body` is an ordinary function that takes the address of the captured values first: `@body(%env: !llvm.ptr, %i: index) -> i64`, which reads what it
 //! captured from `%env` (a struct of the captured values, in the order they are written, `llvm.getelementptr` finds each). The value of a closure is a
-//! `struct<fn: (ptr, index) -> i64, env: ptr>`: the function and the address of its environment, which is room in the frame of the function that made
+//! `struct<fn: (!llvm.ptr, index) -> i64, env: !llvm.ptr>`: the function and the address of its environment, which is room in the frame of the function that made
 //! the closure (`llvm.alloca`). So a closure lives as long as that function runs, which is all a parallel loop or a callback that is called and forgotten
 //! needs; one that outlives it is to be made with the captures on the heap by the front end, as a plain struct of these two.
 //!
@@ -29,7 +29,7 @@ use crate::parser::{
     rewrite::{OpSpec, Outcome, PatternSet, Rewriter},
 };
 
-/// The type of the closure that is called with `sig`: `struct<fn: (ptr, inputs…) -> outputs, env: ptr>`. (`intern` makes a type, `name` a field name.)
+/// The type of the closure that is called with `sig`: `struct<fn: (!llvm.ptr, inputs…) -> outputs, env: !llvm.ptr>`. (`intern` makes a type, `name` a field name.)
 pub(super) fn closure_type(
     intern: &mut dyn FnMut(Type) -> TypeId,
     name: &mut dyn FnMut(&str) -> dark_lang_common::value_store::StringLiteralId,

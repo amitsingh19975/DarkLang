@@ -119,7 +119,7 @@ impl Constraint {
             Constraint::FloatLike => "a float type",
             Constraint::I1Like => "i1",
             Constraint::Index => "index",
-            Constraint::Ptr => "ptr",
+            Constraint::Ptr => "!llvm.ptr",
             Constraint::Memref => "a memref",
             Constraint::Vector => "a vector",
             Constraint::Sized => "a type with a size",

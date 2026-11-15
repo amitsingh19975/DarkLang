@@ -614,9 +614,6 @@ fn scalar_type(name: &str) -> Option<Type> {
     if name == "index" {
         return Some(Type::Index);
     }
-    if name == "ptr" {
-        return Some(Type::Ptr);
-    }
     if let Some(kind) = FloatKind::parse(name) {
         return Some(Type::Float(kind));
     }

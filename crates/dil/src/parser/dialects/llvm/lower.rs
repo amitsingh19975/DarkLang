@@ -1,5 +1,5 @@
 //! The ops of MLIR's `llvm` dialect that have a meaning in the VM, as the dialects the VM has: arithmetic, comparisons, conversions, `select` and constants as `arith`; vector element ops
-//! as `vector`; `load`, `store`, `getelementptr` (one index), `alloca`, `ptrtoint`, `inttoptr` and the atomics as `ptr`; `br`, `cond_br` and `return` as `cf` and `func`; `call` as `func.call`;
+//! as `vector`; (the memory ops are not lowered: the VM runs them, see `memory.rs`); `br`, `cond_br` and `return` as `cf` and `func`; `call` as `func.call`;
 //! and the intrinsics that are math (`llvm.intr.sqrt`, `fma`, `ctlz`, `smax`, …), `memcpy`/`memset`, the integer vector reductions and `assume`/`expect`/`lifetime`. The JIT does not use any
 //! of this: the ops cross to MLIR as they are. They are written in the generic form (`"llvm.add"(%a, %b) : (i32, i32) -> i32`), which is MLIR's own; the attributes that are
 //! properties there (`overflowFlags`, `fastmathFlags`, `predicate`, `elem_type`, `rawConstantIndices`) are read as they are written.

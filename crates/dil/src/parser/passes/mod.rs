@@ -592,11 +592,6 @@ mod tests {
 
     #[test]
     fn a_pointer_reads_writes_and_steps_over_the_type_the_op_names() {
-        // the dialect does not allocate: memory comes from memref (`llvm.alloca` is only what
-        // `memref.alloca` lowers to)
-        for gone in ["ptr.alloc", "ptr.free"] {
-            assert!(!crate::parser::dialects::ptr::OPS.contains(&gone), "{gone}");
-        }
         let src = "func.func @f(%n: index) -> i64 {\n %m = memref.alloca(%n) : memref<?xi64>\n %a_aligned = memref.extract_aligned_pointer_as_index %m : memref<?xi64>\n %a = llvm.inttoptr %a_aligned : index to !llvm.ptr\n %one = arith.constant 1 : index\n %z = arith.constant 7 : i64\n \
             llvm.store %z, %a : i64, !llvm.ptr\n %q = llvm.getelementptr %a[%one] : (!llvm.ptr, index) -> !llvm.ptr, i64\n %v = llvm.load %q : !llvm.ptr -> i64\n %i = llvm.ptrtoint %q : !llvm.ptr to i64\n \
             %p = llvm.inttoptr %i : i64 to !llvm.ptr\n %null = llvm.mlir.zero : !llvm.ptr\n func.return %v : i64\n}";
@@ -777,11 +772,11 @@ mod tests {
         };
         assert!(
             said("func.func @f(%x: i32) {\n %v = llvm.load %x : i32 -> i32\n func.return\n}")
-                .contains("must be ptr, found i32")
+                .contains("must be !llvm.ptr, found i32")
         );
         assert!(
             said("func.func @f(%x: i32) {\n %r = llvm.ptrtoint %x : i32 to i64\n func.return\n}")
-                .contains("must be ptr, found i32")
+                .contains("must be !llvm.ptr, found i32")
         );
         assert!(
             said("func.func @f(%p: !llvm.ptr) {\n %r = llvm.inttoptr %p : !llvm.ptr to !llvm.ptr\n func.return\n}")

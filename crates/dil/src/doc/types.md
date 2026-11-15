@@ -32,7 +32,7 @@ and a message writes an integer as signed unless it says `{%x:u}`.
 ## `ptr`
 
 ```text
-ptr     an address: where, not what (see the `ptr` dialect)
+!llvm.ptr   an address: where, not what (see the `llvm` dialect)
 ```
 
 A bare word like `i32`, with the trait `type` only.

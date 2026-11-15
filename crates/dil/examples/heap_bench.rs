@@ -11,10 +11,10 @@ use std::time::Instant;
 const N: i64 = 1_000_000;
 
 const LOOP: &str = "
-func.func private @malloc(index) -> ptr
-func.func private @free(ptr)
-func.func private @rmalloc(index) -> ptr
-func.func private @rfree(ptr)
+func.func private @malloc(index) -> !llvm.ptr
+func.func private @free(!llvm.ptr)
+func.func private @rmalloc(index) -> !llvm.ptr
+func.func private @rfree(!llvm.ptr)
 func.func @tracked(%n: i64) -> i64 {
   %z = arith.constant 0 : i64
   cf.br ^h(%z : i64)
@@ -23,10 +23,10 @@ func.func @tracked(%n: i64) -> i64 {
   cf.cond_br %c, ^b(%i : i64), ^x
 ^b(%j: i64):
   %sz = arith.constant 64 : index
-  %p = func.call @malloc(%sz) : (index) -> ptr
+  %p = func.call @malloc(%sz) : (index) -> !llvm.ptr
   llvm.store %j, %p : i64, !llvm.ptr
   %v = llvm.load %p : !llvm.ptr -> i64
-  func.call @free(%p) : (ptr) -> ()
+  func.call @free(%p) : (!llvm.ptr) -> ()
   %one = arith.constant 1 : i64
   %k = arith.addi %v, %one : i64
   cf.br ^h(%k : i64)
@@ -41,10 +41,10 @@ func.func @raw(%n: i64) -> i64 {
   cf.cond_br %c, ^b(%i : i64), ^x
 ^b(%j: i64):
   %sz = arith.constant 64 : index
-  %p = func.call @rmalloc(%sz) : (index) -> ptr
+  %p = func.call @rmalloc(%sz) : (index) -> !llvm.ptr
   llvm.store %j, %p : i64, !llvm.ptr
   %v = llvm.load %p : !llvm.ptr -> i64
-  func.call @rfree(%p) : (ptr) -> ()
+  func.call @rfree(%p) : (!llvm.ptr) -> ()
   %one = arith.constant 1 : i64
   %k = arith.addi %v, %one : i64
   cf.br ^h(%k : i64)

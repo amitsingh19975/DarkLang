@@ -445,6 +445,17 @@ impl IrDialect for LlvmDialect {
         memory::mlir_convert(ctx, module, op, emit)
     }
 
+    /// `ptr` is `!llvm.ptr`.
+    fn mlir_type(
+        &self,
+        ctx: &Context,
+        module: &Module,
+        ty: TypeId,
+        _convert: &dyn Fn(TypeId) -> TypeId,
+    ) -> Option<TypeId> {
+        matches!(ctx.get_type(ty.base()), Some(Type::Ptr)).then(|| LlvmTypes::ptr(ctx, module))
+    }
+
     fn as_type_verifier(&self) -> Option<&dyn crate::parser::verify::TypeVerify> {
         Some(self)
     }

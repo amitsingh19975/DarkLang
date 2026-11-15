@@ -5,11 +5,11 @@
 //! `f32`, `f64`, pointers, fixed vectors), not only what the C ABI has:
 //!
 //! ```text
-//! define void @__dark_asm_0(ptr %args, ptr %rets) {
-//!   %a0 = load i128, ptr %args            ; slot 0: trunc / bitcast / inttoptr to the input's type
-//!   %a1 = load i128, ptr (%args + 16)
+//! define void @__dark_asm_0(!llvm.ptr %args, !llvm.ptr %rets) {
+//!   %a0 = load i128, !llvm.ptr %args            ; slot 0: trunc / bitcast / inttoptr to the input's type
+//!   %a1 = load i128, !llvm.ptr (%args + 16)
 //!   %r  = call i64 asm sideeffect "add x0, x0, x1", "={x0},{x0},{x1}"(i64 %a, i64 %b)
-//!   store i128 (zext %r), ptr %rets       ; slot 0 of the outputs
+//!   store i128 (zext %r), !llvm.ptr %rets       ; slot 0 of the outputs
 //!   ret void
 //! }
 //! ```
