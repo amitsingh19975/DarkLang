@@ -1,6 +1,10 @@
-//! The `linalg` dialect on buffers. Every op of MLIR's `linalg` is known (the table of `tables`); the ones that work on `memref`s and are easy to say as a
-//! loop nest are written as loops by the VM's lowering: `fill`, `copy`, `elementwise` (the kinds `add sub mul div max min exp log abs negf sqrt ceil floor`),
-//! `matmul`, `matvec`, `vecmat`, `dot`, `batch_matmul` and `transpose`.
+//! The `linalg` dialect on buffers. Every op of MLIR's `linalg` is known (the table of `tables`); the ones that work on `memref`s are written as loop nests
+//! by the VM's lowering: `fill`, `copy`, `broadcast`, `transpose`, `elementwise` (all its kinds: unary, binary and `select`), the matrix products (`matmul`, `matvec`,
+//! `vecmat`, `dot`, the `batch_*` ones, `batch_reduce_matmul`, `mmt4d`, `batch_mmt4d`, `quantized_matmul`, `quantized_batch_matmul`), `contract` and `scaled_contract`
+//! (by their `indexing_maps`), every convolution (`conv_1d`..`conv_3d` in all the layouts, grouped, `depthwise_*`, and the `_q` ones with zero points), every pooling,
+//! `softmax`, and the region ops `generic`, `map` and `reduce`. `linalg.pack` and `linalg.unpack` on tensors are `tensor.pack` and `tensor.unpack` (renamed before
+//! `bufferize`). Not here: `fill_rng_2d` (a generator of pseudo random numbers), the `winograd_*` transforms, `pack`/`unpack` on buffers, and any op on tensors
+//! other than those two (it stays; `E161` in the VM).
 //!
 //! ```text
 //! linalg.fill ins(%v : f32) outs(%m : memref<4x4xf32>)
@@ -9,8 +13,7 @@
 //! linalg.transpose ins(%a : memref<2x3xf32>) outs(%b : memref<3x2xf32>) permutation = [1, 0]
 //! ```
 //!
-//! The operands are `ins` then `outs`; the op keeps them in that order with `operandSegmentSizes`. The other ops, generic ones (`linalg.generic`, `map`,
-//! `reduce`, convolutions, pooling, …) parse and print but are not lowered, and an op on tensors is not either: it stays (`E161` in the VM).
+//! The operands are `ins` then `outs`; the op keeps them in that order with `operandSegmentSizes`. 
 
 use crate::{
     lexer::tokens::IrTokenKind::*,
@@ -78,6 +81,11 @@ impl IrCstParser for LinalgDialect {
             return CstParserResult::Skip;
         }
         match name {
+            // the same text as `tensor.pack` and `tensor.unpack`
+            "linalg.pack" | "linalg.unpack" => {
+                let tensor_name = if name == "linalg.pack" { "tensor.pack" } else { "tensor.unpack" };
+                return crate::parser::dialects::tensor::more::parse(p, tensor_name).unwrap_or(CstParserResult::Skip);
+            }
             "linalg.yield" => {
                 p.operands();
                 p.opt_attr_dict();
@@ -127,6 +135,17 @@ impl IrCstParser for LinalgDialect {
 
 /// `kind=…`, `permutation = [1, 0]`: `name = value` entries of the op, as `AttrEntry` nodes.
 fn keyword_attrs(p: &mut Parser) {
+    // `dimension(1)`
+    while p.at(Identifier) && p.nth_at(1, LParen) && p.cur_text() == "dimension" {
+        let entry = p.start();
+        let key = p.start();
+        p.bump_any();
+        key.complete(p, NodeKind::AttrKey);
+        p.bump_any();
+        p.attr_value();
+        p.expect(RParen);
+        entry.complete(p, NodeKind::AttrEntry);
+    }
     while p.at(Identifier) && p.nth_at(1, Eq) {
         let entry = p.start();
         let key = p.start();
@@ -167,6 +186,10 @@ impl IrConverter for LinalgDialect {
             cx.attrs_from(dict);
         }
         match name {
+            "linalg.pack" | "linalg.unpack" => {
+                let tensor_name = if name == "linalg.pack" { "tensor.pack" } else { "tensor.unpack" };
+                return crate::parser::dialects::tensor::more::convert(cx, tensor_name).unwrap_or(ConvertResult::Skip);
+            }
             "linalg.yield" => {
                 let mut types = Vec::new();
                 let mut list = None;
@@ -268,6 +291,14 @@ fn values(cx: &mut OpConv, list: Option<crate::parser::cst::NodeId>, types: &[Ty
     uses.into_iter().enumerate().map(|(i, u)| cx.operand(u, types.get(i).copied())).collect()
 }
 
+/// `linalg.pack` and `linalg.unpack` on tensors are the ops `tensor.pack` and `tensor.unpack`; this renames them for `bufferize`, which runs it first.
+pub fn tensor_lowering() -> PatternSet {
+    let mut set = PatternSet::new();
+    set.on("linalg.pack").named("linalg-pack-to-tensor").run(|rw, op| rw.modify(op, |m| m.rename("tensor.pack")));
+    set.on("linalg.unpack").named("linalg-pack-to-tensor").run(|rw, op| rw.modify(op, |m| m.rename("tensor.unpack")));
+    set
+}
+
 impl IrDialect for LinalgDialect {
     fn name(&self) -> &'static str {
         "linalg"
@@ -285,7 +316,7 @@ impl IrDialect for LinalgDialect {
     fn mlir_ops(&self) -> &'static [&'static str] {
         static OPS: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
         OPS.get_or_init(|| {
-            let rest: Vec<&'static str> = self.table.mlir_ops().iter().copied().filter(|n| !LOWERED.contains(n)).collect();
+            let rest: Vec<&'static str> = self.table.mlir_ops().iter().copied().filter(|n| !LOWERED.contains(n) && !lower::extra_names().contains(n) && !matches!(*n, "linalg.contract" | "linalg.scaled_contract" | "linalg.softmax" | "linalg.pack" | "linalg.unpack")).collect();
             Box::leak(rest.into_boxed_slice())
         })
     }

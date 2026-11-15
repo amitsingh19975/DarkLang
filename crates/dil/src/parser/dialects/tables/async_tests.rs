@@ -78,3 +78,61 @@ fn a_group_counts_its_tokens() {
 }");
     assert_eq!(r, Ok(Value::Int(1)));
 }
+
+#[test]
+fn an_async_function_returns_a_token_and_a_value() {
+    let r = run("async.func @twice(%x: f32) -> !async.token, !async.value<f32> {
+  %y = arith.addf %x, %x : f32
+  async.return %y : f32
+}
+async.func @only_value() -> !async.value<i32> {
+  %c = arith.constant 7 : i32
+  async.return %c : i32
+}
+func.func @run() -> f32 {
+  %a = arith.constant 2.25 : f32
+  %t, %v = async.call @twice(%a) : (f32) -> (!async.token, !async.value<f32>)
+  async.await %t : !async.token
+  %r = async.await %v : !async.value<f32>
+  %w = async.call @only_value() : () -> !async.value<i32>
+  %n = async.await %w : !async.value<i32>
+  %nf = arith.sitofp %n : i32 to f32
+  %s = arith.addf %r, %nf : f32
+  func.return %s : f32
+}");
+    assert_eq!(r, Ok(Value::Float(11.5)));
+}
+
+#[test]
+fn execute_takes_in_operands_under_other_names() {
+    let r = run("func.func @run() -> f32 {
+  %a = arith.constant 1.5 : f32
+  %b = arith.constant 4.0 : f32
+  %t, %v = async.execute (%a as %x: f32, %b as %y: f32) -> !async.value<f32> {
+    %z = arith.mulf %x, %y : f32
+    async.yield %z : f32
+  }
+  %r = async.await %v : !async.value<f32>
+  func.return %r : f32
+}");
+    assert_eq!(r, Ok(Value::Float(6.0)));
+}
+
+#[test]
+fn the_runtime_ops_that_make_sense_in_one_thread() {
+    let r = run("func.func @run() -> index {
+  %n = arith.constant 1 : index
+  %g = async.runtime.create_group %n : !async.group
+  %t = async.execute { async.yield }
+  %rank = async.runtime.add_to_group %t, %g : !async.token
+  async.runtime.add_ref %t count = 1 : !async.token
+  async.runtime.await %t : !async.token
+  %bad = async.runtime.is_error %t : !async.token
+  %w = async.runtime.num_worker_threads : index
+  async.runtime.drop_ref %t count = 1 : !async.token
+  %e = arith.extui %bad : i1 to index
+  %s = arith.addi %w, %e : index
+  func.return %s : index
+}");
+    assert_eq!(r, Ok(Value::Int(1)));
+}

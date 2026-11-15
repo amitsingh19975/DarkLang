@@ -38,7 +38,7 @@ use crate::parser::{
 };
 
 pub(crate) mod convert;
-mod cst_parser;
+pub(crate) mod cst_parser;
 pub(crate) use cst_parser::bindings as parse_bindings;
 mod dump;
 mod lower;
@@ -75,6 +75,10 @@ impl IrDialect for ScfDialect {
         attrs: &mut crate::parser::ir::mlir::MlirAttrs,
     ) -> Result<(), String> {
         mlir::attrs(ctx, module, op, attrs)
+    }
+
+    fn mlir_last_region_first(&self, module: &crate::parser::ir::module::Module, op: crate::parser::ir::ids::OpId) -> bool {
+        module.get_string(module.op(op).name) == "scf.index_switch"
     }
 
     fn name(&self) -> &'static str {

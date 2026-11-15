@@ -34,12 +34,13 @@ mod async_dialect;
 pub mod shard;
 mod wasm;
 mod spirv;
-mod quant;
+pub mod quant;
 mod emitc;
 mod sequential;
 mod mpi;
 pub mod shape;
 pub mod tosa;
+mod tosa_more;
 pub mod bufferization;
 mod smt;
 pub mod sparse;
@@ -220,10 +221,13 @@ impl IrDialect for TableDialect {
 }
 
 impl IrCstParser for TableDialect {
-    /// The bodies of the dialect types that are not a plain `<…>` list (`!smt.array<[K -> V]>`).
+    /// The bodies of the dialect types that are not a plain `<…>` list (`!smt.array<[K -> V]>`, quant types).
     fn parse(&self, p: &mut Parser, name: &str, ctx: crate::parser::ir::dialect::dialect::ParseContext) -> CstParserResult {
+        use crate::parser::ir::dialect::dialect::ParseContext;
         match ctx {
-            crate::parser::ir::dialect::dialect::ParseContext::TypeInner if self.name == "smt" => smt::parse_type(p, name),
+            ParseContext::TypeInner if self.name == "smt" => smt::parse_type(p, name),
+            // the types of `quant` have bodies of their own (`{0.5:10, 0.25:5}`, `i8<-8:7>`): taken as they are written
+            ParseContext::TypeInner if self.name == "quant" || (self.name == "emitc" && name == "emitc.array") => quant::parse_type(p, name),
             _ if self.name == "sparse_tensor" => sparse::parse_attr(p, name),
             _ => CstParserResult::Skip,
         }

@@ -50,7 +50,7 @@ fn parenthesized_list(p: &mut Parser) {
     }
 }
 
-pub(super) fn parse(p: &mut Parser, name: &str) -> Option<CstParserResult> {
+pub(crate) fn parse(p: &mut Parser, name: &str) -> Option<CstParserResult> {
     match name {
         "tensor.gather" => {
             p.value_use();
@@ -187,7 +187,7 @@ fn function_signature(cx: &mut OpConv, name: &str, inputs: usize) -> Option<(Vec
     }
 }
 
-pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResult> {
+pub(crate) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResult> {
     match name {
         "tensor.gather" | "tensor.scatter" => {
             let scatter = name == "tensor.scatter";

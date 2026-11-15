@@ -90,11 +90,17 @@ impl Pass for BufferizePass {
                 m.ops.iter().any(|(_, op)| m.get_string(op.name).starts_with("shape.")),
             )
         };
-        if cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name) == "bufferization.to_tensor") {
+        if cx.module().ops.iter().any(|(_, op)| matches!(cx.module().get_string(op.name), "bufferization.to_tensor" | "bufferization.alloc_tensor")) {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::bufferization::lowering())?;
         }
         if cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name).starts_with("shard.")) {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::shard::lowering())?;
+        }
+        if cx.module().ops.iter().any(|(_, op)| matches!(cx.module().get_string(op.name), "linalg.pack" | "linalg.unpack")) {
+            apply_patterns_once(cx, target, crate::parser::dialects::linalg::tensor_lowering())?;
+        }
+        if cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name).starts_with("quant.")) {
+            apply_patterns_once(cx, target, crate::parser::dialects::tables::quant::lowering())?;
         }
         if tosa_ops {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::tosa::lowering())?;
@@ -230,6 +236,9 @@ fn bufferizable(name: &str) -> bool {
                 | "cf.br"
                 | "cf.cond_br"
                 | "scf.yield"
+                | "scf.index_switch"
+                | "scf.while"
+                | "scf.condition"
                 | "scf.for"
                 | "scf.parallel"
                 | "scf.reduce"

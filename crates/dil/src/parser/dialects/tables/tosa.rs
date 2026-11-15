@@ -4,11 +4,16 @@
 //! What is lowered: the elementwise ops (`add sub mul maximum minimum pow intdiv`, the logical, bitwise and shift ones, `abs negate exp log ceil floor
 //! sin cos tanh erf reciprocal rsqrt sigmoid logical_not bitwise_not identity clamp cast select`, and the comparisons `equal greater greater_equal`),
 //! `matmul`, `reduce_sum`, `reduce_max`, `reduce_min`, `reduce_product`, `transpose` and `const`. The zero points and the shift of the quantized forms are
-//! taken to be zero (`mul`, `negate`, `matmul` on integers compute in the integer type). The others are known, not lowered.
+//! taken to be zero (`mul`, `negate`, `matmul` on integers compute in the integer type). `conv2d` and the pools take `pad` (a position outside the input adds nothing to a
+//! sum). The rest is in `tosa_more`: `conv3d`, `depthwise_conv2d`, `transpose_conv2d`, `resize`, `rescale`, `apply_scale`, `table`, `scatter`, `fft2d`, `rfft2d`, `clz`, the
+//! shape ops (shapes are `tensor<Nxindex>` here), the variables (a `memref.global`) and `cond_if`/`while_loop` (`scf.index_switch`, `scf.while`). Known, not lowered: the
+//! block-scaled ops (`*_block_scaled`), `matmul_t`, `row_gather`, the `*_adaptive` pools and `custom` (they name hardware). Written as MLIR writes them: `pad(…) stride(…)`
+//! keyword groups are read as the attributes of that name, and the generic form works too; an enum attribute is written as a string (`mode = "BILINEAR"`).
 //!
 //! It runs before `bufferize`, which makes the tensors buffers.
 
 use crate::{
+    lexer::tokens::IrTokenKind::*,
     parser::{
         convert::dialect::{ConvertResult, OpConv},
         cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
@@ -84,24 +89,273 @@ pub(super) const LOWERED: &[&str] = &[
     "tosa.conv2d",
     "tosa.max_pool2d",
     "tosa.avg_pool2d",
+    "tosa.conv3d",
+    "tosa.depthwise_conv2d",
+    "tosa.transpose_conv2d",
+    "tosa.resize",
+    "tosa.rescale",
+    "tosa.apply_scale",
+    "tosa.table",
+    "tosa.scatter",
+    "tosa.fft2d",
+    "tosa.rfft2d",
+    "tosa.clz",
+    "tosa.dim",
+    "tosa.add_shape",
+    "tosa.sub_shape",
+    "tosa.mul_shape",
+    "tosa.div_ceil_shape",
+    "tosa.div_floor_shape",
+    "tosa.mod_shape",
+    "tosa.max_shape",
+    "tosa.min_shape",
+    "tosa.exp2_shape",
+    "tosa.log2_ceil_shape",
+    "tosa.log2_floor_shape",
+    "tosa.concat_shape",
+    "tosa.slice_shape",
+    "tosa.assert_equal_shape",
+    "tosa.variable",
+    "tosa.variable_read",
+    "tosa.variable_write",
+    "tosa.cond_if",
+    "tosa.while_loop",
+    "tosa.yield",
 ];
 
 pub(super) fn syntax() -> (fn(&mut Parser, &str) -> CstParserResult, fn(&mut OpConv<'_, '_>, &str) -> ConvertResult) {
     (parse, convert)
 }
 
+/// `name(value)` groups between the operands and the attributes (`pad(array<i64: 0, 0, 0, 0>) stride(…)`): `AttrEntry` nodes.
+fn keyword_groups(p: &mut Parser) {
+    while p.at(Identifier) && p.nth_at(1, LParen) {
+        let entry = p.start();
+        let key = p.start();
+        p.bump_any();
+        key.complete(p, NodeKind::AttrKey);
+        p.bump_any();
+        p.attr_value();
+        p.expect(RParen);
+        entry.complete(p, NodeKind::AttrEntry);
+    }
+}
+
 /// `tosa.op %a, %b {attrs} : (types) -> types`
 fn parse(p: &mut Parser, name: &str) -> CstParserResult {
-    if matches!(name, "tosa.yield" | "tosa.cond_if" | "tosa.while_loop" | "tosa.variable") {
-        return CstParserResult::Skip;
+    match name {
+        "tosa.yield" => {
+            p.operands();
+            p.opt_attr_dict();
+            if p.at(Colon) {
+                p.colon_types();
+            }
+            return CstParserResult::Success;
+        }
+        // tosa.variable @name = dense<0.0> : tensor<2xf32>   or   tosa.variable @name : tensor<2xf32>
+        "tosa.variable" => {
+            p.symbol_ref();
+            p.opt_attr_dict();
+            if p.eat(Eq) {
+                let init = p.start();
+                p.attr_value();
+                init.complete(p, NodeKind::ExprList);
+            } else if p.at(Colon) {
+                p.colon_type();
+            }
+            return CstParserResult::Success;
+        }
+        "tosa.variable_read" => {
+            p.symbol_ref();
+            p.opt_attr_dict();
+            p.colon_type();
+            return CstParserResult::Success;
+        }
+        "tosa.variable_write" => {
+            p.symbol_ref();
+            p.opt_attr_dict();
+            if p.expect(Comma) {
+                p.value_use();
+            }
+            p.colon_type();
+            return CstParserResult::Success;
+        }
+        // tosa.cond_if %c (%a = %x, …) : tensor<i1> (T, …) -> U { … } else { … }
+        "tosa.cond_if" => {
+            p.value_use();
+            if p.at(LParen) {
+                crate::parser::dialects::scf::cst_parser::bindings(p);
+            }
+            p.colon_type();
+            if p.at(LParen) {
+                let list = p.start();
+                p.bump_any();
+                p.delimited(RParen, Some(Comma), |p| {
+                    p.ty();
+                });
+                list.complete(p, NodeKind::Field);
+            }
+            p.opt_result_types();
+            p.region();
+            p.expect_kw("else");
+            p.region();
+            p.opt_attr_dict();
+            return CstParserResult::Success;
+        }
+        // tosa.while_loop (%a = %x, …) : (T, …) -> U { cond } do { body }
+        "tosa.while_loop" => {
+            crate::parser::dialects::scf::cst_parser::bindings(p);
+            p.colon_type();
+            p.region();
+            p.expect_kw("do");
+            p.region();
+            p.opt_attr_dict();
+            return CstParserResult::Success;
+        }
+        _ => {}
     }
     p.operands();
+    keyword_groups(p);
     p.opt_attr_dict();
     p.colon_type();
     CstParserResult::Success
 }
 
-fn convert(cx: &mut OpConv<'_, '_>, _name: &str) -> ConvertResult {
+fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+    match name {
+        "tosa.yield" => {
+            let tys = cx.colon_types();
+            if let Some(list) = cx.find(NodeKind::OperandList) {
+                let uses: Vec<_> = cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
+                for (i, u) in uses.into_iter().enumerate() {
+                    cx.operand(u, tys.get(i).copied());
+                }
+            }
+            cx.results(&[]);
+            cx.add_flags(crate::parser::ir::flags::OpFlags::TERMINATOR);
+            return ConvertResult::Success;
+        }
+        "tosa.variable" | "tosa.variable_read" | "tosa.variable_write" => {
+            let Some(sym) = cx.find(NodeKind::SymboldRef) else { return ConvertResult::Success };
+            if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                cx.attrs_from(dict);
+            }
+            let value = cx.attr(sym);
+            if name == "tosa.variable" {
+                if let Some(n) = cx.find_in(sym, NodeKind::Name) {
+                    let text = cx.name_text(n);
+                    let at = cx.at_node(n);
+                    cx.set_sym_name_at(&text, at);
+                    let s = cx.str_attr(&text);
+                    cx.set_attr("sym_name", s);
+                }
+                let init = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::ExprList).and_then(|l| cx.children(l).into_iter().next());
+                let ty = if let Some(init) = init {
+                    let v = cx.attr(init);
+                    cx.set_attr("initial_value", v);
+                    match cx.ctx().get_attr(v) {
+                        Some(AttrValue::Dense { ty, .. }) => Some(*ty),
+                        _ => None,
+                    }
+                } else {
+                    cx.colon_type()
+                };
+                if let Some(ty) = ty {
+                    let t = cx.type_attr(ty);
+                    cx.set_attr("type", t);
+                }
+                cx.results(&[]);
+                cx.add_flags(crate::parser::ir::flags::OpFlags::SYMBOL);
+                return ConvertResult::Success;
+            }
+            cx.set_attr("name", value);
+            let ty = cx.colon_type();
+            if name == "tosa.variable_read" {
+                cx.results(&ty.into_iter().collect::<Vec<_>>());
+            } else {
+                if let Some(u) = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::ValueUse) {
+                    cx.operand(u, ty);
+                }
+                cx.results(&[]);
+            }
+            return ConvertResult::Success;
+        }
+        "tosa.cond_if" => {
+            use crate::parser::dialects::scf::convert::bindings;
+            let cond_ty = cx.colon_type();
+            let uses: Vec<_> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
+            if let Some(&c) = uses.first() {
+                cx.operand(c, cond_ty);
+            }
+            let mut in_types: Vec<TypeId> = Vec::new();
+            if let Some(f) = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::Field) {
+                for n in cx.children(f) {
+                    if matches!(cx.kind(n), NodeKind::BuiltinType | NodeKind::Type | NodeKind::TypeRef | NodeKind::FuncType) {
+                        in_types.push(cx.ty(n));
+                    }
+                }
+            }
+            let mut entry = Vec::new();
+            for (i, (name, init)) in bindings(cx).into_iter().enumerate() {
+                let want = in_types.get(i).copied();
+                if let Some(init) = init {
+                    cx.operand(init, want);
+                }
+                entry.push((name, want.unwrap_or(TypeId::POISON)));
+            }
+            let mut results = Vec::new();
+            for n in cx.nodes() {
+                match cx.kind(n) {
+                    NodeKind::ExprList => results = cx.types(n),
+                    NodeKind::BuiltinType | NodeKind::Type | NodeKind::TypeRef | NodeKind::FuncType => results.push(cx.ty(n)),
+                    _ => {}
+                }
+            }
+            for r in cx.find_all(NodeKind::Region) {
+                cx.region_with(r, crate::parser::ir::op::RegionKind::SsaCfg, &entry);
+            }
+            if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                cx.attrs_from(dict);
+            }
+            cx.results(&results);
+            return ConvertResult::Success;
+        }
+        "tosa.while_loop" => {
+            use crate::parser::dialects::scf::convert::bindings;
+            let sig = cx.find(NodeKind::TypeSign).and_then(|s| cx.children(s).first().copied()).map(|f| cx.ty(f)).and_then(|t| cx.type_of(t));
+            let Some(Type::Func(sig)) = sig else {
+                let at = cx.at();
+                cx.unsupported(at, "tosa.while_loop without a function type");
+                return ConvertResult::Success;
+            };
+            let mut entry = Vec::new();
+            for (i, (name, init)) in bindings(cx).into_iter().enumerate() {
+                let want = sig.inputs.get(i).copied();
+                if let Some(init) = init {
+                    cx.operand(init, want);
+                }
+                entry.push((name, want.unwrap_or(TypeId::POISON)));
+            }
+            for r in cx.find_all(NodeKind::Region) {
+                cx.region_with(r, crate::parser::ir::op::RegionKind::SsaCfg, &entry);
+            }
+            if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                cx.attrs_from(dict);
+            }
+            cx.results(&sig.outputs);
+            return ConvertResult::Success;
+        }
+        _ => {}
+    }
+    for n in cx.nodes() {
+        if cx.kind(n) == NodeKind::AttrEntry {
+            let key = cx.find_in(n, NodeKind::AttrKey).map(|k| cx.text_of(k));
+            let value = cx.find_in(n, NodeKind::AttrValue).map(|v| cx.attr(v));
+            if let (Some(key), Some(value)) = (key, value) {
+                cx.set_attr(&key, value);
+            }
+        }
+    }
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
         cx.attrs_from(dict);
     }
@@ -140,6 +394,14 @@ const BINARY: &[(&str, &str, &str)] = &[
     ("tosa.arithmetic_right_shift", "", "arith.shrsi"),
     ("tosa.logical_left_shift", "", "arith.shli"),
     ("tosa.logical_right_shift", "", "arith.shrui"),
+    ("tosa.add_shape", "", "arith.addi"),
+    ("tosa.sub_shape", "", "arith.subi"),
+    ("tosa.mul_shape", "", "arith.muli"),
+    ("tosa.div_ceil_shape", "", "arith.ceildivsi"),
+    ("tosa.div_floor_shape", "", "arith.floordivsi"),
+    ("tosa.mod_shape", "", "arith.remsi"),
+    ("tosa.max_shape", "", "arith.maxsi"),
+    ("tosa.min_shape", "", "arith.minsi"),
 ];
 
 const UNARY: &[(&str, &str, &str)] = &[
@@ -151,6 +413,7 @@ const UNARY: &[(&str, &str, &str)] = &[
     ("tosa.sin", "math.sin", ""),
     ("tosa.cos", "math.cos", ""),
     ("tosa.tanh", "math.tanh", ""),
+    ("tosa.clz", "", "math.ctlz"),
     ("tosa.erf", "math.erf", ""),
 ];
 
@@ -194,10 +457,11 @@ pub(super) fn patterns(set: &mut PatternSet) {
         set.on(name).named("tosa-to-tensor").run(move |rw, op| reduce(rw, op, name));
     }
     set.on("tosa.concat").named("tosa-to-tensor").run(concat);
-    set.on("tosa.conv2d").named("tosa-to-tensor").run(conv2d);
+    set.on("tosa.conv2d").named("tosa-to-tensor").run(|rw, op| super::tosa_more::conv(rw, op, 2, false));
     set.on("tosa.max_pool2d").named("tosa-to-tensor").run(|rw, op| pool(rw, op, true));
     set.on("tosa.avg_pool2d").named("tosa-to-tensor").run(|rw, op| pool(rw, op, false));
     set.on("tosa.transpose").named("tosa-to-tensor").run(transpose);
+    super::tosa_more::patterns(set);
     for name in ["tosa.const", "tosa.const_shape"] {
         set.on(name).named("tosa-to-tensor").run(constant);
     }
@@ -256,24 +520,24 @@ pub fn lowering() -> PatternSet {
     set
 }
 
-type Rw<'a, 'b> = Rewriter<'a, 'b>;
+pub(super) type Rw<'a, 'b> = Rewriter<'a, 'b>;
 
-fn operands_of(rw: &Rw, op: OpId) -> Vec<ValueId> {
+pub(super) fn operands_of(rw: &Rw, op: OpId) -> Vec<ValueId> {
     rw.module().op(op).operands.iter().map(|u| u.value).collect()
 }
 
-fn tensor(rw: &Rw, v: ValueId) -> Option<(Vec<Dim>, TypeId)> {
+pub(super) fn tensor(rw: &Rw, v: ValueId) -> Option<(Vec<Dim>, TypeId)> {
     match rw.ctx().get_type(rw.module().value(v).ty.base())? {
         Type::Tensor { elem, dims, .. } => Some((dims.to_vec(), *elem)),
         _ => None,
     }
 }
 
-fn is_float(rw: &Rw, ty: TypeId) -> bool {
+pub(super) fn is_float(rw: &Rw, ty: TypeId) -> bool {
     matches!(rw.ctx().get_type(ty.base()), Some(Type::Float(_)))
 }
 
-fn int_width(rw: &Rw, ty: TypeId) -> Option<u32> {
+pub(super) fn int_width(rw: &Rw, ty: TypeId) -> Option<u32> {
     match rw.ctx().get_type(ty.base())? {
         Type::Integer(n) => Some(*n),
         _ => None,
@@ -281,43 +545,48 @@ fn int_width(rw: &Rw, ty: TypeId) -> Option<u32> {
 }
 
 /// Builds the body of one `tensor.generate`.
-struct Body<'r, 'a, 'b> {
-    rw: &'r mut Rw<'a, 'b>,
-    block: BlockId,
-    index: TypeId,
+pub(super) struct Body<'r, 'a, 'b> {
+    pub(super) rw: &'r mut Rw<'a, 'b>,
+    pub(super) block: BlockId,
+    pub(super) index: TypeId,
+    /// When set, ops are made before it instead of at the end of `block`.
+    pub(super) anchor: Option<OpId>,
 }
 
 impl Body<'_, '_, '_> {
-    fn make(&mut self, spec: OpSpec) -> ValueId {
-        let made = self.rw.create_at_end(self.block, spec);
+    pub(super) fn make(&mut self, spec: OpSpec) -> ValueId {
+        let made = match self.anchor {
+            Some(anchor) => self.rw.create_before(anchor, spec),
+            None => self.rw.create_at_end(self.block, spec),
+        };
         self.rw.results(made).first().copied().unwrap_or(ValueId::INVALID)
     }
 
-    fn constant(&mut self, attr: AttrValue, ty: TypeId) -> ValueId {
+    pub(super) fn constant(&mut self, attr: AttrValue, ty: TypeId) -> ValueId {
         let inner = self.rw.ctx().intern_attr(attr);
         let typed = self.rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
         self.make(OpSpec::new("arith.constant").result(ty).attr("value", typed))
     }
 
-    fn index_const(&mut self, n: i64) -> ValueId {
+    pub(super) fn index_const(&mut self, n: i64) -> ValueId {
         let id = self.rw.module().intern_int(i128::from(n));
         let ty = self.index;
         self.constant(AttrValue::Int(id, TokenSpanIndex::INVALID), ty)
     }
 
-    fn int_const(&mut self, n: i128, ty: TypeId) -> ValueId {
+    pub(super) fn int_const(&mut self, n: i128, ty: TypeId) -> ValueId {
         let id = self.rw.module().intern_int(n);
         self.constant(AttrValue::Int(id, TokenSpanIndex::INVALID), ty)
     }
 
-    fn float_const(&mut self, mantissa: i64, exponent: i64, ty: TypeId) -> ValueId {
+    pub(super) fn float_const(&mut self, mantissa: i64, exponent: i64, ty: TypeId) -> ValueId {
         let real = dark_lang_common::value_store::Real::new(rug::Integer::from(mantissa), rug::Integer::from(exponent), true);
         let id = self.rw.module().buf.value_store.intern_real(real);
         self.constant(AttrValue::Real(id, TokenSpanIndex::INVALID), ty)
     }
 
     /// The element of `t` at the position `ivs` of the output (a dimension of size 1 is broadcast).
-    fn load(&mut self, t: ValueId, out: &[Dim], ivs: &[ValueId]) -> Option<ValueId> {
+    pub(super) fn load(&mut self, t: ValueId, out: &[Dim], ivs: &[ValueId]) -> Option<ValueId> {
         let (dims, elem) = tensor(self.rw, t)?;
         if dims.len() != ivs.len() {
             return None;
@@ -332,8 +601,14 @@ impl Body<'_, '_, '_> {
 }
 
 /// Replaces `op` by a `tensor.generate` of its result type whose element is `body(ivs, out dims)`.
-fn generate(rw: &mut Rw, op: OpId, sizes_from: ValueId, body: impl FnOnce(&mut Body, &[ValueId], &[Dim]) -> Option<ValueId>) -> Option<()> {
+pub(super) fn generate(rw: &mut Rw, op: OpId, sizes_from: ValueId, body: impl FnOnce(&mut Body, &[ValueId], &[Dim]) -> Option<ValueId>) -> Option<()> {
     let result = *rw.results(op).first()?;
+    let made = generate_value(rw, op, result, sizes_from, body)?;
+    rw.replace(op, &[made])
+}
+
+/// The `tensor.generate` of the type of `result` (a result of `op`), made before `op`; `op` stays.
+pub(super) fn generate_value(rw: &mut Rw, op: OpId, result: ValueId, sizes_from: ValueId, body: impl FnOnce(&mut Body, &[ValueId], &[Dim]) -> Option<ValueId>) -> Option<ValueId> {
     let (out, _) = tensor(rw, result)?;
     let result_ty = rw.module().value(result).ty;
     let index = rw.ctx().intern_type(Type::Index);
@@ -353,12 +628,11 @@ fn generate(rw: &mut Rw, op: OpId, sizes_from: ValueId, body: impl FnOnce(&mut B
     let (_, block) = rw.create_region(each, &vec![index; out.len()]);
     let ivs: Vec<ValueId> = rw.block_args(block).to_vec();
     let value = {
-        let mut b = Body { rw, block, index };
+        let mut b = Body { rw, block, index, anchor: None };
         body(&mut b, &ivs, &out)?
     };
     rw.create_at_end(block, OpSpec::new("tensor.yield").operand(value));
-    let made = rw.results(each)[0];
-    rw.replace(op, &[made])
+    Some(rw.results(each)[0])
 }
 
 fn elementwise(rw: &mut Rw, op: OpId, name: &'static str) -> Option<()> {
@@ -464,11 +738,11 @@ fn elementwise(rw: &mut Rw, op: OpId, name: &'static str) -> Option<()> {
 }
 
 /// The attribute behind an `AttrId` (a typed literal keeps its literal in another attribute).
-fn b_attr(b: &Body, id: crate::parser::ir::ids::AttrId) -> Option<AttrValue> {
+pub(super) fn b_attr(b: &Body, id: crate::parser::ir::ids::AttrId) -> Option<AttrValue> {
     b.rw.ctx().get_attr(id).cloned()
 }
 
-fn cast(b: &mut Body, x: ValueId, from: TypeId, to: TypeId) -> Option<ValueId> {
+pub(super) fn cast(b: &mut Body, x: ValueId, from: TypeId, to: TypeId) -> Option<ValueId> {
     if from == to {
         return Some(x);
     }
@@ -495,14 +769,14 @@ fn cast(b: &mut Body, x: ValueId, from: TypeId, to: TypeId) -> Option<ValueId> {
     })
 }
 
-fn float_bits(rw: &Rw, ty: TypeId) -> Option<u32> {
+pub(super) fn float_bits(rw: &Rw, ty: TypeId) -> Option<u32> {
     match rw.ctx().get_type(ty.base())? {
         Type::Float(k) => Some(k.width()),
         _ => None,
     }
 }
 
-fn axis(rw: &Rw, op: OpId) -> Option<usize> {
+pub(super) fn axis(rw: &Rw, op: OpId) -> Option<usize> {
     match rw.m().attr(op, "axis")? {
         AttrValue::Int(id, _) => rw.module().integer(*id)?.to_usize(),
         AttrValue::Typed { value, .. } => match rw.ctx().get_attr(*value)? {
@@ -514,14 +788,14 @@ fn axis(rw: &Rw, op: OpId) -> Option<usize> {
 }
 
 /// A `scf.for` over `0..n` carrying one value, in `b`'s block, whose body `body(b, iv, acc)` gives the next value; the loop's result.
-fn fold(b: &mut Body, n: ValueId, init: ValueId, elem: TypeId, body: impl FnOnce(&mut Body, ValueId, ValueId) -> Option<ValueId>) -> Option<ValueId> {
+pub(super) fn fold(b: &mut Body, n: ValueId, init: ValueId, elem: TypeId, body: impl FnOnce(&mut Body, ValueId, ValueId) -> Option<ValueId>) -> Option<ValueId> {
     let zero = b.index_const(0);
     let one = b.index_const(1);
     let made = b.rw.create_at_end(b.block, OpSpec::new("scf.for").operands(&[zero, n, one, init]).result(elem));
     let (_, inner) = b.rw.create_region(made, &[b.index, elem]);
     let params = b.rw.block_args(inner).to_vec();
     let value = {
-        let mut ib = Body { rw: b.rw, block: inner, index: b.index };
+        let mut ib = Body { rw: b.rw, block: inner, index: b.index, anchor: None };
         body(&mut ib, params[0], params[1])?
     };
     b.rw.create_at_end(inner, OpSpec::new("scf.yield").operand(value));
@@ -529,7 +803,7 @@ fn fold(b: &mut Body, n: ValueId, init: ValueId, elem: TypeId, body: impl FnOnce
 }
 
 /// The size of dimension `d` of `t`.
-fn size_of(b: &mut Body, t: ValueId, d: usize) -> Option<ValueId> {
+pub(super) fn size_of(b: &mut Body, t: ValueId, d: usize) -> Option<ValueId> {
     let (dims, _) = tensor(b.rw, t)?;
     Some(match dims.get(d)? {
         Dim::Fixed(n) => b.index_const(*n as i64),
@@ -637,7 +911,7 @@ fn transpose(rw: &mut Rw, op: OpId) -> Option<()> {
 }
 
 /// The ints of an array attribute (`stride = array<i64: 1, 1>`).
-fn ints(rw: &Rw, op: OpId, key: &str) -> Option<Vec<i64>> {
+pub(super) fn ints(rw: &Rw, op: OpId, key: &str) -> Option<Vec<i64>> {
     match rw.m().attr(op, key)? {
         AttrValue::DenseArray { values, .. } | AttrValue::List(values, _) => values
             .iter()
@@ -650,11 +924,11 @@ fn ints(rw: &Rw, op: OpId, key: &str) -> Option<Vec<i64>> {
     }
 }
 
-fn static_dims(dims: &[Dim]) -> Option<Vec<i64>> {
+pub(super) fn static_dims(dims: &[Dim]) -> Option<Vec<i64>> {
     dims.iter().map(|d| if let Dim::Fixed(n) = d { Some(*n as i64) } else { None }).collect()
 }
 
-fn index_binary(b: &mut Body, name: &'static str, x: ValueId, y: ValueId) -> ValueId {
+pub(super) fn index_binary(b: &mut Body, name: &'static str, x: ValueId, y: ValueId) -> ValueId {
     let index = b.index;
     b.make(OpSpec::new(name).operands(&[x, y]).result(index))
 }
@@ -734,49 +1008,6 @@ fn concat(rw: &mut Rw, op: OpId) -> Option<()> {
 }
 
 /// `tosa.conv2d` with no padding: `out[n, oh, ow, oc] = bias[oc] + sum of in[n, oh*sh + kh*dh, ow*sw + kw*dw, ic] * w[oc, kh, kw, ic]`.
-fn conv2d(rw: &mut Rw, op: OpId) -> Option<()> {
-    let operands = operands_of(rw, op);
-    let (input, weight, bias) = (*operands.first()?, *operands.get(1)?, *operands.get(2)?);
-    if ints(rw, op, "pad").is_some_and(|p| p.iter().any(|&v| v != 0)) {
-        return None;
-    }
-    let stride = ints(rw, op, "stride").unwrap_or_else(|| vec![1, 1]);
-    let dilation = ints(rw, op, "dilation").unwrap_or_else(|| vec![1, 1]);
-    let (sh, sw, dh, dw) = (*stride.first()?, *stride.get(1)?, *dilation.first()?, *dilation.get(1)?);
-    let (wdims, elem) = tensor(rw, weight)?;
-    let w = static_dims(&wdims)?;
-    let [_, kh, kw, ic] = <[i64; 4]>::try_from(w).ok()?;
-    let float = is_float(rw, elem);
-    let (mul, add) = if float { ("arith.mulf", "arith.addf") } else { ("arith.muli", "arith.addi") };
-    generate(rw, op, input, move |b, ivs, _| {
-        let [n, oh, ow, oc] = <[ValueId; 4]> ::try_from(ivs.to_vec()).ok()?;
-        let init = b.make(OpSpec::new("tensor.extract").operands(&[bias, oc]).result(elem));
-        let (count_h, count_w, count_c) = (b.index_const(kh), b.index_const(kw), b.index_const(ic));
-        fold(b, count_h, init, elem, move |hb, i, acc_h| {
-            let (count_w, count_c) = (count_w, count_c);
-            // the constants are made in the enclosing blocks: rebuild them where they are used
-            let _ = (count_w, count_c);
-            let cw = hb.index_const(kw);
-            fold(hb, cw, acc_h, elem, move |wb, j, acc_w| {
-                let cc = wb.index_const(ic);
-                fold(wb, cc, acc_w, elem, move |cb, c, acc| {
-                    let (fh, fw, dh_, dw_) = (cb.index_const(sh), cb.index_const(sw), cb.index_const(dh), cb.index_const(dw));
-                    let a = index_binary(cb, "arith.muli", oh, fh);
-                    let bq = index_binary(cb, "arith.muli", i, dh_);
-                    let y = index_binary(cb, "arith.addi", a, bq);
-                    let a2 = index_binary(cb, "arith.muli", ow, fw);
-                    let b2 = index_binary(cb, "arith.muli", j, dw_);
-                    let x = index_binary(cb, "arith.addi", a2, b2);
-                    let value = cb.make(OpSpec::new("tensor.extract").operands(&[input, n, y, x, c]).result(elem));
-                    let weight_value = cb.make(OpSpec::new("tensor.extract").operands(&[weight, oc, i, j, c]).result(elem));
-                    let product = cb.make(OpSpec::new(mul).operands(&[value, weight_value]).result(elem));
-                    Some(cb.make(OpSpec::new(add).operands(&[acc, product]).result(elem)))
-                })
-            })
-        })
-    })
-}
-
 /// `tosa.max_pool2d` and `tosa.avg_pool2d` with no padding.
 fn pool(rw: &mut Rw, op: OpId, max: bool) -> Option<()> {
     let [input] = [*operands_of(rw, op).first()?];
@@ -836,7 +1067,7 @@ fn pool(rw: &mut Rw, op: OpId, max: bool) -> Option<()> {
 }
 
 /// The integers a shape operand holds when they are known: a `tosa.const_shape` or the elements it was made into.
-fn static_ints(rw: &Rw, v: ValueId) -> Option<Vec<i64>> {
+pub(super) fn static_ints(rw: &Rw, v: ValueId) -> Option<Vec<i64>> {
     use crate::parser::ir::{attr::DenseData, dense::unpack_int};
     let def = rw.m().defining_op(v)?;
     match rw.m().name(def) {

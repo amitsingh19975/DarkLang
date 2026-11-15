@@ -446,6 +446,8 @@ fn build_impl_inlining<'c>(
         } else {
             // the ops with no MLIR form are lowered the normal way on a copy of the function; the IR is not touched
             match fallback_copy(&compiled.ctx, &compiled.module, op) {
+                // (a declaration that lowers to nothing, like an `omp.declare_reduction`, is gone from the copy)
+                Ok((scratch, root)) if scratch.ops.get(root).is_none() => drop(scratch),
                 Ok((scratch, root)) => {
                     let mut copy = Builder::new(context, &scratch, &compiled.ctx);
                     if let Err(e) = copy.place(root, &body) {
@@ -1681,6 +1683,11 @@ impl<'c, 'm> Builder<'c, 'm> {
             if !self.declare_only {
                 regions.push(self.region(r)?);
             }
+        }
+        // (an op may want its last region first)
+        if regions.len() > 1 && self.dialect(op.dialect).is_some_and(|d| d.mlir_last_region_first(self.ours, id)) {
+            let default = regions.pop();
+            regions.splice(0..0, default);
         }
         // a declaration is private
         if self.declare_only && !attrs.iter().any(|(n, _)| n == "sym_visibility") {

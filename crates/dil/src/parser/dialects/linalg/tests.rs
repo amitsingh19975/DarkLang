@@ -189,3 +189,211 @@ fn map_and_reduce() {
     // each element is 3, summed over three
     assert_eq!(r, Ok(Value::Float(9.0)));
 }
+
+#[test]
+fn conv_by_layout_and_depthwise() {
+    // nchw / fchw, 1 channel in, 2 out; every tap 2 * 3
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %i = memref.alloca() : memref<1x1x3x3xf32>
+  %k = memref.alloca() : memref<2x1x2x2xf32>
+  %o = memref.alloca() : memref<1x2x2x2xf32>
+  linalg.fill ins(%f2 : f32) outs(%i : memref<1x1x3x3xf32>)
+  linalg.fill ins(%f3 : f32) outs(%k : memref<2x1x2x2xf32>)
+  linalg.fill ins(%f1 : f32) outs(%o : memref<1x2x2x2xf32>)
+  linalg.conv_2d_nchw_fchw ins(%i, %k : memref<1x1x3x3xf32>, memref<2x1x2x2xf32>) outs(%o : memref<1x2x2x2xf32>)
+  %x = memref.load %o[%c0, %c1, %c1, %c1] : memref<1x2x2x2xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(25.0)));
+    // depthwise with a multiplier: out[n, h, w, c, m]
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %i = memref.alloca() : memref<1x3x3x2xf32>
+  %k = memref.alloca() : memref<2x2x2x2xf32>
+  %o = memref.alloca() : memref<1x2x2x2x2xf32>
+  linalg.fill ins(%f2 : f32) outs(%i : memref<1x3x3x2xf32>)
+  linalg.fill ins(%f3 : f32) outs(%k : memref<2x2x2x2xf32>)
+  linalg.fill ins(%f1 : f32) outs(%o : memref<1x2x2x2x2xf32>)
+  linalg.depthwise_conv_2d_nhwc_hwcm ins(%i, %k : memref<1x3x3x2xf32>, memref<2x2x2x2xf32>) outs(%o : memref<1x2x2x2x2xf32>)
+  %x = memref.load %o[%c0, %c1, %c0, %c1, %c1] : memref<1x2x2x2x2xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(25.0)));
+}
+
+#[test]
+fn conv_1d_and_3d_by_layout() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %c2 = arith.constant 2 : index
+  %i = memref.alloca() : memref<1x4x1xf32>
+  %k = memref.alloca() : memref<2x1x1xf32>
+  %o = memref.alloca() : memref<1x3x1xf32>
+  linalg.fill ins(%f2 : f32) outs(%i : memref<1x4x1xf32>)
+  linalg.fill ins(%f3 : f32) outs(%k : memref<2x1x1xf32>)
+  linalg.fill ins(%f1 : f32) outs(%o : memref<1x3x1xf32>)
+  linalg.conv_1d_nwc_wcf ins(%i, %k : memref<1x4x1xf32>, memref<2x1x1xf32>) outs(%o : memref<1x3x1xf32>)
+  %x = memref.load %o[%c0, %c2, %c0] : memref<1x3x1xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(13.0)));
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %i = memref.alloca() : memref<1x2x2x2x1xf32>
+  %k = memref.alloca() : memref<2x2x2x1x1xf32>
+  %o = memref.alloca() : memref<1x1x1x1x1xf32>
+  linalg.fill ins(%f2 : f32) outs(%i : memref<1x2x2x2x1xf32>)
+  linalg.fill ins(%f3 : f32) outs(%k : memref<2x2x2x1x1xf32>)
+  linalg.fill ins(%f1 : f32) outs(%o : memref<1x1x1x1x1xf32>)
+  linalg.conv_3d_ndhwc_dhwcf ins(%i, %k : memref<1x2x2x2x1xf32>, memref<2x2x2x1x1xf32>) outs(%o : memref<1x1x1x1x1xf32>)
+  %x = memref.load %o[%c0, %c0, %c0, %c0, %c0] : memref<1x1x1x1x1xf32>
+  func.return %x : f32
+}}"));
+    // 8 taps of 6, plus 1
+    assert_eq!(r, Ok(Value::Float(49.0)));
+}
+
+#[test]
+fn pooling_by_layout_and_unsigned() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %i = memref.alloca() : memref<1x1x4xf32>
+  %w = memref.alloca() : memref<2xf32>
+  %o = memref.alloca() : memref<1x1x2xf32>
+  linalg.fill ins(%f2 : f32) outs(%i : memref<1x1x4xf32>)
+  linalg.fill ins(%f1 : f32) outs(%o : memref<1x1x2xf32>)
+  linalg.pooling_ncw_sum {{strides = dense<2> : tensor<1xi64>}} ins(%i, %w : memref<1x1x4xf32>, memref<2xf32>) outs(%o : memref<1x1x2xf32>)
+  %x = memref.load %o[%c0, %c0, %c1] : memref<1x1x2xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(5.0)));
+    let r = run("func.func @run() -> i32 {
+  %c0 = arith.constant 0 : index
+  %a = arith.constant 200 : i32
+  %i = memref.alloca() : memref<1x2x1xi32>
+  %w = memref.alloca() : memref<2xi32>
+  %o = memref.alloca() : memref<1x1x1xi32>
+  %z = arith.constant 0 : i32
+  linalg.fill ins(%a : i32) outs(%i : memref<1x2x1xi32>)
+  linalg.fill ins(%z : i32) outs(%o : memref<1x1x1xi32>)
+  linalg.pooling_nwc_max_unsigned ins(%i, %w : memref<1x2x1xi32>, memref<2xi32>) outs(%o : memref<1x1x1xi32>)
+  %x = memref.load %o[%c0, %c0, %c0] : memref<1x1x1xi32>
+  func.return %x : i32
+}");
+    assert_eq!(r, Ok(Value::Int(200)));
+}
+
+#[test]
+fn batch_and_blocked_products() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %a = memref.alloca() : memref<2x2x3xf32>
+  %x = memref.alloca() : memref<2x3xf32>
+  %y = memref.alloca() : memref<2x2xf32>
+  linalg.fill ins(%f2 : f32) outs(%a : memref<2x2x3xf32>)
+  linalg.fill ins(%f3 : f32) outs(%x : memref<2x3xf32>)
+  linalg.fill ins(%f1 : f32) outs(%y : memref<2x2xf32>)
+  linalg.batch_matvec ins(%a, %x : memref<2x2x3xf32>, memref<2x3xf32>) outs(%y : memref<2x2xf32>)
+  %v = memref.load %y[%c1, %c1] : memref<2x2xf32>
+  func.return %v : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(19.0)));
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %a = memref.alloca() : memref<2x1x2x2xf32>
+  %b = memref.alloca() : memref<2x1x2x2xf32>
+  %c = memref.alloca() : memref<2x2x2x2xf32>
+  linalg.fill ins(%f2 : f32) outs(%a : memref<2x1x2x2xf32>)
+  linalg.fill ins(%f3 : f32) outs(%b : memref<2x1x2x2xf32>)
+  linalg.fill ins(%f1 : f32) outs(%c : memref<2x2x2x2xf32>)
+  linalg.mmt4d ins(%a, %b : memref<2x1x2x2xf32>, memref<2x1x2x2xf32>) outs(%c : memref<2x2x2x2xf32>)
+  %v = memref.load %c[%c1, %c0, %c1, %c1] : memref<2x2x2x2xf32>
+  func.return %v : f32
+}}"));
+    // 1 + 2 * (2 * 3)
+    assert_eq!(r, Ok(Value::Float(13.0)));
+}
+
+#[test]
+fn quantized_matmul_takes_the_zero_points_off() {
+    let r = run("func.func @run() -> i32 {
+  %c0 = arith.constant 0 : index
+  %a8 = arith.constant 5 : i8
+  %b8 = arith.constant 4 : i8
+  %azp = arith.constant 3 : i32
+  %bzp = arith.constant 1 : i32
+  %z = arith.constant 0 : i32
+  %a = memref.alloca() : memref<2x2xi8>
+  %b = memref.alloca() : memref<2x2xi8>
+  %c = memref.alloca() : memref<2x2xi32>
+  linalg.fill ins(%a8 : i8) outs(%a : memref<2x2xi8>)
+  linalg.fill ins(%b8 : i8) outs(%b : memref<2x2xi8>)
+  linalg.fill ins(%z : i32) outs(%c : memref<2x2xi32>)
+  linalg.quantized_matmul ins(%a, %b, %azp, %bzp : memref<2x2xi8>, memref<2x2xi8>, i32, i32) outs(%c : memref<2x2xi32>)
+  %x = memref.load %c[%c0, %c0] : memref<2x2xi32>
+  func.return %x : i32
+}");
+    // two terms of (5 - 3) * (4 - 1)
+    assert_eq!(r, Ok(Value::Int(12)));
+}
+
+#[test]
+fn contract_follows_its_maps() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %a = memref.alloca() : memref<2x3xf32>
+  %b = memref.alloca() : memref<3x2xf32>
+  %c = memref.alloca() : memref<2x2xf32>
+  linalg.fill ins(%f2 : f32) outs(%a : memref<2x3xf32>)
+  linalg.fill ins(%f3 : f32) outs(%b : memref<3x2xf32>)
+  linalg.fill ins(%f1 : f32) outs(%c : memref<2x2xf32>)
+  linalg.contract indexing_maps = [#affine.map<(d0, d1, d2) -> (d0, d2)>, #affine.map<(d0, d1, d2) -> (d2, d1)>, #affine.map<(d0, d1, d2) -> (d0, d1)>] ins(%a, %b : memref<2x3xf32>, memref<3x2xf32>) outs(%c : memref<2x2xf32>)
+  %x = memref.load %c[%c0, %c1] : memref<2x2xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(19.0)));
+}
+
+#[test]
+fn elementwise_kinds_with_one_two_and_three_inputs() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %a = memref.alloca() : memref<2xf32>
+  %b = memref.alloca() : memref<2xf32>
+  %c = memref.alloca() : memref<2xf32>
+  linalg.fill ins(%f2 : f32) outs(%a : memref<2xf32>)
+  linalg.elementwise kind=#linalg.elementwise_kind<square> ins(%a : memref<2xf32>) outs(%b : memref<2xf32>)
+  linalg.elementwise kind=#linalg.elementwise_kind<powf> ins(%b, %a : memref<2xf32>, memref<2xf32>) outs(%c : memref<2xf32>)
+  %x = memref.load %c[%c1] : memref<2xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(16.0)));
+}
+
+#[test]
+fn softmax_along_a_dimension() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %a = memref.alloca() : memref<2x2xf32>
+  %b = memref.alloca() : memref<2x2xf32>
+  linalg.fill ins(%f2 : f32) outs(%a : memref<2x2xf32>)
+  memref.store %f3, %a[%c1, %c1] : memref<2x2xf32>
+  linalg.softmax dimension(1) ins(%a : memref<2x2xf32>) outs(%b : memref<2x2xf32>)
+  %x = memref.load %b[%c0, %c0] : memref<2x2xf32>
+  %y = memref.load %b[%c1, %c1] : memref<2x2xf32>
+  %s = arith.addf %x, %y : f32
+  func.return %s : f32
+}}"));
+    // row 0 is uniform (0.5); row 1 is (e^-1, 1) / (1 + e^-1)
+    let Ok(Value::Float(v)) = r else { panic!("{r:?}") };
+    let e = (-1.0f64).exp();
+    assert!((v - (0.5 + 1.0 / (1.0 + e))).abs() < 1e-5, "{v}");
+}
+
+#[test]
+fn pack_and_unpack_on_tensors() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %src = tensor.splat %f2 : tensor<4x4xf32>
+  %src2 = tensor.insert %f3 into %src[%c1, %c1] : tensor<4x4xf32>
+  %d = tensor.empty() : tensor<2x2x2x2xf32>
+  %p = linalg.pack %src2 inner_dims_pos = [0, 1] inner_tiles = [2, 2] into %d : tensor<4x4xf32> -> tensor<2x2x2x2xf32>
+  %u0 = tensor.empty() : tensor<4x4xf32>
+  %u = linalg.unpack %p inner_dims_pos = [0, 1] inner_tiles = [2, 2] into %u0 : tensor<2x2x2x2xf32> -> tensor<4x4xf32>
+  %x = tensor.extract %p[%c0, %c0, %c1, %c1] : tensor<2x2x2x2xf32>
+  %y = tensor.extract %u[%c1, %c1] : tensor<4x4xf32>
+  %s = arith.addf %x, %y : f32
+  func.return %s : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(6.0)));
+}

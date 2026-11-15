@@ -28,6 +28,10 @@ pub enum Builtin {
     Tuple(Vec<crate::parser::ir::ids::TypeId>),
     /// A fixed number of elements of one type (`!llvm.array<4 x i32>`).
     Array(crate::parser::ir::ids::TypeId, u64),
+    /// A tensor of `index` of unknown length (`!shape.shape` is an extent tensor).
+    Extents,
+    /// A buffer of these sizes of this element (`!emitc.array<2x3xi32>`).
+    Shaped(crate::parser::ir::types::Type, Vec<u64>),
 }
 
 pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
@@ -224,6 +228,11 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         _attrs: &mut crate::parser::ir::mlir::MlirAttrs,
     ) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Whether MLIR's version of `op` has the last region of the IR's first (`scf.index_switch` has its default region first; ours is written last).
+    fn mlir_last_region_first(&self, _module: &crate::parser::ir::module::Module, _op: crate::parser::ir::ids::OpId) -> bool {
+        false
     }
 
     /// How many regions MLIR's version of `op` (an op of this dialect) has: the IR's own, unless MLIR wants more (a function without a body

@@ -36,6 +36,48 @@ fn alloc_tensor_is_an_empty_tensor() {
 }
 
 #[test]
+fn alloc_tensor_with_a_copy_is_the_tensor() {
+    let r = run("func.func @run() -> f32 {
+  %c0 = arith.constant 0 : index
+  %f = arith.constant 8.5 : f32
+  %t = tensor.splat %f : tensor<3xf32>
+  %n = arith.constant 3 : index
+  %u = bufferization.alloc_tensor() copy(%t) {memory_space = 0 : i64} : tensor<3xf32>
+  %x = tensor.extract %u[%c0] : tensor<3xf32>
+  func.return %x : f32
+}");
+    assert_eq!(r, Ok(Value::Float(8.5)));
+}
+
+#[test]
+fn dealloc_frees_what_is_not_retained() {
+    // freed: `%a` has its condition set and is not retained; `%b` is retained, so it is owned by whoever holds it (`%own`)
+    let r = run("func.func @run() -> i32 {
+  %t = arith.constant true
+  %f = arith.constant false
+  %a = memref.alloc() : memref<4xf32>
+  %b = memref.alloc() : memref<4xf32>
+  %own = bufferization.dealloc (%a, %b : memref<4xf32>, memref<4xf32>) if (%t, %t) retain (%b : memref<4xf32>)
+  memref.dealloc %b : memref<4xf32>
+  %one = arith.constant 1 : i32
+  %zero = arith.constant 0 : i32
+  %r = arith.select %own, %one, %zero : i32
+  func.return %r : i32
+}");
+    assert_eq!(r, Ok(Value::Int(1)));
+    // nothing retained, a false condition: nothing is freed and nothing is said
+    let r = run("func.func @run() -> i32 {
+  %f = arith.constant false
+  %a = memref.alloc() : memref<4xf32>
+  bufferization.dealloc (%a : memref<4xf32>) if (%f)
+  memref.dealloc %a : memref<4xf32>
+  %zero = arith.constant 0 : i32
+  func.return %zero : i32
+}");
+    assert_eq!(r, Ok(Value::Int(0)));
+}
+
+#[test]
 fn to_tensor_snapshots_and_to_buffer_gives_the_buffer_back() {
     let r = run("func.func @run() -> f32 {
   %c0 = arith.constant 0 : index
