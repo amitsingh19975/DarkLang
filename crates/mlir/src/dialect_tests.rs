@@ -55,6 +55,16 @@ fn programs() -> Vec<(&'static str, String)> {
         ("llvm aggregates", "func.func @t_llvm_agg() -> i32 {\n %zero = \"llvm.mlir.zero\"() : () -> !llvm.struct<(i32, f32)>\n %a = \"llvm.mlir.constant\"() <{value = 40 : i32}> : () -> i32\n %s = \"llvm.insertvalue\"(%zero, %a) <{position = array<i64: 0>}> : (!llvm.struct<(i32, f32)>, i32) -> !llvm.struct<(i32, f32)>\n %x = \"llvm.extractvalue\"(%s) <{position = array<i64: 0>}> : (!llvm.struct<(i32, f32)>) -> i32\n %arr = \"llvm.mlir.zero\"() : () -> !llvm.array<3 x i32>\n %two = \"llvm.mlir.constant\"() <{value = 2 : i32}> : () -> i32\n %b = \"llvm.insertvalue\"(%arr, %two) <{position = array<i64: 2>}> : (!llvm.array<3 x i32>, i32) -> !llvm.array<3 x i32>\n %y = \"llvm.extractvalue\"(%b) <{position = array<i64: 2>}> : (!llvm.array<3 x i32>) -> i32\n %r = \"llvm.add\"(%x, %y) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32\n func.return %r : i32\n}".to_owned()),
         ("mpi", f32_fn("t_mpi", " %send = memref.alloca() : memref<2xf32>\n %recv = memref.alloca() : memref<2xf32>\n memref.store %f2, %send[%c0] : memref<2xf32>\n %rc0 = mpi.init : !mpi.retval\n %comm = mpi.comm_world : !mpi.comm\n %rc1, %size = mpi.comm_size(%comm) : !mpi.retval, i32\n %rc2 = mpi.allreduce(%send, %recv, MPI_SUM, %comm) : memref<2xf32>, memref<2xf32> -> !mpi.retval\n %x = memref.load %recv[%c0] : memref<2xf32>\n func.return %x : f32")),
     ]
+    .into_iter()
+    .chain(completed())
+    .collect()
+}
+
+/// The programs of the completed dialects (`mpi` messages, `quant`, `shape`, `emitc`, `omp`, `acc`, `tosa`, `linalg`, …).
+fn completed() -> Vec<(&'static str, String)> {
+    vec![
+        ("mpi.send/recv", f32_fn("t_mpi_msg", " %rank = arith.constant 0 : i32\n %tag = arith.constant 7 : i32\n %a = memref.alloca() : memref<2xf32>\n %b = memref.alloca() : memref<2xf32>\n memref.store %f3, %a[%c0] : memref<2xf32>\n %comm = mpi.comm_world : !mpi.comm\n %rc = mpi.send(%a, %tag, %rank, %comm) : memref<2xf32>, i32, i32 -> !mpi.retval\n memref.store %f1, %a[%c0] : memref<2xf32>\n %rc2 = mpi.recv(%b, %tag, %rank, %comm) : memref<2xf32>, i32, i32 -> !mpi.retval\n %ok = mpi.retval_check %rc2 = MPI_SUCCESS : i1\n %x = memref.load %b[%c0] : memref<2xf32>\n %y = arith.select %ok, %x, %f1 : f32\n func.return %y : f32")),
+    ]
 }
 
 fn name_of(source: &str) -> String {
