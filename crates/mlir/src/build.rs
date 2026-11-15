@@ -419,7 +419,19 @@ fn build_impl_inlining<'c>(
         if is_function(op) && !wanted(op) {
             // defined by a module added earlier: only declared here
             main.declare_only = true;
-            let placed = main.place(op, &body);
+            let placed = if leftovers(&compiled.ctx, &compiled.module, op).is_empty() {
+                main.place(op, &body).map(|_| ())
+            } else {
+                // a function with no MLIR form (`wasmssa.func`, `spirv.func`) is declared as what it is lowered to
+                match fallback_copy(&compiled.ctx, &compiled.module, op) {
+                    Ok((scratch, root)) => {
+                        let mut copy = Builder::new(context, &scratch, &compiled.ctx);
+                        copy.declare_only = true;
+                        copy.place(root, &body).map(|_| ())
+                    }
+                    Err(report) => Err(report),
+                }
+            };
             main.declare_only = false;
             if let Err(e) = placed {
                 errors.push(e);

@@ -30,6 +30,14 @@ enum How {
     Extend(bool),
     Wrap,
     Neg,
+    /// A shift: WebAssembly takes the amount modulo the width of the integer.
+    Shift(&'static str),
+    /// `rotl` (`true`) and `rotr`.
+    Rotate(bool),
+    /// `extend 16 low bits from %x`: the low bits, sign extended in place.
+    ExtendBits,
+    /// `trunc_sat_si` (`true`) and `trunc_sat_ui`: a float to an integer, clamped to the range of it, with NaN as 0.
+    TruncSat(bool),
 }
 
 const OPS: &[(&str, How)] = &[
@@ -44,9 +52,9 @@ const OPS: &[(&str, How)] = &[
     ("wasmssa.and", How::One("arith.andi")),
     ("wasmssa.or", How::One("arith.ori")),
     ("wasmssa.xor", How::One("arith.xori")),
-    ("wasmssa.shl", How::One("arith.shli")),
-    ("wasmssa.shr_s", How::One("arith.shrsi")),
-    ("wasmssa.shr_u", How::One("arith.shrui")),
+    ("wasmssa.shl", How::Shift("arith.shli")),
+    ("wasmssa.shr_s", How::Shift("arith.shrsi")),
+    ("wasmssa.shr_u", How::Shift("arith.shrui")),
     ("wasmssa.neg", How::Neg),
     ("wasmssa.abs", How::One("math.absf")),
     ("wasmssa.sqrt", How::One("math.sqrt")),
@@ -84,15 +92,35 @@ const OPS: &[(&str, How)] = &[
     ("wasmssa.extend_i32_u", How::Extend(false)),
     ("wasmssa.wrap", How::Wrap),
     ("wasmssa.reinterpret", How::One("arith.bitcast")),
+    ("wasmssa.clz", How::One("math.ctlz")),
+    ("wasmssa.ctz", How::One("math.cttz")),
+    ("wasmssa.popcnt", How::One("math.ctpop")),
+    ("wasmssa.rotl", How::Rotate(true)),
+    ("wasmssa.rotr", How::Rotate(false)),
+    ("wasmssa.extend", How::ExtendBits),
+    ("wasmssa.trunc_sat_si", How::TruncSat(true)),
+    ("wasmssa.trunc_sat_ui", How::TruncSat(false)),
 ];
 
 pub(super) fn lowered() -> &'static [&'static str] {
     static L: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
-    L.get_or_init(|| Box::leak(OPS.iter().map(|(n, _)| *n).collect::<Vec<_>>().into_boxed_slice()))
+    L.get_or_init(|| Box::leak(OPS.iter().map(|(n, _)| *n).chain(super::wasm_flow::NAMES.iter().copied()).collect::<Vec<_>>().into_boxed_slice()))
 }
 
 pub(super) fn hooks() -> Hooks {
-    Hooks { parse: None, convert: None, lower: Some(("arith", patterns)), exec: None, lowered: lowered(), types: None }
+    Hooks {
+        parse: Some(super::wasm_syntax::parse),
+        convert: Some(super::wasm_syntax::convert),
+        lower: Some(("arith", all_patterns)),
+        exec: None,
+        lowered: lowered(),
+        types: Some((&["wasmssa", "wasmssa.local"], super::wasm_syntax::builtin)),
+    }
+}
+
+fn all_patterns(set: &mut PatternSet) {
+    patterns(set);
+    super::wasm_flow::patterns(set);
 }
 
 type Rw<'a, 'b> = Rewriter<'a, 'b>;
@@ -101,6 +129,19 @@ fn patterns(set: &mut PatternSet) {
     for &(name, how) in OPS {
         set.on(name).named("wasm-to-arith").run(move |rw, op| lower(rw, op, how));
     }
+}
+
+fn width(rw: &Rw, ty: crate::parser::ir::ids::TypeId) -> Option<u32> {
+    match rw.ctx().get_type(ty.base())? {
+        Type::Integer(n) => Some(*n),
+        Type::Float(k) => Some(k.width()),
+        _ => None,
+    }
+}
+
+fn made(rw: &mut Rw, op: OpId, spec: OpSpec) -> ValueId {
+    let o = rw.create_before(op, spec);
+    rw.results(o)[0]
 }
 
 fn lower(rw: &mut Rw, op: OpId, how: How) -> Option<()> {
@@ -166,6 +207,79 @@ fn lower(rw: &mut Rw, op: OpId, how: How) -> Option<()> {
             rw.replace_with(op, OpSpec::new("arith.constant").result(ty).attr("value", attr))
         }
         How::Extend(signed) => rw.replace_with(op, OpSpec::new(if signed { "arith.extsi" } else { "arith.extui" }).operands(&operands).result(ty)),
+        How::Shift(name) => {
+            let [x, by] = <[ValueId; 2]>::try_from(operands).ok()?;
+            let w = width(rw, ty)?;
+            let mask = int(rw, i128::from(w) - 1, ty);
+            let by = made(rw, op, OpSpec::new("arith.andi").operands(&[by, mask]).result(ty));
+            rw.replace_with(op, OpSpec::new(name).operands(&[x, by]).result(ty))
+        }
+        How::Rotate(left) => {
+            // `(x << n) | (x >> (w - n))`, with `n` taken modulo `w` and the second amount too, so that a rotation by 0 shifts by 0
+            let [x, by] = <[ValueId; 2]>::try_from(operands).ok()?;
+            let w = width(rw, ty)?;
+            let mask = int(rw, i128::from(w) - 1, ty);
+            let wide = int(rw, i128::from(w), ty);
+            let n = made(rw, op, OpSpec::new("arith.andi").operands(&[by, mask]).result(ty));
+            let rest = made(rw, op, OpSpec::new("arith.subi").operands(&[wide, n]).result(ty));
+            let rest = made(rw, op, OpSpec::new("arith.andi").operands(&[rest, mask]).result(ty));
+            let (first, second) = if left { (("arith.shli", n), ("arith.shrui", rest)) } else { (("arith.shrui", n), ("arith.shli", rest)) };
+            let a = made(rw, op, OpSpec::new(first.0).operands(&[x, first.1]).result(ty));
+            let b = made(rw, op, OpSpec::new(second.0).operands(&[x, second.1]).result(ty));
+            rw.replace_with(op, OpSpec::new("arith.ori").operands(&[a, b]).result(ty))
+        }
+        How::ExtendBits => {
+            let [x] = <[ValueId; 1]>::try_from(operands).ok()?;
+            let w = width(rw, ty)?;
+            let bits = match rw.m().attr(op, "bitsToTake")? {
+                AttrValue::Int(id, _) => rw.module().integer(*id)?.to_i64()?,
+                AttrValue::Typed { value, .. } => match rw.ctx().get_attr(*value)? {
+                    AttrValue::Int(id, _) => rw.module().integer(*id)?.to_i64()?,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let up = int(rw, i128::from(w) - i128::from(bits), ty);
+            let high = made(rw, op, OpSpec::new("arith.shli").operands(&[x, up]).result(ty));
+            rw.replace_with(op, OpSpec::new("arith.shrsi").operands(&[high, up]).result(ty))
+        }
+        How::TruncSat(signed) => {
+            let [x] = <[ValueId; 1]>::try_from(operands).ok()?;
+            let xty = rw.module().value(x).ty;
+            let w = width(rw, ty)?;
+            let bool_ty = rw.ctx().intern_type(Type::Integer(1));
+            let real = |rw: &mut Rw, n: i128| {
+                let r = dark_lang_common::value_store::Real::new(rug::Integer::from(n), rug::Integer::from(0), true);
+                let id = rw.module().buf.value_store.intern_real(r);
+                let inner = rw.ctx().intern_attr(AttrValue::Real(id, TokenSpanIndex::INVALID));
+                let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: xty, span: TokenSpanIndex::INVALID });
+                rw.constant(op, typed, xty)
+            };
+            let cmp = |rw: &mut Rw, word: &str, a: ValueId, b: ValueId| {
+                let text = rw.module().intern_string(word);
+                let p = rw.ctx().intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
+                made(rw, op, OpSpec::new("arith.cmpf").operands(&[a, b]).result(bool_ty).attr("predicate", p))
+            };
+            let (above, below, max, min) = if signed {
+                let half = 1i128 << (w - 1);
+                (real(rw, half), real(rw, -half), half - 1, -half)
+            } else {
+                (real(rw, 1i128 << w), real(rw, 0), -1, 0)
+            };
+            let nan = cmp(rw, "uno", x, x);
+            let high = cmp(rw, "oge", x, above);
+            // an unsigned value that is not above zero is zero (the truncation of a value in (-1, 0) is too)
+            let low = cmp(rw, "ole", x, below);
+            let zero_f = real(rw, 0);
+            let out_of_range = made(rw, op, OpSpec::new("arith.ori").operands(&[high, low]).result(bool_ty));
+            let out_of_range = made(rw, op, OpSpec::new("arith.ori").operands(&[out_of_range, nan]).result(bool_ty));
+            let safe = made(rw, op, OpSpec::new("arith.select").operands(&[out_of_range, zero_f, x]).result(xty));
+            let converted = made(rw, op, OpSpec::new(if signed { "arith.fptosi" } else { "arith.fptoui" }).operand(safe).result(ty));
+            let (zero, max, min) = (int(rw, 0, ty), int(rw, max, ty), int(rw, min, ty));
+            let r = made(rw, op, OpSpec::new("arith.select").operands(&[low, min, converted]).result(ty));
+            let r = made(rw, op, OpSpec::new("arith.select").operands(&[high, max, r]).result(ty));
+            rw.replace_with(op, OpSpec::new("arith.select").operands(&[nan, zero, r]).result(ty))
+        }
         How::Wrap => rw.replace_with(op, OpSpec::new("arith.trunci").operands(&operands).result(ty)),
     }
 }
