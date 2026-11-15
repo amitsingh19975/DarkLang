@@ -238,7 +238,7 @@ fn table() -> &'static HashMap<&'static str, How> {
 pub(super) fn lowered() -> &'static [&'static str] {
     static L: OnceLock<&'static [&'static str]> = OnceLock::new();
     L.get_or_init(|| {
-        let names: Vec<&'static str> = OPS.iter().map(|(n, _)| *n).chain(super::spirv_composite::names()).collect();
+        let names: Vec<&'static str> = OPS.iter().map(|(n, _)| *n).chain(super::spirv_composite::names()).chain(super::spirv_flow::NAMES.iter().copied()).collect();
         Box::leak(names.into_boxed_slice())
     })
 }
@@ -329,10 +329,14 @@ pub(super) fn parse_type(p: &mut Parser, name: &str, ctx: crate::parser::ir::dia
 fn all_patterns(set: &mut PatternSet) {
     patterns(set);
     super::spirv_composite::patterns(set);
+    super::spirv_flow::patterns(set);
 }
 
 fn parse(p: &mut Parser, name: &str) -> CstParserResult {
     if let CstParserResult::Success = super::spirv_composite::parse(p, name) {
+        return CstParserResult::Success;
+    }
+    if let CstParserResult::Success = super::spirv_flow::parse(p, name) {
         return CstParserResult::Success;
     }
     let Some(how) = table().get(name) else { return CstParserResult::Skip };
@@ -361,6 +365,9 @@ fn is_type_node(kind: NodeKind) -> bool {
 
 fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
     if let ConvertResult::Success = super::spirv_composite::convert(cx, name) {
+        return ConvertResult::Success;
+    }
+    if let ConvertResult::Success = super::spirv_flow::convert(cx, name) {
         return ConvertResult::Success;
     }
     let Some(&how) = table().get(name) else { return ConvertResult::Skip };

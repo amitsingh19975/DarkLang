@@ -283,7 +283,7 @@ fn str_attr(rw: &Rw, text: &str) -> AttrId {
     rw.ctx().intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID))
 }
 
-fn index_k(rw: &mut Rw, op: OpId, n: usize) -> ValueId {
+pub(super) fn index_k(rw: &mut Rw, op: OpId, n: usize) -> ValueId {
     let index = rw.ctx().intern_type(Type::Index);
     let id = rw.module().intern_int(n as i128);
     let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));

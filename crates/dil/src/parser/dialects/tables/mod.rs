@@ -35,6 +35,7 @@ pub mod shard;
 mod wasm;
 mod spirv;
 mod spirv_composite;
+mod spirv_flow;
 mod quant;
 mod emitc;
 mod sequential;
@@ -337,6 +338,9 @@ mod quant_tests;
 
 #[cfg(test)]
 mod spirv_tests;
+
+#[cfg(test)]
+mod spirv_flow_tests;
 
 #[cfg(test)]
 mod wasm_tests;
