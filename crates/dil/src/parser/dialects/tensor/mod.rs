@@ -36,7 +36,7 @@ use crate::parser::{
 mod convert;
 mod cst_parser;
 mod dump;
-mod more;
+pub(crate) mod more;
 mod regions;
 #[cfg(test)]
 mod tests;
