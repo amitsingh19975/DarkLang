@@ -1682,6 +1682,11 @@ impl<'c, 'm> Builder<'c, 'm> {
                 regions.push(self.region(r)?);
             }
         }
+        // MLIR's `scf.index_switch` has its default region first, then one per case
+        if name == "scf.index_switch" && regions.len() > 1 {
+            let default = regions.pop();
+            regions.splice(0..0, default);
+        }
         // a declaration is private
         if self.declare_only && !attrs.iter().any(|(n, _)| n == "sym_visibility") {
             attrs.push((

@@ -40,6 +40,7 @@ mod sequential;
 mod mpi;
 pub mod shape;
 pub mod tosa;
+mod tosa_more;
 pub mod bufferization;
 
 /// What a dialect of a table does beyond knowing its ops: custom syntax, a converter, a lowering into other dialects, an interpretation in the VM.

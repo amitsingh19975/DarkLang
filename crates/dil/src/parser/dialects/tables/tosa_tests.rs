@@ -147,3 +147,252 @@ fn pad_fills_with_the_constant() {
     // [7, 5, 6, 7]
     assert_eq!(r, Ok(Value::Float(12.0)));
 }
+
+#[test]
+fn conv_with_padding_and_conv3d() {
+    // 3x3 input of 2, 2x2 kernel of 3, padding 1 on every side: the corner sees one input element
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %i = tensor.splat %f2 : tensor<1x3x3x1xf32>
+  %w = tensor.splat %f3 : tensor<1x2x2x1xf32>
+  %b = tensor.splat %f2 : tensor<1xf32>
+  %z = arith.constant 0.0 : f32
+  %zp = tensor.splat %z : tensor<1xf32>
+  %o = tosa.conv2d %i, %w, %b, %zp, %zp {{pad = array<i64: 1, 1, 1, 1>, stride = array<i64: 1, 1>, dilation = array<i64: 1, 1>}} : (tensor<1x3x3x1xf32>, tensor<1x2x2x1xf32>, tensor<1xf32>, tensor<1xf32>, tensor<1xf32>) -> tensor<1x4x4x1xf32>
+  %x = tensor.extract %o[%c0, %c0, %c0, %c0] : tensor<1x4x4x1xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(8.0)));
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %i = tensor.splat %f2 : tensor<1x2x2x2x1xf32>
+  %w = tensor.splat %f3 : tensor<1x2x2x2x1xf32>
+  %b = tensor.splat %f2 : tensor<1xf32>
+  %z = arith.constant 0.0 : f32
+  %zp = tensor.splat %z : tensor<1xf32>
+  %o = tosa.conv3d %i, %w, %b, %zp, %zp {{pad = array<i64: 0, 0, 0, 0, 0, 0>, stride = array<i64: 1, 1, 1>, dilation = array<i64: 1, 1, 1>}} : (tensor<1x2x2x2x1xf32>, tensor<1x2x2x2x1xf32>, tensor<1xf32>, tensor<1xf32>, tensor<1xf32>) -> tensor<1x1x1x1x1xf32>
+  %x = tensor.extract %o[%c0, %c0, %c0, %c0, %c0] : tensor<1x1x1x1x1xf32>
+  func.return %x : f32
+}}"));
+    // 2 + 8 taps of 6
+    assert_eq!(r, Ok(Value::Float(50.0)));
+}
+
+#[test]
+fn depthwise_and_transpose_conv() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %i = tensor.splat %f2 : tensor<1x3x3x2xf32>
+  %w = tensor.splat %f3 : tensor<2x2x2x2xf32>
+  %f1 = arith.constant 1.0 : f32
+  %b = tensor.splat %f1 : tensor<4xf32>
+  %z = arith.constant 0.0 : f32
+  %zp = tensor.splat %z : tensor<1xf32>
+  %o = tosa.depthwise_conv2d %i, %w, %b, %zp, %zp {{pad = array<i64: 0, 0, 0, 0>, stride = array<i64: 1, 1>, dilation = array<i64: 1, 1>}} : (tensor<1x3x3x2xf32>, tensor<2x2x2x2xf32>, tensor<4xf32>, tensor<1xf32>, tensor<1xf32>) -> tensor<1x2x2x4xf32>
+  %x = tensor.extract %o[%c0, %c1, %c0, %c1] : tensor<1x2x2x4xf32>
+  func.return %x : f32
+}}"));
+    // the bias 1 plus 4 taps of 2 * 3
+    assert_eq!(r, Ok(Value::Float(25.0)));
+    // one input element of 2 spreads the 2x2 kernel of 3: the output is 2x2, each element 6, plus the bias
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %i = tensor.splat %f2 : tensor<1x1x1x1xf32>
+  %w = tensor.splat %f3 : tensor<1x2x2x1xf32>
+  %f1 = arith.constant 1.0 : f32
+  %b = tensor.splat %f1 : tensor<1xf32>
+  %z = arith.constant 0.0 : f32
+  %zp = tensor.splat %z : tensor<1xf32>
+  %o = tosa.transpose_conv2d %i, %w, %b, %zp, %zp {{out_pad = array<i64: 0, 0, 0, 0>, stride = array<i64: 1, 1>}} : (tensor<1x1x1x1xf32>, tensor<1x2x2x1xf32>, tensor<1xf32>, tensor<1xf32>, tensor<1xf32>) -> tensor<1x2x2x1xf32>
+  %x = tensor.extract %o[%c0, %c1, %c1, %c0] : tensor<1x2x2x1xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(7.0)));
+}
+
+#[test]
+fn resize_nearest_and_bilinear() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %k = tosa.const {{values = dense<[1.0, 3.0]> : tensor<1x1x2x1xf32>}} : () -> tensor<1x1x2x1xf32>
+  %s = tosa.const_shape {{values = dense<[2, 1, 2, 1]> : tensor<4xindex>}} : () -> tensor<4xindex>
+  %o = tosa.const_shape {{values = dense<[0, 0]> : tensor<2xindex>}} : () -> tensor<2xindex>
+  %b = tosa.const_shape {{values = dense<[0, 0]> : tensor<2xindex>}} : () -> tensor<2xindex>
+  %r = tosa.resize %k, %s, %o, %b {{mode = \"BILINEAR\"}} : (tensor<1x1x2x1xf32>, tensor<4xindex>, tensor<2xindex>, tensor<2xindex>) -> tensor<1x2x4x1xf32>
+  %x = tensor.extract %r[%c0, %c0, %c1, %c0] : tensor<1x2x4x1xf32>
+  func.return %x : f32
+}}"));
+    // the sample at x = 1 / 2 between 1 and 3
+    assert_eq!(r, Ok(Value::Float(2.0)));
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %k = tosa.const {{values = dense<[1.0, 3.0]> : tensor<1x1x2x1xf32>}} : () -> tensor<1x1x2x1xf32>
+  %s = tosa.const_shape {{values = dense<[1, 1, 2, 1]> : tensor<4xindex>}} : () -> tensor<4xindex>
+  %o = tosa.const_shape {{values = dense<[0, 0]> : tensor<2xindex>}} : () -> tensor<2xindex>
+  %b = tosa.const_shape {{values = dense<[0, 0]> : tensor<2xindex>}} : () -> tensor<2xindex>
+  %r = tosa.resize %k, %s, %o, %b {{mode = \"NEAREST_NEIGHBOR\"}} : (tensor<1x1x2x1xf32>, tensor<4xindex>, tensor<2xindex>, tensor<2xindex>) -> tensor<1x1x4x1xf32>
+  %x = tensor.extract %r[%c0, %c0, %c1, %c0] : tensor<1x1x4x1xf32>
+  func.return %x : f32
+}}"));
+    // output x = 1 samples input 1 / 2 and rounds up to the second element
+    assert_eq!(r, Ok(Value::Float(3.0)));
+}
+
+#[test]
+fn rescale_table_scatter_clz() {
+    let r = run("func.func @run() -> i32 {
+  %c0 = arith.constant 0 : index
+  %x = arith.constant 100 : i8
+  %i = tensor.splat %x : tensor<2xi8>
+  %m0 = arith.constant 1073741824 : i32
+  %m = tensor.splat %m0 : tensor<1xi32>
+  %s0 = arith.constant 31 : i8
+  %s = tensor.splat %s0 : tensor<1xi8>
+  %z0 = arith.constant 0 : i8
+  %z = tensor.splat %z0 : tensor<i8>
+  %o = tosa.rescale %i, %m, %s, %z, %z {scale32 = true, rounding_mode = \"SINGLE_ROUND\", per_channel = false, input_unsigned = false, output_unsigned = false} : (tensor<2xi8>, tensor<1xi32>, tensor<1xi8>, tensor<i8>, tensor<i8>) -> tensor<2xi8>
+  %y = tensor.extract %o[%c0] : tensor<2xi8>
+  %w = arith.extsi %y : i8 to i32
+  func.return %w : i32
+}");
+    // 100 * 2^30 >> 31 = 50
+    assert_eq!(r, Ok(Value::Int(50)));
+    let r = run("func.func @run() -> i8 {
+  %c1 = arith.constant 1 : index
+  %t = tosa.const {values = dense<[10, 20, 30]> : tensor<3xi8>} : () -> tensor<3xi8>
+  %z = arith.constant 7 : i8
+  %big = tensor.splat %z : tensor<256xi8>
+  %in = tosa.const {values = dense<[-128, -127, 0]> : tensor<3xi8>} : () -> tensor<3xi8>
+  %o = tosa.table %in, %big : (tensor<3xi8>, tensor<256xi8>) -> tensor<3xi8>
+  %x = tensor.extract %o[%c1] : tensor<3xi8>
+  func.return %x : i8
+}");
+    assert_eq!(r, Ok(Value::Int(7)));
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %v = tensor.splat %f2 : tensor<1x3x1xf32>
+  %idx = tosa.const {{values = dense<[2]> : tensor<1x1xi32>}} : () -> tensor<1x1xi32>
+  %in = tensor.splat %f3 : tensor<1x1x1xf32>
+  %o = tosa.scatter %v, %idx, %in : (tensor<1x3x1xf32>, tensor<1x1xi32>, tensor<1x1x1xf32>) -> tensor<1x3x1xf32>
+  %c2 = arith.constant 2 : index
+  %a = tensor.extract %o[%c0, %c2, %c0] : tensor<1x3x1xf32>
+  %b = tensor.extract %o[%c0, %c0, %c0] : tensor<1x3x1xf32>
+  %s = arith.addf %a, %b : f32
+  func.return %s : f32
+}}"));
+    // the scattered 3 at position 2, the 2 left at position 0
+    assert_eq!(r, Ok(Value::Float(5.0)));
+    let r = run("func.func @run() -> i32 {
+  %c0 = arith.constant 0 : index
+  %k = tosa.const {values = dense<[1, 256]> : tensor<2xi32>} : () -> tensor<2xi32>
+  %o = tosa.clz %k : (tensor<2xi32>) -> tensor<2xi32>
+  %x = tensor.extract %o[%c0] : tensor<2xi32>
+  func.return %x : i32
+}");
+    assert_eq!(r, Ok(Value::Int(31)));
+}
+
+#[test]
+fn fft_of_a_constant_is_its_sum_at_zero() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %re = tensor.splat %f2 : tensor<1x2x2xf32>
+  %im = tensor.splat %f3 : tensor<1x2x2xf32>
+  %or, %oi = tosa.fft2d %re, %im {{inverse = false}} : (tensor<1x2x2xf32>, tensor<1x2x2xf32>) -> (tensor<1x2x2xf32>, tensor<1x2x2xf32>)
+  %a = tensor.extract %or[%c0, %c0, %c0] : tensor<1x2x2xf32>
+  %b = tensor.extract %oi[%c0, %c0, %c0] : tensor<1x2x2xf32>
+  %s = arith.addf %a, %b : f32
+  func.return %s : f32
+}}"));
+    // 4 * (2 + 3i)
+    assert_eq!(r, Ok(Value::Float(20.0)));
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %re = tensor.splat %f2 : tensor<1x2x2xf32>
+  %or, %oi = tosa.rfft2d %re : (tensor<1x2x2xf32>) -> (tensor<1x2x2xf32>, tensor<1x2x2xf32>)
+  %a = tensor.extract %or[%c0, %c0, %c1] : tensor<1x2x2xf32>
+  func.return %a : f32
+}}"));
+    // the sum with the signs of the second frequency: 2 - 2 + 2 - 2
+    assert!(matches!(r, Ok(Value::Float(v)) if v.abs() < 1e-4), "{r:?}");
+}
+
+#[test]
+fn shapes_and_dim() {
+    let r = run("func.func @run() -> index {
+  %c0 = arith.constant 0 : index
+  %a = tosa.const_shape {values = dense<[3, 8]> : tensor<2xindex>} : () -> tensor<2xindex>
+  %b = tosa.const_shape {values = dense<[2, 2]> : tensor<2xindex>} : () -> tensor<2xindex>
+  %s = tosa.add_shape %a, %b : (tensor<2xindex>, tensor<2xindex>) -> tensor<2xindex>
+  %l = tosa.log2_floor_shape %s : (tensor<2xindex>) -> tensor<2xindex>
+  %t = tensor.splat %c0 : tensor<2x5xindex>
+  %d = tosa.dim %t {axis = 1 : i32} : (tensor<2x5xindex>) -> tensor<1xindex>
+  %x = tensor.extract %s[%c0] : tensor<2xindex>
+  %y = tensor.extract %l[%c0] : tensor<2xindex>
+  %z = tensor.extract %d[%c0] : tensor<1xindex>
+  %w = arith.addi %x, %y : index
+  %r = arith.addi %w, %z : index
+  func.return %r : index
+}");
+    // 5 + floor(log2 5) = 2, plus the size 5
+    assert_eq!(r, Ok(Value::Int(12)));
+}
+
+#[test]
+fn variables_persist_between_reads_and_writes() {
+    let r = run(&format!("tosa.variable @v = dense<[1.0, 2.0]> : tensor<2xf32>
+func.func @run() -> f32 {{\n{T}
+  %a = tosa.variable_read @v : tensor<2xf32>
+  %n = tensor.splat %f3 : tensor<2xf32>
+  tosa.variable_write @v, %n : tensor<2xf32>
+  %b = tosa.variable_read @v : tensor<2xf32>
+  %x = tensor.extract %a[%c1] : tensor<2xf32>
+  %y = tensor.extract %b[%c1] : tensor<2xf32>
+  %s = arith.addf %x, %y : f32
+  func.return %s : f32
+}}"));
+    // the first read before the write (2), the second after (3)
+    assert_eq!(r, Ok(Value::Float(5.0)));
+}
+
+#[test]
+fn cond_if_and_while_loop() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %t = arith.constant true
+  %c = tensor.splat %t : tensor<i1>
+  %a = tensor.splat %f2 : tensor<1xf32>
+  %b = tensor.splat %f3 : tensor<1xf32>
+  %o = tosa.cond_if %c (%x = %a, %y = %b) : tensor<i1> (tensor<1xf32>, tensor<1xf32>) -> tensor<1xf32> {{
+    %s = tosa.add %x, %y : (tensor<1xf32>, tensor<1xf32>) -> tensor<1xf32>
+    tosa.yield %s : tensor<1xf32>
+  }} else {{
+    tosa.yield %x : tensor<1xf32>
+  }}
+  %r = tensor.extract %o[%c0] : tensor<1xf32>
+  func.return %r : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(5.0)));
+    // double until it passes 10: 2, 4, 8, 16
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %ten = arith.constant 10.0 : f32
+  %lim = tensor.splat %ten : tensor<1xf32>
+  %a = tensor.splat %f2 : tensor<1xf32>
+  %o = tosa.while_loop (%x = %a) : (tensor<1xf32>) -> tensor<1xf32> {{
+    %g = tosa.greater %lim, %x : (tensor<1xf32>, tensor<1xf32>) -> tensor<1xi1>
+    tosa.yield %g : tensor<1xi1>
+  }} do {{
+    %d = tosa.add %x, %x : (tensor<1xf32>, tensor<1xf32>) -> tensor<1xf32>
+    tosa.yield %d : tensor<1xf32>
+  }}
+  %r = tensor.extract %o[%c0] : tensor<1xf32>
+  func.return %r : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(16.0)));
+}
+
+#[test]
+fn keyword_attributes_and_rescale_words() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %i = tensor.splat %f2 : tensor<1x3x3x1xf32>
+  %w = tensor.splat %f3 : tensor<1x2x2x1xf32>
+  %f1 = arith.constant 1.0 : f32
+  %b = tensor.splat %f1 : tensor<1xf32>
+  %z = arith.constant 0.0 : f32
+  %zp = tensor.splat %z : tensor<1xf32>
+  %o = tosa.conv2d %i, %w, %b, %zp, %zp pad(array<i64: 0, 0, 0, 0>) stride(array<i64: 1, 1>) dilation(array<i64: 1, 1>) : (tensor<1x3x3x1xf32>, tensor<1x2x2x1xf32>, tensor<1xf32>, tensor<1xf32>, tensor<1xf32>) -> tensor<1x2x2x1xf32>
+  %x = tensor.extract %o[%c0, %c1, %c1, %c0] : tensor<1x2x2x1xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(25.0)));
+}
