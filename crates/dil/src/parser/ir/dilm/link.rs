@@ -49,6 +49,20 @@ pub struct LinkReport {
     pub declarations: Vec<String>,
 }
 
+/// What a link has done so far.
+struct State<'a> {
+    file: &'a DilmFile,
+    alias: &'a str,
+    nested: OpId,
+    block: crate::parser::ir::ids::BlockId,
+    bodies: Bodies,
+    loaded: Vec<String>,
+    declarations: Vec<String>,
+    /// The items being read (an item that needs one of them is a cycle).
+    active: Vec<String>,
+    done: AHashSet<String>,
+}
+
 impl Module {
     /// Makes `module @alias { … }` out of the items of `file` that the module reaches (see [`Roots`]). The items are made in this module (its ids, its value
     /// store), so nothing is rewritten, and after this a pass sees a nested module like any other.
@@ -84,66 +98,73 @@ impl Module {
             let region = self.ops[nested].regions[0];
             self.regions[region].blocks[0]
         };
-        let mut loaded: Vec<String> = Vec::new();
-        let mut declarations: Vec<String> = Vec::new();
+        let mut state = State { file, alias, nested, block, bodies, loaded: Vec::new(), declarations: Vec::new(), active: Vec::new(), done: AHashSet::new() };
         let mut seen: AHashSet<String> = AHashSet::new();
         while let Some(name) = want.pop_front() {
             if !seen.insert(name.clone()) {
                 continue;
             }
-            // a name nothing in the file defines is for the checks to report
-            let Some(item) = file.item(&name) else { continue };
-            // the body, or the declaration
-            let declaration = match (&item.interface, item.payload) {
-                (Some(_), Payload::Mlir) => true,
-                (None, Payload::Mlir) => {
-                    // (nothing of this link stays)
-                    self.unlink_nested(nested, &loaded);
-                    return Err(DilmError::WrongPayload { found: item.payload });
-                }
-                (Some(_), Payload::Ir) => match bodies {
-                    Bodies::All => false,
-                    Bodies::GenericsOnly => !item.inline && !item.generic,
-                    Bodies::None => !item.generic,
-                },
-                (None, Payload::Ir) => false,
-            };
-            let loc = self.location_of(ctx, item.source.as_ref());
-            let bytes = match (&item.interface, declaration) {
-                (Some(interface), true) => file.interface_bytes(interface),
-                _ => file.item_bytes(item),
-            };
-            let op_locs: Vec<(u32, LocId)> = match file.source_map(item) {
-                Ok(map) => map.iter().map(|(n, range)| (*n, self.location_of(ctx, Some(range)))).collect(),
-                Err(error) => {
-                    self.unlink_nested(nested, &loaded);
-                    return Err(error);
-                }
-            };
-            let root = match self.load_item(ctx, bytes, block, loc, &op_locs) {
-                Ok(root) => root,
-                Err(error) => {
-                    // nothing of this link stays
-                    self.unlink_nested(nested, &loaded);
-                    return Err(error);
-                }
-            };
-            self.define_symbols(root);
-            loaded.push(name.clone());
-            match (&item.interface, declaration) {
-                (Some(interface), true) => {
-                    declarations.push(name);
-                    want.extend(interface.deps.iter().cloned());
-                }
-                _ => want.extend(item.deps.iter().cloned()),
+            if let Err(error) = self.link_item(ctx, &mut state, &name, &mut want) {
+                // nothing of this link stays
+                self.unlink_nested(nested, &state.loaded);
+                return Err(error);
             }
-            let mut refs = Vec::new();
-            for &op in &encode::Shape::of(self, root).ops {
-                encode::collect_refs(ctx, self, self.ops[op].attrs, &mut refs);
-            }
-            want.extend(names_inside(&refs, alias));
         }
-        Ok(LinkReport { module: nested, loaded, declarations })
+        Ok(LinkReport { module: nested, loaded: state.loaded, declarations: state.declarations })
+    }
+
+    /// Reads one item, after the items its types name, and queues the ones it refers to.
+    fn link_item(&mut self, ctx: &Context, st: &mut State, name: &str, want: &mut VecDeque<String>) -> Result<(), DilmError> {
+        if st.done.contains(name) {
+            return Ok(());
+        }
+        // a name nothing in the file defines is for the checks to report
+        let file = st.file;
+        let Some(item) = file.item(name) else { return Ok(()) };
+        // the body, or the declaration
+        let declaration = match (&item.interface, item.payload) {
+            (Some(_), Payload::Mlir) => true,
+            (None, Payload::Mlir) => return Err(DilmError::WrongPayload { found: item.payload }),
+            (Some(_), Payload::Ir) => match st.bodies {
+                Bodies::All => false,
+                Bodies::GenericsOnly => !item.inline && !item.generic,
+                Bodies::None => !item.generic,
+            },
+            (None, Payload::Ir) => false,
+        };
+        let (bytes, needs, deps) = match (&item.interface, declaration) {
+            (Some(interface), true) => (file.interface_bytes(interface), &interface.needs, &interface.deps),
+            _ => (file.item_bytes(item), &item.needs, &item.deps),
+        };
+        // what its types name is defined before it
+        if st.active.iter().any(|n| n == name) {
+            return Err(DilmError::Unsupported(format!("`{name}` and the items it names are defined in terms of each other")));
+        }
+        st.active.push(name.to_owned());
+        for need in needs {
+            if st.active.iter().any(|n| n == need) {
+                return Err(DilmError::Unsupported(format!("types of the items `{need}` and `{name}` are defined in terms of each other")));
+            }
+            self.link_item(ctx, st, need, want)?;
+        }
+        st.active.pop();
+
+        let loc = self.location_of(ctx, item.source.as_ref());
+        let op_locs: Vec<(u32, LocId)> = file.source_map(item)?.iter().map(|(n, range)| (*n, self.location_of(ctx, Some(range)))).collect();
+        let root = self.load_item(ctx, bytes, st.block, loc, &op_locs, st.nested)?;
+        self.define_symbols(root);
+        st.done.insert(name.to_owned());
+        st.loaded.push(name.to_owned());
+        if declaration {
+            st.declarations.push(name.to_owned());
+        }
+        want.extend(deps.iter().cloned());
+        let mut refs = Vec::new();
+        for &op in &encode::Shape::of(self, root).ops {
+            encode::collect_refs(ctx, self, self.ops[op].attrs, &mut refs);
+        }
+        want.extend(names_inside(&refs, st.alias));
+        Ok(())
     }
 
     /// An empty `module @alias { }` at the end of the top level.

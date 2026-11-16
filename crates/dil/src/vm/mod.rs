@@ -3065,6 +3065,49 @@ mod tests {
         assert!(!error.contains("\"lib.dil\":5:"), "{error}");
     }
 
+    /// Two items apply the recursive `type.def` of a third: it is named by symbol in the file and read first.
+    #[test]
+    fn items_that_apply_the_type_def_of_another_item_link_with_it() {
+        use crate::parser::ir::dilm::{Bodies, DilmFile, Roots};
+        let lib_ctx = Arc::new(Context::new());
+        let lib_src = "type.def @list<T: type> = tuple<T, @list<T>>\n\
+            func.func @take_i32(%l: @list<i32>) -> i32 {\n %z = arith.constant 0 : i32\n func.return %z : i32\n}\n\
+            func.func @take_i64(%l: @list<i64>) -> i64 {\n %z = arith.constant 0 : i64\n func.return %z : i64\n}";
+        let lib = parse_module(&lib_ctx, lib_src, "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&lib_ctx, &lib).unwrap()).unwrap();
+        assert_eq!(file.item("take_i32").unwrap().needs, ["list"]);
+        assert_eq!(file.item("take_i64").unwrap().deps, ["list"]);
+        assert!(file.item("list").unwrap().needs.is_empty(), "a type applying itself needs nothing else");
+        assert_eq!(file.item("take_i32").unwrap().interface.as_ref().unwrap().needs, ["list"]);
+
+        for bodies in [Bodies::All, Bodies::None] {
+            let ctx = Arc::new(Context::new());
+            let mut main = parse_module(&ctx, "func.func @go() -> i32 {\n %z = arith.constant 0 : i32\n func.return %z : i32\n}", "main.dil").unwrap();
+            let report = main.link_dilm_with(&ctx, &file, "lib", Roots::All, bodies).unwrap();
+            // the definition of the type comes before the functions that apply it
+            assert_eq!(report.loaded, ["list", "take_i32", "take_i64"], "{bodies:?}");
+            let block = main.region(main.op(report.module).regions[0]).blocks[0];
+            for op in main.block_ops(block).collect::<Vec<_>>() {
+                let name = main.get_ident(main.op(op).sym_name).to_owned();
+                if bodies == Bodies::All {
+                    assert_eq!(main.item_hash(&ctx, op).unwrap(), file.item(&name).unwrap().hash, "{name}");
+                }
+            }
+            standard_checks(&ctx, &mut main, VM_CHECKS).unwrap();
+        }
+    }
+
+    /// Type definitions that name each other do it by symbol inside their own item, so they link in any order.
+    #[test]
+    fn type_defs_that_name_each_other_link() {
+        use crate::parser::ir::dilm::{DilmFile, Roots};
+        let ctx = Arc::new(Context::new());
+        let lib = parse_module(&ctx, "type.def @a<T: type> = tuple<T, @b<T>>\ntype.def @b<T: type> = tuple<T, @a<T>>", "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&ctx, &lib).unwrap()).unwrap();
+        let mut main = parse_module(&ctx, "func.func @go() {\n func.return\n}", "main.dil").unwrap();
+        assert_eq!(main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap().loaded, ["a", "b"]);
+    }
+
     /// A function comes as its declaration when the program only checks its calls; generic and inline functions keep their body.
     #[test]
     fn a_function_can_be_imported_as_its_declaration() {

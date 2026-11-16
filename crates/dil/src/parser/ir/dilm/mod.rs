@@ -21,9 +21,11 @@
 //! A function that has a body is also written as its declaration (an *interface*), so a program that only checks its calls reads the signature and
 //! not the body (see [`Bodies`]).
 //!
+//! An item may apply the `type.def` of another item: the type names it by symbol, and the loader reads that item first (`Item::needs`). Types that are
+//! defined in terms of each other across items are refused.
+//!
 //! What is deliberately not here yet: a file is read only by the compiler that wrote
-//! it (`FORMAT_VERSION` and the dialect names are checked, nothing is upgraded), and an item that refers to a `type.def` or a value outside itself is
-//! refused at write time.
+//! it (`FORMAT_VERSION` and the dialect names are checked, nothing is upgraded), and an item that refers to a value outside itself is refused at write time.
 
 mod bytes;
 mod decode;
@@ -48,7 +50,7 @@ pub use encode::canonical_bytes;
 pub use link::{Bodies, LinkReport, Roots};
 
 /// The version of the layout of the file. A file of another version is not read.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 
 const MAGIC: &[u8; 4] = b"DILM";
 
@@ -144,6 +146,8 @@ pub struct Item {
     pub deps: Vec<String>,
     /// The function is marked `inline`: a program that calls it needs the body.
     pub inline: bool,
+    /// The items whose definitions its types name (a `type.def` it applies): they are loaded before it. Also in `deps`.
+    pub needs: Vec<String>,
     /// The declaration of the function (`func.func private @name(types) -> types` with the attributes of the checks), when the item is a function that
     /// has a body.
     pub interface: Option<Interface>,
@@ -158,6 +162,8 @@ pub struct Item {
 pub struct Interface {
     /// The other items of the file the declaration refers to (the definitions of types it uses).
     pub deps: Vec<String>,
+    /// The ones that must be loaded before it.
+    pub needs: Vec<String>,
     offset: usize,
     len: usize,
 }
@@ -187,7 +193,8 @@ struct Entry {
     source: Option<SourceRange>,
     deps: Vec<String>,
     /// The names its declaration refers to, where its bytes are.
-    interface: Option<(Vec<String>, usize, usize)>,
+    interface: Option<(Vec<String>, Vec<String>, usize, usize)>,
+    needs: Vec<String>,
     /// Where the source map of the item is.
     source_map: Option<(usize, usize)>,
     offset: usize,
@@ -230,6 +237,11 @@ pub fn write_with(
                 }
             }
         }
+        for need in &data.needs {
+            if !deps.contains(need) {
+                deps.push(need.clone());
+            }
+        }
         for &inner in &encode::Shape::of(module, op).ops {
             if let Some(d) = module.resolve_dialect(ctx, module.op(inner).dialect) {
                 if !dialects.iter().any(|n| n == d.name()) {
@@ -259,9 +271,14 @@ pub fn write_with(
                     }
                 }
             }
+            for need in &i.needs {
+                if !deps.contains(need) {
+                    deps.push(need.clone());
+                }
+            }
             let at = bodies.bytes.len();
             bodies.bytes.extend_from_slice(&i.bytes);
-            (deps, at, i.bytes.len())
+            (deps, i.needs, at, i.bytes.len())
         });
         let source_map = {
             let ranges = op_ranges(ctx, module, op);
@@ -284,6 +301,7 @@ pub fn write_with(
             source: source_range(ctx, module, op),
             deps,
             interface,
+            needs: data.needs,
             source_map,
             offset,
             len: body.len(),
@@ -323,11 +341,19 @@ pub fn write_with(
         for d in &e.deps {
             out.str(d);
         }
+        out.len(e.needs.len());
+        for d in &e.needs {
+            out.str(d);
+        }
         out.var(e.offset as u64);
         out.var(e.len as u64);
-        if let Some((deps, offset, len)) = &e.interface {
+        if let Some((deps, needs, offset, len)) = &e.interface {
             out.len(deps.len());
             for d in deps {
+                out.str(d);
+            }
+            out.len(needs.len());
+            for d in needs {
                 out.str(d);
             }
             out.var(*offset as u64);
@@ -509,6 +535,10 @@ impl DilmFile {
             for _ in 0..r.count()? {
                 deps.push(r.str()?.to_owned());
             }
+            let mut needs = Vec::new();
+            for _ in 0..r.count()? {
+                needs.push(r.str()?.to_owned());
+            }
             let offset = r.index()?;
             let len = r.index()?;
             let interface = if has_interface {
@@ -516,12 +546,16 @@ impl DilmFile {
                 for _ in 0..r.count()? {
                     deps.push(r.str()?.to_owned());
                 }
-                Some(Interface { deps, offset: r.index()?, len: r.index()? })
+                let mut needs = Vec::new();
+                for _ in 0..r.count()? {
+                    needs.push(r.str()?.to_owned());
+                }
+                Some(Interface { deps, needs, offset: r.index()?, len: r.index()? })
             } else {
                 None
             };
             let source_map = if has_map { Some((r.index()?, r.index()?)) } else { None };
-            items.push(Item { name, op, hash, generic, payload: kind, source, deps, inline, interface, source_map, offset, len });
+            items.push(Item { name, op, hash, generic, payload: kind, source, deps, inline, needs, interface, source_map, offset, len });
         }
         // the bytes of the items start where the index ends
         let bodies = MAGIC.len() + r.consumed();

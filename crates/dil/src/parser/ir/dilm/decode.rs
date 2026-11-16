@@ -35,6 +35,8 @@ struct Tables<'a> {
     types: Vec<Option<TypeId>>,
     attrs: Vec<Option<AttrId>>,
     ops: &'a [OpId],
+    /// The top-level symbol of that name where the item goes, for a type that names one outside the item.
+    resolve: &'a dyn Fn(&str) -> Option<OpId>,
 }
 
 impl<'a> Tables<'a> {
@@ -62,8 +64,17 @@ impl<'a> Tables<'a> {
         self.ops.get(n as usize).copied().ok_or_else(|| DilmError::Corrupt("an op that is not in the item".into()))
     }
 
+    /// An op named by a type (see `Encoder::op_ref`).
+    fn op_ref(&self, n: u64) -> Result<OpId, DilmError> {
+        if n & 1 == 0 {
+            return self.op(n >> 1);
+        }
+        let name = self.s(n >> 1)?;
+        (self.resolve)(name).ok_or_else(|| DilmError::Corrupt(format!("the item names `{name}`, which is not defined before it")))
+    }
+
     fn var(&self, r: &mut Reader) -> Result<GenericVar, DilmError> {
-        let owner = self.op(r.var()?)?;
+        let owner = self.op_ref(r.var()?)?;
         Ok(GenericVar { owner, index: r.var()? as u32 })
     }
 
@@ -177,7 +188,7 @@ impl<'a> Tables<'a> {
             }
             GENERIC => Type::Generic(self.var(r)?),
             APPLY => {
-                let def = self.op(r.var()?)?;
+                let def = self.op_ref(r.var()?)?;
                 let n = r.count()?;
                 let mut args = SmallVec::new();
                 for _ in 0..n {
@@ -351,7 +362,7 @@ impl<'a> Tables<'a> {
 impl Module {
     /// Reads the item `bytes` (see `encode`) into this module as the last op of `into`, every op of it located at `loc`. Returns the root op. Nothing is
     /// left in the module when it fails.
-    pub(crate) fn load_item(&mut self, ctx: &Context, bytes: &[u8], into: BlockId, loc: LocId, op_locs: &[(u32, LocId)]) -> Result<OpId, DilmError> {
+    pub(crate) fn load_item(&mut self, ctx: &Context, bytes: &[u8], into: BlockId, loc: LocId, op_locs: &[(u32, LocId)], scope: OpId) -> Result<OpId, DilmError> {
         let mut r = Reader::new(bytes);
         let (n_ops, n_regions, n_blocks, n_values) = (r.count()?, r.count()?, r.count()?, r.count()?);
         if n_ops == 0 {
@@ -398,7 +409,7 @@ impl Module {
             })
             .collect();
 
-        match self.decode_item(ctx, &mut r, &ops, &regions, &blocks, &values, into, loc, op_locs) {
+        match self.decode_item(ctx, &mut r, &ops, &regions, &blocks, &values, into, loc, op_locs, scope) {
             Ok(()) => Ok(ops[0]),
             Err(error) => {
                 for id in ops {
@@ -430,6 +441,7 @@ impl Module {
         into: BlockId,
         loc: LocId,
         op_locs: &[(u32, LocId)],
+        scope: OpId,
     ) -> Result<(), DilmError> {
         let (new_ops, new_regions, new_blocks, new_values) = {
             let module: &Module = self;
@@ -445,6 +457,10 @@ impl Module {
             for _ in 0..r.count()? {
                 attr_raw.push(r.raw()?);
             }
+            let resolve = |name: &str| {
+                let ident = module.intern_ident(name);
+                module.symbols.lookup(scope, ident).filter(|&op| module.ops.get(op).is_some())
+            };
             let mut t = Tables {
                 ctx,
                 module,
@@ -454,6 +470,7 @@ impl Module {
                 type_raw,
                 attr_raw,
                 ops,
+                resolve: &resolve,
             };
             let get = |list: &[ValueId], n: u64| -> Result<ValueId, DilmError> {
                 list.get(n as usize).copied().ok_or_else(|| DilmError::Corrupt("a value that is not in the item".into()))
