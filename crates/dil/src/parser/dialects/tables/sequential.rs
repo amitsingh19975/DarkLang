@@ -8,10 +8,11 @@
 //!   `acc.loop` with no `control` runs its body once.
 //! * What only orders or synchronizes threads (`barrier`, `taskwait`, `taskyield`, `flush`) does nothing; `omp.atomic.read/write/update/capture` (and `acc.atomic.*`) are a
 //!   load, a store, a load and a store with the body between, and the ops of the body in sequence.
-//! * The clauses are skipped, but the variables a clause hands to the body (`reduction(@add %x -> %arg : !llvm.ptr)`, `private(@p %y -> %a : …)`, `map_entries(%m -> %a : …)`)
-//!   are the variable itself: with one thread a reduction accumulates in place, which is what combining the one private copy would give (the identity of the reducer is
-//!   absorbed by the original value). A `private` variable is therefore *not* a fresh copy here: a program that writes one and expects the original to stay is not
-//!   what this runs as it would be run with threads. `omp.declare_reduction`, `omp.private`, `omp.critical.declare` and the recipes of `acc` only name things, and go.
+//! * The variables a clause hands to the body (`map_entries(%m -> %a : …)`, `use_device_addr`, …) are the variable itself: the host's data is the device's. The data-sharing
+//!   clauses are not: `private`, `firstprivate`, `lastprivate`, `reduction` (and the `acc` recipes) give the body a fresh copy that the declared privatizer, reducer or
+//!   recipe makes and settles (see `sequential_data`). A reducer or privatizer that is only named, never declared, leaves the body in the variable itself, which for
+//!   one thread is what combining one private copy that started as the identity gives. The declarations (`omp.declare_reduction`, `omp.private`, the recipes of `acc`)
+//!   go when no construct names them any more; `omp.critical.declare` only names a thing.
 //!
 //! ```text
 //! omp.parallel { omp.wsloop reduction(@add_f32 %acc -> %a : !llvm.ptr) { omp.loop_nest (%i, %j) : i32 = (%l0, %l1) to (%u0, %u1) step (%s0, %s1) { …  omp.yield } } omp.terminator }
@@ -24,7 +25,7 @@ use crate::{
     lexer::tokens::IrTokenKind::*,
     parser::{
         convert::dialect::{ConvertResult, OpConv},
-        cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
+        cst::{NodeId, dialect::CstParserResult, node::NodeKind, parser::Parser},
         ir::{
             attr::AttrValue,
             flags::OpFlags,
@@ -37,7 +38,7 @@ use crate::{
     },
 };
 
-use super::Hooks;
+use super::{Hooks, sequential_data};
 
 const OMP_REGIONS: &[&str] = &[
     "omp.parallel",
@@ -64,7 +65,6 @@ const OMP_REGIONS: &[&str] = &[
     "omp.target",
     "omp.target_data",
     "omp.atomic.capture",
-    "omp.canonical_loop",
 ];
 const ACC_REGIONS: &[&str] = &["acc.parallel", "acc.kernels", "acc.serial", "acc.data", "acc.host_data", "acc.kernel_environment", "acc.predicate_region"];
 const NOTHING: &[&str] = &["omp.barrier", "omp.taskwait", "omp.flush", "omp.taskyield"];
@@ -124,8 +124,22 @@ const DECLARATIONS: &[&str] = &[
 ];
 const ATOMICS: &[&str] = &["omp.atomic.read", "omp.atomic.write", "omp.atomic.update", "acc.atomic.read", "acc.atomic.write", "acc.atomic.update", "acc.atomic.capture"];
 /// The clauses whose items are `%variable -> %argument : type`.
-const ARGUMENT_CLAUSES: &[&str] =
-    &["private", "reduction", "in_reduction", "task_reduction", "map_entries", "use_device_addr", "use_device_ptr", "has_device_addr", "is_device_ptr", "host_eval", "firstprivate"];
+const ARGUMENT_CLAUSES: &[&str] = &[
+    "private",
+    "reduction",
+    "in_reduction",
+    "task_reduction",
+    "map_entries",
+    "use_device_addr",
+    "use_device_ptr",
+    "has_device_addr",
+    "is_device_ptr",
+    "host_eval",
+    "firstprivate",
+    "lastprivate",
+];
+/// The clauses of the region ops whose plain `%x` items are operands: `acc.parallel private(%p : T)`, `acc.loop tile(%a : i32)`.
+const CAPTURED_CLAUSES: &[&str] = &["private", "firstprivate", "reduction", "tile"];
 /// Words of a clause list that stand alone.
 const BARE: &[&str] = &["async", "wait", "if_present", "finalize", "nowait", "attributes"];
 
@@ -259,6 +273,9 @@ fn clause(p: &mut Parser, capture: bool) {
         } else if p.at(RParen) {
             depth -= 1;
             p.bump_any();
+        } else if p.at(At) {
+            // the privatizer, reducer or recipe the item names: `private(@p %x -> %a : T)`, `recipe(@r)`
+            p.symbol_ref();
         } else if p.at(Percentage) && p.nth_at(2, Arrow) && arguments {
             let item = p.start();
             p.value_use();
@@ -281,7 +298,8 @@ fn clause(p: &mut Parser, capture: bool) {
 fn clauses_until_body(p: &mut Parser) {
     while !p.at(LBrace) && !p.at_eof() {
         if p.at(Identifier) && p.nth_at(1, LParen) {
-            clause(p, false);
+            let capture = CAPTURED_CLAUSES.contains(&&*p.cur_text());
+            clause(p, capture);
         } else {
             p.bump_any();
         }
@@ -378,12 +396,27 @@ fn parse(p: &mut Parser, name: &str) -> CstParserResult {
         }
         while !p.at_eof() {
             if p.at(Identifier) && p.nth_at(1, LBrace) {
+                // the word names the region (`init`, `copy`, `combiner`, …): a `Field` of the word and the region
+                let field = p.start();
                 p.bump_any();
                 p.region();
+                field.complete(p, NodeKind::Field);
+            } else if p.at(Identifier) && p.cur_text() == "reduction_operator" && p.nth_at(1, LAngle) {
+                // `reduction_operator<add>`
+                let field = p.start();
+                p.bump_any();
+                p.bump_any();
+                while !p.at(RAngle) && !p.at_eof() {
+                    p.bump_any();
+                }
+                p.eat(RAngle);
+                field.complete(p, NodeKind::Field);
             } else if p.at(Identifier) && p.nth_at(1, LParen) {
                 clause(p, true);
             } else if p.at(LBrace) {
+                let field = p.start();
                 p.region();
+                field.complete(p, NodeKind::Field);
             } else {
                 break;
             }
@@ -516,35 +549,78 @@ fn is_type_node(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::BuiltinType | NodeKind::Type | NodeKind::TypeRef | NodeKind::FuncType)
 }
 
-/// The `%var -> %arg : type` items of the clauses of the op: the variables as operands, the arguments for the entry block.
-fn argument_items(cx: &mut OpConv<'_, '_>) -> Vec<(String, TypeId)> {
+/// What the clauses of an op handed it: an operand for each `%x` of a clause, what `clause.items` says of each, and the arguments the body takes.
+pub(super) struct Clauses {
+    /// The block arguments of the body, from the items `%x -> %arg : type`.
+    pub entry: Vec<(String, TypeId)>,
+}
+
+/// The key of the list that tells, of each operand the clauses gave, `clause|symbol|argument` (`private|p|1`: the clause, the privatizer or reducer or recipe it
+/// names, and whether the body takes it as an argument).
+pub(super) const ITEMS: &str = "clause.items";
+
+fn is_word(text: &str) -> bool {
+    text.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+}
+
+/// The text of the first token of a clause: its name.
+fn clause_name(cx: &OpConv<'_, '_>, field: NodeId) -> String {
+    cx.tokens_of(field).first().map(|&t| cx.token_text(t)).filter(|t| is_word(t)).unwrap_or_default()
+}
+
+/// Every variable of the clauses as an operand (the `%var -> %arg` items too), and `clause.items` with what each is.
+pub(super) fn collect_clauses(cx: &mut OpConv<'_, '_>) -> Clauses {
     let mut entry = Vec::new();
+    let mut tags: Vec<String> = Vec::new();
     let fields: Vec<_> = cx.nodes().into_iter().filter(|&n| cx.kind(n) == NodeKind::Field).collect();
     for f in fields {
-        let items: Vec<_> = cx.children(f).into_iter().filter(|&n| cx.kind(n) == NodeKind::ParamItem).collect();
-        for item in items {
-            let use_node = cx.find_in(item, NodeKind::ValueUse);
-            let def = cx.find_in(item, NodeKind::ValueDef);
-            let ty = cx.children(item).into_iter().find(|&n| is_type_node(cx.kind(n))).map(|n| cx.ty(n));
-            if let (Some(u), Some(d)) = (use_node, def) {
-                cx.operand(u, ty);
-                let name: String = cx.tokens_of(d).iter().skip(1).map(|&t| cx.token_text(t)).collect();
-                entry.push((name, ty.unwrap_or(TypeId::POISON)));
+        let name = clause_name(cx, f);
+        if name.is_empty() {
+            continue;
+        }
+        let mut sym = String::new();
+        for child in cx.children(f) {
+            match cx.kind(child) {
+                NodeKind::SymboldRef => {
+                    if let Some(n) = cx.find_in(child, NodeKind::Name) {
+                        sym = cx.name_text(n);
+                    }
+                    if name == "recipe" {
+                        let text = cx.str_attr(&sym);
+                        cx.set_attr("recipe", text);
+                    }
+                }
+                NodeKind::ParamItem => {
+                    let use_node = cx.find_in(child, NodeKind::ValueUse);
+                    let def = cx.find_in(child, NodeKind::ValueDef);
+                    let ty = cx.children(child).into_iter().find(|&n| is_type_node(cx.kind(n))).map(|n| cx.ty(n));
+                    if let (Some(u), Some(d)) = (use_node, def) {
+                        cx.operand(u, ty);
+                        let arg: String = cx.tokens_of(d).iter().skip(1).map(|&t| cx.token_text(t)).collect();
+                        entry.push((arg, ty.unwrap_or(TypeId::POISON)));
+                        tags.push(format!("{name}|{sym}|1"));
+                    }
+                    sym.clear();
+                }
+                NodeKind::ValueUse => {
+                    cx.operand(child, None);
+                    tags.push(format!("{name}|{sym}|0"));
+                }
+                _ => {}
             }
         }
     }
-    entry
+    set_items(cx, &tags);
+    Clauses { entry }
 }
 
-/// Every variable of the clauses as an operand.
-fn clause_operands(cx: &mut OpConv<'_, '_>) {
-    let fields: Vec<_> = cx.nodes().into_iter().filter(|&n| cx.kind(n) == NodeKind::Field).collect();
-    for f in fields {
-        let uses: Vec<_> = cx.children(f).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
-        for u in uses {
-            cx.operand(u, None);
-        }
+pub(super) fn set_items(cx: &mut OpConv<'_, '_>, tags: &[String]) {
+    if tags.is_empty() {
+        return;
     }
+    let list: Vec<AttrValue> = tags.iter().map(|t| AttrValue::Str(cx.string_id(t), TokenSpanIndex::INVALID)).collect();
+    let attr = cx.intern_attr(AttrValue::List(list, TokenSpanIndex::INVALID));
+    cx.set_attr(ITEMS, attr);
 }
 
 fn result_types(cx: &mut OpConv<'_, '_>) -> Vec<TypeId> {
@@ -565,9 +641,9 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
     }
     cx.add_flags(OpFlags::empty());
     if OMP_REGIONS.contains(&name) || ACC_REGIONS.contains(&name) {
-        let entry = argument_items(cx);
+        let clauses = collect_clauses(cx);
         if let Some(region) = cx.find(NodeKind::Region) {
-            let r = cx.region_with(region, RegionKind::SsaCfg, &entry);
+            let r = cx.region_with(region, RegionKind::SsaCfg, &clauses.entry);
             cx.ensure_terminator(r, terminator_of(name));
         }
         cx.results(&[]);
@@ -590,7 +666,7 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
         return ConvertResult::Success;
     }
     if CLAUSE_ONLY.contains(&name) || IS_VARIABLE.contains(&name) || NO_RESULT.contains(&name) || BOUNDS.contains(&name) {
-        clause_operands(cx);
+        collect_clauses(cx);
         let types = result_types(cx);
         cx.results(&types);
         return ConvertResult::Success;
@@ -605,8 +681,27 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
                 cx.set_attr("sym_name", s);
             }
         }
-        for r in cx.find_all(NodeKind::Region) {
-            cx.region(r);
+        // the type the declaration is of, and the name of each of its regions (`init`, `copy`, `combiner`, …) in the order they were made
+        if let Some(ty) = cx.colon_type() {
+            let t = cx.type_attr(ty);
+            cx.set_attr("decl_type", t);
+        }
+        let mut names: Vec<AttrValue> = Vec::new();
+        let fields: Vec<_> = cx.nodes().into_iter().filter(|&n| cx.kind(n) == NodeKind::Field).collect();
+        for f in fields {
+            let word = clause_name(cx, f);
+            if word == "reduction_operator" {
+                let text: String = cx.tokens_of(f).iter().skip(2).map(|&t| cx.token_text(t)).filter(|t| t != ">").collect();
+                let a = cx.str_attr(&text);
+                cx.set_attr("reduction_operator", a);
+            } else if let Some(r) = cx.find_in(f, NodeKind::Region) {
+                cx.region(r);
+                names.push(AttrValue::Str(cx.string_id(&word), TokenSpanIndex::INVALID));
+            }
+        }
+        if !names.is_empty() {
+            let a = cx.intern_attr(AttrValue::List(names, TokenSpanIndex::INVALID));
+            cx.set_attr("regions", a);
         }
         cx.results(&[]);
         cx.add_flags(OpFlags::SYMBOL);
@@ -760,6 +855,10 @@ fn patterns(set: &mut PatternSet) {
     }
     for name in IS_VARIABLE {
         set.on(name).named("sequential-data").run(|rw, op| {
+            // a recipe is the construct's to run
+            if sequential_data::awaits_construct(rw, op) {
+                return None;
+            }
             let first = rw.module().op(op).operands.first()?.value;
             let results = rw.results(op);
             if results.is_empty() {
@@ -779,7 +878,8 @@ fn patterns(set: &mut PatternSet) {
         });
     }
     for name in DECLARATIONS {
-        set.on(name).named("sequential-declaration").run(|rw, op| rw.erase(op));
+        // a privatizer, reducer or recipe goes when no construct names it any more
+        set.on(name).named("sequential-declaration").run(|rw, op| if symbol_in_use(rw, op) { None } else { rw.erase(op) });
     }
     for name in ["omp.yield", "acc.yield", "omp.terminator", "acc.terminator"] {
         set.on(name).named("sequential-yield").run(|rw, op| {
@@ -789,7 +889,7 @@ fn patterns(set: &mut PatternSet) {
     }
     set.on("omp.loop_nest").named("sequential-loop").run(|rw, op| nest_of_loops(rw, op));
     set.on("acc.loop").named("sequential-loop").run(|rw, op| {
-        if rw.module().op(op).operands.is_empty() {
+        if rw.module().op(op).operands.len() == sequential_data::items(rw, op).len() {
             inline_region(rw, op)
         } else {
             nest_of_loops(rw, op)
@@ -800,7 +900,28 @@ fn patterns(set: &mut PatternSet) {
     }
 }
 
-/// The region op as an `scf.execute_region` that holds its body, the body's own terminators made `scf.yield`; the arguments of the body are the operands.
+/// Some construct (an op with clauses) still names the symbol that `decl` defines.
+fn symbol_in_use(rw: &Rewriter<'_, '_>, decl: OpId) -> bool {
+    if !matches!(rw.m().name(decl), "omp.private" | "omp.declare_reduction" | "acc.private.recipe" | "acc.firstprivate.recipe" | "acc.reduction.recipe") {
+        return false;
+    }
+    let name = rw.module().get_ident(rw.module().op(decl).sym_name);
+    let mut blocks = vec![rw.module().module_block()];
+    while let Some(b) = blocks.pop() {
+        for o in rw.module().block_ops(b) {
+            if o != decl && (sequential_data::items(rw, o).iter().any(|i| i.sym == name) || sequential_data::text_attr(rw, o, "recipe").as_deref() == Some(name)) {
+                return true;
+            }
+            for &r in &rw.module().op(o).regions {
+                blocks.extend(rw.module().region(r).blocks.iter().copied());
+            }
+        }
+    }
+    false
+}
+
+/// The region op as an `scf.execute_region` that holds its body, the body's own terminators made `scf.yield`. What its clauses hand the body (`private`, `reduction`,
+/// `map_entries`, …) is made before it and settled after it (see `sequential_data`).
 fn inline_region(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     if rw.module().op(op).regions.len() != 1 || !rw.module().op(op).results.is_empty() {
         return None;
@@ -808,14 +929,7 @@ fn inline_region(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     let region = rw.module().op(op).regions[0];
     let block = *rw.blocks_of(region).first()?;
     let params = rw.block_args(block);
-    let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
-    // a variable handed to the body is the variable
-    if params.len() > operands.len() {
-        return None;
-    }
-    for (p, v) in params.iter().zip(&operands) {
-        rw.replace_all_uses(*p, *v);
-    }
+    let sharing = sequential_data::begin(rw, op, &params)?;
     let made = rw.create_before(op, OpSpec::new("scf.execute_region"));
     let (_, inner) = rw.create_region(made, &[]);
     let end = rw.create_at_end(inner, OpSpec::new("scf.yield"));
@@ -827,16 +941,21 @@ fn inline_region(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
         }
         rw.move_before(o, end)?;
     }
+    sequential_data::finish(rw, op, sharing)?;
     rw.erase(op)
 }
 
 /// `omp.loop_nest` and `acc.loop` with `control`: the bounds are the lower bounds, the upper bounds and the steps, of as many dimensions as the body has arguments;
 /// each dimension is an `scf.for` inside the one before.
 fn nest_of_loops(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
-    let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+    // the clauses of an `acc.loop` come first: what they hand the body is made before the loop, and settled after it
+    let given = sequential_data::items(rw, op).len();
+    let all: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+    let operands: Vec<ValueId> = all.get(given..)?.to_vec();
     if operands.is_empty() || operands.len() % 3 != 0 || rw.module().op(op).regions.len() != 1 {
         return None;
     }
+    let sharing = sequential_data::begin(rw, op, &[])?;
     let n = operands.len() / 3;
     let region = rw.module().op(op).regions[0];
     let body = *rw.blocks_of(region).first()?;
@@ -884,6 +1003,7 @@ fn nest_of_loops(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     for &b in blocks.iter().rev().skip(1) {
         rw.create_at_end(b, OpSpec::new("scf.yield"));
     }
+    sequential_data::finish(rw, op, sharing)?;
     rw.erase(op)
 }
 
