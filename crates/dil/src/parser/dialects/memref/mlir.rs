@@ -1,5 +1,6 @@
 //! `memref` for MLIR: an allocation has two operand groups (the dynamic sizes, and the symbols of its layout map), whose sizes it wants as an attribute.
 
+use dark_lang_common::index::Index as _;
 use crate::parser::ir::{
     context::Context,
     ids::OpId,
@@ -95,7 +96,7 @@ pub(super) fn attrs(
                 attrs.set("permutation", MlirAttr::Permutation(order.ok_or("a permutation that is not numbers")?));
             }
         }
-        // the kind is a number of MLIR's enum, in the order MLIR has them
+        // the kind is a number of MLIR's enum (`AtomicRMWKind`), in the order MLIR has them: by name
         "memref.atomic_rmw" => {
             let kind = match own("kind") {
                 Some(AttrValue::Str(s, _)) => module.get_string(*s).to_owned(),
@@ -103,8 +104,8 @@ pub(super) fn attrs(
                 _ => return Err("an atomic update with no kind".into()),
             };
             let code = [
-                "addf", "addi", "assign", "maximumf", "maxs", "maxu", "minimumf", "mins", "minu",
-                "mulf", "muli", "ori", "andi", "maxnumf", "minnumf",
+                "addf", "addi", "andi", "assign", "maximumf", "maxnumf", "maxs", "maxu", "minimumf",
+                "minnumf", "mins", "minu", "mulf", "muli", "ori", "xori",
             ]
             .iter()
             .position(|k| *k == kind)
@@ -128,11 +129,40 @@ pub(super) fn attrs(
 /// `memref.leak` is the ownership dialect's way of giving a buffer up: MLIR has nothing like it (the buffer is simply never freed), so the op is
 /// nothing and its result, a view, is the buffer.
 pub(super) fn convert(
-    _ctx: &Context,
+    ctx: &Context,
     module: &Module,
     op: OpId,
     emit: &mut crate::parser::ir::mlir::MlirEmit,
 ) -> Result<bool, String> {
+    use crate::parser::ir::{attr::AttrValue, types::Type};
+    if module.get_string(module.op(op).name) == "memref.global" && module.op(op).sym_name.is_valid() {
+        // the bytes live in the shared runtime, and every module the JIT makes only declares the symbol (a `memref.global` with no initial value
+        // is an external declaration for MLIR): defined once, shared by every function
+        let data = module.op(op);
+        let own = |key: &str| -> Option<&AttrValue> {
+            let AttrValue::Dict(items, _) = ctx.get_attr(data.attrs)? else { return None };
+            let key = module.attr_key(key);
+            items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v))
+        };
+        let Some(AttrValue::Type(ty, _)) = own("type") else { return Err("a global needs a type".into()) };
+        let Some(Type::Memref { elem, dims, .. }) = ctx.get_type(ty.base()) else { return Err("a global of a memref type".into()) };
+        let mut count = 1u64;
+        for d in dims.iter() {
+            count = count.checked_mul(d.value().ok_or("a global of a size that is not known")? as u64).ok_or("a global too large")?;
+        }
+        let held = ctx.intern_type(Type::Array { elem: *elem, len: crate::parser::ir::types::Dim::Fixed(count) });
+        let size = crate::vm::memory::size_of(module, ctx, held)?;
+        let name = module.get_ident(data.sym_name).to_owned();
+        let constant = own("constant").is_some();
+        let bytes = super::super::llvm::memory::data_of(module, ctx, name.clone(), size, own("initial_value"), constant)?;
+        let mut attrs = vec![("sym_name", MlirAttr::Str(name)), ("type", MlirAttr::Type(*ty))];
+        if constant {
+            attrs.push(("constant", MlirAttr::Unit));
+        }
+        emit.data.push(bytes);
+        emit.declare("memref.global", &[], attrs, 0);
+        return Ok(true);
+    }
     if module.get_string(module.op(op).name) != "memref.leak" {
         return Ok(false);
     }

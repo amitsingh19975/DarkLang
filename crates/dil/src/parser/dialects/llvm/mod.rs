@@ -14,7 +14,7 @@ use std::sync::RwLock;
 
 pub mod build;
 mod lower;
-mod memory;
+pub(crate) mod memory;
 mod vm;
 
 use crate::parser::ir::{

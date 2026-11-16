@@ -50,7 +50,8 @@ pub fn classify(dialect: &ArcDialect, ctx: &Context, module: &Module, op: OpId) 
         Ok(false)
             if dialect
                 .mlir_ops()
-                .contains(&module.get_string(module.op(op).name)) =>
+                .contains(&module.get_string(module.op(op).name))
+                && !dialect.mlir_needs_lowering(ctx, module, op) =>
         {
             Disposition::Crosses
         }

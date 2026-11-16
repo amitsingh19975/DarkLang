@@ -53,6 +53,9 @@ pub(crate) use lower::{address_of, descriptor_type, unranked_descriptor_type};
 
 mod mlir;
 
+#[cfg(test)]
+mod atomic_tests;
+
 #[derive(Debug, Default)]
 pub struct MemrefDialect;
 
@@ -144,6 +147,28 @@ impl IrDialect for MemrefDialect {
 
     fn mlir_ops(&self) -> &'static [&'static str] {
         MLIR_OPS
+    }
+
+    /// MLIR cannot lower an atomic product (it has no `atomicrmw` for it): it is lowered to a `generic_atomic_rmw` first.
+    fn mlir_needs_lowering(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+    ) -> bool {
+        use crate::parser::ir::attr::AttrValue;
+        let data = module.op(op);
+        if module.get_string(data.name) != "memref.atomic_rmw" {
+            return false;
+        }
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs) else { return false };
+        let key = module.attr_key("kind");
+        let kind = items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v));
+        match kind {
+            Some(AttrValue::Str(s, _)) => matches!(module.get_string(*s), "mulf" | "muli"),
+            Some(AttrValue::Id(i, _)) => matches!(module.get_ident(*i), "mulf" | "muli"),
+            _ => false,
+        }
     }
 
     fn name(&self) -> &'static str {

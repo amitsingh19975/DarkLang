@@ -794,15 +794,28 @@ pub(super) fn global_data(
     module: &Module,
     op: OpId,
 ) -> Result<crate::parser::ir::mlir::MlirData, String> {
-    use crate::parser::ir::attr::DenseData;
     let data = module.op(op);
     let name = module.get_ident(data.sym_name).to_owned();
     let size = match attr(ctx, module, data, "global_type") {
         Some(AttrValue::Type(ty, _)) => crate::vm::memory::size_of(module, ctx, *ty)?,
         _ => return Err("a global needs a type".into()),
     };
+    let constant = attr(ctx, module, data, "constant").is_some();
+    data_of(module, ctx, name, size, attr(ctx, module, data, "value"), constant)
+}
+
+/// The data of a global of `size` bytes: `value` laid out (little endian), or zeros.
+pub(crate) fn data_of(
+    module: &Module,
+    ctx: &Context,
+    name: String,
+    size: usize,
+    value: Option<&AttrValue>,
+    constant: bool,
+) -> Result<crate::parser::ir::mlir::MlirData, String> {
+    use crate::parser::ir::attr::DenseData;
     let mut bytes = vec![0u8; size];
-    match attr(ctx, module, data, "value") {
+    match value {
         None => {}
         Some(AttrValue::Dense {
             data: DenseData::Packed { bits, blob, .. },
@@ -828,7 +841,6 @@ pub(super) fn global_data(
             );
         }
     }
-    let constant = attr(ctx, module, data, "constant").is_some();
     let align = if size >= 16 {
         16
     } else {

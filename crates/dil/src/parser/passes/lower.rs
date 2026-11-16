@@ -422,6 +422,20 @@ mod tests {
     }
 
     #[test]
+    fn an_atomic_product_is_a_while_loop_of_compare_and_swaps() {
+        let (text, report, ok) = lowered(
+            &format!(
+                "{PRELUDE}func.func @f(%m: memref<?xi32> {{mut}}, %i: index, %v: i32) -> i32 {{\n \
+                 %o = memref.atomic_rmw muli %v, %m[%i] : (i32, memref<?xi32>) -> i32\n func.return %o : i32\n}}"
+            ),
+            "lower, convert-memref-types, verify-structure, verify-types",
+        );
+        assert!(ok, "{report}\n{text}");
+        assert!(!text.contains("memref.") && !text.contains("llvm.atomicrmw"), "{text}");
+        assert!(text.contains("llvm.cmpxchg") && (text.contains("scf.while") || text.contains("cf.cond_br")), "{text}");
+    }
+
+    #[test]
     fn affine_loads_stores_and_extremes_become_memref_and_arith_ops() {
         let (text, report, ok) = lowered(
             &format!(

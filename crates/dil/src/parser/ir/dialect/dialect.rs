@@ -205,6 +205,17 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         Ok(false)
     }
 
+    /// Whether `op`, which MLIR has (listed in [`Self::mlir_ops`]), still needs the normal lowering first because MLIR cannot lower this one: an atomic
+    /// product (`memref.atomic_rmw muli`) that MLIR has no `atomicrmw` for becomes a loop of compare and swap.
+    fn mlir_needs_lowering(
+        &self,
+        _ctx: &Context,
+        _module: &crate::parser::ir::module::Module,
+        _op: crate::parser::ir::ids::OpId,
+    ) -> bool {
+        false
+    }
+
     /// How a type is written for MLIR, when this dialect knows (`ptr` is `!llvm.ptr`); `None` leaves it to the others and to the
     /// structure of the type. `convert` converts a type nested in this one.
     fn mlir_type(

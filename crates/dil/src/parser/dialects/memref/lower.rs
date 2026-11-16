@@ -1472,7 +1472,12 @@ fn lower_atomic_rmw(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         AttrValue::Id(i, _) => rw.module().get_ident(*i).to_owned(),
         _ => return None,
     };
-    let code = crate::parser::dialects::llvm::build::atomic_bin_op(&kind)?;
+    // LLVM has no `atomicrmw` of a product: read, multiply and swap in with `llvm.cmpxchg`, until nobody got in between
+    let Some(code) = crate::parser::dialects::llvm::build::atomic_bin_op(&kind) else {
+        let mut emit = Emit::new(rw, op);
+        let at = emit.element(*m, &shape, indices)?;
+        return atomic_cas_loop(rw, op, &kind, *value, at, ty);
+    };
     let [(k0, v0), (k1, v1)] = crate::parser::dialects::llvm::build::atomic_attrs(rw.ctx(), rw.module(), code);
     let mut emit = Emit::new(rw, op);
     let at = emit.element(*m, &shape, indices)?;
@@ -1484,6 +1489,88 @@ fn lower_atomic_rmw(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
             .attr(k0, v0)
             .attr(k1, v1),
     )
+}
+
+/// An integer attribute `n` of the integer type `ty` (`1 : i1`).
+fn typed_int(rw: &Rewriter<'_, '_>, n: i64, ty: TypeId) -> crate::parser::ir::ids::AttrId {
+    let id = rw.module().intern_int(i128::from(n));
+    let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID })
+}
+
+/// `%old = memref.atomic_rmw muli %v, %m[%i]` where LLVM has no operation for the kind: the address is read once, and then
+///
+/// ```text
+/// %old = scf.while (%cur = %first) : (iN) -> iN {
+///   %new = arith.muli %cur, %v
+///   %pair = llvm.cmpxchg %at, %cur, %new seq_cst seq_cst
+///   %seen, %swapped = the two parts of %pair
+///   scf.condition(!%swapped) (%swapped ? %cur : %seen)      // left with the value that was there when the swap worked
+/// } do { ^bb(%next): scf.yield %next }
+/// ```
+///
+/// `cmpxchg` takes integers, so a float (`mulf`) goes through its bits (`llvm.bitcast` there and back).
+fn atomic_cas_loop(rw: &mut Rewriter<'_, '_>, op: OpId, kind: &str, value: ValueId, at: ValueId, ty: TypeId) -> Outcome {
+    let (mul, float) = match kind {
+        "muli" => ("arith.muli", false),
+        "mulf" => ("arith.mulf", true),
+        _ => return None,
+    };
+    let width = match rw.ctx().get_type(ty.base())? {
+        Type::Integer(n) if !float => *n,
+        Type::Float(k) if float => k.width(),
+        _ => return None,
+    };
+    let bits = rw.ctx().intern_type(Type::Integer(width));
+    let i1 = rw.ctx().intern_type(Type::Integer(1));
+    let i64t = rw.ctx().intern_type(Type::Integer(64));
+    let pair = {
+        let fields = [bits, i1]
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| Field { name: rw.module().intern_string(&i.to_string()), ty: t })
+            .collect();
+        rw.ctx().intern_type(Type::Aggregate { kind: AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C })
+    };
+    let first = rw.create_before(op, OpSpec::new("llvm.load").operand(at).result(bits));
+    let first = rw.results(first)[0];
+    let looped = rw.create_before(op, OpSpec::new("scf.while").operand(first).result(bits));
+    let (_, before) = rw.create_region(looped, &[bits]);
+    let cur = rw.block_args(before)[0];
+    let make = |rw: &mut Rewriter<'_, '_>, spec: OpSpec| {
+        let made = rw.create_at_end(before, spec);
+        rw.results(made)[0]
+    };
+    let current = if float { make(rw, OpSpec::new("llvm.bitcast").operand(cur).result(ty)) } else { cur };
+    let product = make(rw, OpSpec::new(mul).operands(&[current, value]).result(ty));
+    let new = if float { make(rw, OpSpec::new("llvm.bitcast").operand(product).result(bits)) } else { product };
+    let seven = crate::parser::dialects::llvm::build::i64_attr(rw.ctx(), rw.module(), 7);
+    let cas = make(
+        rw,
+        OpSpec::new("llvm.cmpxchg").operands(&[at, cur, new]).result(pair).attr("success_ordering", seven).attr("failure_ordering", seven),
+    );
+    let part = |rw: &mut Rewriter<'_, '_>, i: i64, t: TypeId| {
+        let id = rw.module().intern_int(i128::from(i));
+        let list = rw.ctx().intern_attr(AttrValue::DenseArray { elem: i64t, values: vec![AttrValue::Int(id, TokenSpanIndex::INVALID)], span: TokenSpanIndex::INVALID });
+        make(rw, OpSpec::new("llvm.extractvalue").operand(cas).result(t).attr("position", list))
+    };
+    let (seen, swapped) = (part(rw, 0, bits), part(rw, 1, i1));
+    let next = make(rw, OpSpec::new("arith.select").operands(&[swapped, cur, seen]).result(bits));
+    let one = typed_int(rw, 1, i1);
+    let one = make(rw, OpSpec::new("arith.constant").result(i1).attr("value", one));
+    let again = make(rw, OpSpec::new("arith.xori").operands(&[swapped, one]).result(i1));
+    rw.create_at_end(before, OpSpec::new("scf.condition").operands(&[again, next]));
+    let (_, after) = rw.create_region(looped, &[bits]);
+    let carried = rw.block_args(after)[0];
+    rw.create_at_end(after, OpSpec::new("scf.yield").operand(carried));
+    let old = rw.results(looped)[0];
+    let old = if float {
+        let back = rw.create_before(op, OpSpec::new("llvm.bitcast").operand(old).result(ty));
+        rw.results(back)[0]
+    } else {
+        old
+    };
+    rw.replace(op, &[old])
 }
 
 /// `memref.generic_atomic_rmw %m[idx] { ^bb(%cur): … atomic_yield %new }`: read the element, run the body on it, and
@@ -1652,6 +1739,63 @@ pub(super) fn mlir_patterns(set: &mut PatternSet) {
     set.on("memref.dma_wait")
         .named("memref-dma-wait-erased")
         .run(|rw, op| rw.erase(op));
+    // MLIR has no atomic product either (its lowering of `atomic_rmw` fails on `mulf` and `muli`): a loop of `cmpxchg`
+    set.on("memref.atomic_rmw")
+        .named("memref-atomic-product-to-cas")
+        .run(lower_atomic_product_for_mlir);
+}
+
+/// `memref.atomic_rmw muli %v, %m[%i]` for MLIR, which has no atomic product and whose `generic_atomic_rmw` cannot swap a float: the address of the
+/// element is made from the pieces MLIR has (`extract_aligned_pointer_as_index` and `extract_strided_metadata`), and the loop is [`atomic_cas_loop`].
+fn lower_atomic_product_for_mlir(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
+    let kind = match rw.m().attr(op, "kind")? {
+        AttrValue::Str(s, _) => rw.module().get_string(*s).to_owned(),
+        AttrValue::Id(i, _) => rw.module().get_ident(*i).to_owned(),
+        _ => return None,
+    };
+    if !matches!(kind.as_str(), "mulf" | "muli") {
+        return None;
+    }
+    let given = operands(rw, op);
+    let [value, m, indices @ ..] = given.as_slice() else {
+        return None;
+    };
+    let shape = shape_of(rw, *m)?;
+    if indices.len() != shape.dims.len() {
+        return None;
+    }
+    let bytes = bytes_of(rw, shape.elem)?;
+    let ty = rw.module().value(*value).ty;
+    let index = rw.ctx().intern_type(Type::Index);
+    let ptr = rw.ctx().intern_type(Type::Ptr);
+    let i64t = rw.ctx().intern_type(Type::Integer(64));
+    let base_ty = rw.ctx().intern_type(Type::Memref { elem: shape.elem, dims: smallvec![], attrs: crate::parser::ir::ids::AttrId::INVALID });
+    let mut meta = OpSpec::new("memref.extract_strided_metadata").operand(*m).result(base_ty).result(index);
+    for _ in 0..shape.dims.len() * 2 {
+        meta = meta.result(index);
+    }
+    let meta = rw.create_before(op, meta);
+    let parts = rw.results(meta);
+    let (offset, strides) = (parts[1], &parts[2 + shape.dims.len()..]);
+    let aligned = rw.create_before(op, OpSpec::new("memref.extract_aligned_pointer_as_index").operand(*m).result(index));
+    let aligned = rw.results(aligned)[0];
+    let mut make = |rw: &mut Rewriter<'_, '_>, name: &'static str, operands: &[ValueId], ty: TypeId| {
+        let made = rw.create_before(op, OpSpec::new(name).operands(operands).result(ty));
+        rw.results(made)[0]
+    };
+    let mut linear = offset;
+    for (&i, &stride) in indices.iter().zip(strides) {
+        let step = make(rw, "arith.muli", &[i, stride], index);
+        linear = make(rw, "arith.addi", &[linear, step], index);
+    }
+    let width = typed_int(rw, bytes, index);
+    let width = rw.constant(op, width, index);
+    let offset_bytes = make(rw, "arith.muli", &[linear, width], index);
+    let address = make(rw, "arith.addi", &[aligned, offset_bytes], index);
+    let address = make(rw, "arith.index_cast", &[address], i64t);
+    let at = make(rw, "llvm.inttoptr", &[address], ptr);
+    let _ = &mut make;
+    atomic_cas_loop(rw, op, &kind, *value, at, ty)
 }
 
 /// `memref.dma_start %src[%i], %dst[%j], %n, %tag[%k]`: `%n` elements from `%i` to `%j`, as `memref.copy` of two `memref.subview`s.
