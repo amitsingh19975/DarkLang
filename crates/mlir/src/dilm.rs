@@ -27,7 +27,7 @@ use dark_lang_common::runtime::Runtime;
 use dark_lang_dil::parser::ir::{
     attr::AttrValue,
     context::Context as DilContext,
-    dilm::{DilmError, DilmFile, Payload},
+    dilm::{DilmError, DilmFile, Item, Payload},
     module::Module as DilModule,
 };
 use melior::{
@@ -120,6 +120,8 @@ pub enum Read<'c> {
     Code(Module<'c>),
     /// A global: bytes, alignment and whether it is constant.
     Data(DataItem),
+    /// A function as the object file the host's code generator made of it (see [`write_objects`]): the JIT links it, with no pass and no code generation.
+    Object(Vec<u8>),
 }
 
 /// The bytes of a static datum an item holds.
@@ -165,6 +167,7 @@ pub fn read_items<'c>(
     roots: &[&str],
     alias: &str,
     done: &mut dyn FnMut(&str) -> bool,
+    object: &mut dyn FnMut(&Item) -> Option<Vec<u8>>,
 ) -> Result<Vec<(String, Read<'c>)>, String> {
     let names: HashSet<&str> = file.items().iter().map(|i| i.name.as_str()).collect();
     let mut want: std::collections::VecDeque<String> = roots.iter().map(|r| (*r).to_owned()).collect();
@@ -189,28 +192,39 @@ pub fn read_items<'c>(
             out.push((name, Read::Data(data)));
             continue;
         }
-        // SAFETY: the buffer is alive for the call; the context is the one the module is made in
-        let raw = unsafe {
-            mlir_sys::mlirModuleCreateParse(context.to_raw(), mlir_sys::MlirStringRef { data: bytes.as_ptr() as *const _, length: bytes.len() })
-        };
-        if raw.ptr.is_null() {
-            return Err(format!("MLIR could not read the bytecode of `{name}`"));
+        // (machine code that was made for this host is linked as it is: the bytecode is not even read)
+        if let Some(bytes) = object(item) {
+            out.push((name, Read::Object(bytes)));
+            continue;
         }
-        // SAFETY: a module MLIR just made, owned here
-        let mut module = unsafe { Module::from_raw(raw) };
-        rename(context, &mut module, &names, alias);
-        out.push((name, Read::Code(module)));
+        out.push((name, Read::Code(parse_code(context, file, item, &names, alias)?)));
     }
     Ok(out)
 }
 
+/// The MLIR module of the function item `item`, its symbols renamed to `alias::name`.
+fn parse_code<'c>(context: &'c Context, file: &DilmFile, item: &Item, names: &HashSet<&str>, alias: &str) -> Result<Module<'c>, String> {
+    let bytes = file.item_bytes(item);
+    // SAFETY: the buffer is alive for the call; the context is the one the module is made in
+    let raw = unsafe {
+        mlir_sys::mlirModuleCreateParse(context.to_raw(), mlir_sys::MlirStringRef { data: bytes.as_ptr() as *const _, length: bytes.len() })
+    };
+    if raw.ptr.is_null() {
+        return Err(format!("MLIR could not read the bytecode of `{}`", item.name));
+    }
+    // SAFETY: a module MLIR just made, owned here
+    let mut module = unsafe { Module::from_raw(raw) };
+    rename(context, &mut module, names, alias);
+    Ok(module)
+}
+
 /// The functions of `file` reached from `roots`, as [`read_items`] (the globals are not in the result: see [`Imports`] for what registers them).
 pub fn read<'c>(context: &'c Context, file: &DilmFile, roots: &[&str], alias: &str) -> Result<Vec<(String, Module<'c>)>, String> {
-    Ok(read_items(context, file, roots, alias, &mut |_| false)?
+    Ok(read_items(context, file, roots, alias, &mut |_| false, &mut |_| None)?
         .into_iter()
         .filter_map(|(name, item)| match item {
             Read::Code(m) => Some((name, m)),
-            Read::Data(_) => None,
+            Read::Data(_) | Read::Object(_) => None,
         })
         .collect())
 }
@@ -259,7 +273,7 @@ pub fn add_to_jit(
     level: u8,
 ) -> Result<Vec<String>, String> {
     let mut added = Vec::new();
-    for (name, item) in read_items(context, file, roots, alias, &mut |_| false)? {
+    for (name, item) in read_items(context, file, roots, alias, &mut |_| false, &mut |_| None)? {
         add_item(jit_, runtime, context, &format!("{alias}::{name}"), item, level)?;
         added.push(name);
     }
@@ -297,6 +311,7 @@ fn define_data(runtime: &Runtime, full: &str, d: &DataItem) -> Result<(), String
 fn add_item(jit_: &OrcJit, runtime: &Runtime, context: &Context, full: &str, item: Read, level: u8) -> Result<(), String> {
     match item {
         Read::Data(d) => define_data(runtime, full, &d),
+        Read::Object(bytes) => jit_.add_object(&bytes),
         Read::Code(mut module) => {
             jit::lower(context, &mut module)?;
             jit_.add_module_unlinked(&module, level)
@@ -311,6 +326,8 @@ fn add_item(jit_: &OrcJit, runtime: &Runtime, context: &Context, full: &str, ite
 /// `lib::f`, and the second finds it loaded. [`Imports::attach`] makes the JIT call [`Imports::load_for`] on every module it is given.
 pub struct Imports {
     files: Vec<(String, DilmFile)>,
+    /// The machine code cached for each file (parallel to `files`).
+    objects: Vec<Vec<ObjectArtifact>>,
     runtime: Arc<Runtime>,
     level: u8,
     state: Mutex<Loaded>,
@@ -326,12 +343,26 @@ struct Loaded {
 impl Imports {
     /// No files yet. The globals the files hold are put in `runtime`; what is loaded is optimized with `level`.
     pub fn new(runtime: Arc<Runtime>, level: u8) -> Imports {
-        Imports { files: Vec::new(), runtime, level, state: Mutex::new(Loaded::default()) }
+        Imports { files: Vec::new(), objects: Vec::new(), runtime, level, state: Mutex::new(Loaded::default()) }
     }
 
     /// Imports `file` as `alias` (the name its items have in the program: `alias::name`).
     pub fn add(&mut self, alias: &str, file: DilmFile) {
+        self.add_with_objects(alias, file, Vec::new());
+    }
+
+    /// [`Imports::add`] with the machine code that was cached for the file ([`write_objects`]): an item whose object has the key of this host, this level and
+    /// this alias is linked from it instead of compiled.
+    pub fn add_with_objects(&mut self, alias: &str, file: DilmFile, objects: Vec<ObjectArtifact>) {
         self.files.push((alias.to_owned(), file));
+        self.objects.push(objects);
+    }
+
+    /// The cached object of `item` of the file `which` that was made for the host `jit_` runs on, at this level, under this alias. **The one place that
+    /// looks an object up**: the file's own artifact store (`DilmFile::artifact(item, "object", key)`) is asked here when the container has it.
+    fn object_for(&self, which: usize, item: &Item, jit_: &OrcJit) -> Option<Vec<u8>> {
+        let key = object_key(jit_, self.level, &self.files[which].0, item.hash);
+        self.objects[which].iter().find(|o| o.item == item.name && o.key == key).map(|o| o.bytes.clone())
     }
 
     /// The items read so far (`alias::name`), in the order they were read.
@@ -344,7 +375,7 @@ impl Imports {
     pub fn load(&self, context: &Context, jit_: &OrcJit, names: &[&str]) -> Result<Vec<String>, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut now = Vec::new();
-        for (alias, file) in &self.files {
+        for (which, (alias, file)) in self.files.iter().enumerate() {
             let prefix = format!("{alias}::");
             let roots: Vec<&str> =
                 names.iter().filter_map(|n| n.strip_prefix(&prefix)).map(|rest| rest.split("::").next().unwrap_or(rest)).collect();
@@ -353,7 +384,14 @@ impl Imports {
             }
             let items = {
                 let loaded = &state.seen;
-                read_items(context, file, &roots, alias, &mut |name| loaded.contains(&format!("{alias}::{name}")))?
+                read_items(
+                    context,
+                    file,
+                    &roots,
+                    alias,
+                    &mut |name| loaded.contains(&format!("{alias}::{name}")),
+                    &mut |item| self.object_for(which, item, jit_),
+                )?
             };
             for (name, item) in items {
                 let full = format!("{alias}::{name}");
@@ -398,4 +436,45 @@ fn declared(module: &Module) -> Vec<String> {
         })
         .map(|(name, _)| name)
         .collect()
+}
+
+// MARK: machine code in the file
+
+/// The machine code of one item: what a build that is told to cache it stores with the item. `key` says which host, level and alias it was made for (see
+/// [`object_key`]); a reader uses `bytes` only when the key is the one of its own JIT.
+///
+/// The container's artifacts (`write_with_artifacts`, `DilmFile::artifact(item, kind, key)`) take exactly `(key, bytes)` per item: [`write_objects`] makes them
+/// and [`Imports::object_for`] is the single place that looks one up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectArtifact {
+    pub item: String,
+    pub key: Vec<u8>,
+    pub bytes: Vec<u8>,
+}
+
+/// The key of the object of an item with content hash `hash` that is made for `jit_`'s host at `level` and imported as `alias` (the object names the
+/// symbols of the other items `alias::name`, so another alias is another object): the target triple, the CPU and its features, the level, the alias and the
+/// hash.
+pub fn object_key(jit_: &OrcJit, level: u8, alias: &str, hash: u128) -> Vec<u8> {
+    let mut key = jit_.host_key(level);
+    key.extend_from_slice(format!("|{alias}|{hash:032x}").as_bytes());
+    key
+}
+
+/// Makes the object file of every function item of `file` for the host this runs on: each item is read as an importer named `alias` reads it, lowered to the
+/// `llvm` dialect, optimized with LLVM's `default<O{level}>` pipeline and compiled to machine code in memory. Globals and IR items have none.
+pub fn write_objects(context: &Context, file: &DilmFile, alias: &str, level: u8) -> Result<Vec<ObjectArtifact>, String> {
+    let host = OrcJit::new()?;
+    let names: HashSet<&str> = file.items().iter().map(|i| i.name.as_str()).collect();
+    let mut out = Vec::new();
+    for item in file.items() {
+        if item.payload != Payload::Mlir || file.item_bytes(item).starts_with(DATA_MAGIC) {
+            continue;
+        }
+        let mut module = parse_code(context, file, item, &names, alias)?;
+        jit::lower(context, &mut module)?;
+        let bytes = host.emit_object(&module, level)?;
+        out.push(ObjectArtifact { item: item.name.clone(), key: object_key(&host, level, alias, item.hash), bytes });
+    }
+    Ok(out)
 }

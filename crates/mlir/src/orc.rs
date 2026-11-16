@@ -387,6 +387,12 @@ pub struct OrcJit {
     machine: LLVMTargetMachineRef,
     triple: CString,
     layout: CString,
+    /// The host's CPU and feature string the machine is made for (what machine code cached in a file is keyed by).
+    cpu: String,
+    features: String,
+    /// How many times LLVM's pass pipeline ran for a module added ([`OrcJit::pipelines_run`]) and how many object files were added instead.
+    pipelines: std::sync::atomic::AtomicUsize,
+    objects: std::sync::atomic::AtomicUsize,
     /// The runtime symbols already defined (a symbol is defined once).
     published: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Whether it was made with a platform (initializers can run).
@@ -492,6 +498,8 @@ impl OrcJit {
             }
             let cpu = LLVMGetHostCPUName();
             let features = LLVMGetHostCPUFeatures();
+            let (cpu_text, features_text) =
+                (CStr::from_ptr(cpu).to_string_lossy().into_owned(), CStr::from_ptr(features).to_string_lossy().into_owned());
             let machine = LLVMCreateTargetMachine(
                 target,
                 triple.as_ptr(),
@@ -508,6 +516,10 @@ impl OrcJit {
                 machine,
                 triple,
                 layout,
+                cpu: cpu_text,
+                features: features_text,
+                pipelines: Default::default(),
+                objects: Default::default(),
                 published: Default::default(),
                 platform: platform.is_some(),
                 debug_file: Default::default(),
@@ -545,6 +557,7 @@ impl OrcJit {
 
             let passes = CString::new(format!("default<O{}>", level.min(3))).expect("no nul");
             let options = LLVMCreatePassBuilderOptions();
+            self.pipelines.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let error = LLVMRunPasses(ir, passes.as_ptr(), self.machine, options);
             LLVMDisposePassBuilderOptions(options);
             if !error.is_null() {
@@ -607,6 +620,110 @@ impl OrcJit {
                 LLVMOrcDisposeThreadSafeModule(tsm);
                 return Err(message(error));
             }
+            Ok(())
+        }
+    }
+
+    /// How many modules went through LLVM's pass pipeline on their way into this JIT (an object file added with [`OrcJit::add_object`] does not).
+    pub fn pipelines_run(&self) -> usize {
+        self.pipelines.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many object files were added with [`OrcJit::add_object`].
+    pub fn objects_added(&self) -> usize {
+        self.objects.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What machine code made for this host at `level` is keyed by: the target triple, the CPU and its features, and the optimization level. Code cached
+    /// from another machine, or made at another level, has another key and is not used.
+    pub fn host_key(&self, level: u8) -> Vec<u8> {
+        format!("{}|{}|{}|O{}", self.triple.to_string_lossy(), self.cpu, self.features, level.min(3)).into_bytes()
+    }
+
+    /// Translates `module` (in the `llvm` dialect) like [`OrcJit::add_module`], optimizes it with `default<O{level}>` and returns the object file for this
+    /// host that LLVM's code generator makes of it (what [`OrcJit::add_object`] takes). Nothing is added to the JIT.
+    pub fn emit_object(&self, module: &Module, level: u8) -> Result<Vec<u8>, String> {
+        use llvm_sys::target_machine::LLVMCodeGenFileType;
+        unsafe {
+            let (context, ir) = translate(module)?;
+            keep_frame_pointers(context, ir);
+            LLVMSetTarget(ir, self.triple.as_ptr());
+            LLVMSetDataLayout(ir, self.layout.as_ptr());
+            let dispose = |ir: LLVMModuleRef| {
+                LLVMDisposeModule(ir);
+                LLVMContextDispose(context);
+            };
+            // a machine of this host whose code generator works at the level of the pipeline
+            let mut target = std::ptr::null_mut();
+            let mut failure: *mut c_char = std::ptr::null_mut();
+            if LLVMGetTargetFromTriple(self.triple.as_ptr(), &mut target, &mut failure) != 0 {
+                let why = CStr::from_ptr(failure).to_string_lossy().into_owned();
+                LLVMDisposeMessage(failure);
+                dispose(ir);
+                return Err(why);
+            }
+            let cpu = CString::new(self.cpu.as_str()).map_err(|_| "a cpu name with a NUL".to_owned())?;
+            let features = CString::new(self.features.as_str()).map_err(|_| "a feature list with a NUL".to_owned())?;
+            let codegen = match level {
+                0 => LLVMCodeGenOptLevel::LLVMCodeGenLevelNone,
+                1 => LLVMCodeGenOptLevel::LLVMCodeGenLevelLess,
+                2 => LLVMCodeGenOptLevel::LLVMCodeGenLevelDefault,
+                _ => LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive,
+            };
+            let machine = LLVMCreateTargetMachine(
+                target,
+                self.triple.as_ptr(),
+                cpu.as_ptr(),
+                features.as_ptr(),
+                codegen,
+                LLVMRelocMode::LLVMRelocDefault,
+                LLVMCodeModel::LLVMCodeModelJITDefault,
+            );
+            let passes = CString::new(format!("default<O{}>", level.min(3))).expect("no nul");
+            let options = LLVMCreatePassBuilderOptions();
+            let error = LLVMRunPasses(ir, passes.as_ptr(), machine, options);
+            LLVMDisposePassBuilderOptions(options);
+            if !error.is_null() {
+                LLVMDisposeTargetMachine(machine);
+                dispose(ir);
+                return Err(message(error));
+            }
+            let mut buffer: llvm_sys::prelude::LLVMMemoryBufferRef = std::ptr::null_mut();
+            let mut failure: *mut c_char = std::ptr::null_mut();
+            let failed = llvm_sys::target_machine::LLVMTargetMachineEmitToMemoryBuffer(
+                machine,
+                ir,
+                LLVMCodeGenFileType::LLVMObjectFile,
+                &mut failure,
+                &mut buffer,
+            ) != 0;
+            LLVMDisposeTargetMachine(machine);
+            if failed {
+                let why = CStr::from_ptr(failure).to_string_lossy().into_owned();
+                LLVMDisposeMessage(failure);
+                dispose(ir);
+                return Err(why);
+            }
+            let start = llvm_sys::core::LLVMGetBufferStart(buffer) as *const u8;
+            let len = llvm_sys::core::LLVMGetBufferSize(buffer);
+            let bytes = std::slice::from_raw_parts(start, len).to_vec();
+            llvm_sys::core::LLVMDisposeMemoryBuffer(buffer);
+            dispose(ir);
+            Ok(bytes)
+        }
+    }
+
+    /// Adds an object file (what [`OrcJit::emit_object`] made, for this host) as it is: the JIT links it and runs no LLVM pass or code generator for it.
+    pub fn add_object(&self, object: &[u8]) -> Result<(), String> {
+        unsafe {
+            let name = CString::new("dilm-object").expect("no nul");
+            let buffer = llvm_sys::core::LLVMCreateMemoryBufferWithMemoryRangeCopy(object.as_ptr() as *const c_char, object.len(), name.as_ptr());
+            // (the call takes the buffer, whether it succeeds or not)
+            let error = llvm_sys::orc2::lljit::LLVMOrcLLJITAddObjectFile(self.jit, LLVMOrcLLJITGetMainJITDylib(self.jit), buffer);
+            if !error.is_null() {
+                return Err(message(error));
+            }
+            self.objects.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(())
         }
     }

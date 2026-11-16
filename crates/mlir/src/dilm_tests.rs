@@ -328,3 +328,99 @@ fn a_memref_global_is_an_item_too() {
     assert!(matches!(runtime.lookup("lib::t"), Some(dark_lang_common::runtime::Symbol::Data(_))));
     assert_eq!(imports.loaded().len(), 3);
 }
+
+// MARK: machine code in the file
+
+const CALL_TWICE: &str = "func.func @go(%n: i64) -> i64 {\n %r = func.call @lib::@twice(%n) : (i64) -> i64\n func.return %r : i64\n}";
+
+/// `LIB` imported with `objects`, at `level`; a program that calls `twice` is added. Returns the JIT (to count what it did) and the imports.
+fn run_twice(objects: Vec<dilm::ObjectArtifact>, level: u8) -> (OrcJit, Arc<dilm::Imports>) {
+    let mut imports = dilm::Imports::new(Arc::new(Runtime::new()), level);
+    imports.add_with_objects("lib", file(), objects);
+    let imports = Arc::new(imports);
+    let orc = OrcJit::new().unwrap();
+    imports.attach(&orc);
+    let context = jit::context();
+    orc.add_module(&lib_program(&context, "func.func private @twice(i64) -> i64\n", CALL_TWICE), 2).unwrap();
+    let go: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("go").unwrap()) };
+    assert_eq!((go(5), go(40)), (7, 42));
+    (orc, imports)
+}
+
+#[test]
+fn an_item_with_machine_code_for_this_host_is_linked_without_running_llvm() {
+    let objects = dilm::write_objects(&jit::context(), &file(), "lib", 2).unwrap();
+    // a function item has one; the generic one (IR) does not
+    let mut items: Vec<_> = objects.iter().map(|o| o.item.as_str()).collect();
+    items.sort();
+    assert_eq!(items, ["inc", "twice", "unused"]);
+    assert!(objects.iter().all(|o| !o.bytes.is_empty()));
+    let (orc, imports) = run_twice(objects, 2);
+    assert_eq!(imports.loaded(), ["lib::twice", "lib::inc"]);
+    // the program went through the pipeline; the two items were linked as they are
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (1, 2));
+}
+
+#[test]
+fn without_objects_every_item_goes_through_the_pipeline() {
+    let (orc, _) = run_twice(Vec::new(), 2);
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (3, 0));
+}
+
+#[test]
+fn objects_made_at_another_level_are_not_used() {
+    let objects = dilm::write_objects(&jit::context(), &file(), "lib", 1).unwrap();
+    let (orc, _) = run_twice(objects, 2);
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (3, 0));
+}
+
+#[test]
+fn objects_of_another_host_or_alias_are_not_used() {
+    let objects = dilm::write_objects(&jit::context(), &file(), "lib", 2).unwrap();
+    // another triple: the key starts with it
+    let foreign: Vec<_> = objects
+        .iter()
+        .cloned()
+        .map(|mut o| {
+            o.key.splice(0..0, b"riscv64-unknown-elf".iter().copied());
+            o
+        })
+        .collect();
+    let (orc, _) = run_twice(foreign, 2);
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (3, 0));
+    // another cpu
+    let cpu: Vec<_> = objects
+        .iter()
+        .cloned()
+        .map(|mut o| {
+            let text = String::from_utf8(o.key.clone()).unwrap().replacen('|', "|not-a-cpu-", 1);
+            o.key = text.into_bytes();
+            o
+        })
+        .collect();
+    let (orc, _) = run_twice(cpu, 2);
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (3, 0));
+    // made for another alias
+    let other = dilm::write_objects(&jit::context(), &file(), "other", 2).unwrap();
+    let (orc, _) = run_twice(other, 2);
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (3, 0));
+}
+
+#[test]
+fn a_library_with_data_runs_from_objects() {
+    let context = jit::context();
+    let file = data_file();
+    let objects = dilm::write_objects(&context, &file, "lib", 2).unwrap();
+    // the globals have no machine code
+    assert!(objects.iter().all(|o| o.item != "table" && o.item != "counter"));
+    let runtime = Arc::new(Runtime::new());
+    let mut imports = dilm::Imports::new(runtime, 2);
+    imports.add_with_objects("lib", file, objects);
+    let imports = Arc::new(imports);
+    let orc = OrcJit::new().unwrap();
+    imports.attach(&orc);
+    orc.add_module(&program(&context, STUB_TABLE, GO), 2).unwrap();
+    let go = native(&orc, "go");
+    assert_eq!([go(0), go(1), go(2)], [30, 50, 70]);
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (1, 2));
+}
