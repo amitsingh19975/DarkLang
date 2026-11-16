@@ -24,6 +24,20 @@ pub enum Roots {
     All,
 }
 
+/// Which items come with their body, the others as a declaration (see `Item::interface`).
+///
+/// A generic function always needs its body (the importer makes the instances), and so does a function marked `inline` unless `None` is asked for. An item whose
+/// payload is MLIR has no IR body: it comes as a declaration, whatever is asked, and the JIT supplies the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bodies {
+    /// Every item that has IR as its body, as a definition.
+    All,
+    /// The bodies of generic functions and of functions marked `inline`; the rest are declarations.
+    GenericsOnly,
+    /// Only generic functions keep their body (a declaration of one could not be instantiated); every other function is a declaration.
+    None,
+}
+
 /// What a link did.
 #[derive(Debug, Clone)]
 pub struct LinkReport {
@@ -31,6 +45,8 @@ pub struct LinkReport {
     pub module: OpId,
     /// The names of the items that were read, in the order they were.
     pub loaded: Vec<String>,
+    /// The names of the items that came as a declaration (a subset of `loaded`).
+    pub declarations: Vec<String>,
 }
 
 impl Module {
@@ -39,6 +55,11 @@ impl Module {
     ///
     /// The file must hold our IR (`Payload::Ir`), and be of a layout this compiler reads.
     pub fn link_dilm(&mut self, ctx: &Context, file: &DilmFile, alias: &str, roots: Roots) -> Result<LinkReport, DilmError> {
+        self.link_dilm_with(ctx, file, alias, roots, Bodies::All)
+    }
+
+    /// [`Self::link_dilm`] with the choice of which items come with their body (see [`Bodies`]).
+    pub fn link_dilm_with(&mut self, ctx: &Context, file: &DilmFile, alias: &str, roots: Roots, bodies: Bodies) -> Result<LinkReport, DilmError> {
         file.check_dialects(ctx, self)?;
         let ident = self.intern_ident(alias);
         if self.symbols.lookup(self.root, ident).is_some_and(|op| self.ops.get(op).is_some()) {
@@ -64,6 +85,7 @@ impl Module {
             self.regions[region].blocks[0]
         };
         let mut loaded: Vec<String> = Vec::new();
+        let mut declarations: Vec<String> = Vec::new();
         let mut seen: AHashSet<String> = AHashSet::new();
         while let Some(name) = want.pop_front() {
             if !seen.insert(name.clone()) {
@@ -71,13 +93,27 @@ impl Module {
             }
             // a name nothing in the file defines is for the checks to report
             let Some(item) = file.item(&name) else { continue };
-            if item.payload != Payload::Ir {
-                // (nothing of this link stays)
-                self.unlink_nested(nested, &loaded);
-                return Err(DilmError::WrongPayload { found: item.payload });
-            }
+            // the body, or the declaration
+            let declaration = match (&item.interface, item.payload) {
+                (Some(_), Payload::Mlir) => true,
+                (None, Payload::Mlir) => {
+                    // (nothing of this link stays)
+                    self.unlink_nested(nested, &loaded);
+                    return Err(DilmError::WrongPayload { found: item.payload });
+                }
+                (Some(_), Payload::Ir) => match bodies {
+                    Bodies::All => false,
+                    Bodies::GenericsOnly => !item.inline && !item.generic,
+                    Bodies::None => !item.generic,
+                },
+                (None, Payload::Ir) => false,
+            };
             let loc = self.location_of(ctx, item.source.as_ref());
-            let root = match self.load_item(ctx, file.item_bytes(item), block, loc) {
+            let bytes = match (&item.interface, declaration) {
+                (Some(interface), true) => file.interface_bytes(interface),
+                _ => file.item_bytes(item),
+            };
+            let root = match self.load_item(ctx, bytes, block, loc) {
                 Ok(root) => root,
                 Err(error) => {
                     // nothing of this link stays
@@ -86,15 +122,21 @@ impl Module {
                 }
             };
             self.define_symbols(root);
-            loaded.push(name);
-            want.extend(item.deps.iter().cloned());
+            loaded.push(name.clone());
+            match (&item.interface, declaration) {
+                (Some(interface), true) => {
+                    declarations.push(name);
+                    want.extend(interface.deps.iter().cloned());
+                }
+                _ => want.extend(item.deps.iter().cloned()),
+            }
             let mut refs = Vec::new();
             for &op in &encode::Shape::of(self, root).ops {
                 encode::collect_refs(ctx, self, self.ops[op].attrs, &mut refs);
             }
             want.extend(names_inside(&refs, alias));
         }
-        Ok(LinkReport { module: nested, loaded })
+        Ok(LinkReport { module: nested, loaded, declarations })
     }
 
     /// An empty `module @alias { }` at the end of the top level.

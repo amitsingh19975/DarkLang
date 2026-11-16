@@ -18,7 +18,10 @@
 //! Integers are LEB128 and a string is its length and its UTF-8. An item (see `encode`) is made of tables local to it (strings, types, attributes) and
 //! records of its ops, regions, blocks and values, which name each other by number: nothing in it is an id of the module it was written from.
 //!
-//! What is deliberately not here yet: the body of a function is always written (no interface-only import), a file is read only by the compiler that wrote
+//! A function that has a body is also written as its declaration (an *interface*), so a program that only checks its calls reads the signature and
+//! not the body (see [`Bodies`]).
+//!
+//! What is deliberately not here yet: a file is read only by the compiler that wrote
 //! it (`FORMAT_VERSION` and the dialect names are checked, nothing is upgraded), and an item that refers to a `type.def` or a value outside itself is
 //! refused at write time.
 
@@ -42,10 +45,10 @@ use super::{
 use bytes::{Reader, Writer};
 
 pub use encode::canonical_bytes;
-pub use link::{LinkReport, Roots};
+pub use link::{Bodies, LinkReport, Roots};
 
 /// The version of the layout of the file. A file of another version is not read.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 const MAGIC: &[u8; 4] = b"DILM";
 
@@ -139,6 +142,20 @@ pub struct Item {
     pub source: Option<SourceRange>,
     /// The other items of the file it refers to.
     pub deps: Vec<String>,
+    /// The function is marked `inline`: a program that calls it needs the body.
+    pub inline: bool,
+    /// The declaration of the function (`func.func private @name(types) -> types` with the attributes of the checks), when the item is a function that
+    /// has a body.
+    pub interface: Option<Interface>,
+    offset: usize,
+    len: usize,
+}
+
+/// The declaration of a function item: its own bytes, and the items that its types refer to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interface {
+    /// The other items of the file the declaration refers to (the definitions of types it uses).
+    pub deps: Vec<String>,
     offset: usize,
     len: usize,
 }
@@ -155,6 +172,22 @@ pub struct DilmFile {
     items: Vec<Item>,
     by_name: AHashMap<String, usize>,
     bodies: usize,
+}
+
+/// What `write_with` knows of an item while it writes the index.
+struct Entry {
+    name: String,
+    op: String,
+    hash: u128,
+    generic: bool,
+    inline: bool,
+    kind: Payload,
+    source: Option<SourceRange>,
+    deps: Vec<String>,
+    /// The names its declaration refers to, where its bytes are.
+    interface: Option<(Vec<String>, usize, usize)>,
+    offset: usize,
+    len: usize,
 }
 
 /// Writes the top-level symbols of `module` as a `.dilm` file of our IR.
@@ -211,8 +244,34 @@ pub fn write_with(
                 None => (data.body, Payload::Ir),
             },
         };
-        entries.push((name.clone(), module.get_string(module.op(op).name).to_owned(), data.hash, generic, kind, source_range(ctx, module, op), deps, bodies.bytes.len(), body.len()));
+        let offset = bodies.bytes.len();
         bodies.bytes.extend_from_slice(&body);
+        let interface = data.interface.map(|i| {
+            let mut deps: Vec<String> = Vec::new();
+            for path in &i.refs {
+                if let Some(first) = path.first() {
+                    if names.contains(first) && !deps.contains(first) {
+                        deps.push(first.clone());
+                    }
+                }
+            }
+            let at = bodies.bytes.len();
+            bodies.bytes.extend_from_slice(&i.bytes);
+            (deps, at, i.bytes.len())
+        });
+        entries.push(Entry {
+            name: name.clone(),
+            op: module.get_string(module.op(op).name).to_owned(),
+            hash: data.hash,
+            generic,
+            inline: data.inline,
+            kind,
+            source: source_range(ctx, module, op),
+            deps,
+            interface,
+            offset,
+            len: body.len(),
+        });
     }
 
     let mut out = Writer::default();
@@ -227,13 +286,13 @@ pub fn write_with(
         out.str(d);
     }
     out.len(entries.len());
-    for (name, op, hash, generic, kind, source, deps, offset, len) in &entries {
-        out.str(name);
-        out.str(op);
-        out.u128_le(*hash);
-        out.u8(u8::from(*generic));
-        out.u8(kind.code());
-        match source {
+    for e in &entries {
+        out.str(&e.name);
+        out.str(&e.op);
+        out.u128_le(e.hash);
+        out.u8(u8::from(e.generic) | (u8::from(e.inline) << 1) | (u8::from(e.interface.is_some()) << 2));
+        out.u8(e.kind.code());
+        match &e.source {
             Some(s) => {
                 out.u8(1);
                 out.str(&s.file);
@@ -244,12 +303,20 @@ pub fn write_with(
             }
             None => out.u8(0),
         }
-        out.len(deps.len());
-        for d in deps {
+        out.len(e.deps.len());
+        for d in &e.deps {
             out.str(d);
         }
-        out.var(*offset as u64);
-        out.var(*len as u64);
+        out.var(e.offset as u64);
+        out.var(e.len as u64);
+        if let Some((deps, offset, len)) = &e.interface {
+            out.len(deps.len());
+            for d in deps {
+                out.str(d);
+            }
+            out.var(*offset as u64);
+            out.var(*len as u64);
+        }
     }
     out.append(&bodies);
     let digest = encode::hash128(&out.bytes);
@@ -325,7 +392,10 @@ impl DilmFile {
             let name = r.str()?.to_owned();
             let op = r.str()?.to_owned();
             let hash = r.u128_le()?;
-            let generic = r.u8()? == 1;
+            let flags = r.u8()?;
+            let generic = flags & 1 != 0;
+            let inline = flags & 2 != 0;
+            let has_interface = flags & 4 != 0;
             let kind = match r.u8()? {
                 0 => Payload::Ir,
                 1 => Payload::Mlir,
@@ -348,12 +418,22 @@ impl DilmFile {
             }
             let offset = r.index()?;
             let len = r.index()?;
-            items.push(Item { name, op, hash, generic, payload: kind, source, deps, offset, len });
+            let interface = if has_interface {
+                let mut deps = Vec::new();
+                for _ in 0..r.count()? {
+                    deps.push(r.str()?.to_owned());
+                }
+                Some(Interface { deps, offset: r.index()?, len: r.index()? })
+            } else {
+                None
+            };
+            items.push(Item { name, op, hash, generic, payload: kind, source, deps, inline, interface, offset, len });
         }
         // the bytes of the items start where the index ends
         let bodies = MAGIC.len() + r.consumed();
         let total = body.len() - bodies;
-        if items.iter().any(|i| i.offset.checked_add(i.len).is_none_or(|end| end > total)) {
+        let outside = |offset: usize, len: usize| offset.checked_add(len).is_none_or(|end| end > total);
+        if items.iter().any(|i| outside(i.offset, i.len) || i.interface.as_ref().is_some_and(|f| outside(f.offset, f.len))) {
             return Err(DilmError::Corrupt("an item lies outside the file".into()));
         }
         let by_name = items.iter().enumerate().map(|(n, i)| (i.name.clone(), n)).collect();
@@ -372,6 +452,12 @@ impl DilmFile {
     pub fn item_bytes(&self, item: &Item) -> &[u8] {
         let start = self.bodies + item.offset;
         &self.bytes[start..start + item.len]
+    }
+
+    /// The bytes of the declaration of an item (our IR, whatever the payload of the item is).
+    pub fn interface_bytes(&self, interface: &Interface) -> &[u8] {
+        let start = self.bodies + interface.offset;
+        &self.bytes[start..start + interface.len]
     }
 
     /// Checks that every dialect the file uses is registered in `ctx`.

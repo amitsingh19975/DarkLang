@@ -30,6 +30,16 @@ pub(super) struct ItemData {
     pub hash: u128,
     /// The symbol references in the item, as the names they are written with.
     pub refs: Vec<Vec<String>>,
+    /// The declaration of a function that has a body, encoded the same way.
+    pub interface: Option<Interface>,
+    /// The function is marked `inline`: a program that calls it needs the body.
+    pub inline: bool,
+}
+
+/// What a program that does not need the body of a function reads: the function without its body.
+pub(super) struct Interface {
+    pub bytes: Vec<u8>,
+    pub refs: Vec<Vec<String>>,
 }
 
 pub(super) fn encode(ctx: &Context, module: &Module, root: OpId) -> Result<ItemData, DilmError> {
@@ -40,7 +50,25 @@ pub(super) fn encode(ctx: &Context, module: &Module, root: OpId) -> Result<ItemD
     for &op in &shape.ops {
         collect_refs(ctx, module, module.op(op).attrs, &mut refs);
     }
-    Ok(ItemData { body, hash: hash128(&canonical), refs })
+    let data = module.op(root);
+    let is_function = module.get_string(data.name) == "func.func" && !data.regions.is_empty();
+    let generic = has_attr(ctx, module, data.attrs, "generics");
+    let interface = if is_function && !generic {
+        let decl = Shape::declaration(module, root);
+        let bytes = Encoder::new(ctx, module, &decl, true).run()?;
+        let mut refs = Vec::new();
+        collect_refs(ctx, module, data.attrs, &mut refs);
+        Some(Interface { bytes, refs })
+    } else {
+        None
+    };
+    let inline = has_attr(ctx, module, data.attrs, "inline");
+    Ok(ItemData { body, hash: hash128(&canonical), refs, interface, inline })
+}
+
+/// Whether the attribute dictionary has the key `key`.
+pub(super) fn has_attr(ctx: &Context, module: &Module, attrs: AttrId, key: &str) -> bool {
+    matches!(ctx.get_attr(attrs).as_deref(), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| module.get_string(*k) == key))
 }
 
 /// The bytes the content hash is made of (for tests that look for why two items hash differently).
@@ -90,11 +118,23 @@ pub(super) struct Shape {
     region_no: AHashMap<RegionId, u32>,
     block_no: AHashMap<BlockId, u32>,
     value_no: AHashMap<ValueId, u32>,
+    /// Only the root, with none of its regions: what a declaration is.
+    declaration: bool,
 }
 
 impl Shape {
     pub(super) fn of(module: &Module, root: OpId) -> Shape {
+        Shape::build(module, root, false)
+    }
+
+    /// The root alone, as a declaration: no region, so nothing of its body.
+    pub(super) fn declaration(module: &Module, root: OpId) -> Shape {
+        Shape::build(module, root, true)
+    }
+
+    fn build(module: &Module, root: OpId, declaration: bool) -> Shape {
         let mut shape = Shape {
+            declaration,
             ops: vec![],
             regions: vec![],
             blocks: vec![],
@@ -121,6 +161,9 @@ impl Shape {
         let data = module.op(op);
         for &(result, _) in &data.results {
             self.value(result);
+        }
+        if self.declaration {
+            return;
         }
         for &region in &data.regions {
             self.region_no.insert(region, self.regions.len() as u32);
@@ -690,6 +733,7 @@ impl<'a> Encoder<'a> {
             let sym = if op.sym_name.is_valid() && (self.names || !root) { Some(module.get_ident(op.sym_name)) } else { None };
             records.var(self.opt_s(sym));
             let attrs = if root && !self.names { self.without_symbol_name(op.attrs) } else { op.attrs };
+            let attrs = if root && shape.declaration { self.private(attrs) } else { attrs };
             records.var(self.attr(attrs)?);
             records.len(op.operands.len());
             for u in &op.operands {
@@ -707,9 +751,13 @@ impl<'a> Encoder<'a> {
                     records.var(self.value_no(u.value)?);
                 }
             }
-            records.len(op.regions.len());
-            for &r in &op.regions {
-                records.var(u64::from(shape.region_no[&r]));
+            if shape.declaration {
+                records.len(0);
+            } else {
+                records.len(op.regions.len());
+                for &r in &op.regions {
+                    records.var(u64::from(shape.region_no[&r]));
+                }
             }
         }
         // regions
@@ -768,6 +816,18 @@ impl<'a> Encoder<'a> {
         }
         out.append(&records);
         Ok(out.bytes)
+    }
+
+    /// The attribute dictionary with `sym_visibility = "private"`: what a declaration is, whatever the definition was.
+    fn private(&self, attrs: AttrId) -> AttrId {
+        let Some(AttrValue::Dict(items, span)) = self.ctx.get_attr(attrs).map(|a| (*a).clone()) else {
+            return attrs;
+        };
+        let key = self.module.keys.sym_visibility;
+        let mut items: Vec<(_, _)> = items.into_iter().filter(|(k, _)| *k != key).collect();
+        let private = self.ctx.intern_attr(AttrValue::Str(self.module.intern_string("private"), span));
+        items.push((key, private));
+        self.ctx.intern_attr(AttrValue::Dict(items, span))
     }
 
     /// The attribute dictionary of the root without the name of the symbol, which is not part of what the item is.

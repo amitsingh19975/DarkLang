@@ -3033,11 +3033,59 @@ mod tests {
         // the index, the hashes and the references are the same as for an IR file
         let ir = DilmFile::open(crate::parser::ir::dilm::write(&ctx, &lib).unwrap()).unwrap();
         assert_eq!(file.items().iter().map(|i| (&i.name, i.hash, &i.deps)).collect::<Vec<_>>(), ir.items().iter().map(|i| (&i.name, i.hash, &i.deps)).collect::<Vec<_>>());
+        // the items that hold MLIR come as their declarations: the JIT supplies the code
         let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "m.dil").unwrap();
-        assert_eq!(main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap_err(), DilmError::WrongPayload { found: Payload::Mlir });
-        // the generic function, which is IR in that file, links
+        let report = main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap();
+        assert_eq!(report.declarations, ["inc", "twice", "unused", "mem"]);
+        assert_eq!(report.loaded.len(), 5);
+        // the generic function, which is IR in that file, links as a definition
         let mut main = parse_module(&ctx, "func.func @a(%x: i64) -> i64 {\n %r = func.call @lib::@add(%x, %x) : (i64, i64) -> i64\n func.return %r : i64\n}", "m.dil").unwrap();
-        main.link_dilm(&ctx, &file, "lib", Roots::Referenced).unwrap();
+        let report = main.link_dilm(&ctx, &file, "lib", Roots::Referenced).unwrap();
+        assert!(report.declarations.is_empty());
+        let _ = DilmError::Truncated;
+    }
+
+    /// A function comes as its declaration when the program only checks its calls; generic and inline functions keep their body.
+    #[test]
+    fn a_function_can_be_imported_as_its_declaration() {
+        use crate::parser::ir::dilm::{Bodies, DilmFile, Roots};
+        let lib_ctx = Arc::new(Context::new());
+        let lib_src = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}\n\
+            func.func @fast(%a: i64) -> i64 attributes {inline} {\n func.return %a : i64\n}\n\
+            func.func @add<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n func.return %s : T\n}";
+        let lib = parse_module(&lib_ctx, lib_src, "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&lib_ctx, &lib).unwrap()).unwrap();
+        assert!(file.item("inc").unwrap().interface.is_some() && file.item("add").unwrap().interface.is_none());
+        assert!(file.item("fast").unwrap().inline);
+
+        let user = |call: &str| format!("func.func @go(%n: i64) -> i64 {{\n %a = {call}\n %b = func.call @lib::@fast(%a) : (i64) -> i64\n %c = func.call @lib::@add(%b, %b) : (i64, i64) -> i64\n func.return %c : i64\n}}");
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(&ctx, &user("func.call @lib::@inc(%n) : (i64) -> i64"), "main.dil").unwrap();
+        let report = main.link_dilm_with(&ctx, &file, "lib", Roots::Referenced, Bodies::GenericsOnly).unwrap();
+        assert_eq!(report.declarations, ["inc"]);
+        assert_eq!(report.loaded.len(), 3);
+        standard_checks(&ctx, &mut main, VM_CHECKS).unwrap();
+        // the function came without a body
+        let nested = report.module;
+        let block = main.region(main.op(nested).regions[0]).blocks[0];
+        let inc = main.block_ops(block).find(|&op| main.get_ident(main.op(op).sym_name) == "inc").unwrap();
+        assert!(main.op(inc).regions.is_empty());
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&ctx, &main).unwrap();
+        assert!(text.contains("func.func private @inc(i64) -> i64"), "{text}");
+
+        // a call is checked against the real signature
+        let mut main = parse_module(&ctx, "func.func @bad(%n: i32) -> i32 {\n %a = func.call @lib::@inc(%n) : (i32) -> i32\n func.return %a : i32\n}", "main.dil").unwrap();
+        main.link_dilm_with(&ctx, &file, "lib", Roots::Referenced, Bodies::None).unwrap();
+        assert!(standard_checks(&ctx, &mut main, VM_CHECKS).is_err());
+        // a name the library does not have is unresolved, as with a definition
+        let mut main = parse_module(&ctx, &user("func.call @lib::@nope(%n) : (i64) -> i64"), "main.dil").unwrap();
+        main.link_dilm_with(&ctx, &file, "lib", Roots::Referenced, Bodies::None).unwrap();
+        assert!(standard_checks(&ctx, &mut main, VM_CHECKS).unwrap_err().contains("E063"));
+        // `None` leaves `@fast` a declaration too
+        let mut main = parse_module(&ctx, &user("func.call @lib::@inc(%n) : (i64) -> i64"), "main.dil").unwrap();
+        let report = main.link_dilm_with(&ctx, &file, "lib", Roots::Referenced, Bodies::None).unwrap();
+        assert_eq!(report.declarations, ["inc", "fast"]);
     }
 
     #[test]
