@@ -62,6 +62,8 @@ pub struct Encoding {
     pub dim_rank: usize,
     pub pos_width: u32,
     pub crd_width: u32,
+    /// `dimSlices`: for each dimension the `(offset, size, stride)` of the slice, `None` where it is `?`.
+    pub slices: Vec<[Option<i64>; 3]>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -86,6 +88,7 @@ impl Encoding {
             dim_rank: rank,
             pos_width: 0,
             crd_width: 0,
+            slices: Vec::new(),
         }
     }
 
@@ -97,6 +100,7 @@ impl Encoding {
         let body = body.strip_prefix('{').and_then(|b| b.strip_suffix('}')).ok_or_else(|| Error("an encoding is `{ … }`".into()))?;
         let mut pos_width = 0;
         let mut crd_width = 0;
+        let mut slices: Vec<[Option<i64>; 3]> = Vec::new();
         let mut map_text: Option<&str> = None;
         let mut lvl_types: Option<&str> = None;
         let mut dim_to_lvl: Option<&str> = None;
@@ -107,6 +111,15 @@ impl Encoding {
                 "lvlTypes" => lvl_types = Some(value),
                 "dimToLvl" => dim_to_lvl = Some(value),
                 "posWidth" => pos_width = value.parse().map_err(|_| Error("posWidth is a number".into()))?,
+                "dimSlices" => {
+                    let inner = value.strip_prefix('(').and_then(|v| v.strip_suffix(')')).unwrap_or(value);
+                    for one in split_top(inner, ',') {
+                        let parts: Vec<Option<i64>> = split_top(one.trim_start_matches('(').trim_end_matches(')'), ',').into_iter().map(|n| n.parse().ok()).collect();
+                        if let [a, b, c] = parts[..] {
+                            slices.push([a, b, c]);
+                        }
+                    }
+                }
                 "crdWidth" => crd_width = value.parse().map_err(|_| Error("crdWidth is a number".into()))?,
                 _ => {}
             }
@@ -123,7 +136,7 @@ impl Encoding {
                 levels.push(level_of(fmt)?);
                 exprs.push(expr_of(expr, &names)?);
             }
-            return Ok(Encoding { levels, map: exprs, dim_rank: names.len(), pos_width, crd_width });
+            return Ok(Encoding { levels, map: exprs, dim_rank: names.len(), pos_width, crd_width, slices });
         }
         let types = lvl_types.ok_or_else(|| Error("an encoding has a `map` (or `lvlTypes`)".into()))?;
         let list = types.trim_start_matches('[').trim_end_matches(']');
@@ -150,7 +163,7 @@ impl Encoding {
             }
             None => rank,
         };
-        Ok(Encoding { levels, map, dim_rank, pos_width, crd_width })
+        Ok(Encoding { levels, map, dim_rank, pos_width, crd_width, slices })
     }
 
     /// Whether every level is dense: the tensor has no sparse storage.

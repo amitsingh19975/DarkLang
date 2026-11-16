@@ -49,6 +49,7 @@ pub mod bufferization;
 mod smt;
 pub mod sparse;
 mod sparse_gen;
+mod sparse_ops;
 pub mod sparse_storage;
 mod smt_sat;
 pub mod smt_solver;
@@ -374,6 +375,9 @@ mod smt_tests;
 
 #[cfg(test)]
 mod sparse_model_tests;
+
+#[cfg(test)]
+mod sparse_ops_tests;
 
 #[cfg(test)]
 mod sparse_runtime_tests;

@@ -64,6 +64,17 @@ const LOWERED: &[&str] = &[
     "sparse_tensor.lvl",
     "sparse_tensor.foreach",
     "sparse_tensor.yield",
+    "sparse_tensor.coordinates_buffer",
+    "sparse_tensor.reorder_coo",
+    "sparse_tensor.crd_translate",
+    "sparse_tensor.concatenate",
+    "sparse_tensor.push_back",
+    "sparse_tensor.sort",
+    "sparse_tensor.expand",
+    "sparse_tensor.compress",
+    "sparse_tensor.slice.offset",
+    "sparse_tensor.slice.stride",
+    "sparse_tensor.print",
 ];
 
 pub(super) fn hooks() -> Hooks {
@@ -116,7 +127,7 @@ fn parse(p: &mut Parser, name: &str) -> CstParserResult {
         "sparse_tensor.has_runtime_library" => {
             p.opt_attr_dict();
         }
-        "sparse_tensor.convert" | "sparse_tensor.reinterpret_map" | "sparse_tensor.values" => {
+        "sparse_tensor.convert" | "sparse_tensor.reinterpret_map" | "sparse_tensor.values" | "sparse_tensor.coordinates_buffer" => {
             p.value_use();
             p.opt_attr_dict();
             p.expect(Colon);
@@ -133,6 +144,82 @@ fn parse(p: &mut Parser, name: &str) -> CstParserResult {
             p.expect(Colon);
             p.ty();
             p.expect_kw("to");
+            p.ty();
+        }
+        "sparse_tensor.reorder_coo" => {
+            p.bump_any();
+            p.value_use();
+            p.opt_attr_dict();
+            p.expect(Colon);
+            p.ty();
+            p.expect_kw("to");
+            p.ty();
+        }
+        "sparse_tensor.crd_translate" => {
+            p.bump_any();
+            p.operands_in(LBracket, RBracket);
+            p.expect_kw("as");
+            p.attr_value_untyped();
+            p.opt_attr_dict();
+            p.expect(Colon);
+            types_list(p);
+        }
+        "sparse_tensor.push_back" => {
+            p.opt_keyword("inbounds");
+            p.operands();
+            p.opt_attr_dict();
+            p.expect(Colon);
+            types_list(p);
+        }
+        "sparse_tensor.expand" => {
+            p.value_use();
+            p.opt_attr_dict();
+            p.expect(Colon);
+            p.ty();
+            p.expect_kw("to");
+            types_list(p);
+        }
+        "sparse_tensor.compress" => {
+            p.operands();
+            p.expect_kw("into");
+            p.value_use();
+            p.operands_in(LBracket, RBracket);
+            p.opt_attr_dict();
+            p.expect(Colon);
+            types_list(p);
+        }
+        "sparse_tensor.sort" => {
+            p.bump_any();
+            p.operands();
+            if p.opt_keyword("jointly") {
+                p.operands();
+            }
+            p.expect_kw("perm_map");
+            p.expect(Eq);
+            p.attr_value_untyped();
+            if p.opt_keyword("ny") {
+                p.expect(Eq);
+                p.attr_value_untyped();
+            }
+            p.opt_attr_dict();
+            p.expect(Colon);
+            types_list(p);
+            if p.opt_keyword("jointly") {
+                types_list(p);
+            }
+        }
+        "sparse_tensor.slice.offset" | "sparse_tensor.slice.stride" => {
+            p.value_use();
+            p.expect_kw("at");
+            p.attr_value_untyped();
+            p.opt_attr_dict();
+            p.expect(Colon);
+            p.ty();
+        }
+        "sparse_tensor.print" => {
+            p.value_use();
+            p.opt_attr_dict();
+            p.expect(Colon);
             p.ty();
         }
         "sparse_tensor.load" => {
@@ -251,7 +338,7 @@ fn is_type_node(kind: NodeKind) -> bool {
 }
 
 fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
-    if !LOWERED.contains(&name) && name != "sparse_tensor.concatenate" {
+    if !LOWERED.contains(&name) {
         return ConvertResult::Skip;
     }
     if let Some(dict) = cx.find(NodeKind::AttrDict) {
@@ -281,15 +368,26 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
         cx.operand(u, None);
     }
     // the number an op carries
-    if let Some(node) = cx.find(NodeKind::AttrValue) {
-        let key = match name {
-            "sparse_tensor.positions" | "sparse_tensor.coordinates" => Some("level"),
-            "sparse_tensor.concatenate" => Some("dimension"),
-            _ => None,
-        };
-        if let Some(key) = key {
-            let a = cx.attr(node);
-            cx.set_attr(key, a);
+    let keys: &[&str] = match name {
+        "sparse_tensor.positions" | "sparse_tensor.coordinates" => &["level"],
+        "sparse_tensor.concatenate" => &["dimension"],
+        "sparse_tensor.slice.offset" | "sparse_tensor.slice.stride" => &["dim"],
+        "sparse_tensor.crd_translate" => &["encoder"],
+        "sparse_tensor.sort" => &["perm_map", "ny"],
+        _ => &[],
+    };
+    let attr_nodes: Vec<_> = nodes.iter().copied().filter(|&n| matches!(cx.kind(n), NodeKind::AttrValue | NodeKind::AttrRef)).collect();
+    for (key, &node) in keys.iter().zip(&attr_nodes) {
+        let a = cx.attr(node);
+        cx.set_attr(key, a);
+    }
+    if name == "sparse_tensor.crd_translate" {
+        for t in cx.tokens() {
+            let text = cx.token_text(t);
+            if text == "dim_to_lvl" || text == "lvl_to_dim" {
+                let a = cx.str_attr(&text);
+                cx.set_attr("direction", a);
+            }
         }
     }
     for node in nodes.iter().copied().filter(|&n| cx.kind(n) == NodeKind::Region).collect::<Vec<_>>() {
@@ -300,7 +398,16 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
     let types: Vec<TypeId> = match name {
         "sparse_tensor.has_runtime_library" => vec![cx.intern_type(Type::Integer(1))],
         "sparse_tensor.convert" | "sparse_tensor.reinterpret_map" | "sparse_tensor.values" | "sparse_tensor.positions" | "sparse_tensor.coordinates"
-        | "sparse_tensor.assemble" | "sparse_tensor.concatenate" => written.last().copied().into_iter().collect(),
+        | "sparse_tensor.assemble" | "sparse_tensor.concatenate" | "sparse_tensor.coordinates_buffer" | "sparse_tensor.reorder_coo"
+        | "sparse_tensor.compress" => written.last().copied().into_iter().collect(),
+        "sparse_tensor.crd_translate" => written.clone(),
+        "sparse_tensor.push_back" => vec![written.get(1).copied().unwrap_or(index), index],
+        "sparse_tensor.expand" => {
+            let mut v: Vec<TypeId> = written.get(1..).map(<[TypeId]>::to_vec).unwrap_or_default();
+            v.push(index);
+            v
+        }
+        "sparse_tensor.slice.offset" | "sparse_tensor.slice.stride" => vec![index],
         "sparse_tensor.load" => written.first().copied().into_iter().collect(),
         "sparse_tensor.number_of_entries" | "sparse_tensor.lvl" => vec![index],
         "sparse_tensor.disassemble" => {
@@ -320,19 +427,24 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
 
 // ---- the lowering, inside `bufferize` ----
 
-/// The sparse tensor a type is: its encoding, dimensions and element; and whether it is the carried form (one dimension more, of 2) or the type as written.
-fn info_of(ctx: &Context, module: &Module, ty: TypeId) -> Option<(Info, bool)> {
-    let Type::Tensor { elem, dims, attrs } = ctx.get_type(ty.base())? else { return None };
-    if !attrs.is_valid() {
+/// The encoding an attribute says (`#sparse_tensor.encoding<{ … }>`, or an alias of it).
+pub(super) fn encoding_of_attr(ctx: &Context, module: &Module, attr: AttrId) -> Option<Encoding> {
+    if !attr.is_valid() {
         return None;
     }
-    let AttrValue::Dialect { name, body, .. } = ctx.get_attr(*attrs)? else { return None };
+    let AttrValue::Dialect { name, body, .. } = ctx.get_attr(attr)? else { return None };
     if module.get_ident(*name).trim_start_matches('#') != "sparse_tensor.encoding" {
         return None;
     }
     let AttrValue::List(items, _) = ctx.get_attr(*body)? else { return None };
     let AttrValue::Id(text, _) = items.first()? else { return None };
-    let enc = Encoding::parse(module.get_ident(*text)).ok()?;
+    Encoding::parse(module.get_ident(*text)).ok()
+}
+
+/// The sparse tensor a type is: its encoding, dimensions and element; and whether it is the carried form (one dimension more, of 2) or the type as written.
+pub(super) fn info_of(ctx: &Context, module: &Module, ty: TypeId) -> Option<(Info, bool)> {
+    let Type::Tensor { elem, dims, attrs } = ctx.get_type(ty.base())? else { return None };
+    let enc = encoding_of_attr(ctx, module, *attrs)?;
     let sizes: Vec<Option<i64>> = dims.iter().map(|d| d.value().map(|n| n as i64)).collect();
     if sizes.len() == enc.dim_rank + 1 && sizes.last() == Some(&Some(2)) {
         return Some((Info { enc, dims: sizes[..sizes.len() - 1].to_vec(), elem: *elem, attr: *attrs }, true));
@@ -504,7 +616,7 @@ fn constant_tensor(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
 }
 
 /// Runs `body` with a builder before `op`, and replaces `op` by what it gives.
-fn lower(rw: &mut Rewriter<'_, '_>, op: OpId, body: impl FnOnce(&mut G<'_, '_, '_>) -> Option<Vec<ValueId>>) -> Option<()> {
+pub(super) fn lower(rw: &mut Rewriter<'_, '_>, op: OpId, body: impl FnOnce(&mut G<'_, '_, '_>) -> Option<Vec<ValueId>>) -> Option<()> {
     let values = {
         let mut g = G::before(rw, op);
         body(&mut g)?
@@ -512,13 +624,13 @@ fn lower(rw: &mut Rewriter<'_, '_>, op: OpId, body: impl FnOnce(&mut G<'_, '_, '
     rw.replace(op, &values)
 }
 
-fn plan_of(g: &mut G<'_, '_, '_>, t: ValueId, info: &Info) -> Option<Plan> {
+pub(super) fn plan_of(g: &mut G<'_, '_, '_>, t: ValueId, info: &Info) -> Option<Plan> {
     let dims = dim_values(g, t, info);
     Plan::new(g, &info.enc, info.elem, dims)
 }
 
 /// A format that is not made at run time (`structured[n, m]`), among the levels up to `upto`.
-fn unsupported(enc: &Encoding, upto: usize) -> bool {
+pub(super) fn unsupported(enc: &Encoding, upto: usize) -> bool {
     enc.levels[..=upto].iter().any(|l| matches!(l.format, Format::Structured { .. }))
 }
 
@@ -535,6 +647,8 @@ fn patterns(set: &mut PatternSet) {
         rw.replace(op, &[src])
     });
     set.on("sparse_tensor.convert").named("sparse-lower").run(convert_op);
+    set.on("sparse_tensor.reorder_coo").named("sparse-lower").run(convert_op);
+    super::sparse_ops::patterns(set);
     set.on("sparse_tensor.reinterpret_map").named("sparse-lower").run(reinterpret_op);
     set.on("sparse_tensor.assemble").named("sparse-lower").run(assemble_op);
     set.on("sparse_tensor.disassemble").named("sparse-lower").run(disassemble_op);
@@ -611,10 +725,7 @@ fn patterns(set: &mut PatternSet) {
     });
     set.on("tensor.empty").named("sparse-lower").run(|rw, op| {
         let result = *rw.results(op).first()?;
-        let (info, carried) = info_of(rw.ctx(), rw.module(), rw.module().value(result).ty)?;
-        if carried {
-            return None;
-        }
+        let (info, _) = info_of(rw.ctx(), rw.module(), rw.module().value(result).ty)?;
         let sizes: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
         lower(rw, op, |g| {
             let mut given = sizes.iter();

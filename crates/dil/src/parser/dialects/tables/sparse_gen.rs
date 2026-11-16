@@ -211,6 +211,12 @@ impl<'a, 'r, 'd> G<'a, 'r, 'd> {
         self.emit(OpSpec::new("memref.dealloc").operand(m));
     }
 
+    pub fn mdim(&mut self, m: ValueId, d: usize) -> ValueId {
+        let at = self.c(d as i64);
+        let index = self.index;
+        self.val(OpSpec::new("memref.dim").operands(&[m, at]).result(index))
+    }
+
     pub fn alloc_zero(&mut self, elem: TypeId, n: ValueId) -> ValueId {
         let (zero, _) = self.zero_one(elem);
         self.alloc_filled(elem, n, zero)
@@ -432,7 +438,7 @@ impl Plan {
     }
 }
 
-fn with_channel(g: &mut G<'_, '_, '_>, at: &[ValueId], channel: i64) -> Vec<ValueId> {
+pub(super) fn with_channel(g: &mut G<'_, '_, '_>, at: &[ValueId], channel: i64) -> Vec<ValueId> {
     let mut v = at.to_vec();
     v.push(g.c(channel));
     v
@@ -467,6 +473,19 @@ pub(super) fn carry_of_dense(g: &mut G<'_, '_, '_>, dense: ValueId, info: &Info)
         vec![g.insert(mark, a, &c1)]
     });
     out[0]
+}
+
+/// `carry` with the element at the dimension coordinates `dc` stored with value `v`; nothing when `dc` is outside the tensor (the padding of a block).
+pub(super) fn put(g: &mut G<'_, '_, '_>, plan: &Plan, carry: ValueId, dc: &[ValueId], v: ValueId) -> ValueId {
+    let inside = plan.inside(g, dc);
+    let safe = plan.clamped(g, dc, inside);
+    let (c0, c1) = (with_channel(g, &safe, 0), with_channel(g, &safe, 1));
+    let (old_v, old_m) = (g.extract(carry, &c0), g.extract(carry, &c1));
+    let (_, one) = g.zero_one(plan.elem);
+    let v = g.select(inside, v, old_v);
+    let m = g.select(inside, one, old_m);
+    let a = g.insert(v, carry, &c0);
+    g.insert(m, a, &c1)
 }
 
 /// The elements of a carried tensor in a carried tensor of another type (another encoding, or sizes known where they were not).
