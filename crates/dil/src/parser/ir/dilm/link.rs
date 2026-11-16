@@ -39,9 +39,6 @@ impl Module {
     ///
     /// The file must hold our IR (`Payload::Ir`), and be of a layout this compiler reads.
     pub fn link_dilm(&mut self, ctx: &Context, file: &DilmFile, alias: &str, roots: Roots) -> Result<LinkReport, DilmError> {
-        if file.payload != Payload::Ir {
-            return Err(DilmError::WrongPayload { found: file.payload });
-        }
         file.check_dialects(ctx, self)?;
         let ident = self.intern_ident(alias);
         if self.symbols.lookup(self.root, ident).is_some_and(|op| self.ops.get(op).is_some()) {
@@ -74,6 +71,11 @@ impl Module {
             }
             // a name nothing in the file defines is for the checks to report
             let Some(item) = file.item(&name) else { continue };
+            if item.payload != Payload::Ir {
+                // (nothing of this link stays)
+                self.unlink_nested(nested, &loaded);
+                return Err(DilmError::WrongPayload { found: item.payload });
+            }
             let loc = self.location_of(ctx, item.source.as_ref());
             let root = match self.load_item(ctx, file.item_bytes(item), block, loc) {
                 Ok(root) => root,

@@ -172,6 +172,14 @@ fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled
     run_pipeline(ctx, converted.module, check)
 }
 
+/// A module that is made (parsed with `vm::parse_module`, or built) through the checks and the passes of the MLIR path, as [`compile`] does for text.
+pub fn compile_module(
+    ctx: Arc<Context>,
+    module: dark_lang_dil::parser::ir::module::Module,
+) -> Result<Compiled, String> {
+    run_pipeline(ctx, module, false)
+}
+
 /// The standard checks and the passes of the MLIR path on a module that is made (parsed or built).
 fn run_pipeline(
     ctx: Arc<Context>,

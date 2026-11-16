@@ -11,6 +11,7 @@ pub mod asm_jit;
 pub mod boxed;
 pub mod build;
 pub mod diff;
+pub mod dilm;
 pub mod frontend;
 pub mod guard;
 pub mod inline;
@@ -25,5 +26,7 @@ pub mod tier;
 mod lowering_tests;
 #[cfg(test)]
 mod dialect_tests;
+#[cfg(test)]
+mod dilm_tests;
 #[cfg(test)]
 mod tests;

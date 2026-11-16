@@ -49,14 +49,17 @@ pub const FORMAT_VERSION: u32 = 1;
 
 const MAGIC: &[u8; 4] = b"DILM";
 
-/// What the bytes of the items are. The index, the hashes, the references and the versions are the same for both: they are worked out from our IR when
+/// What the bytes of an item are. The index, the hashes, the references and the versions are the same for both: they are worked out from our IR when
 /// the file is written, whatever the items hold.
 ///
 /// * `Ir`: our IR (`encode`). What the VM runs, and what imports are linked from, so the choice for a build that is lowered for the speed of building and
 ///   for debugging.
-/// * `Mlir`: the module lowered to MLIR, as MLIR's bytecode, for a build that is optimized. The container does not know the codec: the `mlir` crate gives
-///   `write_with` the bytes of each item (it lowers it) and reads them back through [`DilmFile::item_bytes`] into the JIT. Linking such a file into a
+/// * `Mlir`: the item lowered to MLIR, as MLIR's bytecode, for a build that is optimized. The container does not know the codec: the `mlir` crate gives
+///   `write_with` the bytes of each item (it lowers it) and reads them back through [`DilmFile::item_bytes`] into the JIT. An item that has no MLIR form
+///   (a generic function, which is specialized by the importer; a type definition) stays `Ir` in the same file. Linking an item of this kind into a
 ///   `Module` is refused: there is no IR in it to link.
+///
+/// The `payload` of a file says what it was written for (`Mlir`: wherever MLIR has a form); the `payload` of an item says what that item holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Payload {
     Ir,
@@ -131,6 +134,8 @@ pub struct Item {
     pub hash: u128,
     /// It has generic parameters: a program that calls it needs the body to make an instance.
     pub generic: bool,
+    /// What the bytes of this item are.
+    pub payload: Payload,
     pub source: Option<SourceRange>,
     /// The other items of the file it refers to.
     pub deps: Vec<String>,
@@ -154,16 +159,16 @@ pub struct DilmFile {
 
 /// Writes the top-level symbols of `module` as a `.dilm` file of our IR.
 pub fn write(ctx: &Context, module: &Module) -> Result<Vec<u8>, DilmError> {
-    write_with(ctx, module, Payload::Ir, &mut |_| unreachable!("the items of an IR file are written here"))
+    write_with(ctx, module, Payload::Ir, &mut |_| Ok(None))
 }
 
 /// [`write`] with the kind of the items chosen. For `Payload::Mlir` the bytes of each item come from `lowered`, called with the op that defines it (the
-/// `mlir` crate lowers the function and writes MLIR's bytecode).
+/// `mlir` crate lowers the function and writes MLIR's bytecode); `None` keeps the item as IR.
 pub fn write_with(
     ctx: &Context,
     module: &Module,
     payload: Payload,
-    lowered: &mut dyn FnMut(OpId) -> Result<Vec<u8>, DilmError>,
+    lowered: &mut dyn FnMut(OpId) -> Result<Option<Vec<u8>>, DilmError>,
 ) -> Result<Vec<u8>, DilmError> {
     let top = module.module_block();
     let ops: Vec<OpId> = module.block_ops(top).collect();
@@ -199,11 +204,14 @@ pub fn write_with(
             let key = module.keys.generics;
             matches!(ctx.get_attr(module.op(op).attrs).as_deref(), Some(super::attr::AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key))
         };
-        let body = match payload {
-            Payload::Ir => data.body,
-            Payload::Mlir => lowered(op)?,
+        let (body, kind) = match payload {
+            Payload::Ir => (data.body, Payload::Ir),
+            Payload::Mlir => match lowered(op)? {
+                Some(bytes) => (bytes, Payload::Mlir),
+                None => (data.body, Payload::Ir),
+            },
         };
-        entries.push((name.clone(), module.get_string(module.op(op).name).to_owned(), data.hash, generic, source_range(ctx, module, op), deps, bodies.bytes.len(), body.len()));
+        entries.push((name.clone(), module.get_string(module.op(op).name).to_owned(), data.hash, generic, kind, source_range(ctx, module, op), deps, bodies.bytes.len(), body.len()));
         bodies.bytes.extend_from_slice(&body);
     }
 
@@ -219,11 +227,12 @@ pub fn write_with(
         out.str(d);
     }
     out.len(entries.len());
-    for (name, op, hash, generic, source, deps, offset, len) in &entries {
+    for (name, op, hash, generic, kind, source, deps, offset, len) in &entries {
         out.str(name);
         out.str(op);
         out.u128_le(*hash);
         out.u8(u8::from(*generic));
+        out.u8(kind.code());
         match source {
             Some(s) => {
                 out.u8(1);
@@ -317,6 +326,11 @@ impl DilmFile {
             let op = r.str()?.to_owned();
             let hash = r.u128_le()?;
             let generic = r.u8()? == 1;
+            let kind = match r.u8()? {
+                0 => Payload::Ir,
+                1 => Payload::Mlir,
+                _ => return Err(DilmError::Corrupt("a kind of item that is not known".into())),
+            };
             let source = if r.u8()? == 1 {
                 Some(SourceRange {
                     file: r.str()?.to_owned(),
@@ -334,7 +348,7 @@ impl DilmFile {
             }
             let offset = r.index()?;
             let len = r.index()?;
-            items.push(Item { name, op, hash, generic, source, deps, offset, len });
+            items.push(Item { name, op, hash, generic, payload: kind, source, deps, offset, len });
         }
         // the bytes of the items start where the index ends
         let bodies = MAGIC.len() + r.consumed();

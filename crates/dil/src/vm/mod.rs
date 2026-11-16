@@ -3019,19 +3019,25 @@ mod tests {
         let lib = parse_module(&ctx, DILM_LIB, "lib.dil").unwrap();
         let mut asked = Vec::new();
         let bytes = crate::parser::ir::dilm::write_with(&ctx, &lib, Payload::Mlir, &mut |op| {
-            asked.push(lib.get_ident(lib.op(op).sym_name).to_owned());
-            Ok(b"module {}".to_vec())
+            let name = lib.get_ident(lib.op(op).sym_name).to_owned();
+            asked.push(name.clone());
+            // a generic function has no MLIR form: it stays IR in the same file
+            Ok((name != "add").then(|| b"module {}".to_vec()))
         })
         .unwrap();
         assert_eq!(asked, ["inc", "twice", "unused", "mem", "add"]);
         let file = DilmFile::open(bytes).unwrap();
         assert_eq!(file.payload, Payload::Mlir);
         assert_eq!(file.item_bytes(file.item("inc").unwrap()), b"module {}");
+        assert_eq!((file.item("inc").unwrap().payload, file.item("add").unwrap().payload), (Payload::Mlir, Payload::Ir));
         // the index, the hashes and the references are the same as for an IR file
         let ir = DilmFile::open(crate::parser::ir::dilm::write(&ctx, &lib).unwrap()).unwrap();
         assert_eq!(file.items().iter().map(|i| (&i.name, i.hash, &i.deps)).collect::<Vec<_>>(), ir.items().iter().map(|i| (&i.name, i.hash, &i.deps)).collect::<Vec<_>>());
         let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "m.dil").unwrap();
         assert_eq!(main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap_err(), DilmError::WrongPayload { found: Payload::Mlir });
+        // the generic function, which is IR in that file, links
+        let mut main = parse_module(&ctx, "func.func @a(%x: i64) -> i64 {\n %r = func.call @lib::@add(%x, %x) : (i64, i64) -> i64\n func.return %r : i64\n}", "m.dil").unwrap();
+        main.link_dilm(&ctx, &file, "lib", Roots::Referenced).unwrap();
     }
 
     #[test]
