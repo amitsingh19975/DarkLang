@@ -117,7 +117,21 @@ impl From<&dark_lang_dil::builder::Built> for Program {
     }
 }
 
+impl From<(Arc<Context>, Module)> for Program {
+    /// A unit: the module that absorbing (`Module::absorb_module`) or linking (`link_dilm`) made of several, with the context they were made in.
+    fn from((ctx, module): (Arc<Context>, Module)) -> Program {
+        Program::Built(dark_lang_dil::builder::Built { ctx, module })
+    }
+}
+
 impl Program {
+    /// A program made of several modules: `module` is the one that absorbed the others (all lexed with `ctx`'s value store, see
+    /// `dark_lang_dil::vm::parse_module`). It is a [`Program::Built`] like any module made without text, so `Tiering::start` takes it as it is and
+    /// the VM can take a clone of the same module (`Vm::add_module`).
+    pub fn unit(ctx: Arc<Context>, module: Module) -> Program {
+        (ctx, module).into()
+    }
+
     /// Whether the program has any of these ops (by name).
     pub fn mentions(&self, ops: &[&str]) -> bool {
         match self {

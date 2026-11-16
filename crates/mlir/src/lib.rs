@@ -29,4 +29,6 @@ mod dialect_tests;
 #[cfg(test)]
 mod dilm_tests;
 #[cfg(test)]
+mod unit_tests;
+#[cfg(test)]
 mod tests;
