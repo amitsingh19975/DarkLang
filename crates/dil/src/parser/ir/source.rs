@@ -46,6 +46,13 @@ pub trait TokenSource: Send + Sync {
     fn position(&self, _first: u32, _last: u32) -> Option<SourcePosition> {
         None
     }
+
+    /// The stretch of tokens `first..=last` as a file, a start and an end (lines and columns 1 based, the end exclusive): the whole run, over lines when it
+    /// has them. The default is the single line `position` gives.
+    fn range(&self, first: u32, last: u32) -> Option<(String, u32, u32, u32, u32)> {
+        let p = self.position(first, last)?;
+        Some((p.file, p.line as u32 + 1, p.col as u32 + 1, p.line as u32 + 1, (p.col + p.len) as u32 + 1))
+    }
 }
 
 impl<K: TokenKind + Send + Sync> TokenSource for TokenizedBuffer<K> {
@@ -108,6 +115,22 @@ impl<K: TokenKind + Send + Sync> TokenSource for TokenizedBuffer<K> {
             len: len.max(1),
             text,
         })
+    }
+
+    fn range(&self, first: u32, last: u32) -> Option<(String, u32, u32, u32, u32)> {
+        let size = self.size();
+        let (a, b) = (
+            TokenIndex::new(first as i32),
+            TokenIndex::new(last.max(first).min(size.saturating_sub(1) as u32) as i32),
+        );
+        if a.value() as usize >= size {
+            return None;
+        }
+        let line = |t: TokenIndex| usize::try_from(self.get_line_number_from_token_index(t)).ok();
+        let col = |t: TokenIndex| usize::try_from(self.get_column_number(t)).ok();
+        let (start_line, start_col) = (line(a)?, col(a)?);
+        let (end_line, end_col) = (line(b)?, col(b)? + self.get_token_text(b).chars().count());
+        Some((self.name(), start_line as u32 + 1, start_col as u32, end_line as u32 + 1, end_col as u32))
     }
 
     fn text(&self, first: u32, last: u32) -> String {

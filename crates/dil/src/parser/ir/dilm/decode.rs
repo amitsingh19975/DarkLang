@@ -515,8 +515,30 @@ impl Module {
                 let flags = r.var()? as u32;
                 let sym = t.opt_s(r.var()?)?;
                 let attrs = t.attr(r.var()?)?;
+                let mut operands: Vec<Use> = Vec::new();
+                for _ in 0..r.count()? {
+                    operands.push(Use { value: get(values, r.var()?)?, span: TokenSpanIndex::INVALID });
+                }
+                let mut results = Vec::new();
+                for _ in 0..r.count()? {
+                    results.push((get(values, r.var()?)?, TokenSpanIndex::INVALID));
+                }
+                let mut successors = Vec::new();
+                for _ in 0..r.count()? {
+                    let block = block_at(r.var()?)?;
+                    let mut args = Vec::new();
+                    for _ in 0..r.count()? {
+                        args.push(Use { value: get(values, r.var()?)?, span: TokenSpanIndex::INVALID });
+                    }
+                    successors.push(Successor { block, args, span: TokenSpanIndex::INVALID });
+                }
+                let mut held = Vec::new();
+                for _ in 0..r.count()? {
+                    let n = r.index()?;
+                    held.push(*regions.get(n).ok_or_else(|| DilmError::Corrupt("a region that is not in the item".into()))?);
+                }
                 // an op of a dialect that is older in the file than here is made what the dialect has now
-                let upgraded = if cx.upgrades.is_empty() { None } else { cx.upgrades.upgrade(ctx, module, name_text, attrs) };
+                let upgraded = if cx.upgrades.is_empty() { None } else { cx.upgrades.upgrade(ctx, module, name_text, attrs, &mut operands) };
                 let (name_text, attrs) = match &upgraded {
                     Some((name, attrs)) => (name.as_str(), *attrs),
                     None => (name_text, attrs),
@@ -531,24 +553,10 @@ impl Module {
                     op.sym_name = module.intern_ident(sym);
                 }
                 op.attrs = attrs;
-                for _ in 0..r.count()? {
-                    op.operands.push(Use { value: get(values, r.var()?)?, span: TokenSpanIndex::INVALID });
-                }
-                for _ in 0..r.count()? {
-                    op.results.push((get(values, r.var()?)?, TokenSpanIndex::INVALID));
-                }
-                for _ in 0..r.count()? {
-                    let block = block_at(r.var()?)?;
-                    let mut args = Vec::new();
-                    for _ in 0..r.count()? {
-                        args.push(Use { value: get(values, r.var()?)?, span: TokenSpanIndex::INVALID });
-                    }
-                    op.successors.push(Successor { block, args, span: TokenSpanIndex::INVALID });
-                }
-                for _ in 0..r.count()? {
-                    let n = r.index()?;
-                    op.regions.push(*regions.get(n).ok_or_else(|| DilmError::Corrupt("a region that is not in the item".into()))?);
-                }
+                op.operands = operands.into();
+                op.results = results.into();
+                op.successors = successors.into();
+                op.regions = held.into();
                 op.loc = match op_locs.binary_search_by_key(&(at as u32), |&(n, _)| n) {
                     Ok(found) => op_locs[found].1,
                     Err(_) => loc,

@@ -3131,7 +3131,7 @@ mod tests {
 
     /// A dialect to stand for one whose version was raised.
     #[derive(Debug)]
-    struct FakeDialect(u32);
+    struct FakeDialect(u32, u32);
 
     impl crate::parser::ir::dialect::dialect::IrDialect for FakeDialect {
         fn name(&self) -> &'static str {
@@ -3145,12 +3145,68 @@ mod tests {
         fn version(&self) -> u32 {
             self.0
         }
+
+        fn compatible_from(&self) -> u32 {
+            self.1
+        }
     }
 
     fn fake_context(version: u32) -> Arc<Context> {
+        // (every bump breaks the files before it)
+        fake_context_compatible(version, version)
+    }
+
+    fn fake_context_compatible(version: u32, compatible_from: u32) -> Arc<Context> {
         let ctx = Arc::new(Context::new());
-        ctx.register_dialect(Arc::new(FakeDialect(version)));
+        ctx.register_dialect(Arc::new(FakeDialect(version, compatible_from)));
         ctx
+    }
+
+    /// An upgrader sees the operands of the op too: it can drop one, swap two, move one.
+    #[test]
+    fn an_upgrader_changes_the_operands_of_an_op() {
+        use crate::parser::ir::dilm::{DilmFile, Roots, UpgraderRegistry};
+        let old = fake_context(1);
+        let lib = parse_module(
+            &old,
+            "func.func @f(%a: i64, %b: i64, %c: i64, %d: i64) -> i64 {\n %r = \"fake.pair\"(%a, %b, %c, %d) : (i64, i64, i64, i64) -> i64\n func.return %r : i64\n}",
+            "lib.dil",
+        )
+        .unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&old, &lib).unwrap()).unwrap();
+        let ctx = fake_context(2);
+        ctx.extension::<UpgraderRegistry>().register("fake", 1, |op| {
+            assert_eq!(op.operand_count(), 4);
+            assert!(op.swap_operands(0, 1));
+            assert!(op.drop_operand(2));
+            assert!(op.move_operand(2, 0));
+            assert!(!op.drop_operand(9) && !op.swap_operands(0, 9) && !op.move_operand(0, 9));
+        });
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "main.dil").unwrap();
+        main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap();
+        // (a, b, c, d) -> swap -> (b, a, c, d) -> drop 2 -> (b, a, d) -> move 2 to 0 -> (d, b, a)
+        let text = dump(&ctx, &main);
+        assert!(text.contains("\"fake.pair\"(%d, %b, %a)"), "{text}");
+    }
+
+    /// A version that only adds leaves the files of the one before it readable as they are: no upgrader is needed.
+    #[test]
+    fn a_version_that_only_adds_needs_no_upgrader() {
+        use crate::parser::ir::dilm::{DilmFile, Roots};
+        let old = fake_context(1);
+        let lib = parse_module(&old, FAKE_V1, "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&old, &lib).unwrap()).unwrap();
+        let ctx = fake_context_compatible(3, 1);
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "main.dil").unwrap();
+        main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap();
+        assert!(dump(&ctx, &main).contains("fake.old"));
+        // but a break after it still asks for the upgrader of the step it crosses
+        let ctx = fake_context_compatible(3, 2);
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "main.dil").unwrap();
+        assert_eq!(
+            main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap_err(),
+            crate::parser::ir::dilm::DilmError::MissingUpgrader { dialect: "fake".into(), from: 1 }
+        );
     }
 
     const FAKE_V1: &str = "func.func @f(%a: i64) -> i64 {\n %r = \"fake.old\"(%a) {old_attr = 3 : i64, keep = true} : (i64) -> i64\n func.return %r : i64\n}";
@@ -3383,6 +3439,70 @@ mod tests {
         let ret = lib.ops.iter().find(|(_, op)| lib.get_string(op.name) == "func.return").map(|(id, _)| id).unwrap();
         lib.ops[ret].payload = DialectPayload::from_u32s(3, 0);
         assert_eq!(main.absorb_module(&ctx, lib, "lib"), Err(crate::parser::ir::absorb::AbsorbError::Payload("func.return".to_owned())));
+    }
+
+    /// A refused absorb leaves the module as it was: its dialects, its symbols, its ops.
+    #[test]
+    fn a_refused_absorb_changes_nothing() {
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "a.dil").unwrap();
+        let before = (main.ops.slots(), main.loc_reg.len(), main.block_ops(main.module_block()).count());
+        // the locations are held by a shard
+        let held = main.locations.clone();
+        let lib = parse_module(&ctx, "func.func @b() {\n func.return\n}", "b.dil").unwrap();
+        assert_eq!(main.absorb_module(&ctx, lib, "b"), Err(crate::parser::ir::absorb::AbsorbError::Shared));
+        assert_eq!(before, (main.ops.slots(), main.loc_reg.len(), main.block_ops(main.module_block()).count()));
+        drop(held);
+        let lib = parse_module(&ctx, "func.func @b() {\n func.return\n}", "b.dil").unwrap();
+        main.absorb_module(&ctx, lib, "b").unwrap();
+    }
+
+    /// The range of a run of tokens has its end where the run ends, on the line it ends on.
+    #[test]
+    fn a_range_of_tokens_ends_where_the_run_ends() {
+        use crate::parser::ir::source::TokenSource;
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let buf = lex(
+            Arc::new(dark_lang_common::value_store::SharedValueStores::new()),
+            Arc::new(SourceManager::from_string("m.fe", "aa bb\ncc dd".to_owned())),
+            consumer,
+            dark_lang_diagnostics::code_registry(),
+        );
+        // (token 0 is the start of the file)
+        assert_eq!(TokenSource::range(&buf, 2, 3), Some(("m.fe".to_owned(), 1, 4, 2, 3)));
+        // one line: the run, as `position` says it
+        assert_eq!(TokenSource::range(&buf, 1, 2), Some(("m.fe".to_owned(), 1, 1, 1, 6)));
+    }
+
+    /// A symbol an assembly instruction names is renamed with the others when the nested modules are flattened, and found as a root when a file is linked.
+    #[test]
+    fn the_symbols_of_assembly_follow_the_names_of_flattened_modules() {
+        use crate::parser::ir::{dilm::{DilmFile, Roots}, operands::AsmOperand};
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(
+            &ctx,
+            "module @lib {\n func.func @callee() {\n func.return\n }\n}\nfunc.func @caller() {\n asm.block aarch64 {\n bl @lib::@callee\n }\n func.return\n}",
+            "main.dil",
+        )
+        .unwrap();
+        run_passes(&ctx, &mut main, "flatten-symbols").unwrap();
+        let names: Vec<Vec<String>> = main
+            .asm_operands
+            .iter()
+            .flat_map(|list| list.iter())
+            .filter_map(|o| match o {
+                AsmOperand::SymbolRef(path) => Some(path.iter().map(|(id, _)| main.get_ident(*id).to_owned()).collect()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, [["lib::callee"]]);
+
+        // and a file is linked for the symbol an instruction names
+        let lib = parse_module(&ctx, "func.func @callee() {\n func.return\n}\nfunc.func @other() {\n func.return\n}", "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&ctx, &lib).unwrap()).unwrap();
+        let mut caller = parse_module(&ctx, "func.func @caller() {\n asm.block aarch64 {\n bl @lib::@callee\n }\n func.return\n}", "m.dil").unwrap();
+        assert_eq!(caller.link_dilm(&ctx, &file, "lib", Roots::Referenced).unwrap().loaded, ["callee"]);
     }
 
     #[test]

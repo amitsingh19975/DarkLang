@@ -162,4 +162,30 @@ impl crate::parser::ir::symbols::SymbolRefs for AsmDialect {
             }
         }
     }
+
+    fn rewrite(
+        &self,
+        module: &mut crate::parser::ir::module::Module,
+        _ctx: &Context,
+        op: crate::parser::ir::ids::OpId,
+        rename: &mut dyn FnMut(&[dark_lang_common::value_store::IdentifierId]) -> Option<dark_lang_common::value_store::IdentifierId>,
+    ) {
+        use crate::parser::ir::{loc::TokenSpanIndex, operands::AsmOperand};
+        let payload = module.op(op).payload;
+        if !payload.is_valid() || !matches!(module.get_string(module.op(op).name), "asm.inst" | "asm.directive") {
+            return;
+        }
+        let (id, _) = payload.to_u32s();
+        let Some(operands) = module.asm_operands.get_mut(id as usize) else {
+            return;
+        };
+        for operand in operands.iter_mut() {
+            if let AsmOperand::SymbolRef(path) = operand {
+                let ids: smallvec::SmallVec<[_; 2]> = path.iter().map(|(id, _)| *id).collect();
+                if let Some(new) = rename(&ids) {
+                    *path = smallvec::smallvec![(new, TokenSpanIndex::INVALID)];
+                }
+            }
+        }
+    }
 }

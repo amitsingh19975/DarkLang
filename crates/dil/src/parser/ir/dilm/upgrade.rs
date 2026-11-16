@@ -11,8 +11,8 @@
 //! });
 //! ```
 //!
-//! What an upgrader sees is the op's name and attributes: its operands, results, successors and regions stay as written. Types and attributes that hold
-//! data of a dialect (`!dialect.name`) are not upgraded.
+//! What an upgrader sees is the op's name, its attributes and its operands (it can drop one, swap two, or move one): its results, successors and regions
+//! stay as written. Types and attributes that hold data of a dialect (`!dialect.name`) are not upgraded.
 
 use std::sync::{Arc, Mutex};
 
@@ -27,6 +27,7 @@ use crate::parser::ir::{
     ids::AttrId,
     loc::TokenSpanIndex,
     module::Module,
+    op::Use,
 };
 
 /// The version of the layout of the ops that this compiler writes for the dialects, which the header of a file spells as an edition.
@@ -67,6 +68,7 @@ pub struct OpRecord<'a> {
     module: &'a Module,
     name: String,
     attrs: Vec<(String, Entry)>,
+    operands: Vec<Use>,
     changed: bool,
 }
 
@@ -74,6 +76,42 @@ impl OpRecord<'_> {
     /// The name of the op (`dialect.op`).
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// How many operands the op has now.
+    pub fn operand_count(&self) -> usize {
+        self.operands.len()
+    }
+
+    /// Takes operand `at` away; `false` when there is none.
+    pub fn drop_operand(&mut self, at: usize) -> bool {
+        if at >= self.operands.len() {
+            return false;
+        }
+        self.operands.remove(at);
+        self.changed = true;
+        true
+    }
+
+    /// Exchanges two operands; `false` when one is missing.
+    pub fn swap_operands(&mut self, a: usize, b: usize) -> bool {
+        if a >= self.operands.len() || b >= self.operands.len() {
+            return false;
+        }
+        self.operands.swap(a, b);
+        self.changed |= a != b;
+        true
+    }
+
+    /// Moves operand `from` to position `to`, the ones between shifting over; `false` when either is out of range.
+    pub fn move_operand(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.operands.len() || to >= self.operands.len() {
+            return false;
+        }
+        let operand = self.operands.remove(from);
+        self.operands.insert(to, operand);
+        self.changed |= from != to;
+        true
     }
 
     pub fn rename_op(&mut self, name: &str) {
@@ -143,9 +181,9 @@ impl OpRecord<'_> {
     }
 
     /// The name, and the attributes as the dictionary they came in (`None` when nothing changed).
-    fn finish(self) -> (String, Option<AttrId>) {
+    fn finish(self) -> (String, Option<AttrId>, Vec<Use>) {
         if !self.changed {
-            return (self.name, None);
+            return (self.name, None, self.operands);
         }
         let items: Vec<(StringLiteralId, AttrId)> = self
             .attrs
@@ -158,7 +196,7 @@ impl OpRecord<'_> {
                 (self.module.intern_string(&key), id)
             })
             .collect();
-        (self.name, Some(self.ctx.intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID))))
+        (self.name, Some(self.ctx.intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID))), self.operands)
     }
 }
 
@@ -185,13 +223,15 @@ impl Plan {
             if used.version > here {
                 return Err(DilmError::DialectNewer { dialect: used.name.clone(), file: used.version, compiler: here });
             }
-            if used.version < here {
-                for from in used.version..here {
+            // the versions from the file's up to the first one this dialect reads as it is have to be upgraded step by step
+            let target = dialect.compatible_from().min(here);
+            if used.version < target {
+                for from in used.version..target {
                     if plan.registry.get(&used.name, from).is_none() {
                         return Err(DilmError::MissingUpgrader { dialect: used.name.clone(), from });
                     }
                 }
-                plan.steps.push((used.name.clone(), used.version, here));
+                plan.steps.push((used.name.clone(), used.version, target));
             }
         }
         Ok(plan)
@@ -202,7 +242,7 @@ impl Plan {
     }
 
     /// The op `name` with `attrs` as the current version of its dialect has it, when it is of a dialect that was upgraded and an upgrader changed it.
-    pub(super) fn upgrade(&self, ctx: &Context, module: &Module, name: &str, attrs: AttrId) -> Option<(String, AttrId)> {
+    pub(super) fn upgrade(&self, ctx: &Context, module: &Module, name: &str, attrs: AttrId, operands: &mut Vec<Use>) -> Option<(String, AttrId)> {
         if self.steps.is_empty() {
             return None;
         }
@@ -218,12 +258,13 @@ impl Plan {
                 entries.push((module.get_string(*key).to_owned(), Entry::Id(*id)));
             }
         }
-        let mut record = OpRecord { ctx, module, name: name.to_owned(), attrs: entries, changed: false };
+        let mut record = OpRecord { ctx, module, name: name.to_owned(), attrs: entries, operands: std::mem::take(operands), changed: false };
         for version in *from..*to {
             let upgrader = self.registry.get(dialect.name(), version).expect("checked when the plan was made");
             upgrader(&mut record);
         }
-        let (name, attrs_out) = record.finish();
+        let (name, attrs_out, kept) = record.finish();
+        *operands = kept;
         Some((name, attrs_out.unwrap_or(attrs)))
     }
 }

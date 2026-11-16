@@ -410,6 +410,10 @@ impl Module {
                 return Err(AbsorbError::Payload(other.get_string(op.name).to_owned()));
             }
         }
+        // every way to fail is behind us before anything of this module is changed: the stores of locations must be ours to add to
+        if Arc::get_mut(&mut self.locations).is_none() || Arc::get_mut(&mut self.capture_tables).is_none() {
+            return Err(AbsorbError::Shared);
+        }
         let alias_name = self.intern_ident(alias);
         if self.symbols.lookup(self.root, alias_name).is_some_and(|op| self.ops.get(op).is_some()) {
             return Err(AbsorbError::Duplicate(alias.to_owned()));
@@ -435,7 +439,7 @@ impl Module {
         let source = ctx.extension::<SourceRegistry>().add(source);
         let Self { locations, capture_tables, .. } = self;
         let (Some(locations), Some(tables)) = (Arc::get_mut(locations), Arc::get_mut(capture_tables)) else {
-            return Err(AbsorbError::Shared);
+            unreachable!("checked above")
         };
         let mut locs = Locs { from: &other, locations, tables, moved: AHashMap::new(), moved_tables: AHashMap::new(), source };
         // the items come in first, still holding the ids of the other module; the maps say where each went

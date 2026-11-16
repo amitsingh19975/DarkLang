@@ -189,6 +189,15 @@ struct Args {
     #[arg(long, default_value_t = false)]
     verify_each: bool,
 
+    /// Make another module part of the program as `module ALIAS { … }`: a `.dilm` file (only the items the program reaches are read) or a `.dil` source. Repeat it
+    /// for more. Used by the checks and the dumps, not by `--run`.
+    #[arg(long = "import", value_name = "ALIAS=PATH")]
+    imports: Vec<String>,
+
+    /// Write the program, as it is after the passes of `--check` or `--pipeline` (or as read, with neither), to a `.dilm` file other programs can `--import`.
+    #[arg(long, value_name = "PATH")]
+    emit_dilm: Option<String>,
+
     /// Check the IR: the standard pipeline (structure, target selection, constant folding, then
     /// every dialect's own checks).
     #[arg(long, default_value_t = false)]
@@ -400,6 +409,28 @@ fn run_function(args: &Args, function: &str) -> ! {
     }
 }
 
+/// `--import ALIAS=PATH`: the file at `path` becomes `module ALIAS` of `module`.
+fn import_module(
+    ctx: &Arc<Context>,
+    module: &mut dark_lang_dil::parser::ir::module::Module,
+    import: &str,
+) -> Result<(), String> {
+    use dark_lang_dil::parser::ir::dilm::{Bodies, DilmFile, Roots};
+    let (alias, path) = import.split_once('=').ok_or("write it as ALIAS=PATH")?;
+    if alias.is_empty() {
+        return Err("the alias is empty".to_owned());
+    }
+    if path.ends_with(".dilm") {
+        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        let file = DilmFile::open(bytes).map_err(|e| format!("{path}: {e}"))?;
+        module.link_dilm_with(ctx, &file, alias, Roots::Referenced, Bodies::All).map(|_| ()).map_err(|e| format!("{path}: {e}"))
+    } else {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let other = dark_lang_dil::vm::parse_module(ctx, &text, path)?;
+        module.absorb_module(ctx, other, alias).map(|_| ()).map_err(|e| format!("{path}: {e}"))
+    }
+}
+
 fn main() {
     let args = Args::parse();
     if let Some(gpu) = &args.gpu {
@@ -497,6 +528,17 @@ fn main() {
         );
         has_error = converted.has_error;
 
+        // the modules the program imports join it before anything checks it
+        if !has_error {
+            for import in &args.imports {
+                if let Err(message) = import_module(&ctx, &mut converted.module, import) {
+                    eprintln!("error: --import {import}: {message}");
+                    has_error = true;
+                    break;
+                }
+            }
+        }
+
         // 4. Passes: the pipeline from `--pipeline`, with every hook watching. The manager
         //    finishes the hooks when it is done, so they are finished here only if it did not run.
         let mut passes_ran = false;
@@ -555,6 +597,21 @@ fn main() {
             }
         }
         hooks_finished = passes_ran;
+
+        if let (Some(path), false) = (&args.emit_dilm, has_error) {
+            match dark_lang_dil::parser::ir::dilm::write(&ctx, &converted.module) {
+                Ok(bytes) => {
+                    if let Err(error) = std::fs::write(path, bytes) {
+                        eprintln!("error: {path}: {error}");
+                        has_error = true;
+                    }
+                }
+                Err(error) => {
+                    eprintln!("error: --emit-dilm {path}: {error}");
+                    has_error = true;
+                }
+            }
+        }
 
         if args.dump_ir && !has_error {
             let mut text = String::new();

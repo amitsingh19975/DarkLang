@@ -579,8 +579,8 @@ fn op_range(ctx: &Context, module: &Module, op: OpId) -> Option<SourceRange> {
                 return Some(SourceRange { file: module.get_string(*file).to_owned(), line: *line, col: *col, end_line: *line, end_col: *col });
             }
             Loc::Source { source, first, last } => {
-                let position = ctx.extension::<SourceRegistry>().get(*source)?.position(*first, *last)?;
-                return Some(from_position(position));
+                let (file, line, col, end_line, end_col) = ctx.extension::<SourceRegistry>().get(*source)?.range(*first, *last)?;
+                return Some(SourceRange { file, line, col, end_line, end_col });
             }
             _ => {}
         }
@@ -591,12 +591,8 @@ fn op_range(ctx: &Context, module: &Module, op: OpId) -> Option<SourceRange> {
     }
     let first = span.start_index().value().max(0) as u32;
     let last = (span.end_index().value().max(0) as u32).max(first);
-    let position = TokenSource::position(&*module.buf, first, last)?;
-    Some(from_position(position))
-}
-
-fn from_position(p: super::source::SourcePosition) -> SourceRange {
-    SourceRange { file: p.file, line: p.line as u32 + 1, col: p.col as u32 + 1, end_line: p.line as u32 + 1, end_col: (p.col + p.len) as u32 + 1 }
+    let (file, line, col, end_line, end_col) = TokenSource::range(&*module.buf, first, last)?;
+    Some(SourceRange { file, line, col, end_line, end_col })
 }
 
 impl DilmFile {

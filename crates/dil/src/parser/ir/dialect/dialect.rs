@@ -46,6 +46,13 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         1
     }
 
+    /// The oldest version of the dialect whose files are read as they are. A version that only adds (an op, an attribute) does not break a file made
+    /// before it, so it leaves this where it was; one that renames or removes sets it to its own number, and the files of the versions before need an
+    /// upgrader for each step up to it. At most [`IrDialect::version`], which is the default (every bump is a break).
+    fn compatible_from(&self) -> u32 {
+        self.version()
+    }
+
     /// This method tells the parser if the op can be handled by this
     /// dialect or not.
     fn matches(&self, op: &str, _ctx: ParseContext) -> bool {

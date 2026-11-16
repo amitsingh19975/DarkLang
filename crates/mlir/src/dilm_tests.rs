@@ -433,9 +433,10 @@ fn the_machine_code_kept_in_the_file_is_linked_without_compiling() {
     let ctx = Arc::new(DilContext::new());
     let lib = parse_module(&ctx, LIB, "lib.dil").unwrap();
     let context = jit::context();
-    let with = DilmFile::open(dilm::write_with_objects(&context, &ctx, &lib, "lib", 2).unwrap_or_else(|e| panic!("{e}"))).unwrap();
+    let with = DilmFile::open(dilm::write_with_objects(&context, &ctx, &lib, &["lib", "other"], 2).unwrap_or_else(|e| panic!("{e}"))).unwrap();
     // the file holds an object for each function it has as MLIR
-    assert!(with.items().iter().filter(|i| i.payload == Payload::Mlir).all(|i| i.artifacts().any(|(kind, _)| kind == "object")));
+    // (one object for each alias the file may be imported as)
+    assert!(with.items().iter().filter(|i| i.payload == Payload::Mlir).all(|i| i.artifacts().filter(|(kind, _)| *kind == "object").count() == 2));
     let without = DilmFile::open(dilm::write(&context, &ctx, &lib).unwrap()).unwrap();
     assert!(without.items().iter().all(|i| i.artifacts().next().is_none()));
 
@@ -499,4 +500,45 @@ fn a_program_calls_an_mlir_function_and_a_generic_one_of_the_same_file() {
     let mut loaded = imports.loaded();
     loaded.sort();
     assert_eq!(loaded, ["lib::inc", "lib::twice"]);
+}
+
+/// Two libraries that define a function of the same name sit side by side: every symbol of an item, the boxed entry of a function too, has the alias.
+#[test]
+fn two_libraries_with_the_same_function_name_do_not_collide() {
+    use crate::dilm::Imports;
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::parser::ir::dilm::{Bodies, Roots};
+    let make = |step: i64| {
+        let ctx = Arc::new(DilContext::new());
+        let lib = parse_module(
+            &ctx,
+            &format!("func.func @inc(%a: i64) -> i64 {{\n %k = arith.constant {step} : i64\n %r = arith.addi %a, %k : i64\n func.return %r : i64\n}}"),
+            "lib.dil",
+        )
+        .unwrap();
+        DilmFile::open(dilm::write(&jit::context(), &ctx, &lib).unwrap()).unwrap()
+    };
+    let (a, b) = (make(1), make(100));
+    let ctx = Arc::new(DilContext::new());
+    let mut main = parse_module(
+        &ctx,
+        "func.func @go(%n: i64) -> i64 {\n %x = func.call @a::@inc(%n) : (i64) -> i64\n %y = func.call @b::@inc(%x) : (i64) -> i64\n func.return %y : i64\n}",
+        "main.dil",
+    )
+    .unwrap();
+    main.link_dilm_with(&ctx, &a, "a", Roots::Referenced, Bodies::GenericsOnly).unwrap();
+    main.link_dilm_with(&ctx, &b, "b", Roots::Referenced, Bodies::GenericsOnly).unwrap();
+    let compiled = frontend::compile_module(ctx, main).unwrap_or_else(|e| panic!("{e}"));
+    let context = jit::context();
+    let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}:\n{}", compiled.text()));
+    jit::lower(&context, &mut module).unwrap();
+    let orc = Arc::new(OrcJit::new().unwrap());
+    let mut imports = Imports::new(Arc::new(Runtime::new()), 2);
+    imports.add("a", a);
+    imports.add("b", b);
+    let imports = Arc::new(imports);
+    imports.attach(&orc);
+    orc.add_module(&module, 2).unwrap();
+    let go: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("go").unwrap()) };
+    assert_eq!(go(5), 106);
 }

@@ -5,8 +5,8 @@
 //! runs the program (the VM, which finds a function by its name; the JIT, which builds the functions of the top level one at a time) has no use for
 //! the nesting, so this is the one place that knows how a path becomes a name, and the backends see a flat module.
 //!
-//! References in the attributes of an op are rewritten (`@lib::@inc`, or `@inc` written inside `lib`: both become the one name). A dialect that keeps
-//! its references anywhere else (`IrDialect::as_symbol_refs`) is not followed.
+//! References in the attributes of an op are rewritten (`@lib::@inc`, or `@inc` written inside `lib`: both become the one name), and so are the ones a
+//! dialect keeps elsewhere (`IrDialect::as_symbol_refs`, `SymbolRefs::rewrite`: the symbols of an assembly instruction).
 
 use ahash::AHashMap;
 use dark_lang_common::{index::Index as _, lexer::token_buffer::TokenIndex, value_store::IdentifierId};
@@ -89,6 +89,12 @@ impl Pass for FlattenSymbolsPass {
             let Some(attrs) = module.ops.get(*op).map(|o| o.attrs) else { continue };
             if let Some(new) = rewrite(&ctx, attrs, &rewrites[..]) {
                 module.op_mut(*op).attrs = new;
+            }
+            // the references a dialect keeps outside the attributes (`bl @lib::@f` in assembly)
+            if let Some(dialect) = module.resolve_dialect(&ctx, module.ops[*op].dialect) {
+                if let Some(refs) = dialect.as_symbol_refs() {
+                    refs.rewrite(module, &ctx, *op, &mut |path| rewrites.iter().find(|(p, _)| p.as_slice() == path).map(|(_, to)| *to));
+                }
             }
         }
         let root_table = module.root;

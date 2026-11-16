@@ -88,8 +88,12 @@ impl Module {
             Roots::All => want.extend(file.items().iter().map(|i| i.name.clone())),
             Roots::Referenced => {
                 let mut refs = Vec::new();
-                for (_, op) in self.ops.iter() {
+                for (id, op) in self.ops.iter() {
                     encode::collect_refs(ctx, self, op.attrs, &mut refs);
+                    // (what a dialect keeps outside the attributes: the symbols of an assembly instruction)
+                    for path in crate::parser::ir::symbols::dialect_refs(self, ctx, id) {
+                        refs.push(path.iter().map(|&s| self.get_ident(s).to_owned()).collect());
+                    }
                 }
                 want.extend(names_inside(&refs, alias));
             }

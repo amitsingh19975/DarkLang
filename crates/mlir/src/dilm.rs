@@ -81,11 +81,15 @@ pub fn write(context: &Context, ctx: &Arc<DilContext>, module: &DilModule) -> Re
 }
 
 /// [`write`], and the machine code of each function for the host this runs on is kept in the file with it, ready to link without compiling
-/// ([`write_objects`]; read through [`Imports::add`], which finds it by the key of the importer's host, level and `alias`). The file is written twice:
-/// the objects are made from the first, and the second holds them.
-pub fn write_with_objects(context: &Context, ctx: &Arc<DilContext>, module: &DilModule, alias: &str, level: u8) -> Result<Vec<u8>, DilmError> {
+/// ([`write_objects`]; read through [`Imports::add`], which finds it by the key of the importer's host, level and alias). The object names the other items
+/// `alias::name`, so there is one object per alias the file may be imported as: `aliases` says which. The file is written twice: the objects are made from
+/// the first, and the second holds them.
+pub fn write_with_objects(context: &Context, ctx: &Arc<DilContext>, module: &DilModule, aliases: &[&str], level: u8) -> Result<Vec<u8>, DilmError> {
     let first = DilmFile::open(write(context, ctx, module)?)?;
-    let objects = write_objects(context, &first, alias, level).map_err(DilmError::Unsupported)?;
+    let mut objects = Vec::new();
+    for alias in aliases {
+        objects.extend(write_objects(context, &first, alias, level).map_err(DilmError::Unsupported)?);
+    }
     write_impl(context, ctx, module, &objects)
 }
 
@@ -258,7 +262,8 @@ pub fn read<'c>(context: &'c Context, file: &DilmFile, roots: &[&str], alias: &s
 fn rename(context: &Context, module: &mut Module, items: &HashSet<&str>, alias: &str) {
     let renames: Vec<(String, String)> = symbols(module)
         .into_iter()
-        .filter(|(name, _)| items.contains(name.split("::").next().unwrap_or(name)))
+        // (a function has entries made for it whose names end in `$…`: `f$boxed`; they belong to the item of `f`)
+        .filter(|(name, _)| items.contains(name.split('$').next().unwrap_or(name).split("::").next().unwrap_or(name)))
         .map(|(name, _)| {
             let new = format!("{alias}::{name}");
             (name, new)

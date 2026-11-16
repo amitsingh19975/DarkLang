@@ -28,6 +28,31 @@ use super::{
 pub trait SymbolRefs: Send + Sync {
     /// Reports every symbol `op` refers to, through `sink`. Called once per op of the dialect.
     fn collect(&self, module: &Module, ctx: &Context, op: OpId, sink: &mut dyn RefSink);
+
+    /// Names again the symbols `op` refers to: `rename` gets each path as it is written and says the one name it is to be (`None` leaves it). A pass that
+    /// renames or moves symbols (`flatten-symbols`) calls it for the references that are not in an attribute. The default changes nothing.
+    fn rewrite(&self, _module: &mut Module, _ctx: &Context, _op: OpId, _rename: &mut dyn FnMut(&[IdentifierId]) -> Option<IdentifierId>) {}
+}
+
+/// The paths of the symbol references an op keeps outside its attributes, as its dialect says (see [`SymbolRefs`]).
+pub fn dialect_refs(module: &Module, ctx: &Context, op: OpId) -> Vec<Vec<IdentifierId>> {
+    struct Paths(Vec<Vec<IdentifierId>>);
+    impl RefSink for Paths {
+        fn path(&mut self, path: &[IdentifierId], _at: TokenSpanIndex) {
+            self.0.push(path.to_vec());
+        }
+
+        fn type_def(&mut self, _def: OpId) {}
+    }
+    let Some(dialect) = module.resolve_dialect(ctx, module.op(op).dialect) else {
+        return Vec::new();
+    };
+    let Some(refs) = dialect.as_symbol_refs() else {
+        return Vec::new();
+    };
+    let mut paths = Paths(Vec::new());
+    refs.collect(module, ctx, op, &mut paths);
+    paths.0
 }
 
 /// What a dialect reports references to.
