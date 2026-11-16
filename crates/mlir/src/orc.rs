@@ -396,7 +396,12 @@ pub struct OrcJit {
     /// Where each module added to this JIT has LLVM's errors collected while it compiles (see [`on_diagnostic`]): `lookup` returns them. A JIT has its own
     /// so the errors of one are not blamed on another.
     sinks: std::sync::Mutex<Vec<Arc<Sink>>>,
+    /// What runs on a module before it is added: it adds what the module imports (see [`crate::dilm::Imports`]).
+    link_hook: std::sync::Mutex<Option<LinkHook>>,
 }
+
+/// Called with the JIT and a module about to be added; the items it adds go through [`OrcJit::add_module_unlinked`].
+pub type LinkHook = Arc<dyn Fn(&OrcJit, &Module) -> Result<(), String> + Send + Sync>;
 
 pub(crate) type Sink = std::sync::Mutex<Vec<String>>;
 
@@ -507,6 +512,7 @@ impl OrcJit {
                 platform: platform.is_some(),
                 debug_file: Default::default(),
                 sinks: Default::default(),
+                link_hook: Default::default(),
             })
         }
     }
@@ -514,6 +520,20 @@ impl OrcJit {
     /// Translates `module` (in the `llvm` dialect) to LLVM IR, optimizes it with `default<O{level}>` (0 to 3), and adds it.
     /// A function is compiled when it is first looked up.
     pub fn add_module(&self, module: &Module, level: u8) -> Result<(), String> {
+        let hook = self.link_hook.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(hook) = hook {
+            hook(self, module)?;
+        }
+        self.add_module_unlinked(module, level)
+    }
+
+    /// Makes the JIT run `hook` on every module [`OrcJit::add_module`] is given, before the module is added.
+    pub fn set_link_hook(&self, hook: LinkHook) {
+        *self.link_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    /// [`OrcJit::add_module`] without the link hook (what the hook itself adds goes this way).
+    pub fn add_module_unlinked(&self, module: &Module, level: u8) -> Result<(), String> {
         unsafe {
             let (context, ir) = translate(module)?;
             // (what LLVM reports as an error while it compiles this module, inline assembly its assembler refuses, is kept and returned by `lookup`:
