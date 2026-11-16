@@ -68,6 +68,7 @@ fn programs() -> Vec<(&'static str, String)> {
     ]
     .into_iter()
     .chain(completed())
+    .chain(sparse_programs())
     .collect()
 }
 
@@ -114,6 +115,92 @@ fn completed() -> Vec<(&'static str, String)> {
         ("linalg.softmax", f32_fn("t_lsoftmax", " %a = memref.alloca() : memref<2x2xf32>\n %b = memref.alloca() : memref<2x2xf32>\n linalg.fill ins(%f2 : f32) outs(%a : memref<2x2xf32>)\n memref.store %f3, %a[%c1, %c1] : memref<2x2xf32>\n linalg.softmax dimension(1) ins(%a : memref<2x2xf32>) outs(%b : memref<2x2xf32>)\n %x = memref.load %b[%c0, %c0] : memref<2x2xf32>\n %y = memref.load %b[%c1, %c1] : memref<2x2xf32>\n %s = arith.addf %x, %y : f32\n func.return %s : f32")),
         ("linalg.elementwise kinds", f32_fn("t_lkinds", " %a = memref.alloca() : memref<2xf32>\n %b = memref.alloca() : memref<2xf32>\n %c = memref.alloca() : memref<2xf32>\n linalg.fill ins(%f2 : f32) outs(%a : memref<2xf32>)\n linalg.elementwise kind=#linalg.elementwise_kind<square> ins(%a : memref<2xf32>) outs(%b : memref<2xf32>)\n linalg.elementwise kind=#linalg.elementwise_kind<powf> ins(%b, %a : memref<2xf32>, memref<2xf32>) outs(%c : memref<2xf32>)\n %x = memref.load %c[%c1] : memref<2xf32>\n func.return %x : f32")),
         ("linalg.pack/unpack", f32_fn("t_lpack", " %src = tensor.splat %f2 : tensor<4x4xf32>\n %src2 = tensor.insert %f3 into %src[%c1, %c1] : tensor<4x4xf32>\n %d = tensor.empty() : tensor<2x2x2x2xf32>\n %p = linalg.pack %src2 inner_dims_pos = [0, 1] inner_tiles = [2, 2] into %d : tensor<4x4xf32> -> tensor<2x2x2x2xf32>\n %u0 = tensor.empty() : tensor<4x4xf32>\n %u = linalg.unpack %p inner_dims_pos = [0, 1] inner_tiles = [2, 2] into %u0 : tensor<2x2x2x2xf32> -> tensor<4x4xf32>\n %x = tensor.extract %p[%c0, %c0, %c1, %c1] : tensor<2x2x2x2xf32>\n %y = tensor.extract %u[%c1, %c1] : tensor<4x4xf32>\n %s = arith.addf %x, %y : f32\n func.return %s : f32")),
+    ]
+}
+
+/// `sparse_tensor` on tensors whose contents are not known where the op is (parameters, loop-carried values, dynamic shapes), and the formats whose storage is not a
+/// plain CSR: each is run in the VM by the tests of the dialect, and here natively.
+fn sparse_programs() -> Vec<(&'static str, String)> {
+    vec![
+        ("sparse_tensor: explicit zeros through calls and loops", "#SPA = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @spa_id(%a: tensor<3x4xf32, #SPA>) -> tensor<3x4xf32, #SPA> {
+  func.return %a : tensor<3x4xf32, #SPA>
+}
+func.func @t_sp_runtime() -> f32 {
+  %pos = arith.constant dense<[0, 1, 3, 4]> : tensor<4xindex>
+  %crd = arith.constant dense<[1, 0, 3, 3]> : tensor<4xindex>
+  %val = arith.constant dense<[0.0, 2.0, 3.0, 4.0]> : tensor<4xf32>
+  %s = sparse_tensor.assemble (%pos, %crd), %val : (tensor<4xindex>, tensor<4xindex>), tensor<4xf32> to tensor<3x4xf32, #SPA>
+  %t = func.call @spa_id(%s) : (tensor<3x4xf32, #SPA>) -> tensor<3x4xf32, #SPA>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c3 = arith.constant 3 : index
+  %u = scf.for %i = %c0 to %c3 step %c1 iter_args(%a = %t) -> (tensor<3x4xf32, #SPA>) {
+    scf.yield %a : tensor<3x4xf32, #SPA>
+  }
+  %n = sparse_tensor.number_of_entries %u : tensor<3x4xf32, #SPA>
+  %v = sparse_tensor.values %u : tensor<3x4xf32, #SPA> to memref<?xf32>
+  %x = memref.load %v[%c3] : memref<?xf32>
+  %ni = arith.index_cast %n : index to i32
+  %nf = arith.sitofp %ni : i32 to f32
+  %r = arith.addf %nf, %x : f32
+  func.return %r : f32
+}".to_owned()),
+        ("sparse_tensor: COO coordinates are one interleaved array", "#SPB = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : compressed(nonunique), d1 : singleton) }>
+func.func @t_sp_coo() -> f64 {
+  %pos = arith.constant dense<[0, 3]> : tensor<2xindex>
+  %index = arith.constant dense<[[0, 0], [1, 2], [1, 3]]> : tensor<3x2xindex>
+  %values = arith.constant dense<[1.0, 2.0, 3.0]> : tensor<3xf64>
+  %s = sparse_tensor.assemble (%pos, %index), %values : (tensor<2xindex>, tensor<3x2xindex>), tensor<3xf64> to tensor<3x4xf64, #SPB>
+  %op = arith.constant dense<[0, 0]> : tensor<2xindex>
+  %oi = arith.constant dense<[[0, 0], [0, 0], [0, 0]]> : tensor<3x2xindex>
+  %od = arith.constant dense<[0.0, 0.0, 0.0]> : tensor<3xf64>
+  %p, %c, %v, %pl, %cl, %vl = sparse_tensor.disassemble %s : tensor<3x4xf64, #SPB> out_lvls(%op, %oi : tensor<2xindex>, tensor<3x2xindex>) out_vals(%od : tensor<3xf64>) -> (tensor<2xindex>, tensor<3x2xindex>), tensor<3xf64>, (index, index), index
+  %i2 = arith.constant 2 : index
+  %i1 = arith.constant 1 : index
+  %k = tensor.extract %c[%i2, %i1] : tensor<3x2xindex>
+  %n = arith.addi %cl, %k : index
+  %ni = arith.index_cast %n : index to i64
+  %nf = arith.sitofp %ni : i64 to f64
+  %x = tensor.extract %v[%i2] : tensor<3xf64>
+  %r = arith.addf %nf, %x : f64
+  func.return %r : f64
+}".to_owned()),
+        ("sparse_tensor: dynamic shape and formats", "#SPC = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+#SPD = #sparse_tensor.encoding<{ map = (d0, d1) -> (d1 : compressed, d0 : compressed) }>
+#SPE = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 floordiv 2 : dense, d1 floordiv 2 : compressed, d0 mod 2 : dense, d1 mod 2 : dense) }>
+func.func @spc_mk(%d: tensor<?x?xf32>) -> tensor<?x?xf32, #SPC> {
+  %s = sparse_tensor.convert %d : tensor<?x?xf32> to tensor<?x?xf32, #SPC>
+  func.return %s : tensor<?x?xf32, #SPC>
+}
+func.func @t_sp_dynamic() -> f32 {
+  %k = arith.constant dense<[[0.0, 1.0, 0.0, 0.0], [2.0, 0.0, 3.0, 0.0], [0.0, 0.0, 0.0, 4.0], [5.0, 0.0, 0.0, 0.0]]> : tensor<4x4xf32>
+  %d = tensor.cast %k : tensor<4x4xf32> to tensor<?x?xf32>
+  %s = func.call @spc_mk(%d) : (tensor<?x?xf32>) -> tensor<?x?xf32, #SPC>
+  %t = sparse_tensor.convert %s : tensor<?x?xf32, #SPC> to tensor<4x4xf32, #SPD>
+  %b = sparse_tensor.convert %t : tensor<4x4xf32, #SPD> to tensor<4x4xf32, #SPE>
+  %n = sparse_tensor.number_of_entries %b : tensor<4x4xf32, #SPE>
+  %p = sparse_tensor.positions %t level = 0 : tensor<4x4xf32, #SPD> to memref<?xindex>
+  %c1 = arith.constant 1 : index
+  %e = memref.load %p[%c1] : memref<?xindex>
+  %z = arith.constant 0.0 : f32
+  %sum = sparse_tensor.foreach in %b init(%z) : tensor<4x4xf32, #SPE>, f32 -> f32 do {
+  ^bb0(%i: index, %j: index, %x: f32, %acc: f32):
+    %c10 = arith.constant 10 : index
+    %w0 = arith.muli %i, %c10 : index
+    %w = arith.addi %w0, %j : index
+    %wi = arith.index_cast %w : index to i32
+    %wf = arith.sitofp %wi : i32 to f32
+    %m = arith.mulf %x, %wf : f32
+    %a = arith.addf %acc, %m : f32
+    sparse_tensor.yield %a : f32
+  }
+  %nn = arith.addi %n, %e : index
+  %ni = arith.index_cast %nn : index to i32
+  %nf = arith.sitofp %ni : i32 to f32
+  %r = arith.addf %nf, %sum : f32
+  func.return %r : f32
+}".to_owned()),
     ]
 }
 

@@ -48,6 +48,7 @@ mod tosa_more;
 pub mod bufferization;
 mod smt;
 pub mod sparse;
+mod sparse_gen;
 pub mod sparse_storage;
 mod smt_sat;
 pub mod smt_solver;
@@ -370,6 +371,12 @@ mod shard_tests;
 
 #[cfg(test)]
 mod smt_tests;
+
+#[cfg(test)]
+mod sparse_model_tests;
+
+#[cfg(test)]
+mod sparse_runtime_tests;
 
 #[cfg(test)]
 mod sparse_tests;

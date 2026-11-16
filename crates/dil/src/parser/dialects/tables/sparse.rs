@@ -9,30 +9,19 @@
 //!
 //! # What a sparse tensor is here
 //!
-//! The storage is the one the encoding says ([`super::sparse_storage`]): positions, coordinates and values per level, for any rank, any map of dimensions to
-//! levels (permutations, blocks with `floordiv`/`mod`) and the formats `dense`, `compressed`, `loose_compressed`, `singleton`, `structured[n, m]`, with
-//! `nonunique` and `nonordered`. The ops that expose the storage (`assemble`, `disassemble`, `positions`, `coordinates`, `values`, `number_of_entries`,
-//! `lvl`, `convert`, `reinterpret_map`, `foreach`) are evaluated on that storage, **when the tensor's contents are known where the program is lowered**: it comes
-//! from constants (`arith.constant dense<…>`, `tensor.from_elements`) through these same ops. Their results are what the storage holds, exactly, including the
-//! entries that are explicit zeros (a dense level stores its zeros, `assemble` of a zero value keeps it) and the order of the storage (the order `foreach`
-//! visits).
+//! A sparse tensor is carried as the dense tensor of its shape with a channel more (`tensor<3x4xf32, #CSR>` is `tensor<3x4x2xf32>`: the value, and a `1`
+//! where the element is stored), so that an explicit zero is told from an absent element for any tensor: a function parameter, a result, a loop-carried
+//! value. The storage the encoding says ([`super::sparse_storage`]: positions, coordinates and values per level, for any rank, any map of dimensions to
+//! levels (permutations, blocks with `floordiv`/`mod`), the formats `dense`, `compressed`, `loose_compressed`, `singleton`, with `nonunique`, `nonordered`
+//! and `soa`, and a COO region as one interleaved coordinates array) is made from it at run time by the ops that expose it (`assemble`, `disassemble`,
+//! `positions`, `coordinates`, `values`, `number_of_entries`, `foreach`, `convert`, `reinterpret_map`, `load`, `lvl`), as loops ([`super::sparse_gen`]).
+//! `structured[n, m]` is not made at run time: those ops are left (`E184`).
 //!
-//! A sparse tensor itself is carried as the dense tensor of its shape (`bufferize` retypes `tensor<4x4xf32, #CSR>` to `tensor<4x4xf32>`), so a function
-//! can take one, give one, loop with one and index it (`tensor.extract`), and a computation on it is a computation on the dense tensor: that is the
-//! densify-compute-resparsify fallback, and it is the whole of what is done for a tensor whose contents are not known when lowering (a function parameter, the
-//! result of a loop): `convert`, `reinterpret_map`, `load` between tensors of one shape are the identity there, and the ops that need its storage (`positions`,
-//! `coordinates`, `values`, `number_of_entries`, `disassemble`, `foreach`) are left, which is `E184`. What is lost in that fallback is the storage itself: an
-//! explicit zero is not told from an absent element.
-//!
-//! Known, not run: `new`, `out`, `print`, `push_back`, `sort`, `expand`, `compress`, `coordinates_buffer`, `crd_translate`, `extract_iteration_space`,
-//! `extract_value`, `iterate`, `coiterate`, `reorder_coo`, `slice.*`, `storage_specifier.*`, and `unary`/`binary`/`reduce`/`select` (which live in the body
-//! of a `linalg.generic` on tensors, which is not run).
+//! Known, not run: `new`, `out`, `print`, `push_back`, `sort`, `expand`, `compress`, `concatenate`, `coordinates_buffer`, `crd_translate`, `extract_iteration_space`,
+//! `extract_value`, `iterate`, `coiterate`, `reorder_coo`, `slice.*`, `storage_specifier.*`, and `unary`/`binary`/`reduce`/`select`.
 
 use dark_lang_common::index::Index;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::collections::HashMap;
 
 use crate::{
     lexer::tokens::IrTokenKind::*,
@@ -48,7 +37,6 @@ use crate::{
             loc::TokenSpanIndex,
             module::Module,
             types::{Dim, Type},
-            value::ValueDef,
         },
         pass::{PassCx, PassResult},
         rewrite::{OpSpec, PatternSet, Rewriter, apply_patterns_once},
@@ -57,7 +45,8 @@ use crate::{
 
 use super::{
     Hooks,
-    sparse_storage::{Encoding, Storage},
+    sparse_gen::{Arrays, G, Info, Plan, Scalar, Src, carry_of_dense, carry_type, copy_carry, dense_of_carry, dim_values, empty_carry, exact, pack, walk},
+    sparse_storage::{Encoding, Expr, Format, LevelArray},
 };
 
 /// The ops the lowering at `bufferize` removes.
@@ -331,20 +320,8 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
 
 // ---- the lowering, inside `bufferize` ----
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Scalar {
-    I(i64),
-    F(f64),
-}
-
-struct State {
-    /// The types the values had before the encodings were dropped.
-    originals: HashMap<ValueId, TypeId>,
-    /// The storage of the sparse tensors made here.
-    sparse: Mutex<HashMap<ValueId, Storage<Scalar>>>,
-}
-
-fn encoding_of(ctx: &Context, module: &Module, ty: TypeId) -> Option<(Encoding, Vec<Option<i64>>, TypeId)> {
+/// The sparse tensor a type is: its encoding, dimensions and element; and whether it is the carried form (one dimension more, of 2) or the type as written.
+fn info_of(ctx: &Context, module: &Module, ty: TypeId) -> Option<(Info, bool)> {
     let Type::Tensor { elem, dims, attrs } = ctx.get_type(ty.base())? else { return None };
     if !attrs.is_valid() {
         return None;
@@ -356,53 +333,58 @@ fn encoding_of(ctx: &Context, module: &Module, ty: TypeId) -> Option<(Encoding, 
     let AttrValue::List(items, _) = ctx.get_attr(*body)? else { return None };
     let AttrValue::Id(text, _) = items.first()? else { return None };
     let enc = Encoding::parse(module.get_ident(*text)).ok()?;
-    Some((enc, dims.iter().map(|d| d.value().map(|n| n as i64)).collect(), *elem))
+    let sizes: Vec<Option<i64>> = dims.iter().map(|d| d.value().map(|n| n as i64)).collect();
+    if sizes.len() == enc.dim_rank + 1 && sizes.last() == Some(&Some(2)) {
+        return Some((Info { enc, dims: sizes[..sizes.len() - 1].to_vec(), elem: *elem, attr: *attrs }, true));
+    }
+    (sizes.len() == enc.dim_rank).then_some((Info { enc, dims: sizes, elem: *elem, attr: *attrs }, false))
 }
 
-fn is_sparse_type(ctx: &Context, module: &Module, ty: TypeId) -> bool {
-    encoding_of(ctx, module, ty).is_some()
-}
-
-/// The type with the encodings of the tensors in it dropped.
-fn plain(ctx: &Context, module: &Module, ty: TypeId) -> TypeId {
+fn mentions_sparse(ctx: &Context, module: &Module, ty: TypeId) -> bool {
     match ctx.get_type(ty.base()) {
-        Some(Type::Tensor { elem, dims, attrs }) if attrs.is_valid() && is_sparse_type(ctx, module, ty) => {
-            ctx.intern_type(Type::Tensor { elem: *elem, dims: dims.clone(), attrs: AttrId::INVALID })
-        }
+        Some(Type::Func(sig)) => sig.inputs.iter().chain(&sig.outputs).any(|&t| mentions_sparse(ctx, module, t)),
+        _ => info_of(ctx, module, ty).is_some(),
+    }
+}
+
+/// The type with the tensors in it carried: the dimension of 2 added to the ones written as in the source, and, when `strip`, the encodings dropped.
+fn carried(ctx: &Context, module: &Module, ty: TypeId, strip: bool) -> TypeId {
+    match ctx.get_type(ty.base()) {
+        Some(Type::Tensor { elem, dims, attrs }) => match info_of(ctx, module, ty) {
+            Some((_, is_carried)) => {
+                let mut dims = dims.clone();
+                if !is_carried {
+                    dims.push(Dim::Fixed(2));
+                }
+                ctx.intern_type(Type::Tensor { elem: *elem, dims, attrs: if strip { AttrId::INVALID } else { *attrs } })
+            }
+            None => ty,
+        },
         Some(Type::Func(sig)) => {
             let mut sig = sig.clone();
-            sig.inputs = sig.inputs.iter().map(|&t| plain(ctx, module, t)).collect();
-            sig.outputs = sig.outputs.iter().map(|&t| plain(ctx, module, t)).collect();
+            sig.inputs = sig.inputs.iter().map(|&t| carried(ctx, module, t, strip)).collect();
+            sig.outputs = sig.outputs.iter().map(|&t| carried(ctx, module, t, strip)).collect();
             ctx.intern_type(Type::Func(sig))
         }
         _ => ty,
     }
 }
 
-fn mentions_sparse(ctx: &Context, module: &Module, ty: TypeId) -> bool {
-    match ctx.get_type(ty.base()) {
-        Some(Type::Func(sig)) => sig.inputs.iter().chain(&sig.outputs).any(|&t| mentions_sparse(ctx, module, t)),
-        _ => is_sparse_type(ctx, module, ty),
-    }
-}
-
-/// Lowers the `sparse_tensor` ops that run (see the module), after dropping the encodings from the types. Called by `bufferize` before it looks at the tensors.
-pub fn run(cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+/// Retypes every value, and the types of the functions, with [`carried`].
+fn retype(cx: &mut PassCx<'_>, target: OpId, strip: bool) -> PassResult {
     let ctx_shared = cx.ctx_shared();
-    let (originals, new_types, attr_edits) = {
+    let (new_types, attr_edits) = {
         let (module, ctx) = (cx.module(), cx.ctx());
-        let mut originals = HashMap::new();
         let mut new_types: HashMap<TypeId, TypeId> = HashMap::new();
-        for (id, v) in module.values.iter() {
+        for (_, v) in module.values.iter() {
             if mentions_sparse(ctx, module, v.ty) {
-                originals.insert(id, v.ty);
-                new_types.insert(v.ty, plain(ctx, module, v.ty));
+                new_types.insert(v.ty, carried(ctx, module, v.ty, strip));
             }
         }
         for (_, region) in module.regions.iter() {
             for param in &region.params {
                 if mentions_sparse(ctx, module, param.ty) {
-                    new_types.insert(param.ty, plain(ctx, module, param.ty));
+                    new_types.insert(param.ty, carried(ctx, module, param.ty, strip));
                 }
             }
         }
@@ -415,10 +397,10 @@ pub fn run(cx: &mut PassCx<'_>, target: OpId) -> PassResult {
             if let Some(AttrValue::Type(fty, span)) = m.attr(f, "function_type")
                 && mentions_sparse(ctx, module, *fty)
             {
-                attr_edits.push((f, ctx.intern_attr(AttrValue::Type(plain(ctx, module, *fty), *span))));
+                attr_edits.push((f, ctx.intern_attr(AttrValue::Type(carried(ctx, module, *fty, strip), *span))));
             }
         }
-        (originals, new_types, attr_edits)
+        (new_types, attr_edits)
     };
     if !new_types.is_empty() {
         let mut editor = cx.edit()?;
@@ -427,19 +409,21 @@ pub fn run(cx: &mut PassCx<'_>, target: OpId) -> PassResult {
             editor.set_attr(&ctx_shared, op, "function_type", value);
         }
     }
-    let state = Arc::new(State { originals, sparse: Mutex::new(HashMap::new()) });
-    let mut set = PatternSet::new();
-    patterns(&mut set, &state);
-    apply_patterns_once(cx, target, set)?;
-    // the constant tensors the ops took their contents from are not needed (and a constant tensor has no buffer form)
-    let mut dead = PatternSet::new();
-    dead.on("arith.constant").named("sparse-dead-constant").run(|rw, op| {
-        let [r] = [*rw.results(op).first()?];
-        let tensor = matches!(rw.ctx().get_type(rw.module().value(r).ty.base()), Some(Type::Tensor { .. }));
-        if tensor && rw.m().is_unused(r) { rw.erase(op) } else { None }
-    });
-    apply_patterns_once(cx, target, dead)?;
     Ok(())
+}
+
+/// Lowers the `sparse_tensor` ops that run (see the module), then drops the encodings from the types. Called by `bufferize` before it looks at the tensors.
+pub fn run(cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+    // the tensors become the carried ones (still with their encodings, which the ops are lowered by), then the encodings go
+    retype(cx, target, false)?;
+    // the constant tensors have no buffer form: they become the ops that make them (`tensor.empty` and `tensor.insert`), which have
+    let mut constants = PatternSet::new();
+    constants.on("arith.constant").named("sparse-constant-tensor").run(constant_tensor);
+    apply_patterns_once(cx, target, constants)?;
+    let mut set = PatternSet::new();
+    patterns(&mut set);
+    apply_patterns_once(cx, target, set)?;
+    retype(cx, target, true)
 }
 
 fn scalar_of_attr(module: &Module, ctx: &Context, a: &AttrValue) -> Option<Scalar> {
@@ -452,137 +436,93 @@ fn scalar_of_attr(module: &Module, ctx: &Context, a: &AttrValue) -> Option<Scala
     }
 }
 
-/// The static shape and the elements of a tensor whose contents are constants: `arith.constant dense<…>`, `tensor.from_elements` of constants.
-fn known(rw: &Rewriter<'_, '_>, v: ValueId) -> Option<(Vec<i64>, Vec<Scalar>)> {
-    let (module, ctx) = (rw.module(), rw.ctx());
-    let ValueDef::OpResult { op } = module.value(v).def else { return None };
-    let Some(Type::Tensor { dims, .. }) = ctx.get_type(module.value(v).ty.base()) else { return None };
-    let shape: Vec<i64> = dims.iter().map(|d| d.value().map(|n| n as i64)).collect::<Option<_>>()?;
-    let count: i64 = shape.iter().product();
-    let m = rw.m();
-    match module.get_string(module.op(op).name) {
-        "arith.constant" => {
-            let AttrValue::Dense { data, .. } = m.attr(op, "value")? else { return None };
-            let mut out = Vec::new();
-            match data {
-                DenseData::Splat(one) => out = vec![scalar_of_attr(module, ctx, one)?; count as usize],
-                DenseData::Packed { kind, .. } => {
-                    for i in 0..count as u64 {
-                        out.push(match kind {
-                            crate::parser::ir::attr::ElemKind::Float => Scalar::F(unpack_float(ctx, data, i)?),
-                            crate::parser::ir::attr::ElemKind::Int => Scalar::I(unpack_int(ctx, data, i)?),
-                        });
-                    }
-                }
-                DenseData::Floats(bits) => out = bits.iter().map(|&b| Scalar::F(f64::from_bits(b))).collect(),
-                DenseData::Ints(v) => out = v.iter().map(|&n| Scalar::I(n as i64)).collect(),
-                DenseData::Strings(_) => return None,
-            }
-            (out.len() as i64 == count).then_some((shape, out))
-        }
-        "tensor.from_elements" => {
-            let mut out = Vec::new();
-            for u in &module.op(op).operands {
-                out.push(match m.const_value(u.value) {
-                    Some(n) => Scalar::I(n.to_i64()?),
-                    None => Scalar::F(m.const_float(u.value)?),
-                });
-            }
-            (out.len() as i64 == count).then_some((shape, out))
-        }
-        _ => None,
-    }
-}
+/// The most elements of a constant tensor that are written out one by one.
+const CONSTANT_LIMIT: i64 = 1 << 16;
 
-fn zero_of(float: bool) -> Scalar {
-    if float { Scalar::F(0.0) } else { Scalar::I(0) }
-}
-
-fn is_float(rw: &Rewriter<'_, '_>, elem: TypeId) -> bool {
-    matches!(rw.ctx().get_type(elem.base()), Some(Type::Float(_)))
-}
-
-/// The storage of a sparse tensor value: the one made here, or the packing of a tensor of known contents.
-fn storage_of(state: &State, rw: &Rewriter<'_, '_>, v: ValueId) -> Option<Storage<Scalar>> {
-    if let Some(s) = state.sparse.lock().ok()?.get(&v) {
-        return Some(s.clone());
-    }
-    let original = *state.originals.get(&v).unwrap_or(&rw.module().value(v).ty);
-    let (enc, _, elem) = encoding_of(rw.ctx(), rw.module(), original).or_else(|| {
-        // a dense tensor: all its elements are stored
-        let Type::Tensor { elem, dims, .. } = rw.ctx().get_type(original.base())? else { return None };
-        Some((Encoding::dense(dims.len()), Vec::new(), *elem))
-    })?;
-    let (shape, elements) = known(rw, v)?;
-    Storage::pack(&enc, &shape, &elements, &zero_of(is_float(rw, elem))).ok()
-}
-
-fn scalar_const(rw: &mut Rewriter<'_, '_>, anchor: OpId, s: Scalar, ty: TypeId) -> ValueId {
-    let attr = match s {
-        Scalar::I(n) => AttrValue::Int(rw.module().intern_int(i128::from(n)), TokenSpanIndex::INVALID),
-        Scalar::F(f) => {
-            let text = format!("{f}");
-            let (whole, frac) = text.split_once('.').unwrap_or((&text, ""));
-            let digits: rug::Integer = format!("{whole}{frac}").parse().unwrap_or_else(|_| rug::Integer::from(0));
-            let real = dark_lang_common::value_store::Real::new(digits, rug::Integer::from(-(frac.len() as i64)), true);
-            AttrValue::Real(rw.module().buf.value_store.intern_real(real), TokenSpanIndex::INVALID)
-        }
-    };
-    let inner = rw.ctx().intern_attr(attr);
-    let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
-    rw.constant(anchor, typed, ty)
-}
-
-/// A tensor of known elements (at most as many as `bufferize` writes out) of type `ty`, static.
-fn make_tensor(rw: &mut Rewriter<'_, '_>, anchor: OpId, elem: TypeId, elements: &[Scalar], ty: TypeId) -> Option<ValueId> {
-    if elements.is_empty() || elements.len() > 256 {
-        return None;
-    }
-    let values: Vec<ValueId> = elements.iter().map(|&s| scalar_const(rw, anchor, s, elem)).collect();
-    let made = rw.create_before(anchor, OpSpec::new("tensor.from_elements").operands(&values).result(ty));
-    Some(rw.results(made)[0])
-}
-
-fn tensor_type(rw: &Rewriter<'_, '_>, elem: TypeId, dims: &[i64]) -> TypeId {
-    rw.ctx().intern_type(Type::Tensor { elem, dims: dims.iter().map(|&n| Dim::Fixed(n as u64)).collect(), attrs: AttrId::INVALID })
-}
-
-fn elements_of_type(rw: &Rewriter<'_, '_>, ty: TypeId) -> Option<(TypeId, Vec<Option<i64>>)> {
-    match rw.ctx().get_type(ty.base())? {
-        Type::Tensor { elem, dims, .. } => Some((*elem, dims.iter().map(|d| d.value().map(|n| n as i64)).collect())),
-        Type::Memref { elem, dims, .. } => Some((*elem, dims.iter().map(|d| d.value().map(|n| n as i64)).collect())),
-        _ => None,
-    }
-}
-
-fn index_const(rw: &mut Rewriter<'_, '_>, anchor: OpId, n: i64) -> ValueId {
-    let index = rw.ctx().intern_type(Type::Index);
-    scalar_const(rw, anchor, Scalar::I(n), index)
-}
-
-/// A new memref of the result type of `op` holding `elements`.
-fn make_buffer(rw: &mut Rewriter<'_, '_>, op: OpId, elem: TypeId, elements: &[Scalar]) -> Option<ValueId> {
+/// `arith.constant dense<…> : tensor<…>` as the ops that make the tensor.
+fn constant_tensor(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     let result = *rw.results(op).first()?;
     let ty = rw.module().value(result).ty;
-    let (_, dims) = elements_of_type(rw, ty)?;
-    let mut alloca = OpSpec::new("memref.alloca").result(ty);
-    if dims.first() == Some(&None) {
-        let n = index_const(rw, op, elements.len() as i64);
-        alloca = alloca.operand(n);
-    } else if dims.first() != Some(&Some(elements.len() as i64)) {
+    let Some(Type::Tensor { elem, dims, .. }) = rw.ctx().get_type(ty.base()) else { return None };
+    let (elem, dims) = (*elem, dims.clone());
+    let shape: Vec<i64> = dims.iter().map(|d| d.value().map(|n| n as i64)).collect::<Option<_>>()?;
+    let count: i64 = shape.iter().product();
+    if count == 0 || count > CONSTANT_LIMIT || shape.is_empty() {
         return None;
     }
-    let made = rw.create_before(op, alloca);
-    let buffer = rw.results(made)[0];
-    for (i, &s) in elements.iter().enumerate() {
-        let v = scalar_const(rw, op, s, elem);
-        let at = index_const(rw, op, i as i64);
-        rw.create_before(op, OpSpec::new("memref.store").operands(&[v, buffer, at]));
+    let data = {
+        let (module, ctx) = (rw.module(), rw.ctx());
+        let AttrValue::Dense { data, .. } = rw.m().attr(op, "value")? else { return None };
+        match data {
+            DenseData::Splat(one) => vec![scalar_of_attr(module, ctx, one)?],
+            DenseData::Packed { kind, .. } => {
+                let mut out = Vec::new();
+                for i in 0..count as u64 {
+                    out.push(match kind {
+                        crate::parser::ir::attr::ElemKind::Float => Scalar::F(unpack_float(ctx, data, i)?),
+                        crate::parser::ir::attr::ElemKind::Int => Scalar::I(unpack_int(ctx, data, i)?),
+                    });
+                }
+                out
+            }
+            DenseData::Floats(bits) => bits.iter().map(|&b| Scalar::F(f64::from_bits(b))).collect(),
+            DenseData::Ints(v) => v.iter().map(|&n| Scalar::I(n as i64)).collect(),
+            DenseData::Strings(_) => return None,
+        }
+    };
+    if data.len() != 1 && data.len() as i64 != count {
+        return None;
     }
-    Some(buffer)
+    let made = {
+        let mut g = G::before(rw, op);
+        if data.len() == 1 {
+            // one value everywhere: a splat that is given its (dynamic) shape is a loop, whatever the size
+            let v = g.scalar(data[0], elem);
+            let sizes: Vec<ValueId> = shape.iter().map(|&n| g.c(n)).collect();
+            let dynamic = g.rw.ctx().intern_type(Type::Tensor { elem, dims: dims.iter().map(|_| Dim::Dynamic).collect(), attrs: AttrId::INVALID });
+            let mut ops = vec![v];
+            ops.extend(sizes);
+            let splat = g.val(OpSpec::new("tensor.splat").operands(&ops).result(dynamic));
+            g.val(OpSpec::new("tensor.cast").operand(splat).result(ty))
+        } else {
+            let mut t = g.val(OpSpec::new("tensor.empty").result(ty));
+            for (i, &s) in data.iter().enumerate() {
+                let v = g.scalar(s, elem);
+                let mut rest = i as i64;
+                let mut at = vec![0i64; shape.len()];
+                for d in (0..shape.len()).rev() {
+                    at[d] = rest % shape[d];
+                    rest /= shape[d];
+                }
+                let at: Vec<ValueId> = at.iter().map(|&n| g.c(n)).collect();
+                t = g.insert(v, t, &at);
+            }
+            t
+        }
+    };
+    rw.replace(op, &[made])
 }
 
-fn patterns(set: &mut PatternSet, state: &Arc<State>) {
+/// Runs `body` with a builder before `op`, and replaces `op` by what it gives.
+fn lower(rw: &mut Rewriter<'_, '_>, op: OpId, body: impl FnOnce(&mut G<'_, '_, '_>) -> Option<Vec<ValueId>>) -> Option<()> {
+    let values = {
+        let mut g = G::before(rw, op);
+        body(&mut g)?
+    };
+    rw.replace(op, &values)
+}
+
+fn plan_of(g: &mut G<'_, '_, '_>, t: ValueId, info: &Info) -> Option<Plan> {
+    let dims = dim_values(g, t, info);
+    Plan::new(g, &info.enc, info.elem, dims)
+}
+
+/// A format that is not made at run time (`structured[n, m]`), among the levels up to `upto`.
+fn unsupported(enc: &Encoding, upto: usize) -> bool {
+    enc.levels[..=upto].iter().any(|l| matches!(l.format, Format::Structured { .. }))
+}
+
+fn patterns(set: &mut PatternSet) {
     set.on("sparse_tensor.has_runtime_library").named("sparse-lower").run(|rw, op| {
         let i1 = rw.ctx().intern_type(Type::Integer(1));
         let inner = rw.ctx().intern_attr(AttrValue::Bool(false, TokenSpanIndex::INVALID));
@@ -590,241 +530,379 @@ fn patterns(set: &mut PatternSet, state: &Arc<State>) {
         let c = rw.constant(op, typed, i1);
         rw.replace(op, &[c])
     });
-    for name in ["sparse_tensor.convert", "sparse_tensor.reinterpret_map", "sparse_tensor.load"] {
-        let state = state.clone();
-        set.on(name).named("sparse-lower").run(move |rw, op| convert_tensor(&state, rw, op));
-    }
-    {
-        let state = state.clone();
-        set.on("sparse_tensor.assemble").named("sparse-lower").run(move |rw, op| assemble(&state, rw, op));
-    }
-    {
-        let state = state.clone();
-        set.on("sparse_tensor.disassemble").named("sparse-lower").run(move |rw, op| disassemble(&state, rw, op));
-    }
+    set.on("sparse_tensor.load").named("sparse-lower").run(|rw, op| {
+        let [src] = rw.operands::<1>(op)?;
+        rw.replace(op, &[src])
+    });
+    set.on("sparse_tensor.convert").named("sparse-lower").run(convert_op);
+    set.on("sparse_tensor.reinterpret_map").named("sparse-lower").run(reinterpret_op);
+    set.on("sparse_tensor.assemble").named("sparse-lower").run(assemble_op);
+    set.on("sparse_tensor.disassemble").named("sparse-lower").run(disassemble_op);
     for name in ["sparse_tensor.positions", "sparse_tensor.coordinates", "sparse_tensor.values"] {
-        let state = state.clone();
-        set.on(name).named("sparse-lower").run(move |rw, op| level_array(&state, rw, op));
+        set.on(name).named("sparse-lower").run(level_array_op);
     }
-    {
-        let state = state.clone();
-        set.on("sparse_tensor.number_of_entries").named("sparse-lower").run(move |rw, op| {
-            let [t] = rw.operands::<1>(op)?;
-            let n = storage_of(&state, rw, t)?.entries();
-            let c = index_const(rw, op, n as i64);
-            rw.replace(op, &[c])
-        });
-    }
-    {
-        let state = state.clone();
-        set.on("sparse_tensor.lvl").named("sparse-lower").run(move |rw, op| {
-            let [t, i] = rw.operands::<2>(op)?;
-            let l = rw.const_int(i)? as usize;
-            let size = match state.sparse.lock().ok()?.get(&t) {
-                Some(s) => *s.lvl_sizes().get(l)?,
-                None => {
-                    let original = *state.originals.get(&t).unwrap_or(&rw.module().value(t).ty);
-                    let (enc, dims, _) = encoding_of(rw.ctx(), rw.module(), original)?;
-                    let dims: Vec<i64> = dims.into_iter().collect::<Option<_>>()?;
-                    *enc.level_sizes(&dims).get(l)?
-                }
-            };
-            let c = index_const(rw, op, size);
-            rw.replace(op, &[c])
-        });
-    }
-    {
-        let state = state.clone();
-        set.on("sparse_tensor.foreach").named("sparse-lower").run(move |rw, op| foreach(&state, rw, op));
-    }
+    set.on("sparse_tensor.number_of_entries").named("sparse-lower").run(|rw, op| {
+        let [t] = rw.operands::<1>(op)?;
+        let (info, _) = info_of(rw.ctx(), rw.module(), rw.module().value(t).ty)?;
+        let last = info.enc.levels.len() - 1;
+        if unsupported(&info.enc, last) {
+            return None;
+        }
+        lower(rw, op, |g| {
+            let plan = plan_of(g, t, &info)?;
+            let packed = pack(g, t, &plan, last)?;
+            let n = packed.vals?.len;
+            packed.free(g);
+            Some(vec![n])
+        })
+    });
+    set.on("sparse_tensor.lvl").named("sparse-lower").run(|rw, op| {
+        let [t, i] = rw.operands::<2>(op)?;
+        let (info, _) = info_of(rw.ctx(), rw.module(), rw.module().value(t).ty)?;
+        let known = rw.const_int(i);
+        lower(rw, op, |g| {
+            let plan = plan_of(g, t, &info)?;
+            let index = g.index;
+            if let Some(l) = known {
+                return plan.lvl.get(l as usize).map(|&v| vec![v]);
+            }
+            // a level not known: the sizes are read from a buffer
+            let n = g.c(plan.lvl.len() as i64);
+            let sizes = g.alloc(index, n);
+            for (l, &size) in plan.lvl.iter().enumerate() {
+                let at = g.c(l as i64);
+                g.store(size, sizes, &[at]);
+            }
+            let v = g.load(sizes, &[i]);
+            g.free(sizes);
+            Some(vec![v])
+        })
+    });
+    set.on("sparse_tensor.foreach").named("sparse-lower").run(foreach_op);
+    set.on("tensor.extract").named("sparse-lower").run(|rw, op| {
+        let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+        let t = *operands.first()?;
+        let (info, _) = info_of(rw.ctx(), rw.module(), rw.module().value(t).ty)?;
+        // (the ops made here take the channel too)
+        if operands.len() != info.enc.dim_rank + 1 {
+            return None;
+        }
+        lower(rw, op, |g| {
+            let mut at = operands[1..].to_vec();
+            at.push(g.c(0));
+            Some(vec![g.extract(t, &at)])
+        })
+    });
+    set.on("tensor.insert").named("sparse-lower").run(|rw, op| {
+        let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+        let t = *operands.get(1)?;
+        let (info, _) = info_of(rw.ctx(), rw.module(), rw.module().value(t).ty)?;
+        if operands.len() != info.enc.dim_rank + 2 {
+            return None;
+        }
+        lower(rw, op, |g| {
+            let (_, one) = g.zero_one(info.elem);
+            let (mut c0, mut c1) = (operands[2..].to_vec(), operands[2..].to_vec());
+            c0.push(g.c(0));
+            c1.push(g.c(1));
+            let a = g.insert(operands[0], t, &c0);
+            Some(vec![g.insert(one, a, &c1)])
+        })
+    });
+    set.on("tensor.empty").named("sparse-lower").run(|rw, op| {
+        let result = *rw.results(op).first()?;
+        let (info, carried) = info_of(rw.ctx(), rw.module(), rw.module().value(result).ty)?;
+        if carried {
+            return None;
+        }
+        let sizes: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
+        lower(rw, op, |g| {
+            let mut given = sizes.iter();
+            let dims: Vec<ValueId> = info.dims.iter().map(|d| match d {
+                Some(n) => g.c(*n),
+                None => *given.next().expect("a size for each ?"),
+            }).collect();
+            Some(vec![empty_carry(g, &info, &dims)])
+        })
+    });
 }
 
-fn convert_tensor(state: &State, rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+fn convert_op(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     let [src] = rw.operands::<1>(op)?;
     let result = *rw.results(op).first()?;
-    let dest_ty = rw.module().value(result).ty;
-    let original = *state.originals.get(&result)?;
-    let (dest_enc, dims, elem) = match encoding_of(rw.ctx(), rw.module(), original) {
-        Some(e) => e,
-        None => {
-            let (elem, dims) = elements_of_type(rw, original)?;
-            let rank = dims.len();
-            (Encoding::dense(rank), dims, elem)
-        }
-    };
-    if let (Some(from), Some(to)) = (storage_of(state, rw, src), dims.iter().copied().collect::<Option<Vec<i64>>>()) {
-        let zero = zero_of(is_float(rw, elem));
-        // a dimension that was dynamic in the source and is known now: the source's own sizes
-        if from.dim_sizes == to {
-            let dest = from.convert(&dest_enc, &zero).ok()?;
-            let dense = dest.to_dense(&zero).ok()?;
-            let made = make_tensor(rw, op, elem, &dense, dest_ty)?;
-            state.sparse.lock().ok()?.insert(made, dest);
-            return rw.replace(op, &[made]);
-        }
-    }
-    // not known: the dense tensor is the same value
-    if rw.module().value(src).ty == dest_ty {
-        return rw.replace(op, &[src]);
-    }
-    None
+    let dty = rw.module().value(result).ty;
+    let (sinfo, dinfo) = (info_of(rw.ctx(), rw.module(), rw.module().value(src).ty), info_of(rw.ctx(), rw.module(), dty));
+    lower(rw, op, |g| {
+        let out = match (sinfo, dinfo) {
+            (Some((s, _)), Some((d, _))) => {
+                // the same elements under another encoding: a copy (a cast would hand the buffer over, and the source can still be used)
+                if g.ty_of(src) == carry_type(g, &d) { src } else { copy_carry(g, src, &s, &d) }
+            }
+            (None, Some((d, _))) => carry_of_dense(g, src, &d),
+            (Some((s, _)), None) => {
+                let dense = dense_of_carry(g, src, &s);
+                if g.ty_of(dense) == dty { dense } else { g.val(OpSpec::new("tensor.cast").operand(dense).result(dty)) }
+            }
+            (None, None) => {
+                if g.ty_of(src) == dty { src } else { g.val(OpSpec::new("tensor.cast").operand(src).result(dty)) }
+            }
+        };
+        Some(vec![out])
+    })
 }
 
-fn assemble(state: &State, rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+/// A tensor seen by its dimensions, or by its levels (the shape that its levels have): the elements are the same, at other coordinates.
+fn reinterpret_op(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+    let [src] = rw.operands::<1>(op)?;
+    let result = *rw.results(op).first()?;
+    let (s, _) = info_of(rw.ctx(), rw.module(), rw.module().value(src).ty)?;
+    let (d, _) = info_of(rw.ctx(), rw.module(), rw.module().value(result).ty)?;
+    let identity = |e: &Encoding| e.map.iter().enumerate().all(|(i, x)| *x == Expr::Dim(i));
+    lower(rw, op, |g| {
+        let splan = plan_of(g, src, &s)?;
+        // the shape of the result: written, or the levels of the source when the result is its level view
+        let dims: Vec<ValueId> = d
+            .dims
+            .iter()
+            .enumerate()
+            .map(|(i, n)| match n {
+                Some(n) => Some(g.c(*n)),
+                None if identity(&d.enc) && !identity(&s.enc) => splan.lvl.get(i).copied(),
+                None => None,
+            })
+            .collect::<Option<_>>()?;
+        let dplan = Plan::new(g, &d.enc, d.elem, dims.clone())?;
+        let init = empty_carry(g, &d, &dims);
+        let total = g.product(&dims);
+        let (zero, _) = g.zero_one(d.elem);
+        let from_levels = !identity(&s.enc);
+        let out = g.count(total, &[init], |g, t, st| {
+            let at = g.delinearize(t, &dims);
+            // where the element is in the source
+            let from = if from_levels { splan.to_dim(g, &at) } else { dplan.to_level(g, &at) };
+            let inside = splan.inside(g, &from);
+            let safe = splan.clamped(g, &from, inside);
+            let (mut a0, mut a1) = (safe.clone(), safe);
+            a0.push(g.c(0));
+            a1.push(g.c(1));
+            let v = g.extract(src, &a0);
+            let m = g.extract(src, &a1);
+            let v = g.select(inside, v, zero);
+            let m = g.select(inside, m, zero);
+            let (mut c0, mut c1) = (at.clone(), at);
+            c0.push(g.c(0));
+            c1.push(g.c(1));
+            let a = g.insert(v, st[0], &c0);
+            vec![g.insert(m, a, &c1)]
+        });
+        Some(out)
+    })
+}
+
+/// The arrays an `assemble` is given, as the storage reads them.
+fn arrays_of(enc: &Encoding, levels: &[ValueId], values: ValueId) -> Option<Arrays> {
+    let wanted = enc.level_arrays();
+    if wanted.len() != levels.len() {
+        return None;
+    }
+    let n = enc.levels.len();
+    let mut arrays = Arrays { pos: vec![None; n], crd: vec![None; n], vals: Src::Tensor { t: values, width: 0, col: 0 } };
+    for (which, &t) in wanted.into_iter().zip(levels) {
+        match which {
+            LevelArray::Positions(l) => arrays.pos[l] = Some(Src::Tensor { t, width: 0, col: 0 }),
+            LevelArray::Coordinates(l) => arrays.crd[l] = Some(Src::Tensor { t, width: 0, col: 0 }),
+            LevelArray::Interleaved { start, width } => {
+                for k in 0..width {
+                    arrays.crd[start + k] = Some(Src::Tensor { t, width, col: k });
+                }
+            }
+        }
+    }
+    Some(arrays)
+}
+
+fn assemble_op(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
     let (values, levels) = operands.split_last()?;
     let result = *rw.results(op).first()?;
-    let dest_ty = rw.module().value(result).ty;
-    let original = *state.originals.get(&result)?;
-    let (enc, dims, elem) = encoding_of(rw.ctx(), rw.module(), original)?;
-    let dims: Vec<i64> = dims.into_iter().collect::<Option<_>>()?;
-    let mut arrays = Vec::new();
-    for &l in levels {
-        let (_, a) = known(rw, l)?;
-        arrays.push(a.into_iter().map(|s| if let Scalar::I(n) = s { Some(n) } else { None }).collect::<Option<Vec<i64>>>()?);
+    let (d, _) = info_of(rw.ctx(), rw.module(), rw.module().value(result).ty)?;
+    let sizes: Vec<i64> = d.dims.iter().copied().collect::<Option<_>>()?;
+    if unsupported(&d.enc, d.enc.levels.len() - 1) {
+        return None;
     }
-    let (_, vals) = known(rw, *values)?;
-    let storage = Storage::assemble(&enc, &dims, arrays, vals).ok()?;
-    let dense = storage.to_dense(&zero_of(is_float(rw, elem))).ok()?;
-    let made = make_tensor(rw, op, elem, &dense, dest_ty)?;
-    state.sparse.lock().ok()?.insert(made, storage);
-    rw.replace(op, &[made])
+    let arrays = arrays_of(&d.enc, levels, *values)?;
+    lower(rw, op, |g| {
+        let dims: Vec<ValueId> = sizes.iter().map(|&n| g.c(n)).collect();
+        let plan = Plan::new(g, &d.enc, d.elem, dims.clone())?;
+        let init = empty_carry(g, &d, &dims);
+        let mut leaf = |g: &mut G<'_, '_, '_>, lc: &[ValueId], node: ValueId, st: Vec<ValueId>| {
+            let v = arrays.vals.load(g, node, false);
+            let dc = plan.to_dim(g, lc);
+            let inside = plan.inside(g, &dc);
+            let safe = plan.clamped(g, &dc, inside);
+            let (mut a0, mut a1) = (safe.clone(), safe);
+            a0.push(g.c(0));
+            a1.push(g.c(1));
+            let (old_v, old_m) = (g.extract(st[0], &a0), g.extract(st[0], &a1));
+            let (_, one) = g.zero_one(plan.elem);
+            let v = g.select(inside, v, old_v);
+            let m = g.select(inside, one, old_m);
+            let a = g.insert(v, st[0], &a0);
+            vec![g.insert(m, a, &a1)]
+        };
+        Some(walk(g, &plan, &arrays, vec![init], &mut leaf))
+    })
 }
 
-fn level_array(state: &State, rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+fn level_array_op(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     let [t] = rw.operands::<1>(op)?;
-    let storage = storage_of(state, rw, t)?;
     let name = rw.module().get_string(rw.module().op(op).name).to_owned();
     let result = *rw.results(op).first()?;
     let (elem, _) = elements_of_type(rw, rw.module().value(result).ty)?;
-    let elements: Vec<Scalar> = if name == "sparse_tensor.values" {
-        storage.values.clone()
-    } else {
-        let level = rw.m().int_attr(op, "level")?.to_usize()?;
-        let array = if name == "sparse_tensor.positions" { storage.positions.get(level)? } else { storage.coordinates.get(level)? };
-        array.iter().map(|&n| Scalar::I(n)).collect()
-    };
-    if elements.is_empty() {
+    let (info, _) = info_of(rw.ctx(), rw.module(), rw.module().value(t).ty)?;
+    let last = info.enc.levels.len() - 1;
+    let level = if name == "sparse_tensor.values" { last } else { rw.m().int_attr(op, "level")?.to_usize()? };
+    if level > last || unsupported(&info.enc, level) {
         return None;
     }
-    let buffer = make_buffer(rw, op, elem, &elements)?;
-    rw.replace(op, &[buffer])
+    if name == "sparse_tensor.positions" && !info.enc.levels[level].has_positions() {
+        return None;
+    }
+    if name == "sparse_tensor.coordinates" && !info.enc.levels[level].has_coordinates() {
+        return None;
+    }
+    lower(rw, op, |g| {
+        let plan = plan_of(g, t, &info)?;
+        let packed = pack(g, t, &plan, level)?;
+        let array = match name.as_str() {
+            "sparse_tensor.positions" => packed.pos[level]?,
+            "sparse_tensor.coordinates" => packed.crd[level]?,
+            _ => packed.vals?,
+        };
+        let out = exact(g, array, elem);
+        packed.free(g);
+        Some(vec![out])
+    })
 }
 
-fn disassemble(state: &State, rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+fn elements_of_type(rw: &Rewriter<'_, '_>, ty: TypeId) -> Option<(TypeId, Vec<Option<i64>>)> {
+    match rw.ctx().get_type(ty.base())? {
+        Type::Tensor { elem, dims, .. } | Type::Memref { elem, dims, .. } => Some((*elem, dims.iter().map(|d| d.value().map(|n| n as i64)).collect())),
+        _ => None,
+    }
+}
+
+/// `disassemble`: the arrays of the storage copied into the buffers given.
+fn disassemble_op(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
-    let storage = storage_of(state, rw, *operands.first()?)?;
+    let t = *operands.first()?;
+    let (info, _) = info_of(rw.ctx(), rw.module(), rw.module().value(t).ty)?;
     let n = operands.len().checked_sub(2)?;
-    let arrays = storage.arrays();
-    if arrays.len() != n {
+    let wanted = info.enc.level_arrays();
+    if wanted.len() != n || unsupported(&info.enc, info.enc.levels.len() - 1) {
         return None;
     }
-    let results: Vec<ValueId> = rw.results(op).to_vec();
-    let mut replacement = Vec::new();
-    // the arrays, then the values, then their lengths
-    for (i, array) in arrays.iter().enumerate() {
-        let ty = rw.module().value(results[i]).ty;
-        let (elem, dims) = elements_of_type(rw, ty)?;
-        let elements: Vec<Scalar> = array.iter().map(|&n| Scalar::I(n)).collect();
-        replacement.push(fill_tensor(rw, op, elem, &dims, &elements, ty)?);
-    }
-    let ty = rw.module().value(results[n]).ty;
-    let (elem, dims) = elements_of_type(rw, ty)?;
-    replacement.push(fill_tensor(rw, op, elem, &dims, &storage.values, ty)?);
-    for array in &arrays {
-        replacement.push(index_const(rw, op, array.len() as i64));
-    }
-    replacement.push(index_const(rw, op, storage.values.len() as i64));
-    rw.replace(op, &replacement)
+    let (outs, out_vals) = (&operands[1..=n], operands[n + 1]);
+    lower(rw, op, |g| {
+        let plan = plan_of(g, t, &info)?;
+        let packed = pack(g, t, &plan, info.enc.levels.len() - 1)?;
+        let mut tensors = Vec::new();
+        let mut lens = Vec::new();
+        for (which, &out) in wanted.iter().zip(outs) {
+            let elem = g.elem_of(out);
+            let rank = match g.rw.ctx().get_type(g.ty_of(out).base()) {
+                Some(Type::Tensor { dims, .. }) => dims.len(),
+                _ => 1,
+            };
+            match *which {
+                LevelArray::Positions(l) | LevelArray::Coordinates(l) => {
+                    let a = if matches!(which, LevelArray::Positions(_)) { packed.pos[l]? } else { packed.crd[l]? };
+                    let copied = g.count(a.len, &[out], |g, i, st| {
+                        let v = g.load(a.buf, &[i]);
+                        let v = g.cast(v, elem);
+                        vec![g.insert(v, st[0], &[i])]
+                    });
+                    tensors.push(copied[0]);
+                    lens.push(a.len);
+                }
+                LevelArray::Interleaved { start, width } => {
+                    let first = packed.crd[start]?;
+                    let w = g.c(width as i64);
+                    let copied = g.count(first.len, &[out], |g, e, st| {
+                        let mut t = st[0];
+                        for k in 0..width {
+                            let a = packed.crd[start + k].expect("a coordinates array");
+                            let v = g.load(a.buf, &[e]);
+                            let v = g.cast(v, elem);
+                            let col = g.c(k as i64);
+                            t = if rank == 2 {
+                                g.insert(v, t, &[e, col])
+                            } else {
+                                let base = g.mul(e, w);
+                                let at = g.add(base, col);
+                                g.insert(v, t, &[at])
+                            };
+                        }
+                        vec![t]
+                    });
+                    tensors.push(copied[0]);
+                    lens.push(g.mul(first.len, w));
+                }
+            }
+        }
+        let vals = packed.vals?;
+        let copied = g.count(vals.len, &[out_vals], |g, i, st| {
+            let v = g.load(vals.buf, &[i]);
+            vec![g.insert(v, st[0], &[i])]
+        });
+        tensors.push(copied[0]);
+        lens.push(vals.len);
+        packed.free(g);
+        tensors.extend(lens);
+        Some(tensors)
+    })
 }
 
-/// The out buffer of `disassemble`, with `elements` at its start (a tensor of any size that holds them; the rest is zero).
-fn fill_tensor(rw: &mut Rewriter<'_, '_>, op: OpId, elem: TypeId, dims: &[Option<i64>], elements: &[Scalar], ty: TypeId) -> Option<ValueId> {
-    let float = is_float(rw, elem);
-    let len = match dims {
-        [Some(n)] => *n as usize,
-        [None] => elements.len(),
-        _ => return None,
-    };
-    if len < elements.len() {
-        return None;
-    }
-    let mut all = elements.to_vec();
-    all.resize(len, zero_of(float));
-    let fixed = tensor_type(rw, elem, &[len as i64]);
-    let made = make_tensor(rw, op, elem, &all, fixed)?;
-    if fixed == ty {
-        return Some(made);
-    }
-    let cast = rw.create_before(op, OpSpec::new("tensor.cast").operand(made).result(ty));
-    Some(rw.results(cast)[0])
-}
-
-/// `foreach` over the entries stored: a loop over the entries, whose coordinates and values are read from tensors of constants.
-fn foreach(state: &State, rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+/// `foreach` over the entries stored, in the order of the storage.
+fn foreach_op(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     let operands: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
-    let storage = storage_of(state, rw, *operands.first()?)?;
+    let t = *operands.first()?;
     let inits: Vec<ValueId> = operands[1..].to_vec();
-    let entries = storage.each_in_dimensions().ok()?;
-    let rank = storage.dim_sizes.len();
-    let original = *state.originals.get(operands.first()?).unwrap_or(&rw.module().value(operands[0]).ty);
-    let (elem, _) = elements_of_type(rw, original)?;
-    let index = rw.ctx().intern_type(Type::Index);
-    let n = entries.len();
-    if n == 0 || n > 256 {
+    let (info, _) = info_of(rw.ctx(), rw.module(), rw.module().value(t).ty)?;
+    let last = info.enc.levels.len() - 1;
+    if unsupported(&info.enc, last) {
         return None;
     }
-    // one tensor of coordinates for each dimension, one of values
-    let mut coords = Vec::new();
-    for d in 0..rank {
-        let col: Vec<Scalar> = entries.iter().map(|(c, _)| Scalar::I(c[d])).collect();
-        let ty = tensor_type(rw, index, &[n as i64]);
-        coords.push(make_tensor(rw, op, index, &col, ty)?);
-    }
-    let vals: Vec<Scalar> = entries.iter().map(|(_, v)| *v).collect();
-    let vty = tensor_type(rw, elem, &[n as i64]);
-    let values = make_tensor(rw, op, elem, &vals, vty)?;
-
-    let result_types: Vec<TypeId> = rw.results(op).iter().map(|&r| rw.module().value(r).ty).collect();
-    let (lb, ub, step) = (index_const(rw, op, 0), index_const(rw, op, n as i64), index_const(rw, op, 1));
-    let mut all = vec![lb, ub, step];
-    all.extend(&inits);
-    let mut spec = OpSpec::new("scf.for").operands(&all);
-    for &t in &result_types {
-        spec = spec.result(t);
-    }
-    let for_op = rw.create_before(op, spec);
-    let mut arg_types = vec![index];
-    arg_types.extend(result_types.iter().copied());
-    let (_, block) = rw.create_region(for_op, &arg_types);
-    let new_args = rw.block_args(block);
-    let iv = new_args[0];
-    // what the body is given: the coordinates and the value of entry `iv`
-    let mut given = Vec::new();
-    for &c in &coords {
-        let e = rw.create_at_end(block, OpSpec::new("tensor.extract").operands(&[c, iv]).result(index));
-        given.push(rw.results(e)[0]);
-    }
-    let e = rw.create_at_end(block, OpSpec::new("tensor.extract").operands(&[values, iv]).result(elem));
-    given.push(rw.results(e)[0]);
-    given.extend(new_args.iter().skip(1).copied());
-    // the body of the foreach: its block takes `rank` coordinates, the value, and the loop-carried values
     let old_region = *rw.module().op(op).regions.first()?;
     let old_block = *rw.blocks_of(old_region).first()?;
     let old_args = rw.block_args(old_block);
-    if old_args.len() != given.len() {
-        return None;
-    }
-    for (o, n) in old_args.iter().zip(&given) {
-        rw.replace_all_uses(*o, *n);
-    }
     let body: Vec<OpId> = rw.module().block_ops(old_block).collect();
     let tail = *body.last()?;
-    let yielded: Vec<ValueId> = rw.module().op(tail).operands.iter().map(|u| u.value).collect();
-    let end = rw.create_at_end(block, OpSpec::new("scf.yield").operands(&yielded));
-    for &o in &body[..body.len() - 1] {
-        rw.move_before(o, end)?;
+    if old_args.len() != info.dims.len() + 1 + inits.len() {
+        return None;
     }
-    let outs = rw.results(for_op).to_vec();
-    rw.replace(op, &outs)
+    lower(rw, op, |g| {
+        let plan = plan_of(g, t, &info)?;
+        let packed = pack(g, t, &plan, last)?;
+        let arrays = packed.arrays()?;
+        let mut leaf = |g: &mut G<'_, '_, '_>, lc: &[ValueId], node: ValueId, st: Vec<ValueId>| {
+            let dc = plan.to_dim(g, lc);
+            let v = arrays.vals.load(g, node, false);
+            let mut given = dc;
+            given.push(v);
+            given.extend(st);
+            for (o, n) in old_args.iter().zip(&given) {
+                g.rw.replace_all_uses(*o, *n);
+            }
+            let yielded: Vec<ValueId> = g.rw.module().op(tail).operands.iter().map(|u| u.value).collect();
+            let anchor = g.anchor();
+            for &o in &body[..body.len() - 1] {
+                g.rw.move_before(o, anchor);
+            }
+            yielded
+        };
+        let out = walk(g, &plan, &arrays, inits.clone(), &mut leaf);
+        packed.free(g);
+        Some(out)
+    })
 }
