@@ -29,6 +29,9 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("sparse_tensor.slice.offset").named("sparse-lower").run(|rw, op| slice(rw, op, 0));
     set.on("sparse_tensor.slice.stride").named("sparse-lower").run(|rw, op| slice(rw, op, 2));
     set.on("sparse_tensor.print").named("sparse-lower").run(print);
+    set.on("sparse_tensor.storage_specifier.init").named("sparse-lower").run(specifier_init);
+    set.on("sparse_tensor.storage_specifier.get").named("sparse-lower").run(specifier_get);
+    set.on("sparse_tensor.storage_specifier.set").named("sparse-lower").run(specifier_set);
 }
 
 fn operands(rw: &Rewriter<'_, '_>, op: OpId) -> Vec<ValueId> {
@@ -343,5 +346,52 @@ fn print(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
         });
         packed.free(g);
         Some(Vec::new())
+    })
+}
+
+/// How many fields of one kind a specifier has room for (the levels, or the dimensions).
+const SPECIFIER_ROW: i64 = 8;
+
+/// The place in the tensor of indices that stands for a specifier, of a kind (`lvl_sz` 0, `pos_mem_sz` 1, `crd_mem_sz` 2, `val_mem_sz` 3, `dim_offset` 4,
+/// `dim_stride` 5) at a level.
+fn specifier_slot(rw: &Rewriter<'_, '_>, op: OpId) -> Option<i64> {
+    let kind = match rw.m().attr(op, "specifier_kind")? {
+        AttrValue::Str(s, _) => rw.module().get_string(*s).to_owned(),
+        _ => return None,
+    };
+    let kind = ["lvl_sz", "pos_mem_sz", "crd_mem_sz", "val_mem_sz", "dim_offset", "dim_stride"].iter().position(|k| *k == kind)? as i64;
+    let level = rw.m().int_attr(op, "level").and_then(|l| l.to_usize()).unwrap_or(0) as i64;
+    (level < SPECIFIER_ROW).then_some(kind * SPECIFIER_ROW + level)
+}
+
+/// `storage_specifier.init`: every field zero (or the fields of the specifier it is made `with`).
+fn specifier_init(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+    let from = operands(rw, op).first().copied();
+    let ty = rw.module().value(*rw.results(op).first()?).ty;
+    lower(rw, op, |g| {
+        if let Some(from) = from {
+            return Some(vec![from]);
+        }
+        let zero = g.c(0);
+        let size = g.c(6 * SPECIFIER_ROW);
+        Some(vec![g.val(OpSpec::new("tensor.splat").operands(&[zero, size]).result(ty))])
+    })
+}
+
+fn specifier_get(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+    let [s] = rw.operands::<1>(op)?;
+    let slot = specifier_slot(rw, op)?;
+    lower(rw, op, |g| {
+        let at = g.c(slot);
+        Some(vec![g.extract(s, &[at])])
+    })
+}
+
+fn specifier_set(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+    let [s, v] = rw.operands::<2>(op)?;
+    let slot = specifier_slot(rw, op)?;
+    lower(rw, op, |g| {
+        let at = g.c(slot);
+        Some(vec![g.insert(v, s, &[at])])
     })
 }

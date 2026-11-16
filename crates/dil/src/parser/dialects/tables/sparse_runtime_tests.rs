@@ -103,3 +103,17 @@ func.func @run() -> f32 {{
     // three entries, and the positions end at 3
     assert_eq!(run(&src), Ok(Value::Float(6.0)));
 }
+
+#[test]
+fn a_tensor_of_more_than_256_elements_is_written_out() {
+    let n = 300;
+    let elems: Vec<String> = (0..n).map(|i| format!("%e{i}")).collect();
+    let mut src = String::from("func.func @run() -> f32 {\n");
+    for i in 0..n {
+        src += &format!("  %e{i} = arith.constant {i}.0 : f32\n");
+    }
+    src += &format!("  %t = tensor.from_elements {} : tensor<{n}xf32>\n", elems.join(", "));
+    src += "  %big = arith.constant 2.5 : f32\n  %s = tensor.splat %big : tensor<64x64xf32>\n  %i = arith.constant 299 : index\n  %j = arith.constant 63 : index\n";
+    src += "  %a = tensor.extract %t[%i] : tensor<300xf32>\n  %b = tensor.extract %s[%j, %j] : tensor<64x64xf32>\n  %r = arith.addf %a, %b : f32\n  func.return %r : f32\n}";
+    assert_eq!(run(&src), Ok(Value::Float(299.0 + 2.5)));
+}

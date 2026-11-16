@@ -281,3 +281,28 @@ fn print_writes_the_storage() {
     );
     assert_eq!(run(&src), Ok(Value::Int(7)));
 }
+
+#[test]
+fn a_storage_specifier_holds_sizes_by_kind_and_level() {
+    let src = format!(
+        "{COO}func.func @run() -> index {{
+  %s0 = sparse_tensor.storage_specifier.init : !sparse_tensor.storage_specifier<#CSR>
+  %c7 = arith.constant 7 : index
+  %c9 = arith.constant 9 : index
+  %s1 = sparse_tensor.storage_specifier.set %s0 lvl_sz at 1 with %c7 : !sparse_tensor.storage_specifier<#CSR>
+  %s2 = sparse_tensor.storage_specifier.set %s1 val_mem_sz with %c9 : !sparse_tensor.storage_specifier<#CSR>
+  %a = sparse_tensor.storage_specifier.get %s2 lvl_sz at 1 : !sparse_tensor.storage_specifier<#CSR>
+  %b = sparse_tensor.storage_specifier.get %s2 val_mem_sz : !sparse_tensor.storage_specifier<#CSR>
+  %z = sparse_tensor.storage_specifier.get %s0 lvl_sz at 1 : !sparse_tensor.storage_specifier<#CSR>
+  %c100 = arith.constant 100 : index
+  %c10 = arith.constant 10 : index
+  %x = arith.muli %a, %c100 : index
+  %y = arith.muli %b, %c10 : index
+  %t = arith.addi %x, %y : index
+  %r = arith.addi %t, %z : index
+  func.return %r : index
+}}"
+    );
+    // the old specifier is unchanged
+    assert_eq!(run(&src), Ok(Value::Int(700 + 90)));
+}

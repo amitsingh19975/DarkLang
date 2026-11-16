@@ -75,10 +75,22 @@ const LOWERED: &[&str] = &[
     "sparse_tensor.slice.offset",
     "sparse_tensor.slice.stride",
     "sparse_tensor.print",
+    "sparse_tensor.storage_specifier.init",
+    "sparse_tensor.storage_specifier.get",
+    "sparse_tensor.storage_specifier.set",
+    "sparse_tensor.unary",
+    "sparse_tensor.binary",
+    "sparse_tensor.reduce",
+    "sparse_tensor.select",
 ];
 
 pub(super) fn hooks() -> Hooks {
-    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("tensor", marker_patterns)), exec: None, lowered: LOWERED, types: None }
+    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("tensor", marker_patterns)), exec: None, lowered: LOWERED, types: Some((&["sparse_tensor.storage_specifier"], builtin_type)) }
+}
+
+/// `!sparse_tensor.storage_specifier<#enc>`: the sizes, offsets and strides of a storage, as a tensor of indices (a value, as the type is).
+fn builtin_type(name: &str, _params: &[TypeId], _text: &str) -> Option<crate::parser::ir::dialect::dialect::Builtin> {
+    (name == "sparse_tensor.storage_specifier").then_some(crate::parser::ir::dialect::dialect::Builtin::Extents)
 }
 
 /// Says the ops have a lowering (it runs inside `bufferize`, which has to retype the tensors first), so that checking a module for MLIR does not take them for ops with none.
@@ -215,6 +227,82 @@ fn parse(p: &mut Parser, name: &str) -> CstParserResult {
             p.opt_attr_dict();
             p.expect(Colon);
             p.ty();
+        }
+        "sparse_tensor.storage_specifier.init" => {
+            p.opt_attr_dict();
+            if p.opt_keyword("with") {
+                p.value_use();
+            }
+            p.expect(Colon);
+            if p.opt_keyword("from") {
+                p.ty();
+                p.expect_kw("to");
+            }
+            p.ty();
+        }
+        "sparse_tensor.storage_specifier.get" | "sparse_tensor.storage_specifier.set" => {
+            p.value_use();
+            p.bump_any();
+            if p.opt_keyword("at") {
+                p.attr_value_untyped();
+            }
+            if name.ends_with(".set") {
+                p.expect_kw("with");
+                p.value_use();
+            }
+            p.opt_attr_dict();
+            p.expect(Colon);
+            p.ty();
+        }
+        "sparse_tensor.unary" => {
+            p.value_use();
+            p.opt_attr_dict();
+            p.expect(Colon);
+            p.ty();
+            p.expect_kw("to");
+            p.ty();
+            p.expect_kw("present");
+            p.expect(Eq);
+            p.region();
+            p.expect_kw("absent");
+            p.expect(Eq);
+            p.region();
+        }
+        "sparse_tensor.binary" => {
+            p.value_use();
+            p.expect(Comma);
+            p.value_use();
+            p.opt_attr_dict();
+            p.expect(Colon);
+            p.ty();
+            p.expect(Comma);
+            p.ty();
+            p.expect_kw("to");
+            p.ty();
+            p.expect_kw("overlap");
+            p.expect(Eq);
+            p.region();
+            for side in ["left", "right"] {
+                p.expect_kw(side);
+                p.expect(Eq);
+                if !p.opt_keyword("identity") {
+                    p.region();
+                }
+            }
+        }
+        "sparse_tensor.reduce" => {
+            p.operands();
+            p.opt_attr_dict();
+            p.expect(Colon);
+            p.ty();
+            p.region();
+        }
+        "sparse_tensor.select" => {
+            p.value_use();
+            p.opt_attr_dict();
+            p.expect(Colon);
+            p.ty();
+            p.region();
         }
         "sparse_tensor.print" => {
             p.value_use();
@@ -374,12 +462,31 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
         "sparse_tensor.slice.offset" | "sparse_tensor.slice.stride" => &["dim"],
         "sparse_tensor.crd_translate" => &["encoder"],
         "sparse_tensor.sort" => &["perm_map", "ny"],
+        "sparse_tensor.storage_specifier.get" | "sparse_tensor.storage_specifier.set" => &["level"],
         _ => &[],
     };
     let attr_nodes: Vec<_> = nodes.iter().copied().filter(|&n| matches!(cx.kind(n), NodeKind::AttrValue | NodeKind::AttrRef)).collect();
     for (key, &node) in keys.iter().zip(&attr_nodes) {
         let a = cx.attr(node);
         cx.set_attr(key, a);
+    }
+    if name.starts_with("sparse_tensor.storage_specifier.") {
+        for t in cx.tokens() {
+            let text = cx.token_text(t);
+            if ["lvl_sz", "pos_mem_sz", "crd_mem_sz", "val_mem_sz", "dim_offset", "dim_stride"].contains(&text.as_str()) {
+                let a = cx.str_attr(&text);
+                cx.set_attr("specifier_kind", a);
+            }
+        }
+    }
+    if name == "sparse_tensor.binary" {
+        let words: Vec<String> = cx.tokens().iter().map(|&t| cx.token_text(t)).collect();
+        for side in ["left", "right"] {
+            if words.windows(3).any(|w| w[0] == side && w[1] == "=" && w[2] == "identity") {
+                let unit = cx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+                cx.set_attr(&format!("{side}_identity"), unit);
+            }
+        }
     }
     if name == "sparse_tensor.crd_translate" {
         for t in cx.tokens() {
@@ -408,6 +515,10 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             v
         }
         "sparse_tensor.slice.offset" | "sparse_tensor.slice.stride" => vec![index],
+        "sparse_tensor.unary" | "sparse_tensor.binary" | "sparse_tensor.reduce" => written.last().copied().into_iter().collect(),
+        "sparse_tensor.select" => written.first().copied().into_iter().collect(),
+        "sparse_tensor.storage_specifier.init" | "sparse_tensor.storage_specifier.set" => written.last().copied().into_iter().collect(),
+        "sparse_tensor.storage_specifier.get" => vec![index],
         "sparse_tensor.load" => written.first().copied().into_iter().collect(),
         "sparse_tensor.number_of_entries" | "sparse_tensor.lvl" => vec![index],
         "sparse_tensor.disassemble" => {
@@ -524,6 +635,11 @@ fn retype(cx: &mut PassCx<'_>, target: OpId, strip: bool) -> PassResult {
     Ok(())
 }
 
+/// Whether a module has anything for [`run`]: a `sparse_tensor` op, or a tensor with an encoding.
+pub fn has_sparse(module: &Module, ctx: &Context) -> bool {
+    module.ops.iter().any(|(_, op)| module.get_string(op.name).starts_with("sparse_tensor.")) || module.values.iter().any(|(_, v)| mentions_sparse(ctx, module, v.ty))
+}
+
 /// Lowers the `sparse_tensor` ops that run (see the module), then drops the encodings from the types. Called by `bufferize` before it looks at the tensors.
 pub fn run(cx: &mut PassCx<'_>, target: OpId) -> PassResult {
     // the tensors become the carried ones (still with their encodings, which the ops are lowered by), then the encodings go
@@ -559,7 +675,7 @@ fn constant_tensor(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     let (elem, dims) = (*elem, dims.clone());
     let shape: Vec<i64> = dims.iter().map(|d| d.value().map(|n| n as i64)).collect::<Option<_>>()?;
     let count: i64 = shape.iter().product();
-    if count == 0 || count > CONSTANT_LIMIT || shape.is_empty() {
+    if count == 0 || count > CONSTANT_LIMIT {
         return None;
     }
     let data = {
@@ -595,7 +711,7 @@ fn constant_tensor(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
             let mut ops = vec![v];
             ops.extend(sizes);
             let splat = g.val(OpSpec::new("tensor.splat").operands(&ops).result(dynamic));
-            g.val(OpSpec::new("tensor.cast").operand(splat).result(ty))
+            if dynamic == ty { splat } else { g.val(OpSpec::new("tensor.cast").operand(splat).result(ty)) }
         } else {
             let mut t = g.val(OpSpec::new("tensor.empty").result(ty));
             for (i, &s) in data.iter().enumerate() {
@@ -649,6 +765,7 @@ fn patterns(set: &mut PatternSet) {
     set.on("sparse_tensor.convert").named("sparse-lower").run(convert_op);
     set.on("sparse_tensor.reorder_coo").named("sparse-lower").run(convert_op);
     super::sparse_ops::patterns(set);
+    super::sparse_generic::patterns(set);
     set.on("sparse_tensor.reinterpret_map").named("sparse-lower").run(reinterpret_op);
     set.on("sparse_tensor.assemble").named("sparse-lower").run(assemble_op);
     set.on("sparse_tensor.disassemble").named("sparse-lower").run(disassemble_op);

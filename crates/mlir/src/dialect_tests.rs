@@ -413,6 +413,234 @@ func.func @t_sp_print() -> index {
   %r = arith.constant 7 : index
   func.return %r : index
 }".to_owned()),
+        ("sparse_tensor: a storage specifier holds sizes by kind and level", "#SQKCOO = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : compressed(nonunique), d1 : singleton) }>
+#SQKCSR = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @t_sp_specifier() -> index {
+  %s0 = sparse_tensor.storage_specifier.init : !sparse_tensor.storage_specifier<#SQKCSR>
+  %c7 = arith.constant 7 : index
+  %c9 = arith.constant 9 : index
+  %s1 = sparse_tensor.storage_specifier.set %s0 lvl_sz at 1 with %c7 : !sparse_tensor.storage_specifier<#SQKCSR>
+  %s2 = sparse_tensor.storage_specifier.set %s1 val_mem_sz with %c9 : !sparse_tensor.storage_specifier<#SQKCSR>
+  %a = sparse_tensor.storage_specifier.get %s2 lvl_sz at 1 : !sparse_tensor.storage_specifier<#SQKCSR>
+  %b = sparse_tensor.storage_specifier.get %s2 val_mem_sz : !sparse_tensor.storage_specifier<#SQKCSR>
+  %z = sparse_tensor.storage_specifier.get %s0 lvl_sz at 1 : !sparse_tensor.storage_specifier<#SQKCSR>
+  %c100 = arith.constant 100 : index
+  %c10 = arith.constant 10 : index
+  %x = arith.muli %a, %c100 : index
+  %y = arith.muli %b, %c10 : index
+  %t = arith.addi %x, %y : index
+  %r = arith.addi %t, %z : index
+  func.return %r : index
+}".to_owned()),
+        ("sparse_tensor: linalg.generic unary absent and present", "#SPGSV_t_spg_unary = #sparse_tensor.encoding<{ map = (d0) -> (d0 : compressed) }>
+#SPGCSR_t_spg_unary = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @spg_sum_t_spg_unary(%t: tensor<5xf64, #SPGSV_t_spg_unary>) -> f64 {
+  %v = sparse_tensor.values %t : tensor<5xf64, #SPGSV_t_spg_unary> to memref<?xf64>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %n = memref.dim %v, %c0 : memref<?xf64>
+  %z = arith.constant 0.0 : f64
+  %s = scf.for %i = %c0 to %n step %c1 iter_args(%a = %z) -> (f64) {
+    %x = memref.load %v[%i] : memref<?xf64>
+    %b = arith.addf %a, %x : f64
+    scf.yield %b : f64
+  }
+  %e = sparse_tensor.number_of_entries %t : tensor<5xf64, #SPGSV_t_spg_unary>
+  %ei = arith.index_cast %e : index to i64
+  %ef = arith.sitofp %ei : i64 to f64
+  %h = arith.constant 100.0 : f64
+  %eh = arith.mulf %ef, %h : f64
+  %r = arith.addf %s, %eh : f64
+  func.return %r : f64
+}
+func.func @t_spg_unary() -> f64 {
+  %pos = arith.constant dense<[0, 2]> : tensor<2xindex>
+  %ca = arith.constant dense<[1, 3]> : tensor<2xindex>
+  %va = arith.constant dense<[2.0, 4.0]> : tensor<2xf64>
+  %a = sparse_tensor.assemble (%pos, %ca), %va : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_unary>
+  %cb = arith.constant dense<[0, 3]> : tensor<2xindex>
+  %vb = arith.constant dense<[1.0, 4.0]> : tensor<2xf64>
+  %b = sparse_tensor.assemble (%pos, %cb), %vb : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_unary>
+  %c = tensor.empty() : tensor<5xf64, #SPGSV_t_spg_unary>
+  %o = linalg.generic {indexing_maps = [#affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>], iterator_types = [\"parallel\"]} ins(%a : tensor<5xf64, #SPGSV_t_spg_unary>) outs(%c : tensor<5xf64, #SPGSV_t_spg_unary>) -> tensor<5xf64, #SPGSV_t_spg_unary> {
+  ^bb0(%x: f64, %y: f64):
+    %res = sparse_tensor.unary %x : f64 to f64
+      present={
+      ^bb0(%arg: f64):
+        sparse_tensor.yield %arg : f64
+      }
+      absent={
+        %m = arith.constant -1.0 : f64
+        sparse_tensor.yield %m : f64
+      }
+    linalg.yield %res : f64
+  }
+  %r = func.call @spg_sum_t_spg_unary(%o) : (tensor<5xf64, #SPGSV_t_spg_unary>) -> f64
+  func.return %r : f64
+}".to_owned()),
+        ("sparse_tensor: linalg.generic binary union", "#SPGSV_t_spg_binary = #sparse_tensor.encoding<{ map = (d0) -> (d0 : compressed) }>
+#SPGCSR_t_spg_binary = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @spg_sum_t_spg_binary(%t: tensor<5xf64, #SPGSV_t_spg_binary>) -> f64 {
+  %v = sparse_tensor.values %t : tensor<5xf64, #SPGSV_t_spg_binary> to memref<?xf64>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %n = memref.dim %v, %c0 : memref<?xf64>
+  %z = arith.constant 0.0 : f64
+  %s = scf.for %i = %c0 to %n step %c1 iter_args(%a = %z) -> (f64) {
+    %x = memref.load %v[%i] : memref<?xf64>
+    %b = arith.addf %a, %x : f64
+    scf.yield %b : f64
+  }
+  %e = sparse_tensor.number_of_entries %t : tensor<5xf64, #SPGSV_t_spg_binary>
+  %ei = arith.index_cast %e : index to i64
+  %ef = arith.sitofp %ei : i64 to f64
+  %h = arith.constant 100.0 : f64
+  %eh = arith.mulf %ef, %h : f64
+  %r = arith.addf %s, %eh : f64
+  func.return %r : f64
+}
+func.func @t_spg_binary() -> f64 {
+  %pos = arith.constant dense<[0, 2]> : tensor<2xindex>
+  %ca = arith.constant dense<[1, 3]> : tensor<2xindex>
+  %va = arith.constant dense<[2.0, 4.0]> : tensor<2xf64>
+  %a = sparse_tensor.assemble (%pos, %ca), %va : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_binary>
+  %cb = arith.constant dense<[0, 3]> : tensor<2xindex>
+  %vb = arith.constant dense<[1.0, 4.0]> : tensor<2xf64>
+  %b = sparse_tensor.assemble (%pos, %cb), %vb : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_binary>
+  %c = tensor.empty() : tensor<5xf64, #SPGSV_t_spg_binary>
+  %o = linalg.generic {indexing_maps = [#affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>], iterator_types = [\"parallel\"]} ins(%a, %b : tensor<5xf64, #SPGSV_t_spg_binary>, tensor<5xf64, #SPGSV_t_spg_binary>) outs(%c : tensor<5xf64, #SPGSV_t_spg_binary>) -> tensor<5xf64, #SPGSV_t_spg_binary> {
+  ^bb0(%x: f64, %y: f64, %z: f64):
+    %res = sparse_tensor.binary %x, %y : f64, f64 to f64
+      overlap={
+      ^bb0(%p: f64, %q: f64):
+        %s = arith.addf %p, %q : f64
+        sparse_tensor.yield %s : f64
+      }
+      left=identity
+      right={
+      ^bb0(%q: f64):
+        %n = arith.negf %q : f64
+        sparse_tensor.yield %n : f64
+      }
+    linalg.yield %res : f64
+  }
+  %r = func.call @spg_sum_t_spg_binary(%o) : (tensor<5xf64, #SPGSV_t_spg_binary>) -> f64
+  func.return %r : f64
+}".to_owned()),
+        ("sparse_tensor: linalg.generic select", "#SPGSV_t_spg_select = #sparse_tensor.encoding<{ map = (d0) -> (d0 : compressed) }>
+#SPGCSR_t_spg_select = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @spg_sum_t_spg_select(%t: tensor<5xf64, #SPGSV_t_spg_select>) -> f64 {
+  %v = sparse_tensor.values %t : tensor<5xf64, #SPGSV_t_spg_select> to memref<?xf64>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %n = memref.dim %v, %c0 : memref<?xf64>
+  %z = arith.constant 0.0 : f64
+  %s = scf.for %i = %c0 to %n step %c1 iter_args(%a = %z) -> (f64) {
+    %x = memref.load %v[%i] : memref<?xf64>
+    %b = arith.addf %a, %x : f64
+    scf.yield %b : f64
+  }
+  %e = sparse_tensor.number_of_entries %t : tensor<5xf64, #SPGSV_t_spg_select>
+  %ei = arith.index_cast %e : index to i64
+  %ef = arith.sitofp %ei : i64 to f64
+  %h = arith.constant 100.0 : f64
+  %eh = arith.mulf %ef, %h : f64
+  %r = arith.addf %s, %eh : f64
+  func.return %r : f64
+}
+func.func @t_spg_select() -> f64 {
+  %pos = arith.constant dense<[0, 2]> : tensor<2xindex>
+  %ca = arith.constant dense<[1, 3]> : tensor<2xindex>
+  %va = arith.constant dense<[2.0, 4.0]> : tensor<2xf64>
+  %a = sparse_tensor.assemble (%pos, %ca), %va : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_select>
+  %cb = arith.constant dense<[0, 3]> : tensor<2xindex>
+  %vb = arith.constant dense<[1.0, 4.0]> : tensor<2xf64>
+  %b = sparse_tensor.assemble (%pos, %cb), %vb : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_select>
+  %c = tensor.empty() : tensor<5xf64, #SPGSV_t_spg_select>
+  %o = linalg.generic {indexing_maps = [#affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>], iterator_types = [\"parallel\"]} ins(%a : tensor<5xf64, #SPGSV_t_spg_select>) outs(%c : tensor<5xf64, #SPGSV_t_spg_select>) -> tensor<5xf64, #SPGSV_t_spg_select> {
+  ^bb0(%x: f64, %y: f64):
+    %res = sparse_tensor.select %x : f64 {
+      ^bb0(%arg: f64):
+        %t = arith.constant 3.0 : f64
+        %keep = arith.cmpf uge, %arg, %t : f64
+        sparse_tensor.yield %keep : i1
+    }
+    linalg.yield %res : f64
+  }
+  %r = func.call @spg_sum_t_spg_select(%o) : (tensor<5xf64, #SPGSV_t_spg_select>) -> f64
+  func.return %r : f64
+}".to_owned()),
+        ("sparse_tensor: linalg.generic product", "#SPGSV_t_spg_product = #sparse_tensor.encoding<{ map = (d0) -> (d0 : compressed) }>
+#SPGCSR_t_spg_product = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @spg_sum_t_spg_product(%t: tensor<5xf64, #SPGSV_t_spg_product>) -> f64 {
+  %v = sparse_tensor.values %t : tensor<5xf64, #SPGSV_t_spg_product> to memref<?xf64>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %n = memref.dim %v, %c0 : memref<?xf64>
+  %z = arith.constant 0.0 : f64
+  %s = scf.for %i = %c0 to %n step %c1 iter_args(%a = %z) -> (f64) {
+    %x = memref.load %v[%i] : memref<?xf64>
+    %b = arith.addf %a, %x : f64
+    scf.yield %b : f64
+  }
+  %e = sparse_tensor.number_of_entries %t : tensor<5xf64, #SPGSV_t_spg_product>
+  %ei = arith.index_cast %e : index to i64
+  %ef = arith.sitofp %ei : i64 to f64
+  %h = arith.constant 100.0 : f64
+  %eh = arith.mulf %ef, %h : f64
+  %r = arith.addf %s, %eh : f64
+  func.return %r : f64
+}
+func.func @t_spg_product() -> f64 {
+  %pos = arith.constant dense<[0, 2]> : tensor<2xindex>
+  %ca = arith.constant dense<[1, 3]> : tensor<2xindex>
+  %va = arith.constant dense<[2.0, 4.0]> : tensor<2xf64>
+  %a = sparse_tensor.assemble (%pos, %ca), %va : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_product>
+  %cb = arith.constant dense<[0, 3]> : tensor<2xindex>
+  %vb = arith.constant dense<[1.0, 4.0]> : tensor<2xf64>
+  %b = sparse_tensor.assemble (%pos, %cb), %vb : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_product>
+  %c = tensor.empty() : tensor<5xf64, #SPGSV_t_spg_product>
+  %o = linalg.generic {indexing_maps = [#affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>], iterator_types = [\"parallel\"]} ins(%a, %b : tensor<5xf64, #SPGSV_t_spg_product>, tensor<5xf64, #SPGSV_t_spg_product>) outs(%c : tensor<5xf64, #SPGSV_t_spg_product>) -> tensor<5xf64, #SPGSV_t_spg_product> {
+  ^bb0(%x: f64, %y: f64, %z: f64):
+    %r = arith.mulf %x, %y : f64
+    linalg.yield %r : f64
+  }
+  %r = func.call @spg_sum_t_spg_product(%o) : (tensor<5xf64, #SPGSV_t_spg_product>) -> f64
+  func.return %r : f64
+}".to_owned()),
+        ("sparse_tensor: linalg.generic reduce", "#SPGSV = #sparse_tensor.encoding<{ map = (d0) -> (d0 : compressed) }>
+#SPGCSR = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @t_spg_reduce() -> f64 {
+  %pos = arith.constant dense<[0, 2, 3]> : tensor<3xindex>
+  %crd = arith.constant dense<[0, 1, 2]> : tensor<3xindex>
+  %val = arith.constant dense<[2.0, 3.0, 4.0]> : tensor<3xf64>
+  %a = sparse_tensor.assemble (%pos, %crd), %val : (tensor<3xindex>, tensor<3xindex>), tensor<3xf64> to tensor<2x3xf64, #SPGCSR>
+  %c = tensor.empty() : tensor<2xf64, #SPGSV>
+  %one = arith.constant 1.0 : f64
+  %o = linalg.generic {indexing_maps = [#affine.map<(d0, d1) -> (d0, d1)>, #affine.map<(d0, d1) -> (d0)>], iterator_types = [\"parallel\", \"reduction\"]} ins(%a : tensor<2x3xf64, #SPGCSR>) outs(%c : tensor<2xf64, #SPGSV>) -> tensor<2xf64, #SPGSV> {
+  ^bb0(%x: f64, %acc: f64):
+    %res = sparse_tensor.reduce %acc, %x, %one : f64 {
+      ^bb0(%p: f64, %q: f64):
+        %m = arith.mulf %p, %q : f64
+        sparse_tensor.yield %m : f64
+    }
+    linalg.yield %res : f64
+  }
+  %n = sparse_tensor.number_of_entries %o : tensor<2xf64, #SPGSV>
+  %v = sparse_tensor.values %o : tensor<2xf64, #SPGSV> to memref<?xf64>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %x0 = memref.load %v[%c0] : memref<?xf64>
+  %x1 = memref.load %v[%c1] : memref<?xf64>
+  %ni = arith.index_cast %n : index to i64
+  %nf = arith.sitofp %ni : i64 to f64
+  %h = arith.constant 100.0 : f64
+  %t = arith.mulf %nf, %h : f64
+  %s = arith.addf %x0, %x1 : f64
+  %r = arith.addf %s, %t : f64
+  func.return %r : f64
+}".to_owned()),
+        ("tensor.from_elements and splat of more than 256 elements", "func.func @t_sp_big() -> f32 {\n  %e0 = arith.constant 0.0 : f32\n  %e1 = arith.constant 1.0 : f32\n  %e2 = arith.constant 2.0 : f32\n  %e3 = arith.constant 3.0 : f32\n  %e4 = arith.constant 4.0 : f32\n  %e5 = arith.constant 5.0 : f32\n  %e6 = arith.constant 6.0 : f32\n  %e7 = arith.constant 7.0 : f32\n  %e8 = arith.constant 8.0 : f32\n  %e9 = arith.constant 9.0 : f32\n  %e10 = arith.constant 10.0 : f32\n  %e11 = arith.constant 11.0 : f32\n  %e12 = arith.constant 12.0 : f32\n  %e13 = arith.constant 13.0 : f32\n  %e14 = arith.constant 14.0 : f32\n  %e15 = arith.constant 15.0 : f32\n  %e16 = arith.constant 16.0 : f32\n  %e17 = arith.constant 17.0 : f32\n  %e18 = arith.constant 18.0 : f32\n  %e19 = arith.constant 19.0 : f32\n  %e20 = arith.constant 20.0 : f32\n  %e21 = arith.constant 21.0 : f32\n  %e22 = arith.constant 22.0 : f32\n  %e23 = arith.constant 23.0 : f32\n  %e24 = arith.constant 24.0 : f32\n  %e25 = arith.constant 25.0 : f32\n  %e26 = arith.constant 26.0 : f32\n  %e27 = arith.constant 27.0 : f32\n  %e28 = arith.constant 28.0 : f32\n  %e29 = arith.constant 29.0 : f32\n  %e30 = arith.constant 30.0 : f32\n  %e31 = arith.constant 31.0 : f32\n  %e32 = arith.constant 32.0 : f32\n  %e33 = arith.constant 33.0 : f32\n  %e34 = arith.constant 34.0 : f32\n  %e35 = arith.constant 35.0 : f32\n  %e36 = arith.constant 36.0 : f32\n  %e37 = arith.constant 37.0 : f32\n  %e38 = arith.constant 38.0 : f32\n  %e39 = arith.constant 39.0 : f32\n  %e40 = arith.constant 40.0 : f32\n  %e41 = arith.constant 41.0 : f32\n  %e42 = arith.constant 42.0 : f32\n  %e43 = arith.constant 43.0 : f32\n  %e44 = arith.constant 44.0 : f32\n  %e45 = arith.constant 45.0 : f32\n  %e46 = arith.constant 46.0 : f32\n  %e47 = arith.constant 47.0 : f32\n  %e48 = arith.constant 48.0 : f32\n  %e49 = arith.constant 49.0 : f32\n  %e50 = arith.constant 50.0 : f32\n  %e51 = arith.constant 51.0 : f32\n  %e52 = arith.constant 52.0 : f32\n  %e53 = arith.constant 53.0 : f32\n  %e54 = arith.constant 54.0 : f32\n  %e55 = arith.constant 55.0 : f32\n  %e56 = arith.constant 56.0 : f32\n  %e57 = arith.constant 57.0 : f32\n  %e58 = arith.constant 58.0 : f32\n  %e59 = arith.constant 59.0 : f32\n  %e60 = arith.constant 60.0 : f32\n  %e61 = arith.constant 61.0 : f32\n  %e62 = arith.constant 62.0 : f32\n  %e63 = arith.constant 63.0 : f32\n  %e64 = arith.constant 64.0 : f32\n  %e65 = arith.constant 65.0 : f32\n  %e66 = arith.constant 66.0 : f32\n  %e67 = arith.constant 67.0 : f32\n  %e68 = arith.constant 68.0 : f32\n  %e69 = arith.constant 69.0 : f32\n  %e70 = arith.constant 70.0 : f32\n  %e71 = arith.constant 71.0 : f32\n  %e72 = arith.constant 72.0 : f32\n  %e73 = arith.constant 73.0 : f32\n  %e74 = arith.constant 74.0 : f32\n  %e75 = arith.constant 75.0 : f32\n  %e76 = arith.constant 76.0 : f32\n  %e77 = arith.constant 77.0 : f32\n  %e78 = arith.constant 78.0 : f32\n  %e79 = arith.constant 79.0 : f32\n  %e80 = arith.constant 80.0 : f32\n  %e81 = arith.constant 81.0 : f32\n  %e82 = arith.constant 82.0 : f32\n  %e83 = arith.constant 83.0 : f32\n  %e84 = arith.constant 84.0 : f32\n  %e85 = arith.constant 85.0 : f32\n  %e86 = arith.constant 86.0 : f32\n  %e87 = arith.constant 87.0 : f32\n  %e88 = arith.constant 88.0 : f32\n  %e89 = arith.constant 89.0 : f32\n  %e90 = arith.constant 90.0 : f32\n  %e91 = arith.constant 91.0 : f32\n  %e92 = arith.constant 92.0 : f32\n  %e93 = arith.constant 93.0 : f32\n  %e94 = arith.constant 94.0 : f32\n  %e95 = arith.constant 95.0 : f32\n  %e96 = arith.constant 96.0 : f32\n  %e97 = arith.constant 97.0 : f32\n  %e98 = arith.constant 98.0 : f32\n  %e99 = arith.constant 99.0 : f32\n  %e100 = arith.constant 100.0 : f32\n  %e101 = arith.constant 101.0 : f32\n  %e102 = arith.constant 102.0 : f32\n  %e103 = arith.constant 103.0 : f32\n  %e104 = arith.constant 104.0 : f32\n  %e105 = arith.constant 105.0 : f32\n  %e106 = arith.constant 106.0 : f32\n  %e107 = arith.constant 107.0 : f32\n  %e108 = arith.constant 108.0 : f32\n  %e109 = arith.constant 109.0 : f32\n  %e110 = arith.constant 110.0 : f32\n  %e111 = arith.constant 111.0 : f32\n  %e112 = arith.constant 112.0 : f32\n  %e113 = arith.constant 113.0 : f32\n  %e114 = arith.constant 114.0 : f32\n  %e115 = arith.constant 115.0 : f32\n  %e116 = arith.constant 116.0 : f32\n  %e117 = arith.constant 117.0 : f32\n  %e118 = arith.constant 118.0 : f32\n  %e119 = arith.constant 119.0 : f32\n  %e120 = arith.constant 120.0 : f32\n  %e121 = arith.constant 121.0 : f32\n  %e122 = arith.constant 122.0 : f32\n  %e123 = arith.constant 123.0 : f32\n  %e124 = arith.constant 124.0 : f32\n  %e125 = arith.constant 125.0 : f32\n  %e126 = arith.constant 126.0 : f32\n  %e127 = arith.constant 127.0 : f32\n  %e128 = arith.constant 128.0 : f32\n  %e129 = arith.constant 129.0 : f32\n  %e130 = arith.constant 130.0 : f32\n  %e131 = arith.constant 131.0 : f32\n  %e132 = arith.constant 132.0 : f32\n  %e133 = arith.constant 133.0 : f32\n  %e134 = arith.constant 134.0 : f32\n  %e135 = arith.constant 135.0 : f32\n  %e136 = arith.constant 136.0 : f32\n  %e137 = arith.constant 137.0 : f32\n  %e138 = arith.constant 138.0 : f32\n  %e139 = arith.constant 139.0 : f32\n  %e140 = arith.constant 140.0 : f32\n  %e141 = arith.constant 141.0 : f32\n  %e142 = arith.constant 142.0 : f32\n  %e143 = arith.constant 143.0 : f32\n  %e144 = arith.constant 144.0 : f32\n  %e145 = arith.constant 145.0 : f32\n  %e146 = arith.constant 146.0 : f32\n  %e147 = arith.constant 147.0 : f32\n  %e148 = arith.constant 148.0 : f32\n  %e149 = arith.constant 149.0 : f32\n  %e150 = arith.constant 150.0 : f32\n  %e151 = arith.constant 151.0 : f32\n  %e152 = arith.constant 152.0 : f32\n  %e153 = arith.constant 153.0 : f32\n  %e154 = arith.constant 154.0 : f32\n  %e155 = arith.constant 155.0 : f32\n  %e156 = arith.constant 156.0 : f32\n  %e157 = arith.constant 157.0 : f32\n  %e158 = arith.constant 158.0 : f32\n  %e159 = arith.constant 159.0 : f32\n  %e160 = arith.constant 160.0 : f32\n  %e161 = arith.constant 161.0 : f32\n  %e162 = arith.constant 162.0 : f32\n  %e163 = arith.constant 163.0 : f32\n  %e164 = arith.constant 164.0 : f32\n  %e165 = arith.constant 165.0 : f32\n  %e166 = arith.constant 166.0 : f32\n  %e167 = arith.constant 167.0 : f32\n  %e168 = arith.constant 168.0 : f32\n  %e169 = arith.constant 169.0 : f32\n  %e170 = arith.constant 170.0 : f32\n  %e171 = arith.constant 171.0 : f32\n  %e172 = arith.constant 172.0 : f32\n  %e173 = arith.constant 173.0 : f32\n  %e174 = arith.constant 174.0 : f32\n  %e175 = arith.constant 175.0 : f32\n  %e176 = arith.constant 176.0 : f32\n  %e177 = arith.constant 177.0 : f32\n  %e178 = arith.constant 178.0 : f32\n  %e179 = arith.constant 179.0 : f32\n  %e180 = arith.constant 180.0 : f32\n  %e181 = arith.constant 181.0 : f32\n  %e182 = arith.constant 182.0 : f32\n  %e183 = arith.constant 183.0 : f32\n  %e184 = arith.constant 184.0 : f32\n  %e185 = arith.constant 185.0 : f32\n  %e186 = arith.constant 186.0 : f32\n  %e187 = arith.constant 187.0 : f32\n  %e188 = arith.constant 188.0 : f32\n  %e189 = arith.constant 189.0 : f32\n  %e190 = arith.constant 190.0 : f32\n  %e191 = arith.constant 191.0 : f32\n  %e192 = arith.constant 192.0 : f32\n  %e193 = arith.constant 193.0 : f32\n  %e194 = arith.constant 194.0 : f32\n  %e195 = arith.constant 195.0 : f32\n  %e196 = arith.constant 196.0 : f32\n  %e197 = arith.constant 197.0 : f32\n  %e198 = arith.constant 198.0 : f32\n  %e199 = arith.constant 199.0 : f32\n  %e200 = arith.constant 200.0 : f32\n  %e201 = arith.constant 201.0 : f32\n  %e202 = arith.constant 202.0 : f32\n  %e203 = arith.constant 203.0 : f32\n  %e204 = arith.constant 204.0 : f32\n  %e205 = arith.constant 205.0 : f32\n  %e206 = arith.constant 206.0 : f32\n  %e207 = arith.constant 207.0 : f32\n  %e208 = arith.constant 208.0 : f32\n  %e209 = arith.constant 209.0 : f32\n  %e210 = arith.constant 210.0 : f32\n  %e211 = arith.constant 211.0 : f32\n  %e212 = arith.constant 212.0 : f32\n  %e213 = arith.constant 213.0 : f32\n  %e214 = arith.constant 214.0 : f32\n  %e215 = arith.constant 215.0 : f32\n  %e216 = arith.constant 216.0 : f32\n  %e217 = arith.constant 217.0 : f32\n  %e218 = arith.constant 218.0 : f32\n  %e219 = arith.constant 219.0 : f32\n  %e220 = arith.constant 220.0 : f32\n  %e221 = arith.constant 221.0 : f32\n  %e222 = arith.constant 222.0 : f32\n  %e223 = arith.constant 223.0 : f32\n  %e224 = arith.constant 224.0 : f32\n  %e225 = arith.constant 225.0 : f32\n  %e226 = arith.constant 226.0 : f32\n  %e227 = arith.constant 227.0 : f32\n  %e228 = arith.constant 228.0 : f32\n  %e229 = arith.constant 229.0 : f32\n  %e230 = arith.constant 230.0 : f32\n  %e231 = arith.constant 231.0 : f32\n  %e232 = arith.constant 232.0 : f32\n  %e233 = arith.constant 233.0 : f32\n  %e234 = arith.constant 234.0 : f32\n  %e235 = arith.constant 235.0 : f32\n  %e236 = arith.constant 236.0 : f32\n  %e237 = arith.constant 237.0 : f32\n  %e238 = arith.constant 238.0 : f32\n  %e239 = arith.constant 239.0 : f32\n  %e240 = arith.constant 240.0 : f32\n  %e241 = arith.constant 241.0 : f32\n  %e242 = arith.constant 242.0 : f32\n  %e243 = arith.constant 243.0 : f32\n  %e244 = arith.constant 244.0 : f32\n  %e245 = arith.constant 245.0 : f32\n  %e246 = arith.constant 246.0 : f32\n  %e247 = arith.constant 247.0 : f32\n  %e248 = arith.constant 248.0 : f32\n  %e249 = arith.constant 249.0 : f32\n  %e250 = arith.constant 250.0 : f32\n  %e251 = arith.constant 251.0 : f32\n  %e252 = arith.constant 252.0 : f32\n  %e253 = arith.constant 253.0 : f32\n  %e254 = arith.constant 254.0 : f32\n  %e255 = arith.constant 255.0 : f32\n  %e256 = arith.constant 256.0 : f32\n  %e257 = arith.constant 257.0 : f32\n  %e258 = arith.constant 258.0 : f32\n  %e259 = arith.constant 259.0 : f32\n  %e260 = arith.constant 260.0 : f32\n  %e261 = arith.constant 261.0 : f32\n  %e262 = arith.constant 262.0 : f32\n  %e263 = arith.constant 263.0 : f32\n  %e264 = arith.constant 264.0 : f32\n  %e265 = arith.constant 265.0 : f32\n  %e266 = arith.constant 266.0 : f32\n  %e267 = arith.constant 267.0 : f32\n  %e268 = arith.constant 268.0 : f32\n  %e269 = arith.constant 269.0 : f32\n  %e270 = arith.constant 270.0 : f32\n  %e271 = arith.constant 271.0 : f32\n  %e272 = arith.constant 272.0 : f32\n  %e273 = arith.constant 273.0 : f32\n  %e274 = arith.constant 274.0 : f32\n  %e275 = arith.constant 275.0 : f32\n  %e276 = arith.constant 276.0 : f32\n  %e277 = arith.constant 277.0 : f32\n  %e278 = arith.constant 278.0 : f32\n  %e279 = arith.constant 279.0 : f32\n  %e280 = arith.constant 280.0 : f32\n  %e281 = arith.constant 281.0 : f32\n  %e282 = arith.constant 282.0 : f32\n  %e283 = arith.constant 283.0 : f32\n  %e284 = arith.constant 284.0 : f32\n  %e285 = arith.constant 285.0 : f32\n  %e286 = arith.constant 286.0 : f32\n  %e287 = arith.constant 287.0 : f32\n  %e288 = arith.constant 288.0 : f32\n  %e289 = arith.constant 289.0 : f32\n  %e290 = arith.constant 290.0 : f32\n  %e291 = arith.constant 291.0 : f32\n  %e292 = arith.constant 292.0 : f32\n  %e293 = arith.constant 293.0 : f32\n  %e294 = arith.constant 294.0 : f32\n  %e295 = arith.constant 295.0 : f32\n  %e296 = arith.constant 296.0 : f32\n  %e297 = arith.constant 297.0 : f32\n  %e298 = arith.constant 298.0 : f32\n  %e299 = arith.constant 299.0 : f32\n  %t = tensor.from_elements %e0, %e1, %e2, %e3, %e4, %e5, %e6, %e7, %e8, %e9, %e10, %e11, %e12, %e13, %e14, %e15, %e16, %e17, %e18, %e19, %e20, %e21, %e22, %e23, %e24, %e25, %e26, %e27, %e28, %e29, %e30, %e31, %e32, %e33, %e34, %e35, %e36, %e37, %e38, %e39, %e40, %e41, %e42, %e43, %e44, %e45, %e46, %e47, %e48, %e49, %e50, %e51, %e52, %e53, %e54, %e55, %e56, %e57, %e58, %e59, %e60, %e61, %e62, %e63, %e64, %e65, %e66, %e67, %e68, %e69, %e70, %e71, %e72, %e73, %e74, %e75, %e76, %e77, %e78, %e79, %e80, %e81, %e82, %e83, %e84, %e85, %e86, %e87, %e88, %e89, %e90, %e91, %e92, %e93, %e94, %e95, %e96, %e97, %e98, %e99, %e100, %e101, %e102, %e103, %e104, %e105, %e106, %e107, %e108, %e109, %e110, %e111, %e112, %e113, %e114, %e115, %e116, %e117, %e118, %e119, %e120, %e121, %e122, %e123, %e124, %e125, %e126, %e127, %e128, %e129, %e130, %e131, %e132, %e133, %e134, %e135, %e136, %e137, %e138, %e139, %e140, %e141, %e142, %e143, %e144, %e145, %e146, %e147, %e148, %e149, %e150, %e151, %e152, %e153, %e154, %e155, %e156, %e157, %e158, %e159, %e160, %e161, %e162, %e163, %e164, %e165, %e166, %e167, %e168, %e169, %e170, %e171, %e172, %e173, %e174, %e175, %e176, %e177, %e178, %e179, %e180, %e181, %e182, %e183, %e184, %e185, %e186, %e187, %e188, %e189, %e190, %e191, %e192, %e193, %e194, %e195, %e196, %e197, %e198, %e199, %e200, %e201, %e202, %e203, %e204, %e205, %e206, %e207, %e208, %e209, %e210, %e211, %e212, %e213, %e214, %e215, %e216, %e217, %e218, %e219, %e220, %e221, %e222, %e223, %e224, %e225, %e226, %e227, %e228, %e229, %e230, %e231, %e232, %e233, %e234, %e235, %e236, %e237, %e238, %e239, %e240, %e241, %e242, %e243, %e244, %e245, %e246, %e247, %e248, %e249, %e250, %e251, %e252, %e253, %e254, %e255, %e256, %e257, %e258, %e259, %e260, %e261, %e262, %e263, %e264, %e265, %e266, %e267, %e268, %e269, %e270, %e271, %e272, %e273, %e274, %e275, %e276, %e277, %e278, %e279, %e280, %e281, %e282, %e283, %e284, %e285, %e286, %e287, %e288, %e289, %e290, %e291, %e292, %e293, %e294, %e295, %e296, %e297, %e298, %e299 : tensor<300xf32>\n  %big = arith.constant 2.5 : f32\n  %s = tensor.splat %big : tensor<64x64xf32>\n  %i = arith.constant 299 : index\n  %j = arith.constant 63 : index\n  %a = tensor.extract %t[%i] : tensor<300xf32>\n  %b = tensor.extract %s[%j, %j] : tensor<64x64xf32>\n  %r = arith.addf %a, %b : f32\n  func.return %r : f32\n}".to_owned()),
     ]
 }
 
