@@ -306,3 +306,28 @@ fn a_storage_specifier_holds_sizes_by_kind_and_level() {
     // the old specifier is unchanged
     assert_eq!(run(&src), Ok(Value::Int(700 + 90)));
 }
+
+#[test]
+fn iterate_visits_the_nodes_of_a_level_with_their_coordinates_and_values() {
+    let src = "#SV = #sparse_tensor.encoding<{ map = (d0) -> (d0 : compressed) }>
+func.func @run() -> f64 {
+  %pos = arith.constant dense<[0, 2]> : tensor<2xindex>
+  %crd = arith.constant dense<[1, 3]> : tensor<2xindex>
+  %val = arith.constant dense<[2.0, 4.0]> : tensor<2xf64>
+  %t = sparse_tensor.assemble (%pos, %crd), %val : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SV>
+  %space = sparse_tensor.extract_iteration_space %t lvls = 0 : tensor<5xf64, #SV> -> !sparse_tensor.iter_space<#SV, lvls = 0>
+  %z = arith.constant 0.0 : f64
+  %r = \"sparse_tensor.iterate\"(%space, %z) <{crdUsedLvls = 1 : i64}> ({
+  ^bb0(%it: !sparse_tensor.iterator<#SV, lvls = 0>, %c: index, %acc: f64):
+    %v = sparse_tensor.extract_value %t at %it : tensor<5xf64, #SV>, !sparse_tensor.iterator<#SV, lvls = 0>
+    %ci = arith.index_cast %c : index to i64
+    %cf = arith.sitofp %ci : i64 to f64
+    %w = arith.mulf %v, %cf : f64
+    %n = arith.addf %acc, %w : f64
+    \"sparse_tensor.yield\"(%n) : (f64) -> ()
+  }) : (!sparse_tensor.iter_space<#SV, lvls = 0>, f64) -> f64
+  func.return %r : f64
+}";
+    // 2.0 * 1 + 4.0 * 3
+    assert_eq!(run(src), Ok(Value::Float(14.0)));
+}

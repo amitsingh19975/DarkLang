@@ -82,15 +82,24 @@ const LOWERED: &[&str] = &[
     "sparse_tensor.binary",
     "sparse_tensor.reduce",
     "sparse_tensor.select",
+    "sparse_tensor.extract_iteration_space",
+    "sparse_tensor.extract_value",
+    "sparse_tensor.iterate",
 ];
 
 pub(super) fn hooks() -> Hooks {
-    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("tensor", marker_patterns)), exec: None, lowered: LOWERED, types: Some((&["sparse_tensor.storage_specifier"], builtin_type)) }
+    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("tensor", marker_patterns)), exec: None, lowered: LOWERED, types: Some((&["sparse_tensor.storage_specifier", "sparse_tensor.iter_space", "sparse_tensor.iterator"], builtin_type)) }
 }
 
 /// `!sparse_tensor.storage_specifier<#enc>`: the sizes, offsets and strides of a storage, as a tensor of indices (a value, as the type is).
 fn builtin_type(name: &str, _params: &[TypeId], _text: &str) -> Option<crate::parser::ir::dialect::dialect::Builtin> {
-    (name == "sparse_tensor.storage_specifier").then_some(crate::parser::ir::dialect::dialect::Builtin::Extents)
+    use crate::parser::ir::dialect::dialect::Builtin;
+    match name {
+        // an iteration space is the range of nodes to visit and the node they hang from; an iterator is the node it is at
+        "sparse_tensor.storage_specifier" | "sparse_tensor.iter_space" => Some(Builtin::Extents),
+        "sparse_tensor.iterator" => Some(Builtin::New(Type::Index)),
+        _ => None,
+    }
 }
 
 /// Says the ops have a lowering (it runs inside `bufferize`, which has to retype the tensors first), so that checking a module for MLIR does not take them for ops with none.
@@ -253,6 +262,31 @@ fn parse(p: &mut Parser, name: &str) -> CstParserResult {
             p.opt_attr_dict();
             p.expect(Colon);
             p.ty();
+        }
+        "sparse_tensor.extract_iteration_space" => {
+            p.value_use();
+            if p.opt_keyword("at") {
+                p.value_use();
+            }
+            p.expect_kw("lvls");
+            p.expect(Eq);
+            p.attr_value_untyped();
+            if p.opt_keyword("to") {
+                p.attr_value_untyped();
+            }
+            p.opt_attr_dict();
+            p.expect(Colon);
+            types_list(p);
+            p.expect(Arrow);
+            p.ty();
+        }
+        "sparse_tensor.extract_value" => {
+            p.value_use();
+            p.expect_kw("at");
+            p.value_use();
+            p.opt_attr_dict();
+            p.expect(Colon);
+            types_list(p);
         }
         "sparse_tensor.unary" => {
             p.value_use();
@@ -462,6 +496,7 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
         "sparse_tensor.slice.offset" | "sparse_tensor.slice.stride" => &["dim"],
         "sparse_tensor.crd_translate" => &["encoder"],
         "sparse_tensor.sort" => &["perm_map", "ny"],
+        "sparse_tensor.extract_iteration_space" => &["loLvl", "hiLvl"],
         "sparse_tensor.storage_specifier.get" | "sparse_tensor.storage_specifier.set" => &["level"],
         _ => &[],
     };
@@ -517,6 +552,14 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
         "sparse_tensor.slice.offset" | "sparse_tensor.slice.stride" => vec![index],
         "sparse_tensor.unary" | "sparse_tensor.binary" | "sparse_tensor.reduce" => written.last().copied().into_iter().collect(),
         "sparse_tensor.select" => written.first().copied().into_iter().collect(),
+        "sparse_tensor.extract_iteration_space" => written.last().copied().into_iter().collect(),
+        "sparse_tensor.extract_value" => {
+            let elem = written.first().and_then(|&t| match cx.type_of(t) {
+                Some(Type::Tensor { elem, .. }) => Some(elem),
+                _ => None,
+            });
+            elem.into_iter().collect()
+        }
         "sparse_tensor.storage_specifier.init" | "sparse_tensor.storage_specifier.set" => written.last().copied().into_iter().collect(),
         "sparse_tensor.storage_specifier.get" => vec![index],
         "sparse_tensor.load" => written.first().copied().into_iter().collect(),
@@ -651,6 +694,13 @@ pub fn run(cx: &mut PassCx<'_>, target: OpId) -> PassResult {
     let mut set = PatternSet::new();
     patterns(&mut set);
     apply_patterns_once(cx, target, set)?;
+    // an iteration space is read where it is iterated: what is left of it is not needed
+    let mut dead = PatternSet::new();
+    dead.on("sparse_tensor.extract_iteration_space").named("sparse-dead-space").run(|rw, op| {
+        let r = *rw.results(op).first()?;
+        if rw.m().is_unused(r) { rw.erase(op) } else { None }
+    });
+    apply_patterns_once(cx, target, dead)?;
     retype(cx, target, true)
 }
 

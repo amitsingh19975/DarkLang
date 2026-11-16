@@ -29,6 +29,8 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("sparse_tensor.slice.offset").named("sparse-lower").run(|rw, op| slice(rw, op, 0));
     set.on("sparse_tensor.slice.stride").named("sparse-lower").run(|rw, op| slice(rw, op, 2));
     set.on("sparse_tensor.print").named("sparse-lower").run(print);
+    set.on("sparse_tensor.iterate").named("sparse-lower").run(iterate);
+    set.on("sparse_tensor.extract_value").named("sparse-lower").run(extract_value);
     set.on("sparse_tensor.storage_specifier.init").named("sparse-lower").run(specifier_init);
     set.on("sparse_tensor.storage_specifier.get").named("sparse-lower").run(specifier_get);
     set.on("sparse_tensor.storage_specifier.set").named("sparse-lower").run(specifier_set);
@@ -393,5 +395,112 @@ fn specifier_set(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     lower(rw, op, |g| {
         let at = g.c(slot);
         Some(vec![g.insert(v, s, &[at])])
+    })
+}
+
+/// `extract_value %t at %it`: the value at the node an iterator is at.
+fn extract_value(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+    let [t, it] = rw.operands::<2>(op)?;
+    let (info, _) = info_of(rw.ctx(), rw.module(), rw.module().value(t).ty)?;
+    let last = info.enc.levels.len() - 1;
+    if unsupported(&info.enc, last) {
+        return None;
+    }
+    lower(rw, op, |g| {
+        let plan = plan_of(g, t, &info)?;
+        let packed = pack(g, t, &plan, last)?;
+        let v = g.load(packed.vals?.buf, &[it]);
+        packed.free(g);
+        Some(vec![v])
+    })
+}
+
+/// `iterate %it in %space`: a loop over the nodes of the level the space was extracted from, whose body gets the node (the iterator), the coordinate when it is
+/// used, and the loop-carried values. The space is read through the `extract_iteration_space` that made it (one level of it).
+fn iterate(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+    let ops = operands(rw, op);
+    let (&space, inits) = ops.split_first()?;
+    let crate::parser::ir::value::ValueDef::OpResult { op: extract } = rw.module().value(space).def else { return None };
+    if rw.m().name(extract) != "sparse_tensor.extract_iteration_space" {
+        return None;
+    }
+    let ex = operands(rw, extract);
+    let (&t, parent) = (ex.first()?, ex.get(1).copied());
+    let level = rw.m().int_attr(extract, "loLvl")?.to_usize()?;
+    let hi = rw.m().int_attr(extract, "hiLvl").and_then(|h| h.to_usize()).unwrap_or(level + 1);
+    if hi != level + 1 {
+        return None;
+    }
+    let (info, _) = info_of(rw.ctx(), rw.module(), rw.module().value(t).ty)?;
+    if level >= info.enc.levels.len() || unsupported(&info.enc, level) {
+        return None;
+    }
+    let uses_crd = rw.m().int_attr(op, "crdUsedLvls").and_then(|v| v.to_usize()).is_some_and(|bits| bits & (1 << level) != 0);
+    let region = *rw.module().op(op).regions.first()?;
+    let block = *rw.blocks_of(region).first()?;
+    let params = rw.block_args(block);
+    if params.len() != 1 + usize::from(uses_crd) + inits.len() {
+        return None;
+    }
+    let body: Vec<OpId> = rw.module().block_ops(block).collect();
+    let tail = *body.last()?;
+    let inits = inits.to_vec();
+    lower(rw, op, |g| {
+        let plan = plan_of(g, t, &info)?;
+        let packed = pack(g, t, &plan, level)?;
+        let one = g.c(1);
+        let node = match parent {
+            Some(p) => p,
+            None => g.c(0),
+        };
+        // the nodes of the level that hang from the parent
+        let fmt = info.enc.levels[level].format;
+        use super::sparse_storage::Format;
+        let (lo, hi) = match fmt {
+            Format::Dense => {
+                let size = plan.lvl[level];
+                let lo = g.mul(node, size);
+                (lo, g.add(lo, size))
+            }
+            Format::Compressed => {
+                let pos = packed.pos[level]?;
+                let next = g.add(node, one);
+                (g.load(pos.buf, &[node]), g.load(pos.buf, &[next]))
+            }
+            Format::LooseCompressed => {
+                let pos = packed.pos[level]?;
+                let two = g.c(2);
+                let first = g.mul(node, two);
+                let second = g.add(first, one);
+                (g.load(pos.buf, &[first]), g.load(pos.buf, &[second]))
+            }
+            Format::Singleton => (node, g.add(node, one)),
+            Format::Structured { .. } => return None,
+        };
+        let crd = packed.crd[level];
+        let out = g.forloop(lo, hi, one, &inits, |g, p, st| {
+            let mut given = vec![p];
+            if uses_crd {
+                given.push(match crd {
+                    Some(c) => {
+                        let v = g.load(c.buf, &[p]);
+                        g.cast(v, g.index)
+                    }
+                    None => g.sub(p, lo),
+                });
+            }
+            given.extend_from_slice(st);
+            for (o, n) in params.iter().zip(&given) {
+                g.rw.replace_all_uses(*o, *n);
+            }
+            let yielded: Vec<ValueId> = g.rw.module().op(tail).operands.iter().map(|u| u.value).collect();
+            let anchor = g.anchor();
+            for &o in &body[..body.len() - 1] {
+                g.rw.move_before(o, anchor);
+            }
+            yielded
+        });
+        packed.free(g);
+        Some(out)
     })
 }
