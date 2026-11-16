@@ -758,6 +758,12 @@ pub mod diganostic_error {
             , help: ["the shapes and attributes of the op have to fit, as " code("vector") " ops in MLIR require"]
             , class: User
         };
+        TosaCustomOperator("E240", name: &str, domain: &str) {
+            msg: [code("tosa.custom") " names the operator " val(name) " of the domain " val(domain) ", which has no definition here"]
+            , help: ["a custom operator is an operation that a hardware backend adds to TOSA, and it is not portable: it has no meaning but the backend's"
+                     "\nwrite the operation with the ops of " code("tosa") " (or " code("linalg") "), or lower the op with the backend that defines it before this pass"]
+            , class: User
+        };
         TargetOnlyOp("E203", op: &str, dialect: &str, needs: &str, target: &str) {
             msg: [code(op) " is an instruction of " code(dialect) " (" val(needs) "), but the target is " val(target)]
             , help: ["put it where only that target runs it: " code("target.if {key = \"value\"} { … }") " or " code("attributes {target = {key = \"value\"}}") " on the function"

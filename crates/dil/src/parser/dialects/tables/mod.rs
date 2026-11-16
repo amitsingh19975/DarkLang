@@ -288,7 +288,7 @@ fn spirv_hooks() -> Hooks {
 
 fn tosa_hooks() -> Hooks {
     let (parse, convert) = tosa::syntax();
-    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("tensor", tosa::patterns)), exec: None, lowered: tosa::LOWERED, types: None }
+    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("tensor", tosa::patterns)), exec: None, lowered: tosa::LOWERED, types: Some((&["tosa.shape"], tosa::shape_type)) }
 }
 
 /// One dialect for each table.

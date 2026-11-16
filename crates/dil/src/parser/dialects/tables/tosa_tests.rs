@@ -396,3 +396,235 @@ fn keyword_attributes_and_rescale_words() {
 }}"));
     assert_eq!(r, Ok(Value::Float(25.0)));
 }
+
+#[test]
+fn shapes_as_tosa_shape_types_and_enums_as_bare_words() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %k = tosa.const {{values = dense<[1.0, 3.0]> : tensor<1x1x2x1xf32>}} : () -> tensor<1x1x2x1xf32>
+  %s = tosa.const_shape {{values = dense<[2, 1, 2, 1]> : tensor<4xindex>}} : () -> !tosa.shape<4>
+  %o = tosa.const_shape {{values = dense<[0, 0]> : tensor<2xindex>}} : () -> !tosa.shape<2>
+  %b = tosa.const_shape {{values = dense<[0, 0]> : tensor<2xindex>}} : () -> !tosa.shape<2>
+  %r = tosa.resize %k, %s, %o, %b {{mode = BILINEAR}} : (tensor<1x1x2x1xf32>, !tosa.shape<4>, !tosa.shape<2>, !tosa.shape<2>) -> tensor<1x2x4x1xf32>
+  %x = tensor.extract %r[%c0, %c0, %c1, %c0] : tensor<1x2x4x1xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(2.0)));
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %k = tosa.const {{values = dense<[1.0, 3.0]> : tensor<1x1x2x1xf32>}} : () -> tensor<1x1x2x1xf32>
+  %s = tosa.const_shape {{values = dense<[1, 1, 2, 1]> : tensor<4xindex>}} : () -> !tosa.shape<4>
+  %o = tosa.const_shape {{values = dense<[0, 0]> : tensor<2xindex>}} : () -> !tosa.shape<2>
+  %b = tosa.const_shape {{values = dense<[0, 0]> : tensor<2xindex>}} : () -> !tosa.shape<2>
+  %r = tosa.resize %k, %s, %o, %b mode NEAREST_NEIGHBOR : (tensor<1x1x2x1xf32>, !tosa.shape<4>, !tosa.shape<2>, !tosa.shape<2>) -> tensor<1x1x4x1xf32>
+  %x = tensor.extract %r[%c0, %c0, %c1, %c0] : tensor<1x1x4x1xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(3.0)));
+}
+
+#[test]
+fn enum_words_in_every_place_an_attribute_goes() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %a = tensor.splat %f2 : tensor<1x2x2x1xf32>
+  %p = tosa.max_pool2d %a kernel(array<i64: 2, 2>) stride(array<i64: 1, 1>) pad(array<i64: 0, 0, 0, 0>) nan_mode PROPAGATE : (tensor<1x2x2x1xf32>) -> tensor<1x1x1x1xf32>
+  %q = tosa.max_pool2d %a {{kernel = array<i64: 2, 2>, stride = array<i64: 1, 1>, pad = array<i64: 0, 0, 0, 0>, nan_mode = IGNORE}} : (tensor<1x2x2x1xf32>) -> tensor<1x1x1x1xf32>
+  %x = tensor.extract %p[%c0, %c0, %c0, %c0] : tensor<1x1x1x1xf32>
+  %y = tensor.extract %q[%c0, %c0, %c0, %c0] : tensor<1x1x1x1xf32>
+  %s = arith.addf %x, %y : f32
+  func.return %s : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(4.0)));
+}
+
+fn zero_f32() -> &'static str {
+    "%z = tosa.const {values = dense<0.0> : tensor<1xf32>} : () -> tensor<1xf32>"
+}
+
+#[test]
+fn matmul_t_multiplies_by_the_transpose_and_broadcasts_the_batch() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  {z}
+  %a = tensor.from_elements %f2, %f3, %f2, %f3, %f2, %f3 : tensor<2x3xf32>
+  %one = arith.constant 1.0 : f32
+  %zero = arith.constant 0.0 : f32
+  %b = tensor.from_elements %one, %zero, %one, %zero, %one, %zero : tensor<2x3xf32>
+  %m = tosa.matmul_t %a, %b, %z, %z : (tensor<2x3xf32>, tensor<2x3xf32>, tensor<1xf32>, tensor<1xf32>) -> tensor<2x2xf32>
+  %x = tensor.extract %m[%c1, %c0] : tensor<2x2xf32>
+  %y = tensor.extract %m[%c0, %c1] : tensor<2x2xf32>
+  %s = arith.addf %x, %y : f32
+  func.return %s : f32
+}}", z = zero_f32()));
+    // row (2, 3, 2) . (1, 0, 1) = 4; row (3, 2, 3) . (1, 0, 1) = 6; and the second row of B is (0, 1, 0)... as written the rows of B are (1, 0, 1) and (0, 1, 0)
+    // [1, 0] = a row 1 . b row 0 = (3, 2, 3) . (1, 0, 1) = 6; [0, 1] = a row 0 . b row 1 = (2, 3, 2) . (0, 1, 0) = 3
+    assert_eq!(r, Ok(Value::Float(9.0)));
+    // a batch of two on the left, none on the right
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  {z}
+  %a = tensor.splat %f2 : tensor<2x1x3xf32>
+  %b = tensor.splat %f3 : tensor<2x3xf32>
+  %m = tosa.matmul_t %a, %b, %z, %z : (tensor<2x1x3xf32>, tensor<2x3xf32>, tensor<1xf32>, tensor<1xf32>) -> tensor<2x1x2xf32>
+  %x = tensor.extract %m[%c1, %c0, %c1] : tensor<2x1x2xf32>
+  func.return %x : f32
+}}", z = zero_f32()));
+    assert_eq!(r, Ok(Value::Float(18.0)));
+}
+
+#[test]
+fn row_gather_takes_consecutive_rows_for_each_index() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %v0 = arith.constant 0.0 : f32
+  %v1 = arith.constant 1.0 : f32
+  %v10 = arith.constant 10.0 : f32
+  %v11 = arith.constant 11.0 : f32
+  %v20 = arith.constant 20.0 : f32
+  %v21 = arith.constant 21.0 : f32
+  %v30 = arith.constant 30.0 : f32
+  %v31 = arith.constant 31.0 : f32
+  %values = tensor.from_elements %v0, %v1, %v10, %v11, %v20, %v21, %v30, %v31 : tensor<1x4x2xf32>
+  %i0 = arith.constant 1 : i32
+  %i1 = arith.constant 2 : i32
+  %indices = tensor.from_elements %i0, %i1 : tensor<1x2xi32>
+  %rc = tosa.const {{values = dense<2> : tensor<1xi32>}} : () -> tensor<1xi32>
+  %g = tosa.row_gather %values, %indices, %rc : (tensor<1x4x2xf32>, tensor<1x2xi32>, tensor<1xi32>) -> tensor<1x4x2xf32>
+  %a = tensor.extract %g[%c0, %c1, %c1] : tensor<1x4x2xf32>
+  %b = tensor.extract %g[%c0, %c1, %c0] : tensor<1x4x2xf32>
+  %s = arith.addf %a, %b : f32
+  func.return %s : f32
+}}"));
+    // index 0 is row 1 and then row 2: output row 1 is input row 2 = (20, 21)
+    assert_eq!(r, Ok(Value::Float(41.0)));
+}
+
+#[test]
+fn block_scaled_matmul_and_cast() {
+    let program = |body: &str| {
+        format!(
+            "func.func @run() -> f32 {{\n{T}
+  %one = arith.constant 1.0 : f32
+  %half = arith.constant 0.5 : f32
+  %two = arith.constant 2.0 : f32
+  %four = arith.constant 4.0 : f32
+  %d1 = arith.truncf %one : f32 to f8E4M3FN
+  %dh = arith.truncf %half : f32 to f8E4M3FN
+  %s2 = arith.truncf %two : f32 to f8E8M0FNU
+  %s4 = arith.truncf %four : f32 to f8E8M0FNU
+  %ad = tensor.splat %d1 : tensor<1x1x32xf8E4M3FN>
+  %as = tensor.splat %s2 : tensor<1x1x1xf8E8M0FNU>
+  %bd = tensor.splat %dh : tensor<1x1x32xf8E4M3FN>
+  %bs = tensor.splat %s4 : tensor<1x1x1xf8E8M0FNU>
+{body}
+}}"
+        )
+    };
+    let r = run(&program("  %m = tosa.matmul_t_block_scaled %ad, %as, %bd, %bs {block_size = BLOCK_SIZE_32} : (tensor<1x1x32xf8E4M3FN>, tensor<1x1x1xf8E8M0FNU>, tensor<1x1x32xf8E4M3FN>, tensor<1x1x1xf8E8M0FNU>) -> tensor<1x1x1xf32>
+  %x = tensor.extract %m[%c0, %c0, %c0] : tensor<1x1x1xf32>
+  func.return %x : f32"));
+    // 32 * (1 * 2) * (0.5 * 4)
+    assert_eq!(r, Ok(Value::Float(128.0)));
+    let r = run(&program("  %m = tosa.matmul_t_block_scaled %ad, %as, %bd, %bs block_size BLOCK_SIZE_32 : (tensor<1x1x32xf8E4M3FN>, tensor<1x1x1xf8E8M0FNU>, tensor<1x1x32xf8E4M3FN>, tensor<1x1x1xf8E8M0FNU>) -> tensor<1x1x1xf32>
+  %x = tensor.extract %m[%c0, %c0, %c0] : tensor<1x1x1xf32>
+  func.return %x : f32"));
+    assert_eq!(r, Ok(Value::Float(128.0)));
+    let r = run(&program("  %c = tosa.cast_from_block_scaled %bd, %bs {block_size = BLOCK_SIZE_32} : (tensor<1x1x32xf8E4M3FN>, tensor<1x1x1xf8E8M0FNU>) -> tensor<1x1x32xf32>
+  %x = tensor.extract %c[%c0, %c0, %c1] : tensor<1x1x32xf32>
+  func.return %x : f32"));
+    assert_eq!(r, Ok(Value::Float(2.0)));
+    // a 1x1 convolution over 32 channels, with a bias of one: 1 + 32 * (1 * 2) * (0.5 * 4)
+    let r = run(&program("  %id = tensor.splat %d1 : tensor<1x1x1x32xf8E4M3FN>
+  %is = tensor.splat %s2 : tensor<1x1x1x1xf8E8M0FNU>
+  %wd = tensor.splat %dh : tensor<1x1x1x32xf8E4M3FN>
+  %ws = tensor.splat %s4 : tensor<1x1x1x1xf8E8M0FNU>
+  %bias = tensor.splat %one : tensor<1xf32>
+  %pad = tosa.const_shape {values = dense<[0, 0, 0, 0]> : tensor<4xindex>} : () -> !tosa.shape<4>
+  %stride = tosa.const_shape {values = dense<[1, 1]> : tensor<2xindex>} : () -> !tosa.shape<2>
+  %dil = tosa.const_shape {values = dense<[1, 1]> : tensor<2xindex>} : () -> !tosa.shape<2>
+  %o = tosa.conv2d_block_scaled %id, %is, %wd, %ws, %bias, %pad, %stride, %dil {block_size = BLOCK_SIZE_32} : (tensor<1x1x1x32xf8E4M3FN>, tensor<1x1x1x1xf8E8M0FNU>, tensor<1x1x1x32xf8E4M3FN>, tensor<1x1x1x1xf8E8M0FNU>, tensor<1xf32>, !tosa.shape<4>, !tosa.shape<2>, !tosa.shape<2>) -> tensor<1x1x1x1xf32>
+  %x = tensor.extract %o[%c0, %c0, %c0, %c0] : tensor<1x1x1x1xf32>
+  func.return %x : f32"));
+    assert_eq!(r, Ok(Value::Float(129.0)));
+}
+
+#[test]
+fn pools_with_padding_and_the_adaptive_ones() {
+    let program = |body: &str| {
+        format!(
+            "func.func @run() -> f32 {{\n{T}
+  %f1 = arith.constant 1.0 : f32
+  %f4 = arith.constant 4.0 : f32
+  %a = tensor.from_elements %f1, %f2, %f3, %f4 : tensor<1x2x2x1xf32>
+{body}
+}}"
+        )
+    };
+    // padding of one all round: the corner window holds only the first element, the middle one all four
+    let max = program("  %p = tosa.max_pool2d %a kernel(array<i64: 2, 2>) stride(array<i64: 1, 1>) pad(array<i64: 1, 1, 1, 1>) : (tensor<1x2x2x1xf32>) -> tensor<1x3x3x1xf32>
+  %x = tensor.extract %p[%c0, %c0, %c0, %c0] : tensor<1x3x3x1xf32>
+  %y = tensor.extract %p[%c0, %c1, %c1, %c0] : tensor<1x3x3x1xf32>
+  %s = arith.addf %x, %y : f32
+  func.return %s : f32");
+    assert_eq!(run(&max), Ok(Value::Float(5.0)));
+    let avg = program("  %p = tosa.avg_pool2d %a kernel(array<i64: 2, 2>) stride(array<i64: 1, 1>) pad(array<i64: 1, 1, 1, 1>) acc_type(f32) : (tensor<1x2x2x1xf32>) -> tensor<1x3x3x1xf32>
+  %x = tensor.extract %p[%c0, %c0, %c1, %c0] : tensor<1x3x3x1xf32>
+  %y = tensor.extract %p[%c0, %c1, %c1, %c0] : tensor<1x3x3x1xf32>
+  %s = arith.addf %x, %y : f32
+  func.return %s : f32");
+    // the top middle window holds (1, 2): its mean is 1.5, not 0.75; the middle one is 2.5
+    assert_eq!(run(&avg), Ok(Value::Float(4.0)));
+    let adaptive_max = program("  %k = tosa.const_shape {values = dense<[2, 2]> : tensor<2xindex>} : () -> !tosa.shape<2>
+  %st = tosa.const_shape {values = dense<[1, 1]> : tensor<2xindex>} : () -> !tosa.shape<2>
+  %pd = tosa.const_shape {values = dense<[1, 1, 1, 1]> : tensor<4xindex>} : () -> !tosa.shape<4>
+  %p = tosa.max_pool2d_adaptive %a, %k, %st, %pd nan_mode PROPAGATE : (tensor<1x2x2x1xf32>, !tosa.shape<2>, !tosa.shape<2>, !tosa.shape<4>) -> tensor<1x3x3x1xf32>
+  %x = tensor.extract %p[%c0, %c0, %c0, %c0] : tensor<1x3x3x1xf32>
+  %y = tensor.extract %p[%c0, %c1, %c1, %c0] : tensor<1x3x3x1xf32>
+  %s = arith.addf %x, %y : f32
+  func.return %s : f32");
+    assert_eq!(run(&adaptive_max), Ok(Value::Float(5.0)));
+    let adaptive_avg = program("  %zp = tosa.const {values = dense<0.0> : tensor<1xf32>} : () -> tensor<1xf32>
+  %k = tosa.const_shape {values = dense<[2, 2]> : tensor<2xindex>} : () -> !tosa.shape<2>
+  %st = tosa.const_shape {values = dense<[1, 1]> : tensor<2xindex>} : () -> !tosa.shape<2>
+  %pd = tosa.const_shape {values = dense<[1, 1, 1, 1]> : tensor<4xindex>} : () -> !tosa.shape<4>
+  %p = tosa.avg_pool2d_adaptive %a, %zp, %zp, %k, %st, %pd acc_type(f32) : (tensor<1x2x2x1xf32>, tensor<1xf32>, tensor<1xf32>, !tosa.shape<2>, !tosa.shape<2>, !tosa.shape<4>) -> tensor<1x3x3x1xf32>
+  %x = tensor.extract %p[%c0, %c0, %c1, %c0] : tensor<1x3x3x1xf32>
+  %y = tensor.extract %p[%c0, %c1, %c1, %c0] : tensor<1x3x3x1xf32>
+  %s = arith.addf %x, %y : f32
+  func.return %s : f32");
+    assert_eq!(run(&adaptive_avg), Ok(Value::Float(4.0)));
+}
+
+#[test]
+fn a_custom_operator_is_reported() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{T}
+  %a = tensor.splat %f2 : tensor<2xf32>
+  %o = tosa.custom %a operator_name(\"custom_test\") domain_name(\"tosa_mlir_test\") implementation_attrs(\"\") : (tensor<2xf32>) -> (tensor<2xf32>)
+  %x = tensor.extract %o[%c0] : tensor<2xf32>
+  func.return %x : f32
+}}"));
+    let Err(why) = r else { panic!("{r:?}") };
+    assert!(why.contains("E240") && why.contains("custom_test") && why.contains("tosa_mlir_test"), "{why}");
+}
+
+#[test]
+fn fft_sign_and_scale() {
+    // a one at (0, 1) of a 4 x 4 image: the forward transform is exp(-2 pi i (ox / 4)): at ox = 1 that is -i; the inverse is +i; nothing is divided
+    let program = |inverse: &str, body: &str| {
+        format!(
+            "func.func @run() -> f32 {{\n{T}
+  %z = arith.constant 0.0 : f32
+  %one = arith.constant 1.0 : f32
+  %re0 = tensor.splat %z : tensor<1x4x4xf32>
+  %re = tensor.insert %one into %re0[%c0, %c0, %c1] : tensor<1x4x4xf32>
+  %im = tensor.splat %z : tensor<1x4x4xf32>
+  %or, %oi = tosa.fft2d %re, %im inverse({inverse}) : (tensor<1x4x4xf32>, tensor<1x4x4xf32>) -> (tensor<1x4x4xf32>, tensor<1x4x4xf32>)
+{body}
+}}"
+        )
+    };
+    let read = "  %x = tensor.extract %oi[%c0, %c0, %c1] : tensor<1x4x4xf32>\n  func.return %x : f32";
+    assert_eq!(run(&program("false", read)), Ok(Value::Float(-1.0)));
+    assert_eq!(run(&program("true", read)), Ok(Value::Float(1.0)));
+    // forward and then inverse is the image multiplied by H * W: 16
+    let round_trip = "  %br, %bi = tosa.fft2d %or, %oi inverse(true) : (tensor<1x4x4xf32>, tensor<1x4x4xf32>) -> (tensor<1x4x4xf32>, tensor<1x4x4xf32>)
+  %x = tensor.extract %br[%c0, %c0, %c1] : tensor<1x4x4xf32>
+  func.return %x : f32";
+    let Ok(Value::Float(back)) = run(&program("false", round_trip)) else { panic!() };
+    assert!((back - 16.0).abs() < 1e-4, "{back}");
+}

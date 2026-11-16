@@ -104,6 +104,32 @@ impl Pass for BufferizePass {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::quant::lowering())?;
         }
         if tosa_ops {
+            // a custom operator is a backend's own: it has no meaning here
+            let custom: Vec<(OpId, String, String)> = {
+                let m = cx.module();
+                let word = |op: OpId, key: &str| -> String {
+                    let found = cx.ctx().get_attr(m.op(op).attrs).and_then(|a| match a {
+                        AttrValue::Dict(items, _) => items.iter().find(|(k, _)| m.get_string(*k) == key).and_then(|(_, v)| cx.ctx().get_attr(*v)),
+                        _ => None,
+                    });
+                    match found {
+                        Some(AttrValue::Str(id, _)) => m.get_string(*id).to_owned(),
+                        Some(AttrValue::Id(id, _)) => m.get_ident(*id).to_owned(),
+                        _ => "?".to_owned(),
+                    }
+                };
+                m.ops
+                    .iter()
+                    .filter(|(_, op)| m.get_string(op.name) == "tosa.custom")
+                    .map(|(id, _)| (id, word(id, "operator_name"), word(id, "domain_name")))
+                    .collect()
+            };
+            if !custom.is_empty() {
+                for (op, name, domain) in custom {
+                    cx.diagnostics().error_at(op, dark_lang_diagnostics::errors::diganostic_error::TosaCustomOperator::diag(&name, &domain));
+                }
+                return Err(PassFailure);
+            }
             apply_patterns_once(cx, target, crate::parser::dialects::tables::tosa::lowering())?;
         }
         if shape_ops {

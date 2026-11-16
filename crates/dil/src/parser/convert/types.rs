@@ -540,6 +540,10 @@ impl Converter<'_> {
                     let elem = self.intern(elem);
                     return self.intern(Type::Memref { elem, dims: dims.into_iter().map(Dim::Fixed).collect(), attrs: AttrId::INVALID });
                 }
+                Some(crate::parser::ir::dialect::dialect::Builtin::IndexTensor(n)) => {
+                    let elem = self.intern(Type::Index);
+                    return self.intern(Type::Tensor { elem, dims: smallvec::smallvec![Dim::Fixed(n)], attrs: AttrId::INVALID });
+                }
                 Some(crate::parser::ir::dialect::dialect::Builtin::Extents) => {
                     let elem = self.intern(Type::Index);
                     return self.intern(Type::Tensor { elem, dims: smallvec::smallvec![Dim::Dynamic], attrs: AttrId::INVALID });

@@ -6,9 +6,13 @@
 //! `matmul`, `reduce_sum`, `reduce_max`, `reduce_min`, `reduce_product`, `transpose` and `const`. The zero points and the shift of the quantized forms are
 //! taken to be zero (`mul`, `negate`, `matmul` on integers compute in the integer type). `conv2d` and the pools take `pad` (a position outside the input adds nothing to a
 //! sum). The rest is in `tosa_more`: `conv3d`, `depthwise_conv2d`, `transpose_conv2d`, `resize`, `rescale`, `apply_scale`, `table`, `scatter`, `fft2d`, `rfft2d`, `clz`, the
-//! shape ops (shapes are `tensor<Nxindex>` here), the variables (a `memref.global`) and `cond_if`/`while_loop` (`scf.index_switch`, `scf.while`). Known, not lowered: the
-//! block-scaled ops (`*_block_scaled`), `matmul_t`, `row_gather`, the `*_adaptive` pools and `custom` (they name hardware). Written as MLIR writes them: `pad(…) stride(…)`
-//! keyword groups are read as the attributes of that name, and the generic form works too; an enum attribute is written as a string (`mode = "BILINEAR"`).
+//! shape ops (a shape is `!tosa.shape<N>`, which is the type `tensor<Nxindex>` here), the variables (a `memref.global`) and `cond_if`/`while_loop` (`scf.index_switch`,
+//! `scf.while`), and in `tosa_more::scaled` the ops that named hardware: `matmul_t`, `row_gather`, the block scaled ones (`matmul_t_block_scaled`,
+//! `conv2d_block_scaled`, `cast_from_block_scaled`, `row_gather_block_scaled`) and the adaptive pools. Not lowered: `cast_to_block_scaled` and
+//! `reshape_block_scaled` (deprecated in TOSA), and `custom`, an operator of a backend, which is `E240`. Written as MLIR writes them: `pad(…) stride(…)`
+//! keyword groups are read as the attributes of that name, and the generic form works too; an enum attribute is a bare word (`{mode = BILINEAR}`, or
+//! `mode BILINEAR` after the operands) or a string (`mode = "BILINEAR"`). `fft2d` and `rfft2d` follow the spec: the forward transform has `-` in the
+//! exponent, the inverse `+`, and neither divides.
 //!
 //! It runs before `bufferize`, which makes the tensors buffers.
 
@@ -121,7 +125,25 @@ pub(super) const LOWERED: &[&str] = &[
     "tosa.cond_if",
     "tosa.while_loop",
     "tosa.yield",
+    "tosa.matmul_t",
+    "tosa.row_gather",
+    "tosa.row_gather_block_scaled",
+    "tosa.matmul_t_block_scaled",
+    "tosa.conv2d_block_scaled",
+    "tosa.cast_from_block_scaled",
+    "tosa.avg_pool2d_adaptive",
+    "tosa.max_pool2d_adaptive",
 ];
+
+/// `!tosa.shape<N>`: a shape of rank `N` is a `tensor<Nxindex>` here (what the shape ops and the operands that are shapes were always written as),
+/// so the two spellings are the one type.
+pub(super) fn shape_type(name: &str, _params: &[TypeId], text: &str) -> Option<crate::parser::ir::dialect::dialect::Builtin> {
+    if name != "tosa.shape" {
+        return None;
+    }
+    let n: u64 = text.trim_matches(|c: char| c == '<' || c == '>' || c.is_whitespace()).parse().ok()?;
+    Some(crate::parser::ir::dialect::dialect::Builtin::IndexTensor(n))
+}
 
 pub(super) fn syntax() -> (fn(&mut Parser, &str) -> CstParserResult, fn(&mut OpConv<'_, '_>, &str) -> ConvertResult) {
     (parse, convert)
@@ -129,7 +151,21 @@ pub(super) fn syntax() -> (fn(&mut Parser, &str) -> CstParserResult, fn(&mut OpC
 
 /// `name(value)` groups between the operands and the attributes (`pad(array<i64: 0, 0, 0, 0>) stride(…)`): `AttrEntry` nodes.
 fn keyword_groups(p: &mut Parser) {
-    while p.at(Identifier) && p.nth_at(1, LParen) {
+    loop {
+        // `mode BILINEAR`, `block_size BLOCK_SIZE_32`, `nan_mode PROPAGATE`: the enumerators that MLIR writes after their name
+        let word = p.at(Identifier) && p.nth_at(1, Identifier) && matches!(&*p.cur_text(), "mode" | "block_size" | "nan_mode" | "acc_type");
+        if word {
+            let entry = p.start();
+            let key = p.start();
+            p.bump_any();
+            key.complete(p, NodeKind::AttrKey);
+            p.attr_value();
+            entry.complete(p, NodeKind::AttrEntry);
+            continue;
+        }
+        if !(p.at(Identifier) && p.nth_at(1, LParen)) {
+            break;
+        }
         let entry = p.start();
         let key = p.start();
         p.bump_any();
@@ -1009,61 +1045,13 @@ fn concat(rw: &mut Rw, op: OpId) -> Option<()> {
 
 /// `tosa.conv2d` with no padding: `out[n, oh, ow, oc] = bias[oc] + sum of in[n, oh*sh + kh*dh, ow*sw + kw*dw, ic] * w[oc, kh, kw, ic]`.
 /// `tosa.max_pool2d` and `tosa.avg_pool2d` with no padding.
+/// `tosa.max_pool2d` and `tosa.avg_pool2d`: `kernel`, `stride` and `pad` are attributes (see `tosa_more::scaled` for the pool itself).
 fn pool(rw: &mut Rw, op: OpId, max: bool) -> Option<()> {
-    let [input] = [*operands_of(rw, op).first()?];
-    if ints(rw, op, "pad").is_some_and(|p| p.iter().any(|&v| v != 0)) {
-        return None;
-    }
+    let input = *operands_of(rw, op).first()?;
     let kernel = ints(rw, op, "kernel")?;
     let stride = ints(rw, op, "stride").unwrap_or_else(|| vec![1, 1]);
-    let (kh, kw, sh, sw) = (*kernel.first()?, *kernel.get(1)?, *stride.first()?, *stride.get(1)?);
-    let (_, elem) = tensor(rw, input)?;
-    let float = is_float(rw, elem);
-    if !max && !float {
-        return None;
-    }
-    generate(rw, op, input, move |b, ivs, _| {
-        let [n, oh, ow, c] = <[ValueId; 4]>::try_from(ivs.to_vec()).ok()?;
-        let origin = |b: &mut Body, i: ValueId, j: ValueId| {
-            let (fh, fw) = (b.index_const(sh), b.index_const(sw));
-            let a = index_binary(b, "arith.muli", oh, fh);
-            let y = index_binary(b, "arith.addi", a, i);
-            let a2 = index_binary(b, "arith.muli", ow, fw);
-            let x = index_binary(b, "arith.addi", a2, j);
-            (y, x)
-        };
-        let zero = b.index_const(0);
-        let init = if max {
-            let (y, x) = origin(b, zero, zero);
-            b.make(OpSpec::new("tensor.extract").operands(&[input, n, y, x, c]).result(elem))
-        } else {
-            b.float_const(0, 0, elem)
-        };
-        let ch = b.index_const(kh);
-        let total = fold(b, ch, init, elem, move |hb, i, acc_h| {
-            let cw = hb.index_const(kw);
-            fold(hb, cw, acc_h, elem, move |wb, j, acc| {
-                let (fh, fw) = (wb.index_const(sh), wb.index_const(sw));
-                let a = index_binary(wb, "arith.muli", oh, fh);
-                let y = index_binary(wb, "arith.addi", a, i);
-                let a2 = index_binary(wb, "arith.muli", ow, fw);
-                let x = index_binary(wb, "arith.addi", a2, j);
-                let v = wb.make(OpSpec::new("tensor.extract").operands(&[input, n, y, x, c]).result(elem));
-                let name = match (max, float) {
-                    (true, true) => "arith.maximumf",
-                    (true, false) => "arith.maxsi",
-                    _ => "arith.addf",
-                };
-                Some(wb.make(OpSpec::new(name).operands(&[acc, v]).result(elem)))
-            })
-        })?;
-        if max {
-            Some(total)
-        } else {
-            let count = b.float_const(kh * kw, 0, elem);
-            Some(b.make(OpSpec::new("arith.divf").operands(&[total, count]).result(elem)))
-        }
-    })
+    let pad = ints(rw, op, "pad").unwrap_or_else(|| vec![0; 4]);
+    super::tosa_more::pool(rw, op, input, <[i64; 2]>::try_from(kernel).ok()?, <[i64; 2]>::try_from(stride).ok()?, <[i64; 4]>::try_from(pad).ok()?, max)
 }
 
 /// The integers a shape operand holds when they are known: a `tosa.const_shape` or the elements it was made into.

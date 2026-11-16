@@ -17,6 +17,10 @@ use crate::parser::{
     rewrite::{OpSpec, PatternSet},
 };
 
+mod scaled;
+
+pub(super) use scaled::pool;
+
 use super::tosa::{
     Body, Rw, cast, fold, generate, generate_value, index_binary, int_width, ints, is_float, operands_of, size_of, static_dims, static_ints, tensor,
 };
@@ -44,6 +48,7 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("tosa.variable_read").named("tosa-variable").run(variable_read);
     set.on("tosa.variable_write").named("tosa-variable").run(variable_write);
     set.on("tosa.cond_if").named("tosa-to-scf").run(cond_if);
+    scaled::patterns(set);
     set.on("tosa.while_loop").named("tosa-to-scf").run(while_loop);
 }
 
