@@ -90,6 +90,13 @@ Everything below is known and deliberate; nothing here is a silent miscompile un
 - Calls between top-level functions of a dialect that lowers to something else link natively now; any new dialect with its own symbols needs `tier.rs` `reachable` to see them (it follows the `callee` attribute).
 - A global is defined once in the shared runtime; programs that write one must put it back.
 
+### Units: absorbing a module (`ir/absorb.rs`)
+- `Module::absorb_module(ctx, other, alias)` makes `other` a nested `module @alias` of this module. Both must be lexed with the context's value store (`Context::value_store`; `vm::parse_module` does it); the cli, the mlir frontend and the builder still make their own store, so a module of theirs is refused (`AbsorbError::OtherValueStore`).
+- Refused: modules with assembly operands (`asm.*`), with ops that hold a dialect payload (`Op::payload`), and with functions made by `Module::add_func`.
+- Spans are dropped from absorbed ops, values and attributes; each op that had one gets a `Loc::Source` of the other buffer (the context's `SourceRegistry`), so messages still show the other file. Errors inside the absorbed text point at the line, not at a token.
+- A source that calls into a module made apart converts on its own: the unresolved name is reported later, by `verify-structure`, once the modules are one.
+- The JIT (`Tiering::start`) still takes source text, so a unit made by absorbing runs in the VM; running one natively needs the tiering to start from a `Module`.
+
 ### Other pending items from earlier sessions
 - Identify the "linalgo" crate the user mentioned for linear algebra in the VM (none added).
 - `future-work.md` memory: ret_ty, elaborator trait, use-def chains, type uniquing, cfg dialect, #const call, VerifyAsmTarget (E077).

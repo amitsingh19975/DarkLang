@@ -94,6 +94,10 @@ pub struct Context {
     /// Uniqued bulk bytes (dense element data). Attributes hold a `BlobId`, not one node per element.
     pub blobs: ConcurrentPool<Arc<[u8]>, BlobId>,
     pub extensions: DashMap<std::any::TypeId, Arc<dyn Any + Send + Sync>>,
+    /// The identifiers, string literals and numbers of every module made in this context. Attributes and dialect payloads hold their ids, so modules
+    /// that share this context share the store too (lex with it: `TokenizedBuffer::new(ctx.value_store().clone(), …)`); that is what lets a module be
+    /// absorbed into another without rewriting a single id (see [`super::absorb`]).
+    value_store: Arc<dark_lang_common::value_store::SharedValueStores>,
 }
 
 impl Context {
@@ -106,6 +110,7 @@ impl Context {
             attrs: ConcurrentPool::new(),
             blobs: ConcurrentPool::new(),
             extensions: DashMap::new(),
+            value_store: Arc::new(dark_lang_common::value_store::SharedValueStores::new()),
         };
 
         let mut dialects = DialectRegistry::new();
@@ -117,6 +122,11 @@ impl Context {
         debug_assert_eq!(pending, TypeId::PENDING);
         debug_assert_eq!(poison, TypeId::POISON);
         ctx
+    }
+
+    /// The value store the modules of this context are lexed with.
+    pub fn value_store(&self) -> &Arc<dark_lang_common::value_store::SharedValueStores> {
+        &self.value_store
     }
 
     /// Get or lazily constructs a dialect's store

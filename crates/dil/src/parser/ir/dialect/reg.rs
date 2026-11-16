@@ -144,6 +144,22 @@ impl DialectRegistry {
         DialectId::INVALID
     }
 
+    /// A registry that numbers the dialects of this one as it does (same uid, same ids, so the ids of the ops made with this one stay valid) and
+    /// also holds `extra`, which come after them.
+    pub fn extended(&self, extra: Vec<ArcDialect>) -> DialectRegistry {
+        let mut registry = DialectRegistry::new();
+        registry.uid = self.uid;
+        registry.register_all(self.dialects.clone());
+        registry.register_all(extra);
+        registry
+    }
+
+    /// The id of the dialect called `name`.
+    pub fn id_of(&self, name: &str) -> Option<DialectId> {
+        let at = self.dialects.iter().position(|d| d.name() == name)?;
+        Some(self.to_dialect_id(at as u32))
+    }
+
     /// The dialect called `name` (`"scf"`).
     pub fn by_name(&self, name: &str) -> Option<ArcDialect> {
         self.dialects

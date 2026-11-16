@@ -44,7 +44,6 @@ use library::{Libraries, ObjectLoader};
 use dark_lang_common::{
     lexer::source_manager::SourceManager,
     runtime::{FuncId, Runtime, Tier},
-    value_store::SharedValueStores,
 };
 use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 
@@ -2675,18 +2674,28 @@ fn compile_front_with(
     pipeline: &str,
     exports: &[(String, Option<ffi::Signature>)],
 ) -> Result<(Arc<Context>, Module), String> {
+    let ctx = Arc::new(Context::new());
+    let mut module = parse_module(&ctx, src, name)?;
+    // the VM runs on the machine it is on
+    module.target = dark_lang_features::target::TargetSpec::host(true);
+    module.export_symbols(exports.iter().map(|(n, s)| (n.as_str(), s.clone())));
+    standard_checks(&ctx, &mut module, pipeline)?;
+    Ok((ctx, module))
+}
+
+/// Source to IR in `ctx`, as written: nothing is checked or lowered. The module is lexed with the value store of the context, so it can be absorbed into
+/// another module of the same context (see [`Module::absorb_module`]).
+pub fn parse_module(ctx: &Arc<Context>, src: &str, name: &str) -> Result<Module, String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
-    let store = Arc::new(SharedValueStores::new());
     let source = Arc::new(SourceManager::from_string(name, src.to_owned()));
     let codes = dark_lang_diagnostics::code_registry();
 
-    let buf = lex(store, source, consumer.clone(), codes.clone());
-    let ctx = Arc::new(Context::new());
+    let buf = lex(ctx.value_store().clone(), source, consumer.clone(), codes.clone());
     let bump = dark_lang_adt::sync_bump::SyncBump::new();
     let parsed = parse_cst(ctx.clone(), &buf, &consumer, codes.clone(), &bump);
-    let mut converted = convert(
-        &ctx,
+    let converted = convert(
+        ctx,
         Arc::new(buf),
         &parsed.cst,
         parsed.registry,
@@ -2696,11 +2705,7 @@ fn compile_front_with(
     if parsed.has_error || converted.has_error {
         return Err(capture.take());
     }
-    // the VM runs on the machine it is on
-    converted.module.target = dark_lang_features::target::TargetSpec::host(true);
-    converted.module.export_symbols(exports.iter().map(|(n, s)| (n.as_str(), s.clone())));
-    standard_checks(&ctx, &mut converted.module, pipeline)?;
-    Ok((ctx, converted.module))
+    Ok(converted.module)
 }
 
 /// The standard pipeline on a module (the checks and the first clean-up).
@@ -2794,6 +2799,120 @@ mod tests {
         // the top-level `inc` adds 10, the one of `outer` adds 1 (`twice` is written inside `outer`, so it calls that one), `deep` adds 100
         assert_eq!(vm.call("top", &[Value::Int(5)]), Ok(Value::Int(15 + 7 + 105)));
         assert_eq!(vm.call("outer::inner::deep", &[Value::Int(0)]), Ok(Value::Int(100)));
+    }
+
+    /// A unit of two files: the program calls `@lib::@inc`, and the module that defines it was made apart.
+    #[test]
+    fn a_module_made_apart_is_absorbed_and_its_functions_are_called_by_path() {
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(
+            &ctx,
+            "func.func @go(%n: i64) -> i64 {\n %a = func.call @lib::@inc(%n) : (i64) -> i64\n %b = func.call @lib::@twice(%a) : (i64) -> i64\n func.return %b : i64\n}",
+            "main.dil",
+        )
+        .unwrap();
+        let lib = parse_module(
+            &ctx,
+            "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}\n\
+             func.func @twice(%a: i64) -> i64 {\n %b = func.call @inc(%a) : (i64) -> i64\n %c = func.call @inc(%b) : (i64) -> i64\n func.return %c : i64\n}",
+            "lib.dil",
+        )
+        .unwrap();
+        main.absorb_module(&ctx, lib, "lib").unwrap();
+        let vm = Vm::new();
+        let added = vm.add_module(ctx, main, "unit").unwrap();
+        assert!(added.contains(&"lib::inc".to_owned()) && added.contains(&"go".to_owned()), "{added:?}");
+        // 5 + 1, then twice: + 2
+        assert_eq!(vm.call("go", &[Value::Int(5)]), Ok(Value::Int(8)));
+    }
+
+    #[test]
+    fn an_absorbed_module_prints_as_a_nested_module_and_keeps_the_source_of_its_errors() {
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(
+            &ctx,
+            "func.func @go(%n: i64) -> i64 {\n %a = func.call @lib::@bad(%n) : (i64) -> i64\n func.return %a : i64\n}",
+            "main.dil",
+        )
+        .unwrap();
+        // `@missing` is defined nowhere: the structural check says so, after the modules are one
+        let lib = parse_module(
+            &ctx,
+            "func.func @bad(%a: i64) -> i64 {\n %x = func.call @missing(%a) : (i64) -> i64\n func.return %x : i64\n}",
+            "lib.dil",
+        )
+        .unwrap();
+        main.absorb_module(&ctx, lib, "lib").unwrap();
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&ctx, &main).unwrap();
+        assert!(text.contains("module @lib"), "{text}");
+        assert!(text.contains("func.func @bad"), "{text}");
+        let error = Vm::new().add_module(ctx, main, "unit").unwrap_err();
+        // the message shows the line of lib.dil that is wrong, not of main.dil
+        assert!(error.contains("lib.dil") && error.contains("func.call @missing"), "{error}");
+    }
+
+    /// Loops, branches, memory and generics across the seam: the absorbed ops are ordinary ops of the module.
+    #[test]
+    fn what_a_module_made_apart_holds_runs_as_if_it_were_written_in_place() {
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(
+            &ctx,
+            "func.func @go(%n: i64) -> i64 {\n %s = func.call @lib::@sum_to(%n) : (i64) -> i64\n %m = func.call @lib::@sum_array(%n) : (i64) -> i64\n %r = arith.addi %s, %m : i64\n func.return %r : i64\n}",
+            "main.dil",
+        )
+        .unwrap();
+        let lib = parse_module(&ctx, &format!("{LOOP}\n\
+            func.func @sum_array(%n: i64) -> i64 {{\n %i0 = arith.constant 0 : index\n %i1 = arith.constant 1 : index\n %two = arith.constant 2 : index\n \
+            %buf = memref.alloca() : memref<2xi64>\n %a = arith.constant 40 : i64\n %b = arith.constant 2 : i64\n memref.store %a, %buf[%i0] : memref<2xi64>\n memref.store %b, %buf[%i1] : memref<2xi64>\n \
+            %x = memref.load %buf[%i0] : memref<2xi64>\n %y = memref.load %buf[%i1] : memref<2xi64>\n %t = arith.addi %x, %y : i64\n func.return %t : i64\n}}"), "lib.dil").unwrap();
+        main.absorb_module(&ctx, lib, "lib").unwrap();
+        let vm = Vm::new();
+        vm.add_module(ctx, main, "unit").unwrap();
+        // sum_to(10) = 55, the array holds 40 + 2
+        assert_eq!(vm.call("go", &[Value::Int(10)]), Ok(Value::Int(55 + 42)));
+    }
+
+    /// A generic function of the module made apart is specialized for the calls of the program, as if both were written in one place.
+    #[test]
+    fn a_generic_function_of_a_module_made_apart_is_specialized_for_its_callers() {
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(
+            &ctx,
+            "func.func @go(%n: i32, %x: i64) -> i64 {\n %a = func.call @lib::@add(%n, %n) : (i32, i32) -> i32\n %b = func.call @lib::@add(%x, %x) : (i64, i64) -> i64\n \
+             %w = arith.extsi %a : i32 to i64\n %r = arith.addi %w, %b : i64\n func.return %r : i64\n}",
+            "main.dil",
+        )
+        .unwrap();
+        let lib = parse_module(&ctx, "func.func @add<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n func.return %s : T\n}", "lib.dil").unwrap();
+        main.absorb_module(&ctx, lib, "lib").unwrap();
+        let vm = Vm::new();
+        vm.add_module(ctx, main, "unit").unwrap();
+        assert_eq!(vm.call("go", &[Value::Int(3), Value::Int(10)]), Ok(Value::Int(6 + 20)));
+    }
+
+    #[test]
+    fn memory_ops_of_a_module_made_apart_run() {
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(&ctx, "func.func @go(%n: i64) -> i64 {\n %r = func.call @lib::@mem(%n) : (i64) -> i64\n func.return %r : i64\n}", "main.dil").unwrap();
+        let lib = parse_module(&ctx, "func.func @mem(%n: i64) -> i64 {\n %one = arith.constant 1 : i64\n %p = llvm.alloca %one x i64 : (i64) -> !llvm.ptr\n llvm.store %n, %p : i64, !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> i64\n func.return %v : i64\n}", "lib.dil").unwrap();
+        main.absorb_module(&ctx, lib, "lib").unwrap();
+        let vm = Vm::new();
+        vm.add_module(ctx, main, "unit").unwrap();
+        assert_eq!(vm.call("go", &[Value::Int(7)]), Ok(Value::Int(7)));
+    }
+
+    #[test]
+    fn a_module_of_another_value_store_is_not_absorbed() {
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "a.dil").unwrap();
+        let other_ctx = Arc::new(Context::new());
+        let other = parse_module(&other_ctx, "func.func @b() {\n func.return\n}", "b.dil").unwrap();
+        assert_eq!(main.absorb_module(&ctx, other, "b"), Err(crate::parser::ir::absorb::AbsorbError::OtherValueStore));
+        let same = parse_module(&ctx, "func.func @c() {\n func.return\n}", "c.dil").unwrap();
+        main.absorb_module(&ctx, same, "c").unwrap();
+        let again = parse_module(&ctx, "func.func @d() {\n func.return\n}", "d.dil").unwrap();
+        assert!(matches!(main.absorb_module(&ctx, again, "c"), Err(crate::parser::ir::absorb::AbsorbError::Duplicate(_))));
     }
 
     #[test]
