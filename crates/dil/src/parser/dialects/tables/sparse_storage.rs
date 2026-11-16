@@ -31,6 +31,8 @@ pub struct Level {
     pub format: Format,
     pub unique: bool,
     pub ordered: bool,
+    /// A `singleton` level whose coordinates are an array of their own (`soa`), not part of the interleaved array of a COO region.
+    pub soa: bool,
 }
 
 impl Level {
@@ -60,6 +62,8 @@ pub struct Encoding {
     pub dim_rank: usize,
     pub pos_width: u32,
     pub crd_width: u32,
+    /// `dimSlices`: for each dimension the `(offset, size, stride)` of the slice, `None` where it is `?`.
+    pub slices: Vec<[Option<i64>; 3]>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -79,11 +83,12 @@ impl Encoding {
     /// A dense tensor of `rank` dimensions.
     pub fn dense(rank: usize) -> Encoding {
         Encoding {
-            levels: vec![Level { format: Format::Dense, unique: true, ordered: true }; rank],
+            levels: vec![Level { format: Format::Dense, unique: true, ordered: true, soa: false }; rank],
             map: (0..rank).map(Expr::Dim).collect(),
             dim_rank: rank,
             pos_width: 0,
             crd_width: 0,
+            slices: Vec::new(),
         }
     }
 
@@ -95,6 +100,7 @@ impl Encoding {
         let body = body.strip_prefix('{').and_then(|b| b.strip_suffix('}')).ok_or_else(|| Error("an encoding is `{ … }`".into()))?;
         let mut pos_width = 0;
         let mut crd_width = 0;
+        let mut slices: Vec<[Option<i64>; 3]> = Vec::new();
         let mut map_text: Option<&str> = None;
         let mut lvl_types: Option<&str> = None;
         let mut dim_to_lvl: Option<&str> = None;
@@ -105,6 +111,15 @@ impl Encoding {
                 "lvlTypes" => lvl_types = Some(value),
                 "dimToLvl" => dim_to_lvl = Some(value),
                 "posWidth" => pos_width = value.parse().map_err(|_| Error("posWidth is a number".into()))?,
+                "dimSlices" => {
+                    let inner = value.strip_prefix('(').and_then(|v| v.strip_suffix(')')).unwrap_or(value);
+                    for one in split_top(inner, ',') {
+                        let parts: Vec<Option<i64>> = split_top(one.trim_start_matches('(').trim_end_matches(')'), ',').into_iter().map(|n| n.parse().ok()).collect();
+                        if let [a, b, c] = parts[..] {
+                            slices.push([a, b, c]);
+                        }
+                    }
+                }
                 "crdWidth" => crd_width = value.parse().map_err(|_| Error("crdWidth is a number".into()))?,
                 _ => {}
             }
@@ -121,7 +136,7 @@ impl Encoding {
                 levels.push(level_of(fmt)?);
                 exprs.push(expr_of(expr, &names)?);
             }
-            return Ok(Encoding { levels, map: exprs, dim_rank: names.len(), pos_width, crd_width });
+            return Ok(Encoding { levels, map: exprs, dim_rank: names.len(), pos_width, crd_width, slices });
         }
         let types = lvl_types.ok_or_else(|| Error("an encoding has a `map` (or `lvlTypes`)".into()))?;
         let list = types.trim_start_matches('[').trim_end_matches(']');
@@ -148,7 +163,7 @@ impl Encoding {
             }
             None => rank,
         };
-        Ok(Encoding { levels, map, dim_rank, pos_width, crd_width })
+        Ok(Encoding { levels, map, dim_rank, pos_width, crd_width, slices })
     }
 
     /// Whether every level is dense: the tensor has no sparse storage.
@@ -202,20 +217,61 @@ impl Encoding {
             .collect()
     }
 
-    /// The arrays a storage of this encoding has, in the order `assemble` takes and `disassemble` gives them: for each level its positions (a compressed
-    /// level) then its coordinates (every level but a dense one).
-    pub fn level_arrays(&self) -> Vec<(usize, bool)> {
+    /// The levels of the trailing run that stores its coordinates as one array of structures: a `compressed(nonunique)` level and the `singleton`s after it
+    /// (not `soa`), as `(start, width)`, which is how MLIR's `assemble` and `disassemble` take a COO region.
+    pub fn interleaved(&self) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
-        for (l, lvl) in self.levels.iter().enumerate() {
-            if lvl.has_positions() {
-                out.push((l, true));
+        let mut l = 0;
+        while l < self.levels.len() {
+            let lvl = self.levels[l];
+            if lvl.format == Format::Compressed && !lvl.unique {
+                let mut width = 1;
+                while self.levels.get(l + width).is_some_and(|n| n.format == Format::Singleton && !n.soa) {
+                    width += 1;
+                }
+                if width > 1 {
+                    out.push((l, width));
+                    l += width;
+                    continue;
+                }
             }
-            if lvl.has_coordinates() {
-                out.push((l, false));
-            }
+            l += 1;
         }
         out
     }
+
+    /// The arrays a storage of this encoding has, in the order `assemble` takes and `disassemble` gives them: for each level its positions (a compressed
+    /// level) then its coordinates (every level but a dense one; one array for the levels of a COO region).
+    pub fn level_arrays(&self) -> Vec<LevelArray> {
+        let runs = self.interleaved();
+        let mut out = Vec::new();
+        let mut l = 0;
+        while l < self.levels.len() {
+            let lvl = self.levels[l];
+            if lvl.has_positions() {
+                out.push(LevelArray::Positions(l));
+            }
+            if let Some(&(start, width)) = runs.iter().find(|r| r.0 == l) {
+                out.push(LevelArray::Interleaved { start, width });
+                l += width;
+                continue;
+            }
+            if lvl.has_coordinates() {
+                out.push(LevelArray::Coordinates(l));
+            }
+            l += 1;
+        }
+        out
+    }
+}
+
+/// One array of a storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LevelArray {
+    Positions(usize),
+    Coordinates(usize),
+    /// The coordinates of `width` levels from `start`, `width` to an entry.
+    Interleaved { start: usize, width: usize },
 }
 
 fn split_top(text: &str, sep: char) -> Vec<&str> {
@@ -246,12 +302,13 @@ fn level_of(text: &str) -> Result<Level, Error> {
         Some((n, p)) => (n, p.trim_end_matches(')')),
         None => (text, ""),
     };
-    let (mut unique, mut ordered) = (true, true);
+    let (mut unique, mut ordered, mut soa) = (true, true, false);
     for p in props.split(',').filter(|p| !p.is_empty()) {
         match p {
             "nonunique" => unique = false,
             "nonordered" => ordered = false,
-            other => return err(format!("`{other}` is not a level property (`nonunique`, `nonordered`)")),
+            "soa" => soa = true,
+            other => return err(format!("`{other}` is not a level property (`nonunique`, `nonordered`, `soa`)")),
         }
     }
     let format = match name {
@@ -269,7 +326,7 @@ fn level_of(text: &str) -> Result<Level, Error> {
         }
         other => return err(format!("`{other}` is not a level format")),
     };
-    Ok(Level { format, unique, ordered })
+    Ok(Level { format, unique, ordered, soa })
 }
 
 /// `d0`, `d1 floordiv 4`, `d1 mod 4`.
@@ -284,7 +341,8 @@ fn expr_of(text: &str, dims: &[&str]) -> Result<Expr, Error> {
     Ok(Expr::Dim(find(text)?))
 }
 
-/// A sparse tensor, stored. `V` is the element: a float or an integer.
+/// A sparse tensor, stored, in Rust: the model the generated code is tested against. `V` is the element: a float or an integer.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Storage<V> {
     pub encoding: Encoding,
@@ -295,6 +353,7 @@ pub struct Storage<V> {
     pub values: Vec<V>,
 }
 
+#[cfg(test)]
 impl<V: Clone + PartialEq> Storage<V> {
     pub fn lvl_sizes(&self) -> Vec<i64> {
         self.encoding.level_sizes(&self.dim_sizes)
@@ -529,7 +588,8 @@ impl<V: Clone + PartialEq> Storage<V> {
         Storage::pack(enc, &self.dim_sizes, &dense, zero)
     }
 
-    /// A storage from its arrays: `arrays` are the positions and coordinates of the levels in the order of [`Encoding::level_arrays`].
+    /// A storage from its arrays: `arrays` are the positions and coordinates of the levels in the order of [`Encoding::level_arrays`] (the coordinates of a
+    /// COO region interleaved, `width` to an entry).
     pub fn assemble(enc: &Encoding, dims: &[i64], arrays: Vec<Vec<i64>>, values: Vec<V>) -> Result<Storage<V>, Error> {
         let wanted = enc.level_arrays();
         if arrays.len() != wanted.len() {
@@ -542,11 +602,15 @@ impl<V: Clone + PartialEq> Storage<V> {
             coordinates: vec![Vec::new(); enc.levels.len()],
             values,
         };
-        for ((l, is_pos), a) in wanted.into_iter().zip(arrays) {
-            if is_pos {
-                st.positions[l] = a;
-            } else {
-                st.coordinates[l] = a;
+        for (which, a) in wanted.into_iter().zip(arrays) {
+            match which {
+                LevelArray::Positions(l) => st.positions[l] = a,
+                LevelArray::Coordinates(l) => st.coordinates[l] = a,
+                LevelArray::Interleaved { start, width } => {
+                    for k in 0..width {
+                        st.coordinates[start + k] = a.iter().skip(k).step_by(width).copied().collect();
+                    }
+                }
             }
         }
         // what the levels use: the values array is as long as the entries, and the others keep their used part
@@ -560,7 +624,14 @@ impl<V: Clone + PartialEq> Storage<V> {
         self.encoding
             .level_arrays()
             .into_iter()
-            .map(|(l, is_pos)| if is_pos { self.positions[l].clone() } else { self.coordinates[l].clone() })
+            .map(|which| match which {
+                LevelArray::Positions(l) => self.positions[l].clone(),
+                LevelArray::Coordinates(l) => self.coordinates[l].clone(),
+                LevelArray::Interleaved { start, width } => {
+                    let n = self.coordinates[start].len();
+                    (0..n).flat_map(|e| (0..width).map(move |k| (e, k))).map(|(e, k)| self.coordinates[start + k].get(e).copied().unwrap_or(0)).collect()
+                }
+            })
             .collect()
     }
 }

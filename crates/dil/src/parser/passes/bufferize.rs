@@ -25,7 +25,7 @@
 //! * **Reductions.** `scf.parallel` starts from a buffer of its own like a `for` does; `scf.reduce` then combines
 //!   buffers, and its region is bufferized as any other.
 //! * **Not yet.** An op on tensors other than the ones above (`arith` on a tensor, a constant tensor) is
-//!   `E184`; `tensor.splat` is written out one element at a time, so its shape has to be known and small.
+//!   `E184`; `tensor.from_elements` and `tensor.splat` need a shape that is known (a splat of more than `SPLAT_LIMIT` elements is a loop).
 
 use std::sync::Arc;
 
@@ -46,7 +46,7 @@ use crate::parser::{
     rewrite::{OpSpec, PatternSet, apply_patterns_once},
 };
 
-/// The most elements `tensor.splat` is written out for.
+/// The most elements `tensor.splat` is written out one by one for (more is a loop).
 const SPLAT_LIMIT: i64 = 256;
 
 #[derive(Clone, Copy, Default)]
@@ -135,7 +135,7 @@ impl Pass for BufferizePass {
         if shape_ops {
             apply_patterns_once(cx, target, crate::parser::dialects::tables::shape::lowering())?;
         }
-        if cx.module().ops.iter().any(|(_, op)| cx.module().get_string(op.name).starts_with("sparse_tensor.")) {
+        if crate::parser::dialects::tables::sparse::has_sparse(cx.module(), cx.ctx()) {
             crate::parser::dialects::tables::sparse::run(cx, target)?;
         }
         let (module, ctx) = (cx.module(), cx.ctx());
@@ -332,11 +332,8 @@ fn analyse(module: &Module, ctx: &Context, root: OpId) -> Result<Plan, Vec<(OpId
         let sized_splat = name == "tensor.splat" && d.operands.len() > 1;
         if (name == "tensor.splat" && !sized_splat) || name == "tensor.from_elements" {
             let ty = d.results.first().map(|(r, _)| module.value(*r).ty);
-            if elements(ctx, ty).is_none_or(|n| n > SPLAT_LIMIT) {
-                bad.push((
-                    op,
-                    format!("its shape has to be known and at most {SPLAT_LIMIT} elements"),
-                ));
+            if elements(ctx, ty).is_none() {
+                bad.push((op, "its shape has to be known".to_owned()));
             }
         }
         for u in d
@@ -663,6 +660,17 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
             let buffer = alloc_for(rw, op, ty, &[]);
             let shape = static_shape(rw.ctx(), ty)?;
             let total: i64 = shape.iter().product();
+            if total > SPLAT_LIMIT {
+                // a large splat is a loop over every index, not a store each
+                let bounds: Vec<ValueId> = shape.iter().map(|&n| index_const(rw, op, n)).collect();
+                element_loop(rw, op, &bounds, |rw, block, ivs| {
+                    let mut operands = vec![v, buffer];
+                    operands.extend_from_slice(ivs);
+                    rw.create_at_end(block, OpSpec::new("memref.store").operands(&operands));
+                    Some(())
+                })?;
+                return rw.replace(op, &[buffer]);
+            }
             for n in 0..total {
                 let at = coords(&shape, n);
                 store_at(rw, op, v, buffer, &at);

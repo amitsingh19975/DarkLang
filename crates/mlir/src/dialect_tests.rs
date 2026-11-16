@@ -765,6 +765,7 @@ fn programs() -> Vec<(&'static str, String)> {
     .chain(spirv_wasm())
     .chain(spirv_wasm_more())
     .chain(omp::programs())
+    .chain(sparse_programs())
     .collect()
 }
 
@@ -847,6 +848,551 @@ fn completed() -> Vec<(&'static str, String)> {
         ("linalg.softmax", f32_fn("t_lsoftmax", " %a = memref.alloca() : memref<2x2xf32>\n %b = memref.alloca() : memref<2x2xf32>\n linalg.fill ins(%f2 : f32) outs(%a : memref<2x2xf32>)\n memref.store %f3, %a[%c1, %c1] : memref<2x2xf32>\n linalg.softmax dimension(1) ins(%a : memref<2x2xf32>) outs(%b : memref<2x2xf32>)\n %x = memref.load %b[%c0, %c0] : memref<2x2xf32>\n %y = memref.load %b[%c1, %c1] : memref<2x2xf32>\n %s = arith.addf %x, %y : f32\n func.return %s : f32")),
         ("linalg.elementwise kinds", f32_fn("t_lkinds", " %a = memref.alloca() : memref<2xf32>\n %b = memref.alloca() : memref<2xf32>\n %c = memref.alloca() : memref<2xf32>\n linalg.fill ins(%f2 : f32) outs(%a : memref<2xf32>)\n linalg.elementwise kind=#linalg.elementwise_kind<square> ins(%a : memref<2xf32>) outs(%b : memref<2xf32>)\n linalg.elementwise kind=#linalg.elementwise_kind<powf> ins(%b, %a : memref<2xf32>, memref<2xf32>) outs(%c : memref<2xf32>)\n %x = memref.load %c[%c1] : memref<2xf32>\n func.return %x : f32")),
         ("linalg.pack/unpack", f32_fn("t_lpack", " %src = tensor.splat %f2 : tensor<4x4xf32>\n %src2 = tensor.insert %f3 into %src[%c1, %c1] : tensor<4x4xf32>\n %d = tensor.empty() : tensor<2x2x2x2xf32>\n %p = linalg.pack %src2 inner_dims_pos = [0, 1] inner_tiles = [2, 2] into %d : tensor<4x4xf32> -> tensor<2x2x2x2xf32>\n %u0 = tensor.empty() : tensor<4x4xf32>\n %u = linalg.unpack %p inner_dims_pos = [0, 1] inner_tiles = [2, 2] into %u0 : tensor<2x2x2x2xf32> -> tensor<4x4xf32>\n %x = tensor.extract %p[%c0, %c0, %c1, %c1] : tensor<2x2x2x2xf32>\n %y = tensor.extract %u[%c1, %c1] : tensor<4x4xf32>\n %s = arith.addf %x, %y : f32\n func.return %s : f32")),
+    ]
+}
+
+/// `sparse_tensor` on tensors whose contents are not known where the op is (parameters, loop-carried values, dynamic shapes), and the formats whose storage is not a
+/// plain CSR: each is run in the VM by the tests of the dialect, and here natively.
+fn sparse_programs() -> Vec<(&'static str, String)> {
+    vec![
+        ("sparse_tensor: explicit zeros through calls and loops", "#SPA = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @spa_id(%a: tensor<3x4xf32, #SPA>) -> tensor<3x4xf32, #SPA> {
+  func.return %a : tensor<3x4xf32, #SPA>
+}
+func.func @t_sp_runtime() -> f32 {
+  %pos = arith.constant dense<[0, 1, 3, 4]> : tensor<4xindex>
+  %crd = arith.constant dense<[1, 0, 3, 3]> : tensor<4xindex>
+  %val = arith.constant dense<[0.0, 2.0, 3.0, 4.0]> : tensor<4xf32>
+  %s = sparse_tensor.assemble (%pos, %crd), %val : (tensor<4xindex>, tensor<4xindex>), tensor<4xf32> to tensor<3x4xf32, #SPA>
+  %t = func.call @spa_id(%s) : (tensor<3x4xf32, #SPA>) -> tensor<3x4xf32, #SPA>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c3 = arith.constant 3 : index
+  %u = scf.for %i = %c0 to %c3 step %c1 iter_args(%a = %t) -> (tensor<3x4xf32, #SPA>) {
+    scf.yield %a : tensor<3x4xf32, #SPA>
+  }
+  %n = sparse_tensor.number_of_entries %u : tensor<3x4xf32, #SPA>
+  %v = sparse_tensor.values %u : tensor<3x4xf32, #SPA> to memref<?xf32>
+  %x = memref.load %v[%c3] : memref<?xf32>
+  %ni = arith.index_cast %n : index to i32
+  %nf = arith.sitofp %ni : i32 to f32
+  %r = arith.addf %nf, %x : f32
+  func.return %r : f32
+}".to_owned()),
+        ("sparse_tensor: COO coordinates are one interleaved array", "#SPB = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : compressed(nonunique), d1 : singleton) }>
+func.func @t_sp_coo() -> f64 {
+  %pos = arith.constant dense<[0, 3]> : tensor<2xindex>
+  %index = arith.constant dense<[[0, 0], [1, 2], [1, 3]]> : tensor<3x2xindex>
+  %values = arith.constant dense<[1.0, 2.0, 3.0]> : tensor<3xf64>
+  %s = sparse_tensor.assemble (%pos, %index), %values : (tensor<2xindex>, tensor<3x2xindex>), tensor<3xf64> to tensor<3x4xf64, #SPB>
+  %op = arith.constant dense<[0, 0]> : tensor<2xindex>
+  %oi = arith.constant dense<[[0, 0], [0, 0], [0, 0]]> : tensor<3x2xindex>
+  %od = arith.constant dense<[0.0, 0.0, 0.0]> : tensor<3xf64>
+  %p, %c, %v, %pl, %cl, %vl = sparse_tensor.disassemble %s : tensor<3x4xf64, #SPB> out_lvls(%op, %oi : tensor<2xindex>, tensor<3x2xindex>) out_vals(%od : tensor<3xf64>) -> (tensor<2xindex>, tensor<3x2xindex>), tensor<3xf64>, (index, index), index
+  %i2 = arith.constant 2 : index
+  %i1 = arith.constant 1 : index
+  %k = tensor.extract %c[%i2, %i1] : tensor<3x2xindex>
+  %n = arith.addi %cl, %k : index
+  %ni = arith.index_cast %n : index to i64
+  %nf = arith.sitofp %ni : i64 to f64
+  %x = tensor.extract %v[%i2] : tensor<3xf64>
+  %r = arith.addf %nf, %x : f64
+  func.return %r : f64
+}".to_owned()),
+        ("sparse_tensor: dynamic shape and formats", "#SPC = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+#SPD = #sparse_tensor.encoding<{ map = (d0, d1) -> (d1 : compressed, d0 : compressed) }>
+#SPE = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 floordiv 2 : dense, d1 floordiv 2 : compressed, d0 mod 2 : dense, d1 mod 2 : dense) }>
+func.func @spc_mk(%d: tensor<?x?xf32>) -> tensor<?x?xf32, #SPC> {
+  %s = sparse_tensor.convert %d : tensor<?x?xf32> to tensor<?x?xf32, #SPC>
+  func.return %s : tensor<?x?xf32, #SPC>
+}
+func.func @t_sp_dynamic() -> f32 {
+  %k = arith.constant dense<[[0.0, 1.0, 0.0, 0.0], [2.0, 0.0, 3.0, 0.0], [0.0, 0.0, 0.0, 4.0], [5.0, 0.0, 0.0, 0.0]]> : tensor<4x4xf32>
+  %d = tensor.cast %k : tensor<4x4xf32> to tensor<?x?xf32>
+  %s = func.call @spc_mk(%d) : (tensor<?x?xf32>) -> tensor<?x?xf32, #SPC>
+  %t = sparse_tensor.convert %s : tensor<?x?xf32, #SPC> to tensor<4x4xf32, #SPD>
+  %b = sparse_tensor.convert %t : tensor<4x4xf32, #SPD> to tensor<4x4xf32, #SPE>
+  %n = sparse_tensor.number_of_entries %b : tensor<4x4xf32, #SPE>
+  %p = sparse_tensor.positions %t level = 0 : tensor<4x4xf32, #SPD> to memref<?xindex>
+  %c1 = arith.constant 1 : index
+  %e = memref.load %p[%c1] : memref<?xindex>
+  %z = arith.constant 0.0 : f32
+  %sum = sparse_tensor.foreach in %b init(%z) : tensor<4x4xf32, #SPE>, f32 -> f32 do {
+  ^bb0(%i: index, %j: index, %x: f32, %acc: f32):
+    %c10 = arith.constant 10 : index
+    %w0 = arith.muli %i, %c10 : index
+    %w = arith.addi %w0, %j : index
+    %wi = arith.index_cast %w : index to i32
+    %wf = arith.sitofp %wi : i32 to f32
+    %m = arith.mulf %x, %wf : f32
+    %a = arith.addf %acc, %m : f32
+    sparse_tensor.yield %a : f32
+  }
+  %nn = arith.addi %n, %e : index
+  %ni = arith.index_cast %nn : index to i32
+  %nf = arith.sitofp %ni : i32 to f32
+  %r = arith.addf %nf, %sum : f32
+  func.return %r : f32
+}".to_owned()),
+        ("sparse_tensor: coordinates buffer is the interleaved coordinates", "#SQACOO = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : compressed(nonunique), d1 : singleton) }>
+#SQACSR = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @t_sp_crdbuf() -> index {
+  %pos = arith.constant dense<[0, 3]> : tensor<2xindex>
+  %index = arith.constant dense<[[0, 0], [1, 2], [1, 3]]> : tensor<3x2xindex>
+  %values = arith.constant dense<[1.0, 2.0, 3.0]> : tensor<3xf64>
+  %s = sparse_tensor.assemble (%pos, %index), %values : (tensor<2xindex>, tensor<3x2xindex>), tensor<3xf64> to tensor<3x4xf64, #SQACOO>
+  %b = sparse_tensor.coordinates_buffer %s : tensor<3x4xf64, #SQACOO> to memref<?xindex>
+  %c3 = arith.constant 3 : index
+  %c5 = arith.constant 5 : index
+  %c10 = arith.constant 10 : index
+  %x = memref.load %b[%c3] : memref<?xindex>
+  %y = memref.load %b[%c5] : memref<?xindex>
+  %z = arith.muli %y, %c10 : index
+  %r = arith.addi %x, %z : index
+  func.return %r : index
+}".to_owned()),
+        ("sparse_tensor: crd translate goes between dimensions and levels", "#SQBBSR = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 floordiv 2 : dense, d1 floordiv 2 : compressed, d0 mod 2 : dense, d1 mod 2 : dense) }>
+func.func @t_sp_crdtr() -> index {
+  %d0 = arith.constant 3 : index
+  %d1 = arith.constant 5 : index
+  %l0, %l1, %l2, %l3 = sparse_tensor.crd_translate dim_to_lvl [%d0, %d1] as #SQBBSR : index, index, index, index
+  %a, %b = sparse_tensor.crd_translate lvl_to_dim [%l0, %l1, %l2, %l3] as #SQBBSR : index, index
+  %c1000 = arith.constant 1000 : index
+  %c100 = arith.constant 100 : index
+  %c10 = arith.constant 10 : index
+  %t0 = arith.muli %l0, %c1000 : index
+  %t1 = arith.muli %l1, %c100 : index
+  %t2 = arith.muli %l2, %c10 : index
+  %s0 = arith.addi %t0, %t1 : index
+  %s1 = arith.addi %s0, %t2 : index
+  %s2 = arith.addi %s1, %l3 : index
+  %e0 = arith.muli %a, %c10 : index
+  %e1 = arith.addi %e0, %b : index
+  %c10000 = arith.constant 10000 : index
+  %big = arith.muli %e1, %c10000 : index
+  %r = arith.addi %big, %s2 : index
+  func.return %r : index
+}".to_owned()),
+        ("sparse_tensor: concatenate puts the inputs one after the other", "#SQCCOO = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : compressed(nonunique), d1 : singleton) }>
+#SQCCSR = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @t_sp_concat() -> f32 {
+  %pa = arith.constant dense<[0, 1, 2]> : tensor<3xindex>
+  %ca = arith.constant dense<[2, 0]> : tensor<2xindex>
+  %va = arith.constant dense<[1.0, 2.0]> : tensor<2xf32>
+  %a = sparse_tensor.assemble (%pa, %ca), %va : (tensor<3xindex>, tensor<2xindex>), tensor<2xf32> to tensor<2x3xf32, #SQCCSR>
+  %b = sparse_tensor.assemble (%pa, %ca), %va : (tensor<3xindex>, tensor<2xindex>), tensor<2xf32> to tensor<2x3xf32, #SQCCSR>
+  %c = sparse_tensor.concatenate %a, %b dimension = 0 : tensor<2x3xf32, #SQCCSR>, tensor<2x3xf32, #SQCCSR> to tensor<4x3xf32, #SQCCSR>
+  %n = sparse_tensor.number_of_entries %c : tensor<4x3xf32, #SQCCSR>
+  %i3 = arith.constant 3 : index
+  %i0 = arith.constant 0 : index
+  %x = tensor.extract %c[%i3, %i0] : tensor<4x3xf32, #SQCCSR>
+  %ni = arith.index_cast %n : index to i32
+  %nf = arith.sitofp %ni : i32 to f32
+  %r = arith.addf %nf, %x : f32
+  func.return %r : f32
+}".to_owned()),
+        ("sparse_tensor: push back grows the buffer", "func.func @t_sp_pushback() -> index {
+  %c2 = arith.constant 2 : index
+  %c3 = arith.constant 3 : index
+  %c7 = arith.constant 7 : index
+  %buf = memref.alloc(%c2) : memref<?xindex>
+  %z = arith.constant 0 : index
+  memref.store %c3, %buf[%z] : memref<?xindex>
+  %o = arith.constant 1 : index
+  memref.store %c3, %buf[%o] : memref<?xindex>
+  %out, %size = sparse_tensor.push_back %c2, %buf, %c7, %c3 : index, memref<?xindex>, index, index
+  %c4 = arith.constant 4 : index
+  %x = memref.load %out[%c4] : memref<?xindex>
+  %cap = memref.dim %out, %z : memref<?xindex>
+  %a = arith.addi %x, %size : index
+  %big = arith.cmpi uge, %cap, %size : index
+  %flag = arith.extui %big : i1 to i64
+  %fi = arith.index_cast %flag : i64 to index
+  %r = arith.addi %a, %fi : index
+  memref.dealloc %out : memref<?xindex>
+  func.return %r : index
+}".to_owned()),
+        ("sparse_tensor: sort orders the entries and moves the ys along", "func.func @t_sp_sort() -> f32 {
+  %c3 = arith.constant 3 : index
+  %c6 = arith.constant 6 : index
+  %xy = memref.alloc(%c6) : memref<?xindex>
+  %ys = memref.alloc(%c3) : memref<?xf32>
+  %i0 = arith.constant 0 : index
+  %i1 = arith.constant 1 : index
+  %i2 = arith.constant 2 : index
+  %i3 = arith.constant 3 : index
+  %i4 = arith.constant 4 : index
+  %i5 = arith.constant 5 : index
+  memref.store %c3, %xy[%i0] : memref<?xindex>
+  memref.store %i1, %xy[%i1] : memref<?xindex>
+  memref.store %i1, %xy[%i2] : memref<?xindex>
+  memref.store %i2, %xy[%i3] : memref<?xindex>
+  memref.store %i1, %xy[%i4] : memref<?xindex>
+  memref.store %i1, %xy[%i5] : memref<?xindex>
+  %f30 = arith.constant 30.0 : f32
+  %f20 = arith.constant 20.0 : f32
+  %f10 = arith.constant 10.0 : f32
+  memref.store %f30, %ys[%i0] : memref<?xf32>
+  memref.store %f20, %ys[%i1] : memref<?xf32>
+  memref.store %f10, %ys[%i2] : memref<?xf32>
+  sparse_tensor.sort insertion_sort_stable %c3, %xy jointly %ys perm_map = #affine.map<(d0, d1) -> (d0, d1)> : memref<?xindex> jointly memref<?xf32>
+  %y0 = memref.load %ys[%i0] : memref<?xf32>
+  %y2 = memref.load %ys[%i2] : memref<?xf32>
+  %x0 = memref.load %xy[%i0] : memref<?xindex>
+  %x5 = memref.load %xy[%i3] : memref<?xindex>
+  %sum = arith.addi %x0, %x5 : index
+  %si = arith.index_cast %sum : index to i32
+  %sf = arith.sitofp %si : i32 to f32
+  %a = arith.addf %y0, %y2 : f32
+  %r = arith.addf %a, %sf : f32
+  memref.dealloc %xy : memref<?xindex>
+  memref.dealloc %ys : memref<?xf32>
+  func.return %r : f32
+}".to_owned()),
+        ("sparse_tensor: sort by a permuted key compares the second element first", "func.func @t_sp_sort2() -> index {
+  %c3 = arith.constant 3 : index
+  %c6 = arith.constant 6 : index
+  %xy = memref.alloc(%c6) : memref<?xindex>
+  %i0 = arith.constant 0 : index
+  %i1 = arith.constant 1 : index
+  %i2 = arith.constant 2 : index
+  %i3 = arith.constant 3 : index
+  %i4 = arith.constant 4 : index
+  %i5 = arith.constant 5 : index
+  memref.store %c3, %xy[%i0] : memref<?xindex>
+  memref.store %i1, %xy[%i1] : memref<?xindex>
+  memref.store %i1, %xy[%i2] : memref<?xindex>
+  memref.store %i2, %xy[%i3] : memref<?xindex>
+  memref.store %i2, %xy[%i4] : memref<?xindex>
+  memref.store %i0, %xy[%i5] : memref<?xindex>
+  sparse_tensor.sort quick_sort %c3, %xy perm_map = #affine.map<(d0, d1) -> (d1, d0)> : memref<?xindex>
+  %a = memref.load %xy[%i0] : memref<?xindex>
+  %b = memref.load %xy[%i1] : memref<?xindex>
+  %c10 = arith.constant 10 : index
+  %t = arith.muli %a, %c10 : index
+  %r = arith.addi %t, %b : index
+  memref.dealloc %xy : memref<?xindex>
+  func.return %r : index
+}".to_owned()),
+        ("sparse_tensor: expand and compress insert a row through a workspace", "#SQGCOO = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : compressed(nonunique), d1 : singleton) }>
+#SQGCSR = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @t_sp_compress() -> f32 {
+  %e = tensor.empty() : tensor<3x4xf32, #SQGCSR>
+  %values, %filled, %added, %count = sparse_tensor.expand %e : tensor<3x4xf32, #SQGCSR> to memref<?xf32>, memref<?xi1>, memref<?xindex>
+  %c2 = arith.constant 2 : index
+  %c1 = arith.constant 1 : index
+  %c0 = arith.constant 0 : index
+  %five = arith.constant 5.0 : f32
+  %yes = arith.constant true
+  memref.store %five, %values[%c2] : memref<?xf32>
+  memref.store %yes, %filled[%c2] : memref<?xi1>
+  memref.store %c2, %added[%c0] : memref<?xindex>
+  %t = sparse_tensor.compress %values, %filled, %added, %c1 into %e[%c1] : memref<?xf32>, memref<?xi1>, memref<?xindex>, tensor<3x4xf32, #SQGCSR>
+  %n = sparse_tensor.number_of_entries %t : tensor<3x4xf32, #SQGCSR>
+  %x = tensor.extract %t[%c1, %c2] : tensor<3x4xf32, #SQGCSR>
+  %left = memref.load %values[%c2] : memref<?xf32>
+  %ni = arith.index_cast %n : index to i32
+  %nf = arith.sitofp %ni : i32 to f32
+  %hundred = arith.constant 100.0 : f32
+  %big = arith.mulf %nf, %hundred : f32
+  %a = arith.addf %big, %x : f32
+  %r = arith.addf %a, %left : f32
+  func.return %r : f32
+}".to_owned()),
+        ("sparse_tensor: slice offsets and strides are what the encoding says", "#SQHS = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed), dimSlices = ((1, 4, 2), (0, 3, 1)) }>
+func.func @f(%t: tensor<4x3xf32, #SQHS>) -> index {
+  %o0 = sparse_tensor.slice.offset %t at 0 : tensor<4x3xf32, #SQHS>
+  %s0 = sparse_tensor.slice.stride %t at 0 : tensor<4x3xf32, #SQHS>
+  %s1 = sparse_tensor.slice.stride %t at 1 : tensor<4x3xf32, #SQHS>
+  %c100 = arith.constant 100 : index
+  %c10 = arith.constant 10 : index
+  %a = arith.muli %o0, %c100 : index
+  %b = arith.muli %s0, %c10 : index
+  %c = arith.addi %a, %b : index
+  %r = arith.addi %c, %s1 : index
+  func.return %r : index
+}
+func.func @t_sp_slice() -> index {
+  %d = arith.constant dense<0.0> : tensor<4x3xf32>
+  %s = sparse_tensor.convert %d : tensor<4x3xf32> to tensor<4x3xf32, #SQHS>
+  %r = func.call @f(%s) : (tensor<4x3xf32, #SQHS>) -> index
+  func.return %r : index
+}".to_owned()),
+        ("sparse_tensor: reorder coo keeps the entries in the encoding of the result", "#SQICOO = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : compressed(nonunique), d1 : singleton) }>
+#SQICSR = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+#SQISorted = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : compressed(nonunique), d1 : singleton(nonordered)) }>
+func.func @t_sp_reorder() -> index {
+  %pos = arith.constant dense<[0, 3]> : tensor<2xindex>
+  %index = arith.constant dense<[[1, 3], [0, 0], [1, 2]]> : tensor<3x2xindex>
+  %values = arith.constant dense<[3.0, 1.0, 2.0]> : tensor<3xf64>
+  %s = sparse_tensor.assemble (%pos, %index), %values : (tensor<2xindex>, tensor<3x2xindex>), tensor<3xf64> to tensor<3x4xf64, #SQISorted>
+  %o = sparse_tensor.reorder_coo quick_sort %s : tensor<3x4xf64, #SQISorted> to tensor<3x4xf64, #SQICOO>
+  %b = sparse_tensor.coordinates_buffer %o : tensor<3x4xf64, #SQICOO> to memref<?xindex>
+  %c1 = arith.constant 1 : index
+  %c3 = arith.constant 3 : index
+  %x = memref.load %b[%c1] : memref<?xindex>
+  %y = memref.load %b[%c3] : memref<?xindex>
+  %ten = arith.constant 10 : index
+  %t = arith.muli %y, %ten : index
+  %r = arith.addi %t, %x : index
+  func.return %r : index
+}".to_owned()),
+        ("sparse_tensor: print writes the storage", "#SQJCOO = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : compressed(nonunique), d1 : singleton) }>
+#SQJCSR = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @t_sp_print() -> index {
+  %d = arith.constant dense<[[0.0, 1.0], [2.0, 0.0]]> : tensor<2x2xf32>
+  %s = sparse_tensor.convert %d : tensor<2x2xf32> to tensor<2x2xf32, #SQJCSR>
+  sparse_tensor.print %s : tensor<2x2xf32, #SQJCSR>
+  %r = arith.constant 7 : index
+  func.return %r : index
+}".to_owned()),
+        ("sparse_tensor: a storage specifier holds sizes by kind and level", "#SQKCOO = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : compressed(nonunique), d1 : singleton) }>
+#SQKCSR = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @t_sp_specifier() -> index {
+  %s0 = sparse_tensor.storage_specifier.init : !sparse_tensor.storage_specifier<#SQKCSR>
+  %c7 = arith.constant 7 : index
+  %c9 = arith.constant 9 : index
+  %s1 = sparse_tensor.storage_specifier.set %s0 lvl_sz at 1 with %c7 : !sparse_tensor.storage_specifier<#SQKCSR>
+  %s2 = sparse_tensor.storage_specifier.set %s1 val_mem_sz with %c9 : !sparse_tensor.storage_specifier<#SQKCSR>
+  %a = sparse_tensor.storage_specifier.get %s2 lvl_sz at 1 : !sparse_tensor.storage_specifier<#SQKCSR>
+  %b = sparse_tensor.storage_specifier.get %s2 val_mem_sz : !sparse_tensor.storage_specifier<#SQKCSR>
+  %z = sparse_tensor.storage_specifier.get %s0 lvl_sz at 1 : !sparse_tensor.storage_specifier<#SQKCSR>
+  %c100 = arith.constant 100 : index
+  %c10 = arith.constant 10 : index
+  %x = arith.muli %a, %c100 : index
+  %y = arith.muli %b, %c10 : index
+  %t = arith.addi %x, %y : index
+  %r = arith.addi %t, %z : index
+  func.return %r : index
+}".to_owned()),
+        ("sparse_tensor: linalg.generic unary absent and present", "#SPGSV_t_spg_unary = #sparse_tensor.encoding<{ map = (d0) -> (d0 : compressed) }>
+#SPGCSR_t_spg_unary = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @spg_sum_t_spg_unary(%t: tensor<5xf64, #SPGSV_t_spg_unary>) -> f64 {
+  %v = sparse_tensor.values %t : tensor<5xf64, #SPGSV_t_spg_unary> to memref<?xf64>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %n = memref.dim %v, %c0 : memref<?xf64>
+  %z = arith.constant 0.0 : f64
+  %s = scf.for %i = %c0 to %n step %c1 iter_args(%a = %z) -> (f64) {
+    %x = memref.load %v[%i] : memref<?xf64>
+    %b = arith.addf %a, %x : f64
+    scf.yield %b : f64
+  }
+  %e = sparse_tensor.number_of_entries %t : tensor<5xf64, #SPGSV_t_spg_unary>
+  %ei = arith.index_cast %e : index to i64
+  %ef = arith.sitofp %ei : i64 to f64
+  %h = arith.constant 100.0 : f64
+  %eh = arith.mulf %ef, %h : f64
+  %r = arith.addf %s, %eh : f64
+  func.return %r : f64
+}
+func.func @t_spg_unary() -> f64 {
+  %pos = arith.constant dense<[0, 2]> : tensor<2xindex>
+  %ca = arith.constant dense<[1, 3]> : tensor<2xindex>
+  %va = arith.constant dense<[2.0, 4.0]> : tensor<2xf64>
+  %a = sparse_tensor.assemble (%pos, %ca), %va : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_unary>
+  %cb = arith.constant dense<[0, 3]> : tensor<2xindex>
+  %vb = arith.constant dense<[1.0, 4.0]> : tensor<2xf64>
+  %b = sparse_tensor.assemble (%pos, %cb), %vb : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_unary>
+  %c = tensor.empty() : tensor<5xf64, #SPGSV_t_spg_unary>
+  %o = linalg.generic {indexing_maps = [#affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>], iterator_types = [\"parallel\"]} ins(%a : tensor<5xf64, #SPGSV_t_spg_unary>) outs(%c : tensor<5xf64, #SPGSV_t_spg_unary>) -> tensor<5xf64, #SPGSV_t_spg_unary> {
+  ^bb0(%x: f64, %y: f64):
+    %res = sparse_tensor.unary %x : f64 to f64
+      present={
+      ^bb0(%arg: f64):
+        sparse_tensor.yield %arg : f64
+      }
+      absent={
+        %m = arith.constant -1.0 : f64
+        sparse_tensor.yield %m : f64
+      }
+    linalg.yield %res : f64
+  }
+  %r = func.call @spg_sum_t_spg_unary(%o) : (tensor<5xf64, #SPGSV_t_spg_unary>) -> f64
+  func.return %r : f64
+}".to_owned()),
+        ("sparse_tensor: linalg.generic binary union", "#SPGSV_t_spg_binary = #sparse_tensor.encoding<{ map = (d0) -> (d0 : compressed) }>
+#SPGCSR_t_spg_binary = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @spg_sum_t_spg_binary(%t: tensor<5xf64, #SPGSV_t_spg_binary>) -> f64 {
+  %v = sparse_tensor.values %t : tensor<5xf64, #SPGSV_t_spg_binary> to memref<?xf64>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %n = memref.dim %v, %c0 : memref<?xf64>
+  %z = arith.constant 0.0 : f64
+  %s = scf.for %i = %c0 to %n step %c1 iter_args(%a = %z) -> (f64) {
+    %x = memref.load %v[%i] : memref<?xf64>
+    %b = arith.addf %a, %x : f64
+    scf.yield %b : f64
+  }
+  %e = sparse_tensor.number_of_entries %t : tensor<5xf64, #SPGSV_t_spg_binary>
+  %ei = arith.index_cast %e : index to i64
+  %ef = arith.sitofp %ei : i64 to f64
+  %h = arith.constant 100.0 : f64
+  %eh = arith.mulf %ef, %h : f64
+  %r = arith.addf %s, %eh : f64
+  func.return %r : f64
+}
+func.func @t_spg_binary() -> f64 {
+  %pos = arith.constant dense<[0, 2]> : tensor<2xindex>
+  %ca = arith.constant dense<[1, 3]> : tensor<2xindex>
+  %va = arith.constant dense<[2.0, 4.0]> : tensor<2xf64>
+  %a = sparse_tensor.assemble (%pos, %ca), %va : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_binary>
+  %cb = arith.constant dense<[0, 3]> : tensor<2xindex>
+  %vb = arith.constant dense<[1.0, 4.0]> : tensor<2xf64>
+  %b = sparse_tensor.assemble (%pos, %cb), %vb : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_binary>
+  %c = tensor.empty() : tensor<5xf64, #SPGSV_t_spg_binary>
+  %o = linalg.generic {indexing_maps = [#affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>], iterator_types = [\"parallel\"]} ins(%a, %b : tensor<5xf64, #SPGSV_t_spg_binary>, tensor<5xf64, #SPGSV_t_spg_binary>) outs(%c : tensor<5xf64, #SPGSV_t_spg_binary>) -> tensor<5xf64, #SPGSV_t_spg_binary> {
+  ^bb0(%x: f64, %y: f64, %z: f64):
+    %res = sparse_tensor.binary %x, %y : f64, f64 to f64
+      overlap={
+      ^bb0(%p: f64, %q: f64):
+        %s = arith.addf %p, %q : f64
+        sparse_tensor.yield %s : f64
+      }
+      left=identity
+      right={
+      ^bb0(%q: f64):
+        %n = arith.negf %q : f64
+        sparse_tensor.yield %n : f64
+      }
+    linalg.yield %res : f64
+  }
+  %r = func.call @spg_sum_t_spg_binary(%o) : (tensor<5xf64, #SPGSV_t_spg_binary>) -> f64
+  func.return %r : f64
+}".to_owned()),
+        ("sparse_tensor: linalg.generic select", "#SPGSV_t_spg_select = #sparse_tensor.encoding<{ map = (d0) -> (d0 : compressed) }>
+#SPGCSR_t_spg_select = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @spg_sum_t_spg_select(%t: tensor<5xf64, #SPGSV_t_spg_select>) -> f64 {
+  %v = sparse_tensor.values %t : tensor<5xf64, #SPGSV_t_spg_select> to memref<?xf64>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %n = memref.dim %v, %c0 : memref<?xf64>
+  %z = arith.constant 0.0 : f64
+  %s = scf.for %i = %c0 to %n step %c1 iter_args(%a = %z) -> (f64) {
+    %x = memref.load %v[%i] : memref<?xf64>
+    %b = arith.addf %a, %x : f64
+    scf.yield %b : f64
+  }
+  %e = sparse_tensor.number_of_entries %t : tensor<5xf64, #SPGSV_t_spg_select>
+  %ei = arith.index_cast %e : index to i64
+  %ef = arith.sitofp %ei : i64 to f64
+  %h = arith.constant 100.0 : f64
+  %eh = arith.mulf %ef, %h : f64
+  %r = arith.addf %s, %eh : f64
+  func.return %r : f64
+}
+func.func @t_spg_select() -> f64 {
+  %pos = arith.constant dense<[0, 2]> : tensor<2xindex>
+  %ca = arith.constant dense<[1, 3]> : tensor<2xindex>
+  %va = arith.constant dense<[2.0, 4.0]> : tensor<2xf64>
+  %a = sparse_tensor.assemble (%pos, %ca), %va : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_select>
+  %cb = arith.constant dense<[0, 3]> : tensor<2xindex>
+  %vb = arith.constant dense<[1.0, 4.0]> : tensor<2xf64>
+  %b = sparse_tensor.assemble (%pos, %cb), %vb : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_select>
+  %c = tensor.empty() : tensor<5xf64, #SPGSV_t_spg_select>
+  %o = linalg.generic {indexing_maps = [#affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>], iterator_types = [\"parallel\"]} ins(%a : tensor<5xf64, #SPGSV_t_spg_select>) outs(%c : tensor<5xf64, #SPGSV_t_spg_select>) -> tensor<5xf64, #SPGSV_t_spg_select> {
+  ^bb0(%x: f64, %y: f64):
+    %res = sparse_tensor.select %x : f64 {
+      ^bb0(%arg: f64):
+        %t = arith.constant 3.0 : f64
+        %keep = arith.cmpf uge, %arg, %t : f64
+        sparse_tensor.yield %keep : i1
+    }
+    linalg.yield %res : f64
+  }
+  %r = func.call @spg_sum_t_spg_select(%o) : (tensor<5xf64, #SPGSV_t_spg_select>) -> f64
+  func.return %r : f64
+}".to_owned()),
+        ("sparse_tensor: linalg.generic product", "#SPGSV_t_spg_product = #sparse_tensor.encoding<{ map = (d0) -> (d0 : compressed) }>
+#SPGCSR_t_spg_product = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @spg_sum_t_spg_product(%t: tensor<5xf64, #SPGSV_t_spg_product>) -> f64 {
+  %v = sparse_tensor.values %t : tensor<5xf64, #SPGSV_t_spg_product> to memref<?xf64>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %n = memref.dim %v, %c0 : memref<?xf64>
+  %z = arith.constant 0.0 : f64
+  %s = scf.for %i = %c0 to %n step %c1 iter_args(%a = %z) -> (f64) {
+    %x = memref.load %v[%i] : memref<?xf64>
+    %b = arith.addf %a, %x : f64
+    scf.yield %b : f64
+  }
+  %e = sparse_tensor.number_of_entries %t : tensor<5xf64, #SPGSV_t_spg_product>
+  %ei = arith.index_cast %e : index to i64
+  %ef = arith.sitofp %ei : i64 to f64
+  %h = arith.constant 100.0 : f64
+  %eh = arith.mulf %ef, %h : f64
+  %r = arith.addf %s, %eh : f64
+  func.return %r : f64
+}
+func.func @t_spg_product() -> f64 {
+  %pos = arith.constant dense<[0, 2]> : tensor<2xindex>
+  %ca = arith.constant dense<[1, 3]> : tensor<2xindex>
+  %va = arith.constant dense<[2.0, 4.0]> : tensor<2xf64>
+  %a = sparse_tensor.assemble (%pos, %ca), %va : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_product>
+  %cb = arith.constant dense<[0, 3]> : tensor<2xindex>
+  %vb = arith.constant dense<[1.0, 4.0]> : tensor<2xf64>
+  %b = sparse_tensor.assemble (%pos, %cb), %vb : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SPGSV_t_spg_product>
+  %c = tensor.empty() : tensor<5xf64, #SPGSV_t_spg_product>
+  %o = linalg.generic {indexing_maps = [#affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>, #affine.map<(d0) -> (d0)>], iterator_types = [\"parallel\"]} ins(%a, %b : tensor<5xf64, #SPGSV_t_spg_product>, tensor<5xf64, #SPGSV_t_spg_product>) outs(%c : tensor<5xf64, #SPGSV_t_spg_product>) -> tensor<5xf64, #SPGSV_t_spg_product> {
+  ^bb0(%x: f64, %y: f64, %z: f64):
+    %r = arith.mulf %x, %y : f64
+    linalg.yield %r : f64
+  }
+  %r = func.call @spg_sum_t_spg_product(%o) : (tensor<5xf64, #SPGSV_t_spg_product>) -> f64
+  func.return %r : f64
+}".to_owned()),
+        ("sparse_tensor: linalg.generic reduce", "#SPGSV = #sparse_tensor.encoding<{ map = (d0) -> (d0 : compressed) }>
+#SPGCSR = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>
+func.func @t_spg_reduce() -> f64 {
+  %pos = arith.constant dense<[0, 2, 3]> : tensor<3xindex>
+  %crd = arith.constant dense<[0, 1, 2]> : tensor<3xindex>
+  %val = arith.constant dense<[2.0, 3.0, 4.0]> : tensor<3xf64>
+  %a = sparse_tensor.assemble (%pos, %crd), %val : (tensor<3xindex>, tensor<3xindex>), tensor<3xf64> to tensor<2x3xf64, #SPGCSR>
+  %c = tensor.empty() : tensor<2xf64, #SPGSV>
+  %one = arith.constant 1.0 : f64
+  %o = linalg.generic {indexing_maps = [#affine.map<(d0, d1) -> (d0, d1)>, #affine.map<(d0, d1) -> (d0)>], iterator_types = [\"parallel\", \"reduction\"]} ins(%a : tensor<2x3xf64, #SPGCSR>) outs(%c : tensor<2xf64, #SPGSV>) -> tensor<2xf64, #SPGSV> {
+  ^bb0(%x: f64, %acc: f64):
+    %res = sparse_tensor.reduce %acc, %x, %one : f64 {
+      ^bb0(%p: f64, %q: f64):
+        %m = arith.mulf %p, %q : f64
+        sparse_tensor.yield %m : f64
+    }
+    linalg.yield %res : f64
+  }
+  %n = sparse_tensor.number_of_entries %o : tensor<2xf64, #SPGSV>
+  %v = sparse_tensor.values %o : tensor<2xf64, #SPGSV> to memref<?xf64>
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %x0 = memref.load %v[%c0] : memref<?xf64>
+  %x1 = memref.load %v[%c1] : memref<?xf64>
+  %ni = arith.index_cast %n : index to i64
+  %nf = arith.sitofp %ni : i64 to f64
+  %h = arith.constant 100.0 : f64
+  %t = arith.mulf %nf, %h : f64
+  %s = arith.addf %x0, %x1 : f64
+  %r = arith.addf %s, %t : f64
+  func.return %r : f64
+}".to_owned()),
+        ("tensor.from_elements and splat of more than 256 elements", "func.func @t_sp_big() -> f32 {\n  %e0 = arith.constant 0.0 : f32\n  %e1 = arith.constant 1.0 : f32\n  %e2 = arith.constant 2.0 : f32\n  %e3 = arith.constant 3.0 : f32\n  %e4 = arith.constant 4.0 : f32\n  %e5 = arith.constant 5.0 : f32\n  %e6 = arith.constant 6.0 : f32\n  %e7 = arith.constant 7.0 : f32\n  %e8 = arith.constant 8.0 : f32\n  %e9 = arith.constant 9.0 : f32\n  %e10 = arith.constant 10.0 : f32\n  %e11 = arith.constant 11.0 : f32\n  %e12 = arith.constant 12.0 : f32\n  %e13 = arith.constant 13.0 : f32\n  %e14 = arith.constant 14.0 : f32\n  %e15 = arith.constant 15.0 : f32\n  %e16 = arith.constant 16.0 : f32\n  %e17 = arith.constant 17.0 : f32\n  %e18 = arith.constant 18.0 : f32\n  %e19 = arith.constant 19.0 : f32\n  %e20 = arith.constant 20.0 : f32\n  %e21 = arith.constant 21.0 : f32\n  %e22 = arith.constant 22.0 : f32\n  %e23 = arith.constant 23.0 : f32\n  %e24 = arith.constant 24.0 : f32\n  %e25 = arith.constant 25.0 : f32\n  %e26 = arith.constant 26.0 : f32\n  %e27 = arith.constant 27.0 : f32\n  %e28 = arith.constant 28.0 : f32\n  %e29 = arith.constant 29.0 : f32\n  %e30 = arith.constant 30.0 : f32\n  %e31 = arith.constant 31.0 : f32\n  %e32 = arith.constant 32.0 : f32\n  %e33 = arith.constant 33.0 : f32\n  %e34 = arith.constant 34.0 : f32\n  %e35 = arith.constant 35.0 : f32\n  %e36 = arith.constant 36.0 : f32\n  %e37 = arith.constant 37.0 : f32\n  %e38 = arith.constant 38.0 : f32\n  %e39 = arith.constant 39.0 : f32\n  %e40 = arith.constant 40.0 : f32\n  %e41 = arith.constant 41.0 : f32\n  %e42 = arith.constant 42.0 : f32\n  %e43 = arith.constant 43.0 : f32\n  %e44 = arith.constant 44.0 : f32\n  %e45 = arith.constant 45.0 : f32\n  %e46 = arith.constant 46.0 : f32\n  %e47 = arith.constant 47.0 : f32\n  %e48 = arith.constant 48.0 : f32\n  %e49 = arith.constant 49.0 : f32\n  %e50 = arith.constant 50.0 : f32\n  %e51 = arith.constant 51.0 : f32\n  %e52 = arith.constant 52.0 : f32\n  %e53 = arith.constant 53.0 : f32\n  %e54 = arith.constant 54.0 : f32\n  %e55 = arith.constant 55.0 : f32\n  %e56 = arith.constant 56.0 : f32\n  %e57 = arith.constant 57.0 : f32\n  %e58 = arith.constant 58.0 : f32\n  %e59 = arith.constant 59.0 : f32\n  %e60 = arith.constant 60.0 : f32\n  %e61 = arith.constant 61.0 : f32\n  %e62 = arith.constant 62.0 : f32\n  %e63 = arith.constant 63.0 : f32\n  %e64 = arith.constant 64.0 : f32\n  %e65 = arith.constant 65.0 : f32\n  %e66 = arith.constant 66.0 : f32\n  %e67 = arith.constant 67.0 : f32\n  %e68 = arith.constant 68.0 : f32\n  %e69 = arith.constant 69.0 : f32\n  %e70 = arith.constant 70.0 : f32\n  %e71 = arith.constant 71.0 : f32\n  %e72 = arith.constant 72.0 : f32\n  %e73 = arith.constant 73.0 : f32\n  %e74 = arith.constant 74.0 : f32\n  %e75 = arith.constant 75.0 : f32\n  %e76 = arith.constant 76.0 : f32\n  %e77 = arith.constant 77.0 : f32\n  %e78 = arith.constant 78.0 : f32\n  %e79 = arith.constant 79.0 : f32\n  %e80 = arith.constant 80.0 : f32\n  %e81 = arith.constant 81.0 : f32\n  %e82 = arith.constant 82.0 : f32\n  %e83 = arith.constant 83.0 : f32\n  %e84 = arith.constant 84.0 : f32\n  %e85 = arith.constant 85.0 : f32\n  %e86 = arith.constant 86.0 : f32\n  %e87 = arith.constant 87.0 : f32\n  %e88 = arith.constant 88.0 : f32\n  %e89 = arith.constant 89.0 : f32\n  %e90 = arith.constant 90.0 : f32\n  %e91 = arith.constant 91.0 : f32\n  %e92 = arith.constant 92.0 : f32\n  %e93 = arith.constant 93.0 : f32\n  %e94 = arith.constant 94.0 : f32\n  %e95 = arith.constant 95.0 : f32\n  %e96 = arith.constant 96.0 : f32\n  %e97 = arith.constant 97.0 : f32\n  %e98 = arith.constant 98.0 : f32\n  %e99 = arith.constant 99.0 : f32\n  %e100 = arith.constant 100.0 : f32\n  %e101 = arith.constant 101.0 : f32\n  %e102 = arith.constant 102.0 : f32\n  %e103 = arith.constant 103.0 : f32\n  %e104 = arith.constant 104.0 : f32\n  %e105 = arith.constant 105.0 : f32\n  %e106 = arith.constant 106.0 : f32\n  %e107 = arith.constant 107.0 : f32\n  %e108 = arith.constant 108.0 : f32\n  %e109 = arith.constant 109.0 : f32\n  %e110 = arith.constant 110.0 : f32\n  %e111 = arith.constant 111.0 : f32\n  %e112 = arith.constant 112.0 : f32\n  %e113 = arith.constant 113.0 : f32\n  %e114 = arith.constant 114.0 : f32\n  %e115 = arith.constant 115.0 : f32\n  %e116 = arith.constant 116.0 : f32\n  %e117 = arith.constant 117.0 : f32\n  %e118 = arith.constant 118.0 : f32\n  %e119 = arith.constant 119.0 : f32\n  %e120 = arith.constant 120.0 : f32\n  %e121 = arith.constant 121.0 : f32\n  %e122 = arith.constant 122.0 : f32\n  %e123 = arith.constant 123.0 : f32\n  %e124 = arith.constant 124.0 : f32\n  %e125 = arith.constant 125.0 : f32\n  %e126 = arith.constant 126.0 : f32\n  %e127 = arith.constant 127.0 : f32\n  %e128 = arith.constant 128.0 : f32\n  %e129 = arith.constant 129.0 : f32\n  %e130 = arith.constant 130.0 : f32\n  %e131 = arith.constant 131.0 : f32\n  %e132 = arith.constant 132.0 : f32\n  %e133 = arith.constant 133.0 : f32\n  %e134 = arith.constant 134.0 : f32\n  %e135 = arith.constant 135.0 : f32\n  %e136 = arith.constant 136.0 : f32\n  %e137 = arith.constant 137.0 : f32\n  %e138 = arith.constant 138.0 : f32\n  %e139 = arith.constant 139.0 : f32\n  %e140 = arith.constant 140.0 : f32\n  %e141 = arith.constant 141.0 : f32\n  %e142 = arith.constant 142.0 : f32\n  %e143 = arith.constant 143.0 : f32\n  %e144 = arith.constant 144.0 : f32\n  %e145 = arith.constant 145.0 : f32\n  %e146 = arith.constant 146.0 : f32\n  %e147 = arith.constant 147.0 : f32\n  %e148 = arith.constant 148.0 : f32\n  %e149 = arith.constant 149.0 : f32\n  %e150 = arith.constant 150.0 : f32\n  %e151 = arith.constant 151.0 : f32\n  %e152 = arith.constant 152.0 : f32\n  %e153 = arith.constant 153.0 : f32\n  %e154 = arith.constant 154.0 : f32\n  %e155 = arith.constant 155.0 : f32\n  %e156 = arith.constant 156.0 : f32\n  %e157 = arith.constant 157.0 : f32\n  %e158 = arith.constant 158.0 : f32\n  %e159 = arith.constant 159.0 : f32\n  %e160 = arith.constant 160.0 : f32\n  %e161 = arith.constant 161.0 : f32\n  %e162 = arith.constant 162.0 : f32\n  %e163 = arith.constant 163.0 : f32\n  %e164 = arith.constant 164.0 : f32\n  %e165 = arith.constant 165.0 : f32\n  %e166 = arith.constant 166.0 : f32\n  %e167 = arith.constant 167.0 : f32\n  %e168 = arith.constant 168.0 : f32\n  %e169 = arith.constant 169.0 : f32\n  %e170 = arith.constant 170.0 : f32\n  %e171 = arith.constant 171.0 : f32\n  %e172 = arith.constant 172.0 : f32\n  %e173 = arith.constant 173.0 : f32\n  %e174 = arith.constant 174.0 : f32\n  %e175 = arith.constant 175.0 : f32\n  %e176 = arith.constant 176.0 : f32\n  %e177 = arith.constant 177.0 : f32\n  %e178 = arith.constant 178.0 : f32\n  %e179 = arith.constant 179.0 : f32\n  %e180 = arith.constant 180.0 : f32\n  %e181 = arith.constant 181.0 : f32\n  %e182 = arith.constant 182.0 : f32\n  %e183 = arith.constant 183.0 : f32\n  %e184 = arith.constant 184.0 : f32\n  %e185 = arith.constant 185.0 : f32\n  %e186 = arith.constant 186.0 : f32\n  %e187 = arith.constant 187.0 : f32\n  %e188 = arith.constant 188.0 : f32\n  %e189 = arith.constant 189.0 : f32\n  %e190 = arith.constant 190.0 : f32\n  %e191 = arith.constant 191.0 : f32\n  %e192 = arith.constant 192.0 : f32\n  %e193 = arith.constant 193.0 : f32\n  %e194 = arith.constant 194.0 : f32\n  %e195 = arith.constant 195.0 : f32\n  %e196 = arith.constant 196.0 : f32\n  %e197 = arith.constant 197.0 : f32\n  %e198 = arith.constant 198.0 : f32\n  %e199 = arith.constant 199.0 : f32\n  %e200 = arith.constant 200.0 : f32\n  %e201 = arith.constant 201.0 : f32\n  %e202 = arith.constant 202.0 : f32\n  %e203 = arith.constant 203.0 : f32\n  %e204 = arith.constant 204.0 : f32\n  %e205 = arith.constant 205.0 : f32\n  %e206 = arith.constant 206.0 : f32\n  %e207 = arith.constant 207.0 : f32\n  %e208 = arith.constant 208.0 : f32\n  %e209 = arith.constant 209.0 : f32\n  %e210 = arith.constant 210.0 : f32\n  %e211 = arith.constant 211.0 : f32\n  %e212 = arith.constant 212.0 : f32\n  %e213 = arith.constant 213.0 : f32\n  %e214 = arith.constant 214.0 : f32\n  %e215 = arith.constant 215.0 : f32\n  %e216 = arith.constant 216.0 : f32\n  %e217 = arith.constant 217.0 : f32\n  %e218 = arith.constant 218.0 : f32\n  %e219 = arith.constant 219.0 : f32\n  %e220 = arith.constant 220.0 : f32\n  %e221 = arith.constant 221.0 : f32\n  %e222 = arith.constant 222.0 : f32\n  %e223 = arith.constant 223.0 : f32\n  %e224 = arith.constant 224.0 : f32\n  %e225 = arith.constant 225.0 : f32\n  %e226 = arith.constant 226.0 : f32\n  %e227 = arith.constant 227.0 : f32\n  %e228 = arith.constant 228.0 : f32\n  %e229 = arith.constant 229.0 : f32\n  %e230 = arith.constant 230.0 : f32\n  %e231 = arith.constant 231.0 : f32\n  %e232 = arith.constant 232.0 : f32\n  %e233 = arith.constant 233.0 : f32\n  %e234 = arith.constant 234.0 : f32\n  %e235 = arith.constant 235.0 : f32\n  %e236 = arith.constant 236.0 : f32\n  %e237 = arith.constant 237.0 : f32\n  %e238 = arith.constant 238.0 : f32\n  %e239 = arith.constant 239.0 : f32\n  %e240 = arith.constant 240.0 : f32\n  %e241 = arith.constant 241.0 : f32\n  %e242 = arith.constant 242.0 : f32\n  %e243 = arith.constant 243.0 : f32\n  %e244 = arith.constant 244.0 : f32\n  %e245 = arith.constant 245.0 : f32\n  %e246 = arith.constant 246.0 : f32\n  %e247 = arith.constant 247.0 : f32\n  %e248 = arith.constant 248.0 : f32\n  %e249 = arith.constant 249.0 : f32\n  %e250 = arith.constant 250.0 : f32\n  %e251 = arith.constant 251.0 : f32\n  %e252 = arith.constant 252.0 : f32\n  %e253 = arith.constant 253.0 : f32\n  %e254 = arith.constant 254.0 : f32\n  %e255 = arith.constant 255.0 : f32\n  %e256 = arith.constant 256.0 : f32\n  %e257 = arith.constant 257.0 : f32\n  %e258 = arith.constant 258.0 : f32\n  %e259 = arith.constant 259.0 : f32\n  %e260 = arith.constant 260.0 : f32\n  %e261 = arith.constant 261.0 : f32\n  %e262 = arith.constant 262.0 : f32\n  %e263 = arith.constant 263.0 : f32\n  %e264 = arith.constant 264.0 : f32\n  %e265 = arith.constant 265.0 : f32\n  %e266 = arith.constant 266.0 : f32\n  %e267 = arith.constant 267.0 : f32\n  %e268 = arith.constant 268.0 : f32\n  %e269 = arith.constant 269.0 : f32\n  %e270 = arith.constant 270.0 : f32\n  %e271 = arith.constant 271.0 : f32\n  %e272 = arith.constant 272.0 : f32\n  %e273 = arith.constant 273.0 : f32\n  %e274 = arith.constant 274.0 : f32\n  %e275 = arith.constant 275.0 : f32\n  %e276 = arith.constant 276.0 : f32\n  %e277 = arith.constant 277.0 : f32\n  %e278 = arith.constant 278.0 : f32\n  %e279 = arith.constant 279.0 : f32\n  %e280 = arith.constant 280.0 : f32\n  %e281 = arith.constant 281.0 : f32\n  %e282 = arith.constant 282.0 : f32\n  %e283 = arith.constant 283.0 : f32\n  %e284 = arith.constant 284.0 : f32\n  %e285 = arith.constant 285.0 : f32\n  %e286 = arith.constant 286.0 : f32\n  %e287 = arith.constant 287.0 : f32\n  %e288 = arith.constant 288.0 : f32\n  %e289 = arith.constant 289.0 : f32\n  %e290 = arith.constant 290.0 : f32\n  %e291 = arith.constant 291.0 : f32\n  %e292 = arith.constant 292.0 : f32\n  %e293 = arith.constant 293.0 : f32\n  %e294 = arith.constant 294.0 : f32\n  %e295 = arith.constant 295.0 : f32\n  %e296 = arith.constant 296.0 : f32\n  %e297 = arith.constant 297.0 : f32\n  %e298 = arith.constant 298.0 : f32\n  %e299 = arith.constant 299.0 : f32\n  %t = tensor.from_elements %e0, %e1, %e2, %e3, %e4, %e5, %e6, %e7, %e8, %e9, %e10, %e11, %e12, %e13, %e14, %e15, %e16, %e17, %e18, %e19, %e20, %e21, %e22, %e23, %e24, %e25, %e26, %e27, %e28, %e29, %e30, %e31, %e32, %e33, %e34, %e35, %e36, %e37, %e38, %e39, %e40, %e41, %e42, %e43, %e44, %e45, %e46, %e47, %e48, %e49, %e50, %e51, %e52, %e53, %e54, %e55, %e56, %e57, %e58, %e59, %e60, %e61, %e62, %e63, %e64, %e65, %e66, %e67, %e68, %e69, %e70, %e71, %e72, %e73, %e74, %e75, %e76, %e77, %e78, %e79, %e80, %e81, %e82, %e83, %e84, %e85, %e86, %e87, %e88, %e89, %e90, %e91, %e92, %e93, %e94, %e95, %e96, %e97, %e98, %e99, %e100, %e101, %e102, %e103, %e104, %e105, %e106, %e107, %e108, %e109, %e110, %e111, %e112, %e113, %e114, %e115, %e116, %e117, %e118, %e119, %e120, %e121, %e122, %e123, %e124, %e125, %e126, %e127, %e128, %e129, %e130, %e131, %e132, %e133, %e134, %e135, %e136, %e137, %e138, %e139, %e140, %e141, %e142, %e143, %e144, %e145, %e146, %e147, %e148, %e149, %e150, %e151, %e152, %e153, %e154, %e155, %e156, %e157, %e158, %e159, %e160, %e161, %e162, %e163, %e164, %e165, %e166, %e167, %e168, %e169, %e170, %e171, %e172, %e173, %e174, %e175, %e176, %e177, %e178, %e179, %e180, %e181, %e182, %e183, %e184, %e185, %e186, %e187, %e188, %e189, %e190, %e191, %e192, %e193, %e194, %e195, %e196, %e197, %e198, %e199, %e200, %e201, %e202, %e203, %e204, %e205, %e206, %e207, %e208, %e209, %e210, %e211, %e212, %e213, %e214, %e215, %e216, %e217, %e218, %e219, %e220, %e221, %e222, %e223, %e224, %e225, %e226, %e227, %e228, %e229, %e230, %e231, %e232, %e233, %e234, %e235, %e236, %e237, %e238, %e239, %e240, %e241, %e242, %e243, %e244, %e245, %e246, %e247, %e248, %e249, %e250, %e251, %e252, %e253, %e254, %e255, %e256, %e257, %e258, %e259, %e260, %e261, %e262, %e263, %e264, %e265, %e266, %e267, %e268, %e269, %e270, %e271, %e272, %e273, %e274, %e275, %e276, %e277, %e278, %e279, %e280, %e281, %e282, %e283, %e284, %e285, %e286, %e287, %e288, %e289, %e290, %e291, %e292, %e293, %e294, %e295, %e296, %e297, %e298, %e299 : tensor<300xf32>\n  %big = arith.constant 2.5 : f32\n  %s = tensor.splat %big : tensor<64x64xf32>\n  %i = arith.constant 299 : index\n  %j = arith.constant 63 : index\n  %a = tensor.extract %t[%i] : tensor<300xf32>\n  %b = tensor.extract %s[%j, %j] : tensor<64x64xf32>\n  %r = arith.addf %a, %b : f32\n  func.return %r : f32\n}".to_owned()),
+        ("sparse_tensor: iterate visits the nodes of a level with their coordinates and values", "#SQLSV = #sparse_tensor.encoding<{ map = (d0) -> (d0 : compressed) }>
+func.func @t_sp_iterate() -> f64 {
+  %pos = arith.constant dense<[0, 2]> : tensor<2xindex>
+  %crd = arith.constant dense<[1, 3]> : tensor<2xindex>
+  %val = arith.constant dense<[2.0, 4.0]> : tensor<2xf64>
+  %t = sparse_tensor.assemble (%pos, %crd), %val : (tensor<2xindex>, tensor<2xindex>), tensor<2xf64> to tensor<5xf64, #SQLSV>
+  %space = sparse_tensor.extract_iteration_space %t lvls = 0 : tensor<5xf64, #SQLSV> -> !sparse_tensor.iter_space<#SQLSV, lvls = 0>
+  %z = arith.constant 0.0 : f64
+  %r = \"sparse_tensor.iterate\"(%space, %z) <{crdUsedLvls = 1 : i64}> ({
+  ^bb0(%it: !sparse_tensor.iterator<#SQLSV, lvls = 0>, %c: index, %acc: f64):
+    %v = sparse_tensor.extract_value %t at %it : tensor<5xf64, #SQLSV>, !sparse_tensor.iterator<#SQLSV, lvls = 0>
+    %ci = arith.index_cast %c : index to i64
+    %cf = arith.sitofp %ci : i64 to f64
+    %w = arith.mulf %v, %cf : f64
+    %n = arith.addf %acc, %w : f64
+    \"sparse_tensor.yield\"(%n) : (f64) -> ()
+  }) : (!sparse_tensor.iter_space<#SQLSV, lvls = 0>, f64) -> f64
+  func.return %r : f64
+}".to_owned()),
     ]
 }
 
