@@ -12,9 +12,12 @@
 //! An `async.func` is a `func.func` that returns its values (the operands of `async.return`, which names only the values: a token is not returned, it is `true`
 //! where the call is), and `async.call` is a `func.call` of it that gives `true` for each token it is written to return. Groups are counters. The ops of the runtime that make sense in one thread are run (`runtime.add_ref`
 //! and `drop_ref` do nothing, `runtime.await` and `set_available` do nothing, `is_error` is false, `num_worker_threads` is 1, `load` is the value,
-//! `create_group` and `add_to_group` are the groups'). Not here: `async.coro.*`, `runtime.resume`, `runtime.await_and_resume`, `runtime.create`, `runtime.store`
-//! and `runtime.set_error` (a runtime value is a buffer that someone else fills; here a value is the `T` itself and nothing can fail): they are what the compiler
-//! makes of `async.execute` (`async-coroutine-lowering`), and what it makes is already run, as above.
+//! `create_group` and `add_to_group` are the groups'). The coroutine ops that `async-coroutine-lowering` makes of `async.execute` are run in the same schedule, which never leaves the
+//! frame: `async.coro.id`, `begin` and `save` are 0 (`!async.coro.id`, `handle` and `state` are `index`), `free`, `end`, `runtime.resume` and `runtime.await_and_resume` do nothing (what is
+//! resumed has run), and `async.coro.suspend` branches to its resume block, since what the coroutine awaits is complete. `runtime.create` of a token is `true`; of a value it is
+//! `ub.poison` until the `runtime.store` gives it the stored value (a use of the storage before the store in the block of the store is not lowered), and
+//! `runtime.set_error` makes the `runtime.is_error` of that token later in the block `true`. A runtime value that is stored on one path and read on another, an error that is
+//! set in one block and tested in another, and coroutine ops written in the custom syntax (`async.coro.suspend %s, ^a, ^b, ^c`; the generic form is read) have no lowering.
 
 use crate::{
     lexer::tokens::IrTokenKind::*,
@@ -44,9 +47,11 @@ pub(super) fn hooks() -> Hooks {
         lowered: &[
             "async.execute", "async.yield", "async.await", "async.create_group", "async.add_to_group", "async.await_all", "async.return", "async.call", "async.runtime.add_ref",
             "async.runtime.drop_ref", "async.runtime.await", "async.runtime.set_available", "async.runtime.is_error", "async.runtime.num_worker_threads",
-            "async.runtime.load", "async.runtime.create_group", "async.runtime.add_to_group",
+            "async.runtime.load", "async.runtime.create_group", "async.runtime.add_to_group", "async.coro.id", "async.coro.begin", "async.coro.save", "async.coro.free",
+            "async.coro.end", "async.coro.suspend", "async.runtime.resume", "async.runtime.await_and_resume", "async.runtime.create", "async.runtime.store",
+            "async.runtime.set_error",
         ],
-        types: Some((&["async.token", "async.value", "async.group"], builtin)),
+        types: Some((&["async.token", "async.value", "async.group", "async.coro.id", "async.coro.handle", "async.coro.state"], builtin)),
     }
 }
 
@@ -56,6 +61,8 @@ fn builtin(name: &str, params: &[TypeId], _text: &str) -> Option<Builtin> {
         "async.value" => params.first().map(|t| Builtin::Of(*t)),
         // a group counts the tokens added to it
         "async.group" => Some(Builtin::Cell(Type::Index)),
+        // the coroutine's id, handle and saved state say nothing in a run that never leaves its frame
+        "async.coro.id" | "async.coro.handle" | "async.coro.state" => Some(Builtin::New(Type::Index)),
         _ => None,
     }
 }
@@ -444,7 +451,79 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
     ConvertResult::Success
 }
 
+/// The coroutine ops and the runtime ops that go with them, in the one legal schedule that never leaves the frame: nothing that is awaited is still to come, so a
+/// coroutine that suspends is resumed at once (`async.coro.suspend` branches to its resume block), and what is scheduled or resumed has run.
+fn coroutines(set: &mut PatternSet) {
+    for name in ["async.coro.id", "async.coro.begin", "async.coro.save"] {
+        set.on(name).named("async-coroutine").run(|rw, op| {
+            let ty = rw.module().value(*rw.results(op).first()?).ty;
+            let id = rw.module().intern_int(0);
+            let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+            let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+            let zero = rw.constant(op, typed, ty);
+            rw.replace(op, &[zero])
+        });
+    }
+    for name in ["async.coro.free", "async.coro.end", "async.runtime.resume", "async.runtime.await_and_resume"] {
+        set.on(name).named("async-coroutine").run(|rw, op| rw.erase(op));
+    }
+    // `suspend %state, ^suspend, ^resume, ^cleanup`: the resume block
+    set.on("async.coro.suspend").named("async-coroutine").run(|rw, op| {
+        let resume = rw.module().op(op).successors.get(1)?.block;
+        rw.replace_with(op, OpSpec::new("cf.br").successor(resume, &[]))
+    });
+    // a token made by the runtime is complete; a value is not known until `store` gives it (see below)
+    set.on("async.runtime.create").named("async-coroutine").run(|rw, op| {
+        let ty = rw.module().value(*rw.results(op).first()?).ty;
+        if ty == rw.ctx().intern_type(Type::Integer(1)) {
+            let inner = rw.ctx().intern_attr(AttrValue::Bool(true, TokenSpanIndex::INVALID));
+            let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
+            let done = rw.constant(op, typed, ty);
+            return rw.replace(op, &[done]);
+        }
+        rw.replace_with(op, OpSpec::new("ub.poison").result(ty))
+    });
+    // `store %v, %storage`: a value is the `T` itself here, so what the storage is later read as is `%v`. The storage was just made, so a use of it that is
+    // in the block of the store has to come after it; a use in another block is taken to be reached after the store (a program that reads it first reads nothing)
+    set.on("async.runtime.store").named("async-coroutine").run(|rw, op| {
+        let [value, storage] = rw.operands::<2>(op)?;
+        let made = rw.m().defining_op(storage)?;
+        if rw.m().name(made) != "ub.poison" {
+            return None;
+        }
+        let mut before = std::collections::HashSet::new();
+        let mut at = rw.module().op(op).prev;
+        while at.is_valid() {
+            before.insert(at);
+            at = rw.module().op(at).prev;
+        }
+        if rw.user_ops(storage).into_iter().any(|u| before.contains(&u)) {
+            return None;
+        }
+        rw.replace_all_uses(storage, value);
+        rw.erase(op)
+    });
+    // a token that was set to an error stays one for the `is_error` that follows it in the block; `set_error` is that and nothing else
+    set.on("async.runtime.set_error").named("async-coroutine").run(|rw, op| {
+        let [token] = rw.operands::<1>(op)?;
+        let i1 = rw.ctx().intern_type(Type::Integer(1));
+        let mut at = rw.module().op(op).next;
+        while at.is_valid() {
+            let next = rw.module().op(at).next;
+            if rw.m().name(at) == "async.runtime.is_error" && rw.module().op(at).operands.first().is_some_and(|u| u.value == token) {
+                let inner = rw.ctx().intern_attr(AttrValue::Bool(true, TokenSpanIndex::INVALID));
+                let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: i1, span: TokenSpanIndex::INVALID });
+                let yes = rw.constant(at, typed, i1);
+                rw.replace(at, &[yes])?;
+            }
+            at = next;
+        }
+        rw.erase(op)
+    });
+}
+
 fn patterns(set: &mut PatternSet) {
+    coroutines(set);
     set.on("async.yield").named("async-yield").run(|rw, op| {
         let values: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
         rw.replace_with(op, OpSpec::new("scf.yield").operands(&values))
@@ -528,6 +607,15 @@ fn patterns(set: &mut PatternSet) {
         set.on(name).named("async-runtime").run(|rw, op| rw.erase(op));
     }
     set.on("async.runtime.is_error").named("async-runtime").run(|rw, op| {
+        // an error set before it in the block is the answer, which `set_error` gives when it is lowered
+        let token = rw.module().op(op).operands.first()?.value;
+        let mut before = rw.module().op(op).prev;
+        while before.is_valid() {
+            if rw.m().name(before) == "async.runtime.set_error" && rw.module().op(before).operands.first().is_some_and(|u| u.value == token) {
+                return crate::parser::rewrite::no_match();
+            }
+            before = rw.module().op(before).prev;
+        }
         let i1 = rw.ctx().intern_type(Type::Integer(1));
         let inner = rw.ctx().intern_attr(AttrValue::Bool(false, TokenSpanIndex::INVALID));
         let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: i1, span: TokenSpanIndex::INVALID });

@@ -43,6 +43,7 @@ mod emitc;
 mod sequential;
 mod mpi;
 pub mod shape;
+mod shape_dynamic;
 pub mod tosa;
 mod tosa_more;
 pub mod bufferization;

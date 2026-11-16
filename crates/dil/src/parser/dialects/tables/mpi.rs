@@ -2,8 +2,11 @@
 //! `comm_rank` is 0 and `comm_size` 1, a collective (`allreduce`, `allgather`, `reduce_scatter_block`) is a copy from the send buffer to the receive buffer,
 //! and `init`, `finalize`, `barrier` and `wait` do nothing. A message can only go to rank 0, to itself: `send` and `isend` put a copy of the buffer where `recv` and
 //! `irecv` take it from, so each `recv` is paired (at lowering) with the nearest earlier unreceived `send` of the same block whose tag is the same value or the same
-//! constant, the copy is made where the send stands (the buffer may change afterwards), and a `send` nobody receives is dropped. A `recv` with no send before it
-//! in its block would wait for ever and is known, not lowered. `comm_split` gives the one-rank communicator again, `error_class` is the class of a
+//! constant, the copy is made where the send stands (the buffer may change afterwards), and a `send` nobody receives is dropped. An `irecv` that comes before its `isend` is
+//! paired with the first later send that matches it, the copy being made where that send stands, which is a schedule MPI allows (the buffer is not read before the `wait`); an
+//! `irecv` whose `wait` comes before the send is not paired, since it would wait for ever. A blocking `recv` with no send before it in its block has no meaning in one
+//! process either: the only process is the one that is waiting, so no send can ever happen, and it is known, not lowered (a message that crosses blocks, such as a send in
+//! a loop body and its receive after it, is not paired for the same reason: the pairing is by position in one block). `comm_split` gives the one-rank communicator again, `error_class` is the class of a
 //! code (the code), and `retval_check %rc = MPI_SUCCESS` compares the code with the class number.
 //!
 //! ```text
@@ -196,6 +199,19 @@ fn is_receive(rw: &crate::parser::rewrite::Rewriter<'_, '_>, op: crate::parser::
     matches!(rw.m().name(op), "mpi.recv" | "mpi.irecv")
 }
 
+fn is_send(rw: &crate::parser::rewrite::Rewriter<'_, '_>, op: crate::parser::ir::ids::OpId) -> bool {
+    matches!(rw.m().name(op), "mpi.send" | "mpi.isend")
+}
+
+/// Whether the `recv` would take what the `send` sends: the same tag (the same value, or equal constants) and buffers of one type.
+fn pairs(rw: &crate::parser::rewrite::Rewriter<'_, '_>, send: crate::parser::ir::ids::OpId, recv: crate::parser::ir::ids::OpId) -> bool {
+    let sent: Vec<ValueId> = rw.module().op(send).operands.iter().map(|u| u.value).collect();
+    let got: Vec<ValueId> = rw.module().op(recv).operands.iter().map(|u| u.value).collect();
+    let (Some(&data), Some(&tag), Some(&buffer), Some(&want)) = (sent.first(), sent.get(1), got.first(), got.get(1)) else { return false };
+    let same = tag == want || rw.const_int(tag).is_some_and(|t| rw.const_int(want) == Some(t));
+    same && rw.module().value(data).ty == rw.module().value(buffer).ty
+}
+
 fn patterns(set: &mut PatternSet) {
     fn zero_or_one(rw: &mut crate::parser::rewrite::Rewriter<'_, '_>, op: crate::parser::ir::ids::OpId, values: &[i64]) -> Option<()> {
         let i32t = rw.ctx().intern_type(Type::Integer(32));
@@ -235,13 +251,20 @@ fn patterns(set: &mut PatternSet) {
     // a message to oneself: `send` is a copy taken where it stands, `recv` the other end of it
     for name in ["mpi.send", "mpi.isend"] {
         set.on(name).named("mpi-one-process").run(|rw, op| {
-            // kept until its `recv` has taken it; one nobody receives is dropped
+            // kept until its `recv` has taken it (one after it, or a nonblocking one before it); one nobody receives is dropped
             let mut later = rw.module().op(op).next;
             while later.is_valid() {
-                if is_receive(rw, later) {
+                if is_receive(rw, later) && pairs(rw, op, later) {
                     return crate::parser::rewrite::no_match();
                 }
                 later = rw.module().op(later).next;
+            }
+            let mut earlier = rw.module().op(op).prev;
+            while earlier.is_valid() {
+                if rw.m().name(earlier) == "mpi.irecv" && pairs(rw, op, earlier) {
+                    return crate::parser::rewrite::no_match();
+                }
+                earlier = rw.module().op(earlier).prev;
             }
             zero_or_one(rw, op, &[0, 0][..rw.results(op).len()])
         });
@@ -249,34 +272,61 @@ fn patterns(set: &mut PatternSet) {
     for name in ["mpi.recv", "mpi.irecv"] {
         set.on(name).named("mpi-one-process").run(|rw, op| {
             let values: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
-            let (buffer, tag) = (*values.first()?, *values.get(1)?);
-            let tag_const = rw.const_int(tag);
+            let buffer = *values.first()?;
+            // the nearest send before it that nobody has received
             let mut at = rw.module().op(op).prev;
             let mut found = None;
             while at.is_valid() {
-                let n = rw.m().name(at);
-                if n == "mpi.send" || n == "mpi.isend" {
-                    let sent: Vec<ValueId> = rw.module().op(at).operands.iter().map(|u| u.value).collect();
-                    let same = sent.get(1).is_some_and(|&t| t == tag || (tag_const.is_some() && rw.const_int(t) == tag_const));
-                    if same && rw.module().value(sent[0]).ty == rw.module().value(buffer).ty {
-                        found = Some((at, sent[0]));
-                        break;
-                    }
+                if is_send(rw, at) && pairs(rw, at, op) {
+                    found = Some(at);
+                    break;
                 }
                 at = rw.module().op(at).prev;
             }
-            let (send, from) = found?;
-            let ty = rw.module().value(from).ty;
-            let mail = rw.create_before(send, OpSpec::new("memref.alloc").result(ty));
-            let mail = rw.results(mail)[0];
-            rw.create_before(send, OpSpec::new("memref.copy").operands(&[from, mail]));
-            rw.create_before(op, OpSpec::new("memref.copy").operands(&[mail, buffer]));
-            rw.create_before(op, OpSpec::new("memref.dealloc").operand(mail));
-            rw.erase(send);
-            zero_or_one(rw, op, &[0, 0][..rw.results(op).len()])
+            if let Some(send) = found {
+                let from = rw.module().op(send).operands.first()?.value;
+                let ty = rw.module().value(from).ty;
+                let mail = rw.create_before(send, OpSpec::new("memref.alloc").result(ty));
+                let mail = rw.results(mail)[0];
+                rw.create_before(send, OpSpec::new("memref.copy").operands(&[from, mail]));
+                rw.create_before(op, OpSpec::new("memref.copy").operands(&[mail, buffer]));
+                rw.create_before(op, OpSpec::new("memref.dealloc").operand(mail));
+                let n = rw.results(send).len();
+                zero_or_one(rw, send, &[0, 0][..n])?;
+                return zero_or_one(rw, op, &[0, 0][..rw.results(op).len()]);
+            }
+            // a receive posted before its send (`irecv`, then `isend`, then `wait`) is filled when the message is sent: that is a schedule the
+            // program allows, as long as the `wait` for it does not come first (it would wait for ever)
+            if rw.m().name(op) != "mpi.irecv" {
+                return None;
+            }
+            let request = rw.results(op).get(1).copied();
+            let mut at = rw.module().op(op).next;
+            while at.is_valid() {
+                if rw.m().name(at) == "mpi.wait" && request.is_some_and(|r| rw.module().op(at).operands.iter().any(|u| u.value == r)) {
+                    return None;
+                }
+                if is_send(rw, at) && pairs(rw, at, op) {
+                    let from = rw.module().op(at).operands.first()?.value;
+                    rw.create_before(at, OpSpec::new("memref.copy").operands(&[from, buffer]));
+                    let n = rw.results(at).len();
+                    zero_or_one(rw, at, &[0, 0][..n])?;
+                    return zero_or_one(rw, op, &[0, 0][..rw.results(op).len()]);
+                }
+                at = rw.module().op(at).next;
+            }
+            None
         });
     }
-    for name in ["mpi.init", "mpi.finalize", "mpi.barrier", "mpi.wait"] {
+    // a `wait` for a receive that is not yet lowered stays with it: whether the message was sent before the wait decides if the receive has a meaning
+    set.on("mpi.wait").named("mpi-one-process").run(|rw, op| {
+        let request = rw.module().op(op).operands.first()?.value;
+        if rw.m().defining_op(request).is_some_and(|d| rw.m().name(d) == "mpi.irecv") {
+            return crate::parser::rewrite::no_match();
+        }
+        zero_or_one(rw, op, &[0])
+    });
+    for name in ["mpi.init", "mpi.finalize", "mpi.barrier"] {
         set.on(name).named("mpi-one-process").run(|rw, op| zero_or_one(rw, op, &[0]));
     }
     for name in ["mpi.allreduce", "mpi.allgather", "mpi.reduce_scatter_block"] {

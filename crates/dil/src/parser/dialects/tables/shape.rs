@@ -1,12 +1,14 @@
 //! `shape` on what runs: `!shape.size` is an `index`, `!shape.shape` an extent tensor `tensor<?xindex>` and `!shape.witness` an `i1` (true when it holds), so a
 //! shape is data. Lowered, before `bufferize`, to `tensor`, `arith` and `scf`: `const_size`, `const_shape`, `shape_of`, `get_extent`, `dim`, `rank`,
 //! `num_elements`, `add`, `mul`, `div`, `min`, `max`, `from_extents`, `to_extent_tensor`, `from_extent_tensor`, `size_to_index`, `index_to_size`,
-//! `value_as_shape`, `debug_print` (nothing but the value), `concat`, `split_at` (a constant index), `broadcast`, `is_broadcastable`, `shape_eq`, `meet` and `any`
+//! `value_as_shape`, `debug_print` (nothing but the value), `concat`, `broadcast`, `is_broadcastable`, `shape_eq`, `meet` and `any`
 //! (the value when the operands agree, as they have to), the witnesses (`const_witness`, `cstr_broadcastable`, `cstr_eq`, `cstr_require`, `assuming_all`),
 //! `assuming` (its region is run where it stands: a witness that does not hold is an error in MLIR and here the region runs anyway) and `reduce` (a loop over
-//! the extents). The ops that take apart shapes of a length that is only known when it runs (`broadcast`, `concat`, `split_at`, `is_broadcastable`, `cstr_eq`
-//! need the lengths of their operands, which are known when they come from `from_extents`, `const_shape`, `shape_of` of a ranked tensor or a `tensor.cast` of those) are
-//! not lowered when it is not. `function_library` and `shape.func` describe how shapes are inferred and have no meaning when running: the library is dropped.
+//! the extents). The ops that take apart shapes (`broadcast`, `concat`, `split_at`, `is_broadcastable`, `cstr_eq`, `shape_eq`, `cstr_broadcastable`, `min`, `max`, `num_elements`)
+//! are a fixed list of extents when the length of their operands is known where they are lowered (it is written in the type: `from_extents`, `const_shape`, `shape_of` of a ranked
+//! tensor, a `tensor.cast` of those) and, when it is not, a `tensor.generate` or a loop over the length that `tensor.dim` gives (`shape_dynamic`). A witness that does not hold
+//! is a value (`false`), and `assuming` runs its region where it stands whatever the witness is: MLIR says such a program is in error, and a program that is in error has
+//! no result to match. `function_library` and `shape.func` say how shapes are inferred when a program is compiled; a running program has no use for them and the library is dropped.
 //!
 //! ```text
 //! %n = shape.const_size 5               %s = shape.shape_of %t : tensor<?x4xf32> -> tensor<2xindex>
@@ -386,7 +388,9 @@ fn patterns(set: &mut PatternSet) {
     set.on("shape.num_elements").named("shape-to-tensor").run(|rw, op| {
         let [s] = rw.operands::<1>(op)?;
         let Some(Type::Tensor { dims, .. }) = rw.ctx().get_type(rw.module().value(s).ty.base()).cloned() else { return None };
-        let Some(Dim::Fixed(n)) = dims.first().copied() else { return None };
+        let Some(Dim::Fixed(n)) = dims.first().copied() else {
+            return super::shape_dynamic::num_elements(rw, op);
+        };
         let index = rw.ctx().intern_type(Type::Index);
         let one = index_attr(rw, 1);
         let mut product = rw.constant(op, one, index);
@@ -432,6 +436,25 @@ fn compare(rw: &mut Rw, at: OpId, pred: &str, a: ValueId, b: ValueId) -> ValueId
     let p = rw.ctx().intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
     let made = rw.create_before(at, OpSpec::new("arith.cmpi").operands(&[a, b]).result(i1).attr("predicate", p));
     rw.results(made)[0]
+}
+
+/// Whether the length of a shape is known where it is lowered: written in its type, or cast from one that does.
+fn static_length(rw: &Rw, shape: ValueId) -> bool {
+    let mut source = shape;
+    for _ in 0..4 {
+        if let Some(Type::Tensor { dims, .. }) = rw.ctx().get_type(rw.module().value(source).ty.base()) {
+            if matches!(dims.first(), Some(Dim::Fixed(_))) {
+                return true;
+            }
+        }
+        let Some(def) = rw.m().defining_op(source) else { return false };
+        if rw.m().name(def) != "tensor.cast" {
+            return false;
+        }
+        let Some(next) = rw.module().op(def).operands.first() else { return false };
+        source = next.value;
+    }
+    false
 }
 
 /// The extents of a shape whose length is known (it is written in its type, or it is cast from one that does), as values.
@@ -583,6 +606,9 @@ fn more(set: &mut PatternSet) {
             if is_index(rw, a) {
                 return rw.replace_with(op, OpSpec::new(int_op).operands(&[a, b]).result(index));
             }
+            if !static_length(rw, a) || !static_length(rw, b) {
+                return super::shape_dynamic::extremum(rw, op, int_op);
+            }
             let (ea, eb) = (extents_of(rw, op, a)?, extents_of(rw, op, b)?);
             if ea.len() != eb.len() {
                 return None;
@@ -593,6 +619,9 @@ fn more(set: &mut PatternSet) {
     }
     set.on("shape.concat").named("shape-to-tensor").run(|rw, op| {
         let [a, b] = rw.operands::<2>(op)?;
+        if !static_length(rw, a) || !static_length(rw, b) {
+            return super::shape_dynamic::concat(rw, op);
+        }
         let mut values = extents_of(rw, op, a)?;
         values.extend(extents_of(rw, op, b)?);
         finish(rw, op, &values)
@@ -600,6 +629,9 @@ fn more(set: &mut PatternSet) {
     // the first `index` extents, and the rest (a negative index counts from the end)
     set.on("shape.split_at").named("shape-to-tensor").run(|rw, op| {
         let [shape, at] = rw.operands::<2>(op)?;
+        if !static_length(rw, shape) || rw.const_int(at).is_none() {
+            return super::shape_dynamic::split_at(rw, op);
+        }
         let values = extents_of(rw, op, shape)?;
         let n = rw.const_int(at)?;
         let n = if n < 0 { values.len() as i128 + n } else { n };
@@ -617,12 +649,18 @@ fn more(set: &mut PatternSet) {
     });
     set.on("shape.broadcast").named("shape-to-tensor").run(|rw, op| {
         let shapes = operands_of(rw, op);
+        if !shapes.iter().all(|&s| static_length(rw, s)) {
+            return super::shape_dynamic::broadcast(rw, op);
+        }
         let (values, _) = broadcast_of(rw, op, &shapes)?;
         finish(rw, op, &values)
     });
     for name in ["shape.is_broadcastable", "shape.cstr_broadcastable"] {
         set.on(name).named("shape-to-tensor").run(|rw, op| {
             let shapes = operands_of(rw, op);
+            if !shapes.iter().all(|&s| static_length(rw, s)) {
+                return super::shape_dynamic::is_broadcastable(rw, op);
+            }
             let (_, ok) = broadcast_of(rw, op, &shapes)?;
             rw.replace(op, &[ok])
         });
@@ -630,6 +668,9 @@ fn more(set: &mut PatternSet) {
     for name in ["shape.shape_eq", "shape.cstr_eq"] {
         set.on(name).named("shape-to-tensor").run(|rw, op| {
             let shapes = operands_of(rw, op);
+            if !shapes.iter().all(|&s| static_length(rw, s)) {
+                return super::shape_dynamic::equal(rw, op);
+            }
             let lists: Vec<Vec<ValueId>> = shapes.iter().map(|&s| extents_of(rw, op, s)).collect::<Option<_>>()?;
             let i1 = rw.ctx().intern_type(Type::Integer(1));
             let mut checks = Vec::new();

@@ -8,9 +8,17 @@
 //! regions as written (a condition is a trip count of one or none), `emitc.func` is a function, `emitc.return` returns, `emitc.call` is a call,
 //! `emitc.call_opaque` of a C math function (`sqrt`, `sqrtf`, `fabs`, `sin`, `cos`, `exp`, `log`, `pow`, `floor`, `ceil`, `abs`, `fmax`, `fmin`) is the `math` op, `emitc.literal`
 //! of a number or of `M_PI`, `M_E`… is that constant, `emitc.expression` is its region where it stands, and `emitc.file` is its body in the module. What only
-//! says something about the text of the C (`include`, `verbatim`, `declare_func`) does nothing here. Not run: pointers (`!emitc.ptr`, `address_of`,
-//! `dereference`), `member`, `member_of_ptr`, `class`, `field`, `get_field`, `global`, `get_global`, `post_increment` and kin, `member_call_opaque` and the
-//! opaque types: they need the memory model of C.
+//! says something about the text of the C (`include`, `verbatim`, `declare_func`) does nothing here.
+//!
+//! `emitc.pre_increment`, `post_increment`, `pre_decrement` and `post_decrement` read a variable (or a subscripted element), step it by 1 and write it, and give the value after (`pre`) or
+//! before (`post`). `emitc.global` is a `memref.global` (a scalar of type `T` is a buffer of no dimensions, an array stays the array; `extern`, `static` and `const` say how the C is
+//! linked and change nothing here) and `emitc.get_global` is its `memref.get_global`. `!emitc.ptr<T>` is the buffer of the variable it points to, as `!emitc.lvalue<T>` is, so
+//! `emitc.address_of` of a variable and `emitc.dereference` are the buffer itself: a pointer to a variable can be passed to a function that reads and writes through it.
+//!
+//! What has no meaning without the memory of C: a pointer is no address here, so pointer arithmetic (`emitc.add` of a pointer and an integer), `address_of` an array element, a pointer
+//! compared or cast to an integer, `member` and `member_of_ptr` and `member_call_opaque` (they name a field or method of a C `struct` or C++ class that is only a name in `!emitc.opaque<"…">`:
+//! the layout is the C compiler's, which is not here), `emitc.class` with its `field`s and `get_field` (an object is a block of memory that a caller makes and passes in, and nothing
+//! here says where) and the opaque types themselves. `emitc.address_of` of an element is left unlowered (`E161`), as are these.
 //!
 //! The ops are written in the generic form (`"emitc.add"(%a, %b) : (i32, i32) -> i32`), which MLIR takes as it is; `if`, `for`, `func`, `return`, `yield`,
 //! `call`, `call_opaque`, `literal`, `file`, `include`, `verbatim` have their own syntax:
@@ -44,7 +52,8 @@ const LOWERED: &[&str] = &[
     "emitc.unary_plus", "emitc.cast", "emitc.cmp", "emitc.conditional", "emitc.constant", "emitc.variable", "emitc.load", "emitc.assign",
     "emitc.add_assign", "emitc.div_assign", "emitc.mul_assign", "emitc.rem_assign", "emitc.sub_assign", "emitc.if", "emitc.for", "emitc.do", "emitc.switch",
     "emitc.return", "emitc.yield", "emitc.call", "emitc.call_opaque", "emitc.literal", "emitc.expression", "emitc.file", "emitc.include", "emitc.verbatim",
-    "emitc.declare_func", "emitc.subscript",
+    "emitc.declare_func", "emitc.subscript", "emitc.pre_increment", "emitc.post_increment", "emitc.pre_decrement", "emitc.post_decrement", "emitc.global",
+    "emitc.get_global", "emitc.address_of", "emitc.dereference",
 ];
 
 pub(super) fn hooks() -> Hooks {
@@ -54,7 +63,7 @@ pub(super) fn hooks() -> Hooks {
         lower: Some(("arith", patterns)),
         exec: None,
         lowered: LOWERED,
-        types: Some((&["emitc.lvalue", "emitc.size_t", "emitc.ssize_t", "emitc.ptrdiff_t", "emitc.array"], builtin)),
+        types: Some((&["emitc.lvalue", "emitc.ptr", "emitc.size_t", "emitc.ssize_t", "emitc.ptrdiff_t", "emitc.array"], builtin)),
     }
 }
 
@@ -77,7 +86,8 @@ fn builtin(name: &str, params: &[TypeId], text: &str) -> Option<Builtin> {
             let dims: Vec<u64> = parts.iter().map(|d| d.trim().parse().ok()).collect::<Option<_>>()?;
             Some(Builtin::Shaped(elem, dims))
         }
-        "emitc.lvalue" => params.first().map(|&elem| Builtin::New(Type::Memref { elem, dims: smallvec::SmallVec::new(), attrs: AttrId::INVALID })),
+        // a pointer to a variable is the variable's buffer: `address_of` and `dereference` change nothing
+        "emitc.lvalue" | "emitc.ptr" => params.first().map(|&elem| Builtin::New(Type::Memref { elem, dims: smallvec::SmallVec::new(), attrs: AttrId::INVALID })),
         _ => None,
     }
 }
@@ -136,8 +146,136 @@ fn compound(rw: &mut Rw, op: OpId, float_op: &'static str, int_op: &'static str)
     rw.replace_with(op, OpSpec::new("memref.store").operands(&[new, var]))
 }
 
+/// `++x`, `x++`, `--x` and `x--` on a variable or an element: the variable is read, stepped by 1 and written; the result is the value before (`post`) or after.
+fn step(rw: &mut Rw, op: OpId, float_op: &'static str, int_op: &'static str, post: bool) -> Option<()> {
+    let [var] = rw.operands::<1>(op)?;
+    let place = element(rw, var);
+    let cell = place.as_ref().map_or(var, |at| at[0]);
+    let Some(Type::Memref { elem, .. }) = rw.ctx().get_type(rw.module().value(cell).ty.base()).cloned() else { return None };
+    let load = match &place {
+        Some(at) => OpSpec::new("memref.load").operands(at).result(elem),
+        None => OpSpec::new("memref.load").operand(var).result(elem),
+    };
+    let old = rw.create_before(op, load);
+    let old = rw.results(old)[0];
+    let float = is_float(rw, elem);
+    let id = rw.module().intern_int(1);
+    let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    let one = if float {
+        // a float is stepped by 1.0: an integer one, converted
+        let i64t = rw.ctx().intern_type(Type::Integer(64));
+        let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: i64t, span: TokenSpanIndex::INVALID });
+        let c = rw.constant(op, typed, i64t);
+        let f = rw.create_before(op, OpSpec::new("arith.sitofp").operand(c).result(elem));
+        rw.results(f)[0]
+    } else {
+        let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty: elem, span: TokenSpanIndex::INVALID });
+        rw.constant(op, typed, elem)
+    };
+    let name = if float { float_op } else { int_op };
+    let new = rw.create_before(op, OpSpec::new(name).operands(&[old, one]).result(elem));
+    let new = rw.results(new)[0];
+    let store = match &place {
+        Some(at) => {
+            let mut args = vec![new];
+            args.extend(at);
+            OpSpec::new("memref.store").operands(&args)
+        }
+        None => OpSpec::new("memref.store").operands(&[new, var]),
+    };
+    rw.create_before(op, store);
+    rw.replace(op, &[if post { old } else { new }])
+}
+
+/// The bytes of a scalar constant, the initial value of a global of a scalar type.
+fn scalar_initial(rw: &mut Rw, value: &AttrValue, ty: TypeId) -> Option<AttrId> {
+    use crate::parser::ir::attr::{DenseData, ElemKind};
+    let inner = match value {
+        AttrValue::Typed { value, .. } => rw.ctx().get_attr(*value)?.clone(),
+        other => other.clone(),
+    };
+    let (bytes, kind, bits) = match (rw.ctx().get_type(ty.base())?, inner) {
+        (Type::Integer(w), AttrValue::Int(id, _)) => {
+            let n = rw.module().integer(id)?.to_i128()?;
+            (n.to_le_bytes()[..(*w as usize).div_ceil(8)].to_vec(), ElemKind::Int, *w)
+        }
+        (Type::Index, AttrValue::Int(id, _)) => (rw.module().integer(id)?.to_i128()?.to_le_bytes()[..8].to_vec(), ElemKind::Int, 64),
+        (Type::Float(k), AttrValue::Real(id, _)) => {
+            let real = rw.module().buf.value_store.get_real(&id);
+            let f: f64 = real.to_string().replace(' ', "").parse().ok()?;
+            match k.width() {
+                32 => ((f as f32).to_le_bytes().to_vec(), ElemKind::Float, 32),
+                64 => (f.to_le_bytes().to_vec(), ElemKind::Float, 64),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let tensor = rw.ctx().intern_type(Type::Tensor { elem: ty, dims: smallvec::SmallVec::new(), attrs: AttrId::INVALID });
+    let blob = rw.ctx().intern_blob(bytes);
+    Some(rw.ctx().intern_attr(AttrValue::Dense { ty: tensor, data: DenseData::Packed { kind, bits, count: 1, blob }, span: TokenSpanIndex::INVALID }))
+}
+
 fn patterns(set: &mut PatternSet) {
     structure(set);
+    for (name, f, i, post) in [
+        ("emitc.pre_increment", "arith.addf", "arith.addi", false),
+        ("emitc.post_increment", "arith.addf", "arith.addi", true),
+        ("emitc.pre_decrement", "arith.subf", "arith.subi", false),
+        ("emitc.post_decrement", "arith.subf", "arith.subi", true),
+    ] {
+        set.on(name).named("emitc-to-arith").run(move |rw, op| step(rw, op, f, i, post));
+    }
+    // a pointer to a variable is its buffer
+    set.on("emitc.address_of").named("emitc-to-arith").run(|rw, op| {
+        let [var] = rw.operands::<1>(op)?;
+        if element(rw, var).is_some() || rw.module().value(var).ty != rw.module().value(*rw.results(op).first()?).ty {
+            return None;
+        }
+        rw.replace(op, &[var])
+    });
+    set.on("emitc.dereference").named("emitc-to-arith").run(|rw, op| {
+        let [pointer] = rw.operands::<1>(op)?;
+        if rw.module().value(pointer).ty != rw.module().value(*rw.results(op).first()?).ty {
+            return None;
+        }
+        rw.replace(op, &[pointer])
+    });
+    // a global is a `memref.global` of the variable's buffer type (an array stays the array), `get_global` its address
+    set.on("emitc.global").named("emitc-to-arith").run(|rw, op| {
+        let ty = match rw.m().attr(op, "type")? {
+            AttrValue::Type(t, _) => *t,
+            _ => return None,
+        };
+        let initial = rw.m().attr(op, "initial_value").cloned();
+        let (cell, initial) = match rw.ctx().get_type(ty.base())? {
+            Type::Memref { .. } => (ty, initial.map(|v| rw.ctx().intern_attr(v))),
+            _ => {
+                let cell = rw.ctx().intern_type(Type::Memref { elem: ty, dims: smallvec::SmallVec::new(), attrs: AttrId::INVALID });
+                let initial = match initial {
+                    Some(v) => Some(scalar_initial(rw, &v, ty)?),
+                    None => None,
+                };
+                (cell, initial)
+            }
+        };
+        let type_attr = rw.ctx().intern_attr(AttrValue::Type(cell, TokenSpanIndex::INVALID));
+        let vis = rw.module().intern_string("private");
+        let vis = rw.ctx().intern_attr(AttrValue::Str(vis, TokenSpanIndex::INVALID));
+        rw.modify(op, |m| {
+            m.rename("memref.global");
+            m.set_attr("type", type_attr);
+            m.set_attr("sym_visibility", vis);
+            m.remove_attr("initial_value");
+            m.remove_attr("extern_specifier");
+            m.remove_attr("static_specifier");
+            m.remove_attr("const_specifier");
+            if let Some(v) = initial {
+                m.set_attr("initial_value", v);
+            }
+        })
+    });
+    set.on("emitc.get_global").named("emitc-to-arith").run(|rw, op| rw.modify(op, |m| m.rename("memref.get_global")));
     for (name, f, i) in [
         ("emitc.add", "arith.addf", "arith.addi"),
         ("emitc.sub", "arith.subf", "arith.subi"),

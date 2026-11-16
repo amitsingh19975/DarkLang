@@ -123,3 +123,58 @@ fn arrays_literals_opaque_calls_expressions_and_files() {
     // sqrt(4 + 4) * 4
     assert_eq!(r, Ok(Value::Float(8.0_f32.sqrt() as f64 * 4.0)));
 }
+
+#[test]
+fn increments_and_decrements() {
+    // x = 5; y = x++ (5, x = 6); z = ++x (7, x = 7); w = x-- (7, x = 6): 5 * 1000 + 7 * 100 + 7 * 10 + 6
+    let r = run("func.func @run() -> i32 {
+  %v = \"emitc.variable\"() <{value = 5 : i32}> : () -> !emitc.lvalue<i32>
+  %y = \"emitc.post_increment\"(%v) : (!emitc.lvalue<i32>) -> i32
+  %z = \"emitc.pre_increment\"(%v) : (!emitc.lvalue<i32>) -> i32
+  %w = \"emitc.post_decrement\"(%v) : (!emitc.lvalue<i32>) -> i32
+  %x = \"emitc.load\"(%v) : (!emitc.lvalue<i32>) -> i32
+  %k1 = \"emitc.constant\"() <{value = 1000 : i32}> : () -> i32
+  %k2 = \"emitc.constant\"() <{value = 100 : i32}> : () -> i32
+  %k3 = \"emitc.constant\"() <{value = 10 : i32}> : () -> i32
+  %a = \"emitc.mul\"(%y, %k1) : (i32, i32) -> i32
+  %b = \"emitc.mul\"(%z, %k2) : (i32, i32) -> i32
+  %c = \"emitc.mul\"(%w, %k3) : (i32, i32) -> i32
+  %s1 = \"emitc.add\"(%a, %b) : (i32, i32) -> i32
+  %s2 = \"emitc.add\"(%s1, %c) : (i32, i32) -> i32
+  %s3 = \"emitc.add\"(%s2, %x) : (i32, i32) -> i32
+  func.return %s3 : i32
+}");
+    assert_eq!(r, Ok(Value::Int(5776)));
+}
+
+#[test]
+fn a_float_is_stepped_too() {
+    let r = run("func.func @run() -> f32 {
+  %c1 = arith.constant 1 : index
+  %f = \"emitc.variable\"() <{value = 1.5 : f32}> : () -> !emitc.lvalue<f32>
+  %old = \"emitc.post_increment\"(%f) : (!emitc.lvalue<f32>) -> f32
+  %new = \"emitc.load\"(%f) : (!emitc.lvalue<f32>) -> f32
+  %s = \"emitc.add\"(%old, %new) : (f32, f32) -> f32
+  func.return %s : f32
+}");
+    assert_eq!(r, Ok(Value::Float(4.0)));
+}
+
+#[test]
+fn globals_and_pointers_to_variables() {
+    let r = run("\"emitc.global\"() <{sym_name = \"counter\", type = i32, initial_value = 40 : i32}> : () -> ()
+func.func @bump(%p: !emitc.ptr<i32>) {
+  %v = \"emitc.dereference\"(%p) : (!emitc.ptr<i32>) -> !emitc.lvalue<i32>
+  %one = \"emitc.post_increment\"(%v) : (!emitc.lvalue<i32>) -> i32
+  func.return
+}
+func.func @run() -> i32 {
+  %g = \"emitc.get_global\"() <{name = @counter}> : () -> !emitc.lvalue<i32>
+  %p = \"emitc.address_of\"(%g) : (!emitc.lvalue<i32>) -> !emitc.ptr<i32>
+  func.call @bump(%p) : (!emitc.ptr<i32>) -> ()
+  func.call @bump(%p) : (!emitc.ptr<i32>) -> ()
+  %r = \"emitc.load\"(%g) : (!emitc.lvalue<i32>) -> i32
+  func.return %r : i32
+}");
+    assert_eq!(r, Ok(Value::Int(42)));
+}
