@@ -487,7 +487,7 @@ impl Module {
     }
 
     /// Gives `op` the symbol name `name`, as its `sym_name` field and the attribute that carries it.
-    fn name_symbol(&mut self, ctx: &Context, op: OpId, name: &str, ident: dark_lang_common::value_store::IdentifierId) {
+    pub(crate) fn name_symbol(&mut self, ctx: &Context, op: OpId, name: &str, ident: dark_lang_common::value_store::IdentifierId) {
         let key = self.keys.sym_name;
         let text = self.intern_string(name);
         let value = ctx.intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));

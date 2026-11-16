@@ -26,6 +26,7 @@ libffi = "5.2.0"
 libc.workspace = true
 libmimalloc-sys = { version = "0.1", features = ["extended"] }
 termcolor = "1.4.1"
+siphasher = "1"
 
 [dev-dependencies]
 expect-test.workspace = true

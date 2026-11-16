@@ -12,6 +12,7 @@ pub mod keys;
 pub mod layout;
 pub mod loc;
 pub mod absorb;
+pub mod dilm;
 pub mod merge;
 pub mod mlir;
 pub mod module;

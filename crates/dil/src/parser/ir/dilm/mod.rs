@@ -1,0 +1,380 @@
+//! `.dilm`: a module on disk, to be imported by another (the way a Rust crate imports an `rlib`).
+//!
+//! A file holds the top-level symbols of one module, each as an *item* that can be read apart from the others, an index that says what the items are
+//! and what they refer to, and the hash of the content of each. A program that imports the file reads only the items it reaches (see
+//! [`Module::link_dilm`](super::module::Module::link_dilm)), so a library is as big in memory as what is used of it.
+//!
+//! ```text
+//! "DILM"                      magic
+//! u32 le                      format version (FORMAT_VERSION)
+//! str  compiler, edition, target triple
+//! u8                          what the items hold (Payload: our IR, or MLIR)
+//! n × str                     the dialects the items use
+//! n × item entry              name, op name, content hash, flags, source range, names of the items it refers to, where its bytes are
+//! the bytes of the items      one after the other
+//! u128 le                     digest of everything before it
+//! ```
+//!
+//! Integers are LEB128 and a string is its length and its UTF-8. An item (see `encode`) is made of tables local to it (strings, types, attributes) and
+//! records of its ops, regions, blocks and values, which name each other by number: nothing in it is an id of the module it was written from.
+//!
+//! What is deliberately not here yet: the body of a function is always written (no interface-only import), a file is read only by the compiler that wrote
+//! it (`FORMAT_VERSION` and the dialect names are checked, nothing is upgraded), and an item that refers to a `type.def` or a value outside itself is
+//! refused at write time.
+
+mod bytes;
+mod decode;
+mod encode;
+mod link;
+
+use std::sync::Arc;
+
+use ahash::AHashMap;
+use dark_lang_common::index::Index;
+
+use super::{
+    context::Context,
+    ids::OpId,
+    loc::Loc,
+    module::Module,
+    source::{SourceRegistry, TokenSource},
+};
+use bytes::{Reader, Writer};
+
+pub use encode::canonical_bytes;
+pub use link::{LinkReport, Roots};
+
+/// The version of the layout of the file. A file of another version is not read.
+pub const FORMAT_VERSION: u32 = 1;
+
+const MAGIC: &[u8; 4] = b"DILM";
+
+/// What the bytes of the items are. The index, the hashes, the references and the versions are the same for both: they are worked out from our IR when
+/// the file is written, whatever the items hold.
+///
+/// * `Ir`: our IR (`encode`). What the VM runs, and what imports are linked from, so the choice for a build that is lowered for the speed of building and
+///   for debugging.
+/// * `Mlir`: the module lowered to MLIR, as MLIR's bytecode, for a build that is optimized. The container does not know the codec: the `mlir` crate gives
+///   `write_with` the bytes of each item (it lowers it) and reads them back through [`DilmFile::item_bytes`] into the JIT. Linking such a file into a
+///   `Module` is refused: there is no IR in it to link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Payload {
+    Ir,
+    Mlir,
+}
+
+impl Payload {
+    fn code(self) -> u8 {
+        match self {
+            Payload::Ir => 0,
+            Payload::Mlir => 1,
+        }
+    }
+}
+
+/// Why a file could not be written, read or linked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DilmError {
+    BadMagic,
+    /// The file is of another layout.
+    Version { found: u32, expected: u32 },
+    Truncated,
+    /// The digest at the end is not the one of the bytes.
+    Digest,
+    Corrupt(String),
+    /// Something that is not written (or read) yet.
+    Unsupported(String),
+    /// The file uses a dialect this context does not have.
+    UnknownDialect(String),
+    /// A symbol of that name is already defined where the file goes.
+    Duplicate(String),
+    /// The items hold another kind of code than the call wants (linking needs `Payload::Ir`).
+    WrongPayload { found: Payload },
+}
+
+impl std::fmt::Display for DilmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DilmError::BadMagic => write!(f, "not a .dilm file"),
+            DilmError::Version { found, expected } => write!(f, "the file has format version {found}; this compiler reads version {expected}"),
+            DilmError::Truncated => write!(f, "the file ends too soon"),
+            DilmError::Digest => write!(f, "the file is damaged (its digest does not match)"),
+            DilmError::Corrupt(what) => write!(f, "the file is damaged: {what}"),
+            DilmError::Unsupported(what) => write!(f, "cannot be written to a .dilm file yet: {what}"),
+            DilmError::UnknownDialect(name) => write!(f, "the file uses the dialect `{name}`, which is not registered"),
+            DilmError::Duplicate(name) => write!(f, "`{name}` is already defined"),
+            DilmError::WrongPayload { found } => write!(f, "the items of the file hold {found:?} code, which this cannot use"),
+        }
+    }
+}
+
+impl std::error::Error for DilmError {}
+
+/// Where an item was written in the source it came from (1 based, the end exclusive).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRange {
+    pub file: String,
+    pub line: u32,
+    pub col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+}
+
+/// One item of a file, as the index describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// The symbol it defines.
+    pub name: String,
+    /// The op that defines it (`func.func`).
+    pub op: String,
+    /// The hash of its content, without what is only for people (see `encode`).
+    pub hash: u128,
+    /// It has generic parameters: a program that calls it needs the body to make an instance.
+    pub generic: bool,
+    pub source: Option<SourceRange>,
+    /// The other items of the file it refers to.
+    pub deps: Vec<String>,
+    offset: usize,
+    len: usize,
+}
+
+/// A `.dilm` file that was read: the index is decoded, the items are not.
+#[derive(Debug)]
+pub struct DilmFile {
+    bytes: Arc<[u8]>,
+    pub compiler: String,
+    pub edition: String,
+    pub target: String,
+    pub payload: Payload,
+    pub dialects: Vec<String>,
+    items: Vec<Item>,
+    by_name: AHashMap<String, usize>,
+    bodies: usize,
+}
+
+/// Writes the top-level symbols of `module` as a `.dilm` file of our IR.
+pub fn write(ctx: &Context, module: &Module) -> Result<Vec<u8>, DilmError> {
+    write_with(ctx, module, Payload::Ir, &mut |_| unreachable!("the items of an IR file are written here"))
+}
+
+/// [`write`] with the kind of the items chosen. For `Payload::Mlir` the bytes of each item come from `lowered`, called with the op that defines it (the
+/// `mlir` crate lowers the function and writes MLIR's bytecode).
+pub fn write_with(
+    ctx: &Context,
+    module: &Module,
+    payload: Payload,
+    lowered: &mut dyn FnMut(OpId) -> Result<Vec<u8>, DilmError>,
+) -> Result<Vec<u8>, DilmError> {
+    let top = module.module_block();
+    let ops: Vec<OpId> = module.block_ops(top).collect();
+    let mut names = Vec::new();
+    for &op in &ops {
+        let data = module.op(op);
+        if !data.sym_name.is_valid() {
+            return Err(DilmError::Unsupported(format!("a top-level `{}` that defines no symbol", module.get_string(data.name))));
+        }
+        names.push(module.get_ident(data.sym_name).to_owned());
+    }
+    let mut dialects: Vec<String> = Vec::new();
+    let mut entries = Vec::new();
+    let mut bodies = Writer::default();
+    for (&op, name) in ops.iter().zip(&names) {
+        let data = encode::encode(ctx, module, op)?;
+        let mut deps: Vec<String> = Vec::new();
+        for path in &data.refs {
+            if let Some(first) = path.first() {
+                if names.contains(first) && !deps.contains(first) {
+                    deps.push(first.clone());
+                }
+            }
+        }
+        for &inner in &encode::Shape::of(module, op).ops {
+            if let Some(d) = module.resolve_dialect(ctx, module.op(inner).dialect) {
+                if !dialects.iter().any(|n| n == d.name()) {
+                    dialects.push(d.name().to_owned());
+                }
+            }
+        }
+        let generic = {
+            let key = module.keys.generics;
+            matches!(ctx.get_attr(module.op(op).attrs).as_deref(), Some(super::attr::AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key))
+        };
+        let body = match payload {
+            Payload::Ir => data.body,
+            Payload::Mlir => lowered(op)?,
+        };
+        entries.push((name.clone(), module.get_string(module.op(op).name).to_owned(), data.hash, generic, source_range(ctx, module, op), deps, bodies.bytes.len(), body.len()));
+        bodies.bytes.extend_from_slice(&body);
+    }
+
+    let mut out = Writer::default();
+    out.bytes.extend_from_slice(MAGIC);
+    out.u32_le(FORMAT_VERSION);
+    out.str(&format!("dark-lang-dil {}", env!("CARGO_PKG_VERSION")));
+    out.str("0");
+    out.str(&module.target.triple.llvm_string());
+    out.u8(payload.code());
+    out.len(dialects.len());
+    for d in &dialects {
+        out.str(d);
+    }
+    out.len(entries.len());
+    for (name, op, hash, generic, source, deps, offset, len) in &entries {
+        out.str(name);
+        out.str(op);
+        out.u128_le(*hash);
+        out.u8(u8::from(*generic));
+        match source {
+            Some(s) => {
+                out.u8(1);
+                out.str(&s.file);
+                out.var(u64::from(s.line));
+                out.var(u64::from(s.col));
+                out.var(u64::from(s.end_line));
+                out.var(u64::from(s.end_col));
+            }
+            None => out.u8(0),
+        }
+        out.len(deps.len());
+        for d in deps {
+            out.str(d);
+        }
+        out.var(*offset as u64);
+        out.var(*len as u64);
+    }
+    out.append(&bodies);
+    let digest = encode::hash128(&out.bytes);
+    out.u128_le(digest);
+    Ok(out.bytes)
+}
+
+/// Where the item of `op` was written: what the op's location says, else the tokens of its name.
+fn source_range(ctx: &Context, module: &Module, op: OpId) -> Option<SourceRange> {
+    let data = module.op(op);
+    if data.loc.is_valid() {
+        match module.location(data.loc) {
+            Loc::FileRange { file, line, col, end_line, end_col } => {
+                return Some(SourceRange { file: module.get_string(*file).to_owned(), line: *line, col: *col, end_line: *end_line, end_col: *end_col });
+            }
+            Loc::File { file, line, col } => {
+                return Some(SourceRange { file: module.get_string(*file).to_owned(), line: *line, col: *col, end_line: *line, end_col: *col });
+            }
+            Loc::Source { source, first, last } => {
+                let position = ctx.extension::<SourceRegistry>().get(*source)?.position(*first, *last)?;
+                return Some(from_position(position));
+            }
+            _ => {}
+        }
+    }
+    let span = module.spans.try_get(&data.name_span)?;
+    if !span.is_valid() {
+        return None;
+    }
+    let first = span.start_index().value().max(0) as u32;
+    let last = (span.end_index().value().max(0) as u32).max(first);
+    let position = TokenSource::position(&*module.buf, first, last)?;
+    Some(from_position(position))
+}
+
+fn from_position(p: super::source::SourcePosition) -> SourceRange {
+    SourceRange { file: p.file, line: p.line as u32 + 1, col: p.col as u32 + 1, end_line: p.line as u32 + 1, end_col: (p.col + p.len) as u32 + 1 }
+}
+
+impl DilmFile {
+    /// Reads the index of a file. Checks the magic, the layout version and the digest; reads no item.
+    pub fn open(bytes: impl Into<Arc<[u8]>>) -> Result<DilmFile, DilmError> {
+        let bytes: Arc<[u8]> = bytes.into();
+        if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
+            return Err(DilmError::BadMagic);
+        }
+        if bytes.len() < MAGIC.len() + 4 + 16 {
+            return Err(DilmError::Truncated);
+        }
+        let (body, digest) = bytes.split_at(bytes.len() - 16);
+        let mut r = Reader::new(&body[MAGIC.len()..]);
+        let version = r.u32_le()?;
+        if version != FORMAT_VERSION {
+            return Err(DilmError::Version { found: version, expected: FORMAT_VERSION });
+        }
+        if encode::hash128(body) != u128::from_le_bytes(digest.try_into().expect("sixteen bytes")) {
+            return Err(DilmError::Digest);
+        }
+        let compiler = r.str()?.to_owned();
+        let edition = r.str()?.to_owned();
+        let target = r.str()?.to_owned();
+        let payload = match r.u8()? {
+            0 => Payload::Ir,
+            1 => Payload::Mlir,
+            _ => return Err(DilmError::Corrupt("a kind of items that is not known".into())),
+        };
+        let mut dialects = Vec::new();
+        for _ in 0..r.count()? {
+            dialects.push(r.str()?.to_owned());
+        }
+        let mut items = Vec::new();
+        for _ in 0..r.count()? {
+            let name = r.str()?.to_owned();
+            let op = r.str()?.to_owned();
+            let hash = r.u128_le()?;
+            let generic = r.u8()? == 1;
+            let source = if r.u8()? == 1 {
+                Some(SourceRange {
+                    file: r.str()?.to_owned(),
+                    line: r.var()? as u32,
+                    col: r.var()? as u32,
+                    end_line: r.var()? as u32,
+                    end_col: r.var()? as u32,
+                })
+            } else {
+                None
+            };
+            let mut deps = Vec::new();
+            for _ in 0..r.count()? {
+                deps.push(r.str()?.to_owned());
+            }
+            let offset = r.index()?;
+            let len = r.index()?;
+            items.push(Item { name, op, hash, generic, source, deps, offset, len });
+        }
+        // the bytes of the items start where the index ends
+        let bodies = MAGIC.len() + r.consumed();
+        let total = body.len() - bodies;
+        if items.iter().any(|i| i.offset.checked_add(i.len).is_none_or(|end| end > total)) {
+            return Err(DilmError::Corrupt("an item lies outside the file".into()));
+        }
+        let by_name = items.iter().enumerate().map(|(n, i)| (i.name.clone(), n)).collect();
+        Ok(DilmFile { bytes, compiler, edition, target, payload, dialects, items, by_name, bodies })
+    }
+
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub fn item(&self, name: &str) -> Option<&Item> {
+        self.by_name.get(name).map(|&n| &self.items[n])
+    }
+
+    /// The bytes of an item: our IR for a `Payload::Ir` file, what `write_with` was given for another.
+    pub fn item_bytes(&self, item: &Item) -> &[u8] {
+        let start = self.bodies + item.offset;
+        &self.bytes[start..start + item.len]
+    }
+
+    /// Checks that every dialect the file uses is registered in `ctx`.
+    pub fn check_dialects(&self, ctx: &Context, module: &Module) -> Result<(), DilmError> {
+        for name in &self.dialects {
+            if module.loc_reg.id_of(name).is_none() && ctx.registry.read().id_of(name).is_none() {
+                return Err(DilmError::UnknownDialect(name.clone()));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Module {
+    /// The hash of the content of the symbol `op` defines (what `write` stores for it): the same for two ops that differ only in the names of their
+    /// values, the labels of their blocks, the name of the symbol, the order of the keys of their attributes, and where they were written.
+    pub fn item_hash(&self, ctx: &Context, op: OpId) -> Result<u128, DilmError> {
+        Ok(encode::encode(ctx, self, op)?.hash)
+    }
+}

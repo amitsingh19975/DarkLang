@@ -2902,6 +2902,138 @@ mod tests {
         assert_eq!(vm.call("go", &[Value::Int(7)]), Ok(Value::Int(7)));
     }
 
+    const DILM_LIB: &str = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}\n\
+        func.func @twice(%a: i64) -> i64 {\n %b = func.call @inc(%a) : (i64) -> i64\n %c = func.call @inc(%b) : (i64) -> i64\n func.return %c : i64\n}\n\
+        func.func @unused(%a: i64) -> i64 {\n %t = arith.constant 7 : i64\n %r = arith.muli %a, %t : i64\n func.return %r : i64\n}\n\
+        func.func @mem(%n: i64) -> i64 {\n %one = arith.constant 1 : i64\n %p = llvm.alloca %one x i64 : (i64) -> !llvm.ptr\n llvm.store %n, %p : i64, !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> i64\n func.return %v : i64\n}\n\
+        func.func @add<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n func.return %s : T\n}";
+
+    /// The library is written in one context and read in another: nothing of the first is needed to read the file.
+    #[test]
+    fn a_dilm_file_is_written_read_and_linked_in_another_context() {
+        use crate::parser::ir::dilm::{DilmFile, Payload, Roots};
+        let lib_ctx = Arc::new(Context::new());
+        let lib = parse_module(&lib_ctx, DILM_LIB, "lib.dil").unwrap();
+        let bytes = crate::parser::ir::dilm::write(&lib_ctx, &lib).unwrap();
+        let file = DilmFile::open(bytes).unwrap();
+        assert_eq!(file.payload, Payload::Ir);
+        let names: Vec<&str> = file.items().iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["inc", "twice", "unused", "mem", "add"]);
+        assert_eq!(file.item("twice").unwrap().deps, ["inc"]);
+        assert!(file.item("add").unwrap().generic && !file.item("inc").unwrap().generic);
+        assert_eq!(file.item("inc").unwrap().source.as_ref().map(|s| (s.file.as_str(), s.line)), Some(("lib.dil", 1)));
+
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(
+            &ctx,
+            "func.func @go(%n: i64) -> i64 {\n %a = func.call @lib::@twice(%n) : (i64) -> i64\n %b = func.call @lib::@mem(%a) : (i64) -> i64\n \
+             %c = func.call @lib::@add(%b, %b) : (i64, i64) -> i64\n func.return %c : i64\n}",
+            "main.dil",
+        )
+        .unwrap();
+        let report = main.link_dilm(&ctx, &file, "lib", Roots::Referenced).unwrap();
+        // only what is reached: `twice`, what it calls, `mem` and `add`; not `unused`
+        let mut loaded = report.loaded.clone();
+        loaded.sort();
+        assert_eq!(loaded, ["add", "inc", "mem", "twice"]);
+        let vm = Vm::new();
+        let added = vm.add_module(ctx, main, "unit").unwrap();
+        assert!(!added.iter().any(|n| n.contains("unused")), "{added:?}");
+        // (5 + 2) stored and loaded, doubled
+        assert_eq!(vm.call("go", &[Value::Int(5)]), Ok(Value::Int(14)));
+    }
+
+    #[test]
+    fn the_hash_of_an_item_is_of_its_content_only() {
+        let ctx = Arc::new(Context::new());
+        let a = parse_module(&ctx, "func.func @f(%x: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %x, %one : i64\n func.return %r : i64\n}", "a.dil").unwrap();
+        // the same function under other names, written elsewhere
+        let b = parse_module(&ctx, "\n\nfunc.func @g(%y: i64) -> i64 {\n %k = arith.constant 1 : i64\n %s = arith.addi %y, %k : i64\n func.return %s : i64\n}", "b.dil").unwrap();
+        let c = parse_module(&ctx, "func.func @f(%x: i64) -> i64 {\n %one = arith.constant 2 : i64\n %r = arith.addi %x, %one : i64\n func.return %r : i64\n}", "c.dil").unwrap();
+        let hash = |m: &Module| {
+            let op = m.block_ops(m.module_block()).next().unwrap();
+            m.item_hash(&ctx, op).unwrap()
+        };
+        assert_eq!(hash(&a), hash(&b));
+        assert_ne!(hash(&a), hash(&c));
+    }
+
+    /// What is read back is what was written: each item hashes to what the file says, for code with branches and block arguments, arrays,
+    /// generic parameters, memory and vectors.
+    #[test]
+    fn the_items_of_a_dilm_file_hash_as_they_were_written() {
+        use crate::parser::ir::dilm::{DilmFile, Roots};
+        let sources = [
+            LOOP,
+            DILM_LIB,
+            "func.func @first<T: type, N: index>(%a: array<NxT>) -> T {\n %x = array.extract %a, 0 : array<NxT>\n func.return %x : T\n}\n\
+             func.func @m(%p: i32, %q: i32) -> i32 {\n %a = array.make %p, %q : array<2xi32>\n %r = func.call @first(%a) : (array<2xi32>) -> i32\n func.return %r : i32\n}",
+            "func.func @v(%a: f32) -> f32 {\n %s = vector.splat %a : vector<4xf32>\n %t = arith.addf %s, %s : vector<4xf32>\n %i = arith.constant 2 : index\n %e = vector.extract %t[2] : f32 from vector<4xf32>\n func.return %e : f32\n}",
+            "func.func @d() -> tensor<2xi32> {\n %c = arith.constant dense<[1, 2]> : tensor<2xi32>\n func.return %c : tensor<2xi32>\n}",
+        ];
+        for source in sources {
+            let written = Arc::new(Context::new());
+            let lib = parse_module(&written, source, "lib.dil").unwrap();
+            let file = DilmFile::open(crate::parser::ir::dilm::write(&written, &lib).unwrap()).unwrap();
+            let ctx = Arc::new(Context::new());
+            let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "m.dil").unwrap();
+            let report = main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap();
+            assert_eq!(report.loaded.len(), file.items().len());
+            let nested = main.block_ops(main.module_block()).find(|&op| op == report.module).unwrap();
+            let block = main.region(main.op(nested).regions[0]).blocks[0];
+            for op in main.block_ops(block).collect::<Vec<_>>() {
+                let name = main.get_ident(main.op(op).sym_name);
+                let (read, written_hash) = (main.item_hash(&ctx, op).unwrap(), file.item(name).unwrap().hash);
+                if read != written_hash {
+                    // what the two are made of, so a difference can be found
+                    let orig = lib.block_ops(lib.module_block()).find(|&o| lib.get_ident(lib.op(o).sym_name) == name).unwrap();
+                    let x = crate::parser::ir::dilm::canonical_bytes(&written, &lib, orig).unwrap();
+                    let y = crate::parser::ir::dilm::canonical_bytes(&ctx, &main, op).unwrap();
+                    panic!("{name} in {source}\nwritten {x:?}\nread    {y:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_or_foreign_dilm_file_is_refused() {
+        use crate::parser::ir::dilm::{DilmError, DilmFile};
+        let ctx = Arc::new(Context::new());
+        let lib = parse_module(&ctx, DILM_LIB, "lib.dil").unwrap();
+        let bytes = crate::parser::ir::dilm::write(&ctx, &lib).unwrap();
+        assert_eq!(DilmFile::open(b"nope nope nope nope nope nope".to_vec()).unwrap_err(), DilmError::BadMagic);
+        let mut flipped = bytes.clone();
+        let at = flipped.len() / 2;
+        flipped[at] ^= 0x55;
+        assert_eq!(DilmFile::open(flipped).unwrap_err(), DilmError::Digest);
+        let mut other_version = bytes.clone();
+        other_version[4] = 9;
+        assert!(matches!(DilmFile::open(other_version).unwrap_err(), DilmError::Version { found: 9, .. }));
+        assert_eq!(DilmFile::open(bytes[..bytes.len() - 3].to_vec()).unwrap_err(), DilmError::Digest);
+    }
+
+    #[test]
+    fn the_items_of_an_mlir_file_are_the_callers_and_are_not_linked_into_a_module() {
+        use crate::parser::ir::dilm::{DilmError, DilmFile, Payload, Roots};
+        let ctx = Arc::new(Context::new());
+        let lib = parse_module(&ctx, DILM_LIB, "lib.dil").unwrap();
+        let mut asked = Vec::new();
+        let bytes = crate::parser::ir::dilm::write_with(&ctx, &lib, Payload::Mlir, &mut |op| {
+            asked.push(lib.get_ident(lib.op(op).sym_name).to_owned());
+            Ok(b"module {}".to_vec())
+        })
+        .unwrap();
+        assert_eq!(asked, ["inc", "twice", "unused", "mem", "add"]);
+        let file = DilmFile::open(bytes).unwrap();
+        assert_eq!(file.payload, Payload::Mlir);
+        assert_eq!(file.item_bytes(file.item("inc").unwrap()), b"module {}");
+        // the index, the hashes and the references are the same as for an IR file
+        let ir = DilmFile::open(crate::parser::ir::dilm::write(&ctx, &lib).unwrap()).unwrap();
+        assert_eq!(file.items().iter().map(|i| (&i.name, i.hash, &i.deps)).collect::<Vec<_>>(), ir.items().iter().map(|i| (&i.name, i.hash, &i.deps)).collect::<Vec<_>>());
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "m.dil").unwrap();
+        assert_eq!(main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap_err(), DilmError::WrongPayload { found: Payload::Mlir });
+    }
+
     #[test]
     fn a_module_of_another_value_store_is_not_absorbed() {
         let ctx = Arc::new(Context::new());

@@ -97,6 +97,14 @@ Everything below is known and deliberate; nothing here is a silent miscompile un
 - A source that calls into a module made apart converts on its own: the unresolved name is reported later, by `verify-structure`, once the modules are one.
 - The JIT (`Tiering::start`) still takes source text, so a unit made by absorbing runs in the VM; running one natively needs the tiering to start from a `Module`.
 
+### `.dilm` files (`ir/dilm/`)
+- Written: `dilm::write(ctx, module)` (our IR) and `write_with(…, Payload::Mlir, lowered)`; read: `DilmFile::open` (index only), `Module::link_dilm(ctx, file, alias, Roots::Referenced | All)` reads only the items the module reaches (by `@alias::@name` and by the references of the items read). Each item has a content hash (`Module::item_hash`) that ignores value names, block labels, the root's name, attribute order and positions.
+- The MLIR payload is only the container: the `mlir` crate still has to write it (lower each function, `mlirOperationWriteBytecode`) and read it into the JIT (`DilmFile::item_bytes`). Linking an MLIR file into a `Module` is refused (`WrongPayload`).
+- The items are our own binary encoding, not text; refused at write time: ops or types that hold data of their dialect (`payload`), assembly regions, a value or `type.def` or generic parameter used from outside the item, a top-level op that defines no symbol.
+- A file is read only by a compiler with the same `FORMAT_VERSION` (the compiler string is recorded, not checked); there are no upgraders, no edition checks, no dialect versions yet; the dialect names are checked against the registry.
+- Always the body: no declaration-only import, no pre-built VM bytecode or native code in the file.
+- Source positions: an item carries one range (file, line, col), every op of it gets that location; a diagnostic names the range, and shows the line only when the file can be read from disk.
+
 ### Other pending items from earlier sessions
 - Identify the "linalgo" crate the user mentioned for linear algebra in the VM (none added).
 - `future-work.md` memory: ret_ty, elaborator trait, use-def chains, type uniquing, cfg dialect, #const call, VerifyAsmTarget (E077).
