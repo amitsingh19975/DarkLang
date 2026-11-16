@@ -3061,6 +3061,73 @@ mod tests {
         main.link_dilm(&ctx, &file, "lib", Roots::Referenced).unwrap();
     }
 
+    /// Assembly operands are copied and indexed from the end of the lists the module had; the text of the block prints the same, in the nested module.
+    #[test]
+    fn a_module_with_assembly_operands_is_absorbed() {
+        const ASM: &str = "func.func @f(%a: i64, %b: i64) -> i64 {\n %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n adds x0, x0, x1\n ldr x2, [x1, #8]\n }\n func.return %s : i64\n}";
+        let ctx = Arc::new(Context::new());
+        // both have a list, so the second one's index moves
+        let mut main = parse_module(&ctx, &ASM.replace("@f", "@g").replace("adds x0, x0, x1", "subs x0, x0, x1"), "main.dil").unwrap();
+        let lib = parse_module(&ctx, ASM, "lib.dil").unwrap();
+        assert!(!lib.asm_operands.is_empty());
+        let before = main.asm_operands.len();
+        main.absorb_module(&ctx, lib, "lib").unwrap();
+        assert!(main.asm_operands.len() > before);
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&ctx, &main).unwrap();
+        let (outer, inner) = text.split_once("module @lib").expect("the nested module");
+        assert!(outer.contains("subs x0, x0, x1") && !outer.contains("adds"), "{text}");
+        assert!(inner.contains("adds x0, x0, x1") && inner.contains("ldr x2, [x1, #8]") && !inner.contains("subs"), "{text}");
+    }
+
+    /// The function an op's payload links to (`Module::add_func`) is copied and linked again.
+    #[test]
+    fn a_module_with_functions_made_by_add_func_is_absorbed() {
+        use crate::parser::ir::{func::FuncInfo, ids::AttrId};
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "a.dil").unwrap();
+        let mut lib = parse_module(&ctx, "func.func @b() {\n func.return\n}", "b.dil").unwrap();
+        let name = lib.intern_ident("b");
+        let b = lib.symbols.lookup(lib.root, name).expect("b");
+        let func = lib.add_func(FuncInfo::new_empty(name, AttrId::INVALID));
+        lib.set_op_func(b, func);
+        let root = main.absorb_module(&ctx, lib, "lib").unwrap();
+        let inner = main.symbols.lookup(root, name).expect("lib::b");
+        assert_eq!(main.op_func(inner).map(|f| f.name), Some(name));
+        assert_eq!(main.funcs.len(), 1);
+    }
+
+    /// The payload of an interned affine map or `!llvm.struct` names an entry of a store of the context, so it moves as it is and prints the same.
+    #[test]
+    fn payloads_of_types_and_attributes_are_context_wide() {
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "a.dil").unwrap();
+        let lib = parse_module(
+            &ctx,
+            "func.func @inc(%i: index) -> index {\n %r = affine.apply #affine.map<(d0) -> (d0 + 1)>(%i)\n func.return %r : index\n}",
+            "b.dil",
+        )
+        .unwrap();
+        let mut before = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut before).write_module(&ctx, &lib).unwrap();
+        main.absorb_module(&ctx, lib, "lib").unwrap();
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&ctx, &main).unwrap();
+        assert!(text.contains("(d0 + 1)"), "{text}\n{before}");
+    }
+
+    /// An op whose payload is neither an operand list nor a function has no place to go: refused, naming the op.
+    #[test]
+    fn a_payload_that_cannot_move_is_refused_by_the_name_of_its_op() {
+        use crate::parser::ir::dialect::ids::DialectPayload;
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "a.dil").unwrap();
+        let mut lib = parse_module(&ctx, "func.func @b() {\n func.return\n}", "b.dil").unwrap();
+        let ret = lib.ops.iter().find(|(_, op)| lib.get_string(op.name) == "func.return").map(|(id, _)| id).unwrap();
+        lib.ops[ret].payload = DialectPayload::from_u32s(3, 0);
+        assert_eq!(main.absorb_module(&ctx, lib, "lib"), Err(crate::parser::ir::absorb::AbsorbError::Payload("func.return".to_owned())));
+    }
+
     #[test]
     fn a_module_of_another_value_store_is_not_absorbed() {
         let ctx = Arc::new(Context::new());

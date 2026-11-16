@@ -17,11 +17,15 @@
 //! * **Locations** the other module made (`loc(…)`, a front end's tokens) are copied over.
 //! * **Symbols** are defined in this module's tables, in the tables of the absorbed modules.
 //!
-//! Not handled yet (the absorb is refused): assembly operands (they hold spans and registers by name) and functions made through `add_func`.
+//! * **Data of a dialect that sits beside an op** (`Op::payload`) is either an index into this module's own tables, which are copied over and indexed from
+//!   where the module's end was (assembly operand lists, `Module::asm_operands`; the functions of `Module::add_func`), or it is not an index of the
+//!   module at all. The payload of an interned type or attribute (`!llvm.struct`, `#affine.map`) names an entry of a store the [`Context`] owns, so it
+//!   means the same in every module of the context and moves as it is. A payload of an op that is neither of those is refused.
 
 use std::sync::Arc;
 
 use ahash::AHashMap;
+use dark_lang_adt::arena::ArenaKey;
 use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 
 use super::{
@@ -29,10 +33,12 @@ use super::{
     context::Context,
     dialect::reg::DialectId,
     flags::OpFlags,
-    ids::{AttrId, BlockId, OpId, RegionId, TypeId, ValueId},
+    ids::{AttrId, BlockId, FuncId, OpId, RegionId, TypeId, ValueId},
     loc::{CaptureTable, CaptureTableId, Loc, LocId, TokenSpanIndex},
     module::Module,
-    op::{Op, Successor, Use},
+    op::{Op, Param, Successor, Use},
+    operands::{AsmMem, AsmMemTerm, AsmOperand},
+    dialect::ids::DialectPayload,
     source::{SourceRegistry, TokenSource},
     types::{Dim, Field, GenericArg, GenericVar, Type, TypeSig, VecDim},
     value::ValueDef,
@@ -43,16 +49,13 @@ use super::{
 pub enum AbsorbError {
     /// The modules were lexed with different value stores, so an identifier id of one means another name in the other.
     OtherValueStore,
-    /// The module has assembly operands.
-    Asm,
-    /// The module has functions made through `Module::add_func`.
-    Funcs,
     /// The locations of this module are shared with a shard that is still running.
     Shared,
     /// A symbol of that name is already defined in the module.
     Duplicate(String),
-    /// An op holds data its dialect keeps for it (`Op::payload`), in a store of the registry of the other module.
-    Payload,
+    /// An op holds data its dialect keeps for it (`Op::payload`) that is not an assembly operand list or a function of the module, so nothing says where to
+    /// move it. The name of the op.
+    Payload(String),
 }
 
 impl std::fmt::Display for AbsorbError {
@@ -62,16 +65,22 @@ impl std::fmt::Display for AbsorbError {
                 f,
                 "the module was not lexed with the value store of this module's context (use `Context::value_store`)"
             ),
-            AbsorbError::Asm => write!(f, "a module with assembly operands cannot be absorbed yet"),
-            AbsorbError::Funcs => write!(f, "a module with functions made by `add_func` cannot be absorbed"),
             AbsorbError::Shared => write!(f, "the locations of the module are shared with a running shard"),
             AbsorbError::Duplicate(name) => write!(f, "`{name}` is already defined"),
-            AbsorbError::Payload => write!(f, "a module with ops that hold data of their dialect cannot be absorbed yet"),
+            AbsorbError::Payload(name) => {
+                write!(f, "`{name}` holds data of its dialect that is not an assembly operand list or a function, so it cannot be moved to another module")
+            }
         }
     }
 }
 
 impl std::error::Error for AbsorbError {}
+
+/// What the payload of an op of the absorbed module indexes.
+enum PayloadKind {
+    Asm { index: u32, extra: u32 },
+    Func(FuncId),
+}
 
 /// Where each item of the absorbed module went.
 #[derive(Default)]
@@ -80,6 +89,7 @@ struct Maps {
     regions: AHashMap<RegionId, RegionId>,
     blocks: AHashMap<BlockId, BlockId>,
     values: AHashMap<ValueId, ValueId>,
+    funcs: AHashMap<FuncId, FuncId>,
 }
 
 impl Maps {
@@ -286,6 +296,46 @@ impl Rewriter<'_> {
         }
     }
 
+    fn param(&mut self, p: &Param, values: &AHashMap<ValueId, ValueId>) -> Param {
+        Param {
+            value: values.get(&p.value).copied().unwrap_or(p.value),
+            value_span: TokenSpanIndex::INVALID,
+            ty: self.ty(p.ty),
+            ty_span: TokenSpanIndex::INVALID,
+            attrs: self.attr(p.attrs),
+        }
+    }
+
+    /// An assembly operand without the spans it holds and with its types rewritten (registers, labels and numbers are ids of the shared store).
+    fn operand(&mut self, operand: AsmOperand) -> AsmOperand {
+        let none = TokenSpanIndex::INVALID;
+        match operand {
+            AsmOperand::Reg(name, _) => AsmOperand::Reg(name, none),
+            AsmOperand::RegList(items) => AsmOperand::RegList(items.into_iter().map(|(n, _)| (n, none)).collect()),
+            AsmOperand::Mem(mem) => {
+                let AsmMem { ty, terms, writeback, disp_form, .. } = *mem;
+                let terms = terms
+                    .into_iter()
+                    .map(|t| match t {
+                        AsmMemTerm::Reg { name, neg, comma, .. } => AsmMemTerm::Reg { name, neg, comma, span: none },
+                        AsmMemTerm::Imm { value, neg, hash, comma, .. } => AsmMemTerm::Imm { value, neg, hash, comma, span: none },
+                        AsmMemTerm::Scaled { reg, scale, comma, .. } => AsmMemTerm::Scaled { reg, scale, comma, span: none },
+                        AsmMemTerm::Shift { kind, amount, hash, .. } => AsmMemTerm::Shift { kind, amount, hash, span: none },
+                        AsmMemTerm::Symbol { name, comma, .. } => AsmMemTerm::Symbol { name, comma, span: none },
+                    })
+                    .collect();
+                AsmOperand::Mem(Box::new(AsmMem { ty: self.ty(ty), terms, writeback, disp_form, span: none }))
+            }
+            AsmOperand::Shift { kind, amount, hash, .. } => AsmOperand::Shift { kind, amount, hash, span: none },
+            AsmOperand::Imm { id, ty, radix, neg, hash, .. } => AsmOperand::Imm { id, ty: self.ty(ty), radix, neg, hash, span: none },
+            AsmOperand::Real { id, ty, neg, hash, .. } => AsmOperand::Real { id, ty: self.ty(ty), neg, hash, span: none },
+            AsmOperand::Str(s, _) => AsmOperand::Str(s, none),
+            AsmOperand::SymbolRef(path) => AsmOperand::SymbolRef(path.into_iter().map(|(n, _)| (n, none)).collect()),
+            AsmOperand::Label(name, _) => AsmOperand::Label(name, none),
+            AsmOperand::SymbolicImm(name) => AsmOperand::SymbolicImm(name),
+        }
+    }
+
     /// `attr` without the token spans it holds (they index the token buffer of the module it was made in), and with the types in it rewritten.
     fn attr(&mut self, attr: AttrId) -> AttrId {
         if !attr.is_valid() {
@@ -344,14 +394,21 @@ impl Module {
         if !Arc::ptr_eq(&self.buf.value_store, &other.buf.value_store) {
             return Err(AbsorbError::OtherValueStore);
         }
-        if !other.asm_operands.is_empty() {
-            return Err(AbsorbError::Asm);
-        }
-        if other.funcs.len() != 0 {
-            return Err(AbsorbError::Funcs);
-        }
-        if other.ops.iter().any(|(_, op)| op.payload.is_valid()) {
-            return Err(AbsorbError::Payload);
+        // what an op's payload is, by the op: a list of assembly operands, or the function of a symbol; anything else has nowhere to go
+        let asm_names: Vec<_> = ["asm.inst", "asm.label", "asm.directive", "asm.raw", "asm.block"].iter().map(|n| other.intern_string(n)).collect();
+        let mut kinds: AHashMap<OpId, PayloadKind> = AHashMap::new();
+        for (id, op) in other.ops.iter() {
+            if !op.payload.is_valid() {
+                continue;
+            }
+            let (index, extra) = op.payload.to_u32s();
+            if asm_names.contains(&op.name) && (index as usize) < other.asm_operands.len() {
+                kinds.insert(id, PayloadKind::Asm { index, extra });
+            } else if op.flags.contains(OpFlags::SYMBOL) && other.funcs.get(FuncId::new(index, extra)).is_some() {
+                kinds.insert(id, PayloadKind::Func(FuncId::new(index, extra)));
+            } else {
+                return Err(AbsorbError::Payload(other.get_string(op.name).to_owned()));
+            }
         }
         let alias_name = self.intern_ident(alias);
         if self.symbols.lookup(self.root, alias_name).is_some_and(|op| self.ops.get(op).is_some()) {
@@ -396,6 +453,13 @@ impl Module {
             maps.values.insert(id, self.values.insert(value.clone()));
         }
 
+        // the assembly operand lists and the functions are copied the same way, and fixed with the rest
+        let asm_base = self.asm_operands.len() as u32;
+        self.asm_operands.extend(other.asm_operands.iter().cloned());
+        for (id, func) in other.funcs.iter() {
+            maps.funcs.insert(id, self.funcs.insert(func.clone()));
+        }
+
         // then every id they hold is replaced
         let mut rewriter = Rewriter { ctx, ops: &maps.ops, dialects: &dialects, types: AHashMap::new(), attrs: AHashMap::new() };
         for (old, &new) in &maps.ops {
@@ -423,7 +487,31 @@ impl Module {
             op.prev = maps.op(op.prev);
             op.next = maps.op(op.next);
             op.attrs = rewriter.attr(op.attrs);
-            let _ = old;
+            match kinds.get(old) {
+                Some(&PayloadKind::Asm { index, extra }) => op.payload = DialectPayload::from_u32s(asm_base + index, extra),
+                Some(&PayloadKind::Func(func)) => {
+                    let new = maps.funcs[&func];
+                    op.payload = DialectPayload::from_u32s(new.index(), new.generation());
+                }
+                None => {}
+            }
+        }
+        for list in &mut self.asm_operands[asm_base as usize..] {
+            for operand in list.iter_mut() {
+                *operand = rewriter.operand(std::mem::replace(operand, AsmOperand::SymbolicImm(Default::default())));
+            }
+        }
+        for &new in maps.funcs.values() {
+            let func = &mut self.funcs[new];
+            func.name_span = TokenSpanIndex::INVALID;
+            func.params = func.params.iter().map(|p| rewriter.param(p, &maps.values)).collect();
+            for (ty, span) in &mut func.ret_ty {
+                *ty = rewriter.ty(*ty);
+                *span = TokenSpanIndex::INVALID;
+            }
+            func.attrs = rewriter.attr(func.attrs);
+            func.body = maps.region(func.body);
+            func.parent = maps.op(func.parent);
         }
         for &new in maps.regions.values() {
             let region = &mut self.regions[new];
