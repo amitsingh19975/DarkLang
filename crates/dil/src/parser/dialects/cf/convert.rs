@@ -68,7 +68,7 @@ impl IrConverter for CfDialect {
 
 /// `cf.switch %flag : i32, [default: ^d, 1: ^a, 2: ^b]`: the default successor first, then one
 /// per case; the case values are the `case_values` attribute.
-fn switch(cx: &mut OpConv) {
+pub(crate) fn switch(cx: &mut OpConv) {
     let flag_ty = cx
         .nodes()
         .into_iter()

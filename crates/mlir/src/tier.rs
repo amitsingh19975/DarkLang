@@ -410,11 +410,11 @@ fn reachable(
         };
         visit(module, root, &mut |op| {
             let op_name = module.get_string(module.op(op).name);
-            // a call, or a function used as a value (its address goes to `pthread_create`, say): both need the callee compiled
+            // a call, or a function used as a value (its address goes to `pthread_create`, say): both need the callee compiled. The calls of the
+            // dialects that are lowered to `func.call` (`spirv.FunctionCall`, `wasmssa.call`) name the callee in the same `callee` attribute.
             let key = match op_name {
-                "func.call" => Some("callee"),
                 "func.constant" => Some("value"),
-                _ => None,
+                _ => Some("callee"),
             };
             if let Some(key) = key {
                 match ir_attr(&compiled.ctx, module, op, key) {
@@ -1016,7 +1016,7 @@ impl Tiering {
         let program: crate::frontend::Program = program.into();
         // checked native code that is refused an access is stopped from inside, and the call that started it gets the report as its error
         // (and a panic ends native code the same way: a program with one needs the guard too)
-        if policy.check || program.mentions(&["cf.panic", "cf.assert"]) {
+        if policy.check || program.mentions(&["cf.panic", "cf.assert", "spirv.Kill"]) {
             crate::guard::install();
         }
         // the program is compiled here once to learn its functions; the worker compiles its own copy

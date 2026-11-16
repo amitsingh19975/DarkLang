@@ -424,6 +424,11 @@ fn build_impl_inlining<'c>(
             } else {
                 // a function with no MLIR form (`wasmssa.func`, `spirv.func`) is declared as what it is lowered to
                 match fallback_copy(&compiled.ctx, &compiled.module, op) {
+                    // (an op that lowers to nothing is gone from the copy, and has nothing to declare)
+                    Ok((scratch, root)) if scratch.ops.get(root).is_none() => {
+                        drop(scratch);
+                        Ok(())
+                    }
                     Ok((scratch, root)) => {
                         let mut copy = Builder::new(context, &scratch, &compiled.ctx);
                         copy.declare_only = true;

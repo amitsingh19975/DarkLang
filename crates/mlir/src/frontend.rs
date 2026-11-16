@@ -22,7 +22,7 @@ use dark_lang_dil::{
 /// The passes of the MLIR path, after the standard checks: what the modes and purity say becomes hints (`export-facts`), ownership is not MLIR's, packed structs and unions are integers or
 /// slots, `asm.block` is `llvm.inline_asm`, and `ptr` and `struct` are the `llvm` dialect. Nothing else is lowered or optimized
 /// here: MLIR does that.
-pub const FOR_MLIR: &str = "export-facts, strip-ownership, lower-packed, lower-unions, erase-generics, symbol-dce, check-mlir";
+pub const FOR_MLIR: &str = "flatten-modules, export-facts, strip-ownership, lower-packed, lower-unions, erase-generics, symbol-dce, check-mlir";
 
 /// A module that went through the passes.
 pub struct Compiled {

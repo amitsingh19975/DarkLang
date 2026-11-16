@@ -1626,7 +1626,7 @@ pub const SPIRV: &[&str] = &[
     "spirv.ShiftRightArithmetic|operand1,operand2|result|||",
     "spirv.ShiftRightLogical|operand1,operand2|result|||",
     "spirv.SpecConstantComposite|||||S",
-    "spirv.SpecConstantOperation||result|||",
+    "spirv.SpecConstantOperation|operands*|result|||",
     "spirv.SpecConstant|||||S",
     "spirv.Store|ptr,value||||",
     "spirv.Switch|selector,defaultOperands*,targetOperands*|||defaultTarget,targets|AT",

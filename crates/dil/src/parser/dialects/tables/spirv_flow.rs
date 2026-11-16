@@ -13,7 +13,9 @@
 //! }
 //! ```
 //!
-//! Not here: `spirv.GlobalVariable` (it needs a device), `spirv.Switch`, `spirv.mlir.addressof` and `referenceof`, the spec constants, pointers in other storage classes than `Function`.
+//! `spirv.Switch` is a `cf.switch`, `Kill` a `cf.panic` (the invocation ends), `CopyMemory` a load and a store. A global variable of a class a host has (`Private`, `UniformConstant`, `Function`) is an
+//! `llvm.mlir.global` (data of the runtime) that `spirv.mlir.addressof` takes the address of; a specialization constant is the same, holding its default value, and `referenceof` loads it;
+//! `SpecConstantOperation` is the op it wraps. The globals of a device's classes (`Input`, `Output`, `Uniform`, `StorageBuffer`, `Workgroup`, `PushConstant`, …) stay behind a `khronos` target (`E203`).
 
 use smallvec::SmallVec;
 
@@ -51,7 +53,56 @@ pub(super) const NAMES: &[&str] = &[
     "spirv.Load",
     "spirv.Store",
     "spirv.AccessChain",
+    "spirv.Switch",
+    "spirv.Kill",
+    "spirv.CopyMemory",
+    "spirv.GlobalVariable",
+    "spirv.mlir.addressof",
+    "spirv.mlir.referenceof",
+    "spirv.SpecConstant",
+    "spirv.SpecConstantComposite",
+    "spirv.SpecConstantOperation",
+    "spirv.mlir.yield",
 ];
+
+/// The storage classes a global variable can have where there is one memory: `Private` (one per invocation, and a host runs one), `UniformConstant` (read-only) and `Function`.
+/// The others (`Input`, `Output`, `Uniform`, `StorageBuffer`, `Workgroup`, `PushConstant`, …) are a device's.
+pub(crate) fn host_global_class(class: &str) -> bool {
+    matches!(class, "Private" | "UniformConstant" | "Function")
+}
+
+/// The storage classes of the pointers a program can make on a host: those of a global that it has, memory in general (`CrossWorkgroup`), and `Generic`.
+pub(crate) fn host_pointer_class(class: &str) -> bool {
+    host_global_class(class) || matches!(class, "CrossWorkgroup" | "Generic")
+}
+
+/// The storage class written in a `!spirv.ptr<T, Class>`.
+fn class_of(text: &str) -> Option<String> {
+    let inside = text.trim().strip_suffix('>')?;
+    Some(inside.rsplit(',').next()?.trim().to_owned())
+}
+
+/// The storage class written as a string before the pointer (`spirv.Load "Function" %p`), as the `storage_class` attribute.
+fn literal_class(cx: &mut OpConv) {
+    if let Some(node) = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::AttrValue) {
+        let a = cx.attr(node);
+        if matches!(cx.ctx().get_attr(a), Some(AttrValue::Str(..))) {
+            cx.set_attr("storage_class", a);
+        }
+    }
+}
+
+/// The symbol an op defines, written first.
+fn module_symbol(cx: &mut OpConv) {
+    let Some(sym) = cx.find(NodeKind::SymboldRef) else { return };
+    let Some(n) = cx.find_in(sym, NodeKind::Name) else { return };
+    let name = cx.name_text(n);
+    let at = cx.at_node(n);
+    cx.set_sym_name_at(&name, at);
+    let a = cx.str_attr(&name);
+    cx.set_attr("sym_name", a);
+    cx.add_flags(OpFlags::SYMBOL);
+}
 
 // MARK: Syntax
 
@@ -116,8 +167,108 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> CstParserResult {
                 p.region();
             }
         }
-        "spirv.Return" | "spirv.Unreachable" => {
+        "spirv.Return" | "spirv.Unreachable" | "spirv.Kill" => {
             p.opt_attr_dict();
+        }
+        // spirv.Switch %selector : i32, [ default: ^bb1(%a : i32), 0: ^bb1(%b : i32), 1: ^bb3 ]
+        "spirv.Switch" => {
+            p.value_use();
+            if p.expect(Colon) {
+                p.ty();
+            }
+            if p.expect(Comma) && p.expect(LBracket) {
+                p.delimited(RBracket, Some(Comma), |p| {
+                    let case = p.start();
+                    if !p.opt_keyword("default") {
+                        p.attr_value_untyped();
+                    }
+                    if p.expect(Colon) {
+                        p.successor();
+                    }
+                    case.complete(p, NodeKind::SwitchCase);
+                });
+            }
+            p.opt_attr_dict();
+        }
+        // spirv.GlobalVariable @var [initializer(@c)] [bind(1, 2)] [built_in("Name")] [{attrs}] : !spirv.ptr<f32, Private>
+        "spirv.GlobalVariable" => {
+            p.symbol_ref();
+            if p.opt_keyword("initializer") {
+                p.expect(LParen);
+                p.symbol_ref();
+                p.expect(RParen);
+            }
+            if p.opt_keyword("bind") {
+                p.expect(LParen);
+                p.attr_value_untyped();
+                p.expect(Comma);
+                p.attr_value_untyped();
+                p.expect(RParen);
+            }
+            if p.opt_keyword("built_in") {
+                p.expect(LParen);
+                p.attr_value_untyped();
+                p.expect(RParen);
+            }
+            p.opt_attr_dict();
+            p.colon_type();
+        }
+        // %p = spirv.mlir.addressof @var : !spirv.ptr<f32, Private>        %c = spirv.mlir.referenceof @spec : i32
+        "spirv.mlir.addressof" | "spirv.mlir.referenceof" => {
+            p.symbol_ref();
+            p.opt_attr_dict();
+            p.colon_type();
+        }
+        // spirv.SpecConstant @c [spec_id(5)] = 42 : i32
+        "spirv.SpecConstant" => {
+            p.symbol_ref();
+            if p.opt_keyword("spec_id") {
+                p.expect(LParen);
+                p.attr_value_untyped();
+                p.expect(RParen);
+            }
+            p.expect(Eq);
+            p.attr_value();
+            if p.at(Colon) {
+                p.colon_type();
+            }
+        }
+        // spirv.SpecConstantComposite @c (@a, @b) : !spirv.struct<i32, f32>
+        "spirv.SpecConstantComposite" => {
+            p.symbol_ref();
+            p.expect(LParen);
+            p.delimited(RParen, Some(Comma), |p| {
+                p.symbol_ref();
+            });
+            p.colon_type();
+        }
+        // %c = spirv.SpecConstantOperation wraps "spirv.IAdd"(%a, %b) : (i32, i32) -> i32
+        "spirv.SpecConstantOperation" => {
+            p.opt_keyword("wraps");
+            p.attr_value_untyped();
+            p.operands_in(LParen, RParen);
+            p.opt_attr_dict();
+            p.colon_type();
+        }
+        // spirv.mlir.yield %c : i32
+        "spirv.mlir.yield" => {
+            p.opt_attr_dict();
+            p.value_use();
+            p.colon_type();
+        }
+        // spirv.CopyMemory "Function" %target, "Function" %source [["Aligned", 4]] : f32
+        "spirv.CopyMemory" => {
+            p.attr_value_untyped();
+            p.value_use();
+            p.expect(Comma);
+            p.attr_value_untyped();
+            p.value_use();
+            skip_access(p);
+            if p.eat(Comma) {
+                skip_access(p);
+            }
+            p.opt_attr_dict();
+            p.colon_type();
         }
         "spirv.ReturnValue" => {
             p.value_use();
@@ -309,8 +460,121 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             cx.results(&[]);
         }
         "spirv.func" => function(cx),
-        "spirv.Return" | "spirv.Unreachable" => {
+        "spirv.Return" | "spirv.Unreachable" | "spirv.Kill" => {
             cx.add_flags(OpFlags::TERMINATOR);
+            cx.results(&[]);
+        }
+        "spirv.Switch" => {
+            cx.add_flags(OpFlags::TERMINATOR | OpFlags::BRANCH);
+            crate::parser::dialects::cf::convert::switch(cx);
+            cx.results(&[]);
+        }
+        "spirv.GlobalVariable" => {
+            module_symbol(cx);
+            let node = first_colon_node(cx);
+            if let Some(t) = node.and_then(|n| pointee(cx, n)) {
+                let a = cx.type_attr(t);
+                cx.set_attr("elem", a);
+            }
+            if let Some(class) = node.and_then(|n| class_of(&cx.text_of(n))) {
+                let a = cx.str_attr(&class);
+                cx.set_attr("storage_class", a);
+            }
+            // the second symbol written is what starts the variable
+            if let Some(init) = cx.find_all(NodeKind::SymboldRef).get(1).copied() {
+                let a = cx.attr(init);
+                cx.set_attr("initializer", a);
+            }
+            cx.results(&[]);
+        }
+        "spirv.mlir.addressof" | "spirv.mlir.referenceof" => {
+            cx.add_flags(OpFlags::PURE);
+            let node = first_colon_node(cx);
+            let ty = cx.colon_type();
+            if let Some(sym) = cx.find(NodeKind::SymboldRef) {
+                let a = cx.attr(sym);
+                cx.set_attr(if name == "spirv.mlir.addressof" { "variable" } else { "spec_const" }, a);
+            }
+            if name == "spirv.mlir.addressof" {
+                if let Some(class) = node.and_then(|n| class_of(&cx.text_of(n))) {
+                    let a = cx.str_attr(&class);
+                    cx.set_attr("storage_class", a);
+                }
+            }
+            cx.results(&ty.into_iter().collect::<Vec<_>>());
+        }
+        "spirv.SpecConstant" => {
+            module_symbol(cx);
+            let value = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::AttrValue).last();
+            if let Some(node) = value {
+                let mut v = cx.attr(node);
+                // `= 42 : i32` carries its type; `= true` is a boolean
+                if !matches!(cx.ctx().get_attr(v), Some(AttrValue::Typed { .. } | AttrValue::Bool(..))) {
+                    if let Some(t) = cx.colon_type() {
+                        v = cx.intern_attr(AttrValue::Typed { value: v, ty: t, span: crate::parser::ir::loc::TokenSpanIndex::INVALID });
+                    }
+                }
+                cx.set_attr("default_value", v);
+            }
+            cx.results(&[]);
+        }
+        "spirv.SpecConstantComposite" => {
+            module_symbol(cx);
+            let parts: Vec<_> = cx.find_all(NodeKind::SymboldRef).into_iter().skip(1).map(|s| cx.attr(s)).collect();
+            let items: Vec<AttrValue> = parts.into_iter().filter_map(|a| cx.ctx().get_attr(a).cloned()).collect();
+            let list = cx.intern_attr(AttrValue::List(items, crate::parser::ir::loc::TokenSpanIndex::INVALID));
+            cx.set_attr("constituents", list);
+            if let Some(t) = cx.colon_type() {
+                let a = cx.type_attr(t);
+                cx.set_attr("type", a);
+            }
+            cx.results(&[]);
+        }
+        "spirv.SpecConstantOperation" => {
+            cx.add_flags(OpFlags::PURE);
+            let sig = cx.colon_type().and_then(|t| match cx.type_of(t) {
+                Some(Type::Func(sig)) => Some(sig),
+                _ => None,
+            });
+            let Some(sig) = sig else {
+                let at = cx.at();
+                cx.unsupported(at, "a specialization constant operation without a function type");
+                return ConvertResult::Success;
+            };
+            if let Some(node) = cx.children(cx.node()).into_iter().find(|&n| cx.kind(n) == NodeKind::AttrValue) {
+                let a = cx.attr(node);
+                cx.set_attr("wrapped", a);
+            }
+            if let Some(dict) = cx.find(NodeKind::AttrDict) {
+                cx.attrs_from(dict);
+            }
+            if let Some(list) = cx.find(NodeKind::OperandList) {
+                let uses: Vec<_> = cx.children(list).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
+                for (i, u) in uses.into_iter().enumerate() {
+                    cx.operand(u, sig.inputs.get(i).copied());
+                }
+            }
+            cx.results(&sig.outputs);
+        }
+        "spirv.mlir.yield" => {
+            cx.add_flags(OpFlags::TERMINATOR);
+            let ty = cx.colon_type();
+            if let Some(u) = cx.find(NodeKind::ValueUse) {
+                cx.operand(u, ty);
+            }
+            cx.results(&[]);
+        }
+        "spirv.CopyMemory" => {
+            literal_class(cx);
+            let ty = cx.colon_type();
+            if let Some(t) = ty {
+                let a = cx.type_attr(t);
+                cx.set_attr("elem", a);
+            }
+            let uses: Vec<_> = cx.nodes().into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
+            for u in uses {
+                cx.operand(u, Some(ptr));
+            }
             cx.results(&[]);
         }
         "spirv.ReturnValue" => {
@@ -393,9 +657,14 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
                 let a = cx.type_attr(t);
                 cx.set_attr("elem", a);
             }
+            if let Some(class) = node.and_then(|n| class_of(&cx.text_of(n))) {
+                let a = cx.str_attr(&class);
+                cx.set_attr("storage_class", a);
+            }
             cx.results(&[ptr]);
         }
         "spirv.Load" => {
+            literal_class(cx);
             let ty = cx.colon_type();
             if let Some(u) = cx.find(NodeKind::ValueUse) {
                 cx.operand(u, Some(ptr));
@@ -403,6 +672,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             cx.results(&ty.into_iter().collect::<Vec<_>>());
         }
         "spirv.Store" => {
+            literal_class(cx);
             let ty = cx.colon_type();
             let uses: Vec<_> = cx.nodes().into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueUse).collect();
             for (i, u) in uses.into_iter().enumerate() {
@@ -480,7 +750,10 @@ fn lower_structured(rw: &mut Rw, op: OpId) -> Option<()> {
     rw.replace(op, &args)
 }
 
-pub(super) fn patterns(set: &mut PatternSet) {
+/// `spirv.module` gives what it holds to the module around it, and the symbols that hold data (global variables, specialization constants) become the data of the program: they are
+/// lowered where all the module is, as a global is started by another symbol that a copy of one function does not have.
+pub(super) fn module_patterns(set: &mut PatternSet) {
+    global_patterns(set);
     set.on("spirv.module").named("spirv-structure").run(|rw, op| {
         let region = *rw.module().op(op).regions.first()?;
         let ops: Vec<OpId> = rw.blocks_of(region).into_iter().flat_map(|b| rw.module().block_ops(b).collect::<Vec<_>>()).collect();
@@ -489,6 +762,265 @@ pub(super) fn patterns(set: &mut PatternSet) {
         }
         rw.erase(op)
     });
+}
+
+// MARK: Module-level data
+
+fn unwrap_typed(rw: &Rw, v: &AttrValue) -> Option<AttrValue> {
+    match v {
+        AttrValue::Typed { value, .. } => Some(rw.ctx().get_attr(*value)?.clone()),
+        other => Some(other.clone()),
+    }
+}
+
+/// Writes the constant `value` of type `ty` where `buf` starts, as the VM lays the type out in memory.
+fn encode(rw: &Rw, value: &AttrValue, ty: TypeId, buf: &mut [u8]) -> Option<()> {
+    use crate::parser::ir::attr::DenseData;
+    let value = unwrap_typed(rw, value)?;
+    let put = |buf: &mut [u8], bytes: &[u8]| {
+        let n = bytes.len().min(buf.len());
+        buf[..n].copy_from_slice(&bytes[..n]);
+    };
+    match rw.ctx().get_type(ty.base())?.clone() {
+        Type::Integer(_) | Type::Index => {
+            let n = match value {
+                AttrValue::Int(id, _) => rw.module().integer(id)?.to_i128()?,
+                AttrValue::Bool(b, _) => i128::from(b),
+                _ => return None,
+            };
+            put(buf, &n.to_le_bytes());
+            Some(())
+        }
+        Type::Float(k) => {
+            let AttrValue::Real(id, _) = value else { return None };
+            let real = rw.module().buf.value_store.get_real(&id);
+            let f: f64 = real.to_string().replace(' ', "").parse().ok()?;
+            match k.width() {
+                32 => put(buf, &(f as f32).to_le_bytes()),
+                64 => put(buf, &f.to_le_bytes()),
+                _ => return None,
+            }
+            Some(())
+        }
+        Type::Vector { elem, .. } => {
+            let each = crate::vm::memory::size_of(rw.module(), rw.ctx(), elem).ok()?;
+            match value {
+                AttrValue::Dense { data: DenseData::Packed { blob, .. }, .. } => {
+                    put(buf, rw.ctx().get_blob(blob)?);
+                    Some(())
+                }
+                AttrValue::Dense { data: DenseData::Splat(v), .. } => {
+                    for chunk in buf.chunks_mut(each) {
+                        encode(rw, &v, elem, chunk)?;
+                    }
+                    Some(())
+                }
+                // the parts of a vector of constants, written one by one
+                AttrValue::List(items, _) => {
+                    for (item, chunk) in items.iter().zip(buf.chunks_mut(each)) {
+                        encode(rw, item, elem, chunk)?;
+                    }
+                    Some(())
+                }
+                _ => None,
+            }
+        }
+        Type::Array { elem, .. } => {
+            let each = crate::vm::memory::size_of(rw.module(), rw.ctx(), elem).ok()?;
+            let AttrValue::List(items, _) = value else { return None };
+            for (item, chunk) in items.iter().zip(buf.chunks_mut(each)) {
+                encode(rw, item, elem, chunk)?;
+            }
+            Some(())
+        }
+        Type::Aggregate { fields, .. } => {
+            let AttrValue::List(items, _) = value else { return None };
+            let offsets = crate::parser::ir::layout::field_offsets(rw.module(), rw.ctx(), ty)?;
+            for ((item, field), at) in items.iter().zip(&fields).zip(offsets) {
+                let at = usize::try_from(at).ok()?;
+                encode(rw, item, field.ty, buf.get_mut(at..)?)?;
+            }
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+/// The op that defines the symbol `name` (a spec constant stays findable after it is lowered to a global: it keeps its `default_value` or its `constituents`).
+fn find_symbol(rw: &Rw, name: &str) -> Option<OpId> {
+    use dark_lang_common::index::Index as _;
+    crate::parser::ir::walk::ops_under(rw.module(), rw.module().root)
+        .into_iter()
+        .find(|&o| rw.module().op(o).sym_name.is_valid() && rw.module().get_ident(rw.module().op(o).sym_name) == name)
+}
+
+fn symbol_of(rw: &Rw, v: &AttrValue) -> Option<String> {
+    match v {
+        AttrValue::SymbolRef(path, _) => Some(rw.module().get_ident(*path.last()?).to_owned()),
+        _ => None,
+    }
+}
+
+/// What a specialization constant is with its default value: the value of a scalar, or the list of the values of the parts of a composite.
+fn spec_value(rw: &Rw, name: &str, depth: u32) -> Option<AttrValue> {
+    let op = find_symbol(rw, name)?;
+    if let Some(v) = rw.m().attr(op, "default_value") {
+        return Some(v.clone());
+    }
+    if depth > 16 {
+        return None;
+    }
+    let AttrValue::List(items, _) = rw.m().attr(op, "constituents")?.clone() else { return None };
+    let parts: Option<Vec<AttrValue>> = items.iter().map(|i| spec_value(rw, &symbol_of(rw, i)?, depth + 1)).collect();
+    Some(AttrValue::List(parts?, crate::parser::ir::loc::TokenSpanIndex::INVALID))
+}
+
+/// The bytes as the dense value of a `llvm.mlir.global` (none for all zeros).
+fn bytes_attr(rw: &Rw, bytes: Vec<u8>) -> Option<crate::parser::ir::ids::AttrId> {
+    use crate::parser::ir::attr::DenseData;
+    if bytes.iter().all(|&b| b == 0) {
+        return None;
+    }
+    let byte = rw.ctx().intern_type(Type::Integer(8));
+    let tensor = rw.ctx().intern_type(Type::Tensor { elem: byte, dims: smallvec::SmallVec::new(), attrs: crate::parser::ir::ids::AttrId::INVALID });
+    let count = bytes.len() as u64;
+    let blob = rw.ctx().intern_blob(bytes);
+    Some(rw.ctx().intern_attr(AttrValue::Dense { ty: tensor, data: DenseData::Packed { kind: crate::parser::ir::attr::ElemKind::Int, bits: 8, count, blob }, span: crate::parser::ir::loc::TokenSpanIndex::INVALID }))
+}
+
+/// The op `op` as the `llvm.mlir.global` of a value of type `ty` that starts as `value`.
+fn into_global(rw: &mut Rw, op: OpId, ty: TypeId, value: Option<&AttrValue>, constant: bool, drop: &[&str]) -> Option<()> {
+    let size = crate::vm::memory::size_of(rw.module(), rw.ctx(), ty).ok()?;
+    let initial = match value {
+        Some(v) => {
+            let mut bytes = vec![0u8; size];
+            encode(rw, v, ty, &mut bytes)?;
+            bytes_attr(rw, bytes)
+        }
+        None => None,
+    };
+    let held = rw.ctx().intern_attr(AttrValue::Type(ty, crate::parser::ir::loc::TokenSpanIndex::INVALID));
+    let unit = rw.ctx().intern_attr(AttrValue::Unit(crate::parser::ir::loc::TokenSpanIndex::INVALID));
+    rw.modify(op, |m| {
+        m.rename("llvm.mlir.global");
+        m.set_attr("global_type", held);
+        for key in drop {
+            m.remove_attr(key);
+        }
+        if constant {
+            m.set_attr("constant", unit);
+        }
+        if let Some(v) = initial {
+            m.set_attr("value", v);
+        }
+    })
+}
+
+/// A name that lives as long as the program (the names of ops and attributes a pattern builds from what it reads).
+fn interned(text: &str) -> &'static str {
+    static NAMES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<&'static str>>> = std::sync::OnceLock::new();
+    let mut names = NAMES.get_or_init(Default::default).lock().expect("not poisoned");
+    if let Some(&n) = names.get(text) {
+        return n;
+    }
+    let leaked: &'static str = Box::leak(text.to_owned().into_boxed_str());
+    names.insert(leaked);
+    leaked
+}
+
+fn string_attr(rw: &Rw, op: OpId, key: &str) -> Option<String> {
+    match rw.m().attr(op, key)? {
+        AttrValue::Str(s, _) => Some(rw.module().get_string(*s).to_owned()),
+        _ => None,
+    }
+}
+
+/// The module-level symbols: global variables (memory that is in the runtime's data, so that the functions of any module the JIT builds reach one), specialization constants (the
+/// same, holding the default value: a host that specializes the module writes the data of that name before it runs) and what reads them.
+fn global_patterns(set: &mut PatternSet) {
+    set.on("spirv.GlobalVariable").named("spirv-globals").run(|rw, op| {
+        if !host_global_class(&string_attr(rw, op, "storage_class")?) {
+            return None;
+        }
+        let ty = type_attr(rw, op, "elem")?;
+        let class = string_attr(rw, op, "storage_class")?;
+        let value = match rw.m().attr(op, "initializer").cloned() {
+            Some(init) => Some(spec_value(rw, &symbol_of(rw, &init)?, 0)?),
+            None => None,
+        };
+        into_global(rw, op, ty, value.as_ref(), class == "UniformConstant", &["elem", "storage_class", "initializer", "bind", "built_in"])
+    });
+    set.on("spirv.SpecConstant").named("spirv-globals").run(|rw, op| {
+        let value = rw.m().attr(op, "default_value")?.clone();
+        let ty = match &value {
+            AttrValue::Typed { ty, .. } => *ty,
+            AttrValue::Bool(..) => rw.ctx().intern_type(Type::Integer(1)),
+            _ => return None,
+        };
+        into_global(rw, op, ty, Some(&value), false, &["spec_id"])
+    });
+    set.on("spirv.SpecConstantComposite").named("spirv-globals").run(|rw, op| {
+        let ty = type_attr(rw, op, "type")?;
+        let name = rw.module().get_ident(rw.module().op(op).sym_name).to_owned();
+        let value = spec_value(rw, &name, 0)?;
+        into_global(rw, op, ty, Some(&value), false, &["type"])
+    });
+}
+
+/// What reads the module-level symbols (a function's own ops: they need no more than a name).
+fn access_patterns(set: &mut PatternSet) {
+    set.on("spirv.mlir.addressof").named("spirv-globals").run(|rw, op| {
+        if !host_global_class(&string_attr(rw, op, "storage_class")?) {
+            return None;
+        }
+        let ptr = rw.module().value(*rw.results(op).first()?).ty;
+        let name = rw.m().attr(op, "variable")?.clone();
+        let name = rw.ctx().intern_attr(name);
+        rw.replace_with(op, OpSpec::new("llvm.mlir.addressof").result(ptr).attr("global_name", name))
+    });
+    set.on("spirv.mlir.referenceof").named("spirv-globals").run(|rw, op| {
+        let ty = rw.module().value(*rw.results(op).first()?).ty;
+        let ptr = rw.ctx().intern_type(Type::Ptr);
+        let name = rw.m().attr(op, "spec_const")?.clone();
+        let name = rw.ctx().intern_attr(name);
+        let at = rw.create_before(op, OpSpec::new("llvm.mlir.addressof").result(ptr).attr("global_name", name));
+        let at = rw.results(at)[0];
+        rw.replace_with(op, OpSpec::new("llvm.load").operand(at).result(ty))
+    });
+    // the operation of a specialization constant is computed with the values it has: the op it wraps, where it stands
+    set.on("spirv.SpecConstantOperation").named("spirv-globals").run(|rw, op| {
+        let operands = operands_of(rw, op);
+        if let Some(AttrValue::Str(wrapped, _)) = rw.m().attr(op, "wrapped").cloned() {
+            let name = rw.module().get_string(wrapped).to_owned();
+            let ty = rw.module().value(*rw.results(op).first()?).ty;
+            let mut spec = OpSpec::new(interned(&name)).operands(&operands).result(ty);
+            if let Some(AttrValue::Dict(items, _)) = rw.ctx().get_attr(rw.module().op(op).attrs).cloned() {
+                for (k, v) in items {
+                    let key = rw.module().get_string(k).to_owned();
+                    if key != "wrapped" {
+                        spec = spec.attr(interned(&key), v);
+                    }
+                }
+            }
+            return rw.replace_with(op, spec);
+        }
+        // written with its region: the op and the `spirv.mlir.yield` that gives its value
+        let region = *rw.module().op(op).regions.first()?;
+        let entry = *rw.module().region(region).blocks.first()?;
+        let body: Vec<OpId> = rw.module().block_ops(entry).collect();
+        let (last, rest) = body.split_last()?;
+        let value = *operands_of(rw, *last).first()?;
+        for &inner in rest {
+            rw.move_before(inner, op)?;
+        }
+        rw.replace(op, &[value])
+    });
+    set.on("spirv.mlir.yield").named("spirv-globals").run(|_, _| None);
+}
+
+pub(super) fn patterns(set: &mut PatternSet) {
+    module_patterns(set);
+    access_patterns(set);
     set.on("spirv.func").named("spirv-structure").run(|rw, op| rw.modify(op, |m| m.rename("func.func")));
     set.on("spirv.Return").named("spirv-structure").run(|rw, op| rw.replace_with(op, OpSpec::new("func.return")));
     set.on("spirv.ReturnValue").named("spirv-structure").run(|rw, op| {
@@ -496,6 +1028,20 @@ pub(super) fn patterns(set: &mut PatternSet) {
         rw.replace_with(op, OpSpec::new("func.return").operands(&values))
     });
     set.on("spirv.Unreachable").named("spirv-structure").run(|rw, op| rw.replace_with(op, OpSpec::new("llvm.unreachable")));
+    // `Kill` ends the invocation (a fragment shader's discard): here the call that runs it stops, and its caller is told so
+    set.on("spirv.Kill").named("spirv-structure").run(|rw, op| {
+        let text = rw.module().intern_string("spirv.Kill: the invocation is discarded");
+        let msg = rw.ctx().intern_attr(AttrValue::Str(text, crate::parser::ir::loc::TokenSpanIndex::INVALID));
+        rw.replace_with(op, OpSpec::new("cf.panic").attr("msg", msg))
+    });
+    set.on("spirv.Switch").named("spirv-structure").run(|rw, op| rw.modify(op, |m| m.rename("cf.switch")));
+    set.on("spirv.CopyMemory").named("spirv-memory").run(|rw, op| {
+        let [target, source] = <[ValueId; 2]>::try_from(operands_of(rw, op)).ok()?;
+        let ty = type_attr(rw, op, "elem")?;
+        let value = rw.create_before(op, OpSpec::new("llvm.load").operand(source).result(ty));
+        let value = rw.results(value)[0];
+        rw.replace_with(op, OpSpec::new("llvm.store").operands(&[value, target]))
+    });
     set.on("spirv.FunctionCall").named("spirv-structure").run(|rw, op| {
         let operands = operands_of(rw, op);
         let callee = rw.m().attr(op, "callee")?.clone();
