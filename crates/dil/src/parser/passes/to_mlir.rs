@@ -281,6 +281,16 @@ pub fn fallback_copy(
         module.target.triple.clone(),
     );
     scratch.target = module.target.clone();
+    // the declarations the constructs of `omp` and `acc` name (a privatizer, a reducer, a recipe) are read where the construct is lowered
+    let top: Vec<OpId> = module.block_ops(module.module_block()).collect();
+    for decl in top {
+        let name = module.get_string(module.op(decl).name);
+        if matches!(name, "omp.private" | "omp.declare_reduction" | "acc.private.recipe" | "acc.firstprivate.recipe" | "acc.reduction.recipe") {
+            let made = module.copy_subtree_to(&mut scratch, decl);
+            let at = scratch.module_block();
+            scratch.append_op(at, made);
+        }
+    }
     let copy = module.copy_subtree_to(&mut scratch, func);
     let block = scratch.module_block();
     scratch.append_op(block, copy);
