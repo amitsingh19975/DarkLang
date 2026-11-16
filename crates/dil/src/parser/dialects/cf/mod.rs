@@ -23,7 +23,7 @@ use crate::parser::{
     },
 };
 
-mod convert;
+pub(crate) mod convert;
 mod cst_parser;
 mod dump;
 

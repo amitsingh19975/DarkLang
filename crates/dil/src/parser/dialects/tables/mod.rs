@@ -280,6 +280,19 @@ impl DialectVerify for TableDialect {
     }
 }
 
+/// The patterns that unwrap a module op into the module around it (`spirv.module`): the JIT runs them before it builds, as it builds the functions of the top level.
+pub fn module_patterns(set: &mut PatternSet) {
+    spirv_flow::module_patterns(set);
+}
+
+/// Whether a `spirv` op that names a storage class (`storage_class`) is one a host can run: a global variable of the class, or a pointer of it.
+pub fn spirv_class_is_host(op: &str, class: &str) -> bool {
+    match op {
+        "spirv.GlobalVariable" | "spirv.mlir.addressof" => spirv_flow::host_global_class(class),
+        _ => spirv_flow::host_pointer_class(class),
+    }
+}
+
 fn spirv_hooks() -> Hooks {
     let mut hooks = spirv::hooks();
     hooks.lowered = spirv::lowered();
@@ -358,6 +371,9 @@ mod spirv_tests;
 
 #[cfg(test)]
 mod spirv_flow_tests;
+
+#[cfg(test)]
+mod spirv_more_tests;
 
 #[cfg(test)]
 mod wasm_tests;

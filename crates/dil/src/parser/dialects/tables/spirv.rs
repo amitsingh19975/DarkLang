@@ -46,6 +46,8 @@ enum How {
     Cast(&'static str),
     Select,
     Constant,
+    /// The operand: a cast between the storage classes of a pointer changes where the memory is, and a host has one memory.
+    Identity,
     /// `min(max(x, lo), hi)`
     Clamp(&'static str, &'static str),
     /// `SMod` (the result takes the sign of the divisor) and `FMod`.
@@ -144,6 +146,9 @@ const OPS: &[(&str, How)] = &[
     ("spirv.Undef", How::Undef),
     ("spirv.Select", How::Select),
     ("spirv.Constant", How::Constant),
+    ("spirv.PtrCastToGeneric", How::Identity),
+    ("spirv.GenericCastToPtr", How::Identity),
+    ("spirv.GenericCastToPtrExplicit", How::Identity),
     ("spirv.GL.Sqrt", How::Same("math.sqrt")),
     ("spirv.GL.InverseSqrt", How::Same("math.rsqrt")),
     ("spirv.GL.Exp", How::Same("math.exp")),
@@ -343,6 +348,10 @@ fn parse(p: &mut Parser, name: &str) -> CstParserResult {
     if matches!(how, How::Constant) {
         p.opt_attr_dict();
         p.attr_value();
+        // a list of the parts of an array or a struct has its type after it: `[1 : i32, 2 : i32] : !spirv.array<2 x i32>`
+        if p.at(Colon) {
+            p.colon_type();
+        }
         return CstParserResult::Success;
     }
     p.operands();
@@ -377,13 +386,20 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
     cx.add_flags(OpFlags::PURE);
     if matches!(how, How::Constant) {
         let Some(node) = cx.find(NodeKind::AttrValue) else { return ConvertResult::Success };
-        let value = cx.attr(node);
-        let ty = match cx.ctx().get_attr(value) {
+        let mut value = cx.attr(node);
+        let mut ty = match cx.ctx().get_attr(value) {
             Some(AttrValue::Typed { ty, .. }) => Some(*ty),
             Some(AttrValue::Dense { ty, .. }) => Some(*ty),
             Some(AttrValue::Bool(..)) => Some(cx.intern_type(Type::Integer(1))),
             _ => None,
         };
+        // the parts of an array or a struct: the type written after the list is the type of the constant
+        if ty.is_none() && matches!(cx.ctx().get_attr(value), Some(AttrValue::List(..))) {
+            if let Some(t) = cx.colon_type() {
+                value = cx.intern_attr(AttrValue::Typed { value, ty: t, span: crate::parser::ir::loc::TokenSpanIndex::INVALID });
+                ty = Some(t);
+            }
+        }
         let Some(ty) = ty else {
             let at = cx.at();
             cx.unsupported(at, "a `spirv.Constant` without a type");
@@ -434,7 +450,7 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
     }
     let result = match how {
         How::IntCompare(_) | How::FloatCompare(_) | How::FloatTest(_) => shaped_bool(cx, first, i1),
-        How::Cast(_) | How::IntConvert(_) | How::FloatConvert => to.unwrap_or(first),
+        How::Cast(_) | How::IntConvert(_) | How::FloatConvert | How::Identity => to.unwrap_or(first),
         How::Select => inputs.get(1).copied().unwrap_or(first),
         _ => first,
     };
@@ -545,7 +561,16 @@ fn lower(rw: &mut Rw, op: crate::parser::ir::ids::OpId, how: How) -> Option<()> 
         How::Constant => {
             let value = rw.m().attr(op, "value")?.clone();
             let attr = rw.ctx().intern_attr(value);
+            // an array, a struct or a matrix is made of its parts
+            if matches!(rw.ctx().get_type(ty.base())?, Type::Array { .. } | Type::Aggregate { .. }) {
+                let made = composite_constant(rw, op, attr, ty)?;
+                return rw.replace(op, &[made]);
+            }
             rw.replace_with(op, OpSpec::new("arith.constant").result(ty).attr("value", attr))
+        }
+        How::Identity => {
+            let [x] = <[ValueId; 1]>::try_from(operands).ok()?;
+            rw.replace(op, &[x])
         }
         How::SMod | How::FMod => {
             let [a, b] = <[ValueId; 2]>::try_from(operands).ok()?;
@@ -699,6 +724,48 @@ fn lower(rw: &mut Rw, op: crate::parser::ir::ids::OpId, how: How) -> Option<()> 
             rw.replace_with(op, OpSpec::new(max).operands(&[upper, lo]).result(ty))
         }
     }
+}
+
+/// The value of a constant of type `ty` written as `attr`: a list of the parts of an array or a struct (`[1 : i32, 2.0 : f32]`), each a constant of its own, or one value of a scalar or a vector.
+pub(super) fn composite_constant(rw: &mut Rw, op: crate::parser::ir::ids::OpId, attr: crate::parser::ir::ids::AttrId, ty: TypeId) -> Option<ValueId> {
+    let written = rw.ctx().get_attr(attr)?.clone();
+    let inner = match &written {
+        AttrValue::Typed { value, .. } if matches!(rw.ctx().get_attr(*value), Some(AttrValue::List(..))) => rw.ctx().get_attr(*value)?.clone(),
+        other => other.clone(),
+    };
+    let parts: Vec<TypeId> = match rw.ctx().get_type(ty.base())?.clone() {
+        Type::Array { elem, len } => {
+            let n = match inner {
+                AttrValue::List(ref items, _) => items.len(),
+                _ => return None,
+            };
+            let _ = len;
+            vec![elem; n]
+        }
+        Type::Aggregate { fields, .. } => fields.iter().map(|f| f.ty).collect(),
+        _ => {
+            // a leaf: a literal gets the type it stands for
+            let literal = match written {
+                AttrValue::Int(..) | AttrValue::Real(..) | AttrValue::Bool(..) => {
+                    let inner = rw.ctx().intern_attr(written);
+                    rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID })
+                }
+                _ => attr,
+            };
+            return Some(rw.constant(op, literal, ty));
+        }
+    };
+    let AttrValue::List(items, _) = inner else { return None };
+    if items.len() != parts.len() {
+        return None;
+    }
+    let mut values = Vec::new();
+    for (item, part) in items.into_iter().zip(parts) {
+        let id = rw.ctx().intern_attr(item);
+        values.push(composite_constant(rw, op, id, part)?);
+    }
+    let name = if matches!(rw.ctx().get_type(ty.base())?, Type::Array { .. }) { "array.make" } else { "struct.make" };
+    Some(made(rw, op, OpSpec::new(name).operands(&values).result(ty)))
 }
 
 fn made(rw: &mut Rw, op: crate::parser::ir::ids::OpId, spec: OpSpec) -> ValueId {

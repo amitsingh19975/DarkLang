@@ -37,7 +37,7 @@ const NEEDS: &[(&str, &str, &str)] = &[
 /// The `spirv` ops that need a device: builtins, images, groups and subgroups, atomics, barriers, cooperative matrices, entry points and the vendor extensions.
 fn device_bound(name: &str) -> bool {
     const WORDS: &[&str] = &[
-        "Group", "Image", "Atomic", "Barrier", "KHR.", "INTEL.", "ARM.", "EXT.", "EntryPoint", "ExecutionMode", "GlobalVariable", "Sampled", "Kill", "EmitVertex",
+        "Group", "Image", "Atomic", "Barrier", "KHR.", "INTEL.", "ARM.", "EXT.", "EntryPoint", "ExecutionMode", "Sampled", "EmitVertex",
         "EndPrimitive", "Tosa.", "CooperativeMatrix", "Subgroup", "Ballot",
     ];
     WORDS.iter().any(|w| name.contains(w))
@@ -149,6 +149,22 @@ fn attr_of(module: &Module, ctx: &Context, op: OpId, key: &str) -> Option<AttrVa
     }
 }
 
+/// `dialect_of` for an op: a `spirv` op that names a storage class (a global variable, a variable, a load, a store, an address of a global) is a device's when the class is one
+/// a host has no memory of (`Input`, `Workgroup`, `StorageBuffer`, …).
+fn needs_of(module: &Module, ctx: &Context, op: OpId, name: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    if let found @ Some(_) = dialect_of(name) {
+        return found;
+    }
+    if name.starts_with("spirv.")
+        && matches!(name, "spirv.GlobalVariable" | "spirv.mlir.addressof" | "spirv.Variable" | "spirv.Load" | "spirv.Store" | "spirv.CopyMemory")
+        && let Some(AttrValue::Str(class, _)) = attr_of(module, ctx, op, "storage_class")
+        && !crate::parser::dialects::tables::spirv_class_is_host(name, module.get_string(class))
+    {
+        return Some(("spirv", "gpu", "khronos"));
+    }
+    None
+}
+
 fn dialect_of(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
     if name.starts_with("spirv.") && !device_bound(name) {
         return None;
@@ -176,7 +192,7 @@ impl Pass for VerifyTargetOpsPass {
         let mut any_instruction = false;
         for (id, op) in module.ops.iter() {
             let name = module.get_string(op.name);
-            any_instruction |= dialect_of(name).is_some();
+            any_instruction |= needs_of(module, ctx, id, name).is_some();
             if op.name == func {
                 if op.sym_name.is_valid() && target_attribute(module, ctx, id).is_some() {
                     restricted.push((module.get_ident(op.sym_name).to_owned(), id));
@@ -189,7 +205,7 @@ impl Pass for VerifyTargetOpsPass {
         let mut bad = 0;
         for op in ops_under(module, target) {
             let name = module.get_string(module.op(op).name);
-            if let Some((dialect, key, value)) = dialect_of(name) {
+            if let Some((dialect, key, value)) = needs_of(module, ctx, op, name) {
                 if !allowed(module, ctx, op, key, value) {
                     let here = format!("{:?}", module.target.arch()).to_lowercase();
                     cx.diagnostics().error_at(op, TargetOnlyOp::diag(name, dialect, &format!("{key} = \"{value}\""), &here));

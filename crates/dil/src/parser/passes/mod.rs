@@ -46,6 +46,7 @@ mod inline;
 mod licm;
 mod lower;
 pub mod lower_asserts;
+mod flatten_modules;
 mod legalize_gpu_vectors;
 mod lower_math;
 mod target_ops;
@@ -251,6 +252,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         )
         .register("check-indices", check_access::check_indices)
         .register("lower-asserts", lower_asserts::lower_asserts)
+        .register("flatten-modules", flatten_modules::flatten_modules)
         .register("assume-ranges", assume::assume_ranges)
         .register("strip-ownership", StripOwnershipPass::default)
         .register("verify-ownership", OwnershipVerifyPass::default)
