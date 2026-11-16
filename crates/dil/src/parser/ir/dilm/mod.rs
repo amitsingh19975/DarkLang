@@ -56,7 +56,7 @@ pub use link::{Bodies, LinkReport, Roots};
 pub use upgrade::{CURRENT_EDITION, OpRecord, Upgrader, UpgraderRegistry};
 
 /// The version of the layout of the file. A file of another version is not read.
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 
 const MAGIC: &[u8; 4] = b"DILM";
 
@@ -172,6 +172,52 @@ pub struct Item {
     pub interface: Option<Interface>,
     /// Where the bytes of the source map of the item are, when it has one (see [`DilmFile::source_map`]).
     source_map: Option<(usize, usize)>,
+    artifacts: Vec<ArtifactEntry>,
+    offset: usize,
+    len: usize,
+}
+
+impl Item {
+    /// The key an artifact of this item is stored under when it was built for `target` (a triple) and `cpu` (its features): what it was built for, and the
+    /// content hash of the item, so an artifact of other code is not taken for this one's.
+    pub fn artifact_key(&self, target: &str, cpu: &str) -> String {
+        artifact_key(target, cpu, self.hash)
+    }
+
+    /// The kind and the key of each artifact the file holds for the item.
+    pub fn artifacts(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.artifacts.iter().map(|a| (a.kind.as_str(), a.key.as_str()))
+    }
+}
+
+/// What an artifact was built for: a target triple, the features of the cpu, and the content hash of the item. Two keys are the same artifact only if all
+/// three are.
+pub fn artifact_key(target: &str, cpu: &str, hash: u128) -> String {
+    format!("{target};{cpu};{hash:032x}")
+}
+
+/// Bytes kept with an item that were made from it for something specific (native code for a cpu, say), so that a program that has the same need does not
+/// make them again. The file does not look inside: `kind` says what they are and `key` what they were made for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Artifact {
+    /// What the bytes are (`"object"`, ...): the reader that knows the kind asks for it.
+    pub kind: String,
+    /// What they were built for (see [`artifact_key`]). A reader whose key is another one ignores them.
+    pub key: String,
+    pub bytes: Vec<u8>,
+}
+
+/// The item an artifact is asked for, as `write_with_artifacts` knows it.
+pub struct ArtifactItem<'a> {
+    pub op: OpId,
+    pub name: &'a str,
+    pub hash: u128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ArtifactEntry {
+    kind: String,
+    key: String,
     offset: usize,
     len: usize,
 }
@@ -224,6 +270,7 @@ struct Entry {
     needs: Vec<String>,
     /// Where the source map of the item is.
     source_map: Option<(usize, usize)>,
+    artifacts: Vec<ArtifactEntry>,
     offset: usize,
     len: usize,
 }
@@ -251,6 +298,28 @@ pub(crate) fn write_edition(
     payload: Payload,
     lowered: &mut dyn FnMut(OpId) -> Result<Option<Vec<u8>>, DilmError>,
     edition: &str,
+) -> Result<Vec<u8>, DilmError> {
+    write_full(ctx, module, payload, lowered, edition, &mut |_| Ok(Vec::new()))
+}
+
+/// [`write_with`] with artifacts: `artifacts` is called for each item and gives what to keep with it. The reader finds them with [`DilmFile::artifact`].
+pub fn write_with_artifacts(
+    ctx: &Context,
+    module: &Module,
+    payload: Payload,
+    lowered: &mut dyn FnMut(OpId) -> Result<Option<Vec<u8>>, DilmError>,
+    artifacts: &mut dyn FnMut(&ArtifactItem) -> Result<Vec<Artifact>, DilmError>,
+) -> Result<Vec<u8>, DilmError> {
+    write_full(ctx, module, payload, lowered, CURRENT_EDITION, artifacts)
+}
+
+fn write_full(
+    ctx: &Context,
+    module: &Module,
+    payload: Payload,
+    lowered: &mut dyn FnMut(OpId) -> Result<Option<Vec<u8>>, DilmError>,
+    edition: &str,
+    artifacts: &mut dyn FnMut(&ArtifactItem) -> Result<Vec<Artifact>, DilmError>,
 ) -> Result<Vec<u8>, DilmError> {
     let top = module.module_block();
     let ops: Vec<OpId> = module.block_ops(top).collect();
@@ -329,6 +398,15 @@ pub(crate) fn write_edition(
                 Some((at, bytes.len()))
             }
         };
+        let kept = {
+            let mut kept = Vec::new();
+            for a in artifacts(&ArtifactItem { op, name, hash: data.hash })? {
+                let at = bodies.bytes.len();
+                bodies.bytes.extend_from_slice(&a.bytes);
+                kept.push(ArtifactEntry { kind: a.kind, key: a.key, offset: at, len: a.bytes.len() });
+            }
+            kept
+        };
         entries.push(Entry {
             name: name.clone(),
             op: module.get_string(module.op(op).name).to_owned(),
@@ -341,6 +419,7 @@ pub(crate) fn write_edition(
             interface,
             needs: data.needs,
             source_map,
+            artifacts: kept,
             offset,
             len: body.len(),
         });
@@ -401,6 +480,13 @@ pub(crate) fn write_edition(
         if let Some((offset, len)) = e.source_map {
             out.var(offset as u64);
             out.var(len as u64);
+        }
+        out.len(e.artifacts.len());
+        for a in &e.artifacts {
+            out.str(&a.kind);
+            out.str(&a.key);
+            out.var(a.offset as u64);
+            out.var(a.len as u64);
         }
     }
     out.append(&bodies);
@@ -597,13 +683,17 @@ impl DilmFile {
                 None
             };
             let source_map = if has_map { Some((r.index()?, r.index()?)) } else { None };
-            items.push(Item { name, op, hash, generic, payload: kind, source, deps, inline, needs, interface, source_map, offset, len });
+            let mut artifacts = Vec::new();
+            for _ in 0..r.count()? {
+                artifacts.push(ArtifactEntry { kind: r.str()?.to_owned(), key: r.str()?.to_owned(), offset: r.index()?, len: r.index()? });
+            }
+            items.push(Item { name, op, hash, generic, payload: kind, source, deps, inline, needs, interface, source_map, artifacts, offset, len });
         }
         // the bytes of the items start where the index ends
         let bodies = MAGIC.len() + r.consumed();
         let total = body.len() - bodies;
         let outside = |offset: usize, len: usize| offset.checked_add(len).is_none_or(|end| end > total);
-        if items.iter().any(|i| outside(i.offset, i.len) || i.interface.as_ref().is_some_and(|f| outside(f.offset, f.len)) || i.source_map.is_some_and(|(o, l)| outside(o, l))) {
+        if items.iter().any(|i| outside(i.offset, i.len) || i.interface.as_ref().is_some_and(|f| outside(f.offset, f.len)) || i.source_map.is_some_and(|(o, l)| outside(o, l)) || i.artifacts.iter().any(|a| outside(a.offset, a.len))) {
             return Err(DilmError::Corrupt("an item lies outside the file".into()));
         }
         let by_name = items.iter().enumerate().map(|(n, i)| (i.name.clone(), n)).collect();
@@ -628,6 +718,14 @@ impl DilmFile {
     pub fn interface_bytes(&self, interface: &Interface) -> &[u8] {
         let start = self.bodies + interface.offset;
         &self.bytes[start..start + interface.len]
+    }
+
+    /// The artifact of kind `kind` kept with `item` for `key` (see [`Item::artifact_key`]), if the file has one. An artifact built for another key (another
+    /// target or cpu, or for code that was other than this item's) is not returned.
+    pub fn artifact(&self, item: &Item, kind: &str, key: &str) -> Option<&[u8]> {
+        let a = item.artifacts.iter().find(|a| a.kind == kind && a.key == key)?;
+        let start = self.bodies + a.offset;
+        Some(&self.bytes[start..start + a.len])
     }
 
     /// Where the ops of an item were written, by their number in the item (the root is 0), for the ones that say. Empty when the file has no source map for

@@ -3214,6 +3214,46 @@ mod tests {
         assert_eq!(DilmFile::open(crate::parser::ir::dilm::write(&new, &lib).unwrap()).unwrap().edition, crate::parser::ir::dilm::CURRENT_EDITION);
     }
 
+    /// What was built from an item is kept with it, and found again only by a reader that asks for what it was built for.
+    #[test]
+    fn artifacts_are_found_by_kind_and_key() {
+        use crate::parser::ir::dilm::{Artifact, DilmError, DilmFile, Payload, Roots, artifact_key};
+        let ctx = Arc::new(Context::new());
+        let lib = parse_module(&ctx, DILM_LIB, "lib.dil").unwrap();
+        let bytes = crate::parser::ir::dilm::write_with_artifacts(&ctx, &lib, Payload::Ir, &mut |_| Ok(None), &mut |item| {
+            // native code for two cpus for `inc`, nothing for the others
+            Ok(if item.name == "inc" {
+                vec![
+                    Artifact { kind: "object".into(), key: artifact_key("aarch64-apple-darwin", "+neon", item.hash), bytes: b"arm code".to_vec() },
+                    Artifact { kind: "object".into(), key: artifact_key("x86_64-unknown-linux-gnu", "+avx2", item.hash), bytes: b"x86 code".to_vec() },
+                    Artifact { kind: "vm-note".into(), key: artifact_key("aarch64-apple-darwin", "+neon", item.hash), bytes: b"note".to_vec() },
+                ]
+            } else {
+                vec![]
+            })
+        })
+        .unwrap();
+        let file = DilmFile::open(bytes.clone()).unwrap();
+        let inc = file.item("inc").unwrap();
+        let arm = inc.artifact_key("aarch64-apple-darwin", "+neon");
+        assert_eq!(file.artifact(inc, "object", &arm), Some(&b"arm code"[..]));
+        assert_eq!(file.artifact(inc, "vm-note", &arm), Some(&b"note"[..]));
+        assert_eq!(file.artifact(inc, "object", &inc.artifact_key("x86_64-unknown-linux-gnu", "+avx2")), Some(&b"x86 code"[..]));
+        // another cpu, another kind, another item, or code that is not this item's: not found
+        assert_eq!(file.artifact(inc, "object", &inc.artifact_key("aarch64-apple-darwin", "+sve")), None);
+        assert_eq!(file.artifact(inc, "bytecode", &arm), None);
+        assert_eq!(file.artifact(file.item("twice").unwrap(), "object", &arm), None);
+        assert_eq!(file.artifact(inc, "object", &artifact_key("aarch64-apple-darwin", "+neon", inc.hash ^ 1)), None);
+        assert_eq!(inc.artifacts().count(), 3);
+        // the items are read as before, and the artifacts are inside the digest
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "m.dil").unwrap();
+        assert_eq!(main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap().loaded.len(), 5);
+        let mut flipped = bytes;
+        let at = flipped.len() - 20;
+        flipped[at] ^= 1;
+        assert_eq!(DilmFile::open(flipped).unwrap_err(), DilmError::Digest);
+    }
+
     /// A function comes as its declaration when the program only checks its calls; generic and inline functions keep their body.
     #[test]
     fn a_function_can_be_imported_as_its_declaration() {
