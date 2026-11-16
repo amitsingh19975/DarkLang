@@ -424,3 +424,79 @@ fn a_library_with_data_runs_from_objects() {
     assert_eq!([go(0), go(1), go(2)], [30, 50, 70]);
     assert_eq!((orc.pipelines_run(), orc.objects_added()), (1, 2));
 }
+
+/// The machine code is kept in the file itself: the program that imports it links it without compiling.
+#[test]
+fn the_machine_code_kept_in_the_file_is_linked_without_compiling() {
+    use crate::dilm::Imports;
+    use dark_lang_common::runtime::Runtime;
+    let ctx = Arc::new(DilContext::new());
+    let lib = parse_module(&ctx, LIB, "lib.dil").unwrap();
+    let context = jit::context();
+    let with = DilmFile::open(dilm::write_with_objects(&context, &ctx, &lib, "lib", 2).unwrap_or_else(|e| panic!("{e}"))).unwrap();
+    // the file holds an object for each function it has as MLIR
+    assert!(with.items().iter().filter(|i| i.payload == Payload::Mlir).all(|i| i.artifacts().any(|(kind, _)| kind == "object")));
+    let without = DilmFile::open(dilm::write(&context, &ctx, &lib).unwrap()).unwrap();
+    assert!(without.items().iter().all(|i| i.artifacts().next().is_none()));
+
+    let run = |file: DilmFile| {
+        let context = jit::context();
+        let compiled = frontend::compile(MAIN).unwrap_or_else(|e| panic!("{e}"));
+        let mut main = crate::build::build(&context, &compiled).unwrap();
+        jit::lower(&context, &mut main).unwrap();
+        let orc = Arc::new(OrcJit::new().unwrap());
+        let mut imports = Imports::new(Arc::new(Runtime::new()), 2);
+        imports.add("lib", file);
+        let imports = Arc::new(imports);
+        imports.attach(&orc);
+        orc.add_module(&main, 2).unwrap();
+        let go: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("go").unwrap()) };
+        (go(5), orc.pipelines_run(), orc.objects_added())
+    };
+    // the program itself is the one pipeline run when the objects are in the file; the two items are compiled when they are not
+    assert_eq!(run(with), (7, 1, 2));
+    assert_eq!(run(without), (7, 3, 0));
+}
+
+/// A program checked by the IR front end sees an MLIR file's functions as declarations (no stub to write) and its generic function as IR, which the
+/// program specializes; the machine runs the program with the MLIR items the JIT reads for it.
+#[test]
+fn a_program_calls_an_mlir_function_and_a_generic_one_of_the_same_file() {
+    use crate::dilm::Imports;
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::parser::ir::dilm::{Bodies, Roots};
+    let lib_ctx = Arc::new(DilContext::new());
+    let lib = parse_module(&lib_ctx, LIB, "lib.dil").unwrap();
+    let file = DilmFile::open(dilm::write(&jit::context(), &lib_ctx, &lib).unwrap()).unwrap();
+
+    let ctx = Arc::new(DilContext::new());
+    let mut main = parse_module(
+        &ctx,
+        "func.func @go(%n: i64) -> i64 {\n %a = func.call @lib::@twice(%n) : (i64) -> i64\n %b = func.call @lib::@add(%a, %a) : (i64, i64) -> i64\n func.return %b : i64\n}",
+        "main.dil",
+    )
+    .unwrap();
+    let report = main.link_dilm_with(&ctx, &file, "lib", Roots::Referenced, Bodies::GenericsOnly).unwrap_or_else(|e| panic!("{e}"));
+    let mut declared = report.declarations.clone();
+    declared.sort();
+    // (only what the program names: what `twice` itself calls is the JIT's to load)
+    assert_eq!(declared, ["twice"]);
+    // the generic function came with its body; it is specialized for the call here, and the unit goes to MLIR
+    let compiled = frontend::compile_module(ctx, main).unwrap_or_else(|e| panic!("{e}"));
+    let context = jit::context();
+    let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}:\n{}", compiled.text()));
+    jit::lower(&context, &mut module).unwrap();
+    let orc = Arc::new(OrcJit::new().unwrap());
+    let mut imports = Imports::new(Arc::new(Runtime::new()), 2);
+    imports.add("lib", file);
+    let imports = Arc::new(imports);
+    imports.attach(&orc);
+    orc.add_module(&module, 2).unwrap();
+    let go: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("go").unwrap()) };
+    // twice(5) = 7, then 7 + 7
+    assert_eq!(go(5), 14);
+    assert_eq!(go(0), 4);
+    let mut loaded = imports.loaded();
+    loaded.sort();
+    assert_eq!(loaded, ["lib::inc", "lib::twice"]);
+}

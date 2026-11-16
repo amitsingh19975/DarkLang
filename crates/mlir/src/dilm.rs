@@ -77,6 +77,24 @@ fn symbols<'c, 'a>(module: &'a Module<'c>) -> Vec<(String, melior::ir::operation
 
 /// Writes the top-level symbols of `module` as a `.dilm` file of MLIR items. `ctx` is the context `module` was made in.
 pub fn write(context: &Context, ctx: &Arc<DilContext>, module: &DilModule) -> Result<Vec<u8>, DilmError> {
+    write_impl(context, ctx, module, &[])
+}
+
+/// [`write`], and the machine code of each function for the host this runs on is kept in the file with it, ready to link without compiling
+/// ([`write_objects`]; read through [`Imports::add`], which finds it by the key of the importer's host, level and `alias`). The file is written twice:
+/// the objects are made from the first, and the second holds them.
+pub fn write_with_objects(context: &Context, ctx: &Arc<DilContext>, module: &DilModule, alias: &str, level: u8) -> Result<Vec<u8>, DilmError> {
+    let first = DilmFile::open(write(context, ctx, module)?)?;
+    let objects = write_objects(context, &first, alias, level).map_err(DilmError::Unsupported)?;
+    write_impl(context, ctx, module, &objects)
+}
+
+/// The text of a key, which the container keeps as a string.
+fn key_text(key: &[u8]) -> String {
+    key.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn write_impl(context: &Context, ctx: &Arc<DilContext>, module: &DilModule, objects: &[ObjectArtifact]) -> Result<Vec<u8>, DilmError> {
     let mut compiled_module = module.clone();
     compiled_module.target = dark_lang_features::target::TargetSpec::host(true);
     let compiled = frontend::compile_module(ctx.clone(), compiled_module).map_err(DilmError::Unsupported)?;
@@ -89,7 +107,7 @@ pub fn write(context: &Context, ctx: &Arc<DilContext>, module: &DilModule) -> Re
     };
     // the static data the module defines, written as the items that define it
     let statics = build::static_data(context, &compiled).map_err(DilmError::Unsupported)?;
-    dark_lang_dil::parser::ir::dilm::write_with(ctx, module, Payload::Mlir, &mut |op| {
+    dark_lang_dil::parser::ir::dilm::write_with_artifacts(ctx, module, Payload::Mlir, &mut |op| {
         let data = module.op(op);
         if is_global(module.get_string(data.name)) {
             let name = module.get_ident(data.sym_name);
@@ -111,6 +129,12 @@ pub fn write(context: &Context, ctx: &Arc<DilContext>, module: &DilModule) -> Re
         }
         let built = build::build_functions(context, &compiled, None, &only, false).map_err(DilmError::Unsupported)?;
         bytecode(&built).map(Some).map_err(DilmError::Unsupported)
+    }, &mut |item| {
+        Ok(objects
+            .iter()
+            .filter(|o| o.item == item.name)
+            .map(|o| dark_lang_dil::parser::ir::dilm::Artifact { kind: "object".to_owned(), key: key_text(&o.key), bytes: o.bytes.clone() })
+            .collect())
     })
 }
 
@@ -362,7 +386,10 @@ impl Imports {
     /// looks an object up**: the file's own artifact store (`DilmFile::artifact(item, "object", key)`) is asked here when the container has it.
     fn object_for(&self, which: usize, item: &Item, jit_: &OrcJit) -> Option<Vec<u8>> {
         let key = object_key(jit_, self.level, &self.files[which].0, item.hash);
-        self.objects[which].iter().find(|o| o.item == item.name && o.key == key).map(|o| o.bytes.clone())
+        if let Some(o) = self.objects[which].iter().find(|o| o.item == item.name && o.key == key) {
+            return Some(o.bytes.clone());
+        }
+        self.files[which].1.artifact(item, "object", &key_text(&key)).map(<[u8]>::to_vec)
     }
 
     /// The items read so far (`alias::name`), in the order they were read.
