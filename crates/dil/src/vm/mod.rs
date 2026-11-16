@@ -3045,6 +3045,26 @@ mod tests {
         let _ = DilmError::Truncated;
     }
 
+    /// An error in an item of a file is reported at the line of the op in the library, not at the first line of the item.
+    #[test]
+    fn an_error_in_an_imported_item_names_the_line_of_the_library() {
+        use crate::parser::ir::dilm::{DilmFile, Roots};
+        let lib_ctx = Arc::new(Context::new());
+        let lib_src = "func.func @ok(%a: i64) -> i64 {\n func.return %a : i64\n}\n\n\
+            func.func @broken(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %b = arith.addi %a, %one : i64\n %c = func.call @missing(%b) : (i64) -> i64\n func.return %c : i64\n}";
+        let lib = parse_module(&lib_ctx, lib_src, "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&lib_ctx, &lib).unwrap()).unwrap();
+        let map = file.source_map(file.item("broken").unwrap()).unwrap();
+        // the ops of the item are on lines 5 to 9, each its own
+        assert!(map.iter().any(|(_, r)| r.line == 8), "{map:?}");
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(&ctx, "func.func @go(%n: i64) -> i64 {\n %a = func.call @lib::@broken(%n) : (i64) -> i64\n func.return %a : i64\n}", "main.dil").unwrap();
+        main.link_dilm(&ctx, &file, "lib", Roots::Referenced).unwrap();
+        let error = standard_checks(&ctx, &mut main, VM_CHECKS).unwrap_err();
+        assert!(error.contains("\"lib.dil\":8:"), "{error}");
+        assert!(!error.contains("\"lib.dil\":5:"), "{error}");
+    }
+
     /// A function comes as its declaration when the program only checks its calls; generic and inline functions keep their body.
     #[test]
     fn a_function_can_be_imported_as_its_declaration() {

@@ -48,7 +48,7 @@ pub use encode::canonical_bytes;
 pub use link::{Bodies, LinkReport, Roots};
 
 /// The version of the layout of the file. A file of another version is not read.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 const MAGIC: &[u8; 4] = b"DILM";
 
@@ -147,6 +147,8 @@ pub struct Item {
     /// The declaration of the function (`func.func private @name(types) -> types` with the attributes of the checks), when the item is a function that
     /// has a body.
     pub interface: Option<Interface>,
+    /// Where the bytes of the source map of the item are, when it has one (see [`DilmFile::source_map`]).
+    source_map: Option<(usize, usize)>,
     offset: usize,
     len: usize,
 }
@@ -186,6 +188,8 @@ struct Entry {
     deps: Vec<String>,
     /// The names its declaration refers to, where its bytes are.
     interface: Option<(Vec<String>, usize, usize)>,
+    /// Where the source map of the item is.
+    source_map: Option<(usize, usize)>,
     offset: usize,
     len: usize,
 }
@@ -259,6 +263,17 @@ pub fn write_with(
             bodies.bytes.extend_from_slice(&i.bytes);
             (deps, at, i.bytes.len())
         });
+        let source_map = {
+            let ranges = op_ranges(ctx, module, op);
+            if ranges.is_empty() {
+                None
+            } else {
+                let bytes = write_source_map(&ranges);
+                let at = bodies.bytes.len();
+                bodies.bytes.extend_from_slice(&bytes);
+                Some((at, bytes.len()))
+            }
+        };
         entries.push(Entry {
             name: name.clone(),
             op: module.get_string(module.op(op).name).to_owned(),
@@ -269,6 +284,7 @@ pub fn write_with(
             source: source_range(ctx, module, op),
             deps,
             interface,
+            source_map,
             offset,
             len: body.len(),
         });
@@ -290,7 +306,7 @@ pub fn write_with(
         out.str(&e.name);
         out.str(&e.op);
         out.u128_le(e.hash);
-        out.u8(u8::from(e.generic) | (u8::from(e.inline) << 1) | (u8::from(e.interface.is_some()) << 2));
+        out.u8(u8::from(e.generic) | (u8::from(e.inline) << 1) | (u8::from(e.interface.is_some()) << 2) | (u8::from(e.source_map.is_some()) << 3));
         out.u8(e.kind.code());
         match &e.source {
             Some(s) => {
@@ -317,6 +333,10 @@ pub fn write_with(
             out.var(*offset as u64);
             out.var(*len as u64);
         }
+        if let Some((offset, len)) = e.source_map {
+            out.var(offset as u64);
+            out.var(len as u64);
+        }
     }
     out.append(&bodies);
     let digest = encode::hash128(&out.bytes);
@@ -326,6 +346,78 @@ pub fn write_with(
 
 /// Where the item of `op` was written: what the op's location says, else the tokens of its name.
 fn source_range(ctx: &Context, module: &Module, op: OpId) -> Option<SourceRange> {
+    op_range(ctx, module, op)
+}
+
+/// Where each op of the item of `root` was written, by its number in the item (the order of the walk), for the ops that say.
+fn op_ranges(ctx: &Context, module: &Module, root: OpId) -> Vec<(u32, SourceRange)> {
+    encode::Shape::of(module, root)
+        .ops
+        .iter()
+        .enumerate()
+        .filter_map(|(n, &op)| op_range(ctx, module, op).map(|r| (n as u32, r)))
+        .collect()
+}
+
+fn zigzag(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)) as u64
+}
+
+fn unzigzag(v: u64) -> i64 {
+    ((v >> 1) as i64) ^ -((v & 1) as i64)
+}
+
+/// The source map of an item: the files its ops were written in, and for each op that has one its place, each relative to the one before it (the ops
+/// are in the order of the walk, which is the order of the source for the most part).
+fn write_source_map(ranges: &[(u32, SourceRange)]) -> Vec<u8> {
+    let mut files: Vec<&str> = Vec::new();
+    for (_, r) in ranges {
+        if !files.contains(&r.file.as_str()) {
+            files.push(&r.file);
+        }
+    }
+    let mut w = Writer::default();
+    w.len(files.len());
+    for f in &files {
+        w.str(f);
+    }
+    w.len(ranges.len());
+    let (mut prev_op, mut prev_line) = (0u32, 0i64);
+    for (n, r) in ranges {
+        w.var(u64::from(n - prev_op));
+        prev_op = *n;
+        w.var(files.iter().position(|f| *f == r.file).expect("listed") as u64);
+        w.var(zigzag(i64::from(r.line) - prev_line));
+        prev_line = i64::from(r.line);
+        w.var(u64::from(r.col));
+        w.var(u64::from(r.end_line.saturating_sub(r.line)));
+        w.var(u64::from(r.end_col));
+    }
+    w.bytes
+}
+
+fn read_source_map(bytes: &[u8]) -> Result<Vec<(u32, SourceRange)>, DilmError> {
+    let mut r = Reader::new(bytes);
+    let mut files = Vec::new();
+    for _ in 0..r.count()? {
+        files.push(r.str()?.to_owned());
+    }
+    let n = r.count()?;
+    let mut out = Vec::with_capacity(n);
+    let (mut op, mut line) = (0u32, 0i64);
+    for _ in 0..n {
+        op = op.checked_add(r.var()? as u32).ok_or_else(|| DilmError::Corrupt("a source map is out of order".into()))?;
+        let file = files.get(r.index()?).ok_or_else(|| DilmError::Corrupt("a source map names a file that is not listed".into()))?.clone();
+        line += unzigzag(r.var()?);
+        let col = r.var()? as u32;
+        let end_line = (line as u32).saturating_add(r.var()? as u32);
+        let end_col = r.var()? as u32;
+        out.push((op, SourceRange { file, line: line as u32, col, end_line, end_col }));
+    }
+    Ok(out)
+}
+
+fn op_range(ctx: &Context, module: &Module, op: OpId) -> Option<SourceRange> {
     let data = module.op(op);
     if data.loc.is_valid() {
         match module.location(data.loc) {
@@ -396,6 +488,7 @@ impl DilmFile {
             let generic = flags & 1 != 0;
             let inline = flags & 2 != 0;
             let has_interface = flags & 4 != 0;
+            let has_map = flags & 8 != 0;
             let kind = match r.u8()? {
                 0 => Payload::Ir,
                 1 => Payload::Mlir,
@@ -427,13 +520,14 @@ impl DilmFile {
             } else {
                 None
             };
-            items.push(Item { name, op, hash, generic, payload: kind, source, deps, inline, interface, offset, len });
+            let source_map = if has_map { Some((r.index()?, r.index()?)) } else { None };
+            items.push(Item { name, op, hash, generic, payload: kind, source, deps, inline, interface, source_map, offset, len });
         }
         // the bytes of the items start where the index ends
         let bodies = MAGIC.len() + r.consumed();
         let total = body.len() - bodies;
         let outside = |offset: usize, len: usize| offset.checked_add(len).is_none_or(|end| end > total);
-        if items.iter().any(|i| outside(i.offset, i.len) || i.interface.as_ref().is_some_and(|f| outside(f.offset, f.len))) {
+        if items.iter().any(|i| outside(i.offset, i.len) || i.interface.as_ref().is_some_and(|f| outside(f.offset, f.len)) || i.source_map.is_some_and(|(o, l)| outside(o, l))) {
             return Err(DilmError::Corrupt("an item lies outside the file".into()));
         }
         let by_name = items.iter().enumerate().map(|(n, i)| (i.name.clone(), n)).collect();
@@ -458,6 +552,18 @@ impl DilmFile {
     pub fn interface_bytes(&self, interface: &Interface) -> &[u8] {
         let start = self.bodies + interface.offset;
         &self.bytes[start..start + interface.len]
+    }
+
+    /// Where the ops of an item were written, by their number in the item (the root is 0), for the ones that say. Empty when the file has no source map for
+    /// the item.
+    pub fn source_map(&self, item: &Item) -> Result<Vec<(u32, SourceRange)>, DilmError> {
+        match item.source_map {
+            Some((offset, len)) => {
+                let start = self.bodies + offset;
+                read_source_map(&self.bytes[start..start + len])
+            }
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Checks that every dialect the file uses is registered in `ctx`.

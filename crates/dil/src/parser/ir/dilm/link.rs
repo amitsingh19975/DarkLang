@@ -113,7 +113,14 @@ impl Module {
                 (Some(interface), true) => file.interface_bytes(interface),
                 _ => file.item_bytes(item),
             };
-            let root = match self.load_item(ctx, bytes, block, loc) {
+            let op_locs: Vec<(u32, LocId)> = match file.source_map(item) {
+                Ok(map) => map.iter().map(|(n, range)| (*n, self.location_of(ctx, Some(range)))).collect(),
+                Err(error) => {
+                    self.unlink_nested(nested, &loaded);
+                    return Err(error);
+                }
+            };
+            let root = match self.load_item(ctx, bytes, block, loc, &op_locs) {
                 Ok(root) => root,
                 Err(error) => {
                     // nothing of this link stays

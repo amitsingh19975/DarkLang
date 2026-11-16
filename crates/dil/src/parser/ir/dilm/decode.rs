@@ -351,7 +351,7 @@ impl<'a> Tables<'a> {
 impl Module {
     /// Reads the item `bytes` (see `encode`) into this module as the last op of `into`, every op of it located at `loc`. Returns the root op. Nothing is
     /// left in the module when it fails.
-    pub(crate) fn load_item(&mut self, ctx: &Context, bytes: &[u8], into: BlockId, loc: LocId) -> Result<OpId, DilmError> {
+    pub(crate) fn load_item(&mut self, ctx: &Context, bytes: &[u8], into: BlockId, loc: LocId, op_locs: &[(u32, LocId)]) -> Result<OpId, DilmError> {
         let mut r = Reader::new(bytes);
         let (n_ops, n_regions, n_blocks, n_values) = (r.count()?, r.count()?, r.count()?, r.count()?);
         if n_ops == 0 {
@@ -398,7 +398,7 @@ impl Module {
             })
             .collect();
 
-        match self.decode_item(ctx, &mut r, &ops, &regions, &blocks, &values, into, loc) {
+        match self.decode_item(ctx, &mut r, &ops, &regions, &blocks, &values, into, loc, op_locs) {
             Ok(()) => Ok(ops[0]),
             Err(error) => {
                 for id in ops {
@@ -429,6 +429,7 @@ impl Module {
         values: &[ValueId],
         into: BlockId,
         loc: LocId,
+        op_locs: &[(u32, LocId)],
     ) -> Result<(), DilmError> {
         let (new_ops, new_regions, new_blocks, new_values) = {
             let module: &Module = self;
@@ -481,7 +482,7 @@ impl Module {
             }
 
             let mut new_ops = Vec::with_capacity(ops.len());
-            for _ in ops {
+            for at in 0..ops.len() {
                 let name_text = t.s(r.var()?)?;
                 let mut op = Op::new(module.intern_string(name_text));
                 op.dialect = {
@@ -511,7 +512,10 @@ impl Module {
                     let n = r.index()?;
                     op.regions.push(*regions.get(n).ok_or_else(|| DilmError::Corrupt("a region that is not in the item".into()))?);
                 }
-                op.loc = loc;
+                op.loc = match op_locs.binary_search_by_key(&(at as u32), |&(n, _)| n) {
+                    Ok(found) => op_locs[found].1,
+                    Err(_) => loc,
+                };
                 new_ops.push(op);
             }
 
@@ -613,9 +617,13 @@ impl Module {
                 }
             }
         }
-        // every value of the item says where it was made
+        // every value of the item says where it was made: where its op is, else where the item is
         for &value in values {
-            self.values[value].loc = loc;
+            let at = match self.values[value].def {
+                ValueDef::OpResult { op } => self.ops[op].loc,
+                _ => loc,
+            };
+            self.values[value].loc = at;
         }
         Ok(())
     }
