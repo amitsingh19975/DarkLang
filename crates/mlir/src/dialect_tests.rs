@@ -5,6 +5,7 @@
 //! A dialect with no entry here has no JIT form: `complex` (the JIT has no complex type) and the table dialects whose ops only name an instruction.
 
 mod omp;
+mod omp_more;
 use crate::{frontend, jit, orc::OrcJit};
 
 fn lowers(source: &str) -> Result<(), String> {

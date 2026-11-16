@@ -42,6 +42,8 @@ mod spirv_flow;
 mod emitc;
 mod sequential;
 mod sequential_data;
+mod sequential_more;
+mod acc_more;
 mod mpi;
 pub mod shape;
 pub mod tosa;
@@ -380,3 +382,9 @@ mod sequential_more_tests;
 
 #[cfg(test)]
 mod sequential_acc_tests;
+
+#[cfg(test)]
+mod sequential_loops_tests;
+
+#[cfg(test)]
+mod sequential_acc_more_tests;

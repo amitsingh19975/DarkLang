@@ -13,6 +13,8 @@
 //!   recipe makes and settles (see `sequential_data`). A reducer or privatizer that is only named, never declared, leaves the body in the variable itself, which for
 //!   one thread is what combining one private copy that started as the identity gives. The declarations (`omp.declare_reduction`, `omp.private`, the recipes of `acc`)
 //!   go when no construct names them any more; `omp.critical.declare` only names a thing.
+//! * The rest is in `sequential_more` (`omp`: `cancel`, `scan`, `ordered`, `iterator`, `interop`, the canonical loops and their transformations) and `acc_more` (`acc`: bounds, compute
+//!   regions, shared memory, the reduction ops, `acc.loop` tiles). What only makes sense on a device has its meaning there: one thread, the host's memory.
 //!
 //! ```text
 //! omp.parallel { omp.wsloop reduction(@add_f32 %acc -> %a : !llvm.ptr) { omp.loop_nest (%i, %j) : i32 = (%l0, %l1) to (%u0, %u1) step (%s0, %s1) { …  omp.yield } } omp.terminator }
@@ -38,7 +40,7 @@ use crate::{
     },
 };
 
-use super::{Hooks, sequential_data};
+use super::{Hooks, acc_more, sequential_data, sequential_more};
 
 const OMP_REGIONS: &[&str] = &[
     "omp.parallel",
@@ -144,14 +146,31 @@ const CAPTURED_CLAUSES: &[&str] = &["private", "firstprivate", "reduction", "til
 const BARE: &[&str] = &["async", "wait", "if_present", "finalize", "nowait", "attributes"];
 
 pub(super) fn omp() -> Hooks {
-    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("scf", patterns)), exec: None, lowered: OMP_LOWERED, types: None }
+    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("scf", patterns)), exec: None, lowered: OMP_LOWERED, types: Some((&["omp.cli", "omp.iterated"], sequential_more::types)) }
 }
 
 pub(super) fn acc() -> Hooks {
-    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("scf", patterns)), exec: None, lowered: ACC_LOWERED, types: None }
+    Hooks { parse: Some(parse), convert: Some(convert), lower: Some(("scf", patterns)), exec: None, lowered: ACC_LOWERED, types: Some((&["acc.data_bounds_ty", "acc.private_type"], acc_more::types)) }
 }
 
 const OMP_LOWERED: &[&str] = &[
+    "omp.new_cli",
+    "omp.tile",
+    "omp.fuse",
+    "omp.interchange",
+    "omp.reverse",
+    "omp.stripe",
+    "omp.unroll_full",
+    "omp.unroll_heuristic",
+    "omp.unroll_partial",
+    "omp.cancel",
+    "omp.cancellation_point",
+    "omp.scan",
+    "omp.ordered",
+    "omp.iterator",
+    "omp.interop.init",
+    "omp.interop.use",
+    "omp.interop.destroy",
     "omp.parallel",
     "omp.wsloop",
     "omp.single",
@@ -199,6 +218,22 @@ const OMP_LOWERED: &[&str] = &[
     "omp.atomic.update",
 ];
 const ACC_LOWERED: &[&str] = &[
+    "acc.get_extent",
+    "acc.get_lowerbound",
+    "acc.get_upperbound",
+    "acc.get_stride",
+    "acc.compute_region",
+    "acc.par_width",
+    "acc.gpu_shared_memory",
+    "acc.reduction_init",
+    "acc.reduction_combine_region",
+    "acc.reduction_accumulate",
+    "acc.reduction_accumulate_array",
+    "acc.reduction_combine",
+    "acc.privatize",
+    "acc.private_local",
+    "acc.unwrap_private",
+    "acc.on_device",
     "acc.parallel",
     "acc.kernels",
     "acc.serial",
@@ -260,7 +295,7 @@ fn terminator_of(name: &str) -> &'static str {
 
 /// One clause, `name(…)`, as a `Field` node. With `capture` every variable (`%x`) in it is a `ValueUse` of the op; in the clauses of `ARGUMENT_CLAUSES` the items
 /// `%x -> %arg : type` are `ParamItem`s, a use, the argument it becomes in the body, and the type.
-fn clause(p: &mut Parser, capture: bool) {
+pub(super) fn clause(p: &mut Parser, capture: bool) {
     let field = p.start();
     let arguments = ARGUMENT_CLAUSES.contains(&&*p.cur_text());
     p.bump_any();
@@ -307,7 +342,7 @@ fn clauses_until_body(p: &mut Parser) {
 }
 
 /// The clauses of an op with no body: words that are clauses, and the ones that stand alone.
-fn clause_list(p: &mut Parser) {
+pub(super) fn clause_list(p: &mut Parser) {
     loop {
         if p.at(LParen) {
             // `acc.wait(%a : i32)`
@@ -347,6 +382,9 @@ fn clause_list(p: &mut Parser) {
 }
 
 fn parse(p: &mut Parser, name: &str) -> CstParserResult {
+    if let Some(done) = sequential_more::parse(p, name).or_else(|| acc_more::parse(p, name)) {
+        return done;
+    }
     if OMP_REGIONS.contains(&name) || ACC_REGIONS.contains(&name) {
         clauses_until_body(p);
         p.region();
@@ -499,15 +537,19 @@ fn parse(p: &mut Parser, name: &str) -> CstParserResult {
         }
         // `acc.loop [clauses] control(%i : i32) = (%lb : i32) to (%ub : i32) step (%st : i32) { … } [attributes {…}]`
         "acc.loop" => {
-            while !p.at(LBrace) && !p.at_eof() && !(p.at(Identifier) && p.cur_text() == "control" && p.nth_at(1, LParen)) {
+            while !p.at(LBrace) && !p.at_eof() && !(p.at(Identifier) && p.cur_text() == "control" && p.nth_at(1, LParen)) && !(p.at(LParen) && p.nth_at(1, Percentage)) {
                 if p.at(Identifier) && p.nth_at(1, LParen) {
-                    clause(p, false);
+                    let capture = CAPTURED_CLAUSES.contains(&&*p.cur_text());
+                    clause(p, capture);
                 } else {
                     p.bump_any();
                 }
             }
-            if p.at(Identifier) && p.cur_text() == "control" {
-                p.bump_any();
+            if (p.at(Identifier) && p.cur_text() == "control") || (p.at(LParen) && p.nth_at(1, Percentage)) {
+                // (`control` is how the dialect prints it; its page writes the list without the word)
+                if p.at(Identifier) {
+                    p.bump_any();
+                }
                 let names = p.start();
                 p.bump_any();
                 p.delimited(RParen, Some(Comma), |p| {
@@ -525,8 +567,13 @@ fn parse(p: &mut Parser, name: &str) -> CstParserResult {
                     let list = p.start();
                     if p.expect(LParen) {
                         p.delimited(RParen, Some(Comma), |p| {
-                            p.value_use();
-                            if p.eat(Colon) {
+                            // `(%a : i32, %b : i32)` or `(%a, %b : i32, i32)`
+                            if p.at(Percentage) {
+                                p.value_use();
+                                if p.eat(Colon) {
+                                    p.ty();
+                                }
+                            } else {
                                 p.ty();
                             }
                         });
@@ -570,8 +617,12 @@ fn clause_name(cx: &OpConv<'_, '_>, field: NodeId) -> String {
 
 /// Every variable of the clauses as an operand (the `%var -> %arg` items too), and `clause.items` with what each is.
 pub(super) fn collect_clauses(cx: &mut OpConv<'_, '_>) -> Clauses {
+    collect_clauses_with(cx, Vec::new())
+}
+
+/// [`collect_clauses`] for an op that has operands of its own before them (`tags` says what each is).
+pub(super) fn collect_clauses_with(cx: &mut OpConv<'_, '_>, mut tags: Vec<String>) -> Clauses {
     let mut entry = Vec::new();
-    let mut tags: Vec<String> = Vec::new();
     let fields: Vec<_> = cx.nodes().into_iter().filter(|&n| cx.kind(n) == NodeKind::Field).collect();
     for f in fields {
         let name = clause_name(cx, f);
@@ -640,6 +691,9 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
         cx.attrs_from(dict);
     }
     cx.add_flags(OpFlags::empty());
+    if let Some(done) = sequential_more::convert(cx, name).or_else(|| acc_more::convert(cx, name)) {
+        return done;
+    }
     if OMP_REGIONS.contains(&name) || ACC_REGIONS.contains(&name) {
         let clauses = collect_clauses(cx);
         if let Some(region) = cx.find(NodeKind::Region) {
@@ -793,6 +847,7 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             cx.results(&[]);
         }
         "acc.loop" => {
+            collect_clauses(cx);
             let entry_names: Vec<String> = cx
                 .find(NodeKind::ParamList)
                 .map(|l| cx.children(l).into_iter().filter(|&n| cx.kind(n) == NodeKind::ValueDef).map(|d| cx.tokens_of(d).iter().skip(1).map(|&t| cx.token_text(t)).collect()).collect())
@@ -834,6 +889,8 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
 // MARK: Lowering
 
 fn patterns(set: &mut PatternSet) {
+    sequential_more::patterns(set);
+    acc_more::patterns(set);
     for name in OMP_REGIONS.iter().chain(ACC_REGIONS) {
         set.on(name).named("sequential-region").run(|rw, op| inline_region(rw, op));
     }
@@ -883,6 +940,11 @@ fn patterns(set: &mut PatternSet) {
     }
     for name in ["omp.yield", "acc.yield", "omp.terminator", "acc.terminator"] {
         set.on(name).named("sequential-yield").run(|rw, op| {
+            // the end of a canonical loop is the loop's to take away: the loop may still be transformed
+            let owner = rw.module().region(rw.module().block(rw.module().op(op).parent).parent).parent;
+            if crate::parser::ir::ids::OpId::is_valid(owner) && rw.m().name(owner) == "omp.canonical_loop" {
+                return None;
+            }
             let values: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
             rw.replace_with(op, OpSpec::new("scf.yield").operands(&values))
         });
@@ -926,9 +988,15 @@ fn inline_region(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     if rw.module().op(op).regions.len() != 1 || !rw.module().op(op).results.is_empty() {
         return None;
     }
+    // the construct around goes first: a cancel in this one belongs to it, and it looks for them in its own body
+    let around = rw.module().region(rw.module().block(rw.module().op(op).parent).parent).parent;
+    if OpId::is_valid(around) && (OMP_REGIONS.contains(&rw.m().name(around)) || ACC_REGIONS.contains(&rw.m().name(around))) {
+        return None;
+    }
     let region = rw.module().op(op).regions[0];
     let block = *rw.blocks_of(region).first()?;
     let params = rw.block_args(block);
+    sequential_more::cancel_in_construct(rw, op)?;
     let sharing = sequential_data::begin(rw, op, &params)?;
     let made = rw.create_before(op, OpSpec::new("scf.execute_region"));
     let (_, inner) = rw.create_region(made, &[]);
@@ -948,6 +1016,11 @@ fn inline_region(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
 /// `omp.loop_nest` and `acc.loop` with `control`: the bounds are the lower bounds, the upper bounds and the steps, of as many dimensions as the body has arguments;
 /// each dimension is an `scf.for` inside the one before.
 fn nest_of_loops(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+    // the construct around goes first (it takes the clauses and the cancels of its body)
+    let around = rw.module().region(rw.module().block(rw.module().op(op).parent).parent).parent;
+    if OpId::is_valid(around) && (OMP_REGIONS.contains(&rw.m().name(around)) || ACC_REGIONS.contains(&rw.m().name(around))) {
+        return None;
+    }
     // the clauses of an `acc.loop` come first: what they hand the body is made before the loop, and settled after it
     let given = sequential_data::items(rw, op).len();
     let all: Vec<ValueId> = rw.module().op(op).operands.iter().map(|u| u.value).collect();
@@ -955,6 +1028,7 @@ fn nest_of_loops(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     if operands.is_empty() || operands.len() % 3 != 0 || rw.module().op(op).regions.len() != 1 {
         return None;
     }
+    sequential_more::cancel_in_loop(rw, op)?;
     let sharing = sequential_data::begin(rw, op, &[])?;
     let n = operands.len() / 3;
     let region = rw.module().op(op).regions[0];
@@ -964,8 +1038,8 @@ fn nest_of_loops(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
         return None;
     }
     let inclusive = rw.m().attr(op, "loop_inclusive").is_some() || matches!(rw.m().attr(op, "inclusiveUpperbound"), Some(AttrValue::DenseArray { values, .. }) if values.iter().any(|v| matches!(v, AttrValue::Bool(true, _) | AttrValue::Int(..))));
-    let mut blocks: Vec<BlockId> = Vec::new();
-    let mut ivs: Vec<ValueId> = Vec::new();
+    // the bounds of each dimension, the upper one made exclusive
+    let mut dims: Vec<(ValueId, ValueId, ValueId)> = Vec::new();
     for d in 0..n {
         let (lb, mut ub, step) = (operands[d], operands[n + d], operands[2 * n + d]);
         let ty = rw.module().value(ub).ty;
@@ -977,7 +1051,63 @@ fn nest_of_loops(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
             let sum = rw.create_before(op, OpSpec::new("arith.addi").operands(&[ub, one]).result(ty));
             ub = rw.results(sum)[0];
         }
-        let spec = OpSpec::new("scf.for").operands(&[lb, ub, step]);
+        dims.push((lb, ub, step));
+    }
+    // `tile(…)`: the first size is the innermost loop's, a size below 1 is the whole range
+    let tiles = sequential_data::operands_of_clause(rw, op, "tile");
+    let mut blocks: Vec<BlockId> = Vec::new();
+    let mut ivs: Vec<ValueId> = Vec::new();
+    let mut tile_ivs: Vec<ValueId> = Vec::new();
+    let mut tile_steps: Vec<ValueId> = Vec::new();
+    let tiled = tiles.len() == n;
+    if tiled {
+        for (d, &(lb, ub, step)) in dims.iter().enumerate() {
+            let ty = rw.module().value(lb).ty;
+            let size = cast_int(rw, op, tiles[n - 1 - d], ty);
+            let zero = sequential_data::int_constant(rw, op, ty, 0);
+            let one = sequential_data::int_constant(rw, op, ty, 1);
+            let whole = rw.create_before(op, OpSpec::new("arith.subi").operands(&[ub, lb]).result(ty));
+            let whole = rw.results(whole)[0];
+            let i1 = rw.ctx().intern_type(Type::Integer(1));
+            let sgt = rw.module().intern_string("sgt");
+            let sgt = rw.ctx().intern_attr(AttrValue::Str(sgt, TokenSpanIndex::INVALID));
+            let positive = rw.create_before(op, OpSpec::new("arith.cmpi").operands(&[whole, zero]).result(i1).attr("predicate", sgt));
+            let positive = rw.results(positive)[0];
+            let whole = rw.create_before(op, OpSpec::new("arith.select").operands(&[positive, whole, one]).result(ty));
+            let whole = rw.results(whole)[0];
+            let sized = rw.create_before(op, OpSpec::new("arith.cmpi").operands(&[size, zero]).result(i1).attr("predicate", sgt));
+            let sized = rw.results(sized)[0];
+            let each = rw.create_before(op, OpSpec::new("arith.select").operands(&[sized, size, whole]).result(ty));
+            let each = rw.results(each)[0];
+            let by = rw.create_before(op, OpSpec::new("arith.muli").operands(&[each, step]).result(ty));
+            tile_steps.push(rw.results(by)[0]);
+        }
+        for (d, &(lb, ub, _)) in dims.iter().enumerate() {
+            let spec = OpSpec::new("scf.for").operands(&[lb, ub, tile_steps[d]]);
+            let made = match blocks.last() {
+                None => rw.create_before(op, spec),
+                Some(&b) => rw.create_at_end(b, spec),
+            };
+            let ty = rw.module().value(lb).ty;
+            let (_, block) = rw.create_region(made, &[ty]);
+            tile_ivs.push(rw.block_args(block)[0]);
+            blocks.push(block);
+        }
+    }
+    let mut element_uppers: Vec<ValueId> = Vec::new();
+    if tiled {
+        let inside = *blocks.last()?;
+        for (d, &(lb, ub, _)) in dims.iter().enumerate() {
+            let ty = rw.module().value(lb).ty;
+            let hi = rw.create_at_end(inside, OpSpec::new("arith.addi").operands(&[tile_ivs[d], tile_steps[d]]).result(ty));
+            let hi = rw.results(hi)[0];
+            let cut = rw.create_at_end(inside, OpSpec::new("arith.minsi").operands(&[hi, ub]).result(ty));
+            element_uppers.push(rw.results(cut)[0]);
+        }
+    }
+    for (d, &(lb, ub, step)) in dims.iter().enumerate() {
+        let (from, to) = if tiled { (tile_ivs[d], element_uppers[d]) } else { (lb, ub) };
+        let spec = OpSpec::new("scf.for").operands(&[from, to, step]);
         let made = match blocks.last() {
             None => rw.create_before(op, spec),
             Some(&b) => rw.create_at_end(b, spec),
@@ -1005,6 +1135,25 @@ fn nest_of_loops(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     }
     sequential_data::finish(rw, op, sharing)?;
     rw.erase(op)
+}
+
+/// `v` as an integer of type `to` (through `index` when the types differ).
+fn cast_int(rw: &mut Rewriter<'_, '_>, anchor: OpId, v: ValueId, to: TypeId) -> ValueId {
+    let from = rw.module().value(v).ty;
+    if from == to {
+        return v;
+    }
+    let index = rw.ctx().intern_type(Type::Index);
+    let mut v = v;
+    if from != index {
+        let made = rw.create_before(anchor, OpSpec::new("arith.index_cast").operand(v).result(index));
+        v = rw.results(made)[0];
+    }
+    if to != index {
+        let made = rw.create_before(anchor, OpSpec::new("arith.index_cast").operand(v).result(to));
+        v = rw.results(made)[0];
+    }
+    v
 }
 
 /// The element a pointer-like value points to: a `memref` holds its element type, a pointer is told by the op (`elem_type`).

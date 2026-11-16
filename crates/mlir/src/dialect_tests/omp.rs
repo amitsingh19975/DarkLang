@@ -15,6 +15,12 @@ fn with_m(decls: &str, name: &str, body: &str) -> String {
 }
 
 pub(super) fn programs() -> Vec<(&'static str, String)> {
+    let mut all = base();
+    all.extend(super::omp_more::programs());
+    all
+}
+
+fn base() -> Vec<(&'static str, String)> {
     vec![
         (
             "omp private copy",
