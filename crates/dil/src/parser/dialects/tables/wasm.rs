@@ -114,7 +114,7 @@ pub(super) fn hooks() -> Hooks {
         lower: Some(("arith", all_patterns)),
         exec: None,
         lowered: lowered(),
-        types: Some((&["wasmssa", "wasmssa.local"], super::wasm_syntax::builtin)),
+        types: Some((&["wasmssa", "wasmssa.local", "wasmssa.funcref", "wasmssa.externref"], super::wasm_syntax::builtin)),
     }
 }
 

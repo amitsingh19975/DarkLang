@@ -190,3 +190,122 @@ wasmssa.func @run() -> i32 {
 }");
     assert_eq!(r, i32v(1));
 }
+
+/// The dialect's docs define no instruction that reads or writes a memory or a table (`load`, `store`, `memory.size`, `memory.grow`, `table.get`, `table.set`, … are not ops of `wasmssa`),
+/// so a memory, a table and their imports are declarations: they parse as the docs write them, and what is around them runs as it does without them.
+#[test]
+fn memories_and_tables_are_declarations() {
+    let r = run("wasmssa.memory @mem_0 !wasmssa<limit[0:65536]>
+wasmssa.memory exported @mem_1 !wasmssa<limit[512:]>
+wasmssa.table @tab_0 !wasmssa<tabletype !wasmssa.funcref [2:]>
+wasmssa.table exported @tab_1 !wasmssa<tabletype !wasmssa.externref [1:8]>
+wasmssa.import_mem \"mem\" from \"my_module\" as @mem_2 {limits = !wasmssa<limit[2:]>}
+wasmssa.import_table \"table\" from \"my_module\" as @tab_2 {type = !wasmssa<tabletype !wasmssa.funcref [2:]>}
+wasmssa.func @run() -> i32 {
+  %a = wasmssa.const 5 : i32
+  wasmssa.return %a : i32
+}");
+    assert_eq!(r, i32v(5));
+    // the type may be written as an operand of the op
+    let r = run("wasmssa.import_mem \"mem\" from \"my_module\" as @mem_0 !wasmssa<limit[2:]>
+wasmssa.import_table \"table\" from \"my_module\" as @tab_0 !wasmssa<tabletype !wasmssa.funcref [2:]>
+wasmssa.func @run() -> i32 {
+  %a = wasmssa.const 6 : i32
+  wasmssa.return %a : i32
+}");
+    assert_eq!(r, i32v(6));
+}
+
+#[test]
+fn an_imported_global_starts_as_zero_and_is_written_by_the_host() {
+    let source = "wasmssa.import_global \"glob\" from \"my_module\" as @global_0 nested mutable : i32
+wasmssa.func @run() -> i32 {
+  %a = wasmssa.global_get @global_0 : i32
+  %two = wasmssa.const 2 : i32
+  %b = wasmssa.add %a %two : i32
+  wasmssa.global_set @global_0 to %b : i32
+  %c = wasmssa.global_get @global_0 : i32
+  wasmssa.return %c : i32
+}";
+    assert_eq!(run(source), i32v(2));
+    // the host links the import by writing the data that is named as the import is
+    let vm = Vm::new();
+    vm.add_source(source).unwrap();
+    let runtime = vm.runtime().clone();
+    let Some(dark_lang_common::runtime::Symbol::Data(id)) = runtime.lookup("global_0") else { panic!("the import is data of the runtime") };
+    // SAFETY: four bytes of the data of the global, which nothing else is using
+    unsafe { *(runtime.data_address(id).unwrap() as *mut i32) = 40 };
+    assert_eq!(vm.call("run", &[]), i32v(42));
+    // the value stays: it is the global
+    assert_eq!(vm.call("run", &[]), i32v(44));
+}
+
+#[test]
+fn imported_globals_of_every_type_and_references() {
+    let r = run("wasmssa.import_global \"a\" from \"env\" as @ga nested : i64
+wasmssa.import_global \"b\" from \"env\" as @gb nested : f32
+wasmssa.import_global \"f\" from \"env\" as @gf nested : !wasmssa.funcref
+wasmssa.import_global \"x\" from \"env\" as @gx nested : !wasmssa.externref
+wasmssa.func @run() -> i32 {
+  %a = wasmssa.global_get @ga : i64
+  %b = wasmssa.global_get @gb : f32
+  %i = wasmssa.wrap %a : i64 to i32
+  %j = wasmssa.trunc_sat_si %b : f32 to i32
+  %r = wasmssa.add %i %j : i32
+  wasmssa.return %r : i32
+}");
+    assert_eq!(r, i32v(0));
+}
+
+#[test]
+fn a_global_starts_as_another_global() {
+    let r = run("wasmssa.global @base i32 : {
+  %k = wasmssa.const 40 : i32
+  wasmssa.return %k : i32
+}
+wasmssa.global exported @copy i32 mutable : {
+  %g = wasmssa.global_get @base : i32
+  wasmssa.return %g : i32
+}
+wasmssa.func nested @run() -> i32 {
+  %a = wasmssa.global_get @copy : i32
+  %two = wasmssa.const 2 : i32
+  %b = wasmssa.add %a %two : i32
+  wasmssa.global_set @copy to %b : i32
+  %c = wasmssa.global_get @copy : i32
+  %d = wasmssa.global_get @base : i32
+  %e = wasmssa.add %c %d : i32
+  wasmssa.return %e : i32
+}");
+    // 42 + 40
+    assert_eq!(r, i32v(82));
+}
+
+#[test]
+fn globals_hold_every_numeric_type() {
+    let r = run("wasmssa.global @a i64 mutable : {
+  %k = wasmssa.const 5000000000 : i64
+  wasmssa.return %k : i64
+}
+wasmssa.global @b f64 mutable : {
+  %k = wasmssa.const 1.5 : f64
+  wasmssa.return %k : f64
+}
+wasmssa.func @run() -> i32 {
+  %a = wasmssa.global_get @a : i64
+  %one = wasmssa.const 1 : i64
+  %a2 = wasmssa.add %a %one : i64
+  wasmssa.global_set @a to %a2 : i64
+  %b = wasmssa.global_get @b : f64
+  %b2 = wasmssa.add %b %b : f64
+  wasmssa.global_set @b to %b2 : f64
+  %x = wasmssa.global_get @a : i64
+  %y = wasmssa.global_get @b : f64
+  %yi = wasmssa.trunc_si %y : f64 to i64
+  %s = wasmssa.add %x %yi : i64
+  %r = wasmssa.wrap %s : i64 to i32
+  wasmssa.return %r : i32
+}");
+    // 5000000001 + 3, taken as an i32
+    assert_eq!(r, i32v((5_000_000_004i64) & 0xFFFF_FFFF));
+}

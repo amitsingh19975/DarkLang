@@ -56,6 +56,10 @@ enum Syn {
     Return,
     Call,
     Memory,
+    Table,
+    ImportGlobal,
+    ImportMem,
+    ImportTable,
 }
 
 fn syn(name: &str) -> Option<Syn> {
@@ -87,6 +91,10 @@ fn syn(name: &str) -> Option<Syn> {
         "return" => Syn::Return,
         "call" => Syn::Call,
         "memory" => Syn::Memory,
+        "table" => Syn::Table,
+        "import_global" => Syn::ImportGlobal,
+        "import_mem" => Syn::ImportMem,
+        "import_table" => Syn::ImportTable,
         _ => return None,
     })
 }
@@ -115,7 +123,10 @@ fn scalar(text: &str) -> Option<Type> {
 /// `!wasmssa<local ref to i32>` and `!wasmssa.local<i32>` are a cell holding the value; a limit (`!wasmssa<limit[0:65536]>`) is an integer.
 pub(super) fn builtin(name: &str, _params: &[TypeId], text: &str) -> Option<Builtin> {
     match name {
-        "wasmssa" if text.contains("limit") => Some(Builtin::New(Type::Integer(32))),
+        // a table type (`!wasmssa<tabletype !wasmssa.funcref [2:]>`) is as inert as a limit: nothing in the dialect reads a table
+        "wasmssa" if text.contains("limit") || text.contains("tabletype") => Some(Builtin::New(Type::Integer(32))),
+        // a reference to a function, or to something of the host: an address
+        "wasmssa.funcref" | "wasmssa.externref" => Some(Builtin::New(Type::Ptr)),
         "wasmssa" | "wasmssa.local" => Some(Builtin::Cell(scalar(text)?)),
         _ => None,
     }
@@ -139,6 +150,10 @@ pub(super) fn parse_type(p: &mut Parser, name: &str, ctx: crate::parser::ir::dia
     }
     if !p.at(RAngle) {
         p.ty();
+    }
+    // `[2:]`, the limits of a table
+    while !p.at(RAngle) && !p.at_eof() {
+        p.bump_any();
     }
     p.expect(RAngle);
     m.complete(p, NodeKind::AttrDialect);
@@ -175,6 +190,22 @@ fn ref_type(p: &mut Parser) {
         }
         p.ty();
     }
+}
+
+/// The visibility of a symbol, as the docs write it: `exported` (public), `nested` (the default) and `mutable` for a global that is imported.
+fn visibility(p: &mut Parser) {
+    while p.at(Identifier) && matches!(&*p.cur_text(), "exported" | "nested" | "public" | "private" | "mutable") {
+        p.bump_any();
+    }
+}
+
+/// `"foo" from "my_module" as @sym`: what an import is called there and here.
+fn import_head(p: &mut Parser) {
+    p.attr_value_untyped();
+    p.opt_keyword("from");
+    p.attr_value_untyped();
+    p.opt_keyword("as");
+    p.symbol_ref();
 }
 
 fn spaced_uses(p: &mut Parser, n: usize) {
@@ -255,7 +286,7 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> CstParserResult {
         }
         // wasmssa.func [exported] @f(%a: !wasmssa<local ref to i32>) -> i32 { … }
         Syn::Func => {
-            p.opt_keyword("exported");
+            visibility(p);
             p.symbol_ref();
             params(p);
             p.opt_result_types();
@@ -266,13 +297,36 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> CstParserResult {
         }
         // wasmssa.import_func "foo" from "mod" as @f : (i32) -> i32
         Syn::ImportFunc => {
-            p.attr_value_untyped();
-            p.opt_keyword("from");
-            p.attr_value_untyped();
-            p.opt_keyword("as");
-            p.symbol_ref();
+            import_head(p);
             if p.at(Colon) {
                 p.colon_type();
+            }
+            p.opt_attr_dict();
+        }
+        // wasmssa.import_global "glob" from "my_module" as @g [nested] [mutable] : i32
+        Syn::ImportGlobal => {
+            import_head(p);
+            visibility(p);
+            if p.at(Colon) {
+                p.colon_type();
+            }
+            p.opt_attr_dict();
+        }
+        // wasmssa.import_mem "mem" from "my_module" as @m [!wasmssa<limit[2:]>] [{limits = …}]
+        // wasmssa.import_table "table" from "my_module" as @t [!wasmssa<tabletype !wasmssa.funcref [2:]>] [{type = …}]
+        Syn::ImportMem | Syn::ImportTable => {
+            import_head(p);
+            if p.at(Bang) {
+                p.ty();
+            }
+            p.opt_attr_dict();
+        }
+        // wasmssa.table [exported] @t !wasmssa<tabletype !wasmssa.funcref [2:]>
+        Syn::Table => {
+            visibility(p);
+            p.symbol_ref();
+            if p.at(Bang) {
+                p.ty();
             }
             p.opt_attr_dict();
         }
@@ -299,7 +353,7 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> CstParserResult {
         }
         // wasmssa.global [exported] @g i32 [mutable] : { … }
         Syn::Global => {
-            p.opt_keyword("exported");
+            visibility(p);
             p.symbol_ref();
             p.ty();
             p.opt_keyword("mutable");
@@ -371,7 +425,7 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> CstParserResult {
         }
         // wasmssa.memory [exported] @m !wasmssa<limit[0:65536]>
         Syn::Memory => {
-            p.opt_keyword("exported");
+            visibility(p);
             p.symbol_ref();
             p.ty();
             p.opt_attr_dict();
@@ -428,6 +482,15 @@ fn symbol(cx: &mut OpConv) {
     }
 }
 
+/// `"foo" from "my_module"`: the two strings of an import, as `importName` and `moduleName`.
+fn import_names(cx: &mut OpConv) {
+    let strings: Vec<_> = cx.children(cx.node()).into_iter().filter(|&n| cx.kind(n) == NodeKind::AttrValue).collect();
+    for (node, key) in strings.into_iter().zip(["importName", "moduleName"]) {
+        let a = cx.attr(node);
+        cx.set_attr(key, a);
+    }
+}
+
 fn function(cx: &mut OpConv) {
     symbol(cx);
     cx.add_flags(OpFlags::SYMBOL | OpFlags::ISOLATED_FROM_ABOVE);
@@ -480,7 +543,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
     let colon = cx.colon_type();
     let pure_op = !matches!(
         kind,
-        Syn::Func | Syn::ImportFunc | Syn::Global | Syn::GlobalSet | Syn::LocalSet | Syn::LocalTee | Syn::Block | Syn::If | Syn::BlockReturn | Syn::BranchIf | Syn::Return | Syn::Call | Syn::Memory | Syn::GlobalGet | Syn::LocalGet | Syn::Local
+        Syn::Func | Syn::ImportFunc | Syn::Global | Syn::GlobalSet | Syn::LocalSet | Syn::LocalTee | Syn::Block | Syn::If | Syn::BlockReturn | Syn::BranchIf | Syn::Return | Syn::Call | Syn::Memory | Syn::Table | Syn::ImportGlobal | Syn::ImportMem | Syn::ImportTable | Syn::GlobalGet | Syn::LocalGet | Syn::Local
     );
     if pure_op {
         cx.add_flags(OpFlags::PURE);
@@ -552,10 +615,38 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
         Syn::Func => function(cx),
         Syn::ImportFunc => {
             symbol(cx);
+            import_names(cx);
             cx.add_flags(OpFlags::SYMBOL);
             if let Some(t) = colon {
                 let a = cx.type_attr(t);
                 cx.set_attr("function_type", a);
+            }
+            cx.results(&[]);
+        }
+        Syn::ImportGlobal => {
+            symbol(cx);
+            import_names(cx);
+            cx.add_flags(OpFlags::SYMBOL);
+            if let Some(t) = colon {
+                let a = cx.type_attr(t);
+                cx.set_attr("type", a);
+            }
+            if cx.tokens().iter().any(|&t| cx.token_text(t) == "mutable") {
+                let m = cx.intern_attr(AttrValue::Bool(true, crate::parser::ir::loc::TokenSpanIndex::INVALID));
+                cx.set_attr("isMutable", m);
+            }
+            cx.results(&[]);
+        }
+        // a memory and a table are declared, and the dialect has no instruction that reads or writes one: the type (limits) is kept as an attribute
+        Syn::ImportMem | Syn::ImportTable | Syn::Table => {
+            symbol(cx);
+            if kind != Syn::Table {
+                import_names(cx);
+            }
+            cx.add_flags(OpFlags::SYMBOL);
+            if let Some(&t) = plain_types(cx).last() {
+                let a = cx.type_attr(t);
+                cx.set_attr(if kind == Syn::ImportMem { "limits" } else { "type" }, a);
             }
             cx.results(&[]);
         }

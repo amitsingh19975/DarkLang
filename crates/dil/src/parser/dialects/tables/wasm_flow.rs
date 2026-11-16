@@ -35,6 +35,10 @@ pub(super) const NAMES: &[&str] = &[
     "wasmssa.return",
     "wasmssa.call",
     "wasmssa.memory",
+    "wasmssa.table",
+    "wasmssa.import_global",
+    "wasmssa.import_mem",
+    "wasmssa.import_table",
 ];
 
 fn operands_of(rw: &Rw, op: OpId) -> Vec<ValueId> {
@@ -265,38 +269,78 @@ fn constant_bytes(rw: &Rw, value: &AttrValue, ty: TypeId) -> Option<(Vec<u8>, El
     }
 }
 
+/// The address of the global an op names (`llvm.mlir.addressof`).
+fn address_of_global(rw: &mut Rw, op: OpId) -> Option<ValueId> {
+    let ptr = rw.ctx().intern_type(Type::Ptr);
+    let name = rw.m().attr(op, "global")?.clone();
+    let name = rw.ctx().intern_attr(name);
+    let g = made(rw, op, OpSpec::new("llvm.mlir.addressof").result(ptr).attr("global_name", name));
+    Some(rw.results(g)[0])
+}
+
 fn lower_global(rw: &mut Rw, op: OpId) -> Option<()> {
     let ty = match rw.m().attr(op, "type")? {
         AttrValue::Type(t, _) => *t,
         _ => return None,
     };
-    // the initial value: the constant the body returns
     let region = *rw.module().op(op).regions.first()?;
-    let entry = *rw.module().region(region).blocks.first()?;
-    let constant = rw.module().block_ops(entry).find(|&o| is(rw, o, "wasmssa.const"));
-    let init = constant.and_then(|c| rw.m().attr(c, "value").cloned());
-    let cell = cell_of(rw, ty);
-    let type_attr = rw.ctx().intern_attr(AttrValue::Type(cell, TokenSpanIndex::INVALID));
-    let mut initial = None;
-    if let Some((bytes, kind, bits)) = init.and_then(|v| constant_bytes(rw, &v, ty)) {
-        if bytes.iter().any(|&b| b != 0) {
-            let tensor = rw.ctx().intern_type(Type::Tensor { elem: ty, dims: smallvec::SmallVec::new(), attrs: crate::parser::ir::ids::AttrId::INVALID });
-            let blob = rw.ctx().intern_blob(bytes);
-            initial = Some(rw.ctx().intern_attr(AttrValue::Dense { ty: tensor, data: DenseData::Packed { kind, bits, count: 1, blob }, span: TokenSpanIndex::INVALID }));
-        }
-    }
-    // the op itself becomes the `memref.global` (the symbol it names stays), and the body that computed the value goes
+    let initial = initial_value(rw, op, ty, 0);
+    // the op itself becomes the `llvm.mlir.global` (the symbol it names stays), and the body that computed the value goes. Its bytes are in the runtime's data, so every function of
+    // every module the JIT builds reads and writes the same global
     rw.editor.erase_region(region);
     let (module, _, _) = rw.editor.parts();
     module.op_mut(op).regions.clear();
+    global_op(rw, op, ty, initial)
+}
+
+/// The op `op` (a `wasmssa.global` or an import) as the `llvm.mlir.global` of a value of type `ty` that starts as `initial` (zero for none).
+fn global_op(rw: &mut Rw, op: OpId, ty: TypeId, initial: Option<crate::parser::ir::ids::AttrId>) -> Option<()> {
+    let held = rw.ctx().intern_attr(AttrValue::Type(ty, TokenSpanIndex::INVALID));
     rw.modify(op, |m| {
-        m.rename("memref.global");
-        m.set_attr("type", type_attr);
-        m.remove_attr("isMutable");
+        m.rename("llvm.mlir.global");
+        m.set_attr("global_type", held);
+        for key in ["type", "isMutable", "exported", "importName", "moduleName"] {
+            m.remove_attr(key);
+        }
         if let Some(v) = initial {
-            m.set_attr("initial_value", v);
+            m.set_attr("value", v);
         }
     })
+}
+
+/// The value a global starts as: the constant its body returns, or the starting value of the global it reads (`wasmssa.global_get`), as the bytes of a `llvm.mlir.global`; `None`
+/// for zero (which is also what an imported global starts as: the host that links it writes the value in the runtime's data of that name).
+fn initial_value(rw: &mut Rw, op: OpId, ty: TypeId, depth: u32) -> Option<crate::parser::ir::ids::AttrId> {
+    let region = *rw.module().op(op).regions.first()?;
+    let entry = *rw.module().region(region).blocks.first()?;
+    let body: Vec<OpId> = rw.module().block_ops(entry).collect();
+    for o in body {
+        if is(rw, o, "wasmssa.const") {
+            let value = rw.m().attr(o, "value").cloned()?;
+            let (bytes, kind, bits) = constant_bytes(rw, &value, ty)?;
+            if bytes.iter().all(|&b| b == 0) {
+                return None;
+            }
+            let tensor = rw.ctx().intern_type(Type::Tensor { elem: ty, dims: smallvec::SmallVec::new(), attrs: crate::parser::ir::ids::AttrId::INVALID });
+            let blob = rw.ctx().intern_blob(bytes);
+            return Some(rw.ctx().intern_attr(AttrValue::Dense { ty: tensor, data: DenseData::Packed { kind, bits, count: 1, blob }, span: TokenSpanIndex::INVALID }));
+        }
+        if is(rw, o, "wasmssa.global_get") && depth < 8 {
+            let Some(AttrValue::SymbolRef(path, _)) = rw.m().attr(o, "global").cloned() else { return None };
+            let name = rw.module().get_ident(*path.last()?).to_owned();
+            use dark_lang_common::index::Index as _;
+            let other = crate::parser::ir::walk::ops_under(rw.module(), rw.module().root)
+                .into_iter()
+                .find(|&g| rw.module().op(g).sym_name.is_valid() && rw.module().get_ident(rw.module().op(g).sym_name) == name)?;
+            if is(rw, other, "llvm.mlir.global") {
+                // (it is lowered already: its bytes are its `value`)
+                let value = rw.m().attr(other, "value").cloned()?;
+                return Some(rw.ctx().intern_attr(value));
+            }
+            return initial_value(rw, other, ty, depth + 1);
+        }
+    }
+    None
 }
 
 pub(super) fn patterns(set: &mut PatternSet) {
@@ -308,12 +352,33 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("wasmssa.import_func").named("wasm-structure").run(|rw, op| {
         let vis = rw.module().intern_string("private");
         let vis = rw.ctx().intern_attr(AttrValue::Str(vis, TokenSpanIndex::INVALID));
+        // (the docs write the type in the attributes: `{type = (i32) -> ()}`)
+        let written = rw.m().attr(op, "type").cloned().map(|a| rw.ctx().intern_attr(a));
+        let has_type = rw.m().attr(op, "function_type").is_some();
         rw.modify(op, |m| {
             m.rename("func.func");
             m.set_attr("sym_visibility", vis);
+            if let (false, Some(t)) = (has_type, written) {
+                m.set_attr("function_type", t);
+                m.remove_attr("type");
+            }
+            for key in ["importName", "moduleName"] {
+                m.remove_attr(key);
+            }
         })
     });
-    set.on("wasmssa.memory").named("wasm-structure").run(|rw, op| rw.erase(op));
+    // a memory and a table (declared, or imported) are what the dialect has no instruction for: nothing reads, writes, grows or indexes one, so they leave nothing to run
+    for name in ["wasmssa.memory", "wasmssa.table", "wasmssa.import_mem", "wasmssa.import_table"] {
+        set.on(name).named("wasm-structure").run(|rw, op| rw.erase(op));
+    }
+    // an imported global is a global that starts as zero: the host that links it writes the value into the runtime's data that is named as the global is
+    set.on("wasmssa.import_global").named("wasm-globals").run(|rw, op| {
+        let ty = match rw.m().attr(op, "type")? {
+            AttrValue::Type(t, _) => *t,
+            _ => return None,
+        };
+        global_op(rw, op, ty, None)
+    });
     set.on("wasmssa.local").named("wasm-locals").run(|rw, op| {
         let cell = rw.module().value(*rw.results(op).first()?).ty;
         let elem = contents(rw, cell)?;
@@ -344,22 +409,13 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("wasmssa.global").named("wasm-globals").run(lower_global);
     set.on("wasmssa.global_get").named("wasm-globals").run(|rw, op| {
         let ty = rw.module().value(*rw.results(op).first()?).ty;
-        let cell = cell_of(rw, ty);
-        let name = rw.m().attr(op, "global")?.clone();
-        let name = rw.ctx().intern_attr(name);
-        let g = made(rw, op, OpSpec::new("memref.get_global").result(cell).attr("name", name));
-        let g = rw.results(g)[0];
-        rw.replace_with(op, OpSpec::new("memref.load").operand(g).result(ty))
+        let g = address_of_global(rw, op)?;
+        rw.replace_with(op, OpSpec::new("llvm.load").operand(g).result(ty))
     });
     set.on("wasmssa.global_set").named("wasm-globals").run(|rw, op| {
         let [value] = <[ValueId; 1]>::try_from(operands_of(rw, op)).ok()?;
-        let ty = rw.module().value(value).ty;
-        let cell = cell_of(rw, ty);
-        let name = rw.m().attr(op, "global")?.clone();
-        let name = rw.ctx().intern_attr(name);
-        let g = made(rw, op, OpSpec::new("memref.get_global").result(cell).attr("name", name));
-        let g = rw.results(g)[0];
-        made(rw, op, OpSpec::new("memref.store").operands(&[value, g]));
+        let g = address_of_global(rw, op)?;
+        made(rw, op, OpSpec::new("llvm.store").operands(&[value, g]));
         rw.erase(op)
     });
     set.on("wasmssa.call").named("wasm-structure").run(|rw, op| {
