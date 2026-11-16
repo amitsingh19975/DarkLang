@@ -182,6 +182,8 @@ pub enum Mode {
 /// A program, the function to run with its arguments, and how.
 pub struct Job {
     pub file: String,
+    /// `ALIAS=PATH`: modules that are part of the program (see `dark_lang_dil::parser::ir::dilm::import_module`).
+    pub imports: Vec<String>,
     pub function: String,
     pub args: Vec<Value>,
     pub mode: Mode,
@@ -320,6 +322,19 @@ pub fn run_with(job: Job, format: PanicFormat) -> Result<(), Failure> {
     run_job(job)
 }
 
+/// The program of `file` with the modules it imports (`--import ALIAS=PATH`) made part of it, as one source: what every way of running a program here takes.
+fn unit_source(file: &str, source: &str, imports: &[String]) -> Result<String, String> {
+    use dark_lang_dil::parser::ir::{context::Context, dilm::import_module, dumper::Writer};
+    let ctx = std::sync::Arc::new(Context::new());
+    let mut module = dark_lang_dil::vm::parse_module(&ctx, source, file)?;
+    for import in imports {
+        import_module(&ctx, &mut module, import).map_err(|e| format!("--import {import}: {e}"))?;
+    }
+    let mut text = String::new();
+    Writer::new(&mut text).write_module(&ctx, &module).map_err(|e| e.to_string())?;
+    Ok(text)
+}
+
 /// Does the job: opens the debugger, compares the VM with the JIT, or runs natively for an attached debugger.
 pub fn run(job: Job) -> Result<(), String> {
     run_job(job).map_err(|f| f.message().to_owned())
@@ -328,6 +343,7 @@ pub fn run(job: Job) -> Result<(), String> {
 fn run_job(job: Job) -> Result<(), Failure> {
     let Job {
         file,
+        imports,
         function,
         args: values,
         mode,
@@ -339,6 +355,7 @@ fn run_job(job: Job) -> Result<(), Failure> {
         memory,
     } = job;
     let source = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+    let source = if imports.is_empty() { source } else { unit_source(&file, &source, &imports)? };
     let _ = (ulps, &ignore);
     if mode == Mode::Run {
         #[cfg(feature = "jit")]

@@ -73,6 +73,7 @@ fn job() -> Result<Job, String> {
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Job {
         file,
+        imports: Vec::new(),
         function,
         args,
         mode: if native {

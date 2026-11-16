@@ -244,3 +244,22 @@ impl Module {
 fn names_inside(refs: &[Vec<String>], alias: &str) -> Vec<String> {
     refs.iter().filter(|p| p.len() >= 2 && p[0] == alias).map(|p| p[1].clone()).collect()
 }
+
+/// `ALIAS=PATH`, as the command line gives it: the file at `path` becomes `module ALIAS` of `module`. A `.dilm` file is linked (only what the program reaches is
+/// read); anything else is a `.dil` source, lexed with the context's store and absorbed.
+pub fn import_module(ctx: &std::sync::Arc<Context>, module: &mut Module, import: &str) -> Result<(), String> {
+    use super::DilmFile;
+    let (alias, path) = import.split_once('=').ok_or("write it as ALIAS=PATH")?;
+    if alias.is_empty() {
+        return Err("the alias is empty".to_owned());
+    }
+    if path.ends_with(".dilm") {
+        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        let file = DilmFile::open(bytes).map_err(|e| format!("{path}: {e}"))?;
+        module.link_dilm_with(ctx, &file, alias, Roots::Referenced, Bodies::All).map(|_| ()).map_err(|e| format!("{path}: {e}"))
+    } else {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let other = crate::vm::parse_module(ctx, &text, path)?;
+        module.absorb_module(ctx, other, alias).map(|_| ()).map_err(|e| format!("{path}: {e}"))
+    }
+}

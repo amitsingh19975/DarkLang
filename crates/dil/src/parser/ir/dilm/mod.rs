@@ -52,7 +52,7 @@ use super::{
 use bytes::{Reader, Writer};
 
 pub use encode::canonical_bytes;
-pub use link::{Bodies, LinkReport, Roots};
+pub use link::{Bodies, LinkReport, Roots, import_module};
 pub use upgrade::{CURRENT_EDITION, OpRecord, Upgrader, UpgraderRegistry};
 
 /// The version of the layout of the file. A file of another version is not read.

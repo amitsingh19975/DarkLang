@@ -47,4 +47,15 @@ fn a_program_imports_a_dilm_file_and_a_source_file() {
     // and a file that is not there is an error, not a crash
     let (ok, _, error) = dark(&[main, "--import", "lib=/no/such/file.dilm", "--check"]);
     assert!(!ok && error.contains("--import"), "{error}");
+
+    // and the program runs: in the VM, and with the JIT taking what is hot
+    for extra in [&["--no-jit"][..], &[][..]] {
+        for import in [format!("lib={lib}"), format!("lib={file}")] {
+            let mut args = vec![main, "--import", import.as_str(), "--run", "go", "--arg", "5"];
+            args.extend_from_slice(extra);
+            let (ok, out, error) = dark(&args);
+            assert!(ok, "{import} {extra:?}: {error}");
+            assert!(out.contains("= Int(7)"), "{import} {extra:?}: {out}");
+        }
+    }
 }

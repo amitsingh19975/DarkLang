@@ -190,7 +190,7 @@ struct Args {
     verify_each: bool,
 
     /// Make another module part of the program as `module ALIAS { … }`: a `.dilm` file (only the items the program reaches are read) or a `.dil` source. Repeat it
-    /// for more. Used by the checks and the dumps, not by `--run`.
+    /// for more. Used by the checks, the dumps and `--run`.
     #[arg(long = "import", value_name = "ALIAS=PATH")]
     imports: Vec<String>,
 
@@ -374,6 +374,7 @@ fn run_function(args: &Args, function: &str) -> ! {
             run_with(
                 Job {
                     file: args.input.clone(),
+                    imports: args.imports.clone(),
                     function: function.to_owned(),
                     args: values,
                     mode,
@@ -406,28 +407,6 @@ fn run_function(args: &Args, function: &str) -> ! {
             eprintln!("{}", failure.message());
             std::process::exit(failure.exit_code())
         }
-    }
-}
-
-/// `--import ALIAS=PATH`: the file at `path` becomes `module ALIAS` of `module`.
-fn import_module(
-    ctx: &Arc<Context>,
-    module: &mut dark_lang_dil::parser::ir::module::Module,
-    import: &str,
-) -> Result<(), String> {
-    use dark_lang_dil::parser::ir::dilm::{Bodies, DilmFile, Roots};
-    let (alias, path) = import.split_once('=').ok_or("write it as ALIAS=PATH")?;
-    if alias.is_empty() {
-        return Err("the alias is empty".to_owned());
-    }
-    if path.ends_with(".dilm") {
-        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-        let file = DilmFile::open(bytes).map_err(|e| format!("{path}: {e}"))?;
-        module.link_dilm_with(ctx, &file, alias, Roots::Referenced, Bodies::All).map(|_| ()).map_err(|e| format!("{path}: {e}"))
-    } else {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        let other = dark_lang_dil::vm::parse_module(ctx, &text, path)?;
-        module.absorb_module(ctx, other, alias).map(|_| ()).map_err(|e| format!("{path}: {e}"))
     }
 }
 
@@ -531,7 +510,7 @@ fn main() {
         // the modules the program imports join it before anything checks it
         if !has_error {
             for import in &args.imports {
-                if let Err(message) = import_module(&ctx, &mut converted.module, import) {
+                if let Err(message) = dark_lang_dil::parser::ir::dilm::import_module(&ctx, &mut converted.module, import) {
                     eprintln!("error: --import {import}: {message}");
                     has_error = true;
                     break;

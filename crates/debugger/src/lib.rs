@@ -988,6 +988,7 @@ mod tests {
         std::fs::write(&file, PROGRAM).unwrap();
         let job = |mode| Job {
             file: file.to_string_lossy().into_owned(),
+            imports: vec![],
             function: "main".into(),
             args: vec![Value::Int(5)],
             mode,
@@ -1150,6 +1151,7 @@ mod tests {
             .join("../../examples/dil/stack_threads.dil");
         let job = |mode| Job {
             file: path.to_string_lossy().into_owned(),
+            imports: vec![],
             function: "run".into(),
             args: vec![Value::Int(2), Value::Int(2)],
             mode,
