@@ -1,0 +1,96 @@
+# Leftovers: what is missing, not done, limited
+
+State: master after the "merge sparse_tensor leftovers" commit (2026-11-16). dil 1960 tests, mlir 158, workspace green, no warnings.
+Everything below is known and deliberate; nothing here is a silent miscompile unless it says so.
+
+## Rules that stay in force
+
+- Target-dependent dialects (x86, arm_neon/sve/sme, nvvm, nvgpu, rocdl, amdgpu, xegpu, xevm, vcix) are NOT emulated: they need a target context (`target.if`, function `target` attr, `gpu.launch device("…")`), else E203.
+- No `api` (vulkan/opencl) key.
+- `ml_program` is not added (in active development upstream).
+- Never add Claude attribution to commits.
+- Generated tables: `tables/data.rs` comes from `crates/dil/tools/gen_mlir_dialects.py`. One row is hand-edited (`spirv.SpecConstantOperation` → `operands*`); regenerating overwrites it.
+
+## Known bugs, not fixed
+
+- The VM returns only the first value of a multi-result `func.return`; `Fast::Call` keeps one result.
+- Returning the result of a call that was given an owned tensor hits E169 in the ownership pass (plain tensors too).
+- Debugger test `a_worker_of_a_loop_stepped_over_is_stopped_and_can_be_stepped` deadlocked once under parallel runs, passed on rerun (flake).
+- Nested modules: the VM registers only top-level `func.func`; `@lib::@f` into a `func.func` inside `module @lib` fails with "no function `f`" for every dialect.
+- `memref` atomic `mulf`/`muli` now lower to a cmpxchg loop; any other kind LLVM lacks has no lowering.
+- Struct (multi-index) GEPs are "unknown" to the bounds-check and ownership passes (not followed).
+- The out-of-range field check that `ptr.field` had (`UnknownField`) is gone; a bad field position is not reported at conversion.
+- `memref.extract_aligned_pointer_as_index` is the aligned pointer only (as MLIR), no offset.
+
+## Design caveats
+
+- A global (`llvm.mlir.global`, `memref.global`) is shared runtime data between the VM and native runs; a parity program that changes one leaves it changed for the second run (the `emitc.global` program is compile-only for that reason).
+- Single-process meaning: omp/acc/mpi/shard/async/emitc ops that only make sense with a device or several processes get the one-thread meaning; each module header says which.
+- `lastprivate` for omp is an extension (not in the docs).
+- `omp.interchange` / `reverse` / `stripe`: not on the fetched docs page; given OpenMP 6.0 meanings and invented text forms; `stripe` is the agent's reading, unchecked against the spec. `unroll_*` are no-ops.
+- acc: `gang`/`worker`/`vector` parse and change nothing. A `private` omp variable is a fresh copy now (no alias).
+- spirv: a shift by the width or more is defined (0, or the sign) instead of trapping (a choice the spec allows). `Kill` lowers to `cf.panic`.
+- wasmssa: shift amounts are taken modulo the width. Block labels (`> ^next`) are stored as a `target` attribute, not a real successor.
+- sparse_tensor: a tensor is carried as the dense tensor with one extra dimension of size 2 (value, stored-mark). Every sparse op rebuilds storage from it: O(dense size) per call. `print` prints one scalar per line, not MLIR's layout.
+- smt: `Int` unbounded is searched at 8 then 20 bits; no model and the Boolean abstraction not unsat → `unknown`.
+- Enum attributes: bare words and strings both parse for tosa; other dialects may still need strings.
+
+## Not done, by dialect
+
+### llvm
+- invoke/landingpad/resume/va_arg, indirect calls, alias/ifunc, masked/vp/matrix/coro/constrained intrinsics, frexp/modf/sincos, with.overflow/sat intrinsics.
+- Docs prose rewritten by agents after the ptr→llvm sweep may still read awkwardly in places.
+
+### linalg
+- Tensor `linalg.generic` with no sparse operand is handled through the generic bufferize path only; check before relying on it.
+- Docs: `linalg.index`, the remaining named ops not listed in the docs page fetched.
+
+### tosa
+- `cast_to_block_scaled`, `reshape_block_scaled` (deprecated) not lowered.
+- Micro-float variants (`f8E4M3FN`, `f8E8M0FNU`) checked in the VM only (the JIT rejects those types).
+- Zero points in the new block-scaled ops apply only to integer `matmul_t`; average pools are float-only.
+- `tosa.custom` reports E240.
+
+### omp / acc
+- Not touched: `omp.alloc_shared_mem`, `groupprivate`, `affinity_entry`, `declare_simd`, `atomic.compare`, `acc.map_info`.
+- `omp.cancel` of `parallel`/`sections`/`taskgroup` nested inside a worksharing loop, or a taskgroup cancel inside a task, is not found (E161).
+- `omp.declare_reduction`: scalar element types only; `alloc`/`byref` regions not run; `reduction_accumulate_array` is a no-op.
+- `omp.fuse` of loops with different trip counts: the fused loop cannot be transformed again.
+- `acc.gpu_shared_memory` with `#gpu.address_space<workgroup>` not lowered (the rewriter forbids a value changing type).
+- A declaration region with nested regions or several blocks is not copied; a debug build may hit the "decide before you mutate" assertion instead of the E161 report.
+
+### spirv
+- `#spirv.null` constants, pointer-valued global initializers, `EXT.SpecConstantCompositeReplicate`.
+- Storage classes Input/Output/Uniform/StorageBuffer/Workgroup/PushConstant stay E203 (device-bound, by rule).
+- Spec constants are patchable only by writing runtime data (no specialization API).
+- The docs' `si32` switch selector is not supported (cf.switch rejects signed types; use `i32`).
+- A multi-module program: a top-level `spirv.module` is unwrapped by the `flatten-modules` pass; names must stay unique across modules.
+
+### wasmssa
+- The docs define no load/store/`memory.size`/`memory.grow`/`table.*` ops: `memory`, `table`, `import_mem`, `import_table` parse and lower to nothing.
+- Imports are host-provided only (runtime data for globals, declared host functions for funcs), not linked to other modules' exports.
+
+### sparse_tensor
+- Not run: `new`, `out` (file/pointer I/O), `coiterate`, multi-level `iterate` (and `iterate`'s custom assembly with `at(...)`/`iter_args`), `structured[n, m]` storage at run time.
+- `unary`/`binary`/`reduce`/`select` only inside `linalg.generic` on sparse operands, results assumed to feed `linalg.yield` or a reduce.
+- `assemble` needs a static result shape; `reinterpret_map` with a dynamic result shape that is not the level view.
+- Dense `arith.constant` tensors are rewritten for bufferize in `bufferize.rs`; `tensor.from_elements` has no 256 limit now.
+
+### smt
+- No LIA procedure: unbounded-Int problems needing real arithmetic reasoning stay `unknown`.
+- A solver inside a branch/loop, or SMT ops outside a solver: not lowered (E161).
+
+### shape / shard / mpi / emitc / async
+- shape: `function_library` / `shape.func` dropped (no meaning when running); a false witness is a value and `assuming` still runs its region.
+- mpi: blocking `recv` with no earlier send, `wait` before its send, messages crossing blocks: not lowered (the only process is the one waiting).
+- emitc: pointer arithmetic, `address_of` an array element, `member`, `member_of_ptr`, `member_call_opaque`, `class`, `field`, `get_field`, opaque types (need C's memory model).
+- async: a value stored on one path and read on another, an error set in one block and tested in another, custom syntax of the coro ops; `runtime.store` forwarding assumes a use in another block runs after the store (wrong guess = dominance error, not a miscompile).
+
+### JIT
+- Calls between top-level functions of a dialect that lowers to something else link natively now; any new dialect with its own symbols needs `tier.rs` `reachable` to see them (it follows the `callee` attribute).
+- A global is defined once in the shared runtime; programs that write one must put it back.
+
+### Other pending items from earlier sessions
+- Identify the "linalgo" crate the user mentioned for linear algebra in the VM (none added).
+- `future-work.md` memory: ret_ty, elaborator trait, use-def chains, type uniquing, cfg dialect, #const call, VerifyAsmTarget (E077).
+- Value-store span-defer interning (lexer perf), not done.

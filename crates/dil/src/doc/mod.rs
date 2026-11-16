@@ -72,6 +72,11 @@ pub mod stdlib {
     #![doc = include_str!("stdlib.md")]
 }
 
+/// What is missing, limited or not done yet.
+pub mod leftovers {
+    #![doc = include_str!("leftovers.md")]
+}
+
 /// Writing a dialect.
 pub mod dialects {
     #![doc = include_str!("dialects.md")]
