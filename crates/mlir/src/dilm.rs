@@ -12,16 +12,22 @@
 //!   (`inc` is `lib::inc` when the file is imported as `lib`, which is the name the program's own `@lib::@inc` has after `flatten-symbols`).
 //!   [`add_to_jit`] lowers them and adds them to an [`OrcJit`].
 //!
+//! * Static data (`llvm.mlir.global`, `memref.global`) is an item too: a small record of its bytes, alignment and constness (not MLIR's bytecode: the data lives
+//!   in the shared [`Runtime`], the modules that use it only declare the symbol). Reading registers it once under `alias::name` and publishes it to the JIT.
+//! * [`Imports`] holds the files a program imports by alias and loads, on demand and once, exactly the items the program declares and the ones those reach.
+//!
 //! Bytecode is binary: this does not parse text (see `no_text_is_parsed`, which watches `build.rs`, `jit.rs` and `orc.rs`).
 
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+use dark_lang_common::runtime::Runtime;
 
 use dark_lang_dil::parser::ir::{
     attr::AttrValue,
     context::Context as DilContext,
-    dilm::{DilmError, DilmFile, Payload},
+    dilm::{DilmError, DilmFile, Item, Payload},
     module::Module as DilModule,
 };
 use melior::{
@@ -81,8 +87,14 @@ pub fn write(context: &Context, ctx: &Arc<DilContext>, module: &DilModule) -> Re
             .map(|op| m.get_ident(m.op(op).sym_name).to_owned())
             .collect()
     };
+    // the static data the module defines, written as the items that define it
+    let statics = build::static_data(context, &compiled).map_err(DilmError::Unsupported)?;
     dark_lang_dil::parser::ir::dilm::write_with(ctx, module, Payload::Mlir, &mut |op| {
         let data = module.op(op);
+        if is_global(module.get_string(data.name)) {
+            let name = module.get_ident(data.sym_name);
+            return Ok(statics.iter().find(|d| d.name == name).map(data_record));
+        }
         // a function that is not generic has the MLIR form; the rest stays IR
         let generic = {
             let key = module.keys.generics;
@@ -102,10 +114,61 @@ pub fn write(context: &Context, ctx: &Arc<DilContext>, module: &DilModule) -> Re
     })
 }
 
-/// The items of `file` that are reached from `roots`, as MLIR modules with their symbols renamed to `alias::name`, before the lowering to `llvm`.
-/// The names of the items are returned with their modules, in the order they were reached. An item that holds IR (a generic function) is not
-/// here: the importing program links it as IR (`Module::link_dilm`).
-pub fn read<'c>(context: &'c Context, file: &DilmFile, roots: &[&str], alias: &str) -> Result<Vec<(String, Module<'c>)>, String> {
+/// What an item of an MLIR file holds once it is read.
+pub enum Read<'c> {
+    /// A function (and what is nested in it), before the lowering to `llvm`, its symbols renamed to `alias::name`.
+    Code(Module<'c>),
+    /// A global: bytes, alignment and whether it is constant.
+    Data(DataItem),
+    /// A function as the object file the host's code generator made of it (see [`write_objects`]): the JIT links it, with no pass and no code generation.
+    Object(Vec<u8>),
+}
+
+/// The bytes of a static datum an item holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataItem {
+    pub bytes: Vec<u8>,
+    pub align: usize,
+    pub constant: bool,
+}
+
+fn is_global(op_name: &str) -> bool {
+    matches!(op_name, "llvm.mlir.global" | "memref.global")
+}
+
+const DATA_MAGIC: &[u8; 4] = b"DLDT";
+
+/// The bytes of a global as an item: magic, flags (1 = constant), alignment and length as u64 little endian, the bytes.
+fn data_record(d: &dark_lang_dil::parser::ir::mlir::MlirData) -> Vec<u8> {
+    let mut out = Vec::with_capacity(21 + d.bytes.len());
+    out.extend_from_slice(DATA_MAGIC);
+    out.push(u8::from(d.constant));
+    out.extend_from_slice(&(d.align as u64).to_le_bytes());
+    out.extend_from_slice(&(d.bytes.len() as u64).to_le_bytes());
+    out.extend_from_slice(&d.bytes);
+    out
+}
+
+fn parse_data(bytes: &[u8]) -> Option<DataItem> {
+    let rest = bytes.strip_prefix(DATA_MAGIC)?;
+    let (&flags, rest) = rest.split_first()?;
+    let align = u64::from_le_bytes(rest.get(..8)?.try_into().ok()?) as usize;
+    let len = u64::from_le_bytes(rest.get(8..16)?.try_into().ok()?) as usize;
+    let bytes = rest.get(16..)?;
+    (bytes.len() == len).then(|| DataItem { bytes: bytes.to_vec(), align, constant: flags & 1 == 1 })
+}
+
+/// The items of `file` that are reached from `roots` (and what they refer to) and that `done` does not say are loaded already: functions as MLIR modules
+/// with their symbols renamed to `alias::name` (before the lowering to `llvm`), globals as their bytes. The names are the items', in the order they were
+/// reached. An item that holds IR (a generic function) is not here: the importing program links it as IR (`Module::link_dilm`).
+pub fn read_items<'c>(
+    context: &'c Context,
+    file: &DilmFile,
+    roots: &[&str],
+    alias: &str,
+    done: &mut dyn FnMut(&str) -> bool,
+    object: &mut dyn FnMut(&Item) -> Option<Vec<u8>>,
+) -> Result<Vec<(String, Read<'c>)>, String> {
     let names: HashSet<&str> = file.items().iter().map(|i| i.name.as_str()).collect();
     let mut want: std::collections::VecDeque<String> = roots.iter().map(|r| (*r).to_owned()).collect();
     let mut seen: HashSet<String> = HashSet::new();
@@ -115,24 +178,55 @@ pub fn read<'c>(context: &'c Context, file: &DilmFile, roots: &[&str], alias: &s
             continue;
         }
         let Some(item) = file.item(&name) else { continue };
+        // (what was loaded before brought what it reaches)
+        if done(&name) {
+            continue;
+        }
         want.extend(item.deps.iter().cloned());
         if item.payload != Payload::Mlir {
             continue;
         }
         let bytes = file.item_bytes(item);
-        // SAFETY: the buffer is alive for the call; the context is the one the module is made in
-        let raw = unsafe {
-            mlir_sys::mlirModuleCreateParse(context.to_raw(), mlir_sys::MlirStringRef { data: bytes.as_ptr() as *const _, length: bytes.len() })
-        };
-        if raw.ptr.is_null() {
-            return Err(format!("MLIR could not read the bytecode of `{name}`"));
+        if bytes.starts_with(DATA_MAGIC) {
+            let data = parse_data(bytes).ok_or_else(|| format!("the data of `{name}` is damaged"))?;
+            out.push((name, Read::Data(data)));
+            continue;
         }
-        // SAFETY: a module MLIR just made, owned here
-        let mut module = unsafe { Module::from_raw(raw) };
-        rename(context, &mut module, &names, alias);
-        out.push((name, module));
+        // (machine code that was made for this host is linked as it is: the bytecode is not even read)
+        if let Some(bytes) = object(item) {
+            out.push((name, Read::Object(bytes)));
+            continue;
+        }
+        out.push((name, Read::Code(parse_code(context, file, item, &names, alias)?)));
     }
     Ok(out)
+}
+
+/// The MLIR module of the function item `item`, its symbols renamed to `alias::name`.
+fn parse_code<'c>(context: &'c Context, file: &DilmFile, item: &Item, names: &HashSet<&str>, alias: &str) -> Result<Module<'c>, String> {
+    let bytes = file.item_bytes(item);
+    // SAFETY: the buffer is alive for the call; the context is the one the module is made in
+    let raw = unsafe {
+        mlir_sys::mlirModuleCreateParse(context.to_raw(), mlir_sys::MlirStringRef { data: bytes.as_ptr() as *const _, length: bytes.len() })
+    };
+    if raw.ptr.is_null() {
+        return Err(format!("MLIR could not read the bytecode of `{}`", item.name));
+    }
+    // SAFETY: a module MLIR just made, owned here
+    let mut module = unsafe { Module::from_raw(raw) };
+    rename(context, &mut module, names, alias);
+    Ok(module)
+}
+
+/// The functions of `file` reached from `roots`, as [`read_items`] (the globals are not in the result: see [`Imports`] for what registers them).
+pub fn read<'c>(context: &'c Context, file: &DilmFile, roots: &[&str], alias: &str) -> Result<Vec<(String, Module<'c>)>, String> {
+    Ok(read_items(context, file, roots, alias, &mut |_| false, &mut |_| None)?
+        .into_iter()
+        .filter_map(|(name, item)| match item {
+            Read::Code(m) => Some((name, m)),
+            Read::Data(_) | Read::Object(_) => None,
+        })
+        .collect())
 }
 
 /// Gives the functions of `module` that are items of the file (or are inside one: `item::inner`) the name `alias::name`, in the module and in what
@@ -167,14 +261,220 @@ fn string_ref(text: &str) -> mlir_sys::MlirStringRef {
     mlir_sys::MlirStringRef { data: text.as_ptr() as *const _, length: text.len() }
 }
 
-/// Reads the items reached from `roots` ([`read`]), lowers each to the `llvm` dialect and adds it to `jit` (optimized with `level`). Returns the names of
-/// the items that were added.
-pub fn add_to_jit(jit_: &OrcJit, context: &Context, file: &DilmFile, roots: &[&str], alias: &str, level: u8) -> Result<Vec<String>, String> {
+/// Reads the items reached from `roots` ([`read_items`]), registers the globals in `runtime` (once), lowers each function to the `llvm` dialect and adds it to
+/// `jit_` (optimized with `level`). Returns the names of the items that were added. For a program that names what it imports, see [`Imports`].
+pub fn add_to_jit(
+    jit_: &OrcJit,
+    runtime: &Runtime,
+    context: &Context,
+    file: &DilmFile,
+    roots: &[&str],
+    alias: &str,
+    level: u8,
+) -> Result<Vec<String>, String> {
     let mut added = Vec::new();
-    for (name, mut module) in read(context, file, roots, alias)? {
-        jit::lower(context, &mut module)?;
-        jit_.add_module(&module, level)?;
+    for (name, item) in read_items(context, file, roots, alias, &mut |_| false, &mut |_| None)? {
+        add_item(jit_, runtime, context, &format!("{alias}::{name}"), item, level)?;
         added.push(name);
     }
+    jit_.publish(runtime)?;
     Ok(added)
+}
+
+/// Defines the global `full` (`alias::name`) in the runtime unless something did already.
+fn define_data(runtime: &Runtime, full: &str, d: &DataItem) -> Result<(), String> {
+    // (the name is claimed by whoever adds it first, so a global that several modules mention, or that the VM put there, is one)
+    if runtime.lookup(full).is_some() {
+        return Ok(());
+    }
+    let align = d.align.max(1);
+    if d.constant {
+        match runtime.add_data(full, &d.bytes, align) {
+            Ok(_) => {}
+            // another thread was first
+            Err(_) if runtime.lookup(full).is_some() => {}
+            Err(e) => return Err(e),
+        }
+    } else {
+        match runtime.add_zeroed(full, d.bytes.len(), align) {
+            Ok(id) => {
+                // SAFETY: just created, and nothing else has the address until the name is published to the JIT
+                unsafe { std::ptr::copy_nonoverlapping(d.bytes.as_ptr(), runtime.data_address(id).ok_or("no address")? as *mut u8, d.bytes.len()) };
+            }
+            Err(_) if runtime.lookup(full).is_some() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn add_item(jit_: &OrcJit, runtime: &Runtime, context: &Context, full: &str, item: Read, level: u8) -> Result<(), String> {
+    match item {
+        Read::Data(d) => define_data(runtime, full, &d),
+        Read::Object(bytes) => jit_.add_object(&bytes),
+        Read::Code(mut module) => {
+            jit::lower(context, &mut module)?;
+            jit_.add_module_unlinked(&module, level)
+        }
+    }
+}
+
+/// The files a program imports, by alias, and what has been taken from them: the items the program declares are read, lowered and added to the JIT the first
+/// time and never again, so a library costs what the program uses of it.
+///
+/// Thread safe and idempotent: loading is serialized, so the tiering thread that compiles a function and the thread that asks for another may both name
+/// `lib::f`, and the second finds it loaded. [`Imports::attach`] makes the JIT call [`Imports::load_for`] on every module it is given.
+pub struct Imports {
+    files: Vec<(String, DilmFile)>,
+    /// The machine code cached for each file (parallel to `files`).
+    objects: Vec<Vec<ObjectArtifact>>,
+    runtime: Arc<Runtime>,
+    level: u8,
+    state: Mutex<Loaded>,
+}
+
+#[derive(Default)]
+struct Loaded {
+    /// `alias::name` of every item read, in order (the loads).
+    names: Vec<String>,
+    seen: HashSet<String>,
+}
+
+impl Imports {
+    /// No files yet. The globals the files hold are put in `runtime`; what is loaded is optimized with `level`.
+    pub fn new(runtime: Arc<Runtime>, level: u8) -> Imports {
+        Imports { files: Vec::new(), objects: Vec::new(), runtime, level, state: Mutex::new(Loaded::default()) }
+    }
+
+    /// Imports `file` as `alias` (the name its items have in the program: `alias::name`).
+    pub fn add(&mut self, alias: &str, file: DilmFile) {
+        self.add_with_objects(alias, file, Vec::new());
+    }
+
+    /// [`Imports::add`] with the machine code that was cached for the file ([`write_objects`]): an item whose object has the key of this host, this level and
+    /// this alias is linked from it instead of compiled.
+    pub fn add_with_objects(&mut self, alias: &str, file: DilmFile, objects: Vec<ObjectArtifact>) {
+        self.files.push((alias.to_owned(), file));
+        self.objects.push(objects);
+    }
+
+    /// The cached object of `item` of the file `which` that was made for the host `jit_` runs on, at this level, under this alias. **The one place that
+    /// looks an object up**: the file's own artifact store (`DilmFile::artifact(item, "object", key)`) is asked here when the container has it.
+    fn object_for(&self, which: usize, item: &Item, jit_: &OrcJit) -> Option<Vec<u8>> {
+        let key = object_key(jit_, self.level, &self.files[which].0, item.hash);
+        self.objects[which].iter().find(|o| o.item == item.name && o.key == key).map(|o| o.bytes.clone())
+    }
+
+    /// The items read so far (`alias::name`), in the order they were read.
+    pub fn loaded(&self) -> Vec<String> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).names.clone()
+    }
+
+    /// Reads the items named (`alias::name`, or `alias::item::inner`) and what they reach, except what was read already; adds them to `jit_`. Names that are
+    /// not an item of an imported file are ignored. Returns the items read now.
+    pub fn load(&self, context: &Context, jit_: &OrcJit, names: &[&str]) -> Result<Vec<String>, String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut now = Vec::new();
+        for (which, (alias, file)) in self.files.iter().enumerate() {
+            let prefix = format!("{alias}::");
+            let roots: Vec<&str> =
+                names.iter().filter_map(|n| n.strip_prefix(&prefix)).map(|rest| rest.split("::").next().unwrap_or(rest)).collect();
+            if roots.is_empty() {
+                continue;
+            }
+            let items = {
+                let loaded = &state.seen;
+                read_items(
+                    context,
+                    file,
+                    &roots,
+                    alias,
+                    &mut |name| loaded.contains(&format!("{alias}::{name}")),
+                    &mut |item| self.object_for(which, item, jit_),
+                )?
+            };
+            for (name, item) in items {
+                let full = format!("{alias}::{name}");
+                add_item(jit_, &self.runtime, context, &full, item, self.level)?;
+                state.seen.insert(full.clone());
+                state.names.push(full.clone());
+                now.push(full);
+            }
+        }
+        if !now.is_empty() {
+            jit_.publish(&self.runtime)?;
+        }
+        Ok(now)
+    }
+
+    /// Reads what `module` (MLIR, before or after the lowering to `llvm`) declares and does not define, if it is an item of an imported file.
+    pub fn load_for(&self, context: &Context, jit_: &OrcJit, module: &Module) -> Result<Vec<String>, String> {
+        let wanted = declared(module);
+        let names: Vec<&str> = wanted.iter().map(String::as_str).collect();
+        self.load(context, jit_, &names)
+    }
+
+    /// Makes `jit_` load, before it adds a module, the items that module declares ([`Imports::load_for`]). A JIT has one.
+    pub fn attach(self: &Arc<Self>, jit_: &OrcJit) {
+        let me = self.clone();
+        jit_.set_link_hook(Arc::new(move |jit, module| {
+            // (the module is alive for the call, and so is its context)
+            let context = module.context();
+            me.load_for(unsafe { context.to_ref() }, jit, module).map(|_| ())
+        }));
+    }
+}
+
+/// The symbols a module declares at its top level without defining them (a function with no body, a global that is not initialized).
+fn declared(module: &Module) -> Vec<String> {
+    use melior::ir::RegionLike;
+    symbols(module)
+        .into_iter()
+        .filter(|(_, op)| {
+            let defined = op.regions().any(|r| r.first_block().is_some()) || op.attribute("value").is_ok();
+            !defined
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+// MARK: machine code in the file
+
+/// The machine code of one item: what a build that is told to cache it stores with the item. `key` says which host, level and alias it was made for (see
+/// [`object_key`]); a reader uses `bytes` only when the key is the one of its own JIT.
+///
+/// The container's artifacts (`write_with_artifacts`, `DilmFile::artifact(item, kind, key)`) take exactly `(key, bytes)` per item: [`write_objects`] makes them
+/// and [`Imports::object_for`] is the single place that looks one up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectArtifact {
+    pub item: String,
+    pub key: Vec<u8>,
+    pub bytes: Vec<u8>,
+}
+
+/// The key of the object of an item with content hash `hash` that is made for `jit_`'s host at `level` and imported as `alias` (the object names the
+/// symbols of the other items `alias::name`, so another alias is another object): the target triple, the CPU and its features, the level, the alias and the
+/// hash.
+pub fn object_key(jit_: &OrcJit, level: u8, alias: &str, hash: u128) -> Vec<u8> {
+    let mut key = jit_.host_key(level);
+    key.extend_from_slice(format!("|{alias}|{hash:032x}").as_bytes());
+    key
+}
+
+/// Makes the object file of every function item of `file` for the host this runs on: each item is read as an importer named `alias` reads it, lowered to the
+/// `llvm` dialect, optimized with LLVM's `default<O{level}>` pipeline and compiled to machine code in memory. Globals and IR items have none.
+pub fn write_objects(context: &Context, file: &DilmFile, alias: &str, level: u8) -> Result<Vec<ObjectArtifact>, String> {
+    let host = OrcJit::new()?;
+    let names: HashSet<&str> = file.items().iter().map(|i| i.name.as_str()).collect();
+    let mut out = Vec::new();
+    for item in file.items() {
+        if item.payload != Payload::Mlir || file.item_bytes(item).starts_with(DATA_MAGIC) {
+            continue;
+        }
+        let mut module = parse_code(context, file, item, &names, alias)?;
+        jit::lower(context, &mut module)?;
+        let bytes = host.emit_object(&module, level)?;
+        out.push(ObjectArtifact { item: item.name.clone(), key: object_key(&host, level, alias, item.hash), bytes });
+    }
+    Ok(out)
 }

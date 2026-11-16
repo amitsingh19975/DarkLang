@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use dark_lang_common::runtime::Runtime;
 use dark_lang_dil::{
     parser::ir::{
         context::Context as DilContext,
@@ -49,7 +50,7 @@ fn a_program_runs_natively_with_the_items_it_reaches_from_an_mlir_file() {
     jit::lower(&context, &mut main).unwrap();
     let orc = OrcJit::new().unwrap();
     orc.add_module(&main, 2).unwrap();
-    let mut added = dilm::add_to_jit(&orc, &context, &file, &["twice"], "lib", 2).unwrap();
+    let mut added = dilm::add_to_jit(&orc, &Runtime::new(), &context, &file, &["twice"], "lib", 2).unwrap();
     added.sort();
     // `twice` and what it calls; not `unused`
     assert_eq!(added, ["inc", "twice"]);
@@ -106,11 +107,320 @@ fn the_two_kinds_of_file_give_the_same_answers() {
     jit::lower(&context, &mut main).unwrap();
     let orc = OrcJit::new().unwrap();
     orc.add_module(&main, 2).unwrap();
-    dilm::add_to_jit(&orc, &context, &mlir, &["sum_to", "through_memory"], "lib", 2).unwrap();
+    dilm::add_to_jit(&orc, &Runtime::new(), &context, &mlir, &["sum_to", "through_memory"], "lib", 2).unwrap();
     let go: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("go").unwrap()) };
     for n in [0, 1, 10, 100] {
         let expected = n * (n + 1) / 2;
         assert_eq!(go(n), expected * 3, "native, n = {n}");
         assert_eq!(vm.call("go", &[Value::Int(n)]), Ok(Value::Int(expected * 3)), "VM, n = {n}");
     }
+}
+
+// MARK: static data
+
+const DATA_LIB: &str = "llvm.mlir.global constant @table(dense<[10, 20, 30, 40]> : tensor<4xi32>) : !llvm.array<4 x i32>\n\
+    llvm.mlir.global @counter() : !llvm.array<8 x i8>\n\
+    func.func @pick(%i: index) -> i64 {\n %a = llvm.mlir.addressof @table : !llvm.ptr\n %p = llvm.getelementptr %a[%i] : (!llvm.ptr, index) -> !llvm.ptr, i32\n \
+    %v = llvm.load %p : !llvm.ptr -> i32\n %w = arith.extsi %v : i32 to i64\n func.return %w : i64\n}\n\
+    func.func @second(%i: index) -> i64 {\n %one = arith.constant 1 : index\n %j = arith.addi %i, %one : index\n %a = llvm.mlir.addressof @table : !llvm.ptr\n \
+    %p = llvm.getelementptr %a[%j] : (!llvm.ptr, index) -> !llvm.ptr, i32\n %v = llvm.load %p : !llvm.ptr -> i32\n %w = arith.extsi %v : i32 to i64\n func.return %w : i64\n}\n\
+    func.func @bump(%n: i64) -> i64 {\n %p = llvm.mlir.addressof @counter : !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> i64\n %a = arith.addi %v, %n : i64\n \
+    llvm.store %a, %p : i64, !llvm.ptr\n func.return %a : i64\n}\n\
+    func.func @bump_twice(%n: i64) -> i64 {\n %a = func.call @bump(%n) : (i64) -> i64\n %b = func.call @bump(%n) : (i64) -> i64\n func.return %b : i64\n}";
+
+const STUB_TABLE: &str = "func.func private @pick(index) -> i64\n func.func private @second(index) -> i64\n";
+const STUB_COUNTER: &str = "func.func private @bump(i64) -> i64\n func.func private @bump_twice(i64) -> i64\n";
+
+const GO: &str = "func.func @go(%n: i64) -> i64 {\n %i = arith.index_cast %n : i64 to index\n %a = func.call @lib::@pick(%i) : (index) -> i64\n \
+    %b = func.call @lib::@second(%i) : (index) -> i64\n %s = arith.addi %a, %b : i64\n func.return %s : i64\n}";
+
+const COUNT: &str = "func.func @count(%n: i64) -> i64 {\n %a = func.call @lib::@bump_twice(%n) : (i64) -> i64\n func.return %a : i64\n}";
+
+fn data_file() -> DilmFile {
+    let ctx = Arc::new(DilContext::new());
+    let lib = parse_module(&ctx, DATA_LIB, "data.dil").unwrap();
+    DilmFile::open(dilm::write(&jit::context(), &ctx, &lib).unwrap_or_else(|e| panic!("{e}"))).unwrap()
+}
+
+/// A program (the stub of what it imports, then its own functions) built for the JIT, in `context`.
+fn program<'c>(context: &'c melior::Context, stub: &str, body: &str) -> melior::ir::Module<'c> {
+    let compiled = frontend::compile(&format!("module @lib {{\n{stub}}}\n{body}")).unwrap_or_else(|e| panic!("{e}"));
+    let mut module = crate::build::build(context, &compiled).unwrap_or_else(|e| panic!("{e}:\n{}", compiled.text()));
+    jit::lower(context, &mut module).unwrap();
+    module
+}
+
+/// An `Imports` of the data library, attached to a new JIT.
+fn data_imports() -> (Arc<Runtime>, Arc<dilm::Imports>, OrcJit) {
+    let runtime = Arc::new(Runtime::new());
+    let mut imports = dilm::Imports::new(runtime.clone(), 2);
+    imports.add("lib", data_file());
+    let imports = Arc::new(imports);
+    let orc = OrcJit::new().unwrap();
+    imports.attach(&orc);
+    (runtime, imports, orc)
+}
+
+fn native(orc: &OrcJit, name: &str) -> extern "C" fn(i64) -> i64 {
+    unsafe { std::mem::transmute(orc.lookup(name).unwrap()) }
+}
+
+#[test]
+fn a_global_is_an_item_with_its_initializer() {
+    let file = data_file();
+    let table = file.item("table").unwrap();
+    assert_eq!(table.payload, Payload::Mlir);
+    // 10, 20, 30, 40 as i32
+    assert!(file.item_bytes(table).ends_with(&[10, 0, 0, 0, 20, 0, 0, 0, 30, 0, 0, 0, 40, 0, 0, 0]));
+    // the functions that read it refer to it
+    assert_eq!(file.item("pick").unwrap().deps, ["table"]);
+    assert_eq!(file.item("second").unwrap().deps, ["table"]);
+    assert_eq!(file.item("bump_twice").unwrap().deps, ["bump"]);
+}
+
+#[test]
+fn a_global_read_by_two_functions_is_defined_once_and_run_natively() {
+    let context = jit::context();
+    let (runtime, imports, orc) = data_imports();
+    orc.add_module(&program(&context, STUB_TABLE, GO), 2).unwrap();
+    let mut loaded = imports.loaded();
+    loaded.sort();
+    // the two functions and the one table they share; the counter and what uses it are not read
+    assert_eq!(loaded, ["lib::pick", "lib::second", "lib::table"]);
+    assert!(matches!(runtime.lookup("lib::table"), Some(dark_lang_common::runtime::Symbol::Data(_))));
+    assert!(runtime.lookup("lib::counter").is_none());
+    let go = native(&orc, "go");
+    assert_eq!([go(0), go(1), go(2)], [30, 50, 70]);
+}
+
+#[test]
+fn a_mutable_global_is_one_cell_for_every_function_that_uses_it() {
+    let context = jit::context();
+    let (runtime, imports, orc) = data_imports();
+    let body = "func.func @one(%n: i64) -> i64 {\n %a = func.call @lib::@bump(%n) : (i64) -> i64\n func.return %a : i64\n}\n\
+        func.func @two(%n: i64) -> i64 {\n %a = func.call @lib::@bump_twice(%n) : (i64) -> i64\n func.return %a : i64\n}";
+    orc.add_module(&program(&context, STUB_COUNTER, body), 2).unwrap();
+    let (one, two) = (native(&orc, "one"), native(&orc, "two"));
+    assert_eq!(one(1), 1);
+    assert_eq!(two(10), 21);
+    assert_eq!(one(1), 22);
+    // the host sees the same bytes
+    let Some(dark_lang_common::runtime::Symbol::Data(id)) = runtime.lookup("lib::counter") else { panic!("no counter") };
+    assert_eq!(unsafe { (runtime.data_address(id).unwrap() as *const i64).read() }, 22);
+    // loaded once each
+    let loaded = imports.loaded();
+    assert_eq!(loaded.iter().filter(|n| *n == "lib::counter").count(), 1);
+    assert_eq!(loaded.iter().filter(|n| *n == "lib::bump").count(), 1);
+}
+
+/// The same library as an IR file in the VM gives the same answers as the MLIR file run natively.
+#[test]
+fn the_data_library_gives_the_same_answers_as_an_ir_file_in_the_vm() {
+    use dark_lang_dil::{
+        parser::ir::dilm::{Roots, write},
+        vm::{Value, Vm},
+    };
+    let lib_ctx = Arc::new(DilContext::new());
+    let lib = parse_module(&lib_ctx, DATA_LIB, "data.dil").unwrap();
+    let ir = DilmFile::open(write(&lib_ctx, &lib).unwrap()).unwrap();
+    let ctx = Arc::new(DilContext::new());
+    let mut main = parse_module(&ctx, &format!("{GO}\n{COUNT}"), "main.dil").unwrap();
+    main.link_dilm(&ctx, &ir, "lib", Roots::Referenced).unwrap();
+    let vm = Vm::new();
+    vm.add_module(ctx, main, "unit").unwrap();
+
+    let context = jit::context();
+    let (_runtime, _imports, orc) = data_imports();
+    orc.add_module(&program(&context, &format!("{STUB_TABLE}{STUB_COUNTER}"), &format!("{GO}\n{COUNT}")), 2).unwrap();
+    let (go, count) = (native(&orc, "go"), native(&orc, "count"));
+    for n in [0, 1, 2] {
+        assert_eq!(vm.call("go", &[Value::Int(n)]), Ok(Value::Int(go(n))), "go({n})");
+    }
+    // the counter starts at zero in both
+    for n in [1, 5, 7] {
+        assert_eq!(vm.call("count", &[Value::Int(n)]), Ok(Value::Int(count(n))), "count({n})");
+    }
+}
+
+// MARK: lazy read
+
+/// `Imports` of `LIB` (`inc`, `twice`, `unused`, and a generic one that stays IR), attached to a new JIT.
+fn lib_imports() -> (Arc<dilm::Imports>, OrcJit) {
+    let mut imports = dilm::Imports::new(Arc::new(Runtime::new()), 2);
+    imports.add("lib", file());
+    let imports = Arc::new(imports);
+    let orc = OrcJit::new().unwrap();
+    imports.attach(&orc);
+    (imports, orc)
+}
+
+fn lib_program<'c>(context: &'c melior::Context, stub: &str, body: &str) -> melior::ir::Module<'c> {
+    let compiled = frontend::compile(&format!("module @lib {{\n{stub}}}\n{body}")).unwrap_or_else(|e| panic!("{e}"));
+    let mut module = crate::build::build(context, &compiled).unwrap();
+    jit::lower(context, &mut module).unwrap();
+    module
+}
+
+#[test]
+fn a_program_that_calls_one_item_loads_it_and_what_it_reaches_and_nothing_else() {
+    let context = jit::context();
+    let (imports, orc) = lib_imports();
+    orc.add_module(&lib_program(&context, "func.func private @twice(i64) -> i64\n", "func.func @go(%n: i64) -> i64 {\n %r = func.call @lib::@twice(%n) : (i64) -> i64\n func.return %r : i64\n}"), 2).unwrap();
+    assert_eq!(imports.loaded(), ["lib::twice", "lib::inc"]);
+    // a second program that names `inc` (already there) and `unused` is not named: nothing is read again
+    orc.add_module(&lib_program(&context, "func.func private @inc(i64) -> i64\n", "func.func @other(%n: i64) -> i64 {\n %r = func.call @lib::@inc(%n) : (i64) -> i64\n func.return %r : i64\n}"), 2).unwrap();
+    assert_eq!(imports.loaded(), ["lib::twice", "lib::inc"]);
+    let go: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("go").unwrap()) };
+    let other: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("other").unwrap()) };
+    assert_eq!((go(5), other(5)), (7, 6));
+    // `lib::unused` was never read, so it is not in the JIT
+    assert!(orc.lookup("lib::unused").is_err());
+}
+
+/// Several threads (as the tiering thread and the others are) each add a module that names the same items: each item is read once, and every thread's code runs.
+#[test]
+fn loading_from_several_threads_reads_each_item_once() {
+    let (imports, orc) = lib_imports();
+    let orc = Arc::new(orc);
+    let workers: Vec<_> = (0..8)
+        .map(|n| {
+            let orc = orc.clone();
+            std::thread::spawn(move || {
+                let context = jit::context();
+                let (callee, stub) = if n % 2 == 0 { ("twice", "func.func private @twice(i64) -> i64\n") } else { ("inc", "func.func private @inc(i64) -> i64\n") };
+                let body = format!("func.func @t{n}(%x: i64) -> i64 {{\n %r = func.call @lib::@{callee}(%x) : (i64) -> i64\n func.return %r : i64\n}}");
+                orc.add_module(&lib_program(&context, stub, &body), 2).unwrap();
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().unwrap();
+    }
+    let mut loaded = imports.loaded();
+    loaded.sort();
+    assert_eq!(loaded, ["lib::inc", "lib::twice"]);
+    for n in 0..8 {
+        let f: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup(&format!("t{n}")).unwrap()) };
+        assert_eq!(f(10), if n % 2 == 0 { 12 } else { 11 }, "t{n}");
+    }
+}
+
+const MEMREF_LIB: &str = "memref.global @t {constant} : memref<3xi64> = dense<[5, 6, 7]> : tensor<3xi64>\n\
+    func.func @at(%i: index) -> i64 {\n %g = memref.get_global @t : memref<3xi64>\n %v = memref.load %g[%i] : memref<3xi64>\n func.return %v : i64\n}\n\
+    func.func @last() -> i64 {\n %two = arith.constant 2 : index\n %v = func.call @at(%two) : (index) -> i64\n func.return %v : i64\n}";
+
+#[test]
+fn a_memref_global_is_an_item_too() {
+    let ctx = Arc::new(DilContext::new());
+    let lib = parse_module(&ctx, MEMREF_LIB, "m.dil").unwrap();
+    let file = DilmFile::open(dilm::write(&jit::context(), &ctx, &lib).unwrap_or_else(|e| panic!("{e}"))).unwrap();
+    assert_eq!(file.item("t").unwrap().payload, Payload::Mlir);
+    let runtime = Arc::new(Runtime::new());
+    let mut imports = dilm::Imports::new(runtime.clone(), 2);
+    imports.add("lib", file);
+    let imports = Arc::new(imports);
+    let orc = OrcJit::new().unwrap();
+    imports.attach(&orc);
+    let context = jit::context();
+    orc.add_module(&lib_program(&context, "func.func private @last() -> i64\n", "func.func @go() -> i64 {\n %r = func.call @lib::@last() : () -> i64\n func.return %r : i64\n}"), 2).unwrap();
+    let go: extern "C" fn() -> i64 = unsafe { std::mem::transmute(orc.lookup("go").unwrap()) };
+    assert_eq!(go(), 7);
+    assert!(matches!(runtime.lookup("lib::t"), Some(dark_lang_common::runtime::Symbol::Data(_))));
+    assert_eq!(imports.loaded().len(), 3);
+}
+
+// MARK: machine code in the file
+
+const CALL_TWICE: &str = "func.func @go(%n: i64) -> i64 {\n %r = func.call @lib::@twice(%n) : (i64) -> i64\n func.return %r : i64\n}";
+
+/// `LIB` imported with `objects`, at `level`; a program that calls `twice` is added. Returns the JIT (to count what it did) and the imports.
+fn run_twice(objects: Vec<dilm::ObjectArtifact>, level: u8) -> (OrcJit, Arc<dilm::Imports>) {
+    let mut imports = dilm::Imports::new(Arc::new(Runtime::new()), level);
+    imports.add_with_objects("lib", file(), objects);
+    let imports = Arc::new(imports);
+    let orc = OrcJit::new().unwrap();
+    imports.attach(&orc);
+    let context = jit::context();
+    orc.add_module(&lib_program(&context, "func.func private @twice(i64) -> i64\n", CALL_TWICE), 2).unwrap();
+    let go: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("go").unwrap()) };
+    assert_eq!((go(5), go(40)), (7, 42));
+    (orc, imports)
+}
+
+#[test]
+fn an_item_with_machine_code_for_this_host_is_linked_without_running_llvm() {
+    let objects = dilm::write_objects(&jit::context(), &file(), "lib", 2).unwrap();
+    // a function item has one; the generic one (IR) does not
+    let mut items: Vec<_> = objects.iter().map(|o| o.item.as_str()).collect();
+    items.sort();
+    assert_eq!(items, ["inc", "twice", "unused"]);
+    assert!(objects.iter().all(|o| !o.bytes.is_empty()));
+    let (orc, imports) = run_twice(objects, 2);
+    assert_eq!(imports.loaded(), ["lib::twice", "lib::inc"]);
+    // the program went through the pipeline; the two items were linked as they are
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (1, 2));
+}
+
+#[test]
+fn without_objects_every_item_goes_through_the_pipeline() {
+    let (orc, _) = run_twice(Vec::new(), 2);
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (3, 0));
+}
+
+#[test]
+fn objects_made_at_another_level_are_not_used() {
+    let objects = dilm::write_objects(&jit::context(), &file(), "lib", 1).unwrap();
+    let (orc, _) = run_twice(objects, 2);
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (3, 0));
+}
+
+#[test]
+fn objects_of_another_host_or_alias_are_not_used() {
+    let objects = dilm::write_objects(&jit::context(), &file(), "lib", 2).unwrap();
+    // another triple: the key starts with it
+    let foreign: Vec<_> = objects
+        .iter()
+        .cloned()
+        .map(|mut o| {
+            o.key.splice(0..0, b"riscv64-unknown-elf".iter().copied());
+            o
+        })
+        .collect();
+    let (orc, _) = run_twice(foreign, 2);
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (3, 0));
+    // another cpu
+    let cpu: Vec<_> = objects
+        .iter()
+        .cloned()
+        .map(|mut o| {
+            let text = String::from_utf8(o.key.clone()).unwrap().replacen('|', "|not-a-cpu-", 1);
+            o.key = text.into_bytes();
+            o
+        })
+        .collect();
+    let (orc, _) = run_twice(cpu, 2);
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (3, 0));
+    // made for another alias
+    let other = dilm::write_objects(&jit::context(), &file(), "other", 2).unwrap();
+    let (orc, _) = run_twice(other, 2);
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (3, 0));
+}
+
+#[test]
+fn a_library_with_data_runs_from_objects() {
+    let context = jit::context();
+    let file = data_file();
+    let objects = dilm::write_objects(&context, &file, "lib", 2).unwrap();
+    // the globals have no machine code
+    assert!(objects.iter().all(|o| o.item != "table" && o.item != "counter"));
+    let runtime = Arc::new(Runtime::new());
+    let mut imports = dilm::Imports::new(runtime, 2);
+    imports.add_with_objects("lib", file, objects);
+    let imports = Arc::new(imports);
+    let orc = OrcJit::new().unwrap();
+    imports.attach(&orc);
+    orc.add_module(&program(&context, STUB_TABLE, GO), 2).unwrap();
+    let go = native(&orc, "go");
+    assert_eq!([go(0), go(1), go(2)], [30, 50, 70]);
+    assert_eq!((orc.pipelines_run(), orc.objects_added()), (1, 2));
 }

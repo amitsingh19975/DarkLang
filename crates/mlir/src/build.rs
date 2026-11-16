@@ -324,6 +324,29 @@ fn build_impl_inlining<'c>(
     speculation: Option<&Speculation>,
     inlines: &[Inline],
 ) -> Result<Module<'c>, String> {
+    build_impl_data(context, compiled, runtime, only, register_data, speculation, inlines, None)
+}
+
+/// The static data a program defines (`llvm.mlir.global`, `memref.global`): name, bytes, alignment, whether it is constant. A `.dilm` file of MLIR items
+/// stores each global as an item with these.
+pub fn static_data(context: &Context, compiled: &Compiled) -> Result<Vec<dark_lang_dil::parser::ir::mlir::MlirData>, String> {
+    let mut out = Vec::new();
+    let none = std::collections::HashSet::new();
+    build_impl_data(context, compiled, None, Some(&none), false, None, &[], Some(&mut out))?;
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_impl_data<'c>(
+    context: &'c Context,
+    compiled: &Compiled,
+    runtime: Option<&dark_lang_common::runtime::Runtime>,
+    only: Option<&std::collections::HashSet<String>>,
+    register_data: bool,
+    speculation: Option<&Speculation>,
+    inlines: &[Inline],
+    data_out: Option<&mut Vec<dark_lang_dil::parser::ir::mlir::MlirData>>,
+) -> Result<Module<'c>, String> {
     // a function the program defines, and whether this module defines it
     let is_function = |op: OpId| {
         let data = compiled.module.op(op);
@@ -554,6 +577,9 @@ fn build_impl_inlining<'c>(
     }
     if !module.as_operation().verify() {
         return Err("MLIR rejected the module it was built (see its diagnostics)".into());
+    }
+    if let Some(out) = data_out {
+        out.extend(defined.iter().cloned());
     }
     if let Some(runtime) = runtime.filter(|_| register_data) {
         for d in &defined {

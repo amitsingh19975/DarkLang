@@ -560,6 +560,7 @@ dependencies = [
  "rapidfuzz",
  "rayon",
  "rug",
+ "siphasher",
  "smallvec",
  "termcolor",
  "thin-vec",
