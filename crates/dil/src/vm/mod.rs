@@ -2767,6 +2767,35 @@ mod tests {
         shareable::<Vm>();
     }
 
+    const NESTED: &str = "module @lib {\n func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n }\n}\n\
+        func.func @go(%n: i64) -> i64 {\n %r = func.call @lib::@inc(%n) : (i64) -> i64\n func.return %r : i64\n}";
+
+    #[test]
+    fn a_function_of_a_nested_module_is_called_by_its_path() {
+        let vm = Vm::new();
+        let added = vm.add_source(NESTED).unwrap();
+        assert!(added.contains(&"lib::inc".to_owned()), "{added:?}");
+        assert_eq!(vm.call("go", &[Value::Int(41)]), Ok(Value::Int(42)));
+        assert_eq!(vm.call("lib::inc", &[Value::Int(1)]), Ok(Value::Int(2)));
+    }
+
+    #[test]
+    fn nested_modules_keep_their_own_names_and_see_their_own_symbols() {
+        let vm = Vm::new();
+        let source = "func.func @inc(%a: i64) -> i64 {\n %ten = arith.constant 10 : i64\n %r = arith.addi %a, %ten : i64\n func.return %r : i64\n}\n\
+            module @outer {\n func.func @twice(%a: i64) -> i64 {\n %b = func.call @inc(%a) : (i64) -> i64\n %c = func.call @inc(%b) : (i64) -> i64\n func.return %c : i64\n }\n \
+            func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n }\n \
+            module @inner {\n func.func @leaf(%a: i64) -> i64 {\n %h = arith.constant 100 : i64\n %r = arith.addi %a, %h : i64\n func.return %r : i64\n }\n func.func @deep(%a: i64) -> i64 {\n %r = func.call @leaf(%a) : (i64) -> i64\n func.return %r : i64\n }\n }\n}\n\
+            func.func @top(%a: i64) -> i64 {\n %x = func.call @inc(%a) : (i64) -> i64\n %y = func.call @outer::@twice(%a) : (i64) -> i64\n %z = func.call @outer::@inner::@deep(%a) : (i64) -> i64\n \
+            %s = arith.addi %x, %y : i64\n %t = arith.addi %s, %z : i64\n func.return %t : i64\n}";
+        let mut added = vm.add_source(source).unwrap();
+        added.sort();
+        assert_eq!(added, ["inc", "outer::inc", "outer::inner::deep", "outer::inner::leaf", "outer::twice", "top"]);
+        // the top-level `inc` adds 10, the one of `outer` adds 1 (`twice` is written inside `outer`, so it calls that one), `deep` adds 100
+        assert_eq!(vm.call("top", &[Value::Int(5)]), Ok(Value::Int(15 + 7 + 105)));
+        assert_eq!(vm.call("outer::inner::deep", &[Value::Int(0)]), Ok(Value::Int(100)));
+    }
+
     #[test]
     fn source_is_added_and_called() {
         let vm = Vm::new();

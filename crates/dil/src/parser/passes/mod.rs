@@ -47,6 +47,7 @@ mod licm;
 mod lower;
 pub mod lower_asserts;
 mod flatten_modules;
+mod flatten_symbols;
 mod legalize_gpu_vectors;
 mod lower_math;
 mod target_ops;
@@ -123,14 +124,14 @@ pub const STANDARD: &str = "verify-structure, verify-types, verify-target-ops, b
 /// besides: what a backend that optimizes (MLIR, Cranelift) does better is left to it, and structs stay values (MLIR has
 /// them; a backend that has none runs `flatten-aggregates` itself), and it takes the IR from the
 /// standard pipeline as it is, without lowering.
-pub const LOWER: &str = "lower-control-vm, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower-vm, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
+pub const LOWER: &str = "flatten-symbols, lower-control-vm, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower-vm, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
 pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, target-eval, specialize, ownership-instances, verify-dialects";
 
 /// What the VM runs to lower: only the lowerings it needs to run the IR (`LOWER` without its clean-up and its promotions).
-pub const VM_LOWER: &str = "lower-control-vm, lower-packed, lower-unions, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
+pub const VM_LOWER: &str = "flatten-symbols, lower-control-vm, lower-packed, lower-unions, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -157,6 +158,7 @@ pub fn optimize_pipeline() -> Pipeline {
 pub fn lower_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     pipeline
+        .add(flatten_symbols::FlattenSymbolsPass)
         .add(LowerPass::control_for_vm())
         .add(LowerPackedPass)
         .add(LowerUnionsPass)
@@ -253,6 +255,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("check-indices", check_access::check_indices)
         .register("lower-asserts", lower_asserts::lower_asserts)
         .register("flatten-modules", flatten_modules::flatten_modules)
+        .register("flatten-symbols", || flatten_symbols::FlattenSymbolsPass)
         .register("assume-ranges", assume::assume_ranges)
         .register("strip-ownership", StripOwnershipPass::default)
         .register("verify-ownership", OwnershipVerifyPass::default)

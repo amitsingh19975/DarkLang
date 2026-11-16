@@ -16,7 +16,7 @@ Everything below is known and deliberate; nothing here is a silent miscompile un
 - The VM returns only the first value of a multi-result `func.return`; `Fast::Call` keeps one result.
 - Returning the result of a call that was given an owned tensor hits E169 in the ownership pass (plain tensors too).
 - Debugger test `a_worker_of_a_loop_stepped_over_is_stopped_and_can_be_stepped` deadlocked once under parallel runs, passed on rerun (flake).
-- Nested modules: the VM registers only top-level `func.func`; `@lib::@f` into a `func.func` inside `module @lib` fails with "no function `f`" for every dialect.
+- Nested modules run now: the `flatten-symbols` pass (first of `LOWER`, `VM_LOWER` and `FOR_MLIR`) gives their symbols the name of their path (`lib::inc`) and rewrites the references in attributes. A dialect that keeps a symbol reference outside an attribute (`IrDialect::as_symbol_refs`) is not followed. `@a` inside a module looks only in that module (no outer lookup), as the resolver defines it.
 - `memref` atomic `mulf`/`muli` now lower to a cmpxchg loop; any other kind LLVM lacks has no lowering.
 - Struct (multi-index) GEPs are "unknown" to the bounds-check and ownership passes (not followed).
 - The out-of-range field check that `ptr.field` had (`UnknownField`) is gone; a bad field position is not reported at conversion.
