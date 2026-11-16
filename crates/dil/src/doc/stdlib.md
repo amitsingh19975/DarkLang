@@ -61,30 +61,36 @@ func.func @fill<T: type, N: index>(%a: tensor<NxT>) -> tensor<NxT> { … }
   (`mix$i32`), applying the bindings with `types::subst` and resolving `type.if`; see
   [`verify`](crate::doc::verify).
 
-## `ptr`
+## `llvm` memory
+
+The address type is `!llvm.ptr` and the memory ops are those of MLIR's `llvm` dialect, in MLIR's syntax (the `llvm` dialect is the one place the IR has a pointer):
 
 ```text
-%p = llvm.mlir.zero : !llvm.ptr                       %i = llvm.ptrtoint %p : !llvm.ptr to i64      %p = llvm.inttoptr %i : i64 to !llvm.ptr
-%v = llvm.load %p : !llvm.ptr -> i32              %p_aligned = memref.extract_aligned_pointer_as_index %m : memref<4xi32>
-%p = llvm.inttoptr %p_aligned : index to !llvm.ptr    a buffer's first address
-llvm.store %v, %p : i32, !llvm.ptr
-%q = llvm.getelementptr %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, i32
+%z = llvm.mlir.zero : !llvm.ptr                  a null address
+%i = llvm.ptrtoint %p : !llvm.ptr to i64         %p = llvm.inttoptr %i : i64 to !llvm.ptr
+%v = llvm.load %p : !llvm.ptr -> i32             llvm.store %v, %p : i32, !llvm.ptr
+%q = llvm.getelementptr %p[%n] : (!llvm.ptr, index) -> !llvm.ptr, i32      %n values of i32 further on
+%f = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i8, i32)>    the address of field 1
+%s = llvm.alloca %n x i32 : (index) -> !llvm.ptr                              stack memory, freed when the function returns
+%a = memref.extract_aligned_pointer_as_index %m : memref<4xi32>               a buffer's first address, as an index
+%p = llvm.inttoptr %a : index to !llvm.ptr
 ```
 
-`!llvm.ptr` is one type, and the memory ops are those of MLIR's `llvm` dialect: an address says where, not what, so the type an op reads, writes or steps over is
-written on the op. `llvm.getelementptr` moves by `%n` values of that type (`%n` is an `index`). Arithmetic and
-comparisons on an address go through `llvm.ptrtoint`, and `ptr` has the trait `type` only. `E162` is a
+An address says where, not what, so the type an op reads, writes or steps over is written on the op: `llvm.load` and `llvm.store` take it from the value, `llvm.getelementptr`
+and `llvm.alloca` name an element type (`elem_type`). `llvm.getelementptr` moves by `%n` values of that type; its indices may be `index` (they are cast to an integer of the
+address width when the op goes to MLIR). Arithmetic and comparisons on an address go through `llvm.ptrtoint`. `{alignment = N}` on a load, a store or an atomic says the address is a multiple of `N` bytes.
+`llvm.atomicrmw` and `llvm.cmpxchg` are the atomics (`llvm.atomicrmw add %p, %v seq_cst : !llvm.ptr, i32`), and `llvm.mlir.global` with `llvm.mlir.addressof` is static data (see `asm`). `E162` is a
 type an address cannot lead to (a function type).
 
-`ptr` does not allocate (`llvm.alloca` is only what `memref.alloca` lowers to). Memory is made and freed by `memref` (`alloca`, `alloc`, `dealloc`), and an
-address of it comes from `memref.extract_aligned_pointer_as_index`; a byte count is a `memref<?xi8>`. There is no way back from an address to a `memref` (MLIR has none either). The `lower` pass does the
-lowering of a `memref` to `ptr` plus index arithmetic (see `verify.md`; `alloc`, `dealloc` and `copy` call
+`llvm.alloca` is what `memref.alloca` lowers to, but a program may write it. Heap memory is made and freed by `memref` (`alloc`, `dealloc`), and an
+address of a buffer comes from `memref.extract_aligned_pointer_as_index`; a byte count is a `memref<?xi8>`. There is no way back from an address to a `memref` (MLIR has none either). The `lower` pass does the
+lowering of a `memref` to `!llvm.ptr` plus index arithmetic (see `verify.md`; `alloc`, `dealloc` and `copy` call
 the program's `@malloc`, `@free` and `@memcpy`).
 
 ## Values that carry their type
 
 There is no `any` type or dialect. A value with its type kept beside it is something a front end
-builds from `struct`, `union`, `ptr` and `memref` (a type identity and either the value or a `ptr` to
+builds from `struct`, `union`, `!llvm.ptr` and `memref` (a type identity and either the value or a `!llvm.ptr` to
 it), as Rust builds `dyn Any`, and the IR does not choose where the payload lives or how a type is
 identified, as LLVM and MLIR do not.
 
@@ -263,24 +269,61 @@ Names for types, in scope in the signature and the body of that function only.
 `Module::asm_operands`. Dumping reproduces the source (the whole `asm_reference.dil` example
 round-trips).
 
+## `llvm`
+
+MLIR's `llvm` dialect, which the front end of the JIT builds (`dialects/llvm`) and a program may also write. The table of its ops (`tables::LLVM_TABLE`) says which exist and how many operands
+and results they take. The memory ops (`load`, `store`, `getelementptr`, `alloca`, `ptrtoint`, `inttoptr`, `mlir.zero`, `atomicrmw`, `cmpxchg`, `mlir.global`, `mlir.addressof`) are
+described above and are run by the VM on real memory by the layout of the type (`llvm/memory.rs`, `llvm/vm.rs`). `llvm.func` is read as a `func.func`. `llvm.inline_asm`,
+`llvm.mlir.undef`, `llvm.insertvalue` and `llvm.extractvalue` are what `asm.block` and `struct` become for MLIR; the types are `!llvm.ptr`, `!llvm.struct<(…)>` (the struct with the fields
+`0`, `1`, … in order) and `!llvm.array<N x T>`. The ops that mean something to the VM are lowered by `llvm/lower.rs`: arithmetic, comparisons, conversions, `select` and constants to
+`arith`, vector element ops to `vector`, `br`, `cond_br` and `return` to `cf` and `func`, `call` to `func.call`, and the intrinsics that are math (`llvm.intr.sqrt`, `fma`, `ctlz`, `smax`, …),
+`memcpy`, `memset`, the integer vector reductions, `assume` and `lifetime`. The JIT takes all of them as they are. Not lowered for the VM: `switch`, `invoke`, `landingpad`, `resume`, `indirectbr`,
+`va_arg`, `blockaddress`, aliases, metadata, calls through a pointer, and the intrinsics that name an instruction or a debug record.
+
 ## Dialects from MLIR that are tables
 
 `amdgpu arm_neon arm_sme arm_sve async bufferization emitc irdl linalg mpi nvgpu nvvm acc omp pdl_interp pdl quant rocdl smt spirv shape shard
-sparse_tensor tosa transform vcix wasmssa x86 xegpu xevm` (2241 ops, `parser/dialects/tables`, made by `tools/gen_mlir_dialects.py` from the pages of
+sparse_tensor tosa transform vcix wasmssa x86 xegpu xevm` (`parser/dialects/tables`, made by `tools/gen_mlir_dialects.py` from the pages of
 mlir.llvm.org; run it again to follow MLIR). They are written in the generic form, which MLIR takes as it is. The dialect knows which ops exist, that an
-op has no more operands or results than its definition names, and which ops are pure or end a block; the ops cross to MLIR unchanged. Their meaning is not
-here: the VM does not run them, and the passes that lower `linalg`, `tosa`, `async`, `shape` and the others are separate work. `ml_program` is not included
-(it is in active development).
+op has no more operands or results than its definition names, and which ops are pure or end a block; the ops cross to MLIR unchanged. An op of one of them that is not listed below has no
+meaning here: it is known and checked, and the VM refuses it (`E161`). `ml_program` is not included (it is in active development). What runs of each (the header of its file in
+`tables` has the details, and its `*_tests.rs` the programs):
 
-What runs of them: `linalg` on memrefs (`fill copy elementwise matmul matvec vecmat dot batch_matmul transpose broadcast`, and `generic` with indexing maps that are
-dimensions or 0), `async` in sequence (`execute yield await`: a token is `i1`, `!async.value<T>` is `T`), `bufferization` (`alloc_tensor clone dealloc_tensor
-materialize_in_destination`). Every other op of these dialects is known and checked but has no meaning here yet.
-`tosa` on tensors runs through `tensor.generate` (elementwise, compare, clamp, cast, select, matmul, reduce_sum/max/min/product, transpose, const; zero points and shifts taken as
-zero), and `shape` as data (`!shape.size` is `index`, a shape an extent tensor): `const_size const_shape shape_of get_extent rank num_elements add mul div from_extents
-to_extent_tensor`. Both are lowered before `bufferize`.
-Later additions: `linalg` also lowers `conv_1d`, `conv_2d`, `conv_2d_nhwc_hwcf` and `pooling_nhwc_sum/max/min` (strides and dilations as `dense` or arrays) and `generic` maps
-with sums of dimensions, constants and factors; `tosa` also lowers `reshape` (static), `concat`, `conv2d` and `max_pool2d`/`avg_pool2d` (no padding) and tensor `const`/`const_shape`;
-`mpi` runs with one process (rank 0 of 1; a collective is a copy).
+* `linalg` on memrefs, as loop nests of `scf.for` over the iteration space (`linalg/lower.rs`): `fill`, `copy`, `broadcast`, `transpose`, `elementwise` (unary, binary and `select` kinds), the matrix products
+  (`matmul`, `matvec`, `vecmat`, `dot`, the `batch_*` ones, `batch_reduce_matmul`, `mmt4d`, `batch_mmt4d`, `quantized_matmul`, `quantized_batch_matmul`), `contract` and `scaled_contract`
+  (by `indexing_maps`), every convolution (`conv_1d` to `conv_3d` in all layouts, grouped, `depthwise_*`, and the `_q` ones with zero points) and pooling, `softmax`, and the region ops `generic`, `map`
+  and `reduce`. `linalg.pack` and `unpack` on tensors are `tensor.pack` and `tensor.unpack`. Not run: `fill_rng_2d`, the `winograd_*` transforms, `pack` and `unpack` on buffers, and any other op on tensors.
+* `tosa` on tensors, as `tensor.generate` whose body reads the elements each output comes from (a dimension of size 1 is broadcast): the elementwise ops, comparisons, `clamp`, `cast`, `select`, `matmul`, `reduce_*`,
+  `transpose`, `const`, and in `tosa_more` `conv2d`, `conv3d`, `depthwise_conv2d`, `transpose_conv2d`, the pools, `resize`, `rescale`, `table`, `scatter`, `fft2d`, `rfft2d`, `clz`, `reshape`, `concat`,
+  the shape ops (a shape is a `tensor<Nxindex>`), the variables (a `memref.global`) and `cond_if` and `while_loop` (as `scf.index_switch` and `scf.while`). Zero points and shifts are taken as 0 where
+  TOSA lets them be absent, and the rounding follows TOSA's pseudocode. Known, not lowered: the block-scaled ops, `matmul_t`, `row_gather`, the `*_adaptive` pools, `custom`.
+  It runs before `bufferize`.
+* `shape`: `!shape.size` is `index`, `!shape.shape` a `tensor<?xindex>` and `!shape.witness` an `i1`, so a shape is data, lowered to `tensor`, `arith` and `scf` before `bufferize`. The ops that take shapes apart
+  (`broadcast`, `concat`, `split_at`, `is_broadcastable`, `shape_eq`, `cstr_eq`, `cstr_broadcastable`, `min`, `max`, `num_elements`) work on shapes whose length is known when they are lowered and, by `shape_dynamic`, on
+  shapes whose length is not (loops over `tensor.dim`). A witness is a value; `assuming` runs its region where it stands. `function_library` is dropped.
+* `async` in sequence: `execute` runs where it stands, a token is `true`, `!async.value<T>` is `T`, and `await`, `await_all`, the groups, `async.func` and `async.call` follow. The coroutine ops (`async.coro.*`, `runtime.resume`,
+  `await_and_resume`, `create`, `store`, `set_error`) run in the schedule that never leaves the frame: a `coro.suspend` branches to its resume block, `runtime.store` gives a created value its contents, `set_error` makes a later
+  `is_error` of the token `true`. They are read in the generic form.
+* `bufferization`: `alloc_tensor`, `clone`, `dealloc_tensor`, `materialize_in_destination`, `dealloc` (with its conditions and `retain`), `to_tensor`, `to_buffer`.
+* `quant`: a quantized type is its storage integer (`!quant.uniform<i8:f32, 0.5:10>` is an `i8`; per layer, per axis and sub-channel forms), `qcast` is `clamp(round(x / scale) + zero_point)`, `dcast` is
+  `(q - zero_point) * scale`, `scast` is nothing.
+* `emitc` as the C it describes: expressions as `arith`, a variable as a `memref` of no dimensions (`!emitc.lvalue<T>`; `!emitc.ptr<T>` is the same buffer), arrays as `memref`, `if`, `for`, `do … while`, `switch`, `func`,
+  `call`, `call_opaque` of the C math functions, `literal`, `global` and `get_global`, `pre_`/`post_` `increment` and `decrement`, `address_of` and `dereference` of a variable. Not run: pointer arithmetic, `member`, `class`, `field`,
+  `get_field`, `member_call_opaque` and the opaque types, which need the memory model of C.
+* `mpi` with one process (rank 0 of 1): collectives are copies, `send` and `recv` pair up by tag in one block (a nonblocking receive may come before its send), `comm_split` gives the one-rank communicator.
+* `shard` on one device: every collective gives its input back, `process_linear_index` is 0, `process_multi_index` zeros, `grid_shape` ones, `neighbors_linear_indices` -1, `shard_shape` the whole shape.
+* `omp` and `acc` in sequence on one thread (`sequential.rs`): a region op runs once where it stands, a loop (`omp.loop_nest`, `acc.loop`) is nested `scf.for`s, barriers and the like do nothing, atomics are loads and stores, and the clauses
+  that hand a variable to the body (`reduction`, `private`, `map_entries`, `copyin`, …) give the variable itself, so a `private` variable is not a fresh copy.
+* `smt` with a decision procedure (`smt_solver.rs`: bit-blasting to a CDCL SAT solver): an `smt.solver` with straight-line contents is decided when the program is lowered and becomes the concrete ops of the region the
+  answer chooses at each `smt.check`. Booleans, bit-vectors of any width, uninterpreted functions, arrays, quantifiers over small domains and `Int` are decided; what is not is answered `unknown`.
+* `sparse_tensor`: the encoding (`#sparse_tensor.encoding<{ map = …, … }>`) and its storage (positions, coordinates and values per level; `dense`, `compressed`, `loose_compressed`, `singleton`, `structured[n, m]`),
+  and the ops that expose it (`assemble`, `disassemble`, `positions`, `coordinates`, `values`, `number_of_entries`, `lvl`, `convert`, `reinterpret_map`, `foreach`) when the contents are known where the program is lowered. A sparse
+  tensor is otherwise carried as the dense tensor of its shape. Known, not run: `new`, `out`, `print`, `push_back`, `sort`, `expand`, `compress`, the iteration-space ops, `slice.*` and `storage_specifier.*`.
+* `spirv`: the expression ops (arithmetic, bit, comparison, conversion, `Select`, `Constant`, `GL` and `CL` math) as `arith` and `math`, the composite ops (`CompositeConstruct`, `CompositeExtract`, `Dot`, matrices) as `struct`, `array`
+  and `vector`, and the structure (`spirv.module`, `spirv.func`, function-storage `Variable`, `Load`, `Store`, `AccessChain`, `mlir.selection` and `mlir.loop`) as `func`, `llvm` memory ops and `cf`. Not run: `GlobalVariable`, `Switch`,
+  storage classes other than `Function`, images, groups, cooperative matrices, atomics and the vendor extensions.
+* `wasmssa`: the numeric instructions as `arith` and `math` (in `wasmssa.add %a %b : i32` syntax too), locals as buffers of one element, globals as `memref.global`, and `block`, `loop`, `if`, `branch_if` and `return` as `cf`. Not run:
+  imports, `table`, and the memory instructions (`wasmssa.memory` is only declared).
 
 Target dependent dialects (`x86`, `arm_neon`, `arm_sve`, `arm_sme`, `vcix`, `nvvm`, `nvgpu`, `rocdl`, `amdgpu`, `xegpu`, `xevm`) are not emulated: their ops run on the target they are for. `verify-target-ops` (`E203`)
 wants such an op in a *context* for that target: the taken arm of a `target.if {gpu = "nvidia"}`, a function with `attributes {target = {gpu = "nvidia"}}`, or the body of a

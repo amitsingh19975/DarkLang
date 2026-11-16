@@ -40,7 +40,7 @@ or generic is not something it can know. The front end formats those itself, in 
 
 ```text
 ^fail:
-  %text, %len = func.call @point_to_text(%p) : (!Point) -> (ptr, index)     // the language's own code, run only here
+  %text, %len = func.call @point_to_text(%p) : (!Point) -> (!llvm.ptr, index)     // the language's own code, run only here
   cf.panic f"bad point {(%text, %len):str}" ~site
 ```
 

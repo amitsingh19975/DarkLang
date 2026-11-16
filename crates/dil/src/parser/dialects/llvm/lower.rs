@@ -4,8 +4,8 @@
 //! of this: the ops cross to MLIR as they are. They are written in the generic form (`"llvm.add"(%a, %b) : (i32, i32) -> i32`), which is MLIR's own; the attributes that are
 //! properties there (`overflowFlags`, `fastmathFlags`, `predicate`, `elem_type`, `rawConstantIndices`) are read as they are written.
 //!
-//! Not here: `llvm.func` and `llvm.mlir.global` (use `func.func` and the `ptr` globals), `switch`, `invoke`/`landingpad`/`resume`, `indirectbr`, `va_arg`, `blockaddress`, aliases and
-//! metadata, `getelementptr` with more than one index, calls through a pointer, and the intrinsics that name an instruction or a debug record.
+//! Not here: `llvm.func` (it is read as a `func.func`, see `mod.rs`) and `llvm.mlir.global` (a memory op, see `memory.rs`), `switch`, `invoke`/`landingpad`/`resume`, `indirectbr`, `va_arg`, `blockaddress`, aliases and
+//! metadata, calls through a pointer, and the intrinsics that name an instruction or a debug record.
 
 use crate::parser::{
     ir::{

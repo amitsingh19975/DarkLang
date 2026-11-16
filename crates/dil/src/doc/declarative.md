@@ -2,7 +2,7 @@
 
 An op can be described once, as data, instead of by a parser, a converter and a printer written
 by hand. `parser::declarative` interprets the description for all three, so they agree by
-construction. `arith`'s binary ops and `negf`, and all of `ptr`, are
+construction. `arith`'s binary ops and `negf`, and the memory ops of `llvm` (`load`, `store`, `ptrtoint`, `inttoptr`, `mlir.zero`), are
 described this way (`dialects/*/specs.rs`); `testing/declarative.rs` has a small dialect that uses
 every feature.
 
