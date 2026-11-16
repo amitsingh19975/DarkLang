@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use dark_lang_common::{
-    index::Index, lexer::source_manager::SourceManager, value_store::SharedValueStores,
+    index::Index, lexer::source_manager::SourceManager,
 };
 use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 
@@ -76,12 +76,11 @@ pub struct Parsed {
 pub fn parse(src: &str) -> Parsed {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
-    let store = Arc::new(SharedValueStores::new());
+    let ctx = Arc::new(Context::new());
     let source = Arc::new(SourceManager::from_string("<test>", src.to_owned()));
     let codes = dark_lang_diagnostics::code_registry();
 
-    let buf = lex(store, source, consumer.clone(), codes.clone());
-    let ctx = Arc::new(Context::new());
+    let buf = lex(ctx.value_store().clone(), source, consumer.clone(), codes.clone());
     #[cfg(test)]
     ctx.register_dialect(Arc::new(dialect::TestDialect));
     let bump = dark_lang_adt::sync_bump::SyncBump::new();

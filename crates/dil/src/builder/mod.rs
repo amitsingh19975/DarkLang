@@ -63,7 +63,7 @@ use std::{collections::HashSet, panic::Location, sync::Arc};
 use dark_lang_common::{
     index::Index,
     lexer::source_manager::SourceManager,
-    value_store::{IdentifierId, SharedValueStores},
+    value_store::IdentifierId,
 };
 use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 use dark_lang_features::triple::TargetTriple;
@@ -323,7 +323,8 @@ impl Builder {
     /// A builder whose types and attributes live in `ctx` (to share them with other modules, or
     /// to use dialects registered in it).
     pub fn with_context(ctx: Arc<Context>) -> Self {
-        let store = Arc::new(SharedValueStores::new());
+        // the store of the context, so the module can join one parsed with it (`Module::absorb_module`)
+        let store = ctx.value_store().clone();
         let source = Arc::new(SourceManager::from_string("<builder>", String::new()));
         let consumer: Arc<dyn Consumer> = StringConsumer::new();
         let buf = Arc::new(lex(

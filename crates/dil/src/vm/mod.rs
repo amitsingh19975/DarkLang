@@ -2826,6 +2826,27 @@ mod tests {
         assert_eq!(vm.call("go", &[Value::Int(5)]), Ok(Value::Int(8)));
     }
 
+    /// A module the builder made with the context joins a module parsed with it, and runs.
+    #[test]
+    fn a_built_module_is_absorbed_into_a_parsed_one() {
+        use crate::builder::{Builder, ArithOps};
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(
+            &ctx,
+            "func.func @go(%n: i64) -> i64 {\n %a = func.call @lib::@sq(%n) : (i64) -> i64\n func.return %a : i64\n}",
+            "main.dil",
+        )
+        .unwrap();
+        let mut b = Builder::with_context(ctx.clone());
+        let i64 = b.i64();
+        b.func("sq").arg("x", i64).returns(&[i64]).define(|b, a| b.muli(a[0], a[0]));
+        let lib = b.finish().expect("well formed").module;
+        main.absorb_module(&ctx, lib, "lib").unwrap();
+        let vm = Vm::new();
+        vm.add_module(ctx, main, "unit").unwrap();
+        assert_eq!(vm.call("go", &[Value::Int(7)]), Ok(Value::Int(49)));
+    }
+
     #[test]
     fn an_absorbed_module_prints_as_a_nested_module_and_keeps_the_source_of_its_errors() {
         let ctx = Arc::new(Context::new());

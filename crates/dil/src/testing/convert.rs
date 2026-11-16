@@ -37,13 +37,13 @@ pub(crate) fn run_with_dialects(
 ) -> Converted {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
-    let store = Arc::new(SharedValueStores::new());
+    let ctx = Arc::new(Context::new());
+    let store = ctx.value_store().clone();
     let source = Arc::new(SourceManager::from_string("<test>", src.to_owned()));
     let codes = dark_lang_diagnostics::code_registry();
 
     let buf = lex(store, source, consumer.clone(), codes.clone());
     // one context for both phases: dialect ids belong to its registry
-    let ctx = Arc::new(Context::new());
     for d in dialects {
         ctx.register_dialect(d.clone());
     }

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use dark_lang_common::{lexer::source_manager::SourceManager, value_store::SharedValueStores};
+use dark_lang_common::lexer::source_manager::SourceManager;
 use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 use dark_lang_dil::{
     lexer::lex::lex,
@@ -146,12 +146,12 @@ impl Program {
 fn compile_with(src: &str, target: Option<&str>, check: bool) -> Result<Compiled, String> {
     let capture = StringConsumer::new();
     let consumer: Arc<dyn Consumer> = capture.clone();
-    let store = Arc::new(SharedValueStores::new());
+    let ctx = Arc::new(Context::new());
+    let store = ctx.value_store().clone();
     let source = Arc::new(SourceManager::from_string("<input>", src.to_owned()));
     let codes = dark_lang_diagnostics::code_registry();
 
     let buf = lex(store, source, consumer.clone(), codes.clone());
-    let ctx = Arc::new(Context::new());
     let bump = dark_lang_adt::sync_bump::SyncBump::new();
     let parsed = parse_cst(ctx.clone(), &buf, &consumer, codes.clone(), &bump);
     let mut converted = convert(

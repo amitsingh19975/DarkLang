@@ -6,7 +6,7 @@
 use std::{path::Path, sync::Arc};
 
 use clap::{Parser, ValueEnum};
-use dark_lang_common::{lexer::source_manager::SourceManager, value_store::SharedValueStores};
+use dark_lang_common::lexer::source_manager::SourceManager;
 use dark_lang_diagnostics::consumer::{ColorChoice, Consumer, StreamConsumer};
 use dark_lang_dil::{
     instrument::{
@@ -417,7 +417,8 @@ fn main() {
         }
     }
 
-    let store = Arc::new(SharedValueStores::new());
+    let ctx = Arc::new(Context::new());
+    let store = ctx.value_store().clone();
     let consumer: Arc<dyn Consumer> = StreamConsumer::stderr(ColorChoice::Auto);
 
     let source = Arc::new(
@@ -463,7 +464,6 @@ fn main() {
     // 2. Parse: tokens → flat events → CST. Recovery keeps the tree complete on errors, so
     //    the CST is always printable. Emitter locations ARE token indices
     //    (TokenDiagnosticConverter); a bump arena backs transient parse strings.
-    let ctx = Arc::new(Context::new());
     let bump = dark_lang_adt::sync_bump::SyncBump::new();
 
     let out = instr.phase(
