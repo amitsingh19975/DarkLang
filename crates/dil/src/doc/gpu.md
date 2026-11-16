@@ -18,9 +18,9 @@ gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) {
 
 | op | meaning |
 |---|---|
-| `gpu.launch [device("nvidia")] blocks(x,y,z) threads(x,y,z) [buffers(%a[%bytes_a], …)] { … }` | the body runs for every thread of every block; sizes are `index`; `buffers` lists the `ptr`s the kernel uses with their sizes in bytes, for a device with memory of its own |
+| `gpu.launch [device("nvidia")] blocks(x,y,z) threads(x,y,z) [buffers(%a[%bytes_a], …)] { … }` | the body runs for every thread of every block; sizes are `index`; `buffers` lists the `!llvm.ptr`s the kernel uses with their sizes in bytes, for a device with memory of its own |
 | `gpu.thread_id`, `gpu.block_id`, `gpu.block_dim`, `gpu.grid_dim`, `gpu.global_id` `{dim = "x"\|"y"\|"z"}` | where the thread is; `index`, pure |
-| `%p = gpu.shared %bytes` | room the threads of a block share: a `ptr`, zeroed, the same address for each thread of the block, a different piece for each block and each `gpu.shared` op; gone when the block ends |
+| `%p = gpu.shared %bytes` | room the threads of a block share: a `!llvm.ptr`, zeroed, the same address for each thread of the block, a different piece for each block and each `gpu.shared` op; gone when the block ends |
 | `%r = gpu.all_reduce %v {op = "add"} : T` | every thread of the block gets the combination of the `%v` of all (`add`, `mul`, `min`, `max`, `and`, `or`, `xor`), combined in thread order; a barrier (every thread must reach it) |
 | `%r = gpu.shuffle %v, %offset, %width {mode = "xor"} : T` | the `%v` of another thread, threads taken in groups of `%width` (`idx`, `up`, `down`, `xor`); a thread whose source is outside its group keeps its own; a barrier. On a GPU the width is a constant power of two (up to 32 on NVIDIA/AMD, and no wider than the device's subgroups on WebGPU), the value 32 bits, and `idx` offsets below the width |
 | `%p = gpu.alloc %bytes`, `gpu.dealloc %p`, `gpu.memcpy %dst, %src, %bytes`, `gpu.wait` | outside a launch: zeroed memory for `buffers` (the host's heap, so the leak report and `--check-memory` see it), its free, a copy, and the end of the launches (each launch is synchronous: `gpu.wait` has nothing to wait for) |
@@ -68,7 +68,7 @@ to 64 bits, `index` (`i64`), `f16`/`bf16`/`f32`/`f64`, `arith`, float `math` (LL
 `llvm.getelementptr`/`load`/`store`, `gpu.*` (ids are the hardware registers; sizes are the launch's constants; `gpu.shared` is an `addrspace(3)`
 global; `gpu.barrier` is `bar.sync` / `s_barrier`), `target.if` (answered for the device) and `asm.block` as inline assembly with the
 constraints the host path gives (PTX classes `b32/u32/s32` → `r`, 64 → `l`, 16 → `h`, `f32` → `f`, `f64` → `d`; AMD `vgpr*` → `v`,
-`sgpr*` → `s`). Calls, `llvm.alloca` and anything else are errors. Tested as text with a recording device (no hardware needed). Atomics are `atomicrmw` and `cmpxchg` (`addi`, `andi`, `ori`, `assign`, `maxs/u`, `mins/u`, `addf`, `maximumf`, `minimumf`). `gpu.shuffle` is `shfl.sync` (NVIDIA) and `ds.bpermute` (AMD). `gpu.subgroup_reduce` is the butterfly of `shfl.sync`/`ds.bpermute`. `gpu.mma` is loops of blocks of its own (the label a phi names for the edge out of a block is resolved after all blocks are written). `gpu.mma {units = "tensor"}` is `mma.sync` (see above; not run on a tensor core). The module is verified before the backend runs, so invalid IR is an error, not a crash. `gpu.all_reduce` is shared memory, a barrier and an unrolled combine (up to 64 threads). `Compiled::written` says which buffers the body stores to (a store through a pointer of unknown origin counts as all). Not built: a native `ptr` for 128-bit values, optimization levels.
+`sgpr*` → `s`). Calls, `llvm.alloca` and anything else are errors. Tested as text with a recording device (no hardware needed). Atomics are `atomicrmw` and `cmpxchg` (`addi`, `andi`, `ori`, `assign`, `maxs/u`, `mins/u`, `addf`, `maximumf`, `minimumf`). `gpu.shuffle` is `shfl.sync` (NVIDIA) and `ds.bpermute` (AMD). `gpu.subgroup_reduce` is the butterfly of `shfl.sync`/`ds.bpermute`. `gpu.mma` is loops of blocks of its own (the label a phi names for the edge out of a block is resolved after all blocks are written). `gpu.mma {units = "tensor"}` is `mma.sync` (see above; not run on a tensor core). The module is verified before the backend runs, so invalid IR is an error, not a crash. `gpu.all_reduce` is shared memory, a barrier and an unrolled combine (up to 64 threads). `Compiled::written` says which buffers the body stores to (a store through a pointer of unknown origin counts as all). Not built: a native `!llvm.ptr` for 128-bit values, optimization levels.
 
 ### Built, not run: the drivers (`gpu_native::driver`)
 
@@ -110,9 +110,9 @@ The three emitters take vector types. **Metal**: `float4`, `half4`, `int4`, … 
 ops are the C operators, a compare gives `bool4` and `select` picks lane by lane, loads and stores go through the `packed_` types (no alignment beyond a lane's,
 so a vector may be anywhere in a buffer). **WGSL**: `vec2` to `vec4` of `i32`, `u32`, `f32`, `bool` (cut to 4); a vector is loaded and stored lane by lane from the `u32`
 words (so lanes are 4 bytes). **Native**: LLVM's `<n x elem>` of any lane count up to 16 (wider ones are cut to 16), loaded and stored with the alignment of a lane
-(a `ptr` is a byte address: the backend therefore loads lane by lane unless something promises more). All three: `vector.splat`/`broadcast` of a scalar, `fma`,
+(a `!llvm.ptr` is a byte address: the backend therefore loads lane by lane unless something promises more). All three: `vector.splat`/`broadcast` of a scalar, `fma`,
 `extractelement`, `insertelement`, `reduction` (the lanes taken out and combined in order), and lane-wise `arith` and `math`. Also on all three: dense vector constants (a wide one is cut with its data by the legalizer), `vector.shuffle` of vectors of one length (not for wide ones), `shape_cast` that changes nothing,
-`bitcast`, and `create_mask`. `{align = N}` on a `llvm.load` or `llvm.store` promises the address is aligned: native then loads a vector whole (`ld.global.v4`, `dwordx4`), and Metal as a `float4` instead of a `packed_float4`.
+`bitcast`, and `create_mask`. `{alignment = N}` on an `llvm.load` or `llvm.store` promises the address is aligned: native then loads a vector whole (`ld.global.v4`, `dwordx4`), and Metal as a `float4` instead of a `packed_float4`.
 
 ## Devices
 
@@ -172,7 +172,7 @@ hide a working portable path behind a device that cannot take the arm.) Explicit
 
 The body is **outlined** into a `gpu.module` with a kernel function: the values the body uses from outside
 become kernel arguments (scalars by value, buffers as device buffers). Nothing in a kernel may call the host:
-`func.call` of a function without a device form, `ptr` into host memory, `cf.panic` are errors for a device, and
+`func.call` of a function without a device form, an `!llvm.ptr` into host memory, `cf.panic` are errors for a device, and
 the CPU takes them as it does now.
 
 **Native.** The kernel lowers to the `llvm` dialect, with `asm.block` as `llvm.inline_asm` (as the JIT does
@@ -213,7 +213,7 @@ real run there.
 * **`f64`.** Metal and WGSL have no double; native kernels have it.
 * **Inline assembly on Metal and WebGPU.** Neither has any (AIR is undocumented; WGSL has none). Device assembly is `asm.block ptx` and `asm.block amdgcn`.
 * **Apple's matrix units beyond `simdgroup_float8x8`** and NVIDIA's/AMD's in other shapes or types than the ones above (`gpu.mma` is loops everywhere else).
-* **`memref` in kernels.** A kernel reads and writes `ptr`s the launch lists in `buffers(…)`; a front end that has a `memref` gets its `ptr` with `memref.extract_aligned_pointer_as_index`.
+* **`memref` in kernels.** A kernel reads and writes `!llvm.ptr`s the launch lists in `buffers(…)`; a front end that has a `memref` gets its address with `memref.extract_aligned_pointer_as_index`.
 * **Vectors of more than one dimension**, and the ops that need them (`vector.transpose`, `outerproduct`, `contract`); scalable vectors; `vector.transfer_*`.
 * **DX12** has no triple of its own in the `features` crate: its adapters report the Vulkan one.
 * **`gpu.shuffle` over a group wider than 32 lanes** on NVIDIA/AMD, and `gpu.all_reduce` over more than 64 threads on NVIDIA/AMD/WebGPU (it is unrolled; Metal's is a loop).
@@ -223,7 +223,7 @@ real run there.
 
 1. **built:** the `target` attribute (a triple) and device selection with the CPU as the only device; `target.if` kept in launch
    bodies and answered at launch.
-2. **built:** `gpu.shared`, so barriers have something to protect (a `ptr`; on WebGPU it becomes `var<workgroup>`, which needs a size known at compile time).
+2. **built:** `gpu.shared`, so barriers have something to protect (a `!llvm.ptr`; on WebGPU it becomes `var<workgroup>`, which needs a size known at compile time).
 3. **built (kernels without a loop or branch):** WebGPU: WGSL emitter, `wgpu` device, buffer copies. Loops and branches done (the switch machine). Atomics: a buffer something updates atomically is `array<atomic<u32>>` and every access to it is atomic (`addi`, `andi`, `ori`, `assign`, `maxu`, `minu`, and compare-and-swap, which WGSL only has as a weak one: it may fail when the values are equal; no float or signed min/max). `gpu.shuffle` uses `subgroupShuffle` (naga takes it without `enable subgroups`; wgpu reports only a conservative narrowest subgroup of 4, so a wider group needs `limit_bucket` information the adapter often lacks). `f16` (`enable f16`, the device needs `SHADER_F16`): pointers are byte offsets, a 16-bit load unpacks half a word, and a 16-bit store clears and sets its half with atomics (the buffer becomes atomic), because the other half belongs to another thread. `gpu.subgroup_reduce` is butterfly `subgroupShuffleXor`; `gpu.mma` is two loops in the shader between `workgroupBarrier()`s. `bf16` is held as the `f32` of the same value and rounded to nearest-even after each operation (`brain_round`); 8- and 16-bit integers are held as a `u32` of their bits and wrapped after each operation (signed compares, divides and shifts sign-extend first); their loads are `extractBits` of a word and their stores clear and set the bits with atomics (the buffer is atomic), like `f16`. Conversions: `extsi`/`extui`/`trunci`, `extf`/`truncf` between `bf16` and `f32`, `index_cast`, `sitofp`/`uitofp` and `fptosi`/`fptoui` of these types.
 4. **built:** native text: LLVM IR from the body, PTX / AMDGCN text (asserted on instructions, not byte-for-byte: the backend's output changes with its version). Needs no hardware.
 5. **built, untested on hardware:** native launch: CUDA / HIP through the driver.

@@ -140,7 +140,7 @@ non-generic code before it. A generic body's own check covers the values whose t
   carried tensor is written in place when the loop starts from a buffer made here and each round hands one on.
   `gather`, `scatter`, `bitcast`, `pack`, `unpack`, a slice that drops dimensions and a parallel loop that reduces
   tensors have no buffer form yet (`E184`).
-* **Custom types** made of `struct`, `union`, `memref` and `ptr` are tracked field by field (leaves).
+* **Custom types** made of `struct`, `union`, `memref` and `!llvm.ptr` are tracked field by field (leaves).
 * **Resources** (`!res.name`: a file, a socket, a device buffer) are opaque handles with no `memref` inside.
   A type spelled `!res.…` is ownable: it is made by a call with an `{own}` result, lent with `{borrow}` /
   `{mut}`, and released by any function that takes it as `{own}` (the front end names the destructor, as

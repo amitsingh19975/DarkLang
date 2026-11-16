@@ -50,7 +50,7 @@ a union result an extra leading slot the caller makes and the callee copies into
 used only a field at a time (and a union slot used through one field) into a one element slot for each field, which
 `mem2reg` keeps in registers: no memory at all. How a struct is laid out is the language's choice, per type (`struct<packed, …>`, `struct<reorder, …>`, `c`: see `types.md`). `vector` and `math` ops are final: the VM runs them itself and the JIT backends have
 them (`lower-math` is for a target without the functions). `verify-lowered` ends the pipeline: every op in a function must
-be of a dialect a backend takes (`arith`, `cf`, `func`, `ptr`, `ub`, `math`, `vector`, `builtin`, `struct`, `layout`,
+be of a dialect a backend takes (`arith`, `cf`, `func`, `llvm`, `ub`, `math`, `vector`, `builtin`, `struct`, `layout`,
 plus the descriptor bridges), else `E161` names it, which is how a missing lowering shows up (generic functions are
 templates and are not looked at).
 
@@ -66,12 +66,12 @@ with its bounds as constants or the operands it had; one `lower` takes an affine
 nothing (a `scf.yield` outside a loop has nothing to lower it), and when it has gone on for more rounds
 than a chain of dialects is long (two dialects that lower into each other never end).
 
-`memref` lowers the way MLIR's does: to a descriptor, `struct<alloc: ptr, aligned: ptr, offset: index,
+`memref` lowers the way MLIR's does: to a descriptor, `struct<alloc: !llvm.ptr, aligned: !llvm.ptr, offset: index,
 size0.., stride0..>` (it depends on the rank only, so `memref.cast` changes nothing). The ops that
 read or make a memref work on the fields: `memref.load` and `store` become `struct.extract`s of the
-aligned address and the strides (a static stride is a constant), `llvm.getelementptr`, and `llvm.load` /
-`llvm.store`; `alloc` is `func.call @malloc(bytes) : (index) -> ptr` and a `struct.make`; `alloca`
-is `llvm.alloca` and a `struct.make`; `dealloc` calls `@free` with the `alloc` field; `copy` calls
+aligned address and the strides (a static stride is a constant), then an `llvm.getelementptr` and an `llvm.load` /
+`llvm.store` of the element; `alloc` is `func.call @malloc(bytes) : (index) -> !llvm.ptr` and a `struct.make`; `alloca`
+is an `llvm.alloca` and a `struct.make`; `dealloc` calls `@free` with the `alloc` field; `copy` calls
 `@memcpy`; `dim` is a constant or the size field; `memref.extract_aligned_pointer_as_index` reads
 the descriptor. The program declares `@malloc`, `@free` and `@memcpy` (`func.func private`):
 which allocator backs a memref is its choice, not the IR's. `builtin.unrealized_conversion_cast`
@@ -83,7 +83,7 @@ whose every use is an `extract` becomes one argument per field), so the descript
 is never built. A layout (`memref<4x8xf32, strided<[16, 1], offset: 2>>`, `?` for what is known at run time) is read
 by `load` / `store` as `aligned + offset + Σ index · stride`; `memref.subview %m[offsets][sizes][strides]`
 (an entry is a value or an integer) is a new descriptor over the same buffer; an unranked
-`memref<*xf32>` is `struct<rank: index, descriptor: ptr>`, and `memref.cast` to or from one keeps the
+`memref<*xf32>` is `struct<rank: index, descriptor: !llvm.ptr>`, and `memref.cast` to or from one keeps the
 ranked descriptor in the frame (`llvm.alloca`, `llvm.store`) or reads it back (`llvm.load`); `memref.dim`
 with an index known only at run time is a chain of `arith.select`s over the sizes. A buffer made
 (`alloc`, `alloca`) or copied has the identity layout; an element of unknown size is reported with
@@ -105,7 +105,7 @@ other, are never inlined. A descriptor passed to an inlined function is never pa
 removes it.
 
 `lower-control` is `lower` without `memref` and the memory ops that name one: `mem2reg` must see the slots before they are pointers,
-so the second `lower` turns what was not promoted into `ptr`.
+so the second `lower` turns what was not promoted into `!llvm.ptr` and `llvm` memory ops.
 
 `mem2reg` comes after the control lowering because it only sees accesses that are in one CFG region: a slot
 loaded and stored inside an `scf.for` body is in a nested region, and stays in memory until the loop
@@ -216,7 +216,7 @@ The aggregate ops are `struct.make` / `extract` / `insert`, `union.make` / `extr
 kind: `tuple<i32, f32>` is the struct whose fields are named `0` and `1` (a field may be named by its
 position), so the struct ops do for it, the layout queries `layout.size_of`, `layout.align_of` and
 `layout.offset_of` (an `index`, folded to a constant by `simplify` once the type is concrete), and the
-address ops `memref.field` (a memref view of a field) and `llvm.getelementptr` (the address of a field, the
+address ops `memref.field` (a memref view of a field) and `llvm.getelementptr` with the aggregate type and the indices `[0, n]` (the address of field `n`, the
 pointer moved on by the layout's byte offset). `simplify` forwards a field or element of what was just
 made, through `make` and `unpack`.
 
@@ -237,7 +237,7 @@ stored and returned, and not freed or given to an `{own}` parameter (`E164`). It
 Which function is a type's destructor, when a value dies, and the order of fields are the front
 end's: it inserts the calls, and this check proves it placed them correctly.
 
-A struct or union that holds a `memref` or a `ptr` is not a way around the checks: the checker keeps one
+A struct or union that holds a `memref` or a `!llvm.ptr` is not a way around the checks: the checker keeps one
 kind per buffer in it. The rule is that an op moves what it consumes and borrows what it reads.
 `struct.make` / `union.make` / `struct.insert` move an owned operand in (a view stays the view it was);
 `{borrow = ["a"]}` or `{mut = ["b"]}` on the op lends an owned operand instead, and it stays owned (the
@@ -378,8 +378,8 @@ What the check does not decide, and what it does about each: two run-time values
 relate (`%i` and `%j`) may be equal, so windows and elements at them are taken to overlap (a front end that
 knows better writes `%j = %i + 4`, which is compared by the difference); a callee given memory to change
 or take may do anything to its slots, so they are not followed after the call; a call to a function with no
-modes is taken to read what it is given; and memory reached through a bare `ptr` has no known origin, so a
-`ptr` is checked as a value (moved, freed, leaked) and not through what it points at.
+modes is taken to read what it is given; and memory reached through a bare `!llvm.ptr` has no known origin, so a
+`!llvm.ptr` is checked as a value (moved, freed, leaked) and not through what it points at.
 
 The check runs on generic code and then again on the instances that `specialize` made
 (`verify-ownership-instances`): a type parameter may be a buffer, so a generic body can only be followed as far as

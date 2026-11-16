@@ -22,3 +22,26 @@ func.func @run() -> f32 {
 }");
     assert_eq!(r, Ok(Value::Float(3.5)));
 }
+
+#[test]
+fn a_single_process_has_no_neighbours_and_the_whole_shard() {
+    // the neighbours are -1 and -1, and the shard of [8, ?, 3] with ? = 5 is [8, 5, 3]: 8 * 100 + 5 * 10 + 3 - 2
+    let r = run("shard.grid @g(shape = 1)
+func.func @run() -> index {
+  %c0 = arith.constant 0 : index
+  %five = arith.constant 5 : index
+  %s = \"shard.sharding\"() <{grid = @g, split_axes = []}> : () -> !shard.sharding
+  %lo, %hi = \"shard.neighbors_linear_indices\"(%c0) <{grid = @g, split_axes = [0]}> : (index) -> (index, index)
+  %a, %b, %c = \"shard.shard_shape\"(%five, %s) <{dims = array<i64: 8, -9223372036854775808, 3>, device = array<i64>, operandSegmentSizes = array<i32: 1, 1, 0>}> : (index, !shard.sharding) -> (index, index, index)
+  %k = arith.constant 100 : index
+  %k2 = arith.constant 10 : index
+  %x = arith.muli %a, %k : index
+  %y = arith.muli %b, %k2 : index
+  %z = arith.addi %x, %y : index
+  %w = arith.addi %z, %c : index
+  %n = arith.addi %lo, %hi : index
+  %r = arith.addi %w, %n : index
+  func.return %r : index
+}");
+    assert_eq!(r, Ok(Value::Int(851)));
+}

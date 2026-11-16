@@ -29,13 +29,13 @@ storage types: they parse, print, and sit in memory (a `builtin.unrealized_conve
 and `extui`, `cmpi slt` and `cmpi ult`). There are no `siN` or `uiN` types: a front end for a language with unsigned integers uses `iN` and the `…ui` operations,
 and a message writes an integer as signed unless it says `{%x:u}`.
 
-## `ptr`
+## `!llvm.ptr`
 
 ```text
-!llvm.ptr   an address: where, not what (see the `llvm` dialect)
+!llvm.ptr   an address: where, not what (see the `llvm` dialect in `stdlib`)
 ```
 
-A bare word like `i32`, with the trait `type` only.
+A dialect type of `llvm`, as in MLIR; there is no bare `ptr` word. It has the trait `type` only.
 
 ## Shaped builtin types
 
