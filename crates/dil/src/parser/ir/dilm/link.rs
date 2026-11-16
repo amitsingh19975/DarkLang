@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use ahash::AHashSet;
 use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 
-use super::{DilmError, DilmFile, Payload, SourceRange, encode};
+use super::{DilmError, DilmFile, Payload, SourceRange, decode, encode, upgrade};
 use crate::parser::ir::{
     context::Context,
     flags::OpFlags,
@@ -56,6 +56,7 @@ struct State<'a> {
     nested: OpId,
     block: crate::parser::ir::ids::BlockId,
     bodies: Bodies,
+    upgrades: upgrade::Plan,
     loaded: Vec<String>,
     declarations: Vec<String>,
     /// The items being read (an item that needs one of them is a cycle).
@@ -75,6 +76,7 @@ impl Module {
     /// [`Self::link_dilm`] with the choice of which items come with their body (see [`Bodies`]).
     pub fn link_dilm_with(&mut self, ctx: &Context, file: &DilmFile, alias: &str, roots: Roots, bodies: Bodies) -> Result<LinkReport, DilmError> {
         file.check_dialects(ctx, self)?;
+        let upgrades = upgrade::Plan::new(ctx, self, file)?;
         let ident = self.intern_ident(alias);
         if self.symbols.lookup(self.root, ident).is_some_and(|op| self.ops.get(op).is_some()) {
             return Err(DilmError::Duplicate(alias.to_owned()));
@@ -98,7 +100,7 @@ impl Module {
             let region = self.ops[nested].regions[0];
             self.regions[region].blocks[0]
         };
-        let mut state = State { file, alias, nested, block, bodies, loaded: Vec::new(), declarations: Vec::new(), active: Vec::new(), done: AHashSet::new() };
+        let mut state = State { file, alias, nested, block, bodies, upgrades, loaded: Vec::new(), declarations: Vec::new(), active: Vec::new(), done: AHashSet::new() };
         let mut seen: AHashSet<String> = AHashSet::new();
         while let Some(name) = want.pop_front() {
             if !seen.insert(name.clone()) {
@@ -151,7 +153,8 @@ impl Module {
 
         let loc = self.location_of(ctx, item.source.as_ref());
         let op_locs: Vec<(u32, LocId)> = file.source_map(item)?.iter().map(|(n, range)| (*n, self.location_of(ctx, Some(range)))).collect();
-        let root = self.load_item(ctx, bytes, st.block, loc, &op_locs, st.nested)?;
+        let cx = decode::LoadCx { loc, op_locs: &op_locs, scope: st.nested, upgrades: &st.upgrades };
+        let root = self.load_item(ctx, bytes, st.block, &cx)?;
         self.define_symbols(root);
         st.done.insert(name.to_owned());
         st.loaded.push(name.to_owned());

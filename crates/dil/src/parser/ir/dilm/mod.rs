@@ -24,13 +24,18 @@
 //! An item may apply the `type.def` of another item: the type names it by symbol, and the loader reads that item first (`Item::needs`). Types that are
 //! defined in terms of each other across items are refused.
 //!
-//! What is deliberately not here yet: a file is read only by the compiler that wrote
-//! it (`FORMAT_VERSION` and the dialect names are checked, nothing is upgraded), and an item that refers to a value outside itself is refused at write time.
+//! Three versions say what a file may be read by. The *format* (`FORMAT_VERSION`) is the layout of the file itself and must be the compiler's exactly. The
+//! *edition* (`CURRENT_EDITION`, one per unit) must be one the compiler knows. Each dialect has its own version (`IrDialect::version`), recorded in the
+//! header: a file of an older one is upgraded as it is read (see [`UpgraderRegistry`]), a file of a newer one is refused. The compiler string is
+//! only for people.
+//!
+//! What is deliberately not here yet: an item that refers to a value outside itself is refused at write time.
 
 mod bytes;
 mod decode;
 mod encode;
 mod link;
+mod upgrade;
 
 use std::sync::Arc;
 
@@ -48,9 +53,10 @@ use bytes::{Reader, Writer};
 
 pub use encode::canonical_bytes;
 pub use link::{Bodies, LinkReport, Roots};
+pub use upgrade::{CURRENT_EDITION, OpRecord, Upgrader, UpgraderRegistry};
 
 /// The version of the layout of the file. A file of another version is not read.
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 
 const MAGIC: &[u8; 4] = b"DILM";
 
@@ -98,6 +104,12 @@ pub enum DilmError {
     Duplicate(String),
     /// The items hold another kind of code than the call wants (linking needs `Payload::Ir`).
     WrongPayload { found: Payload },
+    /// The file was written for an edition this compiler does not know.
+    Edition { found: String },
+    /// The file has a dialect of a version this compiler has not got yet.
+    DialectNewer { dialect: String, file: u32, compiler: u32 },
+    /// The file has a dialect of an older version and nothing says how to upgrade it from there.
+    MissingUpgrader { dialect: String, from: u32 },
 }
 
 impl std::fmt::Display for DilmError {
@@ -112,6 +124,13 @@ impl std::fmt::Display for DilmError {
             DilmError::UnknownDialect(name) => write!(f, "the file uses the dialect `{name}`, which is not registered"),
             DilmError::Duplicate(name) => write!(f, "`{name}` is already defined"),
             DilmError::WrongPayload { found } => write!(f, "the items of the file hold {found:?} code, which this cannot use"),
+            DilmError::Edition { found } => write!(f, "the file is of edition `{found}`; this compiler reads edition `{CURRENT_EDITION}`"),
+            DilmError::DialectNewer { dialect, file, compiler } => {
+                write!(f, "the file uses version {file} of the dialect `{dialect}`; this compiler has version {compiler}, so only a newer compiler can read it")
+            }
+            DilmError::MissingUpgrader { dialect, from } => {
+                write!(f, "the file uses version {from} of the dialect `{dialect}`, which is older than this compiler's, and there is no upgrader from it")
+            }
         }
     }
 }
@@ -168,6 +187,13 @@ pub struct Interface {
     len: usize,
 }
 
+/// A dialect a file uses, and the version it had when the file was written (`IrDialect::version`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialectUse {
+    pub name: String,
+    pub version: u32,
+}
+
 /// A `.dilm` file that was read: the index is decoded, the items are not.
 #[derive(Debug)]
 pub struct DilmFile {
@@ -176,7 +202,8 @@ pub struct DilmFile {
     pub edition: String,
     pub target: String,
     pub payload: Payload,
-    pub dialects: Vec<String>,
+    /// The dialects the items use, with the version of each that the file was written with.
+    pub dialects: Vec<DialectUse>,
     items: Vec<Item>,
     by_name: AHashMap<String, usize>,
     bodies: usize,
@@ -214,6 +241,17 @@ pub fn write_with(
     payload: Payload,
     lowered: &mut dyn FnMut(OpId) -> Result<Option<Vec<u8>>, DilmError>,
 ) -> Result<Vec<u8>, DilmError> {
+    write_edition(ctx, module, payload, lowered, CURRENT_EDITION)
+}
+
+/// [`write_with`] for an edition other than the current one (for tests of what a compiler does with a file of an edition it does not know).
+pub(crate) fn write_edition(
+    ctx: &Context,
+    module: &Module,
+    payload: Payload,
+    lowered: &mut dyn FnMut(OpId) -> Result<Option<Vec<u8>>, DilmError>,
+    edition: &str,
+) -> Result<Vec<u8>, DilmError> {
     let top = module.module_block();
     let ops: Vec<OpId> = module.block_ops(top).collect();
     let mut names = Vec::new();
@@ -224,7 +262,7 @@ pub fn write_with(
         }
         names.push(module.get_ident(data.sym_name).to_owned());
     }
-    let mut dialects: Vec<String> = Vec::new();
+    let mut dialects: Vec<DialectUse> = Vec::new();
     let mut entries = Vec::new();
     let mut bodies = Writer::default();
     for (&op, name) in ops.iter().zip(&names) {
@@ -244,8 +282,8 @@ pub fn write_with(
         }
         for &inner in &encode::Shape::of(module, op).ops {
             if let Some(d) = module.resolve_dialect(ctx, module.op(inner).dialect) {
-                if !dialects.iter().any(|n| n == d.name()) {
-                    dialects.push(d.name().to_owned());
+                if !dialects.iter().any(|n| n.name == d.name()) {
+                    dialects.push(DialectUse { name: d.name().to_owned(), version: d.version() });
                 }
             }
         }
@@ -312,12 +350,13 @@ pub fn write_with(
     out.bytes.extend_from_slice(MAGIC);
     out.u32_le(FORMAT_VERSION);
     out.str(&format!("dark-lang-dil {}", env!("CARGO_PKG_VERSION")));
-    out.str("0");
+    out.str(edition);
     out.str(&module.target.triple.llvm_string());
     out.u8(payload.code());
     out.len(dialects.len());
     for d in &dialects {
-        out.str(d);
+        out.str(&d.name);
+        out.var(u64::from(d.version));
     }
     out.len(entries.len());
     for e in &entries {
@@ -495,6 +534,9 @@ impl DilmFile {
         }
         let compiler = r.str()?.to_owned();
         let edition = r.str()?.to_owned();
+        if edition != CURRENT_EDITION {
+            return Err(DilmError::Edition { found: edition });
+        }
         let target = r.str()?.to_owned();
         let payload = match r.u8()? {
             0 => Payload::Ir,
@@ -503,7 +545,7 @@ impl DilmFile {
         };
         let mut dialects = Vec::new();
         for _ in 0..r.count()? {
-            dialects.push(r.str()?.to_owned());
+            dialects.push(DialectUse { name: r.str()?.to_owned(), version: r.var()? as u32 });
         }
         let mut items = Vec::new();
         for _ in 0..r.count()? {
@@ -602,9 +644,9 @@ impl DilmFile {
 
     /// Checks that every dialect the file uses is registered in `ctx`.
     pub fn check_dialects(&self, ctx: &Context, module: &Module) -> Result<(), DilmError> {
-        for name in &self.dialects {
-            if module.loc_reg.id_of(name).is_none() && ctx.registry.read().id_of(name).is_none() {
-                return Err(DilmError::UnknownDialect(name.clone()));
+        for used in &self.dialects {
+            if module.loc_reg.id_of(&used.name).is_none() && ctx.registry.read().id_of(&used.name).is_none() {
+                return Err(DilmError::UnknownDialect(used.name.clone()));
             }
         }
         Ok(())

@@ -3108,6 +3108,112 @@ mod tests {
         assert_eq!(main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap().loaded, ["a", "b"]);
     }
 
+    /// A dialect to stand for one whose version was raised.
+    #[derive(Debug)]
+    struct FakeDialect(u32);
+
+    impl crate::parser::ir::dialect::dialect::IrDialect for FakeDialect {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn match_rules(&self) -> &'static [crate::parser::ir::dialect::match_rule::MatchRule] {
+            &[crate::parser::ir::dialect::match_rule::MatchRule::Prefix("fake.")]
+        }
+
+        fn version(&self) -> u32 {
+            self.0
+        }
+    }
+
+    fn fake_context(version: u32) -> Arc<Context> {
+        let ctx = Arc::new(Context::new());
+        ctx.register_dialect(Arc::new(FakeDialect(version)));
+        ctx
+    }
+
+    const FAKE_V1: &str = "func.func @f(%a: i64) -> i64 {\n %r = \"fake.old\"(%a) {old_attr = 3 : i64, keep = true} : (i64) -> i64\n func.return %r : i64\n}";
+
+    fn dump(ctx: &Context, module: &Module) -> String {
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(ctx, module).unwrap();
+        text
+    }
+
+    /// A file written when the dialect had version 1 is read, upgraded, by a compiler whose dialect has version 2.
+    #[test]
+    fn a_file_of_an_older_dialect_version_is_upgraded_as_it_is_read() {
+        use crate::parser::ir::dilm::{DialectUse, DilmFile, Roots, UpgraderRegistry};
+        let old = fake_context(1);
+        let lib = parse_module(&old, FAKE_V1, "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&old, &lib).unwrap()).unwrap();
+        assert!(file.dialects.contains(&DialectUse { name: "fake".into(), version: 1 }), "{:?}", file.dialects);
+
+        let ctx = fake_context(2);
+        ctx.extension::<UpgraderRegistry>().register("fake", 1, |op| {
+            assert_eq!(op.name(), "fake.old");
+            op.rename_op("fake.new");
+            assert!(op.rename_attr("old_attr", "new_attr"));
+            op.set_bool("upgraded", true);
+        });
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "main.dil").unwrap();
+        main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap();
+        let text = dump(&ctx, &main);
+        assert!(text.contains("fake.new") && !text.contains("fake.old"), "{text}");
+        assert!(text.contains("new_attr = 3") && !text.contains("old_attr") && text.contains("upgraded = true") && text.contains("keep = true"), "{text}");
+
+        // without an upgrader there is no way to read it
+        let bare = fake_context(2);
+        let mut main = parse_module(&bare, "func.func @a() {\n func.return\n}", "main.dil").unwrap();
+        let error = main.link_dilm(&bare, &file, "lib", Roots::All).unwrap_err();
+        assert_eq!(error, crate::parser::ir::dilm::DilmError::MissingUpgrader { dialect: "fake".into(), from: 1 });
+        // nothing was made
+        assert_eq!(main.block_ops(main.module_block()).count(), 1);
+    }
+
+    /// Two versions behind: the upgraders run one after the other.
+    #[test]
+    fn upgraders_are_chained_up_to_the_current_version() {
+        use crate::parser::ir::dilm::{DilmFile, Roots, UpgraderRegistry};
+        let old = fake_context(1);
+        let lib = parse_module(&old, FAKE_V1, "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&old, &lib).unwrap()).unwrap();
+        let ctx = fake_context(3);
+        let registry = ctx.extension::<UpgraderRegistry>();
+        registry.register("fake", 1, |op| {
+            op.rename_op("fake.mid");
+            op.rename_attr("old_attr", "mid_attr");
+        });
+        registry.register("fake", 2, |op| {
+            assert_eq!(op.name(), "fake.mid");
+            op.rename_op("fake.new");
+            op.drop_attr("keep");
+            op.rename_attr("mid_attr", "new_attr");
+        });
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "main.dil").unwrap();
+        main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap();
+        let text = dump(&ctx, &main);
+        assert!(text.contains("fake.new") && text.contains("new_attr = 3") && !text.contains("keep") && !text.contains("mid_attr"), "{text}");
+    }
+
+    #[test]
+    fn a_file_of_a_newer_dialect_version_or_an_unknown_edition_is_refused() {
+        use crate::parser::ir::dilm::{DilmError, DilmFile, Payload, Roots};
+        let new = fake_context(2);
+        let lib = parse_module(&new, "func.func @f(%a: i64) -> i64 {\n %r = \"fake.new\"(%a) : (i64) -> i64\n func.return %r : i64\n}", "lib.dil").unwrap();
+        let bytes = crate::parser::ir::dilm::write(&new, &lib).unwrap();
+        let file = DilmFile::open(bytes).unwrap();
+        let ctx = fake_context(1);
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "main.dil").unwrap();
+        let error = main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap_err();
+        assert_eq!(error, DilmError::DialectNewer { dialect: "fake".into(), file: 2, compiler: 1 });
+        assert!(error.to_string().contains("newer compiler"), "{error}");
+
+        let odd = crate::parser::ir::dilm::write_edition(&new, &lib, Payload::Ir, &mut |_| Ok(None), "2031").unwrap();
+        assert_eq!(DilmFile::open(odd).unwrap_err(), DilmError::Edition { found: "2031".into() });
+        assert_eq!(DilmFile::open(crate::parser::ir::dilm::write(&new, &lib).unwrap()).unwrap().edition, crate::parser::ir::dilm::CURRENT_EDITION);
+    }
+
     /// A function comes as its declaration when the program only checks its calls; generic and inline functions keep their body.
     #[test]
     fn a_function_can_be_imported_as_its_declaration() {
