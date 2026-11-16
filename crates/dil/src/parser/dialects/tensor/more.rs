@@ -286,6 +286,9 @@ pub(crate) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
                 return Some(ConvertResult::Success);
             };
             let (from, to) = (cx.ty(*a), cx.ty(*b));
+            // `linalg.pack` and `linalg.unpack` also work on buffers: the destination is written, and the op has no result
+            let on_buffers = cx.name().starts_with("linalg.") && shaped(cx.ctx(), from, Kind::Memref).is_some();
+            let kind = if on_buffers { Kind::Memref } else { Kind::Tensor };
             let lists = flat_lists(cx);
             // three lists: the permutation of the outer dimensions comes first
             let (perm, lists) = if lists.len() >= 3 { (Some(lists[0].clone()), &lists[1..]) } else { (None, &lists[..]) };
@@ -305,7 +308,7 @@ pub(crate) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             if let (Some(&src), Some(&dest)) = (src, dest) {
                 cx.operand(src, Some(from));
                 cx.operand(dest, Some(to));
-                if let (Some(&pad), Some(e)) = (pad, shaped(cx.ctx(), from, Kind::Tensor).map(|f| f.elem)) {
+                if let (Some(&pad), Some(e)) = (pad, shaped(cx.ctx(), from, kind).map(|f| f.elem)) {
                     cx.operand(pad, Some(e));
                 }
             }
@@ -314,8 +317,8 @@ pub(crate) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
                 cx.error(at, TypeMismatch::diag("the operands", name, "a padding value", "an unpack has none"));
             }
             let (Some(f), Some(t)) = (
-                shaped(cx.ctx(), from, Kind::Tensor),
-                shaped(cx.ctx(), to, Kind::Tensor),
+                shaped(cx.ctx(), from, kind),
+                shaped(cx.ctx(), to, kind),
             ) else {
                 let (at, found) = (cx.at(), cx.type_string(from));
                 cx.error(
@@ -365,7 +368,11 @@ pub(crate) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
                     ),
                 );
             }
-            cx.results(&[to]);
+            if on_buffers {
+                cx.results(&[]);
+            } else {
+                cx.results(&[to]);
+            }
         }
         _ => return None,
     }

@@ -397,3 +397,213 @@ fn pack_and_unpack_on_tensors() {
 }}"));
     assert_eq!(r, Ok(Value::Float(6.0)));
 }
+
+#[test]
+fn pack_and_unpack_on_buffers() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %src = memref.alloca() : memref<4x4xf32>
+  linalg.fill ins(%f2 : f32) outs(%src : memref<4x4xf32>)
+  memref.store %f3, %src[%c1, %c1] : memref<4x4xf32>
+  %p = memref.alloca() : memref<2x2x2x2xf32>
+  linalg.pack %src inner_dims_pos = [0, 1] inner_tiles = [2, 2] into %p : memref<4x4xf32> -> memref<2x2x2x2xf32>
+  %u = memref.alloca() : memref<4x4xf32>
+  linalg.unpack %p inner_dims_pos = [0, 1] inner_tiles = [2, 2] into %u : memref<2x2x2x2xf32> -> memref<4x4xf32>
+  %x = memref.load %p[%c0, %c0, %c1, %c1] : memref<2x2x2x2xf32>
+  %y = memref.load %u[%c1, %c1] : memref<4x4xf32>
+  %s = arith.addf %x, %y : f32
+  func.return %s : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(6.0)));
+}
+
+#[test]
+fn ops_on_tensors_write_into_copies_of_their_outputs() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %a = tensor.splat %f2 : tensor<2x2xf32>
+  %b = tensor.splat %f3 : tensor<2x2xf32>
+  %e = tensor.empty() : tensor<2x2xf32>
+  %z = linalg.fill ins(%f1 : f32) outs(%e : tensor<2x2xf32>) -> tensor<2x2xf32>
+  %c = linalg.matmul ins(%a, %b : tensor<2x2xf32>, tensor<2x2xf32>) outs(%z : tensor<2x2xf32>) -> tensor<2x2xf32>
+  %t0 = tensor.empty() : tensor<2x2xf32>
+  %t = linalg.transpose ins(%c : tensor<2x2xf32>) outs(%t0 : tensor<2x2xf32>) permutation = [1, 0]
+  %x = tensor.extract %c[%c0, %c1] : tensor<2x2xf32>
+  %y = tensor.extract %t[%c1, %c0] : tensor<2x2xf32>
+  %z0 = tensor.extract %z[%c0, %c0] : tensor<2x2xf32>
+  %s = arith.addf %x, %y : f32
+  %u = arith.addf %s, %z0 : f32
+  func.return %u : f32
+}}"));
+    // 1 + 2*3 + 2*3 = 13 twice (the transpose reads it back), and the filled tensor is still all ones
+    assert_eq!(r, Ok(Value::Float(27.0)));
+}
+
+#[test]
+fn generic_map_and_reduce_on_tensors() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %a = tensor.splat %f2 : tensor<4xf32>
+  %b = tensor.splat %f3 : tensor<4xf32>
+  %e = tensor.empty() : tensor<4xf32>
+  %m = linalg.map ins(%a, %b : tensor<4xf32>, tensor<4xf32>) outs(%e : tensor<4xf32>) (%p: f32, %q: f32) {{
+    %y = arith.mulf %p, %q : f32
+    linalg.yield %y : f32
+  }}
+  %x = tensor.extract %m[%c1] : tensor<4xf32>
+  func.return %x : f32
+}}"));
+    assert_eq!(r, Ok(Value::Float(6.0)));
+}
+
+/// MLIR's generator, written out the plain way: the `i32` arithmetic wraps.
+fn rng(i: i32, j: i32, min: f64, max: f64, seed: i32) -> f64 {
+    let rand1 = i.wrapping_add(seed).wrapping_mul(1_103_515_245).wrapping_add(12345);
+    let rand2 = rand1.wrapping_add(j).wrapping_mul(1_103_515_245).wrapping_add(12345);
+    min + f64::from(rand2) * ((max - min) * 2.3283064e-10)
+}
+
+#[test]
+fn fill_rng_2d_is_a_linear_congruential_generator_per_element() {
+    let r = run(&format!("func.func @run() -> f64 {{\n{PRELUDE}
+  %min = arith.constant -1.0 : f64
+  %max = arith.constant 3.0 : f64
+  %seed = arith.constant 42 : i32
+  %o = memref.alloca() : memref<3x4xf64>
+  linalg.fill_rng_2d ins(%min, %max, %seed : f64, f64, i32) outs(%o : memref<3x4xf64>)
+  %c2 = arith.constant 2 : index
+  %c3 = arith.constant 3 : index
+  %a = memref.load %o[%c0, %c0] : memref<3x4xf64>
+  %b = memref.load %o[%c1, %c3] : memref<3x4xf64>
+  %d = memref.load %o[%c2, %c1] : memref<3x4xf64>
+  %s = arith.addf %a, %b : f64
+  %t = arith.addf %s, %d : f64
+  func.return %t : f64
+}}"));
+    let want = rng(0, 0, -1.0, 3.0, 42) + rng(1, 3, -1.0, 3.0, 42) + rng(2, 1, -1.0, 3.0, 42);
+    let Ok(Value::Float(got)) = r else { panic!("{r:?}") };
+    assert!((got - want).abs() < 1e-9, "{got} against {want}");
+}
+
+#[test]
+fn fill_rng_2d_on_tensors_and_in_f32() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %min = arith.constant 0.0 : f64
+  %max = arith.constant 1.0 : f64
+  %seed = arith.constant 7 : i32
+  %e = tensor.empty() : tensor<2x2xf32>
+  %o = linalg.fill_rng_2d ins(%min, %max, %seed : f64, f64, i32) outs(%e : tensor<2x2xf32>) -> tensor<2x2xf32>
+  %x = tensor.extract %o[%c1, %c0] : tensor<2x2xf32>
+  func.return %x : f32
+}}"));
+    let want = rng(1, 0, 0.0, 1.0, 7) as f32;
+    assert_eq!(r, Ok(Value::Float(f64::from(want))));
+}
+
+/// One Winograd tile of `fmr` (a 1 x 1 batch of one channel and one filter): the three transforms, the product of the transformed filter and input, and the
+/// result against the plain correlation.
+fn winograd(fmr: &str, m: usize, r: usize) {
+    let alpha = m + r - 1;
+    let g: Vec<f64> = (0..r * r).map(|k| (1 + k * 3 % 7) as f64).collect();
+    let d: Vec<f64> = (0..alpha * alpha).map(|k| ((k * 7 + k / alpha * 3) % 11) as f64).collect();
+    let mut store = String::new();
+    for i in 0..r {
+        for j in 0..r {
+            store += &format!("  %gv{i}_{j} = arith.constant {:.1} : f64\n  %gi{i}_{j} = arith.constant {i} : index\n  %gj{i}_{j} = arith.constant {j} : index\n  memref.store %gv{i}_{j}, %g[%c0, %gi{i}_{j}, %gj{i}_{j}, %c0] : memref<1x{r}x{r}x1xf64>\n", g[i * r + j]);
+        }
+    }
+    for i in 0..alpha {
+        for j in 0..alpha {
+            store += &format!("  %dv{i}_{j} = arith.constant {:.1} : f64\n  %di{i}_{j} = arith.constant {i} : index\n  %dj{i}_{j} = arith.constant {j} : index\n  memref.store %dv{i}_{j}, %d[%c0, %di{i}_{j}, %dj{i}_{j}, %c0] : memref<1x{alpha}x{alpha}x1xf64>\n", d[i * alpha + j]);
+        }
+    }
+    let n = alpha as i64;
+    let program = format!(
+        "func.func @run() -> f64 {{
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %cn = arith.constant {n} : index
+  %cm = arith.constant {m} : index
+  %zero = arith.constant 0.0 : f64
+  %g = memref.alloca() : memref<1x{r}x{r}x1xf64>
+  %d = memref.alloca() : memref<1x{alpha}x{alpha}x1xf64>
+{store}  %u = memref.alloca() : memref<{alpha}x{alpha}x1x1xf64>
+  %v = memref.alloca() : memref<{alpha}x{alpha}x1x1x1x1xf64>
+  %p = memref.alloca() : memref<{alpha}x{alpha}x1x1x1x1xf64>
+  %y = memref.alloca() : memref<1x{m}x{m}x1xf64>
+  linalg.winograd_filter_transform fmr({fmr}) ins(%g : memref<1x{r}x{r}x1xf64>) outs(%u : memref<{alpha}x{alpha}x1x1xf64>)
+  linalg.winograd_input_transform fmr({fmr}) ins(%d : memref<1x{alpha}x{alpha}x1xf64>) outs(%v : memref<{alpha}x{alpha}x1x1x1x1xf64>)
+  scf.for %a = %c0 to %cn step %c1 {{
+    scf.for %b = %c0 to %cn step %c1 {{
+      %x = memref.load %u[%a, %b, %c0, %c0] : memref<{alpha}x{alpha}x1x1xf64>
+      %w = memref.load %v[%a, %b, %c0, %c0, %c0, %c0] : memref<{alpha}x{alpha}x1x1x1x1xf64>
+      %q = arith.mulf %x, %w : f64
+      memref.store %q, %p[%a, %b, %c0, %c0, %c0, %c0] : memref<{alpha}x{alpha}x1x1x1x1xf64>
+    }}
+  }}
+  linalg.fill ins(%zero : f64) outs(%y : memref<1x{m}x{m}x1xf64>)
+  linalg.winograd_output_transform fmr({fmr}) ins(%p : memref<{alpha}x{alpha}x1x1x1x1xf64>) outs(%y : memref<1x{m}x{m}x1xf64>)
+  %acc0 = arith.constant 0.0 : f64
+  %total = scf.for %i = %c0 to %cm step %c1 iter_args(%t = %acc0) -> (f64) {{
+    %row = scf.for %j = %c0 to %cm step %c1 iter_args(%s = %t) -> (f64) {{
+      %e = memref.load %y[%c0, %i, %j, %c0] : memref<1x{m}x{m}x1xf64>
+      %wi = arith.muli %i, %cm : index
+      %wj = arith.addi %wi, %j : index
+      %w1 = arith.addi %wj, %c1 : index
+      %wf = arith.index_cast %w1 : index to i64
+      %ff = arith.sitofp %wf : i64 to f64
+      %pe = arith.mulf %e, %ff : f64
+      %ns = arith.addf %s, %pe : f64
+      scf.yield %ns : f64
+    }}
+    scf.yield %row : f64
+  }}
+  func.return %total : f64
+}}"
+    );
+    let got = run(&program);
+    let mut want = 0.0;
+    for i in 0..m {
+        for j in 0..m {
+            let mut y = 0.0;
+            for u in 0..r {
+                for v in 0..r {
+                    y += d[(i + u) * alpha + j + v] * g[u * r + v];
+                }
+            }
+            want += y * (i * m + j + 1) as f64;
+        }
+    }
+    let Ok(Value::Float(got)) = got else { panic!("{got:?}") };
+    assert!((got - want).abs() < 1e-6 * want.abs().max(1.0), "{fmr}: {got} against {want}");
+}
+
+#[test]
+fn winograd_f_2_3_is_the_convolution() {
+    winograd("F_2_3", 2, 3);
+}
+
+#[test]
+fn winograd_f_4_3_is_the_convolution() {
+    winograd("F_4_3", 4, 3);
+}
+
+#[test]
+fn winograd_f_2_5_is_the_convolution() {
+    winograd("F_2_5", 2, 5);
+}
+
+#[test]
+fn winograd_on_tensors() {
+    let r = run(&format!("func.func @run() -> f32 {{\n{PRELUDE}
+  %g = tensor.splat %f2 : tensor<1x3x3x1xf32>
+  %e = tensor.empty() : tensor<4x4x1x1xf32>
+  %u = linalg.winograd_filter_transform fmr(F_2_3) ins(%g : tensor<1x3x3x1xf32>) outs(%e : tensor<4x4x1x1xf32>) -> tensor<4x4x1x1xf32>
+  %x = tensor.extract %u[%c0, %c0, %c0, %c0] : tensor<4x4x1x1xf32>
+  %y = tensor.extract %u[%c1, %c1, %c0, %c0] : tensor<4x4x1x1xf32>
+  %s = arith.addf %x, %y : f32
+  func.return %s : f32
+}}"));
+    // G g G^T of a filter of twos: the corner is g00 (the sign of G cancels), the middle is the average of the signed sums
+    // (row 1 of G is (1/2, -1/2, 1/2): 2 * (1/2 - 1/2 + 1/2) = 1 per column, then the same across: 1 * (1/2 - 1/2 + 1/2) * 3 ... computed below)
+    let g = [[-1.0f64, 0., 0.], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [0., 0., 1.]];
+    let u = |a: usize, b: usize| (0..3).flat_map(|i| (0..3).map(move |j| (i, j))).map(|(i, j)| g[a][i] * 2.0 * g[b][j]).sum::<f64>();
+    assert_eq!(r, Ok(Value::Float(u(0, 0) + u(1, 1))));
+}

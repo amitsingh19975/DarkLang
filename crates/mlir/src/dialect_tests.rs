@@ -24,6 +24,683 @@ fn f32_fn(name: &str, body: &str) -> String {
 fn programs() -> Vec<(&'static str, String)> {
     vec![
         ("index", "func.func @t_index() -> index {\n %a = index.constant 20\n %b = index.constant 6\n %s = index.add %a, %b\n %m = index.mul %s, %b\n %d = index.floordivs %m, %a\n %w = index.sizeof\n %x = index.add %d, %w\n %lt = index.cmp slt(%a, %b)\n %t = index.bool.constant true\n %n = arith.andi %lt, %t : i1\n %z = index.constant 1\n %r = arith.select %n, %z, %x : index\n func.return %r : index\n}".to_owned()),
+        ("linalg.fill_rng_2d", r##"func.func @t_fill_rng() -> f64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c3 = arith.constant 3 : index
+  %min = arith.constant -1.0 : f64
+  %max = arith.constant 3.0 : f64
+  %seed = arith.constant 42 : i32
+  %o = memref.alloca() : memref<3x4xf64>
+  linalg.fill_rng_2d ins(%min, %max, %seed : f64, f64, i32) outs(%o : memref<3x4xf64>)
+  %a = memref.load %o[%c0, %c0] : memref<3x4xf64>
+  %b = memref.load %o[%c1, %c3] : memref<3x4xf64>
+  %d = memref.load %o[%c2, %c1] : memref<3x4xf64>
+  %s = arith.addf %a, %b : f64
+  %t = arith.addf %s, %d : f64
+  func.return %t : f64
+}"##.to_owned()),
+        ("linalg.fill_rng_2d (tensor, f32)", r##"func.func @t_fill_rng_tensor() -> f32 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %min = arith.constant 0.0 : f64
+  %max = arith.constant 1.0 : f64
+  %seed = arith.constant 7 : i32
+  %e = tensor.empty() : tensor<2x2xf32>
+  %o = linalg.fill_rng_2d ins(%min, %max, %seed : f64, f64, i32) outs(%e : tensor<2x2xf32>) -> tensor<2x2xf32>
+  %x = tensor.extract %o[%c1, %c0] : tensor<2x2xf32>
+  func.return %x : f32
+}"##.to_owned()),
+        ("linalg.winograd (F_2_3)", r##"func.func @t_winograd_23() -> f64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %cn = arith.constant 4 : index
+  %cm = arith.constant 2 : index
+  %zero = arith.constant 0.0 : f64
+  %g = memref.alloca() : memref<1x3x3x1xf64>
+  %d = memref.alloca() : memref<1x4x4x1xf64>
+  %gv0_0 = arith.constant 1.0 : f64
+  %gi0_0 = arith.constant 0 : index
+  %gj0_0 = arith.constant 0 : index
+  memref.store %gv0_0, %g[%c0, %gi0_0, %gj0_0, %c0] : memref<1x3x3x1xf64>
+  %gv0_1 = arith.constant 4.0 : f64
+  %gi0_1 = arith.constant 0 : index
+  %gj0_1 = arith.constant 1 : index
+  memref.store %gv0_1, %g[%c0, %gi0_1, %gj0_1, %c0] : memref<1x3x3x1xf64>
+  %gv0_2 = arith.constant 7.0 : f64
+  %gi0_2 = arith.constant 0 : index
+  %gj0_2 = arith.constant 2 : index
+  memref.store %gv0_2, %g[%c0, %gi0_2, %gj0_2, %c0] : memref<1x3x3x1xf64>
+  %gv1_0 = arith.constant 3.0 : f64
+  %gi1_0 = arith.constant 1 : index
+  %gj1_0 = arith.constant 0 : index
+  memref.store %gv1_0, %g[%c0, %gi1_0, %gj1_0, %c0] : memref<1x3x3x1xf64>
+  %gv1_1 = arith.constant 6.0 : f64
+  %gi1_1 = arith.constant 1 : index
+  %gj1_1 = arith.constant 1 : index
+  memref.store %gv1_1, %g[%c0, %gi1_1, %gj1_1, %c0] : memref<1x3x3x1xf64>
+  %gv1_2 = arith.constant 2.0 : f64
+  %gi1_2 = arith.constant 1 : index
+  %gj1_2 = arith.constant 2 : index
+  memref.store %gv1_2, %g[%c0, %gi1_2, %gj1_2, %c0] : memref<1x3x3x1xf64>
+  %gv2_0 = arith.constant 5.0 : f64
+  %gi2_0 = arith.constant 2 : index
+  %gj2_0 = arith.constant 0 : index
+  memref.store %gv2_0, %g[%c0, %gi2_0, %gj2_0, %c0] : memref<1x3x3x1xf64>
+  %gv2_1 = arith.constant 1.0 : f64
+  %gi2_1 = arith.constant 2 : index
+  %gj2_1 = arith.constant 1 : index
+  memref.store %gv2_1, %g[%c0, %gi2_1, %gj2_1, %c0] : memref<1x3x3x1xf64>
+  %gv2_2 = arith.constant 4.0 : f64
+  %gi2_2 = arith.constant 2 : index
+  %gj2_2 = arith.constant 2 : index
+  memref.store %gv2_2, %g[%c0, %gi2_2, %gj2_2, %c0] : memref<1x3x3x1xf64>
+  %dv0_0 = arith.constant 0.0 : f64
+  %di0_0 = arith.constant 0 : index
+  %dj0_0 = arith.constant 0 : index
+  memref.store %dv0_0, %d[%c0, %di0_0, %dj0_0, %c0] : memref<1x4x4x1xf64>
+  %dv0_1 = arith.constant 7.0 : f64
+  %di0_1 = arith.constant 0 : index
+  %dj0_1 = arith.constant 1 : index
+  memref.store %dv0_1, %d[%c0, %di0_1, %dj0_1, %c0] : memref<1x4x4x1xf64>
+  %dv0_2 = arith.constant 3.0 : f64
+  %di0_2 = arith.constant 0 : index
+  %dj0_2 = arith.constant 2 : index
+  memref.store %dv0_2, %d[%c0, %di0_2, %dj0_2, %c0] : memref<1x4x4x1xf64>
+  %dv0_3 = arith.constant 10.0 : f64
+  %di0_3 = arith.constant 0 : index
+  %dj0_3 = arith.constant 3 : index
+  memref.store %dv0_3, %d[%c0, %di0_3, %dj0_3, %c0] : memref<1x4x4x1xf64>
+  %dv1_0 = arith.constant 9.0 : f64
+  %di1_0 = arith.constant 1 : index
+  %dj1_0 = arith.constant 0 : index
+  memref.store %dv1_0, %d[%c0, %di1_0, %dj1_0, %c0] : memref<1x4x4x1xf64>
+  %dv1_1 = arith.constant 5.0 : f64
+  %di1_1 = arith.constant 1 : index
+  %dj1_1 = arith.constant 1 : index
+  memref.store %dv1_1, %d[%c0, %di1_1, %dj1_1, %c0] : memref<1x4x4x1xf64>
+  %dv1_2 = arith.constant 1.0 : f64
+  %di1_2 = arith.constant 1 : index
+  %dj1_2 = arith.constant 2 : index
+  memref.store %dv1_2, %d[%c0, %di1_2, %dj1_2, %c0] : memref<1x4x4x1xf64>
+  %dv1_3 = arith.constant 8.0 : f64
+  %di1_3 = arith.constant 1 : index
+  %dj1_3 = arith.constant 3 : index
+  memref.store %dv1_3, %d[%c0, %di1_3, %dj1_3, %c0] : memref<1x4x4x1xf64>
+  %dv2_0 = arith.constant 7.0 : f64
+  %di2_0 = arith.constant 2 : index
+  %dj2_0 = arith.constant 0 : index
+  memref.store %dv2_0, %d[%c0, %di2_0, %dj2_0, %c0] : memref<1x4x4x1xf64>
+  %dv2_1 = arith.constant 3.0 : f64
+  %di2_1 = arith.constant 2 : index
+  %dj2_1 = arith.constant 1 : index
+  memref.store %dv2_1, %d[%c0, %di2_1, %dj2_1, %c0] : memref<1x4x4x1xf64>
+  %dv2_2 = arith.constant 10.0 : f64
+  %di2_2 = arith.constant 2 : index
+  %dj2_2 = arith.constant 2 : index
+  memref.store %dv2_2, %d[%c0, %di2_2, %dj2_2, %c0] : memref<1x4x4x1xf64>
+  %dv2_3 = arith.constant 6.0 : f64
+  %di2_3 = arith.constant 2 : index
+  %dj2_3 = arith.constant 3 : index
+  memref.store %dv2_3, %d[%c0, %di2_3, %dj2_3, %c0] : memref<1x4x4x1xf64>
+  %dv3_0 = arith.constant 5.0 : f64
+  %di3_0 = arith.constant 3 : index
+  %dj3_0 = arith.constant 0 : index
+  memref.store %dv3_0, %d[%c0, %di3_0, %dj3_0, %c0] : memref<1x4x4x1xf64>
+  %dv3_1 = arith.constant 1.0 : f64
+  %di3_1 = arith.constant 3 : index
+  %dj3_1 = arith.constant 1 : index
+  memref.store %dv3_1, %d[%c0, %di3_1, %dj3_1, %c0] : memref<1x4x4x1xf64>
+  %dv3_2 = arith.constant 8.0 : f64
+  %di3_2 = arith.constant 3 : index
+  %dj3_2 = arith.constant 2 : index
+  memref.store %dv3_2, %d[%c0, %di3_2, %dj3_2, %c0] : memref<1x4x4x1xf64>
+  %dv3_3 = arith.constant 4.0 : f64
+  %di3_3 = arith.constant 3 : index
+  %dj3_3 = arith.constant 3 : index
+  memref.store %dv3_3, %d[%c0, %di3_3, %dj3_3, %c0] : memref<1x4x4x1xf64>
+  %u = memref.alloca() : memref<4x4x1x1xf64>
+  %v = memref.alloca() : memref<4x4x1x1x1x1xf64>
+  %p = memref.alloca() : memref<4x4x1x1x1x1xf64>
+  %y = memref.alloca() : memref<1x2x2x1xf64>
+  linalg.winograd_filter_transform fmr(F_2_3) ins(%g : memref<1x3x3x1xf64>) outs(%u : memref<4x4x1x1xf64>)
+  linalg.winograd_input_transform fmr(F_2_3) ins(%d : memref<1x4x4x1xf64>) outs(%v : memref<4x4x1x1x1x1xf64>)
+  scf.for %a = %c0 to %cn step %c1 {
+    scf.for %b = %c0 to %cn step %c1 {
+      %x = memref.load %u[%a, %b, %c0, %c0] : memref<4x4x1x1xf64>
+      %w = memref.load %v[%a, %b, %c0, %c0, %c0, %c0] : memref<4x4x1x1x1x1xf64>
+      %q = arith.mulf %x, %w : f64
+      memref.store %q, %p[%a, %b, %c0, %c0, %c0, %c0] : memref<4x4x1x1x1x1xf64>
+    }
+  }
+  linalg.fill ins(%zero : f64) outs(%y : memref<1x2x2x1xf64>)
+  linalg.winograd_output_transform fmr(F_2_3) ins(%p : memref<4x4x1x1x1x1xf64>) outs(%y : memref<1x2x2x1xf64>)
+  %acc0 = arith.constant 0.0 : f64
+  %total = scf.for %i = %c0 to %cm step %c1 iter_args(%t = %acc0) -> (f64) {
+    %row = scf.for %j = %c0 to %cm step %c1 iter_args(%s = %t) -> (f64) {
+      %e = memref.load %y[%c0, %i, %j, %c0] : memref<1x2x2x1xf64>
+      %wi = arith.muli %i, %cm : index
+      %wj = arith.addi %wi, %j : index
+      %w1 = arith.addi %wj, %c1 : index
+      %wf = arith.index_cast %w1 : index to i64
+      %ff = arith.sitofp %wf : i64 to f64
+      %pe = arith.mulf %e, %ff : f64
+      %ns = arith.addf %s, %pe : f64
+      scf.yield %ns : f64
+    }
+    scf.yield %row : f64
+  }
+  func.return %total : f64
+}"##.to_owned()),
+        ("linalg.winograd (F_4_3)", r##"func.func @t_winograd_43() -> f64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %cn = arith.constant 6 : index
+  %cm = arith.constant 4 : index
+  %zero = arith.constant 0.0 : f64
+  %g = memref.alloca() : memref<1x3x3x1xf64>
+  %d = memref.alloca() : memref<1x6x6x1xf64>
+  %gv0_0 = arith.constant 1.0 : f64
+  %gi0_0 = arith.constant 0 : index
+  %gj0_0 = arith.constant 0 : index
+  memref.store %gv0_0, %g[%c0, %gi0_0, %gj0_0, %c0] : memref<1x3x3x1xf64>
+  %gv0_1 = arith.constant 4.0 : f64
+  %gi0_1 = arith.constant 0 : index
+  %gj0_1 = arith.constant 1 : index
+  memref.store %gv0_1, %g[%c0, %gi0_1, %gj0_1, %c0] : memref<1x3x3x1xf64>
+  %gv0_2 = arith.constant 7.0 : f64
+  %gi0_2 = arith.constant 0 : index
+  %gj0_2 = arith.constant 2 : index
+  memref.store %gv0_2, %g[%c0, %gi0_2, %gj0_2, %c0] : memref<1x3x3x1xf64>
+  %gv1_0 = arith.constant 3.0 : f64
+  %gi1_0 = arith.constant 1 : index
+  %gj1_0 = arith.constant 0 : index
+  memref.store %gv1_0, %g[%c0, %gi1_0, %gj1_0, %c0] : memref<1x3x3x1xf64>
+  %gv1_1 = arith.constant 6.0 : f64
+  %gi1_1 = arith.constant 1 : index
+  %gj1_1 = arith.constant 1 : index
+  memref.store %gv1_1, %g[%c0, %gi1_1, %gj1_1, %c0] : memref<1x3x3x1xf64>
+  %gv1_2 = arith.constant 2.0 : f64
+  %gi1_2 = arith.constant 1 : index
+  %gj1_2 = arith.constant 2 : index
+  memref.store %gv1_2, %g[%c0, %gi1_2, %gj1_2, %c0] : memref<1x3x3x1xf64>
+  %gv2_0 = arith.constant 5.0 : f64
+  %gi2_0 = arith.constant 2 : index
+  %gj2_0 = arith.constant 0 : index
+  memref.store %gv2_0, %g[%c0, %gi2_0, %gj2_0, %c0] : memref<1x3x3x1xf64>
+  %gv2_1 = arith.constant 1.0 : f64
+  %gi2_1 = arith.constant 2 : index
+  %gj2_1 = arith.constant 1 : index
+  memref.store %gv2_1, %g[%c0, %gi2_1, %gj2_1, %c0] : memref<1x3x3x1xf64>
+  %gv2_2 = arith.constant 4.0 : f64
+  %gi2_2 = arith.constant 2 : index
+  %gj2_2 = arith.constant 2 : index
+  memref.store %gv2_2, %g[%c0, %gi2_2, %gj2_2, %c0] : memref<1x3x3x1xf64>
+  %dv0_0 = arith.constant 0.0 : f64
+  %di0_0 = arith.constant 0 : index
+  %dj0_0 = arith.constant 0 : index
+  memref.store %dv0_0, %d[%c0, %di0_0, %dj0_0, %c0] : memref<1x6x6x1xf64>
+  %dv0_1 = arith.constant 7.0 : f64
+  %di0_1 = arith.constant 0 : index
+  %dj0_1 = arith.constant 1 : index
+  memref.store %dv0_1, %d[%c0, %di0_1, %dj0_1, %c0] : memref<1x6x6x1xf64>
+  %dv0_2 = arith.constant 3.0 : f64
+  %di0_2 = arith.constant 0 : index
+  %dj0_2 = arith.constant 2 : index
+  memref.store %dv0_2, %d[%c0, %di0_2, %dj0_2, %c0] : memref<1x6x6x1xf64>
+  %dv0_3 = arith.constant 10.0 : f64
+  %di0_3 = arith.constant 0 : index
+  %dj0_3 = arith.constant 3 : index
+  memref.store %dv0_3, %d[%c0, %di0_3, %dj0_3, %c0] : memref<1x6x6x1xf64>
+  %dv0_4 = arith.constant 6.0 : f64
+  %di0_4 = arith.constant 0 : index
+  %dj0_4 = arith.constant 4 : index
+  memref.store %dv0_4, %d[%c0, %di0_4, %dj0_4, %c0] : memref<1x6x6x1xf64>
+  %dv0_5 = arith.constant 2.0 : f64
+  %di0_5 = arith.constant 0 : index
+  %dj0_5 = arith.constant 5 : index
+  memref.store %dv0_5, %d[%c0, %di0_5, %dj0_5, %c0] : memref<1x6x6x1xf64>
+  %dv1_0 = arith.constant 1.0 : f64
+  %di1_0 = arith.constant 1 : index
+  %dj1_0 = arith.constant 0 : index
+  memref.store %dv1_0, %d[%c0, %di1_0, %dj1_0, %c0] : memref<1x6x6x1xf64>
+  %dv1_1 = arith.constant 8.0 : f64
+  %di1_1 = arith.constant 1 : index
+  %dj1_1 = arith.constant 1 : index
+  memref.store %dv1_1, %d[%c0, %di1_1, %dj1_1, %c0] : memref<1x6x6x1xf64>
+  %dv1_2 = arith.constant 4.0 : f64
+  %di1_2 = arith.constant 1 : index
+  %dj1_2 = arith.constant 2 : index
+  memref.store %dv1_2, %d[%c0, %di1_2, %dj1_2, %c0] : memref<1x6x6x1xf64>
+  %dv1_3 = arith.constant 0.0 : f64
+  %di1_3 = arith.constant 1 : index
+  %dj1_3 = arith.constant 3 : index
+  memref.store %dv1_3, %d[%c0, %di1_3, %dj1_3, %c0] : memref<1x6x6x1xf64>
+  %dv1_4 = arith.constant 7.0 : f64
+  %di1_4 = arith.constant 1 : index
+  %dj1_4 = arith.constant 4 : index
+  memref.store %dv1_4, %d[%c0, %di1_4, %dj1_4, %c0] : memref<1x6x6x1xf64>
+  %dv1_5 = arith.constant 3.0 : f64
+  %di1_5 = arith.constant 1 : index
+  %dj1_5 = arith.constant 5 : index
+  memref.store %dv1_5, %d[%c0, %di1_5, %dj1_5, %c0] : memref<1x6x6x1xf64>
+  %dv2_0 = arith.constant 2.0 : f64
+  %di2_0 = arith.constant 2 : index
+  %dj2_0 = arith.constant 0 : index
+  memref.store %dv2_0, %d[%c0, %di2_0, %dj2_0, %c0] : memref<1x6x6x1xf64>
+  %dv2_1 = arith.constant 9.0 : f64
+  %di2_1 = arith.constant 2 : index
+  %dj2_1 = arith.constant 1 : index
+  memref.store %dv2_1, %d[%c0, %di2_1, %dj2_1, %c0] : memref<1x6x6x1xf64>
+  %dv2_2 = arith.constant 5.0 : f64
+  %di2_2 = arith.constant 2 : index
+  %dj2_2 = arith.constant 2 : index
+  memref.store %dv2_2, %d[%c0, %di2_2, %dj2_2, %c0] : memref<1x6x6x1xf64>
+  %dv2_3 = arith.constant 1.0 : f64
+  %di2_3 = arith.constant 2 : index
+  %dj2_3 = arith.constant 3 : index
+  memref.store %dv2_3, %d[%c0, %di2_3, %dj2_3, %c0] : memref<1x6x6x1xf64>
+  %dv2_4 = arith.constant 8.0 : f64
+  %di2_4 = arith.constant 2 : index
+  %dj2_4 = arith.constant 4 : index
+  memref.store %dv2_4, %d[%c0, %di2_4, %dj2_4, %c0] : memref<1x6x6x1xf64>
+  %dv2_5 = arith.constant 4.0 : f64
+  %di2_5 = arith.constant 2 : index
+  %dj2_5 = arith.constant 5 : index
+  memref.store %dv2_5, %d[%c0, %di2_5, %dj2_5, %c0] : memref<1x6x6x1xf64>
+  %dv3_0 = arith.constant 3.0 : f64
+  %di3_0 = arith.constant 3 : index
+  %dj3_0 = arith.constant 0 : index
+  memref.store %dv3_0, %d[%c0, %di3_0, %dj3_0, %c0] : memref<1x6x6x1xf64>
+  %dv3_1 = arith.constant 10.0 : f64
+  %di3_1 = arith.constant 3 : index
+  %dj3_1 = arith.constant 1 : index
+  memref.store %dv3_1, %d[%c0, %di3_1, %dj3_1, %c0] : memref<1x6x6x1xf64>
+  %dv3_2 = arith.constant 6.0 : f64
+  %di3_2 = arith.constant 3 : index
+  %dj3_2 = arith.constant 2 : index
+  memref.store %dv3_2, %d[%c0, %di3_2, %dj3_2, %c0] : memref<1x6x6x1xf64>
+  %dv3_3 = arith.constant 2.0 : f64
+  %di3_3 = arith.constant 3 : index
+  %dj3_3 = arith.constant 3 : index
+  memref.store %dv3_3, %d[%c0, %di3_3, %dj3_3, %c0] : memref<1x6x6x1xf64>
+  %dv3_4 = arith.constant 9.0 : f64
+  %di3_4 = arith.constant 3 : index
+  %dj3_4 = arith.constant 4 : index
+  memref.store %dv3_4, %d[%c0, %di3_4, %dj3_4, %c0] : memref<1x6x6x1xf64>
+  %dv3_5 = arith.constant 5.0 : f64
+  %di3_5 = arith.constant 3 : index
+  %dj3_5 = arith.constant 5 : index
+  memref.store %dv3_5, %d[%c0, %di3_5, %dj3_5, %c0] : memref<1x6x6x1xf64>
+  %dv4_0 = arith.constant 4.0 : f64
+  %di4_0 = arith.constant 4 : index
+  %dj4_0 = arith.constant 0 : index
+  memref.store %dv4_0, %d[%c0, %di4_0, %dj4_0, %c0] : memref<1x6x6x1xf64>
+  %dv4_1 = arith.constant 0.0 : f64
+  %di4_1 = arith.constant 4 : index
+  %dj4_1 = arith.constant 1 : index
+  memref.store %dv4_1, %d[%c0, %di4_1, %dj4_1, %c0] : memref<1x6x6x1xf64>
+  %dv4_2 = arith.constant 7.0 : f64
+  %di4_2 = arith.constant 4 : index
+  %dj4_2 = arith.constant 2 : index
+  memref.store %dv4_2, %d[%c0, %di4_2, %dj4_2, %c0] : memref<1x6x6x1xf64>
+  %dv4_3 = arith.constant 3.0 : f64
+  %di4_3 = arith.constant 4 : index
+  %dj4_3 = arith.constant 3 : index
+  memref.store %dv4_3, %d[%c0, %di4_3, %dj4_3, %c0] : memref<1x6x6x1xf64>
+  %dv4_4 = arith.constant 10.0 : f64
+  %di4_4 = arith.constant 4 : index
+  %dj4_4 = arith.constant 4 : index
+  memref.store %dv4_4, %d[%c0, %di4_4, %dj4_4, %c0] : memref<1x6x6x1xf64>
+  %dv4_5 = arith.constant 6.0 : f64
+  %di4_5 = arith.constant 4 : index
+  %dj4_5 = arith.constant 5 : index
+  memref.store %dv4_5, %d[%c0, %di4_5, %dj4_5, %c0] : memref<1x6x6x1xf64>
+  %dv5_0 = arith.constant 5.0 : f64
+  %di5_0 = arith.constant 5 : index
+  %dj5_0 = arith.constant 0 : index
+  memref.store %dv5_0, %d[%c0, %di5_0, %dj5_0, %c0] : memref<1x6x6x1xf64>
+  %dv5_1 = arith.constant 1.0 : f64
+  %di5_1 = arith.constant 5 : index
+  %dj5_1 = arith.constant 1 : index
+  memref.store %dv5_1, %d[%c0, %di5_1, %dj5_1, %c0] : memref<1x6x6x1xf64>
+  %dv5_2 = arith.constant 8.0 : f64
+  %di5_2 = arith.constant 5 : index
+  %dj5_2 = arith.constant 2 : index
+  memref.store %dv5_2, %d[%c0, %di5_2, %dj5_2, %c0] : memref<1x6x6x1xf64>
+  %dv5_3 = arith.constant 4.0 : f64
+  %di5_3 = arith.constant 5 : index
+  %dj5_3 = arith.constant 3 : index
+  memref.store %dv5_3, %d[%c0, %di5_3, %dj5_3, %c0] : memref<1x6x6x1xf64>
+  %dv5_4 = arith.constant 0.0 : f64
+  %di5_4 = arith.constant 5 : index
+  %dj5_4 = arith.constant 4 : index
+  memref.store %dv5_4, %d[%c0, %di5_4, %dj5_4, %c0] : memref<1x6x6x1xf64>
+  %dv5_5 = arith.constant 7.0 : f64
+  %di5_5 = arith.constant 5 : index
+  %dj5_5 = arith.constant 5 : index
+  memref.store %dv5_5, %d[%c0, %di5_5, %dj5_5, %c0] : memref<1x6x6x1xf64>
+  %u = memref.alloca() : memref<6x6x1x1xf64>
+  %v = memref.alloca() : memref<6x6x1x1x1x1xf64>
+  %p = memref.alloca() : memref<6x6x1x1x1x1xf64>
+  %y = memref.alloca() : memref<1x4x4x1xf64>
+  linalg.winograd_filter_transform fmr(F_4_3) ins(%g : memref<1x3x3x1xf64>) outs(%u : memref<6x6x1x1xf64>)
+  linalg.winograd_input_transform fmr(F_4_3) ins(%d : memref<1x6x6x1xf64>) outs(%v : memref<6x6x1x1x1x1xf64>)
+  scf.for %a = %c0 to %cn step %c1 {
+    scf.for %b = %c0 to %cn step %c1 {
+      %x = memref.load %u[%a, %b, %c0, %c0] : memref<6x6x1x1xf64>
+      %w = memref.load %v[%a, %b, %c0, %c0, %c0, %c0] : memref<6x6x1x1x1x1xf64>
+      %q = arith.mulf %x, %w : f64
+      memref.store %q, %p[%a, %b, %c0, %c0, %c0, %c0] : memref<6x6x1x1x1x1xf64>
+    }
+  }
+  linalg.fill ins(%zero : f64) outs(%y : memref<1x4x4x1xf64>)
+  linalg.winograd_output_transform fmr(F_4_3) ins(%p : memref<6x6x1x1x1x1xf64>) outs(%y : memref<1x4x4x1xf64>)
+  %acc0 = arith.constant 0.0 : f64
+  %total = scf.for %i = %c0 to %cm step %c1 iter_args(%t = %acc0) -> (f64) {
+    %row = scf.for %j = %c0 to %cm step %c1 iter_args(%s = %t) -> (f64) {
+      %e = memref.load %y[%c0, %i, %j, %c0] : memref<1x4x4x1xf64>
+      %wi = arith.muli %i, %cm : index
+      %wj = arith.addi %wi, %j : index
+      %w1 = arith.addi %wj, %c1 : index
+      %wf = arith.index_cast %w1 : index to i64
+      %ff = arith.sitofp %wf : i64 to f64
+      %pe = arith.mulf %e, %ff : f64
+      %ns = arith.addf %s, %pe : f64
+      scf.yield %ns : f64
+    }
+    scf.yield %row : f64
+  }
+  func.return %total : f64
+}"##.to_owned()),
+        ("linalg.winograd (F_2_5)", r##"func.func @t_winograd_25() -> f64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %cn = arith.constant 6 : index
+  %cm = arith.constant 2 : index
+  %zero = arith.constant 0.0 : f64
+  %g = memref.alloca() : memref<1x5x5x1xf64>
+  %d = memref.alloca() : memref<1x6x6x1xf64>
+  %gv0_0 = arith.constant 1.0 : f64
+  %gi0_0 = arith.constant 0 : index
+  %gj0_0 = arith.constant 0 : index
+  memref.store %gv0_0, %g[%c0, %gi0_0, %gj0_0, %c0] : memref<1x5x5x1xf64>
+  %gv0_1 = arith.constant 4.0 : f64
+  %gi0_1 = arith.constant 0 : index
+  %gj0_1 = arith.constant 1 : index
+  memref.store %gv0_1, %g[%c0, %gi0_1, %gj0_1, %c0] : memref<1x5x5x1xf64>
+  %gv0_2 = arith.constant 7.0 : f64
+  %gi0_2 = arith.constant 0 : index
+  %gj0_2 = arith.constant 2 : index
+  memref.store %gv0_2, %g[%c0, %gi0_2, %gj0_2, %c0] : memref<1x5x5x1xf64>
+  %gv0_3 = arith.constant 3.0 : f64
+  %gi0_3 = arith.constant 0 : index
+  %gj0_3 = arith.constant 3 : index
+  memref.store %gv0_3, %g[%c0, %gi0_3, %gj0_3, %c0] : memref<1x5x5x1xf64>
+  %gv0_4 = arith.constant 6.0 : f64
+  %gi0_4 = arith.constant 0 : index
+  %gj0_4 = arith.constant 4 : index
+  memref.store %gv0_4, %g[%c0, %gi0_4, %gj0_4, %c0] : memref<1x5x5x1xf64>
+  %gv1_0 = arith.constant 2.0 : f64
+  %gi1_0 = arith.constant 1 : index
+  %gj1_0 = arith.constant 0 : index
+  memref.store %gv1_0, %g[%c0, %gi1_0, %gj1_0, %c0] : memref<1x5x5x1xf64>
+  %gv1_1 = arith.constant 5.0 : f64
+  %gi1_1 = arith.constant 1 : index
+  %gj1_1 = arith.constant 1 : index
+  memref.store %gv1_1, %g[%c0, %gi1_1, %gj1_1, %c0] : memref<1x5x5x1xf64>
+  %gv1_2 = arith.constant 1.0 : f64
+  %gi1_2 = arith.constant 1 : index
+  %gj1_2 = arith.constant 2 : index
+  memref.store %gv1_2, %g[%c0, %gi1_2, %gj1_2, %c0] : memref<1x5x5x1xf64>
+  %gv1_3 = arith.constant 4.0 : f64
+  %gi1_3 = arith.constant 1 : index
+  %gj1_3 = arith.constant 3 : index
+  memref.store %gv1_3, %g[%c0, %gi1_3, %gj1_3, %c0] : memref<1x5x5x1xf64>
+  %gv1_4 = arith.constant 7.0 : f64
+  %gi1_4 = arith.constant 1 : index
+  %gj1_4 = arith.constant 4 : index
+  memref.store %gv1_4, %g[%c0, %gi1_4, %gj1_4, %c0] : memref<1x5x5x1xf64>
+  %gv2_0 = arith.constant 3.0 : f64
+  %gi2_0 = arith.constant 2 : index
+  %gj2_0 = arith.constant 0 : index
+  memref.store %gv2_0, %g[%c0, %gi2_0, %gj2_0, %c0] : memref<1x5x5x1xf64>
+  %gv2_1 = arith.constant 6.0 : f64
+  %gi2_1 = arith.constant 2 : index
+  %gj2_1 = arith.constant 1 : index
+  memref.store %gv2_1, %g[%c0, %gi2_1, %gj2_1, %c0] : memref<1x5x5x1xf64>
+  %gv2_2 = arith.constant 2.0 : f64
+  %gi2_2 = arith.constant 2 : index
+  %gj2_2 = arith.constant 2 : index
+  memref.store %gv2_2, %g[%c0, %gi2_2, %gj2_2, %c0] : memref<1x5x5x1xf64>
+  %gv2_3 = arith.constant 5.0 : f64
+  %gi2_3 = arith.constant 2 : index
+  %gj2_3 = arith.constant 3 : index
+  memref.store %gv2_3, %g[%c0, %gi2_3, %gj2_3, %c0] : memref<1x5x5x1xf64>
+  %gv2_4 = arith.constant 1.0 : f64
+  %gi2_4 = arith.constant 2 : index
+  %gj2_4 = arith.constant 4 : index
+  memref.store %gv2_4, %g[%c0, %gi2_4, %gj2_4, %c0] : memref<1x5x5x1xf64>
+  %gv3_0 = arith.constant 4.0 : f64
+  %gi3_0 = arith.constant 3 : index
+  %gj3_0 = arith.constant 0 : index
+  memref.store %gv3_0, %g[%c0, %gi3_0, %gj3_0, %c0] : memref<1x5x5x1xf64>
+  %gv3_1 = arith.constant 7.0 : f64
+  %gi3_1 = arith.constant 3 : index
+  %gj3_1 = arith.constant 1 : index
+  memref.store %gv3_1, %g[%c0, %gi3_1, %gj3_1, %c0] : memref<1x5x5x1xf64>
+  %gv3_2 = arith.constant 3.0 : f64
+  %gi3_2 = arith.constant 3 : index
+  %gj3_2 = arith.constant 2 : index
+  memref.store %gv3_2, %g[%c0, %gi3_2, %gj3_2, %c0] : memref<1x5x5x1xf64>
+  %gv3_3 = arith.constant 6.0 : f64
+  %gi3_3 = arith.constant 3 : index
+  %gj3_3 = arith.constant 3 : index
+  memref.store %gv3_3, %g[%c0, %gi3_3, %gj3_3, %c0] : memref<1x5x5x1xf64>
+  %gv3_4 = arith.constant 2.0 : f64
+  %gi3_4 = arith.constant 3 : index
+  %gj3_4 = arith.constant 4 : index
+  memref.store %gv3_4, %g[%c0, %gi3_4, %gj3_4, %c0] : memref<1x5x5x1xf64>
+  %gv4_0 = arith.constant 5.0 : f64
+  %gi4_0 = arith.constant 4 : index
+  %gj4_0 = arith.constant 0 : index
+  memref.store %gv4_0, %g[%c0, %gi4_0, %gj4_0, %c0] : memref<1x5x5x1xf64>
+  %gv4_1 = arith.constant 1.0 : f64
+  %gi4_1 = arith.constant 4 : index
+  %gj4_1 = arith.constant 1 : index
+  memref.store %gv4_1, %g[%c0, %gi4_1, %gj4_1, %c0] : memref<1x5x5x1xf64>
+  %gv4_2 = arith.constant 4.0 : f64
+  %gi4_2 = arith.constant 4 : index
+  %gj4_2 = arith.constant 2 : index
+  memref.store %gv4_2, %g[%c0, %gi4_2, %gj4_2, %c0] : memref<1x5x5x1xf64>
+  %gv4_3 = arith.constant 7.0 : f64
+  %gi4_3 = arith.constant 4 : index
+  %gj4_3 = arith.constant 3 : index
+  memref.store %gv4_3, %g[%c0, %gi4_3, %gj4_3, %c0] : memref<1x5x5x1xf64>
+  %gv4_4 = arith.constant 3.0 : f64
+  %gi4_4 = arith.constant 4 : index
+  %gj4_4 = arith.constant 4 : index
+  memref.store %gv4_4, %g[%c0, %gi4_4, %gj4_4, %c0] : memref<1x5x5x1xf64>
+  %dv0_0 = arith.constant 0.0 : f64
+  %di0_0 = arith.constant 0 : index
+  %dj0_0 = arith.constant 0 : index
+  memref.store %dv0_0, %d[%c0, %di0_0, %dj0_0, %c0] : memref<1x6x6x1xf64>
+  %dv0_1 = arith.constant 7.0 : f64
+  %di0_1 = arith.constant 0 : index
+  %dj0_1 = arith.constant 1 : index
+  memref.store %dv0_1, %d[%c0, %di0_1, %dj0_1, %c0] : memref<1x6x6x1xf64>
+  %dv0_2 = arith.constant 3.0 : f64
+  %di0_2 = arith.constant 0 : index
+  %dj0_2 = arith.constant 2 : index
+  memref.store %dv0_2, %d[%c0, %di0_2, %dj0_2, %c0] : memref<1x6x6x1xf64>
+  %dv0_3 = arith.constant 10.0 : f64
+  %di0_3 = arith.constant 0 : index
+  %dj0_3 = arith.constant 3 : index
+  memref.store %dv0_3, %d[%c0, %di0_3, %dj0_3, %c0] : memref<1x6x6x1xf64>
+  %dv0_4 = arith.constant 6.0 : f64
+  %di0_4 = arith.constant 0 : index
+  %dj0_4 = arith.constant 4 : index
+  memref.store %dv0_4, %d[%c0, %di0_4, %dj0_4, %c0] : memref<1x6x6x1xf64>
+  %dv0_5 = arith.constant 2.0 : f64
+  %di0_5 = arith.constant 0 : index
+  %dj0_5 = arith.constant 5 : index
+  memref.store %dv0_5, %d[%c0, %di0_5, %dj0_5, %c0] : memref<1x6x6x1xf64>
+  %dv1_0 = arith.constant 1.0 : f64
+  %di1_0 = arith.constant 1 : index
+  %dj1_0 = arith.constant 0 : index
+  memref.store %dv1_0, %d[%c0, %di1_0, %dj1_0, %c0] : memref<1x6x6x1xf64>
+  %dv1_1 = arith.constant 8.0 : f64
+  %di1_1 = arith.constant 1 : index
+  %dj1_1 = arith.constant 1 : index
+  memref.store %dv1_1, %d[%c0, %di1_1, %dj1_1, %c0] : memref<1x6x6x1xf64>
+  %dv1_2 = arith.constant 4.0 : f64
+  %di1_2 = arith.constant 1 : index
+  %dj1_2 = arith.constant 2 : index
+  memref.store %dv1_2, %d[%c0, %di1_2, %dj1_2, %c0] : memref<1x6x6x1xf64>
+  %dv1_3 = arith.constant 0.0 : f64
+  %di1_3 = arith.constant 1 : index
+  %dj1_3 = arith.constant 3 : index
+  memref.store %dv1_3, %d[%c0, %di1_3, %dj1_3, %c0] : memref<1x6x6x1xf64>
+  %dv1_4 = arith.constant 7.0 : f64
+  %di1_4 = arith.constant 1 : index
+  %dj1_4 = arith.constant 4 : index
+  memref.store %dv1_4, %d[%c0, %di1_4, %dj1_4, %c0] : memref<1x6x6x1xf64>
+  %dv1_5 = arith.constant 3.0 : f64
+  %di1_5 = arith.constant 1 : index
+  %dj1_5 = arith.constant 5 : index
+  memref.store %dv1_5, %d[%c0, %di1_5, %dj1_5, %c0] : memref<1x6x6x1xf64>
+  %dv2_0 = arith.constant 2.0 : f64
+  %di2_0 = arith.constant 2 : index
+  %dj2_0 = arith.constant 0 : index
+  memref.store %dv2_0, %d[%c0, %di2_0, %dj2_0, %c0] : memref<1x6x6x1xf64>
+  %dv2_1 = arith.constant 9.0 : f64
+  %di2_1 = arith.constant 2 : index
+  %dj2_1 = arith.constant 1 : index
+  memref.store %dv2_1, %d[%c0, %di2_1, %dj2_1, %c0] : memref<1x6x6x1xf64>
+  %dv2_2 = arith.constant 5.0 : f64
+  %di2_2 = arith.constant 2 : index
+  %dj2_2 = arith.constant 2 : index
+  memref.store %dv2_2, %d[%c0, %di2_2, %dj2_2, %c0] : memref<1x6x6x1xf64>
+  %dv2_3 = arith.constant 1.0 : f64
+  %di2_3 = arith.constant 2 : index
+  %dj2_3 = arith.constant 3 : index
+  memref.store %dv2_3, %d[%c0, %di2_3, %dj2_3, %c0] : memref<1x6x6x1xf64>
+  %dv2_4 = arith.constant 8.0 : f64
+  %di2_4 = arith.constant 2 : index
+  %dj2_4 = arith.constant 4 : index
+  memref.store %dv2_4, %d[%c0, %di2_4, %dj2_4, %c0] : memref<1x6x6x1xf64>
+  %dv2_5 = arith.constant 4.0 : f64
+  %di2_5 = arith.constant 2 : index
+  %dj2_5 = arith.constant 5 : index
+  memref.store %dv2_5, %d[%c0, %di2_5, %dj2_5, %c0] : memref<1x6x6x1xf64>
+  %dv3_0 = arith.constant 3.0 : f64
+  %di3_0 = arith.constant 3 : index
+  %dj3_0 = arith.constant 0 : index
+  memref.store %dv3_0, %d[%c0, %di3_0, %dj3_0, %c0] : memref<1x6x6x1xf64>
+  %dv3_1 = arith.constant 10.0 : f64
+  %di3_1 = arith.constant 3 : index
+  %dj3_1 = arith.constant 1 : index
+  memref.store %dv3_1, %d[%c0, %di3_1, %dj3_1, %c0] : memref<1x6x6x1xf64>
+  %dv3_2 = arith.constant 6.0 : f64
+  %di3_2 = arith.constant 3 : index
+  %dj3_2 = arith.constant 2 : index
+  memref.store %dv3_2, %d[%c0, %di3_2, %dj3_2, %c0] : memref<1x6x6x1xf64>
+  %dv3_3 = arith.constant 2.0 : f64
+  %di3_3 = arith.constant 3 : index
+  %dj3_3 = arith.constant 3 : index
+  memref.store %dv3_3, %d[%c0, %di3_3, %dj3_3, %c0] : memref<1x6x6x1xf64>
+  %dv3_4 = arith.constant 9.0 : f64
+  %di3_4 = arith.constant 3 : index
+  %dj3_4 = arith.constant 4 : index
+  memref.store %dv3_4, %d[%c0, %di3_4, %dj3_4, %c0] : memref<1x6x6x1xf64>
+  %dv3_5 = arith.constant 5.0 : f64
+  %di3_5 = arith.constant 3 : index
+  %dj3_5 = arith.constant 5 : index
+  memref.store %dv3_5, %d[%c0, %di3_5, %dj3_5, %c0] : memref<1x6x6x1xf64>
+  %dv4_0 = arith.constant 4.0 : f64
+  %di4_0 = arith.constant 4 : index
+  %dj4_0 = arith.constant 0 : index
+  memref.store %dv4_0, %d[%c0, %di4_0, %dj4_0, %c0] : memref<1x6x6x1xf64>
+  %dv4_1 = arith.constant 0.0 : f64
+  %di4_1 = arith.constant 4 : index
+  %dj4_1 = arith.constant 1 : index
+  memref.store %dv4_1, %d[%c0, %di4_1, %dj4_1, %c0] : memref<1x6x6x1xf64>
+  %dv4_2 = arith.constant 7.0 : f64
+  %di4_2 = arith.constant 4 : index
+  %dj4_2 = arith.constant 2 : index
+  memref.store %dv4_2, %d[%c0, %di4_2, %dj4_2, %c0] : memref<1x6x6x1xf64>
+  %dv4_3 = arith.constant 3.0 : f64
+  %di4_3 = arith.constant 4 : index
+  %dj4_3 = arith.constant 3 : index
+  memref.store %dv4_3, %d[%c0, %di4_3, %dj4_3, %c0] : memref<1x6x6x1xf64>
+  %dv4_4 = arith.constant 10.0 : f64
+  %di4_4 = arith.constant 4 : index
+  %dj4_4 = arith.constant 4 : index
+  memref.store %dv4_4, %d[%c0, %di4_4, %dj4_4, %c0] : memref<1x6x6x1xf64>
+  %dv4_5 = arith.constant 6.0 : f64
+  %di4_5 = arith.constant 4 : index
+  %dj4_5 = arith.constant 5 : index
+  memref.store %dv4_5, %d[%c0, %di4_5, %dj4_5, %c0] : memref<1x6x6x1xf64>
+  %dv5_0 = arith.constant 5.0 : f64
+  %di5_0 = arith.constant 5 : index
+  %dj5_0 = arith.constant 0 : index
+  memref.store %dv5_0, %d[%c0, %di5_0, %dj5_0, %c0] : memref<1x6x6x1xf64>
+  %dv5_1 = arith.constant 1.0 : f64
+  %di5_1 = arith.constant 5 : index
+  %dj5_1 = arith.constant 1 : index
+  memref.store %dv5_1, %d[%c0, %di5_1, %dj5_1, %c0] : memref<1x6x6x1xf64>
+  %dv5_2 = arith.constant 8.0 : f64
+  %di5_2 = arith.constant 5 : index
+  %dj5_2 = arith.constant 2 : index
+  memref.store %dv5_2, %d[%c0, %di5_2, %dj5_2, %c0] : memref<1x6x6x1xf64>
+  %dv5_3 = arith.constant 4.0 : f64
+  %di5_3 = arith.constant 5 : index
+  %dj5_3 = arith.constant 3 : index
+  memref.store %dv5_3, %d[%c0, %di5_3, %dj5_3, %c0] : memref<1x6x6x1xf64>
+  %dv5_4 = arith.constant 0.0 : f64
+  %di5_4 = arith.constant 5 : index
+  %dj5_4 = arith.constant 4 : index
+  memref.store %dv5_4, %d[%c0, %di5_4, %dj5_4, %c0] : memref<1x6x6x1xf64>
+  %dv5_5 = arith.constant 7.0 : f64
+  %di5_5 = arith.constant 5 : index
+  %dj5_5 = arith.constant 5 : index
+  memref.store %dv5_5, %d[%c0, %di5_5, %dj5_5, %c0] : memref<1x6x6x1xf64>
+  %u = memref.alloca() : memref<6x6x1x1xf64>
+  %v = memref.alloca() : memref<6x6x1x1x1x1xf64>
+  %p = memref.alloca() : memref<6x6x1x1x1x1xf64>
+  %y = memref.alloca() : memref<1x2x2x1xf64>
+  linalg.winograd_filter_transform fmr(F_2_5) ins(%g : memref<1x5x5x1xf64>) outs(%u : memref<6x6x1x1xf64>)
+  linalg.winograd_input_transform fmr(F_2_5) ins(%d : memref<1x6x6x1xf64>) outs(%v : memref<6x6x1x1x1x1xf64>)
+  scf.for %a = %c0 to %cn step %c1 {
+    scf.for %b = %c0 to %cn step %c1 {
+      %x = memref.load %u[%a, %b, %c0, %c0] : memref<6x6x1x1xf64>
+      %w = memref.load %v[%a, %b, %c0, %c0, %c0, %c0] : memref<6x6x1x1x1x1xf64>
+      %q = arith.mulf %x, %w : f64
+      memref.store %q, %p[%a, %b, %c0, %c0, %c0, %c0] : memref<6x6x1x1x1x1xf64>
+    }
+  }
+  linalg.fill ins(%zero : f64) outs(%y : memref<1x2x2x1xf64>)
+  linalg.winograd_output_transform fmr(F_2_5) ins(%p : memref<6x6x1x1x1x1xf64>) outs(%y : memref<1x2x2x1xf64>)
+  %acc0 = arith.constant 0.0 : f64
+  %total = scf.for %i = %c0 to %cm step %c1 iter_args(%t = %acc0) -> (f64) {
+    %row = scf.for %j = %c0 to %cm step %c1 iter_args(%s = %t) -> (f64) {
+      %e = memref.load %y[%c0, %i, %j, %c0] : memref<1x2x2x1xf64>
+      %wi = arith.muli %i, %cm : index
+      %wj = arith.addi %wi, %j : index
+      %w1 = arith.addi %wj, %c1 : index
+      %wf = arith.index_cast %w1 : index to i64
+      %ff = arith.sitofp %wf : i64 to f64
+      %pe = arith.mulf %e, %ff : f64
+      %ns = arith.addf %s, %pe : f64
+      scf.yield %ns : f64
+    }
+    scf.yield %row : f64
+  }
+  func.return %total : f64
+}"##.to_owned()),
+        ("linalg.pack/unpack (buffers)", f32_fn("t_pack_buffers", " %src = memref.alloca() : memref<4x4xf32>\n linalg.fill ins(%f2 : f32) outs(%src : memref<4x4xf32>)\n memref.store %f3, %src[%c1, %c1] : memref<4x4xf32>\n %p = memref.alloca() : memref<2x2x2x2xf32>\n linalg.pack %src inner_dims_pos = [0, 1] inner_tiles = [2, 2] into %p : memref<4x4xf32> -> memref<2x2x2x2xf32>\n %u = memref.alloca() : memref<4x4xf32>\n linalg.unpack %p inner_dims_pos = [0, 1] inner_tiles = [2, 2] into %u : memref<2x2x2x2xf32> -> memref<4x4xf32>\n %x = memref.load %p[%c0, %c0, %c1, %c1] : memref<2x2x2x2xf32>\n %y = memref.load %u[%c1, %c1] : memref<4x4xf32>\n %s = arith.addf %x, %y : f32\n func.return %s : f32")),
+        ("linalg on tensors (fill, matmul, transpose, map)", f32_fn("t_linalg_tensors", " %a = tensor.splat %f2 : tensor<2x2xf32>\n %b = tensor.splat %f3 : tensor<2x2xf32>\n %e = tensor.empty() : tensor<2x2xf32>\n %z = linalg.fill ins(%f1 : f32) outs(%e : tensor<2x2xf32>) -> tensor<2x2xf32>\n %c = linalg.matmul ins(%a, %b : tensor<2x2xf32>, tensor<2x2xf32>) outs(%z : tensor<2x2xf32>) -> tensor<2x2xf32>\n %t0 = tensor.empty() : tensor<2x2xf32>\n %t = linalg.transpose ins(%c : tensor<2x2xf32>) outs(%t0 : tensor<2x2xf32>) permutation = [1, 0]\n %m0 = tensor.empty() : tensor<2x2xf32>\n %m = linalg.map ins(%t, %a : tensor<2x2xf32>, tensor<2x2xf32>) outs(%m0 : tensor<2x2xf32>) (%p: f32, %q: f32) {\n %y = arith.mulf %p, %q : f32\n linalg.yield %y : f32\n }\n %x = tensor.extract %m[%c1, %c0] : tensor<2x2xf32>\n %w = tensor.extract %z[%c0, %c0] : tensor<2x2xf32>\n %s = arith.addf %x, %w : f32\n func.return %s : f32")),
         ("linalg.fill/copy", f32_fn("t_fillcopy", " %a = memref.alloca() : memref<2x3xf32>\n %b = memref.alloca() : memref<2x3xf32>\n linalg.fill ins(%f3 : f32) outs(%a : memref<2x3xf32>)\n linalg.copy ins(%a : memref<2x3xf32>) outs(%b : memref<2x3xf32>)\n %x = memref.load %b[%c1, %c1] : memref<2x3xf32>\n func.return %x : f32")),
         ("linalg.matmul", f32_fn("t_matmul2", " %a = memref.alloca() : memref<2x2xf32>\n %b = memref.alloca() : memref<2x2xf32>\n %c = memref.alloca() : memref<2x2xf32>\n linalg.fill ins(%f2 : f32) outs(%a : memref<2x2xf32>)\n linalg.fill ins(%f3 : f32) outs(%b : memref<2x2xf32>)\n linalg.fill ins(%f1 : f32) outs(%c : memref<2x2xf32>)\n linalg.matmul ins(%a, %b : memref<2x2xf32>, memref<2x2xf32>) outs(%c : memref<2x2xf32>)\n %x = memref.load %c[%c0, %c1] : memref<2x2xf32>\n func.return %x : f32")),
         ("linalg.transpose/elementwise", f32_fn("t_transpose2", " %a = memref.alloca() : memref<2x3xf32>\n %t = memref.alloca() : memref<3x2xf32>\n %s = memref.alloca() : memref<3x2xf32>\n linalg.fill ins(%f2 : f32) outs(%a : memref<2x3xf32>)\n memref.store %f3, %a[%c0, %c1] : memref<2x3xf32>\n linalg.transpose ins(%a : memref<2x3xf32>) outs(%t : memref<3x2xf32>) permutation = [1, 0]\n linalg.elementwise kind=#linalg.elementwise_kind<add> ins(%t, %t : memref<3x2xf32>, memref<3x2xf32>) outs(%s : memref<3x2xf32>)\n %x = memref.load %s[%c1, %c0] : memref<3x2xf32>\n func.return %x : f32")),

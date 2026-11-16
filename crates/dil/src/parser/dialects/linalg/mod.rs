@@ -2,9 +2,10 @@
 //! by the VM's lowering: `fill`, `copy`, `broadcast`, `transpose`, `elementwise` (all its kinds: unary, binary and `select`), the matrix products (`matmul`, `matvec`,
 //! `vecmat`, `dot`, the `batch_*` ones, `batch_reduce_matmul`, `mmt4d`, `batch_mmt4d`, `quantized_matmul`, `quantized_batch_matmul`), `contract` and `scaled_contract`
 //! (by their `indexing_maps`), every convolution (`conv_1d`..`conv_3d` in all the layouts, grouped, `depthwise_*`, and the `_q` ones with zero points), every pooling,
-//! `softmax`, and the region ops `generic`, `map` and `reduce`. `linalg.pack` and `linalg.unpack` on tensors are `tensor.pack` and `tensor.unpack` (renamed before
-//! `bufferize`). Not here: `fill_rng_2d` (a generator of pseudo random numbers), the `winograd_*` transforms, `pack`/`unpack` on buffers, and any op on tensors
-//! other than those two (it stays; `E161` in the VM).
+//! `softmax`, `fill_rng_2d` (MLIR's linear congruential generator, one per element: see `lower::random_winograd`), the three `winograd_*` transforms (F(2,3), F(4,3)
+//! and F(2,5), with MLIR's matrices), and the region ops `generic`, `map` and `reduce`. `linalg.pack` and `linalg.unpack` on tensors are `tensor.pack` and `tensor.unpack`
+//! (renamed before `bufferize`); on buffers they are loops that write the destination. Any other op on tensors (it has results, one for each output) is made an
+//! op on buffers by `bufferize`: it writes into a copy of each output, and the results are the copies.
 //!
 //! ```text
 //! linalg.fill ins(%v : f32) outs(%m : memref<4x4xf32>)
@@ -136,7 +137,7 @@ impl IrCstParser for LinalgDialect {
 /// `kind=…`, `permutation = [1, 0]`: `name = value` entries of the op, as `AttrEntry` nodes.
 fn keyword_attrs(p: &mut Parser) {
     // `dimension(1)`
-    while p.at(Identifier) && p.nth_at(1, LParen) && p.cur_text() == "dimension" {
+    while p.at(Identifier) && p.nth_at(1, LParen) && matches!(&*p.cur_text(), "dimension" | "fmr") {
         let entry = p.start();
         let key = p.start();
         p.bump_any();
@@ -234,19 +235,40 @@ impl IrConverter for LinalgDialect {
                     }
                 }
                 let mut counts = [0i64; 2];
+                let mut out_types: Vec<TypeId> = Vec::new();
                 for (i, group) in [ins, outs].into_iter().enumerate() {
                     let Some(group) = group else { continue };
                     let mut types = Vec::new();
                     let mut list = None;
+                    let mut written = Vec::new();
                     for n in cx.children(group) {
                         match cx.kind(n) {
                             NodeKind::OperandList => list = Some(n),
                             NodeKind::ExprList => types = cx.types(n),
+                            NodeKind::TypeSign => {
+                                for t in cx.children(n) {
+                                    match cx.kind(t) {
+                                        NodeKind::ExprList => written.extend(cx.types(t)),
+                                        k if is_type_node(k) => written.push(cx.ty(t)),
+                                        _ => {}
+                                    }
+                                }
+                            }
                             k if is_type_node(k) => types.push(cx.ty(n)),
                             _ => {}
                         }
                     }
+                    if types.is_empty() {
+                        types = written;
+                    }
                     counts[i] = values(cx, list, &types).len() as i64;
+                    if i == 1 {
+                        out_types = types;
+                    }
+                }
+                // `map`, `reduce`, `transpose` and `broadcast` on tensors do not write their result type: it is the type of each output
+                if results.is_empty() && matches!(name, "linalg.map" | "linalg.reduce" | "linalg.transpose" | "linalg.broadcast") {
+                    results = out_types.into_iter().filter(|&t| matches!(cx.ctx().get_type(t.base()), Some(Type::Tensor { .. }))).collect();
                 }
                 // the keyword attributes (`kind=…`, `permutation = …`) are the op's, in the order written
                 let i32t = cx.intern_type(Type::Integer(32));
@@ -294,8 +316,19 @@ fn values(cx: &mut OpConv, list: Option<crate::parser::cst::NodeId>, types: &[Ty
 /// `linalg.pack` and `linalg.unpack` on tensors are the ops `tensor.pack` and `tensor.unpack`; this renames them for `bufferize`, which runs it first.
 pub fn tensor_lowering() -> PatternSet {
     let mut set = PatternSet::new();
-    set.on("linalg.pack").named("linalg-pack-to-tensor").run(|rw, op| rw.modify(op, |m| m.rename("tensor.pack")));
-    set.on("linalg.unpack").named("linalg-pack-to-tensor").run(|rw, op| rw.modify(op, |m| m.rename("tensor.unpack")));
+    // (one with no result is on buffers: `bufferize` writes its loops)
+    set.on("linalg.pack").named("linalg-pack-to-tensor").run(|rw, op| {
+        if rw.results(op).is_empty() {
+            return None;
+        }
+        rw.modify(op, |m| m.rename("tensor.pack"))
+    });
+    set.on("linalg.unpack").named("linalg-pack-to-tensor").run(|rw, op| {
+        if rw.results(op).is_empty() {
+            return None;
+        }
+        rw.modify(op, |m| m.rename("tensor.unpack"))
+    });
     set
 }
 

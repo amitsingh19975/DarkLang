@@ -186,6 +186,29 @@ impl<'e, 'd> Rewriter<'e, 'd> {
         self.create_at(Place::Before(anchor), spec)
     }
 
+    /// A copy of `op` (its name, attributes and regions, which move to the copy) before it, with these operands and result types. `op` is left as it is, with
+    /// no region: replace or erase it.
+    pub fn clone_op(&mut self, op: OpId, operands: &[ValueId], result_types: &[TypeId]) -> OpId {
+        let (name, attrs) = {
+            let m = self.editor.module();
+            let data = m.op(op);
+            let attrs: Vec<(String, AttrId)> = match self.ctx.get_attr(data.attrs) {
+                Some(AttrValue::Dict(items, _)) => items.iter().map(|(k, v)| (m.get_string(*k).to_owned(), *v)).collect(),
+                _ => Vec::new(),
+            };
+            (m.get_string(data.name).to_owned(), attrs)
+        };
+        let refs: Vec<(&str, AttrId)> = attrs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let new = self.editor.create_op_at(self.ctx, Place::Before(op), &name, operands, result_types, &refs, &[]);
+        self.touched.push(new);
+        while !self.editor.module().op(op).regions.is_empty() {
+            if self.editor.adopt_region(new, op, 0).is_none() {
+                break;
+            }
+        }
+        new
+    }
+
     /// Makes an op right after `anchor` (which must not end its block) and returns it. It stands where `anchor` was written.
     pub fn create_after(&mut self, anchor: OpId, spec: OpSpec) -> OpId {
         let next = self.editor.module().op(anchor).next;

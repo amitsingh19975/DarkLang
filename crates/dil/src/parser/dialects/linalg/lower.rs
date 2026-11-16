@@ -12,6 +12,8 @@ use crate::parser::{
     rewrite::{OpSpec, PatternSet, Rewriter},
 };
 
+mod random_winograd;
+
 type Rw<'a, 'b> = Rewriter<'a, 'b>;
 
 /// Which iteration dimension each subscript of an operand is (a scalar has no subscripts).
@@ -49,6 +51,8 @@ enum Body {
     ExpSub,
     /// `out + (a * a_scale) * (b * b_scale)`: the inputs are `a`, `a_scale`, `b`, `b_scale`.
     ScaledMulAdd,
+    /// `out + a * b * c`: the product of three inputs (the two matrices and the data of a Winograd transform).
+    Mul3Add,
 }
 
 struct Plan {
@@ -89,6 +93,10 @@ pub(super) fn patterns(set: &mut PatternSet) {
         set.on(name).named("linalg-contract-to-loops").run(move |rw, op| lower_contract(rw, op, name));
     }
     set.on("linalg.softmax").named("linalg-softmax-to-loops").run(lower_softmax);
+    set.on("linalg.fill_rng_2d").named("linalg-fill-rng-to-loops").run(random_winograd::lower_fill_rng);
+    for name in ["linalg.winograd_filter_transform", "linalg.winograd_input_transform", "linalg.winograd_output_transform"] {
+        set.on(name).named("linalg-winograd-to-loops").run(move |rw, op| random_winograd::lower_winograd(rw, op, name));
+    }
     set.on("linalg.broadcast").named("linalg-to-loops").run(|rw, op| lower(rw, op, "linalg.broadcast"));
     set.on("linalg.generic").named("linalg-generic-to-loops").run(lower_generic);
     set.on("linalg.map").named("linalg-map-to-loops").run(lower_map);
@@ -593,7 +601,7 @@ fn compute(m: &mut Maker, body: BlockId, how: Body, loaded: &[ValueId], elem: Ty
     let ty = |spec: OpSpec| spec.result(elem);
     // the inputs are taken to the type of the output (an `i8` input of an `i32` output)
     let cast_all: Vec<ValueId>;
-    let loaded = if matches!(how, Body::MulAdd | Body::QMulAdd | Body::ScaledMulAdd | Body::Fold(_)) {
+    let loaded = if matches!(how, Body::MulAdd | Body::QMulAdd | Body::ScaledMulAdd | Body::Mul3Add | Body::Fold(_)) {
         cast_all = loaded.iter().map(|&v| cast(m, end, v, elem)).collect();
         &cast_all[..]
     } else {
@@ -606,6 +614,12 @@ fn compute(m: &mut Maker, body: BlockId, how: Body, loaded: &[ValueId], elem: Ty
             m.make(end, ty(OpSpec::new("math.exp").operands(&[d])))
         }
         Body::Select => m.make(end, ty(OpSpec::new("arith.select").operands(&[loaded[0], loaded[1], loaded[2]]))),
+        Body::Mul3Add => {
+            let (mul, add) = if float { ("arith.mulf", "arith.addf") } else { ("arith.muli", "arith.addi") };
+            let ab = m.make(end, ty(OpSpec::new(mul).operands(&[loaded[0], loaded[1]])));
+            let product = m.make(end, ty(OpSpec::new(mul).operands(&[ab, loaded[2]])));
+            m.make(end, ty(OpSpec::new(add).operands(&[*loaded.last()?, product])))
+        }
         Body::ScaledMulAdd => {
             let (mul, add) = if float { ("arith.mulf", "arith.addf") } else { ("arith.muli", "arith.addi") };
             let a = m.make(end, ty(OpSpec::new(mul).operands(&[loaded[0], loaded[1]])));
@@ -817,6 +831,7 @@ const POOLS: &[(&str, &str, &str)] = &[
 /// The ops of the plans of [`extra_plan`], for the lowered list.
 pub(super) fn extra_names() -> Vec<&'static str> {
     let mut v: Vec<&'static str> = CONVS.iter().map(|c| c.0).chain(POOLS.iter().map(|p| p.0)).collect();
+    v.extend(["linalg.fill_rng_2d", "linalg.winograd_filter_transform", "linalg.winograd_input_transform", "linalg.winograd_output_transform"]);
     v.extend(["linalg.batch_matvec", "linalg.batch_vecmat", "linalg.batch_reduce_matmul", "linalg.mmt4d", "linalg.batch_mmt4d", "linalg.quantized_matmul", "linalg.quantized_batch_matmul"]);
     v
 }
