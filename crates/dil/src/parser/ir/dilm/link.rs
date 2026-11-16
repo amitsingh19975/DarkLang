@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use ahash::AHashSet;
 use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 
-use super::{DilmError, DilmFile, Payload, SourceRange, encode};
+use super::{DilmError, DilmFile, Payload, SourceRange, decode, encode, upgrade};
 use crate::parser::ir::{
     context::Context,
     flags::OpFlags,
@@ -24,6 +24,20 @@ pub enum Roots {
     All,
 }
 
+/// Which items come with their body, the others as a declaration (see `Item::interface`).
+///
+/// A generic function always needs its body (the importer makes the instances), and so does a function marked `inline` unless `None` is asked for. An item whose
+/// payload is MLIR has no IR body: it comes as a declaration, whatever is asked, and the JIT supplies the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bodies {
+    /// Every item that has IR as its body, as a definition.
+    All,
+    /// The bodies of generic functions and of functions marked `inline`; the rest are declarations.
+    GenericsOnly,
+    /// Only generic functions keep their body (a declaration of one could not be instantiated); every other function is a declaration.
+    None,
+}
+
 /// What a link did.
 #[derive(Debug, Clone)]
 pub struct LinkReport {
@@ -31,6 +45,23 @@ pub struct LinkReport {
     pub module: OpId,
     /// The names of the items that were read, in the order they were.
     pub loaded: Vec<String>,
+    /// The names of the items that came as a declaration (a subset of `loaded`).
+    pub declarations: Vec<String>,
+}
+
+/// What a link has done so far.
+struct State<'a> {
+    file: &'a DilmFile,
+    alias: &'a str,
+    nested: OpId,
+    block: crate::parser::ir::ids::BlockId,
+    bodies: Bodies,
+    upgrades: upgrade::Plan,
+    loaded: Vec<String>,
+    declarations: Vec<String>,
+    /// The items being read (an item that needs one of them is a cycle).
+    active: Vec<String>,
+    done: AHashSet<String>,
 }
 
 impl Module {
@@ -39,7 +70,13 @@ impl Module {
     ///
     /// The file must hold our IR (`Payload::Ir`), and be of a layout this compiler reads.
     pub fn link_dilm(&mut self, ctx: &Context, file: &DilmFile, alias: &str, roots: Roots) -> Result<LinkReport, DilmError> {
+        self.link_dilm_with(ctx, file, alias, roots, Bodies::All)
+    }
+
+    /// [`Self::link_dilm`] with the choice of which items come with their body (see [`Bodies`]).
+    pub fn link_dilm_with(&mut self, ctx: &Context, file: &DilmFile, alias: &str, roots: Roots, bodies: Bodies) -> Result<LinkReport, DilmError> {
         file.check_dialects(ctx, self)?;
+        let upgrades = upgrade::Plan::new(ctx, self, file)?;
         let ident = self.intern_ident(alias);
         if self.symbols.lookup(self.root, ident).is_some_and(|op| self.ops.get(op).is_some()) {
             return Err(DilmError::Duplicate(alias.to_owned()));
@@ -63,38 +100,74 @@ impl Module {
             let region = self.ops[nested].regions[0];
             self.regions[region].blocks[0]
         };
-        let mut loaded: Vec<String> = Vec::new();
+        let mut state = State { file, alias, nested, block, bodies, upgrades, loaded: Vec::new(), declarations: Vec::new(), active: Vec::new(), done: AHashSet::new() };
         let mut seen: AHashSet<String> = AHashSet::new();
         while let Some(name) = want.pop_front() {
             if !seen.insert(name.clone()) {
                 continue;
             }
-            // a name nothing in the file defines is for the checks to report
-            let Some(item) = file.item(&name) else { continue };
-            if item.payload != Payload::Ir {
-                // (nothing of this link stays)
-                self.unlink_nested(nested, &loaded);
-                return Err(DilmError::WrongPayload { found: item.payload });
+            if let Err(error) = self.link_item(ctx, &mut state, &name, &mut want) {
+                // nothing of this link stays
+                self.unlink_nested(nested, &state.loaded);
+                return Err(error);
             }
-            let loc = self.location_of(ctx, item.source.as_ref());
-            let root = match self.load_item(ctx, file.item_bytes(item), block, loc) {
-                Ok(root) => root,
-                Err(error) => {
-                    // nothing of this link stays
-                    self.unlink_nested(nested, &loaded);
-                    return Err(error);
-                }
-            };
-            self.define_symbols(root);
-            loaded.push(name);
-            want.extend(item.deps.iter().cloned());
-            let mut refs = Vec::new();
-            for &op in &encode::Shape::of(self, root).ops {
-                encode::collect_refs(ctx, self, self.ops[op].attrs, &mut refs);
-            }
-            want.extend(names_inside(&refs, alias));
         }
-        Ok(LinkReport { module: nested, loaded })
+        Ok(LinkReport { module: nested, loaded: state.loaded, declarations: state.declarations })
+    }
+
+    /// Reads one item, after the items its types name, and queues the ones it refers to.
+    fn link_item(&mut self, ctx: &Context, st: &mut State, name: &str, want: &mut VecDeque<String>) -> Result<(), DilmError> {
+        if st.done.contains(name) {
+            return Ok(());
+        }
+        // a name nothing in the file defines is for the checks to report
+        let file = st.file;
+        let Some(item) = file.item(name) else { return Ok(()) };
+        // the body, or the declaration
+        let declaration = match (&item.interface, item.payload) {
+            (Some(_), Payload::Mlir) => true,
+            (None, Payload::Mlir) => return Err(DilmError::WrongPayload { found: item.payload }),
+            (Some(_), Payload::Ir) => match st.bodies {
+                Bodies::All => false,
+                Bodies::GenericsOnly => !item.inline && !item.generic,
+                Bodies::None => !item.generic,
+            },
+            (None, Payload::Ir) => false,
+        };
+        let (bytes, needs, deps) = match (&item.interface, declaration) {
+            (Some(interface), true) => (file.interface_bytes(interface), &interface.needs, &interface.deps),
+            _ => (file.item_bytes(item), &item.needs, &item.deps),
+        };
+        // what its types name is defined before it
+        if st.active.iter().any(|n| n == name) {
+            return Err(DilmError::Unsupported(format!("`{name}` and the items it names are defined in terms of each other")));
+        }
+        st.active.push(name.to_owned());
+        for need in needs {
+            if st.active.iter().any(|n| n == need) {
+                return Err(DilmError::Unsupported(format!("types of the items `{need}` and `{name}` are defined in terms of each other")));
+            }
+            self.link_item(ctx, st, need, want)?;
+        }
+        st.active.pop();
+
+        let loc = self.location_of(ctx, item.source.as_ref());
+        let op_locs: Vec<(u32, LocId)> = file.source_map(item)?.iter().map(|(n, range)| (*n, self.location_of(ctx, Some(range)))).collect();
+        let cx = decode::LoadCx { loc, op_locs: &op_locs, scope: st.nested, upgrades: &st.upgrades };
+        let root = self.load_item(ctx, bytes, st.block, &cx)?;
+        self.define_symbols(root);
+        st.done.insert(name.to_owned());
+        st.loaded.push(name.to_owned());
+        if declaration {
+            st.declarations.push(name.to_owned());
+        }
+        want.extend(deps.iter().cloned());
+        let mut refs = Vec::new();
+        for &op in &encode::Shape::of(self, root).ops {
+            encode::collect_refs(ctx, self, self.ops[op].attrs, &mut refs);
+        }
+        want.extend(names_inside(&refs, st.alias));
+        Ok(())
     }
 
     /// An empty `module @alias { }` at the end of the top level.

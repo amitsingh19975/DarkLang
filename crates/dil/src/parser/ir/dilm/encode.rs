@@ -30,17 +30,48 @@ pub(super) struct ItemData {
     pub hash: u128,
     /// The symbol references in the item, as the names they are written with.
     pub refs: Vec<Vec<String>>,
+    /// The declaration of a function that has a body, encoded the same way.
+    pub interface: Option<Interface>,
+    /// The function is marked `inline`: a program that calls it needs the body.
+    pub inline: bool,
+    /// The other top-level items that types of the item name (the `type.def` of a type it applies): they must be loaded before it.
+    pub needs: Vec<String>,
+}
+
+/// What a program that does not need the body of a function reads: the function without its body.
+pub(super) struct Interface {
+    pub bytes: Vec<u8>,
+    pub refs: Vec<Vec<String>>,
+    pub needs: Vec<String>,
 }
 
 pub(super) fn encode(ctx: &Context, module: &Module, root: OpId) -> Result<ItemData, DilmError> {
     let shape = Shape::of(module, root);
-    let body = Encoder::new(ctx, module, &shape, true).run()?;
+    let (body, needs) = Encoder::new(ctx, module, &shape, true).run_all()?;
     let canonical = Encoder::new(ctx, module, &shape, false).run()?;
     let mut refs = Vec::new();
     for &op in &shape.ops {
         collect_refs(ctx, module, module.op(op).attrs, &mut refs);
     }
-    Ok(ItemData { body, hash: hash128(&canonical), refs })
+    let data = module.op(root);
+    let is_function = module.get_string(data.name) == "func.func" && !data.regions.is_empty();
+    let generic = has_attr(ctx, module, data.attrs, "generics");
+    let interface = if is_function && !generic {
+        let decl = Shape::declaration(module, root);
+        let (bytes, needs) = Encoder::new(ctx, module, &decl, true).run_all()?;
+        let mut refs = Vec::new();
+        collect_refs(ctx, module, data.attrs, &mut refs);
+        Some(Interface { bytes, refs, needs })
+    } else {
+        None
+    };
+    let inline = has_attr(ctx, module, data.attrs, "inline");
+    Ok(ItemData { body, hash: hash128(&canonical), refs, interface, inline, needs })
+}
+
+/// Whether the attribute dictionary has the key `key`.
+pub(super) fn has_attr(ctx: &Context, module: &Module, attrs: AttrId, key: &str) -> bool {
+    matches!(ctx.get_attr(attrs).as_deref(), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| module.get_string(*k) == key))
 }
 
 /// The bytes the content hash is made of (for tests that look for why two items hash differently).
@@ -90,11 +121,23 @@ pub(super) struct Shape {
     region_no: AHashMap<RegionId, u32>,
     block_no: AHashMap<BlockId, u32>,
     value_no: AHashMap<ValueId, u32>,
+    /// Only the root, with none of its regions: what a declaration is.
+    declaration: bool,
 }
 
 impl Shape {
     pub(super) fn of(module: &Module, root: OpId) -> Shape {
+        Shape::build(module, root, false)
+    }
+
+    /// The root alone, as a declaration: no region, so nothing of its body.
+    pub(super) fn declaration(module: &Module, root: OpId) -> Shape {
+        Shape::build(module, root, true)
+    }
+
+    fn build(module: &Module, root: OpId, declaration: bool) -> Shape {
         let mut shape = Shape {
+            declaration,
             ops: vec![],
             regions: vec![],
             blocks: vec![],
@@ -121,6 +164,9 @@ impl Shape {
         let data = module.op(op);
         for &(result, _) in &data.results {
             self.value(result);
+        }
+        if self.declaration {
+            return;
         }
         for &region in &data.regions {
             self.region_no.insert(region, self.regions.len() as u32);
@@ -219,6 +265,8 @@ struct Encoder<'a> {
     attr_no: AHashMap<AttrId, u32>,
     /// Attributes that differ only in the spans they were written with are one entry.
     attr_content: AHashMap<Vec<u8>, u32>,
+    /// The top-level items outside this one that its types name.
+    needs: Vec<String>,
 }
 
 impl<'a> Encoder<'a> {
@@ -235,6 +283,7 @@ impl<'a> Encoder<'a> {
             attrs: vec![],
             attr_no: AHashMap::new(),
             attr_content: AHashMap::new(),
+            needs: vec![],
         }
     }
 
@@ -274,13 +323,32 @@ impl<'a> Encoder<'a> {
             .ok_or_else(|| DilmError::Unsupported(format!("{what} names an op outside the item")))
     }
 
-    fn var(&self, w: &mut Writer, var: GenericVar) -> Result<(), DilmError> {
-        w.var(self.op_no(var.owner, "a generic parameter")?);
+    /// A reference to an op from a type: `number << 1` for one of the item, else `(string << 1) | 1` for the top-level symbol of that name, which the
+    /// loader looks up where the item goes (so the item that defines it is loaded first).
+    fn op_ref(&mut self, op: OpId, what: &str) -> Result<u64, DilmError> {
+        if let Some(&n) = self.shape.op_no.get(&op) {
+            return Ok(u64::from(n) << 1);
+        }
+        let module = self.module;
+        let data = module.op(op);
+        // a sibling of the root: a symbol of the table the item is in
+        if !data.sym_name.is_valid() || data.parent != module.op(self.shape.ops[0]).parent {
+            return Err(DilmError::Unsupported(format!("{what} names an op that is neither in the item nor a symbol beside it")));
+        }
+        let name = module.get_ident(data.sym_name).to_owned();
+        if !self.needs.contains(&name) {
+            self.needs.push(name.clone());
+        }
+        Ok((self.s(&name) << 1) | 1)
+    }
+
+    fn var(&mut self, w: &mut Writer, var: GenericVar) -> Result<(), DilmError> {
+        w.var(self.op_ref(var.owner, "a generic parameter")?);
         w.var(u64::from(var.index));
         Ok(())
     }
 
-    fn dim(&self, w: &mut Writer, dim: Dim) -> Result<(), DilmError> {
+    fn dim(&mut self, w: &mut Writer, dim: Dim) -> Result<(), DilmError> {
         match dim {
             Dim::Fixed(n) => {
                 w.u8(0);
@@ -435,7 +503,7 @@ impl<'a> Encoder<'a> {
             }
             Type::Apply { def, args } => {
                 w.u8(APPLY);
-                w.var(self.op_no(*def, "a type application")?);
+                w.var(self.op_ref(*def, "a type application")?);
                 w.len(args.len());
                 for arg in args {
                     match arg {
@@ -652,7 +720,12 @@ impl<'a> Encoder<'a> {
             .ok_or_else(|| DilmError::Unsupported("a branch to a block outside the item".into()))
     }
 
-    fn run(mut self) -> Result<Vec<u8>, DilmError> {
+    fn run(self) -> Result<Vec<u8>, DilmError> {
+        self.run_all().map(|(bytes, _)| bytes)
+    }
+
+    /// The bytes, and the names of the top-level items outside the item that its types name.
+    fn run_all(mut self) -> Result<(Vec<u8>, Vec<String>), DilmError> {
         let (module, shape) = (self.module, self.shape);
         let mut records = Writer::default();
         // values
@@ -690,6 +763,7 @@ impl<'a> Encoder<'a> {
             let sym = if op.sym_name.is_valid() && (self.names || !root) { Some(module.get_ident(op.sym_name)) } else { None };
             records.var(self.opt_s(sym));
             let attrs = if root && !self.names { self.without_symbol_name(op.attrs) } else { op.attrs };
+            let attrs = if root && shape.declaration { self.private(attrs) } else { attrs };
             records.var(self.attr(attrs)?);
             records.len(op.operands.len());
             for u in &op.operands {
@@ -707,9 +781,13 @@ impl<'a> Encoder<'a> {
                     records.var(self.value_no(u.value)?);
                 }
             }
-            records.len(op.regions.len());
-            for &r in &op.regions {
-                records.var(u64::from(shape.region_no[&r]));
+            if shape.declaration {
+                records.len(0);
+            } else {
+                records.len(op.regions.len());
+                for &r in &op.regions {
+                    records.var(u64::from(shape.region_no[&r]));
+                }
             }
         }
         // regions
@@ -767,7 +845,19 @@ impl<'a> Encoder<'a> {
             out.raw(&a.bytes);
         }
         out.append(&records);
-        Ok(out.bytes)
+        Ok((out.bytes, self.needs))
+    }
+
+    /// The attribute dictionary with `sym_visibility = "private"`: what a declaration is, whatever the definition was.
+    fn private(&self, attrs: AttrId) -> AttrId {
+        let Some(AttrValue::Dict(items, span)) = self.ctx.get_attr(attrs).map(|a| (*a).clone()) else {
+            return attrs;
+        };
+        let key = self.module.keys.sym_visibility;
+        let mut items: Vec<(_, _)> = items.into_iter().filter(|(k, _)| *k != key).collect();
+        let private = self.ctx.intern_attr(AttrValue::Str(self.module.intern_string("private"), span));
+        items.push((key, private));
+        self.ctx.intern_attr(AttrValue::Dict(items, span))
     }
 
     /// The attribute dictionary of the root without the name of the symbol, which is not part of what the item is.

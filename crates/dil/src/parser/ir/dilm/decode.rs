@@ -25,6 +25,18 @@ use crate::parser::{
     },
 };
 
+/// What a load is given besides the bytes of the item.
+pub(super) struct LoadCx<'a> {
+    /// Where the ops that the source map does not place were written.
+    pub loc: LocId,
+    /// The place of each op the source map names (sorted by number).
+    pub op_locs: &'a [(u32, LocId)],
+    /// The module whose table the symbols that types name outside the item are looked up in.
+    pub scope: OpId,
+    /// What to change in the ops of dialects that were upgraded.
+    pub upgrades: &'a super::upgrade::Plan,
+}
+
 /// The tables of an item, decoded as they are asked for (a type can name an attribute and an attribute a type, so no one order serves).
 struct Tables<'a> {
     ctx: &'a Context,
@@ -35,6 +47,8 @@ struct Tables<'a> {
     types: Vec<Option<TypeId>>,
     attrs: Vec<Option<AttrId>>,
     ops: &'a [OpId],
+    /// The top-level symbol of that name where the item goes, for a type that names one outside the item.
+    resolve: &'a dyn Fn(&str) -> Option<OpId>,
 }
 
 impl<'a> Tables<'a> {
@@ -62,8 +76,17 @@ impl<'a> Tables<'a> {
         self.ops.get(n as usize).copied().ok_or_else(|| DilmError::Corrupt("an op that is not in the item".into()))
     }
 
+    /// An op named by a type (see `Encoder::op_ref`).
+    fn op_ref(&self, n: u64) -> Result<OpId, DilmError> {
+        if n & 1 == 0 {
+            return self.op(n >> 1);
+        }
+        let name = self.s(n >> 1)?;
+        (self.resolve)(name).ok_or_else(|| DilmError::Corrupt(format!("the item names `{name}`, which is not defined before it")))
+    }
+
     fn var(&self, r: &mut Reader) -> Result<GenericVar, DilmError> {
-        let owner = self.op(r.var()?)?;
+        let owner = self.op_ref(r.var()?)?;
         Ok(GenericVar { owner, index: r.var()? as u32 })
     }
 
@@ -177,7 +200,7 @@ impl<'a> Tables<'a> {
             }
             GENERIC => Type::Generic(self.var(r)?),
             APPLY => {
-                let def = self.op(r.var()?)?;
+                let def = self.op_ref(r.var()?)?;
                 let n = r.count()?;
                 let mut args = SmallVec::new();
                 for _ in 0..n {
@@ -351,7 +374,7 @@ impl<'a> Tables<'a> {
 impl Module {
     /// Reads the item `bytes` (see `encode`) into this module as the last op of `into`, every op of it located at `loc`. Returns the root op. Nothing is
     /// left in the module when it fails.
-    pub(crate) fn load_item(&mut self, ctx: &Context, bytes: &[u8], into: BlockId, loc: LocId) -> Result<OpId, DilmError> {
+    pub(super) fn load_item(&mut self, ctx: &Context, bytes: &[u8], into: BlockId, cx: &LoadCx) -> Result<OpId, DilmError> {
         let mut r = Reader::new(bytes);
         let (n_ops, n_regions, n_blocks, n_values) = (r.count()?, r.count()?, r.count()?, r.count()?);
         if n_ops == 0 {
@@ -398,7 +421,7 @@ impl Module {
             })
             .collect();
 
-        match self.decode_item(ctx, &mut r, &ops, &regions, &blocks, &values, into, loc) {
+        match self.decode_item(ctx, &mut r, &ops, &regions, &blocks, &values, into, cx) {
             Ok(()) => Ok(ops[0]),
             Err(error) => {
                 for id in ops {
@@ -428,8 +451,9 @@ impl Module {
         blocks: &[BlockId],
         values: &[ValueId],
         into: BlockId,
-        loc: LocId,
+        cx: &LoadCx,
     ) -> Result<(), DilmError> {
+        let (loc, op_locs, scope) = (cx.loc, cx.op_locs, cx.scope);
         let (new_ops, new_regions, new_blocks, new_values) = {
             let module: &Module = self;
             let mut strings = Vec::new();
@@ -444,6 +468,10 @@ impl Module {
             for _ in 0..r.count()? {
                 attr_raw.push(r.raw()?);
             }
+            let resolve = |name: &str| {
+                let ident = module.intern_ident(name);
+                module.symbols.lookup(scope, ident).filter(|&op| module.ops.get(op).is_some())
+            };
             let mut t = Tables {
                 ctx,
                 module,
@@ -453,6 +481,7 @@ impl Module {
                 type_raw,
                 attr_raw,
                 ops,
+                resolve: &resolve,
             };
             let get = |list: &[ValueId], n: u64| -> Result<ValueId, DilmError> {
                 list.get(n as usize).copied().ok_or_else(|| DilmError::Corrupt("a value that is not in the item".into()))
@@ -481,18 +510,27 @@ impl Module {
             }
 
             let mut new_ops = Vec::with_capacity(ops.len());
-            for _ in ops {
+            for at in 0..ops.len() {
                 let name_text = t.s(r.var()?)?;
+                let flags = r.var()? as u32;
+                let sym = t.opt_s(r.var()?)?;
+                let attrs = t.attr(r.var()?)?;
+                // an op of a dialect that is older in the file than here is made what the dialect has now
+                let upgraded = if cx.upgrades.is_empty() { None } else { cx.upgrades.upgrade(ctx, module, name_text, attrs) };
+                let (name_text, attrs) = match &upgraded {
+                    Some((name, attrs)) => (name.as_str(), *attrs),
+                    None => (name_text, attrs),
+                };
                 let mut op = Op::new(module.intern_string(name_text));
                 op.dialect = {
                     let local = module.loc_reg.lookup(name_text, ParseContext::OpBody);
                     if local.is_valid() { local } else { ctx.registry.read().lookup(name_text, ParseContext::OpBody) }
                 };
-                op.flags = OpFlags::from_bits_truncate(r.var()? as u32);
-                if let Some(sym) = t.opt_s(r.var()?)? {
+                op.flags = OpFlags::from_bits_truncate(flags);
+                if let Some(sym) = sym {
                     op.sym_name = module.intern_ident(sym);
                 }
-                op.attrs = t.attr(r.var()?)?;
+                op.attrs = attrs;
                 for _ in 0..r.count()? {
                     op.operands.push(Use { value: get(values, r.var()?)?, span: TokenSpanIndex::INVALID });
                 }
@@ -511,7 +549,10 @@ impl Module {
                     let n = r.index()?;
                     op.regions.push(*regions.get(n).ok_or_else(|| DilmError::Corrupt("a region that is not in the item".into()))?);
                 }
-                op.loc = loc;
+                op.loc = match op_locs.binary_search_by_key(&(at as u32), |&(n, _)| n) {
+                    Ok(found) => op_locs[found].1,
+                    Err(_) => loc,
+                };
                 new_ops.push(op);
             }
 
@@ -613,9 +654,13 @@ impl Module {
                 }
             }
         }
-        // every value of the item says where it was made
+        // every value of the item says where it was made: where its op is, else where the item is
         for &value in values {
-            self.values[value].loc = loc;
+            let at = match self.values[value].def {
+                ValueDef::OpResult { op } => self.ops[op].loc,
+                _ => loc,
+            };
+            self.values[value].loc = at;
         }
         Ok(())
     }

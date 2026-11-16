@@ -18,14 +18,24 @@
 //! Integers are LEB128 and a string is its length and its UTF-8. An item (see `encode`) is made of tables local to it (strings, types, attributes) and
 //! records of its ops, regions, blocks and values, which name each other by number: nothing in it is an id of the module it was written from.
 //!
-//! What is deliberately not here yet: the body of a function is always written (no interface-only import), a file is read only by the compiler that wrote
-//! it (`FORMAT_VERSION` and the dialect names are checked, nothing is upgraded), and an item that refers to a `type.def` or a value outside itself is
-//! refused at write time.
+//! A function that has a body is also written as its declaration (an *interface*), so a program that only checks its calls reads the signature and
+//! not the body (see [`Bodies`]).
+//!
+//! An item may apply the `type.def` of another item: the type names it by symbol, and the loader reads that item first (`Item::needs`). Types that are
+//! defined in terms of each other across items are refused.
+//!
+//! Three versions say what a file may be read by. The *format* (`FORMAT_VERSION`) is the layout of the file itself and must be the compiler's exactly. The
+//! *edition* (`CURRENT_EDITION`, one per unit) must be one the compiler knows. Each dialect has its own version (`IrDialect::version`), recorded in the
+//! header: a file of an older one is upgraded as it is read (see [`UpgraderRegistry`]), a file of a newer one is refused. The compiler string is
+//! only for people.
+//!
+//! What is deliberately not here yet: an item that refers to a value outside itself is refused at write time.
 
 mod bytes;
 mod decode;
 mod encode;
 mod link;
+mod upgrade;
 
 use std::sync::Arc;
 
@@ -42,10 +52,11 @@ use super::{
 use bytes::{Reader, Writer};
 
 pub use encode::canonical_bytes;
-pub use link::{LinkReport, Roots};
+pub use link::{Bodies, LinkReport, Roots};
+pub use upgrade::{CURRENT_EDITION, OpRecord, Upgrader, UpgraderRegistry};
 
 /// The version of the layout of the file. A file of another version is not read.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 6;
 
 const MAGIC: &[u8; 4] = b"DILM";
 
@@ -93,6 +104,12 @@ pub enum DilmError {
     Duplicate(String),
     /// The items hold another kind of code than the call wants (linking needs `Payload::Ir`).
     WrongPayload { found: Payload },
+    /// The file was written for an edition this compiler does not know.
+    Edition { found: String },
+    /// The file has a dialect of a version this compiler has not got yet.
+    DialectNewer { dialect: String, file: u32, compiler: u32 },
+    /// The file has a dialect of an older version and nothing says how to upgrade it from there.
+    MissingUpgrader { dialect: String, from: u32 },
 }
 
 impl std::fmt::Display for DilmError {
@@ -107,6 +124,13 @@ impl std::fmt::Display for DilmError {
             DilmError::UnknownDialect(name) => write!(f, "the file uses the dialect `{name}`, which is not registered"),
             DilmError::Duplicate(name) => write!(f, "`{name}` is already defined"),
             DilmError::WrongPayload { found } => write!(f, "the items of the file hold {found:?} code, which this cannot use"),
+            DilmError::Edition { found } => write!(f, "the file is of edition `{found}`; this compiler reads edition `{CURRENT_EDITION}`"),
+            DilmError::DialectNewer { dialect, file, compiler } => {
+                write!(f, "the file uses version {file} of the dialect `{dialect}`; this compiler has version {compiler}, so only a newer compiler can read it")
+            }
+            DilmError::MissingUpgrader { dialect, from } => {
+                write!(f, "the file uses version {from} of the dialect `{dialect}`, which is older than this compiler's, and there is no upgrader from it")
+            }
         }
     }
 }
@@ -139,8 +163,81 @@ pub struct Item {
     pub source: Option<SourceRange>,
     /// The other items of the file it refers to.
     pub deps: Vec<String>,
+    /// The function is marked `inline`: a program that calls it needs the body.
+    pub inline: bool,
+    /// The items whose definitions its types name (a `type.def` it applies): they are loaded before it. Also in `deps`.
+    pub needs: Vec<String>,
+    /// The declaration of the function (`func.func private @name(types) -> types` with the attributes of the checks), when the item is a function that
+    /// has a body.
+    pub interface: Option<Interface>,
+    /// Where the bytes of the source map of the item are, when it has one (see [`DilmFile::source_map`]).
+    source_map: Option<(usize, usize)>,
+    artifacts: Vec<ArtifactEntry>,
     offset: usize,
     len: usize,
+}
+
+impl Item {
+    /// The key an artifact of this item is stored under when it was built for `target` (a triple) and `cpu` (its features): what it was built for, and the
+    /// content hash of the item, so an artifact of other code is not taken for this one's.
+    pub fn artifact_key(&self, target: &str, cpu: &str) -> String {
+        artifact_key(target, cpu, self.hash)
+    }
+
+    /// The kind and the key of each artifact the file holds for the item.
+    pub fn artifacts(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.artifacts.iter().map(|a| (a.kind.as_str(), a.key.as_str()))
+    }
+}
+
+/// What an artifact was built for: a target triple, the features of the cpu, and the content hash of the item. Two keys are the same artifact only if all
+/// three are.
+pub fn artifact_key(target: &str, cpu: &str, hash: u128) -> String {
+    format!("{target};{cpu};{hash:032x}")
+}
+
+/// Bytes kept with an item that were made from it for something specific (native code for a cpu, say), so that a program that has the same need does not
+/// make them again. The file does not look inside: `kind` says what they are and `key` what they were made for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Artifact {
+    /// What the bytes are (`"object"`, ...): the reader that knows the kind asks for it.
+    pub kind: String,
+    /// What they were built for (see [`artifact_key`]). A reader whose key is another one ignores them.
+    pub key: String,
+    pub bytes: Vec<u8>,
+}
+
+/// The item an artifact is asked for, as `write_with_artifacts` knows it.
+pub struct ArtifactItem<'a> {
+    pub op: OpId,
+    pub name: &'a str,
+    pub hash: u128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ArtifactEntry {
+    kind: String,
+    key: String,
+    offset: usize,
+    len: usize,
+}
+
+/// The declaration of a function item: its own bytes, and the items that its types refer to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interface {
+    /// The other items of the file the declaration refers to (the definitions of types it uses).
+    pub deps: Vec<String>,
+    /// The ones that must be loaded before it.
+    pub needs: Vec<String>,
+    offset: usize,
+    len: usize,
+}
+
+/// A dialect a file uses, and the version it had when the file was written (`IrDialect::version`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialectUse {
+    pub name: String,
+    pub version: u32,
 }
 
 /// A `.dilm` file that was read: the index is decoded, the items are not.
@@ -151,10 +248,31 @@ pub struct DilmFile {
     pub edition: String,
     pub target: String,
     pub payload: Payload,
-    pub dialects: Vec<String>,
+    /// The dialects the items use, with the version of each that the file was written with.
+    pub dialects: Vec<DialectUse>,
     items: Vec<Item>,
     by_name: AHashMap<String, usize>,
     bodies: usize,
+}
+
+/// What `write_with` knows of an item while it writes the index.
+struct Entry {
+    name: String,
+    op: String,
+    hash: u128,
+    generic: bool,
+    inline: bool,
+    kind: Payload,
+    source: Option<SourceRange>,
+    deps: Vec<String>,
+    /// The names its declaration refers to, where its bytes are.
+    interface: Option<(Vec<String>, Vec<String>, usize, usize)>,
+    needs: Vec<String>,
+    /// Where the source map of the item is.
+    source_map: Option<(usize, usize)>,
+    artifacts: Vec<ArtifactEntry>,
+    offset: usize,
+    len: usize,
 }
 
 /// Writes the top-level symbols of `module` as a `.dilm` file of our IR.
@@ -170,6 +288,39 @@ pub fn write_with(
     payload: Payload,
     lowered: &mut dyn FnMut(OpId) -> Result<Option<Vec<u8>>, DilmError>,
 ) -> Result<Vec<u8>, DilmError> {
+    write_edition(ctx, module, payload, lowered, CURRENT_EDITION)
+}
+
+/// [`write_with`] for an edition other than the current one (for tests of what a compiler does with a file of an edition it does not know).
+pub(crate) fn write_edition(
+    ctx: &Context,
+    module: &Module,
+    payload: Payload,
+    lowered: &mut dyn FnMut(OpId) -> Result<Option<Vec<u8>>, DilmError>,
+    edition: &str,
+) -> Result<Vec<u8>, DilmError> {
+    write_full(ctx, module, payload, lowered, edition, &mut |_| Ok(Vec::new()))
+}
+
+/// [`write_with`] with artifacts: `artifacts` is called for each item and gives what to keep with it. The reader finds them with [`DilmFile::artifact`].
+pub fn write_with_artifacts(
+    ctx: &Context,
+    module: &Module,
+    payload: Payload,
+    lowered: &mut dyn FnMut(OpId) -> Result<Option<Vec<u8>>, DilmError>,
+    artifacts: &mut dyn FnMut(&ArtifactItem) -> Result<Vec<Artifact>, DilmError>,
+) -> Result<Vec<u8>, DilmError> {
+    write_full(ctx, module, payload, lowered, CURRENT_EDITION, artifacts)
+}
+
+fn write_full(
+    ctx: &Context,
+    module: &Module,
+    payload: Payload,
+    lowered: &mut dyn FnMut(OpId) -> Result<Option<Vec<u8>>, DilmError>,
+    edition: &str,
+    artifacts: &mut dyn FnMut(&ArtifactItem) -> Result<Vec<Artifact>, DilmError>,
+) -> Result<Vec<u8>, DilmError> {
     let top = module.module_block();
     let ops: Vec<OpId> = module.block_ops(top).collect();
     let mut names = Vec::new();
@@ -180,7 +331,7 @@ pub fn write_with(
         }
         names.push(module.get_ident(data.sym_name).to_owned());
     }
-    let mut dialects: Vec<String> = Vec::new();
+    let mut dialects: Vec<DialectUse> = Vec::new();
     let mut entries = Vec::new();
     let mut bodies = Writer::default();
     for (&op, name) in ops.iter().zip(&names) {
@@ -193,10 +344,15 @@ pub fn write_with(
                 }
             }
         }
+        for need in &data.needs {
+            if !deps.contains(need) {
+                deps.push(need.clone());
+            }
+        }
         for &inner in &encode::Shape::of(module, op).ops {
             if let Some(d) = module.resolve_dialect(ctx, module.op(inner).dialect) {
-                if !dialects.iter().any(|n| n == d.name()) {
-                    dialects.push(d.name().to_owned());
+                if !dialects.iter().any(|n| n.name == d.name()) {
+                    dialects.push(DialectUse { name: d.name().to_owned(), version: d.version() });
                 }
             }
         }
@@ -211,29 +367,84 @@ pub fn write_with(
                 None => (data.body, Payload::Ir),
             },
         };
-        entries.push((name.clone(), module.get_string(module.op(op).name).to_owned(), data.hash, generic, kind, source_range(ctx, module, op), deps, bodies.bytes.len(), body.len()));
+        let offset = bodies.bytes.len();
         bodies.bytes.extend_from_slice(&body);
+        let interface = data.interface.map(|i| {
+            let mut deps: Vec<String> = Vec::new();
+            for path in &i.refs {
+                if let Some(first) = path.first() {
+                    if names.contains(first) && !deps.contains(first) {
+                        deps.push(first.clone());
+                    }
+                }
+            }
+            for need in &i.needs {
+                if !deps.contains(need) {
+                    deps.push(need.clone());
+                }
+            }
+            let at = bodies.bytes.len();
+            bodies.bytes.extend_from_slice(&i.bytes);
+            (deps, i.needs, at, i.bytes.len())
+        });
+        let source_map = {
+            let ranges = op_ranges(ctx, module, op);
+            if ranges.is_empty() {
+                None
+            } else {
+                let bytes = write_source_map(&ranges);
+                let at = bodies.bytes.len();
+                bodies.bytes.extend_from_slice(&bytes);
+                Some((at, bytes.len()))
+            }
+        };
+        let kept = {
+            let mut kept = Vec::new();
+            for a in artifacts(&ArtifactItem { op, name, hash: data.hash })? {
+                let at = bodies.bytes.len();
+                bodies.bytes.extend_from_slice(&a.bytes);
+                kept.push(ArtifactEntry { kind: a.kind, key: a.key, offset: at, len: a.bytes.len() });
+            }
+            kept
+        };
+        entries.push(Entry {
+            name: name.clone(),
+            op: module.get_string(module.op(op).name).to_owned(),
+            hash: data.hash,
+            generic,
+            inline: data.inline,
+            kind,
+            source: source_range(ctx, module, op),
+            deps,
+            interface,
+            needs: data.needs,
+            source_map,
+            artifacts: kept,
+            offset,
+            len: body.len(),
+        });
     }
 
     let mut out = Writer::default();
     out.bytes.extend_from_slice(MAGIC);
     out.u32_le(FORMAT_VERSION);
     out.str(&format!("dark-lang-dil {}", env!("CARGO_PKG_VERSION")));
-    out.str("0");
+    out.str(edition);
     out.str(&module.target.triple.llvm_string());
     out.u8(payload.code());
     out.len(dialects.len());
     for d in &dialects {
-        out.str(d);
+        out.str(&d.name);
+        out.var(u64::from(d.version));
     }
     out.len(entries.len());
-    for (name, op, hash, generic, kind, source, deps, offset, len) in &entries {
-        out.str(name);
-        out.str(op);
-        out.u128_le(*hash);
-        out.u8(u8::from(*generic));
-        out.u8(kind.code());
-        match source {
+    for e in &entries {
+        out.str(&e.name);
+        out.str(&e.op);
+        out.u128_le(e.hash);
+        out.u8(u8::from(e.generic) | (u8::from(e.inline) << 1) | (u8::from(e.interface.is_some()) << 2) | (u8::from(e.source_map.is_some()) << 3));
+        out.u8(e.kind.code());
+        match &e.source {
             Some(s) => {
                 out.u8(1);
                 out.str(&s.file);
@@ -244,12 +455,39 @@ pub fn write_with(
             }
             None => out.u8(0),
         }
-        out.len(deps.len());
-        for d in deps {
+        out.len(e.deps.len());
+        for d in &e.deps {
             out.str(d);
         }
-        out.var(*offset as u64);
-        out.var(*len as u64);
+        out.len(e.needs.len());
+        for d in &e.needs {
+            out.str(d);
+        }
+        out.var(e.offset as u64);
+        out.var(e.len as u64);
+        if let Some((deps, needs, offset, len)) = &e.interface {
+            out.len(deps.len());
+            for d in deps {
+                out.str(d);
+            }
+            out.len(needs.len());
+            for d in needs {
+                out.str(d);
+            }
+            out.var(*offset as u64);
+            out.var(*len as u64);
+        }
+        if let Some((offset, len)) = e.source_map {
+            out.var(offset as u64);
+            out.var(len as u64);
+        }
+        out.len(e.artifacts.len());
+        for a in &e.artifacts {
+            out.str(&a.kind);
+            out.str(&a.key);
+            out.var(a.offset as u64);
+            out.var(a.len as u64);
+        }
     }
     out.append(&bodies);
     let digest = encode::hash128(&out.bytes);
@@ -259,6 +497,78 @@ pub fn write_with(
 
 /// Where the item of `op` was written: what the op's location says, else the tokens of its name.
 fn source_range(ctx: &Context, module: &Module, op: OpId) -> Option<SourceRange> {
+    op_range(ctx, module, op)
+}
+
+/// Where each op of the item of `root` was written, by its number in the item (the order of the walk), for the ops that say.
+fn op_ranges(ctx: &Context, module: &Module, root: OpId) -> Vec<(u32, SourceRange)> {
+    encode::Shape::of(module, root)
+        .ops
+        .iter()
+        .enumerate()
+        .filter_map(|(n, &op)| op_range(ctx, module, op).map(|r| (n as u32, r)))
+        .collect()
+}
+
+fn zigzag(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)) as u64
+}
+
+fn unzigzag(v: u64) -> i64 {
+    ((v >> 1) as i64) ^ -((v & 1) as i64)
+}
+
+/// The source map of an item: the files its ops were written in, and for each op that has one its place, each relative to the one before it (the ops
+/// are in the order of the walk, which is the order of the source for the most part).
+fn write_source_map(ranges: &[(u32, SourceRange)]) -> Vec<u8> {
+    let mut files: Vec<&str> = Vec::new();
+    for (_, r) in ranges {
+        if !files.contains(&r.file.as_str()) {
+            files.push(&r.file);
+        }
+    }
+    let mut w = Writer::default();
+    w.len(files.len());
+    for f in &files {
+        w.str(f);
+    }
+    w.len(ranges.len());
+    let (mut prev_op, mut prev_line) = (0u32, 0i64);
+    for (n, r) in ranges {
+        w.var(u64::from(n - prev_op));
+        prev_op = *n;
+        w.var(files.iter().position(|f| *f == r.file).expect("listed") as u64);
+        w.var(zigzag(i64::from(r.line) - prev_line));
+        prev_line = i64::from(r.line);
+        w.var(u64::from(r.col));
+        w.var(u64::from(r.end_line.saturating_sub(r.line)));
+        w.var(u64::from(r.end_col));
+    }
+    w.bytes
+}
+
+fn read_source_map(bytes: &[u8]) -> Result<Vec<(u32, SourceRange)>, DilmError> {
+    let mut r = Reader::new(bytes);
+    let mut files = Vec::new();
+    for _ in 0..r.count()? {
+        files.push(r.str()?.to_owned());
+    }
+    let n = r.count()?;
+    let mut out = Vec::with_capacity(n);
+    let (mut op, mut line) = (0u32, 0i64);
+    for _ in 0..n {
+        op = op.checked_add(r.var()? as u32).ok_or_else(|| DilmError::Corrupt("a source map is out of order".into()))?;
+        let file = files.get(r.index()?).ok_or_else(|| DilmError::Corrupt("a source map names a file that is not listed".into()))?.clone();
+        line += unzigzag(r.var()?);
+        let col = r.var()? as u32;
+        let end_line = (line as u32).saturating_add(r.var()? as u32);
+        let end_col = r.var()? as u32;
+        out.push((op, SourceRange { file, line: line as u32, col, end_line, end_col }));
+    }
+    Ok(out)
+}
+
+fn op_range(ctx: &Context, module: &Module, op: OpId) -> Option<SourceRange> {
     let data = module.op(op);
     if data.loc.is_valid() {
         match module.location(data.loc) {
@@ -310,6 +620,9 @@ impl DilmFile {
         }
         let compiler = r.str()?.to_owned();
         let edition = r.str()?.to_owned();
+        if edition != CURRENT_EDITION {
+            return Err(DilmError::Edition { found: edition });
+        }
         let target = r.str()?.to_owned();
         let payload = match r.u8()? {
             0 => Payload::Ir,
@@ -318,14 +631,18 @@ impl DilmFile {
         };
         let mut dialects = Vec::new();
         for _ in 0..r.count()? {
-            dialects.push(r.str()?.to_owned());
+            dialects.push(DialectUse { name: r.str()?.to_owned(), version: r.var()? as u32 });
         }
         let mut items = Vec::new();
         for _ in 0..r.count()? {
             let name = r.str()?.to_owned();
             let op = r.str()?.to_owned();
             let hash = r.u128_le()?;
-            let generic = r.u8()? == 1;
+            let flags = r.u8()?;
+            let generic = flags & 1 != 0;
+            let inline = flags & 2 != 0;
+            let has_interface = flags & 4 != 0;
+            let has_map = flags & 8 != 0;
             let kind = match r.u8()? {
                 0 => Payload::Ir,
                 1 => Payload::Mlir,
@@ -346,14 +663,37 @@ impl DilmFile {
             for _ in 0..r.count()? {
                 deps.push(r.str()?.to_owned());
             }
+            let mut needs = Vec::new();
+            for _ in 0..r.count()? {
+                needs.push(r.str()?.to_owned());
+            }
             let offset = r.index()?;
             let len = r.index()?;
-            items.push(Item { name, op, hash, generic, payload: kind, source, deps, offset, len });
+            let interface = if has_interface {
+                let mut deps = Vec::new();
+                for _ in 0..r.count()? {
+                    deps.push(r.str()?.to_owned());
+                }
+                let mut needs = Vec::new();
+                for _ in 0..r.count()? {
+                    needs.push(r.str()?.to_owned());
+                }
+                Some(Interface { deps, needs, offset: r.index()?, len: r.index()? })
+            } else {
+                None
+            };
+            let source_map = if has_map { Some((r.index()?, r.index()?)) } else { None };
+            let mut artifacts = Vec::new();
+            for _ in 0..r.count()? {
+                artifacts.push(ArtifactEntry { kind: r.str()?.to_owned(), key: r.str()?.to_owned(), offset: r.index()?, len: r.index()? });
+            }
+            items.push(Item { name, op, hash, generic, payload: kind, source, deps, inline, needs, interface, source_map, artifacts, offset, len });
         }
         // the bytes of the items start where the index ends
         let bodies = MAGIC.len() + r.consumed();
         let total = body.len() - bodies;
-        if items.iter().any(|i| i.offset.checked_add(i.len).is_none_or(|end| end > total)) {
+        let outside = |offset: usize, len: usize| offset.checked_add(len).is_none_or(|end| end > total);
+        if items.iter().any(|i| outside(i.offset, i.len) || i.interface.as_ref().is_some_and(|f| outside(f.offset, f.len)) || i.source_map.is_some_and(|(o, l)| outside(o, l)) || i.artifacts.iter().any(|a| outside(a.offset, a.len))) {
             return Err(DilmError::Corrupt("an item lies outside the file".into()));
         }
         let by_name = items.iter().enumerate().map(|(n, i)| (i.name.clone(), n)).collect();
@@ -374,11 +714,37 @@ impl DilmFile {
         &self.bytes[start..start + item.len]
     }
 
+    /// The bytes of the declaration of an item (our IR, whatever the payload of the item is).
+    pub fn interface_bytes(&self, interface: &Interface) -> &[u8] {
+        let start = self.bodies + interface.offset;
+        &self.bytes[start..start + interface.len]
+    }
+
+    /// The artifact of kind `kind` kept with `item` for `key` (see [`Item::artifact_key`]), if the file has one. An artifact built for another key (another
+    /// target or cpu, or for code that was other than this item's) is not returned.
+    pub fn artifact(&self, item: &Item, kind: &str, key: &str) -> Option<&[u8]> {
+        let a = item.artifacts.iter().find(|a| a.kind == kind && a.key == key)?;
+        let start = self.bodies + a.offset;
+        Some(&self.bytes[start..start + a.len])
+    }
+
+    /// Where the ops of an item were written, by their number in the item (the root is 0), for the ones that say. Empty when the file has no source map for
+    /// the item.
+    pub fn source_map(&self, item: &Item) -> Result<Vec<(u32, SourceRange)>, DilmError> {
+        match item.source_map {
+            Some((offset, len)) => {
+                let start = self.bodies + offset;
+                read_source_map(&self.bytes[start..start + len])
+            }
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Checks that every dialect the file uses is registered in `ctx`.
     pub fn check_dialects(&self, ctx: &Context, module: &Module) -> Result<(), DilmError> {
-        for name in &self.dialects {
-            if module.loc_reg.id_of(name).is_none() && ctx.registry.read().id_of(name).is_none() {
-                return Err(DilmError::UnknownDialect(name.clone()));
+        for used in &self.dialects {
+            if module.loc_reg.id_of(&used.name).is_none() && ctx.registry.read().id_of(&used.name).is_none() {
+                return Err(DilmError::UnknownDialect(used.name.clone()));
             }
         }
         Ok(())

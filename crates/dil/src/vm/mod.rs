@@ -3054,11 +3054,268 @@ mod tests {
         // the index, the hashes and the references are the same as for an IR file
         let ir = DilmFile::open(crate::parser::ir::dilm::write(&ctx, &lib).unwrap()).unwrap();
         assert_eq!(file.items().iter().map(|i| (&i.name, i.hash, &i.deps)).collect::<Vec<_>>(), ir.items().iter().map(|i| (&i.name, i.hash, &i.deps)).collect::<Vec<_>>());
+        // the items that hold MLIR come as their declarations: the JIT supplies the code
         let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "m.dil").unwrap();
-        assert_eq!(main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap_err(), DilmError::WrongPayload { found: Payload::Mlir });
-        // the generic function, which is IR in that file, links
+        let report = main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap();
+        assert_eq!(report.declarations, ["inc", "twice", "unused", "mem"]);
+        assert_eq!(report.loaded.len(), 5);
+        // the generic function, which is IR in that file, links as a definition
         let mut main = parse_module(&ctx, "func.func @a(%x: i64) -> i64 {\n %r = func.call @lib::@add(%x, %x) : (i64, i64) -> i64\n func.return %r : i64\n}", "m.dil").unwrap();
+        let report = main.link_dilm(&ctx, &file, "lib", Roots::Referenced).unwrap();
+        assert!(report.declarations.is_empty());
+        let _ = DilmError::Truncated;
+    }
+
+    /// An error in an item of a file is reported at the line of the op in the library, not at the first line of the item.
+    #[test]
+    fn an_error_in_an_imported_item_names_the_line_of_the_library() {
+        use crate::parser::ir::dilm::{DilmFile, Roots};
+        let lib_ctx = Arc::new(Context::new());
+        let lib_src = "func.func @ok(%a: i64) -> i64 {\n func.return %a : i64\n}\n\n\
+            func.func @broken(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %b = arith.addi %a, %one : i64\n %c = func.call @missing(%b) : (i64) -> i64\n func.return %c : i64\n}";
+        let lib = parse_module(&lib_ctx, lib_src, "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&lib_ctx, &lib).unwrap()).unwrap();
+        let map = file.source_map(file.item("broken").unwrap()).unwrap();
+        // the ops of the item are on lines 5 to 9, each its own
+        assert!(map.iter().any(|(_, r)| r.line == 8), "{map:?}");
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(&ctx, "func.func @go(%n: i64) -> i64 {\n %a = func.call @lib::@broken(%n) : (i64) -> i64\n func.return %a : i64\n}", "main.dil").unwrap();
         main.link_dilm(&ctx, &file, "lib", Roots::Referenced).unwrap();
+        let error = standard_checks(&ctx, &mut main, VM_CHECKS).unwrap_err();
+        assert!(error.contains("\"lib.dil\":8:"), "{error}");
+        assert!(!error.contains("\"lib.dil\":5:"), "{error}");
+    }
+
+    /// Two items apply the recursive `type.def` of a third: it is named by symbol in the file and read first.
+    #[test]
+    fn items_that_apply_the_type_def_of_another_item_link_with_it() {
+        use crate::parser::ir::dilm::{Bodies, DilmFile, Roots};
+        let lib_ctx = Arc::new(Context::new());
+        let lib_src = "type.def @list<T: type> = tuple<T, @list<T>>\n\
+            func.func @take_i32(%l: @list<i32>) -> i32 {\n %z = arith.constant 0 : i32\n func.return %z : i32\n}\n\
+            func.func @take_i64(%l: @list<i64>) -> i64 {\n %z = arith.constant 0 : i64\n func.return %z : i64\n}";
+        let lib = parse_module(&lib_ctx, lib_src, "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&lib_ctx, &lib).unwrap()).unwrap();
+        assert_eq!(file.item("take_i32").unwrap().needs, ["list"]);
+        assert_eq!(file.item("take_i64").unwrap().deps, ["list"]);
+        assert!(file.item("list").unwrap().needs.is_empty(), "a type applying itself needs nothing else");
+        assert_eq!(file.item("take_i32").unwrap().interface.as_ref().unwrap().needs, ["list"]);
+
+        for bodies in [Bodies::All, Bodies::None] {
+            let ctx = Arc::new(Context::new());
+            let mut main = parse_module(&ctx, "func.func @go() -> i32 {\n %z = arith.constant 0 : i32\n func.return %z : i32\n}", "main.dil").unwrap();
+            let report = main.link_dilm_with(&ctx, &file, "lib", Roots::All, bodies).unwrap();
+            // the definition of the type comes before the functions that apply it
+            assert_eq!(report.loaded, ["list", "take_i32", "take_i64"], "{bodies:?}");
+            let block = main.region(main.op(report.module).regions[0]).blocks[0];
+            for op in main.block_ops(block).collect::<Vec<_>>() {
+                let name = main.get_ident(main.op(op).sym_name).to_owned();
+                if bodies == Bodies::All {
+                    assert_eq!(main.item_hash(&ctx, op).unwrap(), file.item(&name).unwrap().hash, "{name}");
+                }
+            }
+            standard_checks(&ctx, &mut main, VM_CHECKS).unwrap();
+        }
+    }
+
+    /// Type definitions that name each other do it by symbol inside their own item, so they link in any order.
+    #[test]
+    fn type_defs_that_name_each_other_link() {
+        use crate::parser::ir::dilm::{DilmFile, Roots};
+        let ctx = Arc::new(Context::new());
+        let lib = parse_module(&ctx, "type.def @a<T: type> = tuple<T, @b<T>>\ntype.def @b<T: type> = tuple<T, @a<T>>", "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&ctx, &lib).unwrap()).unwrap();
+        let mut main = parse_module(&ctx, "func.func @go() {\n func.return\n}", "main.dil").unwrap();
+        assert_eq!(main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap().loaded, ["a", "b"]);
+    }
+
+    /// A dialect to stand for one whose version was raised.
+    #[derive(Debug)]
+    struct FakeDialect(u32);
+
+    impl crate::parser::ir::dialect::dialect::IrDialect for FakeDialect {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn match_rules(&self) -> &'static [crate::parser::ir::dialect::match_rule::MatchRule] {
+            &[crate::parser::ir::dialect::match_rule::MatchRule::Prefix("fake.")]
+        }
+
+        fn version(&self) -> u32 {
+            self.0
+        }
+    }
+
+    fn fake_context(version: u32) -> Arc<Context> {
+        let ctx = Arc::new(Context::new());
+        ctx.register_dialect(Arc::new(FakeDialect(version)));
+        ctx
+    }
+
+    const FAKE_V1: &str = "func.func @f(%a: i64) -> i64 {\n %r = \"fake.old\"(%a) {old_attr = 3 : i64, keep = true} : (i64) -> i64\n func.return %r : i64\n}";
+
+    fn dump(ctx: &Context, module: &Module) -> String {
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(ctx, module).unwrap();
+        text
+    }
+
+    /// A file written when the dialect had version 1 is read, upgraded, by a compiler whose dialect has version 2.
+    #[test]
+    fn a_file_of_an_older_dialect_version_is_upgraded_as_it_is_read() {
+        use crate::parser::ir::dilm::{DialectUse, DilmFile, Roots, UpgraderRegistry};
+        let old = fake_context(1);
+        let lib = parse_module(&old, FAKE_V1, "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&old, &lib).unwrap()).unwrap();
+        assert!(file.dialects.contains(&DialectUse { name: "fake".into(), version: 1 }), "{:?}", file.dialects);
+
+        let ctx = fake_context(2);
+        ctx.extension::<UpgraderRegistry>().register("fake", 1, |op| {
+            assert_eq!(op.name(), "fake.old");
+            op.rename_op("fake.new");
+            assert!(op.rename_attr("old_attr", "new_attr"));
+            op.set_bool("upgraded", true);
+        });
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "main.dil").unwrap();
+        main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap();
+        let text = dump(&ctx, &main);
+        assert!(text.contains("fake.new") && !text.contains("fake.old"), "{text}");
+        assert!(text.contains("new_attr = 3") && !text.contains("old_attr") && text.contains("upgraded = true") && text.contains("keep = true"), "{text}");
+
+        // without an upgrader there is no way to read it
+        let bare = fake_context(2);
+        let mut main = parse_module(&bare, "func.func @a() {\n func.return\n}", "main.dil").unwrap();
+        let error = main.link_dilm(&bare, &file, "lib", Roots::All).unwrap_err();
+        assert_eq!(error, crate::parser::ir::dilm::DilmError::MissingUpgrader { dialect: "fake".into(), from: 1 });
+        // nothing was made
+        assert_eq!(main.block_ops(main.module_block()).count(), 1);
+    }
+
+    /// Two versions behind: the upgraders run one after the other.
+    #[test]
+    fn upgraders_are_chained_up_to_the_current_version() {
+        use crate::parser::ir::dilm::{DilmFile, Roots, UpgraderRegistry};
+        let old = fake_context(1);
+        let lib = parse_module(&old, FAKE_V1, "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&old, &lib).unwrap()).unwrap();
+        let ctx = fake_context(3);
+        let registry = ctx.extension::<UpgraderRegistry>();
+        registry.register("fake", 1, |op| {
+            op.rename_op("fake.mid");
+            op.rename_attr("old_attr", "mid_attr");
+        });
+        registry.register("fake", 2, |op| {
+            assert_eq!(op.name(), "fake.mid");
+            op.rename_op("fake.new");
+            op.drop_attr("keep");
+            op.rename_attr("mid_attr", "new_attr");
+        });
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "main.dil").unwrap();
+        main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap();
+        let text = dump(&ctx, &main);
+        assert!(text.contains("fake.new") && text.contains("new_attr = 3") && !text.contains("keep") && !text.contains("mid_attr"), "{text}");
+    }
+
+    #[test]
+    fn a_file_of_a_newer_dialect_version_or_an_unknown_edition_is_refused() {
+        use crate::parser::ir::dilm::{DilmError, DilmFile, Payload, Roots};
+        let new = fake_context(2);
+        let lib = parse_module(&new, "func.func @f(%a: i64) -> i64 {\n %r = \"fake.new\"(%a) : (i64) -> i64\n func.return %r : i64\n}", "lib.dil").unwrap();
+        let bytes = crate::parser::ir::dilm::write(&new, &lib).unwrap();
+        let file = DilmFile::open(bytes).unwrap();
+        let ctx = fake_context(1);
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "main.dil").unwrap();
+        let error = main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap_err();
+        assert_eq!(error, DilmError::DialectNewer { dialect: "fake".into(), file: 2, compiler: 1 });
+        assert!(error.to_string().contains("newer compiler"), "{error}");
+
+        let odd = crate::parser::ir::dilm::write_edition(&new, &lib, Payload::Ir, &mut |_| Ok(None), "2031").unwrap();
+        assert_eq!(DilmFile::open(odd).unwrap_err(), DilmError::Edition { found: "2031".into() });
+        assert_eq!(DilmFile::open(crate::parser::ir::dilm::write(&new, &lib).unwrap()).unwrap().edition, crate::parser::ir::dilm::CURRENT_EDITION);
+    }
+
+    /// What was built from an item is kept with it, and found again only by a reader that asks for what it was built for.
+    #[test]
+    fn artifacts_are_found_by_kind_and_key() {
+        use crate::parser::ir::dilm::{Artifact, DilmError, DilmFile, Payload, Roots, artifact_key};
+        let ctx = Arc::new(Context::new());
+        let lib = parse_module(&ctx, DILM_LIB, "lib.dil").unwrap();
+        let bytes = crate::parser::ir::dilm::write_with_artifacts(&ctx, &lib, Payload::Ir, &mut |_| Ok(None), &mut |item| {
+            // native code for two cpus for `inc`, nothing for the others
+            Ok(if item.name == "inc" {
+                vec![
+                    Artifact { kind: "object".into(), key: artifact_key("aarch64-apple-darwin", "+neon", item.hash), bytes: b"arm code".to_vec() },
+                    Artifact { kind: "object".into(), key: artifact_key("x86_64-unknown-linux-gnu", "+avx2", item.hash), bytes: b"x86 code".to_vec() },
+                    Artifact { kind: "vm-note".into(), key: artifact_key("aarch64-apple-darwin", "+neon", item.hash), bytes: b"note".to_vec() },
+                ]
+            } else {
+                vec![]
+            })
+        })
+        .unwrap();
+        let file = DilmFile::open(bytes.clone()).unwrap();
+        let inc = file.item("inc").unwrap();
+        let arm = inc.artifact_key("aarch64-apple-darwin", "+neon");
+        assert_eq!(file.artifact(inc, "object", &arm), Some(&b"arm code"[..]));
+        assert_eq!(file.artifact(inc, "vm-note", &arm), Some(&b"note"[..]));
+        assert_eq!(file.artifact(inc, "object", &inc.artifact_key("x86_64-unknown-linux-gnu", "+avx2")), Some(&b"x86 code"[..]));
+        // another cpu, another kind, another item, or code that is not this item's: not found
+        assert_eq!(file.artifact(inc, "object", &inc.artifact_key("aarch64-apple-darwin", "+sve")), None);
+        assert_eq!(file.artifact(inc, "bytecode", &arm), None);
+        assert_eq!(file.artifact(file.item("twice").unwrap(), "object", &arm), None);
+        assert_eq!(file.artifact(inc, "object", &artifact_key("aarch64-apple-darwin", "+neon", inc.hash ^ 1)), None);
+        assert_eq!(inc.artifacts().count(), 3);
+        // the items are read as before, and the artifacts are inside the digest
+        let mut main = parse_module(&ctx, "func.func @a() {\n func.return\n}", "m.dil").unwrap();
+        assert_eq!(main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap().loaded.len(), 5);
+        let mut flipped = bytes;
+        let at = flipped.len() - 20;
+        flipped[at] ^= 1;
+        assert_eq!(DilmFile::open(flipped).unwrap_err(), DilmError::Digest);
+    }
+
+    /// A function comes as its declaration when the program only checks its calls; generic and inline functions keep their body.
+    #[test]
+    fn a_function_can_be_imported_as_its_declaration() {
+        use crate::parser::ir::dilm::{Bodies, DilmFile, Roots};
+        let lib_ctx = Arc::new(Context::new());
+        let lib_src = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}\n\
+            func.func @fast(%a: i64) -> i64 attributes {inline} {\n func.return %a : i64\n}\n\
+            func.func @add<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n func.return %s : T\n}";
+        let lib = parse_module(&lib_ctx, lib_src, "lib.dil").unwrap();
+        let file = DilmFile::open(crate::parser::ir::dilm::write(&lib_ctx, &lib).unwrap()).unwrap();
+        assert!(file.item("inc").unwrap().interface.is_some() && file.item("add").unwrap().interface.is_none());
+        assert!(file.item("fast").unwrap().inline);
+
+        let user = |call: &str| format!("func.func @go(%n: i64) -> i64 {{\n %a = {call}\n %b = func.call @lib::@fast(%a) : (i64) -> i64\n %c = func.call @lib::@add(%b, %b) : (i64, i64) -> i64\n func.return %c : i64\n}}");
+        let ctx = Arc::new(Context::new());
+        let mut main = parse_module(&ctx, &user("func.call @lib::@inc(%n) : (i64) -> i64"), "main.dil").unwrap();
+        let report = main.link_dilm_with(&ctx, &file, "lib", Roots::Referenced, Bodies::GenericsOnly).unwrap();
+        assert_eq!(report.declarations, ["inc"]);
+        assert_eq!(report.loaded.len(), 3);
+        standard_checks(&ctx, &mut main, VM_CHECKS).unwrap();
+        // the function came without a body
+        let nested = report.module;
+        let block = main.region(main.op(nested).regions[0]).blocks[0];
+        let inc = main.block_ops(block).find(|&op| main.get_ident(main.op(op).sym_name) == "inc").unwrap();
+        assert!(main.op(inc).regions.is_empty());
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text).write_module(&ctx, &main).unwrap();
+        assert!(text.contains("func.func private @inc(i64) -> i64"), "{text}");
+
+        // a call is checked against the real signature
+        let mut main = parse_module(&ctx, "func.func @bad(%n: i32) -> i32 {\n %a = func.call @lib::@inc(%n) : (i32) -> i32\n func.return %a : i32\n}", "main.dil").unwrap();
+        main.link_dilm_with(&ctx, &file, "lib", Roots::Referenced, Bodies::None).unwrap();
+        assert!(standard_checks(&ctx, &mut main, VM_CHECKS).is_err());
+        // a name the library does not have is unresolved, as with a definition
+        let mut main = parse_module(&ctx, &user("func.call @lib::@nope(%n) : (i64) -> i64"), "main.dil").unwrap();
+        main.link_dilm_with(&ctx, &file, "lib", Roots::Referenced, Bodies::None).unwrap();
+        assert!(standard_checks(&ctx, &mut main, VM_CHECKS).unwrap_err().contains("E063"));
+        // `None` leaves `@fast` a declaration too
+        let mut main = parse_module(&ctx, &user("func.call @lib::@inc(%n) : (i64) -> i64"), "main.dil").unwrap();
+        let report = main.link_dilm_with(&ctx, &file, "lib", Roots::Referenced, Bodies::None).unwrap();
+        assert_eq!(report.declarations, ["inc", "fast"]);
     }
 
     /// Assembly operands are copied and indexed from the end of the lists the module had; the text of the block prints the same, in the nested module.

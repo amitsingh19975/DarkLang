@@ -40,6 +40,12 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
     fn name(&self) -> &'static str;
     fn match_rules(&self) -> &'static [MatchRule];
 
+    /// The version of the dialect: how its ops are named and what attributes they have. It goes up when that changes in a way that a `.dilm` file written
+    /// before could not be read as it is; an upgrader (`dilm::UpgraderRegistry`) for the version it leaves says how to read such a file.
+    fn version(&self) -> u32 {
+        1
+    }
+
     /// This method tells the parser if the op can be handled by this
     /// dialect or not.
     fn matches(&self, op: &str, _ctx: ParseContext) -> bool {
