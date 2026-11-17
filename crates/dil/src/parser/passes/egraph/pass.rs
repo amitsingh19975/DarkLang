@@ -253,7 +253,7 @@ fn graph_of(
     totals.graphs += 1;
     let original: u32 = members.iter().map(|m| m.kind.cost()).sum();
 
-    let limits = Limits::scaled(g.node_count(), 16);
+    let limits = Limits::scaled(g.node_count(), 32);
     let stats = saturate(&mut g, limits);
     totals.limited += u64::from(!stats.saturated);
     let root_ids: Vec<Id> = roots

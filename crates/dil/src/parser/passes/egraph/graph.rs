@@ -95,15 +95,6 @@ pub enum Node {
 }
 
 impl Node {
-    fn children(&self) -> &[Id] {
-        match self {
-            Node::Leaf(_) | Node::Const(_) => &[],
-            Node::Neg(x) => std::slice::from_ref(x),
-            Node::Ac(_, kids) => kids,
-            Node::Shift(..) => &[],
-        }
-    }
-
     fn map(&self, mut f: impl FnMut(Id) -> Id) -> Node {
         match self {
             Node::Leaf(_) | Node::Const(_) => self.clone(),
@@ -117,11 +108,13 @@ impl Node {
         }
     }
 
-    /// The classes this node reads.
-    pub fn operands(&self) -> Vec<Id> {
+    /// Whether `f` holds for a class this node reads.
+    fn any_operand(&self, mut f: impl FnMut(Id) -> bool) -> bool {
         match self {
-            Node::Shift(_, a, b) => vec![*a, *b],
-            other => other.children().to_vec(),
+            Node::Leaf(_) | Node::Const(_) => false,
+            Node::Neg(x) => f(*x),
+            Node::Ac(_, kids) => kids.iter().any(|&k| f(k)),
+            Node::Shift(_, a, b) => f(*a) || f(*b),
         }
     }
 }
@@ -135,6 +128,11 @@ pub struct EGraph {
     memo: AHashMap<Node, Id>,
     /// How many classes were ever made: each starts with one node, so this is how much the node count grew.
     made: usize,
+    /// The round each class last changed in (a node added, a merge, a node that now reads other classes).
+    stamp: Vec<u32>,
+    /// The round each node of `classes` was made in, or last changed what it reads.
+    born: Vec<Vec<u32>>,
+    round: u32,
 }
 
 /// The bits of a width: `bits` ones.
@@ -195,6 +193,9 @@ impl EGraph {
             classes: Vec::new(),
             memo: AHashMap::new(),
             made: 0,
+            stamp: Vec::new(),
+            born: Vec::new(),
+            round: 1,
         }
     }
 
@@ -226,6 +227,8 @@ impl EGraph {
         let id = self.parent.len() as Id;
         self.parent.push(id);
         self.classes.push(vec![node.clone()]);
+        self.stamp.push(self.round);
+        self.born.push(vec![self.round]);
         self.memo.insert(node, id);
         self.made += 1;
         id
@@ -241,7 +244,10 @@ impl EGraph {
         let (root, gone) = if a < b { (a, b) } else { (b, a) };
         self.parent[gone as usize] = root;
         let moved = std::mem::take(&mut self.classes[gone as usize]);
+        let moved_born = std::mem::take(&mut self.born[gone as usize]);
         self.classes[root as usize].extend(moved);
+        self.born[root as usize].extend(moved_born);
+        self.stamp[root as usize] = self.round;
         root
     }
 
@@ -256,9 +262,19 @@ impl EGraph {
                     continue;
                 }
                 let nodes = std::mem::take(&mut self.classes[id as usize]);
+                let ages = std::mem::take(&mut self.born[id as usize]);
                 let mut kept: Vec<Node> = Vec::with_capacity(nodes.len());
-                for node in nodes {
-                    let node = self.canonical(&node);
+                let mut kept_born: Vec<u32> = Vec::with_capacity(nodes.len());
+                for (node, born) in nodes.into_iter().zip(ages) {
+                    let canonical = self.canonical(&node);
+                    // a node that reads other classes than it did is a new node to the rules
+                    let born = if canonical != node {
+                        self.stamp[id as usize] = self.round;
+                        self.round
+                    } else {
+                        born
+                    };
+                    let node = canonical;
                     match self.memo.get(&node) {
                         Some(&other) if self.find(other) == id => {}
                         Some(&other) => {
@@ -270,8 +286,10 @@ impl EGraph {
                         }
                     }
                     kept.push(node);
+                    kept_born.push(born);
                 }
                 self.classes[id as usize] = kept;
+                self.born[id as usize] = kept_born;
             }
             if pending.is_empty() {
                 break;
@@ -291,6 +309,42 @@ impl EGraph {
 
     pub fn nodes(&self, id: Id) -> &[Node] {
         &self.classes[self.find(id) as usize]
+    }
+
+    /// The nodes of a class the rules have not seen: made after round `since`, or reading a class that changed after it.
+    /// (A rule reads its node, the classes the node reads, and the nodes of those, so nothing else can say something new.)
+    pub fn fresh_nodes(&self, id: Id, since: u32) -> impl Iterator<Item = &Node> {
+        let id = self.find(id) as usize;
+        let changed = move |k: Id| self.stamp[self.find(k) as usize] > since;
+        self.classes[id]
+            .iter()
+            .zip(&self.born[id])
+            .filter(move |(node, born)| **born > since || node.any_operand(changed))
+            .map(|(node, _)| node)
+    }
+
+    /// Starts a new round: what changes from now on is stamped with it. Returns it.
+    pub fn advance(&mut self) -> u32 {
+        self.round += 1;
+        self.round
+    }
+
+    /// The classes that changed after round `since`, or read a class that did: the only ones a rule can say something
+    /// new about, because a rule reads a node, the classes it reads, and the nodes of those.
+    pub fn changed_since(&self, since: u32) -> Vec<Id> {
+        let mut out = Vec::new();
+        for id in 0..self.parent.len() as Id {
+            if self.find(id) != id {
+                continue;
+            }
+            let changed = |k: Id| self.stamp[self.find(k) as usize] > since;
+            if self.stamp[id as usize] > since
+                || self.classes[id as usize].iter().any(|n| n.any_operand(changed))
+            {
+                out.push(id);
+            }
+        }
+        out
     }
 
     /// The number of classes ever made (grows by one for each new node `add` makes).

@@ -49,6 +49,8 @@ const DISTRIBUTE_OVER: usize = 6;
 /// The forms of one term of a sum that factoring tries, and the terms of a sum it looks at.
 const FACTOR_VIEWS: usize = 3;
 const FACTOR_TERMS: usize = 6;
+/// The most rewrites one node may say: a node with many operands has quadratically many ways to factor.
+const PER_NODE: usize = 64;
 
 /// The value of an element of the algebra table in `bits` bits.
 fn element(e: Elem, bits: u32) -> u128 {
@@ -62,7 +64,7 @@ fn element(e: Elem, bits: u32) -> u128 {
 }
 
 /// What else the class `class`, which holds `node`, is.
-pub fn rewrites(g: &EGraph, node: &Node, limits: &Limits, out: &mut Vec<Term>) {
+pub fn rewrites(g: &EGraph, node: &Node, limits: &Limits, grow: bool, out: &mut Vec<Term>) {
     match node {
         Node::Leaf(_) | Node::Const(_) => {}
         Node::Neg(x) => {
@@ -70,7 +72,7 @@ pub fn rewrites(g: &EGraph, node: &Node, limits: &Limits, out: &mut Vec<Term>) {
             out.push(Term::Ac(Ac::Mul, vec![Term::Const(mask(g.bits())), Term::Id(*x)]));
         }
         Node::Shift(op, a, b) => shift(g, *op, *a, *b, out),
-        Node::Ac(op, kids) => ac(g, *op, kids, limits, out),
+        Node::Ac(op, kids) => ac(g, *op, kids, limits, grow, out),
     }
 }
 
@@ -93,20 +95,20 @@ fn shift(g: &EGraph, op: Shift, a: Id, b: Id, out: &mut Vec<Term>) {
     }
 }
 
-fn ac(g: &EGraph, op: Ac, kids: &[Id], limits: &Limits, out: &mut Vec<Term>) {
+fn ac(g: &EGraph, op: Ac, kids: &[Id], limits: &Limits, grow: bool, out: &mut Vec<Term>) {
     let alg = algebra_of(op.name());
     normalize(g, op, kids, alg, out);
     flatten(g, op, kids, out);
     match op {
         Ac::Mul => {
-            if limits.distribute {
+            if grow && limits.distribute {
                 distribute(g, kids, out);
             }
             negation_and_strength(g, kids, out);
         }
         Ac::Add => {
             repeated(g, kids, out);
-            if limits.factor {
+            if grow && limits.factor {
                 factor(g, kids, out);
             }
         }
@@ -186,53 +188,67 @@ fn normalize(
     });
 }
 
+/// The operands of the node of op `op` in class `k` that has the most (the flattest form of it). Forms of one class are the
+/// same value, so flattening against one of them says all that flattening against each would; taking each makes the
+/// number of rewrites the product of the forms of the operands.
+fn flattest(g: &EGraph, k: Id, op: Ac) -> Option<&[Id]> {
+    let mut best: Option<&[Id]> = None;
+    for node in g.nodes(k) {
+        if let Node::Ac(inner, ks) = node {
+            if *inner == op && best.is_none_or(|b| ks.len() > b.len()) {
+                best = Some(ks);
+            }
+        }
+    }
+    best
+}
+
 /// `a + (b + c)` is `a + b + c`: a node of the same op in an operand's class gives its operands to this one.
 fn flatten(g: &EGraph, op: Ac, kids: &[Id], out: &mut Vec<Term>) {
     for (i, &k) in kids.iter().enumerate() {
-        for inner in g.nodes(k) {
-            let Node::Ac(inner_op, ks) = inner else { continue };
-            if *inner_op != op || kids.len() - 1 + ks.len() > FAN_IN {
-                continue;
-            }
-            let mut terms: Vec<Term> = kids
-                .iter()
-                .enumerate()
-                .filter(|&(j, _)| j != i)
-                .map(|(_, &k)| Term::Id(k))
-                .collect();
-            terms.extend(ks.iter().map(|&k| Term::Id(k)));
-            out.push(Term::Ac(op, terms));
+        let Some(ks) = flattest(g, k, op) else { continue };
+        if kids.len() - 1 + ks.len() > FAN_IN {
+            continue;
         }
+        let mut terms: Vec<Term> = kids
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != i)
+            .map(|(_, &k)| Term::Id(k))
+            .collect();
+        terms.extend(ks.iter().map(|&k| Term::Id(k)));
+        out.push(Term::Ac(op, terms));
     }
 }
 
 /// `k * (a + b)` is `k*a + k*b`.
 fn distribute(g: &EGraph, kids: &[Id], out: &mut Vec<Term>) {
     for (i, &k) in kids.iter().enumerate() {
-        for inner in g.nodes(k) {
-            let Node::Ac(Ac::Add, ss) = inner else { continue };
-            if ss.len() > DISTRIBUTE_OVER {
-                continue;
-            }
-            let others: Vec<Id> = kids
-                .iter()
-                .enumerate()
-                .filter(|&(j, _)| j != i)
-                .map(|(_, &k)| k)
-                .collect();
-            if others.is_empty() {
-                continue;
-            }
-            let terms = ss
-                .iter()
-                .map(|&s| {
-                    let mut factors: Vec<Term> = others.iter().map(|&o| Term::Id(o)).collect();
-                    factors.push(Term::Id(s));
-                    Term::Ac(Ac::Mul, factors)
-                })
-                .collect();
-            out.push(Term::Ac(Ac::Add, terms));
+        if out.len() > PER_NODE {
+            return;
         }
+        let Some(ss) = flattest(g, k, Ac::Add) else { continue };
+        if ss.len() > DISTRIBUTE_OVER {
+            continue;
+        }
+        let others: Vec<Id> = kids
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != i)
+            .map(|(_, &k)| k)
+            .collect();
+        if others.is_empty() {
+            continue;
+        }
+        let terms = ss
+            .iter()
+            .map(|&s| {
+                let mut factors: Vec<Term> = others.iter().map(|&o| Term::Id(o)).collect();
+                factors.push(Term::Id(s));
+                Term::Ac(Ac::Mul, factors)
+            })
+            .collect();
+        out.push(Term::Ac(Ac::Add, terms));
     }
 }
 
@@ -328,6 +344,9 @@ fn factor(g: &EGraph, kids: &[Id], out: &mut Vec<Term>) {
     }
     for i in 0..kids.len() {
         for j in i + 1..kids.len() {
+            if out.len() > PER_NODE {
+                return;
+            }
             for view_i in factor_views(g, kids[i]) {
                 for view_j in factor_views(g, kids[j]) {
                     for (pi, &f) in view_i.iter().enumerate() {
@@ -376,13 +395,19 @@ fn factor(g: &EGraph, kids: &[Id], out: &mut Vec<Term>) {
 }
 
 /// How far the loop went.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Stats {
     pub iterations: usize,
     /// The graph stopped growing: nothing new can be found.
     pub saturated: bool,
     pub nodes: usize,
     pub classes: usize,
+    /// Where the time went: looking for rewrites, adding what was found, and making the graph consistent.
+    pub scan: std::time::Duration,
+    pub apply: std::time::Duration,
+    pub rebuild: std::time::Duration,
+    /// For each round: the classes it looked at, the rewrites it found, and the nodes the graph had after it.
+    pub rounds: Vec<(usize, usize, usize)>,
 }
 
 /// How far the loop may go, and which of the rules that make a graph grow it runs.
@@ -398,11 +423,11 @@ impl Limits {
     /// The limits for a graph that starts with `initial` nodes: a graph may grow to a few times what it was given, so a
     /// small expression is not searched as deep as a big one is allowed to.
     ///
-    /// Measured on random expressions: 16 times the input and 6 rounds finds 98% of what 4000 nodes and 10 rounds do, in
-    /// 1/150 of the time (a bigger graph costs more than it finds: every round looks at every node).
+    /// Measured on random expressions: 32 times the input and 8 rounds finds nearly all of what 64 times and 16 rounds do, in a
+    /// fifth of the time; the time of a graph is linear in its input up to this bound (`measure_scaling`).
     pub fn scaled(initial: usize, per_node: usize) -> Self {
         Limits {
-            nodes: (initial * per_node).clamp(400, 2000),
+            nodes: (initial * per_node).clamp(400, 20_000),
             ..Limits::default()
         }
     }
@@ -421,25 +446,46 @@ impl Default for Limits {
 
 /// Runs the rules until the graph stops changing or a limit is reached.
 pub fn saturate(g: &mut EGraph, limits: Limits) -> Stats {
+    use std::time::Instant;
     let mut stats = Stats::default();
     g.rebuild();
-    for iteration in 0..limits.iterations {
+    // the rules that shrink or keep a graph (folding, identities, flattening, strength) run until they find nothing
+    // new; only then the ones that make it grow (distributing, factoring), and then the first ones again on what
+    // those made. A graph that is run to the end by the first rules never pays for the others.
+    let (mut since_cheap, mut since_grow) = (0, 0);
+    let mut grow = false;
+    for _ in 0..limits.iterations * 2 {
+        let round = g.advance();
+        let started = Instant::now();
+        let dirty = g.changed_since(if grow { since_grow } else { since_cheap });
+        if dirty.is_empty() {
+            if grow {
+                stats.saturated = true;
+                break;
+            }
+            grow = true;
+            continue;
+        }
+        let size = g.node_count();
+        let seen = if grow { since_grow } else { since_cheap };
         let mut found: Vec<(Id, Term)> = Vec::new();
         let mut scratch = Vec::new();
-        for class in g.class_ids() {
-            for node in g.nodes(class).to_vec() {
-                rewrites(g, &node, &limits, &mut scratch);
+        for &class in &dirty {
+            for node in g.fresh_nodes(class, seen) {
+                rewrites(g, node, &limits, grow, &mut scratch);
                 found.extend(scratch.drain(..).map(|t| (class, t)));
             }
-            // what a rule finds is bounded by what the graph may grow to, so a rule that finds a lot stops here
-            if found.len() > limits.nodes * 4 {
+            // a rewrite that would not fit in the graph is not worth finding
+            if found.len() + size > limits.nodes * 2 {
                 break;
             }
         }
-        stats.iterations = iteration + 1;
-        let before = (g.node_count(), g.class_count());
-        let size = before.0;
+        stats.iterations += 1;
+        stats.scan += started.elapsed();
+        let started = Instant::now();
+        let before = (size, g.class_count());
         let made = g.made();
+        let found_len = found.len();
         for (class, term) in found {
             if size + (g.made() - made) > limits.nodes {
                 break;
@@ -447,10 +493,22 @@ pub fn saturate(g: &mut EGraph, limits: Limits) -> Stats {
             let id = add_term(g, &term);
             g.union(class, id);
         }
+        stats.apply += started.elapsed();
+        let started = Instant::now();
         g.rebuild();
-        if (g.node_count(), g.class_count()) == before {
-            stats.saturated = true;
-            break;
+        stats.rebuild += started.elapsed();
+        stats.rounds.push((dirty.len(), found_len, g.node_count()));
+        let unchanged = (g.node_count(), g.class_count()) == before;
+        since_cheap = round - 1;
+        if grow {
+            since_grow = round - 1;
+            if unchanged {
+                stats.saturated = true;
+                break;
+            }
+            grow = false;
+        } else if unchanged {
+            grow = true;
         }
         if g.node_count() > limits.nodes {
             break;

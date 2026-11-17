@@ -82,7 +82,7 @@ fn eval(e: &E, vars: &[u128], bits: u32) -> Option<u128> {
 fn optimize(e: &E, bits: u32) -> (Plan, super::rules::Stats) {
     let mut g = EGraph::new(bits);
     let root = import(&mut g, e);
-    let limits = Limits::scaled(g.node_count(), 16);
+    let limits = Limits::scaled(g.node_count(), 32);
     let stats = saturate(&mut g, limits);
     let plan = extract(&g, &[root], &|_, _| true).expect("the input itself is in the graph");
     (plan, stats)
@@ -209,7 +209,7 @@ fn the_graph_grows_by_a_bounded_amount() {
         e = add(e, mul(var(i % 4), var((i + 1) % 4)));
     }
     let (plan, stats) = optimize(&e, 32);
-    assert!(stats.nodes <= 2400, "{stats:?}");
+    assert!(stats.nodes <= 20_000, "{stats:?}");
     same_value(&e, &plan, 32, 32);
 }
 
@@ -276,24 +276,25 @@ fn measure_saturation() {
     use std::time::{Duration, Instant};
     let base = Limits::default();
     let variants = [
-        ("scaled x16 (min 400), 6", Limits { nodes: usize::MAX, iterations: 6, ..base }),
-        ("scaled x16 (min 400), 8", Limits { nodes: usize::MAX, iterations: 8, ..base }),
-        ("scaled x16 (min 400), 10", Limits { nodes: usize::MAX, iterations: 10, ..base }),
+        ("x16, 8 rounds", Limits { nodes: 16, iterations: 8, ..base }),
+        ("x16, 12 rounds", Limits { nodes: 16, iterations: 12, ..base }),
+        ("x32, 8 rounds", Limits { nodes: 32, iterations: 8, ..base }),
+        ("x32, 12 rounds", Limits { nodes: 32, iterations: 12, ..base }),
+        ("x64, 16 rounds", Limits { nodes: 64, iterations: 16, ..base }),
     ];
     for (label, limits) in variants {
         let mut seed = 0x0bad_cafe_f00d_1234u64;
         let (mut saturated, mut nodes, mut iterations, mut cost, mut written) = (0, 0usize, 0usize, 0u32, 0u32);
         let mut t_sat = Duration::ZERO;
+        let (mut t_scan, mut t_apply, mut t_rebuild) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
         let mut worst = Duration::ZERO;
         for _ in 0..200 {
-            let e = random(&mut seed, 4);
+            let e = random(&mut seed, 5);
             let mut g = EGraph::new(32);
             let root = import(&mut g, &e);
             let t = Instant::now();
-            let limits = match limits.nodes {
-                usize::MAX => Limits { iterations: limits.iterations, ..Limits::scaled(g.node_count(), 16) },
-                _ => limits,
-            };
+            // `nodes` of a variant is how many times the input the graph may grow to
+            let limits = Limits { iterations: limits.iterations, ..Limits::scaled(g.node_count(), limits.nodes) };
             let stats = saturate(&mut g, limits);
             let d = t.elapsed();
             t_sat += d;
@@ -301,6 +302,9 @@ fn measure_saturation() {
             let plan = extract(&g, &[root], &|_, _| true).expect("plan");
             cost += plan.cost();
             written += written_cost(&e);
+            t_scan += stats.scan;
+            t_apply += stats.apply;
+            t_rebuild += stats.rebuild;
             saturated += usize::from(stats.saturated);
             nodes += stats.nodes;
             iterations += stats.iterations;
@@ -309,6 +313,70 @@ fn measure_saturation() {
             "{label:26} cost {cost}/{written}  saturated {saturated:3}/200  nodes {:5}  rounds {:2}  time {t_sat:>9.1?}  worst {worst:>9.1?}",
             nodes / 200,
             iterations / 200
+        );
+        println!("{:26} scan {t_scan:>9.1?}  apply {t_apply:>9.1?}  rebuild {t_rebuild:>9.1?}", "");
+    }
+}
+
+/// The next number below `m`.
+fn roll(seed: &mut u64, m: u64) -> u64 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    *seed % m
+}
+
+/// A random expression with `n` leaves.
+fn random_leaves(seed: &mut u64, n: usize) -> Box<E> {
+    if n == 1 {
+        return match roll(seed, 3) {
+            0 => k([1, 2, 3, 5, 8, 255][roll(seed, 6) as usize]),
+            _ => var(roll(seed, 4) as u32),
+        };
+    }
+    let left = 1 + roll(seed, n as u64 - 1) as usize;
+    let a = random_leaves(seed, left);
+    let b = random_leaves(seed, n - left);
+    match roll(seed, 8) {
+        0 | 1 | 2 => add(a, b),
+        3 | 4 => sub(a, b),
+        5 | 6 => mul(a, b),
+        _ => bin(Ac::Xor, a, b),
+    }
+}
+
+/// How the time grows with the size of the input: `cargo test --release -p dark-lang-dil --lib measure_scaling -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_scaling() {
+    use std::time::Instant;
+    println!("{:>7} {:>9} {:>9} {:>11} {:>11} {:>10}", "leaves", "nodes in", "nodes out", "saturate", "extract", "us/node in");
+    for n in [4usize, 8, 16, 32, 64, 128, 256, 512, 1024] {
+        let mut seed = 0x1357_9bdf_2468_ace0u64 ^ n as u64;
+        let reps = (2000 / n).max(3);
+        let (mut t_sat, mut t_ext) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let (mut n_in, mut n_out) = (0, 0);
+        for _ in 0..reps {
+            let e = random_leaves(&mut seed, n);
+            let mut g = EGraph::new(32);
+            let root = import(&mut g, &e);
+            n_in += g.node_count();
+            let limits = Limits::scaled(g.node_count(), 32);
+            let t = Instant::now();
+            let stats = saturate(&mut g, limits);
+            t_sat += t.elapsed();
+            n_out += stats.nodes;
+            let t = Instant::now();
+            let _ = extract(&g, &[root], &|_, _| true);
+            t_ext += t.elapsed();
+        }
+        println!(
+            "{n:>7} {:>9} {:>9} {:>11.1?} {:>11.1?} {:>10.2}",
+            n_in / reps,
+            n_out / reps,
+            t_sat / reps as u32,
+            t_ext / reps as u32,
+            (t_sat + t_ext).as_secs_f64() * 1e6 / n_in as f64
         );
     }
 }

@@ -129,14 +129,23 @@ distributing a product over a sum, factoring a common factor out of a sum, `x * 
 (product 3, max/min 2, the rest 1), a plan that emits only when the whole graph gets cheaper. Tests: every plan equals the input on random numbers at
 1, 4, 8, 32, 64 and 128 bits; the VM gives the same answers before and after on 80 random functions.
 
-Measured (200 random i32 expressions, depth 4, release): cost as written 1873, after `simplify` 1532, after `egraph` + `simplify` 1389; cheaper than `simplify`
-on 67, equal on 133, dearer on 0; about 1.5 ms per graph (worst 12 ms). The limits matter: 4000 nodes and 10 rounds found 1356 but took 15 s for the
-200; the default (16 times the input, at least 400 and at most 2000 nodes, 8 rounds) finds 98% of that in 1/100 of the time.
+Measured (200 random i32 expressions, depth 4, release): cost as written 1873, after `simplify` 1532, after `egraph` + `simplify` 1386; cheaper than `simplify`
+on 67, equal on 133, dearer on 0; about 0.9 ms per graph. The first version took 15 s for the 200 (4000 nodes, 10 rounds), then 306 ms with tuned limits, now 173 ms
+with a better result. What made it fast, in order of effect:
+- **One form per operand when flattening and distributing** (`flattest`): a class holds several equal forms, and using every one makes the rewrites of a node the
+  product of the forms of its operands; one is enough because they are the same value. This turned the rewrites of a round from thousands into hundreds.
+- **Staged rules**: folding, identities, flattening and strength run until they find nothing new, and only then distributing and factoring, then the first ones again.
+- **Version stamps**: a class carries the round it last changed in, a node the round it was made in; a round looks only at classes that changed or read one that did.
+  (This one is worth little: 10% on its own, the rewrites that remain are new ones.)
+- **Bounds on what is found**: no more rewrites than fit in the graph, and at most 64 from one node.
+- **A node limit proportional to the input** (32 times, at least 400, at most 20000) and 8 rounds. 64 times and 16 rounds finds 1% more for 5 times the time.
+`measure_scaling` shows the time per input node flat (60 to 78 us) from 64 to 512 leaves: linear in the input, and bounded by the node limit above that.
 `cargo test --release -p dark-lang-dil --lib egraph -- --include-ignored --nocapture` prints the tables.
 
 Not done:
 - Not in `simplify` or any pipeline (run `egraph, simplify` by hand). Deciding that needs a real program, not random trees.
-- Every round runs every rule on every node; only the limits stop it. A semi-naive loop (rules only on classes that changed) would make a bigger limit affordable.
+- `rebuild` still walks the whole graph each round (a tenth of the time); parent lists would make it touch only what a merge changed.
+- A block with more than a few hundred ops in one graph reaches the node limit before the rules finish, so its far parts get less than its near parts.
 - One block at a time; a value of another block is a leaf. Division and remainder (they may trap), comparisons, `select`, casts and floats are leaves.
 - The cost of a class is a tree cost (a shared operand is counted for each user); sharing is only found when two roots need the same class.
 - The cost model is a guess (cycles of a typical core), not a target's table.
