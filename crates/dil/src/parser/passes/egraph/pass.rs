@@ -16,7 +16,7 @@ use rug::Integer;
 use super::{
     extract::{Op, Step, extract},
     graph::{Ac, EGraph, Id, Node, Shift, mask},
-    rules::{Limits, saturate},
+    rules::{Limits, PATIENCE, saturate_measured},
 };
 use crate::parser::{
     ir::{
@@ -30,6 +30,12 @@ use crate::parser::{
     pass::{Editor, Effect, Pass, PassCx, PassFailure, PassResult},
     rewrite::Matchers,
 };
+
+/// `DARK_EGRAPH_TRACE=1` prints one line for each graph.
+fn trace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DARK_EGRAPH_TRACE").is_some())
+}
 
 #[derive(Debug, Default)]
 pub struct EGraphPass;
@@ -261,16 +267,37 @@ fn graph_of(
     let original: u32 = members.iter().map(|m| m.kind.cost()).sum();
 
     let limits = Limits::scaled(g.node_count(), 32);
-    let stats = saturate(&mut g, limits);
-    totals.limited += u64::from(!stats.saturated);
+    let started = std::time::Instant::now();
     let root_ids: Vec<Id> = roots
         .iter()
         .map(|m| class_of[&ed.module().op(m.op).results[0].0])
         .collect();
     let root_pos: Vec<i64> = roots.iter().map(|m| m.pos as i64).collect();
-    let Some(plan) = extract(&g, &root_ids, &|l, i| leaf_pos[l as usize] < root_pos[i]) else {
+    let leaf_ok = |l: u32, i: usize| leaf_pos[l as usize] < root_pos[i];
+    let stats = saturate_measured(&mut g, limits, PATIENCE, &mut |g| super::extract::cost(g, &root_ids, &leaf_ok));
+    let saturating = started.elapsed();
+    totals.limited += u64::from(!stats.saturated);
+    let started = std::time::Instant::now();
+    let Some(plan) = extract(&g, &root_ids, &leaf_ok) else {
         return;
     };
+    if trace() {
+        eprintln!(
+            "egraph: {} ops, {} roots -> {} nodes in {} rounds{} ({} scan, {} apply, {} rebuild, {} extract); cost {} -> {}",
+            members.len(),
+            roots.len(),
+            stats.nodes,
+            stats.iterations,
+            if stats.saturated { "" } else { " (limit)" },
+            format_args!("{:?}", stats.scan),
+            format_args!("{:?}", stats.apply),
+            format_args!("{:?}", stats.rebuild),
+            format_args!("{:?}", started.elapsed()),
+            original,
+            plan.cost()
+        );
+        let _ = saturating;
+    }
     if plan.cost() >= original {
         return;
     }

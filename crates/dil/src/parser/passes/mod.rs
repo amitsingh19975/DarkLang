@@ -93,7 +93,7 @@ pub use ownership::{AuditOwnershipPass, OwnershipVerifyPass, StripOwnershipPass}
 pub use packed::LowerPackedPass;
 pub use promote::PromoteAllocsPass;
 pub use purity::{PurityPass, PurityVerifyPass};
-pub use simplify::{simplify, simplify_instances};
+pub use simplify::{simplify, simplify_instances, simplify_patterns};
 pub use simplify_cfg::SimplifyCfgPass;
 pub use specialize::SpecializePass;
 pub use split_slots::split_slots;
@@ -214,6 +214,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("specialize", SpecializePass::default)
         .register("erase-generics", EraseGenericsPass::default)
         .register("simplify", simplify)
+        .register("simplify-patterns", simplify_patterns)
         .register("simplify-instances", simplify_instances)
         .register("target-eval", target_eval)
         .register("fold-constants", fold_constants)

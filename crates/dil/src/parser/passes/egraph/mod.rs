@@ -13,6 +13,8 @@ pub mod rules;
 pub use pass::EGraphPass;
 
 #[cfg(test)]
+mod bench;
+#[cfg(test)]
 mod pass_tests;
 #[cfg(test)]
 mod tests;

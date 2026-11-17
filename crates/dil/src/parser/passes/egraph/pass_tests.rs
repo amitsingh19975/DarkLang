@@ -14,7 +14,7 @@ use crate::{
     vm::{Value, Vm},
 };
 
-fn after(src: &str, passes: &str) -> String {
+pub(super) fn after(src: &str, passes: &str) -> String {
     let mut c = run(src);
     assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
     let capture = StringConsumer::new();
@@ -49,6 +49,15 @@ fn a_constant_between_two_variables_meets_the_one_after() {
     let text = after(src, RUN);
     assert_eq!(count(&text, "arith.addi"), 2, "{text}");
     assert!(text.contains("arith.constant 3 : i32"), "{text}");
+}
+
+/// `simplify-patterns` is `simplify` without the e-graph: the constants are not next to each other, so only the e-graph folds them.
+#[test]
+fn the_patterns_alone_leave_what_the_graph_folds() {
+    let src = "func.func @f(%x: i32, %y: i32) -> i32 {\n %a = arith.constant 1 : i32\n %b = arith.constant 2 : i32\n \
+        %r1 = arith.addi %x, %a : i32\n %r2 = arith.addi %r1, %y : i32\n %r3 = arith.addi %r2, %b : i32\n func.return %r3 : i32\n}";
+    assert_eq!(count(&after(src, "simplify-patterns, verify-structure"), "arith.addi"), 3);
+    assert_eq!(count(&after(src, "simplify, verify-structure"), "arith.addi"), 2);
 }
 
 #[test]
@@ -88,7 +97,7 @@ fn values_read_in_two_places_are_made_once() {
     assert!(count(&text, "arith.shli") + count(&text, "arith.muli") <= 1, "{text}");
 }
 
-fn exec(src: &str, name: &str, args: &[i128]) -> Result<Value, String> {
+pub(super) fn exec(src: &str, name: &str, args: &[i128]) -> Result<Value, String> {
     let vm = Vm::new();
     vm.set_leak_report(false);
     vm.add_source(src)?;
@@ -191,7 +200,7 @@ fn the_vm_gives_the_same_answers_after_the_pass() {
 }
 
 /// The cost of the integer ops of a text, by the model of the e-graph (a product 3, a maximum 2, the rest 1).
-fn text_cost(text: &str) -> u32 {
+pub(super) fn text_cost(text: &str) -> u32 {
     let mut cost = 0;
     for line in text.lines() {
         let Some(rest) = line.split("= arith.").nth(1) else { continue };
@@ -219,9 +228,9 @@ fn measure_against_the_canonicalizer() {
         let e = random(&mut seed, 4);
         let src = function(&e, "i32");
         let base = after(&src, "verify-structure");
-        let by_simplify = after(&src, "simplify, verify-structure");
+        let by_simplify = after(&src, "simplify-patterns, verify-structure");
         let t = std::time::Instant::now();
-        let by_graph = after(&src, "egraph, simplify, verify-structure");
+        let by_graph = after(&src, "simplify, verify-structure");
         egraph_time += t.elapsed();
         let (w, s, g) = (text_cost(&base), text_cost(&by_simplify), text_cost(&by_graph));
         written += w;
@@ -235,8 +244,8 @@ fn measure_against_the_canonicalizer() {
     }
     println!("200 random i32 expressions of depth 4");
     println!("cost as written       {written}");
-    println!("after simplify        {simple}");
-    println!("after egraph+simplify {graph}");
-    println!("egraph cheaper than simplify on {better}, same on {same}, dearer on {worse}");
+    println!("after the patterns    {simple}");
+    println!("after simplify (+egraph) {graph}");
+    println!("with the egraph cheaper than the patterns alone on {better}, same on {same}, dearer on {worse}");
     println!("time: {:?} in all, {:?} in the egraph runs", started.elapsed(), egraph_time);
 }

@@ -7,7 +7,7 @@
 //!
 //! The graph knows one integer width, and every value of it is a `u128` holding that many bits.
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 
 pub type Id = u32;
 
@@ -108,6 +108,14 @@ impl Node {
         }
     }
 
+    /// Calls `f` for each class this node reads.
+    fn each_operand(&self, mut f: impl FnMut(Id)) {
+        self.any_operand(|k| {
+            f(k);
+            false
+        });
+    }
+
     /// Whether `f` holds for a class this node reads.
     fn any_operand(&self, mut f: impl FnMut(Id) -> bool) -> bool {
         match self {
@@ -132,6 +140,10 @@ pub struct EGraph {
     stamp: Vec<u32>,
     /// The round each node of `classes` was made in, or last changed what it reads.
     born: Vec<Vec<u32>>,
+    /// For each class, the classes that hold a node that reads it (more than once or stale ids are possible: they are looked up with `find`).
+    parents: Vec<Vec<Id>>,
+    /// The classes whose nodes read one that was merged away, and so are not in their canonical form until `rebuild`.
+    todo: Vec<Id>,
     round: u32,
 }
 
@@ -195,6 +207,8 @@ impl EGraph {
             made: 0,
             stamp: Vec::new(),
             born: Vec::new(),
+            parents: Vec::new(),
+            todo: Vec::new(),
             round: 1,
         }
     }
@@ -229,6 +243,8 @@ impl EGraph {
         self.classes.push(vec![node.clone()]);
         self.stamp.push(self.round);
         self.born.push(vec![self.round]);
+        self.parents.push(Vec::new());
+        node.each_operand(|k| self.parents[k as usize].push(id));
         self.memo.insert(node, id);
         self.made += 1;
         id
@@ -245,6 +261,11 @@ impl EGraph {
         self.parent[gone as usize] = root;
         let moved = std::mem::take(&mut self.classes[gone as usize]);
         let moved_born = std::mem::take(&mut self.born[gone as usize]);
+        // what read the class that went now reads the one that stays, and the nodes of both may now be equal
+        let readers = std::mem::take(&mut self.parents[gone as usize]);
+        self.todo.push(root);
+        self.todo.extend(readers.iter().copied());
+        self.parents[root as usize].extend(readers);
         self.classes[root as usize].extend(moved);
         self.born[root as usize].extend(moved_born);
         self.stamp[root as usize] = self.round;
@@ -252,52 +273,90 @@ impl EGraph {
     }
 
     /// Makes the graph consistent again after unions: nodes read the classes they now are, equal nodes
-    /// are one, and two nodes that became equal make their classes one (congruence).
+    /// are one, and two nodes that became equal make their classes one (congruence). Only the classes that read
+    /// a class that was merged away are looked at, so a graph that did not change costs nothing.
     pub fn rebuild(&mut self) {
-        loop {
-            self.memo.clear();
-            let mut pending: Vec<(Id, Id)> = Vec::new();
-            for id in 0..self.parent.len() as Id {
+        while !self.todo.is_empty() {
+            let mut batch: Vec<Id> = std::mem::take(&mut self.todo)
+                .into_iter()
+                .map(|id| self.find(id))
+                .collect();
+            batch.sort_unstable();
+            batch.dedup();
+            for id in batch {
                 if self.find(id) != id {
                     continue;
                 }
-                let nodes = std::mem::take(&mut self.classes[id as usize]);
-                let ages = std::mem::take(&mut self.born[id as usize]);
-                let mut kept: Vec<Node> = Vec::with_capacity(nodes.len());
-                let mut kept_born: Vec<u32> = Vec::with_capacity(nodes.len());
-                for (node, born) in nodes.into_iter().zip(ages) {
-                    let canonical = self.canonical(&node);
-                    // a node that reads other classes than it did is a new node to the rules
-                    let born = if canonical != node {
-                        self.stamp[id as usize] = self.round;
-                        self.round
-                    } else {
-                        born
-                    };
-                    let node = canonical;
-                    match self.memo.get(&node) {
-                        Some(&other) if self.find(other) == id => {}
-                        Some(&other) => {
-                            pending.push((other, id));
-                            continue;
-                        }
-                        None => {
-                            self.memo.insert(node.clone(), id);
-                        }
-                    }
-                    kept.push(node);
-                    kept_born.push(born);
-                }
-                self.classes[id as usize] = kept;
-                self.born[id as usize] = kept_born;
-            }
-            if pending.is_empty() {
-                break;
-            }
-            for (a, b) in pending {
-                self.union(a, b);
+                self.recanonicalize(id);
             }
         }
+    }
+
+    fn recanonicalize(&mut self, id: Id) {
+        let nodes = std::mem::take(&mut self.classes[id as usize]);
+        let ages = std::mem::take(&mut self.born[id as usize]);
+        let mut kept: Vec<Node> = Vec::with_capacity(nodes.len());
+        let mut kept_born: Vec<u32> = Vec::with_capacity(nodes.len());
+        let mut merges: Vec<(Id, Id)> = Vec::new();
+        // two nodes that read different classes before may be one node now (the table cannot say: it holds it for this class either way)
+        let mut held: AHashSet<Node> = AHashSet::with_capacity(nodes.len());
+        for (node, born) in nodes.into_iter().zip(ages) {
+            let canonical = self.canonical(&node);
+            if !held.insert(canonical.clone()) {
+                continue;
+            }
+            // a node that reads other classes than it did is a new node to the rules
+            let born = if canonical != node {
+                self.stamp[id as usize] = self.round;
+                self.round
+            } else {
+                born
+            };
+            match self.memo.get(&canonical) {
+                Some(&other) if self.find(other) == id => {}
+                Some(&other) => {
+                    // the same node is in another class: the two classes are one, and the node is kept there
+                    merges.push((other, id));
+                    continue;
+                }
+                None => {
+                    self.memo.insert(canonical.clone(), id);
+                }
+            }
+            // the classes it reads now are the ones that are left: they are read by this one
+            canonical.each_operand(|k| self.parents[k as usize].push(id));
+            kept.push(canonical);
+            kept_born.push(born);
+        }
+        self.classes[id as usize] = kept;
+        self.born[id as usize] = kept_born;
+        for (a, b) in merges {
+            self.union(a, b);
+        }
+    }
+
+    /// Whether the graph is in its canonical form (for tests): every node reads classes that are left, no two nodes are equal, and each is in
+    /// the table under the class that holds it.
+    pub fn check(&self) -> Result<(), String> {
+        let mut seen: AHashMap<Node, Id> = AHashMap::new();
+        for id in self.class_ids() {
+            if self.classes[id as usize].len() != self.born[id as usize].len() {
+                return Err(format!("class {id}: nodes and ages differ"));
+            }
+            for node in &self.classes[id as usize] {
+                if self.canonical(node) != *node {
+                    return Err(format!("class {id}: {node:?} reads a class that was merged away"));
+                }
+                if let Some(other) = seen.insert(node.clone(), id) {
+                    return Err(format!("{node:?} is in class {other} and in class {id}"));
+                }
+                match self.memo.get(node) {
+                    Some(&m) if self.find(m) == id => {}
+                    other => return Err(format!("{node:?} of class {id} is in the table as {other:?}")),
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The classes, each once.
@@ -412,6 +471,84 @@ mod tests {
         g.rebuild();
         // congruence: -a and -b became one class
         assert_eq!(g.find(fa), g.find(fb));
+    }
+
+    /// Merging two classes merges what reads them, and what reads that, up a chain.
+    #[test]
+    fn a_merge_runs_up_a_chain_of_readers() {
+        let mut g = EGraph::new(8);
+        let (a, b) = (g.add(Node::Leaf(0)), g.add(Node::Leaf(1)));
+        let (mut x, mut y) = (a, b);
+        let mut tops = Vec::new();
+        for _ in 0..50 {
+            x = g.add(Node::Neg(x));
+            y = g.add(Node::Neg(y));
+            tops.push((x, y));
+        }
+        assert_ne!(g.find(x), g.find(y));
+        g.union(a, b);
+        g.rebuild();
+        g.check().unwrap();
+        for (x, y) in tops {
+            assert_eq!(g.find(x), g.find(y));
+        }
+        // 2 leaves and 50 negations on each side are 51 classes now
+        assert_eq!(g.class_count(), 51);
+    }
+
+    /// An associative-commutative node whose operands merge is the same node as one that had them merged all along.
+    #[test]
+    fn a_node_with_merged_operands_meets_the_one_that_was_there() {
+        let mut g = EGraph::new(8);
+        let (a, b, c) = (g.add(Node::Leaf(0)), g.add(Node::Leaf(1)), g.add(Node::Leaf(2)));
+        let ac = g.add(Node::Ac(Ac::Add, vec![a, c].into()));
+        let bc = g.add(Node::Ac(Ac::Add, vec![b, c].into()));
+        assert_ne!(g.find(ac), g.find(bc));
+        g.union(a, b);
+        g.rebuild();
+        g.check().unwrap();
+        assert_eq!(g.find(ac), g.find(bc));
+    }
+
+    /// Random adds and merges: after every rebuild the graph is canonical, whatever happened.
+    #[test]
+    fn a_graph_is_canonical_after_any_merges() {
+        let mut seed = 0xdead_beef_cafe_f00du64;
+        let mut roll = |m: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % m
+        };
+        for _ in 0..40 {
+            let mut g = EGraph::new(16);
+            let mut ids: Vec<Id> = (0..6).map(|i| g.add(Node::Leaf(i))).collect();
+            for _ in 0..60 {
+                match roll(4) {
+                    0 | 1 => {
+                        let (x, y) = (ids[roll(ids.len() as u64) as usize], ids[roll(ids.len() as u64) as usize]);
+                        let op = Ac::ALL[roll(3) as usize];
+                        let mut kids = vec![x, y];
+                        kids.sort_unstable();
+                        ids.push(g.add(Node::Ac(op, kids.into())));
+                    }
+                    2 => {
+                        let x = ids[roll(ids.len() as u64) as usize];
+                        ids.push(g.add(Node::Neg(x)));
+                    }
+                    _ => {
+                        let (x, y) = (ids[roll(ids.len() as u64) as usize], ids[roll(ids.len() as u64) as usize]);
+                        g.union(x, y);
+                        if roll(3) == 0 {
+                            g.rebuild();
+                            g.check().unwrap();
+                        }
+                    }
+                }
+            }
+            g.rebuild();
+            g.check().unwrap();
+        }
     }
 
     #[test]

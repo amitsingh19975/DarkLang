@@ -124,32 +124,50 @@ Not done (on purpose, the next step is an e-graph):
 ### egraph (`passes/egraph/`, part of `simplify`, also registered as `egraph`)
 
 Built: an e-graph for the integer arithmetic of a block (one graph per block and integer type, 1 to 128 bits): flat associative-commutative nodes
-over sorted multisets, `Neg`, shifts, constants, leaves. Rules: the rows of `arith/algebra.rs` (identity, absorbing, idempotent, `x ^ x`), flattening,
-distributing a product over a sum, factoring a common factor out of a sum, `x * 2^k` as a shift, `x + x` as a product. Extraction by a cost model
-(product 3, max/min 2, the rest 1), a plan that emits only when the whole graph gets cheaper. Tests: every plan equals the input on random numbers at
-1, 4, 8, 32, 64 and 128 bits; the VM gives the same answers before and after on 80 random functions.
+over sorted multisets, `Neg`, shifts, constants, leaves. Rules: the rows of `arith/algebra.rs` (identity, absorbing, idempotent, `x ^ x`), flattening
+(a nested operand all the way down in one step), distributing a product by a constant over a sum with a constant (`3 * (x + 5)`), factoring a common factor
+out of a sum, `x * 2^k` as a shift, `x + x` as a product. Extraction by a cost model (product 3, max/min 2, the rest 1), a plan that emits only when the whole graph
+gets cheaper. It runs inside `simplify` (the patterns, the e-graph, the patterns again if it changed something); `simplify-patterns` is `simplify` without it, and
+`DARK_EGRAPH=0` leaves it out of every pipeline. `DARK_EGRAPH_TRACE=1` prints a line for each graph (size, rounds, where the time went, cost before and after).
 
-Measured (200 random i32 expressions, depth 4, release): cost as written 1873, after `simplify` 1532, after `egraph` + `simplify` 1386; cheaper than `simplify`
-on 67, equal on 133, dearer on 0; about 0.9 ms per graph. The first version took 15 s for the 200 (4000 nodes, 10 rounds), then 306 ms with tuned limits, now 173 ms
-with a better result. What made it fast, in order of effect:
-- **One form per operand when flattening and distributing** (`flattest`): a class holds several equal forms, and using every one makes the rewrites of a node the
-  product of the forms of its operands; one is enough because they are the same value. This turned the rewrites of a round from thousands into hundreds.
-- **Staged rules**: folding, identities, flattening and strength run until they find nothing new, and only then distributing and factoring, then the first ones again.
-- **Version stamps**: a class carries the round it last changed in, a node the round it was made in; a round looks only at classes that changed or read one that did.
-  (This one is worth little: 10% on its own, the rewrites that remain are new ones.)
-- **Bounds on what is found**: no more rewrites than fit in the graph, and at most 64 from one node.
-- **A node limit proportional to the input** (32 times, at least 400, at most 20000) and 8 rounds. 64 times and 16 rounds finds 1% more for 5 times the time.
-`measure_scaling` shows the time per input node flat (60 to 78 us) from 64 to 512 leaves: linear in the input, and bounded by the node limit above that.
-`cargo test --release -p dark-lang-dil --lib egraph -- --include-ignored --nocapture` prints the tables.
+Tests: every plan equals the input on random numbers at 1, 4, 8, 32, 64 and 128 bits; the VM gives the same answers before and after on 80 random functions;
+`EGraph::check` (every node reads classes that are left, no two nodes are equal, each is in the table) holds after every rebuild, on random merges and after every
+saturation.
+
+Measured (release; `cargo test --release -p dark-lang-dil --lib egraph -- --include-ignored --nocapture --test-threads=1` prints all the tables):
+
+| Program | ops: written / patterns / +e-graph | cost | time of `simplify`: patterns / +e-graph |
+|---|---|---|---|
+| 200 random expressions, depth 4 | | 1873 / 1532 / 1367 | 0.6 ms for each of them with the e-graph |
+| stencil, 25 points | 175 / 164 / 117 | 275 / 264 / 129 | 0.05 ms / 4.9 ms |
+| stencil, 400 points | 2800 / 2639 / 508 | 4400 / 4239 / 520 | 0.5 ms / 7.1 ms |
+| polynomial, degree 24, term by term | 324 / 324 / 314 | 924 / 924 / 894 | 0.06 ms / 2.3 ms |
+| blend, 256 pixels | 2049 / 2046 / 2046 | 3073 / 3070 / 3070 | 0.3 ms / 2.0 ms |
+| hash finalizer, 16 lanes x 8 rounds | 799 / 799 / 799 | 1311 / 1311 / 1311 | 0.19 ms / 0.60 ms |
+| the 15 programs of `examples/dil` | little to find | | 0.22 ms / 0.59 ms in all |
+
+The `perf` workloads (VM, JIT, tiered, cold start, compile time) are within noise with and without it (`DARK_EGRAPH=0` against the default, two runs).
+So: where a block has constants that are not next to each other, or products of sums, it removes a lot (the stencil: 5 times cheaper); where it finds nothing
+it costs about 0.4 us for each op of a graph; it is a loss in compile time for code that has nothing for it (the hash: 3 times the time of the patterns, for no change).
+
+What made it cheap, in order of effect (the first version took 15 s for the 200 random expressions, now 0.12 s):
+- One form per operand when flattening and distributing (`flattest`), and flattening all the way down at once (no ladder of forms of every length).
+- Staged rules: folding, identities, flattening and strength first, to the end; then the rules that make the graph grow, then the first ones again on what those made.
+- Distributing only where it makes a constant fold (a product by a constant of a sum with a constant); anywhere else it only made a bigger graph.
+- Stopping when the cheapest form has not got cheaper for 2 cycles of those stages (`PATIENCE`), instead of running to the node limit.
+- Bounds on what is found (no more rewrites than fit in the graph, at most 64 from one node) and a node limit proportional to the input (32 times, at least 400, at most 20000).
+- An incremental rebuild: each class keeps the classes that read it, and a merge only looks at those; a graph that did not change costs nothing to make consistent
+  (it was 60% of the time on a graph that did not grow).
+- Version stamps: a round looks only at the classes and nodes that changed (worth little on its own).
 
 Not done:
-- In `simplify` since 2026-11-17 (the patterns, then the e-graph, then the patterns again if it changed anything). Checked against the kept `perf` numbers: every workload within noise. A real program as a compile-time benchmark would tell more than random trees.
-- `rebuild` still walks the whole graph each round (a tenth of the time); parent lists would make it touch only what a merge changed.
-- A block with more than a few hundred ops in one graph reaches the node limit before the rules finish, so its far parts get less than its near parts.
+- Nothing decides cheaply that a block has nothing for the graph (a pre-check for the sites the rules need: a sub, a product of a sum, equal operands, a chain of one op).
+  The hash kernel pays 0.4 us for each op for nothing.
 - One block at a time; a value of another block is a leaf. Division and remainder (they may trap), comparisons, `select`, casts and floats are leaves.
 - The cost of a class is a tree cost (a shared operand is counted for each user); sharing is only found when two roots need the same class.
 - The cost model is a guess (cycles of a typical core), not a target's table.
 - No analysis of ranges or known bits; `x & 255` of a value known to be below 256 is not seen.
+- `a * (b + c) - a * b - a * c` is not zero: distributing without a constant is off (it grew the graph for nothing on the programs measured).
 
 ### Other pending items from earlier sessions
 - Identify the "linalgo" crate the user mentioned for linear algebra in the VM (none added).

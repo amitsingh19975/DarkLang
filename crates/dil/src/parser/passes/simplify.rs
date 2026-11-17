@@ -24,11 +24,24 @@ use crate::parser::{
 pub struct Simplify {
     patterns: PatternPass,
     egraph: EGraphPass,
+    /// Whether the e-graph runs (`simplify-patterns` is the pass without it, to see what it costs and what it finds).
+    use_egraph: bool,
 }
 
 /// Resolves `target.if` and the functions named for a target, folds constants, and rewrites the integer arithmetic of each block
 /// into the cheapest form that is equal to it.
+///
+/// `DARK_EGRAPH=0` in the environment leaves the e-graph out (to see what it costs and what it finds in a program).
 pub fn simplify() -> Simplify {
+    simplify_with(std::env::var_os("DARK_EGRAPH").is_none_or(|v| v != "0"))
+}
+
+/// [`simplify`] without the e-graph.
+pub fn simplify_patterns() -> Simplify {
+    simplify_with(false)
+}
+
+fn simplify_with(use_egraph: bool) -> Simplify {
     let mut patterns = PatternSet::new();
     target_eval::add_patterns(&mut patterns);
     super::sroa::add_patterns(&mut patterns);
@@ -44,12 +57,13 @@ pub fn simplify() -> Simplify {
                 ..GreedyConfig::default()
             }),
         egraph: EGraphPass,
+        use_egraph,
     }
 }
 
 impl Pass for Simplify {
     fn name(&self) -> &'static str {
-        "simplify"
+        if self.use_egraph { "simplify" } else { "simplify-patterns" }
     }
 
     fn effect(&self) -> Effect {
@@ -58,7 +72,7 @@ impl Pass for Simplify {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         self.patterns.run(cx, target)?;
-        if self.egraph.run_counting(cx, target)? > 0 {
+        if self.use_egraph && self.egraph.run_counting(cx, target)? > 0 {
             self.patterns.run(cx, target)?;
         }
         Ok(())
@@ -66,10 +80,12 @@ impl Pass for Simplify {
 
     fn shard_factory(&mut self, module: &crate::parser::ir::module::Module) -> Option<ShardFactory> {
         let copies = self.patterns.shard_copies(module)?;
+        let use_egraph = self.use_egraph;
         Some(Arc::new(move || {
             Box::new(Simplify {
                 patterns: copies(),
                 egraph: EGraphPass,
+                use_egraph,
             })
         }))
     }
@@ -80,7 +96,7 @@ impl Simplify {
     pub fn run_on(&mut self, cx: &mut PassCx<'_>, roots: &[OpId]) -> PassResult {
         self.patterns.run_on(cx, roots)?;
         let mut replaced = 0;
-        for &root in roots {
+        for &root in roots.iter().filter(|_| self.use_egraph) {
             replaced += self.egraph.run_counting(cx, root)?;
         }
         if replaced > 0 {

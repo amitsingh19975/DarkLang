@@ -115,6 +115,20 @@ pub fn extract(g: &EGraph, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -> bool) -
     Some(plan)
 }
 
+/// What the cheapest forms of `roots` cost together, each counted on its own (what two of them share is counted twice): a measure to
+/// watch while the graph grows, not the cost of the plan.
+pub fn cost(g: &EGraph, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -> bool) -> u32 {
+    let planned = AHashMap::new();
+    roots
+        .iter()
+        .enumerate()
+        .map(|(i, &root)| {
+            let best = costs(g, &planned, &|l| leaf_ok(l, i));
+            best.get(&g.find(root)).map_or(u32::MAX / 4, |b| b.cost.0)
+        })
+        .sum()
+}
+
 /// The cost of the cheapest node of each class that can be computed, by running until nothing gets cheaper.
 fn costs(
     g: &EGraph,

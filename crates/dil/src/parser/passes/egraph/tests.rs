@@ -3,7 +3,7 @@
 use super::{
     extract::{Op, Plan, Step, extract},
     graph::{Ac, EGraph, Id, Node, Shift, eval_ac, eval_shift, mask},
-    rules::{Limits, saturate},
+    rules::{Limits, saturate, saturate_measured},
 };
 
 #[derive(Debug, Clone)]
@@ -84,6 +84,7 @@ fn optimize(e: &E, bits: u32) -> (Plan, super::rules::Stats) {
     let root = import(&mut g, e);
     let limits = Limits::scaled(g.node_count(), 32);
     let stats = saturate(&mut g, limits);
+    g.check().expect("the graph is canonical after saturating");
     let plan = extract(&g, &[root], &|_, _| true).expect("the input itself is in the graph");
     (plan, stats)
 }
@@ -211,6 +212,45 @@ fn the_graph_grows_by_a_bounded_amount() {
     let (plan, stats) = optimize(&e, 32);
     assert!(stats.nodes <= 20_000, "{stats:?}");
     same_value(&e, &plan, 32, 32);
+}
+
+/// A chain of products flattens in one step: it does not leave a form of every length behind.
+#[test]
+fn a_chain_of_products_is_flattened_in_one_step() {
+    let mut term = k(3);
+    for _ in 0..24 {
+        term = mul(term, var(0));
+    }
+    let mut g = EGraph::new(64);
+    let root = import(&mut g, &term);
+    let initial = g.node_count();
+    saturate(&mut g, Limits::scaled(initial, 32));
+    g.check().unwrap();
+    // 24 products and a few forms of each, not the 24 * 24 / 2 of one more level a round
+    assert!(g.node_count() < initial * 4, "{} nodes from {initial}", g.node_count());
+    let plan = extract(&g, &[root], &|_, _| true).unwrap();
+    same_value(&term, &plan, 64, 8);
+}
+
+/// A graph where nothing gets cheaper stops after two cycles of the rules that make it grow, not at the limit.
+#[test]
+fn a_graph_with_nothing_to_find_stops_early() {
+    // a mix the rules can do nothing with: xor and multiply by constants that are not powers of two
+    let mut e = var(0);
+    for i in 0..30u128 {
+        e = bin(Ac::Xor, mul(e, k(3 + 2 * i)), var((i % 3) as u32 + 1));
+    }
+    let mut g = EGraph::new(64);
+    let root = import(&mut g, &e);
+    let initial = g.node_count();
+    let stats = super::rules::saturate_measured(
+        &mut g,
+        Limits::scaled(initial, 32),
+        super::rules::PATIENCE,
+        &mut |g| super::extract::cost(g, &[root], &|_, _| true),
+    );
+    assert!(stats.iterations < 16, "{stats:?}");
+    assert!(stats.nodes < initial * 3, "{stats:?}");
 }
 
 /// A random expression of `depth` levels over four variables and a few constants.
@@ -377,6 +417,47 @@ fn measure_scaling() {
             t_sat / reps as u32,
             t_ext / reps as u32,
             (t_sat + t_ext).as_secs_f64() * 1e6 / n_in as f64
+        );
+    }
+}
+
+/// Which rule grows a polynomial `sum c_k x^k` written term by term: `cargo test --release -p dark-lang-dil --lib measure_polynomial -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_polynomial() {
+    let degree = 24;
+    let mut e = k(7);
+    for d in 1..=degree {
+        let mut term = k(3 + 5 * d as u128);
+        for _ in 0..d {
+            term = mul(term, var(0));
+        }
+        e = add(e, term);
+    }
+    let base = Limits::default();
+    for (label, limits) in [
+        ("all", base),
+        ("no factor", Limits { factor: false, ..base }),
+        ("no distribute", Limits { distribute: false, ..base }),
+        ("neither", Limits { factor: false, distribute: false, ..base }),
+    ] {
+        let mut g = EGraph::new(64);
+        let root = import(&mut g, &e);
+        let initial = g.node_count();
+        let limits = Limits { iterations: limits.iterations, ..Limits::scaled(initial, 32) }
+            .with_rules(limits.distribute, limits.factor);
+        let t = std::time::Instant::now();
+        let stats = saturate_measured(&mut g, limits, super::rules::PATIENCE, &mut |g| super::extract::cost(g, &[root], &|_, _| true));
+        let took = t.elapsed();
+        let plan = extract(&g, &[root], &|_, _| true).unwrap();
+        println!(
+            "{label:14} {initial} -> {} nodes in {} rounds{} {took:>9.1?}   cost {} (written {})   costs by round {:?}",
+            stats.nodes,
+            stats.iterations,
+            if stats.saturated { "" } else { " (limit)" },
+            plan.cost(),
+            written_cost(&e),
+            stats.costs
         );
     }
 }

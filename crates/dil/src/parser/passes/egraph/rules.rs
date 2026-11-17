@@ -205,19 +205,31 @@ fn flattest(g: &EGraph, k: Id, op: Ac) -> Option<&[Id]> {
 
 /// `a + (b + c)` is `a + b + c`: a node of the same op in an operand's class gives its operands to this one.
 fn flatten(g: &EGraph, op: Ac, kids: &[Id], out: &mut Vec<Term>) {
-    for (i, &k) in kids.iter().enumerate() {
-        let Some(ks) = flattest(g, k, op) else { continue };
-        if kids.len() - 1 + ks.len() > FAN_IN {
-            continue;
+    // every operand that is itself a node of this op gives its operands, and so on down, in one step: a chain of `k` products would
+    // otherwise be flattened one level a round and leave a form of every length behind
+    let mut flat: Vec<Id> = Vec::with_capacity(kids.len());
+    let mut changed = false;
+    for &k in kids {
+        changed |= expand(g, op, k, 0, &mut flat);
+    }
+    if changed && flat.len() <= FAN_IN {
+        out.push(Term::Ac(op, flat.into_iter().map(Term::Id).collect()));
+    }
+}
+
+/// Puts the operands of `k` (as a node of `op`, as far down as it goes) in `flat`, or `k` itself when it is none. Whether it went down.
+fn expand(g: &EGraph, op: Ac, k: Id, depth: usize, flat: &mut Vec<Id>) -> bool {
+    match flattest(g, k, op) {
+        Some(ks) if depth < 32 && flat.len() + ks.len() <= FAN_IN * 2 => {
+            for &inner in ks {
+                expand(g, op, inner, depth + 1, flat);
+            }
+            true
         }
-        let mut terms: Vec<Term> = kids
-            .iter()
-            .enumerate()
-            .filter(|&(j, _)| j != i)
-            .map(|(_, &k)| Term::Id(k))
-            .collect();
-        terms.extend(ks.iter().map(|&k| Term::Id(k)));
-        out.push(Term::Ac(op, terms));
+        _ => {
+            flat.push(k);
+            false
+        }
     }
 }
 
@@ -237,7 +249,12 @@ fn distribute(g: &EGraph, kids: &[Id], out: &mut Vec<Term>) {
             .filter(|&(j, _)| j != i)
             .map(|(_, &k)| k)
             .collect();
-        if others.is_empty() {
+        // only where it makes something fold: a product by a constant of a sum with a constant (`3 * (x + 5)`), which is `3x + 15`.
+        // Anywhere else it makes a bigger graph, and only the rest of the rules can say whether that pays.
+        if others.is_empty()
+            || !others.iter().any(|&o| g.const_of(o).is_some())
+            || !ss.iter().any(|&s| g.const_of(s).is_some())
+        {
             continue;
         }
         let terms = ss
@@ -408,6 +425,8 @@ pub struct Stats {
     pub rebuild: std::time::Duration,
     /// For each round: the classes it looked at, the rewrites it found, and the nodes the graph had after it.
     pub rounds: Vec<(usize, usize, usize)>,
+    /// What the cheapest form cost after each round (when the loop was given a way to say).
+    pub costs: Vec<u32>,
 }
 
 /// How far the loop may go, and which of the rules that make a graph grow it runs.
@@ -420,6 +439,11 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// The same limits with the rules that make a graph grow switched.
+    pub fn with_rules(self, distribute: bool, factor: bool) -> Self {
+        Limits { distribute, factor, ..self }
+    }
+
     /// The limits for a graph that starts with `initial` nodes: a graph may grow to a few times what it was given, so a
     /// small expression is not searched as deep as a big one is allowed to.
     ///
@@ -445,7 +469,17 @@ impl Default for Limits {
 }
 
 /// Runs the rules until the graph stops changing or a limit is reached.
+/// How many cycles (the cheap rules to the end, then one round of the rules that grow the graph) may pass without the cheapest form
+/// getting cheaper before the loop stops.
+pub const PATIENCE: usize = 2;
+
 pub fn saturate(g: &mut EGraph, limits: Limits) -> Stats {
+    saturate_measured(g, limits, usize::MAX, &mut |_| 0)
+}
+
+/// [`saturate`], and after each cycle `cost` says what the cheapest form costs now: the loop stops when that has not gone down for a few cycles,
+/// because what it still finds is not paying for the time it takes.
+pub fn saturate_measured(g: &mut EGraph, limits: Limits, patience: usize, cost: &mut dyn FnMut(&EGraph) -> u32) -> Stats {
     use std::time::Instant;
     let mut stats = Stats::default();
     g.rebuild();
@@ -454,6 +488,8 @@ pub fn saturate(g: &mut EGraph, limits: Limits) -> Stats {
     // those made. A graph that is run to the end by the first rules never pays for the others.
     let (mut since_cheap, mut since_grow) = (0, 0);
     let mut grow = false;
+    let mut best = u32::MAX;
+    let mut stale = 0;
     for _ in 0..limits.iterations * 2 {
         let round = g.advance();
         let started = Instant::now();
@@ -508,6 +544,18 @@ pub fn saturate(g: &mut EGraph, limits: Limits) -> Stats {
             }
             grow = false;
         } else if unchanged {
+            // the cheap rules are done: this is what the graph is worth before the ones that make it grow, or after the last of them
+            let now = cost(g);
+            stats.costs.push(now);
+            if now < best {
+                best = now;
+                stale = 0;
+            } else {
+                stale += 1;
+                if stale >= patience {
+                    break;
+                }
+            }
             grow = true;
         }
         if g.node_count() > limits.nodes {
