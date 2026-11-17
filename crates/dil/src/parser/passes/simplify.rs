@@ -23,6 +23,7 @@ pub fn simplify() -> PatternPass {
     target_eval::add_patterns(&mut patterns);
     super::sroa::add_patterns(&mut patterns);
     crate::parser::dialects::aggregate::add_layout_patterns(&mut patterns);
+    crate::parser::dialects::arith::algebra_patterns(&mut patterns);
     PatternPass::new("simplify", patterns)
         .shardable()
         .with_folder(Arc::new(ArithFolder))

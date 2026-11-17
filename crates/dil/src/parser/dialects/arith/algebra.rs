@@ -1,0 +1,597 @@
+//! What the integer ops of `arith` are, as data, and the rewrites that data gives for free.
+//!
+//! Each op has a row in [`TABLE`]: whether it is commutative and associative, which element
+//! leaves a value alone (`x + 0`), which one swallows it (`x * 0`), which one makes the result
+//! zero (`x % 1`), and what `x op x` is (`x - x` is `0`, `x & x` is `x`). One row replaces the
+//! rules that would be written op by op, and a new op gets all of them by adding its row.
+//!
+//! What the rows drive:
+//!
+//! * [`identity`]: the op is one of its operands or zero, by the elements above. `gvn` and
+//!   `fold-constants` both use it.
+//! * [`add_patterns`]: a constant goes to the right of a commutative op (`3 + x` is `x + 3`), a chain
+//!   of an associative one folds its constants (`(x + 1) + 2` is `x + 3`), and a subtraction of a
+//!   constant is an addition of its negation (`x - 3` is `x + -3`), so a mixed chain folds too.
+//!
+//! The rows hold for integers of a fixed width (arithmetic wraps) and, for the elements that do
+//! not depend on the width, for `index`. Floats have no row: `(a + b) + c` is not `a + (b + c)`
+//! for them, and `x * 1` keeps a NaN's payload.
+
+use rug::Integer;
+
+use crate::parser::{
+    ir::{
+        dialect::dialect::Identity,
+        ids::{TypeId, ValueId},
+        types::Type,
+    },
+    rewrite::{Matchers, OpSpec, PatternSet},
+};
+
+/// A value that is the same in every integer type that has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Elem {
+    Zero,
+    One,
+    /// Every bit set: `-1`.
+    AllOnes,
+    /// The smallest signed number.
+    SignedMin,
+    /// The largest signed number.
+    SignedMax,
+}
+
+/// What `x op x` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Same {
+    /// Nothing is known.
+    Unknown,
+    /// `x`: the op is idempotent.
+    Operand,
+    /// `0`: the op is its own inverse (`x - x`, `x ^ x`).
+    Zero,
+}
+
+/// The algebra of one op.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Algebra {
+    pub name: &'static str,
+    /// `a op b` is `b op a`. Must be what the dialect says in its flags (a test checks it).
+    pub commutative: bool,
+    /// `(a op b) op c` is `a op (b op c)`.
+    pub associative: bool,
+    /// `x op e` is `x` (and `e op x` when the op is commutative).
+    pub identity: Option<Elem>,
+    /// `x op a` is `a` (and `a op x` when the op is commutative).
+    pub absorbing: Option<Elem>,
+    /// `x op e` is `0`.
+    pub zeroed_by: Option<Elem>,
+    pub same: Same,
+}
+
+const fn row(name: &'static str) -> Algebra {
+    Algebra {
+        name,
+        commutative: false,
+        associative: false,
+        identity: None,
+        absorbing: None,
+        zeroed_by: None,
+        same: Same::Unknown,
+    }
+}
+
+const fn ac(name: &'static str) -> Algebra {
+    Algebra {
+        commutative: true,
+        associative: true,
+        ..row(name)
+    }
+}
+
+pub(crate) const TABLE: &[Algebra] = &[
+    Algebra {
+        identity: Some(Elem::Zero),
+        ..ac("arith.addi")
+    },
+    Algebra {
+        identity: Some(Elem::One),
+        absorbing: Some(Elem::Zero),
+        ..ac("arith.muli")
+    },
+    Algebra {
+        identity: Some(Elem::AllOnes),
+        absorbing: Some(Elem::Zero),
+        same: Same::Operand,
+        ..ac("arith.andi")
+    },
+    Algebra {
+        identity: Some(Elem::Zero),
+        absorbing: Some(Elem::AllOnes),
+        same: Same::Operand,
+        ..ac("arith.ori")
+    },
+    Algebra {
+        identity: Some(Elem::Zero),
+        same: Same::Zero,
+        ..ac("arith.xori")
+    },
+    Algebra {
+        identity: Some(Elem::SignedMin),
+        absorbing: Some(Elem::SignedMax),
+        same: Same::Operand,
+        ..ac("arith.maxsi")
+    },
+    Algebra {
+        identity: Some(Elem::Zero),
+        absorbing: Some(Elem::AllOnes),
+        same: Same::Operand,
+        ..ac("arith.maxui")
+    },
+    Algebra {
+        identity: Some(Elem::SignedMax),
+        absorbing: Some(Elem::SignedMin),
+        same: Same::Operand,
+        ..ac("arith.minsi")
+    },
+    Algebra {
+        identity: Some(Elem::AllOnes),
+        absorbing: Some(Elem::Zero),
+        same: Same::Operand,
+        ..ac("arith.minui")
+    },
+    Algebra {
+        identity: Some(Elem::Zero),
+        same: Same::Zero,
+        ..row("arith.subi")
+    },
+    Algebra {
+        identity: Some(Elem::Zero),
+        ..row("arith.shli")
+    },
+    Algebra {
+        identity: Some(Elem::Zero),
+        ..row("arith.shrsi")
+    },
+    Algebra {
+        identity: Some(Elem::Zero),
+        ..row("arith.shrui")
+    },
+    Algebra {
+        identity: Some(Elem::One),
+        ..row("arith.divsi")
+    },
+    Algebra {
+        identity: Some(Elem::One),
+        ..row("arith.divui")
+    },
+    Algebra {
+        zeroed_by: Some(Elem::One),
+        ..row("arith.remsi")
+    },
+    Algebra {
+        zeroed_by: Some(Elem::One),
+        ..row("arith.remui")
+    },
+];
+
+/// The row of op `name`.
+pub(crate) fn of(name: &str) -> Option<&'static Algebra> {
+    TABLE.iter().find(|a| a.name == name)
+}
+
+/// What a type allows: the width of a fixed-width integer, or `index`, whose width is the target's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Width {
+    Fixed(u32),
+    Index,
+}
+
+fn width_of(m: &Matchers<'_>, ty: TypeId) -> Option<Width> {
+    match m.ctx.get_type(ty.base())? {
+        Type::Integer(bits) if *bits >= 1 => Some(Width::Fixed(*bits)),
+        Type::Index => Some(Width::Index),
+        _ => None,
+    }
+}
+
+/// `x` as an unsigned number of `bits` bits.
+fn unsigned(x: &Integer, bits: u32) -> Integer {
+    let modulus = Integer::from(1) << bits;
+    let r = Integer::from(x % &modulus);
+    if r < 0 { r + modulus } else { r }
+}
+
+/// Whether the constant `c` is the element `e` of a type of this width. An element that depends
+/// on the width is nothing for `index`.
+fn is_elem(c: &Integer, e: Elem, width: Width) -> bool {
+    match (width, e) {
+        (_, Elem::Zero) => *c == 0,
+        (_, Elem::One) => *c == 1,
+        (Width::Index, _) => false,
+        (Width::Fixed(bits), Elem::AllOnes) => {
+            unsigned(c, bits) == (Integer::from(1) << bits) - 1
+        }
+        (Width::Fixed(bits), Elem::SignedMin) => {
+            unsigned(c, bits) == Integer::from(1) << (bits - 1)
+        }
+        (Width::Fixed(bits), Elem::SignedMax) => {
+            unsigned(c, bits) == (Integer::from(1) << (bits - 1)) - 1
+        }
+    }
+}
+
+/// What `name a, b` of a type of one of the widths is, by the row of the op: one of the operands, or
+/// zero. `None` when the op has no row, an operand is not that element, or the type is not an
+/// integer.
+pub(crate) fn identity(
+    m: &Matchers<'_>,
+    name: &str,
+    a: ValueId,
+    b: ValueId,
+    ty: TypeId,
+) -> Option<Identity> {
+    let alg = of(name)?;
+    let width = width_of(m, ty)?;
+    let (ca, cb) = (m.const_value(a), m.const_value(b));
+    let is = |c: &Option<Integer>, e: Option<Elem>| match (c, e) {
+        (Some(c), Some(e)) => is_elem(c, e, width),
+        _ => false,
+    };
+    if is(&cb, alg.identity) {
+        return Some(Identity::Operand(a));
+    }
+    if alg.commutative && is(&ca, alg.identity) {
+        return Some(Identity::Operand(b));
+    }
+    if is(&cb, alg.absorbing) {
+        return Some(Identity::Operand(b));
+    }
+    if alg.commutative && is(&ca, alg.absorbing) {
+        return Some(Identity::Operand(a));
+    }
+    if is(&cb, alg.zeroed_by) || (alg.commutative && is(&ca, alg.zeroed_by)) {
+        return Some(Identity::Int(0));
+    }
+    if a == b {
+        return match alg.same {
+            Same::Operand => Some(Identity::Operand(a)),
+            Same::Zero => Some(Identity::Int(0)),
+            Same::Unknown => None,
+        };
+    }
+    None
+}
+
+/// The rewrites the rows give. Added to `simplify` and `fold-constants`, which fold the constant
+/// the associative rewrite leaves behind.
+pub fn add_patterns(set: &mut PatternSet) {
+    for alg in TABLE.iter().filter(|a| a.commutative) {
+        let name = alg.name;
+        // a constant goes to the right: the other rules, and a reader, look for `x op c`
+        set.on(name).named("arith-constant-right").run(|rw, op| {
+            let m = rw.m();
+            let [a, b] = m.operands::<2>(op)?;
+            width_of(&m, m.module().value(a).ty)?;
+            (m.const_value(a).is_some() && m.const_value(b).is_none()).then_some(())?;
+            rw.modify(op, |o| o.set_operands(&[b, a]))
+        });
+        if alg.associative {
+            // `(x op c1) op c2` is `x op (c1 op c2)`
+            set.on(name).named("arith-reassociate").run(move |rw, op| {
+                let (x, c1, c2, ty) = {
+                    let m = rw.m();
+                    let [y, c2] = m.operands::<2>(op)?;
+                    let ty = m.module().value(m.results(op).first().copied()?).ty;
+                    // `index` has no width to wrap in, so what two constants make is not known
+                    matches!(width_of(&m, ty)?, Width::Fixed(_)).then_some(())?;
+                    m.const_value(c2)?;
+                    m.const_value(y).is_none().then_some(())?;
+                    let inner = m.defined_by(y, name)?;
+                    // an inner op someone else reads stays, and the chain would not be shorter
+                    m.has_one_use(y).then_some(())?;
+                    let [x, c1] = m.operands::<2>(inner)?;
+                    m.const_value(c1)?;
+                    (x, c1, c2, ty)
+                };
+                let folded = rw.create_before(op, OpSpec::new(name).operands(&[c1, c2]).result(ty));
+                let folded = rw.results(folded)[0];
+                rw.modify(op, |o| o.set_operands(&[x, folded]))
+            });
+        }
+    }
+    // `x - c` is `x + -c`: one form, so a chain of both folds and `gvn` sees one expression
+    set.on("arith.subi").named("arith-sub-constant").run(|rw, op| {
+        let (x, attr, ty) = {
+            let m = rw.m();
+            let [x, c] = m.operands::<2>(op)?;
+            let ty = m.module().value(c).ty;
+            let Width::Fixed(bits) = width_of(&m, ty)? else {
+                return None;
+            };
+            let value = m.const_value(c)?;
+            m.const_value(x).is_none().then_some(())?;
+            let (attr, ty) = crate::parser::passes::int_constant(&m, ty, bits, &Integer::from(-value));
+            (x, attr, ty)
+        };
+        let negated = rw.constant(op, attr, ty);
+        rw.replace_with(op, OpSpec::new("arith.addi").operands(&[x, negated]).result(ty))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::ir::flags::OpFlags;
+
+    /// The rows say what the dialect's flags say.
+    #[test]
+    fn the_table_agrees_with_the_flags_of_the_ops() {
+        use crate::parser::ir::dialect::dialect::IrDialect;
+        let dialect = super::super::ArithDialect;
+        for alg in TABLE {
+            let flags = dialect.op_flags(alg.name);
+            assert_eq!(
+                flags.contains(OpFlags::COMMUTATIVE),
+                alg.commutative,
+                "{}",
+                alg.name
+            );
+            assert!(
+                !alg.associative || alg.commutative,
+                "{}: only a commutative op is folded as a chain",
+                alg.name
+            );
+            assert!(of(alg.name).is_some());
+        }
+    }
+
+
+    /// `name a b` on `bits`-bit numbers (as unsigned), with wrapping arithmetic.
+    fn eval(name: &str, a: u64, b: u64, bits: u32) -> Option<u64> {
+        let mask = (1u64 << bits) - 1;
+        let signed = |x: u64| -> i64 {
+            if bits > 0 && x >> (bits - 1) & 1 == 1 {
+                x as i64 - (1i64 << bits)
+            } else {
+                x as i64
+            }
+        };
+        let r = match name {
+            "arith.addi" => a.wrapping_add(b),
+            "arith.subi" => a.wrapping_sub(b),
+            "arith.muli" => a.wrapping_mul(b),
+            "arith.andi" => a & b,
+            "arith.ori" => a | b,
+            "arith.xori" => a ^ b,
+            "arith.maxsi" => signed(a).max(signed(b)) as u64,
+            "arith.minsi" => signed(a).min(signed(b)) as u64,
+            "arith.maxui" => a.max(b),
+            "arith.minui" => a.min(b),
+            // a shift by the width or more is not folded, so only the ones in range matter
+            "arith.shli" => (b < bits as u64).then(|| a << b)?,
+            "arith.shrui" => (b < bits as u64).then(|| a >> b)?,
+            "arith.shrsi" => (b < bits as u64).then(|| (signed(a) >> b) as u64)?,
+            "arith.divui" => a.checked_div(b)?,
+            "arith.remui" => a.checked_rem(b)?,
+            "arith.divsi" => signed(a).checked_div(signed(b))? as u64,
+            "arith.remsi" => signed(a).checked_rem(signed(b))? as u64,
+            other => panic!("no evaluation for {other}"),
+        };
+        Some(r & mask)
+    }
+
+    /// Every number of `bits` bits that `is_elem` takes for `e`.
+    fn elements(e: Elem, bits: u32) -> Vec<u64> {
+        (0..1u64 << bits)
+            .filter(|&c| is_elem(&Integer::from(c), e, Width::Fixed(bits)))
+            .collect()
+    }
+
+    /// The rows are true, for every number of a few widths: the elements exist once and do what the
+    /// row says, and the properties hold. A wrong row would make the optimizer change a program.
+    #[test]
+    fn every_row_holds_for_every_number_of_small_widths() {
+        for bits in [1u32, 2, 3, 4, 5] {
+            let all = 0..1u64 << bits;
+            for alg in TABLE {
+                let name = alg.name;
+                for (what, elem) in [
+                    ("identity", alg.identity),
+                    ("absorbing", alg.absorbing),
+                    ("zeroed_by", alg.zeroed_by),
+                ] {
+                    let Some(e) = elem else { continue };
+                    let found = elements(e, bits);
+                    assert_eq!(found.len(), 1, "{name} {what} {e:?} at {bits} bits");
+                    let e = found[0];
+                    for x in all.clone() {
+                        let sides = [eval(name, x, e, bits)]
+                            .into_iter()
+                            .chain(alg.commutative.then(|| eval(name, e, x, bits)));
+                        for got in sides {
+                            let Some(got) = got else { continue };
+                            let want = match what {
+                                "identity" => x,
+                                "absorbing" => e,
+                                _ => 0,
+                            };
+                            assert_eq!(got, want, "{name} {what} x={x} e={e} at {bits} bits");
+                        }
+                    }
+                }
+                for x in all.clone() {
+                    let got = eval(name, x, x, bits);
+                    match (alg.same, got) {
+                        (Same::Operand, Some(g)) => assert_eq!(g, x, "{name} x={x}"),
+                        (Same::Zero, Some(g)) => assert_eq!(g, 0, "{name} x={x}"),
+                        _ => {}
+                    }
+                }
+                for a in all.clone() {
+                    for b in all.clone() {
+                        if alg.commutative {
+                            assert_eq!(
+                                eval(name, a, b, bits),
+                                eval(name, b, a, bits),
+                                "{name} commutes at {bits} bits"
+                            );
+                        }
+                        if alg.associative {
+                            for c in all.clone() {
+                                let left = eval(name, eval(name, a, b, bits).unwrap(), c, bits);
+                                let right = eval(name, a, eval(name, b, c, bits).unwrap(), bits);
+                                assert_eq!(left, right, "{name} associates ({a} {b} {c}) at {bits} bits");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    use std::sync::Arc;
+
+    use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+    use crate::{
+        parser::{
+            pass::{PassManager, PassRegistry, Pipeline},
+            passes::register_standard,
+        },
+        testing::convert::run,
+    };
+
+    fn after(src: &str, passes: &str) -> String {
+        let mut c = run(src);
+        assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+        let capture = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = capture.clone();
+        let codes = dark_lang_diagnostics::code_registry();
+        let mut registry = PassRegistry::new();
+        register_standard(&mut registry);
+        let pipeline = Pipeline::parse(passes, &registry).expect("a known pipeline");
+        let mut manager = PassManager::new();
+        manager.set_pipeline(pipeline).keep_going(true);
+        let ok = manager
+            .run(&c.ctx, &mut c.module, &consumer, &codes)
+            .is_ok();
+        let mut text = String::new();
+        crate::parser::ir::dumper::Writer::new(&mut text)
+            .write_module(&c.ctx, &c.module)
+            .expect("prints");
+        assert!(ok, "{}\n{text}", capture.take());
+        text
+    }
+
+    const RUN: &str = "simplify, verify-structure, verify-types";
+
+    fn count(text: &str, op: &str) -> usize {
+        text.matches(op).count()
+    }
+
+    #[test]
+    fn a_constant_goes_to_the_right() {
+        let src = "func.func @f(%x: i32) -> i32 {\n %c = arith.constant 3 : i32\n %r = arith.addi %c, %x : i32\n func.return %r : i32\n}";
+        let text = after(src, RUN);
+        assert!(text.contains("arith.addi %x, %c"), "{text}");
+    }
+
+    #[test]
+    fn a_chain_of_one_associative_op_folds_its_constants() {
+        let src = "func.func @f(%x: i32) -> i32 {\n %a = arith.constant 1 : i32\n %b = arith.constant 2 : i32\n %c = arith.constant 3 : i32\n \
+            %r1 = arith.addi %x, %a : i32\n %r2 = arith.addi %r1, %b : i32\n %r3 = arith.addi %r2, %c : i32\n func.return %r3 : i32\n}";
+        let text = after(src, RUN);
+        assert_eq!(count(&text, "arith.addi"), 1, "{text}");
+        assert!(text.contains("arith.constant 6 : i32"), "{text}");
+    }
+
+    #[test]
+    fn a_product_a_maximum_and_a_mask_fold_the_same_way() {
+        let src = "func.func @f(%x: i32) -> (i32, i32, i32) {\n %a = arith.constant 2 : i32\n %b = arith.constant 5 : i32\n \
+            %m1 = arith.muli %x, %a : i32\n %m2 = arith.muli %m1, %b : i32\n \
+            %x1 = arith.maxsi %x, %a : i32\n %x2 = arith.maxsi %x1, %b : i32\n \
+            %k = arith.constant 6 : i32\n %l = arith.constant 3 : i32\n %n1 = arith.andi %x, %k : i32\n %n2 = arith.andi %n1, %l : i32\n func.return %m2, %x2, %n2 : i32, i32, i32\n}";
+        let text = after(src, RUN);
+        assert_eq!(count(&text, "arith.muli"), 1, "{text}");
+        assert_eq!(count(&text, "arith.maxsi"), 1, "{text}");
+        assert_eq!(count(&text, "arith.andi"), 1, "{text}");
+        assert!(text.contains("arith.constant 10 : i32"), "{text}");
+        assert!(text.contains("arith.constant 2 : i32"), "{text}");
+    }
+
+    /// Masks that share no bit: the chain is zero, by the row, whatever `x` is.
+    #[test]
+    fn masks_with_nothing_in_common_make_zero() {
+        let src = "func.func @f(%x: i32) -> i32 {\n %a = arith.constant 2 : i32\n %b = arith.constant 5 : i32\n \
+            %n1 = arith.andi %x, %a : i32\n %n2 = arith.andi %n1, %b : i32\n func.return %n2 : i32\n}";
+        let text = after(src, RUN);
+        assert_eq!(count(&text, "arith.andi"), 0, "{text}");
+        assert!(text.contains("arith.constant 0 : i32"), "{text}");
+    }
+
+    #[test]
+    fn an_add_and_a_subtract_of_constants_fold_together() {
+        let src = "func.func @f(%x: i32) -> i32 {\n %a = arith.constant 3 : i32\n %b = arith.constant 5 : i32\n \
+            %r1 = arith.subi %x, %a : i32\n %r2 = arith.addi %r1, %b : i32\n func.return %r2 : i32\n}";
+        let text = after(src, RUN);
+        assert_eq!(count(&text, "arith.addi"), 1, "{text}");
+        assert_eq!(count(&text, "arith.subi"), 0, "{text}");
+        assert!(text.contains("arith.constant 2 : i32"), "{text}");
+    }
+
+    #[test]
+    fn two_negations_by_xor_are_the_value() {
+        let src = "func.func @f(%x: i32) -> i32 {\n %m = arith.constant -1 : i32\n %a = arith.xori %x, %m : i32\n %b = arith.xori %a, %m : i32\n func.return %b : i32\n}";
+        let text = after(src, RUN);
+        assert!(text.contains("func.return %x : i32"), "{text}");
+        assert_eq!(count(&text, "arith.xori"), 0, "{text}");
+    }
+
+    #[test]
+    fn a_chain_somebody_else_reads_is_left_alone() {
+        let src = "func.func @f(%x: i32) -> (i32, i32) {\n %a = arith.constant 1 : i32\n %b = arith.constant 2 : i32\n \
+            %r1 = arith.addi %x, %a : i32\n %r2 = arith.addi %r1, %b : i32\n func.return %r1, %r2 : i32, i32\n}";
+        let text = after(src, RUN);
+        assert_eq!(count(&text, "arith.addi"), 2, "{text}");
+    }
+
+    #[test]
+    fn floats_and_index_keep_their_chains() {
+        let src = "func.func @f(%x: f32, %i: index) -> (f32, index) {\n %a = arith.constant 1.0 : f32\n %b = arith.constant 2.0 : f32\n \
+            %p = arith.constant 1 : index\n %q = arith.constant 2 : index\n \
+            %f1 = arith.addf %x, %a : f32\n %f2 = arith.addf %f1, %b : f32\n \
+            %i1 = arith.addi %i, %p : index\n %i2 = arith.addi %i1, %q : index\n func.return %f2, %i2 : f32, index\n}";
+        let text = after(src, RUN);
+        assert_eq!(count(&text, "arith.addf"), 2, "{text}");
+        assert_eq!(count(&text, "arith.addi"), 2, "{text}");
+    }
+
+    #[test]
+    fn the_elements_of_a_row_leave_a_value_alone_at_any_width() {
+        let src = "func.func @f(%x: i8, %y: i8) -> (i8, i8, i8, i8) {\n %lo = arith.constant -128 : i8\n %hi = arith.constant 127 : i8\n %ones = arith.constant -1 : i8\n %one = arith.constant 1 : i8\n \
+            %a = arith.maxsi %x, %lo : i8\n %b = arith.minsi %y, %hi : i8\n %c = arith.andi %x, %ones : i8\n %d = arith.remui %y, %one : i8\n func.return %a, %b, %c, %d : i8, i8, i8, i8\n}";
+        let text = after(src, RUN);
+        assert!(text.contains("func.return %x, %y, %x, %"), "{text}");
+        assert_eq!(count(&text, "arith.max"), 0, "{text}");
+        assert_eq!(count(&text, "arith.min"), 0, "{text}");
+        assert_eq!(count(&text, "arith.rem"), 0, "{text}");
+    }
+
+    #[test]
+    fn the_elements_of_a_width() {
+        let w = Width::Fixed(8);
+        assert!(is_elem(&Integer::from(-1), Elem::AllOnes, w));
+        assert!(is_elem(&Integer::from(255), Elem::AllOnes, w));
+        assert!(is_elem(&Integer::from(-128), Elem::SignedMin, w));
+        assert!(is_elem(&Integer::from(127), Elem::SignedMax, w));
+        assert!(!is_elem(&Integer::from(127), Elem::SignedMin, w));
+        // one bit: the signed range is -1 to 0
+        let one = Width::Fixed(1);
+        assert!(is_elem(&Integer::from(1), Elem::SignedMin, one));
+        assert!(is_elem(&Integer::from(0), Elem::SignedMax, one));
+        // `index` knows no width
+        assert!(is_elem(&Integer::from(0), Elem::Zero, Width::Index));
+        assert!(!is_elem(&Integer::from(-1), Elem::AllOnes, Width::Index));
+    }
+}

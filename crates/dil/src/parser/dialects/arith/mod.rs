@@ -19,6 +19,9 @@ use crate::parser::{
     },
 };
 
+mod algebra;
+pub use algebra::add_patterns as algebra_patterns;
+pub(crate) use algebra::identity as algebra_identity;
 mod convert;
 mod cst_parser;
 mod dump;

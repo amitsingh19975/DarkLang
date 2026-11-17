@@ -9,7 +9,7 @@ use crate::parser::{
 ///   `select %c, %x, %x`, and `select %c, true, false` (`%c`).
 /// * A constant: `x - x`, `x ^ x`, `x * 0`, `x & 0`, `x % 1`, and a comparison of a value with itself.
 ///
-/// Integers and `index` only: floats keep their `-0` and NaN.
+/// The rest comes from the rows of `algebra::TABLE`. Integers and `index` only: floats keep their `-0` and NaN.
 pub(super) fn identity(m: &Matchers<'_>, op: OpId) -> Option<Identity> {
     let name = m.name(op);
     let results = m.results(op);
@@ -51,45 +51,5 @@ pub(super) fn identity(m: &Matchers<'_>, op: OpId) -> Option<Identity> {
     if m.module().value(a).ty != ty || m.module().value(b).ty != ty {
         return None;
     }
-    let (ca, cb) = (m.const_int(a), m.const_int(b));
-    let value = Identity::Operand;
-    match name {
-        "arith.addi" => match (ca, cb) {
-            (_, Some(0)) => Some(value(a)),
-            (Some(0), _) => Some(value(b)),
-            _ => None,
-        },
-        "arith.ori" => match (ca, cb) {
-            (_, Some(0)) => Some(value(a)),
-            (Some(0), _) => Some(value(b)),
-            _ if a == b => Some(value(a)),
-            _ => None,
-        },
-        "arith.xori" => match (ca, cb) {
-            (_, Some(0)) => Some(value(a)),
-            (Some(0), _) => Some(value(b)),
-            _ if a == b => Some(Identity::Int(0)),
-            _ => None,
-        },
-        "arith.subi" => match cb {
-            Some(0) => Some(value(a)),
-            _ if a == b => Some(Identity::Int(0)),
-            _ => None,
-        },
-        "arith.shli" | "arith.shrsi" | "arith.shrui" => (cb == Some(0)).then_some(value(a)),
-        "arith.muli" => match (ca, cb) {
-            (_, Some(1)) => Some(value(a)),
-            (Some(1), _) => Some(value(b)),
-            (_, Some(0)) | (Some(0), _) => Some(Identity::Int(0)),
-            _ => None,
-        },
-        "arith.divsi" | "arith.divui" => (cb == Some(1)).then_some(value(a)),
-        "arith.remsi" | "arith.remui" => (cb == Some(1)).then_some(Identity::Int(0)),
-        "arith.andi" => match (ca, cb) {
-            (_, Some(0)) | (Some(0), _) => Some(Identity::Int(0)),
-            _ if a == b => Some(value(a)),
-            _ => None,
-        },
-        _ => None,
-    }
+    super::algebra::identity(m, name, a, b, ty)
 }

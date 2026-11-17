@@ -31,6 +31,7 @@ pub struct ArithFolder;
 pub fn fold_constants() -> PatternPass {
     let mut set = PatternSet::new();
     crate::parser::dialects::vector::fold_patterns(&mut set);
+    crate::parser::dialects::arith::algebra_patterns(&mut set);
     PatternPass::new("fold-constants", set)
         .with_folder(std::sync::Arc::new(ArithFolder))
         .with_config(GreedyConfig {
@@ -109,51 +110,36 @@ impl Folder for ArithFolder {
     }
 }
 
-/// `x + 0`, `0 + x`, `x - 0`, `x * 1`, `x / 1`, `x | 0`, `x ^ 0`, `x << 0` are `x`; `x * 0` and
-/// `x & 0` are `0`. Any integer wider than one bit, and `index`: nothing here depends on the width.
+/// What the row of the op in `arith::algebra` says (`x + 0` is `x`, `x * 0` is `0`, `x - x` is `0`): any integer, and
+/// `index` for the elements that do not depend on the width.
 fn identity(m: &Matchers<'_>, op: OpId, name: &str) -> Option<FoldOutcome> {
+    use crate::parser::ir::dialect::dialect::Identity;
     let [a, b] = m.operands::<2>(op)?;
     let ty = m.module().value(a).ty;
-    match m.ctx.get_type(ty)? {
-        Type::Integer(bits) if *bits > 1 => {}
-        Type::Index => {}
-        _ => return None,
-    }
     if m.module().value(b).ty != ty {
         return None;
     }
-    let (ca, cb) = (m.const_int(a), m.const_int(b));
-    let value = |v: ValueId| Some(FoldOutcome::Values(vec![v]));
-    let zero = || {
-        let id = m.module.buf.value_store.intern_int(Integer::from(0));
-        let inner = m
-            .ctx
-            .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
-        let attr = m.ctx.intern_attr(AttrValue::Typed {
-            value: inner,
-            ty,
-            span: TokenSpanIndex::INVALID,
-        });
-        Some(FoldOutcome::Constants(vec![(attr, ty)]))
-    };
-    match name {
-        "arith.addi" | "arith.ori" | "arith.xori" => match (ca, cb) {
-            (_, Some(0)) => value(a),
-            (Some(0), _) => value(b),
-            _ => None,
-        },
-        "arith.subi" | "arith.shli" | "arith.shrsi" | "arith.shrui" => {
-            (cb == Some(0)).then(|| FoldOutcome::Values(vec![a]))
+    match crate::parser::dialects::arith::algebra_identity(m, name, a, b, ty)? {
+        Identity::Operand(v) => Some(FoldOutcome::Values(vec![v])),
+        Identity::Int(n) => {
+            let value = Integer::from(n);
+            Some(match width(m, ty) {
+                Some(bits) => FoldOutcome::Constants(vec![constant(m, ty, bits, &value)]),
+                // `index`: a typed integer, which is all its constants are
+                None => {
+                    let id = m.module.buf.value_store.intern_int(value);
+                    let inner = m
+                        .ctx
+                        .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+                    let attr = m.ctx.intern_attr(AttrValue::Typed {
+                        value: inner,
+                        ty,
+                        span: TokenSpanIndex::INVALID,
+                    });
+                    FoldOutcome::Constants(vec![(attr, ty)])
+                }
+            })
         }
-        "arith.muli" => match (ca, cb) {
-            (_, Some(1)) => value(a),
-            (Some(1), _) => value(b),
-            (_, Some(0)) | (Some(0), _) => zero(),
-            _ => None,
-        },
-        "arith.divsi" | "arith.divui" => (cb == Some(1)).then(|| FoldOutcome::Values(vec![a])),
-        "arith.andi" => (ca == Some(0) || cb == Some(0)).then(zero).flatten(),
-        _ => None,
     }
 }
 
@@ -180,7 +166,7 @@ fn signed(x: &Integer, bits: u32) -> Integer {
 
 /// The constant `x` of the integer type `ty` as an attribute: a boolean for `i1`, a typed integer
 /// (the signed reading) otherwise.
-fn constant(m: &Matchers<'_>, ty: TypeId, bits: u32, x: &Integer) -> (AttrId, TypeId) {
+pub(crate) fn constant(m: &Matchers<'_>, ty: TypeId, bits: u32, x: &Integer) -> (AttrId, TypeId) {
     let x = unsigned(x, bits);
     let attr = if bits == 1 {
         m.ctx
