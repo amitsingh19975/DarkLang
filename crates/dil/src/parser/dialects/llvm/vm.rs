@@ -174,6 +174,36 @@ pub(super) fn define(
     Ok(())
 }
 
+/// Writes into the data of an `llvm.mlir.global` the addresses its relocations name (`relocs`): of functions, which are C pointers to them, and of other
+/// globals. A table of function pointers is data that is written once, here, when every function of the source is there.
+pub(super) fn relocate(
+    ctx: &Context,
+    module: &Module,
+    op: OpId,
+    runtime: &Runtime,
+    resolve: &mut dyn FnMut(&str) -> Result<usize, String>,
+) -> Result<(), String> {
+    if module.get_string(module.op(op).name) != "llvm.mlir.global" {
+        return Ok(());
+    }
+    let relocs = super::memory::relocations(ctx, module, op)?;
+    if relocs.is_empty() {
+        return Ok(());
+    }
+    let name = module.get_ident(module.op(op).sym_name);
+    let Some(Symbol::Data(id)) = runtime.lookup(name) else {
+        return Err(format!("the global `{name}` has no data to relocate"));
+    };
+    let base = runtime.data_address(id).ok_or("no address")?;
+    let width = module.target.pointer_width() as usize / 8;
+    for r in relocs {
+        let address = (resolve(&r.symbol).map_err(|e| format!("the relocation of `{name}` at byte {}: {e}", r.offset))? as i64).wrapping_add(r.addend) as u64;
+        // SAFETY: inside the data of the global (checked by `relocations`); nothing reads it before the source is added
+        unsafe { std::ptr::copy_nonoverlapping(address.to_le_bytes().as_ptr(), (base + r.offset) as *mut u8, width) };
+    }
+    Ok(())
+}
+
 /// An atomic update of the value at an address: a compare-and-swap loop on the bits, `SeqCst`. The VM's threads (and native code) see one
 /// indivisible step. Sizes of 1, 2, 4 and 8 bytes.
 fn with_atomic<R>(

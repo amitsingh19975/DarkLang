@@ -196,6 +196,19 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         Ok(())
     }
 
+    /// Called for each top-level op of a source added to the VM, once every function of it is there: a dialect whose data holds the address of a function or of other
+    /// data (a table of function pointers) writes them in. `resolve` gives the address of the function or the data a symbol names.
+    fn vm_relocate(
+        &self,
+        _ctx: &crate::parser::ir::context::Context,
+        _module: &crate::parser::ir::module::Module,
+        _op: crate::parser::ir::ids::OpId,
+        _runtime: &dark_lang_common::runtime::Runtime,
+        _resolve: &mut dyn FnMut(&str) -> Result<usize, String>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     fn mlir_ops(&self) -> &'static [&'static str] {
         &[]
     }

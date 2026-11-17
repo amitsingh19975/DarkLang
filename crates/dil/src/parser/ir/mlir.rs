@@ -184,6 +184,8 @@ pub struct MlirData {
     pub bytes: Vec<u8>,
     pub align: usize,
     pub constant: bool,
+    /// Addresses the data holds, written when the functions and the other data they name exist: `(offset, symbol, addend)`.
+    pub relocs: Vec<(usize, String, i64)>,
 }
 
 impl MlirEmit {

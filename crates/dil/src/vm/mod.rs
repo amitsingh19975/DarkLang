@@ -1428,6 +1428,19 @@ impl Vm {
             }
             names.push(name);
         }
+        // the data that holds addresses (a table of function pointers) gets them now that the functions are there
+        let mut relocated = Ok(());
+        for op in unit.module.block_ops(unit.module.module_block()) {
+            let Some(dialect) = unit.module.resolve_dialect(&unit.ctx, unit.module.op(op).dialect) else { continue };
+            relocated = dialect.vm_relocate(&unit.ctx, &unit.module, op, &self.inner.runtime, &mut |name| self.symbol_address(name));
+            if relocated.is_err() {
+                break;
+            }
+        }
+        if let Err(error) = relocated {
+            undo(&names);
+            return Err(error);
+        }
         // a host function the source declares (`func.func private @log(i64) -> i64`) can be called from native code: its C pointer is a symbol
         for op in unit.module.block_ops(unit.module.module_block()) {
             let data = unit.module.op(op);
@@ -1576,6 +1589,14 @@ impl Vm {
             .expect("not poisoned")
             .push(Stub { _closure: closure });
         Ok(address)
+    }
+
+    /// The address a symbol stands for in data: the address of the data a global names, or the C pointer to the function.
+    fn symbol_address(&self, name: &str) -> Result<usize, String> {
+        if let Some(dark_lang_common::runtime::Symbol::Data(id)) = self.inner.runtime.lookup(name) {
+            return self.inner.runtime.data_address(id).ok_or_else(|| format!("`{name}` has no address"));
+        }
+        self.c_pointer(name)
     }
 
     /// A C function pointer (`void *(*)(void *)`, or whatever the function's signature is in C's terms) that calls the IR function `name`: for a library
@@ -3503,6 +3524,54 @@ mod tests {
         let file = DilmFile::open(crate::parser::ir::dilm::write(&ctx, &lib).unwrap()).unwrap();
         let mut caller = parse_module(&ctx, "func.func @caller() {\n asm.block aarch64 {\n bl @lib::@callee\n }\n func.return\n}", "m.dil").unwrap();
         assert_eq!(caller.link_dilm(&ctx, &file, "lib", Roots::Referenced).unwrap().loaded, ["callee"]);
+    }
+
+    const VTABLE: &str = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}\n\
+        func.func @dbl(%a: i64) -> i64 {\n %r = arith.addi %a, %a : i64\n func.return %r : i64\n}\n\
+        llvm.mlir.global constant @vt() {relocs = [{offset = 0 : i64, symbol = @inc}, {offset = 8 : i64, symbol = @dbl}]} : !llvm.array<2 x !llvm.ptr>\n\
+        func.func @dispatch(%i: i64, %x: i64) -> i64 {\n %t = llvm.mlir.addressof @vt : !llvm.ptr\n %slot = llvm.getelementptr %t[%i] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr\n \
+        %raw = llvm.load %slot : !llvm.ptr -> !llvm.ptr\n %f = builtin.unrealized_conversion_cast %raw : !llvm.ptr to (i64) -> i64\n %r = func.call_indirect %f(%x) : (i64) -> i64\n func.return %r : i64\n}";
+
+    /// A table of function pointers as static data: the addresses are written when the functions are there, and a virtual call is a load and a call through it.
+    #[test]
+    fn a_global_holds_the_addresses_of_functions() {
+        let vm = Vm::new();
+        vm.add_source(VTABLE).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.call("dispatch", &[Value::Int(0), Value::Int(10)]), Ok(Value::Int(11)));
+        assert_eq!(vm.call("dispatch", &[Value::Int(1), Value::Int(10)]), Ok(Value::Int(20)));
+    }
+
+    #[test]
+    fn a_global_holds_the_address_of_another_global_and_of_a_function_of_a_nested_module() {
+        let vm = Vm::new();
+        vm.add_source(
+            "llvm.mlir.global constant @answer(dense<[40, 2]> : tensor<2xi64>) : !llvm.array<2 x i64>\n\
+             llvm.mlir.global constant @pointer() {relocs = [{offset = 0 : i64, symbol = @answer, addend = 8 : i64}]} : !llvm.array<1 x !llvm.ptr>\n\
+             llvm.mlir.global constant @table() {relocs = [{offset = 0 : i64, symbol = @lib::@one}]} : !llvm.array<1 x !llvm.ptr>\n\
+             module @lib {\n func.func @one() -> i64 {\n %c = arith.constant 1 : i64\n func.return %c : i64\n }\n}\n\
+             func.func @second() -> i64 {\n %p = llvm.mlir.addressof @pointer : !llvm.ptr\n %a = llvm.load %p : !llvm.ptr -> !llvm.ptr\n %v = llvm.load %a : !llvm.ptr -> i64\n func.return %v : i64\n}\n\
+             func.func @through_table() -> i64 {\n %t = llvm.mlir.addressof @table : !llvm.ptr\n %raw = llvm.load %t : !llvm.ptr -> !llvm.ptr\n %f = builtin.unrealized_conversion_cast %raw : !llvm.ptr to () -> i64\n \
+             %r = func.call_indirect %f() : () -> i64\n func.return %r : i64\n}",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        // the address of `@answer`, 8 bytes on: its second element
+        assert_eq!(vm.call("second", &[]), Ok(Value::Int(2)));
+        assert_eq!(vm.call("through_table", &[]), Ok(Value::Int(1)));
+    }
+
+    #[test]
+    fn a_relocation_that_does_not_fit_or_names_nothing_is_refused() {
+        let vm = Vm::new();
+        let error = vm
+            .add_source("llvm.mlir.global constant @t() {relocs = [{offset = 8 : i64, symbol = @f}]} : !llvm.array<1 x !llvm.ptr>\nfunc.func @f() {\n func.return\n}")
+            .unwrap_err();
+        assert!(error.contains("relocations of the global `@t`") && error.contains("does not fit"), "{error}");
+        let error = vm.add_source("llvm.mlir.global constant @u() {relocs = [{offset = 0 : i64, symbol = @missing}]} : !llvm.array<1 x !llvm.ptr>").unwrap_err();
+        assert!(error.contains("missing"), "{error}");
+        let error = vm
+            .add_source("llvm.mlir.global constant @w() {relocs = [{offset = 0 : i64, symbol = @f}, {offset = 4 : i64, symbol = @f}]} : !llvm.array<2 x !llvm.ptr>\nfunc.func @f() {\n func.return\n}")
+            .unwrap_err();
+        assert!(error.contains("overlap"), "{error}");
     }
 
     #[test]

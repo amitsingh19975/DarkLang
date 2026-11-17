@@ -788,6 +788,59 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
 
 // MARK: Data
 
+/// One relocation of a global: the address of `symbol`, plus `addend`, is stored at byte `offset` of its data (a pointer wide, little endian).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reloc {
+    pub offset: usize,
+    /// The name of a function or of another global (a path of a nested module is written with `::`).
+    pub symbol: String,
+    pub addend: i64,
+}
+
+/// The relocations of an `llvm.mlir.global` (`relocs = [{offset = 8 : i64, symbol = @f, addend = 0 : i64}]`), checked: each offset leaves room for a
+/// pointer inside the data.
+pub(crate) fn relocations(ctx: &Context, module: &Module, op: OpId) -> Result<Vec<Reloc>, String> {
+    let data = module.op(op);
+    let Some(AttrValue::List(items, _)) = attr(ctx, module, data, "relocs") else {
+        return match attr(ctx, module, data, "relocs") {
+            None => Ok(Vec::new()),
+            Some(_) => Err("`relocs` is a list of `{offset = N : i64, symbol = @name}`".into()),
+        };
+    };
+    let size = match attr(ctx, module, data, "global_type") {
+        Some(AttrValue::Type(ty, _)) => crate::vm::memory::size_of(module, ctx, *ty)?,
+        _ => return Err("a global needs a type".into()),
+    };
+    let pointer = module.target.pointer_width() as usize / 8;
+    let mut out: Vec<Reloc> = Vec::new();
+    for item in items {
+        let AttrValue::Dict(entries, _) = item else {
+            return Err("an entry of `relocs` is a `{offset = N : i64, symbol = @name}`".into());
+        };
+        let find = |key: &str| {
+            let key = module.attr_key(key);
+            entries.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v))
+        };
+        let offset = match find("offset").and_then(|v| int_of(ctx, module, v)) {
+            Some(n) if n >= 0 => n as usize,
+            _ => return Err("a relocation needs an `offset` that is an integer, not negative".into()),
+        };
+        let symbol = match find("symbol") {
+            Some(AttrValue::SymbolRef(path, _)) => path.iter().map(|&id| module.get_ident(id)).collect::<Vec<_>>().join("::"),
+            _ => return Err("a relocation needs a `symbol` (`@name`)".into()),
+        };
+        let addend = find("addend").and_then(|v| int_of(ctx, module, v)).unwrap_or(0) as i64;
+        if offset.checked_add(pointer).is_none_or(|end| end > size) {
+            return Err(format!("the relocation at byte {offset} does not fit in {size} bytes with a pointer of {pointer}"));
+        }
+        if out.iter().any(|r| r.offset < offset + pointer && offset < r.offset + pointer) {
+            return Err(format!("two relocations overlap at byte {offset}"));
+        }
+        out.push(Reloc { offset, symbol, addend });
+    }
+    Ok(out)
+}
+
 /// The bytes an `llvm.mlir.global` holds: `value` laid out (little endian) up to the size of `global_type`, or zeros.
 pub(super) fn global_data(
     ctx: &Context,
@@ -801,7 +854,9 @@ pub(super) fn global_data(
         _ => return Err("a global needs a type".into()),
     };
     let constant = attr(ctx, module, data, "constant").is_some();
-    data_of(module, ctx, name, size, attr(ctx, module, data, "value"), constant)
+    let mut out = data_of(module, ctx, name, size, attr(ctx, module, data, "value"), constant)?;
+    out.relocs = relocations(ctx, module, op)?.into_iter().map(|r| (r.offset, r.symbol, r.addend)).collect();
+    Ok(out)
 }
 
 /// The data of a global of `size` bytes: `value` laid out (little endian), or zeros.
@@ -851,6 +906,7 @@ pub(crate) fn data_of(
         bytes,
         align,
         constant,
+        relocs: Vec::new(),
     })
 }
 

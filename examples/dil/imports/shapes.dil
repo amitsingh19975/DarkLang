@@ -1,0 +1,63 @@
+// A library of two classes with virtual methods, for `main.dil` to import (see `imports/README.md`).
+//
+// An object is three words: [pointer to its class's table, a, b]. The tables are constants whose entries are the addresses of the class's functions.
+
+func.func @square_area(%obj: !llvm.ptr) -> i64 {
+  %one = arith.constant 1 : i64
+  %at = llvm.getelementptr %obj[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %a = llvm.load %at : !llvm.ptr -> i64
+  %r = arith.muli %a, %a : i64
+  func.return %r : i64
+}
+
+func.func @rect_area(%obj: !llvm.ptr) -> i64 {
+  %one = arith.constant 1 : i64
+  %two = arith.constant 2 : i64
+  %pa = llvm.getelementptr %obj[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %pb = llvm.getelementptr %obj[%two] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %a = llvm.load %pa : !llvm.ptr -> i64
+  %b = llvm.load %pb : !llvm.ptr -> i64
+  %r = arith.muli %a, %b : i64
+  func.return %r : i64
+}
+
+llvm.mlir.global constant @square_vt() {relocs = [{offset = 0 : i64, symbol = @square_area}]} : !llvm.array<1 x !llvm.ptr>
+llvm.mlir.global constant @rect_vt() {relocs = [{offset = 0 : i64, symbol = @rect_area}]} : !llvm.array<1 x !llvm.ptr>
+
+// `new_square(obj, side)` and `new_rect(obj, a, b)` fill in the three words of the object `obj` points at
+func.func @new_square(%obj: !llvm.ptr, %side: i64) {
+  %one = arith.constant 1 : i64
+  %vt = llvm.mlir.addressof @square_vt : !llvm.ptr
+  llvm.store %vt, %obj : !llvm.ptr, !llvm.ptr
+  %at = llvm.getelementptr %obj[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  llvm.store %side, %at : i64, !llvm.ptr
+  func.return
+}
+
+func.func @new_rect(%obj: !llvm.ptr, %a: i64, %b: i64) {
+  %one = arith.constant 1 : i64
+  %two = arith.constant 2 : i64
+  %vt = llvm.mlir.addressof @rect_vt : !llvm.ptr
+  llvm.store %vt, %obj : !llvm.ptr, !llvm.ptr
+  %pa = llvm.getelementptr %obj[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %pb = llvm.getelementptr %obj[%two] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  llvm.store %a, %pa : i64, !llvm.ptr
+  llvm.store %b, %pb : i64, !llvm.ptr
+  func.return
+}
+
+// the virtual call of slot 0: whatever the object's class says `area` is
+func.func @area(%obj: !llvm.ptr) -> i64 {
+  %zero = arith.constant 0 : i64
+  %vtable = llvm.load %obj : !llvm.ptr -> !llvm.ptr
+  %entry = llvm.getelementptr %vtable[%zero] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr
+  %raw = llvm.load %entry : !llvm.ptr -> !llvm.ptr
+  %method = builtin.unrealized_conversion_cast %raw : !llvm.ptr to (!llvm.ptr) -> i64
+  %r = func.call_indirect %method(%obj) : (!llvm.ptr) -> i64
+  func.return %r : i64
+}
+
+// not used by `main.dil`: a link reads only what the program reaches
+func.func @unused(%x: i64) -> i64 {
+  func.return %x : i64
+}

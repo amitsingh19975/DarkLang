@@ -813,6 +813,38 @@ impl OrcJit {
         self.define_all(&runtime.exports())
     }
 
+    /// Writes into the data `name` of `runtime` the addresses its relocations name (`(offset, symbol, addend)`): of other data, or of a function this JIT has
+    /// (compiling it now if it has not been). For a program that runs on this JIT alone: with a VM sharing the runtime, the VM wrote them (see
+    /// `IrDialect::vm_relocate`).
+    pub fn write_relocations(&self, runtime: &dark_lang_common::runtime::Runtime, name: &str, relocs: &[(usize, String, i64)]) -> Result<(), String> {
+        use dark_lang_common::runtime::Symbol;
+        if relocs.is_empty() {
+            return Ok(());
+        }
+        let Some(Symbol::Data(id)) = runtime.lookup(name) else {
+            return Err(format!("`{name}` is not data of the runtime"));
+        };
+        let base = runtime.data_address(id).ok_or_else(|| format!("`{name}` has no address"))?;
+        for (offset, symbol, addend) in relocs {
+            let target = match runtime.lookup(symbol) {
+                Some(Symbol::Data(other)) => runtime.data_address(other).ok_or_else(|| format!("`{symbol}` has no address"))?,
+                _ => self.lookup(symbol).map_err(|e| format!("the relocation of `{name}` at byte {offset}: {symbol}: {e}"))?,
+            };
+            let address = (target as i64).wrapping_add(*addend) as u64;
+            // SAFETY: inside the data of the global (its relocations were checked against its size); only this thread has just made it
+            unsafe { std::ptr::copy_nonoverlapping(address.to_le_bytes().as_ptr(), (base + offset) as *mut u8, std::mem::size_of::<usize>()) };
+        }
+        Ok(())
+    }
+
+    /// [`OrcJit::write_relocations`] for every datum of `data` that has relocations (what `build::static_data` returns).
+    pub fn relocate(&self, runtime: &dark_lang_common::runtime::Runtime, data: &[dark_lang_dil::parser::ir::mlir::MlirData]) -> Result<(), String> {
+        for d in data {
+            self.write_relocations(runtime, &d.name, &d.relocs)?;
+        }
+        Ok(())
+    }
+
     /// Defines one symbol (`name` at `address`) for the code this JIT compiles; a name already defined is left as it is.
     pub fn define(&self, name: &str, address: usize) -> Result<(), String> {
         self.define_all(&[dark_lang_common::runtime::Export {

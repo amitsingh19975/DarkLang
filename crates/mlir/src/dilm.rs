@@ -158,6 +158,8 @@ pub struct DataItem {
     pub bytes: Vec<u8>,
     pub align: usize,
     pub constant: bool,
+    /// The addresses the data holds: `(offset, symbol, addend)`, the symbol as the exporting module names it.
+    pub relocs: Vec<(usize, String, i64)>,
 }
 
 fn is_global(op_name: &str) -> bool {
@@ -166,7 +168,8 @@ fn is_global(op_name: &str) -> bool {
 
 const DATA_MAGIC: &[u8; 4] = b"DLDT";
 
-/// The bytes of a global as an item: magic, flags (1 = constant), alignment and length as u64 little endian, the bytes.
+/// The bytes of a global as an item: magic, flags (1 = constant), alignment and length as u64 little endian, the bytes, then the relocations (a count as u32, and
+/// for each the offset and the addend as u64 and i64, and the symbol as a u32 length and its bytes). A record with nothing after the bytes has none.
 fn data_record(d: &dark_lang_dil::parser::ir::mlir::MlirData) -> Vec<u8> {
     let mut out = Vec::with_capacity(21 + d.bytes.len());
     out.extend_from_slice(DATA_MAGIC);
@@ -174,6 +177,15 @@ fn data_record(d: &dark_lang_dil::parser::ir::mlir::MlirData) -> Vec<u8> {
     out.extend_from_slice(&(d.align as u64).to_le_bytes());
     out.extend_from_slice(&(d.bytes.len() as u64).to_le_bytes());
     out.extend_from_slice(&d.bytes);
+    if !d.relocs.is_empty() {
+        out.extend_from_slice(&(d.relocs.len() as u32).to_le_bytes());
+        for (offset, symbol, addend) in &d.relocs {
+            out.extend_from_slice(&(*offset as u64).to_le_bytes());
+            out.extend_from_slice(&addend.to_le_bytes());
+            out.extend_from_slice(&(symbol.len() as u32).to_le_bytes());
+            out.extend_from_slice(symbol.as_bytes());
+        }
+    }
     out
 }
 
@@ -182,8 +194,25 @@ fn parse_data(bytes: &[u8]) -> Option<DataItem> {
     let (&flags, rest) = rest.split_first()?;
     let align = u64::from_le_bytes(rest.get(..8)?.try_into().ok()?) as usize;
     let len = u64::from_le_bytes(rest.get(8..16)?.try_into().ok()?) as usize;
-    let bytes = rest.get(16..)?;
-    (bytes.len() == len).then(|| DataItem { bytes: bytes.to_vec(), align, constant: flags & 1 == 1 })
+    let body = rest.get(16..16usize.checked_add(len)?)?;
+    let mut tail = &rest[16 + len..];
+    let mut relocs = Vec::new();
+    if !tail.is_empty() {
+        let count = u32::from_le_bytes(tail.get(..4)?.try_into().ok()?) as usize;
+        tail = &tail[4..];
+        for _ in 0..count {
+            let offset = u64::from_le_bytes(tail.get(..8)?.try_into().ok()?) as usize;
+            let addend = i64::from_le_bytes(tail.get(8..16)?.try_into().ok()?);
+            let n = u32::from_le_bytes(tail.get(16..20)?.try_into().ok()?) as usize;
+            let symbol = std::str::from_utf8(tail.get(20..20usize.checked_add(n)?)?).ok()?.to_owned();
+            tail = &tail[20 + n..];
+            relocs.push((offset, symbol, addend));
+        }
+        if !tail.is_empty() {
+            return None;
+        }
+    }
+    Some(DataItem { bytes: body.to_vec(), align, constant: flags & 1 == 1, relocs })
 }
 
 /// The items of `file` that are reached from `roots` (and what they refer to) and that `done` does not say are loaded already: functions as MLIR modules
@@ -407,6 +436,7 @@ impl Imports {
     pub fn load(&self, context: &Context, jit_: &OrcJit, names: &[&str]) -> Result<Vec<String>, String> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut now = Vec::new();
+        let mut pending: Vec<(String, Vec<(usize, String, i64)>)> = Vec::new();
         for (which, (alias, file)) in self.files.iter().enumerate() {
             let prefix = format!("{alias}::");
             let roots: Vec<&str> =
@@ -427,6 +457,21 @@ impl Imports {
             };
             for (name, item) in items {
                 let full = format!("{alias}::{name}");
+                // (the addresses a datum holds are written once the functions it names are in the JIT: the symbols are the file's, so they take the alias)
+                if let Read::Data(d) = &item {
+                    if !d.relocs.is_empty() {
+                        let names: HashSet<&str> = file.items().iter().map(|i| i.name.as_str()).collect();
+                        let relocs = d
+                            .relocs
+                            .iter()
+                            .map(|(offset, symbol, addend)| {
+                                let own = names.contains(symbol.split("::").next().unwrap_or(symbol));
+                                (*offset, if own { format!("{alias}::{symbol}") } else { symbol.clone() }, *addend)
+                            })
+                            .collect();
+                        pending.push((full.clone(), relocs));
+                    }
+                }
                 add_item(jit_, &self.runtime, context, &full, item, self.level)?;
                 state.seen.insert(full.clone());
                 state.names.push(full.clone());
@@ -435,6 +480,9 @@ impl Imports {
         }
         if !now.is_empty() {
             jit_.publish(&self.runtime)?;
+        }
+        for (full, relocs) in pending {
+            jit_.write_relocations(&self.runtime, &full, &relocs)?;
         }
         Ok(now)
     }

@@ -324,8 +324,8 @@ struct Native {
     upgrades_queued: usize,
     /// The loops continued natively at the quick level, to be made again at the full level.
     osr_upgrades: std::collections::VecDeque<OsrJob>,
-    /// How many modules have been made again (names the private copies of each).
-    upgraded: u32,
+    /// How many modules have private copies of other functions (`f$inl`, `f$inl1`, …): the JIT has one namespace, so each module names its copies apart.
+    copies: u32,
     /// The functions that have been made again (`f$full` exists).
     full: std::collections::HashSet<String>,
 }
@@ -615,9 +615,10 @@ impl Native {
         let mut inlines = self.choose_inlines(runtime, &defining);
         inlines.retain(|i| !defining.contains(&i.name));
         // (the quick module already holds a private copy of each under its name)
-        self.upgraded += 1;
+        // (the quick module already holds a private copy of each under its name: this one's names are its own)
+        let generation = self.next_copies();
         for i in &mut inlines {
-            i.generation = self.upgraded;
+            i.generation = generation;
         }
         if inlines.iter().any(|i| self.has_asm(&i.name)) {
             return true;
@@ -897,6 +898,13 @@ impl Native {
     /// The functions compiled earlier that are worth inlining into the functions of `defining`: each gets a private copy in the module being made (carrying the
     /// bet on it, without counters).
     /// Whether the function `name` holds an assembly block.
+    /// The number that tells the private copies of one module from those of another.
+    fn next_copies(&mut self) -> u32 {
+        let n = self.copies;
+        self.copies += 1;
+        n
+    }
+
     fn has_asm(&self, name: &str) -> bool {
         let module = &self.compiled.module;
         module.block_ops(module.module_block()).any(|op| {
@@ -948,7 +956,14 @@ impl Native {
                 build::set_source_name(file);
             }
             // the functions compiled earlier that are worth inlining here get a private copy in this module
-            let inlines: Vec<build::Inline> = if inlining { self.choose_inlines(runtime, &closure) } else { Vec::new() };
+            let mut inlines: Vec<build::Inline> = if inlining { self.choose_inlines(runtime, &closure) } else { Vec::new() };
+            if !inlines.is_empty() {
+                // (another function compiled by itself at the same time has private copies of the same functions: the names must differ)
+                let generation = self.next_copies();
+                for i in &mut inlines {
+                    i.generation = generation;
+                }
+            }
             let mut module = build::build_with_inlines(
                 &self.context,
                 &self.compiled,
@@ -1598,7 +1613,7 @@ fn build_native(
         upgrades: Default::default(),
         upgrades_queued: 0,
         osr_upgrades: Default::default(),
-        upgraded: 0,
+        copies: 0,
         full: Default::default(),
     })
 }

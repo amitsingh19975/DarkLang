@@ -357,9 +357,6 @@ impl IrDialect for LlvmDialect {
         super::tables::LLVM_TABLE.valid_ops()
     }
 
-    fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
-        super::tables::LLVM_TABLE.as_verifier()
-    }
 
     /// The ops that have a meaning in the VM are lowered to what the VM has (`lower`); the JIT takes all of them as they are.
     fn lowers_to(&self) -> &'static [&'static str] {
@@ -433,6 +430,21 @@ impl IrDialect for LlvmDialect {
         runtime: &dark_lang_common::runtime::Runtime,
     ) -> Result<(), String> {
         vm::define(ctx, module, op, runtime)
+    }
+
+    fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
+        Some(self)
+    }
+
+    fn vm_relocate(
+        &self,
+        ctx: &Context,
+        module: &Module,
+        op: crate::parser::ir::ids::OpId,
+        runtime: &dark_lang_common::runtime::Runtime,
+        resolve: &mut dyn FnMut(&str) -> Result<usize, String>,
+    ) -> Result<(), String> {
+        vm::relocate(ctx, module, op, runtime, resolve)
     }
 
     fn mlir_convert(
@@ -565,3 +577,22 @@ mod tests;
 
 #[cfg(test)]
 mod memory_tests;
+
+impl crate::parser::verify::DialectVerify for LlvmDialect {
+    fn verify(&self, cx: &crate::parser::verify::VerifyCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
+        // the arity of every op of the table, then what is the dialect's own
+        if let Some(table) = super::tables::LLVM_TABLE.as_verifier() {
+            table.verify(cx, ops);
+        }
+        let module = cx.module();
+        for &op in ops {
+            if module.get_string(module.op(op).name) != "llvm.mlir.global" {
+                continue;
+            }
+            if let Err(why) = memory::relocations(cx.ctx(), module, op) {
+                let name = module.get_ident(module.op(op).sym_name);
+                cx.error(op, format!("the relocations of the global `@{name}` are wrong: {why}"));
+            }
+        }
+    }
+}

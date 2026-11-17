@@ -59,3 +59,28 @@ fn a_program_imports_a_dilm_file_and_a_source_file() {
         }
     }
 }
+
+/// The examples of the repository: virtual dispatch through tables of function pointers, and a program that imports the library of it.
+#[test]
+fn the_vtable_examples_run_in_the_vm_and_in_the_jit() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let at = |p: &str| root.join(p).to_string_lossy().into_owned();
+    let (vtable, main, shapes) = (at("examples/dil/vtable.dil"), at("examples/dil/imports/main.dil"), at("examples/dil/imports/shapes.dil"));
+    let file = dir("vtable").join("shapes.dilm");
+    let file = file.to_str().unwrap();
+    let (ok, _, error) = dark(&[&shapes, "--check", "--emit-dilm", file]);
+    assert!(ok, "{error}");
+    for extra in [&["--no-jit"][..], &[][..], &["--diff"][..]] {
+        let mut args = vec![vtable.as_str(), "--run", "main", "--arg", "3", "--arg", "4"];
+        args.extend_from_slice(extra);
+        let (ok, out, error) = dark(&args);
+        assert!(ok && out.contains("55"), "vtable {extra:?}: {out}{error}");
+        for import in [format!("shapes={shapes}"), format!("shapes={file}")] {
+            let mut args = vec![main.as_str(), "--import", import.as_str(), "--run", "main", "--arg", "3", "--arg", "4"];
+            args.extend_from_slice(extra);
+            let (ok, out, error) = dark(&args);
+            assert!(ok && out.contains("21"), "imports {import} {extra:?}: {out}{error}");
+        }
+    }
+}
+

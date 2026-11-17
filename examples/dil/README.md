@@ -64,3 +64,14 @@ cargo run -p dark-lang-cli -- examples/dil/memory_check.dil --run fine --check-m
 cargo run -p dark-lang-cli -- examples/dil/parallel.dil --run sum --arg 1000000 --no-jit
 cargo run -p dark-lang-cli -- examples/dil/parallel.dil --run corner --arg 50 --no-jit
 ```
+
+`vtable.dil` is virtual dispatch with tables of function pointers (`llvm.mlir.global` with `relocs`): three classes, each a constant table of the addresses of its functions, one of them in a nested module. It runs in the VM, in the VM with the JIT, and compared (`--diff`):
+
+```sh
+cargo run -p dark-lang-cli -- examples/dil/vtable.dil --run main --arg 3 --arg 4 --no-jit    # the VM
+cargo run -p dark-lang-cli -- examples/dil/vtable.dil --run main --arg 3 --arg 4              # the VM, the JIT takes what is hot
+cargo run -p dark-lang-cli -- examples/dil/vtable.dil --run main --arg 3 --arg 4 --diff       # both, every value compared
+```
+
+`imports/` is a program of two files: `main.dil` calls the library `shapes.dil` through `--import` (as source or as a `.dilm` file written by `--emit-dilm`); see `imports/README.md`.
+

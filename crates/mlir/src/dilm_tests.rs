@@ -542,3 +542,97 @@ fn two_libraries_with_the_same_function_name_do_not_collide() {
     let go: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("go").unwrap()) };
     assert_eq!(go(5), 106);
 }
+
+const VTABLE: &str = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}\n\
+    func.func @dbl(%a: i64) -> i64 {\n %r = arith.addi %a, %a : i64\n func.return %r : i64\n}\n\
+    llvm.mlir.global constant @vt() {relocs = [{offset = 0 : i64, symbol = @inc}, {offset = 8 : i64, symbol = @dbl}]} : !llvm.array<2 x !llvm.ptr>\n\
+    func.func @dispatch(%i: i64, %x: i64) -> i64 {\n %t = llvm.mlir.addressof @vt : !llvm.ptr\n %slot = llvm.getelementptr %t[%i] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr\n \
+    %raw = llvm.load %slot : !llvm.ptr -> !llvm.ptr\n %f = builtin.unrealized_conversion_cast %raw : !llvm.ptr to (i64) -> i64\n %r = func.call_indirect %f(%x) : (i64) -> i64\n func.return %r : i64\n}";
+
+/// A table of function pointers as static data, run by the JIT alone (no VM wrote the addresses): `relocate` does.
+#[test]
+fn a_table_of_function_pointers_runs_on_the_jit_alone() {
+    use dark_lang_common::runtime::Runtime;
+    let compiled = frontend::compile(VTABLE).unwrap_or_else(|e| panic!("{e}"));
+    let context = jit::context();
+    let runtime = Runtime::new();
+    let mut module = crate::build::build_with(&context, &compiled, Some(&runtime)).unwrap_or_else(|e| panic!("{e}:\n{}", compiled.text()));
+    jit::lower(&context, &mut module).unwrap();
+    let orc = OrcJit::new().unwrap();
+    orc.add_module(&module, 2).unwrap();
+    orc.publish(&runtime).unwrap();
+    // before the addresses are written the table is zeros; after, it holds the functions
+    let statics = crate::build::static_data(&context, &compiled).unwrap();
+    assert_eq!(statics.len(), 1);
+    assert_eq!(statics[0].relocs.iter().map(|(o, s, _)| (*o, s.as_str())).collect::<Vec<_>>(), [(0, "inc"), (8, "dbl")]);
+    orc.relocate(&runtime, &statics).unwrap();
+    let dispatch: extern "C" fn(i64, i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("dispatch").unwrap()) };
+    assert_eq!((dispatch(0, 10), dispatch(1, 10)), (11, 20));
+}
+
+/// The table is an item of an MLIR file: it is read with the functions it names, and the addresses are written when they are in the JIT.
+#[test]
+fn a_table_of_function_pointers_in_an_mlir_file_is_linked_with_the_functions_it_names() {
+    use crate::dilm::Imports;
+    use dark_lang_common::runtime::Runtime;
+    let ctx = Arc::new(DilContext::new());
+    let lib = parse_module(&ctx, VTABLE, "lib.dil").unwrap();
+    let file = DilmFile::open(dilm::write(&jit::context(), &ctx, &lib).unwrap_or_else(|e| panic!("{e}"))).unwrap();
+    assert_eq!(file.item("vt").unwrap().deps, ["inc", "dbl"]);
+
+    let context = jit::context();
+    let compiled = frontend::compile(
+        "module @lib {\n func.func private @dispatch(i64, i64) -> i64\n}\n\
+         func.func @go(%i: i64, %x: i64) -> i64 {\n %r = func.call @lib::@dispatch(%i, %x) : (i64, i64) -> i64\n func.return %r : i64\n}",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let mut main = crate::build::build(&context, &compiled).unwrap();
+    jit::lower(&context, &mut main).unwrap();
+    let orc = Arc::new(OrcJit::new().unwrap());
+    let mut imports = Imports::new(Arc::new(Runtime::new()), 2);
+    imports.add("lib", file);
+    let imports = Arc::new(imports);
+    imports.attach(&orc);
+    orc.add_module(&main, 2).unwrap();
+    let go: extern "C" fn(i64, i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("go").unwrap()) };
+    assert_eq!((go(0, 10), go(1, 10)), (11, 20));
+    let mut loaded = imports.loaded();
+    loaded.sort();
+    assert_eq!(loaded, ["lib::dbl", "lib::dispatch", "lib::inc", "lib::vt"]);
+}
+
+/// Two functions that the JIT makes by themselves and that both call a third get private copies of it: each module names its copies apart, so the JIT's one
+/// namespace does not see two definitions of the same name.
+#[test]
+fn functions_compiled_separately_that_share_a_callee_do_not_collide() {
+    use dark_lang_dil::vm::Value;
+    let source = "func.func @helper(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}\n\
+        func.func @plain(%x: i64) -> i64 {\n %r = func.call @helper(%x) : (i64) -> i64\n func.return %r : i64\n}\n\
+        func.func @one(%x: i64) -> i64 {\n %r = func.call @plain(%x) : (i64) -> i64\n func.return %r : i64\n}\n\
+        func.func @two(%x: i64) -> i64 {\n %r = func.call @plain(%x) : (i64) -> i64\n func.return %r : i64\n}\n\
+        func.func @main(%x: i64) -> i64 {\n %a = func.call @one(%x) : (i64) -> i64\n %b = func.call @two(%a) : (i64) -> i64\n func.return %b : i64\n}";
+    let report = crate::diff::compare(source, "main", &[Value::Int(5)], 2).unwrap_or_else(|e| panic!("{e}"));
+    assert!(report.divergence.is_none(), "the VM and the JIT diverge");
+    assert_eq!(report.jit.result, Ok(Value::Int(7)));
+}
+
+/// The example of virtual dispatch (`examples/dil/vtable.dil`): the VM and the JIT compute the same, through the tables.
+#[test]
+fn the_vtable_example_runs_in_the_vm_and_in_the_jit() {
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil/vtable.dil")).unwrap();
+    let args = [Value::Int(3), Value::Int(4)];
+    let vm = Vm::new();
+    vm.add_source(&source).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(vm.call("main", &args), Ok(Value::Int(55)));
+    let report = crate::diff::compare(&source, "main", &args, 2).unwrap_or_else(|e| panic!("{e}"));
+    assert!(report.divergence.is_none(), "the VM and the JIT diverge");
+    assert_eq!(report.jit.result, Ok(Value::Int(55)));
+    // and for other sizes: 3x3 + 3x4 + ... is `w*w + w*h + w*h/2 + 2*(w+h) + 2*(w+h)`
+    for (w, h) in [(1, 1), (2, 6), (7, 3)] {
+        let expected = w * w + w * h + w * h / 2 + 4 * (w + h);
+        let report = crate::diff::compare(&source, "main", &[Value::Int(w), Value::Int(h)], 2).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(report.jit.result, Ok(Value::Int(expected)), "{w}x{h}");
+        assert!(report.divergence.is_none());
+    }
+}

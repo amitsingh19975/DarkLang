@@ -1,0 +1,147 @@
+// Virtual dispatch with a table of function pointers: the "vtables" a front end builds for a language with classes.
+//
+// An object is three words in memory: [pointer to its class's table, a, b]. A table is a constant global whose entries are the addresses of the
+// class's functions: `relocs` says where each address goes, and they are written when the functions exist (by the VM when it adds this file, or
+// by the JIT). A virtual call loads the table from the object, the entry from the table, and calls through it.
+//
+//   dark examples/dil/vtable.dil --run main --arg 3 --arg 4 --no-jit    # the VM
+//   dark examples/dil/vtable.dil --run main --arg 3 --arg 4              # the VM, with the JIT taking what is hot
+//   dark examples/dil/vtable.dil --run main --arg 3 --arg 4 --diff       # the VM and the JIT, compared
+//
+// main(3, 4) = 9 + 12 + 6 + 14 + 14 = 55: the areas of a 3x3 square, a 3x4 rectangle and a triangle with legs 3 and 4 (counted as half the box), and
+// the perimeters of the rectangle and the triangle's box.
+
+// the class `square`: side `a`
+func.func @square_area(%obj: !llvm.ptr) -> i64 {
+  %one = arith.constant 1 : i64
+  %at = llvm.getelementptr %obj[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %a = llvm.load %at : !llvm.ptr -> i64
+  %r = arith.muli %a, %a : i64
+  func.return %r : i64
+}
+
+func.func @square_perimeter(%obj: !llvm.ptr) -> i64 {
+  %one = arith.constant 1 : i64
+  %four = arith.constant 4 : i64
+  %at = llvm.getelementptr %obj[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %a = llvm.load %at : !llvm.ptr -> i64
+  %r = arith.muli %a, %four : i64
+  func.return %r : i64
+}
+
+// the class `rect`: sides `a` and `b`
+func.func @rect_area(%obj: !llvm.ptr) -> i64 {
+  %one = arith.constant 1 : i64
+  %two = arith.constant 2 : i64
+  %pa = llvm.getelementptr %obj[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %pb = llvm.getelementptr %obj[%two] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %a = llvm.load %pa : !llvm.ptr -> i64
+  %b = llvm.load %pb : !llvm.ptr -> i64
+  %r = arith.muli %a, %b : i64
+  func.return %r : i64
+}
+
+func.func @rect_perimeter(%obj: !llvm.ptr) -> i64 {
+  %one = arith.constant 1 : i64
+  %two = arith.constant 2 : i64
+  %pa = llvm.getelementptr %obj[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %pb = llvm.getelementptr %obj[%two] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %a = llvm.load %pa : !llvm.ptr -> i64
+  %b = llvm.load %pb : !llvm.ptr -> i64
+  %s = arith.addi %a, %b : i64
+  %r = arith.addi %s, %s : i64
+  func.return %r : i64
+}
+
+// the class `tri`, in a module of its own: its functions are named `@shapes::@tri_area` and `@shapes::@tri_perimeter`, in the table too
+module @shapes {
+  func.func @tri_area(%obj: !llvm.ptr) -> i64 {
+    %one = arith.constant 1 : i64
+    %two = arith.constant 2 : i64
+    %pa = llvm.getelementptr %obj[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+    %pb = llvm.getelementptr %obj[%two] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+    %a = llvm.load %pa : !llvm.ptr -> i64
+    %b = llvm.load %pb : !llvm.ptr -> i64
+    %box = arith.muli %a, %b : i64
+    %r = arith.divsi %box, %two : i64
+    func.return %r : i64
+  }
+
+  func.func @tri_perimeter(%obj: !llvm.ptr) -> i64 {
+    %one = arith.constant 1 : i64
+    %two = arith.constant 2 : i64
+    %pa = llvm.getelementptr %obj[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+    %pb = llvm.getelementptr %obj[%two] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+    %a = llvm.load %pa : !llvm.ptr -> i64
+    %b = llvm.load %pb : !llvm.ptr -> i64
+    %s = arith.addi %a, %b : i64
+    %r = arith.addi %s, %s : i64
+    func.return %r : i64
+  }
+}
+
+// the tables: slot 0 is `area`, slot 1 is `perimeter` (8 bytes each)
+llvm.mlir.global constant @square_vt() {relocs = [{offset = 0 : i64, symbol = @square_area}, {offset = 8 : i64, symbol = @square_perimeter}]} : !llvm.array<2 x !llvm.ptr>
+llvm.mlir.global constant @rect_vt() {relocs = [{offset = 0 : i64, symbol = @rect_area}, {offset = 8 : i64, symbol = @rect_perimeter}]} : !llvm.array<2 x !llvm.ptr>
+llvm.mlir.global constant @tri_vt() {relocs = [{offset = 0 : i64, symbol = @shapes::@tri_area}, {offset = 8 : i64, symbol = @shapes::@tri_perimeter}]} : !llvm.array<2 x !llvm.ptr>
+
+// the virtual call: the table is the object's first word, `slot` says which entry
+func.func @call_virtual(%obj: !llvm.ptr, %slot: i64) -> i64 {
+  %vtable = llvm.load %obj : !llvm.ptr -> !llvm.ptr
+  %entry = llvm.getelementptr %vtable[%slot] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr
+  %raw = llvm.load %entry : !llvm.ptr -> !llvm.ptr
+  %method = builtin.unrealized_conversion_cast %raw : !llvm.ptr to (!llvm.ptr) -> i64
+  %r = func.call_indirect %method(%obj) : (!llvm.ptr) -> i64
+  func.return %r : i64
+}
+
+func.func @area(%obj: !llvm.ptr) -> i64 {
+  %slot = arith.constant 0 : i64
+  %r = func.call @call_virtual(%obj, %slot) : (!llvm.ptr, i64) -> i64
+  func.return %r : i64
+}
+
+func.func @perimeter(%obj: !llvm.ptr) -> i64 {
+  %slot = arith.constant 1 : i64
+  %r = func.call @call_virtual(%obj, %slot) : (!llvm.ptr, i64) -> i64
+  func.return %r : i64
+}
+
+func.func @main(%w: i64, %h: i64) -> i64 {
+  %zero = arith.constant 0 : i64
+  %one = arith.constant 1 : i64
+  %two = arith.constant 2 : i64
+  %three = arith.constant 3 : i64
+  // three objects of three words, on the stack
+  %sq = llvm.alloca %three x i64 : (i64) -> !llvm.ptr
+  %rc = llvm.alloca %three x i64 : (i64) -> !llvm.ptr
+  %tr = llvm.alloca %three x i64 : (i64) -> !llvm.ptr
+  // each gets its class's table, and its sides
+  %sqt = llvm.mlir.addressof @square_vt : !llvm.ptr
+  %rct = llvm.mlir.addressof @rect_vt : !llvm.ptr
+  %trt = llvm.mlir.addressof @tri_vt : !llvm.ptr
+  llvm.store %sqt, %sq : !llvm.ptr, !llvm.ptr
+  llvm.store %rct, %rc : !llvm.ptr, !llvm.ptr
+  llvm.store %trt, %tr : !llvm.ptr, !llvm.ptr
+  %sq_a = llvm.getelementptr %sq[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  llvm.store %w, %sq_a : i64, !llvm.ptr
+  %rc_a = llvm.getelementptr %rc[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %rc_b = llvm.getelementptr %rc[%two] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  llvm.store %w, %rc_a : i64, !llvm.ptr
+  llvm.store %h, %rc_b : i64, !llvm.ptr
+  %tr_a = llvm.getelementptr %tr[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %tr_b = llvm.getelementptr %tr[%two] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  llvm.store %w, %tr_a : i64, !llvm.ptr
+  llvm.store %h, %tr_b : i64, !llvm.ptr
+  // the same two calls on all three: which function runs is the object's class
+  %a1 = func.call @area(%sq) : (!llvm.ptr) -> i64
+  %a2 = func.call @area(%rc) : (!llvm.ptr) -> i64
+  %a3 = func.call @area(%tr) : (!llvm.ptr) -> i64
+  %p2 = func.call @perimeter(%rc) : (!llvm.ptr) -> i64
+  %p3 = func.call @perimeter(%tr) : (!llvm.ptr) -> i64
+  %s1 = arith.addi %a1, %a2 : i64
+  %s2 = arith.addi %s1, %a3 : i64
+  %s3 = arith.addi %s2, %p2 : i64
+  %s4 = arith.addi %s3, %p3 : i64
+  func.return %s4 : i64
+}
