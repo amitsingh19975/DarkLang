@@ -4582,9 +4582,10 @@ fn a_bet_the_calls_keep_missing_is_given_up_and_one_that_holds_stays() {
 }
 
 
+// `@medium` is a chain of divisions, which may trap and stay as they are: a chain of additions of one value would be one multiplication after `simplify`, and no longer a function that is too big to inline everywhere.
 const INLINING: &str = "\
     func.func @small(%x: i64) -> i64 {\n %c = arith.constant 3 : i64\n %a = arith.muli %x, %c : i64\n func.return %a : i64\n}\n\
-    func.func @medium(%x: i64) -> i64 {\n %t0 = arith.addi %x, %x : i64\n %t1 = arith.addi %t0, %x : i64\n %t2 = arith.addi %t1, %x : i64\n %t3 = arith.addi %t2, %x : i64\n %t4 = arith.addi %t3, %x : i64\n %t5 = arith.addi %t4, %x : i64\n %t6 = arith.addi %t5, %x : i64\n %t7 = arith.addi %t6, %x : i64\n %t8 = arith.addi %t7, %x : i64\n %t9 = arith.addi %t8, %x : i64\n %t10 = arith.addi %t9, %x : i64\n %t11 = arith.addi %t10, %x : i64\n %t12 = arith.addi %t11, %x : i64\n %t13 = arith.addi %t12, %x : i64\n %t14 = arith.addi %t13, %x : i64\n %t15 = arith.addi %t14, %x : i64\n %t16 = arith.addi %t15, %x : i64\n %t17 = arith.addi %t16, %x : i64\n %t18 = arith.addi %t17, %x : i64\n %t19 = arith.addi %t18, %x : i64\n %t20 = arith.addi %t19, %x : i64\n %t21 = arith.addi %t20, %x : i64\n %t22 = arith.addi %t21, %x : i64\n %t23 = arith.addi %t22, %x : i64\n %t24 = arith.addi %t23, %x : i64\n %t25 = arith.addi %t24, %x : i64\n %t26 = arith.addi %t25, %x : i64\n %t27 = arith.addi %t26, %x : i64\n %t28 = arith.addi %t27, %x : i64\n %t29 = arith.addi %t28, %x : i64\n %t30 = arith.addi %t29, %x : i64\n %t31 = arith.addi %t30, %x : i64\n %t32 = arith.addi %t31, %x : i64\n %t33 = arith.addi %t32, %x : i64\n %t34 = arith.addi %t33, %x : i64\n %t35 = arith.addi %t34, %x : i64\n %t36 = arith.addi %t35, %x : i64\n %t37 = arith.addi %t36, %x : i64\n %t38 = arith.addi %t37, %x : i64\n %t39 = arith.addi %t38, %x : i64\n %t40 = arith.addi %t39, %x : i64\n func.return %t40 : i64\n}\n\
+    func.func @medium(%x: i64) -> i64 {\n %t0 = arith.divsi %x, %x : i64\n %t1 = arith.divsi %t0, %x : i64\n %t2 = arith.divsi %t1, %x : i64\n %t3 = arith.divsi %t2, %x : i64\n %t4 = arith.divsi %t3, %x : i64\n %t5 = arith.divsi %t4, %x : i64\n %t6 = arith.divsi %t5, %x : i64\n %t7 = arith.divsi %t6, %x : i64\n %t8 = arith.divsi %t7, %x : i64\n %t9 = arith.divsi %t8, %x : i64\n %t10 = arith.divsi %t9, %x : i64\n %t11 = arith.divsi %t10, %x : i64\n %t12 = arith.divsi %t11, %x : i64\n %t13 = arith.divsi %t12, %x : i64\n %t14 = arith.divsi %t13, %x : i64\n %t15 = arith.divsi %t14, %x : i64\n %t16 = arith.divsi %t15, %x : i64\n %t17 = arith.divsi %t16, %x : i64\n %t18 = arith.divsi %t17, %x : i64\n %t19 = arith.divsi %t18, %x : i64\n %t20 = arith.divsi %t19, %x : i64\n %t21 = arith.divsi %t20, %x : i64\n %t22 = arith.divsi %t21, %x : i64\n %t23 = arith.divsi %t22, %x : i64\n %t24 = arith.divsi %t23, %x : i64\n %t25 = arith.divsi %t24, %x : i64\n %t26 = arith.divsi %t25, %x : i64\n %t27 = arith.divsi %t26, %x : i64\n %t28 = arith.divsi %t27, %x : i64\n %t29 = arith.divsi %t28, %x : i64\n %t30 = arith.divsi %t29, %x : i64\n %t31 = arith.divsi %t30, %x : i64\n %t32 = arith.divsi %t31, %x : i64\n %t33 = arith.divsi %t32, %x : i64\n %t34 = arith.divsi %t33, %x : i64\n %t35 = arith.divsi %t34, %x : i64\n %t36 = arith.divsi %t35, %x : i64\n %t37 = arith.divsi %t36, %x : i64\n %t38 = arith.divsi %t37, %x : i64\n %t39 = arith.divsi %t38, %x : i64\n %t40 = arith.divsi %t39, %x : i64\n func.return %t40 : i64\n}\n\
     func.func @cold(%x: i64) -> i64 {\n %a = func.call @small(%x) : (i64) -> i64\n %b = func.call @medium(%a) : (i64) -> i64\n func.return %b : i64\n}\n\
     func.func @hot(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n \
     %r = scf.for %i = %z to %n step %one : i64 iter_args(%a = %z) -> (i64) {\n %m = func.call @medium(%i) : (i64) -> i64\n %s = arith.addi %a, %m : i64\n scf.yield %s : i64\n }\n func.return %r : i64\n}";
@@ -5489,3 +5490,19 @@ mod built_programs {
     }
 }
 
+
+/// The indices of an `llvm.getelementptr` written as a plain list of integers (what a builder gives) reach MLIR as the dense `i32` array it
+/// wants, as the `array<i32: …>` form does.
+#[test]
+fn the_indices_of_a_getelementptr_may_be_a_plain_list() {
+    for indices in ["array<i32: -2147483648>", "[-2147483648 : i32]"] {
+        let orc = jitted(&format!(
+            "func.func @slot(%i: i64) -> i32 {{\n %n = \"llvm.mlir.constant\"() <{{value = 4 : i64}}> : () -> i64\n %v = \"llvm.mlir.constant\"() <{{value = 42 : i32}}> : () -> i32\n \
+             %p = \"llvm.alloca\"(%n) <{{elem_type = i32, alignment = 4 : i64}}> : (i64) -> !llvm.ptr\n \
+             %q = \"llvm.getelementptr\"(%p, %i) <{{elem_type = i32, rawConstantIndices = {indices}}}> : (!llvm.ptr, i64) -> !llvm.ptr\n \
+             \"llvm.store\"(%v, %q) : (i32, !llvm.ptr) -> ()\n %x = \"llvm.load\"(%q) : (!llvm.ptr) -> i32\n func.return %x : i32\n}}"
+        ));
+        let slot: extern "C" fn(i64) -> i32 = function(&orc, "slot");
+        assert_eq!(slot(2), 42, "{indices}");
+    }
+}

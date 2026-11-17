@@ -121,7 +121,7 @@ Not done (on purpose, the next step is an e-graph):
 - Distributivity (`x * (a + b)`), involutions as a property (`not (not x)` only works through the xor chain), and vectors / tensors of integers.
 - The shifts and `x / 1` have a right identity only; `0 << x` is not folded.
 
-### egraph (`passes/egraph/`, experimental, registered as `egraph`, in no pipeline)
+### egraph (`passes/egraph/`, part of `simplify`, also registered as `egraph`)
 
 Built: an e-graph for the integer arithmetic of a block (one graph per block and integer type, 1 to 128 bits): flat associative-commutative nodes
 over sorted multisets, `Neg`, shifts, constants, leaves. Rules: the rows of `arith/algebra.rs` (identity, absorbing, idempotent, `x ^ x`), flattening,
@@ -143,7 +143,7 @@ with a better result. What made it fast, in order of effect:
 `cargo test --release -p dark-lang-dil --lib egraph -- --include-ignored --nocapture` prints the tables.
 
 Not done:
-- Not in `simplify` or any pipeline (run `egraph, simplify` by hand). Deciding that needs a real program, not random trees.
+- In `simplify` since 2026-11-17 (the patterns, then the e-graph, then the patterns again if it changed anything). Checked against the kept `perf` numbers: every workload within noise. A real program as a compile-time benchmark would tell more than random trees.
 - `rebuild` still walks the whole graph each round (a tenth of the time); parent lists would make it touch only what a merge changed.
 - A block with more than a few hundred ops in one graph reaches the node limit before the rules finish, so its far parts get less than its near parts.
 - One block at a time; a value of another block is a leaf. Division and remainder (they may trap), comparisons, `select`, casts and floats are leaves.

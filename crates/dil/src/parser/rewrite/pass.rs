@@ -78,25 +78,33 @@ impl Pass for PatternPass {
         &mut self,
         module: &crate::parser::ir::module::Module,
     ) -> Option<crate::parser::pass::ShardFactory> {
+        let copies = self.shard_copies(module)?;
+        Some(Arc::new(move || Box::new(copies())))
+    }
+}
+
+/// Makes a copy of a pattern pass for a shard.
+pub type ShardCopies = Arc<dyn Fn() -> PatternPass + Send + Sync>;
+
+impl PatternPass {
+    /// A way to make a copy of the pass for each shard of a module (see `Pass::shard_factory`), for a pass that has a
+    /// pattern pass as one of its parts; `None` unless the pass is `shardable`.
+    pub fn shard_copies(&mut self, module: &crate::parser::ir::module::Module) -> Option<ShardCopies> {
         if !self.shardable {
             return None;
         }
         let frozen = self.freeze(module)?;
         let (name, folder, config) = (self.name, self.folder.clone(), self.config.clone());
-        Some(Arc::new(move || {
-            Box::new(PatternPass {
-                name,
-                unfrozen: None,
-                frozen: Some(frozen.clone()),
-                folder: folder.clone(),
-                config: config.clone(),
-                shardable: true,
-            })
+        Some(Arc::new(move || PatternPass {
+            name,
+            unfrozen: None,
+            frozen: Some(frozen.clone()),
+            folder: folder.clone(),
+            config: config.clone(),
+            shardable: true,
         }))
     }
-}
 
-impl PatternPass {
     /// Runs on just the ops under each of `roots`, not on the module around them.
     pub fn run_on(&mut self, cx: &mut PassCx<'_>, roots: &[OpId]) -> PassResult {
         if self.frozen.is_none() {

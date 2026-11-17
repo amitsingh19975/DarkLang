@@ -27,7 +27,7 @@ use crate::parser::{
         types::Type,
         walk::ops_under,
     },
-    pass::{Editor, Effect, Pass, PassCx, PassResult},
+    pass::{Editor, Effect, Pass, PassCx, PassFailure, PassResult},
     rewrite::Matchers,
 };
 
@@ -89,6 +89,13 @@ impl Pass for EGraphPass {
     }
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        self.run_counting(cx, target).map(|_| ())
+    }
+}
+
+impl EGraphPass {
+    /// [`Pass::run`], and how many values it replaced (`0` when it left the IR as it was).
+    pub fn run_counting(&mut self, cx: &mut PassCx<'_>, target: OpId) -> Result<u64, PassFailure> {
         let ctx = cx.ctx_shared();
         let blocks: Vec<BlockId> = {
             let module = cx.module();
@@ -115,7 +122,7 @@ impl Pass for EGraphPass {
         cx.stat("cost-before", totals.before);
         cx.stat("cost-after", totals.after);
         cx.stat("limited", totals.limited);
-        Ok(())
+        Ok(totals.replaced)
     }
 }
 
