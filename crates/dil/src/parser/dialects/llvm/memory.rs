@@ -46,6 +46,7 @@ use crate::{
 };
 
 use super::vm::{int_of, raw_indices};
+use crate::parser::ir::layout::field_offsets;
 
 const fn one(name: &'static str, constraint: Constraint, ty: TypeRule) -> OperandSpec {
     OperandSpec {
@@ -912,69 +913,144 @@ pub(crate) fn data_of(
 
 // MARK: MLIR
 
-/// A constant of at most this many bytes is told to LLVM (a bigger one is only declared: the size of the module is what a lookup is worth).
-const TOLD_LIMIT: usize = 1 << 16;
+/// Whether anything of the module takes the address of the global `name` (`llvm.mlir.addressof`), or names it in the table of another: one that nothing uses is not told to
+/// LLVM, and costs no module a copy of what it holds.
+fn told(ctx: &Context, module: &Module, name: &str) -> bool {
+    let names = |path: &[dark_lang_common::value_store::IdentifierId]| path.iter().map(|&id| module.get_ident(id)).collect::<Vec<_>>().join("::") == name;
+    module.ops.iter().any(|(_, o)| {
+        let addressof = module.get_string(o.name) == ADDRESSOF
+            && matches!(attr(ctx, module, o, "global_name"), Some(AttrValue::SymbolRef(path, _)) if names(path));
+        // (the `relocs` of another global)
+        let relocated = module.get_string(o.name) == GLOBAL
+            && matches!(attr(ctx, module, o, "relocs"), Some(AttrValue::List(items, _)) if items.iter().any(|i| {
+                let AttrValue::Dict(entries, _) = i else { return false };
+                let key = module.attr_key("symbol");
+                entries.iter().any(|(k, v)| *k == key && matches!(ctx.get_attr(*v), Some(AttrValue::SymbolRef(path, _)) if names(path)))
+            }));
+        addressof || relocated
+    })
+}
 
-/// The initializer of a constant `!llvm.array<N x !llvm.ptr>` whose slots are the addresses of functions and globals of the module (its `relocs`) or null: the ops that
-/// build the array, for LLVM to see. `None` for a global that is not of this shape (an address plus an addend, a slot with other bytes, a symbol that is not a function or a
-/// global of the module), which is declared as it was.
-fn table_initializer(
+/// A constant of at most this many bytes is told to LLVM (a bigger one is only declared: the size of every module that uses it is what a lookup is worth).
+const TOLD_LIMIT: usize = 1 << 20;
+
+/// The ops that build the value of a constant global, for LLVM to see: its integers, floats and pointers, in the arrays and (C layout) structs of its type. An address is
+/// the one of a function or a global of the module, as `relocs` says, plus its addend; any other pointer is null. `None` for a global with a type or a content that this does
+/// not say (a union, a packed or reordered struct, a float with no machine type, a pointer that is a number, more than [`INITIALIZER_OPS`] ops), which is declared as it was.
+fn global_initializer(
     ctx: &Context,
     module: &Module,
     op: OpId,
     data: &crate::parser::ir::mlir::MlirData,
 ) -> Option<Vec<crate::parser::ir::mlir::MlirOp>> {
-    use crate::parser::ir::{mlir::{MlirEmit, MlirValue}, types::Dim};
-    let AttrValue::Type(array, _) = attr(ctx, module, module.op(op), "global_type")? else {
+    use crate::parser::ir::mlir::MlirEmit;
+    let AttrValue::Type(ty, _) = attr(ctx, module, module.op(op), "global_type")? else {
         return None;
     };
-    let Some(Type::Array { elem, len: Dim::Fixed(n) }) = ctx.get_type(array.base()).map(|t| (*t).clone()) else {
-        return None;
-    };
-    if !matches!(ctx.get_type(elem.base()).as_deref(), Some(Type::Ptr)) || data.relocs.is_empty() {
-        return None;
+    let mut b = InitBuilder { ctx, module, data, emit: MlirEmit::default(), width: module.target.pointer_width() as usize / 8 };
+    let value = b.value(*ty, 0)?;
+    b.emit.op("llvm.return", &[value], &[], vec![]);
+    Some(b.emit.ops)
+}
+
+/// The most ops an initializer is built of: a bigger constant than that is declared, and what is told of it is its bytes when it holds no address.
+const INITIALIZER_OPS: usize = 4096;
+
+struct InitBuilder<'a> {
+    ctx: &'a Context,
+    module: &'a Module,
+    data: &'a crate::parser::ir::mlir::MlirData,
+    emit: crate::parser::ir::mlir::MlirEmit,
+    width: usize,
+}
+
+impl InitBuilder<'_> {
+    fn bytes(&self, at: usize, n: usize) -> Option<&[u8]> {
+        self.data.bytes.get(at..at.checked_add(n)?)
     }
-    let width = module.target.pointer_width() as usize / 8;
-    if data.bytes.len() != n as usize * width {
-        return None;
-    }
-    let ptr = ctx.intern_type(Type::Ptr);
-    let mut inner = MlirEmit::default();
-    let mut acc: MlirValue = inner.op("llvm.mlir.undef", &[], &[*array], vec![])[0];
-    for slot in 0..n as usize {
-        let at = slot * width;
-        let reloc = data.relocs.iter().find(|r| r.0 == at);
-        let address = match reloc {
-            Some((_, symbol, 0)) => {
+
+    /// The value of type `ty` at byte `at` of the data.
+    fn value(&mut self, ty: crate::parser::ir::ids::TypeId, at: usize) -> Option<crate::parser::ir::mlir::MlirValue> {
+        use crate::parser::ir::types::{AggKind, Dim, FloatKind, Repr};
+        if self.emit.ops.len() > INITIALIZER_OPS {
+            return None;
+        }
+        match self.ctx.get_type(ty.base())?.clone() {
+            Type::Integer(n) if (1..=64).contains(&n) => {
+                let raw = self.bytes(at, (n as usize).div_ceil(8))?;
+                let mut word = [0u8; 8];
+                word[..raw.len()].copy_from_slice(raw);
+                let unsigned = u64::from_le_bytes(word);
+                // (sign extended from its width: the integer attribute takes the value as the type reads it)
+                let shift = 64 - n;
+                let signed = ((unsigned << shift) as i64) >> shift;
+                Some(self.emit.op("llvm.mlir.constant", &[], &[ty], vec![("value", MlirAttr::Int(signed, Some(ty)))])[0])
+            }
+            Type::Float(kind @ (FloatKind::F32 | FloatKind::F64)) => {
+                let bits = if kind == FloatKind::F32 { 32 } else { 64 };
+                let int = self.ctx.intern_type(Type::Integer(bits));
+                let integer = self.value(int, at)?;
+                Some(self.emit.op("llvm.bitcast", &[integer], &[ty], vec![])[0])
+            }
+            Type::Ptr => {
+                let reloc = self.data.relocs.iter().find(|r| r.0 == at).cloned();
+                let Some((_, symbol, addend)) = reloc else {
+                    // a pointer that is not an address holds nothing
+                    if self.bytes(at, self.width)?.iter().any(|&b| b != 0) {
+                        return None;
+                    }
+                    return Some(self.emit.op("llvm.mlir.zero", &[], &[ty], vec![])[0]);
+                };
+                let module = self.module;
                 let target = module.block_ops(module.module_block()).find(|&o| {
                     module.op(o).sym_name.is_valid() && module.get_ident(module.op(o).sym_name) == symbol.as_str()
                 })?;
-                match module.get_string(module.op(target).name) {
+                let address = match module.get_string(module.op(target).name) {
                     "func.func" => {
-                        let AttrValue::Type(function_type, _) = attr(ctx, module, module.op(target), "function_type")? else {
+                        let AttrValue::Type(function_type, _) = attr(self.ctx, module, module.op(target), "function_type")? else {
                             return None;
                         };
-                        let f = inner.op("func.constant", &[], &[*function_type], vec![("value", MlirAttr::Symbol(symbol.clone()))])[0];
-                        inner.op("builtin.unrealized_conversion_cast", &[f], &[ptr], vec![])[0]
+                        let f = self.emit.op("func.constant", &[], &[*function_type], vec![("value", MlirAttr::Symbol(symbol.clone()))])[0];
+                        self.emit.op("builtin.unrealized_conversion_cast", &[f], &[ty], vec![])[0]
                     }
-                    "llvm.mlir.global" => inner.op("llvm.mlir.addressof", &[], &[ptr], vec![("global_name", MlirAttr::Symbol(symbol.clone()))])[0],
+                    "llvm.mlir.global" => self.emit.op("llvm.mlir.addressof", &[], &[ty], vec![("global_name", MlirAttr::Symbol(symbol.clone()))])[0],
                     _ => return None,
+                };
+                if addend == 0 {
+                    return Some(address);
                 }
+                // an address some bytes into the symbol
+                let word = self.ctx.intern_type(Type::Integer(64));
+                let byte = self.ctx.intern_type(Type::Integer(8));
+                let offset = self.emit.op("llvm.mlir.constant", &[], &[word], vec![("value", MlirAttr::Int(addend, Some(word)))])[0];
+                Some(self.emit.op(
+                    "llvm.getelementptr",
+                    &[address, offset],
+                    &[ty],
+                    vec![("elem_type", MlirAttr::Type(byte)), ("rawConstantIndices", MlirAttr::DenseI32(vec![i32::MIN]))],
+                )[0])
             }
-            // an address with an addend: not a thing a table of functions has
-            Some(_) => return None,
-            None => {
-                // a slot that is not an address holds nothing
-                if data.bytes[at..at + width].iter().any(|&b| b != 0) {
-                    return None;
+            Type::Array { elem, len: Dim::Fixed(n) } => {
+                let size = crate::vm::memory::size_of(self.module, self.ctx, elem).ok()?;
+                let mut acc = self.emit.op("llvm.mlir.undef", &[], &[ty], vec![])[0];
+                for i in 0..n as usize {
+                    let part = self.value(elem, at + i * size)?;
+                    acc = self.emit.op("llvm.insertvalue", &[acc, part], &[ty], vec![("position", MlirAttr::DenseI64(vec![i as i64]))])[0];
                 }
-                inner.op("llvm.mlir.zero", &[], &[ptr], vec![])[0]
+                Some(acc)
             }
-        };
-        acc = inner.op("llvm.insertvalue", &[acc, address], &[*array], vec![("position", MlirAttr::DenseI64(vec![slot as i64]))])[0];
+            Type::Aggregate { kind: AggKind::Struct, repr: Repr::C, fields } => {
+                let offsets = field_offsets(self.module, self.ctx, ty)?;
+                let mut acc = self.emit.op("llvm.mlir.undef", &[], &[ty], vec![])[0];
+                for (i, field) in fields.iter().enumerate() {
+                    let part = self.value(field.ty, at + *offsets.get(i)? as usize)?;
+                    acc = self.emit.op("llvm.insertvalue", &[acc, part], &[ty], vec![("position", MlirAttr::DenseI64(vec![i as i64]))])[0];
+                }
+                Some(acc)
+            }
+            _ => None,
+        }
     }
-    inner.op("llvm.return", &[acc], &[], vec![]);
-    Some(inner.ops)
 }
 
 fn own_attrs(ctx: &Context, module: &Module, op: OpId) -> Vec<(String, MlirAttr)> {
@@ -1096,7 +1172,7 @@ pub(super) fn mlir_convert(
             // ...and says what a constant holds, when it can, so that LLVM reads it: a load from the table with a known index is the function it names, and the
             // call through it is a call of that function (devirtualized, inlined). `available_externally` is a definition that is not emitted: the address is the runtime's
             if data.constant {
-                if let Some(body) = table_initializer(ctx, module, op, &data) {
+                if let Some(body) = global_initializer(ctx, module, op, &data).filter(|_| !data.relocs.is_empty() && told(ctx, module, &data.name)) {
                     let array = match attr(ctx, module, module.op(op), "global_type") {
                         Some(AttrValue::Type(ty, _)) => *ty,
                         _ => return Err("a global needs a type".into()),
@@ -1114,7 +1190,7 @@ pub(super) fn mlir_convert(
             }
             let byte = ctx.intern_type(Type::Integer(8));
             // a constant table of plain data is told too (its bytes), so a load of an element at a known index is a number to LLVM, and a `switch`-like lookup folds
-            if data.constant && data.relocs.is_empty() && !data.bytes.is_empty() && data.bytes.len() <= TOLD_LIMIT {
+            if data.constant && data.relocs.is_empty() && !data.bytes.is_empty() && data.bytes.len() <= TOLD_LIMIT && told(ctx, module, &data.name) {
                 let bytes = ctx.intern_type(Type::Array { elem: byte, len: crate::parser::ir::types::Dim::Fixed(data.bytes.len() as u64) });
                 let attrs = vec![
                     ("sym_name", MlirAttr::Str(data.name.clone())),

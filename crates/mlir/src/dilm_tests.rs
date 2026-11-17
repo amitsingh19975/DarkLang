@@ -758,3 +758,58 @@ fn the_jump_table_example_is_a_direct_computation_to_llvm() {
         assert_eq!(vm.call("run", &[Value::Int(x)]), Ok(Value::Int(expected)), "VM {x}");
     }
 }
+
+/// What `llvm_reads_a_constant_table…` needs of a program: its optimized LLVM text and the JIT that holds it.
+fn optimized_program(source: &str) -> (String, OrcJit, dark_lang_common::runtime::Runtime, Vec<dark_lang_dil::parser::ir::mlir::MlirData>) {
+    let compiled = frontend::compile(source).unwrap_or_else(|e| panic!("{e}"));
+    let context = jit::context();
+    let runtime = dark_lang_common::runtime::Runtime::new();
+    let mut module = crate::build::build_with(&context, &compiled, Some(&runtime)).unwrap_or_else(|e| panic!("{e}:\n{}", compiled.text()));
+    jit::lower(&context, &mut module).unwrap();
+    let orc = OrcJit::new().unwrap();
+    let text = orc.native_text(&module, 2).unwrap_or_else(|e| panic!("{e}")).optimized;
+    orc.add_module(&module, 2).unwrap();
+    orc.publish(&runtime).unwrap();
+    let statics = crate::build::static_data(&context, &compiled).unwrap();
+    orc.relocate(&runtime, &statics).unwrap();
+    (text, orc, runtime, statics)
+}
+
+/// A constant that mixes numbers and addresses (a struct: a tag and a method), an address some bytes into another symbol, and a big table of data: LLVM reads them all.
+#[test]
+fn llvm_reads_constants_that_mix_numbers_and_addresses_and_big_tables() {
+    let big: Vec<String> = (0..32768u64).map(|i| (i * 7 % 1000).to_string()).collect();
+    let source = format!(
+        "func.func @inc(%a: i64) -> i64 {{\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}}\n\
+         llvm.mlir.global constant @numbers(dense<[10, 20, 30, 40]> : tensor<4xi64>) : !llvm.array<4 x i64>\n\
+         llvm.mlir.global constant @object(dense<[7, 0, 0, 0, 0, 0, 0, 0]> : tensor<8xi8>) {{relocs = [{{offset = 8 : i64, symbol = @inc}}, {{offset = 16 : i64, symbol = @numbers, addend = 16 : i64}}]}} : !llvm.struct<(i64, !llvm.ptr, !llvm.ptr)>\n\
+         llvm.mlir.global constant @big(dense<[{}]> : tensor<32768xi64>) : !llvm.array<32768 x i64>\n\
+         func.func @tag() -> i64 {{\n %t = llvm.mlir.addressof @object : !llvm.ptr\n %v = llvm.load %t : !llvm.ptr -> i64\n func.return %v : i64\n}}\n\
+         func.func @method(%x: i64) -> i64 {{\n %t = llvm.mlir.addressof @object : !llvm.ptr\n %eight = arith.constant 8 : i64\n %slot = llvm.getelementptr %t[%eight] : (!llvm.ptr, i64) -> !llvm.ptr, i8\n \
+         %raw = llvm.load %slot : !llvm.ptr -> !llvm.ptr\n %f = builtin.unrealized_conversion_cast %raw : !llvm.ptr to (i64) -> i64\n %r = func.call_indirect %f(%x) : (i64) -> i64\n func.return %r : i64\n}}\n\
+         func.func @inner() -> i64 {{\n %t = llvm.mlir.addressof @object : !llvm.ptr\n %sixteen = arith.constant 16 : i64\n %slot = llvm.getelementptr %t[%sixteen] : (!llvm.ptr, i64) -> !llvm.ptr, i8\n \
+         %p = llvm.load %slot : !llvm.ptr -> !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> i64\n func.return %v : i64\n}}\n\
+         func.func @far() -> i64 {{\n %t = llvm.mlir.addressof @big : !llvm.ptr\n %i = arith.constant 12345 : i64\n %at = llvm.getelementptr %t[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i64\n %v = llvm.load %at : !llvm.ptr -> i64\n func.return %v : i64\n}}",
+        big.join(", ")
+    );
+    let (text, orc, _runtime, _) = optimized_program(&source);
+    let tag = optimized_function(&text, "tag");
+    assert!(tag.contains("ret i64 7"), "{tag}");
+    let method = optimized_function(&text, "method");
+    assert!(!method.contains("call"), "{method}");
+    // an address 16 bytes into `numbers` is `numbers[2]`
+    let inner = optimized_function(&text, "inner");
+    assert!(inner.contains("ret i64 30"), "{inner}");
+    // a table of 32768 numbers is read too
+    let expected = 12345u64 * 7 % 1000;
+    let far = optimized_function(&text, "far");
+    assert!(far.contains(&format!("ret i64 {expected}")), "{far}");
+
+    let call = |name: &str| -> i64 {
+        let f: extern "C" fn() -> i64 = unsafe { std::mem::transmute(orc.lookup(name).unwrap()) };
+        f()
+    };
+    assert_eq!((call("tag"), call("inner"), call("far")), (7, 30, expected as i64));
+    let method: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("method").unwrap()) };
+    assert_eq!(method(41), 42);
+}
