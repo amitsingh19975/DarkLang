@@ -5,7 +5,8 @@
 //! is read twice made once. It does not know the IR: the pass writes it as ops, and a test evaluates
 //! it to check it still computes what the input did.
 
-use ahash::{AHashMap, AHashSet};
+use ahash::AHashMap;
+use dark_lang_adt::sync_bump::{ArenaVec, SyncBump};
 use smallvec::SmallVec;
 
 use super::graph::{Ac, EGraph, Id, Node, Shift, eval_ac, eval_shift, mask};
@@ -93,24 +94,40 @@ impl Plan {
     }
 }
 
-/// What the cheapest way to compute a class costs, and which of its nodes it is.
+/// What the cheapest way to compute a class costs, and which of its nodes it is. `node` is `PLANNED` for a class an earlier root already made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Best {
     /// `(cost, number of ops)`: the cost first, the number of ops to break a tie.
     cost: (u32, u32),
-    node: usize,
+    node: u32,
+}
+
+const PLANNED: u32 = u32::MAX;
+const NONE: u32 = u32::MAX;
+
+/// A slot for each class (class ids are dense), in an arena: no hashing, and nothing from the heap.
+type Table<'b, T> = ArenaVec<'b, T>;
+
+fn table<'b, T: Copy>(bump: &'b SyncBump, n: usize, fill: T) -> Table<'b, T> {
+    let mut t = ArenaVec::with_capacity_in(n, bump);
+    for _ in 0..n {
+        t.push(fill);
+    }
+    t
 }
 
 /// Plans the computation of `roots` (classes), one after another. `leaf_ok(l, i)` says whether leaf `l` may be
 /// read by root number `i` (a value defined after the root is not there to read). A class a root needed is
 /// computed once, and costs nothing to the roots after it.
-pub fn extract(g: &EGraph, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -> bool) -> Option<Plan> {
+pub fn extract(g: &EGraph<'_>, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -> bool) -> Option<Plan> {
+    let scratch = g.bump().scratch();
+    let n = g.id_bound();
     let mut plan = Plan::default();
-    let mut planned: AHashMap<Id, usize> = AHashMap::new();
+    let mut planned = table(&scratch, n, NONE);
     let mut constants: AHashMap<u128, usize> = AHashMap::new();
     for (i, &root) in roots.iter().enumerate() {
-        let best = costs(g, &planned, &|l| leaf_ok(l, i));
-        let step = build(g, g.find(root), &best, &mut plan, &mut planned, &mut constants)?;
+        let best = costs(g, &scratch, &planned, &|l| leaf_ok(l, i));
+        let step = build(g, &scratch, g.find(root), &best, &mut plan, &mut planned, &mut constants)?;
         plan.roots.push(step);
     }
     Some(plan)
@@ -118,57 +135,66 @@ pub fn extract(g: &EGraph, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -> bool) -
 
 /// What the cheapest forms of `roots` cost together, each counted on its own (what two of them share is counted twice): a measure to
 /// watch while the graph grows, not the cost of the plan.
-pub fn cost(g: &EGraph, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -> bool) -> u32 {
-    let planned = AHashMap::new();
+pub fn cost(g: &EGraph<'_>, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -> bool) -> u32 {
+    let scratch = g.bump().scratch();
+    let planned = table(&scratch, g.id_bound(), NONE);
     roots
         .iter()
         .enumerate()
         .map(|(i, &root)| {
-            let best = costs(g, &planned, &|l| leaf_ok(l, i));
-            best.get(&g.find(root)).map_or(u32::MAX / 4, |b| b.cost.0)
+            let best = costs(g, &scratch, &planned, &|l| leaf_ok(l, i));
+            best[g.find(root) as usize].map_or(u32::MAX / 4, |b| b.cost.0)
         })
         .sum()
 }
 
-/// The cost of the cheapest node of each class that can be computed, by running until nothing gets cheaper.
-fn costs(
+/// The cost of the cheapest node of each class that can be computed.
+///
+/// Cheapest first, as Dijkstra's algorithm takes a vertex (Knuth's form of it, for a cost that is a sum over what a node reads): a node costs its op and
+/// what it reads, so a node is costed once, when the last class it reads has a cost, and the cost of a class is nearly always final the first time it is taken.
+/// Rescanning every class until nothing changes takes as many scans as the expression is deep; a worklist that costs a reader whenever one of its operands
+/// improves costs a node of `k` operands `k` times over. All the tables are arrays over the class ids, in the arena.
+fn costs<'b>(
     g: &EGraph<'_>,
-    planned: &AHashMap<Id, usize>,
+    bump: &'b SyncBump,
+    planned: &[u32],
     leaf_ok: &dyn Fn(u32) -> bool,
-) -> AHashMap<Id, Best> {
-    let mut best: AHashMap<Id, Best> = AHashMap::new();
-    for &id in planned.keys() {
-        best.insert(
-            g.find(id),
-            Best {
-                cost: (0, 0),
-                node: usize::MAX,
-            },
-        );
-    }
-    // cheapest first, as Dijkstra's algorithm takes a vertex (Knuth's form of it, for a cost that is a sum over what a node reads): a node costs its op and
-    // what it reads, so a node is costed once, when the last class it reads has a cost, and the cost of a class is nearly always final the first time it is taken.
-    // Rescanning every class until nothing changes takes as many scans as the expression is deep; a worklist that costs a reader whenever one of its operands
-    // improves costs a node of `k` operands `k` times over.
+) -> Table<'b, Option<Best>> {
     type Heap = std::collections::BinaryHeap<std::cmp::Reverse<((u32, u32), Id)>>;
-    let mut heap = Heap::new();
-    // for each node, how many of its operand slots are of a class that has no cost yet, and for each class the nodes that read it
-    let mut pending: AHashMap<(Id, u32), u32> = AHashMap::new();
-    let mut readers: AHashMap<Id, Vec<(Id, u32, u32)>> = AHashMap::new();
-    let classes = g.class_ids();
-    let mut ready: Vec<(Id, u32)> = Vec::new();
-    for &c in &classes {
-        if planned.contains_key(&c) {
+    let n = g.id_bound();
+    let mut best: Table<'b, Option<Best>> = table(bump, n, None);
+    for (id, &step) in planned.iter().enumerate() {
+        if step != NONE {
+            best[id] = Some(Best { cost: (0, 0), node: PLANNED });
+        }
+    }
+    // the nodes of the graph, numbered class by class: `first[c]` is the number of the first of class `c`
+    let mut first: Table<'b, u32> = table(bump, n + 1, 0);
+    let mut total = 0u32;
+    for c in 0..n {
+        first[c] = total;
+        if g.find(c as Id) == c as Id && planned[c] == NONE {
+            total += g.nodes(c as Id).len() as u32;
+        }
+    }
+    first[n] = total;
+    // for each node how many of its operand slots are of a class that has no cost yet; and for each class the nodes that read it, as (class, index, slots),
+    // in an array that is cut by the class read (counting sort)
+    let mut pending: Table<'b, u32> = table(bump, total as usize, 0);
+    let mut entries: Table<'b, (Id, Id, u32, u32)> = ArenaVec::new_in(bump);
+    let mut ready: Table<'b, (Id, u32)> = ArenaVec::new_in(bump);
+    for c in 0..n as Id {
+        if g.find(c) != c || planned[c as usize] != NONE {
             continue;
         }
         for (i, node) in g.nodes(c).iter().enumerate() {
-            let mut slots: SmallVec<[Id; 8]> = SmallVec::new();
+            let mut slots: SmallVec<[Id; 16]> = SmallVec::new();
             node.each_operand(|k| slots.push(g.find(k)));
             if slots.is_empty() {
                 ready.push((c, i as u32));
                 continue;
             }
-            pending.insert((c, i as u32), slots.len() as u32);
+            pending[(first[c as usize] + i as u32) as usize] = slots.len() as u32;
             slots.sort_unstable();
             let mut at = 0;
             while at < slots.len() {
@@ -176,37 +202,54 @@ fn costs(
                 while end < slots.len() && slots[end] == slots[at] {
                     end += 1;
                 }
-                readers.entry(slots[at]).or_default().push((c, i as u32, (end - at) as u32));
+                entries.push((slots[at], c, i as u32, (end - at) as u32));
                 at = end;
             }
         }
     }
-    let offer = |best: &mut AHashMap<Id, Best>, heap: &mut Heap, c: Id, i: u32| {
+    let mut cut: Table<'b, u32> = table(bump, n + 1, 0);
+    for &(child, ..) in entries.iter() {
+        cut[child as usize + 1] += 1;
+    }
+    for c in 0..n {
+        cut[c + 1] += cut[c];
+    }
+    let mut fill: Table<'b, u32> = table(bump, n, 0);
+    let mut readers: Table<'b, (Id, u32, u32)> = table(bump, entries.len(), (0, 0, 0));
+    for &(child, c, i, slots) in entries.iter() {
+        readers[(cut[child as usize] + fill[child as usize]) as usize] = (c, i, slots);
+        fill[child as usize] += 1;
+    }
+
+    let mut heap = Heap::new();
+    let offer = |best: &mut Table<'b, Option<Best>>, heap: &mut Heap, c: Id, i: u32| {
         let Some(cost) = node_cost(g, &g.nodes(c)[i as usize], best, leaf_ok) else {
             return;
         };
-        if best.get(&c).is_none_or(|b| cost < b.cost) {
-            best.insert(c, Best { cost, node: i as usize });
+        if best[c as usize].is_none_or(|b| cost < b.cost) {
+            best[c as usize] = Some(Best { cost, node: i });
             heap.push(std::cmp::Reverse((cost, c)));
         }
     };
-    for (c, i) in ready {
+    for &(c, i) in ready.iter() {
         offer(&mut best, &mut heap, c, i);
     }
-    for &id in planned.keys() {
-        heap.push(std::cmp::Reverse(((0, 0), g.find(id))));
+    for (id, &step) in planned.iter().enumerate() {
+        if step != NONE {
+            heap.push(std::cmp::Reverse(((0, 0), id as Id)));
+        }
     }
-    let mut costed: AHashSet<Id> = AHashSet::new();
+    let mut costed: Table<'b, bool> = table(bump, n, false);
     while let Some(std::cmp::Reverse((cost, id))) = heap.pop() {
         // a cheaper way was found after this entry was made
-        if best.get(&id).is_none_or(|b| b.cost != cost) {
+        if best[id as usize].is_none_or(|b| b.cost != cost) {
             continue;
         }
-        let first = costed.insert(id);
-        let Some(users) = readers.get(&id) else { continue };
-        for &(c, i, slots) in users {
-            let left = pending.get_mut(&(c, i)).expect("a node that reads a class has a count");
-            if first {
+        let first_time = !costed[id as usize];
+        costed[id as usize] = true;
+        for &(c, i, slots) in &readers[cut[id as usize] as usize..cut[id as usize + 1] as usize] {
+            let left = &mut pending[(first[c as usize] + i) as usize];
+            if first_time {
                 *left -= slots;
             }
             if *left == 0 {
@@ -217,8 +260,8 @@ fn costs(
     best
 }
 
-fn class_cost(best: &AHashMap<Id, Best>, id: Id) -> Option<(u32, u32)> {
-    best.get(&id).map(|b| b.cost)
+fn class_cost(best: &[Option<Best>], id: Id) -> Option<(u32, u32)> {
+    best[id as usize].map(|b| b.cost)
 }
 
 fn add(a: (u32, u32), b: (u32, u32)) -> (u32, u32) {
@@ -227,9 +270,9 @@ fn add(a: (u32, u32), b: (u32, u32)) -> (u32, u32) {
 
 /// What the node costs with the best of everything it reads; `None` when one of them cannot be computed yet.
 fn node_cost(
-    g: &EGraph,
-    node: &Node,
-    best: &AHashMap<Id, Best>,
+    g: &EGraph<'_>,
+    node: &Node<'_>,
+    best: &[Option<Best>],
     leaf_ok: &dyn Fn(u32) -> bool,
 ) -> Option<(u32, u32)> {
     match node {
@@ -245,11 +288,11 @@ fn node_cost(
             let mut negated = 0;
             for &k in kids.iter() {
                 let k = g.find(k);
-                let b = best.get(&k)?;
+                let b = best[k as usize]?;
                 total = add(total, b.cost);
                 // a negated operand of a sum is a subtraction: its negation costs nothing more
-                if *op == Ac::Add && b.node != usize::MAX {
-                    if let Node::Neg(_) = g.nodes(k)[b.node] {
+                if *op == Ac::Add && b.node != PLANNED {
+                    if let Node::Neg(_) = g.nodes(k)[b.node as usize] {
                         negated += 1;
                         total = (total.0 - Op::Sub.cost(), total.1 - 1);
                     }
@@ -271,9 +314,9 @@ fn constant(plan: &mut Plan, constants: &mut AHashMap<u128, usize>, c: u128) -> 
 }
 
 /// The classes the chosen node of `id` reads to be computed: what a sum subtracts is read as the operand of its negation.
-fn needs(g: &EGraph<'_>, id: Id, best: &AHashMap<Id, Best>, planned: &AHashMap<Id, usize>, out: &mut Vec<Id>) -> Option<()> {
-    let chosen = best.get(&id)?;
-    match *g.nodes(id).get(chosen.node)? {
+fn needs(g: &EGraph<'_>, id: Id, best: &[Option<Best>], planned: &[u32], out: &mut Vec<Id>) -> Option<()> {
+    let chosen = best[id as usize]?;
+    match *g.nodes(id).get(chosen.node as usize)? {
         Node::Leaf(_) | Node::Const(_) => {}
         Node::Neg(x) => out.push(x),
         Node::Shift(_, a, b) => out.extend([a, b]),
@@ -291,15 +334,15 @@ fn needs(g: &EGraph<'_>, id: Id, best: &AHashMap<Id, Best>, planned: &AHashMap<I
 }
 
 /// What `k` negates, when it is chosen as a negation in a sum (it is then subtracted, not added).
-fn negated(g: &EGraph<'_>, op: Ac, k: Id, best: &AHashMap<Id, Best>, planned: &AHashMap<Id, usize>) -> Option<Id> {
-    if op != Ac::Add || planned.contains_key(&k) {
+fn negated(g: &EGraph<'_>, op: Ac, k: Id, best: &[Option<Best>], planned: &[u32]) -> Option<Id> {
+    if op != Ac::Add || planned[k as usize] != NONE {
         return None;
     }
-    let chosen = best.get(&k)?;
-    if chosen.node == usize::MAX {
+    let chosen = best[k as usize]?;
+    if chosen.node == PLANNED {
         return None;
     }
-    match g.nodes(k)[chosen.node] {
+    match g.nodes(k)[chosen.node as usize] {
         Node::Neg(inner) => Some(inner),
         _ => None,
     }
@@ -307,36 +350,39 @@ fn negated(g: &EGraph<'_>, op: Ac, k: Id, best: &AHashMap<Id, Best>, planned: &A
 
 /// Makes the steps that compute class `root`: first the classes it needs, each after what it needs (a walk with a stack of its own, so a long chain
 /// is no deeper than the heap), then one step for each in that order.
-fn build(
+fn build<'b>(
     g: &EGraph<'_>,
+    bump: &'b SyncBump,
     root: Id,
-    best: &AHashMap<Id, Best>,
+    best: &[Option<Best>],
     plan: &mut Plan,
-    planned: &mut AHashMap<Id, usize>,
+    planned: &mut [u32],
     constants: &mut AHashMap<u128, usize>,
 ) -> Option<usize> {
     let root = g.find(root);
-    if let Some(&step) = planned.get(&root) {
-        return Some(step);
+    if planned[root as usize] != NONE {
+        return Some(planned[root as usize] as usize);
     }
+    // for each class: not met (0), on the way (1), or done (2)
+    let mut seen: Table<'b, u8> = table(bump, g.id_bound(), 0);
     let mut order: Vec<Id> = Vec::new();
-    let mut seen: AHashMap<Id, bool> = AHashMap::new();
     let mut stack: Vec<(Id, bool)> = vec![(root, false)];
     let mut deps: Vec<Id> = Vec::new();
     while let Some((id, expanded)) = stack.pop() {
         let id = g.find(id);
-        if planned.contains_key(&id) || seen.get(&id) == Some(&true) {
+        if planned[id as usize] != NONE || seen[id as usize] == 2 {
             continue;
         }
         if expanded {
-            seen.insert(id, true);
+            seen[id as usize] = 2;
             order.push(id);
             continue;
         }
-        if seen.insert(id, false).is_some() {
+        if seen[id as usize] == 1 {
             // on the way already: it cannot need itself
             continue;
         }
+        seen[id as usize] = 1;
         stack.push((id, true));
         deps.clear();
         needs(g, id, best, planned, &mut deps)?;
@@ -344,23 +390,26 @@ fn build(
     }
     for id in order {
         let step = emit(g, id, best, plan, planned, constants)?;
-        planned.insert(id, step);
+        planned[id as usize] = step as u32;
     }
-    planned.get(&root).copied()
+    Some(planned[root as usize] as usize)
 }
 
 /// The step of one class, whose operands have their steps.
 fn emit(
     g: &EGraph<'_>,
     id: Id,
-    best: &AHashMap<Id, Best>,
+    best: &[Option<Best>],
     plan: &mut Plan,
-    planned: &AHashMap<Id, usize>,
+    planned: &[u32],
     constants: &mut AHashMap<u128, usize>,
 ) -> Option<usize> {
-    let chosen = best.get(&id)?;
-    let step_of = |c: Id| planned.get(&g.find(c)).copied();
-    Some(match *g.nodes(id).get(chosen.node)? {
+    let chosen = best[id as usize]?;
+    let step_of = |c: Id| match planned[g.find(c) as usize] {
+        NONE => None,
+        step => Some(step as usize),
+    };
+    Some(match *g.nodes(id).get(chosen.node as usize)? {
         Node::Leaf(l) => {
             plan.steps.push(Step::Leaf(l));
             plan.steps.len() - 1
@@ -377,8 +426,8 @@ fn emit(
         }
         Node::Ac(op, kids) => {
             // constants go last, and in a sum the negated operands are subtracted
-            let mut positive: Vec<Id> = Vec::new();
-            let mut negative: Vec<Id> = Vec::new();
+            let mut positive: SmallVec<[Id; 16]> = SmallVec::new();
+            let mut negative: SmallVec<[Id; 16]> = SmallVec::new();
             for &k in kids {
                 let k = g.find(k);
                 match negated(g, op, k, best, planned) {

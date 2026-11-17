@@ -254,6 +254,29 @@ fn a_graph_with_nothing_to_find_stops_early() {
     assert!(stats.nodes < initial * 3, "{stats:?}");
 }
 
+/// `a*(b + c) - a*b - a*c` is zero: distributing is worth it when the sum has terms to meet.
+#[test]
+fn a_product_over_a_sum_cancels_against_its_parts() {
+    let e = sub(sub(mul(var(0), add(var(1), var(2))), mul(var(0), var(1))), mul(var(0), var(2)));
+    let plan = check(e, 32);
+    assert_eq!(plan.ops(), 0, "{plan:?}");
+    assert_eq!(plan.steps[plan.roots[0]], Step::Const(0));
+}
+
+/// What it does not cancel is left: a product over a sum with nothing to meet is not distributed (the graph stays small).
+#[test]
+fn a_product_over_a_sum_with_nothing_to_meet_is_left_alone() {
+    let e = mul(var(0), add(var(1), var(2)));
+    let bump = SyncBump::new();
+    let mut g = EGraph::new(32, &bump);
+    let root = import(&mut g, &e);
+    let initial = g.node_count();
+    saturate(&mut g, Limits::scaled(initial, 32));
+    assert!(g.node_count() <= initial + 2, "{} from {initial}", g.node_count());
+    let plan = extract(&g, &[root], &|_, _| true).unwrap();
+    assert_eq!(plan.ops(), 2);
+}
+
 /// A random expression of `depth` levels over four variables and a few constants.
 pub(super) fn random(seed: &mut u64, depth: u32) -> Box<E> {
     let mut next = |n: u64| {
@@ -506,3 +529,90 @@ fn dump_small() {
     }
 }
 
+
+/// Counts what is asked of the system allocator, to see what a graph still takes from the heap.
+pub(super) mod counting {
+    use std::{
+        alloc::{GlobalAlloc, Layout, System},
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    pub static ALLOCS: AtomicU64 = AtomicU64::new(0);
+    pub static BYTES: AtomicU64 = AtomicU64::new(0);
+    /// Allocations by size: `HIST[i]` took `2^i .. 2^(i+1)` bytes.
+    pub static HIST: [AtomicU64; 24] = [const { AtomicU64::new(0) }; 24];
+
+    fn bucket(size: usize) -> usize {
+        (usize::BITS - size.max(1).leading_zeros() - 1).min(23) as usize
+    }
+
+    pub struct Counting;
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            ALLOCS.fetch_add(1, Ordering::Relaxed);
+            BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
+            HIST[bucket(layout.size())].fetch_add(1, Ordering::Relaxed);
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            ALLOCS.fetch_add(1, Ordering::Relaxed);
+            BYTES.fetch_add(new_size as u64, Ordering::Relaxed);
+            HIST[bucket(new_size)].fetch_add(1, Ordering::Relaxed);
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    pub fn now() -> (u64, u64) {
+        (ALLOCS.load(Ordering::Relaxed), BYTES.load(Ordering::Relaxed))
+    }
+}
+
+#[global_allocator]
+static COUNTING: counting::Counting = counting::Counting;
+
+/// What a graph takes from the heap: `cargo test --release -p dark-lang-dil --lib measure_allocations -- --ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_allocations() {
+    let mut poly = k(7);
+    for d in 1..=24u128 {
+        let mut term = k(3 + 5 * d);
+        for _ in 0..d {
+            term = mul(term, var(0));
+        }
+        poly = add(poly, term);
+    }
+    let mut seed = 0x1357_9bdf_2468_ace0u64;
+    let randoms: Vec<Box<E>> = [16usize, 256, 1024].iter().map(|&n| random_leaves(&mut seed, n)).collect();
+    println!("{:>22} {:>9} {:>9} {:>9} {:>9}   (allocations, kilobytes)", "", "import", "saturate", "extract", "nodes");
+    let mut cases: Vec<(String, &E)> = vec![("polynomial, degree 24".into(), &poly)];
+    for (i, e) in randoms.iter().enumerate() {
+        cases.push((format!("random, {} leaves", [16, 256, 1024][i]), e));
+    }
+    for (label, e) in cases {
+        let hist_before: Vec<u64> = counting::HIST.iter().map(|h| h.load(std::sync::atomic::Ordering::Relaxed)).collect();
+        let before = counting::now();
+        let bump = SyncBump::new();
+        let mut g = EGraph::new(32, &bump);
+        let root = import(&mut g, e);
+        let built = counting::now();
+        let limits = Limits::scaled(g.node_count(), 32);
+        let stats = saturate(&mut g, limits);
+        let saturated = counting::now();
+        let _ = extract(&g, &[root], &|_, _| true).unwrap();
+        let extracted = counting::now();
+        let show = |a: (u64, u64), b: (u64, u64)| format!("{} / {}", b.0 - a.0, (b.1 - a.1) / 1024);
+        println!("{label:>22} {:>9} {:>9} {:>9} {:>9}   scan/apply/rebuild allocations {:?}", show(before, built), show(built, saturated), show(saturated, extracted), stats.nodes, stats.allocs);
+        let sizes: Vec<String> = counting::HIST.iter().enumerate().filter_map(|(i, h)| {
+            let n = h.load(std::sync::atomic::Ordering::Relaxed) - hist_before[i];
+            (n > 0).then(|| format!("{}B:{n}", 1usize << i))
+        }).collect();
+        println!("{:>22} by size {}", "", sizes.join(" "));
+    }
+}

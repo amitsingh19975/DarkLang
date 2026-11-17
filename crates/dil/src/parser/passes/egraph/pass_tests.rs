@@ -81,6 +81,21 @@ fn what_cancels_is_a_constant() {
 }
 
 #[test]
+fn a_product_over_a_sum_is_zero_beside_its_parts() {
+    let src = "func.func @f(%a: i32, %b: i32, %c: i32) -> i32 {\n %s = arith.addi %b, %c : i32\n %p = arith.muli %a, %s : i32\n %q = arith.muli %a, %b : i32\n %r = arith.muli %a, %c : i32\n \
+        %d = arith.subi %p, %q : i32\n %e = arith.subi %d, %r : i32\n func.return %e : i32\n}";
+    let text = after(src, RUN);
+    assert!(
+        !text.contains("arith.muli") && !text.contains("arith.addi") && !text.contains("arith.subi"),
+        "{text}"
+    );
+    assert!(text.contains("arith.constant 0 : i32"), "{text}");
+    for args in [[1, 2, 3], [-5, 100, 7], [1 << 20, 3, -9]] {
+        assert_eq!(exec(&text, "f", &args), Ok(Value::Int(0)));
+    }
+}
+
+#[test]
 fn a_graph_that_is_not_cheaper_is_left_as_it_was() {
     let src = "func.func @f(%x: i32, %y: i32) -> i32 {\n %a = arith.addi %x, %y : i32\n %b = arith.muli %a, %y : i32\n func.return %b : i32\n}";
     let before = after(src, "verify-structure");

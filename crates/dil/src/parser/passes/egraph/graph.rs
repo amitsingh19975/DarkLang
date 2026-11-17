@@ -7,8 +7,8 @@
 //!
 //! The graph knows one integer width, and every value of it is a `u128` holding that many bits.
 
-use ahash::{AHashMap, AHashSet};
-use dark_lang_adt::sync_bump::SyncBump;
+use ahash::AHashMap;
+use dark_lang_adt::sync_bump::{ArenaVec, SyncBump};
 use smallvec::SmallVec;
 
 pub type Id = u32;
@@ -124,18 +124,20 @@ pub struct EGraph<'a> {
     bump: &'a SyncBump,
     parent: Vec<Id>,
     /// The nodes of each class (empty for a class that was merged into another).
-    classes: Vec<SmallVec<[Node<'a>; 2]>>,
+    classes: Vec<ArenaVec<'a, Node<'a>>>,
     memo: AHashMap<Node<'a>, Id>,
     /// How many classes were ever made: each starts with one node, so this is how much the node count grew.
     made: usize,
     /// The round each class last changed in (a node added, a merge, a node that now reads other classes).
     stamp: Vec<u32>,
     /// The round each node of `classes` was made in, or last changed what it reads.
-    born: Vec<SmallVec<[u32; 2]>>,
+    born: Vec<ArenaVec<'a, u32>>,
     /// For each class, the classes that hold a node that reads it (more than once or stale ids are possible: they are looked up with `find`).
-    parents: Vec<SmallVec<[Id; 4]>>,
+    parents: Vec<ArenaVec<'a, Id>>,
     /// The classes whose nodes read one that was merged away, and so are not in their canonical form until `rebuild`.
     todo: Vec<Id>,
+    /// What `rebuild` is looking at (kept so its room is used again).
+    batch: Vec<Id>,
     round: u32,
 }
 
@@ -202,8 +204,19 @@ impl<'a> EGraph<'a> {
             born: Vec::new(),
             parents: Vec::new(),
             todo: Vec::new(),
+            batch: Vec::new(),
             round: 1,
         }
+    }
+
+    /// Room for about `classes` more classes, so the tables do not grow one doubling at a time while the graph is searched.
+    pub fn reserve(&mut self, classes: usize) {
+        self.parent.reserve(classes);
+        self.classes.reserve(classes);
+        self.stamp.reserve(classes);
+        self.born.reserve(classes);
+        self.parents.reserve(classes);
+        self.memo.reserve(classes);
     }
 
     pub fn bits(&self) -> u32 {
@@ -232,7 +245,7 @@ impl<'a> EGraph<'a> {
                 if kids.windows(2).all(|w| w[0] <= w[1]) && kids.iter().all(|&k| self.find(k) == k) {
                     return *node;
                 }
-                let mut ids: SmallVec<[Id; 8]> = kids.iter().map(|&k| self.find(k)).collect();
+                let mut ids: SmallVec<[Id; 16]> = kids.iter().map(|&k| self.find(k)).collect();
                 ids.sort_unstable();
                 Node::Ac(op, self.bump.alloc_slice_copy(&ids))
             }
@@ -241,7 +254,7 @@ impl<'a> EGraph<'a> {
 
     /// The class of the flat op `op` over `kids` (in any order), made if there is none.
     pub fn add_ac(&mut self, op: Ac, kids: &[Id]) -> Id {
-        let mut ids: SmallVec<[Id; 8]> = kids.iter().map(|&k| self.find(k)).collect();
+        let mut ids: SmallVec<[Id; 16]> = kids.iter().map(|&k| self.find(k)).collect();
         ids.sort_unstable();
         let slice: &'a [Id] = self.bump.alloc_slice_copy(&ids);
         self.add(Node::Ac(op, slice))
@@ -259,10 +272,14 @@ impl<'a> EGraph<'a> {
         }
         let id = self.parent.len() as Id;
         self.parent.push(id);
-        self.classes.push(SmallVec::from_slice(&[node]));
+        let mut nodes = ArenaVec::with_capacity_in(2, self.bump);
+        nodes.push(node);
+        self.classes.push(nodes);
         self.stamp.push(self.round);
-        self.born.push(SmallVec::from_slice(&[self.round]));
-        self.parents.push(SmallVec::new());
+        let mut ages = ArenaVec::with_capacity_in(2, self.bump);
+        ages.push(self.round);
+        self.born.push(ages);
+        self.parents.push(ArenaVec::new_in(self.bump));
         node.each_operand(|k| self.parents[k as usize].push(id));
         self.memo.insert(node, id);
         self.made += 1;
@@ -278,15 +295,16 @@ impl<'a> EGraph<'a> {
         // the older class is the root, so the classes of the input keep their ids
         let (root, gone) = if a < b { (a, b) } else { (b, a) };
         self.parent[gone as usize] = root;
-        let moved = std::mem::take(&mut self.classes[gone as usize]);
-        let moved_born = std::mem::take(&mut self.born[gone as usize]);
+        let bump = self.bump;
+        let moved = std::mem::replace(&mut self.classes[gone as usize], ArenaVec::new_in(bump));
+        let moved_born = std::mem::replace(&mut self.born[gone as usize], ArenaVec::new_in(bump));
         // what read the class that went now reads the one that stays, and the nodes of both may now be equal
-        let readers = std::mem::take(&mut self.parents[gone as usize]);
+        let readers = std::mem::replace(&mut self.parents[gone as usize], ArenaVec::new_in(bump));
         self.todo.push(root);
         self.todo.extend(readers.iter().copied());
-        self.parents[root as usize].extend(readers);
-        self.classes[root as usize].extend(moved);
-        self.born[root as usize].extend(moved_born);
+        self.parents[root as usize].extend_from_slice(&readers);
+        self.classes[root as usize].extend_from_slice(&moved);
+        self.born[root as usize].extend_from_slice(&moved_born);
         self.stamp[root as usize] = self.round;
         root
     }
@@ -296,37 +314,39 @@ impl<'a> EGraph<'a> {
     /// a class that was merged away are looked at, so a graph that did not change costs nothing.
     pub fn rebuild(&mut self) {
         while !self.todo.is_empty() {
-            let mut batch: Vec<Id> = std::mem::take(&mut self.todo)
-                .into_iter()
-                .map(|id| self.find(id))
-                .collect();
-            batch.sort_unstable();
-            batch.dedup();
-            for id in batch {
-                if self.find(id) != id {
-                    continue;
-                }
-                self.recanonicalize(id);
+            // the classes to look at are in `batch`, and what the looking finds goes in `todo`: both keep their room from one round to the next
+            std::mem::swap(&mut self.todo, &mut self.batch);
+            for i in 0..self.batch.len() {
+                self.batch[i] = self.find(self.batch[i]);
             }
+            self.batch.sort_unstable();
+            self.batch.dedup();
+            for i in 0..self.batch.len() {
+                let id = self.batch[i];
+                if self.find(id) == id {
+                    self.recanonicalize(id);
+                }
+            }
+            self.batch.clear();
         }
     }
 
+    /// Makes the nodes of a class read the classes that are left, in place: the class keeps the room it has.
     fn recanonicalize(&mut self, id: Id) {
-        let nodes = std::mem::take(&mut self.classes[id as usize]);
-        let ages = std::mem::take(&mut self.born[id as usize]);
-        let mut kept: SmallVec<[Node<'a>; 2]> = SmallVec::with_capacity(nodes.len());
-        let mut kept_born: SmallVec<[u32; 2]> = SmallVec::with_capacity(nodes.len());
-        let mut merges: Vec<(Id, Id)> = Vec::new();
-        // two nodes that read different classes before may be one node now (the table cannot say: it holds it for this class either way)
-        let mut held: AHashSet<Node<'a>> = AHashSet::with_capacity(nodes.len());
-        for (node, born) in nodes.into_iter().zip(ages) {
+        let class = id as usize;
+        let count = self.classes[class].len();
+        let mut kept = 0;
+        let mut merges: SmallVec<[(Id, Id); 2]> = SmallVec::new();
+        for at in 0..count {
+            let (node, born) = (self.classes[class][at], self.born[class][at]);
             let canonical = self.canonical(&node);
-            if !held.insert(canonical) {
+            // two nodes that read different classes before may be one node now (the table cannot say: it holds it for this class either way)
+            if self.classes[class][..kept].contains(&canonical) {
                 continue;
             }
             // a node that reads other classes than it did is a new node to the rules
             let born = if canonical != node {
-                self.stamp[id as usize] = self.round;
+                self.stamp[class] = self.round;
                 self.round
             } else {
                 born
@@ -344,11 +364,12 @@ impl<'a> EGraph<'a> {
             }
             // the classes it reads now are the ones that are left: they are read by this one
             canonical.each_operand(|k| self.parents[k as usize].push(id));
-            kept.push(canonical);
-            kept_born.push(born);
+            self.classes[class][kept] = canonical;
+            self.born[class][kept] = born;
+            kept += 1;
         }
-        self.classes[id as usize] = kept;
-        self.born[id as usize] = kept_born;
+        self.classes[class].truncate(kept);
+        self.born[class].truncate(kept);
         for (a, b) in merges {
             self.union(a, b);
         }
@@ -362,7 +383,7 @@ impl<'a> EGraph<'a> {
             if self.classes[id as usize].len() != self.born[id as usize].len() {
                 return Err(format!("class {id}: nodes and ages differ"));
             }
-            for node in &self.classes[id as usize] {
+            for node in self.classes[id as usize].iter() {
                 if self.canonical(node) != *node {
                     return Err(format!("class {id}: {node:?} reads a class that was merged away"));
                 }
@@ -383,6 +404,11 @@ impl<'a> EGraph<'a> {
         self.parents[self.find(id) as usize].iter().map(|&p| self.find(p))
     }
 
+    /// One more than the largest class id: what a table with a slot for each class must hold.
+    pub fn id_bound(&self) -> usize {
+        self.parent.len()
+    }
+
     /// The classes, each once.
     pub fn class_ids(&self) -> Vec<Id> {
         (0..self.parent.len() as Id)
@@ -401,7 +427,7 @@ impl<'a> EGraph<'a> {
         let changed = move |k: Id| self.stamp[self.find(k) as usize] > since;
         self.classes[id]
             .iter()
-            .zip(&self.born[id])
+            .zip(self.born[id].iter())
             .filter(move |(node, born)| **born > since || node.any_operand(changed))
             .map(|(node, _)| node)
     }
@@ -428,6 +454,19 @@ impl<'a> EGraph<'a> {
             }
         }
         out
+    }
+
+    /// [`changed_since`](Self::changed_since) into a vector of an arena (the round's), so a round takes nothing from the heap for the list.
+    pub fn changed_since_in<'b>(&self, since: u32, out: &mut ArenaVec<'b, Id>) {
+        for id in 0..self.parent.len() as Id {
+            if self.find(id) != id {
+                continue;
+            }
+            let changed = |k: Id| self.stamp[self.find(k) as usize] > since;
+            if self.stamp[id as usize] > since || self.classes[id as usize].iter().any(|n| n.any_operand(changed)) {
+                out.push(id);
+            }
+        }
     }
 
     /// The number of classes ever made (grows by one for each new node `add` makes).

@@ -9,7 +9,7 @@
 //! flattening a nested op into its parent, distributing a product over a sum, and factoring a common
 //! factor out of a sum (the reverse).
 
-use dark_lang_adt::sync_bump::SyncBump;
+use dark_lang_adt::sync_bump::{ArenaVec, SyncBump};
 use smallvec::SmallVec;
 
 use super::graph::{Ac, EGraph, Id, Node, Shift, eval_ac, eval_shift, mask};
@@ -45,6 +45,15 @@ impl<'t> Mk<'t> {
         }
     }
 
+    /// A list of terms with these in it.
+    fn collect(&self, terms: impl IntoIterator<Item = Term<'t>>) -> Terms<'t> {
+        let mut list = ArenaVec::new_in(self.bump);
+        for term in terms {
+            list.push(term);
+        }
+        list
+    }
+
     fn neg(&self, term: Term<'t>) -> Term<'t> {
         Term::Neg(self.bump.alloc(term))
     }
@@ -54,8 +63,9 @@ impl<'t> Mk<'t> {
     }
 }
 
-type Terms<'t> = SmallVec<[Term<'t>; 8]>;
-type Ids = SmallVec<[Id; 8]>;
+/// A list of terms being made: in the arena of the round, so it takes nothing from the heap however long it gets.
+type Terms<'t> = ArenaVec<'t, Term<'t>>;
+type Ids = SmallVec<[Id; 16]>;
 
 pub fn add_term<'a>(g: &mut EGraph<'a>, term: &Term<'_>) -> Id {
     match term {
@@ -85,6 +95,8 @@ const FACTOR_VIEWS: usize = 3;
 const FACTOR_TERMS: usize = 6;
 /// The most rewrites one node may say: a node with many operands has quadratically many ways to factor.
 const PER_NODE: usize = 64;
+/// How many readers of a product, and forms of a term, `cancels` looks at.
+const READERS: usize = 8;
 
 /// The value of an element of the algebra table in `bits` bits.
 fn element(e: Elem, bits: u32) -> u128 {
@@ -99,7 +111,7 @@ fn element(e: Elem, bits: u32) -> u128 {
 
 /// What else the class that holds `node` is.
 /// What else the class that holds `node` is.
-pub fn rewrites<'t>(g: &EGraph<'_>, class: Id, node: &Node<'_>, limits: &Limits, grow: bool, mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
+pub fn rewrites<'t>(g: &EGraph<'_>, class: Id, node: &Node<'_>, limits: &Limits, grow: bool, mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
     match node {
         Node::Leaf(_) | Node::Const(_) => {}
         Node::Neg(x) => {
@@ -115,7 +127,7 @@ pub fn rewrites<'t>(g: &EGraph<'_>, class: Id, node: &Node<'_>, limits: &Limits,
     }
 }
 
-fn shift<'t>(g: &EGraph<'_>, op: Shift, a: Id, b: Id, mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
+fn shift<'t>(g: &EGraph<'_>, op: Shift, a: Id, b: Id, mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
     let bits = g.bits();
     let Some(k) = g.const_of(b) else { return };
     if let Some(c) = g.const_of(a) {
@@ -135,7 +147,7 @@ fn shift<'t>(g: &EGraph<'_>, op: Shift, a: Id, b: Id, mk: Mk<'t>, out: &mut Vec<
 }
 
 #[allow(clippy::too_many_arguments)]
-fn ac<'t>(g: &EGraph<'_>, class: Id, op: Ac, kids: &[Id], limits: &Limits, grow: bool, mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
+fn ac<'t>(g: &EGraph<'_>, class: Id, op: Ac, kids: &[Id], limits: &Limits, grow: bool, mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
     let alg = algebra_of(op.name());
     normalize(g, op, kids, alg, mk, out);
     flatten(g, class, op, kids, mk, out);
@@ -143,7 +155,7 @@ fn ac<'t>(g: &EGraph<'_>, class: Id, op: Ac, kids: &[Id], limits: &Limits, grow:
         Ac::Mul => {
             negation_and_strength(g, kids, mk, out);
             if grow && limits.distribute {
-                distribute(g, kids, mk, out);
+                distribute(g, class, kids, mk, out);
             }
         }
         Ac::Add => {
@@ -164,7 +176,7 @@ fn normalize<'t>(
     kids: &[Id],
     alg: Option<&crate::parser::dialects::arith::Algebra>,
     mk: Mk<'t>,
-    out: &mut Vec<Term<'t>>,
+    out: &mut ArenaVec<'t, Term<'t>>,
 ) {
     let bits = g.bits();
     let Some(alg) = alg else { return };
@@ -218,7 +230,7 @@ fn normalize<'t>(
     if !changed {
         return;
     }
-    let mut terms: Terms<'t> = rest.into_iter().map(Term::Id).collect();
+    let mut terms = mk.collect(rest.into_iter().map(Term::Id));
     if let Some(f) = folded {
         terms.push(Term::Const(f));
     }
@@ -250,11 +262,11 @@ fn flattest<'a>(g: &EGraph<'a>, k: Id, op: Ac) -> Option<&'a [Id]> {
 /// level a round and leave a form of every length behind), as long as the node stays within a budget of operands ([`FAN_IN`] times two while it is made, and
 /// [`FAN_IN`] when it is said). What does not fit is left as it is, which makes a window of a long chain, and the next round, which reads the widest form each
 /// class has, a wider one. The walk is a stack of its own, in the order a recursion would visit: a node takes a bounded number of steps and nothing recurses.
-fn flatten<'t>(g: &EGraph<'_>, _class: Id, op: Ac, kids: &[Id], mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
-    let mut flat: SmallVec<[Id; 24]> = SmallVec::new();
+fn flatten<'t>(g: &EGraph<'_>, _class: Id, op: Ac, kids: &[Id], mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
+    let mut flat: ArenaVec<'t, Id> = ArenaVec::with_capacity_in(FAN_IN * 3, mk.bump);
     let mut changed = false;
     // classes still to look at, with how far down each is: the next to look at is the last
-    let mut work: SmallVec<[(Id, u8); 32]> = SmallVec::new();
+    let mut work: ArenaVec<'t, (Id, u8)> = ArenaVec::with_capacity_in(64, mk.bump);
     for &k in kids {
         work.push((k, 0));
         while let Some((class, depth)) = work.pop() {
@@ -270,13 +282,13 @@ fn flatten<'t>(g: &EGraph<'_>, _class: Id, op: Ac, kids: &[Id], mk: Mk<'t>, out:
         }
     }
     if changed && (2..=FAN_IN).contains(&flat.len()) {
-        let terms: Terms<'t> = flat.into_iter().map(Term::Id).collect();
+        let terms = mk.collect(flat.iter().map(|&k| Term::Id(k)));
         out.push(mk.ac(op, &terms));
     }
 }
 
 /// `k * (a + b)` is `k*a + k*b`.
-fn distribute<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
+fn distribute<'t>(g: &EGraph<'_>, class: Id, kids: &[Id], mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
     for (i, &k) in kids.iter().enumerate() {
         if out.len() > PER_NODE {
             return;
@@ -291,29 +303,66 @@ fn distribute<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut Vec<Term<'t
             .filter(|&(j, _)| j != i)
             .map(|(_, &k)| k)
             .collect();
-        // only where it makes something fold: a product by a constant of a sum with a constant (`3 * (x + 5)`), which is `3x + 15`.
-        // Anywhere else it makes a bigger graph, and only the rest of the rules can say whether that pays.
-        if others.is_empty()
-            || !others.iter().any(|&o| g.const_of(o).is_some())
-            || !ss.iter().any(|&s| g.const_of(s).is_some())
-        {
+        // only where it can pay: where it makes something fold (a product by a constant of a sum with a constant, `3 * (x + 5)` is `3x + 15`), or where the
+        // product is a term of a sum that has a term to cancel against (`a*(b + c) - a*b`). Anywhere else it makes a bigger graph for nothing.
+        if others.is_empty() {
             continue;
         }
-        let terms: Terms<'t> = ss
-            .iter()
-            .map(|&s| {
-                let mut factors: Terms<'t> = others.iter().map(|&o| Term::Id(o)).collect();
-                factors.push(Term::Id(s));
-                mk.ac(Ac::Mul, &factors)
-            })
-            .collect();
+        let folds = others.iter().any(|&o| g.const_of(o).is_some()) && ss.iter().any(|&s| g.const_of(s).is_some());
+        if !folds && !cancels(g, class, &others, ss) {
+            continue;
+        }
+        let terms = mk.collect(ss.iter().map(|&s| {
+            let mut factors = mk.collect(others.iter().map(|&o| Term::Id(o)));
+            factors.push(Term::Id(s));
+            mk.ac(Ac::Mul, &factors)
+        }));
         out.push(mk.ac(Ac::Add, &terms));
     }
 }
 
+/// Whether the product `class` (of `others` and a sum of `parts`) is a term of a sum that has a term to cancel against: `others` times one of the parts, with a constant
+/// (a sign) or not. That is what `a*(b + c) - a*b` is, and distributing it is what lets the two meet; a sum whose terms only share a factor with the product is
+/// what factoring makes, and distributing it again is a loop.
+fn cancels(g: &EGraph<'_>, class: Id, others: &[Id], parts: &[Id]) -> bool {
+    // whether a product `fs` is `others` times one of `parts`, with constants (a sign) or not
+    let meets = |fs: &[Id]| -> bool {
+        let mut rest: SmallVec<[Id; 8]> = fs.iter().map(|&f| g.find(f)).filter(|&f| g.const_of(f).is_none()).collect();
+        for &o in others {
+            match rest.iter().position(|&f| f == g.find(o)) {
+                Some(at) => {
+                    rest.remove(at);
+                }
+                None => return false,
+            }
+        }
+        rest.len() == 1 && parts.iter().any(|&p| g.find(p) == rest[0])
+    };
+    // only the first few that read it: a product has a sum to meet among them or not at all, and a class read by many (a ladder of forms) is not worth walking
+    for reader in g.readers(class).take(READERS) {
+        for node in g.nodes(reader).iter().take(READERS) {
+            let Node::Ac(Ac::Add, kids) = node else { continue };
+            // a sum of a few terms: a long one has too many ways to meet to look at them all
+            if kids.len() > FACTOR_TERMS || !kids.iter().any(|&k| g.find(k) == class) {
+                continue;
+            }
+            for &q in kids.iter().filter(|&&q| g.find(q) != class) {
+                for form in g.nodes(q).iter().take(READERS) {
+                    if let Node::Ac(Ac::Mul, fs) = form {
+                        if meets(fs) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// A product with `-1` among its factors is a negation, and a product by a power of two is a shift
 /// (and `x * 2` is `x + x`): the same value, cheaper to compute.
-fn negation_and_strength<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
+fn negation_and_strength<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
     let bits = g.bits();
     let (mut minus_one, mut power) = (None, None);
     for (i, &k) in kids.iter().enumerate() {
@@ -326,11 +375,7 @@ fn negation_and_strength<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut 
         }
     }
     let others = |skip: usize| -> Terms<'t> {
-        kids.iter()
-            .enumerate()
-            .filter(|&(j, _)| j != skip)
-            .map(|(_, &k)| Term::Id(k))
-            .collect()
+        mk.collect(kids.iter().enumerate().filter(|&(j, _)| j != skip).map(|(_, &k)| Term::Id(k)))
     };
     if let Some(i) = minus_one {
         let mut rest = others(i);
@@ -354,7 +399,7 @@ fn negation_and_strength<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut 
 }
 
 /// `x + x + y` is `2 * x + y`.
-fn repeated<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
+fn repeated<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
     let mut i = 0;
     while i < kids.len() {
         let mut j = i;
@@ -363,11 +408,7 @@ fn repeated<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut Vec<Term<'t>>
         }
         let count = j - i;
         if count > 1 {
-            let mut terms: Terms<'t> = kids[..i]
-                .iter()
-                .chain(&kids[j..])
-                .map(|&k| Term::Id(k))
-                .collect();
+            let mut terms = mk.collect(kids[..i].iter().chain(&kids[j..]).map(|&k| Term::Id(k)));
             terms.push(mk.ac(
                 Ac::Mul,
                 &[Term::Id(kids[i]), Term::Const(count as u128 & mask(g.bits()))],
@@ -394,7 +435,7 @@ fn factor_views(g: &EGraph<'_>, term: Id) -> SmallVec<[Ids; 4]> {
 }
 
 /// `a*b + a*c` is `a * (b + c)`: a factor that two terms of a sum share is taken out of both.
-fn factor<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
+fn factor<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
     if kids.len() > FACTOR_TERMS {
         return;
     }
@@ -414,12 +455,7 @@ fn factor<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut Vec<Term<'t>>) 
                             continue;
                         };
                         let remainder = |view: &[Id], skip: usize| -> Term<'t> {
-                            let mut rest: Terms<'t> = view
-                                .iter()
-                                .enumerate()
-                                .filter(|&(p, _)| p != skip)
-                                .map(|(_, &k)| Term::Id(k))
-                                .collect();
+                            let mut rest = mk.collect(view.iter().enumerate().filter(|&(p, _)| p != skip).map(|(_, &k)| Term::Id(k)));
                             match rest.len() {
                                 0 => Term::Const(1),
                                 1 => rest.pop().expect("one"),
@@ -428,12 +464,7 @@ fn factor<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut Vec<Term<'t>>) 
                         };
                         let sum = mk.ac(Ac::Add, &[remainder(&view_i, pi), remainder(&view_j, pj)]);
                         let product = mk.ac(Ac::Mul, &[Term::Id(f), sum]);
-                        let mut terms: Terms<'t> = kids
-                            .iter()
-                            .enumerate()
-                            .filter(|&(p, _)| p != i && p != j)
-                            .map(|(_, &k)| Term::Id(k))
-                            .collect();
+                        let mut terms = mk.collect(kids.iter().enumerate().filter(|&(p, _)| p != i && p != j).map(|(_, &k)| Term::Id(k)));
                         terms.push(product);
                         out.push(if terms.len() == 1 {
                             terms.pop().expect("one")
@@ -463,6 +494,8 @@ pub struct Stats {
     pub rounds: Vec<(usize, usize, usize)>,
     /// What the cheapest form cost after each round (when the loop was given a way to say).
     pub costs: Vec<u32>,
+    /// (test builds) what each phase asked of the system allocator: allocations
+    pub allocs: [u64; 3],
 }
 
 /// How far the loop may go, and which of the rules that make a graph grow it runs.
@@ -519,6 +552,8 @@ pub fn saturate_measured(g: &mut EGraph<'_>, limits: Limits, patience: usize, co
     use std::time::Instant;
     let mut stats = Stats::default();
     g.rebuild();
+    // what it may grow to, as far as it is likely to: a graph that stays small does not take the room of the limit
+    g.reserve(limits.nodes.min(g.node_count() * 8));
     // the rules that shrink or keep a graph (folding, identities, flattening, strength) run until they find nothing
     // new; only then the ones that make it grow (distributing, factoring), and then the first ones again on what
     // those made. A graph that is run to the end by the first rules never pays for the others.
@@ -530,9 +565,12 @@ pub fn saturate_measured(g: &mut EGraph<'_>, limits: Limits, patience: usize, co
     let mut stale = 0;
     for _ in 0..limits.iterations * 2 {
         scratch.reset();
+        #[cfg(test)]
+        let mark = super::tests::counting::now().0;
         let round = g.advance();
         let started = Instant::now();
-        let dirty = g.changed_since(if grow { since_grow } else { since_cheap });
+        let mut dirty = ArenaVec::new_in(&scratch);
+        g.changed_since_in(if grow { since_grow } else { since_cheap }, &mut dirty);
         if dirty.is_empty() {
             if grow {
                 stats.saturated = true;
@@ -544,12 +582,15 @@ pub fn saturate_measured(g: &mut EGraph<'_>, limits: Limits, patience: usize, co
         let size = g.node_count();
         let seen = if grow { since_grow } else { since_cheap };
         let mk = Mk::new(&scratch);
-        let mut found: Vec<(Id, Term<'_>)> = Vec::new();
-        let mut produced = Vec::new();
-        for &class in &dirty {
+        let mut found: ArenaVec<'_, (Id, Term<'_>)> = ArenaVec::new_in(&scratch);
+        let mut produced: ArenaVec<'_, Term<'_>> = ArenaVec::new_in(&scratch);
+        for &class in dirty.iter() {
             for node in g.fresh_nodes(class, seen) {
                 rewrites(g, class, node, &limits, grow, mk, &mut produced);
-                found.extend(produced.drain(..).map(|t| (class, t)));
+                for &term in produced.iter() {
+                    found.push((class, term));
+                }
+                produced.clear();
             }
             // a rewrite that would not fit in the graph is not worth finding
             if found.len() + size > limits.nodes * 2 {
@@ -558,11 +599,17 @@ pub fn saturate_measured(g: &mut EGraph<'_>, limits: Limits, patience: usize, co
         }
         stats.iterations += 1;
         stats.scan += started.elapsed();
+        #[cfg(test)]
+        {
+            stats.allocs[0] += super::tests::counting::now().0 - mark;
+        }
+        #[cfg(test)]
+        let mark = super::tests::counting::now().0;
         let started = Instant::now();
         let before = (size, g.class_count());
         let made = g.made();
         let found_len = found.len();
-        for (class, term) in found {
+        for &(class, term) in found.iter() {
             if size + (g.made() - made) > limits.nodes {
                 break;
             }
@@ -570,9 +617,19 @@ pub fn saturate_measured(g: &mut EGraph<'_>, limits: Limits, patience: usize, co
             g.union(class, id);
         }
         stats.apply += started.elapsed();
+        #[cfg(test)]
+        {
+            stats.allocs[1] += super::tests::counting::now().0 - mark;
+        }
+        #[cfg(test)]
+        let mark = super::tests::counting::now().0;
         let started = Instant::now();
         g.rebuild();
         stats.rebuild += started.elapsed();
+        #[cfg(test)]
+        {
+            stats.allocs[2] += super::tests::counting::now().0 - mark;
+        }
         stats.rounds.push((dirty.len(), found_len, g.node_count()));
         let unchanged = (g.node_count(), g.class_count()) == before;
         since_cheap = round - 1;
