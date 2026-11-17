@@ -1,5 +1,7 @@
 //! The e-graph on small expressions: it finds the cheap form, and what it finds computes the same value.
 
+use dark_lang_adt::sync_bump::SyncBump;
+
 use super::{
     extract::{Op, Plan, Step, extract},
     graph::{Ac, EGraph, Id, Node, Shift, eval_ac, eval_shift, mask},
@@ -37,22 +39,18 @@ fn sub(a: Box<E>, b: Box<E>) -> Box<E> {
     Box::new(Sub(a, b))
 }
 
-fn import(g: &mut EGraph, e: &E) -> Id {
+fn import<'a>(g: &mut EGraph<'a>, e: &E) -> Id {
     match e {
         Var(i) => g.add(Node::Leaf(*i)),
         Const(c) => g.add(Node::Const(*c)),
         Bin(op, a, b) => {
             let (a, b) = (import(g, a), import(g, b));
-            let mut kids = vec![a, b];
-            kids.sort_unstable();
-            g.add(Node::Ac(*op, kids.into()))
+            g.add_ac(*op, &[a, b])
         }
         Sub(a, b) => {
             let (a, b) = (import(g, a), import(g, b));
             let nb = g.add(Node::Neg(b));
-            let mut kids = vec![a, nb];
-            kids.sort_unstable();
-            g.add(Node::Ac(Ac::Add, kids.into()))
+            g.add_ac(Ac::Add, &[a, nb])
         }
         Neg(a) => {
             let a = import(g, a);
@@ -80,7 +78,8 @@ fn eval(e: &E, vars: &[u128], bits: u32) -> Option<u128> {
 
 /// The plan for `e`: saturated and extracted.
 fn optimize(e: &E, bits: u32) -> (Plan, super::rules::Stats) {
-    let mut g = EGraph::new(bits);
+    let bump = SyncBump::new();
+    let mut g = EGraph::new(bits, &bump);
     let root = import(&mut g, e);
     let limits = Limits::scaled(g.node_count(), 32);
     let stats = saturate(&mut g, limits);
@@ -221,7 +220,8 @@ fn a_chain_of_products_is_flattened_in_one_step() {
     for _ in 0..24 {
         term = mul(term, var(0));
     }
-    let mut g = EGraph::new(64);
+    let bump = SyncBump::new();
+    let mut g = EGraph::new(64, &bump);
     let root = import(&mut g, &term);
     let initial = g.node_count();
     saturate(&mut g, Limits::scaled(initial, 32));
@@ -240,7 +240,8 @@ fn a_graph_with_nothing_to_find_stops_early() {
     for i in 0..30u128 {
         e = bin(Ac::Xor, mul(e, k(3 + 2 * i)), var((i % 3) as u32 + 1));
     }
-    let mut g = EGraph::new(64);
+    let bump = SyncBump::new();
+    let mut g = EGraph::new(64, &bump);
     let root = import(&mut g, &e);
     let initial = g.node_count();
     let stats = super::rules::saturate_measured(
@@ -330,7 +331,8 @@ fn measure_saturation() {
         let mut worst = Duration::ZERO;
         for _ in 0..200 {
             let e = random(&mut seed, 5);
-            let mut g = EGraph::new(32);
+            let bump = SyncBump::new();
+            let mut g = EGraph::new(32, &bump);
             let root = import(&mut g, &e);
             let t = Instant::now();
             // `nodes` of a variant is how many times the input the graph may grow to
@@ -398,7 +400,8 @@ fn measure_scaling() {
         let (mut n_in, mut n_out) = (0, 0);
         for _ in 0..reps {
             let e = random_leaves(&mut seed, n);
-            let mut g = EGraph::new(32);
+            let bump = SyncBump::new();
+            let mut g = EGraph::new(32, &bump);
             let root = import(&mut g, &e);
             n_in += g.node_count();
             let limits = Limits::scaled(g.node_count(), 32);
@@ -441,7 +444,8 @@ fn measure_polynomial() {
         ("no distribute", Limits { distribute: false, ..base }),
         ("neither", Limits { factor: false, distribute: false, ..base }),
     ] {
-        let mut g = EGraph::new(64);
+        let bump = SyncBump::new();
+        let mut g = EGraph::new(64, &bump);
         let root = import(&mut g, &e);
         let initial = g.node_count();
         let limits = Limits { iterations: limits.iterations, ..Limits::scaled(initial, 32) }

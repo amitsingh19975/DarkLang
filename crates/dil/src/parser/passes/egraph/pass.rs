@@ -11,6 +11,7 @@
 //! the block is not offered to a root that comes first.
 
 use ahash::{AHashMap, AHashSet};
+use dark_lang_adt::sync_bump::SyncBump;
 use rug::Integer;
 
 use super::{
@@ -106,10 +107,11 @@ impl EGraphPass {
                 .flat_map(|r| module.region(r).blocks.to_vec())
                 .collect()
         };
+        let scratch = cx.scratch();
         let mut ed = cx.edit()?;
         let mut totals = Totals::default();
         for block in blocks {
-            block_graphs(&mut ed, ctx, block, &mut totals);
+            block_graphs(&mut ed, ctx, scratch, block, &mut totals);
         }
         drop(ed);
         cx.stat("graphs", totals.graphs);
@@ -133,7 +135,7 @@ fn width(ctx: &Context, ty: TypeId) -> Option<u32> {
     }
 }
 
-fn block_graphs(ed: &mut Editor<'_>, ctx: &Context, block: BlockId, totals: &mut Totals) {
+fn block_graphs(ed: &mut Editor<'_>, ctx: &Context, scratch: &SyncBump, block: BlockId, totals: &mut Totals) {
     let ops: Vec<OpId> = ed.module().block_ops(block).collect();
     // the members, by the type they compute in
     let mut groups: AHashMap<TypeId, Vec<Member>> = AHashMap::new();
@@ -166,7 +168,7 @@ fn block_graphs(ed: &mut Editor<'_>, ctx: &Context, block: BlockId, totals: &mut
     groups.sort_by_key(|(_, members)| members[0].pos);
     for (ty, members) in groups {
         if members.len() >= 2 {
-            graph_of(ed, ctx, &ops, ty, &members, totals);
+            graph_of(ed, ctx, scratch, &ops, ty, &members, totals);
         }
     }
 }
@@ -174,6 +176,7 @@ fn block_graphs(ed: &mut Editor<'_>, ctx: &Context, block: BlockId, totals: &mut
 fn graph_of(
     ed: &mut Editor<'_>,
     ctx: &Context,
+    scratch: &SyncBump,
     block_ops: &[OpId],
     ty: TypeId,
     members: &[Member],
@@ -216,7 +219,9 @@ fn graph_of(
     let position: AHashMap<OpId, usize> = block_ops.iter().enumerate().map(|(i, &o)| (o, i)).collect();
     let in_graph: AHashSet<OpId> = members.iter().map(|m| m.op).collect();
 
-    let mut g = EGraph::new(bits);
+    // the operands of the nodes and what the rules make are in an arena of this graph, which gives its memory back to the pass's when it is dropped
+    let bump = scratch.scratch();
+    let mut g = EGraph::new(bits, &bump);
     let mut class_of: AHashMap<ValueId, Id> = AHashMap::new();
     let mut leaves: Vec<ValueId> = Vec::new();
     let mut leaf_pos: Vec<i64> = Vec::new();
@@ -254,21 +259,14 @@ fn graph_of(
             c
         };
         let (ca, cb) = (class(&mut g, a), class(&mut g, b));
-        let node = match member.kind {
-            Kind::Ac(op) => {
-                let mut kids = vec![ca, cb];
-                kids.sort_unstable();
-                Node::Ac(op, kids.into())
-            }
+        let id = match member.kind {
+            Kind::Ac(op) => g.add_ac(op, &[ca, cb]),
             Kind::Sub => {
                 let nb = g.add(Node::Neg(cb));
-                let mut kids = vec![ca, nb];
-                kids.sort_unstable();
-                Node::Ac(Ac::Add, kids.into())
+                g.add_ac(Ac::Add, &[ca, nb])
             }
-            Kind::Shift(op) => Node::Shift(op, ca, cb),
+            Kind::Shift(op) => g.add(Node::Shift(op, ca, cb)),
         };
-        let id = g.add(node);
         class_of.insert(result, id);
     }
 

@@ -8,6 +8,8 @@
 //! The graph knows one integer width, and every value of it is a `u128` holding that many bits.
 
 use ahash::{AHashMap, AHashSet};
+use dark_lang_adt::sync_bump::SyncBump;
+use smallvec::SmallVec;
 
 pub type Id = u32;
 
@@ -82,32 +84,20 @@ impl Shift {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Node {
+/// `'a` is the arena the operands of an `Ac` node are in: a node is two words and a slice, and copying it allocates nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Node<'a> {
     /// A value the graph does not look into: a block argument, a load, anything it has no rule for.
     Leaf(u32),
     Const(u128),
     /// `-x`. A subtraction `a - b` is `a + (-b)`, so one rule set covers both.
     Neg(Id),
     /// A flat associative-commutative op over a sorted multiset of classes.
-    Ac(Ac, Box<[Id]>),
+    Ac(Ac, &'a [Id]),
     Shift(Shift, Id, Id),
 }
 
-impl Node {
-    fn map(&self, mut f: impl FnMut(Id) -> Id) -> Node {
-        match self {
-            Node::Leaf(_) | Node::Const(_) => self.clone(),
-            Node::Neg(x) => Node::Neg(f(*x)),
-            Node::Ac(op, kids) => {
-                let mut kids: Vec<Id> = kids.iter().map(|&k| f(k)).collect();
-                kids.sort_unstable();
-                Node::Ac(*op, kids.into())
-            }
-            Node::Shift(op, a, b) => Node::Shift(*op, f(*a), f(*b)),
-        }
-    }
-
+impl Node<'_> {
     /// Calls `f` for each class this node reads.
     fn each_operand(&self, mut f: impl FnMut(Id)) {
         self.any_operand(|k| {
@@ -128,20 +118,22 @@ impl Node {
 }
 
 #[derive(Debug)]
-pub struct EGraph {
+pub struct EGraph<'a> {
     bits: u32,
+    /// Where the operands of the nodes are (and what a rule makes while it looks, see `rules`): owned by whoever made the graph, and freed with it.
+    bump: &'a SyncBump,
     parent: Vec<Id>,
     /// The nodes of each class (empty for a class that was merged into another).
-    classes: Vec<Vec<Node>>,
-    memo: AHashMap<Node, Id>,
+    classes: Vec<SmallVec<[Node<'a>; 2]>>,
+    memo: AHashMap<Node<'a>, Id>,
     /// How many classes were ever made: each starts with one node, so this is how much the node count grew.
     made: usize,
     /// The round each class last changed in (a node added, a merge, a node that now reads other classes).
     stamp: Vec<u32>,
     /// The round each node of `classes` was made in, or last changed what it reads.
-    born: Vec<Vec<u32>>,
+    born: Vec<SmallVec<[u32; 2]>>,
     /// For each class, the classes that hold a node that reads it (more than once or stale ids are possible: they are looked up with `find`).
-    parents: Vec<Vec<Id>>,
+    parents: Vec<SmallVec<[Id; 4]>>,
     /// The classes whose nodes read one that was merged away, and so are not in their canonical form until `rebuild`.
     todo: Vec<Id>,
     round: u32,
@@ -196,11 +188,12 @@ pub fn eval_shift(op: Shift, a: u128, b: u128, bits: u32) -> Option<u128> {
     Some(r & mask(bits))
 }
 
-impl EGraph {
-    pub fn new(bits: u32) -> Self {
+impl<'a> EGraph<'a> {
+    pub fn new(bits: u32, bump: &'a SyncBump) -> Self {
         assert!((1..=128).contains(&bits), "a width of 1 to 128 bits");
         EGraph {
             bits,
+            bump,
             parent: Vec::new(),
             classes: Vec::new(),
             memo: AHashMap::new(),
@@ -224,13 +217,39 @@ impl EGraph {
         id
     }
 
-    fn canonical(&self, node: &Node) -> Node {
-        node.map(|k| self.find(k))
+    /// The arena the graph is made in.
+    pub fn bump(&self) -> &'a SyncBump {
+        self.bump
+    }
+
+    /// The node reading the classes that are left, with its operands sorted. The same node (no allocation) when it already does.
+    fn canonical(&self, node: &Node<'a>) -> Node<'a> {
+        match *node {
+            Node::Leaf(_) | Node::Const(_) => *node,
+            Node::Neg(x) => Node::Neg(self.find(x)),
+            Node::Shift(op, a, b) => Node::Shift(op, self.find(a), self.find(b)),
+            Node::Ac(op, kids) => {
+                if kids.windows(2).all(|w| w[0] <= w[1]) && kids.iter().all(|&k| self.find(k) == k) {
+                    return *node;
+                }
+                let mut ids: SmallVec<[Id; 8]> = kids.iter().map(|&k| self.find(k)).collect();
+                ids.sort_unstable();
+                Node::Ac(op, self.bump.alloc_slice_copy(&ids))
+            }
+        }
+    }
+
+    /// The class of the flat op `op` over `kids` (in any order), made if there is none.
+    pub fn add_ac(&mut self, op: Ac, kids: &[Id]) -> Id {
+        let mut ids: SmallVec<[Id; 8]> = kids.iter().map(|&k| self.find(k)).collect();
+        ids.sort_unstable();
+        let slice: &'a [Id] = self.bump.alloc_slice_copy(&ids);
+        self.add(Node::Ac(op, slice))
     }
 
     /// The class of `node`, made if there is none. Operands are taken to their classes first, and a
     /// constant is kept to the width.
-    pub fn add(&mut self, node: Node) -> Id {
+    pub fn add(&mut self, node: Node<'a>) -> Id {
         let node = match node {
             Node::Const(c) => Node::Const(c & mask(self.bits)),
             other => self.canonical(&other),
@@ -240,10 +259,10 @@ impl EGraph {
         }
         let id = self.parent.len() as Id;
         self.parent.push(id);
-        self.classes.push(vec![node.clone()]);
+        self.classes.push(SmallVec::from_slice(&[node]));
         self.stamp.push(self.round);
-        self.born.push(vec![self.round]);
-        self.parents.push(Vec::new());
+        self.born.push(SmallVec::from_slice(&[self.round]));
+        self.parents.push(SmallVec::new());
         node.each_operand(|k| self.parents[k as usize].push(id));
         self.memo.insert(node, id);
         self.made += 1;
@@ -295,14 +314,14 @@ impl EGraph {
     fn recanonicalize(&mut self, id: Id) {
         let nodes = std::mem::take(&mut self.classes[id as usize]);
         let ages = std::mem::take(&mut self.born[id as usize]);
-        let mut kept: Vec<Node> = Vec::with_capacity(nodes.len());
-        let mut kept_born: Vec<u32> = Vec::with_capacity(nodes.len());
+        let mut kept: SmallVec<[Node<'a>; 2]> = SmallVec::with_capacity(nodes.len());
+        let mut kept_born: SmallVec<[u32; 2]> = SmallVec::with_capacity(nodes.len());
         let mut merges: Vec<(Id, Id)> = Vec::new();
         // two nodes that read different classes before may be one node now (the table cannot say: it holds it for this class either way)
-        let mut held: AHashSet<Node> = AHashSet::with_capacity(nodes.len());
+        let mut held: AHashSet<Node<'a>> = AHashSet::with_capacity(nodes.len());
         for (node, born) in nodes.into_iter().zip(ages) {
             let canonical = self.canonical(&node);
-            if !held.insert(canonical.clone()) {
+            if !held.insert(canonical) {
                 continue;
             }
             // a node that reads other classes than it did is a new node to the rules
@@ -320,7 +339,7 @@ impl EGraph {
                     continue;
                 }
                 None => {
-                    self.memo.insert(canonical.clone(), id);
+                    self.memo.insert(canonical, id);
                 }
             }
             // the classes it reads now are the ones that are left: they are read by this one
@@ -338,7 +357,7 @@ impl EGraph {
     /// Whether the graph is in its canonical form (for tests): every node reads classes that are left, no two nodes are equal, and each is in
     /// the table under the class that holds it.
     pub fn check(&self) -> Result<(), String> {
-        let mut seen: AHashMap<Node, Id> = AHashMap::new();
+        let mut seen: AHashMap<Node<'a>, Id> = AHashMap::new();
         for id in self.class_ids() {
             if self.classes[id as usize].len() != self.born[id as usize].len() {
                 return Err(format!("class {id}: nodes and ages differ"));
@@ -366,13 +385,13 @@ impl EGraph {
             .collect()
     }
 
-    pub fn nodes(&self, id: Id) -> &[Node] {
+    pub fn nodes(&self, id: Id) -> &[Node<'a>] {
         &self.classes[self.find(id) as usize]
     }
 
     /// The nodes of a class the rules have not seen: made after round `since`, or reading a class that changed after it.
     /// (A rule reads its node, the classes the node reads, and the nodes of those, so nothing else can say something new.)
-    pub fn fresh_nodes(&self, id: Id, since: u32) -> impl Iterator<Item = &Node> {
+    pub fn fresh_nodes(&self, id: Id, since: u32) -> impl Iterator<Item = &Node<'a>> {
         let id = self.find(id) as usize;
         let changed = move |k: Id| self.stamp[self.find(k) as usize] > since;
         self.classes[id]
@@ -416,7 +435,7 @@ impl EGraph {
     }
 
     pub fn node_count(&self) -> usize {
-        self.classes.iter().map(Vec::len).sum()
+        self.classes.iter().map(|c| c.len()).sum()
     }
 
     /// The constant the class is known to be.
@@ -428,7 +447,7 @@ impl EGraph {
     }
 
     /// Whether `node` is already in the graph (read-only).
-    pub fn lookup(&self, node: &Node) -> Option<Id> {
+    pub fn lookup(&self, node: &Node<'a>) -> Option<Id> {
         let node = match node {
             Node::Const(c) => Node::Const(c & mask(self.bits)),
             other => self.canonical(other),
@@ -443,17 +462,19 @@ mod tests {
 
     #[test]
     fn equal_nodes_are_one_class_and_an_ac_node_ignores_order() {
-        let mut g = EGraph::new(8);
+        let bump = SyncBump::new();
+        let mut g = EGraph::new(8, &bump);
         let (a, b) = (g.add(Node::Leaf(0)), g.add(Node::Leaf(1)));
-        let ab = g.add(Node::Ac(Ac::Add, vec![a, b].into()));
-        let ba = g.add(Node::Ac(Ac::Add, vec![b, a].into()));
+        let ab = g.add_ac(Ac::Add, &[a, b]);
+        let ba = g.add_ac(Ac::Add, &[b, a]);
         assert_eq!(ab, ba);
         assert_eq!(g.class_count(), 3);
     }
 
     #[test]
     fn a_constant_is_kept_to_the_width() {
-        let mut g = EGraph::new(8);
+        let bump = SyncBump::new();
+        let mut g = EGraph::new(8, &bump);
         let (x, y) = (g.add(Node::Const(0x1ff)), g.add(Node::Const(0xff)));
         assert_eq!(x, y);
         assert_eq!(g.const_of(x), Some(0xff));
@@ -461,7 +482,8 @@ mod tests {
 
     #[test]
     fn unions_make_nodes_that_read_them_equal() {
-        let mut g = EGraph::new(8);
+        let bump = SyncBump::new();
+        let mut g = EGraph::new(8, &bump);
         let (a, b, c) = (g.add(Node::Leaf(0)), g.add(Node::Leaf(1)), g.add(Node::Leaf(2)));
         let fa = g.add(Node::Neg(a));
         let fb = g.add(Node::Neg(b));
@@ -476,7 +498,8 @@ mod tests {
     /// Merging two classes merges what reads them, and what reads that, up a chain.
     #[test]
     fn a_merge_runs_up_a_chain_of_readers() {
-        let mut g = EGraph::new(8);
+        let bump = SyncBump::new();
+        let mut g = EGraph::new(8, &bump);
         let (a, b) = (g.add(Node::Leaf(0)), g.add(Node::Leaf(1)));
         let (mut x, mut y) = (a, b);
         let mut tops = Vec::new();
@@ -499,10 +522,11 @@ mod tests {
     /// An associative-commutative node whose operands merge is the same node as one that had them merged all along.
     #[test]
     fn a_node_with_merged_operands_meets_the_one_that_was_there() {
-        let mut g = EGraph::new(8);
+        let bump = SyncBump::new();
+        let mut g = EGraph::new(8, &bump);
         let (a, b, c) = (g.add(Node::Leaf(0)), g.add(Node::Leaf(1)), g.add(Node::Leaf(2)));
-        let ac = g.add(Node::Ac(Ac::Add, vec![a, c].into()));
-        let bc = g.add(Node::Ac(Ac::Add, vec![b, c].into()));
+        let ac = g.add_ac(Ac::Add, &[a, c]);
+        let bc = g.add_ac(Ac::Add, &[b, c]);
         assert_ne!(g.find(ac), g.find(bc));
         g.union(a, b);
         g.rebuild();
@@ -521,16 +545,15 @@ mod tests {
             seed % m
         };
         for _ in 0..40 {
-            let mut g = EGraph::new(16);
+            let bump = SyncBump::new();
+        let mut g = EGraph::new(16, &bump);
             let mut ids: Vec<Id> = (0..6).map(|i| g.add(Node::Leaf(i))).collect();
             for _ in 0..60 {
                 match roll(4) {
                     0 | 1 => {
                         let (x, y) = (ids[roll(ids.len() as u64) as usize], ids[roll(ids.len() as u64) as usize]);
                         let op = Ac::ALL[roll(3) as usize];
-                        let mut kids = vec![x, y];
-                        kids.sort_unstable();
-                        ids.push(g.add(Node::Ac(op, kids.into())));
+                        ids.push(g.add_ac(op, &[x, y]));
                     }
                     2 => {
                         let x = ids[roll(ids.len() as u64) as usize];

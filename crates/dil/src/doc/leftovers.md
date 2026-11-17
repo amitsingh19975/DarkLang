@@ -159,6 +159,9 @@ What made it cheap, in order of effect (the first version took 15 s for the 200 
 - An incremental rebuild: each class keeps the classes that read it, and a merge only looks at those; a graph that did not change costs nothing to make consistent
   (it was 60% of the time on a graph that did not grow).
 - Version stamps: a round looks only at the classes and nodes that changed (worth little on its own).
+- No allocation from the system for what is made while a graph is built and searched: the operands of a node are a slice in the pass's scratch arena (`PassCx::scratch()`, one
+  sibling arena for each graph that gives its memory back when it is dropped), a rewrite is a `Term` of slices in an arena that is emptied after each round, and the lists that a
+  class holds are inline `SmallVec`s. 20 to 40% of the time of a graph that is built (the stencil 7.0 to 5.2 ms, the polynomial 2.3 to 1.6 ms).
 
 Not done:
 - The look at the ops before the graph (`sites.rs`) is conservative in one direction only: it may say "yes" and the graph find nothing, and it said "no" where the graph would have found
