@@ -99,7 +99,7 @@ pub enum Node<'a> {
 
 impl Node<'_> {
     /// Calls `f` for each class this node reads.
-    fn each_operand(&self, mut f: impl FnMut(Id)) {
+    pub(super) fn each_operand(&self, mut f: impl FnMut(Id)) {
         self.any_operand(|k| {
             f(k);
             false
@@ -376,6 +376,11 @@ impl<'a> EGraph<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The classes that hold a node reading class `id` (a class may be named more than once).
+    pub fn readers(&self, id: Id) -> impl Iterator<Item = Id> + '_ {
+        self.parents[self.find(id) as usize].iter().map(|&p| self.find(p))
     }
 
     /// The classes, each once.

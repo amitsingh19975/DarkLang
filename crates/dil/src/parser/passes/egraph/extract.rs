@@ -5,7 +5,8 @@
 //! is read twice made once. It does not know the IR: the pass writes it as ops, and a test evaluates
 //! it to check it still computes what the input did.
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
+use smallvec::SmallVec;
 
 use super::graph::{Ac, EGraph, Id, Node, Shift, eval_ac, eval_shift, mask};
 
@@ -131,7 +132,7 @@ pub fn cost(g: &EGraph, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -> bool) -> u
 
 /// The cost of the cheapest node of each class that can be computed, by running until nothing gets cheaper.
 fn costs(
-    g: &EGraph,
+    g: &EGraph<'_>,
     planned: &AHashMap<Id, usize>,
     leaf_ok: &dyn Fn(u32) -> bool,
 ) -> AHashMap<Id, Best> {
@@ -145,27 +146,75 @@ fn costs(
             },
         );
     }
+    // cheapest first, as Dijkstra's algorithm takes a vertex (Knuth's form of it, for a cost that is a sum over what a node reads): a node costs its op and
+    // what it reads, so a node is costed once, when the last class it reads has a cost, and the cost of a class is nearly always final the first time it is taken.
+    // Rescanning every class until nothing changes takes as many scans as the expression is deep; a worklist that costs a reader whenever one of its operands
+    // improves costs a node of `k` operands `k` times over.
+    type Heap = std::collections::BinaryHeap<std::cmp::Reverse<((u32, u32), Id)>>;
+    let mut heap = Heap::new();
+    // for each node, how many of its operand slots are of a class that has no cost yet, and for each class the nodes that read it
+    let mut pending: AHashMap<(Id, u32), u32> = AHashMap::new();
+    let mut readers: AHashMap<Id, Vec<(Id, u32, u32)>> = AHashMap::new();
     let classes = g.class_ids();
-    loop {
-        let mut changed = false;
-        for &id in &classes {
-            if planned.contains_key(&id) {
+    let mut ready: Vec<(Id, u32)> = Vec::new();
+    for &c in &classes {
+        if planned.contains_key(&c) {
+            continue;
+        }
+        for (i, node) in g.nodes(c).iter().enumerate() {
+            let mut slots: SmallVec<[Id; 8]> = SmallVec::new();
+            node.each_operand(|k| slots.push(g.find(k)));
+            if slots.is_empty() {
+                ready.push((c, i as u32));
                 continue;
             }
-            for (index, node) in g.nodes(id).iter().enumerate() {
-                let Some(cost) = node_cost(g, node, &best, leaf_ok) else {
-                    continue;
-                };
-                if best.get(&id).is_none_or(|b| cost < b.cost) {
-                    best.insert(id, Best { cost, node: index });
-                    changed = true;
+            pending.insert((c, i as u32), slots.len() as u32);
+            slots.sort_unstable();
+            let mut at = 0;
+            while at < slots.len() {
+                let mut end = at;
+                while end < slots.len() && slots[end] == slots[at] {
+                    end += 1;
                 }
+                readers.entry(slots[at]).or_default().push((c, i as u32, (end - at) as u32));
+                at = end;
             }
         }
-        if !changed {
-            return best;
+    }
+    let offer = |best: &mut AHashMap<Id, Best>, heap: &mut Heap, c: Id, i: u32| {
+        let Some(cost) = node_cost(g, &g.nodes(c)[i as usize], best, leaf_ok) else {
+            return;
+        };
+        if best.get(&c).is_none_or(|b| cost < b.cost) {
+            best.insert(c, Best { cost, node: i as usize });
+            heap.push(std::cmp::Reverse((cost, c)));
+        }
+    };
+    for (c, i) in ready {
+        offer(&mut best, &mut heap, c, i);
+    }
+    for &id in planned.keys() {
+        heap.push(std::cmp::Reverse(((0, 0), g.find(id))));
+    }
+    let mut costed: AHashSet<Id> = AHashSet::new();
+    while let Some(std::cmp::Reverse((cost, id))) = heap.pop() {
+        // a cheaper way was found after this entry was made
+        if best.get(&id).is_none_or(|b| b.cost != cost) {
+            continue;
+        }
+        let first = costed.insert(id);
+        let Some(users) = readers.get(&id) else { continue };
+        for &(c, i, slots) in users {
+            let left = pending.get_mut(&(c, i)).expect("a node that reads a class has a count");
+            if first {
+                *left -= slots;
+            }
+            if *left == 0 {
+                offer(&mut best, &mut heap, c, i);
+            }
         }
     }
+    best
 }
 
 fn class_cost(best: &AHashMap<Id, Best>, id: Id) -> Option<(u32, u32)> {
@@ -221,21 +270,97 @@ fn constant(plan: &mut Plan, constants: &mut AHashMap<u128, usize>, c: u128) -> 
     })
 }
 
+/// The classes the chosen node of `id` reads to be computed: what a sum subtracts is read as the operand of its negation.
+fn needs(g: &EGraph<'_>, id: Id, best: &AHashMap<Id, Best>, planned: &AHashMap<Id, usize>, out: &mut Vec<Id>) -> Option<()> {
+    let chosen = best.get(&id)?;
+    match *g.nodes(id).get(chosen.node)? {
+        Node::Leaf(_) | Node::Const(_) => {}
+        Node::Neg(x) => out.push(x),
+        Node::Shift(_, a, b) => out.extend([a, b]),
+        Node::Ac(op, kids) => {
+            for &k in kids {
+                let k = g.find(k);
+                match negated(g, op, k, best, planned) {
+                    Some(inner) => out.push(inner),
+                    None => out.push(k),
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+/// What `k` negates, when it is chosen as a negation in a sum (it is then subtracted, not added).
+fn negated(g: &EGraph<'_>, op: Ac, k: Id, best: &AHashMap<Id, Best>, planned: &AHashMap<Id, usize>) -> Option<Id> {
+    if op != Ac::Add || planned.contains_key(&k) {
+        return None;
+    }
+    let chosen = best.get(&k)?;
+    if chosen.node == usize::MAX {
+        return None;
+    }
+    match g.nodes(k)[chosen.node] {
+        Node::Neg(inner) => Some(inner),
+        _ => None,
+    }
+}
+
+/// Makes the steps that compute class `root`: first the classes it needs, each after what it needs (a walk with a stack of its own, so a long chain
+/// is no deeper than the heap), then one step for each in that order.
 fn build(
-    g: &EGraph,
-    id: Id,
+    g: &EGraph<'_>,
+    root: Id,
     best: &AHashMap<Id, Best>,
     plan: &mut Plan,
     planned: &mut AHashMap<Id, usize>,
     constants: &mut AHashMap<u128, usize>,
 ) -> Option<usize> {
-    let id = g.find(id);
-    if let Some(&step) = planned.get(&id) {
+    let root = g.find(root);
+    if let Some(&step) = planned.get(&root) {
         return Some(step);
     }
+    let mut order: Vec<Id> = Vec::new();
+    let mut seen: AHashMap<Id, bool> = AHashMap::new();
+    let mut stack: Vec<(Id, bool)> = vec![(root, false)];
+    let mut deps: Vec<Id> = Vec::new();
+    while let Some((id, expanded)) = stack.pop() {
+        let id = g.find(id);
+        if planned.contains_key(&id) || seen.get(&id) == Some(&true) {
+            continue;
+        }
+        if expanded {
+            seen.insert(id, true);
+            order.push(id);
+            continue;
+        }
+        if seen.insert(id, false).is_some() {
+            // on the way already: it cannot need itself
+            continue;
+        }
+        stack.push((id, true));
+        deps.clear();
+        needs(g, id, best, planned, &mut deps)?;
+        stack.extend(deps.iter().map(|&d| (d, false)));
+    }
+    for id in order {
+        let step = emit(g, id, best, plan, planned, constants)?;
+        planned.insert(id, step);
+    }
+    planned.get(&root).copied()
+}
+
+/// The step of one class, whose operands have their steps.
+fn emit(
+    g: &EGraph<'_>,
+    id: Id,
+    best: &AHashMap<Id, Best>,
+    plan: &mut Plan,
+    planned: &AHashMap<Id, usize>,
+    constants: &mut AHashMap<u128, usize>,
+) -> Option<usize> {
     let chosen = best.get(&id)?;
-    let node = g.nodes(id).get(chosen.node)?.clone();
-    let step = match node {
+    let step_of = |c: Id| planned.get(&g.find(c)).copied();
+    Some(match *g.nodes(id).get(chosen.node)? {
         Node::Leaf(l) => {
             plan.steps.push(Step::Leaf(l));
             plan.steps.len() - 1
@@ -243,60 +368,43 @@ fn build(
         Node::Const(c) => constant(plan, constants, c),
         Node::Neg(x) => {
             let zero = constant(plan, constants, 0);
-            let x = build(g, x, best, plan, planned, constants)?;
-            plan.steps.push(Step::Bin(Op::Sub, zero, x));
+            plan.steps.push(Step::Bin(Op::Sub, zero, step_of(x)?));
             plan.steps.len() - 1
         }
         Node::Shift(op, a, b) => {
-            let a = build(g, a, best, plan, planned, constants)?;
-            let b = build(g, b, best, plan, planned, constants)?;
-            plan.steps.push(Step::Bin(Op::Shift(op), a, b));
+            plan.steps.push(Step::Bin(Op::Shift(op), step_of(a)?, step_of(b)?));
             plan.steps.len() - 1
         }
         Node::Ac(op, kids) => {
             // constants go last, and in a sum the negated operands are subtracted
             let mut positive: Vec<Id> = Vec::new();
             let mut negative: Vec<Id> = Vec::new();
-            for &k in kids.iter() {
+            for &k in kids {
                 let k = g.find(k);
-                let is_neg = op == Ac::Add
-                    && !planned.contains_key(&k)
-                    && best.get(&k).is_some_and(|b| {
-                        b.node != usize::MAX && matches!(g.nodes(k)[b.node], Node::Neg(_))
-                    });
-                if is_neg {
-                    let Node::Neg(inner) = g.nodes(k)[best[&k].node] else {
-                        unreachable!("checked above")
-                    };
-                    negative.push(inner);
-                } else {
-                    positive.push(k);
+                match negated(g, op, k, best, planned) {
+                    Some(inner) => negative.push(inner),
+                    None => positive.push(k),
                 }
             }
             positive.sort_by_key(|&k| g.const_of(k).is_some());
             let mut acc = match positive.split_first() {
-                Some((&first, _)) => build(g, first, best, plan, planned, constants)?,
+                Some((&first, _)) => step_of(first)?,
                 None => {
                     let zero = constant(plan, constants, 0);
                     let first = negative.remove(0);
-                    let first = build(g, first, best, plan, planned, constants)?;
-                    plan.steps.push(Step::Bin(Op::Sub, zero, first));
+                    plan.steps.push(Step::Bin(Op::Sub, zero, step_of(first)?));
                     plan.steps.len() - 1
                 }
             };
             for &k in positive.iter().skip(1) {
-                let k = build(g, k, best, plan, planned, constants)?;
-                plan.steps.push(Step::Bin(Op::Ac(op), acc, k));
+                plan.steps.push(Step::Bin(Op::Ac(op), acc, step_of(k)?));
                 acc = plan.steps.len() - 1;
             }
             for &k in &negative {
-                let k = build(g, k, best, plan, planned, constants)?;
-                plan.steps.push(Step::Bin(Op::Sub, acc, k));
+                plan.steps.push(Step::Bin(Op::Sub, acc, step_of(k)?));
                 acc = plan.steps.len() - 1;
             }
             acc
         }
-    };
-    planned.insert(id, step);
-    Some(step)
+    })
 }

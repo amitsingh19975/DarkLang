@@ -37,8 +37,12 @@ impl<'t> Mk<'t> {
         Mk { bump }
     }
 
+    /// The op over `terms`: with one operand it is that operand (a node with one operand would be the same class as it, and only a way to loop).
     fn ac(&self, op: Ac, terms: &[Term<'t>]) -> Term<'t> {
-        Term::Ac(op, self.bump.alloc_slice_copy(terms))
+        match terms {
+            [only] => *only,
+            _ => Term::Ac(op, self.bump.alloc_slice_copy(terms)),
+        }
     }
 
     fn neg(&self, term: Term<'t>) -> Term<'t> {
@@ -94,7 +98,8 @@ fn element(e: Elem, bits: u32) -> u128 {
 }
 
 /// What else the class that holds `node` is.
-pub fn rewrites<'t>(g: &EGraph<'_>, node: &Node<'_>, limits: &Limits, grow: bool, mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
+/// What else the class that holds `node` is.
+pub fn rewrites<'t>(g: &EGraph<'_>, class: Id, node: &Node<'_>, limits: &Limits, grow: bool, mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
     match node {
         Node::Leaf(_) | Node::Const(_) => {}
         Node::Neg(x) => {
@@ -102,7 +107,11 @@ pub fn rewrites<'t>(g: &EGraph<'_>, node: &Node<'_>, limits: &Limits, grow: bool
             out.push(mk.ac(Ac::Mul, &[Term::Const(mask(g.bits())), Term::Id(*x)]));
         }
         Node::Shift(op, a, b) => shift(g, *op, *a, *b, mk, out),
-        Node::Ac(op, kids) => ac(g, *op, kids, limits, grow, mk, out),
+        // a node that reads the class it is in (`x + 0` in the class of `x`) says nothing the graph does not already hold, and rewriting it only makes a bigger copy of the class each round
+        Node::Ac(_, kids) if kids.iter().any(|&k| g.find(k) == class) => {}
+        Node::Ac(op, kids) => {
+            ac(g, class, *op, kids, limits, grow, mk, out);
+        }
     }
 }
 
@@ -125,16 +134,17 @@ fn shift<'t>(g: &EGraph<'_>, op: Shift, a: Id, b: Id, mk: Mk<'t>, out: &mut Vec<
     }
 }
 
-fn ac<'t>(g: &EGraph<'_>, op: Ac, kids: &[Id], limits: &Limits, grow: bool, mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
+#[allow(clippy::too_many_arguments)]
+fn ac<'t>(g: &EGraph<'_>, class: Id, op: Ac, kids: &[Id], limits: &Limits, grow: bool, mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
     let alg = algebra_of(op.name());
     normalize(g, op, kids, alg, mk, out);
-    flatten(g, op, kids, mk, out);
+    flatten(g, class, op, kids, mk, out);
     match op {
         Ac::Mul => {
+            negation_and_strength(g, kids, mk, out);
             if grow && limits.distribute {
                 distribute(g, kids, mk, out);
             }
-            negation_and_strength(g, kids, mk, out);
         }
         Ac::Add => {
             repeated(g, kids, mk, out);
@@ -181,7 +191,7 @@ fn normalize<'t>(
             return;
         }
     }
-    let mut changed = consts > 1;
+    let mut changed = consts > 1 || kids.len() < 2;
     if folded.is_some() && folded == identity {
         folded = None;
         changed = true;
@@ -226,7 +236,7 @@ fn flattest<'a>(g: &EGraph<'a>, k: Id, op: Ac) -> Option<&'a [Id]> {
     let mut best: Option<&'a [Id]> = None;
     for node in g.nodes(k) {
         if let Node::Ac(inner, ks) = node {
-            if *inner == op && best.is_none_or(|b| ks.len() > b.len()) {
+            if *inner == op && ks.len() >= 2 && best.is_none_or(|b| ks.len() > b.len()) {
                 best = Some(ks);
             }
         }
@@ -235,33 +245,33 @@ fn flattest<'a>(g: &EGraph<'a>, k: Id, op: Ac) -> Option<&'a [Id]> {
 }
 
 /// `a + (b + c)` is `a + b + c`: a node of the same op in an operand's class gives its operands to this one.
-fn flatten<'t>(g: &EGraph<'_>, op: Ac, kids: &[Id], mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
-    // every operand that is itself a node of this op gives its operands, and so on down, in one step: a chain of `k` products would
-    // otherwise be flattened one level a round and leave a form of every length behind
+///
+/// Every operand that is itself a node of this op gives its operands, and so on down, in one step (a chain of `k` products would otherwise be flattened one
+/// level a round and leave a form of every length behind), as long as the node stays within a budget of operands ([`FAN_IN`] times two while it is made, and
+/// [`FAN_IN`] when it is said). What does not fit is left as it is, which makes a window of a long chain, and the next round, which reads the widest form each
+/// class has, a wider one. The walk is a stack of its own, in the order a recursion would visit: a node takes a bounded number of steps and nothing recurses.
+fn flatten<'t>(g: &EGraph<'_>, _class: Id, op: Ac, kids: &[Id], mk: Mk<'t>, out: &mut Vec<Term<'t>>) {
     let mut flat: SmallVec<[Id; 24]> = SmallVec::new();
     let mut changed = false;
+    // classes still to look at, with how far down each is: the next to look at is the last
+    let mut work: SmallVec<[(Id, u8); 32]> = SmallVec::new();
     for &k in kids {
-        changed |= expand(g, op, k, 0, &mut flat);
+        work.push((k, 0));
+        while let Some((class, depth)) = work.pop() {
+            match flattest(g, class, op) {
+                Some(ks) if depth < 32 && flat.len() + ks.len() <= FAN_IN * 2 => {
+                    changed |= depth == 0;
+                    for &inner in ks.iter().rev() {
+                        work.push((inner, depth + 1));
+                    }
+                }
+                _ => flat.push(class),
+            }
+        }
     }
-    if changed && flat.len() <= FAN_IN {
+    if changed && (2..=FAN_IN).contains(&flat.len()) {
         let terms: Terms<'t> = flat.into_iter().map(Term::Id).collect();
         out.push(mk.ac(op, &terms));
-    }
-}
-
-/// Puts the operands of `k` (as a node of `op`, as far down as it goes) in `flat`, or `k` itself when it is none. Whether it went down.
-fn expand(g: &EGraph<'_>, op: Ac, k: Id, depth: usize, flat: &mut SmallVec<[Id; 24]>) -> bool {
-    match flattest(g, k, op) {
-        Some(ks) if depth < 32 && flat.len() + ks.len() <= FAN_IN * 2 => {
-            for &inner in ks {
-                expand(g, op, inner, depth + 1, flat);
-            }
-            true
-        }
-        _ => {
-            flat.push(k);
-            false
-        }
     }
 }
 
@@ -538,7 +548,7 @@ pub fn saturate_measured(g: &mut EGraph<'_>, limits: Limits, patience: usize, co
         let mut produced = Vec::new();
         for &class in &dirty {
             for node in g.fresh_nodes(class, seen) {
-                rewrites(g, node, &limits, grow, mk, &mut produced);
+                rewrites(g, class, node, &limits, grow, mk, &mut produced);
                 found.extend(produced.drain(..).map(|t| (class, t)));
             }
             // a rewrite that would not fit in the graph is not worth finding

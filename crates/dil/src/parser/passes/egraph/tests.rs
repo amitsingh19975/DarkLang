@@ -392,12 +392,12 @@ fn random_leaves(seed: &mut u64, n: usize) -> Box<E> {
 #[ignore = "a measurement, not a check"]
 fn measure_scaling() {
     use std::time::Instant;
-    println!("{:>7} {:>9} {:>9} {:>11} {:>11} {:>10}", "leaves", "nodes in", "nodes out", "saturate", "extract", "us/node in");
-    for n in [4usize, 8, 16, 32, 64, 128, 256, 512, 1024] {
+    println!("{:>7} {:>9} {:>9} {:>11} {:>11} {:>10} {:>16}", "leaves", "nodes in", "nodes out", "saturate", "extract", "us/node in", "cost: written -> found");
+    for n in [4usize, 8, 16, 32, 64, 128, 256, 512, 1024, 2048] {
         let mut seed = 0x1357_9bdf_2468_ace0u64 ^ n as u64;
         let reps = (2000 / n).max(3);
         let (mut t_sat, mut t_ext) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
-        let (mut n_in, mut n_out) = (0, 0);
+        let (mut n_in, mut n_out, mut written, mut found) = (0, 0, 0, 0);
         for _ in 0..reps {
             let e = random_leaves(&mut seed, n);
             let bump = SyncBump::new();
@@ -409,17 +409,24 @@ fn measure_scaling() {
             let stats = saturate(&mut g, limits);
             t_sat += t.elapsed();
             n_out += stats.nodes;
+            if n >= 1024 && reps > 0 && n_out == stats.nodes {
+                println!("          scan {:?} apply {:?} rebuild {:?} rounds {} saturated {}", stats.scan, stats.apply, stats.rebuild, stats.iterations, stats.saturated);
+            }
             let t = Instant::now();
-            let _ = extract(&g, &[root], &|_, _| true);
+            let plan = extract(&g, &[root], &|_, _| true).unwrap();
             t_ext += t.elapsed();
+            written += written_cost(&e);
+            found += plan.cost();
         }
         println!(
-            "{n:>7} {:>9} {:>9} {:>11.1?} {:>11.1?} {:>10.2}",
+            "{n:>7} {:>9} {:>9} {:>11.1?} {:>11.1?} {:>10.2} {:>8} -> {:>5}",
             n_in / reps,
             n_out / reps,
             t_sat / reps as u32,
             t_ext / reps as u32,
-            (t_sat + t_ext).as_secs_f64() * 1e6 / n_in as f64
+            (t_sat + t_ext).as_secs_f64() * 1e6 / n_in as f64,
+            written / reps as u32,
+            found / reps as u32,
         );
     }
 }
@@ -465,3 +472,37 @@ fn measure_polynomial() {
         );
     }
 }
+
+/// A graph of 2048 leaves, over and over, to be looked at with a profiler.
+#[test]
+#[ignore = "a profiling harness"]
+fn profile_big() {
+    let mut seed = 0x1357_9bdf_2468_ace0u64;
+    for _ in 0..400 {
+        let e = random_leaves(&mut seed, 2048);
+        let bump = SyncBump::new();
+        let mut g = EGraph::new(32, &bump);
+        let _ = import(&mut g, &e);
+        let limits = Limits::scaled(g.node_count(), 32);
+        saturate(&mut g, limits);
+    }
+}
+
+/// What is in a graph after saturating, for one small expression: `cargo test -p dark-lang-dil --lib dump_small -- --ignored --nocapture`.
+#[test]
+#[ignore = "a debugging harness"]
+fn dump_small() {
+    let mut seed = 0x1357_9bdf_2468_ace0u64 ^ 4;
+    let e = random_leaves(&mut seed, 4);
+    println!("{e:?}");
+    let bump = SyncBump::new();
+    let mut g = EGraph::new(32, &bump);
+    let root = import(&mut g, &e);
+    let limits = Limits::scaled(g.node_count(), 32);
+    let stats = saturate(&mut g, limits);
+    println!("root {root}, {} nodes in {} classes, rounds {:?}", stats.nodes, stats.classes, stats.rounds);
+    for id in g.class_ids() {
+        println!("  class {id}: {:?}", g.nodes(id));
+    }
+}
+
