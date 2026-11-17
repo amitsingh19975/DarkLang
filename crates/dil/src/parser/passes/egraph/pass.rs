@@ -14,7 +14,8 @@ use ahash::{AHashMap, AHashSet};
 use rug::Integer;
 
 use super::{
-    extract::{Op, Step, extract},
+    extract::{Step, extract},
+    sites::{Kind, Site, Src, has_site},
     graph::{Ac, EGraph, Id, Node, Shift, mask},
     rules::{Limits, PATIENCE, saturate_measured},
 };
@@ -31,6 +32,9 @@ use crate::parser::{
     rewrite::Matchers,
 };
 
+/// Whether a block is looked at for sites before its graph is made (a test turns it off to see what the look misses).
+pub(super) static PRECHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 /// `DARK_EGRAPH_TRACE=1` prints one line for each graph.
 fn trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -40,13 +44,6 @@ fn trace() -> bool {
 #[derive(Debug, Default)]
 pub struct EGraphPass;
 
-#[derive(Debug, Clone, Copy)]
-enum Kind {
-    Ac(Ac),
-    Sub,
-    Shift(Shift),
-}
-
 fn kind_of(name: &str) -> Option<Kind> {
     if name == "arith.subi" {
         return Some(Kind::Sub);
@@ -54,16 +51,6 @@ fn kind_of(name: &str) -> Option<Kind> {
     Ac::from_name(name)
         .map(Kind::Ac)
         .or_else(|| Shift::from_name(name).map(Kind::Shift))
-}
-
-impl Kind {
-    fn cost(self) -> u32 {
-        match self {
-            Kind::Ac(op) => Op::Ac(op).cost(),
-            Kind::Sub => Op::Sub.cost(),
-            Kind::Shift(s) => Op::Shift(s).cost(),
-        }
-    }
 }
 
 /// An op the graph takes in.
@@ -83,6 +70,8 @@ struct Totals {
     after: u64,
     /// Graphs that hit a limit before they saturated.
     limited: u64,
+    /// Blocks the look at the ops (`sites`) found nothing in, so no graph was built.
+    skipped: u64,
 }
 
 impl Pass for EGraphPass {
@@ -128,6 +117,7 @@ impl EGraphPass {
         cx.stat("cost-before", totals.before);
         cx.stat("cost-after", totals.after);
         cx.stat("limited", totals.limited);
+        cx.stat("skipped", totals.skipped);
         Ok(totals.replaced)
     }
 }
@@ -190,6 +180,39 @@ fn graph_of(
     totals: &mut Totals,
 ) {
     let Some(bits) = width(ctx, ty) else { return };
+    // a block with nothing the rules can use is not worth a graph
+    if PRECHECK.load(std::sync::atomic::Ordering::Relaxed) {
+        let index: AHashMap<ValueId, usize> = members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (ed.module().op(m.op).results[0].0, i))
+            .collect();
+        let matchers = Matchers::new(ed.module(), ctx);
+        let source = |v: ValueId| -> Src {
+            if let Some(&i) = index.get(&v) {
+                return Src::Value(i);
+            }
+            match matchers.const_value(v).and_then(|c| c.to_i128()) {
+                Some(c) => Src::Const(c as u128 & mask(bits)),
+                None => Src::Leaf(dark_lang_adt::arena::ArenaKey::index(v) as usize),
+            }
+        };
+        let sites: Vec<Site> = members
+            .iter()
+            .map(|m| {
+                let data = ed.module().op(m.op);
+                Site {
+                    kind: m.kind,
+                    a: source(data.operands[0].value),
+                    b: source(data.operands[1].value),
+                }
+            })
+            .collect();
+        if !has_site(&sites) {
+            totals.skipped += 1;
+            return;
+        }
+    }
     let position: AHashMap<OpId, usize> = block_ops.iter().enumerate().map(|(i, &o)| (o, i)).collect();
     let in_graph: AHashSet<OpId> = members.iter().map(|m| m.op).collect();
 

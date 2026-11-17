@@ -161,8 +161,8 @@ What made it cheap, in order of effect (the first version took 15 s for the 200 
 - Version stamps: a round looks only at the classes and nodes that changed (worth little on its own).
 
 Not done:
-- Nothing decides cheaply that a block has nothing for the graph (a pre-check for the sites the rules need: a sub, a product of a sum, equal operands, a chain of one op).
-  The hash kernel pays 0.4 us for each op for nothing.
+- The look at the ops before the graph (`sites.rs`) is conservative in one direction only: it may say "yes" and the graph find nothing, and it said "no" where the graph would have found
+  something on 1 of 200 random expressions (cost 1368 against 1367). The hash kernel now pays 0.07 ms for 799 ops (was 0.4 ms), blend 256 pixels 0.7 ms (was 2.0 ms).
 - One block at a time; a value of another block is a leaf. Division and remainder (they may trap), comparisons, `select`, casts and floats are leaves.
 - The cost of a class is a tree cost (a shared operand is counted for each user); sharing is only found when two roots need the same class.
 - The cost model is a guess (cycles of a typical core), not a target's table.

@@ -9,6 +9,7 @@ pub mod extract;
 pub mod graph;
 mod pass;
 pub mod rules;
+mod sites;
 
 pub use pass::EGraphPass;
 

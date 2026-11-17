@@ -242,6 +242,31 @@ fn measure_against_the_canonicalizer() {
             std::cmp::Ordering::Equal => same += 1,
         }
     }
+    // what the look at the ops (`sites`) loses: the same expressions with no look, and how many came out cheaper
+    super::pass::PRECHECK.store(false, std::sync::atomic::Ordering::Relaxed);
+    let mut seed = 0x0bad_cafe_f00d_1234u64;
+    let (mut unchecked, mut lost) = (0u32, 0);
+    for _ in 0..200 {
+        let e = random(&mut seed, 4);
+        let src = function(&e, "i32");
+        let with_graph = text_cost(&after(&src, "simplify, verify-structure"));
+        unchecked += with_graph;
+    }
+    super::pass::PRECHECK.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut seed = 0x0bad_cafe_f00d_1234u64;
+    for _ in 0..200 {
+        let e = random(&mut seed, 4);
+        let src = function(&e, "i32");
+        let checked = text_cost(&after(&src, "simplify, verify-structure"));
+        super::pass::PRECHECK.store(false, std::sync::atomic::Ordering::Relaxed);
+        let unchecked_one = text_cost(&after(&src, "simplify, verify-structure"));
+        super::pass::PRECHECK.store(true, std::sync::atomic::Ordering::Relaxed);
+        lost += u32::from(checked > unchecked_one);
+        if checked > unchecked_one && lost <= 4 {
+            println!("lost: {checked} against {unchecked_one}\n{:?}", e);
+        }
+    }
+    println!("without the look at the ops: cost {unchecked}; the look loses something on {lost} of 200");
     println!("200 random i32 expressions of depth 4");
     println!("cost as written       {written}");
     println!("after the patterns    {simple}");
