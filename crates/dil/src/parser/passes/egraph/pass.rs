@@ -145,45 +145,100 @@ fn width(ctx: &Context, ty: TypeId) -> Option<u32> {
     }
 }
 
+/// An op the graph can take in: what it is, what it reads, what it makes, and the type it computes in.
+#[derive(Clone, Copy)]
+struct Eligible {
+    kind: Kind,
+    a: ValueId,
+    b: ValueId,
+    result: ValueId,
+    ty: TypeId,
+}
+
+/// Whether `op` is an integer op of the graph on one type (or an unsigned division or remainder by a constant that is not zero, which cannot trap and
+/// is as pure as a shift), and if it is, what it is.
+fn eligible(ed: &Editor<'_>, ctx: &Context, op: OpId) -> Option<Eligible> {
+    let data = ed.module().op(op);
+    let kind = kind_of(ed.module().get_string(data.name))?;
+    let division_by_constant = matches!(kind, Kind::Shift(Shift::DivU | Shift::RemU))
+        && data.operands.len() == 2
+        && Matchers::new(ed.module(), ctx).const_value(data.operands[1].value).is_some_and(|d| d != 0)
+        && !data.flags.intersects(OpFlags::OBSERVABLE_EFFECTS.difference(OpFlags::MAY_TRAP));
+    if !(data.flags.contains(OpFlags::PURE) && !data.flags.has_side_effects() || division_by_constant)
+        || !data.regions.is_empty()
+        || data.results.len() != 1
+        || data.operands.len() != 2
+    {
+        return None;
+    }
+    let result = data.results[0].0;
+    let ty = ed.module().value(result).ty;
+    let (a, b) = (data.operands[0].value, data.operands[1].value);
+    if width(ctx, ty).is_none() || ed.module().value(a).ty != ty || ed.module().value(b).ty != ty {
+        return None;
+    }
+    Some(Eligible { kind, a, b, result, ty })
+}
+
+/// How far down, and how many, of the definitions of values from other blocks are read into a graph.
+const EXTERNAL_DEPTH: u8 = 3;
+const EXTERNALS: usize = 48;
+
+/// The ops of other blocks that make the values a graph reads (and what they read, down to [`EXTERNAL_DEPTH`]), each after what it reads. A value of a block
+/// that dominates this one is there to be read whole, and what it is made of is there to be read as well: a mask of what is already masked, a sum with what
+/// it was taken from. The walk has a stack of its own.
+fn externals(ed: &Editor<'_>, ctx: &Context, ty: TypeId, members: &[Member], here: &AHashMap<OpId, usize>) -> Vec<Eligible> {
+    let mut found: Vec<Eligible> = Vec::new();
+    let mut seen: AHashSet<ValueId> = AHashSet::new();
+    let mut stack: Vec<(ValueId, bool, u8)> = Vec::new();
+    let m = Matchers::new(ed.module(), ctx);
+    for member in members {
+        let data = ed.module().op(member.op);
+        for operand in &data.operands {
+            stack.push((operand.value, false, 0));
+        }
+    }
+    // the reads of the members first in the walk are the last pushed, which is no matter: only each read after what it reads
+    while let Some((v, expanded, depth)) = stack.pop() {
+        if expanded {
+            if let Some(def) = m.defining_op(v).and_then(|d| eligible(ed, ctx, d)) {
+                found.push(def);
+            }
+            continue;
+        }
+        if !seen.insert(v) || found.len() >= EXTERNALS {
+            continue;
+        }
+        let Some(op) = m.defining_op(v) else { continue };
+        // the ops of this block are the members (or ops the graph does not take), and a constant is a constant
+        if here.contains_key(&op) || m.const_value(v).is_some() {
+            continue;
+        }
+        let Some(def) = eligible(ed, ctx, op) else { continue };
+        if def.ty != ty || depth >= EXTERNAL_DEPTH {
+            continue;
+        }
+        stack.push((v, true, depth));
+        stack.push((def.b, false, depth + 1));
+        stack.push((def.a, false, depth + 1));
+    }
+    found
+}
+
 fn block_graphs(ed: &mut Editor<'_>, ctx: &Context, scratch: &SyncBump, block: BlockId, totals: &mut Totals) {
     let ops: Vec<OpId> = ed.module().block_ops(block).collect();
     // the members, by the type they compute in
     let mut groups: AHashMap<TypeId, Vec<Member>> = AHashMap::new();
     for (pos, &op) in ops.iter().enumerate() {
-        let data = ed.module().op(op);
-        let Some(kind) = kind_of(ed.module().get_string(data.name)) else {
-            continue;
-        };
-        // an unsigned division or remainder by a constant that is not zero cannot trap: it is as pure as a shift
-        let division_by_constant = matches!(kind, Kind::Shift(Shift::DivU | Shift::RemU))
-            && data.operands.len() == 2
-            && Matchers::new(ed.module(), ctx).const_value(data.operands[1].value).is_some_and(|d| d != 0)
-            && !data.flags.intersects(OpFlags::OBSERVABLE_EFFECTS.difference(OpFlags::MAY_TRAP));
-        if !(data.flags.contains(OpFlags::PURE) && !data.flags.has_side_effects() || division_by_constant)
-            || !data.regions.is_empty()
-            || data.results.len() != 1
-            || data.operands.len() != 2
-        {
-            continue;
+        if let Some(e) = eligible(ed, ctx, op) {
+            groups.entry(e.ty).or_default().push(Member { op, pos, kind: e.kind });
         }
-        let ty = ed.module().value(data.results[0].0).ty;
-        if width(ctx, ty).is_none()
-            || data
-                .operands
-                .iter()
-                .any(|u| ed.module().value(u.value).ty != ty)
-        {
-            continue;
-        }
-        groups.entry(ty).or_default().push(Member { op, pos, kind });
     }
     let mut groups: Vec<(TypeId, Vec<Member>)> = groups.into_iter().collect();
     // a stable order, whatever the hash says
     groups.sort_by_key(|(_, members)| members[0].pos);
     for (ty, members) in groups {
-        if members.len() >= 2 {
-            graph_of(ed, ctx, scratch, &ops, ty, &members, totals);
-        }
+        graph_of(ed, ctx, scratch, &ops, ty, &members, totals);
     }
 }
 
@@ -197,13 +252,20 @@ fn graph_of(
     totals: &mut Totals,
 ) {
     let Some(bits) = width(ctx, ty) else { return };
+    let position: AHashMap<OpId, usize> = block_ops.iter().enumerate().map(|(i, &o)| (o, i)).collect();
+    let outside = externals(ed, ctx, ty, members, &position);
+    // one op alone is a graph only when it reads what other blocks made (a mask of what is already masked)
+    if members.len() < 2 && (outside.is_empty() || members.is_empty()) {
+        return;
+    }
     // a block with nothing the rules can use is not worth a graph
     if PRECHECK.load(std::sync::atomic::Ordering::Relaxed) {
-        let index: AHashMap<ValueId, usize> = members
+        let all: Vec<Eligible> = outside
             .iter()
-            .enumerate()
-            .map(|(i, m)| (ed.module().op(m.op).results[0].0, i))
+            .copied()
+            .chain(members.iter().map(|m| eligible(ed, ctx, m.op).expect("a member is eligible")))
             .collect();
+        let index: AHashMap<ValueId, usize> = all.iter().enumerate().map(|(i, e)| (e.result, i)).collect();
         let matchers = Matchers::new(ed.module(), ctx);
         let source = |v: ValueId| -> Src {
             if let Some(&i) = index.get(&v) {
@@ -215,23 +277,12 @@ fn graph_of(
                 None => Src::Leaf(dark_lang_adt::arena::ArenaKey::index(v) as usize),
             }
         };
-        let sites: Vec<Site> = members
-            .iter()
-            .map(|m| {
-                let data = ed.module().op(m.op);
-                Site {
-                    kind: m.kind,
-                    a: source(data.operands[0].value),
-                    b: source(data.operands[1].value),
-                }
-            })
-            .collect();
+        let sites: Vec<Site> = all.iter().map(|e| Site { kind: e.kind, a: source(e.a), b: source(e.b) }).collect();
         if !has_site(&sites) {
             totals.skipped += 1;
             return;
         }
     }
-    let position: AHashMap<OpId, usize> = block_ops.iter().enumerate().map(|(i, &o)| (o, i)).collect();
     let in_graph: AHashSet<OpId> = members.iter().map(|m| m.op).collect();
 
     // the operands of the nodes and what the rules make are in an arena of this graph, which gives its memory back to the pass's when it is dropped
@@ -242,50 +293,63 @@ fn graph_of(
     let mut leaf_pos: Vec<i64> = Vec::new();
     let mut leaf_class: AHashMap<ValueId, Id> = AHashMap::new();
 
-    for member in members {
-        let data = ed.module().op(member.op);
-        let (a, b) = (data.operands[0].value, data.operands[1].value);
-        let result = data.results[0].0;
-        let mut class = |g: &mut EGraph, v: ValueId| -> Id {
-            if let Some(&c) = class_of.get(&v) {
-                return c;
-            }
-            if let Some(&c) = leaf_class.get(&v) {
-                return c;
-            }
-            let m = Matchers::new(ed.module(), ctx);
-            let constant = m
-                .const_value(v)
-                .and_then(|c| c.to_i128())
-                .map(|c| c as u128 & mask(bits));
-            let c = match constant {
-                Some(c) => g.add(Node::Const(c)),
-                None => {
-                    let p = m
-                        .defining_op(v)
-                        .and_then(|d| position.get(&d))
-                        .map_or(-1, |&p| p as i64);
-                    leaves.push(v);
-                    leaf_pos.push(p);
-                    let leaf = leaves.len() as u32 - 1;
-                    if let Some(bound) = known_bound(&m, ctx, v, bits) {
-                        g.set_leaf_bound(leaf, bound);
-                    }
-                    g.add(Node::Leaf(leaf))
+    // the class of a value that is not the result of a member: a constant, or a leaf (a value of another block is there to be read whole)
+    let mut class = |g: &mut EGraph, class_of: &AHashMap<ValueId, Id>, v: ValueId| -> Id {
+        if let Some(&c) = class_of.get(&v) {
+            return c;
+        }
+        if let Some(&c) = leaf_class.get(&v) {
+            return c;
+        }
+        let m = Matchers::new(ed.module(), ctx);
+        let constant = m
+            .const_value(v)
+            .and_then(|c| c.to_i128())
+            .map(|c| c as u128 & mask(bits));
+        let c = match constant {
+            Some(c) => g.add(Node::Const(c)),
+            None => {
+                let p = m
+                    .defining_op(v)
+                    .and_then(|d| position.get(&d))
+                    .map_or(-1, |&p| p as i64);
+                leaves.push(v);
+                leaf_pos.push(p);
+                let leaf = leaves.len() as u32 - 1;
+                if let Some(bound) = known_bound(&m, ctx, v, bits) {
+                    g.set_leaf_bound(leaf, bound);
                 }
-            };
-            leaf_class.insert(v, c);
-            c
+                g.add(Node::Leaf(leaf))
+            }
         };
-        let (ca, cb) = (class(&mut g, a), class(&mut g, b));
-        let id = match member.kind {
+        leaf_class.insert(v, c);
+        c
+    };
+    let node_of = |g: &mut EGraph, kind: Kind, ca: Id, cb: Id| -> Id {
+        match kind {
             Kind::Ac(op) => g.add_ac(op, &[ca, cb]),
             Kind::Sub => {
                 let nb = g.add(Node::Neg(cb));
                 g.add_ac(Ac::Add, &[ca, nb])
             }
             Kind::Shift(op) => g.add(Node::Shift(op, ca, cb)),
-        };
+        }
+    };
+
+    // what the values of other blocks are made of: the class of such a value is the value itself and what it is made of
+    for def in &outside {
+        let (ca, cb) = (class(&mut g, &class_of, def.a), class(&mut g, &class_of, def.b));
+        let made = node_of(&mut g, def.kind, ca, cb);
+        let whole = class(&mut g, &class_of, def.result);
+        g.union(whole, made);
+    }
+    g.rebuild();
+    for member in members {
+        let data = ed.module().op(member.op);
+        let (a, b) = (data.operands[0].value, data.operands[1].value);
+        let result = data.results[0].0;
+        let (ca, cb) = (class(&mut g, &class_of, a), class(&mut g, &class_of, b));
+        let id = node_of(&mut g, member.kind, ca, cb);
         class_of.insert(result, id);
     }
 

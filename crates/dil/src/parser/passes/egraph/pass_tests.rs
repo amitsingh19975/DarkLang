@@ -127,6 +127,28 @@ fn a_value_zero_extended_from_a_narrower_integer_needs_no_mask() {
 }
 
 #[test]
+fn what_another_block_made_is_read_with_what_it_is_made_of() {
+    // a mask of what a block above has already masked
+    let masked = "func.func @f(%z: i32, %c: i1) -> i32 {\n %m15 = arith.constant 15 : i32\n %v = arith.andi %z, %m15 : i32\n cf.cond_br %c, ^t, ^e\n^t:\n %m255 = arith.constant 255 : i32\n %r = arith.andi %v, %m255 : i32\n func.return %r : i32\n^e:\n func.return %v : i32\n}";
+    let text = after(masked, RUN);
+    assert_eq!(count(&text, "arith.andi"), 1, "{text}");
+    for (z, c) in [(0, 1), (7, 1), (-1, 1), (12345, 0), (255, 1), (-4096, 0)] {
+        assert_eq!(exec32(masked, "f", &[z, c]), exec32(&text, "f", &[z, c]), "{z} {c}");
+    }
+    // a sum with what a block above took away
+    let undone = "func.func @g(%x: i32, %y: i32, %c: i1) -> i32 {\n %v = arith.subi %x, %y : i32\n cf.cond_br %c, ^t, ^e\n^t:\n %r = arith.addi %v, %y : i32\n func.return %r : i32\n^e:\n func.return %v : i32\n}";
+    let text = after(undone, RUN);
+    assert_eq!(count(&text, "arith.addi"), 0, "{text}");
+    for (x, y, c) in [(5, 3, 1), (-9, 100, 1), (7, 7, 0), (1 << 30, -(1 << 30), 1)] {
+        assert_eq!(exec32(undone, "g", &[x, y, c]), exec32(&text, "g", &[x, y, c]), "{x} {y} {c}");
+    }
+    // what is only read, not made, in the block below is not changed
+    let plain = "func.func @h(%x: i32, %c: i1) -> i32 {\n %k = arith.constant 3 : i32\n %v = arith.muli %x, %k : i32\n cf.cond_br %c, ^t, ^e\n^t:\n %r = arith.addi %v, %x : i32\n func.return %r : i32\n^e:\n func.return %v : i32\n}";
+    let before = after(plain, "verify-structure");
+    assert_eq!(after(plain, RUN).matches("arith.").count(), before.matches("arith.").count());
+}
+
+#[test]
 fn a_graph_that_is_not_cheaper_is_left_as_it_was() {
     let src = "func.func @f(%x: i32, %y: i32) -> i32 {\n %a = arith.addi %x, %y : i32\n %b = arith.muli %a, %y : i32\n func.return %b : i32\n}";
     let before = after(src, "verify-structure");
@@ -141,6 +163,14 @@ fn values_read_in_two_places_are_made_once() {
         %q = arith.addi %p, %y : i32\n %r = arith.addi %q, %p : i32\n func.return %q, %r : i32, i32\n}";
     let text = after(src, RUN);
     assert!(count(&text, "arith.shli") + count(&text, "arith.muli") <= 1, "{text}");
+}
+
+/// The answer of `name` with `args`, as the number it is in 32 bits (the VM leaves what is passed through as it was given, and a result of arithmetic as an unsigned number).
+pub(super) fn exec32(src: &str, name: &str, args: &[i128]) -> Result<i64, String> {
+    match exec(src, name, args)? {
+        Value::Int(v) => Ok(i64::from(v as i32)),
+        other => Err(format!("not an integer: {other:?}")),
+    }
 }
 
 pub(super) fn exec(src: &str, name: &str, args: &[i128]) -> Result<Value, String> {
