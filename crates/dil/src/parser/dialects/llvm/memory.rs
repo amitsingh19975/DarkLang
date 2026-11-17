@@ -934,27 +934,30 @@ fn told(ctx: &Context, module: &Module, name: &str) -> bool {
 /// A constant of at most this many bytes is told to LLVM (a bigger one is only declared: the size of every module that uses it is what a lookup is worth).
 const TOLD_LIMIT: usize = 1 << 20;
 
-/// The ops that build the value of a constant global, for LLVM to see: its integers, floats and pointers, in the arrays and (C layout) structs of its type. An address is
-/// the one of a function or a global of the module, as `relocs` says, plus its addend; any other pointer is null. `None` for a global with a type or a content that this does
-/// not say (a union, a packed or reordered struct, a float with no machine type, a pointer that is a number, more than [`INITIALIZER_OPS`] ops), which is declared as it was.
+/// The ops that build the value of a constant global, for LLVM to see, and the type they build (the global's type as LLVM has it): its integers (up to 128 bits), floats
+/// (`f16`, `bf16`, `f32`, `f64`, `f128`), `index` (an integer of the width of an address), arrays, structs (C layout; reordered ones in the order they are laid out; packed ones as
+/// the integer they are), and pointers: the address of a function or a global of the module, as `relocs` says, with its addend, or a number, or null. The layout LLVM gives the type is
+/// checked against ours field by field: where they differ, a load at a known offset would be folded to the wrong bytes. `None` for what this does not say (a union that holds an
+/// address, a float with no LLVM type, more than [`INITIALIZER_OPS`] ops), which is declared as it was.
 fn global_initializer(
     ctx: &Context,
     module: &Module,
     op: OpId,
     data: &crate::parser::ir::mlir::MlirData,
-) -> Option<Vec<crate::parser::ir::mlir::MlirOp>> {
+) -> Option<(crate::parser::ir::ids::TypeId, Vec<crate::parser::ir::mlir::MlirOp>)> {
     use crate::parser::ir::mlir::MlirEmit;
     let AttrValue::Type(ty, _) = attr(ctx, module, module.op(op), "global_type")? else {
         return None;
     };
     let mut b = InitBuilder { ctx, module, data, emit: MlirEmit::default(), width: module.target.pointer_width() as usize / 8 };
+    let lowered = b.lowered(*ty)?;
     let value = b.value(*ty, 0)?;
     b.emit.op("llvm.return", &[value], &[], vec![]);
-    Some(b.emit.ops)
+    Some((lowered, b.emit.ops))
 }
 
 /// The most ops an initializer is built of: a bigger constant than that is declared, and what is told of it is its bytes when it holds no address.
-const INITIALIZER_OPS: usize = 4096;
+const INITIALIZER_OPS: usize = 16384;
 
 struct InitBuilder<'a> {
     ctx: &'a Context,
@@ -969,37 +972,167 @@ impl InitBuilder<'_> {
         self.data.bytes.get(at..at.checked_add(n)?)
     }
 
-    /// The value of type `ty` at byte `at` of the data.
+    /// Whether an address is written somewhere in `at..at + n`.
+    fn has_address(&self, at: usize, n: usize) -> bool {
+        self.data.relocs.iter().any(|r| r.0 < at + n && at < r.0 + self.width)
+    }
+
+    /// The size and the alignment LLVM gives a type of `lowered` (the types that come out of [`Self::lowered`]).
+    fn llvm_layout(&self, ty: crate::parser::ir::ids::TypeId) -> Option<(usize, usize)> {
+        use crate::parser::ir::types::{AggKind, Dim, FloatKind};
+        match self.ctx.get_type(ty.base())?.clone() {
+            Type::Integer(n) if (1..=128).contains(&n) => {
+                let size = (n as usize).div_ceil(8).next_power_of_two();
+                Some((size, size))
+            }
+            Type::Float(FloatKind::F16 | FloatKind::BF16) => Some((2, 2)),
+            Type::Float(FloatKind::F32) => Some((4, 4)),
+            Type::Float(FloatKind::F64) => Some((8, 8)),
+            Type::Float(FloatKind::F128) => Some((16, 16)),
+            Type::Ptr => Some((self.width, self.width)),
+            Type::Array { elem, len: Dim::Fixed(n) } => {
+                let (size, align) = self.llvm_layout(elem)?;
+                Some((size.checked_mul(n as usize)?, align))
+            }
+            Type::Aggregate { kind: AggKind::Struct, fields, .. } => {
+                let (mut at, mut align) = (0usize, 1usize);
+                for f in &fields {
+                    let (size, a) = self.llvm_layout(f.ty)?;
+                    at = at.div_ceil(a) * a + size;
+                    align = align.max(a);
+                }
+                Some((at.div_ceil(align) * align, align))
+            }
+            _ => None,
+        }
+    }
+
+    /// The offset LLVM gives field `index` of the struct type `ty`.
+    fn llvm_offset(&self, ty: crate::parser::ir::ids::TypeId, index: usize) -> Option<usize> {
+        let Type::Aggregate { fields, .. } = self.ctx.get_type(ty.base())?.clone() else { return None };
+        let mut at = 0usize;
+        for (i, f) in fields.iter().enumerate() {
+            let (size, a) = self.llvm_layout(f.ty)?;
+            at = at.div_ceil(a) * a;
+            if i == index {
+                return Some(at);
+            }
+            at += size;
+        }
+        None
+    }
+
+    /// The order the fields of a struct are laid out in: as declared, or by offset for a reordered one.
+    fn order(&self, ty: crate::parser::ir::ids::TypeId, count: usize) -> Option<Vec<usize>> {
+        let offsets = field_offsets(self.module, self.ctx, ty)?;
+        let mut order: Vec<usize> = (0..count).collect();
+        order.sort_by_key(|&i| (offsets[i], i));
+        Some(order)
+    }
+
+    /// The type that LLVM has for `ty`, with the layout we give it, or `None` when there is none or it differs.
+    fn lowered(&self, ty: crate::parser::ir::ids::TypeId) -> Option<crate::parser::ir::ids::TypeId> {
+        use crate::parser::ir::types::{AggKind, Dim, FloatKind, Repr};
+        let ours = crate::parser::ir::layout::layout_of(self.module, self.ctx, ty)?;
+        let lowered = match self.ctx.get_type(ty.base())?.clone() {
+            Type::Integer(n) if (1..=128).contains(&n) => ty,
+            Type::Index => self.ctx.intern_type(Type::Integer(self.module.target.pointer_width())),
+            Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64 | FloatKind::F128) | Type::Ptr => ty,
+            Type::Array { elem, len: Dim::Fixed(n) } => self.ctx.intern_type(Type::Array { elem: self.lowered(elem)?, len: Dim::Fixed(n) }),
+            Type::Aggregate { kind: AggKind::Struct, repr: Repr::Packed, .. } => {
+                // the integer it is
+                let bits = crate::parser::ir::layout::bit_size(self.module, self.ctx, ty)?;
+                if !matches!(bits, 8 | 16 | 32 | 64 | 128) {
+                    return None;
+                }
+                self.ctx.intern_type(Type::Integer(bits as u32))
+            }
+            Type::Aggregate { kind: AggKind::Struct, repr, fields } => {
+                let order = if repr == Repr::Reorder { self.order(ty, fields.len())? } else { (0..fields.len()).collect() };
+                let mut placed = smallvec::SmallVec::new();
+                for &i in &order {
+                    placed.push(crate::parser::ir::types::Field { name: fields[i].name, ty: self.lowered(fields[i].ty)? });
+                }
+                self.ctx.intern_type(Type::Aggregate { kind: AggKind::Struct, fields: placed, repr: Repr::C })
+            }
+            _ => return None,
+        };
+        let (size, _) = self.llvm_layout(lowered)?;
+        if size as u64 != ours.size {
+            return None;
+        }
+        // each field of a struct is where LLVM puts it
+        if let Some(Type::Aggregate { kind: AggKind::Struct, repr, fields }) = self.ctx.get_type(ty.base()).map(|t| (*t).clone()) {
+            if repr != Repr::Packed {
+                let order = if repr == Repr::Reorder { self.order(ty, fields.len())? } else { (0..fields.len()).collect() };
+                let ours = field_offsets(self.module, self.ctx, ty)?;
+                for (at, &i) in order.iter().enumerate() {
+                    if self.llvm_offset(lowered, at)? as u64 != ours[i] {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(lowered)
+    }
+
+    /// An integer constant of up to 64 bits, or of 128 as two halves.
+    fn integer(&mut self, ty: crate::parser::ir::ids::TypeId, bits: u32, at: usize) -> Option<crate::parser::ir::mlir::MlirValue> {
+        let raw = self.bytes(at, (bits as usize).div_ceil(8).min(16))?;
+        let mut word = [0u8; 16];
+        word[..raw.len()].copy_from_slice(raw);
+        let part = |this: &mut Self, bytes: [u8; 8], width: u32| {
+            let wide = this.ctx.intern_type(Type::Integer(width));
+            let unsigned = u64::from_le_bytes(bytes);
+            let shift = 64 - width.min(64);
+            let signed = ((unsigned << shift) as i64) >> shift;
+            this.emit.op("llvm.mlir.constant", &[], &[wide], vec![("value", MlirAttr::Int(signed, Some(wide)))])[0]
+        };
+        if bits <= 64 {
+            return Some(part(self, word[..8].try_into().ok()?, bits));
+        }
+        // wider: the low half and the high half, put together at the width
+        let (lo, hi) = (part(self, word[..8].try_into().ok()?, 64), part(self, word[8..].try_into().ok()?, 64));
+        let wide = ty;
+        let lo = self.emit.op("llvm.zext", &[lo], &[wide], vec![])[0];
+        let hi = self.emit.op("llvm.zext", &[hi], &[wide], vec![])[0];
+        let sixty_four = self.emit.op("llvm.mlir.constant", &[], &[wide], vec![("value", MlirAttr::Int(64, Some(wide)))])[0];
+        let high = self.emit.op("llvm.shl", &[hi, sixty_four], &[wide], vec![])[0];
+        Some(self.emit.op("llvm.or", &[lo, high], &[wide], vec![])[0])
+    }
+
+    /// The value of type `ty` (an IR type) at byte `at` of the data, of the type [`Self::lowered`] says.
     fn value(&mut self, ty: crate::parser::ir::ids::TypeId, at: usize) -> Option<crate::parser::ir::mlir::MlirValue> {
         use crate::parser::ir::types::{AggKind, Dim, FloatKind, Repr};
         if self.emit.ops.len() > INITIALIZER_OPS {
             return None;
         }
+        let lowered = self.lowered(ty)?;
         match self.ctx.get_type(ty.base())?.clone() {
-            Type::Integer(n) if (1..=64).contains(&n) => {
-                let raw = self.bytes(at, (n as usize).div_ceil(8))?;
-                let mut word = [0u8; 8];
-                word[..raw.len()].copy_from_slice(raw);
-                let unsigned = u64::from_le_bytes(word);
-                // (sign extended from its width: the integer attribute takes the value as the type reads it)
-                let shift = 64 - n;
-                let signed = ((unsigned << shift) as i64) >> shift;
-                Some(self.emit.op("llvm.mlir.constant", &[], &[ty], vec![("value", MlirAttr::Int(signed, Some(ty)))])[0])
-            }
-            Type::Float(kind @ (FloatKind::F32 | FloatKind::F64)) => {
-                let bits = if kind == FloatKind::F32 { 32 } else { 64 };
+            Type::Integer(n) => self.integer(lowered, n, at),
+            Type::Index => self.integer(lowered, self.module.target.pointer_width(), at),
+            Type::Float(kind @ (FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64 | FloatKind::F128)) => {
+                let bits = match kind {
+                    FloatKind::F16 | FloatKind::BF16 => 16,
+                    FloatKind::F32 => 32,
+                    FloatKind::F64 => 64,
+                    _ => 128,
+                };
                 let int = self.ctx.intern_type(Type::Integer(bits));
-                let integer = self.value(int, at)?;
+                let integer = self.integer(int, bits, at)?;
                 Some(self.emit.op("llvm.bitcast", &[integer], &[ty], vec![])[0])
             }
             Type::Ptr => {
                 let reloc = self.data.relocs.iter().find(|r| r.0 == at).cloned();
                 let Some((_, symbol, addend)) = reloc else {
-                    // a pointer that is not an address holds nothing
-                    if self.bytes(at, self.width)?.iter().any(|&b| b != 0) {
-                        return None;
+                    let word = self.bytes(at, self.width)?;
+                    if word.iter().all(|&b| b == 0) {
+                        return Some(self.emit.op("llvm.mlir.zero", &[], &[ty], vec![])[0]);
                     }
-                    return Some(self.emit.op("llvm.mlir.zero", &[], &[ty], vec![])[0]);
+                    // a pointer that is a number
+                    let int = self.ctx.intern_type(Type::Integer(self.width as u32 * 8));
+                    let number = self.integer(int, self.width as u32 * 8, at)?;
+                    return Some(self.emit.op("llvm.inttoptr", &[number], &[ty], vec![])[0]);
                 };
                 let module = self.module;
                 let target = module.block_ops(module.module_block()).find(|&o| {
@@ -1031,20 +1164,42 @@ impl InitBuilder<'_> {
                 )[0])
             }
             Type::Array { elem, len: Dim::Fixed(n) } => {
-                let size = crate::vm::memory::size_of(self.module, self.ctx, elem).ok()?;
-                let mut acc = self.emit.op("llvm.mlir.undef", &[], &[ty], vec![])[0];
+                let size = crate::parser::ir::layout::layout_of(self.module, self.ctx, elem)?.size as usize;
+                let elem_lowered = self.lowered(elem)?;
+                // a long run of plain integers is one constant, not an op for each
+                if n > 8 && !self.has_address(at, size * n as usize) {
+                    if let Some(Type::Integer(bits @ (8 | 16 | 32 | 64))) = self.ctx.get_type(elem_lowered.base()).map(|t| (*t).clone()) {
+                        let step = size;
+                        let mut values = Vec::with_capacity(n as usize);
+                        for i in 0..n as usize {
+                            let raw = self.bytes(at + i * step, step)?;
+                            let mut word = [0u8; 8];
+                            word[..raw.len()].copy_from_slice(raw);
+                            let shift = 64 - bits;
+                            values.push(((u64::from_le_bytes(word) << shift) as i64) >> shift);
+                        }
+                        return Some(self.emit.op("llvm.mlir.constant", &[], &[lowered], vec![("value", MlirAttr::DenseInts(values, elem_lowered))])[0]);
+                    }
+                }
+                let mut acc = self.emit.op("llvm.mlir.undef", &[], &[lowered], vec![])[0];
                 for i in 0..n as usize {
                     let part = self.value(elem, at + i * size)?;
-                    acc = self.emit.op("llvm.insertvalue", &[acc, part], &[ty], vec![("position", MlirAttr::DenseI64(vec![i as i64]))])[0];
+                    acc = self.emit.op("llvm.insertvalue", &[acc, part], &[lowered], vec![("position", MlirAttr::DenseI64(vec![i as i64]))])[0];
                 }
                 Some(acc)
             }
-            Type::Aggregate { kind: AggKind::Struct, repr: Repr::C, fields } => {
+            // a packed struct is the integer its fields make
+            Type::Aggregate { kind: AggKind::Struct, repr: Repr::Packed, .. } => {
+                let Some(Type::Integer(bits)) = self.ctx.get_type(lowered.base()).map(|t| (*t).clone()) else { return None };
+                self.integer(lowered, bits, at)
+            }
+            Type::Aggregate { kind: AggKind::Struct, repr, fields } => {
                 let offsets = field_offsets(self.module, self.ctx, ty)?;
-                let mut acc = self.emit.op("llvm.mlir.undef", &[], &[ty], vec![])[0];
-                for (i, field) in fields.iter().enumerate() {
-                    let part = self.value(field.ty, at + *offsets.get(i)? as usize)?;
-                    acc = self.emit.op("llvm.insertvalue", &[acc, part], &[ty], vec![("position", MlirAttr::DenseI64(vec![i as i64]))])[0];
+                let order = if repr == Repr::Reorder { self.order(ty, fields.len())? } else { (0..fields.len()).collect() };
+                let mut acc = self.emit.op("llvm.mlir.undef", &[], &[lowered], vec![])[0];
+                for (place, &i) in order.iter().enumerate() {
+                    let part = self.value(fields[i].ty, at + *offsets.get(i)? as usize)?;
+                    acc = self.emit.op("llvm.insertvalue", &[acc, part], &[lowered], vec![("position", MlirAttr::DenseI64(vec![place as i64]))])[0];
                 }
                 Some(acc)
             }
@@ -1172,11 +1327,7 @@ pub(super) fn mlir_convert(
             // ...and says what a constant holds, when it can, so that LLVM reads it: a load from the table with a known index is the function it names, and the
             // call through it is a call of that function (devirtualized, inlined). `available_externally` is a definition that is not emitted: the address is the runtime's
             if data.constant {
-                if let Some(body) = global_initializer(ctx, module, op, &data).filter(|_| !data.relocs.is_empty() && told(ctx, module, &data.name)) {
-                    let array = match attr(ctx, module, module.op(op), "global_type") {
-                        Some(AttrValue::Type(ty, _)) => *ty,
-                        _ => return Err("a global needs a type".into()),
-                    };
+                if let Some((array, body)) = global_initializer(ctx, module, op, &data).filter(|_| !data.relocs.is_empty() && told(ctx, module, &data.name)) {
                     let attrs = vec![
                         ("sym_name", MlirAttr::Str(data.name.clone())),
                         ("global_type", MlirAttr::Type(array)),

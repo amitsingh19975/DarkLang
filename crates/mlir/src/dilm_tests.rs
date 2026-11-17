@@ -813,3 +813,92 @@ fn llvm_reads_constants_that_mix_numbers_and_addresses_and_big_tables() {
     let method: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("method").unwrap()) };
     assert_eq!(method(41), 42);
 }
+
+fn bytes_text(bytes: &[u8]) -> String {
+    format!("dense<[{}]> : tensor<{}xi8>", bytes.iter().map(u8::to_string).collect::<Vec<_>>().join(", "), bytes.len())
+}
+
+/// Constants that hold an address and also a field LLVM lays out in its own way: a struct laid out by the compiler (`reorder`), an `index`, a 128-bit integer, a half float, a pointer that
+/// is a number, and a long array of numbers next to an address. Each is read by LLVM, and the offsets that it gives the fields are checked against ours before it is trusted.
+#[test]
+fn llvm_reads_constants_of_every_layout_that_hold_an_address() {
+    let inc = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}\n";
+    // reorder: the pointer first (8), then the bytes `a` and `b`
+    let mut reordered = vec![0u8; 16];
+    reordered[8] = 5;
+    reordered[9] = 6;
+    // index, i128, f16, pointer
+    let mut mixed = vec![0u8; 48];
+    mixed[0] = 3;
+    mixed[16] = 77;
+    mixed[32..34].copy_from_slice(&0x4400u16.to_le_bytes());
+    mixed[40..48].copy_from_slice(&0x1000u64.to_le_bytes());
+    // a pointer and twelve numbers
+    let mut table = vec![0u8; 8];
+    for i in 0..12u64 {
+        table.extend_from_slice(&(i * i + 100).to_le_bytes());
+    }
+    let load_byte = |name: &str, global: &str, at: i64, ty: &str, finish: &str| {
+        format!(
+            "func.func @{name}() -> i64 {{\n %t = llvm.mlir.addressof @{global} : !llvm.ptr\n %at = arith.constant {at} : i64\n %p = llvm.getelementptr %t[%at] : (!llvm.ptr, i64) -> !llvm.ptr, i8\n \
+             %v = llvm.load %p : !llvm.ptr -> {ty}\n {finish}\n func.return %r : i64\n}}\n"
+        )
+    };
+    let source = format!(
+        "{inc}\
+         llvm.mlir.global constant @reordered({}) {{relocs = [{{offset = 0 : i64, symbol = @inc}}]}} : !llvm.struct<(i8, !llvm.ptr, i8)>\n\
+         llvm.mlir.global constant @mixed({}) {{relocs = [{{offset = 40 : i64, symbol = @inc}}]}} : !llvm.struct<(i64, i128, f16, !llvm.ptr)>\n\
+         llvm.mlir.global constant @numbered({}) {{relocs = []}} : !llvm.struct<(i64, !llvm.ptr)>\n\
+         llvm.mlir.global constant @run({}) {{relocs = [{{offset = 0 : i64, symbol = @inc}}]}} : !llvm.struct<(!llvm.ptr, !llvm.array<12 x i64>)>\n\
+         llvm.mlir.global constant @reord({}) {{relocs = [{{offset = 0 : i64, symbol = @inc}}]}} : struct<reorder, a: i8, p: !llvm.ptr, b: i8>\n\
+         llvm.mlir.global constant @idx({}) {{relocs = [{{offset = 8 : i64, symbol = @inc}}]}} : struct<n: index, p: !llvm.ptr>\n\
+         func.func @reord_call(%x: i64) -> i64 {{\n %t = llvm.mlir.addressof @reord : !llvm.ptr\n %raw = llvm.load %t : !llvm.ptr -> !llvm.ptr\n %f = builtin.unrealized_conversion_cast %raw : !llvm.ptr to (i64) -> i64\n \
+         %r = func.call_indirect %f(%x) : (i64) -> i64\n func.return %r : i64\n}}\n\
+         func.func @idx_call(%x: i64) -> i64 {{\n %t = llvm.mlir.addressof @idx : !llvm.ptr\n %eight = arith.constant 8 : i64\n %slot = llvm.getelementptr %t[%eight] : (!llvm.ptr, i64) -> !llvm.ptr, i8\n %raw = llvm.load %slot : !llvm.ptr -> !llvm.ptr\n \
+         %f = builtin.unrealized_conversion_cast %raw : !llvm.ptr to (i64) -> i64\n %r = func.call_indirect %f(%x) : (i64) -> i64\n func.return %r : i64\n}}\n\
+         {}{}{}{}{}{}{}",
+        bytes_text(&reordered),
+        bytes_text(&mixed),
+        bytes_text(&{
+            let mut b = vec![0u8; 16];
+            b[8..].copy_from_slice(&0x1000u64.to_le_bytes());
+            b
+        }),
+        bytes_text(&table),
+        bytes_text(&reordered),
+        bytes_text(&{
+            let mut b = vec![0u8; 16];
+            b[0] = 9;
+            b
+        }),
+        load_byte("reord_a", "reord", 8, "i8", "%r = arith.extui %v : i8 to i64"),
+        load_byte("reord_b", "reord", 9, "i8", "%r = arith.extui %v : i8 to i64"),
+        load_byte("idx_n", "idx", 0, "i64", "%r = arith.addi %v, %v : i64"),
+        load_byte("tagged", "mixed", 0, "i64", "%r = llvm.mlir.constant(0 : i64) : i64").replace("%r = llvm.mlir.constant(0 : i64) : i64", "%r = arith.addi %v, %v : i64"),
+        load_byte("wide", "mixed", 16, "i128", "%r = arith.trunci %v : i128 to i64"),
+        load_byte("number", "numbered", 8, "!llvm.ptr", "%r = llvm.ptrtoint %v : !llvm.ptr to i64"),
+        load_byte("run_at", "run", 8 + 8 * 7, "i64", "%r = arith.addi %v, %v : i64"),
+    );
+    // (the reordered struct has its own field order: `i8, ptr, i8` is laid out as the pointer, `a`, `b`; the half float is read as a double)
+    let source = source.replace("!llvm.struct<(i8, !llvm.ptr, i8)>", "!llvm.struct<(i8, !llvm.ptr, i8)>");
+    let compiled = frontend::compile(&source);
+    let compiled = match compiled {
+        Ok(c) => c,
+        Err(e) => panic!("{e}"),
+    };
+    let context = jit::context();
+    let runtime = dark_lang_common::runtime::Runtime::new();
+    let mut module = crate::build::build_with(&context, &compiled, Some(&runtime)).unwrap_or_else(|e| panic!("{e}:\n{}", compiled.text()));
+    jit::lower(&context, &mut module).unwrap();
+    let orc = OrcJit::new().unwrap();
+    let text = orc.native_text(&module, 2).unwrap_or_else(|e| panic!("{e}")).optimized;
+    // (a call through the table of the reordered struct, and of the one with an `index`, is a call of `inc`)
+    for name in ["reord_call", "idx_call"] {
+        let f = optimized_function(&text, name);
+        assert!(!f.contains(" call "), "{name}: {f}");
+    }
+    for (name, constant) in [("reord_a", "ret i64 5"), ("reord_b", "ret i64 6"), ("idx_n", "ret i64 18"), ("tagged", "ret i64 6"), ("wide", "ret i64 77"), ("number", "ret i64 4096"), ("run_at", &format!("ret i64 {}", 2 * (7 * 7 + 100)))] {
+        let f = optimized_function(&text, name);
+        assert!(f.contains(constant), "{name}: {f}");
+    }
+}
