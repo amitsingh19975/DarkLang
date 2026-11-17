@@ -1,0 +1,242 @@
+//! The pass on IR: what it leaves, and that the VM gives the same answers before and after.
+
+use std::sync::Arc;
+
+use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+use super::tests::{E, random};
+use crate::{
+    parser::{
+        pass::{PassManager, PassRegistry, Pipeline},
+        passes::register_standard,
+    },
+    testing::convert::run,
+    vm::{Value, Vm},
+};
+
+fn after(src: &str, passes: &str) -> String {
+    let mut c = run(src);
+    assert!(!c.has_error, "the source itself converts: {}", c.diagnostics);
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse(passes, &registry).expect("a known pipeline");
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline).keep_going(true);
+    let ok = manager
+        .run(&c.ctx, &mut c.module, &consumer, &codes)
+        .is_ok();
+    let mut text = String::new();
+    crate::parser::ir::dumper::Writer::new(&mut text)
+        .write_module(&c.ctx, &c.module)
+        .expect("prints");
+    assert!(ok, "{}\n{text}", capture.take());
+    text
+}
+
+const RUN: &str = "egraph, verify-structure, verify-types";
+
+fn count(text: &str, op: &str) -> usize {
+    text.matches(op).count()
+}
+
+#[test]
+fn a_constant_between_two_variables_meets_the_one_after() {
+    let src = "func.func @f(%x: i32, %y: i32) -> i32 {\n %a = arith.constant 1 : i32\n %b = arith.constant 2 : i32\n \
+        %r1 = arith.addi %x, %a : i32\n %r2 = arith.addi %r1, %y : i32\n %r3 = arith.addi %r2, %b : i32\n func.return %r3 : i32\n}";
+    let text = after(src, RUN);
+    assert_eq!(count(&text, "arith.addi"), 2, "{text}");
+    assert!(text.contains("arith.constant 3 : i32"), "{text}");
+}
+
+#[test]
+fn a_difference_of_products_with_a_common_factor_is_one_product() {
+    let src = "func.func @f(%a: i32, %b: i32, %c: i32) -> i32 {\n %p = arith.muli %a, %b : i32\n %q = arith.muli %a, %c : i32\n %r = arith.subi %p, %q : i32\n func.return %r : i32\n}";
+    let text = after(src, RUN);
+    assert_eq!(count(&text, "arith.muli"), 1, "{text}");
+    assert_eq!(count(&text, "arith.subi"), 1, "{text}");
+}
+
+#[test]
+fn what_cancels_is_a_constant() {
+    let src = "func.func @f(%x: i32) -> i32 {\n %two = arith.constant 2 : i32\n %three = arith.constant 3 : i32\n \
+        %s = arith.addi %x, %three : i32\n %p = arith.muli %two, %s : i32\n %q = arith.muli %two, %x : i32\n %r = arith.subi %p, %q : i32\n func.return %r : i32\n}";
+    let text = after(src, RUN);
+    assert!(
+        !text.contains("arith.addi") && !text.contains("arith.muli") && !text.contains("arith.subi"),
+        "{text}"
+    );
+    assert!(text.contains("arith.constant 6 : i32"), "{text}");
+}
+
+#[test]
+fn a_graph_that_is_not_cheaper_is_left_as_it_was() {
+    let src = "func.func @f(%x: i32, %y: i32) -> i32 {\n %a = arith.addi %x, %y : i32\n %b = arith.muli %a, %y : i32\n func.return %b : i32\n}";
+    let before = after(src, "verify-structure");
+    let text = after(src, RUN);
+    assert_eq!(before, text);
+}
+
+#[test]
+fn values_read_in_two_places_are_made_once() {
+    // both results are read outside the graph, and share what they compute
+    let src = "func.func @f(%x: i32, %y: i32) -> (i32, i32) {\n %a = arith.constant 4 : i32\n %p = arith.muli %x, %a : i32\n \
+        %q = arith.addi %p, %y : i32\n %r = arith.addi %q, %p : i32\n func.return %q, %r : i32, i32\n}";
+    let text = after(src, RUN);
+    assert!(count(&text, "arith.shli") + count(&text, "arith.muli") <= 1, "{text}");
+}
+
+fn exec(src: &str, name: &str, args: &[i128]) -> Result<Value, String> {
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_source(src)?;
+    let args: Vec<Value> = args.iter().map(|&a| Value::Int(a as _)).collect();
+    vm.call(name, &args)
+}
+
+/// An expression as the text of a function of four arguments.
+fn function(e: &E, ty: &str) -> String {
+    fn emit(e: &E, ty: &str, n: &mut usize, body: &mut String) -> String {
+        use super::graph::Ac;
+        let name = |n: &mut usize| {
+            *n += 1;
+            format!("%t{n}")
+        };
+        match e {
+            E::Var(i) => format!("%v{i}"),
+            E::Const(c) => {
+                let t = name(n);
+                body.push_str(&format!(" {t} = arith.constant {c} : {ty}\n"));
+                t
+            }
+            E::Bin(op, a, b) => {
+                let (a, b) = (emit(a, ty, n, body), emit(b, ty, n, body));
+                let t = name(n);
+                let op = match op {
+                    Ac::Add => "addi",
+                    Ac::Mul => "muli",
+                    Ac::And => "andi",
+                    Ac::Or => "ori",
+                    Ac::Xor => "xori",
+                    Ac::MaxS => "maxsi",
+                    Ac::MaxU => "maxui",
+                    Ac::MinS => "minsi",
+                    Ac::MinU => "minui",
+                };
+                body.push_str(&format!(" {t} = arith.{op} {a}, {b} : {ty}\n"));
+                t
+            }
+            E::Sub(a, b) => {
+                let (a, b) = (emit(a, ty, n, body), emit(b, ty, n, body));
+                let t = name(n);
+                body.push_str(&format!(" {t} = arith.subi {a}, {b} : {ty}\n"));
+                t
+            }
+            E::Neg(a) => {
+                let a = emit(a, ty, n, body);
+                let z = name(n);
+                body.push_str(&format!(" {z} = arith.constant 0 : {ty}\n"));
+                let t = name(n);
+                body.push_str(&format!(" {t} = arith.subi {z}, {a} : {ty}\n"));
+                t
+            }
+            E::Shl(a, k) => {
+                let a = emit(a, ty, n, body);
+                let c = name(n);
+                body.push_str(&format!(" {c} = arith.constant {k} : {ty}\n"));
+                let t = name(n);
+                body.push_str(&format!(" {t} = arith.shli {a}, {c} : {ty}\n"));
+                t
+            }
+        }
+    }
+    let (mut n, mut body) = (0, String::new());
+    let result = emit(e, ty, &mut n, &mut body);
+    format!(
+        "func.func @f(%v0: {ty}, %v1: {ty}, %v2: {ty}, %v3: {ty}) -> {ty} {{\n{body} func.return {result} : {ty}\n}}"
+    )
+}
+
+/// The same answers before and after, for expressions nobody wrote by hand, in the VM.
+#[test]
+fn the_vm_gives_the_same_answers_after_the_pass() {
+    let mut seed = 0x1234_5678_9abc_def1u64;
+    let mut changed = 0;
+    let inputs: [[i128; 4]; 6] = [
+        [0, 0, 0, 0],
+        [1, 2, 3, 4],
+        [-1, -1, -1, -1],
+        [100, -7, 5, 300],
+        [i32::MAX as i128, i32::MIN as i128, 1, -2],
+        [123_456_789, 987_654_321, -55, 17],
+    ];
+    for ty in ["i32", "i64"] {
+        for _ in 0..40 {
+            let e = random(&mut seed, 3);
+            let src = function(&e, ty);
+            let optimized = after(&src, RUN);
+            changed += usize::from(optimized != after(&src, "verify-structure"));
+            for args in inputs {
+                assert_eq!(
+                    exec(&src, "f", &args),
+                    exec(&optimized, "f", &args),
+                    "{ty} {args:?}\nbefore:\n{src}\nafter:\n{optimized}"
+                );
+            }
+        }
+    }
+    assert!(changed > 10, "the pass changed {changed} of 80");
+}
+
+/// The cost of the integer ops of a text, by the model of the e-graph (a product 3, a maximum 2, the rest 1).
+fn text_cost(text: &str) -> u32 {
+    let mut cost = 0;
+    for line in text.lines() {
+        let Some(rest) = line.split("= arith.").nth(1) else { continue };
+        cost += match rest.split_whitespace().next().unwrap_or("") {
+            "muli" => 3,
+            "maxsi" | "maxui" | "minsi" | "minui" => 2,
+            "addi" | "subi" | "andi" | "ori" | "xori" | "shli" | "shrsi" | "shrui" => 1,
+            _ => 0,
+        };
+    }
+    cost
+}
+
+/// Against what `simplify` (the canonicalizer) leaves, on random expressions:
+/// `cargo test --release -p dark-lang-dil --lib measure_against -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_against_the_canonicalizer() {
+    let mut seed = 0x0bad_cafe_f00d_1234u64;
+    let (mut written, mut simple, mut graph) = (0u32, 0u32, 0u32);
+    let (mut better, mut worse, mut same) = (0, 0, 0);
+    let started = std::time::Instant::now();
+    let mut egraph_time = std::time::Duration::ZERO;
+    for _ in 0..200 {
+        let e = random(&mut seed, 4);
+        let src = function(&e, "i32");
+        let base = after(&src, "verify-structure");
+        let by_simplify = after(&src, "simplify, verify-structure");
+        let t = std::time::Instant::now();
+        let by_graph = after(&src, "egraph, simplify, verify-structure");
+        egraph_time += t.elapsed();
+        let (w, s, g) = (text_cost(&base), text_cost(&by_simplify), text_cost(&by_graph));
+        written += w;
+        simple += s;
+        graph += g;
+        match g.cmp(&s) {
+            std::cmp::Ordering::Less => better += 1,
+            std::cmp::Ordering::Greater => worse += 1,
+            std::cmp::Ordering::Equal => same += 1,
+        }
+    }
+    println!("200 random i32 expressions of depth 4");
+    println!("cost as written       {written}");
+    println!("after simplify        {simple}");
+    println!("after egraph+simplify {graph}");
+    println!("egraph cheaper than simplify on {better}, same on {same}, dearer on {worse}");
+    println!("time: {:?} in all, {:?} in the egraph runs", started.elapsed(), egraph_time);
+}

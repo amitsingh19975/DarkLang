@@ -38,6 +38,7 @@ pub mod assume;
 mod bufferize;
 pub mod check_access;
 mod const_fold;
+pub mod egraph;
 mod erase_generics;
 mod facts;
 mod flatten;
@@ -223,6 +224,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("sroa", SroaPass::default)
         .register("legalize-gpu-vectors", LegalizeGpuVectorsPass::default)
         .register("gvn", GvnPass::default)
+        .register("egraph", egraph::EGraphPass::default)
         .register("export-facts", ExportFactsPass::default)
         .register("affine-loop-fusion", fusion)
         .register("affine-loop-fission", distribution)

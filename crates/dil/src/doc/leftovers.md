@@ -121,6 +121,27 @@ Not done (on purpose, the next step is an e-graph):
 - Distributivity (`x * (a + b)`), involutions as a property (`not (not x)` only works through the xor chain), and vectors / tensors of integers.
 - The shifts and `x / 1` have a right identity only; `0 << x` is not folded.
 
+### egraph (`passes/egraph/`, experimental, registered as `egraph`, in no pipeline)
+
+Built: an e-graph for the integer arithmetic of a block (one graph per block and integer type, 1 to 128 bits): flat associative-commutative nodes
+over sorted multisets, `Neg`, shifts, constants, leaves. Rules: the rows of `arith/algebra.rs` (identity, absorbing, idempotent, `x ^ x`), flattening,
+distributing a product over a sum, factoring a common factor out of a sum, `x * 2^k` as a shift, `x + x` as a product. Extraction by a cost model
+(product 3, max/min 2, the rest 1), a plan that emits only when the whole graph gets cheaper. Tests: every plan equals the input on random numbers at
+1, 4, 8, 32, 64 and 128 bits; the VM gives the same answers before and after on 80 random functions.
+
+Measured (200 random i32 expressions, depth 4, release): cost as written 1873, after `simplify` 1532, after `egraph` + `simplify` 1389; cheaper than `simplify`
+on 67, equal on 133, dearer on 0; about 1.5 ms per graph (worst 12 ms). The limits matter: 4000 nodes and 10 rounds found 1356 but took 15 s for the
+200; the default (16 times the input, at least 400 and at most 2000 nodes, 8 rounds) finds 98% of that in 1/100 of the time.
+`cargo test --release -p dark-lang-dil --lib egraph -- --include-ignored --nocapture` prints the tables.
+
+Not done:
+- Not in `simplify` or any pipeline (run `egraph, simplify` by hand). Deciding that needs a real program, not random trees.
+- Every round runs every rule on every node; only the limits stop it. A semi-naive loop (rules only on classes that changed) would make a bigger limit affordable.
+- One block at a time; a value of another block is a leaf. Division and remainder (they may trap), comparisons, `select`, casts and floats are leaves.
+- The cost of a class is a tree cost (a shared operand is counted for each user); sharing is only found when two roots need the same class.
+- The cost model is a guess (cycles of a typical core), not a target's table.
+- No analysis of ranges or known bits; `x & 255` of a value known to be below 256 is not seen.
+
 ### Other pending items from earlier sessions
 - Identify the "linalgo" crate the user mentioned for linear algebra in the VM (none added).
 - `future-work.md` memory: ret_ty, elaborator trait, use-def chains, type uniquing, cfg dialect, #const call, VerifyAsmTarget (E077).
