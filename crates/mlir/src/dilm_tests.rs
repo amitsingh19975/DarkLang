@@ -636,3 +636,29 @@ fn the_vtable_example_runs_in_the_vm_and_in_the_jit() {
         assert!(report.divergence.is_none());
     }
 }
+
+/// A function passed as an argument (a value of a function type as a parameter): the JIT's entry for the function takes it as an address and gives MLIR the
+/// function value it asked for.
+#[test]
+fn a_function_value_is_a_parameter_and_a_result_in_the_jit() {
+    use dark_lang_dil::vm::Value;
+    let source = "func.func @helper(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}\n\
+        func.func @pick() -> ((i64) -> i64) {\n %f = func.constant @helper : (i64) -> i64\n func.return %f : (i64) -> i64\n}\n\
+        func.func @call_via(%f: (i64) -> i64, %x: i64) -> i64 {\n %r = func.call_indirect %f(%x) : (i64) -> i64\n func.return %r : i64\n}\n\
+        func.func @one(%x: i64) -> i64 {\n %f = func.call @pick() : () -> ((i64) -> i64)\n %r = func.call @call_via(%f, %x) : ((i64) -> i64, i64) -> i64\n func.return %r : i64\n}\n\
+        func.func @main(%x: i64) -> i64 {\n %f = func.constant @helper : (i64) -> i64\n %a = func.call @call_via(%f, %x) : ((i64) -> i64, i64) -> i64\n %b = func.call @one(%a) : (i64) -> i64\n func.return %b : i64\n}";
+    let report = crate::diff::compare(source, "main", &[Value::Int(5)], 2).unwrap_or_else(|e| panic!("{e}"));
+    assert!(report.divergence.is_none(), "the VM and the JIT diverge");
+    assert_eq!(report.jit.result, Ok(Value::Int(7)));
+}
+
+/// A function with several results, called from the VM and from the JIT: the answers are the same (the VM once gave the first result and zeros for the rest).
+#[test]
+fn a_function_with_several_results_agrees_in_the_vm_and_the_jit() {
+    use dark_lang_dil::vm::Value;
+    let source = "func.func @pair(%a: i64, %b: i64) -> (i64, i64) {\n %s = arith.addi %a, %b : i64\n %d = arith.subi %a, %b : i64\n func.return %s, %d : i64, i64\n}\n\
+        func.func @main(%a: i64, %b: i64) -> i64 {\n %s, %d = func.call @pair(%a, %b) : (i64, i64) -> (i64, i64)\n %r = arith.muli %s, %d : i64\n func.return %r : i64\n}";
+    let report = crate::diff::compare(source, "main", &[Value::Int(7), Value::Int(3)], 2).unwrap_or_else(|e| panic!("{e}"));
+    assert!(report.divergence.is_none(), "the VM and the JIT diverge");
+    assert_eq!((report.vm.result.clone(), report.jit.result.clone()), (Ok(Value::Int(40)), Ok(Value::Int(40))));
+}

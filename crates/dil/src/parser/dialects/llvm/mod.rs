@@ -15,7 +15,7 @@ use std::sync::RwLock;
 pub mod build;
 mod lower;
 pub(crate) mod memory;
-mod vm;
+pub(crate) mod vm;
 
 use crate::parser::ir::{
     attr::AttrValue,

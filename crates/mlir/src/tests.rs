@@ -180,8 +180,8 @@ mod aarch64 {
             "func.func @pair(%a: i64) -> (i64, i64) {\n %x, %y = asm.block aarch64 ins(gp64 $a = %a) outs(gp64 $x : i64, gp64 $y : i64) {\n add $x, $a, #1\n add $y, $a, #2\n }\n func.return %x, %y : i64, i64\n}\n\
              func.func @three(%a: i32, %b: i64) -> i64 {\n %x, %y, %z = asm.block aarch64 ins(gp32 $a = %a, gp64 $b = %b) outs(gp32 $x : i32, gp64 $y : i64, gp64 $z : i64) {\n add $x, $a, #5\n add $y, $b, $b\n mov $z, #7\n }\n %w = arith.extsi %x : i32 to i64\n %s = arith.addi %w, %y : i64\n %t = arith.addi %s, %z : i64\n func.return %t : i64\n}",
         );
-        // (two results: the call gives the first)
-        assert_eq!(vm.call("pair", &[Value::Int(10)]), Ok(Value::Int(11)));
+        // (two results: the call gives both, as the fields of one value)
+        assert_eq!(vm.call("pair", &[Value::Int(10)]), Ok(Value::Struct(std::sync::Arc::new(vec![Value::Int(11), Value::Int(12)]))));
         // 3 + 5, 20 + 20, 7
         assert_eq!(vm.call("three", &[Value::Int(3), Value::Int(20)]), Ok(Value::Int(8 + 40 + 7)));
     }

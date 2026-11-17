@@ -2979,3 +2979,14 @@ fn naming_the_parameters_of_a_declaration_points_at_the_name() {
     let start = text.find("func.func").unwrap() - text.find('|').unwrap();
     assert!(at > start, "{}", c.diagnostics);
 }
+
+/// A buffer lent to a function whose result is a buffer of its own is dropped after the call: the result is not a view of what was lent, so the owner does not have to
+/// live as long as it (it was a leak, E169, at the return of the result).
+#[test]
+fn a_buffer_lent_to_a_function_with_an_owned_result_is_dropped_after_the_call() {
+    let source = "func.func @copy(%x: memref<4xi64> {borrow}) -> memref<4xi64> attributes {res_attrs = [{own}]} {\n %r = memref.alloc() : memref<4xi64>\n memref.copy %x, %r : memref<4xi64> to memref<4xi64>\n func.return %r : memref<4xi64>\n}\n\
+        func.func @make() -> memref<4xi64> attributes {res_attrs = [{own}]} {\n %m = memref.alloc() : memref<4xi64>\n %r = func.call @copy(%m) : (memref<4xi64>) -> memref<4xi64>\n func.return %r : memref<4xi64>\n}";
+    let (report, ok) = check(source, "ownership");
+    assert!(ok && !report.contains("E169"), "{report}");
+}
+

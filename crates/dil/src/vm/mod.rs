@@ -1437,6 +1437,8 @@ impl Vm {
                 break;
             }
         }
+        // (and what an earlier source was waiting for, which this one defines)
+        let relocated = relocated.and_then(|()| self.write_pending_relocations());
         if let Err(error) = relocated {
             undo(&names);
             return Err(error);
@@ -1596,7 +1598,34 @@ impl Vm {
         if let Some(dark_lang_common::runtime::Symbol::Data(id)) = self.inner.runtime.lookup(name) {
             return self.inner.runtime.data_address(id).ok_or_else(|| format!("`{name}` has no address"));
         }
+        if !self.inner.functions.contains_key(name) {
+            return Err(format!("{} `{name}`", crate::parser::ir::dialect::dialect::UNDEFINED_SYMBOL));
+        }
         self.c_pointer(name)
+    }
+
+    /// Writes the addresses that were waiting for a symbol and have it now (a table of function pointers that names a function of a source added after it).
+    fn write_pending_relocations(&self) -> Result<(), String> {
+        let runtime = &self.inner.runtime;
+        for p in runtime.take_pending_relocations() {
+            match self.symbol_address(&p.symbol) {
+                Ok(address) => {
+                    let Some(dark_lang_common::runtime::Symbol::Data(id)) = runtime.lookup(&p.data) else {
+                        return Err(format!("`{}` has no data to relocate", p.data));
+                    };
+                    let base = runtime.data_address(id).ok_or("no address")?;
+                    crate::parser::dialects::llvm::vm::write_address(base + p.offset, (address as i64).wrapping_add(p.addend) as u64, p.width);
+                }
+                Err(e) if e.starts_with(crate::parser::ir::dialect::dialect::UNDEFINED_SYMBOL) => runtime.defer_relocation(p),
+                Err(e) => return Err(format!("the relocation of `{}` at byte {}: {e}", p.data, p.offset)),
+            }
+        }
+        Ok(())
+    }
+
+    /// How many addresses in data still wait for a symbol that no source has defined.
+    pub fn pending_relocations(&self) -> usize {
+        self.inner.runtime.pending_relocations()
     }
 
     /// A C function pointer (`void *(*)(void *)`, or whatever the function's signature is in C's terms) that calls the IR function `name`: for a library
@@ -2533,7 +2562,20 @@ impl Activation {
             self.pc += 1;
             return Ok(());
         }
-        if let Some(&(result, _)) = self.unit.module.op(instr.op).results.first() {
+        let results = &self.unit.module.op(instr.op).results;
+        if results.len() > 1 {
+            // several results came back as the fields of one value
+            let Some(Value::Struct(fields)) = value else {
+                return Err(format!("a call with {} results got a value that is not made of {}", results.len(), results.len()));
+            };
+            if fields.len() != results.len() {
+                return Err(format!("a call has {} results and the function returned {}", results.len(), fields.len()));
+            }
+            for (&(result, _), field) in results.iter().zip(fields.iter()) {
+                let slot = self.code.slot(result).ok_or("a result outside its function")?;
+                regs[self.base + slot] = field.clone();
+            }
+        } else if let Some(&(result, _)) = results.first() {
             let slot = self
                 .code
                 .slot(result)
@@ -3572,6 +3614,49 @@ mod tests {
             .add_source("llvm.mlir.global constant @w() {relocs = [{offset = 0 : i64, symbol = @f}, {offset = 4 : i64, symbol = @f}]} : !llvm.array<2 x !llvm.ptr>\nfunc.func @f() {\n func.return\n}")
             .unwrap_err();
         assert!(error.contains("overlap"), "{error}");
+    }
+
+    /// A table that names a function a later source defines: the address is written when that source is added, and not before.
+    #[test]
+    fn a_table_names_a_function_that_a_later_source_defines() {
+        let vm = Vm::new();
+        // the table first: `@inc` is declared, and defined by a source that comes later
+        vm.add_source(
+            "func.func private @inc(i64) -> i64\n\
+             llvm.mlir.global constant @vt() {relocs = [{offset = 0 : i64, symbol = @inc}]} : !llvm.array<1 x !llvm.ptr>\n\
+             func.func @dispatch(%x: i64) -> i64 {\n %t = llvm.mlir.addressof @vt : !llvm.ptr\n %raw = llvm.load %t : !llvm.ptr -> !llvm.ptr\n \
+             %f = builtin.unrealized_conversion_cast %raw : !llvm.ptr to (i64) -> i64\n %r = func.call_indirect %f(%x) : (i64) -> i64\n func.return %r : i64\n}",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.pending_relocations(), 1);
+        vm.add_source("func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}")
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.pending_relocations(), 0);
+        assert_eq!(vm.call("dispatch", &[Value::Int(41)]), Ok(Value::Int(42)));
+    }
+
+    /// A function with several results: the call takes them apart, whatever calls it and however deep.
+    #[test]
+    fn a_function_returns_several_values() {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @pair(%a: i64, %b: i64) -> (i64, i64) {\n %s = arith.addi %a, %b : i64\n %d = arith.subi %a, %b : i64\n func.return %s, %d : i64, i64\n}\n\
+             func.func @triple(%a: i64) -> (i64, f64, i64) {\n %f = arith.sitofp %a : i64 to f64\n %two = arith.constant 2 : i64\n %m = arith.muli %a, %two : i64\n func.return %a, %f, %m : i64, f64, i64\n}\n\
+             func.func @nested(%a: i64, %b: i64) -> (i64, i64) {\n %s, %d = func.call @pair(%a, %b) : (i64, i64) -> (i64, i64)\n %x, %y = func.call @pair(%s, %d) : (i64, i64) -> (i64, i64)\n func.return %y, %x : i64, i64\n}\n\
+             func.func @main(%a: i64, %b: i64) -> i64 {\n %s, %d = func.call @pair(%a, %b) : (i64, i64) -> (i64, i64)\n %r = arith.muli %s, %d : i64\n func.return %r : i64\n}\n\
+             func.func @deep(%a: i64) -> i64 {\n %p, %f, %m = func.call @triple(%a) : (i64) -> (i64, f64, i64)\n %t = arith.fptosi %f : f64 to i64\n %u = arith.addi %p, %t : i64\n %r = arith.addi %u, %m : i64\n func.return %r : i64\n}\n\
+             func.func @through_nested(%a: i64, %b: i64) -> i64 {\n %y, %x = func.call @nested(%a, %b) : (i64, i64) -> (i64, i64)\n %r = arith.subi %y, %x : i64\n func.return %r : i64\n}",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.call("main", &[Value::Int(7), Value::Int(3)]), Ok(Value::Int(40)));
+        assert_eq!(vm.call("deep", &[Value::Int(5)]), Ok(Value::Int(5 + 5 + 10)));
+        // pair(7,3) = (10, 4); pair(10, 4) = (14, 6); nested returns (6, 14); 6 - 14
+        assert_eq!(vm.call("through_nested", &[Value::Int(7), Value::Int(3)]), Ok(Value::Int(-8)));
+        // the host gets them together
+        assert_eq!(
+            vm.call("pair", &[Value::Int(7), Value::Int(3)]),
+            Ok(Value::Struct(std::sync::Arc::new(vec![Value::Int(10), Value::Int(4)])))
+        );
     }
 
     #[test]

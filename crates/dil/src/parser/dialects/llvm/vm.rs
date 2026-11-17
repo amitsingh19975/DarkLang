@@ -197,11 +197,28 @@ pub(super) fn relocate(
     let base = runtime.data_address(id).ok_or("no address")?;
     let width = module.target.pointer_width() as usize / 8;
     for r in relocs {
-        let address = (resolve(&r.symbol).map_err(|e| format!("the relocation of `{name}` at byte {}: {e}", r.offset))? as i64).wrapping_add(r.addend) as u64;
-        // SAFETY: inside the data of the global (checked by `relocations`); nothing reads it before the source is added
-        unsafe { std::ptr::copy_nonoverlapping(address.to_le_bytes().as_ptr(), (base + r.offset) as *mut u8, width) };
+        match resolve(&r.symbol) {
+            Ok(address) => write_address(base + r.offset, (address as i64).wrapping_add(r.addend) as u64, width),
+            // a source added later may define it: the address is written then
+            Err(e) if e.starts_with(crate::parser::ir::dialect::dialect::UNDEFINED_SYMBOL) => {
+                runtime.defer_relocation(dark_lang_common::runtime::PendingReloc {
+                    data: name.to_owned(),
+                    offset: r.offset,
+                    symbol: r.symbol,
+                    addend: r.addend,
+                    width,
+                });
+            }
+            Err(e) => return Err(format!("the relocation of `{name}` at byte {}: {e}", r.offset)),
+        }
     }
     Ok(())
+}
+
+/// Writes `address` as `width` little endian bytes at `at`, inside the data of a global.
+pub(crate) fn write_address(at: usize, address: u64, width: usize) {
+    // SAFETY: inside the data of the global (its relocations were checked against its size)
+    unsafe { std::ptr::copy_nonoverlapping(address.to_le_bytes().as_ptr(), at as *mut u8, width) };
 }
 
 /// An atomic update of the value at an address: a compare-and-swap loop on the bits, `SeqCst`. The VM's threads (and native code) see one

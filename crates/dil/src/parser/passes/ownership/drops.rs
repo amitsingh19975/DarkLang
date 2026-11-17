@@ -189,8 +189,11 @@ impl Checks<'_> {
                         let ty = module.value(y).ty.base();
                         ownable(module, self.ctx, ty) || holds(module, self.ctx, ty)
                     };
-                    for &(r, _) in &d.results {
-                        if keeps(r) {
+                    // (what a function gives as its own result is a buffer of its own, not a view of what it was lent: `{own}` on the result)
+                    let sig = if name == "func.call" { self.sig_of(op) } else { None };
+                    for (i, &(r, _)) in d.results.iter().enumerate() {
+                        let fresh = sig.is_some_and(|s| s.results.get(i).copied().flatten() == Some(super::modes::Mode::Own));
+                        if keeps(r) && !fresh {
                             add(r, &mut dep, &mut work);
                         }
                     }

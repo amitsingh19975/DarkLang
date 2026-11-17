@@ -41,13 +41,12 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             }
             Ok(Some(Flow::Next))
         }
-        "func.return" => Ok(Some(Flow::Return(
-            if frame.module.op(op).operands.is_empty() {
-                None
-            } else {
-                Some(frame.operand(op, 0)?)
-            },
-        ))),
+        "func.return" => Ok(Some(Flow::Return(match frame.module.op(op).operands.len() {
+            0 => None,
+            1 => Some(frame.operand(op, 0)?),
+            // several results go back together, as the fields of one value that the call takes apart
+            n => Some(Value::Struct(std::sync::Arc::new((0..n).map(|i| frame.operand(op, i)).collect::<Result<Vec<_>, _>>()?))),
+        }))),
         _ => Ok(None),
     }
 }

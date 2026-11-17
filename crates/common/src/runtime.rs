@@ -107,8 +107,22 @@ pub struct Export {
 /// The suffix of the symbol that names a function's entry cell (`f` is called through the word at `f$entry`).
 pub const ENTRY_SUFFIX: &str = "$entry";
 
+/// An address that is to be written into data when the symbol it names is defined (a table of function pointers that names a function of a source added
+/// later).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingReloc {
+    /// The data the address goes in.
+    pub data: String,
+    pub offset: usize,
+    pub symbol: String,
+    pub addend: i64,
+    /// How many bytes of the address are written.
+    pub width: usize,
+}
+
 #[derive(Default)]
 pub struct Runtime {
+    pending: std::sync::Mutex<Vec<PendingReloc>>,
     data: boxcar::Vec<Data>,
     funcs: boxcar::Vec<(Box<str>, Func)>,
     names: DashMap<Box<str>, Symbol>,
@@ -119,6 +133,21 @@ pub struct Runtime {
 impl Runtime {
     pub fn new() -> Runtime {
         Runtime::default()
+    }
+
+    /// Remembers an address to write into data once its symbol exists.
+    pub fn defer_relocation(&self, reloc: PendingReloc) {
+        self.pending.lock().expect("not poisoned").push(reloc);
+    }
+
+    /// The addresses still waiting for a symbol; they are taken, so what is not written now is deferred again.
+    pub fn take_pending_relocations(&self) -> Vec<PendingReloc> {
+        std::mem::take(&mut *self.pending.lock().expect("not poisoned"))
+    }
+
+    /// How many addresses are waiting for a symbol.
+    pub fn pending_relocations(&self) -> usize {
+        self.pending.lock().expect("not poisoned").len()
     }
 
     fn add(

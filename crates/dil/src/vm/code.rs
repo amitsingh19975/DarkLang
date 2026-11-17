@@ -1114,7 +1114,8 @@ impl FuncCode {
                     single,
                 })
             }
-            "func.call" => {
+            // (a call with several results is taken apart by the interpreter's own `finish_call`)
+            "func.call" if data.results.len() <= 1 => {
                 let callee = match attr_of(ctx, module, op, "callee")? {
                     AttrValue::Id(id, _) => module.get_ident(*id).to_owned(),
                     AttrValue::Str(id, _) => module.get_string(*id).to_owned(),

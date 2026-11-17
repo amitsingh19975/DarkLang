@@ -304,3 +304,8 @@ pub enum Identity {
     /// This integer, in the type of the result (a boolean is 0 or 1).
     Int(i128),
 }
+
+/// What `resolve` of [`IrDialect::vm_relocate`] says (as the start of its error) when a symbol is not defined *yet*: a source added later may define it, so the
+/// address is written then (`Runtime::defer_relocation`) and the source is not refused for it.
+pub const UNDEFINED_SYMBOL: &str = "undefined symbol";
+

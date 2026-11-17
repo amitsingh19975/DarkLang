@@ -355,7 +355,13 @@ pub(crate) fn add_wrapper<'c>(
                 }
                 Kind::Ptr => {
                     let narrow = e.value("llvm.trunc", &[raw], e.int(64), vec![])?;
-                    e.value("llvm.inttoptr", &[narrow], ptr, vec![])?
+                    let address = e.value("llvm.inttoptr", &[narrow], ptr, vec![])?;
+                    // a function value is the address of the function in a slot, and a function type in the signature of the call
+                    if FunctionType::try_from(*ty).is_ok() {
+                        e.value("builtin.unrealized_conversion_cast", &[address], *ty, vec![])?
+                    } else {
+                        address
+                    }
                 }
                 Kind::PpcF128 => return Err("MLIR has no ppc_fp128 type".into()),
                 Kind::Narrow(_) => return Err("a small float is not passed to native code".into()),
@@ -412,7 +418,13 @@ pub(crate) fn add_wrapper<'c>(
                     e.value("llvm.zext", &[int], i128t, vec![])?
                 }
                 Kind::Ptr => {
-                    let int = e.value("llvm.ptrtoint", &[result], e.int(64), vec![])?;
+                    // (a function value goes out as its address)
+                    let address = if FunctionType::try_from(ty).is_ok() {
+                        e.value("builtin.unrealized_conversion_cast", &[result], ptr, vec![])?
+                    } else {
+                        result
+                    };
+                    let int = e.value("llvm.ptrtoint", &[address], e.int(64), vec![])?;
                     e.value("llvm.zext", &[int], i128t, vec![])?
                 }
                 Kind::PpcF128 => return Err("MLIR has no ppc_fp128 type".into()),
