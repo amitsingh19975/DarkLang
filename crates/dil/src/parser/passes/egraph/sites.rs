@@ -22,6 +22,8 @@ pub enum Src {
     Value(usize),
     /// Anything else (a block argument, a load, a value of another block), by a number that is the same for the same value.
     Leaf(usize),
+    /// A leaf the IR says is small (zero-extended from a narrower integer): a mask, a shift or a division of it is something to look at.
+    Narrow(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,9 +100,33 @@ fn has_const(srcs: &[(Src, bool)]) -> bool {
     srcs.iter().any(|(s, _)| matches!(s, Src::Const(_)))
 }
 
+/// Whether an operand is known to be small: a leaf the IR bounds, or what a mask, a shift right, a division or a remainder makes.
+fn is_small(ops: &[Site], src: Src) -> bool {
+    match src {
+        Src::Narrow(_) => true,
+        Src::Value(i) => matches!(
+            ops[i].kind,
+            Kind::Ac(Ac::And | Ac::MinU) | Kind::Shift(Shift::ShrU | Shift::DivU | Shift::RemU)
+        ) && (matches!(ops[i].a, Src::Const(_)) || matches!(ops[i].b, Src::Const(_))),
+        _ => false,
+    }
+}
+
 /// Whether anything in `ops` is a site for a rule of the graph.
 pub fn has_site(ops: &[Site]) -> bool {
     for (at, op) in ops.iter().enumerate() {
+        // a mask, a minimum, a maximum, a shift right, a division or a remainder by a constant of something that is small: the bound makes it nothing or the value
+        let by_constant = matches!(op.kind, Kind::Ac(Ac::And | Ac::MinU | Ac::MaxU) | Kind::Shift(Shift::ShrU | Shift::DivU | Shift::RemU));
+        if by_constant {
+            let (small, constant) = match (op.a, op.b) {
+                (x, Src::Const(_)) => (x, true),
+                (Src::Const(_), x) => (x, true),
+                (x, _) => (x, false),
+            };
+            if constant && is_small(ops, small) {
+                return true;
+            }
+        }
         match op.kind {
             Kind::Ac(ac) => {
                 // `x * 2^k` is a shift
@@ -134,6 +160,12 @@ pub fn has_site(ops: &[Site]) -> bool {
                     if flat[..i].contains(s) {
                         return true;
                     }
+                }
+            }
+            // a division or a remainder by a power of two (or one) is a shift or a mask
+            Kind::Shift(Shift::DivU | Shift::RemU) => {
+                if matches!(op.b, Src::Const(c) if c.is_power_of_two()) {
+                    return true;
                 }
             }
             Kind::Shift(Shift::Shl) => {

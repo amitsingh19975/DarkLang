@@ -16,6 +16,8 @@ pub(super) enum E {
     Sub(Box<E>, Box<E>),
     Neg(Box<E>),
     Shl(Box<E>, u32),
+    DivU(Box<E>, u128),
+    RemU(Box<E>, u128),
 }
 
 use E::*;
@@ -61,6 +63,11 @@ fn import<'a>(g: &mut EGraph<'a>, e: &E) -> Id {
             let n = g.add(Node::Const(*n as u128));
             g.add(Node::Shift(Shift::Shl, a, n))
         }
+        DivU(a, d) | RemU(a, d) => {
+            let a = import(g, a);
+            let d = g.add(Node::Const(*d));
+            g.add(Node::Shift(if matches!(e, DivU(..)) { Shift::DivU } else { Shift::RemU }, a, d))
+        }
     }
 }
 
@@ -73,6 +80,8 @@ fn eval(e: &E, vars: &[u128], bits: u32) -> Option<u128> {
         Sub(a, b) => eval(a, vars, bits)?.wrapping_sub(eval(b, vars, bits)?) & m,
         Neg(a) => 0u128.wrapping_sub(eval(a, vars, bits)?) & m,
         Shl(a, n) => eval_shift(Shift::Shl, eval(a, vars, bits)?, *n as u128, bits)?,
+        DivU(a, d) => eval_shift(Shift::DivU, eval(a, vars, bits)?, *d, bits)?,
+        RemU(a, d) => eval_shift(Shift::RemU, eval(a, vars, bits)?, *d, bits)?,
     })
 }
 
@@ -96,6 +105,7 @@ fn written_cost(e: &E) -> u32 {
         Sub(a, b) => 1 + written_cost(a) + written_cost(b),
         Neg(a) => 1 + written_cost(a),
         Shl(a, _) => 1 + written_cost(a),
+        DivU(a, _) | RemU(a, _) => 20 + written_cost(a),
     }
 }
 
@@ -275,6 +285,64 @@ fn a_product_over_a_sum_with_nothing_to_meet_is_left_alone() {
     assert!(g.node_count() <= initial + 2, "{} from {initial}", g.node_count());
     let plan = extract(&g, &[root], &|_, _| true).unwrap();
     assert_eq!(plan.ops(), 2);
+}
+
+/// An unsigned division or remainder by a power of two is a shift or a mask, whatever the width.
+#[test]
+fn a_division_by_a_power_of_two_is_a_shift_and_a_remainder_a_mask() {
+    for bits in [8u32, 32, 64] {
+        let plan = check(Box::new(DivU(var(0), 8)), bits);
+        assert_eq!(plan.ops(), 1, "{plan:?}");
+        assert!(matches!(plan.steps.last(), Some(Step::Bin(Op::Shift(Shift::ShrU), ..))), "{plan:?}");
+        let plan = check(Box::new(RemU(var(0), 16)), bits);
+        assert_eq!(plan.ops(), 1, "{plan:?}");
+        assert!(matches!(plan.steps.last(), Some(Step::Bin(Op::Ac(Ac::And), ..))), "{plan:?}");
+        // by 1: the value, and zero
+        assert_eq!(check(Box::new(DivU(var(0), 1)), bits).ops(), 0);
+        assert_eq!(check(Box::new(RemU(var(0), 1)), bits).ops(), 0);
+    }
+    // by something else it stays a division, and by zero it is not folded at all
+    let plan = check(Box::new(DivU(var(0), 10)), 32);
+    assert!(matches!(plan.steps.last(), Some(Step::Bin(Op::Shift(Shift::DivU), ..))), "{plan:?}");
+}
+
+/// A value that is known to be small makes a mask, a shift, a division and a remainder nothing: they are checked on the values it can be.
+#[test]
+fn a_bound_on_a_leaf_makes_what_it_cannot_reach_nothing() {
+    let cases: Vec<(Box<E>, Option<u128>, &str)> = vec![
+        (bin(Ac::And, var(0), k(255)), None, "x & 255 is x"),
+        (bin(Ac::MinU, var(0), k(255)), None, "min(x, 255) is x"),
+        (bin(Ac::MaxU, var(0), k(255)), Some(255), "max(x, 255) is 255"),
+        (Box::new(RemU(var(0), 256)), None, "x % 256 is x"),
+        (Box::new(DivU(var(0), 256)), Some(0), "x / 256 is 0"),
+        // a shift right by a number of bits that leaves nothing: no E for it, so a division by the power of two it is
+        (Box::new(DivU(bin(Ac::And, var(0), k(255)), 256)), Some(0), "(x & 255) / 256 is 0"),
+    ];
+    for (e, constant, what) in cases {
+        let bump = SyncBump::new();
+        let mut g = EGraph::new(32, &bump);
+        let root = import(&mut g, &e);
+        g.set_leaf_bound(0, 255);
+        let limits = Limits::scaled(g.node_count(), 32);
+        saturate(&mut g, limits);
+        let plan = extract(&g, &[root], &|_, _| true).unwrap();
+        assert_eq!(plan.ops(), 0, "{what}: {plan:?}");
+        if let Some(c) = constant {
+            assert_eq!(plan.steps[plan.roots[0]], Step::Const(c), "{what}");
+        }
+        // and it is the value, for every value the leaf can be
+        for x in 0..=255u128 {
+            assert_eq!(plan.eval(32, &|_| x)[0], eval(&e, &[x, 0, 0, 0], 32), "{what} at {x}");
+        }
+    }
+    // without the bound it is what it was
+    let e = bin(Ac::And, var(0), k(255));
+    let bump = SyncBump::new();
+    let mut g = EGraph::new(32, &bump);
+    let root = import(&mut g, &e);
+    let limits = Limits::scaled(g.node_count(), 32);
+    saturate(&mut g, limits);
+    assert_eq!(extract(&g, &[root], &|_, _| true).unwrap().ops(), 1);
 }
 
 /// A random expression of `depth` levels over four variables and a few constants.
@@ -615,4 +683,51 @@ fn measure_allocations() {
         }).collect();
         println!("{:>22} by size {}", "", sizes.join(" "));
     }
+}
+
+/// A class with two forms, one that reads a class that is read anyway: the tree cost sees it dearer, the plan made again with what is shared taken as free takes it.
+#[test]
+fn a_form_that_reads_what_is_read_anyway_is_taken() {
+    use super::extract::extract_with;
+    let bump = SyncBump::new();
+    let mut g = EGraph::new(32, &bump);
+    let [a, b, e, p, q] = [0, 1, 2, 3, 4].map(|i| g.add(Node::Leaf(i)));
+    let s = g.add_ac(Ac::Mul, &[a, b]); // 3, and read twice below
+    let f1 = g.add_ac(Ac::Add, &[s, e]); // 1 and what it reads: 4 by the tree cost
+    let f2 = g.add_ac(Ac::Mul, &[p, q]); // 3
+    g.union(f1, f2);
+    g.rebuild();
+    let root = g.add_ac(Ac::Add, &[f1, s]);
+    let ok = |_: u32, _: usize| true;
+    // f2: s (3) + f2 (3) + root (1); f1: s (3) + f1 (1) + root (1)
+    assert_eq!(extract_with(&g, &[root], &ok, 0).unwrap().cost(), 7);
+    let refined = extract_with(&g, &[root], &ok, 2).unwrap();
+    assert_eq!(refined.cost(), 5, "{refined:?}");
+}
+
+/// What making the plan again with what it shares taken as free buys: `cargo test --release -p dark-lang-dil --lib measure_sharing -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_sharing() {
+    use super::extract::{REFINEMENTS, extract_with};
+    let mut seed = 0x5eed_0f5a_4ed1_2345u64;
+    let (mut alone, mut refined, mut better, mut worse) = (0u32, 0u32, 0, 0);
+    for _ in 0..300 {
+        // two expressions that share a random subexpression, as a block with two results does
+        let common = random(&mut seed, 3);
+        let e1 = add(common.clone(), random(&mut seed, 2));
+        let e2 = mul(common, random(&mut seed, 2));
+        let bump = SyncBump::new();
+        let mut g = EGraph::new(32, &bump);
+        let (r1, r2) = (import(&mut g, &e1), import(&mut g, &e2));
+        let limits = Limits::scaled(g.node_count(), 32);
+        saturate(&mut g, limits);
+        let ok = |_: u32, _: usize| true;
+        let (a, b) = (extract_with(&g, &[r1, r2], &ok, 0).unwrap(), extract_with(&g, &[r1, r2], &ok, REFINEMENTS).unwrap());
+        alone += a.cost();
+        refined += b.cost();
+        better += usize::from(b.cost() < a.cost());
+        worse += usize::from(b.cost() > a.cost());
+    }
+    println!("300 pairs sharing a subexpression: cost {alone} with the tree cost alone, {refined} refined; cheaper on {better}, dearer on {worse}");
 }

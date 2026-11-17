@@ -124,6 +124,16 @@ impl EGraphPass {
     }
 }
 
+/// What the IR says of how big the unsigned value of `v` is: a value zero-extended from a narrower integer is less than `2^narrow`.
+fn known_bound(m: &Matchers<'_>, ctx: &Context, v: ValueId, bits: u32) -> Option<u128> {
+    let def = m.defining_op(v)?;
+    if m.name(def) != "arith.extui" {
+        return None;
+    }
+    let source = width(ctx, m.module().value(*m.module().op(def).operands.first().map(|u| &u.value)?).ty)?;
+    (source < bits).then(|| mask(source))
+}
+
 /// The width of an integer type the graph can hold.
 fn width(ctx: &Context, ty: TypeId) -> Option<u32> {
     if ty != ty.base() {
@@ -144,8 +154,12 @@ fn block_graphs(ed: &mut Editor<'_>, ctx: &Context, scratch: &SyncBump, block: B
         let Some(kind) = kind_of(ed.module().get_string(data.name)) else {
             continue;
         };
-        if !data.flags.contains(OpFlags::PURE)
-            || data.flags.has_side_effects()
+        // an unsigned division or remainder by a constant that is not zero cannot trap: it is as pure as a shift
+        let division_by_constant = matches!(kind, Kind::Shift(Shift::DivU | Shift::RemU))
+            && data.operands.len() == 2
+            && Matchers::new(ed.module(), ctx).const_value(data.operands[1].value).is_some_and(|d| d != 0)
+            && !data.flags.intersects(OpFlags::OBSERVABLE_EFFECTS.difference(OpFlags::MAY_TRAP));
+        if !(data.flags.contains(OpFlags::PURE) && !data.flags.has_side_effects() || division_by_constant)
             || !data.regions.is_empty()
             || data.results.len() != 1
             || data.operands.len() != 2
@@ -197,6 +211,7 @@ fn graph_of(
             }
             match matchers.const_value(v).and_then(|c| c.to_i128()) {
                 Some(c) => Src::Const(c as u128 & mask(bits)),
+                None if known_bound(&matchers, ctx, v, bits).is_some() => Src::Narrow(dark_lang_adt::arena::ArenaKey::index(v) as usize),
                 None => Src::Leaf(dark_lang_adt::arena::ArenaKey::index(v) as usize),
             }
         };
@@ -252,7 +267,11 @@ fn graph_of(
                         .map_or(-1, |&p| p as i64);
                     leaves.push(v);
                     leaf_pos.push(p);
-                    g.add(Node::Leaf(leaves.len() as u32 - 1))
+                    let leaf = leaves.len() as u32 - 1;
+                    if let Some(bound) = known_bound(&m, ctx, v, bits) {
+                        g.set_leaf_bound(leaf, bound);
+                    }
+                    g.add(Node::Leaf(leaf))
                 }
             };
             leaf_class.insert(v, c);

@@ -60,22 +60,27 @@ impl Ac {
     }
 }
 
-/// The shifts: not commutative, and they only fold with a constant amount.
+/// The shifts, and the unsigned division and remainder: not commutative, and they only fold with a constant (a shift amount below the width, a divisor that is
+/// not zero, which is also what makes a division an op that cannot trap).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Shift {
     Shl,
     ShrS,
     ShrU,
+    DivU,
+    RemU,
 }
 
 impl Shift {
-    pub const ALL: [Shift; 3] = [Shift::Shl, Shift::ShrS, Shift::ShrU];
+    pub const ALL: [Shift; 5] = [Shift::Shl, Shift::ShrS, Shift::ShrU, Shift::DivU, Shift::RemU];
 
     pub fn name(self) -> &'static str {
         match self {
             Shift::Shl => "arith.shli",
             Shift::ShrS => "arith.shrsi",
             Shift::ShrU => "arith.shrui",
+            Shift::DivU => "arith.divui",
+            Shift::RemU => "arith.remui",
         }
     }
 
@@ -135,6 +140,8 @@ pub struct EGraph<'a> {
     /// For each class, the classes that hold a node that reads it (more than once or stale ids are possible: they are looked up with `find`).
     parents: Vec<ArenaVec<'a, Id>>,
     /// The classes whose nodes read one that was merged away, and so are not in their canonical form until `rebuild`.
+    /// A bound on the unsigned value of a leaf, when the IR says one (a value zero-extended from a narrower integer): by leaf number.
+    leaf_bounds: Vec<u128>,
     todo: Vec<Id>,
     /// What `rebuild` is looking at (kept so its room is used again).
     batch: Vec<Id>,
@@ -176,9 +183,14 @@ pub fn eval_ac(op: Ac, a: u128, b: u128, bits: u32) -> u128 {
     r & m
 }
 
-/// `a op b` for a shift by an amount below the width; `None` for one that is not (what that means is
+/// `a op b` for a shift by an amount below the width, or a division by something that is not zero; `None` for one that is not (what that means is
 /// for whoever runs the program).
 pub fn eval_shift(op: Shift, a: u128, b: u128, bits: u32) -> Option<u128> {
+    match op {
+        Shift::DivU => return a.checked_div(b),
+        Shift::RemU => return a.checked_rem(b),
+        _ => {}
+    }
     if b >= bits as u128 {
         return None;
     }
@@ -186,6 +198,7 @@ pub fn eval_shift(op: Shift, a: u128, b: u128, bits: u32) -> Option<u128> {
         Shift::Shl => a << b,
         Shift::ShrU => a >> b,
         Shift::ShrS => (signed(a, bits) >> b) as u128,
+        Shift::DivU | Shift::RemU => unreachable!("returned above"),
     };
     Some(r & mask(bits))
 }
@@ -203,6 +216,7 @@ impl<'a> EGraph<'a> {
             stamp: Vec::new(),
             born: Vec::new(),
             parents: Vec::new(),
+            leaf_bounds: Vec::new(),
             todo: Vec::new(),
             batch: Vec::new(),
             round: 1,
@@ -217,6 +231,19 @@ impl<'a> EGraph<'a> {
         self.born.reserve(classes);
         self.parents.reserve(classes);
         self.memo.reserve(classes);
+    }
+
+    /// Says that leaf `leaf` is at most `bound` (as an unsigned number).
+    pub fn set_leaf_bound(&mut self, leaf: u32, bound: u128) {
+        if self.leaf_bounds.len() <= leaf as usize {
+            self.leaf_bounds.resize(leaf as usize + 1, mask(self.bits));
+        }
+        self.leaf_bounds[leaf as usize] = bound.min(mask(self.bits));
+    }
+
+    /// What is known of leaf `leaf`: at most this, as an unsigned number.
+    pub fn leaf_bound(&self, leaf: u32) -> u128 {
+        self.leaf_bounds.get(leaf as usize).copied().unwrap_or(mask(self.bits))
     }
 
     pub fn bits(&self) -> u32 {

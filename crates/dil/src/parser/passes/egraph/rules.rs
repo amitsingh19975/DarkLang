@@ -26,15 +26,24 @@ pub enum Term<'t> {
     Shift(Shift, &'t Term<'t>, &'t Term<'t>),
 }
 
+/// What is known of how big each class is (an upper bound on its unsigned value), made when a rule first asks in a round.
+pub type Bounds<'t> = std::cell::OnceCell<ArenaVec<'t, u128>>;
+
 /// Makes terms in an arena that is emptied after each round.
 #[derive(Clone, Copy)]
 pub struct Mk<'t> {
     bump: &'t SyncBump,
+    bounds: &'t Bounds<'t>,
 }
 
 impl<'t> Mk<'t> {
-    pub fn new(bump: &'t SyncBump) -> Self {
-        Mk { bump }
+    pub fn new(bump: &'t SyncBump, bounds: &'t Bounds<'t>) -> Self {
+        Mk { bump, bounds }
+    }
+
+    /// An upper bound on the unsigned value of class `class`.
+    fn bound(&self, g: &EGraph<'_>, class: Id) -> u128 {
+        self.bounds.get_or_init(|| bounds_of(g, self.bump))[g.find(class) as usize]
     }
 
     /// The op over `terms`: with one operand it is that operand (a node with one operand would be the same class as it, and only a way to loop).
@@ -98,6 +107,68 @@ const PER_NODE: usize = 64;
 /// How many readers of a product, and forms of a term, `cancels` looks at.
 const READERS: usize = 8;
 
+/// The bits a number needs: the smallest `2^k - 1` that is at least `x`.
+fn ceil_mask(x: u128) -> u128 {
+    if x == 0 { 0 } else { u128::MAX >> x.leading_zeros() }
+}
+
+/// An upper bound on the unsigned value of each class: the least that any of its nodes gives. A node gives a bound from the bounds of what it reads (a mask is at
+/// most the least of them, a sum at most the sum, a shift right at most the value shifted), and a constant is itself. A few passes, in the order of the ids (what a node
+/// reads is mostly before it): every bound is true after any of them, so it does not have to run to a fixpoint.
+fn bounds_of<'b>(g: &EGraph<'_>, bump: &'b SyncBump) -> ArenaVec<'b, u128> {
+    let m = mask(g.bits());
+    let n = g.id_bound();
+    let mut table: ArenaVec<'b, u128> = ArenaVec::with_capacity_in(n, bump);
+    for _ in 0..n {
+        table.push(m);
+    }
+    for _ in 0..3 {
+        let mut changed = false;
+        for c in 0..n {
+            if g.find(c as Id) != c as Id {
+                continue;
+            }
+            for node in g.nodes(c as Id) {
+                let b = node_bound(g, node, &table, m);
+                if b < table[c] {
+                    table[c] = b;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    table
+}
+
+fn node_bound(g: &EGraph<'_>, node: &Node<'_>, table: &[u128], m: u128) -> u128 {
+    let of = |k: Id| table[g.find(k) as usize];
+    match node {
+        Node::Leaf(l) => g.leaf_bound(*l),
+        Node::Const(c) => *c,
+        Node::Neg(_) => m,
+        Node::Shift(op, a, b) => match (op, g.const_of(*b)) {
+            (Shift::ShrU, Some(k)) if k < g.bits() as u128 => of(*a) >> k,
+            (Shift::ShrU, _) => of(*a),
+            (Shift::DivU, Some(d)) if d > 0 => of(*a) / d,
+            (Shift::DivU, _) => of(*a),
+            (Shift::RemU, Some(d)) if d > 0 => of(*a).min(d - 1),
+            (Shift::RemU, _) => of(*a),
+            (Shift::Shl | Shift::ShrS, _) => m,
+        },
+        Node::Ac(op, kids) => match op {
+            Ac::And | Ac::MinU => kids.iter().map(|&k| of(k)).min().unwrap_or(m),
+            Ac::MaxU => kids.iter().map(|&k| of(k)).max().unwrap_or(m),
+            Ac::Or | Ac::Xor => ceil_mask(kids.iter().map(|&k| of(k)).max().unwrap_or(m)),
+            Ac::Add => kids.iter().try_fold(0u128, |acc, &k| acc.checked_add(of(k))).filter(|&s| s <= m).unwrap_or(m),
+            Ac::Mul => kids.iter().try_fold(1u128, |acc, &k| acc.checked_mul(of(k))).filter(|&p| p <= m).unwrap_or(m),
+            Ac::MaxS | Ac::MinS => m,
+        },
+    }
+}
+
 /// The value of an element of the algebra table in `bits` bits.
 fn element(e: Elem, bits: u32) -> u128 {
     match e {
@@ -136,13 +207,42 @@ fn shift<'t>(g: &EGraph<'_>, op: Shift, a: Id, b: Id, mk: Mk<'t>, out: &mut Aren
         }
         return;
     }
-    if k == 0 {
-        out.push(Term::Id(a));
-        return;
+    // a value that is smaller than what it is shifted out by or divided by is nothing, and one smaller than what it is divided into is itself
+    match op {
+        Shift::ShrU if k < bits as u128 && mk.bound(g, a) >> k == 0 => {
+            out.push(Term::Const(0));
+            return;
+        }
+        Shift::DivU if k > 0 && mk.bound(g, a) < k => {
+            out.push(Term::Const(0));
+            return;
+        }
+        Shift::RemU if k > 0 && mk.bound(g, a) < k => {
+            out.push(Term::Id(a));
+            return;
+        }
+        _ => {}
     }
-    // x << k is x * 2^k: a product can then meet other products and constants
-    if op == Shift::Shl && k < bits as u128 {
-        out.push(mk.ac(Ac::Mul, &[Term::Id(a), Term::Const(1u128 << k)]));
+    match op {
+        // a division by a power of two is a shift, and a remainder by one is a mask (the divisor is not zero, or there is no op to say)
+        Shift::DivU | Shift::RemU => {
+            if k == 0 {
+                return;
+            }
+            if k == 1 {
+                out.push(if op == Shift::DivU { Term::Id(a) } else { Term::Const(0) });
+            } else if k.is_power_of_two() {
+                out.push(if op == Shift::DivU {
+                    mk.shift(Shift::ShrU, Term::Id(a), Term::Const(k.trailing_zeros() as u128))
+                } else {
+                    mk.ac(Ac::And, &[Term::Id(a), Term::Const(k - 1)])
+                });
+            }
+        }
+        _ if k == 0 => out.push(Term::Id(a)),
+        // x << k is x * 2^k: a product can then meet other products and constants
+        Shift::Shl if k < bits as u128 => out.push(mk.ac(Ac::Mul, &[Term::Id(a), Term::Const(1u128 << k)])),
+        _ => {}
     }
 }
 
@@ -151,6 +251,7 @@ fn ac<'t>(g: &EGraph<'_>, class: Id, op: Ac, kids: &[Id], limits: &Limits, grow:
     let alg = algebra_of(op.name());
     normalize(g, op, kids, alg, mk, out);
     flatten(g, class, op, kids, mk, out);
+    bounded(g, op, kids, mk, out);
     match op {
         Ac::Mul => {
             negation_and_strength(g, kids, mk, out);
@@ -254,6 +355,30 @@ fn flattest<'a>(g: &EGraph<'a>, k: Id, op: Ac) -> Option<&'a [Id]> {
         }
     }
     best
+}
+
+/// What a bound on an operand makes of a mask or a minimum or maximum with a constant: `x & 255` is `x` when `x` is at most 255, `min(x, c)` is `x` when `x` is at most `c`
+/// and `max(x, c)` is `c`.
+fn bounded<'t>(g: &EGraph<'_>, op: Ac, kids: &[Id], mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
+    if !matches!(op, Ac::And | Ac::MinU | Ac::MaxU) {
+        return;
+    }
+    let Some(at) = kids.iter().position(|&k| g.const_of(k).is_some_and(|c| op != Ac::And || (c != 0 && c & (c + 1) == 0))) else {
+        return;
+    };
+    let c = g.const_of(kids[at]).expect("found as a constant");
+    let others: Ids = kids.iter().enumerate().filter(|&(i, _)| i != at).map(|(_, &k)| k).collect();
+    // one operand that is at most the constant is enough for a mask or a minimum; a maximum needs all of them
+    let fits = |&k: &Id| mk.bound(g, k) <= c;
+    let holds = if op == Ac::MaxU { others.iter().all(fits) } else { others.iter().any(fits) };
+    if !holds || others.is_empty() {
+        return;
+    }
+    out.push(match op {
+        Ac::MaxU => Term::Const(c),
+        _ if others.len() == 1 => Term::Id(others[0]),
+        _ => mk.ac(op, &mk.collect(others.iter().map(|&k| Term::Id(k)))),
+    });
 }
 
 /// `a + (b + c)` is `a + b + c`: a node of the same op in an operand's class gives its operands to this one.
@@ -581,7 +706,8 @@ pub fn saturate_measured(g: &mut EGraph<'_>, limits: Limits, patience: usize, co
         }
         let size = g.node_count();
         let seen = if grow { since_grow } else { since_cheap };
-        let mk = Mk::new(&scratch);
+        let bounds = Bounds::new();
+        let mk = Mk::new(&scratch, &bounds);
         let mut found: ArenaVec<'_, (Id, Term<'_>)> = ArenaVec::new_in(&scratch);
         let mut produced: ArenaVec<'_, Term<'_>> = ArenaVec::new_in(&scratch);
         for &class in dirty.iter() {

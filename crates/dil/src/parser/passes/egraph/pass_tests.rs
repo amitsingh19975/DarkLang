@@ -96,6 +96,37 @@ fn a_product_over_a_sum_is_zero_beside_its_parts() {
 }
 
 #[test]
+fn an_unsigned_division_or_remainder_by_a_power_of_two_is_a_shift_or_a_mask() {
+    let src = "func.func @f(%x: i32) -> (i32, i32, i32, i32) {\n %c8 = arith.constant 8 : i32\n %c16 = arith.constant 16 : i32\n %c10 = arith.constant 10 : i32\n %c0 = arith.constant 0 : i32\n \
+        %a = arith.divui %x, %c8 : i32\n %b = arith.remui %x, %c16 : i32\n %c = arith.divui %x, %c10 : i32\n %d = arith.divui %x, %c0 : i32\n func.return %a, %b, %c, %d : i32, i32, i32, i32\n}";
+    let text = after(src, RUN);
+    assert!(text.contains("arith.shrui"), "{text}");
+    assert!(text.contains("arith.andi"), "{text}");
+    // a divisor that is not a power of two is a division still, and zero is left to whoever runs it
+    assert_eq!(count(&text, "arith.divui"), 2, "{text}");
+    let live = "func.func @g(%x: i32) -> i32 {\n %c8 = arith.constant 8 : i32\n %c16 = arith.constant 16 : i32\n %a = arith.divui %x, %c8 : i32\n %b = arith.remui %x, %c16 : i32\n %s = arith.addi %a, %b : i32\n func.return %s : i32\n}";
+    let optimized = after(live, RUN);
+    assert_eq!(count(&optimized, "arith.divui") + count(&optimized, "arith.remui"), 0, "{optimized}");
+    for x in [0, 1, 7, 8, 100, 12345, -1, -100, i32::MAX as i128, i32::MIN as i128] {
+        assert_eq!(exec(live, "g", &[x]), exec(&optimized, "g", &[x]), "{x}");
+    }
+}
+
+#[test]
+fn a_value_zero_extended_from_a_narrower_integer_needs_no_mask() {
+    let src = "func.func @f(%b: i8) -> (i32, i32, i32) {\n %z = arith.extui %b : i8 to i32\n %m = arith.constant 255 : i32\n %s = arith.constant 256 : i32\n \
+        %a = arith.andi %z, %m : i32\n %d = arith.divui %z, %s : i32\n %r = arith.remui %z, %s : i32\n func.return %a, %d, %r : i32, i32, i32\n}";
+    let text = after(src, RUN);
+    assert!(!text.contains("arith.andi") && !text.contains("arith.divui") && !text.contains("arith.remui"), "{text}");
+    for b in [0, 1, 127, -1, -128, 200] {
+        assert_eq!(exec(src, "f", &[b]), exec(&text, "f", &[b]), "{b}");
+    }
+    // a value that is not narrower keeps its mask
+    let wide = "func.func @g(%x: i32) -> i32 {\n %m = arith.constant 255 : i32\n %a = arith.andi %x, %m : i32\n func.return %a : i32\n}";
+    assert_eq!(count(&after(wide, RUN), "arith.andi"), 1);
+}
+
+#[test]
 fn a_graph_that_is_not_cheaper_is_left_as_it_was() {
     let src = "func.func @f(%x: i32, %y: i32) -> i32 {\n %a = arith.addi %x, %y : i32\n %b = arith.muli %a, %y : i32\n func.return %b : i32\n}";
     let before = after(src, "verify-structure");
@@ -164,6 +195,15 @@ fn function(e: &E, ty: &str) -> String {
                 body.push_str(&format!(" {z} = arith.constant 0 : {ty}\n"));
                 let t = name(n);
                 body.push_str(&format!(" {t} = arith.subi {z}, {a} : {ty}\n"));
+                t
+            }
+            E::DivU(a, d) | E::RemU(a, d) => {
+                let a = emit(a, ty, n, body);
+                let c = name(n);
+                body.push_str(&format!(" {c} = arith.constant {d} : {ty}\n"));
+                let t = name(n);
+                let op = if matches!(e, E::DivU(..)) { "divui" } else { "remui" };
+                body.push_str(&format!(" {t} = arith.{op} {a}, {c} : {ty}\n"));
                 t
             }
             E::Shl(a, k) => {

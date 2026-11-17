@@ -32,6 +32,8 @@ impl Op {
     pub fn cost(self) -> u32 {
         match self {
             Op::Ac(Ac::Mul) => 3,
+            // a division: many cycles, where a shift or a mask is one
+            Op::Shift(Shift::DivU | Shift::RemU) => 20,
             Op::Ac(Ac::MaxS | Ac::MaxU | Ac::MinS | Ac::MinU) => 2,
             _ => 1,
         }
@@ -119,18 +121,61 @@ fn table<'b, T: Copy>(bump: &'b SyncBump, n: usize, fill: T) -> Table<'b, T> {
 /// Plans the computation of `roots` (classes), one after another. `leaf_ok(l, i)` says whether leaf `l` may be
 /// read by root number `i` (a value defined after the root is not there to read). A class a root needed is
 /// computed once, and costs nothing to the roots after it.
+///
+/// The cheapest form of a class is chosen by a cost that counts what a form reads once for each form that reads it, so a form that reads what is made
+/// anyway looks dearer than it is. The plan is made again with the classes it makes taken as free to read, and the cheaper of the two is kept.
 pub fn extract(g: &EGraph<'_>, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -> bool) -> Option<Plan> {
+    extract_with(g, roots, leaf_ok, REFINEMENTS)
+}
+
+/// How many times the plan is made again with what it shares taken as free (each time from the plan before).
+pub const REFINEMENTS: usize = 1;
+
+/// [`extract`] with a number of refinements (none is the plan from the tree cost alone).
+pub fn extract_with(g: &EGraph<'_>, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -> bool, refinements: usize) -> Option<Plan> {
     let scratch = g.bump().scratch();
     let n = g.id_bound();
-    let mut plan = Plan::default();
-    let mut planned = table(&scratch, n, NONE);
-    let mut constants: AHashMap<u128, usize> = AHashMap::new();
-    for (i, &root) in roots.iter().enumerate() {
-        let best = costs(g, &scratch, &planned, &|l| leaf_ok(l, i));
-        let step = build(g, &scratch, g.find(root), &best, &mut plan, &mut planned, &mut constants)?;
-        plan.roots.push(step);
+    let mut shared = table(&scratch, n, false);
+    let (mut plan, mut planned) = plan_roots(g, &scratch, roots, leaf_ok, &shared)?;
+    for _ in 0..refinements {
+        // the classes the plan makes: they are made whatever else is chosen, so another form that reads one gets it for nothing. (Making a class free can
+        // make two classes read each other: the plan then has no order, `plan_roots` says so, and the plan before is kept.)
+        let mut any = false;
+        for class in 0..n {
+            let step = planned[class];
+            let made = step != NONE && matches!(plan.steps[step as usize], Step::Bin(..));
+            any |= made && !shared[class];
+            shared[class] = made;
+        }
+        if !any {
+            break;
+        }
+        let Some((better, again)) = plan_roots(g, &scratch, roots, leaf_ok, &shared) else { break };
+        if better.cost() >= plan.cost() {
+            break;
+        }
+        (plan, planned) = (better, again);
     }
     Some(plan)
+}
+
+/// One plan, with the classes `shared` (a table over the classes) free to read.
+fn plan_roots<'b>(
+    g: &EGraph<'_>,
+    bump: &'b SyncBump,
+    roots: &[Id],
+    leaf_ok: &dyn Fn(u32, usize) -> bool,
+    shared: &[bool],
+) -> Option<(Plan, Table<'b, u32>)> {
+    let mut plan = Plan::default();
+    let mut planned = table(bump, g.id_bound(), NONE);
+    let mut constants: AHashMap<u128, usize> = AHashMap::new();
+    for (i, &root) in roots.iter().enumerate() {
+        let best = costs(g, bump, &planned, shared, &|l| leaf_ok(l, i));
+        let step = build(g, bump, g.find(root), &best, &mut plan, &mut planned, &mut constants)?;
+        plan.roots.push(step);
+    }
+    Some((plan, planned))
 }
 
 /// What the cheapest forms of `roots` cost together, each counted on its own (what two of them share is counted twice): a measure to
@@ -138,11 +183,12 @@ pub fn extract(g: &EGraph<'_>, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -> boo
 pub fn cost(g: &EGraph<'_>, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -> bool) -> u32 {
     let scratch = g.bump().scratch();
     let planned = table(&scratch, g.id_bound(), NONE);
+    let shared = table(&scratch, g.id_bound(), false);
     roots
         .iter()
         .enumerate()
         .map(|(i, &root)| {
-            let best = costs(g, &scratch, &planned, &|l| leaf_ok(l, i));
+            let best = costs(g, &scratch, &planned, &shared, &|l| leaf_ok(l, i));
             best[g.find(root) as usize].map_or(u32::MAX / 4, |b| b.cost.0)
         })
         .sum()
@@ -158,6 +204,7 @@ fn costs<'b>(
     g: &EGraph<'_>,
     bump: &'b SyncBump,
     planned: &[u32],
+    shared: &[bool],
     leaf_ok: &dyn Fn(u32) -> bool,
 ) -> Table<'b, Option<Best>> {
     type Heap = std::collections::BinaryHeap<std::cmp::Reverse<((u32, u32), Id)>>;
@@ -223,7 +270,7 @@ fn costs<'b>(
 
     let mut heap = Heap::new();
     let offer = |best: &mut Table<'b, Option<Best>>, heap: &mut Heap, c: Id, i: u32| {
-        let Some(cost) = node_cost(g, &g.nodes(c)[i as usize], best, leaf_ok) else {
+        let Some(cost) = node_cost(g, &g.nodes(c)[i as usize], best, shared, leaf_ok) else {
             return;
         };
         if best[c as usize].is_none_or(|b| cost < b.cost) {
@@ -260,8 +307,10 @@ fn costs<'b>(
     best
 }
 
-fn class_cost(best: &[Option<Best>], id: Id) -> Option<(u32, u32)> {
-    best[id as usize].map(|b| b.cost)
+/// What reading class `id` costs: what it costs to make it, or nothing when it is shared (it is made anyway).
+fn class_cost(best: &[Option<Best>], shared: &[bool], id: Id) -> Option<(u32, u32)> {
+    let b = best[id as usize]?;
+    Some(if shared[id as usize] { (0, 0) } else { b.cost })
 }
 
 fn add(a: (u32, u32), b: (u32, u32)) -> (u32, u32) {
@@ -273,14 +322,15 @@ fn node_cost(
     g: &EGraph<'_>,
     node: &Node<'_>,
     best: &[Option<Best>],
+    shared: &[bool],
     leaf_ok: &dyn Fn(u32) -> bool,
 ) -> Option<(u32, u32)> {
     match node {
         Node::Leaf(l) => leaf_ok(*l).then_some((0, 0)),
         Node::Const(_) => Some((0, 0)),
-        Node::Neg(x) => Some(add(class_cost(best, g.find(*x))?, (Op::Sub.cost(), 1))),
+        Node::Neg(x) => Some(add(class_cost(best, shared, g.find(*x))?, (Op::Sub.cost(), 1))),
         Node::Shift(op, a, b) => {
-            let kids = add(class_cost(best, g.find(*a))?, class_cost(best, g.find(*b))?);
+            let kids = add(class_cost(best, shared, g.find(*a))?, class_cost(best, shared, g.find(*b))?);
             Some(add(kids, (Op::Shift(*op).cost(), 1)))
         }
         Node::Ac(op, kids) => {
@@ -289,9 +339,9 @@ fn node_cost(
             for &k in kids.iter() {
                 let k = g.find(k);
                 let b = best[k as usize]?;
-                total = add(total, b.cost);
-                // a negated operand of a sum is a subtraction: its negation costs nothing more
-                if *op == Ac::Add && b.node != PLANNED {
+                total = add(total, class_cost(best, shared, k)?);
+                // a negated operand of a sum is a subtraction: its negation costs nothing more (unless it is shared: it is made as the negation then)
+                if *op == Ac::Add && b.node != PLANNED && !shared[k as usize] {
                     if let Node::Neg(_) = g.nodes(k)[b.node as usize] {
                         negated += 1;
                         total = (total.0 - Op::Sub.cost(), total.1 - 1);
