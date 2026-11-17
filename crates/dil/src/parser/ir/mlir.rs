@@ -44,6 +44,9 @@ pub enum MlirAttr {
     },
     /// The `llvm` dialect's `external` linkage: the symbol is defined elsewhere (the shared runtime).
     ExternalLinkage,
+    /// The `llvm` dialect's `available_externally` linkage: the symbol is defined elsewhere (the shared runtime), and what it holds is told here so that LLVM can read
+    /// it (fold a load from a constant, call the function a table names directly) without emitting a second copy.
+    AvailableExternallyLinkage,
 }
 
 impl MlirAttr {
@@ -160,6 +163,9 @@ pub struct MlirOp {
     pub attrs: Vec<(String, MlirAttr)>,
     /// Regions the op has and leaves empty (a declaration).
     pub empty_regions: usize,
+    /// Regions the op has that hold ops (one block each, without arguments): the initializer of a global. The ops use each other's results by their place in
+    /// the list (`MlirValue::Emitted`), not the values of the IR.
+    pub regions: Vec<Vec<MlirOp>>,
 }
 
 /// What a dialect converts one of its ops into (`IrDialect::mlir_convert`): ops for MLIR, and the values that stand for the results of the
@@ -204,6 +210,7 @@ impl MlirEmit {
             results: results.to_vec(),
             attrs: attrs.into_iter().map(|(n, a)| (n.to_owned(), a)).collect(),
             empty_regions: 0,
+            regions: Vec::new(),
         });
         (0..results.len())
             .map(|result| MlirValue::Emitted { op: index, result })
@@ -223,6 +230,14 @@ impl MlirEmit {
             last.empty_regions = regions;
         }
         made
+    }
+
+    /// [`Self::op`] for an op with no operands and no results that holds `body` in a region of one block (the initializer of a global).
+    pub fn declare_with_body(&mut self, name: &'static str, attrs: Vec<(&str, MlirAttr)>, body: Vec<MlirOp>) {
+        self.op(name, &[], &[], attrs);
+        if let Some(last) = self.ops.last_mut() {
+            last.regions = vec![body];
+        }
     }
 
     /// Says what the results of the converted op are.

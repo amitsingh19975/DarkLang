@@ -1495,6 +1495,13 @@ impl<'c, 'm> Builder<'c, 'm> {
                 unsafe { Attribute::from_raw(mlir_sys::mlirAffineMapAttrGet(map)) }
             }
             // SAFETY: a plain constructor of the `llvm` dialect's attribute, for a context that is alive
+            MlirAttr::AvailableExternallyLinkage => unsafe {
+                Attribute::from_raw(mlir_sys::mlirLLVMLinkageAttrGet(
+                    self.ctx.to_raw(),
+                    mlir_sys::MlirLLVMLinkage_MlirLLVMLinkageAvailableExternally,
+                ))
+            },
+            // SAFETY: as above
             MlirAttr::ExternalLinkage => unsafe {
                 Attribute::from_raw(mlir_sys::mlirLLVMLinkageAttrGet(
                     self.ctx.to_raw(),
@@ -1618,30 +1625,10 @@ impl<'c, 'm> Builder<'c, 'm> {
             // SAFETY: the handles are of values of blocks that are still alive (everything built here lives in the module being built)
             let operands: Vec<Value<'c, '_>> =
                 raw.iter().map(|r| unsafe { Value::from_raw(*r) }).collect();
-            let results: Vec<Type<'c>> = mop
-                .results
-                .iter()
-                .map(|t| self.ty(*t))
-                .collect::<Result<_, _>>()
-                .map_err(at)?;
-            let mut identifiers = Vec::new();
-            for (n, a) in &mop.attrs {
-                identifiers.push((
-                    Identifier::new(self.ctx, n),
-                    self.mlir_attr(a)
-                        .map_err(|e| at(format!("attribute `{n}`: {e}")))?,
-                ));
-            }
-            let built = OperationBuilder::new(mop.name, self.location())
-                .add_attributes(&identifiers)
-                .add_operands(&operands)
-                .add_results(&results)
-                .add_regions_vec((0..mop.empty_regions).map(|_| Region::new()).collect())
-                .build()
-                .map_err(|e| at(format!("{}: {e}", mop.name)))?;
+            let built = self.build_emitted(mop, &operands).map_err(at)?;
             let appended = block.append_operation(built);
             made.push(
-                (0..results.len())
+                (0..mop.results.len())
                     .filter_map(|i| appended.result(i).ok().map(|r| Value::from(r).to_raw()))
                     .collect(),
             );
@@ -1657,6 +1644,64 @@ impl<'c, 'm> Builder<'c, 'm> {
             self.values.insert(*result, raw);
         }
         Ok(())
+    }
+
+    /// One op a dialect converted to, with its attributes, its results and its regions (empty, or holding the ops it was given).
+    fn build_emitted(
+        &mut self,
+        mop: &dark_lang_dil::parser::ir::mlir::MlirOp,
+        operands: &[Value<'c, '_>],
+    ) -> Result<melior::ir::Operation<'c>, String> {
+        let results: Vec<Type<'c>> = mop.results.iter().map(|t| self.ty(*t)).collect::<Result<_, _>>()?;
+        let mut identifiers = Vec::new();
+        for (n, a) in &mop.attrs {
+            identifiers.push((
+                Identifier::new(self.ctx, n),
+                self.mlir_attr(a).map_err(|e| format!("attribute `{n}`: {e}"))?,
+            ));
+        }
+        let mut regions: Vec<Region<'c>> = (0..mop.empty_regions).map(|_| Region::new()).collect();
+        for body in &mop.regions {
+            regions.push(self.build_region(body)?);
+        }
+        OperationBuilder::new(mop.name, self.location())
+            .add_attributes(&identifiers)
+            .add_operands(operands)
+            .add_results(&results)
+            .add_regions_vec(regions)
+            .build()
+            .map_err(|e| format!("{}: {e}", mop.name))
+    }
+
+    /// A region of one block, with no arguments, that holds `ops`: they use each other's results (the values of the IR are not in reach of it).
+    fn build_region(&mut self, ops: &[dark_lang_dil::parser::ir::mlir::MlirOp]) -> Result<Region<'c>, String> {
+        let block = Block::new(&[]);
+        let mut made: Vec<Vec<MlirValue>> = Vec::new();
+        for mop in ops {
+            let operands: Vec<Value<'c, '_>> = mop
+                .operands
+                .iter()
+                .map(|v| match v {
+                    Emitted::Emitted { op, result } => made
+                        .get(*op)
+                        .and_then(|r: &Vec<MlirValue>| r.get(*result))
+                        // SAFETY: a result of an op of this block, which is alive
+                        .map(|r| unsafe { Value::from_raw(*r) })
+                        .ok_or_else(|| "an emitted value that is not there".to_owned()),
+                    Emitted::Ir(_) => Err("a region of an emitted op uses a value of the IR".to_owned()),
+                })
+                .collect::<Result<_, _>>()?;
+            let built = self.build_emitted(mop, &operands)?;
+            let appended = block.append_operation(built);
+            made.push(
+                (0..mop.results.len())
+                    .filter_map(|i| appended.result(i).ok().map(|r| Value::from(r).to_raw()))
+                    .collect(),
+            );
+        }
+        let region = Region::new();
+        region.append_block(block);
+        Ok(region)
     }
 
     fn op(&mut self, id: OpId) -> Result<melior::ir::Operation<'c>, String> {

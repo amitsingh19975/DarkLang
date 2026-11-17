@@ -912,6 +912,71 @@ pub(crate) fn data_of(
 
 // MARK: MLIR
 
+/// A constant of at most this many bytes is told to LLVM (a bigger one is only declared: the size of the module is what a lookup is worth).
+const TOLD_LIMIT: usize = 1 << 16;
+
+/// The initializer of a constant `!llvm.array<N x !llvm.ptr>` whose slots are the addresses of functions and globals of the module (its `relocs`) or null: the ops that
+/// build the array, for LLVM to see. `None` for a global that is not of this shape (an address plus an addend, a slot with other bytes, a symbol that is not a function or a
+/// global of the module), which is declared as it was.
+fn table_initializer(
+    ctx: &Context,
+    module: &Module,
+    op: OpId,
+    data: &crate::parser::ir::mlir::MlirData,
+) -> Option<Vec<crate::parser::ir::mlir::MlirOp>> {
+    use crate::parser::ir::{mlir::{MlirEmit, MlirValue}, types::Dim};
+    let AttrValue::Type(array, _) = attr(ctx, module, module.op(op), "global_type")? else {
+        return None;
+    };
+    let Some(Type::Array { elem, len: Dim::Fixed(n) }) = ctx.get_type(array.base()).map(|t| (*t).clone()) else {
+        return None;
+    };
+    if !matches!(ctx.get_type(elem.base()).as_deref(), Some(Type::Ptr)) || data.relocs.is_empty() {
+        return None;
+    }
+    let width = module.target.pointer_width() as usize / 8;
+    if data.bytes.len() != n as usize * width {
+        return None;
+    }
+    let ptr = ctx.intern_type(Type::Ptr);
+    let mut inner = MlirEmit::default();
+    let mut acc: MlirValue = inner.op("llvm.mlir.undef", &[], &[*array], vec![])[0];
+    for slot in 0..n as usize {
+        let at = slot * width;
+        let reloc = data.relocs.iter().find(|r| r.0 == at);
+        let address = match reloc {
+            Some((_, symbol, 0)) => {
+                let target = module.block_ops(module.module_block()).find(|&o| {
+                    module.op(o).sym_name.is_valid() && module.get_ident(module.op(o).sym_name) == symbol.as_str()
+                })?;
+                match module.get_string(module.op(target).name) {
+                    "func.func" => {
+                        let AttrValue::Type(function_type, _) = attr(ctx, module, module.op(target), "function_type")? else {
+                            return None;
+                        };
+                        let f = inner.op("func.constant", &[], &[*function_type], vec![("value", MlirAttr::Symbol(symbol.clone()))])[0];
+                        inner.op("builtin.unrealized_conversion_cast", &[f], &[ptr], vec![])[0]
+                    }
+                    "llvm.mlir.global" => inner.op("llvm.mlir.addressof", &[], &[ptr], vec![("global_name", MlirAttr::Symbol(symbol.clone()))])[0],
+                    _ => return None,
+                }
+            }
+            // an address with an addend: not a thing a table of functions has
+            Some(_) => return None,
+            None => {
+                // a slot that is not an address holds nothing
+                if data.bytes[at..at + width].iter().any(|&b| b != 0) {
+                    return None;
+                }
+                inner.op("llvm.mlir.zero", &[], &[ptr], vec![])[0]
+            }
+        };
+        acc = inner.op("llvm.insertvalue", &[acc, address], &[*array], vec![("position", MlirAttr::DenseI64(vec![slot as i64]))])[0];
+    }
+    inner.op("llvm.return", &[acc], &[], vec![]);
+    Some(inner.ops)
+}
+
 fn own_attrs(ctx: &Context, module: &Module, op: OpId) -> Vec<(String, MlirAttr)> {
     crate::parser::passes::to_mlir::own_attrs(ctx, module, op).into_vec()
 }
@@ -1026,9 +1091,42 @@ pub(super) fn mlir_convert(
             }
         }
         GLOBAL => {
-            // the bytes live in the shared runtime; the module only declares the symbol
+            // the bytes live in the shared runtime (one copy, one address); the module only declares the symbol...
             let data = global_data(ctx, module, op)?;
+            // ...and says what a constant holds, when it can, so that LLVM reads it: a load from the table with a known index is the function it names, and the
+            // call through it is a call of that function (devirtualized, inlined). `available_externally` is a definition that is not emitted: the address is the runtime's
+            if data.constant {
+                if let Some(body) = table_initializer(ctx, module, op, &data) {
+                    let array = match attr(ctx, module, module.op(op), "global_type") {
+                        Some(AttrValue::Type(ty, _)) => *ty,
+                        _ => return Err("a global needs a type".into()),
+                    };
+                    let attrs = vec![
+                        ("sym_name", MlirAttr::Str(data.name.clone())),
+                        ("global_type", MlirAttr::Type(array)),
+                        ("linkage", MlirAttr::AvailableExternallyLinkage),
+                        ("constant", MlirAttr::Unit),
+                    ];
+                    emit.data.push(data);
+                    emit.declare_with_body(GLOBAL, attrs, body);
+                    return Ok(true);
+                }
+            }
             let byte = ctx.intern_type(Type::Integer(8));
+            // a constant table of plain data is told too (its bytes), so a load of an element at a known index is a number to LLVM, and a `switch`-like lookup folds
+            if data.constant && data.relocs.is_empty() && !data.bytes.is_empty() && data.bytes.len() <= TOLD_LIMIT {
+                let bytes = ctx.intern_type(Type::Array { elem: byte, len: crate::parser::ir::types::Dim::Fixed(data.bytes.len() as u64) });
+                let attrs = vec![
+                    ("sym_name", MlirAttr::Str(data.name.clone())),
+                    ("global_type", MlirAttr::Type(bytes)),
+                    ("linkage", MlirAttr::AvailableExternallyLinkage),
+                    ("constant", MlirAttr::Unit),
+                    ("value", MlirAttr::DenseInts(data.bytes.iter().map(|&b| i64::from(b as i8)).collect(), byte)),
+                ];
+                emit.data.push(data);
+                emit.declare(GLOBAL, &[], attrs, 1);
+                return Ok(true);
+            }
             let mut attrs = vec![
                 ("sym_name", MlirAttr::Str(data.name.clone())),
                 ("global_type", MlirAttr::Type(byte)),

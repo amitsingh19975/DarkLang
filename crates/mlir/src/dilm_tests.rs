@@ -662,3 +662,99 @@ fn a_function_with_several_results_agrees_in_the_vm_and_the_jit() {
     assert!(report.divergence.is_none(), "the VM and the JIT diverge");
     assert_eq!((report.vm.result.clone(), report.jit.result.clone()), (Ok(Value::Int(40)), Ok(Value::Int(40))));
 }
+
+/// What LLVM makes of a function: the text of it in the optimized module.
+fn optimized_function(text: &str, name: &str) -> String {
+    let start = text.find(&format!("@{name}(")).unwrap_or_else(|| panic!("no `{name}` in:\n{text}"));
+    let start = text[..start].rfind("define").expect("a define");
+    let end = start + text[start..].find("\n}").expect("an end");
+    text[start..end].to_owned()
+}
+
+/// A constant table is told to LLVM, which reads it: a call through an entry at a known index is a call of the function (and is inlined), and a load from a table of
+/// numbers is the number. The addresses are still the runtime's: one copy, so the VM and the JIT agree on what the table is.
+#[test]
+fn llvm_reads_a_constant_table_and_calls_the_function_it_names_directly() {
+    let source = format!(
+        "{VTABLE}\n\
+         llvm.mlir.global constant @numbers(dense<[10, 20, 30, 40]> : tensor<4xi64>) : !llvm.array<4 x i64>\n\
+         func.func @known(%x: i64) -> i64 {{\n %t = llvm.mlir.addressof @vt : !llvm.ptr\n %one = arith.constant 1 : i64\n %slot = llvm.getelementptr %t[%one] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.ptr\n \
+         %raw = llvm.load %slot : !llvm.ptr -> !llvm.ptr\n %f = builtin.unrealized_conversion_cast %raw : !llvm.ptr to (i64) -> i64\n %r = func.call_indirect %f(%x) : (i64) -> i64\n func.return %r : i64\n}}\n\
+         func.func @third() -> i64 {{\n %t = llvm.mlir.addressof @numbers : !llvm.ptr\n %two = arith.constant 2 : i64\n %at = llvm.getelementptr %t[%two] : (!llvm.ptr, i64) -> !llvm.ptr, i64\n \
+         %v = llvm.load %at : !llvm.ptr -> i64\n func.return %v : i64\n}}\n\
+         func.func @pick(%i: i64) -> i64 {{\n %t = llvm.mlir.addressof @numbers : !llvm.ptr\n %at = llvm.getelementptr %t[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i64\n \
+         %v = llvm.load %at : !llvm.ptr -> i64\n func.return %v : i64\n}}"
+    );
+    let compiled = frontend::compile(&source).unwrap_or_else(|e| panic!("{e}"));
+    let context = jit::context();
+    let runtime = dark_lang_common::runtime::Runtime::new();
+    let mut module = crate::build::build_with(&context, &compiled, Some(&runtime)).unwrap_or_else(|e| panic!("{e}:\n{}", compiled.text()));
+    jit::lower(&context, &mut module).unwrap();
+    let orc = OrcJit::new().unwrap();
+    let text = orc.native_text(&module, 2).unwrap_or_else(|e| panic!("{e}")).optimized;
+    // the known entry is `dbl`: no call through a pointer is left, and no load of the table
+    let known = optimized_function(&text, "known");
+    assert!(!known.contains("call") && !known.contains("@vt"), "{known}");
+    // the number at a known index is a constant of the function
+    let third = optimized_function(&text, "third");
+    assert!(third.contains("ret i64 30"), "{third}");
+    // and an index that is not known is a load, from the table
+    let pick = optimized_function(&text, "pick");
+    assert!(pick.contains("load") && pick.contains("@numbers"), "{pick}");
+    // the table is not defined by the module (the runtime's copy is the one): it is only read
+    assert!(!text.contains("@vt = constant") && !text.contains("@vt = internal"), "{text}");
+
+    // it still runs, and gives what the table says
+    orc.add_module(&module, 2).unwrap();
+    orc.publish(&runtime).unwrap();
+    orc.relocate(&runtime, &crate::build::static_data(&context, &compiled).unwrap()).unwrap();
+    let call = |name: &str, x: i64| -> i64 {
+        let f: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup(name).unwrap()) };
+        f(x)
+    };
+    assert_eq!(call("known", 21), 42);
+    assert_eq!((call("pick", 0), call("pick", 3)), (10, 40));
+    let third: extern "C" fn() -> i64 = unsafe { std::mem::transmute(orc.lookup("third").unwrap()) };
+    assert_eq!(third(), 30);
+}
+
+/// The dispatch loop of `examples/dil/jump_table.dil`: the program and the table are constants, so LLVM unrolls the loop, reads each opcode and the function it picks, and the
+/// calls through the table are gone.
+#[test]
+fn the_jump_table_example_is_a_direct_computation_to_llvm() {
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil/jump_table.dil")).unwrap();
+    let compiled = frontend::compile(&source).unwrap_or_else(|e| panic!("{e}"));
+    let context = jit::context();
+    let runtime = dark_lang_common::runtime::Runtime::new();
+    let mut module = crate::build::build_with(&context, &compiled, Some(&runtime)).unwrap_or_else(|e| panic!("{e}:\n{}", compiled.text()));
+    jit::lower(&context, &mut module).unwrap();
+    let orc = OrcJit::new().unwrap();
+    let text = orc.native_text(&module, 2).unwrap_or_else(|e| panic!("{e}")).optimized;
+    let run = optimized_function(&text, "run");
+    assert!(!run.contains("call"), "{run}");
+
+    // and the answers are the VM's, for several inputs
+    let vm = Vm::new();
+    vm.add_source(&source).unwrap();
+    orc.add_module(&module, 2).unwrap();
+    orc.publish(&runtime).unwrap();
+    orc.relocate(&runtime, &crate::build::static_data(&context, &compiled).unwrap()).unwrap();
+    let native: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("run").unwrap()) };
+    for x in [-5, 0, 3, 7, 100] {
+        let expected = {
+            let mut a = x;
+            for op in [0, 1, 3, 2, 0, 1] {
+                a = match op {
+                    0 => a + 1,
+                    1 => a + a,
+                    2 => -a,
+                    _ => a * a,
+                };
+            }
+            a
+        };
+        assert_eq!(native(x), expected, "native {x}");
+        assert_eq!(vm.call("run", &[Value::Int(x)]), Ok(Value::Int(expected)), "VM {x}");
+    }
+}

@@ -84,3 +84,15 @@ fn the_vtable_examples_run_in_the_vm_and_in_the_jit() {
     }
 }
 
+#[test]
+fn the_jump_table_example_runs_in_the_vm_and_in_the_jit() {
+    let table = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil/jump_table.dil");
+    let table = table.to_string_lossy().into_owned();
+    for extra in [&["--no-jit"][..], &[][..], &["--diff"][..]] {
+        let mut args = vec![table.as_str(), "--run", "run", "--arg", "3"];
+        args.extend_from_slice(extra);
+        let (ok, out, error) = dark(&args);
+        assert!(ok && out.contains("-126"), "{extra:?}: {out}{error}");
+    }
+}
+

@@ -75,3 +75,5 @@ cargo run -p dark-lang-cli -- examples/dil/vtable.dil --run main --arg 3 --arg 4
 
 `imports/` is a program of two files: `main.dil` calls the library `shapes.dil` through `--import` (as source or as a `.dilm` file written by `--emit-dilm`); see `imports/README.md`.
 
+`jump_table.dil` is the dispatch loop of a small interpreter: a constant program of opcodes and a constant table of function pointers. Same three commands (`--run run --arg 3`, with `--no-jit`, plain and `--diff`); the JIT is told what the tables hold, so LLVM turns the loop into a few instructions of arithmetic.
+
