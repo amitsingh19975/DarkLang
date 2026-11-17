@@ -1266,6 +1266,12 @@ pub(super) fn mlir_convert(
                 .collect();
             let mut keep = own.clone();
             if raw.len() == 1 {
+                // however the indices were written (a dense array, or a plain list of integers), MLIR wants a dense `i32` array
+                keep.retain(|(k, _)| k != "rawConstantIndices");
+                keep.push((
+                    "rawConstantIndices".into(),
+                    MlirAttr::DenseI32(raw.iter().map(|r| r.map_or(i32::MIN, |n| n as i32)).collect()),
+                ));
                 let mut operands = vec![base];
                 operands.extend(dynamic);
                 let made = emit.op(GEP, &operands, &[ty], as_refs(&keep));
