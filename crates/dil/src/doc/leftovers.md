@@ -181,9 +181,12 @@ Assessed and not added (each would be a change that cannot make the output faste
   with the next one. `afn`: `powf x, 0.5` is `sqrt`, `-0.5` is `rsqrt`, `2.0` is `x * x`, and `1 / sqrt x` is `rsqrt` (math ops carry the flags to MLIR too). Also `x + x` is `x * 2` (exact, no flag), and under `reassoc` multiples of one value are one multiple (`2x + x` is `3x`) and a common factor comes out of a sum (`x*y + x*z` is `x*(y + z)`).
   `arith/floatpoly.rs` is the float normal form: a tree of `addf`/`subf`/`negf`/`mulf` that all say `reassoc` is read as a sum of terms (coefficient times a product of values), like terms and constants
   combine, a common factor is taken out, and it replaces the tree when it has fewer ops (a cancelling term is dropped only under `nnan,ninf,nsz`). It is a normal form, not an e-graph: no search over
-  equal forms. Measured on two kernels written with `reassoc` (`the_normal_form_on_float_kernels`): a degree-4 polynomial term by term, 10 ops to 7 (`y*(x + x2 + x3 + x4)`), and four products by one factor,
-  7 ops to 4 (`z*(x + y + w + z)`), both the fewest ops those sums can have, so a search over equal forms has nothing left to find there. A float e-graph is not built: it would need a float evaluator and
-  per-class IEEE constants to rediscover these, and no program is known where it would find more. Revisit with a real program that does.
+  equal forms. Beyond it, `egraph/float.rs` (`float-egraph`, run by `simplify` after the integer graph) is the float e-graph: the `reassoc` ops of one block and type (`addf`, `subf`, `negf`, `mulf`) are
+  sums and products of any number of values; the rules keep every form (a sum in a sum, constants folded in the type, a repeated value as a product, a common factor out of two terms, a constant into a
+  sum) with a node limit of 40 per op; the cheapest form of each root is taken, shared ops written once, and it replaces the ops only when it makes fewer. A zero (`x - x`) is made only under
+  `nnan,ninf,nsz`; a block whose ops do not all carry the same flags is left alone. Over 300 random sums it makes 973 ops (patterns alone) into 939, fewer on 29 and more on none, and the VM gives the same
+  answers before and after (`float_tests.rs`). Not done: a leaf is not offered to a root that comes before it only by its place in the block (as the integer graph), but a value read by roots in two
+  blocks is not shared across them; `contract` is not a rule of the graph (a sum of a product is fused by the pattern before it runs).
 - Partial hoisting (an op that some successors compute, not all): on a path that computed it the cost is the same, on one that did not it is one op more. It can only shrink code, never time. LLVM's SimplifyCFG
   speculates cheap ops with thresholds it tunes; a second heuristic here would only fight it.
 - Signed division and remainder by constants as shifts: built and measured earlier, the collatz loop was 40% slower in the JIT (LLVM lowers them itself and knows the idioms around them). Not added.

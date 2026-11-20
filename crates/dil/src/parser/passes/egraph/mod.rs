@@ -8,16 +8,20 @@
 pub mod cost;
 pub mod extract;
 pub mod graph;
+mod float;
 mod hoist;
 mod pass;
 pub mod rules;
 mod sites;
 
+pub use float::FloatEGraphPass;
 pub use hoist::HoistPass;
 pub use pass::EGraphPass;
 
 #[cfg(test)]
 mod bench;
+#[cfg(test)]
+mod float_tests;
 #[cfg(test)]
 mod pass_tests;
 #[cfg(test)]

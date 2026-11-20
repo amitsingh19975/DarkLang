@@ -228,6 +228,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("gvn", GvnPass::default)
         .register("egraph", egraph::EGraphPass::default)
         .register("hoist-common", egraph::HoistPass::default)
+        .register("float-egraph", egraph::FloatEGraphPass::default)
         .register("export-facts", ExportFactsPass::default)
         .register("affine-loop-fusion", fusion)
         .register("affine-loop-fission", distribution)
