@@ -20,7 +20,11 @@ use crate::parser::{
 };
 
 mod algebra;
-pub use algebra::add_patterns as algebra_patterns;
+/// The rewrites of the rows and of the float flags.
+pub fn algebra_patterns(set: &mut crate::parser::rewrite::PatternSet) {
+    algebra::add_patterns(set);
+    floatpoly::add_patterns(set);
+}
 pub(crate) use algebra::identity as algebra_identity;
 pub(crate) use algebra::{Algebra, Elem, Same, of as algebra_of};
 mod convert;
@@ -28,6 +32,7 @@ mod cst_parser;
 mod dump;
 mod identity;
 pub mod fastmath;
+mod floatpoly;
 mod specs;
 
 mod ops;

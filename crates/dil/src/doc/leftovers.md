@@ -179,8 +179,10 @@ Assessed and not added (each would be a change that cannot make the output faste
   (`arith-reassociate-float`); a constant moves to the right of `addf`/`mulf` always (exact). Also: `x - x` is 0 under `nnan,ninf`, `x * 0` is 0 under `nnan,ninf,nsz`, `x / c` is `x * (1/c)` under `arcp`.
   `contract`: `a*b + c` is one `math.fma` when both ops say it and the product has no other reader. `reassoc` also takes a constant out of the middle of a chain (`(x + c1) + y` is `(x + y) + c1`) so it folds
   with the next one. `afn`: `powf x, 0.5` is `sqrt`, `-0.5` is `rsqrt`, `2.0` is `x * x`, and `1 / sqrt x` is `rsqrt` (math ops carry the flags to MLIR too). Also `x + x` is `x * 2` (exact, no flag), and under `reassoc` multiples of one value are one multiple (`2x + x` is `3x`) and a common factor comes out of a sum (`x*y + x*z` is `x*(y + z)`).
-  These are patterns on chains, not a float e-graph: a graph needs per-class IEEE constants and a float evaluator, and the extra it would find over these (regrouping across shared subterms) was not measured
-  because nothing produces the flag yet; add it when a program does.
+  `arith/floatpoly.rs` is the float normal form: a tree of `addf`/`subf`/`negf`/`mulf` that all say `reassoc` is read as a sum of terms (coefficient times a product of values), like terms and constants
+  combine, a common factor is taken out, and it replaces the tree when it has fewer ops (a cancelling term is dropped only under `nnan,ninf,nsz`). It is a normal form, not an e-graph: no search over
+  equal forms, so a regrouping that only pays through a shared subterm is not found; the integer e-graph's search would need a float evaluator and per-class IEEE constants, and nothing produces the flag
+  yet to measure that against.
 - Partial hoisting (an op that some successors compute, not all): on a path that computed it the cost is the same, on one that did not it is one op more. It can only shrink code, never time. LLVM's SimplifyCFG
   speculates cheap ops with thresholds it tunes; a second heuristic here would only fight it.
 - Signed division and remainder by constants as shifts: built and measured earlier, the collatz loop was 40% slower in the JIT (LLVM lowers them itself and knows the idioms around them). Not added.

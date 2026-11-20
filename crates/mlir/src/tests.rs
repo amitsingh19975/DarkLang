@@ -5519,3 +5519,18 @@ fn fast_math_flags_reach_mlir() {
     let err = bad.err().expect("a bad flag is an error");
     assert!(err.contains("not a fast-math flag"), "{err}");
 }
+
+/// What the float normal form writes computes what the sum did (small integers, so every step is exact).
+#[test]
+fn reassociated_float_sums_compute_the_same() {
+    let f = "{fastmath = \"reassoc\"}";
+    let orc = jitted(&format!(
+        "func.func @poly(%x: f32, %y: f32, %z: f32) -> f32 {{\n %two = arith.constant 2.0 : f32\n %three = arith.constant 3.0 : f32\n \
+         %a = arith.mulf %x, %y {f} : f32\n %b = arith.mulf %x, %z {f} : f32\n %c = arith.mulf %x, %two {f} : f32\n %d = arith.mulf %x, %three {f} : f32\n \
+         %s1 = arith.addf %a, %b {f} : f32\n %s2 = arith.addf %s1, %c {f} : f32\n %s3 = arith.addf %s2, %d {f} : f32\n %s4 = arith.addf %s3, %x {f} : f32\n func.return %s4 : f32\n}}"
+    ));
+    let poly: extern "C" fn(f32, f32, f32) -> f32 = function(&orc, "poly");
+    for (x, y, z) in [(1.0, 2.0, 3.0), (4.0, -5.0, 7.0), (0.0, 1.0, 1.0), (-3.0, 2.0, 9.0)] {
+        assert_eq!(poly(x, y, z), x * y + x * z + 2.0 * x + 3.0 * x + x, "{x} {y} {z}");
+    }
+}
