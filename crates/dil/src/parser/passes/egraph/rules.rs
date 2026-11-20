@@ -274,6 +274,15 @@ fn node_known(g: &EGraph<'_>, node: &Node<'_>, table: &[Known], bits: u32) -> Kn
                 (Shift::DivU, Some(d)) if d > 0 => Known::sized(x.upper / d, 0, m),
                 (Shift::RemU, Some(d)) if d > 0 && d.is_power_of_two() => Known { upper: x.upper.min(d - 1), maybe: x.maybe & (d - 1), must: x.must & (d - 1) },
                 (Shift::RemU, Some(d)) if d > 0 => Known::sized(x.upper.min(d - 1), 0, m),
+                // a signed remainder by a positive constant is less than it in size: its bits are the low ones, and the sign of the dividend above them
+                (Shift::RemS, Some(1)) => Known { upper: 0, maybe: 0, must: 0 },
+                (Shift::RemS, Some(d)) if d > 0 && d < 1u128 << (bits - 1) => {
+                    let w = 128 - (d - 1).leading_zeros();
+                    Known { upper: m, maybe: ceil_mask(d - 1) | high_bits(w, bits), must: 0 }
+                }
+                // a left shift by an amount not known keeps the zeros at the low end of what is shifted
+                (Shift::Shl, None) => Known { upper: m, maybe: m & !((1u128 << low_zeros(x).min(127)) - 1), must: 0 },
+                (Shift::ShrS, None) if x.maybe >> (bits - 1) == 0 => Known::sized(x.upper, 0, m),
                 (Shift::ShrU | Shift::DivU | Shift::RemU, _) => Known::sized(x.upper, 0, m),
                 _ => Known::nothing(m),
             }
@@ -1171,4 +1180,41 @@ pub fn saturate_measured(g: &mut EGraph<'_>, limits: Limits, patience: usize, co
     stats.nodes = g.node_count();
     stats.classes = g.class_count();
     stats
+}
+
+#[cfg(test)]
+mod known_tests {
+    use super::*;
+
+    /// What is known of `x op y` (a leaf for `x`, a constant or a second leaf for `y`) holds for every pair of values at 6 bits.
+    #[test]
+    fn known_bits_of_signed_remainders_and_variable_shifts_hold() {
+        let bits = 6;
+        for op in [Shift::RemS, Shift::DivS, Shift::Shl, Shift::ShrS, Shift::ShrU] {
+            for d in std::iter::once(None).chain((0..mask(bits) + 1).map(Some)) {
+                let bump = SyncBump::new();
+                let mut g = EGraph::new(bits, &bump);
+                g.set_leaf_width(0, bits);
+                g.set_leaf_width(1, bits);
+                let x = g.add(Node::Leaf(0));
+                let y = match d {
+                    Some(d) => g.konst(d, bits),
+                    None => g.add(Node::Leaf(1)),
+                };
+                let s = g.add(Node::Shift(op, x, y));
+                let table = bounds_of(&g, &bump);
+                let k = table[g.find(s) as usize];
+                for a in 0..=mask(bits) {
+                    for b in 0..=mask(bits) {
+                        if d.is_some_and(|d| d != b) {
+                            continue;
+                        }
+                        if let Some(v) = eval_shift(op, a, b, bits) {
+                            assert!(v <= k.upper && v & !k.maybe == 0 && v & k.must == k.must, "{op:?} {a} {b} = {v}: {k:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

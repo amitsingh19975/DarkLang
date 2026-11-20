@@ -178,7 +178,7 @@ Not done, and why:
   would be a graph of their own (IEEE constants, a different evaluator) and a decision about what the attribute licenses.
 - An expression is moved across a branch only when every successor computes it (`hoist-common`). One that only some successors compute is not hoisted on purpose: it would run on paths that did not need it, which makes
   those slower, so it is a trade and not an improvement; a value that two blocks that do not follow each other compute is computed in each (partial redundancy elimination: a pass of its own).
-- Known bits do not follow a signed division, a signed remainder, or a shift by an amount that is not a constant.
+- Known bits follow a signed remainder by a positive constant and a left or signed right shift by a variable amount (checked on every value at 6 bits); they do not follow a signed division of a number that may be negative.
 - The plan is made again once with what it makes taken as free; choosing forms so that the most ops are shared is NP-hard, a local search on it was measured to buy nothing, and this does not claim to solve it.
 - LLVM's costs are its relative costs, not cycles; where they are flat (a multiply costs the same as an add on aarch64) the graph does not prefer a shift to a multiply there.
 
