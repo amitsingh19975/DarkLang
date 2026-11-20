@@ -173,11 +173,13 @@ Measured (release; `cargo test --release -p dark-lang-dil --lib egraph -- --incl
 
 The `perf` workloads (VM, JIT, tiered, cold start, compile time) are within noise with and without it, with LLVM's costs installed (three runs, `DARK_EGRAPH=0` against the default).
 
-Not done, and why:
-- Floats: the float ops carry no fast-math flags, so nothing licenses `(a + b) + c` as `a + (b + c)`; the identities that are exact (`x * 1.0`, `x + -0.0`) are folded by `const_fold`. Floats under a fast-math attribute
-  would be a graph of their own (IEEE constants, a different evaluator) and a decision about what the attribute licenses.
-- An expression is moved across a branch only when every successor computes it (`hoist-common`). One that only some successors compute is not hoisted on purpose: it would run on paths that did not need it, which makes
-  those slower, so it is a trade and not an improvement; a value that two blocks that do not follow each other compute is computed in each (partial redundancy elimination: a pass of its own).
+Assessed and not added (each would be a change that cannot make the output faster, or has nothing to act on):
+- Floats: the arith parser does not read a `fastmath` flag at all (the key exists in `ir/keys.rs`, nothing reads it), no producer writes one (there is no front end yet), and the VM and the MLIR build do not carry it.
+  Reassociation needs that flag end to end, then a float evaluator (soft float, as `const_fold` has) and a graph of its own. Revisit when a front end emits fast-math flags.
+- Partial hoisting (an op that some successors compute, not all): on a path that computed it the cost is the same, on one that did not it is one op more. It can only shrink code, never time. LLVM's SimplifyCFG
+  speculates cheap ops with thresholds it tunes; a second heuristic here would only fight it.
+- Signed division and remainder by constants as shifts: built and measured earlier, the collatz loop was 40% slower in the JIT (LLVM lowers them itself and knows the idioms around them). Not added.
+- Optimal sharing: NP-hard; a local search was measured at 0.1% for 5 times the extraction time. Not added.
 - Known bits follow a signed remainder by a positive constant and a left or signed right shift by a variable amount (checked on every value at 6 bits); they do not follow a signed division of a number that may be negative.
 - The plan is made again once with what it makes taken as free; choosing forms so that the most ops are shared is NP-hard, a local search on it was measured to buy nothing, and this does not claim to solve it.
 - LLVM's costs are its relative costs, not cycles; where they are flat (a multiply costs the same as an add on aarch64) the graph does not prefer a shift to a multiply there.
