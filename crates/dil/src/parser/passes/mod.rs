@@ -77,7 +77,7 @@ pub use affine_opt::{
 pub use bufferize::BufferizePass;
 pub use const_fold::{ArithFolder, fold_constants};
 pub(crate) use const_fold::constant as int_constant;
-pub(crate) use const_fold::{exact_reciprocal, float_zero};
+pub(crate) use const_fold::{exact_reciprocal, float_value, float_zero};
 pub use erase_generics::EraseGenericsPass;
 pub use facts::ExportFactsPass;
 pub use flatten::FlattenAggregatesPass;

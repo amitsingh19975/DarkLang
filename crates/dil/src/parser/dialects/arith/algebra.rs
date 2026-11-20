@@ -267,6 +267,16 @@ pub(crate) fn identity(
 
 /// The rewrites the rows give. Added to `simplify` and `fold-constants`, which fold the constant
 /// the associative rewrite leaves behind.
+enum Side {
+    Value(crate::parser::ir::ids::ValueId),
+    One,
+}
+
+/// Whether `v` is the result of `op`.
+fn pm_is(m: &Matchers<'_>, v: crate::parser::ir::ids::ValueId, op: crate::parser::ir::ids::OpId) -> bool {
+    m.defining_op(v) == Some(op)
+}
+
 pub fn add_patterns(set: &mut PatternSet) {
     for alg in TABLE.iter().filter(|a| a.commutative) {
         let name = alg.name;
@@ -429,6 +439,77 @@ pub fn add_patterns(set: &mut PatternSet) {
             rw.modify(op, |o| o.set_operands(&[rest, c1]))
         });
     }
+    // `x + x` is `x * 2`, exactly, and then a sum of multiples of one value is one multiple of it
+    set.on("arith.addf").named("arith-float-double").run(|rw, op| {
+        let (x, attr, ty, flag) = {
+            let m = rw.m();
+            let [a, b] = m.operands::<2>(op)?;
+            (a == b).then_some(())?;
+            let ty = m.module().value(a).ty;
+            let (attr, ty) = crate::parser::passes::float_value(&m, ty, 2.0)?;
+            let key = m.module().attr_key("fastmath");
+            let flag = match m.ctx.get_attr(m.module().op(op).attrs) {
+                Some(AttrValue::Dict(items, _)) => items.iter().find(|(k, _)| *k == key).map(|(_, v)| *v),
+                _ => None,
+            };
+            (a, attr, ty, flag)
+        };
+        let two = rw.constant(op, attr, ty);
+        let spec = OpSpec::new("arith.mulf").operands(&[x, two]).result(ty);
+        rw.replace_with(op, match flag { Some(f) => spec.attr("fastmath", f), None => spec })
+    });
+    // `reassoc`: `a*c1 + a*c2` is `a*(c1 + c2)`, `a*c + a` is `a*(c + 1)`, and `a*b + a*c` is `a*(b + c)`: one product less
+    set.on("arith.addf").named("arith-float-factor").run(|rw, op| {
+        use super::fastmath::FastMath;
+        let (a, left, right, ty, flag) = {
+            let m = rw.m();
+            let reassoc = |o| FastMath::of(m.module(), m.attr(o, "fastmath")).has(FastMath::REASSOC);
+            reassoc(op).then_some(())?;
+            let [p, q] = m.operands::<2>(op)?;
+            let ty = m.module().value(p).ty;
+            let product = |v| m.defined_by(v, "arith.mulf").filter(|&o| m.has_one_use(v) && reassoc(o));
+            let (pm, qm) = (product(p), product(q));
+            let key = m.module().attr_key("fastmath");
+            let flag = match m.ctx.get_attr(m.module().op(op).attrs)? {
+                AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)?,
+                _ => return None,
+            };
+            match (pm, qm) {
+                (Some(pm), Some(qm)) => {
+                    let [a1, b1] = m.operands::<2>(pm)?;
+                    let [a2, b2] = m.operands::<2>(qm)?;
+                    // the shared factor, in either place of either product
+                    let (a, l, r) = if a1 == a2 { (a1, b1, b2) } else if a1 == b2 { (a1, b1, a2) } else if b1 == a2 { (b1, a1, b2) } else if b1 == b2 { (b1, a1, a2) } else { return None };
+                    (a, Side::Value(l), Side::Value(r), ty, flag)
+                }
+                (Some(pm), None) | (None, Some(pm)) => {
+                    let other = if pm_is(&m, p, pm) { q } else { p };
+                    let [a1, b1] = m.operands::<2>(pm)?;
+                    let c = if a1 == other { b1 } else if b1 == other { a1 } else { return None };
+                    (other, Side::Value(c), Side::One, ty, flag)
+                }
+                (None, None) => return None,
+            }
+        };
+        let one = match (&left, &right) {
+            (_, Side::One) => {
+                let m = rw.m();
+                Some(crate::parser::passes::float_value(&m, ty, 1.0)?)
+            }
+            _ => None,
+        };
+        let (Side::Value(l), r) = (left, right) else { return None };
+        let r = match r {
+            Side::Value(r) => r,
+            Side::One => {
+                let (attr, ty) = one?;
+                rw.constant(op, attr, ty)
+            }
+        };
+        let sum = rw.create_before(op, OpSpec::new("arith.addf").operands(&[l, r]).result(ty).attr("fastmath", flag));
+        let sum = rw.results(sum)[0];
+        rw.replace_with(op, OpSpec::new("arith.mulf").operands(&[a, sum]).result(ty).attr("fastmath", flag))
+    });
     // `afn`: functions may be approximated, so a power by a small constant is the cheaper function, and a reciprocal root is `rsqrt`
     set.on("math.powf").named("arith-afn-power").run(|rw, op| {
         use super::fastmath::FastMath;
@@ -895,5 +976,44 @@ mod tests {
         assert!(pow("0.5", "").contains("math.powf"));
         let t = run_with(" %one = arith.constant 1.0 : f32\n %s = math.sqrt %x : f32\n %r = arith.divf %one, %s {fastmath = \"afn\"} : f32\n func.return %r : f32");
         assert!(t.contains("math.rsqrt") && !t.contains("arith.divf"), "{t}");
+    }
+
+    /// `x + x` is `x * 2` always; under `reassoc` multiples of one value are one multiple, and a common factor comes out of a sum.
+    #[test]
+    fn repeated_terms_and_common_factors_under_reassoc() {
+        use std::sync::Arc;
+
+        use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+        use crate::parser::{pass::{PassManager, PassRegistry, Pipeline}, passes::register_standard};
+        let run_with = |body: &str| {
+            let src = format!("func.func @f(%x: f32, %y: f32, %z: f32) -> f32 {{\n{body}\n}}");
+            let mut c = crate::testing::convert::run(&src);
+            assert!(!c.has_error, "{}", c.diagnostics);
+            let capture = StringConsumer::new();
+            let consumer: Arc<dyn Consumer> = capture.clone();
+            let codes = dark_lang_diagnostics::code_registry();
+            let mut registry = PassRegistry::new();
+            register_standard(&mut registry);
+            let mut manager = PassManager::new();
+            manager.set_pipeline(Pipeline::parse("fold-constants, symbol-dce", &registry).unwrap()).keep_going(true);
+            manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("runs");
+            let mut text = String::new();
+            crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+            text
+        };
+        // x + x, with no flag
+        let t = run_with(" %s = arith.addf %x, %x : f32\n func.return %s : f32");
+        assert!(t.contains("arith.mulf") && !t.contains("arith.addf"), "{t}");
+        let f = "{fastmath = \"reassoc\"}";
+        // x + x + x is 3x
+        let t = run_with(&format!(" %s = arith.addf %x, %x {f} : f32\n %t = arith.addf %s, %x {f} : f32\n func.return %t : f32"));
+        assert!(t.contains("3.0") && t.matches("arith.mulf").count() == 1 && !t.contains("arith.addf"), "{t}");
+        // x*y + x*z is x*(y + z)
+        let t = run_with(&format!(" %p = arith.mulf %x, %y {f} : f32\n %q = arith.mulf %x, %z {f} : f32\n %s = arith.addf %p, %q {f} : f32\n func.return %s : f32"));
+        assert!(t.matches("arith.mulf").count() == 1 && t.matches("arith.addf").count() == 1, "{t}");
+        // without the flag the products stay
+        let t = run_with(" %p = arith.mulf %x, %y : f32\n %q = arith.mulf %x, %z : f32\n %s = arith.addf %p, %q : f32\n func.return %s : f32");
+        assert!(t.matches("arith.mulf").count() == 2, "{t}");
     }
 }

@@ -919,6 +919,15 @@ mod extra_tests {
     }
 }
 
+/// The constant `value` of a float type (`f32` or `f64`).
+pub(crate) fn float_value(m: &Matchers<'_>, ty: TypeId, value: f64) -> Option<(AttrId, TypeId)> {
+    match m.ctx.get_type(ty)? {
+        Type::Float(crate::parser::ir::types::FloatKind::F32) => float_constant(m, ty, Scalar::F32(value as f32)),
+        Type::Float(crate::parser::ir::types::FloatKind::F64) => float_constant(m, ty, Scalar::F64(value)),
+        _ => None,
+    }
+}
+
 /// The constant `0.0` of a float type (`f32` or `f64`).
 pub(crate) fn float_zero(m: &Matchers<'_>, ty: TypeId) -> Option<(AttrId, TypeId)> {
     match m.ctx.get_type(ty)? {
