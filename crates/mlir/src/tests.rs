@@ -2469,7 +2469,7 @@ fn the_first_difference_of_two_streams_is_found() {
 fn the_instrumentation_traces_integers_floats_and_indices_and_not_pointers() {
     use crate::diff::{compare, instrument};
     use dark_lang_dil::vm::Value;
-    let source = "func.func @mix(%n: i32, %x: f32) -> f64 {\n %i = arith.constant 3 : index\n %j = arith.addi %i, %i : index\n %k = arith.index_cast %j : index to i32\n %m = arith.addi %n, %k : i32\n %b = arith.cmpi sgt, %m, %k : i32\n %y = arith.addf %x, %x : f32\n %w = arith.extf %y : f32 to f64\n %p = llvm.alloca %j x i8 : (index) -> !llvm.ptr\n %c9 = arith.constant 9 : i64\n llvm.store %c9, %p : i64, !llvm.ptr\n %q = llvm.load %p : !llvm.ptr -> i64\n %qf = arith.sitofp %q : i64 to f64\n %bi = arith.extui %b : i1 to i32\n %t = arith.addi %m, %bi : i32\n %tf = arith.sitofp %t : i32 to f64\n  %r0 = arith.addf %w, %tf : f64\n %r = arith.subf %r0, %qf : f64\n %r2 = arith.addf %r, %qf : f64\n func.return %r2 : f64\n}";
+    let source = "func.func @mix(%n: i32, %x: f32) -> f64 {\n %i = arith.constant 3 : index\n %j = arith.addi %i, %i : index\n %k = arith.index_cast %j : index to i32\n %m = arith.addi %n, %k : i32\n %b = arith.cmpi sgt, %m, %k : i32\n %y = arith.mulf %x, %x : f32\n %w = arith.extf %y : f32 to f64\n %p = llvm.alloca %j x i8 : (index) -> !llvm.ptr\n %c9 = arith.constant 9 : i64\n llvm.store %c9, %p : i64, !llvm.ptr\n %q = llvm.load %p : !llvm.ptr -> i64\n %qf = arith.sitofp %q : i64 to f64\n %bi = arith.extui %b : i1 to i32\n %t = arith.addi %m, %bi : i32\n %tf = arith.sitofp %t : i32 to f64\n  %r0 = arith.addf %w, %tf : f64\n %r = arith.subf %r0, %qf : f64\n %r2 = arith.addf %r, %qf : f64\n func.return %r2 : f64\n}";
     let (text, sites) = instrument(source).unwrap();
     let names: Vec<_> = sites
         .iter()
