@@ -27,6 +27,7 @@ mod convert;
 mod cst_parser;
 mod dump;
 mod identity;
+pub mod fastmath;
 mod specs;
 
 mod ops;

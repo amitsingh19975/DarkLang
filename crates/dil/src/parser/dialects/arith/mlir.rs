@@ -21,6 +21,12 @@ pub(super) fn attrs(
     op: OpId,
     attrs: &mut MlirAttrs,
 ) -> Result<(), String> {
+    if let Some(flags) = attrs.get("fastmath").map(|f| f.as_str(module).map(str::to_owned)) {
+        let flags = flags.ok_or("the fast-math flags are not a name")?;
+        let names = crate::parser::dialects::arith::fastmath::parse(&flags)?.names();
+        attrs.set("fastmath", MlirAttr::FastMath(names));
+        return Ok(());
+    }
     let table: &[&str] = match module.get_string(module.op(op).name) {
         "arith.cmpi" => &INTEGER,
         "arith.cmpf" => &FLOAT,

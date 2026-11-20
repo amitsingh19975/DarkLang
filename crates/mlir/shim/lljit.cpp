@@ -1,6 +1,7 @@
 // The part of ORC that LLVM's C API does not have: an LLJIT with a platform (so the initializers of loaded objects and archives can run),
 // and `LLJIT::initialize`. Errors come back as malloc'd messages (null on success); free them with `free`.
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/CAPI/IR.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -113,6 +114,24 @@ MlirAttribute dark_mlir_vector_kind(MlirContext context, const char *name) {
   auto kind = mlir::vector::symbolizeCombiningKind(name);
   if (!kind) return MlirAttribute{nullptr};
   return wrap(mlir::vector::CombiningKindAttr::get(unwrap(context), *kind));
+}
+// `#arith.fastmath<...>` from names separated by commas (null for a name that is not a flag).
+MlirAttribute dark_mlir_fastmath(MlirContext context, const char *names) {
+  mlir::arith::FastMathFlags flags = mlir::arith::FastMathFlags::none;
+  std::string all(names);
+  size_t at = 0;
+  while (at <= all.size()) {
+    size_t end = all.find(',', at);
+    if (end == std::string::npos) end = all.size();
+    std::string word = all.substr(at, end - at);
+    if (!word.empty()) {
+      auto flag = mlir::arith::symbolizeFastMathFlags(word);
+      if (!flag) return MlirAttribute{nullptr};
+      flags = flags | *flag;
+    }
+    at = end + 1;
+  }
+  return wrap(mlir::arith::FastMathFlagsAttr::get(unwrap(context), flags));
 }
 MlirAttribute dark_mlir_iterator_type(MlirContext context, const char *name) {
   auto kind = mlir::vector::symbolizeIteratorType(name);

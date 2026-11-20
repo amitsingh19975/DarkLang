@@ -65,6 +65,7 @@ unsafe extern "C" {
     // `shim/lljit.cpp`: the builtin types MLIR's C API cannot make
     fn dark_mlir_f80(context: mlir_sys::MlirContext) -> mlir_sys::MlirType;
     fn dark_mlir_f128(context: mlir_sys::MlirContext) -> mlir_sys::MlirType;
+    fn dark_mlir_fastmath(context: mlir_sys::MlirContext, names: *const std::ffi::c_char) -> mlir_sys::MlirAttribute;
     fn dark_mlir_vector_kind(
         context: mlir_sys::MlirContext,
         name: *const std::ffi::c_char,
@@ -1426,6 +1427,16 @@ impl<'c, 'm> Builder<'c, 'm> {
                 IntegerAttribute::new(ty, *n).into()
             }
             MlirAttr::Str(text) => StringAttribute::new(self.ctx, text).into(),
+            MlirAttr::FastMath(names) => {
+                let text = std::ffi::CString::new(names.as_str()).map_err(|_| "a name with a NUL".to_owned())?;
+                // SAFETY: the shim makes the attribute (null for a name that is not a flag) in this context
+                let raw = unsafe { dark_mlir_fastmath(self.ctx.to_raw(), text.as_ptr()) };
+                if raw.ptr.is_null() {
+                    return Err(format!("`{names}` is not a list of fast-math flags"));
+                }
+                // SAFETY: not null
+                unsafe { Attribute::from_raw(raw) }
+            }
             MlirAttr::Type(t) => TypeAttribute::new(self.ty(*t)?).into(),
             MlirAttr::Unit => Attribute::unit(self.ctx),
             MlirAttr::Array(items) => {

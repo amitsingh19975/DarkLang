@@ -19,6 +19,8 @@
 
 use rug::Integer;
 
+use crate::parser::ir::attr::AttrValue;
+
 use crate::parser::{
     ir::{
         dialect::dialect::Identity,
@@ -299,6 +301,42 @@ pub fn add_patterns(set: &mut PatternSet) {
                 rw.modify(op, |o| o.set_operands(&[x, folded]))
             });
         }
+    }
+    // floats: `(x op c1) op c2` is `x op (c1 op c2)` only when both ops say `reassoc` (the grouping changes the rounding); the constants then fold
+    for name in ["arith.addf", "arith.mulf"] {
+        // a constant goes to the right (`a + b` is `b + a` exactly, flags or not)
+        set.on(name).named("arith-constant-right-float").run(|rw, op| {
+            let m = rw.m();
+            let [a, b] = m.operands::<2>(op)?;
+            (m.const_real(a).is_some() && m.const_real(b).is_none()).then_some(())?;
+            rw.modify(op, |o| o.set_operands(&[b, a]))
+        });
+        set.on(name).named("arith-reassociate-float").run(move |rw, op| {
+            use super::fastmath::FastMath;
+            let (x, c1, c2, ty, flag) = {
+                let m = rw.m();
+                let [y, c2] = m.operands::<2>(op)?;
+                let ty = m.module().value(m.results(op).first().copied()?).ty;
+                m.const_real(c2)?;
+                m.const_real(y).is_none().then_some(())?;
+                let inner = m.defined_by(y, name)?;
+                m.has_one_use(y).then_some(())?;
+                let reassoc = |o| FastMath::of(m.module(), m.attr(o, "fastmath")).has(FastMath::REASSOC);
+                (reassoc(op) && reassoc(inner)).then_some(())?;
+                let [x, c1] = m.operands::<2>(inner)?;
+                m.const_real(c1)?;
+                // the flag of the new op: the inner op's own, so it is allowed what the two were
+                let key = m.module().attr_key("fastmath");
+                let flag = match m.ctx.get_attr(m.module().op(inner).attrs)? {
+                    AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)?,
+                    _ => return None,
+                };
+                (x, c1, c2, ty, flag)
+            };
+            let folded = rw.create_before(op, OpSpec::new(name).operands(&[c1, c2]).result(ty).attr("fastmath", flag));
+            let folded = rw.results(folded)[0];
+            rw.modify(op, |o| o.set_operands(&[x, folded]))
+        });
     }
     // `x - c` is `x + -c`: one form, so a chain of both folds and `gvn` sees one expression
     set.on("arith.subi").named("arith-sub-constant").run(|rw, op| {
@@ -593,5 +631,41 @@ mod tests {
         // `index` knows no width
         assert!(is_elem(&Integer::from(0), Elem::Zero, Width::Index));
         assert!(!is_elem(&Integer::from(-1), Elem::AllOnes, Width::Index));
+    }
+
+    /// A chain of float ops folds its constants only when both ops say `reassoc` (the grouping changes the rounding); a constant moves to the right either way.
+    #[test]
+    fn float_chains_fold_under_reassoc_only() {
+        use std::sync::Arc;
+
+        use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+        use crate::parser::{pass::{PassManager, PassRegistry, Pipeline}, passes::register_standard};
+        let run_with = |flags: &str, first: &str| {
+            let src = format!(
+                "func.func @f(%x: f32) -> f32 {{\n %a = arith.constant 0.5 : f32\n %b = arith.constant 0.25 : f32\n %s = arith.addf {first} {flags} : f32\n %t = arith.addf %s, %b {flags} : f32\n func.return %t : f32\n}}"
+            );
+            let mut c = crate::testing::convert::run(&src);
+            assert!(!c.has_error, "{}", c.diagnostics);
+            let capture = StringConsumer::new();
+            let consumer: Arc<dyn Consumer> = capture.clone();
+            let codes = dark_lang_diagnostics::code_registry();
+            let mut registry = PassRegistry::new();
+            register_standard(&mut registry);
+            let mut manager = PassManager::new();
+            manager.set_pipeline(Pipeline::parse("fold-constants", &registry).unwrap()).keep_going(true);
+            manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("folds");
+            let mut text = String::new();
+            crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+            text
+        };
+        let flagged = run_with("{fastmath = \"reassoc\"}", "%x, %a");
+        assert_eq!(flagged.matches("arith.addf").count(), 1, "{flagged}");
+        assert!(flagged.contains("0.75"), "{flagged}");
+        let plain = run_with("", "%x, %a");
+        assert_eq!(plain.matches("arith.addf").count(), 2, "{plain}");
+        // the constant on the left is moved to the right first
+        let left = run_with("{fastmath = \"reassoc\"}", "%a, %x");
+        assert_eq!(left.matches("arith.addf").count(), 1, "{left}");
     }
 }

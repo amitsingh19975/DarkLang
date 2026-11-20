@@ -174,8 +174,10 @@ Measured (release; `cargo test --release -p dark-lang-dil --lib egraph -- --incl
 The `perf` workloads (VM, JIT, tiered, cold start, compile time) are within noise with and without it, with LLVM's costs installed (three runs, `DARK_EGRAPH=0` against the default).
 
 Assessed and not added (each would be a change that cannot make the output faster, or has nothing to act on):
-- Floats: the arith parser does not read a `fastmath` flag at all (the key exists in `ir/keys.rs`, nothing reads it), no producer writes one (there is no front end yet), and the VM and the MLIR build do not carry it.
-  Reassociation needs that flag end to end, then a float evaluator (soft float, as `const_fold` has) and a graph of its own. Revisit when a front end emits fast-math flags.
+- Floats, in part: a float op may carry `{fastmath = "reassoc,nsz"}` (flags `reassoc nnan ninf nsz arcp contract afn`, or `fast`, `none`; `arith/fastmath.rs`). MLIR gets it as `#arith.fastmath<...>`
+  (so LLVM reassociates), a bad name is E189 at compile, the VM ignores it. The rewrites use it: `(x + c1) + c2` and `(x * c1) * c2` fold their constants when both ops say `reassoc`
+  (`arith-reassociate-float`); a constant moves to the right of `addf`/`mulf` always (exact). Not done: the other flags have no rewrite yet (`x - x` as 0 needs `nnan` and `ninf`, `x * 0` needs `nsz` too, `arcp`
+  turns a division by a constant into a product), and the e-graph is still integer only (a float graph would regroup whole chains, not only constants).
 - Partial hoisting (an op that some successors compute, not all): on a path that computed it the cost is the same, on one that did not it is one op more. It can only shrink code, never time. LLVM's SimplifyCFG
   speculates cheap ops with thresholds it tunes; a second heuristic here would only fight it.
 - Signed division and remainder by constants as shifts: built and measured earlier, the collatz loop was 40% slower in the JIT (LLVM lowers them itself and knows the idioms around them). Not added.

@@ -18,6 +18,8 @@ pub enum MlirAttr {
     /// An integer of the given type (`None`: `i64`).
     Int(i64, Option<TypeId>),
     Str(String),
+    /// `#arith.fastmath<...>`, from the flag names separated by commas.
+    FastMath(String),
     Type(TypeId),
     Unit,
     Array(Vec<MlirAttr>),

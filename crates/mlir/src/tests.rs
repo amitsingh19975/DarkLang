@@ -5506,3 +5506,16 @@ fn the_indices_of_a_getelementptr_may_be_a_plain_list() {
         assert_eq!(slot(2), 42, "{indices}");
     }
 }
+
+/// A float op may say what it allows (`fastmath`): MLIR gets it as its own attribute, LLVM reassociates, and a name that is not a flag is an error.
+#[test]
+fn fast_math_flags_reach_mlir() {
+    let orc = jitted(
+        "func.func @sum(%a: f32, %b: f32, %c: f32) -> f32 {\n %s = arith.addf %a, %b {fastmath = \"reassoc,nsz\"} : f32\n %t = arith.addf %s, %c {fastmath = \"fast\"} : f32\n func.return %t : f32\n}",
+    );
+    let sum: extern "C" fn(f32, f32, f32) -> f32 = function(&orc, "sum");
+    assert_eq!(sum(1.0, 2.0, 4.0), 7.0);
+    let bad = crate::frontend::compile("func.func @f(%a: f32) -> f32 {\n %s = arith.addf %a, %a {fastmath = \"reasoc\"} : f32\n func.return %s : f32\n}");
+    let err = bad.err().expect("a bad flag is an error");
+    assert!(err.contains("not a fast-math flag"), "{err}");
+}
