@@ -181,8 +181,9 @@ Assessed and not added (each would be a change that cannot make the output faste
   with the next one. `afn`: `powf x, 0.5` is `sqrt`, `-0.5` is `rsqrt`, `2.0` is `x * x`, and `1 / sqrt x` is `rsqrt` (math ops carry the flags to MLIR too). Also `x + x` is `x * 2` (exact, no flag), and under `reassoc` multiples of one value are one multiple (`2x + x` is `3x`) and a common factor comes out of a sum (`x*y + x*z` is `x*(y + z)`).
   `arith/floatpoly.rs` is the float normal form: a tree of `addf`/`subf`/`negf`/`mulf` that all say `reassoc` is read as a sum of terms (coefficient times a product of values), like terms and constants
   combine, a common factor is taken out, and it replaces the tree when it has fewer ops (a cancelling term is dropped only under `nnan,ninf,nsz`). It is a normal form, not an e-graph: no search over
-  equal forms, so a regrouping that only pays through a shared subterm is not found; the integer e-graph's search would need a float evaluator and per-class IEEE constants, and nothing produces the flag
-  yet to measure that against.
+  equal forms. Measured on two kernels written with `reassoc` (`the_normal_form_on_float_kernels`): a degree-4 polynomial term by term, 10 ops to 7 (`y*(x + x2 + x3 + x4)`), and four products by one factor,
+  7 ops to 4 (`z*(x + y + w + z)`), both the fewest ops those sums can have, so a search over equal forms has nothing left to find there. A float e-graph is not built: it would need a float evaluator and
+  per-class IEEE constants to rediscover these, and no program is known where it would find more. Revisit with a real program that does.
 - Partial hoisting (an op that some successors compute, not all): on a path that computed it the cost is the same, on one that did not it is one op more. It can only shrink code, never time. LLVM's SimplifyCFG
   speculates cheap ops with thresholds it tunes; a second heuristic here would only fight it.
 - Signed division and remainder by constants as shifts: built and measured earlier, the collatz loop was 40% slower in the JIT (LLVM lowers them itself and knows the idioms around them). Not added.

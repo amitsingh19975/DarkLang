@@ -308,4 +308,26 @@ mod tests {
         assert!(!run_with(&body(all)).contains("arith.addf"), "{}", run_with(&body(all)));
         assert!(run_with(&body(F)).contains("arith.addf"));
     }
+
+    /// Kernels a person writes with `reassoc`: how many ops are left of them. A search over equal forms (an e-graph) would have to beat these numbers to be worth building.
+    #[test]
+    fn the_normal_form_on_float_kernels() {
+        let f = F;
+        // a polynomial of degree 6 term by term, the powers built from each other (x2 = x*x, x3 = x2*x ...): the powers are read twice, so they are values of their own
+        let mut body = String::from(" %c = arith.constant 2.0 : f32\n %x2 = arith.mulf %x, %x : f32\n %x3 = arith.mulf %x2, %x : f32\n %x4 = arith.mulf %x3, %x : f32\n");
+        body += &format!(" %t1 = arith.mulf %x, %y {f} : f32\n %t2 = arith.mulf %x2, %y {f} : f32\n %t3 = arith.mulf %x3, %y {f} : f32\n %t4 = arith.mulf %x4, %y {f} : f32\n");
+        body += &format!(" %s1 = arith.addf %t1, %t2 {f} : f32\n %s2 = arith.addf %s1, %t3 {f} : f32\n %s3 = arith.addf %s2, %t4 {f} : f32\n func.return %s3 : f32");
+        let t = run_with(&body);
+        let (mul, add) = (t.matches("arith.mulf").count(), t.matches("arith.addf").count());
+        // before: 3 powers + 4 products + 3 sums = 10 ops. y*(x + x2 + x3 + x4): 3 sums + 1 product + 3 powers = 7
+        assert!(mul + add <= 7, "{mul} {add}\n{t}");
+        // four terms with one factor: z*x + z*y + z*w + z*z
+        let t = run_with(&format!(
+            " %p = arith.mulf %z, %x {f} : f32\n %q = arith.mulf %z, %y {f} : f32\n %r = arith.mulf %z, %w {f} : f32\n %u = arith.mulf %z, %z {f} : f32\n %s1 = arith.addf %p, %q {f} : f32\n %s2 = arith.addf %s1, %r {f} : f32\n %s3 = arith.addf %s2, %u {f} : f32\n func.return %s3 : f32"
+        ));
+        // z*(x + y + w + z): 1 product and 3 sums, 7 ops before
+        let (mul, add) = (t.matches("arith.mulf").count(), t.matches("arith.addf").count() + t.matches("arith.subf").count());
+        assert_eq!(mul, 1, "{t}");
+        assert!(add <= 3, "{t}");
+    }
 }
