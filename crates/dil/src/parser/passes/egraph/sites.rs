@@ -15,7 +15,7 @@ use super::{
 };
 
 /// An operand of an op of the block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Src {
     Const(u128),
     /// The result of the op of the block with this number.
@@ -26,7 +26,7 @@ pub enum Src {
     Narrow(usize),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Ac(Ac),
     Sub,
@@ -114,6 +114,17 @@ fn is_small(ops: &[Site], src: Src) -> bool {
 
 /// Whether anything in `ops` is a site for a rule of the graph.
 pub fn has_site(ops: &[Site]) -> bool {
+    // the same op on the same operands twice (in either order for an op that does not mind): one in the graph, whatever the rest is
+    let mut seen: ahash::AHashSet<(Kind, Src, Src)> = ahash::AHashSet::with_capacity(ops.len());
+    for op in ops {
+        let key = match op.kind {
+            Kind::Ac(_) if op.a > op.b => (op.kind, op.b, op.a),
+            _ => (op.kind, op.a, op.b),
+        };
+        if !seen.insert(key) {
+            return true;
+        }
+    }
     for (at, op) in ops.iter().enumerate() {
         // a mask, a minimum, a maximum, a shift right, a division or a remainder by a constant of something that is small: the bound makes it nothing or the value
         let by_constant = matches!(op.kind, Kind::Ac(Ac::And | Ac::Or | Ac::MinU | Ac::MaxU) | Kind::Shift(Shift::ShrU | Shift::ShrS | Shift::DivU | Shift::RemU));
@@ -272,6 +283,14 @@ mod tests {
             op(A(Ac::Add), C(128), L(1)),
             op(Sub, V(0), V(1)),
         ]));
+    }
+
+    #[test]
+    fn the_same_op_on_the_same_operands_twice_is_a_site() {
+        assert!(has_site(&[op(Sub, L(0), L(1)), op(A(Ac::Xor), V(0), L(2)), op(Sub, L(0), L(1))]));
+        // either way round for an op that does not mind, and not for one that does
+        assert!(has_site(&[op(A(Ac::Xor), L(0), L(1)), op(A(Ac::Xor), L(1), L(0))]));
+        assert!(!has_site(&[op(Sub, L(0), L(1)), op(Sub, L(1), L(0))]));
     }
 
     #[test]

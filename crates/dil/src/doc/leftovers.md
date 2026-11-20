@@ -129,14 +129,18 @@ something); `simplify-patterns` is `simplify` without it, `DARK_EGRAPH=0` leaves
 
 Rules (`rules.rs`): the rows of `arith/algebra.rs` (identity, absorbing, idempotent, `x ^ x`); flattening a nested op into its parent (a budget of operands, a window of a long chain, the widest form
 of each class); distributing a product over a sum where that folds a constant (`3 * (x + 5)`) or meets a term (`a*(b + c) - a*b`); factoring a common factor out of a sum; `x * 2^k` as a shift,
-`x + x` as a product; `x / 2^k` as a shift and `x % 2^k` as a mask (unsigned, a constant divisor that is not zero: such a division cannot trap, so it is a member); upper bounds (a value
-zero-extended from a narrower integer, a mask, a shift right, a remainder) that make `x & 255`, `min(x, 255)`, `x >> 8`, `x / 256`, `x % 256` nothing or the value. The values of other blocks are read with
+`x + x` as a product; `x / 2^k` as a shift and `x % 2^k` as a mask (unsigned), and the signed ones as shifts and an add that make the division round toward zero (a constant divisor that is not zero, and not
+-1 for the signed ones: such a division cannot trap, so it is a member); known bits for each class (the bits that may be one, the bits that are one, an upper bound, the zeros at the low end of a
+sum or a product; a leaf zero-extended from a narrower integer, a mask, an or, a shift, a remainder by a power of two) that decide `x & c`, `x | c`, `min(x, c)`, `max(x, c)`, `x >> k`, `x / d`, `x % d`. The values of other blocks are read with
 what they are made of (a worklist, depth 3, at most 48 ops): the class of such a value is the value and its definition, so `(x - y) + y` below a branch is `x`. The staged rounds (the cheap rules to the end,
 then the ones that grow the graph, then the cheap ones again) mean a fold is never starved by growth, so rewrites need no priority.
 
 Extraction (`extract.rs`): a cost for each class from the cheapest node, by Dijkstra's algorithm in Knuth's form (a node costed once, when the last class it reads has a cost; tables are arrays over the
 class ids), a plan of steps that emits only when the whole graph gets cheaper, and one refinement: the plan made again with the classes the first one makes taken as free to read, the cheaper kept.
-`cost.rs`: what an op costs is a table (`CostModel`) chosen from the target of the module (x86, aarch64, riscv, generic): approximate cycles from the vendors' published tables, not a measurement.
+`cost.rs`: what an op costs is a table (`CostModel`) chosen from the target of the module: a row for each named core (apple-m1 to m4, cortex-a55/a76/a710, neoverse, skylake, alderlake, sapphirerapids, znver3/4, sifive-u74), else for the architecture family (x86, aarch64, riscv, wasm, and the GPU
+families nvptx, amdgcn, air, spirv): approximate cycles from the vendors' published tables, not a measurement.
+`hoist.rs` (`hoist-common`, run by `simplify` before the e-graph): an op that every successor of a branch computes the same way is computed in the block that branches (pure, no memory, no regions, only
+successors with no other way in).
 
 No recursion anywhere (an explicit stack or worklist for the flattening, the walk of the definitions, the plan), and almost nothing from the heap: the operands of a node, the terms the rules make, the
 lists of a class and the extraction tables are in the arena of the pass (`PassCx::scratch()`), about 150 allocations for a graph of 1600 nodes (it was 12 000).
@@ -163,13 +167,15 @@ How it got fast (the first version took 15 s for the 200 random expressions, now
 got cheaper for 2 cycles (`PATIENCE`), bounds on what is found, a node limit proportional to the input (32 times, 400 to 20000) and 8 rounds, an incremental rebuild, extraction cheapest-first, and the arena.
 Large blocks were looked at for starvation (a graph too full for the folds of its far parts) and there is none: the staged rounds prevent it, and cutting a block into windows made the stencil worse.
 
-Not done:
-- One block at a time, plus what other blocks made (read, not rewritten): an expression is never moved across a branch, and a value that two blocks compute is computed in each.
-- Signed division and remainder, comparisons, `select`, casts and floats are leaves (floats because `(a + b) + c` is not `a + (b + c)` for them; the rest have no rule yet).
-- Known bits are an upper bound on the unsigned value only: no known-zero or known-one bits in the middle of a number, no ranges for signed values.
-- The cost model is a table by architecture family, not by core, and does not know the vector or the GPU targets.
-- The plan is made again once with what it makes taken as free; the best sharing is a problem of its own (choosing forms so that the ops are shared) that this does not solve.
-- The look at the ops (`sites.rs`) says "no" where the graph would have found something on 1 of 200 random expressions (cost 1368 against 1367).
+Not done, and why:
+- Casts, comparisons and `select`: they change the width or the type of a value, and the graph holds one integer width. Covered without them: boolean logic on comparison results is an `i1` graph, and a
+  value zero-extended from a narrower integer has its bits known. Narrowing arithmetic across a `trunci`/`extui` would need nodes that say what width a class is: a change to the graph, not a rule.
+- Floats: the float ops carry no fast-math flags, so nothing licenses `(a + b) + c` as `a + (b + c)`; the identities that are exact (`x * 1.0`, `x + -0.0`) are folded by `const_fold`.
+- An expression is moved across a branch only when every successor computes it (`hoist-common`); one that only some successors compute is not hoisted (it would run on paths that did not), and a value
+  that two blocks that do not follow each other compute is computed in each.
+- Known bits do not follow a value through a signed shift of a value that may be negative, a negation, or a signed division.
+- The plan is made again once with what it makes taken as free; choosing forms so that the most ops are shared is NP-hard and this does not claim to solve it.
+- The cost table is by core where the target names one (a dozen cores) and by family otherwise; it does not know a core's other differences (ports, forwarding), and the GPU rows are one row for all.
 
 ### Other pending items from earlier sessions
 - Identify the "linalgo" crate the user mentioned for linear algebra in the VM (none added).
