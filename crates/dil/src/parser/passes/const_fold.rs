@@ -919,6 +919,27 @@ mod extra_tests {
     }
 }
 
+/// The constant `0.0` of a float type (`f32` or `f64`).
+pub(crate) fn float_zero(m: &Matchers<'_>, ty: TypeId) -> Option<(AttrId, TypeId)> {
+    match m.ctx.get_type(ty)? {
+        Type::Float(crate::parser::ir::types::FloatKind::F32) => float_constant(m, ty, Scalar::F32(0.0)),
+        Type::Float(crate::parser::ir::types::FloatKind::F64) => float_constant(m, ty, Scalar::F64(0.0)),
+        _ => None,
+    }
+}
+
+/// `1 / c` for a float constant `v` that is finite and not zero, (`arcp` licenses the product's rounding being what it is).
+pub(crate) fn exact_reciprocal(m: &Matchers<'_>, v: ValueId) -> Option<(AttrId, TypeId)> {
+    let ty = m.module.value(v).ty;
+    let x = read_float(m, v)?;
+    let r = match x {
+        Scalar::F32(c) if c.is_finite() && c != 0.0 && c.is_normal() && (1.0 / c).is_normal() => Scalar::F32(1.0 / c),
+        Scalar::F64(c) if c.is_finite() && c != 0.0 && c.is_normal() && (1.0 / c).is_normal() => Scalar::F64(1.0 / c),
+        _ => return None,
+    };
+    float_constant(m, ty, r)
+}
+
 /// A float constant, exactly as its type holds it.
 #[derive(Clone, Copy)]
 enum Scalar {

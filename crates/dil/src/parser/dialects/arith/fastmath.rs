@@ -15,6 +15,7 @@ impl FastMath {
     pub const NNAN: u8 = 2;
     pub const NINF: u8 = 4;
     pub const NSZ: u8 = 8;
+    pub const ARCP: u8 = 16;
 
     pub fn has(self, flag: u8) -> bool {
         self.0 & flag == flag

@@ -338,6 +338,52 @@ pub fn add_patterns(set: &mut PatternSet) {
             rw.modify(op, |o| o.set_operands(&[x, folded]))
         });
     }
+    // what the flags that say a value is no NaN and no infinity, and that the sign of a zero does not matter, license
+    set.on("arith.subf").named("arith-float-self-difference").run(|rw, op| {
+        use super::fastmath::FastMath;
+        let (attr, ty) = {
+            let m = rw.m();
+            let [a, b] = m.operands::<2>(op)?;
+            (a == b).then_some(())?;
+            let f = FastMath::of(m.module(), m.attr(op, "fastmath"));
+            (f.has(FastMath::NNAN) && f.has(FastMath::NINF)).then_some(())?;
+            let ty = m.module().value(a).ty;
+            crate::parser::passes::float_zero(&m, ty)?
+        };
+        let zero = rw.constant(op, attr, ty);
+        rw.replace(op, &[zero])
+    });
+    set.on("arith.mulf").named("arith-float-times-zero").run(|rw, op| {
+        use super::fastmath::FastMath;
+        let (attr, ty) = {
+            let m = rw.m();
+            let [_, z] = m.operands::<2>(op)?;
+            m.const_real(z).is_some_and(|r| r.to_string().parse::<f64>().is_ok_and(|v| v == 0.0)).then_some(())?;
+            let f = FastMath::of(m.module(), m.attr(op, "fastmath"));
+            (f.has(FastMath::NNAN) && f.has(FastMath::NINF) && f.has(FastMath::NSZ)).then_some(())?;
+            crate::parser::passes::float_zero(&m, m.module().value(z).ty)?
+        };
+        let zero = rw.constant(op, attr, ty);
+        rw.replace(op, &[zero])
+    });
+    // with `arcp`, a division by a constant is a product by its reciprocal (`arcp` allows the rounding that changes)
+    set.on("arith.divf").named("arith-float-reciprocal").run(|rw, op| {
+        use super::fastmath::FastMath;
+        let (x, attr, ty, flag) = {
+            let m = rw.m();
+            let [x, c] = m.operands::<2>(op)?;
+            (FastMath::of(m.module(), m.attr(op, "fastmath")).has(FastMath::ARCP)).then_some(())?;
+            let (attr, ty) = crate::parser::passes::exact_reciprocal(&m, c)?;
+            let key = m.module().attr_key("fastmath");
+            let flag = match m.ctx.get_attr(m.module().op(op).attrs)? {
+                AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)?,
+                _ => return None,
+            };
+            (x, attr, ty, flag)
+        };
+        let r = rw.constant(op, attr, ty);
+        rw.replace_with(op, OpSpec::new("arith.mulf").operands(&[x, r]).result(ty).attr("fastmath", flag))
+    });
     // `x - c` is `x + -c`: one form, so a chain of both folds and `gvn` sees one expression
     set.on("arith.subi").named("arith-sub-constant").run(|rw, op| {
         let (x, attr, ty) = {
@@ -667,5 +713,42 @@ mod tests {
         // the constant on the left is moved to the right first
         let left = run_with("{fastmath = \"reassoc\"}", "%a, %x");
         assert_eq!(left.matches("arith.addf").count(), 1, "{left}");
+    }
+
+    /// The flags that say no NaN, no infinity, no signed zero and an allowed reciprocal license `x - x`, `x * 0` and `x / c` as a product.
+    #[test]
+    fn float_flags_license_their_rewrites() {
+        use std::sync::Arc;
+
+        use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+        use crate::parser::{pass::{PassManager, PassRegistry, Pipeline}, passes::register_standard};
+        let run_with = |body: &str| {
+            let src = format!("func.func @f(%x: f32) -> f32 {{\n{body}\n}}");
+            let mut c = crate::testing::convert::run(&src);
+            assert!(!c.has_error, "{}", c.diagnostics);
+            let capture = StringConsumer::new();
+            let consumer: Arc<dyn Consumer> = capture.clone();
+            let codes = dark_lang_diagnostics::code_registry();
+            let mut registry = PassRegistry::new();
+            register_standard(&mut registry);
+            let mut manager = PassManager::new();
+            manager.set_pipeline(Pipeline::parse("fold-constants", &registry).unwrap()).keep_going(true);
+            manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("folds");
+            let mut text = String::new();
+            crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+            text
+        };
+        let sub = |flags: &str| run_with(&format!(" %d = arith.subf %x, %x {flags} : f32\n func.return %d : f32"));
+        assert!(!sub("{fastmath = \"nnan,ninf\"}").contains("arith.subf"));
+        assert!(sub("{fastmath = \"nnan\"}").contains("arith.subf"));
+        assert!(sub("").contains("arith.subf"));
+        let times = |flags: &str| run_with(&format!(" %z = arith.constant 0.0 : f32\n %d = arith.mulf %x, %z {flags} : f32\n func.return %d : f32"));
+        assert!(!times("{fastmath = \"nnan,ninf,nsz\"}").contains("arith.mulf"));
+        assert!(times("{fastmath = \"nnan,ninf\"}").contains("arith.mulf"));
+        let div = |flags: &str| run_with(&format!(" %c = arith.constant 4.0 : f32\n %d = arith.divf %x, %c {flags} : f32\n func.return %d : f32"));
+        let t = div("{fastmath = \"arcp\"}");
+        assert!(t.contains("arith.mulf") && !t.contains("arith.divf") && t.contains("0.25"), "{t}");
+        assert!(div("").contains("arith.divf"));
     }
 }
