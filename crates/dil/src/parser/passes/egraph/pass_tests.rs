@@ -149,16 +149,11 @@ fn what_another_block_made_is_read_with_what_it_is_made_of() {
 }
 
 #[test]
-fn a_signed_division_or_remainder_by_a_power_of_two_is_shifts_and_adds() {
-    let src = "func.func @f(%x: i32) -> (i32, i32, i32, i32) {\n %c8 = arith.constant 8 : i32\n %c10 = arith.constant 10 : i32\n %m1 = arith.constant -1 : i32\n %c0 = arith.constant 0 : i32\n \
-        %a = arith.divsi %x, %c8 : i32\n %b = arith.remsi %x, %c8 : i32\n %c = arith.divsi %x, %c10 : i32\n %d = arith.divsi %x, %m1 : i32\n func.return %a, %b, %c, %d : i32, i32, i32, i32\n}";
+fn a_signed_division_or_remainder_is_left_to_the_back_end() {
+    let src = "func.func @f(%x: i32) -> (i32, i32) {\n %c8 = arith.constant 8 : i32\n %a = arith.divsi %x, %c8 : i32\n %b = arith.remsi %x, %c8 : i32\n func.return %a, %b : i32, i32\n}";
     let text = after(src, RUN);
-    // by 8 neither is a division now; by 10 and by -1 they are (-1 can trap on the smallest number: it is left to whoever runs it)
-    assert_eq!(count(&text, "arith.divsi"), 2, "{text}");
-    assert_eq!(count(&text, "arith.remsi"), 0, "{text}");
-    for x in [0, 1, 7, 8, 9, -1, -7, -8, -9, 100, -100, 12345, -12345, i32::MAX as i128] {
-        assert_eq!(exec32(src, "f", &[x]), exec32(&text, "f", &[x]), "{x}");
-    }
+    assert_eq!(count(&text, "arith.divsi"), 1, "{text}");
+    assert_eq!(count(&text, "arith.remsi"), 1, "{text}");
 }
 
 #[test]

@@ -64,6 +64,114 @@ impl Ac {
 
 /// The shifts, and the unsigned division and remainder: not commutative, and they only fold with a constant (a shift amount below the width, a divisor that is
 /// not zero, which is also what makes a division an op that cannot trap).
+/// A change of width: zero-extend, sign-extend, or keep the low bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CastKind {
+    ExtU,
+    ExtS,
+    Trunc,
+}
+
+impl CastKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            CastKind::ExtU => "arith.extui",
+            CastKind::ExtS => "arith.extsi",
+            CastKind::Trunc => "arith.trunci",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<CastKind> {
+        [CastKind::ExtU, CastKind::ExtS, CastKind::Trunc].into_iter().find(|c| c.name() == name)
+    }
+}
+
+/// The predicates of `arith.cmpi`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Pred {
+    Eq,
+    Ne,
+    Slt,
+    Sle,
+    Sgt,
+    Sge,
+    Ult,
+    Ule,
+    Ugt,
+    Uge,
+}
+
+impl Pred {
+    pub const ALL: [Pred; 10] = [Pred::Eq, Pred::Ne, Pred::Slt, Pred::Sle, Pred::Sgt, Pred::Sge, Pred::Ult, Pred::Ule, Pred::Ugt, Pred::Uge];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Pred::Eq => "eq",
+            Pred::Ne => "ne",
+            Pred::Slt => "slt",
+            Pred::Sle => "sle",
+            Pred::Sgt => "sgt",
+            Pred::Sge => "sge",
+            Pred::Ult => "ult",
+            Pred::Ule => "ule",
+            Pred::Ugt => "ugt",
+            Pred::Uge => "uge",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Pred> {
+        Pred::ALL.into_iter().find(|p| p.name() == name)
+    }
+
+    /// The predicate that says the same of the operands the other way round (`a < b` is `b > a`).
+    pub fn swapped(self) -> Pred {
+        match self {
+            Pred::Eq | Pred::Ne => self,
+            Pred::Slt => Pred::Sgt,
+            Pred::Sle => Pred::Sge,
+            Pred::Sgt => Pred::Slt,
+            Pred::Sge => Pred::Sle,
+            Pred::Ult => Pred::Ugt,
+            Pred::Ule => Pred::Uge,
+            Pred::Ugt => Pred::Ult,
+            Pred::Uge => Pred::Ule,
+        }
+    }
+
+    /// The predicate that says the opposite (`!(a < b)` is `a >= b`).
+    pub fn negated(self) -> Pred {
+        match self {
+            Pred::Eq => Pred::Ne,
+            Pred::Ne => Pred::Eq,
+            Pred::Slt => Pred::Sge,
+            Pred::Sle => Pred::Sgt,
+            Pred::Sgt => Pred::Sle,
+            Pred::Sge => Pred::Slt,
+            Pred::Ult => Pred::Uge,
+            Pred::Ule => Pred::Ugt,
+            Pred::Ugt => Pred::Ule,
+            Pred::Uge => Pred::Ult,
+        }
+    }
+
+    /// Whether `a pred b` for numbers of `bits` bits.
+    pub fn eval(self, a: u128, b: u128, bits: u32) -> bool {
+        let (x, y) = (signed(a, bits), signed(b, bits));
+        match self {
+            Pred::Eq => a == b,
+            Pred::Ne => a != b,
+            Pred::Slt => x < y,
+            Pred::Sle => x <= y,
+            Pred::Sgt => x > y,
+            Pred::Sge => x >= y,
+            Pred::Ult => a < b,
+            Pred::Ule => a <= b,
+            Pred::Ugt => a > b,
+            Pred::Uge => a >= b,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Shift {
     Shl,
@@ -100,12 +208,19 @@ impl Shift {
 pub enum Node<'a> {
     /// A value the graph does not look into: a block argument, a load, anything it has no rule for.
     Leaf(u32),
-    Const(u128),
+    /// A number of this many bits (kept to them).
+    Const(u128, u8),
     /// `-x`. A subtraction `a - b` is `a + (-b)`, so one rule set covers both.
     Neg(Id),
     /// A flat associative-commutative op over a sorted multiset of classes.
     Ac(Ac, &'a [Id]),
     Shift(Shift, Id, Id),
+    /// The same number in another width: `Cast(kind, x, to)` is of `to` bits.
+    Cast(CastKind, Id, u8),
+    /// A comparison of two numbers of one width: a bit.
+    Cmp(Pred, Id, Id),
+    /// `Select(c, a, b)` is `a` when the bit `c` is one, else `b`.
+    Select(Id, Id, Id),
 }
 
 impl Node<'_> {
@@ -120,17 +235,23 @@ impl Node<'_> {
     /// Whether `f` holds for a class this node reads.
     fn any_operand(&self, mut f: impl FnMut(Id) -> bool) -> bool {
         match self {
-            Node::Leaf(_) | Node::Const(_) => false,
-            Node::Neg(x) => f(*x),
+            Node::Leaf(_) | Node::Const(..) => false,
+            Node::Neg(x) | Node::Cast(_, x, _) => f(*x),
             Node::Ac(_, kids) => kids.iter().any(|&k| f(k)),
-            Node::Shift(_, a, b) => f(*a) || f(*b),
+            Node::Shift(_, a, b) | Node::Cmp(_, a, b) => f(*a) || f(*b),
+            Node::Select(c, a, b) => f(*c) || f(*a) || f(*b),
         }
     }
 }
 
 #[derive(Debug)]
 pub struct EGraph<'a> {
+    /// The width of a leaf that was not given one.
     bits: u32,
+    /// The width of each class.
+    widths: Vec<u8>,
+    /// The width of each leaf (absent is `bits`).
+    leaf_widths: Vec<u8>,
     /// What an op costs (extraction reads it).
     model: CostModel,
     /// Where the operands of the nodes are (and what a rule makes while it looks, see `rules`): owned by whoever made the graph, and freed with it.
@@ -227,6 +348,8 @@ impl<'a> EGraph<'a> {
         assert!((1..=128).contains(&bits), "a width of 1 to 128 bits");
         EGraph {
             bits,
+            widths: Vec::new(),
+            leaf_widths: Vec::new(),
             model: CostModel::GENERIC,
             bump,
             parent: Vec::new(),
@@ -257,27 +380,29 @@ impl<'a> EGraph<'a> {
     /// Says that leaf `leaf` is at most `bound` (as an unsigned number).
     pub fn set_leaf_bound(&mut self, leaf: u32, bound: u128) {
         if self.leaf_bounds.len() <= leaf as usize {
-            self.leaf_bounds.resize(leaf as usize + 1, mask(self.bits));
+            self.leaf_bounds.resize(leaf as usize + 1, u128::MAX);
         }
-        self.leaf_bounds[leaf as usize] = bound.min(mask(self.bits));
+        self.leaf_bounds[leaf as usize] = bound.min(mask(self.leaf_width(leaf)));
     }
 
     /// Says which bits of leaf `leaf` may be one, and which are.
     pub fn set_leaf_bits(&mut self, leaf: u32, maybe: u128, must: u128) {
         if self.leaf_bits.len() <= leaf as usize {
-            self.leaf_bits.resize(leaf as usize + 1, (mask(self.bits), 0));
+            self.leaf_bits.resize(leaf as usize + 1, (u128::MAX, 0));
         }
-        self.leaf_bits[leaf as usize] = (maybe & mask(self.bits), must & maybe & mask(self.bits));
+        let m = mask(self.leaf_width(leaf));
+        self.leaf_bits[leaf as usize] = (maybe & m, must & maybe & m);
     }
 
     /// The bits of leaf `leaf` that may be one, and the bits that are one.
     pub fn leaf_bits(&self, leaf: u32) -> (u128, u128) {
-        self.leaf_bits.get(leaf as usize).copied().unwrap_or((mask(self.bits), 0))
+        let m = mask(self.leaf_width(leaf));
+        self.leaf_bits.get(leaf as usize).map_or((m, 0), |&(maybe, must)| (maybe & m, must & m))
     }
 
     /// What is known of leaf `leaf`: at most this, as an unsigned number.
     pub fn leaf_bound(&self, leaf: u32) -> u128 {
-        self.leaf_bounds.get(leaf as usize).copied().unwrap_or(mask(self.bits))
+        self.leaf_bounds.get(leaf as usize).map_or(mask(self.leaf_width(leaf)), |&b| b.min(mask(self.leaf_width(leaf))))
     }
 
     /// Says what ops cost, for the extraction.
@@ -289,8 +414,44 @@ impl<'a> EGraph<'a> {
         self.model
     }
 
+    /// The width of a leaf that was not given one (what a graph of one width is).
     pub fn bits(&self) -> u32 {
         self.bits
+    }
+
+    /// The class of the number `value` of `bits` bits.
+    pub fn konst(&mut self, value: u128, bits: u32) -> Id {
+        self.add(Node::Const(value, bits as u8))
+    }
+
+    /// Says that leaf `leaf` has `bits` bits.
+    pub fn set_leaf_width(&mut self, leaf: u32, bits: u32) {
+        if self.leaf_widths.len() <= leaf as usize {
+            self.leaf_widths.resize(leaf as usize + 1, self.bits as u8);
+        }
+        self.leaf_widths[leaf as usize] = bits as u8;
+    }
+
+    pub fn leaf_width(&self, leaf: u32) -> u32 {
+        u32::from(self.leaf_widths.get(leaf as usize).copied().unwrap_or(self.bits as u8))
+    }
+
+    /// The width of class `id`.
+    pub fn width(&self, id: Id) -> u32 {
+        u32::from(self.widths[self.find(id) as usize])
+    }
+
+    /// The width a node has: what it reads, or what it says.
+    fn node_width(&self, node: &Node<'_>) -> u32 {
+        match node {
+            Node::Leaf(l) => self.leaf_width(*l),
+            Node::Const(_, bits) | Node::Cast(_, _, bits) => u32::from(*bits),
+            Node::Neg(x) => self.width(*x),
+            Node::Ac(_, kids) => self.width(kids[0]),
+            Node::Shift(_, a, _) => self.width(*a),
+            Node::Cmp(..) => 1,
+            Node::Select(_, a, _) => self.width(*a),
+        }
     }
 
     pub fn find(&self, mut id: Id) -> Id {
@@ -308,9 +469,12 @@ impl<'a> EGraph<'a> {
     /// The node reading the classes that are left, with its operands sorted. The same node (no allocation) when it already does.
     fn canonical(&self, node: &Node<'a>) -> Node<'a> {
         match *node {
-            Node::Leaf(_) | Node::Const(_) => *node,
+            Node::Leaf(_) | Node::Const(..) => *node,
             Node::Neg(x) => Node::Neg(self.find(x)),
             Node::Shift(op, a, b) => Node::Shift(op, self.find(a), self.find(b)),
+            Node::Cast(kind, x, to) => Node::Cast(kind, self.find(x), to),
+            Node::Cmp(pred, a, b) => Node::Cmp(pred, self.find(a), self.find(b)),
+            Node::Select(c, a, b) => Node::Select(self.find(c), self.find(a), self.find(b)),
             Node::Ac(op, kids) => {
                 if kids.windows(2).all(|w| w[0] <= w[1]) && kids.iter().all(|&k| self.find(k) == k) {
                     return *node;
@@ -334,7 +498,7 @@ impl<'a> EGraph<'a> {
     /// constant is kept to the width.
     pub fn add(&mut self, node: Node<'a>) -> Id {
         let node = match node {
-            Node::Const(c) => Node::Const(c & mask(self.bits)),
+            Node::Const(c, bits) => Node::Const(c & mask(u32::from(bits)), bits),
             other => self.canonical(&other),
         };
         if let Some(&id) = self.memo.get(&node) {
@@ -342,6 +506,8 @@ impl<'a> EGraph<'a> {
         }
         let id = self.parent.len() as Id;
         self.parent.push(id);
+        let width = self.node_width(&node);
+        self.widths.push(width as u8);
         let mut nodes = ArenaVec::with_capacity_in(2, self.bump);
         nodes.push(node);
         self.classes.push(nodes);
@@ -362,6 +528,7 @@ impl<'a> EGraph<'a> {
         if a == b {
             return a;
         }
+        debug_assert_eq!(self.widths[a as usize], self.widths[b as usize], "two classes of different widths are not one");
         // the older class is the root, so the classes of the input keep their ids
         let (root, gone) = if a < b { (a, b) } else { (b, a) };
         self.parent[gone as usize] = root;
@@ -555,7 +722,7 @@ impl<'a> EGraph<'a> {
     /// The constant the class is known to be.
     pub fn const_of(&self, id: Id) -> Option<u128> {
         self.nodes(id).iter().find_map(|n| match n {
-            Node::Const(c) => Some(*c),
+            Node::Const(c, _) => Some(*c),
             _ => None,
         })
     }
@@ -563,7 +730,7 @@ impl<'a> EGraph<'a> {
     /// Whether `node` is already in the graph (read-only).
     pub fn lookup(&self, node: &Node<'a>) -> Option<Id> {
         let node = match node {
-            Node::Const(c) => Node::Const(c & mask(self.bits)),
+            Node::Const(c, bits) => Node::Const(c & mask(u32::from(*bits)), *bits),
             other => self.canonical(other),
         };
         self.memo.get(&node).map(|&id| self.find(id))
@@ -589,7 +756,7 @@ mod tests {
     fn a_constant_is_kept_to_the_width() {
         let bump = SyncBump::new();
         let mut g = EGraph::new(8, &bump);
-        let (x, y) = (g.add(Node::Const(0x1ff)), g.add(Node::Const(0xff)));
+        let (x, y) = (g.add(Node::Const(0x1ff, 8)), g.add(Node::Const(0xff, 8)));
         assert_eq!(x, y);
         assert_eq!(g.const_of(x), Some(0xff));
     }

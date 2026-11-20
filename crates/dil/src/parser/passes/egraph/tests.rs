@@ -46,7 +46,10 @@ fn sub(a: Box<E>, b: Box<E>) -> Box<E> {
 fn import<'a>(g: &mut EGraph<'a>, e: &E) -> Id {
     match e {
         Var(i) => g.add(Node::Leaf(*i)),
-        Const(c) => g.add(Node::Const(*c)),
+        Const(c) => {
+            let b = g.bits();
+            g.konst(*c, b)
+        }
         Bin(op, a, b) => {
             let (a, b) = (import(g, a), import(g, b));
             g.add_ac(*op, &[a, b])
@@ -62,12 +65,14 @@ fn import<'a>(g: &mut EGraph<'a>, e: &E) -> Id {
         }
         Shl(a, n) => {
             let a = import(g, a);
-            let n = g.add(Node::Const(*n as u128));
+            let b = g.bits();
+            let n = g.konst(*n as u128, b);
             g.add(Node::Shift(Shift::Shl, a, n))
         }
         DivU(a, d) | RemU(a, d) | DivS(a, d) | RemS(a, d) => {
             let a = import(g, a);
-            let d = g.add(Node::Const(*d));
+            let b = g.bits();
+            let d = g.konst(*d, b);
             let op = match e {
                 DivU(..) => Shift::DivU,
                 RemU(..) => Shift::RemU,
@@ -138,7 +143,7 @@ fn same_value(e: &E, plan: &Plan, bits: u32, samples: u64) {
             vec![mask(bits); 4],
         ] {
             let want = eval(e, &vars, bits);
-            let got = plan.eval(bits, &|l| vars[l as usize])[0];
+            let got = plan.eval(&|l| vars[l as usize])[0];
             if want.is_some() {
                 assert_eq!(got, want, "{e:?} at {bits} bits with {vars:?}\nplan {plan:?}");
             }
@@ -172,7 +177,7 @@ fn what_cancels_after_distributing_is_a_constant() {
     let e = sub(mul(k(2), add(var(0), k(3))), mul(k(2), var(0)));
     let plan = check(e, 32);
     assert_eq!(plan.ops(), 0, "{plan:?}");
-    assert_eq!(plan.steps[plan.roots[0]], Step::Const(6));
+    assert!(matches!(plan.steps[plan.roots[0]], Step::Const(6, _)));
 }
 
 #[test]
@@ -280,7 +285,7 @@ fn a_product_over_a_sum_cancels_against_its_parts() {
     let e = sub(sub(mul(var(0), add(var(1), var(2))), mul(var(0), var(1))), mul(var(0), var(2)));
     let plan = check(e, 32);
     assert_eq!(plan.ops(), 0, "{plan:?}");
-    assert_eq!(plan.steps[plan.roots[0]], Step::Const(0));
+    assert!(matches!(plan.steps[plan.roots[0]], Step::Const(0, _)));
 }
 
 /// What it does not cancel is left: a product over a sum with nothing to meet is not distributed (the graph stays small).
@@ -338,11 +343,11 @@ fn a_bound_on_a_leaf_makes_what_it_cannot_reach_nothing() {
         let plan = extract(&g, &[root], &|_, _| true).unwrap();
         assert_eq!(plan.ops(), 0, "{what}: {plan:?}");
         if let Some(c) = constant {
-            assert_eq!(plan.steps[plan.roots[0]], Step::Const(c), "{what}");
+            assert!(matches!(plan.steps[plan.roots[0]], Step::Const(x, _) if x == c), "{what}");
         }
         // and it is the value, for every value the leaf can be
         for x in 0..=255u128 {
-            assert_eq!(plan.eval(32, &|_| x)[0], eval(&e, &[x, 0, 0, 0], 32), "{what} at {x}");
+            assert_eq!(plan.eval(&|_| x)[0], eval(&e, &[x, 0, 0, 0], 32), "{what} at {x}");
         }
     }
     // without the bound it is what it was
@@ -377,26 +382,21 @@ fn the_cost_model_decides_between_a_product_and_a_shift() {
     assert_eq!(shifts.cost(), 1);
 }
 
-/// A signed division or remainder by a power of two is a few cheap ops, and means what the division means (rounding toward zero) for every number: checked on all of them at small widths.
+/// A signed division or remainder is folded and bounded but not rewritten: its sequence of shifts is for the back end.
 #[test]
-fn a_signed_division_by_a_power_of_two_rounds_toward_zero() {
-    for bits in [4u32, 8] {
-        // a divisor below the sign bit (8 in 4 bits is the smallest number, which is negative)
-        for d in [2u128, 4, 8].into_iter().filter(|&d| d < 1 << (bits - 1)) {
-            for e in [Box::new(DivS(var(0), d)), Box::new(RemS(var(0), d))] {
-                let (plan, _) = optimize(&e, bits);
-                assert!(plan.cost() < 20, "{e:?} at {bits}: {plan:?}");
-                for x in 0..1u128 << bits {
-                    assert_eq!(plan.eval(bits, &|_| x)[0], eval(&e, &[x, 0, 0, 0], bits), "{e:?} at {bits} bits, x = {x}");
-                }
-            }
-        }
+fn a_signed_division_is_not_rewritten() {
+    for e in [Box::new(DivS(var(0), 8)), Box::new(RemS(var(0), 8))] {
+        let plan = check(e, 32);
+        assert_eq!(plan.ops(), 1, "{plan:?}");
+        assert!(matches!(plan.steps.last(), Some(Step::Bin(Op::Shift(Shift::DivS | Shift::RemS), ..))), "{plan:?}");
     }
-    // by one, the value and zero; by a number that is not a power of two, the division stays
-    assert_eq!(check(Box::new(DivS(var(0), 1)), 32).ops(), 0);
-    assert_eq!(check(Box::new(RemS(var(0), 1)), 32).ops(), 0);
-    let plan = check(Box::new(DivS(var(0), 10)), 32);
-    assert!(matches!(plan.steps.last(), Some(Step::Bin(Op::Shift(Shift::DivS), ..))), "{plan:?}");
+    // by constants, it is the number
+    let bump = SyncBump::new();
+    let mut g = EGraph::new(8, &bump);
+    let (a, b) = (g.konst(0xf9, 8), g.konst(2, 8)); // -7 / 2
+    let root = g.add(Node::Shift(Shift::DivS, a, b));
+    saturate(&mut g, Limits::default());
+    assert!(matches!(extract(&g, &[root], &|_, _| true).unwrap().steps[0], Step::Const(0xfd, _))); // -3
 }
 
 /// What is known of the bits of a value decides masks, ors and shifts with constants, whatever the constant is: checked on every value the bits allow.
@@ -425,10 +425,10 @@ fn known_bits_decide_masks_ors_and_shifts() {
         let plan = extract(&g, &[root], &|_, _| true).unwrap();
         assert_eq!(plan.ops(), ops, "{what}: {plan:?}");
         if let Some(c) = constant {
-            assert_eq!(plan.steps[plan.roots[0]], Step::Const(c), "{what}");
+            assert!(matches!(plan.steps[plan.roots[0]], Step::Const(x, _) if x == c), "{what}");
         }
         for x in (0..=0xffu128).filter(|x| x & must == must) {
-            assert_eq!(plan.eval(16, &|_| x)[0], eval(&e, &[x, 0, 0, 0], 16), "{what} at {x:#x}");
+            assert_eq!(plan.eval(&|_| x)[0], eval(&e, &[x, 0, 0, 0], 16), "{what} at {x:#x}");
         }
     }
 }

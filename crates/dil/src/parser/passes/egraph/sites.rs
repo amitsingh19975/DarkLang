@@ -11,7 +11,7 @@
 
 use super::{
     extract::Op,
-    graph::{Ac, Shift},
+    graph::{Ac, CastKind, Pred, Shift},
 };
 
 /// An operand of an op of the block.
@@ -31,6 +31,10 @@ pub enum Kind {
     Ac(Ac),
     Sub,
     Shift(Shift),
+    Cast(CastKind),
+    Cmp(Pred),
+    /// The condition is `a`, the value when it is one `b`, the other `c`.
+    Select,
 }
 
 impl Kind {
@@ -39,16 +43,20 @@ impl Kind {
             Kind::Ac(op) => Op::Ac(op).cost_in(model),
             Kind::Sub => Op::Sub.cost_in(model),
             Kind::Shift(s) => Op::Shift(s).cost_in(model),
+            Kind::Cast(_) => model.cast,
+            Kind::Cmp(_) => model.compare,
+            Kind::Select => model.select,
         }
     }
 }
 
-/// An op of the block with two operands.
+/// An op of the block with up to three operands (the ones it has not are `Const(0)`).
 #[derive(Debug, Clone, Copy)]
 pub struct Site {
     pub kind: Kind,
     pub a: Src,
     pub b: Src,
+    pub c: Src,
 }
 
 /// The most terms or factors looked at for one op: a sum of more is looked at as the part of it that is.
@@ -104,6 +112,7 @@ fn has_const(srcs: &[(Src, bool)]) -> bool {
 fn is_small(ops: &[Site], src: Src) -> bool {
     match src {
         Src::Narrow(_) => true,
+        Src::Value(i) if matches!(ops[i].kind, Kind::Cast(CastKind::ExtU | CastKind::Trunc)) => true,
         Src::Value(i) => matches!(
             ops[i].kind,
             Kind::Ac(Ac::And | Ac::Or | Ac::MinU) | Kind::Shift(Shift::ShrU | Shift::ShrS | Shift::Shl | Shift::DivU | Shift::RemU)
@@ -115,11 +124,11 @@ fn is_small(ops: &[Site], src: Src) -> bool {
 /// Whether anything in `ops` is a site for a rule of the graph.
 pub fn has_site(ops: &[Site]) -> bool {
     // the same op on the same operands twice (in either order for an op that does not mind): one in the graph, whatever the rest is
-    let mut seen: ahash::AHashSet<(Kind, Src, Src)> = ahash::AHashSet::with_capacity(ops.len());
+    let mut seen: ahash::AHashSet<(Kind, Src, Src, Src)> = ahash::AHashSet::with_capacity(ops.len());
     for op in ops {
         let key = match op.kind {
-            Kind::Ac(_) if op.a > op.b => (op.kind, op.b, op.a),
-            _ => (op.kind, op.a, op.b),
+            Kind::Ac(_) if op.a > op.b => (op.kind, op.b, op.a, op.c),
+            _ => (op.kind, op.a, op.b, op.c),
         };
         if !seen.insert(key) {
             return true;
@@ -139,6 +148,44 @@ pub fn has_site(ops: &[Site]) -> bool {
             }
         }
         match op.kind {
+            // a change of width of a constant, of a change of width, or a truncation of arithmetic (which is done in the narrow width)
+            Kind::Cast(kind) => {
+                if matches!(op.a, Src::Const(_)) {
+                    return true;
+                }
+                if let Src::Value(i) = op.a {
+                    let narrows = kind == CastKind::Trunc
+                        && matches!(ops[i].kind, Kind::Ac(Ac::Add | Ac::Mul | Ac::And | Ac::Or | Ac::Xor) | Kind::Sub | Kind::Shift(Shift::Shl) | Kind::Select);
+                    if narrows || matches!(ops[i].kind, Kind::Cast(_)) {
+                        return true;
+                    }
+                }
+            }
+            // a comparison with a constant, with itself, of something small, or of something that changed width
+            Kind::Cmp(_) => {
+                let changed = |s: Src| matches!(s, Src::Value(i) if matches!(ops[i].kind, Kind::Cast(_)));
+                if op.a == op.b
+                    || matches!(op.a, Src::Const(_))
+                    || matches!(op.b, Src::Const(_))
+                    || is_small(ops, op.a)
+                    || is_small(ops, op.b)
+                    || changed(op.a)
+                    || changed(op.b)
+                {
+                    return true;
+                }
+            }
+            // a select of what it compares (a minimum or a maximum), of one value twice, on a constant, or between constants
+            Kind::Select => {
+                if op.b == op.c || matches!(op.a, Src::Const(_)) || (matches!(op.b, Src::Const(_)) && matches!(op.c, Src::Const(_))) {
+                    return true;
+                }
+                if let Src::Value(i) = op.a {
+                    if matches!(ops[i].kind, Kind::Cmp(_)) && ((ops[i].a, ops[i].b) == (op.b, op.c) || (ops[i].a, ops[i].b) == (op.c, op.b)) {
+                        return true;
+                    }
+                }
+            }
             Kind::Ac(ac) => {
                 // `x * 2^k` is a shift
                 if ac == Ac::Mul {
@@ -174,7 +221,7 @@ pub fn has_site(ops: &[Site]) -> bool {
                 }
             }
             // a division or a remainder by a power of two (or one) is a shift or a mask
-            Kind::Shift(Shift::DivU | Shift::RemU | Shift::DivS | Shift::RemS) => {
+            Kind::Shift(Shift::DivU | Shift::RemU) => {
                 if matches!(op.b, Src::Const(c) if c.is_power_of_two()) {
                     return true;
                 }
@@ -229,7 +276,7 @@ mod tests {
     use super::*;
 
     fn op(kind: Kind, a: Src, b: Src) -> Site {
-        Site { kind, a, b }
+        Site { kind, a, b, c: Src::Const(0) }
     }
     use Kind::{Ac as A, Shift as Sh, Sub};
     use Src::{Const as C, Leaf as L, Value as V};

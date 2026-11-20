@@ -38,13 +38,18 @@ pub struct CostModel {
     pub min_max: u32,
     /// Unsigned division and remainder.
     pub divide: u32,
+    /// A change of width (a zero or sign extension is a move on most cores; a truncation is nothing, and costs what it is told here).
+    pub cast: u32,
+    pub compare: u32,
+    /// A select (a conditional move).
+    pub select: u32,
 }
 
 impl CostModel {
     pub const GENERIC: CostModel = CostModel::new(1, 1, 3, 2, 20);
 
     pub const fn new(simple: u32, shift: u32, multiply: u32, min_max: u32, divide: u32) -> Self {
-        CostModel { simple, shift, multiply, min_max, divide }
+        CostModel { simple, shift, multiply, min_max, divide, cast: 1, compare: 1, select: 1 }
     }
 
     /// The row for the core the target names, else for the architecture family of `target`.

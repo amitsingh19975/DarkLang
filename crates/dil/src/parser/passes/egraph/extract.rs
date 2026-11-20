@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 
 use super::{
     cost::CostModel,
-    graph::{Ac, EGraph, Id, Node, Shift, eval_ac, eval_shift, mask},
+    graph::{Ac, CastKind, EGraph, Id, Node, Pred, Shift, eval_ac, eval_shift, mask, signed},
 };
 
 /// An op of a plan: the ops of `arith` the graph knows, and the subtraction a sum of a negation is written as.
@@ -50,15 +50,40 @@ impl Op {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    Const(u128),
+    /// A number of this many bits.
+    Const(u128, u32),
     /// A value of the input, by the number the caller gave it.
     Leaf(u32),
     Bin(Op, usize, usize),
+    /// The number of a step in another width (the width it goes to).
+    Cast(CastKind, usize, u32),
+    Cmp(Pred, usize, usize),
+    /// `Select(c, a, b)`: `a` when the bit `c` is one, else `b`.
+    Select(usize, usize, usize),
+}
+
+impl Step {
+    /// The steps this one reads.
+    pub fn reads(&self) -> SmallVec<[usize; 3]> {
+        match self {
+            Step::Const(..) | Step::Leaf(_) => SmallVec::new(),
+            Step::Bin(_, a, b) | Step::Cmp(_, a, b) => SmallVec::from_slice(&[*a, *b]),
+            Step::Cast(_, a, _) => SmallVec::from_slice(&[*a]),
+            Step::Select(c, a, b) => SmallVec::from_slice(&[*c, *a, *b]),
+        }
+    }
+
+    /// Whether the step is an op (it costs something) and not a number or a value.
+    pub fn is_op(&self) -> bool {
+        !matches!(self, Step::Const(..) | Step::Leaf(_))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Plan {
     pub steps: Vec<Step>,
+    /// The width of the value of each step.
+    pub widths: Vec<u32>,
     /// What the ops of the plan cost (the model of the graph it was made from).
     pub model: CostModel,
     /// The step of each root asked for, in order.
@@ -72,25 +97,26 @@ impl Plan {
             .iter()
             .map(|s| match s {
                 Step::Bin(op, ..) => op.cost_in(&self.model),
-                _ => 0,
+                Step::Cast(..) => self.model.cast,
+                Step::Cmp(..) => self.model.compare,
+                Step::Select(..) => self.model.select,
+                Step::Const(..) | Step::Leaf(_) => 0,
             })
             .sum()
     }
 
     pub fn ops(&self) -> usize {
-        self.steps
-            .iter()
-            .filter(|s| matches!(s, Step::Bin(..)))
-            .count()
+        self.steps.iter().filter(|s| s.is_op()).count()
     }
 
-    /// The value of every root for the leaf values `leaf`, at `bits` bits. `None` where a shift is out of range.
-    pub fn eval(&self, bits: u32, leaf: &dyn Fn(u32) -> u128) -> Vec<Option<u128>> {
-        let m = mask(bits);
+    /// The value of every root for the leaf values `leaf` (each taken to its width). `None` where a shift is out of range or a division is by zero.
+    pub fn eval(&self, leaf: &dyn Fn(u32) -> u128) -> Vec<Option<u128>> {
         let mut values: Vec<Option<u128>> = Vec::with_capacity(self.steps.len());
-        for step in &self.steps {
+        for (i, step) in self.steps.iter().enumerate() {
+            let bits = self.widths[i];
+            let m = mask(bits);
             values.push(match step {
-                Step::Const(c) => Some(c & m),
+                Step::Const(c, _) => Some(c & m),
                 Step::Leaf(l) => Some(leaf(*l) & m),
                 Step::Bin(op, a, b) => match (values[*a], values[*b]) {
                     (Some(a), Some(b)) => match op {
@@ -98,6 +124,22 @@ impl Plan {
                         Op::Sub => Some(a.wrapping_sub(b) & m),
                         Op::Shift(s) => eval_shift(*s, a, b, bits),
                     },
+                    _ => None,
+                },
+                Step::Cast(kind, a, to) => values[*a].map(|x| {
+                    let from = self.widths[*a];
+                    match kind {
+                        CastKind::ExtU => x,
+                        CastKind::ExtS => (signed(x, from) as u128) & mask(*to),
+                        CastKind::Trunc => x & mask(*to),
+                    }
+                }),
+                Step::Cmp(pred, a, b) => match (values[*a], values[*b]) {
+                    (Some(x), Some(y)) => Some(u128::from(pred.eval(x, y, self.widths[*a]))),
+                    _ => None,
+                },
+                Step::Select(c, a, b) => match (values[*c], values[*a], values[*b]) {
+                    (Some(c), Some(a), Some(b)) => Some(if c & 1 == 1 { a } else { b }),
                     _ => None,
                 },
             });
@@ -153,7 +195,7 @@ pub fn extract_with(g: &EGraph<'_>, roots: &[Id], leaf_ok: &dyn Fn(u32, usize) -
         let mut any = false;
         for class in 0..n {
             let step = planned[class];
-            let made = step != NONE && matches!(plan.steps[step as usize], Step::Bin(..));
+            let made = step != NONE && plan.steps[step as usize].is_op();
             any |= made && !shared[class];
             shared[class] = made;
         }
@@ -179,7 +221,7 @@ fn plan_roots<'b>(
 ) -> Option<(Plan, Table<'b, u32>)> {
     let mut plan = Plan { model: g.model(), ..Plan::default() };
     let mut planned = table(bump, g.id_bound(), NONE);
-    let mut constants: AHashMap<u128, usize> = AHashMap::new();
+    let mut constants: AHashMap<(u128, u32), usize> = AHashMap::new();
     for (i, &root) in roots.iter().enumerate() {
         let best = costs(g, bump, &planned, shared, &|l| leaf_ok(l, i));
         let step = build(g, bump, g.find(root), &best, &mut plan, &mut planned, &mut constants)?;
@@ -337,8 +379,17 @@ fn node_cost(
 ) -> Option<(u32, u32)> {
     match node {
         Node::Leaf(l) => leaf_ok(*l).then_some((0, 0)),
-        Node::Const(_) => Some((0, 0)),
+        Node::Const(..) => Some((0, 0)),
         Node::Neg(x) => Some(add(class_cost(best, shared, g.find(*x))?, (Op::Sub.cost_in(&g.model()), 1))),
+        Node::Cast(_, x, _) => Some(add(class_cost(best, shared, g.find(*x))?, (g.model().cast, 1))),
+        Node::Cmp(_, a, b) => {
+            let kids = add(class_cost(best, shared, g.find(*a))?, class_cost(best, shared, g.find(*b))?);
+            Some(add(kids, (g.model().compare, 1)))
+        }
+        Node::Select(c, a, b) => {
+            let kids = add(add(class_cost(best, shared, g.find(*c))?, class_cost(best, shared, g.find(*a))?), class_cost(best, shared, g.find(*b))?);
+            Some(add(kids, (g.model().select, 1)))
+        }
         Node::Shift(op, a, b) => {
             let kids = add(class_cost(best, shared, g.find(*a))?, class_cost(best, shared, g.find(*b))?);
             Some(add(kids, (Op::Shift(*op).cost_in(&g.model()), 1)))
@@ -366,20 +417,30 @@ fn node_cost(
     }
 }
 
-fn constant(plan: &mut Plan, constants: &mut AHashMap<u128, usize>, c: u128) -> usize {
-    *constants.entry(c).or_insert_with(|| {
-        plan.steps.push(Step::Const(c));
-        plan.steps.len() - 1
-    })
+/// Adds a step that makes a value of `width` bits.
+fn push(plan: &mut Plan, width: u32, step: Step) -> usize {
+    plan.steps.push(step);
+    plan.widths.push(width);
+    plan.steps.len() - 1
+}
+
+fn constant(plan: &mut Plan, constants: &mut AHashMap<(u128, u32), usize>, c: u128, bits: u32) -> usize {
+    if let Some(&step) = constants.get(&(c, bits)) {
+        return step;
+    }
+    let step = push(plan, bits, Step::Const(c, bits));
+    constants.insert((c, bits), step);
+    step
 }
 
 /// The classes the chosen node of `id` reads to be computed: what a sum subtracts is read as the operand of its negation.
 fn needs(g: &EGraph<'_>, id: Id, best: &[Option<Best>], planned: &[u32], out: &mut Vec<Id>) -> Option<()> {
     let chosen = best[id as usize]?;
     match *g.nodes(id).get(chosen.node as usize)? {
-        Node::Leaf(_) | Node::Const(_) => {}
-        Node::Neg(x) => out.push(x),
-        Node::Shift(_, a, b) => out.extend([a, b]),
+        Node::Leaf(_) | Node::Const(..) => {}
+        Node::Neg(x) | Node::Cast(_, x, _) => out.push(x),
+        Node::Shift(_, a, b) | Node::Cmp(_, a, b) => out.extend([a, b]),
+        Node::Select(c, a, b) => out.extend([c, a, b]),
         Node::Ac(op, kids) => {
             for &k in kids {
                 let k = g.find(k);
@@ -417,7 +478,7 @@ fn build<'b>(
     best: &[Option<Best>],
     plan: &mut Plan,
     planned: &mut [u32],
-    constants: &mut AHashMap<u128, usize>,
+    constants: &mut AHashMap<(u128, u32), usize>,
 ) -> Option<usize> {
     let root = g.find(root);
     if planned[root as usize] != NONE {
@@ -462,28 +523,25 @@ fn emit(
     best: &[Option<Best>],
     plan: &mut Plan,
     planned: &[u32],
-    constants: &mut AHashMap<u128, usize>,
+    constants: &mut AHashMap<(u128, u32), usize>,
 ) -> Option<usize> {
     let chosen = best[id as usize]?;
     let step_of = |c: Id| match planned[g.find(c) as usize] {
         NONE => None,
         step => Some(step as usize),
     };
+    let w = g.width(id);
     Some(match *g.nodes(id).get(chosen.node as usize)? {
-        Node::Leaf(l) => {
-            plan.steps.push(Step::Leaf(l));
-            plan.steps.len() - 1
-        }
-        Node::Const(c) => constant(plan, constants, c),
+        Node::Leaf(l) => push(plan, w, Step::Leaf(l)),
+        Node::Const(c, bits) => constant(plan, constants, c, u32::from(bits)),
         Node::Neg(x) => {
-            let zero = constant(plan, constants, 0);
-            plan.steps.push(Step::Bin(Op::Sub, zero, step_of(x)?));
-            plan.steps.len() - 1
+            let zero = constant(plan, constants, 0, w);
+            push(plan, w, Step::Bin(Op::Sub, zero, step_of(x)?))
         }
-        Node::Shift(op, a, b) => {
-            plan.steps.push(Step::Bin(Op::Shift(op), step_of(a)?, step_of(b)?));
-            plan.steps.len() - 1
-        }
+        Node::Shift(op, a, b) => push(plan, w, Step::Bin(Op::Shift(op), step_of(a)?, step_of(b)?)),
+        Node::Cast(kind, x, to) => push(plan, u32::from(to), Step::Cast(kind, step_of(x)?, u32::from(to))),
+        Node::Cmp(pred, a, b) => push(plan, 1, Step::Cmp(pred, step_of(a)?, step_of(b)?)),
+        Node::Select(c, a, b) => push(plan, w, Step::Select(step_of(c)?, step_of(a)?, step_of(b)?)),
         Node::Ac(op, kids) => {
             // constants go last, and in a sum the negated operands are subtracted
             let mut positive: SmallVec<[Id; 16]> = SmallVec::new();
@@ -499,19 +557,16 @@ fn emit(
             let mut acc = match positive.split_first() {
                 Some((&first, _)) => step_of(first)?,
                 None => {
-                    let zero = constant(plan, constants, 0);
+                    let zero = constant(plan, constants, 0, w);
                     let first = negative.remove(0);
-                    plan.steps.push(Step::Bin(Op::Sub, zero, step_of(first)?));
-                    plan.steps.len() - 1
+                    push(plan, w, Step::Bin(Op::Sub, zero, step_of(first)?))
                 }
             };
             for &k in positive.iter().skip(1) {
-                plan.steps.push(Step::Bin(Op::Ac(op), acc, step_of(k)?));
-                acc = plan.steps.len() - 1;
+                acc = push(plan, w, Step::Bin(Op::Ac(op), acc, step_of(k)?));
             }
             for &k in &negative {
-                plan.steps.push(Step::Bin(Op::Sub, acc, step_of(k)?));
-                acc = plan.steps.len() - 1;
+                acc = push(plan, w, Step::Bin(Op::Sub, acc, step_of(k)?));
             }
             acc
         }

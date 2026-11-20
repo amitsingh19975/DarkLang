@@ -22,3 +22,5 @@ mod bench;
 mod pass_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wide_tests;

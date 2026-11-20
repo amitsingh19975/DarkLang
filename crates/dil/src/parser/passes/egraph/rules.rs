@@ -12,7 +12,7 @@
 use dark_lang_adt::sync_bump::{ArenaVec, SyncBump};
 use smallvec::SmallVec;
 
-use super::graph::{Ac, EGraph, Id, Node, Shift, eval_ac, eval_shift, mask};
+use super::graph::{Ac, CastKind, EGraph, Id, Node, Pred, Shift, eval_ac, eval_shift, mask, signed};
 use crate::parser::dialects::arith::{Elem, Same, algebra_of};
 
 /// An expression to add to the graph: classes that are there, and nodes made of them. The operands of a node are in the arena of the round
@@ -20,10 +20,14 @@ use crate::parser::dialects::arith::{Elem, Same, algebra_of};
 #[derive(Debug, Clone, Copy)]
 pub enum Term<'t> {
     Id(Id),
-    Const(u128),
+    /// A number of this many bits.
+    Const(u128, u32),
     Neg(&'t Term<'t>),
     Ac(Ac, &'t [Term<'t>]),
     Shift(Shift, &'t Term<'t>, &'t Term<'t>),
+    Cast(CastKind, &'t Term<'t>, u32),
+    Cmp(Pred, &'t Term<'t>, &'t Term<'t>),
+    Select(&'t Term<'t>, &'t Term<'t>, &'t Term<'t>),
 }
 
 /// What is known of how big each class is (an upper bound on its unsigned value), made when a rule first asks in a round.
@@ -92,6 +96,18 @@ impl<'t> Mk<'t> {
         Term::Neg(self.bump.alloc(term))
     }
 
+    fn cast(&self, kind: CastKind, x: Term<'t>, to: u32) -> Term<'t> {
+        Term::Cast(kind, self.bump.alloc(x), to)
+    }
+
+    fn cmp(&self, pred: Pred, a: Term<'t>, b: Term<'t>) -> Term<'t> {
+        Term::Cmp(pred, self.bump.alloc(a), self.bump.alloc(b))
+    }
+
+    fn select(&self, c: Term<'t>, a: Term<'t>, b: Term<'t>) -> Term<'t> {
+        Term::Select(self.bump.alloc(c), self.bump.alloc(a), self.bump.alloc(b))
+    }
+
     fn shift(&self, op: Shift, a: Term<'t>, b: Term<'t>) -> Term<'t> {
         Term::Shift(op, self.bump.alloc(a), self.bump.alloc(b))
     }
@@ -104,7 +120,7 @@ type Ids = SmallVec<[Id; 16]>;
 pub fn add_term<'a>(g: &mut EGraph<'a>, term: &Term<'_>) -> Id {
     match term {
         Term::Id(id) => g.find(*id),
-        Term::Const(c) => g.add(Node::Const(*c)),
+        Term::Const(c, bits) => g.konst(*c, *bits),
         Term::Neg(x) => {
             let x = add_term(g, x);
             g.add(Node::Neg(x))
@@ -116,6 +132,18 @@ pub fn add_term<'a>(g: &mut EGraph<'a>, term: &Term<'_>) -> Id {
         Term::Shift(op, a, b) => {
             let (a, b) = (add_term(g, a), add_term(g, b));
             g.add(Node::Shift(*op, a, b))
+        }
+        Term::Cast(kind, x, to) => {
+            let x = add_term(g, x);
+            g.add(Node::Cast(*kind, x, *to as u8))
+        }
+        Term::Cmp(pred, a, b) => {
+            let (a, b) = (add_term(g, a), add_term(g, b));
+            g.add(Node::Cmp(*pred, a, b))
+        }
+        Term::Select(c, a, b) => {
+            let (c, a, b) = (add_term(g, c), add_term(g, a), add_term(g, b));
+            g.add(Node::Select(c, a, b))
         }
     }
 }
@@ -141,11 +169,10 @@ fn ceil_mask(x: u128) -> u128 {
 /// both sides may have, a shift moves them, a sum is at most the sum and has the low zeros the least of its terms has. A few passes, in the order of the ids (what a node reads
 /// is mostly before it): everything said is true after any of them, so it does not have to run to a fixpoint.
 fn bounds_of<'b>(g: &EGraph<'_>, bump: &'b SyncBump) -> ArenaVec<'b, Known> {
-    let m = mask(g.bits());
     let n = g.id_bound();
     let mut table: ArenaVec<'b, Known> = ArenaVec::with_capacity_in(n, bump);
-    for _ in 0..n {
-        table.push(Known::nothing(m));
+    for c in 0..n {
+        table.push(Known::nothing(mask(g.width(c as Id))));
     }
     for _ in 0..3 {
         let mut changed = false;
@@ -153,8 +180,9 @@ fn bounds_of<'b>(g: &EGraph<'_>, bump: &'b SyncBump) -> ArenaVec<'b, Known> {
             if g.find(c as Id) != c as Id {
                 continue;
             }
+            let bits = g.width(c as Id);
             for node in g.nodes(c as Id) {
-                let said = node_known(g, node, &table, m);
+                let said = node_known(g, node, &table, bits);
                 let was = table[c];
                 // every node is true of the class: what is known is all of it together
                 let now = Known { upper: was.upper.min(said.upper), maybe: was.maybe & said.maybe, must: was.must | said.must };
@@ -175,27 +203,74 @@ fn low_zeros(k: Known) -> u32 {
     if k.maybe == 0 { 127 } else { k.maybe.trailing_zeros() }
 }
 
-fn node_known(g: &EGraph<'_>, node: &Node<'_>, table: &[Known], m: u128) -> Known {
+/// The bits `from..to`: what an extension of a number of `from` bits to `to` bits adds.
+fn high_bits(from: u32, to: u32) -> u128 {
+    mask(to) & !mask(from)
+}
+
+fn node_known(g: &EGraph<'_>, node: &Node<'_>, table: &[Known], bits: u32) -> Known {
     let of = |k: Id| table[g.find(k) as usize];
-    let bits = g.bits();
+    let m = mask(bits);
     match node {
         Node::Leaf(l) => {
             let (maybe, must) = g.leaf_bits(*l);
             let upper = g.leaf_bound(*l);
             Known { upper, maybe: maybe & ceil_mask(upper), must }
         }
-        Node::Const(c) => Known { upper: *c, maybe: *c, must: *c },
-        Node::Neg(_) => Known::nothing(m),
+        Node::Const(c, _) => Known { upper: *c, maybe: *c, must: *c },
+        // -x has the zeros at the low end that x has, and is zero when x is
+        Node::Neg(x) => {
+            let k = of(*x);
+            if k.maybe == 0 {
+                Known { upper: 0, maybe: 0, must: 0 }
+            } else {
+                Known { upper: m, maybe: m & !((1u128 << low_zeros(k).min(127)) - 1), must: 0 }
+            }
+        }
+        Node::Cast(kind, x, to) => {
+            let (k, from, to) = (of(*x), g.width(*x), u32::from(*to));
+            match kind {
+                CastKind::ExtU => k,
+                // a number whose top bit cannot be set is extended with zeros, and one that may be, with whatever the top bit is
+                CastKind::ExtS if k.maybe >> (from - 1) == 0 => k,
+                CastKind::ExtS => Known {
+                    upper: mask(to),
+                    maybe: k.maybe | high_bits(from, to),
+                    must: k.must | if k.must >> (from - 1) & 1 == 1 { high_bits(from, to) } else { 0 },
+                },
+                CastKind::Trunc => {
+                    let mt = mask(to);
+                    Known { upper: if k.upper <= mt { k.upper } else { mt }, maybe: k.maybe & mt, must: k.must & mt }
+                }
+            }
+        }
+        Node::Cmp(..) => Known { upper: 1, maybe: 1, must: 0 },
+        Node::Select(_, a, b) => {
+            let (x, y) = (of(*a), of(*b));
+            Known { upper: x.upper.max(y.upper), maybe: x.maybe | y.maybe, must: x.must & y.must }
+        }
         Node::Shift(op, a, b) => {
             let x = of(*a);
-            match (op, g.const_of(*b)) {
+            let k = g.const_of(*b);
+            // a signed division or remainder of a number that cannot be negative is the unsigned one
+            let op = match op {
+                Shift::DivS if x.maybe >> (bits - 1) == 0 => &Shift::DivU,
+                Shift::RemS if x.maybe >> (bits - 1) == 0 => &Shift::RemU,
+                other => other,
+            };
+            match (op, k) {
                 (Shift::ShrU, Some(k)) if k < bits as u128 => Known { upper: x.upper >> k, maybe: x.maybe >> k, must: x.must >> k },
                 (Shift::Shl, Some(k)) if k < bits as u128 => {
                     let upper = x.upper.checked_shl(k as u32).filter(|&u| u <= m && u >> k == x.upper).unwrap_or(m);
                     Known { upper, maybe: (x.maybe << k) & m, must: (x.must << k) & m }
                 }
-                // an arithmetic shift of a value that cannot have its top bit set is a shift of the bits
+                // an arithmetic shift of a number that cannot be negative is a shift of the bits
                 (Shift::ShrS, Some(k)) if k < bits as u128 && x.maybe >> (bits - 1) == 0 => Known { upper: x.upper >> k, maybe: x.maybe >> k, must: x.must >> k },
+                // and of one that may be, a shift of the bits with the top ones copied (a one at the top stays one)
+                (Shift::ShrS, Some(k)) if k > 0 && k < bits as u128 => {
+                    let top = high_bits(bits - k as u32, bits);
+                    Known { upper: m, maybe: (x.maybe >> k) | top, must: (x.must >> k) | if x.must >> (bits - 1) & 1 == 1 { top } else { 0 } }
+                }
                 (Shift::DivU, Some(d)) if d > 0 => Known::sized(x.upper / d, 0, m),
                 (Shift::RemU, Some(d)) if d > 0 && d.is_power_of_two() => Known { upper: x.upper.min(d - 1), maybe: x.maybe & (d - 1), must: x.must & (d - 1) },
                 (Shift::RemU, Some(d)) if d > 0 => Known::sized(x.upper.min(d - 1), 0, m),
@@ -259,10 +334,14 @@ fn element(e: Elem, bits: u32) -> u128 {
 /// What else the class that holds `node` is.
 pub fn rewrites<'t>(g: &EGraph<'_>, class: Id, node: &Node<'_>, limits: &Limits, grow: bool, mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
     match node {
-        Node::Leaf(_) | Node::Const(_) => {}
+        Node::Leaf(_) | Node::Const(..) => {}
+        Node::Cast(kind, x, to) => cast(g, *kind, *x, u32::from(*to), grow, mk, out),
+        Node::Cmp(pred, a, b) => compare(g, *pred, *a, *b, mk, out),
+        Node::Select(c, a, b) => select(g, *c, *a, *b, mk, out),
         Node::Neg(x) => {
             // -x is -1 * x: what a product knows (distributing, folding, factoring) then applies
-            out.push(mk.ac(Ac::Mul, &[Term::Const(mask(g.bits())), Term::Id(*x)]));
+            let bits = g.width(class);
+            out.push(mk.ac(Ac::Mul, &[Term::Const(mask(bits), bits), Term::Id(*x)]));
         }
         Node::Shift(op, a, b) => shift(g, *op, *a, *b, mk, out),
         // a node that reads the class it is in (`x + 0` in the class of `x`) says nothing the graph does not already hold, and rewriting it only makes a bigger copy of the class each round
@@ -274,27 +353,27 @@ pub fn rewrites<'t>(g: &EGraph<'_>, class: Id, node: &Node<'_>, limits: &Limits,
 }
 
 fn shift<'t>(g: &EGraph<'_>, op: Shift, a: Id, b: Id, mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
-    let bits = g.bits();
+    let bits = g.width(a);
     let Some(k) = g.const_of(b) else { return };
     if let Some(c) = g.const_of(a) {
         if let Some(v) = eval_shift(op, c, k, bits) {
-            out.push(Term::Const(v));
+            out.push(Term::Const(v, bits));
         }
         return;
     }
     // a value that is smaller than what it is shifted out by or divided by is nothing, and one smaller than what it is divided into is itself
     match op {
         Shift::ShrU if k < bits as u128 && mk.known(g, a).maybe >> k == 0 => {
-            out.push(Term::Const(0));
+            out.push(Term::Const(0, bits));
             return;
         }
         // an arithmetic shift of a value whose top bit is not set is a logical one (the same value; the bits it knows are then known to the rules)
         Shift::ShrS if k > 0 && k < bits as u128 && mk.known(g, a).maybe >> (bits - 1) == 0 => {
-            out.push(mk.shift(Shift::ShrU, Term::Id(a), Term::Const(k)));
+            out.push(mk.shift(Shift::ShrU, Term::Id(a), Term::Const(k, bits)));
             return;
         }
         Shift::DivU if k > 0 && mk.bound(g, a) < k => {
-            out.push(Term::Const(0));
+            out.push(Term::Const(0, bits));
             return;
         }
         Shift::RemU if k > 0 && mk.bound(g, a) < k => {
@@ -304,46 +383,220 @@ fn shift<'t>(g: &EGraph<'_>, op: Shift, a: Id, b: Id, mk: Mk<'t>, out: &mut Aren
         _ => {}
     }
     match op {
-        // a signed division by a power of two is a shift of the value with what makes it round toward zero added, and a remainder is what the division leaves
-        Shift::DivS | Shift::RemS => {
-            let j = k.trailing_zeros() as u128;
-            if k == 0 || bits < 3 {
-                return;
-            }
-            if k == 1 {
-                out.push(if op == Shift::DivS { Term::Id(a) } else { Term::Const(0) });
-            } else if k.is_power_of_two() && j + 2 <= bits as u128 {
-                // (x + ((x >> (bits - 1)) >>> (bits - j))) >> j: the bias is 2^j - 1 for a negative x and 0 for the rest
-                let sign = mk.shift(Shift::ShrS, Term::Id(a), Term::Const(bits as u128 - 1));
-                let bias = mk.shift(Shift::ShrU, sign, Term::Const(bits as u128 - j));
-                let sum = mk.ac(Ac::Add, &[Term::Id(a), bias]);
-                let quotient = mk.shift(Shift::ShrS, sum, Term::Const(j));
-                out.push(if op == Shift::DivS {
-                    quotient
-                } else {
-                    mk.ac(Ac::Add, &[Term::Id(a), mk.neg(mk.shift(Shift::Shl, quotient, Term::Const(j)))])
-                });
-            }
-        }
+        // a signed division or remainder is not rewritten: the sequence of shifts it would become is what the back ends make of it themselves, and they know the
+        // idioms that use it (`x % 2 == 1`); here it is only folded, and what is known of it is known
+        Shift::DivS | Shift::RemS => {}
         // a division by a power of two is a shift, and a remainder by one is a mask (the divisor is not zero, or there is no op to say)
         Shift::DivU | Shift::RemU => {
             if k == 0 {
                 return;
             }
             if k == 1 {
-                out.push(if op == Shift::DivU { Term::Id(a) } else { Term::Const(0) });
+                out.push(if op == Shift::DivU { Term::Id(a) } else { Term::Const(0, bits) });
             } else if k.is_power_of_two() {
                 out.push(if op == Shift::DivU {
-                    mk.shift(Shift::ShrU, Term::Id(a), Term::Const(k.trailing_zeros() as u128))
+                    mk.shift(Shift::ShrU, Term::Id(a), Term::Const(k.trailing_zeros() as u128, bits))
                 } else {
-                    mk.ac(Ac::And, &[Term::Id(a), Term::Const(k - 1)])
+                    mk.ac(Ac::And, &[Term::Id(a), Term::Const(k - 1, bits)])
                 });
             }
         }
         _ if k == 0 => out.push(Term::Id(a)),
         // x << k is x * 2^k: a product can then meet other products and constants
-        Shift::Shl if k < bits as u128 => out.push(mk.ac(Ac::Mul, &[Term::Id(a), Term::Const(1u128 << k)])),
+        Shift::Shl if k < bits as u128 => out.push(mk.ac(Ac::Mul, &[Term::Id(a), Term::Const(1u128 << k, bits)])),
         _ => {}
+    }
+}
+
+/// A change of width: of a number, it is a number; of a change of width, it is one change (or none); of arithmetic, a truncation is the arithmetic of the truncated.
+fn cast<'t>(g: &EGraph<'_>, kind: CastKind, x: Id, to: u32, grow: bool, mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
+    let from = g.width(x);
+    if let Some(c) = g.const_of(x) {
+        out.push(Term::Const(
+            match kind {
+                CastKind::ExtU => c,
+                CastKind::ExtS => signed(c, from) as u128 & mask(to),
+                CastKind::Trunc => c & mask(to),
+            },
+            to,
+        ));
+        return;
+    }
+    // a sign extension of a number that cannot be negative is a zero extension: the same number, and what the rules know of zero extensions is then known
+    if kind == CastKind::ExtS && mk.known(g, x).maybe >> (from - 1) == 0 {
+        out.push(mk.cast(CastKind::ExtU, Term::Id(x), to));
+    }
+    for inner in g.nodes(x).iter().take(READERS) {
+        match *inner {
+            Node::Cast(k2, y, _) => {
+                let wy = g.width(y);
+                match (kind, k2) {
+                    // the low bits of an extension: the number, a truncation of it, or an extension of it
+                    (CastKind::Trunc, CastKind::ExtU | CastKind::ExtS) => out.push(if to == wy {
+                        Term::Id(y)
+                    } else if to < wy {
+                        mk.cast(CastKind::Trunc, Term::Id(y), to)
+                    } else {
+                        mk.cast(k2, Term::Id(y), to)
+                    }),
+                    (CastKind::Trunc, CastKind::Trunc) => out.push(mk.cast(CastKind::Trunc, Term::Id(y), to)),
+                    (CastKind::ExtU, CastKind::ExtU) | (CastKind::ExtS, CastKind::ExtS) => out.push(mk.cast(kind, Term::Id(y), to)),
+                    // a sign extension of a zero extension is a zero extension (the top bit is zero)
+                    (CastKind::ExtS, CastKind::ExtU) => out.push(mk.cast(CastKind::ExtU, Term::Id(y), to)),
+                    _ => {}
+                }
+            }
+            // arithmetic that is done in the wide width and read in the narrow one is done in the narrow one (the low bits of a sum, a product,
+            // a mask, an or, an xor, a negation, a left shift or a select depend on the low bits only)
+            Node::Ac(op @ (Ac::Add | Ac::Mul | Ac::And | Ac::Or | Ac::Xor), kids) if kind == CastKind::Trunc && grow && kids.len() <= 4 => {
+                let narrowed = mk.collect(kids.iter().map(|&k| mk.cast(CastKind::Trunc, Term::Id(k), to)));
+                out.push(mk.ac(op, &narrowed));
+            }
+            Node::Shift(Shift::Shl, a, b) if kind == CastKind::Trunc && grow => {
+                if let Some(k) = g.const_of(b).filter(|&k| k < to as u128) {
+                    out.push(mk.shift(Shift::Shl, mk.cast(CastKind::Trunc, Term::Id(a), to), Term::Const(k, to)));
+                }
+            }
+            Node::Neg(y) if kind == CastKind::Trunc && grow => out.push(mk.neg(mk.cast(CastKind::Trunc, Term::Id(y), to))),
+            Node::Select(c, a, b) if kind == CastKind::Trunc && grow => {
+                out.push(mk.select(Term::Id(c), mk.cast(CastKind::Trunc, Term::Id(a), to), mk.cast(CastKind::Trunc, Term::Id(b), to)));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A comparison: of two numbers it is a bit; of what is known of the bits of both it may be decided; and it says the same the other way round.
+fn compare<'t>(g: &EGraph<'_>, pred: Pred, a: Id, b: Id, mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
+    let bits = g.width(a);
+    let bit = |v: bool| Term::Const(u128::from(v), 1);
+    if let (Some(x), Some(y)) = (g.const_of(a), g.const_of(b)) {
+        out.push(bit(pred.eval(x, y, bits)));
+        return;
+    }
+    if g.find(a) == g.find(b) {
+        out.push(bit(matches!(pred, Pred::Eq | Pred::Sle | Pred::Sge | Pred::Ule | Pred::Uge)));
+        return;
+    }
+    // the same comparison with the operands the other way round (a form a select of it is matched against)
+    if !matches!(pred, Pred::Eq | Pred::Ne) {
+        out.push(mk.cmp(pred.swapped(), Term::Id(b), Term::Id(a)));
+    }
+    let (ka, kb) = (mk.known(g, a), mk.known(g, b));
+    // numbers that cannot be negative are compared as the unsigned numbers they are
+    if ka.maybe >> (bits - 1) == 0 && kb.maybe >> (bits - 1) == 0 {
+        let unsigned = match pred {
+            Pred::Slt => Some(Pred::Ult),
+            Pred::Sle => Some(Pred::Ule),
+            Pred::Sgt => Some(Pred::Ugt),
+            Pred::Sge => Some(Pred::Uge),
+            _ => None,
+        };
+        if let Some(u) = unsigned {
+            out.push(mk.cmp(u, Term::Id(a), Term::Id(b)));
+        }
+    }
+    // the least and the most each can be: the bits that are one, and the bound
+    let (low_a, up_a, low_b, up_b) = (ka.must, ka.upper, kb.must, kb.upper);
+    let decided = match pred {
+        Pred::Ult if up_a < low_b => Some(true),
+        Pred::Ult if low_a >= up_b => Some(false),
+        Pred::Ule if up_a <= low_b => Some(true),
+        Pred::Ule if low_a > up_b => Some(false),
+        Pred::Ugt if low_a > up_b => Some(true),
+        Pred::Ugt if up_a <= low_b => Some(false),
+        Pred::Uge if low_a >= up_b => Some(true),
+        Pred::Uge if up_a < low_b => Some(false),
+        // equal numbers have the same bits: one that has a bit the other cannot, or that is out of the other's range, is not equal
+        Pred::Eq | Pred::Ne if (ka.must & !kb.maybe) != 0 || (kb.must & !ka.maybe) != 0 || up_a < low_b || up_b < low_a => Some(pred == Pred::Ne),
+        _ => None,
+    };
+    if let Some(v) = decided {
+        out.push(bit(v));
+    }
+    // the same comparison of what was widened: in the width it was (both zero-extended from one width, or one and a number that fits)
+    for na in g.nodes(a).iter().take(READERS) {
+        let Node::Cast(CastKind::ExtU, x, _) = *na else { continue };
+        let wx = g.width(x);
+        let unsigned = match pred {
+            Pred::Slt => Pred::Ult,
+            Pred::Sle => Pred::Ule,
+            Pred::Sgt => Pred::Ugt,
+            Pred::Sge => Pred::Uge,
+            other => other,
+        };
+        if let Some(c) = g.const_of(b).filter(|&c| c <= mask(wx)) {
+            out.push(mk.cmp(unsigned, Term::Id(x), Term::Const(c, wx)));
+        }
+        for nb in g.nodes(b).iter().take(READERS) {
+            if let Node::Cast(CastKind::ExtU, y, _) = *nb {
+                if g.width(y) == wx {
+                    out.push(mk.cmp(unsigned, Term::Id(x), Term::Id(y)));
+                }
+            }
+        }
+    }
+}
+
+/// A select: on a constant it is an arm; of one value twice it is the value; of a bit it is a logic op; of a comparison of what it picks between it is a
+/// minimum or a maximum.
+fn select<'t>(g: &EGraph<'_>, c: Id, a: Id, b: Id, mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
+    let bits = g.width(a);
+    if let Some(k) = g.const_of(c) {
+        out.push(Term::Id(if k & 1 == 1 { a } else { b }));
+        return;
+    }
+    if g.find(a) == g.find(b) {
+        out.push(Term::Id(a));
+        return;
+    }
+    let (ca, cb) = (g.const_of(a), g.const_of(b));
+    if bits == 1 {
+        match (ca, cb) {
+            (Some(1), Some(0)) => out.push(Term::Id(c)),
+            (Some(0), Some(1)) => out.push(mk.ac(Ac::Xor, &[Term::Id(c), Term::Const(1, 1)])),
+            (Some(1), None) => out.push(mk.ac(Ac::Or, &[Term::Id(c), Term::Id(b)])),
+            (None, Some(0)) => out.push(mk.ac(Ac::And, &[Term::Id(c), Term::Id(a)])),
+            _ => {}
+        }
+    } else if (ca, cb) == (Some(1), Some(0)) {
+        // a bit as a number
+        out.push(mk.cast(CastKind::ExtU, Term::Id(c), bits));
+    }
+    for cmp in g.nodes(c).iter().take(READERS) {
+        let Node::Cmp(pred, p, q) = *cmp else { continue };
+        let (fa, fb) = (g.find(a), g.find(b));
+        let same = (fa, fb) == (g.find(p), g.find(q));
+        let flipped = (fa, fb) == (g.find(q), g.find(p));
+        if !same && !flipped {
+            continue;
+        }
+        // the comparison says which of the two it is: the smaller, the larger, or (for equal and not equal) one of them
+        let (ordered, signed_cmp, wants_small) = match pred {
+            Pred::Slt | Pred::Sle => (true, true, true),
+            Pred::Sgt | Pred::Sge => (true, true, false),
+            Pred::Ult | Pred::Ule => (true, false, true),
+            Pred::Ugt | Pred::Uge => (true, false, false),
+            Pred::Eq => {
+                // when they are equal either is the answer, and otherwise it is the second
+                out.push(Term::Id(b));
+                continue;
+            }
+            Pred::Ne => {
+                out.push(Term::Id(a));
+                continue;
+            }
+        };
+        debug_assert!(ordered);
+        // `a` is picked when the comparison holds: the smaller of `p` and `q` when `p < q` picks `p`, and when it picks `q` the larger
+        let picks_small = wants_small == same;
+        let op = match (signed_cmp, picks_small) {
+            (true, true) => Ac::MinS,
+            (true, false) => Ac::MaxS,
+            (false, true) => Ac::MinU,
+            (false, false) => Ac::MaxU,
+        };
+        out.push(mk.ac(op, &[Term::Id(a), Term::Id(b)]));
     }
 }
 
@@ -380,7 +633,7 @@ fn normalize<'t>(
     mk: Mk<'t>,
     out: &mut ArenaVec<'t, Term<'t>>,
 ) {
-    let bits = g.bits();
+    let bits = g.width(kids[0]);
     let Some(alg) = alg else { return };
     let mut folded: Option<u128> = None;
     let mut rest: Ids = Ids::new();
@@ -401,7 +654,7 @@ fn normalize<'t>(
     let absorbing = alg.absorbing.map(|e| element(e, bits));
     if let (Some(f), Some(a)) = (folded, absorbing) {
         if f == a {
-            out.push(Term::Const(a));
+            out.push(Term::Const(a, bits));
             return;
         }
     }
@@ -434,10 +687,10 @@ fn normalize<'t>(
     }
     let mut terms = mk.collect(rest.into_iter().map(Term::Id));
     if let Some(f) = folded {
-        terms.push(Term::Const(f));
+        terms.push(Term::Const(f, bits));
     }
     out.push(match terms.len() {
-        0 => Term::Const(identity.unwrap_or(0)),
+        0 => Term::Const(identity.unwrap_or(0), bits),
         1 => terms.pop().expect("one term"),
         _ => mk.ac(op, &terms),
     });
@@ -467,6 +720,7 @@ fn bounded<'t>(g: &EGraph<'_>, op: Ac, kids: &[Id], mk: Mk<'t>, out: &mut ArenaV
     let Some(at) = kids.iter().position(|&k| g.const_of(k).is_some()) else {
         return;
     };
+    let bits = g.width(kids[0]);
     let c = g.const_of(kids[at]).expect("found as a constant");
     let others: Ids = kids.iter().enumerate().filter(|&(i, _)| i != at).map(|(_, &k)| k).collect();
     if others.is_empty() {
@@ -483,7 +737,7 @@ fn bounded<'t>(g: &EGraph<'_>, op: Ac, kids: &[Id], mk: Mk<'t>, out: &mut ArenaV
                 out.push(rest(mk));
             }
             if others.iter().map(said).any(|x| x.maybe & c == 0) {
-                out.push(Term::Const(0));
+                out.push(Term::Const(0, bits));
             }
         }
         Ac::Or => {
@@ -492,7 +746,7 @@ fn bounded<'t>(g: &EGraph<'_>, op: Ac, kids: &[Id], mk: Mk<'t>, out: &mut ArenaV
                 out.push(rest(mk));
             }
             if others.iter().map(said).all(|x| x.maybe & !c == 0) {
-                out.push(Term::Const(c));
+                out.push(Term::Const(c, bits));
             }
         }
         Ac::MinU => {
@@ -502,7 +756,7 @@ fn bounded<'t>(g: &EGraph<'_>, op: Ac, kids: &[Id], mk: Mk<'t>, out: &mut ArenaV
         }
         _ => {
             if others.iter().all(|&k| mk.bound(g, k) <= c) {
-                out.push(Term::Const(c));
+                out.push(Term::Const(c, bits));
             }
         }
     }
@@ -615,7 +869,7 @@ fn cancels(g: &EGraph<'_>, class: Id, others: &[Id], parts: &[Id]) -> bool {
 /// A product with `-1` among its factors is a negation, and a product by a power of two is a shift
 /// (and `x * 2` is `x + x`): the same value, cheaper to compute.
 fn negation_and_strength<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
-    let bits = g.bits();
+    let bits = g.width(kids[0]);
     let (mut minus_one, mut power) = (None, None);
     for (i, &k) in kids.iter().enumerate() {
         if let Some(c) = g.const_of(k) {
@@ -642,7 +896,7 @@ fn negation_and_strength<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut 
         let mut rest = others(i);
         if rest.len() == 1 {
             let x = rest.pop().expect("one");
-            out.push(mk.shift(Shift::Shl, x, Term::Const(k as u128)));
+            out.push(mk.shift(Shift::Shl, x, Term::Const(k as u128, bits)));
             if k == 1 {
                 out.push(mk.ac(Ac::Add, &[x, x]));
             }
@@ -652,6 +906,7 @@ fn negation_and_strength<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut 
 
 /// `x + x + y` is `2 * x + y`.
 fn repeated<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
+    let bits = g.width(kids[0]);
     let mut i = 0;
     while i < kids.len() {
         let mut j = i;
@@ -663,7 +918,7 @@ fn repeated<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut ArenaVec<'t, 
             let mut terms = mk.collect(kids[..i].iter().chain(&kids[j..]).map(|&k| Term::Id(k)));
             terms.push(mk.ac(
                 Ac::Mul,
-                &[Term::Id(kids[i]), Term::Const(count as u128 & mask(g.bits()))],
+                &[Term::Id(kids[i]), Term::Const(count as u128 & mask(bits), bits)],
             ));
             out.push(mk.ac(Ac::Add, &terms));
         }
@@ -691,6 +946,7 @@ fn factor<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut ArenaVec<'t, Te
     if kids.len() > FACTOR_TERMS {
         return;
     }
+    let bits = g.width(kids[0]);
     for i in 0..kids.len() {
         for j in i + 1..kids.len() {
             if out.len() > PER_NODE {
@@ -709,7 +965,7 @@ fn factor<'t>(g: &EGraph<'_>, kids: &[Id], mk: Mk<'t>, out: &mut ArenaVec<'t, Te
                         let remainder = |view: &[Id], skip: usize| -> Term<'t> {
                             let mut rest = mk.collect(view.iter().enumerate().filter(|&(p, _)| p != skip).map(|(_, &k)| Term::Id(k)));
                             match rest.len() {
-                                0 => Term::Const(1),
+                                0 => Term::Const(1, bits),
                                 1 => rest.pop().expect("one"),
                                 _ => mk.ac(Ac::Mul, &rest),
                             }
