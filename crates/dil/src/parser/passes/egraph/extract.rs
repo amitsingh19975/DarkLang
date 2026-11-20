@@ -41,7 +41,7 @@ impl Op {
         match self {
             Op::Ac(Ac::Mul) => model.multiply,
             Op::Ac(Ac::MaxS | Ac::MaxU | Ac::MinS | Ac::MinU) => model.min_max,
-            Op::Shift(Shift::DivU | Shift::RemU) => model.divide,
+            Op::Shift(Shift::DivU | Shift::RemU | Shift::DivS | Shift::RemS) => model.divide,
             Op::Shift(_) => model.shift,
             Op::Ac(_) | Op::Sub => model.simple,
         }

@@ -27,7 +27,27 @@ pub enum Term<'t> {
 }
 
 /// What is known of how big each class is (an upper bound on its unsigned value), made when a rule first asks in a round.
-pub type Bounds<'t> = std::cell::OnceCell<ArenaVec<'t, u128>>;
+pub type Bounds<'t> = std::cell::OnceCell<ArenaVec<'t, Known>>;
+
+/// What is known of a value: at most `upper` (unsigned), only the bits of `maybe` can be one, and the bits of `must` are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Known {
+    pub upper: u128,
+    pub maybe: u128,
+    pub must: u128,
+}
+
+impl Known {
+    fn nothing(m: u128) -> Known {
+        Known { upper: m, maybe: m, must: 0 }
+    }
+
+    /// What it is when only its size is known: the bits up to the highest the bound allows, less the low bits that are zero.
+    fn sized(upper: u128, low_zero: u32, m: u128) -> Known {
+        let maybe = ceil_mask(upper.min(m)) & !((1u128 << low_zero.min(127)) - 1);
+        Known { upper: upper.min(m), maybe, must: 0 }
+    }
+}
 
 /// Makes terms in an arena that is emptied after each round.
 #[derive(Clone, Copy)]
@@ -42,8 +62,13 @@ impl<'t> Mk<'t> {
     }
 
     /// An upper bound on the unsigned value of class `class`.
-    fn bound(&self, g: &EGraph<'_>, class: Id) -> u128 {
+    fn known(&self, g: &EGraph<'_>, class: Id) -> Known {
         self.bounds.get_or_init(|| bounds_of(g, self.bump))[g.find(class) as usize]
+    }
+
+    /// An upper bound on the unsigned value of class `class`.
+    fn bound(&self, g: &EGraph<'_>, class: Id) -> u128 {
+        self.known(g, class).upper
     }
 
     /// The op over `terms`: with one operand it is that operand (a node with one operand would be the same class as it, and only a way to loop).
@@ -112,15 +137,15 @@ fn ceil_mask(x: u128) -> u128 {
     if x == 0 { 0 } else { u128::MAX >> x.leading_zeros() }
 }
 
-/// An upper bound on the unsigned value of each class: the least that any of its nodes gives. A node gives a bound from the bounds of what it reads (a mask is at
-/// most the least of them, a sum at most the sum, a shift right at most the value shifted), and a constant is itself. A few passes, in the order of the ids (what a node
-/// reads is mostly before it): every bound is true after any of them, so it does not have to run to a fixpoint.
-fn bounds_of<'b>(g: &EGraph<'_>, bump: &'b SyncBump) -> ArenaVec<'b, u128> {
+/// What is known of each class: the most that any of its nodes says. A node says it from what the nodes it reads are known to be: a constant is itself, a mask keeps the bits
+/// both sides may have, a shift moves them, a sum is at most the sum and has the low zeros the least of its terms has. A few passes, in the order of the ids (what a node reads
+/// is mostly before it): everything said is true after any of them, so it does not have to run to a fixpoint.
+fn bounds_of<'b>(g: &EGraph<'_>, bump: &'b SyncBump) -> ArenaVec<'b, Known> {
     let m = mask(g.bits());
     let n = g.id_bound();
-    let mut table: ArenaVec<'b, u128> = ArenaVec::with_capacity_in(n, bump);
+    let mut table: ArenaVec<'b, Known> = ArenaVec::with_capacity_in(n, bump);
     for _ in 0..n {
-        table.push(m);
+        table.push(Known::nothing(m));
     }
     for _ in 0..3 {
         let mut changed = false;
@@ -129,9 +154,12 @@ fn bounds_of<'b>(g: &EGraph<'_>, bump: &'b SyncBump) -> ArenaVec<'b, u128> {
                 continue;
             }
             for node in g.nodes(c as Id) {
-                let b = node_bound(g, node, &table, m);
-                if b < table[c] {
-                    table[c] = b;
+                let said = node_known(g, node, &table, m);
+                let was = table[c];
+                // every node is true of the class: what is known is all of it together
+                let now = Known { upper: was.upper.min(said.upper), maybe: was.maybe & said.maybe, must: was.must | said.must };
+                if now != was {
+                    table[c] = now;
                     changed = true;
                 }
             }
@@ -143,29 +171,76 @@ fn bounds_of<'b>(g: &EGraph<'_>, bump: &'b SyncBump) -> ArenaVec<'b, u128> {
     table
 }
 
-fn node_bound(g: &EGraph<'_>, node: &Node<'_>, table: &[u128], m: u128) -> u128 {
+fn low_zeros(k: Known) -> u32 {
+    if k.maybe == 0 { 127 } else { k.maybe.trailing_zeros() }
+}
+
+fn node_known(g: &EGraph<'_>, node: &Node<'_>, table: &[Known], m: u128) -> Known {
     let of = |k: Id| table[g.find(k) as usize];
+    let bits = g.bits();
     match node {
-        Node::Leaf(l) => g.leaf_bound(*l),
-        Node::Const(c) => *c,
-        Node::Neg(_) => m,
-        Node::Shift(op, a, b) => match (op, g.const_of(*b)) {
-            (Shift::ShrU, Some(k)) if k < g.bits() as u128 => of(*a) >> k,
-            (Shift::ShrU, _) => of(*a),
-            (Shift::DivU, Some(d)) if d > 0 => of(*a) / d,
-            (Shift::DivU, _) => of(*a),
-            (Shift::RemU, Some(d)) if d > 0 => of(*a).min(d - 1),
-            (Shift::RemU, _) => of(*a),
-            (Shift::Shl | Shift::ShrS, _) => m,
-        },
-        Node::Ac(op, kids) => match op {
-            Ac::And | Ac::MinU => kids.iter().map(|&k| of(k)).min().unwrap_or(m),
-            Ac::MaxU => kids.iter().map(|&k| of(k)).max().unwrap_or(m),
-            Ac::Or | Ac::Xor => ceil_mask(kids.iter().map(|&k| of(k)).max().unwrap_or(m)),
-            Ac::Add => kids.iter().try_fold(0u128, |acc, &k| acc.checked_add(of(k))).filter(|&s| s <= m).unwrap_or(m),
-            Ac::Mul => kids.iter().try_fold(1u128, |acc, &k| acc.checked_mul(of(k))).filter(|&p| p <= m).unwrap_or(m),
-            Ac::MaxS | Ac::MinS => m,
-        },
+        Node::Leaf(l) => {
+            let (maybe, must) = g.leaf_bits(*l);
+            let upper = g.leaf_bound(*l);
+            Known { upper, maybe: maybe & ceil_mask(upper), must }
+        }
+        Node::Const(c) => Known { upper: *c, maybe: *c, must: *c },
+        Node::Neg(_) => Known::nothing(m),
+        Node::Shift(op, a, b) => {
+            let x = of(*a);
+            match (op, g.const_of(*b)) {
+                (Shift::ShrU, Some(k)) if k < bits as u128 => Known { upper: x.upper >> k, maybe: x.maybe >> k, must: x.must >> k },
+                (Shift::Shl, Some(k)) if k < bits as u128 => {
+                    let upper = x.upper.checked_shl(k as u32).filter(|&u| u <= m && u >> k == x.upper).unwrap_or(m);
+                    Known { upper, maybe: (x.maybe << k) & m, must: (x.must << k) & m }
+                }
+                // an arithmetic shift of a value that cannot have its top bit set is a shift of the bits
+                (Shift::ShrS, Some(k)) if k < bits as u128 && x.maybe >> (bits - 1) == 0 => Known { upper: x.upper >> k, maybe: x.maybe >> k, must: x.must >> k },
+                (Shift::DivU, Some(d)) if d > 0 => Known::sized(x.upper / d, 0, m),
+                (Shift::RemU, Some(d)) if d > 0 && d.is_power_of_two() => Known { upper: x.upper.min(d - 1), maybe: x.maybe & (d - 1), must: x.must & (d - 1) },
+                (Shift::RemU, Some(d)) if d > 0 => Known::sized(x.upper.min(d - 1), 0, m),
+                (Shift::ShrU | Shift::DivU | Shift::RemU, _) => Known::sized(x.upper, 0, m),
+                _ => Known::nothing(m),
+            }
+        }
+        Node::Ac(op, kids) => {
+            let ks: SmallVec<[Known; 8]> = kids.iter().map(|&k| of(k)).collect();
+            let and = |f: fn(u128, u128) -> u128, init: u128, pick: fn(&Known) -> u128| ks.iter().fold(init, |acc, k| f(acc, pick(k)));
+            match op {
+                Ac::And => {
+                    let maybe = and(|a, b| a & b, m, |k| k.maybe);
+                    let must = and(|a, b| a & b, m, |k| k.must);
+                    let upper = ks.iter().map(|k| k.upper).min().unwrap_or(m).min(maybe);
+                    Known { upper, maybe, must }
+                }
+                Ac::Or => {
+                    let maybe = and(|a, b| a | b, 0, |k| k.maybe);
+                    let must = and(|a, b| a | b, 0, |k| k.must);
+                    Known { upper: ceil_mask(ks.iter().map(|k| k.upper).max().unwrap_or(m)).min(maybe | must).max(must), maybe, must }
+                }
+                Ac::Xor => {
+                    let maybe = and(|a, b| a | b, 0, |k| k.maybe);
+                    Known { upper: ceil_mask(ks.iter().map(|k| k.upper).max().unwrap_or(m)).min(maybe), maybe, must: 0 }
+                }
+                Ac::MinU => {
+                    let upper = ks.iter().map(|k| k.upper).min().unwrap_or(m);
+                    Known { upper, maybe: and(|a, b| a | b, 0, |k| k.maybe), must: and(|a, b| a & b, m, |k| k.must) }
+                }
+                Ac::MaxU => {
+                    let upper = ks.iter().map(|k| k.upper).max().unwrap_or(m);
+                    Known { upper, maybe: and(|a, b| a | b, 0, |k| k.maybe), must: and(|a, b| a & b, m, |k| k.must) }
+                }
+                Ac::MaxS | Ac::MinS => Known { upper: m, maybe: and(|a, b| a | b, 0, |k| k.maybe), must: and(|a, b| a & b, m, |k| k.must) },
+                Ac::Add => {
+                    let upper = ks.iter().try_fold(0u128, |acc, k| acc.checked_add(k.upper)).filter(|&s| s <= m).unwrap_or(m);
+                    Known::sized(upper, ks.iter().map(|k| low_zeros(*k)).min().unwrap_or(0), m)
+                }
+                Ac::Mul => {
+                    let upper = ks.iter().try_fold(1u128, |acc, k| acc.checked_mul(k.upper)).filter(|&p| p <= m).unwrap_or(m);
+                    Known::sized(upper, ks.iter().map(|k| low_zeros(*k)).fold(0u32, |a, z| a.saturating_add(z)).min(127), m)
+                }
+            }
+        }
     }
 }
 
@@ -209,8 +284,13 @@ fn shift<'t>(g: &EGraph<'_>, op: Shift, a: Id, b: Id, mk: Mk<'t>, out: &mut Aren
     }
     // a value that is smaller than what it is shifted out by or divided by is nothing, and one smaller than what it is divided into is itself
     match op {
-        Shift::ShrU if k < bits as u128 && mk.bound(g, a) >> k == 0 => {
+        Shift::ShrU if k < bits as u128 && mk.known(g, a).maybe >> k == 0 => {
             out.push(Term::Const(0));
+            return;
+        }
+        // an arithmetic shift of a value whose top bit is not set is a logical one (the same value; the bits it knows are then known to the rules)
+        Shift::ShrS if k > 0 && k < bits as u128 && mk.known(g, a).maybe >> (bits - 1) == 0 => {
+            out.push(mk.shift(Shift::ShrU, Term::Id(a), Term::Const(k)));
             return;
         }
         Shift::DivU if k > 0 && mk.bound(g, a) < k => {
@@ -224,6 +304,27 @@ fn shift<'t>(g: &EGraph<'_>, op: Shift, a: Id, b: Id, mk: Mk<'t>, out: &mut Aren
         _ => {}
     }
     match op {
+        // a signed division by a power of two is a shift of the value with what makes it round toward zero added, and a remainder is what the division leaves
+        Shift::DivS | Shift::RemS => {
+            let j = k.trailing_zeros() as u128;
+            if k == 0 || bits < 3 {
+                return;
+            }
+            if k == 1 {
+                out.push(if op == Shift::DivS { Term::Id(a) } else { Term::Const(0) });
+            } else if k.is_power_of_two() && j + 2 <= bits as u128 {
+                // (x + ((x >> (bits - 1)) >>> (bits - j))) >> j: the bias is 2^j - 1 for a negative x and 0 for the rest
+                let sign = mk.shift(Shift::ShrS, Term::Id(a), Term::Const(bits as u128 - 1));
+                let bias = mk.shift(Shift::ShrU, sign, Term::Const(bits as u128 - j));
+                let sum = mk.ac(Ac::Add, &[Term::Id(a), bias]);
+                let quotient = mk.shift(Shift::ShrS, sum, Term::Const(j));
+                out.push(if op == Shift::DivS {
+                    quotient
+                } else {
+                    mk.ac(Ac::Add, &[Term::Id(a), mk.neg(mk.shift(Shift::Shl, quotient, Term::Const(j)))])
+                });
+            }
+        }
         // a division by a power of two is a shift, and a remainder by one is a mask (the divisor is not zero, or there is no op to say)
         Shift::DivU | Shift::RemU => {
             if k == 0 {
@@ -357,28 +458,54 @@ fn flattest<'a>(g: &EGraph<'a>, k: Id, op: Ac) -> Option<&'a [Id]> {
     best
 }
 
-/// What a bound on an operand makes of a mask or a minimum or maximum with a constant: `x & 255` is `x` when `x` is at most 255, `min(x, c)` is `x` when `x` is at most `c`
-/// and `max(x, c)` is `c`.
+/// What is known of the bits of an operand makes of a mask, an or, a minimum or a maximum with a constant: `x & c` is `x` when `x` has no bit outside `c` and `0` when it has
+/// none inside, `x | c` is `x` when `x` has all the bits of `c` and `c` when `c` has all of `x`, `min(x, c)` is `x` when `x` is at most `c`, and `max(x, c)` is `c`.
 fn bounded<'t>(g: &EGraph<'_>, op: Ac, kids: &[Id], mk: Mk<'t>, out: &mut ArenaVec<'t, Term<'t>>) {
-    if !matches!(op, Ac::And | Ac::MinU | Ac::MaxU) {
+    if !matches!(op, Ac::And | Ac::Or | Ac::MinU | Ac::MaxU) {
         return;
     }
-    let Some(at) = kids.iter().position(|&k| g.const_of(k).is_some_and(|c| op != Ac::And || (c != 0 && c & (c + 1) == 0))) else {
+    let Some(at) = kids.iter().position(|&k| g.const_of(k).is_some()) else {
         return;
     };
     let c = g.const_of(kids[at]).expect("found as a constant");
     let others: Ids = kids.iter().enumerate().filter(|&(i, _)| i != at).map(|(_, &k)| k).collect();
-    // one operand that is at most the constant is enough for a mask or a minimum; a maximum needs all of them
-    let fits = |&k: &Id| mk.bound(g, k) <= c;
-    let holds = if op == Ac::MaxU { others.iter().all(fits) } else { others.iter().any(fits) };
-    if !holds || others.is_empty() {
+    if others.is_empty() {
         return;
     }
-    out.push(match op {
-        Ac::MaxU => Term::Const(c),
-        _ if others.len() == 1 => Term::Id(others[0]),
-        _ => mk.ac(op, &mk.collect(others.iter().map(|&k| Term::Id(k)))),
-    });
+    let rest = |mk: Mk<'t>| -> Term<'t> {
+        if others.len() == 1 { Term::Id(others[0]) } else { mk.ac(op, &mk.collect(others.iter().map(|&k| Term::Id(k)))) }
+    };
+    let said = |&k: &Id| mk.known(g, k);
+    match op {
+        Ac::And => {
+            // a bit of the mask that no operand can have is no use, and a mask that keeps nothing that an operand can have is zero
+            if others.iter().map(said).any(|x| x.maybe & !c == 0) {
+                out.push(rest(mk));
+            }
+            if others.iter().map(said).any(|x| x.maybe & c == 0) {
+                out.push(Term::Const(0));
+            }
+        }
+        Ac::Or => {
+            // what the constant sets that an operand has already is no use, and a constant that has every bit an operand can have is the answer
+            if others.iter().map(said).any(|x| c & !x.must == 0) {
+                out.push(rest(mk));
+            }
+            if others.iter().map(said).all(|x| x.maybe & !c == 0) {
+                out.push(Term::Const(c));
+            }
+        }
+        Ac::MinU => {
+            if others.iter().any(|&k| mk.bound(g, k) <= c) {
+                out.push(rest(mk));
+            }
+        }
+        _ => {
+            if others.iter().all(|&k| mk.bound(g, k) <= c) {
+                out.push(Term::Const(c));
+            }
+        }
+    }
 }
 
 /// `a + (b + c)` is `a + b + c`: a node of the same op in an operand's class gives its operands to this one.

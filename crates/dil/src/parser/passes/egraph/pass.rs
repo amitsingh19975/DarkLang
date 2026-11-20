@@ -163,9 +163,15 @@ struct Eligible {
 fn eligible(ed: &Editor<'_>, ctx: &Context, op: OpId) -> Option<Eligible> {
     let data = ed.module().op(op);
     let kind = kind_of(ed.module().get_string(data.name))?;
-    let division_by_constant = matches!(kind, Kind::Shift(Shift::DivU | Shift::RemU))
+    // an unsigned division or remainder by a constant that is not zero cannot trap, and neither can a signed one by a constant that is not zero or -1
+    let division_by_constant = matches!(kind, Kind::Shift(Shift::DivU | Shift::RemU | Shift::DivS | Shift::RemS))
         && data.operands.len() == 2
-        && Matchers::new(ed.module(), ctx).const_value(data.operands[1].value).is_some_and(|d| d != 0)
+        && Matchers::new(ed.module(), ctx).const_value(data.operands[1].value).is_some_and(|d| {
+            let bits = width(ctx, ed.module().value(data.operands[1].value).ty).unwrap_or(0);
+            let unsigned = d.to_i128().map(|v| v as u128 & mask(bits.max(1)));
+            let minus_one = matches!(kind, Kind::Shift(Shift::DivS | Shift::RemS)) && unsigned == Some(mask(bits.max(1)));
+            d != 0 && !minus_one
+        })
         && !data.flags.intersects(OpFlags::OBSERVABLE_EFFECTS.difference(OpFlags::MAY_TRAP));
     if !(data.flags.contains(OpFlags::PURE) && !data.flags.has_side_effects() || division_by_constant)
         || !data.regions.is_empty()

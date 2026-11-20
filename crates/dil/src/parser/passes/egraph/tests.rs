@@ -18,6 +18,8 @@ pub(super) enum E {
     Shl(Box<E>, u32),
     DivU(Box<E>, u128),
     RemU(Box<E>, u128),
+    DivS(Box<E>, u128),
+    RemS(Box<E>, u128),
 }
 
 use E::*;
@@ -63,10 +65,16 @@ fn import<'a>(g: &mut EGraph<'a>, e: &E) -> Id {
             let n = g.add(Node::Const(*n as u128));
             g.add(Node::Shift(Shift::Shl, a, n))
         }
-        DivU(a, d) | RemU(a, d) => {
+        DivU(a, d) | RemU(a, d) | DivS(a, d) | RemS(a, d) => {
             let a = import(g, a);
             let d = g.add(Node::Const(*d));
-            g.add(Node::Shift(if matches!(e, DivU(..)) { Shift::DivU } else { Shift::RemU }, a, d))
+            let op = match e {
+                DivU(..) => Shift::DivU,
+                RemU(..) => Shift::RemU,
+                DivS(..) => Shift::DivS,
+                _ => Shift::RemS,
+            };
+            g.add(Node::Shift(op, a, d))
         }
     }
 }
@@ -82,6 +90,8 @@ fn eval(e: &E, vars: &[u128], bits: u32) -> Option<u128> {
         Shl(a, n) => eval_shift(Shift::Shl, eval(a, vars, bits)?, *n as u128, bits)?,
         DivU(a, d) => eval_shift(Shift::DivU, eval(a, vars, bits)?, *d, bits)?,
         RemU(a, d) => eval_shift(Shift::RemU, eval(a, vars, bits)?, *d, bits)?,
+        DivS(a, d) => eval_shift(Shift::DivS, eval(a, vars, bits)?, *d, bits)?,
+        RemS(a, d) => eval_shift(Shift::RemS, eval(a, vars, bits)?, *d, bits)?,
     })
 }
 
@@ -105,7 +115,7 @@ fn written_cost(e: &E) -> u32 {
         Sub(a, b) => 1 + written_cost(a) + written_cost(b),
         Neg(a) => 1 + written_cost(a),
         Shl(a, _) => 1 + written_cost(a),
-        DivU(a, _) | RemU(a, _) => 20 + written_cost(a),
+        DivU(a, _) | RemU(a, _) | DivS(a, _) | RemS(a, _) => 20 + written_cost(a),
     }
 }
 
@@ -365,6 +375,62 @@ fn the_cost_model_decides_between_a_product_and_a_shift() {
     // and the plan says what it costs in the model it was made in
     assert_eq!(products.cost(), 1);
     assert_eq!(shifts.cost(), 1);
+}
+
+/// A signed division or remainder by a power of two is a few cheap ops, and means what the division means (rounding toward zero) for every number: checked on all of them at small widths.
+#[test]
+fn a_signed_division_by_a_power_of_two_rounds_toward_zero() {
+    for bits in [4u32, 8] {
+        // a divisor below the sign bit (8 in 4 bits is the smallest number, which is negative)
+        for d in [2u128, 4, 8].into_iter().filter(|&d| d < 1 << (bits - 1)) {
+            for e in [Box::new(DivS(var(0), d)), Box::new(RemS(var(0), d))] {
+                let (plan, _) = optimize(&e, bits);
+                assert!(plan.cost() < 20, "{e:?} at {bits}: {plan:?}");
+                for x in 0..1u128 << bits {
+                    assert_eq!(plan.eval(bits, &|_| x)[0], eval(&e, &[x, 0, 0, 0], bits), "{e:?} at {bits} bits, x = {x}");
+                }
+            }
+        }
+    }
+    // by one, the value and zero; by a number that is not a power of two, the division stays
+    assert_eq!(check(Box::new(DivS(var(0), 1)), 32).ops(), 0);
+    assert_eq!(check(Box::new(RemS(var(0), 1)), 32).ops(), 0);
+    let plan = check(Box::new(DivS(var(0), 10)), 32);
+    assert!(matches!(plan.steps.last(), Some(Step::Bin(Op::Shift(Shift::DivS), ..))), "{plan:?}");
+}
+
+/// What is known of the bits of a value decides masks, ors and shifts with constants, whatever the constant is: checked on every value the bits allow.
+#[test]
+fn known_bits_decide_masks_ors_and_shifts() {
+    // the leaf is `0000 0000 .... ...1` in 16 bits: any of the low eight bits may be one, and the lowest is
+    let (maybe, must) = (0x00ffu128, 0x0001u128);
+    let cases: Vec<(Box<E>, Option<u128>, usize, &str)> = vec![
+        (bin(Ac::And, var(0), k(0x00ff)), None, 0, "x & 0xff is x"),
+        (bin(Ac::And, var(0), k(0x07ff)), None, 0, "a mask with every bit x can have, and more, is x"),
+        (bin(Ac::And, var(0), k(0xff00)), Some(0), 0, "x & 0xff00 is 0"),
+        (bin(Ac::Or, var(0), k(1)), None, 0, "x | 1 is x (the lowest bit is one)"),
+        (bin(Ac::Or, var(0), k(0x01ff)), Some(0x01ff), 0, "x | 0x1ff is 0x1ff"),
+        (Box::new(Shl(var(0), 4)), None, 1, "x << 4 is a shift"),
+        (bin(Ac::And, Box::new(Shl(var(0), 4)), k(0x000f)), Some(0), 0, "(x << 4) & 0xf is 0: the low four bits are zero"),
+        (bin(Ac::And, bin(Ac::Add, Box::new(Shl(var(0), 4)), k(16)), k(0x000f)), Some(0), 0, "a sum of multiples of 16 is one"),
+    ];
+    for (e, constant, ops, what) in cases {
+        let bump = SyncBump::new();
+        let mut g = EGraph::new(16, &bump);
+        let root = import(&mut g, &e);
+        g.set_leaf_bits(0, maybe, must);
+        g.set_leaf_bound(0, maybe);
+        let limits = Limits::scaled(g.node_count(), 32);
+        saturate(&mut g, limits);
+        let plan = extract(&g, &[root], &|_, _| true).unwrap();
+        assert_eq!(plan.ops(), ops, "{what}: {plan:?}");
+        if let Some(c) = constant {
+            assert_eq!(plan.steps[plan.roots[0]], Step::Const(c), "{what}");
+        }
+        for x in (0..=0xffu128).filter(|x| x & must == must) {
+            assert_eq!(plan.eval(16, &|_| x)[0], eval(&e, &[x, 0, 0, 0], 16), "{what} at {x:#x}");
+        }
+    }
 }
 
 /// A random expression of `depth` levels over four variables and a few constants.

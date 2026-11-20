@@ -149,6 +149,19 @@ fn what_another_block_made_is_read_with_what_it_is_made_of() {
 }
 
 #[test]
+fn a_signed_division_or_remainder_by_a_power_of_two_is_shifts_and_adds() {
+    let src = "func.func @f(%x: i32) -> (i32, i32, i32, i32) {\n %c8 = arith.constant 8 : i32\n %c10 = arith.constant 10 : i32\n %m1 = arith.constant -1 : i32\n %c0 = arith.constant 0 : i32\n \
+        %a = arith.divsi %x, %c8 : i32\n %b = arith.remsi %x, %c8 : i32\n %c = arith.divsi %x, %c10 : i32\n %d = arith.divsi %x, %m1 : i32\n func.return %a, %b, %c, %d : i32, i32, i32, i32\n}";
+    let text = after(src, RUN);
+    // by 8 neither is a division now; by 10 and by -1 they are (-1 can trap on the smallest number: it is left to whoever runs it)
+    assert_eq!(count(&text, "arith.divsi"), 2, "{text}");
+    assert_eq!(count(&text, "arith.remsi"), 0, "{text}");
+    for x in [0, 1, 7, 8, 9, -1, -7, -8, -9, 100, -100, 12345, -12345, i32::MAX as i128] {
+        assert_eq!(exec32(src, "f", &[x]), exec32(&text, "f", &[x]), "{x}");
+    }
+}
+
+#[test]
 fn a_graph_that_is_not_cheaper_is_left_as_it_was() {
     let src = "func.func @f(%x: i32, %y: i32) -> i32 {\n %a = arith.addi %x, %y : i32\n %b = arith.muli %a, %y : i32\n func.return %b : i32\n}";
     let before = after(src, "verify-structure");
@@ -227,12 +240,17 @@ fn function(e: &E, ty: &str) -> String {
                 body.push_str(&format!(" {t} = arith.subi {z}, {a} : {ty}\n"));
                 t
             }
-            E::DivU(a, d) | E::RemU(a, d) => {
+            E::DivU(a, d) | E::RemU(a, d) | E::DivS(a, d) | E::RemS(a, d) => {
                 let a = emit(a, ty, n, body);
                 let c = name(n);
                 body.push_str(&format!(" {c} = arith.constant {d} : {ty}\n"));
                 let t = name(n);
-                let op = if matches!(e, E::DivU(..)) { "divui" } else { "remui" };
+                let op = match e {
+                    E::DivU(..) => "divui",
+                    E::RemU(..) => "remui",
+                    E::DivS(..) => "divsi",
+                    _ => "remsi",
+                };
                 body.push_str(&format!(" {t} = arith.{op} {a}, {c} : {ty}\n"));
                 t
             }
