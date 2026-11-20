@@ -401,6 +401,63 @@ pub fn add_patterns(set: &mut PatternSet) {
         };
         rw.replace_with(op, OpSpec::new("math.fma").operands(&[x, y, z]).result(ty))
     });
+    // `reassoc`: a constant in the middle of a chain goes to the outside, where the rule above folds it with the next (`(x + c1) + y` is `(x + y) + c1`)
+    for name in ["arith.addf", "arith.mulf"] {
+        set.on(name).named("arith-float-constant-outward").run(move |rw, op| {
+            use super::fastmath::FastMath;
+            let (a, c1, b, ty, flag) = {
+                let m = rw.m();
+                let [y, b] = m.operands::<2>(op)?;
+                let ty = m.module().value(b).ty;
+                m.const_real(b).is_none().then_some(())?;
+                let inner = m.defined_by(y, name)?;
+                m.has_one_use(y).then_some(())?;
+                let reassoc = |o| FastMath::of(m.module(), m.attr(o, "fastmath")).has(FastMath::REASSOC);
+                (reassoc(op) && reassoc(inner)).then_some(())?;
+                let [a, c1] = m.operands::<2>(inner)?;
+                m.const_real(c1)?;
+                m.const_real(a).is_none().then_some(())?;
+                let key = m.module().attr_key("fastmath");
+                let flag = match m.ctx.get_attr(m.module().op(inner).attrs)? {
+                    AttrValue::Dict(items, _) => items.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)?,
+                    _ => return None,
+                };
+                (a, c1, b, ty, flag)
+            };
+            let rest = rw.create_before(op, OpSpec::new(name).operands(&[a, b]).result(ty).attr("fastmath", flag));
+            let rest = rw.results(rest)[0];
+            rw.modify(op, |o| o.set_operands(&[rest, c1]))
+        });
+    }
+    // `afn`: functions may be approximated, so a power by a small constant is the cheaper function, and a reciprocal root is `rsqrt`
+    set.on("math.powf").named("arith-afn-power").run(|rw, op| {
+        use super::fastmath::FastMath;
+        let (x, name, ty) = {
+            let m = rw.m();
+            let [x, e] = m.operands::<2>(op)?;
+            (FastMath::of(m.module(), m.attr(op, "fastmath")).has(FastMath::AFN)).then_some(())?;
+            let e = crate::parser::convert::attrs::real_to_f64(m.const_real(e)?);
+            let ty = m.module().value(x).ty;
+            let name = if e == 0.5 { "math.sqrt" } else if e == -0.5 { "math.rsqrt" } else if e == 2.0 { "arith.mulf" } else { return None };
+            (x, name, ty)
+        };
+        let spec = if name == "arith.mulf" { OpSpec::new(name).operands(&[x, x]) } else { OpSpec::new(name).operands(&[x]) };
+        rw.replace_with(op, spec.result(ty))
+    });
+    set.on("arith.divf").named("arith-afn-reciprocal-root").run(|rw, op| {
+        use super::fastmath::FastMath;
+        let (x, ty) = {
+            let m = rw.m();
+            let [one, r] = m.operands::<2>(op)?;
+            (FastMath::of(m.module(), m.attr(op, "fastmath")).has(FastMath::AFN)).then_some(())?;
+            (crate::parser::convert::attrs::real_to_f64(m.const_real(one)?) == 1.0).then_some(())?;
+            m.has_one_use(r).then_some(())?;
+            let sqrt = m.defined_by(r, "math.sqrt")?;
+            let [x] = m.operands::<1>(sqrt)?;
+            (x, m.module().value(x).ty)
+        };
+        rw.replace_with(op, OpSpec::new("math.rsqrt").operands(&[x]).result(ty))
+    });
     // `x - c` is `x + -c`: one form, so a chain of both folds and `gvn` sees one expression
     set.on("arith.subi").named("arith-sub-constant").run(|rw, op| {
         let (x, attr, ty) = {
@@ -799,5 +856,44 @@ mod tests {
         assert!(run_with(&body("")).contains("arith.mulf"));
         let shared = run_with(" %p = arith.mulf %x, %y {fastmath = \"contract\"} : f32\n %s = arith.addf %z, %p {fastmath = \"contract\"} : f32\n %t = arith.addf %s, %p : f32\n func.return %t : f32");
         assert!(shared.contains("arith.mulf"), "{shared}");
+    }
+
+    /// `reassoc` takes a constant out of the middle of a chain so it folds; `afn` lets a power by 0.5 be a root and `1 / sqrt` a reciprocal root.
+    #[test]
+    fn float_chains_and_functions_under_reassoc_and_afn() {
+        use std::sync::Arc;
+
+        use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+        use crate::parser::{pass::{PassManager, PassRegistry, Pipeline}, passes::register_standard};
+        let run_with = |body: &str| {
+            let src = format!("func.func @f(%x: f32, %y: f32) -> f32 {{\n{body}\n}}");
+            let mut c = crate::testing::convert::run(&src);
+            assert!(!c.has_error, "{}", c.diagnostics);
+            let capture = StringConsumer::new();
+            let consumer: Arc<dyn Consumer> = capture.clone();
+            let codes = dark_lang_diagnostics::code_registry();
+            let mut registry = PassRegistry::new();
+            register_standard(&mut registry);
+            let mut manager = PassManager::new();
+            manager.set_pipeline(Pipeline::parse("fold-constants, symbol-dce", &registry).unwrap()).keep_going(true);
+            manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("runs");
+            let mut text = String::new();
+            crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+            text
+        };
+        let chain = |f: &str| {
+            run_with(&format!(" %a = arith.constant 0.5 : f32\n %b = arith.constant 0.25 : f32\n %s = arith.addf %x, %a {f} : f32\n %t = arith.addf %s, %y {f} : f32\n %u = arith.addf %t, %b {f} : f32\n func.return %u : f32"))
+        };
+        let t = chain("{fastmath = \"reassoc\"}");
+        assert_eq!(t.matches("arith.addf").count(), 2, "{t}");
+        assert!(t.contains("0.75"), "{t}");
+        assert_eq!(chain("").matches("arith.addf").count(), 3);
+        let pow = |e: &str, f: &str| run_with(&format!(" %e = arith.constant {e} : f32\n %r = math.powf %x, %e {f} : f32\n func.return %r : f32"));
+        let t = pow("0.5", "{fastmath = \"afn\"}");
+        assert!(t.contains("math.sqrt") && !t.contains("math.powf"), "{t}");
+        assert!(pow("0.5", "").contains("math.powf"));
+        let t = run_with(" %one = arith.constant 1.0 : f32\n %s = math.sqrt %x : f32\n %r = arith.divf %one, %s {fastmath = \"afn\"} : f32\n func.return %r : f32");
+        assert!(t.contains("math.rsqrt") && !t.contains("arith.divf"), "{t}");
     }
 }

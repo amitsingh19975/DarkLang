@@ -17,6 +17,7 @@ impl FastMath {
     pub const NSZ: u8 = 8;
     pub const ARCP: u8 = 16;
     pub const CONTRACT: u8 = 32;
+    pub const AFN: u8 = 64;
 
     pub fn has(self, flag: u8) -> bool {
         self.0 & flag == flag
@@ -57,6 +58,17 @@ pub fn parse(text: &str) -> Result<FastMath, String> {
         }
     }
     Ok(FastMath(bits))
+}
+
+/// The flags an op has become MLIR's attribute (an op of `arith` or `math`); true when it had any.
+pub(crate) fn to_mlir(module: &crate::parser::ir::module::Module, attrs: &mut crate::parser::ir::mlir::MlirAttrs) -> Result<bool, String> {
+    use crate::parser::ir::mlir::MlirAttr;
+    let Some(flags) = attrs.get("fastmath").map(|f| f.as_str(module).map(str::to_owned)) else {
+        return Ok(false);
+    };
+    let flags = flags.ok_or("the fast-math flags are not a name")?;
+    attrs.set("fastmath", MlirAttr::FastMath(parse(&flags)?.names()));
+    Ok(true)
 }
 
 #[cfg(test)]

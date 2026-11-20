@@ -177,8 +177,9 @@ Assessed and not added (each would be a change that cannot make the output faste
 - Floats, in part: a float op may carry `{fastmath = "reassoc,nsz"}` (flags `reassoc nnan ninf nsz arcp contract afn`, or `fast`, `none`; `arith/fastmath.rs`). MLIR gets it as `#arith.fastmath<...>`
   (so LLVM reassociates), a bad name is E189 at compile, the VM ignores it. The rewrites use it: `(x + c1) + c2` and `(x * c1) * c2` fold their constants when both ops say `reassoc`
   (`arith-reassociate-float`); a constant moves to the right of `addf`/`mulf` always (exact). Also: `x - x` is 0 under `nnan,ninf`, `x * 0` is 0 under `nnan,ninf,nsz`, `x / c` is `x * (1/c)` under `arcp`.
-  `contract`: `a*b + c` is one `math.fma` when both ops say it and the product has no other reader. Not done: `afn` (approximate functions: there are no approximate implementations to choose), and the e-graph is
-  integer only (a float graph would regroup whole chains under `reassoc`; nothing produces the flag yet, so there is no program to measure it on).
+  `contract`: `a*b + c` is one `math.fma` when both ops say it and the product has no other reader. `reassoc` also takes a constant out of the middle of a chain (`(x + c1) + y` is `(x + y) + c1`) so it folds
+  with the next one. `afn`: `powf x, 0.5` is `sqrt`, `-0.5` is `rsqrt`, `2.0` is `x * x`, and `1 / sqrt x` is `rsqrt` (math ops carry the flags to MLIR too). Not done: the e-graph is integer only; a float graph
+  (whole chains regrouped, repeated terms combined) was left because nothing produces the flag yet, so there is no program to measure it on.
 - Partial hoisting (an op that some successors compute, not all): on a path that computed it the cost is the same, on one that did not it is one op more. It can only shrink code, never time. LLVM's SimplifyCFG
   speculates cheap ops with thresholds it tunes; a second heuristic here would only fight it.
 - Signed division and remainder by constants as shifts: built and measured earlier, the collatz loop was 40% slower in the JIT (LLVM lowers them itself and knows the idioms around them). Not added.

@@ -251,6 +251,16 @@ impl IrDialect for MathDialect {
         vm::exec(frame, op)
     }
 
+    fn mlir_op_attrs(
+        &self,
+        _ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        _op: crate::parser::ir::ids::OpId,
+        attrs: &mut crate::parser::ir::mlir::MlirAttrs,
+    ) -> Result<(), String> {
+        crate::parser::dialects::arith::fastmath::to_mlir(module, attrs).map(|_| ())
+    }
+
     fn mlir_ops(&self) -> &'static [&'static str] {
         self.valid_ops()
     }
