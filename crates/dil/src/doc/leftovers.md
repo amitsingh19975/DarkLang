@@ -123,54 +123,53 @@ Not done (on purpose, the next step is an e-graph):
 
 ### egraph (`passes/egraph/`, part of `simplify`, also registered as `egraph`)
 
-Built: an e-graph for the integer arithmetic of a block (one graph per block and integer type, 1 to 128 bits): flat associative-commutative nodes
-over sorted multisets, `Neg`, shifts, constants, leaves. Rules: the rows of `arith/algebra.rs` (identity, absorbing, idempotent, `x ^ x`), flattening
-(a nested operand all the way down in one step), distributing a product by a constant over a sum with a constant (`3 * (x + 5)`), factoring a common factor
-out of a sum, `x * 2^k` as a shift, `x + x` as a product. Extraction by a cost model (product 3, max/min 2, the rest 1), a plan that emits only when the whole graph
-gets cheaper. It runs inside `simplify` (the patterns, the e-graph, the patterns again if it changed something); `simplify-patterns` is `simplify` without it, and
-`DARK_EGRAPH=0` leaves it out of every pipeline. `DARK_EGRAPH_TRACE=1` prints a line for each graph (size, rounds, where the time went, cost before and after).
+Built: an e-graph for the integer arithmetic of a block (one graph per block and integer type, 1 to 128 bits): flat associative-commutative nodes over sorted multisets, `Neg`,
+the shifts and the unsigned division and remainder (`Shift` in `graph.rs`), constants, leaves. It runs inside `simplify` (the patterns, the e-graph, the patterns again if it changed
+something); `simplify-patterns` is `simplify` without it, `DARK_EGRAPH=0` leaves it out of every pipeline, `DARK_EGRAPH_TRACE=1` prints a line for each graph.
 
-Tests: every plan equals the input on random numbers at 1, 4, 8, 32, 64 and 128 bits; the VM gives the same answers before and after on 80 random functions;
-`EGraph::check` (every node reads classes that are left, no two nodes are equal, each is in the table) holds after every rebuild, on random merges and after every
-saturation.
+Rules (`rules.rs`): the rows of `arith/algebra.rs` (identity, absorbing, idempotent, `x ^ x`); flattening a nested op into its parent (a budget of operands, a window of a long chain, the widest form
+of each class); distributing a product over a sum where that folds a constant (`3 * (x + 5)`) or meets a term (`a*(b + c) - a*b`); factoring a common factor out of a sum; `x * 2^k` as a shift,
+`x + x` as a product; `x / 2^k` as a shift and `x % 2^k` as a mask (unsigned, a constant divisor that is not zero: such a division cannot trap, so it is a member); upper bounds (a value
+zero-extended from a narrower integer, a mask, a shift right, a remainder) that make `x & 255`, `min(x, 255)`, `x >> 8`, `x / 256`, `x % 256` nothing or the value. The values of other blocks are read with
+what they are made of (a worklist, depth 3, at most 48 ops): the class of such a value is the value and its definition, so `(x - y) + y` below a branch is `x`. The staged rounds (the cheap rules to the end,
+then the ones that grow the graph, then the cheap ones again) mean a fold is never starved by growth, so rewrites need no priority.
+
+Extraction (`extract.rs`): a cost for each class from the cheapest node, by Dijkstra's algorithm in Knuth's form (a node costed once, when the last class it reads has a cost; tables are arrays over the
+class ids), a plan of steps that emits only when the whole graph gets cheaper, and one refinement: the plan made again with the classes the first one makes taken as free to read, the cheaper kept.
+`cost.rs`: what an op costs is a table (`CostModel`) chosen from the target of the module (x86, aarch64, riscv, generic): approximate cycles from the vendors' published tables, not a measurement.
+
+No recursion anywhere (an explicit stack or worklist for the flattening, the walk of the definitions, the plan), and almost nothing from the heap: the operands of a node, the terms the rules make, the
+lists of a class and the extraction tables are in the arena of the pass (`PassCx::scratch()`), about 150 allocations for a graph of 1600 nodes (it was 12 000).
+
+Tests: every plan equals the input on random numbers at 1, 4, 8, 32, 64 and 128 bits; the VM gives the same answers before and after on 80 random functions and on each hand-written case;
+`EGraph::check` (every node reads classes that are left, no two nodes are equal, each is in the table) holds after every rebuild, on random merges and after every saturation.
 
 Measured (release; `cargo test --release -p dark-lang-dil --lib egraph -- --include-ignored --nocapture --test-threads=1` prints all the tables):
 
 | Program | ops: written / patterns / +e-graph | cost | time of `simplify`: patterns / +e-graph |
 |---|---|---|---|
-| 200 random expressions, depth 4 | | 1873 / 1532 / 1367 | 0.6 ms for each of them with the e-graph |
-| stencil, 25 points | 175 / 164 / 117 | 275 / 264 / 129 | 0.05 ms / 4.9 ms |
-| stencil, 400 points | 2800 / 2639 / 508 | 4400 / 4239 / 520 | 0.5 ms / 7.1 ms |
-| polynomial, degree 24, term by term | 324 / 324 / 314 | 924 / 924 / 894 | 0.06 ms / 2.3 ms |
-| blend, 256 pixels | 2049 / 2046 / 2046 | 3073 / 3070 / 3070 | 0.3 ms / 2.0 ms |
-| hash finalizer, 16 lanes x 8 rounds | 799 / 799 / 799 | 1311 / 1311 / 1311 | 0.19 ms / 0.60 ms |
-| the 15 programs of `examples/dil` | little to find | | 0.22 ms / 0.59 ms in all |
+| 200 random expressions, depth 4 | | 1873 / 1532 / 1368 | 0.15 ms for each of them with the e-graph |
+| stencil, 25 points | 175 / 164 / 90 | 275 / 264 / 92 | 0.05 ms / 4.6 ms |
+| stencil, 400 points | 2800 / 2639 / 476 | 4400 / 4239 / 478 | 0.5 ms / 6.3 ms |
+| polynomial, degree 24, term by term | 324 / 324 / 314 | 924 / 924 / 894 | 0.06 ms / 1.5 ms |
+| blend, 256 pixels | 2049 / 2046 / 2046 | 3073 / 3070 / 3070 | 0.3 ms / 0.7 ms |
+| hash finalizer, 16 lanes x 8 rounds | 799 / 799 / 799 | 1311 / 1311 / 1311 | 0.15 ms / 0.24 ms |
+| the 15 programs of `examples/dil` | little to find | | 0.22 ms / 0.42 ms in all |
 
-The `perf` workloads (VM, JIT, tiered, cold start, compile time) are within noise with and without it (`DARK_EGRAPH=0` against the default, two runs).
-So: where a block has constants that are not next to each other, or products of sums, it removes a lot (the stencil: 5 times cheaper); where it finds nothing
-it costs about 0.4 us for each op of a graph; it is a loss in compile time for code that has nothing for it (the hash: 3 times the time of the patterns, for no change).
+The `perf` workloads (VM, JIT, tiered, cold start, compile time) are within noise with and without it (`DARK_EGRAPH=0` against the default). Where a block has constants that are not next to each other, or
+products of sums, it removes a lot (the stencil: 9 times cheaper); where it finds nothing it costs a look at the ops (`sites.rs`, a few tenths of a microsecond for each op) and no graph.
 
-What made it cheap, in order of effect (the first version took 15 s for the 200 random expressions, now 0.12 s):
-- One form per operand when flattening and distributing (`flattest`), and flattening all the way down at once (no ladder of forms of every length).
-- Staged rules: folding, identities, flattening and strength first, to the end; then the rules that make the graph grow, then the first ones again on what those made.
-- Distributing only where it makes a constant fold (a product by a constant of a sum with a constant); anywhere else it only made a bigger graph.
-- Stopping when the cheapest form has not got cheaper for 2 cycles of those stages (`PATIENCE`), instead of running to the node limit.
-- Bounds on what is found (no more rewrites than fit in the graph, at most 64 from one node) and a node limit proportional to the input (32 times, at least 400, at most 20000).
-- An incremental rebuild: each class keeps the classes that read it, and a merge only looks at those; a graph that did not change costs nothing to make consistent
-  (it was 60% of the time on a graph that did not grow).
-- Version stamps: a round looks only at the classes and nodes that changed (worth little on its own).
-- No allocation from the system for what is made while a graph is built and searched: the operands of a node are a slice in the pass's scratch arena (`PassCx::scratch()`, one
-  sibling arena for each graph that gives its memory back when it is dropped), a rewrite is a `Term` of slices in an arena that is emptied after each round, and the lists that a
-  class holds are inline `SmallVec`s. 20 to 40% of the time of a graph that is built (the stencil 7.0 to 5.2 ms, the polynomial 2.3 to 1.6 ms).
+How it got fast (the first version took 15 s for the 200 random expressions, now 0.03 s): one form per operand when flattening, staged rules, distributing only where it pays, stopping when the cheapest form has not
+got cheaper for 2 cycles (`PATIENCE`), bounds on what is found, a node limit proportional to the input (32 times, 400 to 20000) and 8 rounds, an incremental rebuild, extraction cheapest-first, and the arena.
+Large blocks were looked at for starvation (a graph too full for the folds of its far parts) and there is none: the staged rounds prevent it, and cutting a block into windows made the stencil worse.
 
 Not done:
-- The look at the ops before the graph (`sites.rs`) is conservative in one direction only: it may say "yes" and the graph find nothing, and it said "no" where the graph would have found
-  something on 1 of 200 random expressions (cost 1368 against 1367). The hash kernel now pays 0.07 ms for 799 ops (was 0.4 ms), blend 256 pixels 0.7 ms (was 2.0 ms).
-- One block at a time; a value of another block is a leaf. Division and remainder (they may trap), comparisons, `select`, casts and floats are leaves.
-- The cost of a class is a tree cost (a shared operand is counted for each user); sharing is only found when two roots need the same class.
-- The cost model is a guess (cycles of a typical core), not a target's table.
-- No analysis of ranges or known bits; `x & 255` of a value known to be below 256 is not seen.
-- `a * (b + c) - a * b - a * c` is not zero: distributing without a constant is off (it grew the graph for nothing on the programs measured).
+- One block at a time, plus what other blocks made (read, not rewritten): an expression is never moved across a branch, and a value that two blocks compute is computed in each.
+- Signed division and remainder, comparisons, `select`, casts and floats are leaves (floats because `(a + b) + c` is not `a + (b + c)` for them; the rest have no rule yet).
+- Known bits are an upper bound on the unsigned value only: no known-zero or known-one bits in the middle of a number, no ranges for signed values.
+- The cost model is a table by architecture family, not by core, and does not know the vector or the GPU targets.
+- The plan is made again once with what it makes taken as free; the best sharing is a problem of its own (choosing forms so that the ops are shared) that this does not solve.
+- The look at the ops (`sites.rs`) says "no" where the graph would have found something on 1 of 200 random expressions (cost 1368 against 1367).
 
 ### Other pending items from earlier sessions
 - Identify the "linalgo" crate the user mentioned for linear algebra in the VM (none added).

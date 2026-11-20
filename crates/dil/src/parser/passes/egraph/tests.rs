@@ -345,6 +345,28 @@ fn a_bound_on_a_leaf_makes_what_it_cannot_reach_nothing() {
     assert_eq!(extract(&g, &[root], &|_, _| true).unwrap().ops(), 1);
 }
 
+/// What an op costs decides which form is taken: on a core where a product is cheaper than a shift `x * 8` stays a product, and where it is dearer it is a shift.
+#[test]
+fn the_cost_model_decides_between_a_product_and_a_shift() {
+    use super::cost::CostModel;
+    let run = |model: CostModel| {
+        let bump = SyncBump::new();
+        let mut g = EGraph::new(32, &bump);
+        g.set_model(model);
+        let root = import(&mut g, &mul(var(0), k(8)));
+        let limits = Limits::scaled(g.node_count(), 32);
+        saturate(&mut g, limits);
+        extract(&g, &[root], &|_, _| true).unwrap()
+    };
+    let shifts = run(CostModel::GENERIC);
+    assert!(matches!(shifts.steps.last(), Some(Step::Bin(Op::Shift(Shift::Shl), ..))), "{shifts:?}");
+    let products = run(CostModel::new(1, 4, 1, 2, 20));
+    assert!(matches!(products.steps.last(), Some(Step::Bin(Op::Ac(Ac::Mul), ..))), "{products:?}");
+    // and the plan says what it costs in the model it was made in
+    assert_eq!(products.cost(), 1);
+    assert_eq!(shifts.cost(), 1);
+}
+
 /// A random expression of `depth` levels over four variables and a few constants.
 pub(super) fn random(seed: &mut u64, depth: u32) -> Box<E> {
     let mut next = |n: u64| {

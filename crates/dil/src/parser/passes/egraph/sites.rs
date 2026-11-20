@@ -34,11 +34,11 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn cost(self) -> u32 {
+    pub fn cost_in(self, model: &super::cost::CostModel) -> u32 {
         match self {
-            Kind::Ac(op) => Op::Ac(op).cost(),
-            Kind::Sub => Op::Sub.cost(),
-            Kind::Shift(s) => Op::Shift(s).cost(),
+            Kind::Ac(op) => Op::Ac(op).cost_in(model),
+            Kind::Sub => Op::Sub.cost_in(model),
+            Kind::Shift(s) => Op::Shift(s).cost_in(model),
         }
     }
 }

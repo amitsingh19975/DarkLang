@@ -15,6 +15,7 @@ use dark_lang_adt::sync_bump::SyncBump;
 use rug::Integer;
 
 use super::{
+    cost::CostModel,
     extract::{Step, extract},
     sites::{Kind, Site, Src, has_site},
     graph::{Ac, EGraph, Id, Node, Shift, mask},
@@ -108,10 +109,12 @@ impl EGraphPass {
                 .collect()
         };
         let scratch = cx.scratch();
+        // what an op costs on the target of the module
+        let model = CostModel::for_target(&cx.module().target);
         let mut ed = cx.edit()?;
         let mut totals = Totals::default();
         for block in blocks {
-            block_graphs(&mut ed, ctx, scratch, block, &mut totals);
+            block_graphs(&mut ed, ctx, scratch, model, block, &mut totals);
         }
         drop(ed);
         cx.stat("graphs", totals.graphs);
@@ -225,7 +228,7 @@ fn externals(ed: &Editor<'_>, ctx: &Context, ty: TypeId, members: &[Member], her
     found
 }
 
-fn block_graphs(ed: &mut Editor<'_>, ctx: &Context, scratch: &SyncBump, block: BlockId, totals: &mut Totals) {
+fn block_graphs(ed: &mut Editor<'_>, ctx: &Context, scratch: &SyncBump, model: CostModel, block: BlockId, totals: &mut Totals) {
     let ops: Vec<OpId> = ed.module().block_ops(block).collect();
     // the members, by the type they compute in
     let mut groups: AHashMap<TypeId, Vec<Member>> = AHashMap::new();
@@ -238,7 +241,7 @@ fn block_graphs(ed: &mut Editor<'_>, ctx: &Context, scratch: &SyncBump, block: B
     // a stable order, whatever the hash says
     groups.sort_by_key(|(_, members)| members[0].pos);
     for (ty, members) in groups {
-        graph_of(ed, ctx, scratch, &ops, ty, &members, totals);
+        graph_of(ed, ctx, scratch, model, &ops, ty, &members, totals);
     }
 }
 
@@ -246,6 +249,7 @@ fn graph_of(
     ed: &mut Editor<'_>,
     ctx: &Context,
     scratch: &SyncBump,
+    model: CostModel,
     block_ops: &[OpId],
     ty: TypeId,
     members: &[Member],
@@ -288,6 +292,7 @@ fn graph_of(
     // the operands of the nodes and what the rules make are in an arena of this graph, which gives its memory back to the pass's when it is dropped
     let bump = scratch.scratch();
     let mut g = EGraph::new(bits, &bump);
+    g.set_model(model);
     let mut class_of: AHashMap<ValueId, Id> = AHashMap::new();
     let mut leaves: Vec<ValueId> = Vec::new();
     let mut leaf_pos: Vec<i64> = Vec::new();
@@ -368,7 +373,7 @@ fn graph_of(
         return;
     }
     totals.graphs += 1;
-    let original: u32 = members.iter().map(|m| m.kind.cost()).sum();
+    let original: u32 = members.iter().map(|m| m.kind.cost_in(&g.model())).sum();
 
     let limits = Limits::scaled(g.node_count(), 32);
     let started = std::time::Instant::now();

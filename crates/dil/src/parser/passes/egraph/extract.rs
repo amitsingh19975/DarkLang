@@ -9,7 +9,10 @@ use ahash::AHashMap;
 use dark_lang_adt::sync_bump::{ArenaVec, SyncBump};
 use smallvec::SmallVec;
 
-use super::graph::{Ac, EGraph, Id, Node, Shift, eval_ac, eval_shift, mask};
+use super::{
+    cost::CostModel,
+    graph::{Ac, EGraph, Id, Node, Shift, eval_ac, eval_shift, mask},
+};
 
 /// An op of a plan: the ops of `arith` the graph knows, and the subtraction a sum of a negation is written as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,14 +31,19 @@ impl Op {
         }
     }
 
-    /// What one of the op costs: a rough count of cycles.
+    /// What one of the op costs in the generic row.
     pub fn cost(self) -> u32 {
+        self.cost_in(&CostModel::GENERIC)
+    }
+
+    /// What one of the op costs, in cycles of a model.
+    pub fn cost_in(self, model: &CostModel) -> u32 {
         match self {
-            Op::Ac(Ac::Mul) => 3,
-            // a division: many cycles, where a shift or a mask is one
-            Op::Shift(Shift::DivU | Shift::RemU) => 20,
-            Op::Ac(Ac::MaxS | Ac::MaxU | Ac::MinS | Ac::MinU) => 2,
-            _ => 1,
+            Op::Ac(Ac::Mul) => model.multiply,
+            Op::Ac(Ac::MaxS | Ac::MaxU | Ac::MinS | Ac::MinU) => model.min_max,
+            Op::Shift(Shift::DivU | Shift::RemU) => model.divide,
+            Op::Shift(_) => model.shift,
+            Op::Ac(_) | Op::Sub => model.simple,
         }
     }
 }
@@ -51,6 +59,8 @@ pub enum Step {
 #[derive(Debug, Clone, Default)]
 pub struct Plan {
     pub steps: Vec<Step>,
+    /// What the ops of the plan cost (the model of the graph it was made from).
+    pub model: CostModel,
     /// The step of each root asked for, in order.
     pub roots: Vec<usize>,
 }
@@ -61,7 +71,7 @@ impl Plan {
         self.steps
             .iter()
             .map(|s| match s {
-                Step::Bin(op, ..) => op.cost(),
+                Step::Bin(op, ..) => op.cost_in(&self.model),
                 _ => 0,
             })
             .sum()
@@ -167,7 +177,7 @@ fn plan_roots<'b>(
     leaf_ok: &dyn Fn(u32, usize) -> bool,
     shared: &[bool],
 ) -> Option<(Plan, Table<'b, u32>)> {
-    let mut plan = Plan::default();
+    let mut plan = Plan { model: g.model(), ..Plan::default() };
     let mut planned = table(bump, g.id_bound(), NONE);
     let mut constants: AHashMap<u128, usize> = AHashMap::new();
     for (i, &root) in roots.iter().enumerate() {
@@ -328,10 +338,10 @@ fn node_cost(
     match node {
         Node::Leaf(l) => leaf_ok(*l).then_some((0, 0)),
         Node::Const(_) => Some((0, 0)),
-        Node::Neg(x) => Some(add(class_cost(best, shared, g.find(*x))?, (Op::Sub.cost(), 1))),
+        Node::Neg(x) => Some(add(class_cost(best, shared, g.find(*x))?, (Op::Sub.cost_in(&g.model()), 1))),
         Node::Shift(op, a, b) => {
             let kids = add(class_cost(best, shared, g.find(*a))?, class_cost(best, shared, g.find(*b))?);
-            Some(add(kids, (Op::Shift(*op).cost(), 1)))
+            Some(add(kids, (Op::Shift(*op).cost_in(&g.model()), 1)))
         }
         Node::Ac(op, kids) => {
             let mut total = (0, 0);
@@ -344,14 +354,14 @@ fn node_cost(
                 if *op == Ac::Add && b.node != PLANNED && !shared[k as usize] {
                     if let Node::Neg(_) = g.nodes(k)[b.node as usize] {
                         negated += 1;
-                        total = (total.0 - Op::Sub.cost(), total.1 - 1);
+                        total = (total.0 - Op::Sub.cost_in(&g.model()), total.1 - 1);
                     }
                 }
             }
             let ops = kids.len() as u32 - 1;
             // a sum of nothing but negations starts with one more
             let extra = u32::from(*op == Ac::Add && negated == kids.len());
-            Some(add(total, (ops * Op::Ac(*op).cost() + extra, ops + extra)))
+            Some(add(total, (ops * Op::Ac(*op).cost_in(&g.model()) + extra, ops + extra)))
         }
     }
 }

@@ -5,6 +5,7 @@
 //! at the end, so a rewrite that only pays off after another one is not lost. See [`graph`] for the data,
 //! [`rules`] for what is known, and [`extract`] for the choice.
 
+pub mod cost;
 pub mod extract;
 pub mod graph;
 mod pass;

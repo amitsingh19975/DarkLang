@@ -9,6 +9,8 @@
 
 use ahash::AHashMap;
 use dark_lang_adt::sync_bump::{ArenaVec, SyncBump};
+
+use super::cost::CostModel;
 use smallvec::SmallVec;
 
 pub type Id = u32;
@@ -125,6 +127,8 @@ impl Node<'_> {
 #[derive(Debug)]
 pub struct EGraph<'a> {
     bits: u32,
+    /// What an op costs (extraction reads it).
+    model: CostModel,
     /// Where the operands of the nodes are (and what a rule makes while it looks, see `rules`): owned by whoever made the graph, and freed with it.
     bump: &'a SyncBump,
     parent: Vec<Id>,
@@ -208,6 +212,7 @@ impl<'a> EGraph<'a> {
         assert!((1..=128).contains(&bits), "a width of 1 to 128 bits");
         EGraph {
             bits,
+            model: CostModel::GENERIC,
             bump,
             parent: Vec::new(),
             classes: Vec::new(),
@@ -244,6 +249,15 @@ impl<'a> EGraph<'a> {
     /// What is known of leaf `leaf`: at most this, as an unsigned number.
     pub fn leaf_bound(&self, leaf: u32) -> u128 {
         self.leaf_bounds.get(leaf as usize).copied().unwrap_or(mask(self.bits))
+    }
+
+    /// Says what ops cost, for the extraction.
+    pub fn set_model(&mut self, model: CostModel) {
+        self.model = model;
+    }
+
+    pub fn model(&self) -> CostModel {
+        self.model
     }
 
     pub fn bits(&self) -> u32 {
