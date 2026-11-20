@@ -200,6 +200,8 @@ fn run_pipeline(
     mut module: dark_lang_dil::parser::ir::module::Module,
     check: bool,
 ) -> Result<Compiled, String> {
+    // what an op costs on the target is what LLVM says it costs there (the e-graph of `simplify` asks)
+    crate::costs::install();
     // what the runtime provides (the allocator, the memory checks) resolves in the checks and is declared where the code is built: nothing is added to the program
     module.export_symbols(dark_lang_dil::vm::runtime_symbols());
     let capture = StringConsumer::new();

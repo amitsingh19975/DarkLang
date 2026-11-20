@@ -123,59 +123,64 @@ Not done (on purpose, the next step is an e-graph):
 
 ### egraph (`passes/egraph/`, part of `simplify`, also registered as `egraph`)
 
-Built: an e-graph for the integer arithmetic of a block (one graph per block and integer type, 1 to 128 bits): flat associative-commutative nodes over sorted multisets, `Neg`,
-the shifts and the unsigned division and remainder (`Shift` in `graph.rs`), constants, leaves. It runs inside `simplify` (the patterns, the e-graph, the patterns again if it changed
-something); `simplify-patterns` is `simplify` without it, `DARK_EGRAPH=0` leaves it out of every pipeline, `DARK_EGRAPH_TRACE=1` prints a line for each graph.
+Built: an e-graph for the integer code of a block, **every integer width in one graph** (1 to 128 bits): each class has a width, and the nodes are flat associative-commutative ops over sorted multisets, `Neg`,
+the shifts and the divisions by constants (`Shift` in `graph.rs`), changes of width (`Cast`: zero extension, sign extension, truncation), comparisons (`Cmp`), selects (`Select`), constants, leaves.
+It runs inside `simplify` (the patterns, `hoist-common`, the e-graph, the patterns again if either changed something); `simplify-patterns` is `simplify` without them, `DARK_EGRAPH=0` leaves them out of
+every pipeline, `DARK_EGRAPH_TRACE=1` prints a line for each graph. A graph replaces its ops when the plan is cheaper, or as cheap and with fewer ops (a minimum for a compare and a select).
 
-Rules (`rules.rs`): the rows of `arith/algebra.rs` (identity, absorbing, idempotent, `x ^ x`); flattening a nested op into its parent (a budget of operands, a window of a long chain, the widest form
-of each class); distributing a product over a sum where that folds a constant (`3 * (x + 5)`) or meets a term (`a*(b + c) - a*b`); factoring a common factor out of a sum; `x * 2^k` as a shift,
-`x + x` as a product; `x / 2^k` as a shift and `x % 2^k` as a mask (unsigned), and the signed ones as shifts and an add that make the division round toward zero (a constant divisor that is not zero, and not
--1 for the signed ones: such a division cannot trap, so it is a member); known bits for each class (the bits that may be one, the bits that are one, an upper bound, the zeros at the low end of a
-sum or a product; a leaf zero-extended from a narrower integer, a mask, an or, a shift, a remainder by a power of two) that decide `x & c`, `x | c`, `min(x, c)`, `max(x, c)`, `x >> k`, `x / d`, `x % d`. The values of other blocks are read with
-what they are made of (a worklist, depth 3, at most 48 ops): the class of such a value is the value and its definition, so `(x - y) + y` below a branch is `x`. The staged rounds (the cheap rules to the end,
-then the ones that grow the graph, then the cheap ones again) mean a fold is never starved by growth, so rewrites need no priority.
+Rules (`rules.rs`): the rows of `arith/algebra.rs` (identity, absorbing, idempotent, `x ^ x`); flattening a nested op into its parent (a budget of operands, a window of a long chain, the widest form of each class);
+distributing a product over a sum where that folds a constant (`3 * (x + 5)`) or meets a term (`a*(b + c) - a*b`); factoring a common factor out of a sum; `x * 2^k` as a shift, `x + x` as a product; unsigned
+`x / 2^k` as a shift and `x % 2^k` as a mask (a constant divisor that is not zero cannot trap, so it is a member); **changes of width**: constants, a chain of them as one, a truncation of an extension as the number or one
+change, a truncation of a sum, product, mask, or, xor, negation, left shift or select as the same in the narrow width (arithmetic that is widened and narrowed again is done narrow); **comparisons**: of constants, of a
+number with itself, decided by what is known of the bits of both, the other way round, of what was widened as the comparison in the width it was; **selects**: on a constant, of one value twice, of bits as logic, of a
+bit as a number, and of a comparison of what it picks between as a minimum or a maximum. Known bits for each class (the bits that may be one, the bits that are one, an upper bound, the zeros at the low end of a
+sum or a product; through casts, masks, ors, shifts, negation, a signed shift, a remainder by a power of two) decide `x & c`, `x | c`, `min(x, c)`, `max(x, c)`, `x >> k`, `x / d`, `x % d`, and comparisons. The values of other
+blocks are read with what they are made of (a worklist, depth 3, at most 48 ops): the class of such a value is the value and its definition. The staged rounds (the cheap rules to the end, then the ones that grow the
+graph, then the cheap ones again) mean a fold is never starved by growth, so rewrites need no priority.
 
-Extraction (`extract.rs`): a cost for each class from the cheapest node, by Dijkstra's algorithm in Knuth's form (a node costed once, when the last class it reads has a cost; tables are arrays over the
-class ids), a plan of steps that emits only when the whole graph gets cheaper, and one refinement: the plan made again with the classes the first one makes taken as free to read, the cheaper kept.
-`cost.rs`: what an op costs is a table (`CostModel`) chosen from the target of the module: a row for each named core (apple-m1 to m4, cortex-a55/a76/a710, neoverse, skylake, alderlake, sapphirerapids, znver3/4, sifive-u74), else for the architecture family (x86, aarch64, riscv, wasm, and the GPU
-families nvptx, amdgcn, air, spirv): approximate cycles from the vendors' published tables, not a measurement.
-`hoist.rs` (`hoist-common`, run by `simplify` before the e-graph): an op that every successor of a branch computes the same way is computed in the block that branches (pure, no memory, no regions, only
-successors with no other way in).
+**Signed division and remainder are not rewritten**: expanding `x / 2^k` into shifts and an add was tried and made the collatz loop 40% slower in the JIT (LLVM lowers a signed divide by a constant itself and knows the idioms
+that use it, `x % 2 == 1`; the interpreter pays for each op). They are folded and bounded only. A rewrite that LLVM does as well or better is not one to make; `perf --compare` against `DARK_EGRAPH=0` is the check.
 
-No recursion anywhere (an explicit stack or worklist for the flattening, the walk of the definitions, the plan), and almost nothing from the heap: the operands of a node, the terms the rules make, the
-lists of a class and the extraction tables are in the arena of the pass (`PassCx::scratch()`), about 150 allocations for a graph of 1600 nodes (it was 12 000).
+Extraction (`extract.rs`): a cost for each class from the cheapest node, by Dijkstra's algorithm in Knuth's form (a node costed once, when the last class it reads has a cost; tables are arrays over the class ids),
+a plan of steps (`Const`, `Leaf`, `Bin`, `Cast`, `Cmp`, `Select`, each with its width) that emits only when the whole graph gets cheaper, and one refinement: the plan made again with the classes the first one makes
+taken as free to read, the cheaper kept. A local search over the form of each class of the plan was built and measured (0.1% cheaper, on 2 of 300 expressions, for 5 times the extraction time) and removed.
 
-Tests: every plan equals the input on random numbers at 1, 4, 8, 32, 64 and 128 bits; the VM gives the same answers before and after on 80 random functions and on each hand-written case;
-`EGraph::check` (every node reads classes that are left, no two nodes are equal, each is in the table) holds after every rebuild, on random merges and after every saturation.
+Costs (`cost.rs`): what an op costs is a `CostModel`. In order: `DARK_COSTS=add,shift,multiply,min_max,divide[,cast,compare,select]` (the row `cargo run --release -p dark-lang-dil --example measure_costs` measures for the
+machine it runs on, with chains that cannot be folded); **LLVM's own cost tables** for the target and core (`crates/mlir/src/costs.rs`, `shim/costs.cpp`: `TargetTransformInfo` latency costs, installed by
+`run_pipeline` through `set_provider`; it answers for every target LLVM knows, GPUs included; a table that says the same for every op says nothing and is skipped); then the rows here for the named cores and the
+architecture families (approximate cycles from the vendors' published tables). LLVM's numbers are its own relative costs (a multiply 1 on aarch64 and 6 on x86, a divide 4), coarser than cycles, and the ones it
+optimizes by.
+
+`hoist.rs` (`hoist-common`): an op that every successor of a branch computes the same way is computed in the block that branches (pure, no memory, no regions, only successors with no other way in).
+
+No recursion anywhere (an explicit stack or worklist for the flattening, the walk of the definitions, the plan), and almost nothing from the heap: the operands of a node, the terms the rules make, the lists of a class and
+the extraction tables are in the arena of the pass (`PassCx::scratch()`), about 150 allocations for a graph of 1600 nodes (it was 12 000).
+
+Tests: every plan equals the input on random numbers at 1, 4, 8, 32, 64 and 128 bits, and (`wide_tests.rs`) on every value at small widths across casts, comparisons and selects; the VM gives the same answers before and after
+on random functions and on each hand-written case; `EGraph::check` holds after every rebuild and saturation.
 
 Measured (release; `cargo test --release -p dark-lang-dil --lib egraph -- --include-ignored --nocapture --test-threads=1` prints all the tables):
 
 | Program | ops: written / patterns / +e-graph | cost | time of `simplify`: patterns / +e-graph |
 |---|---|---|---|
-| 200 random expressions, depth 4 | | 1873 / 1532 / 1368 | 0.15 ms for each of them with the e-graph |
-| stencil, 25 points | 175 / 164 / 90 | 275 / 264 / 92 | 0.05 ms / 4.6 ms |
-| stencil, 400 points | 2800 / 2639 / 476 | 4400 / 4239 / 478 | 0.5 ms / 6.3 ms |
-| polynomial, degree 24, term by term | 324 / 324 / 314 | 924 / 924 / 894 | 0.06 ms / 1.5 ms |
-| blend, 256 pixels | 2049 / 2046 / 2046 | 3073 / 3070 / 3070 | 0.3 ms / 0.7 ms |
-| hash finalizer, 16 lanes x 8 rounds | 799 / 799 / 799 | 1311 / 1311 / 1311 | 0.15 ms / 0.24 ms |
-| the 15 programs of `examples/dil` | little to find | | 0.22 ms / 0.42 ms in all |
+| 200 random expressions, depth 4 | | 1873 / 1532 / 1365 | 0.15 ms for each of them with the e-graph |
+| stencil, 25 points | 175 / 164 / 90 | 275 / 264 / 92 | 0.05 ms / 4.9 ms |
+| stencil, 400 points | 2800 / 2639 / 476 | 4400 / 4239 / 478 | 0.5 ms / 6.8 ms |
+| polynomial, degree 24, term by term | 324 / 324 / 314 | 924 / 924 / 894 | 0.06 ms / 1.6 ms |
+| blend, 256 pixels | 2049 / 2046 / 2046 | 3073 / 3070 / 3070 | 0.3 ms / 0.9 ms |
+| hash finalizer, 16 lanes x 8 rounds | 799 / 799 / 799 | 1311 / 1311 / 1311 | 0.15 ms / 0.3 ms |
+| the 15 programs of `examples/dil` | little to find | | 0.18 ms / 0.46 ms in all |
 
-The `perf` workloads (VM, JIT, tiered, cold start, compile time) are within noise with and without it (`DARK_EGRAPH=0` against the default). Where a block has constants that are not next to each other, or
-products of sums, it removes a lot (the stencil: 9 times cheaper); where it finds nothing it costs a look at the ops (`sites.rs`, a few tenths of a microsecond for each op) and no graph.
-
-How it got fast (the first version took 15 s for the 200 random expressions, now 0.03 s): one form per operand when flattening, staged rules, distributing only where it pays, stopping when the cheapest form has not
-got cheaper for 2 cycles (`PATIENCE`), bounds on what is found, a node limit proportional to the input (32 times, 400 to 20000) and 8 rounds, an incremental rebuild, extraction cheapest-first, and the arena.
-Large blocks were looked at for starvation (a graph too full for the folds of its far parts) and there is none: the staged rounds prevent it, and cutting a block into windows made the stencil worse.
+The `perf` workloads (VM, JIT, tiered, cold start, compile time) are within noise with and without it, with LLVM's costs installed (three runs, `DARK_EGRAPH=0` against the default).
 
 Not done, and why:
-- Casts, comparisons and `select`: they change the width or the type of a value, and the graph holds one integer width. Covered without them: boolean logic on comparison results is an `i1` graph, and a
-  value zero-extended from a narrower integer has its bits known. Narrowing arithmetic across a `trunci`/`extui` would need nodes that say what width a class is: a change to the graph, not a rule.
-- Floats: the float ops carry no fast-math flags, so nothing licenses `(a + b) + c` as `a + (b + c)`; the identities that are exact (`x * 1.0`, `x + -0.0`) are folded by `const_fold`.
-- An expression is moved across a branch only when every successor computes it (`hoist-common`); one that only some successors compute is not hoisted (it would run on paths that did not), and a value
-  that two blocks that do not follow each other compute is computed in each.
-- Known bits do not follow a value through a signed shift of a value that may be negative, a negation, or a signed division.
-- The plan is made again once with what it makes taken as free; choosing forms so that the most ops are shared is NP-hard and this does not claim to solve it.
-- The cost table is by core where the target names one (a dozen cores) and by family otherwise; it does not know a core's other differences (ports, forwarding), and the GPU rows are one row for all.
+- Floats: the float ops carry no fast-math flags, so nothing licenses `(a + b) + c` as `a + (b + c)`; the identities that are exact (`x * 1.0`, `x + -0.0`) are folded by `const_fold`. Floats under a fast-math attribute
+  would be a graph of their own (IEEE constants, a different evaluator) and a decision about what the attribute licenses.
+- An expression is moved across a branch only when every successor computes it (`hoist-common`). One that only some successors compute is not hoisted on purpose: it would run on paths that did not need it, which makes
+  those slower, so it is a trade and not an improvement; a value that two blocks that do not follow each other compute is computed in each (partial redundancy elimination: a pass of its own).
+- Known bits do not follow a signed division, a signed remainder, or a shift by an amount that is not a constant.
+- The plan is made again once with what it makes taken as free; choosing forms so that the most ops are shared is NP-hard, a local search on it was measured to buy nothing, and this does not claim to solve it.
+- LLVM's costs are its relative costs, not cycles; where they are flat (a multiply costs the same as an add on aarch64) the graph does not prefer a shift to a multiply there.
 
 ### Other pending items from earlier sessions
 - Identify the "linalgo" crate the user mentioned for linear algebra in the VM (none added).

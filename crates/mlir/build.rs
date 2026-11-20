@@ -27,11 +27,13 @@ fn llvm_config(args: &[&str]) -> String {
 
 fn main() {
     println!("cargo:rerun-if-changed=shim/lljit.cpp");
+    println!("cargo:rerun-if-changed=shim/costs.cpp");
     println!("cargo:rerun-if-env-changed=LLVM_SYS_221_PREFIX");
     let mut build = cc::Build::new();
     build
         .cpp(true)
         .file("shim/lljit.cpp")
+        .file("shim/costs.cpp")
         .include(llvm_config(&["--includedir"]))
         .std("c++17")
         .flag_if_supported("-fno-exceptions")

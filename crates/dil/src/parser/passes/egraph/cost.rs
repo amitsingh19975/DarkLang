@@ -14,6 +14,8 @@
 //! | wasm | 1 | 1 | 3 | 2 | 20 (what the engine makes of it for the machine it runs on) |
 //! | gpu (nvptx, amdgcn, air, spirv) | 1 | 1 | 1 | 1 (native) | 40 (a sequence of ops: there is no divider) |
 //!
+//! `DARK_COSTS=add,shift,multiply,min_max,divide` replaces the table with a row (`cargo run --release -p dark-lang-dil --example measure_costs` prints the one for the machine it runs on).
+//!
 //! A core the target names has its own row where its divider or multiplier differs from the family's:
 //!
 //! | core | multiply | divide | note |
@@ -27,6 +29,14 @@
 //! | sifive-u74 | 4 | 33 | no fast divider |
 
 use dark_lang_features::{cpu::CpuArch, target::TargetSpec};
+
+/// What answers for a target before the tables here do (see [`set_provider`]).
+static PROVIDER: std::sync::OnceLock<fn(&TargetSpec) -> Option<CostModel>> = std::sync::OnceLock::new();
+
+/// Makes `provider` answer first for every target (once: the first call counts). The `mlir` crate installs LLVM's cost tables this way, which `dil` cannot link.
+pub fn set_provider(provider: fn(&TargetSpec) -> Option<CostModel>) {
+    let _ = PROVIDER.set(provider);
+}
 
 /// The cost of each kind of integer op, in cycles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +62,32 @@ impl CostModel {
         CostModel { simple, shift, multiply, min_max, divide, cast: 1, compare: 1, select: 1 }
     }
 
-    /// The row for the core the target names, else for the architecture family of `target`.
+    /// The row in `DARK_COSTS` (`add,shift,multiply,min_max,divide`, and optionally `cast,compare,select`), made by `cargo run --release -p dark-lang-dil --example measure_costs`
+    /// for the machine it runs on. Read once.
+    pub fn from_env() -> Option<Self> {
+        static ROW: std::sync::OnceLock<Option<CostModel>> = std::sync::OnceLock::new();
+        *ROW.get_or_init(|| {
+            let text = std::env::var("DARK_COSTS").ok()?;
+            let n: Vec<u32> = text.split(',').map(|v| v.trim().parse().ok()).collect::<Option<_>>()?;
+            (n.len() == 5 || n.len() == 8 && n.iter().all(|&c| c > 0)).then(|| {
+                let mut model = CostModel::new(n[0], n[1], n[2], n[3], n[4]);
+                if n.len() == 8 {
+                    (model.cast, model.compare, model.select) = (n[5], n[6], n[7]);
+                }
+                model
+            })
+        })
+    }
+
+    /// The costs for `target`: a row in `DARK_COSTS` for every target, else what the provider says (LLVM's tables, when the `mlir` crate has installed it), else the row of the
+    /// core the target names, else the one of its architecture family.
     pub fn for_target(target: &TargetSpec) -> Self {
+        if let Some(measured) = CostModel::from_env() {
+            return measured;
+        }
+        if let Some(row) = PROVIDER.get().and_then(|provider| provider(target)) {
+            return row;
+        }
         let by_core = match target.cpu.as_str() {
             "apple-m1" | "apple-m2" | "apple-m3" | "apple-m4" => Some(CostModel::new(1, 1, 3, 2, 8)),
             "cortex-a55" => Some(CostModel::new(1, 1, 4, 2, 12)),

@@ -10,6 +10,7 @@
 pub mod asm_jit;
 pub mod boxed;
 pub mod build;
+pub mod costs;
 pub mod diff;
 pub mod dilm;
 pub mod frontend;
