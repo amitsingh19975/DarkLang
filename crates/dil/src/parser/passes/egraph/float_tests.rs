@@ -104,7 +104,7 @@ fn the_vm_gives_the_same_answers_before_and_after() {
     let mut seed = 0x9e37_79b9_7f4a_7c15u64;
     let mut changed = 0;
     for round in 0..300 {
-        let flags = if round % 2 == 0 { F } else { ALL };
+        let flags = ["{fastmath = \"reassoc\"}", ALL, "{fastmath = \"reassoc,contract\"}"][round % 3];
         let src = random_source(&mut seed, flags);
         let text = after(&src, RUN);
         if ops(&text) < ops(&src) {
@@ -138,4 +138,27 @@ fn the_graph_beats_the_patterns_on_some_and_loses_on_none() {
     eprintln!("patterns {total_patterns} ops, patterns + graph {total_graph}; fewer on {fewer}, more on {more} of 300");
     assert_eq!(more, 0);
     assert!(fewer > 0);
+}
+
+#[test]
+fn a_value_of_another_block_is_seen_as_what_made_it() {
+    // t = x + y in the entry; below, (t - x) + z + w is y + z + w: 3 ops to 2, which needs t to be known as x + y
+    let src = format!(
+        "func.func @f(%x: f64, %y: f64, %z: f64, %w: f64) -> f64 {{\n %t = arith.addf %x, %y {ALL} : f64\n cf.br ^next\n^next:\n %p = arith.subf %t, %x {ALL} : f64\n %q = arith.addf %p, %z {ALL} : f64\n %r = arith.addf %q, %w {ALL} : f64\n func.return %r : f64\n}}"
+    );
+    let t = after(&src, RUN);
+    assert_eq!(ops(&t), 3, "{t}"); // the sum in the entry and the two below
+    assert!(!t.contains("arith.subf"), "{t}");
+}
+
+#[test]
+fn contract_makes_a_fused_op_of_a_product_and_the_rest_of_a_sum() {
+    let flags = "{fastmath = \"reassoc,contract\"}";
+    let src = func(&format!(" %p = arith.mulf %x, %y {flags} : f64\n %s = arith.addf %p, %z {flags} : f64\n %t = arith.addf %s, %w {flags} : f64\n func.return %t : f64"));
+    let t = after(&src, RUN);
+    assert_eq!(count(&t, "math.fma"), 1, "{t}");
+    assert!(!t.contains("arith.mulf"), "{t}");
+    // without contract it is not
+    let t = after(&func(&format!(" %p = arith.mulf %x, %y {F} : f64\n %s = arith.addf %p, %z {F} : f64\n %t = arith.addf %s, %w {F} : f64\n func.return %t : f64")), RUN);
+    assert_eq!(count(&t, "math.fma"), 0, "{t}");
 }

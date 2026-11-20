@@ -34,6 +34,8 @@ enum N {
     Const(u64),
     Add(Vec<Id>),
     Mul(Vec<Id>),
+    /// `a * b + c`, rounded once (`contract`).
+    Fma(Id, Id, Id),
 }
 
 /// The limits of one graph.
@@ -49,6 +51,8 @@ struct G {
     memo: AHashMap<N, Id>,
     single: bool,
     limit: usize,
+    /// A product and a sum may be one fused op (`contract` on every op).
+    contract: bool,
     /// A zero may be made (`nnan`, `ninf`, `nsz` on every op).
     may_zero: bool,
     /// The sign of a zero does not matter (`nsz` on every op).
@@ -56,8 +60,8 @@ struct G {
 }
 
 impl G {
-    fn new(single: bool, may_zero: bool, nsz: bool, limit: usize) -> G {
-        G { limit, parent: Vec::new(), classes: Vec::new(), memo: AHashMap::new(), single, may_zero, nsz }
+    fn new(single: bool, may_zero: bool, nsz: bool, contract: bool, limit: usize) -> G {
+        G { limit, contract, parent: Vec::new(), classes: Vec::new(), memo: AHashMap::new(), single, may_zero, nsz }
     }
 
     fn find(&self, mut x: Id) -> Id {
@@ -77,6 +81,10 @@ impl G {
                 let mut k: Vec<Id> = k.iter().map(|&c| self.find(c)).collect();
                 k.sort_unstable();
                 if matches!(n, N::Add(_)) { N::Add(k) } else { N::Mul(k) }
+            }
+            N::Fma(a, b, c) => {
+                let (a, b) = (self.find(*a), self.find(*b));
+                N::Fma(a.min(b), a.max(b), self.find(*c))
             }
             other => other.clone(),
         }
@@ -221,6 +229,20 @@ impl G {
                     out.push((class, N::Add(next)));
                 }
             }
+            // a product and the rest of the sum are one fused op
+            if self.contract && kids.len() >= 2 {
+                for (i, &k) in kids.iter().enumerate() {
+                    for inner in self.classes[self.find(k) as usize].clone() {
+                        if let N::Mul(f) = inner {
+                            if let [a, b] = f[..] {
+                                let rest: Vec<Id> = kids.iter().enumerate().filter(|&(j, _)| j != i).map(|(_, &c)| c).collect();
+                                let c = self.add(N::Add(rest));
+                                out.push((class, N::Fma(a, b, c)));
+                            }
+                        }
+                    }
+                }
+            }
             // a factor two terms have in common comes out of both
             let n = kids.len().min(PAIRS);
             for i in 0..n {
@@ -326,6 +348,7 @@ impl G {
                             if ok(*l) { 0 } else { INF }
                         }
                         N::Const(_) => 0,
+                        N::Fma(a, b, c) => [a, b, c].iter().fold(u64::from(model.multiply), |t, &&x| t.saturating_add(best[self.find(x) as usize])).min(INF),
                         N::Add(k) | N::Mul(k) => {
                             let unit = if matches!(node, N::Add(_)) { u64::from(model.simple) } else { u64::from(model.multiply) };
                             let mut total = unit * (k.len() as u64 - 1);
@@ -388,6 +411,36 @@ impl FloatEGraphPass {
     }
 }
 
+/// The leaves of a graph: the values it reads that no op of it makes (a constant is not one), each with its class and where it is defined.
+struct Leaves {
+    values: Vec<ValueId>,
+    pos: Vec<i64>,
+    class: AHashMap<ValueId, Id>,
+}
+
+impl Leaves {
+    fn class(&mut self, g: &mut G, ed: &Editor<'_>, ctx: &Context, position: &AHashMap<OpId, usize>, class_of: &AHashMap<ValueId, Id>, v: ValueId) -> Id {
+        if let Some(&c) = class_of.get(&v) {
+            return c;
+        }
+        if let Some(&c) = self.class.get(&v) {
+            return c;
+        }
+        let m = Matchers::new(ed.module(), ctx);
+        let c = match m.const_real(v) {
+            Some(r) => g.konst(crate::parser::convert::attrs::real_to_f64(r)),
+            None => {
+                let p = m.defining_op(v).and_then(|d| position.get(&d)).map_or(-1, |&p| p as i64);
+                self.values.push(v);
+                self.pos.push(p);
+                g.add(N::Leaf(self.values.len() as u32 - 1))
+            }
+        };
+        self.class.insert(v, c);
+        c
+    }
+}
+
 struct Member {
     op: OpId,
     pos: usize,
@@ -441,7 +494,7 @@ fn block_graph(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: Bloc
 
 fn graph_of(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: BlockId, ty: TypeId, members: Vec<Member>) -> u64 {
     let single = float_kind(ctx, ty).unwrap();
-    let (flag, may_zero, nsz) = {
+    let (flag, may_zero, nsz, contract) = {
         let m = Matchers::new(ed.module(), ctx);
         let first = fastmath_attr(&m, ctx, members[0].op);
         // one set of flags for all of them: what is written is allowed what the ops were
@@ -450,46 +503,16 @@ fn graph_of(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: BlockId
         }
         let Some(flag) = first else { return 0 };
         let f = flags_of(&m, members[0].op);
-        (flag, f.has(FastMath::NNAN) && f.has(FastMath::NINF) && f.has(FastMath::NSZ), f.has(FastMath::NSZ))
+        (flag, f.has(FastMath::NNAN) && f.has(FastMath::NINF) && f.has(FastMath::NSZ), f.has(FastMath::NSZ), f.has(FastMath::CONTRACT))
     };
     let in_graph: AHashSet<OpId> = members.iter().map(|m| m.op).collect();
-    let mut g = G::new(single, may_zero, nsz, (members.len() * NODES_PER_OP).max(NODES_MIN));
+    let mut g = G::new(single, may_zero, nsz, contract, (members.len() * NODES_PER_OP).max(NODES_MIN));
     let mut class_of: AHashMap<ValueId, Id> = AHashMap::new();
-    let mut leaves: Vec<ValueId> = Vec::new();
-    let mut leaf_pos: Vec<i64> = Vec::new();
     let position: AHashMap<OpId, usize> = ed.module().block_ops(block).enumerate().map(|(i, o)| (o, i)).collect();
-    let mut leaf_class: AHashMap<ValueId, Id> = AHashMap::new();
-    let mut class = |g: &mut G, ed: &Editor<'_>, class_of: &AHashMap<ValueId, Id>, v: ValueId| -> Option<Id> {
-        if let Some(&c) = class_of.get(&v) {
-            return Some(c);
-        }
-        if let Some(&c) = leaf_class.get(&v) {
-            return Some(c);
-        }
-        let m = Matchers::new(ed.module(), ctx);
-        let c = match m.const_real(v) {
-            Some(r) => g.konst(crate::parser::convert::attrs::real_to_f64(r)),
-            None => {
-                let p = m.defining_op(v).and_then(|d| position.get(&d)).map_or(-1, |&p| p as i64);
-                leaves.push(v);
-                leaf_pos.push(p);
-                g.add(N::Leaf(leaves.len() as u32 - 1))
-            }
-        };
-        leaf_class.insert(v, c);
-        Some(c)
-    };
+    let mut st = Leaves { values: Vec::new(), pos: Vec::new(), class: AHashMap::new() };
     let minus_one = g.konst(-1.0);
-    for member in &members {
-        let (name, reads, result) = {
-            let m = Matchers::new(ed.module(), ctx);
-            let op = ed.module().op(member.op);
-            let reads: Vec<ValueId> = op.operands.iter().map(|u| u.value).collect();
-            (m.name(member.op), reads, op.results[0].0)
-        };
-        let cs: Option<Vec<Id>> = reads.iter().map(|&v| class(&mut g, ed, &class_of, v)).collect();
-        let Some(cs) = cs else { return 0 };
-        let id = match (name, cs.as_slice()) {
+    let build = |g: &mut G, name: &str, cs: &[Id]| -> Option<Id> {
+        Some(match (name, cs) {
             ("arith.addf", [a, b]) => g.add(N::Add(vec![*a, *b])),
             ("arith.subf", [a, b]) => {
                 let nb = g.add(N::Mul(vec![*b, minus_one]));
@@ -497,10 +520,49 @@ fn graph_of(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: BlockId
             }
             ("arith.mulf", [a, b]) => g.add(N::Mul(vec![*a, *b])),
             ("arith.negf", [a]) => g.add(N::Mul(vec![*a, minus_one])),
-            _ => return 0,
+            _ => return None,
+        })
+    };
+    for member in &members {
+        let (name, reads, result) = {
+            let m = Matchers::new(ed.module(), ctx);
+            let op = ed.module().op(member.op);
+            let reads: Vec<ValueId> = op.operands.iter().map(|u| u.value).collect();
+            (m.name(member.op), reads, op.results[0].0)
         };
+        let cs: Vec<Id> = reads.iter().map(|&v| st.class(&mut g, ed, ctx, &position, &class_of, v)).collect();
+        let Some(id) = build(&mut g, name, &cs) else { return 0 };
         class_of.insert(result, id);
     }
+    // a value of another block that a reassoc op made (the same flags) is also what that op says, so the graph can see it is the sum or the product it is read as
+    let mut work: Vec<(ValueId, u8)> = st.values.iter().map(|&v| (v, 0)).collect();
+    let mut budget = 48;
+    while let Some((v, depth)) = work.pop() {
+        if depth >= 3 || budget == 0 {
+            continue;
+        }
+        let def = {
+            let m = Matchers::new(ed.module(), ctx);
+            m.defining_op(v).filter(|d| {
+                !in_graph.contains(d)
+                    && matches!(m.name(*d), "arith.addf" | "arith.subf" | "arith.mulf" | "arith.negf")
+                    && m.module().op(*d).results.len() == 1
+                    && m.module().value(v).ty == ty
+                    && fastmath_attr(&m, ctx, *d) == Some(flag)
+            }).map(|d| (m.name(d), m.module().op(d).operands.iter().map(|u| u.value).collect::<Vec<_>>()))
+        };
+        let Some((name, reads)) = def else { continue };
+        budget -= 1;
+        let before = st.values.len();
+        let cs: Vec<Id> = reads.iter().map(|&r| st.class(&mut g, ed, ctx, &position, &class_of, r)).collect();
+        for &r in &st.values[before..] {
+            work.push((r, depth + 1));
+        }
+        let Some(made) = build(&mut g, name, &cs) else { continue };
+        let whole = st.class(&mut g, ed, ctx, &position, &class_of, v);
+        g.union(whole, made);
+    }
+    let (leaves, leaf_pos) = (st.values, st.pos);
     let roots: Vec<&Member> = members
         .iter()
         .filter(|m| {
@@ -539,6 +601,12 @@ fn graph_of(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: BlockId
             }
             let node = &g.classes[c as usize][pick[c as usize]];
             match node {
+                N::Fma(fa, fb, fc) if !expanded => {
+                    stack.push((c, true));
+                    stack.push((*fa, false));
+                    stack.push((*fb, false));
+                    stack.push((*fc, false));
+                }
                 N::Add(k) | N::Mul(k) if !expanded => {
                     stack.push((c, true));
                     for &x in k {
@@ -554,6 +622,7 @@ fn graph_of(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: BlockId
     }
     let new_ops: usize = order.iter().map(|&(c, n, _)| match &g.classes[c as usize][n] {
         N::Add(k) | N::Mul(k) => k.len() - 1,
+        N::Fma(..) => 1,
         _ => 0,
     }).sum();
     if new_ops >= members.len() {
@@ -572,6 +641,12 @@ fn graph_of(ed: &mut Editor<'_>, ctx: &Context, model: CostModel, block: BlockId
                     crate::parser::passes::float_value(&m, ty, f64::from_bits(bits)).expect("a float constant")
                 };
                 let made = ed.create_op_before(ctx, anchor, "arith.constant", &[], &[cty], &[("value", attr)]);
+                ed.module().op(made).results[0].0
+            }
+            N::Fma(a, b, c) => {
+                let (a, b, c) = (values[&g.find(a)], values[&g.find(b)], values[&g.find(c)]);
+                let made = ed.create_op_before(ctx, anchor, "math.fma", &[a, b, c], &[ty], &[("fastmath", flag)]);
+                ed.copy_loc(made, anchor);
                 ed.module().op(made).results[0].0
             }
             N::Add(k) | N::Mul(k) => {

@@ -185,8 +185,8 @@ Assessed and not added (each would be a change that cannot make the output faste
   sums and products of any number of values; the rules keep every form (a sum in a sum, constants folded in the type, a repeated value as a product, a common factor out of two terms, a constant into a
   sum) with a node limit of 40 per op; the cheapest form of each root is taken, shared ops written once, and it replaces the ops only when it makes fewer. A zero (`x - x`) is made only under
   `nnan,ninf,nsz`; a block whose ops do not all carry the same flags is left alone. Over 300 random sums it makes 973 ops (patterns alone) into 939, fewer on 29 and more on none, and the VM gives the same
-  answers before and after (`float_tests.rs`). Not done: a leaf is not offered to a root that comes before it only by its place in the block (as the integer graph), but a value read by roots in two
-  blocks is not shared across them; `contract` is not a rule of the graph (a sum of a product is fused by the pattern before it runs).
+  answers before and after (`float_tests.rs`). Values of other blocks that a reassoc op of the same flags made are read into the graph (depth 3, at most 48 ops), so a value computed above is known as the sum it is; under `contract` a product and
+  the rest of a sum are also a fused `math.fma` node. Not done: a value shared by roots in two blocks is still written in each block (the graph is one block).
 - Partial hoisting (an op that some successors compute, not all): on a path that computed it the cost is the same, on one that did not it is one op more. It can only shrink code, never time. LLVM's SimplifyCFG
   speculates cheap ops with thresholds it tunes; a second heuristic here would only fight it.
 - Signed division and remainder by constants as shifts: built and measured earlier, the collatz loop was 40% slower in the JIT (LLVM lowers them itself and knows the idioms around them). Not added.
