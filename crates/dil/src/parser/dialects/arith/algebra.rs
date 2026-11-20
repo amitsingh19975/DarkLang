@@ -384,6 +384,23 @@ pub fn add_patterns(set: &mut PatternSet) {
         let r = rw.constant(op, attr, ty);
         rw.replace_with(op, OpSpec::new("arith.mulf").operands(&[x, r]).result(ty).attr("fastmath", flag))
     });
+    // `contract`: a product and a sum may be one fused op, rounded once
+    set.on("arith.addf").named("arith-float-contract").run(|rw, op| {
+        use super::fastmath::FastMath;
+        let (x, y, z, ty) = {
+            let m = rw.m();
+            let contract = |o| FastMath::of(m.module(), m.attr(o, "fastmath")).has(FastMath::CONTRACT);
+            contract(op).then_some(())?;
+            let [a, b] = m.operands::<2>(op)?;
+            let ty = m.module().value(a).ty;
+            let (product, other) = [(a, b), (b, a)].into_iter().find(|&(p, _)| {
+                m.has_one_use(p) && m.defined_by(p, "arith.mulf").is_some_and(contract)
+            })?;
+            let [x, y] = m.operands::<2>(m.defined_by(product, "arith.mulf")?)?;
+            (x, y, other, ty)
+        };
+        rw.replace_with(op, OpSpec::new("math.fma").operands(&[x, y, z]).result(ty))
+    });
     // `x - c` is `x + -c`: one form, so a chain of both folds and `gvn` sees one expression
     set.on("arith.subi").named("arith-sub-constant").run(|rw, op| {
         let (x, attr, ty) = {
@@ -750,5 +767,37 @@ mod tests {
         let t = div("{fastmath = \"arcp\"}");
         assert!(t.contains("arith.mulf") && !t.contains("arith.divf") && t.contains("0.25"), "{t}");
         assert!(div("").contains("arith.divf"));
+    }
+
+    /// Under `contract`, a sum of a product that nothing else reads is one `math.fma`; without it, or when the product is read elsewhere, it is not.
+    #[test]
+    fn contract_fuses_a_product_and_a_sum() {
+        use std::sync::Arc;
+
+        use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+        use crate::parser::{pass::{PassManager, PassRegistry, Pipeline}, passes::register_standard};
+        let run_with = |body: &str| {
+            let src = format!("func.func @f(%x: f32, %y: f32, %z: f32) -> f32 {{\n{body}\n}}");
+            let mut c = crate::testing::convert::run(&src);
+            assert!(!c.has_error, "{}", c.diagnostics);
+            let capture = StringConsumer::new();
+            let consumer: Arc<dyn Consumer> = capture.clone();
+            let codes = dark_lang_diagnostics::code_registry();
+            let mut registry = PassRegistry::new();
+            register_standard(&mut registry);
+            let mut manager = PassManager::new();
+            manager.set_pipeline(Pipeline::parse("simplify-patterns, symbol-dce", &registry).unwrap()).keep_going(true);
+            manager.run(&c.ctx, &mut c.module, &consumer, &codes).expect("runs");
+            let mut text = String::new();
+            crate::parser::ir::dumper::Writer::new(&mut text).write_module(&c.ctx, &c.module).expect("prints");
+            text
+        };
+        let body = |f: &str| format!(" %p = arith.mulf %x, %y {f} : f32\n %s = arith.addf %z, %p {f} : f32\n func.return %s : f32");
+        let fused = run_with(&body("{fastmath = \"contract\"}"));
+        assert!(fused.contains("math.fma") && !fused.contains("arith.mulf"), "{fused}");
+        assert!(run_with(&body("")).contains("arith.mulf"));
+        let shared = run_with(" %p = arith.mulf %x, %y {fastmath = \"contract\"} : f32\n %s = arith.addf %z, %p {fastmath = \"contract\"} : f32\n %t = arith.addf %s, %p : f32\n func.return %t : f32");
+        assert!(shared.contains("arith.mulf"), "{shared}");
     }
 }
