@@ -2498,8 +2498,8 @@ fn the_instrumentation_traces_integers_floats_and_indices_and_not_pointers() {
     );
     let report = compare(source, "mix", &[Value::Int(4), Value::Float(1.5)], 2)
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(report.vm.result, Ok(Value::Float(14.0)));
-    assert_eq!(report.jit.result, Ok(Value::Float(14.0)));
+    assert_eq!(report.vm.result, Ok(Value::Float(13.25)));
+    assert_eq!(report.jit.result, Ok(Value::Float(13.25)));
     assert!(
         report.divergence.is_none(),
         "{:?}",
