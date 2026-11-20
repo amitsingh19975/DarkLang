@@ -14,7 +14,7 @@ use crate::parser::{
 };
 
 use crate::parser::{
-    passes::{const_fold::ArithFolder, egraph::EGraphPass, target_eval},
+    passes::{const_fold::ArithFolder, egraph::{EGraphPass, HoistPass}, target_eval},
     rewrite::{GreedyConfig, PatternPass, PatternSet},
 };
 
@@ -24,6 +24,8 @@ use crate::parser::{
 pub struct Simplify {
     patterns: PatternPass,
     egraph: EGraphPass,
+    /// What every successor of a branch computes is computed above it (before the e-graph, which then sees one op).
+    hoist: HoistPass,
     /// Whether the e-graph runs (`simplify-patterns` is the pass without it, to see what it costs and what it finds).
     use_egraph: bool,
 }
@@ -57,6 +59,7 @@ fn simplify_with(use_egraph: bool) -> Simplify {
                 ..GreedyConfig::default()
             }),
         egraph: EGraphPass,
+        hoist: HoistPass,
         use_egraph,
     }
 }
@@ -72,7 +75,12 @@ impl Pass for Simplify {
 
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         self.patterns.run(cx, target)?;
-        if self.use_egraph && self.egraph.run_counting(cx, target)? > 0 {
+        if !self.use_egraph {
+            return Ok(());
+        }
+        let hoisted = self.hoist.run_counting(cx, target)?;
+        let replaced = self.egraph.run_counting(cx, target)?;
+        if hoisted + replaced > 0 {
             self.patterns.run(cx, target)?;
         }
         Ok(())
@@ -85,6 +93,7 @@ impl Pass for Simplify {
             Box::new(Simplify {
                 patterns: copies(),
                 egraph: EGraphPass,
+                hoist: HoistPass,
                 use_egraph,
             })
         }))
@@ -97,6 +106,7 @@ impl Simplify {
         self.patterns.run_on(cx, roots)?;
         let mut replaced = 0;
         for &root in roots.iter().filter(|_| self.use_egraph) {
+            replaced += self.hoist.run_counting(cx, root)?;
             replaced += self.egraph.run_counting(cx, root)?;
         }
         if replaced > 0 {

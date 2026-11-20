@@ -8,10 +8,12 @@
 pub mod cost;
 pub mod extract;
 pub mod graph;
+mod hoist;
 mod pass;
 pub mod rules;
 mod sites;
 
+pub use hoist::HoistPass;
 pub use pass::EGraphPass;
 
 #[cfg(test)]

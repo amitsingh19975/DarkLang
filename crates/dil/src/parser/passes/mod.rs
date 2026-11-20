@@ -226,6 +226,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("legalize-gpu-vectors", LegalizeGpuVectorsPass::default)
         .register("gvn", GvnPass::default)
         .register("egraph", egraph::EGraphPass::default)
+        .register("hoist-common", egraph::HoistPass::default)
         .register("export-facts", ExportFactsPass::default)
         .register("affine-loop-fusion", fusion)
         .register("affine-loop-fission", distribution)

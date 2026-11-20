@@ -5,13 +5,26 @@
 //! either way for a core in the family. They are a table, not a measurement: a core they are far from (a core with a fast divider, or a slow multiplier) is a
 //! new row, and `CostModel::new` makes it. Nothing here claims to be exact.
 //!
-//! | family | add, logic | shift | multiply | minimum, maximum | unsigned divide |
+//! | row | add, logic | shift | multiply | minimum, maximum | unsigned divide |
 //! |---|---|---|---|---|---|
 //! | generic | 1 | 1 | 3 | 2 | 20 |
 //! | x86 | 1 | 1 | 3 | 2 (a compare and a conditional move) | 24 |
 //! | aarch64 | 1 | 1 | 3 | 2 (a compare and a select) | 10 |
-//! | riscv | 1 | 1 | 4 | 3 (no conditional move: a compare and a branch or a mask) | 33 |
+//! | riscv | 1 | 1 | 4 | 3 (no conditional move) | 33 |
 //! | wasm | 1 | 1 | 3 | 2 | 20 (what the engine makes of it for the machine it runs on) |
+//! | gpu (nvptx, amdgcn, air, spirv) | 1 | 1 | 1 | 1 (native) | 40 (a sequence of ops: there is no divider) |
+//!
+//! A core the target names has its own row where its divider or multiplier differs from the family's:
+//!
+//! | core | multiply | divide | note |
+//! |---|---|---|---|
+//! | apple-m1 to m4 | 3 | 8 | a fast divider |
+//! | cortex-a55 | 4 | 12 | in order |
+//! | cortex-a76, a710, neoverse-v1, n2 | 3 | 12 | |
+//! | skylake | 3 | 26 | a slow divider |
+//! | alderlake, sapphirerapids | 3 | 12 | |
+//! | znver3, znver4 | 3 | 10 | |
+//! | sifive-u74 | 4 | 33 | no fast divider |
 
 use dark_lang_features::{cpu::CpuArch, target::TargetSpec};
 
@@ -34,9 +47,25 @@ impl CostModel {
         CostModel { simple, shift, multiply, min_max, divide }
     }
 
-    /// The row for the architecture family of `target`.
+    /// The row for the core the target names, else for the architecture family of `target`.
     pub fn for_target(target: &TargetSpec) -> Self {
+        let by_core = match target.cpu.as_str() {
+            "apple-m1" | "apple-m2" | "apple-m3" | "apple-m4" => Some(CostModel::new(1, 1, 3, 2, 8)),
+            "cortex-a55" => Some(CostModel::new(1, 1, 4, 2, 12)),
+            "cortex-a76" | "cortex-a710" | "neoverse-v1" | "neoverse-n2" => Some(CostModel::new(1, 1, 3, 2, 12)),
+            "skylake" => Some(CostModel::new(1, 1, 3, 2, 26)),
+            "alderlake" | "sapphirerapids" => Some(CostModel::new(1, 1, 3, 2, 12)),
+            "znver3" | "znver4" => Some(CostModel::new(1, 1, 3, 2, 10)),
+            "sifive-u74" => Some(CostModel::new(1, 1, 4, 3, 33)),
+            _ => None,
+        };
+        if let Some(model) = by_core {
+            return model;
+        }
         match target.arch() {
+            CpuArch::Nvptx32 | CpuArch::Nvptx64 | CpuArch::Amdgcn | CpuArch::Air32 | CpuArch::Air64 | CpuArch::Spirv32 | CpuArch::Spirv64 => {
+                CostModel::new(1, 1, 1, 1, 40)
+            }
             CpuArch::X86_64 | CpuArch::X86_32 => CostModel::new(1, 1, 3, 2, 24),
             CpuArch::AArch64 | CpuArch::AArch64Be | CpuArch::AArch32 | CpuArch::AArch32Be | CpuArch::Arm64_32 => CostModel::new(1, 1, 3, 2, 10),
             CpuArch::RiscV64 | CpuArch::RiscV32 => CostModel::new(1, 1, 4, 3, 33),
@@ -62,6 +91,24 @@ mod tests {
             // the rules trade a product for a shift, a divide for a shift, and a remainder for a mask: they must be cheaper in the row they are tried in
             assert!(model.multiply > model.shift && model.divide > model.shift && model.divide > model.simple);
         }
+    }
+
+    #[test]
+    fn the_row_follows_the_core_and_then_the_architecture_of_the_target() {
+        use dark_lang_features::cpu::CpuModel;
+        let mut target = TargetSpec::host(false);
+        target.cpu = CpuModel::Skylake;
+        assert_eq!(CostModel::for_target(&target).divide, 26);
+        target.cpu = CpuModel::Znver4;
+        assert_eq!(CostModel::for_target(&target).divide, 10);
+        // a core with no row of its own is the family
+        target.cpu = CpuModel::Generic;
+        let family = CostModel::for_target(&target);
+        assert!(family.multiply >= 3);
+        // a GPU has a multiplier as cheap as an add and no divider
+        let gpu = TargetSpec::new("nvptx64-nvidia-cuda".parse::<TargetTriple>().expect("a triple"));
+        let model = CostModel::for_target(&gpu);
+        assert!(model.multiply == model.simple && model.divide > 20);
     }
 
     #[test]
