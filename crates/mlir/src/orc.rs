@@ -427,6 +427,27 @@ fn message(error: LLVMErrorRef) -> String {
 /// Held while targets are registered with LLVM: the registry is not thread safe.
 pub(crate) static TARGET_REGISTRATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// What the JIT tells LLVM's code generator unless `DARK_LLVM_OPTS` says otherwise: no machine scheduling. The scheduler orders instructions for the pipeline of a
+/// core, and the cores this runs on (out of order) do that themselves: measured, the code is as fast (the perf workloads, jit column) and the compile is up to a
+/// fifth shorter (the scheduler is the largest single cost of the code generator for a small function).
+const DEFAULT_LLVM_OPTS: &str = "-enable-misched=false -enable-post-misched=false";
+
+/// LLVM's own options for the code the JIT makes, once for the process: `DARK_LLVM_OPTS` (words separated by spaces, as on the command line of `llc`; set to
+/// nothing for LLVM's defaults).
+fn llvm_options() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let text = std::env::var("DARK_LLVM_OPTS").unwrap_or_else(|_| DEFAULT_LLVM_OPTS.to_owned());
+        let mut words: Vec<CString> = vec![CString::new("dark").unwrap()];
+        words.extend(text.split_whitespace().filter_map(|w| CString::new(w).ok()));
+        if words.len() > 1 {
+            let pointers: Vec<*const std::ffi::c_char> = words.iter().map(|w| w.as_ptr()).collect();
+            // SAFETY: the strings live through the call, which copies what it keeps
+            unsafe { llvm_sys::support::LLVMParseCommandLineOptions(pointers.len() as i32, pointers.as_ptr(), std::ptr::null()) };
+        }
+    });
+}
+
 /// The time since the first line of the trace.
 fn trace_clock() -> &'static std::time::Instant {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -449,6 +470,7 @@ impl OrcJit {
     }
 
     fn create(platform: Option<String>) -> Result<OrcJit, String> {
+        llvm_options();
         unsafe {
             // the asm parser is what assembles `llvm.inline_asm`. Registering a target changes LLVM's list of targets, which is not safe to do on two threads at once
             // (two registrations of the same target make the list a ring, and `TargetRegistry::lookupTarget` then never ends): once for the process.
