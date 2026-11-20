@@ -705,7 +705,21 @@ pub fn build_osr<'c>(
     header: usize,
     name: &str,
 ) -> Result<(Module<'c>, Signature), String> {
-    build_osr_with(context, dil, ours, func, header, name, &HashMap::new())
+    build_osr_with(context, dil, ours, func, header, name, &HashMap::new(), &[])
+}
+
+/// [`build_osr`] with private copies of functions the loop calls (`inlines`, see [`build_with_inlines`]): LLVM inlines them into the continuation, which a
+/// call through the entry cell of a function made in another module cannot be.
+pub fn build_osr_inlining<'c>(
+    context: &'c Context,
+    dil: &std::sync::Arc<DilContext>,
+    ours: &DilModule,
+    func: OpId,
+    header: usize,
+    name: &str,
+    inlines: &[Inline],
+) -> Result<(Module<'c>, Signature), String> {
+    build_osr_with(context, dil, ours, func, header, name, &HashMap::new(), inlines)
 }
 
 /// Where native code gives a call back to the interpreter, at a block that never ran: the VM's entry that runs the function on from there, and how the values
@@ -732,7 +746,7 @@ pub fn build_deopt<'c>(
     name: &str,
     stubs: &HashMap<BlockId, DeoptStub>,
 ) -> Result<(Module<'c>, Signature), String> {
-    build_osr_with(context, dil, ours, func, 0, name, stubs)
+    build_osr_with(context, dil, ours, func, 0, name, stubs, &[])
 }
 
 fn build_osr_with<'c>(
@@ -743,6 +757,7 @@ fn build_osr_with<'c>(
     header: usize,
     name: &str,
     stubs: &HashMap<BlockId, DeoptStub>,
+    inlines: &[Inline],
 ) -> Result<(Module<'c>, Signature), String> {
     let location = Location::unknown(context);
     let mut module = Module::new(location);
@@ -762,9 +777,32 @@ fn build_osr_with<'c>(
     let body = module.body();
     let mut errors = Vec::new();
     let mut main = Builder::new(context, ours, dil);
+    main.aliases = inlines.iter().map(|n| (n.name.clone(), n.copy_name())).collect();
     let mut helpers = std::collections::BTreeSet::new();
     for op in ours.block_ops(ours.module_block()).collect::<Vec<_>>() {
         main.reset();
+        // (the copy of a function for inlining is made here, once; the function itself is declared as usual)
+        if ours.op(op).sym_name.is_valid() {
+            let own_name = ours.get_ident(ours.op(op).sym_name);
+            if let Some(copy) = inlines.iter().find(|n| n.name == own_name) {
+                if leftovers(dil, ours, op).is_empty() {
+                    let alias = main.aliases.remove(own_name);
+                    main.rename = Some(copy.copy_name());
+                    main.private_next = !copy.public;
+                    let placed = main.place(op, &body);
+                    main.rename = None;
+                    main.private_next = false;
+                    if let Some(alias) = alias {
+                        main.aliases.insert(own_name.to_owned(), alias);
+                    }
+                    if let Err(e) = placed {
+                        errors.push(e);
+                    }
+                    helpers.extend(main.helpers.drain(..));
+                    main.reset();
+                }
+            }
+        }
         let is_function = ours.op(op).sym_name.is_valid()
             && ours
                 .op(op)

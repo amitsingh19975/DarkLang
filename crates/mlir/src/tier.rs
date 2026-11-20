@@ -490,13 +490,21 @@ impl Native {
                 .ok_or("the loop header is gone from the optimized copy")?;
             let plan = dark_lang_dil::vm::osr::native_plan(&copy, job.func, at)
                 .ok_or("this loop cannot be continued in native code")?;
-            let (module, sig) = build::build_osr(
+            // the functions made earlier that are worth inlining into the loop get a private copy in its module (a call of one through its entry cell is not inlined)
+            let own: std::collections::HashSet<String> = std::iter::once(job.function.clone()).collect();
+            let mut inlines = self.choose_inlines(runtime, &own);
+            let generation = self.next_copies();
+            for i in &mut inlines {
+                i.generation = generation;
+            }
+            let (module, sig) = build::build_osr_inlining(
                 &self.context,
                 job.unit.ctx(),
                 &copy,
                 job.func,
                 at,
                 &name,
+                &inlines,
             )?;
             (module, sig, Some(plan.inputs.clone()))
         };

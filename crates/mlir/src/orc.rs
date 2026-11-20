@@ -427,6 +427,12 @@ fn message(error: LLVMErrorRef) -> String {
 /// Held while targets are registered with LLVM: the registry is not thread safe.
 pub(crate) static TARGET_REGISTRATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The time since the first line of the trace.
+fn trace_clock() -> &'static std::time::Instant {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now)
+}
+
 impl OrcJit {
     /// A JIT for the host, which resolves the symbols of the running process (libc and the like) too.
     pub fn new() -> Result<OrcJit, String> {
@@ -547,7 +553,9 @@ impl OrcJit {
     /// [`OrcJit::add_module`] without the link hook (what the hook itself adds goes this way).
     pub fn add_module_unlinked(&self, module: &Module, level: u8) -> Result<(), String> {
         unsafe {
+            let started = std::time::Instant::now();
             let (context, ir) = translate(module)?;
+            let translated = started.elapsed();
             // (what LLVM reports as an error while it compiles this module, inline assembly its assembler refuses, is kept and returned by `lookup`:
             // its default is to print it and end the process)
             self.watch(context);
@@ -560,6 +568,9 @@ impl OrcJit {
             self.pipelines.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let error = LLVMRunPasses(ir, passes.as_ptr(), self.machine, options);
             LLVMDisposePassBuilderOptions(options);
+            if std::env::var_os("DARK_JIT_TRACE").is_some() {
+                eprintln!("jit: O{level}: translate {translated:?}, middle end {:?} (at {:?})", started.elapsed() - translated, trace_clock().elapsed());
+            }
             if !error.is_null() {
                 LLVMDisposeModule(ir);
                 LLVMContextDispose(context);
@@ -953,7 +964,11 @@ impl OrcJit {
         let name = CString::new(name).map_err(|_| "a name with a NUL".to_owned())?;
         let mut address = 0u64;
         // (a function is compiled when it is first looked up: what LLVM objected to in it is reported by now)
+        let started = std::time::Instant::now();
         let error = unsafe { LLVMOrcLLJITLookup(self.jit, &mut address, name.as_ptr()) };
+        if std::env::var_os("DARK_JIT_TRACE").is_some() {
+            eprintln!("jit: lookup {name:?}: {:?} (at {:?})", started.elapsed(), trace_clock().elapsed());
+        }
         let objections = self.take_diagnostics();
         if !objections.is_empty() {
             if !error.is_null() {

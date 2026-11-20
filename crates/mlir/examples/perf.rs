@@ -432,12 +432,37 @@ fn main() {
         }
         return;
     }
+    // `tiered NAME`: only the run of a VM that tiers by itself (with DARK_JIT_TRACE=1 the compiles are shown, with times from the start)
+    if args.first().map(String::as_str) == Some("tiered") {
+        let name = args.get(1).map(String::as_str).unwrap_or("calls");
+        let w = all.iter().find(|w| w.name == name).expect("a workload");
+        let built = (w.build)();
+        for _ in 0..3 {
+            let runtime = Arc::new(Runtime::new());
+            let auto = Vm::with_runtime(runtime.clone());
+            auto.set_leak_report(false);
+            auto.add_built(&built).unwrap();
+            let tiering = Arc::new(Tiering::start(runtime, &built, Policy { threshold: 20, level: level(), check: false }).unwrap());
+            if std::env::var_os("NO_INLINE").is_some() {
+                tiering.disable_inlining();
+            }
+            if std::env::var_os("NO_SPECULATION").is_some() {
+                tiering.disable_speculation();
+            }
+            tiering.attach(&auto);
+            eprintln!("---- run");
+            let start = Instant::now();
+            auto.call(w.function, &[Arg::Int(w.n_native)]).unwrap();
+            eprintln!("run: {:.3} ns/unit, {:?}", start.elapsed().as_nanos() as f64 / units(w.name, w.n_native), start.elapsed());
+        }
+        return;
+    }
     // `compile NAME`: native code of a workload made again and again (new JIT each time), for a profiler
     if args.first().map(String::as_str) == Some("compile") {
         let name = args.get(1).map(String::as_str).unwrap_or("matmul");
         let w = all.iter().find(|w| w.name == name).expect("a workload");
         let built = (w.build)();
-        for _ in 0..300 {
+        for _ in 0..std::env::var("ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(300) {
             let runtime = Arc::new(Runtime::new());
             let tiering = Tiering::start(runtime, &built, Policy { threshold: 1, level: level(), check: false }).unwrap();
             for (_, id) in tiering.functions().to_vec() {
