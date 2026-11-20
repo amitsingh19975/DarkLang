@@ -5,3 +5,10 @@ edition = "2024"
 description = "Native code for the IR without LLVM: debug information (DWARF) and object files, so a debug build is as fast as the front end"
 
 [dependencies]
+
+[dev-dependencies]
+cranelift-codegen = "0.137.3"
+cranelift-frontend = "0.137.3"
+cranelift-module = "0.137.3"
+cranelift-object = "0.137.3"
+target-lexicon = "0.13.6"
