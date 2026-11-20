@@ -5534,3 +5534,32 @@ fn reassociated_float_sums_compute_the_same() {
         assert_eq!(poly(x, y, z), x * y + x * z + 2.0 * x + 3.0 * x + x, "{x} {y} {z}");
     }
 }
+
+/// A loop made quickly looks at each trip whether the full code of it is ready, and goes on in that with the values it has: the result is what the loop computes,
+/// however many trips ran in each.
+#[test]
+fn a_loop_made_quickly_goes_on_in_the_full_code_without_changing_the_answer() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let source = "func.func @mix(%n: i64) -> i64 {\n %zero = arith.constant 0 : i64\n %one = arith.constant 1 : i64\n %k = arith.constant 7 : i64\n cf.br ^head(%zero, %zero : i64, i64)\n\
+        ^head(%i: i64, %acc: i64):\n %more = arith.cmpi slt, %i, %n : i64\n cf.cond_br %more, ^body, ^done\n\
+        ^body:\n %p = arith.muli %i, %k : i64\n %q = arith.xori %p, %acc : i64\n %r = arith.addi %q, %i : i64\n %next = arith.addi %i, %one : i64\n cf.br ^head(%next, %r : i64, i64)\n\
+        ^done:\n func.return %acc : i64\n}";
+    let runtime = Arc::new(Runtime::new());
+    let vm = Vm::with_runtime(runtime.clone());
+    vm.set_leak_report(false);
+    vm.add_source(source).unwrap();
+    let tiering = Arc::new(Tiering::start(runtime, source, Policy { threshold: u32::MAX, level: 2, check: false }).unwrap());
+    tiering.set_osr_threshold(8);
+    vm.set_osr_hook(Some(tiering.osr_hook()));
+    let n: i64 = 300_000_000;
+    let mut acc = 0i64;
+    for i in 0..n {
+        acc = ((i.wrapping_mul(7)) ^ acc).wrapping_add(i);
+    }
+    // the run starts in the interpreter, goes native in the quick code, and (when the full code is ready, a few milliseconds in) on in that
+    assert_eq!(vm.call("mix", &[Value::Int(n as _)]), Ok(Value::Int(acc as _)));
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
+    assert!((0..4).any(|h| tiering.osr_outcome("mix", h) == Some(Ok(()))), "the loop was continued natively");
+}

@@ -323,7 +323,8 @@ struct Native {
     /// How many groups have ever been put in `upgrades` (the worker counts them as work to wait for).
     upgrades_queued: usize,
     /// The loops continued natively at the quick level, to be made again at the full level.
-    osr_upgrades: std::collections::VecDeque<OsrJob>,
+    /// The loops made quickly, to be made again at the full level, each with the cell its quick code looks at (the address of the full code goes there).
+    osr_upgrades: std::collections::VecDeque<(OsrJob, &'static std::sync::atomic::AtomicU64)>,
     /// How many modules have private copies of other functions (`f$inl`, `f$inl1`, …): the JIT has one namespace, so each module names its copies apart.
     copies: u32,
     /// The functions that have been made again (`f$full` exists).
@@ -447,6 +448,7 @@ impl Native {
         job: &OsrJob,
         level: u8,
         tag: &str,
+        upgrade: Option<&'static std::sync::atomic::AtomicU64>,
     ) -> Result<
         (
             usize,
@@ -505,6 +507,7 @@ impl Native {
                 at,
                 &name,
                 &inlines,
+                upgrade.map(|cell| cell as *const std::sync::atomic::AtomicU64 as u64),
             )?;
             (module, sig, Some(plan.inputs.clone()))
         };
@@ -574,13 +577,18 @@ impl Native {
     /// calls that come after run the optimized code, the ones running finish on the quick one. `false` when there is nothing left to make.
     fn upgrade(&mut self, runtime: &Runtime, shared: &Shared) -> bool {
         // the loops first: they are what a program that is running a long loop waits on
-        if let Some(job) = self.osr_upgrades.pop_front() {
-            let made = self.compile_osr(runtime, &job, self.level, "$full");
+        if let Some((job, cell)) = self.osr_upgrades.pop_front() {
+            let made = self.compile_osr(runtime, &job, self.level, "$full", None);
             let key = (job.function.clone(), job.header);
             if let Ok((address, sig, inputs)) = made {
                 let mut states = shared.osr.lock().expect("not poisoned");
                 if matches!(states.get(&key), Some(OsrState::Ready(..))) {
                     states.insert(key, OsrState::Ready(address, sig, inputs));
+                }
+                // the loop that is running in the quick code goes on in this at its next trip
+                // (the cell holds the function itself, not its boxed entry: the quick code calls it with the values as they are)
+                if let Ok(function) = self.orc.lookup(&format!("{}$osr{}$full", job.function, job.header)) {
+                    cell.store(function as u64, std::sync::atomic::Ordering::Release);
                 }
             }
             let mut pending = shared.pending.lock().expect("not poisoned");
@@ -1540,14 +1548,18 @@ fn worker(
             }
             Request::Osr(job) => {
                 let key = (job.function.clone(), job.header);
+                let upgrade_cell: Option<&'static std::sync::atomic::AtomicU64> = match built {
+                    Ok(native) if native.level > QUICK_LEVEL => Some(Box::leak(Box::new(std::sync::atomic::AtomicU64::new(0)))),
+                    _ => None,
+                };
                 let state = match built {
                     Err(why) => OsrState::Failed(why.clone()),
-                    Ok(native) => match native.compile_osr(&runtime, &job, native.level.min(QUICK_LEVEL), "") {
+                    Ok(native) => match native.compile_osr(&runtime, &job, native.level.min(QUICK_LEVEL), "", upgrade_cell) {
                         Ok((address, sig, inputs)) => {
-                            // (made quickly: the same loop is made again at the full level, for the entries that come after this one)
-                            if native.level > QUICK_LEVEL {
+                            // (made quickly: the same loop is made again at the full level, for the entries that come after this one, and for the running one at its next trip)
+                            if let Some(cell) = upgrade_cell {
                                 native.upgrades_queued += 1;
-                                native.osr_upgrades.push_back(job.clone());
+                                native.osr_upgrades.push_back((job.clone(), cell));
                             }
                             OsrState::Ready(address, sig, inputs)
                         }

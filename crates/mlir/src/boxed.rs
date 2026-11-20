@@ -585,6 +585,63 @@ pub(crate) fn function<'c>(
 
 /// What native code does where the interpreter takes a call up (see [`dark_lang_dil::vm::deopt`]): the values go into slots, the entry of the VM called `symbol`
 /// is called with the slots and a slot for the result, and the function returns what the VM returned. Appended to `block`.
+/// At the start of `block`: when the cell at `cell` is not zero, go to `exit`, and otherwise to `cont`. The cell is read every time (`volatile`): code that
+/// is waiting for better code of the same loop looks at it at each trip.
+pub(crate) fn poll<'c, 'b>(
+    ctx: &'c Context,
+    location: Location<'c>,
+    block: &'b Block<'c>,
+    cell: u64,
+    exit: &Block<'c>,
+    cont: &Block<'c>,
+) -> Result<(), String> {
+    let e = Emitter { ctx, block, location };
+    let ptr: Type = llvm_type::pointer(ctx, 0);
+    let at = e.value("arith.constant", &[], e.int(64), vec![("value", e.i64_attr(cell as i64))])?;
+    let address = e.value("llvm.inttoptr", &[at], ptr, vec![])?;
+    let word = e.value(
+        "llvm.load",
+        &[address],
+        e.int(64),
+        vec![("alignment", e.i64_attr(8)), ("volatile_", Attribute::unit(ctx))],
+    )?;
+    let zero = e.value("arith.constant", &[], e.int(64), vec![("value", e.i64_attr(0))])?;
+    // (the predicate `ne` is 1 in MLIR's enum)
+    let ready = e.value("arith.cmpi", &[word, zero], e.int(1), vec![("predicate", e.i64_attr(1))])?;
+    let branch = OperationBuilder::new("cf.cond_br", location)
+        .add_operands(&[ready])
+        .add_successors(&[exit, cont])
+        .add_attributes(&[(Identifier::new(ctx, "operandSegmentSizes"), DenseI32ArrayAttribute::new(ctx, &[1, 0, 0]).into())])
+        .build()
+        .map_err(|e| format!("cf.cond_br: {e}"))?;
+    block.append_operation(branch);
+    Ok(())
+}
+
+/// In `block`: calls the function whose address is in the cell at `cell` (of the type `function`) with `values`, and returns what it returns.
+pub(crate) fn forward<'c, 'b>(
+    ctx: &'c Context,
+    location: Location<'c>,
+    block: &'b Block<'c>,
+    cell: u64,
+    function: FunctionType<'c>,
+    values: &[Value<'c, 'b>],
+) -> Result<(), String> {
+    let e = Emitter { ctx, block, location };
+    let ptr: Type = llvm_type::pointer(ctx, 0);
+    let at = e.value("arith.constant", &[], e.int(64), vec![("value", e.i64_attr(cell as i64))])?;
+    let address = e.value("llvm.inttoptr", &[at], ptr, vec![])?;
+    let raw = e.value("llvm.load", &[address], ptr, vec![("alignment", e.i64_attr(8))])?;
+    let callee = e.value("builtin.unrealized_conversion_cast", &[raw], function.into(), vec![])?;
+    let mut operands = vec![callee];
+    operands.extend_from_slice(values);
+    let results: Vec<Type<'c>> = (0..function.result_count()).map(|i| function.result(i)).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+    let called = e.op("func.call_indirect", &operands, &results, vec![])?;
+    let returned: Vec<Value<'c, 'b>> = called.into_iter().collect();
+    e.op("func.return", &returned, &[], vec![])?;
+    Ok(())
+}
+
 pub(crate) fn deopt_exit<'c, 'b>(
     ctx: &'c Context,
     location: Location<'c>,

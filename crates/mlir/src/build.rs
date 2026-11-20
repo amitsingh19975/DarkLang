@@ -705,7 +705,7 @@ pub fn build_osr<'c>(
     header: usize,
     name: &str,
 ) -> Result<(Module<'c>, Signature), String> {
-    build_osr_with(context, dil, ours, func, header, name, &HashMap::new(), &[])
+    build_osr_with(context, dil, ours, func, header, name, &HashMap::new(), &[], None)
 }
 
 /// [`build_osr`] with private copies of functions the loop calls (`inlines`, see [`build_with_inlines`]): LLVM inlines them into the continuation, which a
@@ -718,8 +718,9 @@ pub fn build_osr_inlining<'c>(
     header: usize,
     name: &str,
     inlines: &[Inline],
+    upgrade: Option<u64>,
 ) -> Result<(Module<'c>, Signature), String> {
-    build_osr_with(context, dil, ours, func, header, name, &HashMap::new(), inlines)
+    build_osr_with(context, dil, ours, func, header, name, &HashMap::new(), inlines, upgrade)
 }
 
 /// Where native code gives a call back to the interpreter, at a block that never ran: the VM's entry that runs the function on from there, and how the values
@@ -746,7 +747,7 @@ pub fn build_deopt<'c>(
     name: &str,
     stubs: &HashMap<BlockId, DeoptStub>,
 ) -> Result<(Module<'c>, Signature), String> {
-    build_osr_with(context, dil, ours, func, 0, name, stubs, &[])
+    build_osr_with(context, dil, ours, func, 0, name, stubs, &[], None)
 }
 
 fn build_osr_with<'c>(
@@ -758,6 +759,7 @@ fn build_osr_with<'c>(
     name: &str,
     stubs: &HashMap<BlockId, DeoptStub>,
     inlines: &[Inline],
+    upgrade: Option<u64>,
 ) -> Result<(Module<'c>, Signature), String> {
     let location = Location::unknown(context);
     let mut module = Module::new(location);
@@ -824,7 +826,7 @@ fn build_osr_with<'c>(
         helpers.extend(main.helpers.drain(..));
     }
     main.reset();
-    let signature = match main.place_osr(func, header, name, &body, stubs) {
+    let signature = match main.place_osr(func, header, name, &body, stubs, upgrade) {
         Ok(s) => Some(s),
         Err(e) => {
             errors.push(e);
@@ -1868,6 +1870,7 @@ impl<'c, 'm> Builder<'c, 'm> {
         name: &str,
         module_body: &BlockRef<'c, '_>,
         stubs: &HashMap<BlockId, DeoptStub>,
+        upgrade: Option<u64>,
     ) -> Result<(Vec<TypeId>, Vec<TypeId>), String> {
         let plan = dark_lang_dil::vm::osr::native_plan(self.ours, func, header).ok_or("this loop cannot be continued in native code (it has ops with regions, or uses a value nothing defines)")?;
         let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
@@ -1965,12 +1968,38 @@ impl<'c, 'm> Builder<'c, 'm> {
             let argument = entry.argument(i).map_err(|e| e.to_string())?;
             self.values.insert(*v, Value::from(argument).to_raw());
         }
+        // (a loop made quickly looks, at each trip, whether the better code of the same loop is there: when it is, the rest of the function is a call of that, with
+        // the values the loop has now; the header is split in two so the look comes first)
+        let upgrade = upgrade.filter(|_| std::env::var_os("DARK_NO_POLL").is_none());
+        let mut polled: Option<(BlockRef<'c, '_>, BlockRef<'c, '_>)> = None;
         for (b, block) in emitted.iter().zip(&refs) {
             if !rare.contains(b) {
+                let target = match (upgrade, *b == plan.header) {
+                    (Some(_), true) => {
+                        let cont = region.append_block(Block::new(&[]));
+                        let exit = region.append_block(Block::new(&[]));
+                        polled = Some((cont, exit));
+                        cont
+                    }
+                    _ => *block,
+                };
                 for op in self.ours.block_ops(*b).collect::<Vec<_>>() {
-                    self.place(op, block)?;
+                    self.place(op, &target)?;
                 }
             }
+        }
+        if let (Some(cell), Some((cont, exit))) = (upgrade, polled) {
+            let header = refs[emitted.iter().position(|b| *b == plan.header).ok_or("the header is not among the blocks")?];
+            let mut passed = Vec::new();
+            for v in &plan.inputs {
+                let raw = *self.values.get(v).ok_or("a value the loop passes on is not made")?;
+                // SAFETY: a value of a block of the function being built
+                passed.push(unsafe { Value::from_raw(raw) });
+            }
+            let input_types = inputs.iter().map(|t| self.ty(*t)).collect::<Result<Vec<_>, _>>()?;
+            let output_types = signature.outputs.iter().map(|t| self.ty(*t)).collect::<Result<Vec<_>, _>>()?;
+            crate::boxed::poll(self.ctx, self.location(), &header, cell, &exit, &cont)?;
+            crate::boxed::forward(self.ctx, self.location(), &exit, cell, FunctionType::new(self.ctx, &input_types, &output_types), &passed)?;
         }
         // (after the others: the values a stub passes are made by them)
         for (b, block) in emitted.iter().zip(&refs) {
