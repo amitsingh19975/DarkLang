@@ -644,6 +644,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dark-lang-native"
+version = "0.1.0"
+
+[[package]]
 name = "dark-lang-webgpu"
 version = "0.1.0"
 dependencies = [

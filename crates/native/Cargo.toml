@@ -1,0 +1,7 @@
+[package]
+name = "dark-lang-native"
+version = "0.1.0"
+edition = "2024"
+description = "Native code for the IR without LLVM: debug information (DWARF) and object files, so a debug build is as fast as the front end"
+
+[dependencies]
