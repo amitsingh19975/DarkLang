@@ -171,11 +171,13 @@ fn is_literal(t: IrTokenKind) -> bool {
 /// 3. 2.312
 ///
 /// `None` (after reporting) when no name starts here.
-fn parse_value_name<'b>(p: &mut Parser<'_, '_, 'b>) -> Option<&'b str> {
+fn parse_value_name<'buf>(p: &mut Parser<'buf, '_, '_>) -> Option<std::borrow::Cow<'buf, str>> {
+    use std::borrow::Cow;
     if p.at(StringLiteral) {
-        let s = p.alloc.alloc_str(&p.cur_text());
+        let start = p.buf.get_token_offset(p.pos()) as usize;
+        let len = p.cur_text().len();
         p.bump_any();
-        return Some(s);
+        return Some(Cow::Borrowed(&p.buf.source.as_str()[start..start + len]));
     }
 
     let t = p.peek();
@@ -184,39 +186,110 @@ fn parse_value_name<'b>(p: &mut Parser<'_, '_, 'b>) -> Option<&'b str> {
         return None;
     }
 
-    let mut s = dark_lang_adt::sync_bump::ArenaString::new_in(p.alloc);
-    s.push_str(&p.cur_text());
+    let first_tok = p.pos();
+    let start = p.buf.get_token_offset(first_tok) as usize;
+    let first_len = if t == Identifier {
+        p.buf.value_store.identifiers().get(p.buf.get_identifier(first_tok)).len()
+    } else {
+        p.cur_text().len()
+    };
+    let mut end = start + first_len;
+    let mut contiguous = true;
     p.bump_any();
+
+    if !p.at(Dot)
+        || !matches!(
+            p.nth(1),
+            Identifier | TrueBoolLiteral | IntLiteral | FalseBoolLiteral | FloatLiteral
+        )
+    {
+        if t == Identifier {
+            let id = p.buf.get_identifier(first_tok);
+            return Some(Cow::Borrowed(p.buf.value_store.identifiers().get(id)));
+        }
+        return Some(Cow::Borrowed(&p.buf.source.as_str()[start..end]));
+    }
+
+    let mut fallback: Option<String> = None;
     while p.at(Dot)
         && matches!(
             p.nth(1),
             Identifier | TrueBoolLiteral | IntLiteral | FalseBoolLiteral | FloatLiteral
         )
     {
+        let dot_glued = p.glued();
         p.bump_any(); // `.`
-        s.push('.');
-        s.push_str(&p.cur_text());
+        let seg_glued = p.glued();
+        let seg_tok = p.pos();
+        let seg_off = p.buf.get_token_offset(seg_tok) as usize;
+        let seg_len = if p.peek() == Identifier {
+            p.buf.value_store.identifiers().get(p.buf.get_identifier(seg_tok)).len()
+        } else {
+            p.cur_text().len()
+        };
+        if contiguous && dot_glued && seg_glued {
+            end = seg_off + seg_len;
+        } else {
+            let s = fallback.get_or_insert_with(|| p.buf.source.as_str()[start..end].to_owned());
+            contiguous = false;
+            s.push('.');
+            s.push_str(&p.cur_text());
+        }
         p.bump_any();
     }
-    Some(s.into_str())
+    Some(match fallback {
+        Some(s) => Cow::Owned(s),
+        None => Cow::Borrowed(&p.buf.source.as_str()[start..end]),
+    })
 }
 
-pub(super) fn parse_op_name<'b>(p: &mut Parser<'_, '_, 'b>) -> Option<&'b str> {
+pub(super) fn parse_op_name<'buf>(
+    p: &mut Parser<'buf, '_, '_>,
+) -> Option<std::borrow::Cow<'buf, str>> {
+    use std::borrow::Cow;
     if !p.at(Identifier) {
         p.err_bump("identifier");
         return None;
     }
 
-    let mut s = dark_lang_adt::sync_bump::ArenaString::new_in(p.alloc);
-    s.push_str(&p.cur_text());
+    let first_tok = p.pos();
+    let first_id = p.buf.get_identifier(first_tok);
+    let first_str = p.buf.value_store.identifiers().get(first_id);
+    let start = p.buf.get_token_offset(first_tok) as usize;
+    let mut end = start + first_str.len();
     p.bump_any();
+
+    if !p.at(Dot) || !matches!(p.nth(1), Identifier | IntLiteral) {
+        return Some(Cow::Borrowed(first_str));
+    }
+
+    let mut contiguous = true;
+    let mut fallback: Option<String> = None;
     while p.at(Dot) && matches!(p.nth(1), Identifier | IntLiteral) {
-        p.bump_any(); // .
-        s.push('.');
-        s.push_str(&p.cur_text());
+        let dot_glued = p.glued();
+        p.bump_any(); // `.`
+        let seg_glued = p.glued();
+        let seg_tok = p.pos();
+        let seg_off = p.buf.get_token_offset(seg_tok) as usize;
+        let seg_len = if p.peek() == Identifier {
+            p.buf.value_store.identifiers().get(p.buf.get_identifier(seg_tok)).len()
+        } else {
+            p.cur_text().len()
+        };
+        if contiguous && dot_glued && seg_glued {
+            end = seg_off + seg_len;
+        } else {
+            let s = fallback.get_or_insert_with(|| p.buf.source.as_str()[start..end].to_owned());
+            contiguous = false;
+            s.push('.');
+            s.push_str(&p.cur_text());
+        }
         p.bump_any();
     }
-    Some(s.into_str())
+    Some(match fallback {
+        Some(s) => Cow::Owned(s),
+        None => Cow::Borrowed(&p.buf.source.as_str()[start..end]),
+    })
 }
 
 /// Offer `name` (already consumed) to its dialect's CST parser. `true` if the dialect
@@ -268,6 +341,7 @@ fn alias_inner(p: &mut Parser, kind: AliasKind) -> CompletedMarker {
         n.complete(p, NodeKind::Name);
 
         if let Some(name) = name {
+            let name: &str = &name;
             let (first, label) = match kind {
                 AliasKind::Attr => (p.declare_attr_alias(name, name_at), "attribute"),
                 AliasKind::Type => (p.declare_type_alias(name, name_at), "type"),
@@ -394,6 +468,7 @@ fn parse_hash_attr(p: &mut Parser, m: Marker, ctx: ParseContext) -> CompletedMar
     let Some(name) = name else {
         return m.complete(p, NodeKind::AttrValue);
     };
+    let name: &str = &name;
 
     // like MLIR, a declared alias wins over a dialect attribute of the same name
     if !p.at(LAngle) && p.is_attr_alias(name) {
@@ -428,9 +503,9 @@ fn parse_bare_attr(p: &mut Parser, m: Marker, ctx: ParseContext) -> CompletedMar
 }
 
 /// Consume the current identifier as a `Name` node and return its text.
-fn bump_name<'b>(p: &mut Parser<'_, '_, 'b>) -> &'b str {
-    let alloc = p.alloc;
-    let name = alloc.alloc_str(&p.cur_text());
+fn bump_name<'buf>(p: &mut Parser<'buf, '_, '_>) -> &'buf str {
+    let id = p.buf.get_identifier(p.pos());
+    let name = p.buf.value_store.identifiers().get(id);
     let n = p.start();
     p.bump(Identifier);
     n.complete(p, NodeKind::Name);
@@ -619,6 +694,7 @@ fn dialect_type(p: &mut Parser) -> CompletedMarker {
     let Some(name) = name else {
         return m.complete(p, NodeKind::Type);
     };
+    let name: &str = &name;
 
     // like MLIR, a declared alias wins over a dialect type of the same name
     if !p.at(LAngle) && p.is_type_alias(name) {

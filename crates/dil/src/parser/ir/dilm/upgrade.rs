@@ -14,9 +14,9 @@
 //! What an upgrader sees is the op's name, its attributes and its operands (it can drop one, swap two, or move one): its results, successors and regions
 //! stay as written. Types and attributes that hold data of a dialect (`!dialect.name`) are not upgraded.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use ahash::AHashMap;
+use dark_lang_adt::map::ConcurrentMap;
 use dark_lang_common::value_store::StringLiteralId;
 
 use super::{DilmError, DilmFile};
@@ -41,18 +41,18 @@ pub type Upgrader = fn(&mut OpRecord);
 /// The upgraders of a context, by dialect and the version each one upgrades *from*.
 #[derive(Default)]
 pub struct UpgraderRegistry {
-    map: Mutex<AHashMap<(String, u32), Upgrader>>,
+    map: ConcurrentMap<(String, u32), Upgrader>,
 }
 
 impl UpgraderRegistry {
     /// Registers `upgrader` for the ops of `dialect` in a file of version `from`: it makes them ops of version `from + 1`. A second one for the same
     /// version replaces the first.
     pub fn register(&self, dialect: &str, from: u32, upgrader: Upgrader) {
-        self.map.lock().expect("upgraders").insert((dialect.to_owned(), from), upgrader);
+        self.map.insert((dialect.to_owned(), from), upgrader);
     }
 
     pub fn get(&self, dialect: &str, from: u32) -> Option<Upgrader> {
-        self.map.lock().expect("upgraders").get(&(dialect.to_owned(), from)).copied()
+        self.map.get(&(dialect.to_owned(), from)).map(|u| *u)
     }
 }
 

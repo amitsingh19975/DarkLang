@@ -1,7 +1,22 @@
 use super::*;
 
-/// An op the dialect runs (see [`Op::Slow`]): arithmetic and memory ops on the numbers the engine holds, which are not run by an op of its own (a division by
-/// a value, a shift by one, a conversion that can fail, an `f80`).
+fn mem_bytes(mem: Mem) -> usize {
+    match mem {
+        Mem::Int(n) => n as usize,
+        Mem::F32 => 4,
+        Mem::F64 => 8,
+    }
+}
+
+fn agg_extent(items: &[(u32, Mem)]) -> usize {
+    items
+        .iter()
+        .map(|&(offset, mem)| offset as usize + mem_bytes(mem))
+        .max()
+        .unwrap_or(0)
+}
+
+/// An op delegated to its dialect (wide/fallible arithmetic, vector ops, unions, etc.).
 fn slow_op(
     fc: &code::FuncCode,
     module: &crate::parser::ir::module::Module,
@@ -9,10 +24,9 @@ fn slow_op(
     block: usize,
     index: usize,
     slow: &mut Vec<SlowSite>,
-) -> Option<Op> {
+) -> Option<ExtraOp> {
     let data = module.op(instr.op);
     let name = module.get_string(data.name);
-    // anything with parts of its own, or that is not arithmetic on numbers, is the first interpreter's
     if !data.regions.is_empty()
         || !data.successors.is_empty()
         || instr.dialect.is_none()
@@ -33,22 +47,48 @@ fn slow_op(
     {
         return None;
     }
-    let operands = data.operands.iter().map(|u| fc.slot(u.value)).collect::<Option<Vec<_>>>()?;
-    let results = data.results.iter().map(|&(r, _)| fc.slot(r)).collect::<Option<Vec<_>>>()?;
-    slow.push(SlowSite { op: instr.op, block: block as u32, index: index as u32, operands, results });
-    Some(Op::Slow { site: (slow.len() - 1) as u32 })
+    let operands = data
+        .operands
+        .iter()
+        .map(|u| fc.slot(u.value))
+        .collect::<Option<Vec<_>>>()?;
+    let results = data
+        .results
+        .iter()
+        .map(|&(r, _)| fc.slot(r))
+        .collect::<Option<Vec<_>>>()?;
+    slow.push(SlowSite {
+        op: instr.op,
+        block: block as u32,
+        index: index as u32,
+        operands,
+        results,
+    });
+    Some(ExtraOp::Slow {
+        site: (slow.len() - 1) as u32,
+    })
 }
 
-
-/// How an aggregate of numbers groups its words (`None` for anything else in it: a union, a packed struct, a wide integer, a vector, an array of unknown length).
-fn shape_of(ctx: &crate::parser::ir::context::Context, ty: crate::parser::ir::ids::TypeId) -> Option<Shape> {
+fn shape_of(
+    ctx: &crate::parser::ir::context::Context,
+    ty: crate::parser::ir::ids::TypeId,
+) -> Option<Shape> {
     use crate::parser::ir::types::{AggKind, Repr};
     Some(match ctx.get_type(ty.base())? {
         Type::Integer(1..=64) | Type::Index | Type::Ptr => Shape::Leaf(Ty::Int),
-        Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64) => Shape::Leaf(Ty::Float),
-        Type::Aggregate { kind: AggKind::Struct, fields, repr: Repr::C | Repr::Reorder } => {
-            Shape::Group(fields.iter().map(|f| shape_of(ctx, f.ty)).collect::<Option<_>>()?)
+        Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64) => {
+            Shape::Leaf(Ty::Float)
         }
+        Type::Aggregate {
+            kind: AggKind::Struct,
+            fields,
+            repr: Repr::C | Repr::Reorder,
+        } => Shape::Group(
+            fields
+                .iter()
+                .map(|f| shape_of(ctx, f.ty))
+                .collect::<Option<_>>()?,
+        ),
         Type::Array { elem, len } => {
             let n = len.value()?;
             (n <= 4096).then_some(())?;
@@ -58,9 +98,10 @@ fn shape_of(ctx: &crate::parser::ir::context::Context, ty: crate::parser::ir::id
     })
 }
 
-/// The first word and the number of words of each part of an aggregate.
 fn ranges(shape: &Shape) -> Vec<(u32, u32)> {
-    let Shape::Group(items) = shape else { return Vec::new() };
+    let Shape::Group(items) = shape else {
+        return Vec::new();
+    };
     let mut at = 0;
     items
         .iter()
@@ -72,32 +113,182 @@ fn ranges(shape: &Shape) -> Vec<(u32, u32)> {
         .collect()
 }
 
+/// Counts reads of each SSA register slot and tracks whether any read crosses a block boundary
+/// (or feeds a `Slow` dialect op), so block-local peepholes remain 100% OSR-safe.
+fn analyze_uses(
+    fc: &code::FuncCode,
+    module: &crate::parser::ir::module::Module,
+) -> (Vec<u32>, Vec<bool>) {
+    let mut def_block = vec![u32::MAX; fc.slots];
+    for (bi, block) in fc.blocks.iter().enumerate() {
+        for &a in &block.args {
+            if let Some(d) = def_block.get_mut(a) {
+                *d = bi as u32;
+            }
+        }
+        for instr in &block.instrs {
+            if let Some(fast) = &instr.fast {
+                let dst = match fast {
+                    Fast::Const { dst, .. }
+                    | Fast::Bin { dst, .. }
+                    | Fast::Cmp { dst, .. }
+                    | Fast::FCmp { dst, .. }
+                    | Fast::Cast { dst, .. }
+                    | Fast::Select { dst, .. }
+                    | Fast::Shift { dst, .. }
+                    | Fast::Div { dst, .. }
+                    | Fast::Float { dst, .. }
+                    | Fast::Offset { dst, .. }
+                    | Fast::Load { dst, .. }
+                    | Fast::Make { dst, .. }
+                    | Fast::Extract { dst, .. }
+                    | Fast::LoadStruct { dst, .. } => Some(*dst),
+                    Fast::Call { result, .. } => *result,
+                    Fast::Store { .. }
+                    | Fast::StoreStruct { .. }
+                    | Fast::Br { .. }
+                    | Fast::CondBr { .. }
+                    | Fast::Ret { .. } => None,
+                };
+                if let Some(s) = dst {
+                    def_block[s] = bi as u32;
+                }
+            } else {
+                for &(r, _) in &module.op(instr.op).results {
+                    if let Some(s) = fc.slot(r) {
+                        def_block[s] = bi as u32;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut uses = vec![0u32; fc.slots];
+    let mut escapes = vec![false; fc.slots];
+    for (bi, block) in fc.blocks.iter().enumerate() {
+        let mut bump = |s: usize, force_escape: bool| {
+            if let Some(c) = uses.get_mut(s) {
+                *c = c.saturating_add(1);
+                if force_escape || def_block[s] != bi as u32 {
+                    escapes[s] = true;
+                }
+            }
+        };
+        for instr in &block.instrs {
+            if let Some(fast) = &instr.fast {
+                match fast {
+                    Fast::Const { .. } => {}
+                    Fast::Bin { a, b, .. }
+                    | Fast::Cmp { a, b, .. }
+                    | Fast::FCmp { a, b, .. }
+                    | Fast::Shift { a, b, .. }
+                    | Fast::Div { a, b, .. }
+                    | Fast::Float { a, b, .. } => {
+                        bump(*a, false);
+                        bump(*b, false);
+                    }
+                    Fast::Cast { src, .. }
+                    | Fast::Load { addr: src, .. }
+                    | Fast::Extract { src, .. }
+                    | Fast::LoadStruct { addr: src, .. } => bump(*src, false),
+                    Fast::Store { value, addr, .. } | Fast::StoreStruct { value, addr, .. } => {
+                        bump(*value, false);
+                        bump(*addr, false);
+                    }
+                    Fast::Offset { base, count, .. } => {
+                        bump(*base, false);
+                        bump(*count, false);
+                    }
+                    Fast::Select { cond, a, b, .. } => {
+                        bump(*cond, false);
+                        bump(*a, false);
+                        bump(*b, false);
+                    }
+                    Fast::Br { moves, .. } => {
+                        for &(f, _) in moves {
+                            bump(f, true);
+                        }
+                    }
+                    Fast::CondBr {
+                        cond,
+                        then,
+                        otherwise,
+                    } => {
+                        bump(*cond, false);
+                        for &(f, _) in &then.1 {
+                            bump(f, true);
+                        }
+                        for &(f, _) in &otherwise.1 {
+                            bump(f, true);
+                        }
+                    }
+                    Fast::Ret { src } => {
+                        if let Some(s) = src {
+                            bump(*s, true);
+                        }
+                    }
+                    Fast::Call { args, .. } => {
+                        for &a in args {
+                            bump(a, true);
+                        }
+                    }
+                    Fast::Make { fields, .. } => {
+                        for &f in fields {
+                            bump(f, false);
+                        }
+                    }
+                }
+            } else {
+                let data = module.op(instr.op);
+                for u in &data.operands {
+                    if let Some(s) = fc.slot(u.value) {
+                        bump(s, true);
+                    }
+                }
+            }
+        }
+    }
+    (uses, escapes)
+}
+
+fn copy_op(d: u16, s: u16, n: u32, extra: &mut Vec<ExtraOp>) -> Op {
+    if n == 1 {
+        Op::Copy1 { d, s }
+    } else {
+        let idx = extra.len() as u32;
+        extra.push(ExtraOp::Copy { d, s, n: n as u16 });
+        Op::Extra(idx)
+    }
+}
+
 impl Vm {
-    pub(super) fn build_bc(&self, unit: &Arc<Unit>, func: OpId, id: FuncId, fc: Arc<code::FuncCode>) -> Option<Arc<Bc>> {
+    pub(super) fn build_bc(
+        &self,
+        unit: &Arc<Unit>,
+        func: OpId,
+        id: FuncId,
+        fc: Arc<code::FuncCode>,
+    ) -> Option<Arc<Bc>> {
         if fc.uses_stack {
             return None;
         }
         let module = &unit.module;
         let ctx = &unit.ctx;
         let own_name: Arc<str> = crate::vm::name_of(unit, func).into();
-        // the constants (each value is made once): what makes a divisor or a shift amount known
-        let mut consts: std::collections::HashMap<usize, i64> = std::collections::HashMap::new();
+
+        let mut consts: Vec<Option<i64>> = vec![None; fc.slots];
         for b in &fc.blocks {
             for i in &b.instrs {
                 if let Some(Fast::Const { dst, value }) = &i.fast {
                     match value {
-                        Value::Int(n) => {
-                            consts.insert(*dst, *n);
-                        }
-                        Value::Float(f) => {
-                            consts.insert(*dst, f.to_bits() as i64);
-                        }
+                        Value::Int(n) => consts[*dst] = Some(*n),
+                        Value::Float(f) => consts[*dst] = Some(f.to_bits() as i64),
                         _ => return None,
                     }
                 }
             }
         }
-        // what each slot holds, from the types of the values: numbers only, and a wide integer takes a second word (a slot after the function's own)
+
         let mut ty = vec![Ty::Int; fc.slots];
         let mut hi = vec![NONE; fc.slots];
         let mut total = fc.slots;
@@ -111,20 +302,23 @@ impl Vm {
                     total += 1;
                     Ty::Wide(*bits)
                 }
-                // too big for words: a value of its own
                 Type::Integer(129..) | Type::Float(FloatKind::F80 | FloatKind::F128) => {
                     hi[slot] = nboxed;
                     nboxed += 1;
                     Ty::Boxed
                 }
-                Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64) => Ty::Float,
-                // a vector or a union is a value of its own, and the dialect that made it runs what is done to it
-                Type::Vector { .. } | Type::Aggregate { kind: crate::parser::ir::types::AggKind::Union, .. } => {
+                Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64) => {
+                    Ty::Float
+                }
+                Type::Vector { .. }
+                | Type::Aggregate {
+                    kind: crate::parser::ir::types::AggKind::Union,
+                    ..
+                } => {
                     hi[slot] = nboxed;
                     nboxed += 1;
                     Ty::Boxed
                 }
-                // a struct or an array of numbers: its numbers are slots of their own
                 Type::Aggregate { .. } | Type::Array { .. } => {
                     let shape = shape_of(ctx, module.value(v).ty)?;
                     hi[slot] = total as u32;
@@ -135,14 +329,21 @@ impl Vm {
                 _ => return None,
             };
         }
-        // the wide constants too (a divisor or a shift amount may be one)
-        let mut wconsts: std::collections::HashMap<usize, u128> = std::collections::HashMap::new();
+
+        // Compact `u16` slot indices cap a function at 65,534 register words.
+        if total >= NONE16 as usize || nboxed as usize >= NONE16 as usize {
+            return None;
+        }
+
+        let mut wconsts: FastMap<usize, u128> = FastMap::default();
         for b in &fc.blocks {
             for i in &b.instrs {
                 let data = module.op(i.op);
                 if i.fast.is_none() && module.get_string(data.name) == "arith.constant" {
                     if let Some(&(r, _)) = data.results.first() {
-                        if let (Some(slot), Some(n)) = (fc.slot(r), code::attr_integer(ctx, module, i.op, "value")) {
+                        if let (Some(slot), Some(n)) =
+                            (fc.slot(r), code::attr_integer(ctx, module, i.op, "value"))
+                        {
                             if matches!(ty[slot], Ty::Wide(_)) {
                                 wconsts.insert(slot, n.to_u128_wrapping());
                             }
@@ -151,166 +352,715 @@ impl Vm {
                 }
             }
         }
-        // (a slot as the pair of words it is)
-        let pair = |s: usize| (s as u32, hi[s]);
+
+        let (uses, escapes) = analyze_uses(&fc, module);
+
+        let u16_slot = |s: usize| s as u16;
+        let hi16 = |s: usize| {
+            let h = hi[s];
+            if h == NONE { NONE16 } else { h as u16 }
+        };
+        let pair16 = |s: usize| (u16_slot(s), hi16(s));
+
         let mut ops: Vec<Op> = Vec::new();
+        let mut edges: Vec<Edge> = Vec::new();
+        let mut moves_pool: Vec<(u16, u16)> = Vec::new();
+        let mut bmoves_pool: Vec<(u16, u16)> = Vec::new();
+        let mut calls: Vec<CallData> = Vec::new();
+        let mut call_args: Vec<(u16, u16)> = Vec::new();
+        let mut extra: Vec<ExtraOp> = Vec::new();
         let mut block_pc: Vec<u32> = vec![0; fc.blocks.len()];
         let mut sites: Vec<Site> = Vec::new();
-        // the edges are made once every block has its place: (op index, which edge) patched at the end
-        let mut patches: Vec<(usize, u8, usize)> = Vec::new();
+        let mut edge_patches: Vec<(u32, usize)> = Vec::new();
+        let mut jmp_patches: Vec<(usize, usize)> = Vec::new();
+        let mut cond_patches: Vec<(usize, usize, usize)> = Vec::new();
         let mut origin: Vec<(u32, u32)> = Vec::new();
         let mut slow: Vec<SlowSite> = Vec::new();
         let mut ret: Option<Ty> = None;
-        let u = |s: usize| s as u32;
+        let mut local_alias: FastMap<usize, u16> = FastMap::default();
+
         for (bi, block) in fc.blocks.iter().enumerate() {
             block_pc[bi] = ops.len() as u32;
-            for (ii, instr) in block.instrs.iter().enumerate() {
+            local_alias.clear();
+            let instrs = &block.instrs;
+            let mut ii = 0;
+            while ii < instrs.len() {
+                let instr = &instrs[ii];
                 let Some(fast) = instr.fast.as_ref() else {
-                    // an op the first interpreter runs through its dialect: a wide integer or a small float is made here
                     let data = module.op(instr.op);
                     if matches!(module.get_string(data.name), "struct.insert" | "array.insert") {
-                        let [value, s] = data.operands[..] else { return None };
+                        let [value, s] = data.operands[..] else {
+                            return None;
+                        };
                         let (value, s) = (fc.slot(value.value)?, fc.slot(s.value)?);
                         let result = fc.slot(data.results.first()?.0)?;
-                        let (Ty::Agg(n), Ty::Agg(_)) = (ty[result], ty[s]) else { return None };
+                        let (Ty::Agg(n), Ty::Agg(_)) = (ty[result], ty[s]) else {
+                            return None;
+                        };
                         let name = match code::attr_of(ctx, module, instr.op, "field")? {
                             crate::parser::ir::attr::AttrValue::Str(id, _) => *id,
                             _ => return None,
                         };
-                        let at = match ctx.get_type(module.value(data.operands[1].value).ty.base())? {
+                        let at = match ctx.get_type(module.value(data.operands[1].value).ty.base())?
+                        {
                             Type::Array { .. } => module.get_string(name).parse().ok()?,
-                            Type::Aggregate { fields, .. } => fields.iter().position(|f| f.name == name)?,
+                            Type::Aggregate { fields, .. } => {
+                                fields.iter().position(|f| f.name == name)?
+                            }
                             _ => return None,
                         };
                         let &(start, count) = ranges(&aggs[n as usize]).get(at)?;
-                        ops.push(Op::Copy { d: hi[result], s: hi[s], n: aggs[n as usize].leaves() as u32 });
+                        ops.push(copy_op(
+                            hi[result] as u16,
+                            hi[s] as u16,
+                            aggs[n as usize].leaves() as u32,
+                            &mut extra,
+                        ));
                         origin.push((bi as u32, ii as u32));
-                        let from = if matches!(ty[value], Ty::Agg(_)) { hi[value] } else { u(value) };
-                        ops.push(Op::Copy { d: hi[result] + start, s: from, n: count });
+                        let from = if matches!(ty[value], Ty::Agg(_)) {
+                            hi[value] as u16
+                        } else {
+                            local_alias.get(&value).copied().unwrap_or(u16_slot(value))
+                        };
+                        ops.push(copy_op((hi[result] + start) as u16, from, count, &mut extra));
                         origin.push((bi as u32, ii as u32));
+                        ii += 1;
                         continue;
                     }
-                    let made = match Self::extra_op(unit, instr.op, &fc, &hi, &wconsts, &ty) {
+                    let made = match Self::extra_op(unit, instr.op, &fc, &hi, &wconsts) {
                         Some(op) => op,
                         None => slow_op(&fc, module, instr, bi, ii, &mut slow)?,
                     };
-                    ops.push(made);
+                    let idx = extra.len() as u32;
+                    extra.push(made);
+                    ops.push(Op::Extra(idx));
                     origin.push((bi as u32, ii as u32));
+                    ii += 1;
                     continue;
                 };
-                let edge = |to: usize, moves: &[(usize, usize)]| -> Edge {
-                    let mut flat: Vec<(u32, u32)> = Vec::new();
-                    let mut boxed: Vec<(u32, u32)> = Vec::new();
-                    for &(f, t) in moves.iter().filter(|(f, t)| f != t) {
+
+                let resolve = |s: usize, aliases: &FastMap<usize, u16>| -> u16 {
+                    aliases.get(&s).copied().unwrap_or(s as u16)
+                };
+
+                let mut push_edge = |to: usize, moves: &[(usize, usize)], aliases: &FastMap<usize, u16>| -> u32 {
+                    let moves_start = moves_pool.len() as u32;
+                    let bmoves_start = bmoves_pool.len() as u32;
+                    for &(f, t) in moves {
                         if ty[f] == Ty::Boxed {
-                            boxed.push((hi[f], hi[t]));
-                            continue;
-                        }
-                        if let Ty::Agg(n) = ty[f] {
-                            for k in 0..aggs[n as usize].leaves() as u32 {
-                                flat.push((hi[f] + k, hi[t] + k));
+                            if f != t {
+                                bmoves_pool.push((hi[f] as u16, hi[t] as u16));
                             }
                             continue;
                         }
-                        flat.push((u(f), u(t)));
-                        if hi[f] != NONE {
-                            flat.push((hi[f], hi[t]));
+                        if let Ty::Agg(n) = ty[f] {
+                            if f != t {
+                                for k in 0..aggs[n as usize].leaves() as u16 {
+                                    moves_pool.push((hi[f] as u16 + k, hi[t] as u16 + k));
+                                }
+                            }
+                            continue;
+                        }
+                        let rf = resolve(f, aliases);
+                        let rt = u16_slot(t);
+                        if rf != rt {
+                            moves_pool.push((rf, rt));
+                        }
+                        if hi[f] != NONE && f != t {
+                            moves_pool.push((hi[f] as u16, hi[t] as u16));
                         }
                     }
-                    let moves = flat;
-                    let bmoves = boxed;
-                    let parallel = !(0..moves.len()).all(|i| (i + 1..moves.len()).all(|j| moves[j].0 != moves[i].1));
-                    Edge { pc: 0, block: to as u32, back: to <= bi, moves, bmoves, parallel }
+                    let slice = &moves_pool[moves_start as usize..];
+                    let parallel = !(0..slice.len())
+                        .all(|i| (i + 1..slice.len()).all(|j| slice[j].0 != slice[i].1));
+                    let edge_idx = edges.len() as u32;
+                    edges.push(Edge {
+                        pc: 0,
+                        block: to as u32,
+                        moves_start,
+                        moves_len: slice.len() as u16,
+                        bmoves_start,
+                        bmoves_len: (bmoves_pool.len() - bmoves_start as usize) as u16,
+                        back: to <= bi,
+                        parallel,
+                    });
+                    edge_patches.push((edge_idx, to));
+                    edge_idx
                 };
+
+                // Block-local identity copy elimination (`index_cast 64->64`, `muli x, 1`).
+                if let Fast::Cast {
+                    from: 64,
+                    to: 64,
+                    src,
+                    dst,
+                    ..
+                } = fast
+                {
+                    if !escapes[*dst] {
+                        let rsrc = resolve(*src, &local_alias);
+                        local_alias.insert(*dst, rsrc);
+                        ii += 1;
+                        continue;
+                    }
+                }
+                if let Fast::Bin {
+                    op: Bin::Mul,
+                    a,
+                    b,
+                    dst,
+                    bits: 64,
+                } = fast
+                {
+                    if !escapes[*dst] {
+                        if consts[*b] == Some(1) {
+                            let ra = resolve(*a, &local_alias);
+                            local_alias.insert(*dst, ra);
+                            ii += 1;
+                            continue;
+                        } else if consts[*a] == Some(1) {
+                            let rb = resolve(*b, &local_alias);
+                            local_alias.insert(*dst, rb);
+                            ii += 1;
+                            continue;
+                        }
+                    }
+                }
+
+                // Peephole 1: fuse single-use 64-bit Cmp followed immediately by CondBr on its dst.
+                if let Fast::Cmp {
+                    pred,
+                    a,
+                    b,
+                    dst,
+                    bits: 64,
+                } = fast
+                {
+                    if uses[*dst] == 1 && !escapes[*dst] {
+                        if let Some(Fast::CondBr {
+                            cond,
+                            then,
+                            otherwise,
+                        }) = instrs.get(ii + 1).and_then(|n| n.fast.as_ref())
+                        {
+                            if *cond == *dst {
+                                let then_e = push_edge(then.0, &then.1, &local_alias);
+                                let else_e = push_edge(otherwise.0, &otherwise.1, &local_alias);
+                                let te = edges[then_e as usize];
+                                let ee = edges[else_e as usize];
+                                if !te.back
+                                    && !ee.back
+                                    && te.moves_len == 0
+                                    && te.bmoves_len == 0
+                                    && ee.moves_len == 0
+                                    && ee.bmoves_len == 0
+                                {
+                                    cond_patches.push((ops.len(), then.0, otherwise.0));
+                                    ops.push(Op::Cmp64JmpIfFast {
+                                        pred: *pred,
+                                        a: resolve(*a, &local_alias),
+                                        b: resolve(*b, &local_alias),
+                                        then_pc: 0,
+                                        else_pc: 0,
+                                    });
+                                } else {
+                                    ops.push(Op::Cmp64JmpIf {
+                                        pred: *pred,
+                                        a: resolve(*a, &local_alias),
+                                        b: resolve(*b, &local_alias),
+                                        then: then_e,
+                                        otherwise: else_e,
+                                    });
+                                }
+                                origin.push((bi as u32, (ii + 1) as u32));
+                                ii += 2;
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                // Peephole 2: fuse single-use GEP (`Offset` with step 1 or 8) + `Load`/`Store`.
+                if let Fast::Offset {
+                    base,
+                    count,
+                    step,
+                    dst,
+                } = fast
+                {
+                    if uses[*dst] == 1 && !escapes[*dst] {
+                        if let Some(next_fast) = instrs.get(ii + 1).and_then(|n| n.fast.as_ref()) {
+                            let fused = match (*step, next_fast) {
+                                (1, Fast::Load { addr, dst: ld, mem: Mem::Int(1) })
+                                    if *addr == *dst =>
+                                {
+                                    Some(Op::LoadIdx1 {
+                                        d: u16_slot(*ld),
+                                        base: resolve(*base, &local_alias),
+                                        idx: resolve(*count, &local_alias),
+                                    })
+                                }
+                                (
+                                    8,
+                                    Fast::Load {
+                                        addr,
+                                        dst: ld,
+                                        mem: Mem::Int(8) | Mem::F64,
+                                    },
+                                ) if *addr == *dst => Some(Op::LoadIdx8 {
+                                    d: u16_slot(*ld),
+                                    base: resolve(*base, &local_alias),
+                                    idx: resolve(*count, &local_alias),
+                                }),
+                                (
+                                    1,
+                                    Fast::Store {
+                                        value,
+                                        addr,
+                                        mem: Mem::Int(1),
+                                    },
+                                ) if *addr == *dst => Some(Op::StoreIdx1 {
+                                    v: resolve(*value, &local_alias),
+                                    base: resolve(*base, &local_alias),
+                                    idx: resolve(*count, &local_alias),
+                                }),
+                                (
+                                    8,
+                                    Fast::Store {
+                                        value,
+                                        addr,
+                                        mem: Mem::Int(8) | Mem::F64,
+                                    },
+                                ) if *addr == *dst => Some(Op::StoreIdx8 {
+                                    v: resolve(*value, &local_alias),
+                                    base: resolve(*base, &local_alias),
+                                    idx: resolve(*count, &local_alias),
+                                }),
+                                _ => None,
+                            };
+                            if let Some(op) = fused {
+                                ops.push(op);
+                                origin.push((bi as u32, (ii + 1) as u32));
+                                ii += 2;
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                // Peephole 3: fuse single-use f64 `mulf` + `addf` into `FMulAdd64`.
+                if let Fast::Float {
+                    op: FBin::Mul,
+                    a,
+                    b,
+                    dst,
+                    single: false,
+                } = fast
+                {
+                    if uses[*dst] == 1 && !escapes[*dst] {
+                        if let Some(Fast::Float {
+                            op: FBin::Add,
+                            a: aa,
+                            b: ab,
+                            dst: d2,
+                            single: false,
+                        }) = instrs.get(ii + 1).and_then(|n| n.fast.as_ref())
+                        {
+                            let other = if *aa == *dst {
+                                Some(*ab)
+                            } else if *ab == *dst {
+                                Some(*aa)
+                            } else {
+                                None
+                            };
+                            if let Some(c) = other {
+                                ops.push(Op::FMulAdd64 {
+                                    d: u16_slot(*d2),
+                                    a: resolve(*a, &local_alias),
+                                    b: resolve(*b, &local_alias),
+                                    c: resolve(c, &local_alias),
+                                });
+                                origin.push((bi as u32, (ii + 1) as u32));
+                                ii += 2;
+                                continue;
+                            }
+                        }
+                    }
+                }
+
                 match fast {
                     Fast::Const { dst, value } => ops.push(Op::Const {
-                        d: u(*dst),
+                        d: u16_slot(*dst),
                         v: match value {
                             Value::Int(n) => *n,
                             Value::Float(f) => f.to_bits() as i64,
                             _ => return None,
                         },
                     }),
-                    Fast::Bin { op, a, b, dst, bits } => {
-                        let (d, a, b, m) = (u(*dst), u(*a), u(*b), mask(*bits));
-                        ops.push(match op {
-                            Bin::Add => Op::Add { d, a, b, m },
-                            Bin::Sub => Op::Sub { d, a, b, m },
-                            Bin::Mul => Op::Mul { d, a, b, m },
-                            Bin::And => Op::And { d, a, b },
-                            Bin::Or => Op::Or { d, a, b },
-                            Bin::Xor => Op::Xor { d, a, b },
+                    Fast::Bin {
+                        op,
+                        a,
+                        b,
+                        dst,
+                        bits,
+                    } => {
+                        let (d, sa, sb) = (
+                            u16_slot(*dst),
+                            resolve(*a, &local_alias),
+                            resolve(*b, &local_alias),
+                        );
+                        ops.push(match (op, *bits) {
+                            (Bin::Add, 64) => {
+                                if let Some(imm) = consts[*b].and_then(|c| i32::try_from(c).ok()) {
+                                    Op::Add64Imm { d, a: sa, imm }
+                                } else if let Some(imm) =
+                                    consts[*a].and_then(|c| i32::try_from(c).ok())
+                                {
+                                    Op::Add64Imm { d, a: sb, imm }
+                                } else {
+                                    Op::Add64 { d, a: sa, b: sb }
+                                }
+                            }
+                            (Bin::Sub, 64) => {
+                                if let Some(imm) = consts[*b].and_then(|c| i32::try_from(c).ok()) {
+                                    Op::Sub64Imm { d, a: sa, imm }
+                                } else {
+                                    Op::Sub64 { d, a: sa, b: sb }
+                                }
+                            }
+                            (Bin::Mul, 64) => {
+                                if let Some(imm) = consts[*b].and_then(|c| i32::try_from(c).ok()) {
+                                    Op::Mul64Imm { d, a: sa, imm }
+                                } else if let Some(imm) =
+                                    consts[*a].and_then(|c| i32::try_from(c).ok())
+                                {
+                                    Op::Mul64Imm { d, a: sb, imm }
+                                } else {
+                                    Op::Mul64 { d, a: sa, b: sb }
+                                }
+                            }
+                            (Bin::Add, b) | (Bin::Sub, b) | (Bin::Mul, b) => {
+                                let idx = extra.len() as u32;
+                                extra.push(ExtraOp::BinN {
+                                    op: *op,
+                                    d,
+                                    a: sa,
+                                    b: sb,
+                                    bits: b,
+                                });
+                                Op::Extra(idx)
+                            }
+                            (Bin::And, _) => Op::And { d, a: sa, b: sb },
+                            (Bin::Or, _) => Op::Or { d, a: sa, b: sb },
+                            (Bin::Xor, _) => Op::Xor { d, a: sa, b: sb },
                         });
                     }
-                    Fast::Cmp { pred, a, b, dst, bits } => ops.push(Op::Cmp { pred: *pred, d: u(*dst), a: u(*a), b: u(*b), bits: *bits }),
-                    Fast::FCmp { pred, a, b, dst } => ops.push(Op::FCmp { pred: *pred, d: u(*dst), a: u(*a), b: u(*b) }),
-                    Fast::Cast { signed, src, dst, from, to } => {
-                        ops.push(Op::Cast { signed: *signed, d: u(*dst), s: u(*src), from: *from, to: *to })
+                    Fast::Cmp {
+                        pred,
+                        a,
+                        b,
+                        dst,
+                        bits,
+                    } => {
+                        let (sa, sb) = (resolve(*a, &local_alias), resolve(*b, &local_alias));
+                        if *bits == 64 {
+                            ops.push(Op::Cmp64 {
+                                pred: *pred,
+                                d: u16_slot(*dst),
+                                a: sa,
+                                b: sb,
+                            });
+                        } else {
+                            let idx = extra.len() as u32;
+                            extra.push(ExtraOp::CmpN {
+                                pred: *pred,
+                                bits: *bits,
+                                d: u16_slot(*dst),
+                                a: sa,
+                                b: sb,
+                            });
+                            ops.push(Op::Extra(idx));
+                        }
+                    }
+                    Fast::FCmp { pred, a, b, dst } => {
+                        let idx = extra.len() as u32;
+                        extra.push(ExtraOp::FCmp {
+                            pred: *pred,
+                            d: u16_slot(*dst),
+                            a: resolve(*a, &local_alias),
+                            b: resolve(*b, &local_alias),
+                        });
+                        ops.push(Op::Extra(idx));
+                    }
+                    Fast::Cast {
+                        signed,
+                        src,
+                        dst,
+                        from,
+                        to,
+                    } => {
+                        let rs = resolve(*src, &local_alias);
+                        if *from == 64 && *to == 64 {
+                            ops.push(Op::Copy1 {
+                                d: u16_slot(*dst),
+                                s: rs,
+                            });
+                        } else {
+                            let idx = extra.len() as u32;
+                            extra.push(ExtraOp::Cast {
+                                signed: *signed,
+                                from: *from,
+                                to: *to,
+                                d: u16_slot(*dst),
+                                s: rs,
+                            });
+                            ops.push(Op::Extra(idx));
+                        }
                     }
                     Fast::Select { cond, a, b, dst } if matches!(ty[*dst], Ty::Agg(_)) => {
                         let Ty::Agg(n) = ty[*dst] else { unreachable!() };
-                        for k in 0..aggs[n as usize].leaves() as u32 {
+                        let rc = resolve(*cond, &local_alias);
+                        for k in 0..aggs[n as usize].leaves() as u16 {
                             if k > 0 {
                                 origin.push((bi as u32, ii as u32));
                             }
-                            ops.push(Op::Select { d: hi[*dst] + k, c: u(*cond), a: hi[*a] + k, b: hi[*b] + k });
+                            ops.push(Op::Select {
+                                d: hi[*dst] as u16 + k,
+                                c: rc,
+                                a: hi[*a] as u16 + k,
+                                b: hi[*b] as u16 + k,
+                            });
                         }
                     }
                     Fast::Select { cond, a, b, dst } if ty[*dst] == Ty::Boxed => {
-                        ops.push(Op::BSelect { d: hi[*dst], c: u(*cond), a: hi[*a], b: hi[*b] });
+                        let idx = extra.len() as u32;
+                        extra.push(ExtraOp::BSelect {
+                            d: hi[*dst] as u16,
+                            c: resolve(*cond, &local_alias),
+                            a: hi[*a] as u16,
+                            b: hi[*b] as u16,
+                        });
+                        ops.push(Op::Extra(idx));
                     }
                     Fast::Select { cond, a, b, dst } => {
-                        ops.push(Op::Select { d: u(*dst), c: u(*cond), a: u(*a), b: u(*b) });
-                        // (a wide pair takes two selects)
+                        let rc = resolve(*cond, &local_alias);
+                        ops.push(Op::Select {
+                            d: u16_slot(*dst),
+                            c: rc,
+                            a: resolve(*a, &local_alias),
+                            b: resolve(*b, &local_alias),
+                        });
                         if hi[*dst] != NONE {
                             origin.push((bi as u32, ii as u32));
-                            ops.push(Op::Select { d: hi[*dst], c: u(*cond), a: hi[*a], b: hi[*b] });
+                            ops.push(Op::Select {
+                                d: hi[*dst] as u16,
+                                c: rc,
+                                a: hi[*a] as u16,
+                                b: hi[*b] as u16,
+                            });
                         }
                     }
-                    Fast::Shift { op, a, b, dst, bits } => {
-                        // a shift by the width or more is an error the first interpreter reports: only a constant that is less is run here
-                        match consts.get(b).map(|c| *c as u64 & mask(*bits)).filter(|by| *by < u64::from(*bits)) {
-                            Some(by) => ops.push(Op::Shift { op: *op, d: u(*dst), a: u(*a), by: by as u32, bits: *bits }),
-                            // (not a constant, or one that is too big: the dialect runs it, and says what is wrong)
-                            None => ops.push(slow_op(&fc, module, instr, bi, ii, &mut slow)?),
-                        }
+                    Fast::Shift {
+                        op,
+                        a,
+                        b,
+                        dst,
+                        bits,
+                    } => {
+                        let eop = match consts[*b]
+                            .map(|c| c as u64 & mask(*bits))
+                            .filter(|by| *by < u64::from(*bits))
+                        {
+                            Some(by) => ExtraOp::Shift {
+                                op: *op,
+                                d: u16_slot(*dst),
+                                a: resolve(*a, &local_alias),
+                                by: by as u32,
+                                bits: *bits,
+                            },
+                            None => slow_op(&fc, module, instr, bi, ii, &mut slow)?,
+                        };
+                        let idx = extra.len() as u32;
+                        extra.push(eop);
+                        ops.push(Op::Extra(idx));
                     }
-                    Fast::Div { op, a, b, dst, bits } => {
-                        let fine = consts.get(b).copied().filter(|&y| {
-                            y as u64 & mask(*bits) != 0 && !(matches!(op, Dv::SDiv | Dv::SRem) && sext(y, *bits) == -1)
+                    Fast::Div {
+                        op,
+                        a,
+                        b,
+                        dst,
+                        bits,
+                    } => {
+                        let fine = consts[*b].filter(|&y| {
+                            y as u64 & mask(*bits) != 0
+                                && !(matches!(op, Dv::SDiv | Dv::SRem) && sext(y, *bits) == -1)
                         });
                         match fine {
-                            Some(y) => ops.push(Op::Div { op: *op, d: u(*dst), a: u(*a), y, bits: *bits }),
-                            None => ops.push(slow_op(&fc, module, instr, bi, ii, &mut slow)?),
+                            Some(y) if *bits == 64 && y > 0 && (y as u64).is_power_of_two() => {
+                                let shift = (y as u64).trailing_zeros() as u8;
+                                let d = u16_slot(*dst);
+                                let sa = resolve(*a, &local_alias);
+                                if shift == 0 {
+                                    ops.push(match op {
+                                        Dv::SDiv | Dv::UDiv => Op::Copy1 { d, s: sa },
+                                        Dv::SRem | Dv::URem => Op::Const { d, v: 0 },
+                                    });
+                                } else {
+                                    ops.push(Op::DivPow2 {
+                                        op: *op,
+                                        d,
+                                        a: sa,
+                                        shift,
+                                    });
+                                }
+                            }
+                            Some(y) => {
+                                let idx = extra.len() as u32;
+                                extra.push(ExtraOp::Div {
+                                    op: *op,
+                                    d: u16_slot(*dst),
+                                    a: resolve(*a, &local_alias),
+                                    y,
+                                    bits: *bits,
+                                });
+                                ops.push(Op::Extra(idx));
+                            }
+                            None => {
+                                let idx = extra.len() as u32;
+                                extra.push(slow_op(&fc, module, instr, bi, ii, &mut slow)?);
+                                ops.push(Op::Extra(idx));
+                            }
                         }
                     }
-                    Fast::Float { op, a, b, dst, single } => {
-                        ops.push(Op::Float { op: *op, d: u(*dst), a: u(*a), b: u(*b), single: *single })
+                    Fast::Float {
+                        op,
+                        a,
+                        b,
+                        dst,
+                        single,
+                    } => {
+                        let (d, sa, sb) = (
+                            u16_slot(*dst),
+                            resolve(*a, &local_alias),
+                            resolve(*b, &local_alias),
+                        );
+                        if *single {
+                            let idx = extra.len() as u32;
+                            extra.push(ExtraOp::Float32 { op: *op, d, a: sa, b: sb });
+                            ops.push(Op::Extra(idx));
+                        } else {
+                            ops.push(match op {
+                                FBin::Add => Op::FAdd64 { d, a: sa, b: sb },
+                                FBin::Sub => Op::FSub64 { d, a: sa, b: sb },
+                                FBin::Mul => Op::FMul64 { d, a: sa, b: sb },
+                                FBin::Div => Op::FDiv64 { d, a: sa, b: sb },
+                            });
+                        }
                     }
-                    Fast::Offset { base, count, step, dst } => ops.push(Op::Offset { d: u(*dst), base: u(*base), count: u(*count), step: *step }),
-                    Fast::Load { addr, dst, mem } => ops.push(Op::Load { d: u(*dst), addr: u(*addr), mem: *mem }),
-                    Fast::Store { value, addr, mem } => ops.push(Op::Store { v: u(*value), addr: u(*addr), mem: *mem }),
+                    Fast::Offset {
+                        base,
+                        count,
+                        step,
+                        dst,
+                    } => {
+                        let (rb, rc) = (
+                            resolve(*base, &local_alias),
+                            resolve(*count, &local_alias),
+                        );
+                        if let Ok(step32) = i32::try_from(*step) {
+                            ops.push(Op::Offset {
+                                d: u16_slot(*dst),
+                                base: rb,
+                                count: rc,
+                                step: step32,
+                            });
+                        } else {
+                            let idx = extra.len() as u32;
+                            extra.push(ExtraOp::OffsetWide {
+                                d: u16_slot(*dst),
+                                base: rb,
+                                count: rc,
+                                step: *step,
+                            });
+                            ops.push(Op::Extra(idx));
+                        }
+                    }
+                    Fast::Load { addr, dst, mem } => {
+                        let (d, a) = (u16_slot(*dst), resolve(*addr, &local_alias));
+                        ops.push(match mem {
+                            Mem::Int(1) => Op::Load8 { d, addr: a },
+                            Mem::Int(8) | Mem::F64 => Op::Load64 { d, addr: a },
+                            _ => {
+                                let idx = extra.len() as u32;
+                                extra.push(ExtraOp::Load { d, addr: a, mem: *mem });
+                                Op::Extra(idx)
+                            }
+                        });
+                    }
+                    Fast::Store { value, addr, mem } => {
+                        let (v, a) = (resolve(*value, &local_alias), resolve(*addr, &local_alias));
+                        ops.push(match mem {
+                            Mem::Int(1) => Op::Store8 { v, addr: a },
+                            Mem::Int(8) | Mem::F64 => Op::Store64 { v, addr: a },
+                            _ => {
+                                let idx = extra.len() as u32;
+                                extra.push(ExtraOp::Store { v, addr: a, mem: *mem });
+                                Op::Extra(idx)
+                            }
+                        });
+                    }
                     Fast::Br { to, moves } => {
-                        patches.push((ops.len(), 0, *to));
-                        ops.push(Op::Jmp(Box::new(edge(*to, moves))));
+                        let e_idx = push_edge(*to, moves, &local_alias);
+                        let e = edges[e_idx as usize];
+                        let back_ok = !e.back || *to < NONE16 as usize;
+                        let back_block = if e.back { *to as u16 } else { NONE16 };
+                        if back_ok && e.bmoves_len == 0 && e.moves_len <= 2 {
+                            jmp_patches.push((ops.len(), *to));
+                            let ms = e.moves_start as usize;
+                            match e.moves_len {
+                                0 => ops.push(Op::JmpFast { pc: 0, back_block }),
+                                1 => {
+                                    let (f0, t0) = moves_pool[ms];
+                                    ops.push(Op::Jmp1 { pc: 0, f0, t0, back_block });
+                                }
+                                _ => {
+                                    let (f0, t0) = moves_pool[ms];
+                                    let (f1, t1) = moves_pool[ms + 1];
+                                    ops.push(Op::Jmp2 { pc: 0, f0, t0, f1, t1, back_block });
+                                }
+                            }
+                        } else {
+                            ops.push(Op::Jmp(e_idx));
+                        }
                     }
-                    Fast::CondBr { cond, then, otherwise } => {
-                        patches.push((ops.len(), 0, then.0));
-                        patches.push((ops.len(), 1, otherwise.0));
+                    Fast::CondBr {
+                        cond,
+                        then,
+                        otherwise,
+                    } => {
+                        let then_e = push_edge(then.0, &then.1, &local_alias);
+                        let else_e = push_edge(otherwise.0, &otherwise.1, &local_alias);
                         ops.push(Op::JmpIf {
-                            c: u(*cond),
-                            then: Box::new(edge(then.0, &then.1)),
-                            otherwise: Box::new(edge(otherwise.0, &otherwise.1)),
+                            c: resolve(*cond, &local_alias),
+                            then: then_e,
+                            otherwise: else_e,
                         });
                     }
                     Fast::Ret { src } => {
                         if let Some(s) = src {
                             ret = Some(ty[*s]);
                         }
-                        ops.push(Op::Ret { src: src.map_or(NONE, u), hi: src.map_or(NONE, |s| hi[s]) });
+                        ops.push(Op::Ret {
+                            src: src.map_or(NONE16, |s| resolve(s, &local_alias)),
+                            hi: src.map_or(NONE16, hi16),
+                        });
                     }
-                    Fast::Call { callee, args, result, .. } => {
-                        // the callee must qualify (a call of the function itself does if the rest does)
+                    Fast::Call {
+                        callee,
+                        args,
+                        result,
+                        ..
+                    } => {
                         let callable = self.inner.functions.get(&**callee).map(|c| c.clone())?;
                         match &*callable {
                             Callable::Ir { id: callee_id, .. } => {
@@ -318,37 +1068,57 @@ impl Vm {
                                     return None;
                                 }
                             }
-                            // the allocator, run by the VM itself
-                            Callable::Extern { direct: Some(which), .. }
-                                if matches!(
-                                    which,
-                                    crate::vm::HeapFn::Malloc
-                                        | crate::vm::HeapFn::Free
-                                        | crate::vm::HeapFn::Realloc
-                                        | crate::vm::HeapFn::Calloc
-                                        | crate::vm::HeapFn::AlignedAlloc
-                                        | crate::vm::HeapFn::PosixMemalign
-                                        | crate::vm::HeapFn::Memcpy
-                                ) =>
+                            Callable::Extern {
+                                direct: Some(which),
+                                ..
+                            } if matches!(
+                                which,
+                                crate::vm::HeapFn::Malloc
+                                    | crate::vm::HeapFn::Free
+                                    | crate::vm::HeapFn::Realloc
+                                    | crate::vm::HeapFn::Calloc
+                                    | crate::vm::HeapFn::AlignedAlloc
+                                    | crate::vm::HeapFn::PosixMemalign
+                                    | crate::vm::HeapFn::Memcpy
+                            ) =>
                             {
                                 if args.iter().chain(result.iter()).any(|&s| hi[s] != NONE) {
                                     return None;
                                 }
-                                ops.push(Op::Heap { which: *which, args: args.iter().map(|&a| u(a)).collect(), ret: result.map_or(NONE, u) });
+                                let idx = extra.len() as u32;
+                                extra.push(ExtraOp::Heap {
+                                    which: *which,
+                                    args: args.iter().map(|&a| resolve(a, &local_alias)).collect(),
+                                    ret: result.map_or(NONE16, u16_slot),
+                                });
+                                ops.push(Op::Extra(idx));
                                 origin.push((bi as u32, ii as u32));
+                                ii += 1;
                                 continue;
                             }
                             _ => return None,
                         }
-                        let site = sites.len();
-                        let cell = OnceLock::new();
-                        let _ = cell.set(callable);
-                        sites.push(Site { name: callee.clone(), callable: cell, bc: OnceLock::new() });
-                        ops.push(Op::Call {
-                            site: site as u32,
-                            args: args.iter().map(|&a| pair(a)).collect(),
-                            ret: result.map_or((NONE, NONE), |r| pair(r)),
+                        let site = sites.len() as u32;
+                        sites.push(Site {
+                            name: callee.clone(),
+                            callable,
+                            bc: OnceLock::new(),
                         });
+                        let args_start = call_args.len() as u32;
+                        call_args.extend(
+                            args.iter()
+                                .map(|&a| (resolve(a, &local_alias), hi16(a))),
+                        );
+                        let (ret_lo, ret_hi) = result.map_or((NONE16, NONE16), pair16);
+                        let call_idx = calls.len() as u32;
+                        calls.push(CallData {
+                            site,
+                            args_start,
+                            args_len: args.len() as u16,
+                            ret_lo,
+                            ret_hi,
+                        });
+                        ops.push(Op::Call(call_idx));
                     }
                     Fast::Make { fields, dst } => {
                         let Ty::Agg(n) = ty[*dst] else { return None };
@@ -357,49 +1127,140 @@ impl Vm {
                             if k > 0 {
                                 origin.push((bi as u32, ii as u32));
                             }
-                            let s = if matches!(ty[f], Ty::Agg(_)) { hi[f] } else { u(f) };
-                            ops.push(Op::Copy { d: hi[*dst] + start, s, n: count });
+                            let s = if matches!(ty[f], Ty::Agg(_)) {
+                                hi[f] as u16
+                            } else {
+                                resolve(f, &local_alias)
+                            };
+                            ops.push(copy_op((hi[*dst] + start) as u16, s, count, &mut extra));
                         }
                         if fields.is_empty() {
-                            ops.push(Op::Copy { d: 0, s: 0, n: 0 });
+                            ops.push(copy_op(0, 0, 0, &mut extra));
                         }
                     }
                     Fast::Extract { src, at, dst } => {
                         let Ty::Agg(n) = ty[*src] else { return None };
                         let &(start, count) = ranges(&aggs[n as usize]).get(*at)?;
-                        let d = if matches!(ty[*dst], Ty::Agg(_)) { hi[*dst] } else { u(*dst) };
-                        ops.push(Op::Copy { d, s: hi[*src] + start, n: count });
+                        let d = if matches!(ty[*dst], Ty::Agg(_)) {
+                            hi[*dst] as u16
+                        } else {
+                            u16_slot(*dst)
+                        };
+                        ops.push(copy_op(d, (hi[*src] + start) as u16, count, &mut extra));
                     }
                     Fast::LoadStruct { addr, dst, fields } => {
-                        ops.push(Op::LoadAgg { addr: u(*addr), d: hi[*dst], items: fields.iter().map(|&(o, m)| (o as u32, m)).collect() });
+                        let ra = resolve(*addr, &local_alias);
+                        if let [(0, Mem::Int(8) | Mem::F64), (off1, Mem::Int(8) | Mem::F64)] =
+                            fields[..]
+                        {
+                            if let Ok(off1) = u16::try_from(off1) {
+                                ops.push(Op::LoadAgg2 {
+                                    d: hi[*dst] as u16,
+                                    addr: ra,
+                                    off1,
+                                });
+                                origin.push((bi as u32, ii as u32));
+                                ii += 1;
+                                continue;
+                            }
+                        }
+                        let items: Box<[(u32, Mem)]> =
+                            fields.iter().map(|&(o, m)| (o as u32, m)).collect();
+                        let ext = agg_extent(&items);
+                        let idx = extra.len() as u32;
+                        extra.push(ExtraOp::LoadAgg {
+                            addr: ra,
+                            d: hi[*dst] as u16,
+                            items,
+                            extent: ext,
+                        });
+                        ops.push(Op::Extra(idx));
                     }
-                    Fast::StoreStruct { value, addr, fields } => {
-                        ops.push(Op::StoreAgg { v: hi[*value], addr: u(*addr), items: fields.iter().map(|&(o, m)| (o as u32, m)).collect() });
+                    Fast::StoreStruct {
+                        value,
+                        addr,
+                        fields,
+                    } => {
+                        let ra = resolve(*addr, &local_alias);
+                        if let [(0, Mem::Int(8) | Mem::F64), (off1, Mem::Int(8) | Mem::F64)] =
+                            fields[..]
+                        {
+                            if let Ok(off1) = u16::try_from(off1) {
+                                ops.push(Op::StoreAgg2 {
+                                    v: hi[*value] as u16,
+                                    addr: ra,
+                                    off1,
+                                });
+                                origin.push((bi as u32, ii as u32));
+                                ii += 1;
+                                continue;
+                            }
+                        }
+                        let items: Box<[(u32, Mem)]> =
+                            fields.iter().map(|&(o, m)| (o as u32, m)).collect();
+                        let ext = agg_extent(&items);
+                        let idx = extra.len() as u32;
+                        extra.push(ExtraOp::StoreAgg {
+                            v: hi[*value] as u16,
+                            addr: ra,
+                            items,
+                            extent: ext,
+                        });
+                        ops.push(Op::Extra(idx));
                     }
                 }
                 origin.push((bi as u32, ii as u32));
                 debug_assert_eq!(ops.len(), origin.len());
+                ii += 1;
             }
         }
-        for (at, which, to) in patches {
-            let pc = block_pc[to];
-            match &mut ops[at] {
-                Op::Jmp(e) => e.pc = pc,
-                Op::JmpIf { then, otherwise, .. } => {
-                    if which == 0 {
-                        then.pc = pc
-                    } else {
-                        otherwise.pc = pc
-                    }
+
+        for (edge_idx, to) in edge_patches {
+            edges[edge_idx as usize].pc = block_pc[to];
+        }
+        for (op_idx, to) in jmp_patches {
+            match &mut ops[op_idx] {
+                Op::JmpFast { pc, .. } | Op::Jmp1 { pc, .. } | Op::Jmp2 { pc, .. } => {
+                    *pc = block_pc[to];
                 }
                 _ => {}
             }
         }
-        let params: Vec<Param> = fc.blocks.first()?.args.iter().map(|&s| Param { lo: u(s), hi: hi[s], ty: ty[s] }).collect();
+        for (op_idx, then_b, else_b) in cond_patches {
+            if let Op::Cmp64JmpIfFast { then_pc, else_pc, .. } = &mut ops[op_idx] {
+                *then_pc = block_pc[then_b];
+                *else_pc = block_pc[else_b];
+            }
+        }
+
+        let params: Vec<Param> = fc
+            .blocks
+            .first()?
+            .args
+            .iter()
+            .map(|&s| Param {
+                lo: u16_slot(s),
+                hi: hi16(s),
+                ty: ty[s],
+            })
+            .collect();
+        let all_scalar_params = params
+            .iter()
+            .all(|p| matches!(p.ty, Ty::Int | Ty::Float));
+        let scalar_ret = matches!(ret, Some(Ty::Int | Ty::Float));
+
         Some(Arc::new(Bc {
             ops,
+            edges,
+            moves: moves_pool,
+            bmoves: bmoves_pool,
+            calls,
+            call_args,
+            extra,
             slots: total,
             params,
+            all_scalar_params,
+            scalar_ret,
             ret,
             ty,
             hi,
@@ -417,43 +1278,49 @@ impl Vm {
         }))
     }
 
-    /// Runs `bc` with `args` if the engine may be used now; `None` when the first interpreter must (a debugger, memory checking, an argument that is not
-    /// a number).
-    /// The op of an integer of 65 to 128 bits or of a float of `f16` or `bf16`: what the first interpreter runs through its dialect, made as an op of the
-    /// engine (`None` for anything it does not do: the function stays on the first interpreter).
-    pub(super) fn extra_op(
+    /// Lowers wide (`i65..=i128`) integer and `f16`/`bf16` operations into [`ExtraOp`].
+    fn extra_op(
         unit: &Arc<Unit>,
         op: OpId,
         fc: &code::FuncCode,
         hi: &[u32],
-        wconsts: &std::collections::HashMap<usize, u128>,
-        _ty: &[Ty],
-    ) -> Option<Op> {
+        wconsts: &FastMap<usize, u128>,
+    ) -> Option<ExtraOp> {
         use crate::parser::ir::ids::ValueId;
         let (module, ctx) = (&unit.module, &unit.ctx);
         let data = module.op(op);
         let name = module.get_string(data.name);
         let result = data.results.first().map(|&(r, _)| r);
         let slot = |v: ValueId| fc.slot(v);
-        let pair = |v: ValueId| slot(v).map(|s| (s as u32, hi[s]));
+        let hi16 = |s: usize| {
+            let h = hi[s];
+            if h == NONE { NONE16 } else { h as u16 }
+        };
+        let pair = |v: ValueId| slot(v).map(|s| (s as u16, hi16(s)));
         let width = |v: ValueId| match ctx.get_type(module.value(v).ty.base())? {
             Type::Integer(b) if *b <= 128 => Some(*b),
             Type::Index => Some(64),
             _ => None,
         };
         let kind_of = |v: ValueId| match ctx.get_type(module.value(v).ty.base())? {
-            Type::Float(k @ (FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64)) => Some(*k),
+            Type::Float(k @ (FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64)) => {
+                Some(*k)
+            }
             _ => None,
         };
-        let operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
+        let operands: SmallVec<[ValueId; 4]> = data.operands.iter().map(|u| u.value).collect();
         match name {
             "arith.constant" => {
                 let r = result?;
                 let bits = width(r).filter(|b| *b > 64)?;
                 let n = code::attr_integer(ctx, module, op, "value")?.keep_bits(bits);
-                Some(Op::WConst { d: pair(r)?, v: n.to_u128_wrapping() })
+                Some(ExtraOp::WConst {
+                    d: pair(r)?,
+                    v: n.to_u128_wrapping(),
+                })
             }
-            "arith.addi" | "arith.subi" | "arith.muli" | "arith.andi" | "arith.ori" | "arith.xori" => {
+            "arith.addi" | "arith.subi" | "arith.muli" | "arith.andi" | "arith.ori"
+            | "arith.xori" => {
                 let r = result?;
                 let bits = width(r).filter(|b| *b > 64)?;
                 let [a, b] = operands[..] else { return None };
@@ -465,20 +1332,38 @@ impl Vm {
                     "arith.ori" => Bin::Or,
                     _ => Bin::Xor,
                 };
-                Some(Op::WBin { op: o, d: pair(r)?, a: pair(a)?, b: pair(b)?, bits })
+                Some(ExtraOp::WBin {
+                    op: o,
+                    d: pair(r)?,
+                    a: pair(a)?,
+                    b: pair(b)?,
+                    bits,
+                })
             }
             "arith.cmpi" => {
                 let [a, b] = operands[..] else { return None };
                 let bits = width(a).filter(|b| *b > 64)?;
                 let pred = code::cmpi_predicate(ctx, module, op)?;
-                Some(Op::WCmp { pred, d: slot(result?)? as u32, a: pair(a)?, b: pair(b)?, bits })
+                Some(ExtraOp::WCmp {
+                    pred,
+                    d: slot(result?)? as u16,
+                    a: pair(a)?,
+                    b: pair(b)?,
+                    bits,
+                })
             }
             "arith.extsi" | "arith.extui" | "arith.trunci" | "arith.index_cast" => {
                 let r = result?;
                 let [a] = operands[..] else { return None };
                 let (from, to) = (width(a)?, width(r)?);
                 (from > 64 || to > 64).then_some(())?;
-                Some(Op::WCast { signed: name != "arith.extui" && name != "arith.trunci", d: pair(r)?, s: pair(a)?, from, to })
+                Some(ExtraOp::WCast {
+                    signed: name != "arith.extui" && name != "arith.trunci",
+                    d: pair(r)?,
+                    s: pair(a)?,
+                    from,
+                    to,
+                })
             }
             "arith.shli" | "arith.shrui" | "arith.shrsi" => {
                 let r = result?;
@@ -493,7 +1378,13 @@ impl Vm {
                     "arith.shrui" => Sh::RightLogical,
                     _ => Sh::RightArith,
                 };
-                Some(Op::WShift { op: o, d: pair(r)?, a: pair(a)?, by: by as u32, bits })
+                Some(ExtraOp::WShift {
+                    op: o,
+                    d: pair(r)?,
+                    a: pair(a)?,
+                    by: by as u32,
+                    bits,
+                })
             }
             "arith.divsi" | "arith.divui" | "arith.remsi" | "arith.remui" => {
                 let r = result?;
@@ -509,7 +1400,13 @@ impl Vm {
                 if y == 0 || (matches!(o, Dv::SDiv | Dv::SRem) && sext128(y, bits) == -1) {
                     return None;
                 }
-                Some(Op::WDiv { op: o, d: pair(r)?, a: pair(a)?, y, bits })
+                Some(ExtraOp::WDiv {
+                    op: o,
+                    d: pair(r)?,
+                    a: pair(a)?,
+                    y,
+                    bits,
+                })
             }
             "arith.addf" | "arith.subf" | "arith.mulf" | "arith.divf" => {
                 let r = result?;
@@ -521,19 +1418,35 @@ impl Vm {
                     "arith.mulf" => FBin::Mul,
                     _ => FBin::Div,
                 };
-                Some(Op::FloatK { op: o, d: slot(r)? as u32, a: slot(a)? as u32, b: slot(b)? as u32, kind })
+                Some(ExtraOp::FloatK {
+                    op: o,
+                    d: slot(r)? as u16,
+                    a: slot(a)? as u16,
+                    b: slot(b)? as u16,
+                    kind,
+                })
             }
             "arith.extf" | "arith.truncf" => {
                 let r = result?;
                 let [a] = operands[..] else { return None };
                 kind_of(a)?;
-                Some(Op::FRound { d: slot(r)? as u32, s: slot(a)? as u32, kind: kind_of(r)? })
+                Some(ExtraOp::FRound {
+                    d: slot(r)? as u16,
+                    s: slot(a)? as u16,
+                    kind: kind_of(r)?,
+                })
             }
             "arith.sitofp" | "arith.uitofp" => {
                 let r = result?;
                 let [a] = operands[..] else { return None };
                 let bits = width(a).filter(|b| (1..=64).contains(b))?;
-                Some(Op::IToF { signed: name == "arith.sitofp", d: slot(r)? as u32, s: slot(a)? as u32, bits, kind: kind_of(r)? })
+                Some(ExtraOp::IToF {
+                    signed: name == "arith.sitofp",
+                    d: slot(r)? as u16,
+                    s: slot(a)? as u16,
+                    bits,
+                    kind: kind_of(r)?,
+                })
             }
             _ => None,
         }

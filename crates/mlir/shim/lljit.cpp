@@ -15,8 +15,11 @@
 #include "llvm/ExecutionEngine/Orc/MapperJITLinkMemoryManager.h"
 #include "llvm/ExecutionEngine/Orc/MemoryMapper.h"
 #include "llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h"
+#include "llvm/IR/Module.h"
+#include "llvm/Support/CodeGen.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Support/TargetSelect.h"
+#include "llvm-c/Types.h"
 
 #include <cstdlib>
 #include <mutex>
@@ -35,48 +38,75 @@ static char *message(Error e) {
 }
 
 namespace {
-// Compiles each module with one target machine made once: the default compiler makes a new one for every module (the CPU's features are parsed again each
-// time), which is a good part of what a small module costs. A target machine is not safe to share between threads, so one compile runs at a time.
-class OneMachineCompiler : public IRCompileLayer::IRCompiler {
+// Reuses two persistent TargetMachines: a fast O1-codegen machine (`CodeGenOptLevel::Less`,
+// keeping loop variables in registers while skipping middle-end optimization) for quick-tier
+// modules tagged `"dark.quick"`, and a default optimizing machine for full-tier modules.
+// Avoids re-parsing CPU features per module and lets quick and full compiles overlap.
+class TieredCompiler : public IRCompileLayer::IRCompiler {
 public:
-  explicit OneMachineCompiler(std::unique_ptr<TargetMachine> tm)
-      : IRCompiler(irManglingOptionsFromTargetOptions(tm->Options)), machine(std::move(tm)), compiler(*machine) {}
+  TieredCompiler(std::unique_ptr<TargetMachine> opt_tm, std::unique_ptr<TargetMachine> fast_tm)
+      : IRCompiler(irManglingOptionsFromTargetOptions(opt_tm->Options)),
+        opt_machine(std::move(opt_tm)),
+        fast_machine(std::move(fast_tm)),
+        opt_compiler(*opt_machine),
+        fast_compiler(*fast_machine) {}
 
   Expected<std::unique_ptr<MemoryBuffer>> operator()(Module &m) override {
-    std::lock_guard<std::mutex> lock(mutex);
-    return compiler(m);
+    if (m.getModuleFlag("dark.quick") != nullptr) {
+      std::lock_guard<std::mutex> lock(fast_mutex);
+      return fast_compiler(m);
+    }
+    std::lock_guard<std::mutex> lock(opt_mutex);
+    return opt_compiler(m);
   }
 
 private:
-  std::mutex mutex;
-  std::unique_ptr<TargetMachine> machine;
-  SimpleCompiler compiler;
+  std::mutex opt_mutex;
+  std::mutex fast_mutex;
+  std::unique_ptr<TargetMachine> opt_machine;
+  std::unique_ptr<TargetMachine> fast_machine;
+  SimpleCompiler opt_compiler;
+  SimpleCompiler fast_compiler;
 };
 } // namespace
 
 extern "C" {
 
-// An LLJIT whose platform comes from the ORC runtime archive at `orc_rt` (Mach-O or ELF, by host). The result is the same pointer
-// LLVMOrcLLJITRef is (the C API's wrap is a reinterpret_cast).
+// Marks an LLVM module so `TieredCompiler` compiles it with the `CodeGenOptLevel::None` fast backend.
+void dark_llvm_mark_quick(LLVMModuleRef mod) {
+  if (auto *m = unwrap(mod)) {
+    m->addModuleFlag(Module::Override, "dark.quick", 1u);
+  }
+}
+
+// Creates an LLJIT with `TieredCompiler`. If `orc_rt` is non-null, attaches `ExecutorNativePlatform`
+// and a single 1 GiB reserved slab so arm64 relocations stay within 32 bits.
 char *dark_lljit_create(const char *orc_rt, void **out) {
   InitializeNativeTarget();
   InitializeNativeTargetAsmPrinter();
   InitializeNativeTargetAsmParser();
-  auto jit = LLJITBuilder()
-                 .setObjectLinkingLayerCreator([](ExecutionSession &es) -> Expected<std::unique_ptr<ObjectLayer>> {
-                   // every object of the session is placed inside one reserved slab: the runtime's code and what it links against must be
-                   // within 32 bits of each other (arm64 relocations), which separate allocations do not promise
-                   auto manager = MapperJITLinkMemoryManager::CreateWithMapper<InProcessMemoryMapper>(1024ull * 1024 * 1024);
-                   if (!manager) return manager.takeError();
-                   return std::make_unique<ObjectLinkingLayer>(es, std::move(*manager));
-                 })
-                 .setCompileFunctionCreator([](JITTargetMachineBuilder jtmb) -> Expected<std::unique_ptr<IRCompileLayer::IRCompiler>> {
-                   auto tm = jtmb.createTargetMachine();
-                   if (!tm) return tm.takeError();
-                   return std::make_unique<OneMachineCompiler>(std::move(*tm));
-                 })
-                 .setPlatformSetUp(ExecutorNativePlatform(orc_rt))
-                 .create();
+  auto builder = LLJITBuilder();
+  builder.setCompileFunctionCreator(
+      [](JITTargetMachineBuilder jtmb) -> Expected<std::unique_ptr<IRCompileLayer::IRCompiler>> {
+        auto opt_tm = jtmb.createTargetMachine();
+        if (!opt_tm) return opt_tm.takeError();
+        JITTargetMachineBuilder fast_jtmb = jtmb;
+        fast_jtmb.setCodeGenOptLevel(CodeGenOptLevel::Less);
+        auto fast_tm = fast_jtmb.createTargetMachine();
+        if (!fast_tm) return fast_tm.takeError();
+        return std::make_unique<TieredCompiler>(std::move(*opt_tm), std::move(*fast_tm));
+      });
+  if (orc_rt != nullptr) {
+    builder
+        .setObjectLinkingLayerCreator([](ExecutionSession &es) -> Expected<std::unique_ptr<ObjectLayer>> {
+          auto manager =
+              MapperJITLinkMemoryManager::CreateWithMapper<InProcessMemoryMapper>(1024ull * 1024 * 1024);
+          if (!manager) return manager.takeError();
+          return std::make_unique<ObjectLinkingLayer>(es, std::move(*manager));
+        })
+        .setPlatformSetUp(ExecutorNativePlatform(orc_rt));
+  }
+  auto jit = builder.create();
   if (!jit) return message(jit.takeError());
   *out = reinterpret_cast<void *>(jit->release());
   return nullptr;

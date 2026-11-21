@@ -76,7 +76,7 @@ impl<K: TokenKind> TokenInfo<K> {
     }
 
     pub fn closing_token_index(&self) -> TokenIndex {
-        debug_assert!(self.kind.is_closing_symbol());
+        debug_assert!(self.kind.is_opening_symbol());
         TokenIndex::new(self.payload)
     }
 
@@ -86,7 +86,7 @@ impl<K: TokenKind> TokenInfo<K> {
     }
 
     pub fn opening_token_index(&self) -> TokenIndex {
-        debug_assert!(self.kind.is_opening_symbol());
+        debug_assert!(self.kind.is_closing_symbol());
         TokenIndex::new(self.payload)
     }
 

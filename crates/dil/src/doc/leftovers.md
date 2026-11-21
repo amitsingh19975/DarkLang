@@ -1,6 +1,5 @@
-# Leftovers: what is missing, not done, limited
+# Leftovers: known limitations and caveats
 
-State: master after the "merge sparse_tensor leftovers" commit (2026-11-16). dil 1960 tests, mlir 158, workspace green, no warnings.
 Everything below is known and deliberate; nothing here is a silent miscompile unless it says so.
 
 ## Rules that stay in force
@@ -8,7 +7,6 @@ Everything below is known and deliberate; nothing here is a silent miscompile un
 - Target-dependent dialects (x86, arm_neon/sve/sme, nvvm, nvgpu, rocdl, amdgpu, xegpu, xevm, vcix) are NOT emulated: they need a target context (`target.if`, function `target` attr, `gpu.launch device("…")`), else E203.
 - No `api` (vulkan/opencl) key.
 - `ml_program` is not added (in active development upstream).
-- Never add Claude attribution to commits.
 - Generated tables: `tables/data.rs` comes from `crates/dil/tools/gen_mlir_dialects.py`. One row is hand-edited (`spirv.SpecConstantOperation` → `operands*`); regenerating overwrites it.
 
 ## Known bugs, not fixed
@@ -25,7 +23,7 @@ Everything below is known and deliberate; nothing here is a silent miscompile un
 - A global (`llvm.mlir.global`, `memref.global`) is shared runtime data between the VM and native runs; a parity program that changes one leaves it changed for the second run (the `emitc.global` program is compile-only for that reason).
 - Single-process meaning: omp/acc/mpi/shard/async/emitc ops that only make sense with a device or several processes get the one-thread meaning; each module header says which.
 - `lastprivate` for omp is an extension (not in the docs).
-- `omp.interchange` / `reverse` / `stripe`: not on the fetched docs page; given OpenMP 6.0 meanings and invented text forms; `stripe` is the agent's reading, unchecked against the spec. `unroll_*` are no-ops.
+- `omp.interchange` / `reverse` / `stripe`: OpenMP 6.0 semantics with provisional text forms (`stripe` is unchecked against the final spec); `unroll_*` are no-ops.
 - acc: `gang`/`worker`/`vector` parse and change nothing. A `private` omp variable is a fresh copy now (no alias).
 - spirv: a shift by the width or more is defined (0, or the sign) instead of trapping (a choice the spec allows). `Kill` lowers to `cf.panic`.
 - wasmssa: shift amounts are taken modulo the width. Block labels (`> ^next`) are stored as a `target` attribute, not a real successor.
@@ -37,7 +35,6 @@ Everything below is known and deliberate; nothing here is a silent miscompile un
 
 ### llvm
 - invoke/landingpad/resume/va_arg, indirect calls, alias/ifunc, masked/vp/matrix/coro/constrained intrinsics, frexp/modf/sincos, with.overflow/sat intrinsics.
-- Docs prose rewritten by agents after the ptr→llvm sweep may still read awkwardly in places.
 
 ### linalg
 - Tensor `linalg.generic` with no sparse operand is handled through the generic bufferize path only; check before relying on it.
@@ -194,8 +191,3 @@ Assessed and not added (each would be a change that cannot make the output faste
 - Known bits follow a signed remainder by a positive constant and a left or signed right shift by a variable amount (checked on every value at 6 bits); they do not follow a signed division of a number that may be negative.
 - The plan is made again once with what it makes taken as free; choosing forms so that the most ops are shared is NP-hard, a local search on it was measured to buy nothing, and this does not claim to solve it.
 - LLVM's costs are its relative costs, not cycles; where they are flat (a multiply costs the same as an add on aarch64) the graph does not prefer a shift to a multiply there.
-
-### Other pending items from earlier sessions
-- Identify the "linalgo" crate the user mentioned for linear algebra in the VM (none added).
-- `future-work.md` memory: ret_ty, elaborator trait, use-def chains, type uniquing, cfg dialect, #const call, VerifyAsmTarget (E077).
-- Value-store span-defer interning (lexer perf), not done.

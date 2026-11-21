@@ -8,6 +8,7 @@
 use std::ffi::{CStr, CString, c_char};
 use std::sync::Arc;
 
+use dark_lang_adt::map::ConcurrentSet;
 use llvm_sys::{
     core::{
         LLVMContextCreate, LLVMContextDispose, LLVMDisposeMessage, LLVMDisposeModule,
@@ -22,7 +23,7 @@ use llvm_sys::{
         LLVMOrcDisposeMaterializationUnit, LLVMOrcDisposeThreadSafeContext,
         LLVMOrcDisposeThreadSafeModule, LLVMOrcJITDylibAddGenerator, LLVMOrcJITDylibDefine,
         lljit::{
-            LLVMOrcCreateLLJIT, LLVMOrcDisposeLLJIT, LLVMOrcLLJITAddLLVMIRModule,
+            LLVMOrcDisposeLLJIT, LLVMOrcLLJITAddLLVMIRModule,
             LLVMOrcLLJITGetDataLayoutStr, LLVMOrcLLJITGetGlobalPrefix, LLVMOrcLLJITGetMainJITDylib,
             LLVMOrcLLJITGetObjLinkingLayer, LLVMOrcLLJITGetTripleString, LLVMOrcLLJITLookup,
             LLVMOrcLLJITMangleAndIntern, LLVMOrcLLJITRef,
@@ -186,11 +187,7 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
     }
 }
 
-/// On a machine whose scalable vectors are SME's streaming mode (Apple's: SME without SVE), a function that has a scalable vector type anywhere must
-/// run in streaming mode: LLVM's `aarch64_pstate_sm_body` makes it switch (`smstart` on entry, `smstop` on exit) with a non-streaming interface, so
-/// callers need not know; the function is also allowed the SME and SVE instructions.
-/// Every function keeps a frame pointer: the stack of native code can then be walked (the heap report names the frames of the JIT's code, which has no
-/// unwind tables for the system's unwinder), and so can a debugger's backtrace.
+/// Every function keeps a frame pointer so native stacks can be walked by the heap report and debugger backtraces.
 unsafe fn keep_frame_pointers(context: LLVMContextRef, ir: LLVMModuleRef) {
     use llvm_sys::core::{
         LLVMAddAttributeAtIndex, LLVMCreateStringAttribute, LLVMGetFirstFunction,
@@ -208,6 +205,8 @@ unsafe fn keep_frame_pointers(context: LLVMContextRef, ir: LLVMModuleRef) {
     }
 }
 
+/// On hosts whose scalable vectors use SME streaming mode (Apple Silicon), mark any function
+/// referencing scalable vectors with `aarch64_pstate_sm_body` and SME/SVE target features.
 unsafe fn mark_streaming(context: LLVMContextRef, ir: LLVMModuleRef) {
     use llvm_sys::LLVMTypeKind::LLVMScalableVectorTypeKind;
     use llvm_sys::core::{
@@ -315,6 +314,7 @@ unsafe extern "C" {
     fn dark_lljit_initialize(jit: *mut std::ffi::c_void) -> *mut c_char;
     fn dark_lljit_deinitialize(jit: *mut std::ffi::c_void) -> *mut c_char;
     fn dark_lljit_enable_debugger(jit: *mut std::ffi::c_void) -> *mut c_char;
+    fn dark_llvm_mark_quick(module: LLVMModuleRef);
     fn free(p: *mut std::ffi::c_void);
 }
 
@@ -327,35 +327,8 @@ fn shim_message(error: *mut c_char) -> String {
     }
 }
 
-/// The ORC runtime archive the platform needs: `DARK_ORC_RT`, or the one in the LLVM install's clang resource directory.
-pub fn find_orc_runtime() -> Option<String> {
-    if let Ok(path) = std::env::var("DARK_ORC_RT") {
-        return Some(path);
-    }
-    let prefix =
-        std::env::var("LLVM_SYS_221_PREFIX").unwrap_or_else(|_| "/opt/homebrew/opt/llvm".into());
-    // <prefix>/lib/clang/<version>/lib/<os>/<archive>
-    for version in std::fs::read_dir(format!("{prefix}/lib/clang"))
-        .ok()?
-        .flatten()
-    {
-        let libs = version.path().join("lib");
-        for os in std::fs::read_dir(&libs).ok()?.flatten() {
-            for file in std::fs::read_dir(os.path()).ok()?.flatten() {
-                let name = file.file_name().to_string_lossy().into_owned();
-                if name.contains("orc") && name.ends_with(".a") && !name.contains("iossim") {
-                    return Some(file.path().to_string_lossy().into_owned());
-                }
-            }
-        }
-    }
-    None
-}
-
-/// The compiler runtime archive of the LLVM install (`libclang_rt.osx.a`, `libclang_rt.builtins-<arch>.a`): the soft-float and integer routines
-/// (`__addtf3` for `f128`, `__multi3`, ...) that generated code calls when the hardware has no instruction. `DARK_BUILTINS` overrides.
-pub fn find_builtins() -> Option<String> {
-    if let Ok(path) = std::env::var("DARK_BUILTINS") {
+fn find_clang_archive(env_var: &str, matches: impl Fn(&str) -> bool) -> Option<String> {
+    if let Ok(path) = std::env::var(env_var) {
         return Some(path);
     }
     let prefix =
@@ -370,15 +343,34 @@ pub fn find_builtins() -> Option<String> {
         {
             for file in std::fs::read_dir(os.path()).ok()?.flatten() {
                 let name = file.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".a")
-                    && (name == "libclang_rt.osx.a" || name.starts_with("libclang_rt.builtins"))
-                {
+                if matches(&name) {
                     return Some(file.path().to_string_lossy().into_owned());
                 }
             }
         }
     }
     None
+}
+
+/// The ORC runtime archive the platform needs: `DARK_ORC_RT`, or the one in the LLVM install's clang resource directory.
+pub fn find_orc_runtime() -> Option<String> {
+    find_clang_archive("DARK_ORC_RT", |name| {
+        name.contains("orc") && name.ends_with(".a") && !name.contains("iossim")
+    })
+}
+
+/// The compiler runtime archive of the LLVM install (`libclang_rt.osx.a`, `libclang_rt.builtins-<arch>.a`): the soft-float and integer routines
+/// (`__addtf3` for `f128`, `__multi3`, ...) that generated code calls when the hardware has no instruction. `DARK_BUILTINS` overrides.
+pub fn find_builtins() -> Option<String> {
+    find_clang_archive("DARK_BUILTINS", |name| {
+        name.ends_with(".a")
+            && (name == "libclang_rt.osx.a" || name.starts_with("libclang_rt.builtins"))
+    })
+}
+
+fn cached_builtins_path() -> Option<&'static str> {
+    static PATH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    PATH.get_or_init(find_builtins).as_deref()
 }
 
 /// An ORCv2 `LLJIT` for the host.
@@ -394,7 +386,7 @@ pub struct OrcJit {
     pipelines: std::sync::atomic::AtomicUsize,
     objects: std::sync::atomic::AtomicUsize,
     /// The runtime symbols already defined (a symbol is defined once).
-    published: std::sync::Mutex<std::collections::HashSet<String>>,
+    published: ConcurrentSet<String>,
     /// Whether it was made with a platform (initializers can run).
     platform: bool,
     /// The name the source goes by in the debug information of what is compiled (set by [`OrcJit::enable_debugger_support`]).
@@ -483,25 +475,19 @@ impl OrcJit {
             if !ready {
                 return Err("LLVM has no code generator for this machine".into());
             }
-            let mut jit: LLVMOrcLLJITRef = std::ptr::null_mut();
-            match &platform {
-                None => {
-                    let error = LLVMOrcCreateLLJIT(&mut jit, std::ptr::null_mut());
-                    if !error.is_null() {
-                        return Err(message(error));
-                    }
-                }
-                Some(runtime) => {
-                    let runtime = CString::new(runtime.as_str())
-                        .map_err(|_| "a path with a NUL".to_owned())?;
-                    let mut out: *mut std::ffi::c_void = std::ptr::null_mut();
-                    let error = dark_lljit_create(runtime.as_ptr(), &mut out);
-                    if !error.is_null() {
-                        return Err(shim_message(error));
-                    }
-                    jit = out as LLVMOrcLLJITRef;
-                }
+            let mut out: *mut std::ffi::c_void = std::ptr::null_mut();
+            let runtime_c = match &platform {
+                None => None,
+                Some(runtime) => Some(
+                    CString::new(runtime.as_str()).map_err(|_| "a path with a NUL".to_owned())?,
+                ),
+            };
+            let runtime_ptr = runtime_c.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+            let error = dark_lljit_create(runtime_ptr, &mut out);
+            if !error.is_null() {
+                return Err(shim_message(error));
             }
+            let jit = out as LLVMOrcLLJITRef;
             let triple = CStr::from_ptr(LLVMOrcLLJITGetTripleString(jit)).to_owned();
             let layout = CStr::from_ptr(LLVMOrcLLJITGetDataLayoutStr(jit)).to_owned();
 
@@ -585,18 +571,27 @@ impl OrcJit {
             LLVMSetTarget(ir, self.triple.as_ptr());
             LLVMSetDataLayout(ir, self.layout.as_ptr());
 
-            let passes = CString::new(format!("default<O{}>", level.min(3))).expect("no nul");
-            let options = LLVMCreatePassBuilderOptions();
             self.pipelines.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let error = LLVMRunPasses(ir, passes.as_ptr(), self.machine, options);
-            LLVMDisposePassBuilderOptions(options);
-            if std::env::var_os("DARK_JIT_TRACE").is_some() {
-                eprintln!("jit: O{level}: translate {translated:?}, middle end {:?} (at {:?})", started.elapsed() - translated, trace_clock().elapsed());
+            if level == 0 {
+                // Quick tier skips LLVM's middle-end pass pipeline and uses the `CodeGenOptLevel::None` backend.
+                dark_llvm_mark_quick(ir);
+            } else {
+                let passes = CString::new(format!("default<O{}>", level.min(3))).expect("no nul");
+                let options = LLVMCreatePassBuilderOptions();
+                let error = LLVMRunPasses(ir, passes.as_ptr(), self.machine, options);
+                LLVMDisposePassBuilderOptions(options);
+                if !error.is_null() {
+                    LLVMDisposeModule(ir);
+                    LLVMContextDispose(context);
+                    return Err(message(error));
+                }
             }
-            if !error.is_null() {
-                LLVMDisposeModule(ir);
-                LLVMContextDispose(context);
-                return Err(message(error));
+            if std::env::var_os("DARK_JIT_TRACE").is_some() {
+                eprintln!(
+                    "jit: O{level}: translate {translated:?}, middle end {:?} (at {:?})",
+                    started.elapsed() - translated,
+                    trace_clock().elapsed()
+                );
             }
 
             // the thread safe context owns the LLVM context from here
@@ -888,15 +883,21 @@ impl OrcJit {
     }
 
     fn define_all(&self, exports: &[dark_lang_common::runtime::Export]) -> Result<usize, String> {
-        let mut done = self.published.lock().map_err(|_| "poisoned".to_owned())?;
-        let fresh: Vec<_> = exports.iter().filter(|e| !done.contains(&e.name)).collect();
+        let fresh: Vec<_> = exports
+            .iter()
+            .filter(|e| self.published.insert(e.name.clone()))
+            .collect();
         if fresh.is_empty() {
             return Ok(0);
         }
         let mut pairs = Vec::with_capacity(fresh.len());
         for export in &fresh {
-            let name =
-                CString::new(export.name.as_str()).map_err(|_| "a name with a NUL".to_owned())?;
+            let Ok(name) = CString::new(export.name.as_str()) else {
+                for e in &fresh {
+                    self.published.remove(&e.name);
+                }
+                return Err("a name with a NUL".to_owned());
+            };
             // interning gives the pool entry the unit takes over
             let entry = unsafe { LLVMOrcLLJITMangleAndIntern(self.jit, name.as_ptr()) };
             pairs.push(LLVMOrcCSymbolMapPair {
@@ -915,10 +916,12 @@ impl OrcJit {
             let error = LLVMOrcJITDylibDefine(LLVMOrcLLJITGetMainJITDylib(self.jit), unit);
             if !error.is_null() {
                 LLVMOrcDisposeMaterializationUnit(unit);
+                for e in &fresh {
+                    self.published.remove(&e.name);
+                }
                 return Err(message(error));
             }
         }
-        done.extend(fresh.iter().map(|e| e.name.clone()));
         Ok(fresh.len())
     }
 
@@ -944,27 +947,33 @@ impl OrcJit {
     /// Makes the compiler runtime's routines ([`find_builtins`]) resolvable, for code that uses `f128` or other types the hardware lacks, and
     /// defines our own binary128 routines (`softfloat`) when the runtime does not have them.
     pub fn add_builtins(&self) -> Result<(), String> {
-        let archive = find_builtins().map(|path| self.add_archive(&path));
-        // an install (or a target, like Apple's arm64) whose runtime has no binary128 routines gets ours
-        let need_quad = self.lookup("__addtf3").is_err();
-        for (name, address) in crate::softfloat::routines() {
-            // the binary128 routines only when the runtime lacks them; the helpers of the emulated floats are ours alone
-            if need_quad || name.starts_with("__dark_") || name.starts_with("print") {
-                self.define(&name, address)?;
-            }
-        }
+        let archive = cached_builtins_path().map(|path| self.add_archive(path));
+        // Cache whether the host runtime lacks binary128 routines (e.g. Apple arm64) once per process.
+        static NEED_QUAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let need_quad = *NEED_QUAD.get_or_init(|| self.lookup("__addtf3").is_err());
+        let exports: Vec<dark_lang_common::runtime::Export> = crate::softfloat::routines()
+            .into_iter()
+            .filter(|(name, _)| need_quad || name.starts_with("__dark_") || name.starts_with("print"))
+            .map(|(name, address)| dark_lang_common::runtime::Export {
+                name: name.to_owned(),
+                address,
+            })
+            .collect();
+        self.define_all(&exports)?;
         archive.unwrap_or(Ok(()))
     }
 
     /// Makes the symbols of a static archive (or object file) resolvable: ORC's JIT linker loads the members a symbol needs when it is looked up,
     /// and resolves their undefined symbols against the process and the code already added. Once per path.
     pub fn add_archive(&self, path: &str) -> Result<(), String> {
-        let mut done = self.published.lock().map_err(|_| "poisoned".to_owned())?;
         let key = format!("\0archive:{path}");
-        if done.contains(&key) {
+        if !self.published.insert(key.clone()) {
             return Ok(());
         }
-        let file = CString::new(path).map_err(|_| "a path with a NUL".to_owned())?;
+        let Ok(file) = CString::new(path) else {
+            self.published.remove(&key);
+            return Err("a path with a NUL".to_owned());
+        };
         unsafe {
             let mut generator: LLVMOrcDefinitionGeneratorRef = std::ptr::null_mut();
             let error = LLVMOrcCreateStaticLibrarySearchGeneratorForPath(
@@ -973,11 +982,11 @@ impl OrcJit {
                 file.as_ptr(),
             );
             if !error.is_null() {
+                self.published.remove(&key);
                 return Err(format!("{path}: {}", message(error)));
             }
             LLVMOrcJITDylibAddGenerator(LLVMOrcLLJITGetMainJITDylib(self.jit), generator);
         }
-        done.insert(key);
         Ok(())
     }
 

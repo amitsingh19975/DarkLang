@@ -1,6 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
-use ahash::HashMap;
+use dark_lang_adt::map::FastMap;
 use dark_lang_common::{
     index::Index,
     lexer::token_buffer::{TokenIndex, TokenKind},
@@ -55,18 +55,18 @@ pub struct Parser<'buf, 'emit, 'bump> {
     /// `recovery::MAX_NESTING`.
     pub(super) depth: u32,
 
-    attr_aliases: HashMap<&'bump str, TokenIndex>,
-    type_aliases: HashMap<&'bump str, TokenIndex>,
+    attr_aliases: FastMap<&'bump str, TokenIndex>,
+    type_aliases: FastMap<&'bump str, TokenIndex>,
 
     /// First token index past this parser's range: `at_eof` holds from here (a chunk parsed on
     /// its own stops at its boundary). `i32::MAX` for a whole file.
     limit: i32,
     /// Interned op names, so a parser interns each distinct name once and the shared pool is not
     /// hit (by every thread, for the same few names) once per op.
-    op_names: HashMap<String, dark_lang_common::value_store::StringLiteralId>,
+    op_names: FastMap<String, dark_lang_common::value_store::StringLiteralId>,
     /// `resolve_dialect` answers by parse context, so a name is looked up once per parser: the
     /// global registry sits behind a lock, and every token type (`i64`, `f32`) asks it.
-    resolved: [std::cell::RefCell<HashMap<String, (Option<ArcDialect>, DialectId)>>; 4],
+    resolved: [std::cell::RefCell<FastMap<String, (Option<ArcDialect>, DialectId)>>; 4],
     /// Token ranges `(start, end)` of chunks parsed apart, sorted: reaching one where a statement
     /// or item starts, the parser leaves a `Splice` event and goes on at `end`. `next_splice` is
     /// the first not reached yet, and `splice_depths` the nesting depth where each was.
@@ -91,7 +91,10 @@ impl<'buf, 'emit, 'bump> Parser<'buf, 'emit, 'bump> {
             buf,
             emitter,
             pos: TokenIndex::new(0),
-            events: Default::default(),
+            events: EventStream {
+                events: Vec::with_capacity(buf.size().saturating_mul(2).min(1 << 22)),
+                ops: Vec::with_capacity((buf.size() / 8).min(1 << 18)),
+            },
             had_error: false,
             panic_mode: false,
             error_count: 0,
@@ -163,7 +166,7 @@ impl<'buf, 'emit, 'bump> Parser<'buf, 'emit, 'bump> {
         &self,
     ) -> (Vec<(String, TokenIndex)>, Vec<(String, TokenIndex)>) {
         let own =
-            |m: &HashMap<&str, TokenIndex>| m.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+            |m: &FastMap<&str, TokenIndex>| m.iter().map(|(k, v)| (k.to_string(), *v)).collect();
         (own(&self.attr_aliases), own(&self.type_aliases))
     }
 
@@ -270,23 +273,24 @@ impl<'buf, 'emit, 'bump> Parser<'buf, 'emit, 'bump> {
 // grammar and does not replace it.
 impl<'bump> Parser<'_, '_, 'bump> {
     /// Declare `name` (defined at token `at`). `Some(first)` if it was already declared.
-    pub fn declare_attr_alias(&mut self, name: &'bump str, at: TokenIndex) -> Option<TokenIndex> {
-        Self::declare(&mut self.attr_aliases, name, at)
+    pub fn declare_attr_alias(&mut self, name: &str, at: TokenIndex) -> Option<TokenIndex> {
+        Self::declare(self.alloc, &mut self.attr_aliases, name, at)
     }
 
-    pub fn declare_type_alias(&mut self, name: &'bump str, at: TokenIndex) -> Option<TokenIndex> {
-        Self::declare(&mut self.type_aliases, name, at)
+    pub fn declare_type_alias(&mut self, name: &str, at: TokenIndex) -> Option<TokenIndex> {
+        Self::declare(self.alloc, &mut self.type_aliases, name, at)
     }
 
     fn declare(
-        table: &mut HashMap<&'bump str, TokenIndex>,
-        name: &'bump str,
+        alloc: &'bump dark_lang_adt::sync_bump::SyncBump,
+        table: &mut FastMap<&'bump str, TokenIndex>,
+        name: &str,
         at: TokenIndex,
     ) -> Option<TokenIndex> {
         match table.get(name) {
             Some(&first) => Some(first),
             None => {
-                table.insert(name, at);
+                table.insert(alloc.alloc_str(name), at);
                 None
             }
         }
@@ -368,6 +372,19 @@ impl Parser<'_, '_, '_> {
 
     pub fn cur_text(&self) -> Cow<'_, str> {
         self.tok_text(self.pos)
+    }
+
+    /// Borrows the current identifier token's interned string directly from the buffer.
+    #[inline]
+    pub fn cur_ident_str(&self) -> &str {
+        let id = self.buf.get_identifier(self.pos);
+        self.buf.value_store.identifiers().get(id)
+    }
+
+    /// Borrows a contiguous byte range from the underlying source text.
+    #[inline]
+    pub fn source_slice(&self, start: usize, end: usize) -> &str {
+        &self.buf.source.as_str()[start..end]
     }
 
     fn do_bump(&mut self) {

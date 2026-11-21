@@ -1,67 +1,37 @@
-//! The op worklist: a stack with O(1) membership, so an op is queued at most once.
-
-use dark_lang_adt::arena::ArenaKey;
+//! The op worklist: a deduplicated LIFO stack backed by [`dark_lang_adt::worklist::Worklist`].
 
 use crate::parser::ir::{ids::OpId, module::Module};
 
-/// LIFO, deduplicated.
-///
-/// Membership is a bitset indexed by the op's arena slot, not a hash set: pushing an op that is
-/// already queued is one bit test. The driver seeds it in *reverse* program order, so popping
-/// visits ops top to bottom, and ops created or re-queued by a rewrite are on top, so they are
-/// visited next. Ids of erased ops are skipped at pop (`module.ops.contains`) instead of being
-/// searched for and removed, which would make erasing O(n).
 #[derive(Default)]
-pub struct Worklist {
-    stack: Vec<OpId>,
-    queued: Vec<u64>,
-}
+pub struct Worklist(dark_lang_adt::worklist::Worklist<OpId>);
 
 impl Worklist {
     /// Queues `op` unless it is already queued. Returns whether it was added.
+    #[inline]
     pub fn push(&mut self, op: OpId) -> bool {
-        let slot = ArenaKey::index(op) as usize;
-        let (word, bit) = (slot / 64, 1u64 << (slot % 64));
-        // ops created during rewriting have slots past the ones sized for
-        if word >= self.queued.len() {
-            self.queued.resize(word + 1, 0);
-        }
-        if self.queued[word] & bit != 0 {
-            return false;
-        }
-        self.queued[word] |= bit;
-        self.stack.push(op);
-        true
+        self.0.push(op)
     }
 
     /// The next live op, skipping erased ones.
+    #[inline]
     pub fn pop(&mut self, module: &Module) -> Option<OpId> {
-        while let Some(op) = self.stack.pop() {
-            let slot = ArenaKey::index(op) as usize;
-            self.queued[slot / 64] &= !(1u64 << (slot % 64));
-            if module.ops.contains(op) {
-                return Some(op);
-            }
-        }
-        None
+        self.0.pop_while(|op| module.ops.contains(op))
     }
-
 }
 
 #[cfg(test)]
 impl Worklist {
     fn len(&self) -> usize {
-        self.stack.len()
+        self.0.len()
     }
 
     fn is_empty(&self) -> bool {
-        self.stack.is_empty()
+        self.0.is_empty()
     }
 
     /// Empties the list but keeps the allocations.
     fn clear(&mut self) {
-        self.stack.clear();
-        self.queued.fill(0);
+        self.0.clear();
     }
 }
 

@@ -18,10 +18,10 @@
 //!
 //! Bytecode is binary: this does not parse text (see `no_text_is_parsed`, which watches `build.rs`, `jit.rs` and `orc.rs`).
 
-use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
+use dark_lang_adt::map::FastSet as HashSet;
 use dark_lang_common::runtime::Runtime;
 
 use dark_lang_dil::parser::ir::{

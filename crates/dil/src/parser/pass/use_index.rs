@@ -8,7 +8,7 @@
 //! (`analysis::UseDefInfo` in the scaffold is the immutable CSR snapshot for read-only passes;
 //! this is the one a rewriting pass owns.)
 
-use dark_lang_adt::arena::ArenaKey;
+use dark_lang_adt::secondary_map::PagedMap;
 use smallvec::SmallVec;
 
 use crate::parser::ir::{
@@ -32,37 +32,23 @@ pub struct UseSite {
     pub slot: UseSlot,
 }
 
-/// Uses by value. Indexed by the value's arena slot (a slot is reused only after its value is
-/// erased, which requires it to have no uses, so a slot's list is empty when it is reused): most values have one or two uses, which
-/// stay inline, so the index is one allocation however many values there are.
+/// Uses by value, stored in a lazily paged side table (`adt::secondary_map::PagedMap`) so a
+/// per-shard index only allocates pages for the segments it touches.
 #[derive(Debug, Default)]
 pub struct UseIndex {
-    /// By segment of value slots (the arena's segments): one is made when a value in it is first
-    /// used, so an index over the values of one shard of a module costs what they do and not what
-    /// the largest value index does.
-    segments: Vec<Option<Vec<SmallVec<[UseSite; 2]>>>>,
+    uses: PagedMap<ValueId, SmallVec<[UseSite; 2]>>,
 }
-
-/// Value slots per segment (the arena's, see `Arena`).
-const SHIFT: usize = 12;
-const SEGMENT: usize = 1 << SHIFT;
 
 impl UseIndex {
     /// Indexes every op under `root` (the module op, or one isolated function).
     pub fn build(module: &Module, root: OpId) -> Self {
-        let mut index = UseIndex {
-            segments: Vec::new(),
-        };
+        let mut index = UseIndex::default();
         index.add_tree(module, root);
         index
     }
 
     pub fn uses_of(&self, v: ValueId) -> &[UseSite] {
-        let i = ArenaKey::index(v) as usize;
-        match self.segments.get(i >> SHIFT) {
-            Some(Some(segment)) => segment[i & (SEGMENT - 1)].as_slice(),
-            _ => &[],
-        }
+        self.uses.get(v).map_or(&[], SmallVec::as_slice)
     }
 
     pub fn has_uses(&self, v: ValueId) -> bool {
@@ -75,12 +61,10 @@ impl UseIndex {
 
     /// An index from already collected lists, by value arena slot (see `UseDefInfo::to_index`).
     pub(crate) fn from_lists(uses: Vec<SmallVec<[UseSite; 2]>>) -> Self {
-        let mut index = UseIndex {
-            segments: Vec::new(),
-        };
+        let mut index = UseIndex::default();
         for (i, list) in uses.into_iter().enumerate() {
             if !list.is_empty() {
-                *index.slot_at(i) = list;
+                *index.uses.get_or_default_raw_mut(i) = list;
             }
         }
         index
@@ -182,46 +166,25 @@ impl UseIndex {
     /// Moves every use of `from` to `to`; the caller rewrites the operands the sites name.
     /// Returns the sites that moved.
     pub(crate) fn take_uses(&mut self, from: ValueId) -> SmallVec<[UseSite; 2]> {
-        let i = ArenaKey::index(from) as usize;
-        match self.segments.get_mut(i >> SHIFT) {
-            Some(Some(segment)) => std::mem::take(&mut segment[i & (SEGMENT - 1)]),
-            _ => SmallVec::new(),
-        }
+        self.uses.get_mut(from).map_or_else(SmallVec::new, std::mem::take)
     }
 
     pub(crate) fn extend(&mut self, to: ValueId, sites: &[UseSite]) {
-        self.slot(to).extend_from_slice(sites);
-    }
-
-    fn slot(&mut self, v: ValueId) -> &mut SmallVec<[UseSite; 2]> {
-        self.slot_at(ArenaKey::index(v) as usize)
-    }
-
-    fn slot_at(&mut self, i: usize) -> &mut SmallVec<[UseSite; 2]> {
-        let s = i >> SHIFT;
-        if s >= self.segments.len() {
-            self.segments.resize_with(s + 1, || None);
-        }
-        let segment = self.segments[s].get_or_insert_with(|| {
-            let mut v = Vec::with_capacity(SEGMENT);
-            v.resize_with(SEGMENT, SmallVec::new);
-            v
-        });
-        &mut segment[i & (SEGMENT - 1)]
+        self.uses.get_or_default_mut(to).extend_from_slice(sites);
     }
 
     fn add(&mut self, v: ValueId, site: UseSite) {
         if !v.is_valid() {
             return;
         }
-        self.slot(v).push(site);
+        self.uses.get_or_default_mut(v).push(site);
     }
 
     fn remove(&mut self, v: ValueId, site: UseSite) {
         if !v.is_valid() {
             return;
         }
-        let list = self.slot(v);
+        let list = self.uses.get_or_default_mut(v);
         match list.iter().position(|s| *s == site) {
             // order of the rest does not matter, and swap keeps this O(1) after the search
             Some(at) => {

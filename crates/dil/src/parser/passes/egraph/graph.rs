@@ -7,8 +7,11 @@
 //!
 //! The graph knows one integer width, and every value of it is a `u128` holding that many bits.
 
-use ahash::AHashMap;
-use dark_lang_adt::sync_bump::{ArenaVec, SyncBump};
+use dark_lang_adt::{
+    map::FastMap as AHashMap,
+    sync_bump::{ArenaVec, SyncBump},
+    union_find::UnionFind,
+};
 
 use super::cost::CostModel;
 use smallvec::SmallVec;
@@ -256,7 +259,7 @@ pub struct EGraph<'a> {
     model: CostModel,
     /// Where the operands of the nodes are (and what a rule makes while it looks, see `rules`): owned by whoever made the graph, and freed with it.
     bump: &'a SyncBump,
-    parent: Vec<Id>,
+    uf: UnionFind,
     /// The nodes of each class (empty for a class that was merged into another).
     classes: Vec<ArenaVec<'a, Node<'a>>>,
     memo: AHashMap<Node<'a>, Id>,
@@ -352,7 +355,7 @@ impl<'a> EGraph<'a> {
             leaf_widths: Vec::new(),
             model: CostModel::GENERIC,
             bump,
-            parent: Vec::new(),
+            uf: UnionFind::new(),
             classes: Vec::new(),
             memo: AHashMap::new(),
             made: 0,
@@ -369,7 +372,7 @@ impl<'a> EGraph<'a> {
 
     /// Room for about `classes` more classes, so the tables do not grow one doubling at a time while the graph is searched.
     pub fn reserve(&mut self, classes: usize) {
-        self.parent.reserve(classes);
+        self.uf.reserve(classes);
         self.classes.reserve(classes);
         self.stamp.reserve(classes);
         self.born.reserve(classes);
@@ -454,11 +457,8 @@ impl<'a> EGraph<'a> {
         }
     }
 
-    pub fn find(&self, mut id: Id) -> Id {
-        while self.parent[id as usize] != id {
-            id = self.parent[id as usize];
-        }
-        id
+    pub fn find(&self, id: Id) -> Id {
+        self.uf.find(id)
     }
 
     /// The arena the graph is made in.
@@ -504,8 +504,7 @@ impl<'a> EGraph<'a> {
         if let Some(&id) = self.memo.get(&node) {
             return self.find(id);
         }
-        let id = self.parent.len() as Id;
-        self.parent.push(id);
+        let id = self.uf.make_set();
         let width = self.node_width(&node);
         self.widths.push(width as u8);
         let mut nodes = ArenaVec::with_capacity_in(2, self.bump);
@@ -524,14 +523,14 @@ impl<'a> EGraph<'a> {
 
     /// Makes two classes one. Call [`rebuild`](Self::rebuild) before reading again.
     pub fn union(&mut self, a: Id, b: Id) -> Id {
-        let (a, b) = (self.find(a), self.find(b));
+        let (a, b) = (self.uf.find_mut(a), self.uf.find_mut(b));
         if a == b {
             return a;
         }
         debug_assert_eq!(self.widths[a as usize], self.widths[b as usize], "two classes of different widths are not one");
         // the older class is the root, so the classes of the input keep their ids
         let (root, gone) = if a < b { (a, b) } else { (b, a) };
-        self.parent[gone as usize] = root;
+        self.uf.union_into(gone, root);
         let bump = self.bump;
         let moved = std::mem::replace(&mut self.classes[gone as usize], ArenaVec::new_in(bump));
         let moved_born = std::mem::replace(&mut self.born[gone as usize], ArenaVec::new_in(bump));
@@ -643,12 +642,12 @@ impl<'a> EGraph<'a> {
 
     /// One more than the largest class id: what a table with a slot for each class must hold.
     pub fn id_bound(&self) -> usize {
-        self.parent.len()
+        self.uf.len()
     }
 
     /// The classes, each once.
     pub fn class_ids(&self) -> Vec<Id> {
-        (0..self.parent.len() as Id)
+        (0..self.uf.len() as Id)
             .filter(|&id| self.find(id) == id)
             .collect()
     }
@@ -679,7 +678,7 @@ impl<'a> EGraph<'a> {
     /// new about, because a rule reads a node, the classes it reads, and the nodes of those.
     pub fn changed_since(&self, since: u32) -> Vec<Id> {
         let mut out = Vec::new();
-        for id in 0..self.parent.len() as Id {
+        for id in 0..self.uf.len() as Id {
             if self.find(id) != id {
                 continue;
             }
@@ -695,7 +694,7 @@ impl<'a> EGraph<'a> {
 
     /// [`changed_since`](Self::changed_since) into a vector of an arena (the round's), so a round takes nothing from the heap for the list.
     pub fn changed_since_in<'b>(&self, since: u32, out: &mut ArenaVec<'b, Id>) {
-        for id in 0..self.parent.len() as Id {
+        for id in 0..self.uf.len() as Id {
             if self.find(id) != id {
                 continue;
             }

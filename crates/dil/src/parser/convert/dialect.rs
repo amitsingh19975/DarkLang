@@ -448,7 +448,7 @@ pub struct OpConv<'c, 'a> {
     at: TokenIndex,
     /// The op's name as written, what op-level diagnostics mark.
     loc: Where,
-    name: String,
+    name: dark_lang_common::value_store::StringLiteralId,
     results_done: bool,
 }
 
@@ -457,6 +457,7 @@ impl Converter<'_> {
     pub(super) fn custom_op(
         &mut self,
         node: NodeId,
+        name_id: dark_lang_common::value_store::StringLiteralId,
         name: &str,
         block: BlockId,
         at: Where,
@@ -472,7 +473,7 @@ impl Converter<'_> {
             return None;
         };
 
-        let mut op = Op::new(self.module.intern_string(name));
+        let mut op = Op::new(name_id);
         op.dialect = dialect_id;
         op.parent = block;
         if let Some(d) = &dialect {
@@ -500,7 +501,7 @@ impl Converter<'_> {
             id,
             at: at.first,
             loc: at,
-            name: name.to_owned(),
+            name: name_id,
             results_done: false,
         };
         if converter.convert_op(&mut cx, name) == ConvertResult::Skip {
@@ -556,7 +557,7 @@ impl<'a> OpConv<'_, 'a> {
     }
 
     pub fn name(&self) -> &str {
-        &self.name
+        self.conv.module.get_string(self.name)
     }
 
     pub fn kind(&self, node: NodeId) -> NodeKind {
@@ -950,15 +951,15 @@ impl<'a> OpConv<'_, 'a> {
     /// operand must have; an operand not yet defined takes it as its type.
     pub fn operand(&mut self, node: NodeId, expected: Option<TypeId>) -> ValueId {
         let index = self.conv.module.op(self.id).operands.len();
-        let name = self.name.clone();
-        let used = self.conv.use_value(node, &name, index, expected);
+        let name = self.conv.module.get_string(self.name);
+        let used = self.conv.use_value(node, name, index, expected);
         self.conv.module.op_mut(self.id).operands.push(used);
         used.value
     }
 
     /// Every `ValueUse` in `list` (an `OperandList`), as operands.
     pub fn operands(&mut self, list: NodeId, expected: Option<TypeId>) -> Vec<ValueId> {
-        let uses: Vec<NodeId> = self
+        let uses: smallvec::SmallVec<[NodeId; 4]> = self
             .conv
             .child_nodes(list)
             .into_iter()
@@ -972,8 +973,8 @@ impl<'a> OpConv<'_, 'a> {
     /// A `Successor` node (`^bb1(%x : i32)`) as the next successor. False if its block is
     /// unknown (reported).
     pub fn successor(&mut self, node: NodeId) -> bool {
-        let name = self.name.clone();
-        match self.conv.successor(node, &name) {
+        let name = self.conv.module.get_string(self.name);
+        match self.conv.successor(node, name) {
             Some(s) => {
                 self.conv.module.op_mut(self.id).successors.push(s);
                 true
@@ -1107,9 +1108,11 @@ impl<'a> OpConv<'_, 'a> {
     /// Merges the entries of an `AttrDict` node into the op's attributes (later wins).
     pub fn attrs_from(&mut self, dict: NodeId) {
         let id = self.conv.attr_node(dict);
-        if let Some(AttrValue::Dict(items, _)) = self.conv.ctx.get_attr(id).cloned() {
-            for (key, value) in items {
-                self.set_attr_key(key, value);
+        if let Some(AttrValue::Dict(items, _)) = self.conv.ctx.get_attr(id) {
+            if !items.is_empty() {
+                let current = self.conv.module.op(self.id).attrs;
+                let merged = self.conv.ctx.attr_dict_with(current, items);
+                self.conv.module.op_mut(self.id).attrs = merged;
             }
         }
     }
@@ -1261,14 +1264,9 @@ impl<'a> OpConv<'_, 'a> {
     /// inside the op's own regions. A mismatch between names and types is reported.
     pub fn results(&mut self, types: &[TypeId]) {
         self.results_done = true;
-        let name = self.name.clone();
-        let node = self.node;
-        let at = self.at;
-        // the signature check is the dialect's; bind names and types are compared here
-        let _ = at;
-        let at = self.loc;
+        let name = self.conv.module.get_string(self.name);
         self.conv
-            .define_results_for(node, self.id, &name, types, true, at);
+            .define_results_for(self.node, self.id, name, types, true, self.loc);
     }
 
     // MARK: Diagnostics

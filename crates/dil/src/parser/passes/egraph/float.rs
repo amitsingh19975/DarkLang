@@ -8,7 +8,10 @@
 //! A result that is zero (`x - x`, `x * 0`) is made only when every op says `nnan`, `ninf` and `nsz`, and a `+ 0.0` is dropped only under `nsz`: otherwise the sign of a zero or a NaN is
 //! not the same. The graph replaces the ops only when it makes fewer.
 
-use ahash::{AHashMap, AHashSet};
+use dark_lang_adt::{
+    map::{FastMap as AHashMap, FastSet as AHashSet},
+    union_find::UnionFind,
+};
 
 use super::cost::CostModel;
 use crate::parser::{
@@ -46,7 +49,7 @@ const NODES_MIN: usize = 200;
 const PAIRS: usize = 10;
 
 struct G {
-    parent: Vec<Id>,
+    uf: UnionFind,
     classes: Vec<Vec<N>>,
     memo: AHashMap<N, Id>,
     single: bool,
@@ -61,14 +64,11 @@ struct G {
 
 impl G {
     fn new(single: bool, may_zero: bool, nsz: bool, contract: bool, limit: usize) -> G {
-        G { limit, contract, parent: Vec::new(), classes: Vec::new(), memo: AHashMap::new(), single, may_zero, nsz }
+        G { limit, contract, uf: UnionFind::new(), classes: Vec::new(), memo: AHashMap::new(), single, may_zero, nsz }
     }
 
-    fn find(&self, mut x: Id) -> Id {
-        while self.parent[x as usize] != x {
-            x = self.parent[x as usize];
-        }
-        x
+    fn find(&self, x: Id) -> Id {
+        self.uf.find(x)
     }
 
     fn round(&self, x: f64) -> f64 {
@@ -101,8 +101,7 @@ impl G {
         if let Some(&c) = self.memo.get(&n) {
             return self.find(c);
         }
-        let id = self.parent.len() as Id;
-        self.parent.push(id);
+        let id = self.uf.make_set();
         self.classes.push(vec![n.clone()]);
         self.memo.insert(n, id);
         id
@@ -114,11 +113,11 @@ impl G {
     }
 
     fn union(&mut self, a: Id, b: Id) -> bool {
-        let (a, b) = (self.find(a), self.find(b));
+        let (a, b) = (self.uf.find_mut(a), self.uf.find_mut(b));
         if a == b {
             return false;
         }
-        self.parent[b as usize] = a;
+        self.uf.union_into(b, a);
         let moved = std::mem::take(&mut self.classes[b as usize]);
         self.classes[a as usize].extend(moved);
         true

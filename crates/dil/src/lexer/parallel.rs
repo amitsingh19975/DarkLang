@@ -30,7 +30,6 @@ use dark_lang_diagnostics::{
 };
 use memchr::memchr;
 use rayon::prelude::*;
-use smallvec::SmallVec;
 
 use super::{
     lex::{ChunkLex, Lexer, TokenInfo, TokenizedBuffer},
@@ -260,7 +259,7 @@ pub(crate) fn lex_parallel(
         tokens[opener].payload = closer as i32;
         tokens[closer].payload = opener as i32;
     }
-    out.token_infos = SmallVec::from_vec(tokens);
+    out.token_infos = tokens;
     Some(out)
 }
 

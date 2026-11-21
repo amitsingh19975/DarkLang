@@ -12,8 +12,7 @@
 //! this module only converts what it is told: it names no op. What cannot be built is an error that names the op or the attribute, and the
 //! finished module is verified by MLIR.
 
-use std::collections::HashMap;
-
+use dark_lang_adt::map::{FastMap, FastSet};
 use dark_lang_common::index::Index as _;
 use dark_lang_dil::parser::{
     dialects::{
@@ -105,7 +104,7 @@ pub fn build_functions<'c>(
     context: &'c Context,
     compiled: &Compiled,
     runtime: Option<&dark_lang_common::runtime::Runtime>,
-    only: &std::collections::HashSet<String>,
+    only: &FastSet<String>,
     register_data: bool,
 ) -> Result<Module<'c>, String> {
     build_impl(context, compiled, runtime, Some(only), register_data)
@@ -132,7 +131,7 @@ pub fn build_speculative<'c>(
     context: &'c Context,
     compiled: &Compiled,
     runtime: Option<&dark_lang_common::runtime::Runtime>,
-    only: &std::collections::HashSet<String>,
+    only: &FastSet<String>,
     register_data: bool,
     speculation: &Speculation,
 ) -> Result<Module<'c>, String> {
@@ -179,7 +178,7 @@ pub fn build_with_inlines<'c>(
     context: &'c Context,
     compiled: &Compiled,
     runtime: Option<&dark_lang_common::runtime::Runtime>,
-    only: &std::collections::HashSet<String>,
+    only: &FastSet<String>,
     register_data: bool,
     speculation: Option<&Speculation>,
     inlines: &[Inline],
@@ -299,7 +298,7 @@ fn build_impl<'c>(
     context: &'c Context,
     compiled: &Compiled,
     runtime: Option<&dark_lang_common::runtime::Runtime>,
-    only: Option<&std::collections::HashSet<String>>,
+    only: Option<&FastSet<String>>,
     register_data: bool,
 ) -> Result<Module<'c>, String> {
     build_impl_with(context, compiled, runtime, only, register_data, None)
@@ -309,7 +308,7 @@ fn build_impl_with<'c>(
     context: &'c Context,
     compiled: &Compiled,
     runtime: Option<&dark_lang_common::runtime::Runtime>,
-    only: Option<&std::collections::HashSet<String>>,
+    only: Option<&FastSet<String>>,
     register_data: bool,
     speculation: Option<&Speculation>,
 ) -> Result<Module<'c>, String> {
@@ -320,7 +319,7 @@ fn build_impl_inlining<'c>(
     context: &'c Context,
     compiled: &Compiled,
     runtime: Option<&dark_lang_common::runtime::Runtime>,
-    only: Option<&std::collections::HashSet<String>>,
+    only: Option<&FastSet<String>>,
     register_data: bool,
     speculation: Option<&Speculation>,
     inlines: &[Inline],
@@ -332,7 +331,7 @@ fn build_impl_inlining<'c>(
 /// stores each global as an item with these.
 pub fn static_data(context: &Context, compiled: &Compiled) -> Result<Vec<dark_lang_dil::parser::ir::mlir::MlirData>, String> {
     let mut out = Vec::new();
-    let none = std::collections::HashSet::new();
+    let none = FastSet::default();
     build_impl_data(context, compiled, None, Some(&none), false, None, &[], Some(&mut out))?;
     Ok(out)
 }
@@ -342,7 +341,7 @@ fn build_impl_data<'c>(
     context: &'c Context,
     compiled: &Compiled,
     runtime: Option<&dark_lang_common::runtime::Runtime>,
-    only: Option<&std::collections::HashSet<String>>,
+    only: Option<&FastSet<String>>,
     register_data: bool,
     speculation: Option<&Speculation>,
     inlines: &[Inline],
@@ -705,11 +704,24 @@ pub fn build_osr<'c>(
     header: usize,
     name: &str,
 ) -> Result<(Module<'c>, Signature), String> {
-    build_osr_with(context, dil, ours, func, header, name, &HashMap::new(), &[], None)
+    build_osr_with(context, dil, ours, func, header, name, &FastMap::default(), &[], &[], &[])
+}
+
+/// An upgrade poll inserted at a loop header inside a quick-tier OSR continuation: when the atomic
+/// cell at `cell` becomes non-zero, execution tail-calls the full-tier OSR entry with `inputs`.
+pub struct OsrPoll {
+    pub block: BlockId,
+    pub cell: u64,
+    pub inputs: Vec<ValueId>,
 }
 
 /// [`build_osr`] with private copies of functions the loop calls (`inlines`, see [`build_with_inlines`]): LLVM inlines them into the continuation, which a
 /// call through the entry cell of a function made in another module cannot be.
+///
+/// `polls` installs upgrade polls at loop headers inside quick-tier OSR code; `extra_entries` emits
+/// additional direct OSR entry functions (`(header_index, symbol_name)`) in the same module so
+/// full-tier code covers secondary loops reachable from `header` in one compilation unit.
+#[allow(clippy::too_many_arguments)]
 pub fn build_osr_inlining<'c>(
     context: &'c Context,
     dil: &std::sync::Arc<DilContext>,
@@ -718,9 +730,21 @@ pub fn build_osr_inlining<'c>(
     header: usize,
     name: &str,
     inlines: &[Inline],
-    upgrade: Option<u64>,
+    polls: &[OsrPoll],
+    extra_entries: &[(usize, String)],
 ) -> Result<(Module<'c>, Signature), String> {
-    build_osr_with(context, dil, ours, func, header, name, &HashMap::new(), inlines, upgrade)
+    build_osr_with(
+        context,
+        dil,
+        ours,
+        func,
+        header,
+        name,
+        &FastMap::default(),
+        inlines,
+        polls,
+        extra_entries,
+    )
 }
 
 /// Where native code gives a call back to the interpreter, at a block that never ran: the VM's entry that runs the function on from there, and how the values
@@ -745,11 +769,12 @@ pub fn build_deopt<'c>(
     ours: &DilModule,
     func: OpId,
     name: &str,
-    stubs: &HashMap<BlockId, DeoptStub>,
+    stubs: &FastMap<BlockId, DeoptStub>,
 ) -> Result<(Module<'c>, Signature), String> {
-    build_osr_with(context, dil, ours, func, 0, name, stubs, &[], None)
+    build_osr_with(context, dil, ours, func, 0, name, stubs, &[], &[], &[])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_osr_with<'c>(
     context: &'c Context,
     dil: &std::sync::Arc<DilContext>,
@@ -757,9 +782,10 @@ fn build_osr_with<'c>(
     func: OpId,
     header: usize,
     name: &str,
-    stubs: &HashMap<BlockId, DeoptStub>,
+    stubs: &FastMap<BlockId, DeoptStub>,
     inlines: &[Inline],
-    upgrade: Option<u64>,
+    polls: &[OsrPoll],
+    extra_entries: &[(usize, String)],
 ) -> Result<(Module<'c>, Signature), String> {
     let location = Location::unknown(context);
     let mut module = Module::new(location);
@@ -826,7 +852,7 @@ fn build_osr_with<'c>(
         helpers.extend(main.helpers.drain(..));
     }
     main.reset();
-    let signature = match main.place_osr(func, header, name, &body, stubs, upgrade) {
+    let signature = match main.place_osr(func, header, name, &body, stubs, polls) {
         Ok(s) => Some(s),
         Err(e) => {
             errors.push(e);
@@ -834,6 +860,13 @@ fn build_osr_with<'c>(
         }
     };
     helpers.extend(main.helpers.drain(..));
+    for &(extra_header, ref extra_name) in extra_entries {
+        main.reset();
+        if let Err(e) = main.place_osr(func, extra_header, extra_name, &body, stubs, &[]) {
+            errors.push(e);
+        }
+        helpers.extend(main.helpers.drain(..));
+    }
     // (the runtime's checks the `check-accesses` pass put calls of, and what else the host provides, are declared as the calls use them)
     if let Err(e) = externs::declare(context, ours, dil, &mut main, &body) {
         errors.push(e);
@@ -844,11 +877,11 @@ fn build_osr_with<'c>(
         }
     }
     if let Some((types, outputs)) = &signature {
-        let mut osr_type = DilType::Func(dark_lang_dil::parser::ir::types::TypeSig {
+        let osr_type = DilType::Func(dark_lang_dil::parser::ir::types::TypeSig {
             inputs: types.iter().copied().collect(),
             outputs: outputs.iter().copied().collect(),
         });
-        let id = dil.intern_type(std::mem::replace(&mut osr_type, DilType::Index));
+        let id = dil.intern_type(osr_type);
         match Signature::of(dil, id, false) {
             Ok(sig) => {
                 let params: Result<Vec<_>, String> = sig
@@ -894,12 +927,12 @@ struct Builder<'c, 'm> {
     ours: &'m DilModule,
     dil: &'m DilContext,
     types: MlirTypes<'m>,
-    dialects: HashMap<
+    dialects: FastMap<
         dark_lang_dil::parser::ir::dialect::reg::DialectId,
         Option<dark_lang_dil::parser::ir::dialect::reg::ArcDialect>,
     >,
-    values: HashMap<ValueId, MlirValue>,
-    blocks: HashMap<BlockId, MlirBlock>,
+    values: FastMap<ValueId, MlirValue>,
+    blocks: FastMap<BlockId, MlirBlock>,
     /// Build the next op as a declaration (no body): a function defined by a module added earlier.
     declare_only: bool,
     /// The helpers the converted ops call (`vm::emu`), to be declared.
@@ -918,7 +951,7 @@ struct Builder<'c, 'm> {
     /// Values that are built as constants: the results of the ops that read what a speculation knows (a memref's size).
     known: Vec<(ValueId, i64)>,
     /// Calls of these functions go to another symbol: the private copies made so that LLVM can inline them (see [`build_with_inlines`]).
-    aliases: HashMap<String, String>,
+    aliases: FastMap<String, String>,
     /// The function op built next is private (a copy for inlining).
     private_next: bool,
 }
@@ -932,9 +965,9 @@ impl<'c, 'm> Builder<'c, 'm> {
             ours,
             dil,
             types: MlirTypes::new(dil, ours),
-            dialects: HashMap::new(),
-            values: HashMap::new(),
-            blocks: HashMap::new(),
+            dialects: FastMap::default(),
+            values: FastMap::default(),
+            blocks: FastMap::default(),
             declare_only: false,
             helpers: Vec::new(),
             data: Vec::new(),
@@ -943,7 +976,7 @@ impl<'c, 'm> Builder<'c, 'm> {
             spec_floats: None,
             rename: None,
             known: Vec::new(),
-            aliases: HashMap::new(),
+            aliases: FastMap::default(),
             private_next: false,
         }
     }
@@ -1869,8 +1902,8 @@ impl<'c, 'm> Builder<'c, 'm> {
         header: usize,
         name: &str,
         module_body: &BlockRef<'c, '_>,
-        stubs: &HashMap<BlockId, DeoptStub>,
-        upgrade: Option<u64>,
+        stubs: &FastMap<BlockId, DeoptStub>,
+        polls: &[OsrPoll],
     ) -> Result<(Vec<TypeId>, Vec<TypeId>), String> {
         let plan = dark_lang_dil::vm::osr::native_plan(self.ours, func, header).ok_or("this loop cannot be continued in native code (it has ops with regions, or uses a value nothing defines)")?;
         let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
@@ -1893,13 +1926,13 @@ impl<'c, 'm> Builder<'c, 'm> {
         let mut refs: Vec<BlockRef<'c, '_>> = Vec::new();
         // the blocks that never ran are left to the interpreter, when every value it needs is there: the blocks native code runs are those reached from the
         // header without going on past one of them
-        let mut rare: std::collections::HashSet<BlockId> = stubs
+        let mut rare: FastSet<BlockId> = stubs
             .keys()
             .copied()
             .filter(|b| *b != plan.header && plan.blocks.contains(b))
             .collect();
         let live = loop {
-            let mut live = std::collections::HashSet::new();
+            let mut live = FastSet::default();
             let mut pending = vec![plan.header];
             while let Some(b) = pending.pop() {
                 if !live.insert(b) || rare.contains(&b) {
@@ -1910,7 +1943,7 @@ impl<'c, 'm> Builder<'c, 'm> {
                     pending.extend(self.ours.op(tail).successors.iter().map(|s| s.block));
                 }
             }
-            let mut defined: std::collections::HashSet<ValueId> = plan.inputs.iter().copied().collect();
+            let mut defined: FastSet<ValueId> = plan.inputs.iter().copied().collect();
             for &b in &live {
                 defined.extend(self.ours.block(b).args.iter().copied());
                 if !rare.contains(&b) {
@@ -1968,38 +2001,58 @@ impl<'c, 'm> Builder<'c, 'm> {
             let argument = entry.argument(i).map_err(|e| e.to_string())?;
             self.values.insert(*v, Value::from(argument).to_raw());
         }
-        // (a loop made quickly looks, at each trip, whether the better code of the same loop is there: when it is, the rest of the function is a call of that, with
-        // the values the loop has now; the header is split in two so the look comes first)
-        let upgrade = upgrade.filter(|_| std::env::var_os("DARK_NO_POLL").is_none());
-        let mut polled: Option<(BlockRef<'c, '_>, BlockRef<'c, '_>)> = None;
+        // Quick-tier OSR code polls its upgrade cells at loop headers so long-running loops
+        // (including secondary loops entered after the first loop finishes) switch to full-tier code.
+        let polls = if std::env::var_os("DARK_NO_POLL").is_some() {
+            &[][..]
+        } else {
+            polls
+        };
+        let mut polled: Vec<(&OsrPoll, BlockRef<'c, '_>, BlockRef<'c, '_>, BlockRef<'c, '_>)> =
+            Vec::new();
         for (b, block) in emitted.iter().zip(&refs) {
             if !rare.contains(b) {
-                let target = match (upgrade, *b == plan.header) {
-                    (Some(_), true) => {
-                        let cont = region.append_block(Block::new(&[]));
-                        let exit = region.append_block(Block::new(&[]));
-                        polled = Some((cont, exit));
-                        cont
-                    }
-                    _ => *block,
+                let target = if let Some(poll) = polls.iter().find(|p| p.block == *b) {
+                    let cont = region.append_block(Block::new(&[]));
+                    let exit = region.append_block(Block::new(&[]));
+                    polled.push((poll, *block, cont, exit));
+                    cont
+                } else {
+                    *block
                 };
                 for op in self.ours.block_ops(*b).collect::<Vec<_>>() {
                     self.place(op, &target)?;
                 }
             }
         }
-        if let (Some(cell), Some((cont, exit))) = (upgrade, polled) {
-            let header = refs[emitted.iter().position(|b| *b == plan.header).ok_or("the header is not among the blocks")?];
-            let mut passed = Vec::new();
-            for v in &plan.inputs {
-                let raw = *self.values.get(v).ok_or("a value the loop passes on is not made")?;
-                // SAFETY: a value of a block of the function being built
-                passed.push(unsafe { Value::from_raw(raw) });
+        if !polled.is_empty() {
+            let output_types = signature
+                .outputs
+                .iter()
+                .map(|t| self.ty(*t))
+                .collect::<Result<Vec<_>, _>>()?;
+            for (poll, header, cont, exit) in polled {
+                let mut passed = Vec::with_capacity(poll.inputs.len());
+                let mut input_types = Vec::with_capacity(poll.inputs.len());
+                for v in &poll.inputs {
+                    let raw = *self
+                        .values
+                        .get(v)
+                        .ok_or("a value the loop passes on is not made")?;
+                    // SAFETY: a value of a block of the function being built
+                    passed.push(unsafe { Value::from_raw(raw) });
+                    input_types.push(self.ty(self.ours.value(*v).ty)?);
+                }
+                crate::boxed::poll(self.ctx, self.location(), &header, poll.cell, &exit, &cont)?;
+                crate::boxed::forward(
+                    self.ctx,
+                    self.location(),
+                    &exit,
+                    poll.cell,
+                    FunctionType::new(self.ctx, &input_types, &output_types),
+                    &passed,
+                )?;
             }
-            let input_types = inputs.iter().map(|t| self.ty(*t)).collect::<Result<Vec<_>, _>>()?;
-            let output_types = signature.outputs.iter().map(|t| self.ty(*t)).collect::<Result<Vec<_>, _>>()?;
-            crate::boxed::poll(self.ctx, self.location(), &header, cell, &exit, &cont)?;
-            crate::boxed::forward(self.ctx, self.location(), &exit, cell, FunctionType::new(self.ctx, &input_types, &output_types), &passed)?;
         }
         // (after the others: the values a stub passes are made by them)
         for (b, block) in emitted.iter().zip(&refs) {

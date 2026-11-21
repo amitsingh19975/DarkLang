@@ -1002,7 +1002,6 @@ impl FuncCode {
                 let (&(result, _), [a, b]) = (data.results.first()?, &data.operands[..]) else {
                     return None;
                 };
-                num::float_kind(ctx, module.value(a.value).ty)?;
                 // (a float of up to 64 bits is an `f64` rounded to its type: it compares as one)
                 matches!(num::float_kind(ctx, module.value(a.value).ty)?, FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64).then_some(())?;
                 let name = match attr_of(ctx, module, op, "predicate")? {

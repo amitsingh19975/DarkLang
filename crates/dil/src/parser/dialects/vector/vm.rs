@@ -248,7 +248,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             if frame.module.op(op).operands.len() == 1 {
                 let source = frame.operand(op, 0)?;
                 let register = match &source {
-                    Value::Simd(s) => Some(*s),
+                    Value::Simd(s) => Some(**s),
                     Value::Vector(items) => simd::shape(frame.ctx, frame.operand_type(op, 0)?)
                         .and_then(|(e, _)| Simd::pack(e, items)),
                     _ => None,

@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// A declaration for for each name the host provides (`Module::externs`) that the program calls and does not declare, with the types of the first call;
+/// A declaration for each name the host provides (`Module::externs`) that the program calls and does not declare, with the types of the first call;
 /// the memory checks and the allocator of the VM's runtime are among them.
 pub(super) fn declare<'c>(
     context: &'c Context,
@@ -14,7 +14,7 @@ pub(super) fn declare<'c>(
     if module.externs.is_empty() {
         return Ok(());
     }
-    let defined: std::collections::HashSet<_> = module
+    let defined: FastSet<_> = module
         .block_ops(module.module_block())
         .filter(|&op| module.op(op).sym_name.is_valid())
         .map(|op| module.op(op).sym_name)

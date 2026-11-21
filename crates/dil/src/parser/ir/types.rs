@@ -3,7 +3,7 @@
 //! Types are uniqued in `Context::types`, so equal types have equal ids. Builtin types are
 //! written bare (`i32`, `tensor<4xf32>`), dialect types with `!` (`!ns.name<…>`).
 //!
-//! Generic code adds three things (see `docs/ir-rework.md`):
+//! Generic code adds three things:
 //! - [`Type::Generic`], a type parameter `T` declared on a symbol's header;
 //! - [`Dim::Param`] / [`VecDim::Param`], a value parameter `N` used as a dimension;
 //! - [`Type::Apply`], a `type.def` symbol applied to arguments that cannot be reduced (a

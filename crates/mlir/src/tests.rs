@@ -4312,7 +4312,7 @@ fn a_speculation_builds_the_function_three_ways() {
     )
     .unwrap();
     let context = crate::jit::context();
-    let only: std::collections::HashSet<String> = ["scale".to_owned()].into();
+    let only: dark_lang_adt::map::FastSet<String> = ["scale".to_owned()].into_iter().collect();
     let module = build_speculative(
         &context,
         &compiled,
@@ -4356,7 +4356,7 @@ fn a_speculation_about_a_size_checks_it_and_the_specialized_function_does_not_re
     )
     .unwrap();
     let context = crate::jit::context();
-    let only: std::collections::HashSet<String> = ["total".to_owned()].into();
+    let only: dark_lang_adt::map::FastSet<String> = ["total".to_owned()].into_iter().collect();
     let module = build_speculative(
         &context,
         &compiled,
@@ -4594,7 +4594,7 @@ const INLINING: &str = "\
 #[test]
 fn a_small_function_is_inlined_everywhere_and_a_bigger_one_where_it_is_hot() {
     let compiled = crate::frontend::compile(INLINING).unwrap();
-    let set = |names: &[&str]| -> std::collections::HashSet<String> { names.iter().map(|n| n.to_string()).collect() };
+    let set = |names: &[&str]| -> dark_lang_adt::map::FastSet<String> { names.iter().map(|n| n.to_string()).collect() };
     let done = set(&["small", "medium"]);
     let none = |_: &str| 0u32;
     // a call that is not in a loop: only the small one
@@ -4617,7 +4617,7 @@ fn a_call_to_a_function_compiled_earlier_goes_to_a_private_copy_in_the_module() 
     use crate::build::build_with_inlines;
     let compiled = crate::frontend::compile(INLINING).unwrap();
     let context = crate::jit::context();
-    let only: std::collections::HashSet<String> = ["hot".to_owned()].into();
+    let only: dark_lang_adt::map::FastSet<String> = ["hot".to_owned()].into_iter().collect();
     let module = build_with_inlines(&context, &compiled, None, &only, false, None, &[crate::build::Inline { name: "medium".to_owned(), speculation: None, public: false, generation: 0, external: false }]).unwrap();
     let text = module.as_operation().to_string();
     assert!(text.contains("func.func private @medium$inl"), "{text}");
@@ -4762,7 +4762,7 @@ fn the_private_copy_of_a_function_carries_the_bet_on_it() {
     use crate::build::{Inline, Speculation, build_with_inlines};
     let compiled = crate::frontend::compile(INLINING).unwrap();
     let context = crate::jit::context();
-    let only: std::collections::HashSet<String> = ["hot".to_owned()].into();
+    let only: dark_lang_adt::map::FastSet<String> = ["hot".to_owned()].into_iter().collect();
     let inline = Inline {
         name: "medium".to_owned(),
         speculation: Some(Speculation {

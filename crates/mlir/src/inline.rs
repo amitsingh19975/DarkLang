@@ -9,8 +9,7 @@
 //! * never a recursive one, one with static data of its own, one used as a value (`func.constant`: its address would differ), or one marked `noinline`;
 //! * and at most [`BUDGET`] ops of copies in a module.
 
-use std::collections::{HashMap, HashSet};
-
+use dark_lang_adt::map::{FastMap, FastSet};
 use dark_lang_common::index::Index as _;
 use dark_lang_dil::parser::ir::{
     attr::AttrValue,
@@ -76,12 +75,12 @@ fn loop_depth(module: &Module, op: OpId, within: OpId) -> usize {
 /// how many times the VM saw a function called.
 pub fn choose(
     compiled: &Compiled,
-    defining: &HashSet<String>,
-    done: &HashSet<String>,
+    defining: &FastSet<String>,
+    done: &FastSet<String>,
     calls: &dyn Fn(&str) -> u32,
 ) -> Vec<String> {
     let module = &compiled.module;
-    let mut functions: HashMap<String, OpId> = HashMap::new();
+    let mut functions: FastMap<String, OpId> = FastMap::default();
     for op in module.block_ops(module.module_block()) {
         let data = module.op(op);
         if data.sym_name.is_valid()
@@ -95,7 +94,7 @@ pub fn choose(
         }
     }
     // the functions used as values stay as they are
-    let mut as_value: HashSet<String> = HashSet::new();
+    let mut as_value: FastSet<String> = FastSet::default();
     for (id, op) in module.ops.iter() {
         if module.get_string(op.name) == "func.constant" {
             as_value.extend(callee_of(compiled, id));

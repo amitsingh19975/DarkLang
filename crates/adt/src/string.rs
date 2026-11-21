@@ -149,6 +149,10 @@ impl<A: Allocator> AString<A> {
     /// Insert a char at byte index `idx`. Panics if not a char boundary.
     pub fn insert(&mut self, idx: usize, c: char) {
         assert!(idx <= self.len, "index out of bounds");
+        assert!(
+            self.as_str().is_char_boundary(idx),
+            "byte index {idx} is not a char boundary"
+        );
         let mut buf = [0u8; 4];
         let encoded = c.encode_utf8(&mut buf);
         let c_len = encoded.len();
@@ -161,9 +165,13 @@ impl<A: Allocator> AString<A> {
         self.len += c_len;
     }
 
-    /// Insert a string slice at byte index `idx`.
+    /// Insert a string slice at byte index `idx`. Panics if not a char boundary.
     pub fn insert_str(&mut self, idx: usize, s: &str) {
         assert!(idx <= self.len, "index out of bounds");
+        assert!(
+            self.as_str().is_char_boundary(idx),
+            "byte index {idx} is not a char boundary"
+        );
         self.ensure_cap(s.len());
         unsafe {
             let ptr = self.ptr.as_ptr();
@@ -320,7 +328,7 @@ mod tests {
 
     #[test]
     fn unicode() {
-        let mut s = ("café").to_string();
+        let mut s = AString::from_str("café");
         assert_eq!(s.pop(), Some('é'));
         assert_eq!(s.as_str(), "caf");
     }

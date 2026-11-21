@@ -35,9 +35,9 @@ pub struct ThreadCtx {
 /// The memory the threads of a block share (`gpu.shared`): one piece for each op, made by the first thread to reach it, gone with the block.
 #[derive(Default)]
 struct Shared {
-    cells: Mutex<std::collections::HashMap<OpId, Vec<u128>>>,
+    cells: dark_lang_adt::map::ConcurrentMap<OpId, Vec<u128>>,
     /// What each thread gave to a `gpu.all_reduce` or `gpu.shuffle` op, by the number of the thread.
-    exchange: Mutex<std::collections::HashMap<OpId, Vec<Option<Value>>>>,
+    exchange: dark_lang_adt::map::ConcurrentMap<OpId, Vec<Option<Value>>>,
 }
 
 /// The number of the thread in its block, and how many there are.
@@ -54,14 +54,20 @@ pub fn exchange(op: OpId, value: Value) -> Result<Vec<Value>, String> {
     let (me, n) = lane()?;
     let here = current()?;
     {
-        let mut all = here.shared.exchange.lock().expect("not poisoned");
-        let slots = all.entry(op).or_insert_with(|| vec![None; n]);
+        let mut slots = here
+            .shared
+            .exchange
+            .entry(op)
+            .or_insert_with(|| vec![None; n]);
         slots[me] = Some(value);
     }
     barrier()?;
     let all: Vec<Value> = {
-        let all = here.shared.exchange.lock().expect("not poisoned");
-        all[&op].iter().map(|v| v.clone().unwrap_or(Value::Int(0))).collect()
+        let slots = here.shared.exchange.get(&op).expect("just inserted");
+        slots
+            .iter()
+            .map(|v| v.clone().unwrap_or(Value::Int(0)))
+            .collect()
     };
     barrier()?;
     Ok(all)
@@ -70,8 +76,11 @@ pub fn exchange(op: OpId, value: Value) -> Result<Vec<Value>, String> {
 /// `gpu.shared`: the address of the `bytes` of `op` that this thread's block shares.
 pub fn shared(op: OpId, bytes: usize) -> Result<usize, String> {
     let here = current()?;
-    let mut cells = here.shared.cells.lock().expect("not poisoned");
-    let cell = cells.entry(op).or_insert_with(|| vec![0u128; bytes.div_ceil(16).max(1)]);
+    let cell = here
+        .shared
+        .cells
+        .entry(op)
+        .or_insert_with(|| vec![0u128; bytes.div_ceil(16).max(1)]);
     if cell.len() * 16 < bytes {
         return Err("a gpu.shared that asks for more room than the first thread to reach it did".into());
     }

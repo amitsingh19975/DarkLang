@@ -10,7 +10,10 @@
 //!   patch takes effect without stopping anybody;
 //! * the JIT refers to data and to entry cells by symbol (see [`Runtime::exports`]), never by copy.
 
-use dashmap::DashMap;
+use dark_lang_adt::{
+    atomic_stack::AtomicStack,
+    map::{AppendVec, ConcurrentEntry, ConcurrentMap},
+};
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::sync::atomic::{AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
@@ -122,12 +125,12 @@ pub struct PendingReloc {
 
 #[derive(Default)]
 pub struct Runtime {
-    pending: std::sync::Mutex<Vec<PendingReloc>>,
-    data: boxcar::Vec<Data>,
-    funcs: boxcar::Vec<(Box<str>, Func)>,
-    names: DashMap<Box<str>, Symbol>,
+    pending: AtomicStack<PendingReloc>,
+    data: AppendVec<Data>,
+    funcs: AppendVec<(Box<str>, Func)>,
+    names: ConcurrentMap<Box<str>, Symbol>,
     /// Symbols that are neither data nor entry cells: C function pointers of host functions, for native code to call.
-    extra: DashMap<Box<str>, usize>,
+    extra: ConcurrentMap<Box<str>, usize>,
 }
 
 impl Runtime {
@@ -137,17 +140,17 @@ impl Runtime {
 
     /// Remembers an address to write into data once its symbol exists.
     pub fn defer_relocation(&self, reloc: PendingReloc) {
-        self.pending.lock().expect("not poisoned").push(reloc);
+        self.pending.push(reloc);
     }
 
     /// The addresses still waiting for a symbol; they are taken, so what is not written now is deferred again.
     pub fn take_pending_relocations(&self) -> Vec<PendingReloc> {
-        std::mem::take(&mut *self.pending.lock().expect("not poisoned"))
+        self.pending.take_all()
     }
 
     /// How many addresses are waiting for a symbol.
     pub fn pending_relocations(&self) -> usize {
-        self.pending.lock().expect("not poisoned").len()
+        self.pending.len()
     }
 
     fn add(
@@ -160,8 +163,8 @@ impl Runtime {
     ) -> Result<DataId, String> {
         // the name is claimed under the map's shard lock, so two threads cannot publish the same name
         match self.names.entry(name.into()) {
-            dashmap::Entry::Occupied(_) => Err(format!("`{name}` is already defined")),
-            dashmap::Entry::Vacant(slot) => {
+            ConcurrentEntry::Occupied(_) => Err(format!("`{name}` is already defined")),
+            ConcurrentEntry::Vacant(slot) => {
                 let id = DataId(self.data.push(Data {
                     block,
                     len,
@@ -239,11 +242,11 @@ impl Runtime {
     /// Declares a function (or finds it). Its entry is empty until the VM or the JIT sets one.
     pub fn declare_function(&self, name: &str) -> Result<FuncId, String> {
         match self.names.entry(name.into()) {
-            dashmap::Entry::Occupied(found) => match *found.get() {
+            ConcurrentEntry::Occupied(found) => match *found.get() {
                 Symbol::Func(id) => Ok(id),
                 Symbol::Data(_) => Err(format!("`{name}` is data, not a function")),
             },
-            dashmap::Entry::Vacant(slot) => {
+            ConcurrentEntry::Vacant(slot) => {
                 let func = Func {
                     entry: AtomicUsize::new(0),
                     tier: AtomicU8::new(Tier::Declared as u8),

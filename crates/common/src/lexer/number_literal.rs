@@ -158,19 +158,23 @@ impl<'a> NumberLiteral<'a> {
 }
 
 fn parse_int(input: &str, radix: Radix, need_cleaning: bool) -> Integer {
-    let cleaned: CompactString = if need_cleaning {
-        let mut tmp = CompactString::default();
-        input.chars().for_each(|c| {
-            if c == '_' || c == '.' {
-                return;
-            }
-            tmp.push(c);
-        });
-        tmp
-    } else {
-        input.into()
-    };
-
+    if !need_cleaning {
+        if let Ok(v) = u64::from_str_radix(input, radix as u32) {
+            return Integer::from(v);
+        }
+        return Integer::parse_radix(input, radix as i32)
+            .expect("it's a valid number")
+            .into();
+    }
+    let mut cleaned = CompactString::with_capacity(input.len());
+    for b in input.bytes() {
+        if b != b'_' && b != b'.' {
+            cleaned.push(b as char);
+        }
+    }
+    if let Ok(v) = u64::from_str_radix(&cleaned, radix as u32) {
+        return Integer::from(v);
+    }
     Integer::parse_radix(&cleaned, radix as i32)
         .expect("it's a valid number")
         .into()
@@ -591,9 +595,9 @@ impl<'a> Parser<'a> {
             return false;
         }
 
-        let result = self.check_digit_sequence(&self.exp_part, self.radix, true);
+        let result = self.check_digit_sequence(&self.exp_part, Radix::Decimal, true);
 
-        self.mantissa_needs_cleaning |= result.has_digit_separators;
+        self.exponent_needs_cleaning |= result.has_digit_separators;
         result.ok
     }
 }

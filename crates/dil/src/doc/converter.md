@@ -49,8 +49,7 @@ own position marks its name.
   converts.
 - Dialect attributes and types of a dialect that does not interpret them are kept generically
   (`name` + a list of parameter attributes).
-- `dense` of other than 1..64 bit integers and `f32`/`f64`; asm clobbers are recorded as written,
-  not inferred from the body.
+- `dense` of widths/formats beyond packed integers and standard floats.
 
 ## Round trip
 
@@ -113,6 +112,3 @@ and `module` are tables).
 - The result stays on the module: `module.symbols.resolved()` lists every reference and the op it
   names (`None` when unresolved), `lookup(table, name)` and `names(table)` read the tables. Later
   passes (call graph, symbol DCE) use these instead of resolving again.
-
-References in types (`@matrix<i32, 4>`, a `type.def` application) are not converted yet, so they
-are not resolved yet either.

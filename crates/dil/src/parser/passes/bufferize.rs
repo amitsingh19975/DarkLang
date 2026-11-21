@@ -58,11 +58,11 @@ struct Plan {
     /// `tensor.insert` ops that write into the buffer they start from.
     in_place: AHashSet<OpId>,
     /// `(scf.for, operand)` pairs: a tensor a loop starts from that is not the loop's to write, copied first.
-    for_copy: std::sync::Mutex<AHashSet<(OpId, usize)>>,
+    for_copy: dark_lang_adt::map::ConcurrentSet<(OpId, usize)>,
     /// `(scf.forall, shared out)` pairs whose tensor is written in place.
     forall_in_place: AHashSet<(OpId, usize)>,
     /// `(func.return, operand)` pairs that return a copy.
-    copy_return: std::sync::Mutex<AHashSet<(OpId, usize)>>,
+    copy_return: dark_lang_adt::map::ConcurrentSet<(OpId, usize)>,
 }
 
 impl Pass for BufferizePass {
@@ -424,10 +424,7 @@ fn analyse(module: &Module, ctx: &Context, root: OpId) -> Result<Plan, Vec<(OpId
                     if has_tensor(ctx, module.value(u.value).ty)
                         && !(made_here(u.value) && uses.get(&u.value).is_some_and(|x| x.len() == 1))
                     {
-                        plan.for_copy
-                            .get_mut()
-                            .expect("not shared yet")
-                            .insert((op, j));
+                        plan.for_copy.insert((op, j));
                     }
                 }
             }
@@ -467,10 +464,7 @@ fn analyse(module: &Module, ctx: &Context, root: OpId) -> Result<Plan, Vec<(OpId
                         }) || d.operands.iter().filter(|x| x.value == u.value).count() > 1
                     });
                     if !fresh(u.value) || kept {
-                        plan.copy_return
-                            .get_mut()
-                            .expect("not shared yet")
-                            .insert((op, i));
+                        plan.copy_return.insert((op, i));
                     }
                 }
             }
@@ -991,7 +985,7 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
             let n = rw.module().op(op).operands.len();
             let mut changed = false;
             for j in 0..n {
-                if p.for_copy.lock().expect("not poisoned").remove(&(op, j)) {
+                if p.for_copy.remove(&(op, j)).is_some() {
                     let start = rw.module().op(op).operands[j].value;
                     let copy = copy_of(rw, op, start);
                     rw.modify(op, |m| m.set_operand(j, copy))?;
@@ -1189,7 +1183,7 @@ fn rewrite_ops(set: &mut PatternSet, plan: &Arc<Plan>) {
             let n = rw.module().op(op).operands.len();
             for i in 0..n {
                 // each copy is made once: the op is looked at again after it is edited
-                if p.copy_return.lock().expect("not poisoned").remove(&(op, i)) {
+                if p.copy_return.remove(&(op, i)).is_some() {
                     let v = rw.module().op(op).operands[i].value;
                     let copy = copy_of(rw, op, v);
                     rw.modify(op, |m| m.set_operand(i, copy))?;

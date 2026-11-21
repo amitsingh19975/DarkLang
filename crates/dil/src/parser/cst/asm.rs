@@ -24,10 +24,9 @@
 //! An instruction ends at a newline or `;`, a rule that applies to asm bodies only: the rest of
 //! the language does not look at line breaks.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, OnceLock, RwLock},
-};
+use std::sync::{Arc, OnceLock};
+
+use dark_lang_adt::map::ConcurrentMap;
 
 use dark_lang_diagnostics::annotated_string::{
     AnnotatedString, AnnotatedStringBuilder, SyntaxScope,
@@ -193,7 +192,7 @@ struct Entry {
 /// nobody should pay for a context that never assembles for that architecture.
 #[derive(Default)]
 pub struct AsmArchs {
-    entries: RwLock<HashMap<String, Arc<Entry>>>,
+    entries: ConcurrentMap<String, Arc<Entry>>,
 }
 
 impl AsmArchs {
@@ -226,17 +225,17 @@ impl AsmArchs {
     }
 
     fn insert(&self, name: String, entry: Entry) {
-        self.entries.write().unwrap().insert(name, Arc::new(entry));
+        self.entries.insert(name, Arc::new(entry));
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn AsmArch>> {
-        let entry = self.entries.read().unwrap().get(name).cloned()?;
+        let entry = self.entries.get(name)?.clone();
         Some(entry.cell.get_or_init(|| (entry.make)()).clone())
     }
 
     /// Registered names, sorted.
     pub fn names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.entries.read().unwrap().keys().cloned().collect();
+        let mut names: Vec<String> = self.entries.iter().map(|e| e.key().clone()).collect();
         names.sort();
         names
     }

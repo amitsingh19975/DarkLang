@@ -461,7 +461,9 @@ name = "dark-lang-adt"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "boxcar",
  "compact_str",
+ "dashmap",
  "libc",
  "memmap2",
  "rayon",

@@ -583,8 +583,6 @@ pub(crate) fn function<'c>(
 }
 
 
-/// What native code does where the interpreter takes a call up (see [`dark_lang_dil::vm::deopt`]): the values go into slots, the entry of the VM called `symbol`
-/// is called with the slots and a slot for the result, and the function returns what the VM returned. Appended to `block`.
 /// At the start of `block`: when the cell at `cell` is not zero, go to `exit`, and otherwise to `cont`. The cell is read every time (`volatile`): code that
 /// is waiting for better code of the same loop looks at it at each trip.
 pub(crate) fn poll<'c, 'b>(

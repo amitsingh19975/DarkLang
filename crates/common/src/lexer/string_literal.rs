@@ -1,6 +1,6 @@
+use std::borrow::Cow;
+
 use compact_str::CompactString;
-use dark_lang_adt::string::AString;
-use dark_lang_adt::sync_bump::{SyncBump, SyncBumpAlloc};
 use dark_lang_diagnostics::{
     basic::Fix,
     emitter::Emitter,
@@ -36,7 +36,6 @@ pub struct StringLiteral<'a> {
     hash_level: i32,
     content_needs_validation: bool,
     is_terminated: bool,
-    indent_error_pos: i32,
 }
 
 impl<'a> StringLiteral<'a> {
@@ -83,7 +82,6 @@ impl<'a> StringLiteral<'a> {
                             hash_level: hash_level as i32,
                             multi_line_kind: introducer.kind,
                             is_terminated: true,
-                            indent_error_pos: -1,
                         });
                     }
                     found_char = true;
@@ -129,7 +127,6 @@ impl<'a> StringLiteral<'a> {
             hash_level: hash_level as i32,
             multi_line_kind: introducer.kind,
             is_terminated: false,
-            indent_error_pos: -1,
         })
     }
 
@@ -157,16 +154,10 @@ impl<'a> StringLiteral<'a> {
         self.is_terminated
     }
 
-    #[inline]
-    unsafe fn reborrow<'b>(s: &str) -> &'b str {
-        unsafe { std::mem::transmute(s) }
-    }
-
-    pub fn compute_value<'b>(
+    pub fn compute_value(
         &self,
-        allocator: &'b SyncBump,
         emitter: &'a Emitter<'a, (*const u8, usize)>,
-    ) -> &'b str {
+    ) -> Cow<'a, str> {
         debug_assert!(self.is_terminated());
 
         let terminator = Introducer::STRING_INDICATOR;
@@ -176,14 +167,11 @@ impl<'a> StringLiteral<'a> {
             ""
         };
 
-        let mut buffer =
-            AString::with_capacity_in(self.content.len(), SyncBumpAlloc::new(allocator));
-
         if !self.content_needs_validation && indent.is_empty() {
-            buffer.push_str(self.content);
-            return unsafe { Self::reborrow(buffer.as_str()) };
+            return Cow::Borrowed(self.content);
         }
 
+        let mut buffer = String::with_capacity(self.content.len());
         let mut tmp = self.content;
         Self::expand_escape_sequence_and_remove_indent(
             emitter,
@@ -194,10 +182,10 @@ impl<'a> StringLiteral<'a> {
             &mut buffer,
         );
 
-        return unsafe { Self::reborrow(buffer.as_str()) };
+        Cow::Owned(buffer)
     }
 
-    pub fn compute_char_value<'b>(
+    pub fn compute_char_value(
         &self,
         emitter: &'a Emitter<'a, (*const u8, usize)>,
     ) -> Option<CharLiteralValue> {
@@ -214,14 +202,12 @@ impl<'a> StringLiteral<'a> {
             return None;
         }
 
-        // Expand escape sequences into a temporary bump arena.
-        let arena = SyncBump::with_first_chunk(256);
-        let mut buffer = AString::with_capacity_in(self.content.len(), SyncBumpAlloc::new(&arena));
+        let mut buffer = String::with_capacity(self.content.len());
         let mut tmp = self.content;
         Self::expand_escape_sequence_and_remove_indent(
             emitter,
             &mut tmp,
-            /*indent=*/ "",
+            "",
             self.hash_level,
             Introducer::CHAR_INDICATOR,
             &mut buffer,
@@ -464,7 +450,7 @@ impl<'a> StringLiteral<'a> {
     fn expand_and_consume_escape_sequence(
         emitter: &'a Emitter<'a, (*const u8, usize)>,
         content: &mut &'a str,
-        buffer: &mut AString<SyncBumpAlloc>,
+        buffer: &mut String,
     ) {
         assert!(!content.is_empty(), "should have escaped closing delimiter");
 
@@ -631,7 +617,7 @@ impl<'a> StringLiteral<'a> {
         indent: &str,
         hash_level: i32,
         terminator: &str,
-        buffer: &mut AString<SyncBumpAlloc>,
+        buffer: &mut String,
     ) {
         let mut escape = CompactString::new("\\");
         (0..hash_level).for_each(|_| escape.push('#'));

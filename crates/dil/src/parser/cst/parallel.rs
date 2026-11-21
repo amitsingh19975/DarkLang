@@ -18,8 +18,9 @@
 //! Anything else returns `None` and the caller parses sequentially, so an erroneous file reports
 //! its diagnostics in source order, exactly as before. Chunks report to a consumer that discards.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
+use dark_lang_adt::map::FastMap;
 use rayon::prelude::*;
 
 use dark_lang_common::{
@@ -89,8 +90,8 @@ impl ParallelConfig {
 /// Aliases by name and the token that first names each, as the sequential parse would know them.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AliasSeed {
-    attrs: HashMap<String, TokenIndex>,
-    types: HashMap<String, TokenIndex>,
+    attrs: FastMap<String, TokenIndex>,
+    types: FastMap<String, TokenIndex>,
 }
 
 impl AliasSeed {

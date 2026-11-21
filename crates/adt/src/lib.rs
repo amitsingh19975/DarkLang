@@ -1,10 +1,17 @@
 pub mod arena;
+pub mod atomic_bitset;
+pub mod atomic_stack;
 pub mod bit_vec;
 pub mod data_region;
 pub mod dom_tree;
 pub mod dual_mapped_arena;
 pub mod dual_mapped_vec;
 pub mod immutable_str;
+pub mod interner;
+pub mod map;
 pub mod radix_trie;
+pub mod secondary_map;
 pub mod string;
 pub mod sync_bump;
+pub mod union_find;
+pub mod worklist;

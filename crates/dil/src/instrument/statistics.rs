@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use dashmap::DashMap;
+use dark_lang_adt::map::ConcurrentMap;
 
 use crate::instrument::hooks::Instrumentation;
 
@@ -17,7 +17,7 @@ use crate::instrument::hooks::Instrumentation;
 /// A counter is an atomic in a sharded map, so passes running on several threads bump them
 /// without a lock around the whole table, and the totals do not depend on scheduling.
 pub struct StatisticsHook {
-    counters: DashMap<(&'static str, &'static str), AtomicU64>,
+    counters: ConcurrentMap<(&'static str, &'static str), AtomicU64>,
     /// Print counters that stayed at zero too (a pass that registered one and never bumped it).
     show_zero: bool,
     out: Mutex<Box<dyn Write + Send>>,
@@ -31,7 +31,7 @@ impl StatisticsHook {
 
     pub fn with_output(out: impl Write + Send + 'static) -> Self {
         Self {
-            counters: DashMap::new(),
+            counters: ConcurrentMap::default(),
             show_zero: false,
             out: Mutex::new(Box::new(out)),
         }

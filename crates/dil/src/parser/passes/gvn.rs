@@ -18,7 +18,8 @@
 //! rules feed each other: a merge can make a block argument trivial, which can make two ops equal. The pass runs
 //! them until nothing changes.
 
-use ahash::{AHashMap, AHashSet};
+use dark_lang_adt::map::{FastMap as AHashMap, FastSet as AHashSet};
+use smallvec::SmallVec;
 
 use crate::parser::{
     analysis::DominanceInfo,
@@ -43,9 +44,9 @@ use dark_lang_common::value_store::StringLiteralId;
 #[derive(PartialEq, Eq, Hash)]
 struct Key {
     name: StringLiteralId,
-    operands: Vec<ValueId>,
+    operands: SmallVec<[ValueId; 4]>,
     attrs: AttrId,
-    types: Vec<TypeId>,
+    types: SmallVec<[TypeId; 2]>,
     /// For a comparison: the predicate with the operands in order, instead of `attrs`.
     predicate: u8,
 }
@@ -74,7 +75,7 @@ fn key_of(module: &Module, ctx: &Context, op: OpId) -> Option<Key> {
     {
         return None;
     }
-    let mut operands: Vec<ValueId> = data.operands.iter().map(|u| u.value).collect();
+    let mut operands: SmallVec<[ValueId; 4]> = data.operands.iter().map(|u| u.value).collect();
     if flags.contains(OpFlags::COMMUTATIVE) && operands.len() == 2 {
         let (a, b) = (
             dark_lang_adt::arena::ArenaKey::index(operands[0]),

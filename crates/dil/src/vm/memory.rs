@@ -95,7 +95,7 @@ pub fn make_vector(ctx: &Context, ty: TypeId, lanes: Vec<Value>) -> Value {
     if let Some((elem, n)) = super::simd::shape(ctx, ty) {
         if n == lanes.len() {
             if let Some(register) = super::simd::Simd::pack(elem, &lanes) {
-                return Value::Simd(register);
+                return Value::Simd(Arc::new(register));
             }
         }
     }

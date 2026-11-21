@@ -3,8 +3,10 @@
 `crates/dil/src/testing/` holds the harness and every suite for the parser.
 
 ```text
-cargo test -p dark-lang-dil --lib                 about 400 tests, ~15 s
-cargo test -p dark-lang-dil --lib testing::asm::  one suite
+cargo test -p dark-lang-dil --lib                 ~2,080 tests
+cargo test -p dark-lang-dil --lib testing::asm::  one parser suite
+cargo test -p dark-lang-dil --lib vm::            VM & bytecode interpreter suite
+cargo test -p dark-lang-mlir --lib                MLIR lowering & JIT suite (~200 tests)
 ```
 
 (Run the test binary with a deadline when changing the parser: a quadratic blowup looks like a hang.)

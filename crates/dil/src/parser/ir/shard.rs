@@ -93,14 +93,7 @@ fn footprint(m: &Module, root: OpId) -> Footprint {
 
 /// Groups of functions that cannot be told apart by their segments, in order.
 fn groups(footprints: &[Footprint], segments: [u32; 4]) -> Vec<Vec<usize>> {
-    let mut parent: Vec<usize> = (0..footprints.len()).collect();
-    fn find(parent: &mut [usize], mut x: usize) -> usize {
-        while parent[x] != x {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
-        }
-        x
-    }
+    let mut uf = dark_lang_adt::union_find::UnionFind::with_len(footprints.len());
     // the first function met in each segment of each arena
     let mut first: [Vec<usize>; 4] = segments.map(|n| vec![usize::MAX; n as usize]);
     for (i, f) in footprints.iter().enumerate() {
@@ -113,9 +106,9 @@ fn groups(footprints: &[Footprint], segments: [u32; 4]) -> Vec<Vec<usize>> {
                 if *slot == usize::MAX {
                     *slot = i;
                 } else {
-                    let (a, b) = (find(&mut parent, i), find(&mut parent, *slot));
+                    let (a, b) = (uf.find_mut(i as u32), uf.find_mut(*slot as u32));
                     if a != b {
-                        parent[a.max(b)] = a.min(b);
+                        uf.union_into(a.max(b), a.min(b));
                     }
                 }
             }
@@ -124,7 +117,7 @@ fn groups(footprints: &[Footprint], segments: [u32; 4]) -> Vec<Vec<usize>> {
     let mut by_root: AHashMap<usize, Vec<usize>> = AHashMap::new();
     let mut order: Vec<usize> = Vec::new();
     for i in 0..footprints.len() {
-        let root = find(&mut parent, i);
+        let root = uf.find_mut(i as u32) as usize;
         by_root
             .entry(root)
             .or_insert_with(|| {

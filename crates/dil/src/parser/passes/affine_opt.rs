@@ -655,14 +655,7 @@ fn fission(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
         return None;
     }
     // statements that share a value stay together
-    let mut parent: Vec<usize> = (0..stmts.len()).collect();
-    fn find(parent: &mut Vec<usize>, x: usize) -> usize {
-        if parent[x] != x {
-            let r = find(parent, parent[x]);
-            parent[x] = r;
-        }
-        parent[x]
-    }
+    let mut uf = dark_lang_adt::union_find::UnionFind::with_len(stmts.len());
     for (i, &s) in stmts.iter().enumerate() {
         let results: Vec<ValueId> = std::iter::once(s)
             .chain(ops_under(rw.module(), s))
@@ -671,8 +664,10 @@ fn fission(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
         for r in results {
             for user in rw.user_ops(r) {
                 if let Some(j) = stmts.iter().position(|&t| inside_op(rw.module(), user, t)) {
-                    let (x, y) = (find(&mut parent, i), find(&mut parent, j));
-                    parent[x.max(y)] = x.min(y);
+                    let (x, y) = (uf.find_mut(i as u32), uf.find_mut(j as u32));
+                    if x != y {
+                        uf.union_into(x.max(y), x.min(y));
+                    }
                 }
             }
         }
@@ -686,7 +681,7 @@ fn fission(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut seen_roots: Vec<usize> = Vec::new();
     for i in 0..stmts.len() {
-        let root = find(&mut parent, i);
+        let root = uf.find_mut(i as u32) as usize;
         match seen_roots.iter().position(|&r| r == root) {
             Some(g) => groups[g].push(i),
             None => {

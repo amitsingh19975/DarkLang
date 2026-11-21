@@ -15,13 +15,23 @@ for the part you need:
 | [`attributes`](self::attributes) | every attribute value, typed literals, builtin attributes |
 | [`types`](self::types) | scalar, shaped, function and dialect types |
 | [`operations`](self::operations) | generic and custom ops, regions, blocks, successors, locations |
+| [`panics`](self::panics) | panic strategy (`abort`), asserts, stack reporting |
 | [`affine`](self::affine) | `#affine.map<...>` and `#affine.set<...>`, the store, simplification |
 | [`asm`](self::asm) | inline assembly blocks for every ISA |
+| [`gpu`](self::gpu) | `gpu.launch`, shared memory, subgroup/block reductions, offload backends |
+| [`converter`](self::converter) | CST to IR conversion, symbols, custom-syntax `IrConverter` hook |
+| [`builder`](self::builder) | procedural Rust builder (`dil::builder`) |
+| [`verify`](self::verify) | verification, ownership, purity, simplification, and lowering passes |
+| [`declarative`](self::declarative) | declarative op specs driving parser, converter, and printer |
+| [`stdlib`](self::stdlib) | built-in dialects (`arith`, `func`, `cf`, `scf`, `memref`, `tensor`, `llvm`, ...) |
 | [`dialects`](self::dialects) | how to write a dialect: hooks and the parser helper catalog |
 | [`recovery`](self::recovery) | error recovery rules, limits, how loops stay safe |
 | [`grammar`](self::grammar) | the whole language in one grammar |
 | [`testing`](self::testing) | the test harness and suites |
 | [`differences`](self::differences) | how DIL differs from MLIR, planned work, size limits |
+| [`vm`](self::vm) | the core interpreter and 16-byte bytecode engine |
+| [`jit`](self::jit) | two-tier MLIR/ORC JIT, OSR, speculation, deoptimization, inlining |
+| [`performance`](self::performance) | `perf` and `ir_vs_mlir` benchmark harnesses |
 
 ## Pipeline
 
@@ -29,11 +39,12 @@ for the part you need:
 source text
   -> lexer          TokenizedBuffer        (lexer/)
   -> CST parser     events -> Cst          (parser/cst)      lossless, always complete
-  -> converter      CST -> IR              (parser/convert)   types and symbols resolved as it goes
-  -> passes         verify-structure, verify-types, simplify (target.if + constant folding),
-                    verify-dialects          (parser/passes, parser/verify)
-  -> specialization, lowering              planned
-  -> interpreter / VM / JIT                planned
+  -> converter      CST -> IR              (parser/convert)  types and symbols resolved as it goes
+  -> passes         STANDARD / VM_CHECKS   (parser/passes, parser/verify)
+                    structure, types, ownership, purity, target, generics, simplify + e-graph, gvn
+  -> lowering       LOWER / VM_LOWER / FOR_MLIR
+  -> execution      VM bytecode engine     (crates/dil/src/vm)
+                    tiered MLIR/ORC JIT    (crates/mlir)
 ```
 
 The CST keeps every token (comments excluded) and marks errors with `Error` nodes, so a file with
@@ -43,14 +54,20 @@ Nothing in the CST depends on a `Context` except which dialect owns a name.
 ## Layout
 
 ```text
+crates/adt/src/        shared arenas, bitsets, dom_tree, maps (ahash + DashMap), lock-free structures
+crates/common/src/     shared runtime, value stores, lexer primitives
 crates/dil/src/
-  lexer/               tokens
-  parser/cst/          grammar, op, asm, expr, recovery, diag, dialect (the hooks), builder
-  parser/dialects/     builtin, affine, asm (+ their arch tables)
-  parser/ir/           the IR data model (operands, types, attrs, dumper)
+  lexer/               fast byte-matched lexer + parallel chunking
+  parser/cst/          grammar, op, asm, expr, recovery, diag, dialect hooks, builder
+  parser/convert/      CST -> IR converter and parallel converter
+  parser/dialects/     builtin, arith, func, cf, scf, memref, tensor, affine, llvm, asm, gpu, ...
+  parser/ir/           IR arenas, types, attrs, symbols, dumper, .dilm binary format
+  parser/passes/       verify, ownership, simplify (+ e-graph), gvn, lowerings
+  vm/                  core interpreter, compact bytecode VM, heap checker, OSR, deopt, GPU
   testing/             harness + suites (see `testing`)
   doc/                 this reference
-examples/dil/          runnable examples: alias, attributes, ops, asm, asm_reference
+crates/mlir/src/       MLIR builder, lowering, two-tier ORC JIT, tiering worker, benchmarks
+examples/dil/          runnable examples: alias, attributes, ops, asm, vtable, jump_table, ...
 ```
 
 ## Things that are true everywhere
@@ -67,9 +84,12 @@ examples/dil/          runnable examples: alias, attributes, ops, asm, asm_refer
 ## Running
 
 ```text
-cargo run -p dark-lang-cli -- file.dil              parse, print diagnostics, exit code 1 on error
-cargo run -p dark-lang-cli -- file.dil --dump-cst   print the tree
-cargo test -p dark-lang-dil --lib                   the whole suite (~400 tests, ~15 s)
+cargo run -p dark-lang-cli -- file.dil              parse, check, print diagnostics, exit code 1 on error
+cargo run -p dark-lang-cli -- file.dil --dump-cst   print the syntax tree
+cargo run -p dark-lang-cli -- file.dil --dump-ir    print the lowered IR
+cargo run -p dark-lang-cli -- file.dil --run        execute on the VM / tiered JIT
+cargo test -p dark-lang-dil --lib                   DIL unit tests (~2,080 tests)
+cargo test -p dark-lang-mlir --lib                  MLIR & JIT tests (~200 tests)
 ```
 
 ## Status
@@ -77,10 +97,9 @@ cargo test -p dark-lang-dil --lib                   the whole suite (~400 tests,
 | Part | State |
 |---|---|
 | lexer, CST grammar, aliases, attributes, types | done |
-| generic and custom ops, regions, blocks, locations | done (custom ops need dialect parsers) |
-| `module`, `loc`, `unit`, `dense`, shaped types (builtin dialect) | done |
-| affine store, CST parser, CST -> store elaboration | done; not wired to a converter |
-| `asm.block`, instruction grammar, ISA-blob arch tables, `.inst` | parser done; verifier not built |
-| CST -> IR converter, verifier, passes | not built |
-| declarative assembly format | planned |
-| interpreter, VM, JIT | planned |
+| generic and custom ops, declarative op specs, regions, blocks, locations | done |
+| CST -> IR converter, procedural builder, `.dilm` binary format | done |
+| verification (structure, types, dialects, ownership, purity, asm ISA tables) | done |
+| optimization passes (simplify + integer/float e-graphs, GVN, SROA, affine, bufferize) | done |
+| VM core interpreter + compact bytecode engine + memory/leak checking | done |
+| two-tier MLIR/LLVM ORC JIT (OSR, speculation, inlining, deopt) | done |

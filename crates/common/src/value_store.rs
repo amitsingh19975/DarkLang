@@ -1,16 +1,13 @@
 use std::{
-    collections::HashMap,
     fmt::{Debug, Display},
-    hash::{Hash, Hasher},
     marker::PhantomData,
     ops::Range,
     sync::Arc,
 };
 
-use ahash::AHashMap;
+use dark_lang_adt::map::{FastBuildHasher, FastMap};
 use dashmap::DashMap;
 use rug::Integer;
-use smallvec::SmallVec;
 
 use crate::{define_index, index::Index};
 
@@ -90,14 +87,14 @@ impl Display for Real {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ValueStore<V, I> {
-    values: SmallVec<[V; 8]>,
+    values: Vec<V>,
     _dummy: PhantomData<I>,
 }
 
 impl<V, I: Index> ValueStore<V, I> {
     pub fn new() -> Self {
         Self {
-            values: SmallVec::new(),
+            values: Vec::new(),
             _dummy: PhantomData,
         }
     }
@@ -107,8 +104,8 @@ impl<V, I: Index> ValueStore<V, I> {
     pub fn add(&mut self, value: V) -> I {
         let id = I::from_raw(crate::index::checked_index(self.values.len()));
         assert!(id.is_valid());
-        self.values.push(value.into());
-        return id;
+        self.values.push(value);
+        id
     }
 
     /// Adds `values` in order: the ids are the next ones, as if each had been added.
@@ -150,7 +147,7 @@ impl<V, I: Index> ValueStore<V, I> {
 
     pub fn address_range(&self) -> Range<usize> {
         let start = self.values.as_ptr() as usize;
-        let end = start + self.len();
+        let end = start + self.len() * std::mem::size_of::<V>();
         start..end
     }
 
@@ -183,250 +180,6 @@ impl<V, I: Index> ValueStore<V, I> {
     }
 }
 
-const TRANSITION_THRESHOLD: usize = 32;
-
-#[derive(Debug, Clone)]
-struct PtrKey<V>(*const V);
-
-impl<V: Hash> Hash for PtrKey<V> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        unsafe { (*self.0).hash(state) }
-    }
-}
-
-impl<V: PartialEq> PartialEq for PtrKey<V> {
-    fn eq(&self, other: &Self) -> bool {
-        unsafe { (*self.0) == (*other.0) }
-    }
-}
-
-impl<V: Eq> Eq for PtrKey<V> {}
-
-// SAFETY: PtrKey is only used inside UniqueValueStore, which enforces the
-// pointer validity invariant (Box lives as long as the store).
-unsafe impl<V: Send> Send for PtrKey<V> {}
-unsafe impl<V: Sync> Sync for PtrKey<V> {}
-
-#[derive(Debug, Clone)]
-pub struct UniqueValueStore<V: Hash + Eq, I> {
-    values: Vec<Box<V>>,
-    map: Option<HashMap<PtrKey<V>, I>>,
-}
-
-impl<V: Hash + Eq, I: Index> Default for UniqueValueStore<V, I> {
-    fn default() -> Self {
-        Self {
-            values: Vec::new(),
-            map: None,
-        }
-    }
-}
-
-impl<V: Hash + Eq + Send, I: Send> UniqueValueStore<V, I> {
-    // The raw pointers in `PtrKey` point into our owned `Vec<Box<V>>`, so
-    // they are valid for the lifetime of `self`.  We assert Send/Sync manually
-    // because raw pointers suppress the auto-impls.
-}
-
-unsafe impl<V: Hash + Eq + Send, I: Send> Send for UniqueValueStore<V, I> {}
-unsafe impl<V: Hash + Eq + Sync, I: Sync> Sync for UniqueValueStore<V, I> {}
-
-impl<V: Hash + Eq, I: Index> UniqueValueStore<V, I> {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn add(&mut self, value: V) -> I {
-        // --- existence check ---
-        if let Some(map) = &self.map {
-            // Fast path: O(1) hash lookup.
-            // We need a PtrKey but we only have `value` on the stack.
-            // Temporarily point at the stack value — we never store this key.
-            let probe = PtrKey(&value as *const V);
-            if let Some(id) = map.get(&probe) {
-                return id.clone();
-            }
-        } else {
-            // Slow path: linear scan (cheap for small n).
-            if let Some(id) = self.find_linear(&value) {
-                return id;
-            }
-        }
-
-        let id = I::from_raw(crate::index::checked_index(self.values.len()));
-        assert!(id.is_valid(), "index overflow");
-
-        let b = Box::new(value);
-        let ptr: *const V = &*b;
-        self.values.push(b);
-
-        if let Some(map) = &mut self.map {
-            map.insert(PtrKey(ptr), id.clone());
-        } else if self.values.len() >= TRANSITION_THRESHOLD {
-            // Just crossed the threshold — build the map for the first time
-            // (or rebuild it after a get_mut invalidation).
-            self.rebuild_map();
-        }
-
-        id
-    }
-
-    pub fn get(&self, id: &I) -> &V {
-        assert!(id.is_valid());
-        &self.values[id.value() as usize]
-    }
-
-    pub fn try_get(&self, id: &I) -> Option<&V> {
-        if !id.is_valid() {
-            return None;
-        }
-        self.values.get(id.value() as usize).map(|v| &**v)
-    }
-
-    pub fn get_mut(&mut self, id: &I) -> &mut V {
-        assert!(id.is_valid());
-        self.map = None;
-        &mut self.values[id.value() as usize]
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &V> {
-        self.values.iter().map(|b| b.as_ref())
-    }
-
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut V> {
-        self.map = None;
-        self.values.iter_mut().map(|b| b.as_mut())
-    }
-
-    pub fn as_slice(&self) -> &[Box<V>] {
-        self.values.as_slice()
-    }
-
-    pub fn len(&self) -> usize {
-        self.values.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
-    }
-
-    pub fn reserve(&mut self, additional: usize) {
-        self.values.reserve(additional);
-        if let Some(map) = &mut self.map {
-            map.reserve(additional);
-        }
-    }
-
-    pub fn clear(&mut self) {
-        self.map = None;
-        self.values.clear();
-    }
-
-    fn find_linear(&self, value: &V) -> Option<I> {
-        self.values.iter().enumerate().find_map(|(i, b)| {
-            if b.as_ref() == value {
-                Some(I::from_raw(crate::index::checked_index(i)))
-            } else {
-                None
-            }
-        })
-    }
-
-    fn rebuild_map(&mut self) {
-        let mut map = HashMap::with_capacity(self.values.len());
-        for (i, b) in self.values.iter().enumerate() {
-            map.insert(
-                PtrKey(b.as_ref() as *const V),
-                I::from_raw(crate::index::checked_index(i)),
-            );
-        }
-        self.map = Some(map);
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct StringValueStore {
-    values: SmallVec<[Box<str>; 8]>,
-    map: AHashMap<&'static str, StringId>,
-}
-
-impl StringValueStore {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl StringValueStore {
-    pub fn add(&mut self, value: impl Into<String>) -> StringId {
-        let value = value.into();
-
-        // Check if already exists
-        if let Some(&id) = self.map.get(value.as_str()) {
-            return id;
-        }
-
-        // Create new ID
-        let id = StringId::new(crate::index::checked_index(self.values.len()));
-        debug_assert!(id.is_valid());
-
-        // Convert to Box<str> for stable heap address
-        let boxed: Box<str> = value.into_boxed_str();
-
-        // SAFETY: We never remove strings from the store, so this reference
-        // remains valid for the lifetime of the StringValueStore.
-        // The Box<str> guarantees stable heap storage.
-        let static_ref: &'static str =
-            unsafe { std::mem::transmute::<&str, &'static str>(&*boxed) };
-
-        // Store the boxed string
-        self.values.push(boxed);
-
-        // Map the static reference to the ID
-        self.map.insert(static_ref, id);
-
-        id
-    }
-
-    pub fn get(&self, id: &StringId) -> &str {
-        assert!(id.is_valid());
-        &self.values[id.value() as usize]
-    }
-
-    pub fn get_mut(&mut self, id: &StringId) -> &mut str {
-        assert!(id.is_valid());
-        &mut self.values[id.value() as usize]
-    }
-
-    pub fn find(&self, pattern: &str) -> StringId {
-        let Some(id) = self.map.get(pattern) else {
-            return StringId::INVALID;
-        };
-        *id
-    }
-
-    pub fn len(&self) -> usize {
-        self.values.len()
-    }
-
-    pub fn as_slice(&self) -> &[Box<str>] {
-        &self.values
-    }
-
-    pub fn reserve(&mut self, additional: usize) {
-        self.values.reserve(additional);
-        self.map.reserve(additional);
-    }
-
-    pub fn clear(&mut self) {
-        self.map.clear();
-        self.values.clear();
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
-    }
-}
-
 /// Lock-free, append-only, deduplicating string interner.
 ///
 /// Interning takes `&self`, so multiple lexer threads can share one store with
@@ -437,7 +190,7 @@ impl StringValueStore {
 #[derive(Debug)]
 pub struct ConcurrentStringStore {
     storage: boxcar::Vec<Arc<str>>,
-    index: DashMap<Arc<str>, StringId, ahash::RandomState>,
+    index: DashMap<Arc<str>, StringId, FastBuildHasher>,
     /// Names this store apart from every other, for the per-thread caches.
     uid: u64,
 }
@@ -447,7 +200,7 @@ impl Default for ConcurrentStringStore {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self {
             storage: boxcar::Vec::new(),
-            index: DashMap::with_hasher(ahash::RandomState::new()),
+            index: DashMap::with_hasher(FastBuildHasher::new()),
             uid: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
@@ -457,7 +210,7 @@ thread_local! {
     /// Strings this thread interned lately, by store. Ids never change once given out, so a hit
     /// is always right, and it spares the shared map (whose lock word every thread would
     /// otherwise bounce between cores for the same few names).
-    static RECENT: std::cell::RefCell<Vec<(u64, ahash::AHashMap<Box<str>, u32>)>> =
+    static RECENT: std::cell::RefCell<Vec<(u64, FastMap<Box<str>, u32>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
@@ -471,8 +224,15 @@ impl ConcurrentStringStore {
 
     pub fn intern(&self, value: &str) -> StringId {
         let cached = RECENT.with(|r| {
-            r.borrow()
-                .iter()
+            let r = r.borrow();
+            if let Some((uid, map)) = r.last() {
+                if *uid == self.uid {
+                    return map.get(value).copied();
+                }
+            }
+            r.iter()
+                .rev()
+                .skip(1)
                 .find(|(uid, _)| *uid == self.uid)
                 .and_then(|(_, map)| map.get(value).copied())
         });
@@ -482,18 +242,21 @@ impl ConcurrentStringStore {
         let id = self.intern_shared(value);
         RECENT.with(|r| {
             let mut r = r.borrow_mut();
-            let slot = match r.iter().position(|(uid, _)| *uid == self.uid) {
+            let slot = match r.iter().rposition(|(uid, _)| *uid == self.uid) {
                 Some(i) => i,
                 None => {
-                    // a few stores at a time is the norm; drop the oldest beyond that
                     if r.len() >= 8 {
                         r.remove(0);
                     }
-                    r.push((self.uid, ahash::AHashMap::new()));
+                    r.push((self.uid, FastMap::default()));
                     r.len() - 1
                 }
             };
-            let map = &mut r[slot].1;
+            let last = r.len() - 1;
+            if slot != last {
+                r.swap(slot, last);
+            }
+            let map = &mut r[last].1;
             if map.len() >= RECENT_LIMIT {
                 map.clear();
             }
@@ -635,22 +398,14 @@ impl<'a, I: Index> StringStoreView<'a, I> {
     }
 }
 
-/// Retained as an alias: the interner is now `&self`, so the mutable and
-/// immutable views are the same type.
-pub type StringStoreViewRef<'a, I> = StringStoreView<'a, I>;
-
-/// Process-wide interners for identifiers, string literals, and numeric
-/// literals. Every operation takes `&self`: the store is shared behind a plain
-/// `Arc` (no `RwLock`) so concurrent lexers can intern without contending on a
-/// global lock.
 #[derive(Debug, Default)]
 pub struct SharedValueStores {
     ints: ConcurrentVec<Integer, IntId>,
     /// Literals that fit an `i64` are deduplicated, so repeated `0`, `1`, `4096`, ... share one id.
-    small_ints: DashMap<i64, IntId, ahash::RandomState>,
+    small_ints: DashMap<i64, IntId, FastBuildHasher>,
     reals: ConcurrentVec<Real, RealId>,
     /// A real written the same way twice is one id, so equal constants are equal attributes.
-    real_ids: DashMap<Real, RealId, ahash::RandomState>,
+    real_ids: DashMap<Real, RealId, FastBuildHasher>,
     strings: ConcurrentStringStore,
 }
 
@@ -730,6 +485,18 @@ impl SharedValueStores {
 
     pub fn string_literals_ref(&self) -> StringStoreView<'_, StringLiteralId> {
         StringStoreView::new(&self.strings)
+    }
+
+    /// Fast path for integers that already fit in `i64`: avoids allocating a `rug::Integer`
+    /// on cache hits.
+    pub fn intern_int_i64(&self, small: i64) -> IntId {
+        if let Some(id) = self.small_ints.get(&small) {
+            return *id;
+        }
+        *self
+            .small_ints
+            .entry(small)
+            .or_insert_with(|| self.ints.push(Integer::from(small)))
     }
 
     pub fn intern_int(&self, value: Integer) -> IntId {

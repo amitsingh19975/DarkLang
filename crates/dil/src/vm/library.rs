@@ -12,7 +12,7 @@
 use std::ffi::{CStr, CString, c_void};
 use std::sync::Arc;
 
-use dashmap::DashMap;
+use dark_lang_adt::map::ConcurrentMap;
 
 /// An open library. Never closed while the VM lives: the addresses patched into entry cells point into it.
 pub struct Library {
@@ -106,7 +106,7 @@ impl Library {
 /// The libraries a VM has opened, by the name that asked for them.
 #[derive(Default)]
 pub struct Libraries {
-    open: DashMap<String, Arc<Library>>,
+    open: ConcurrentMap<String, Arc<Library>>,
 }
 
 impl Libraries {

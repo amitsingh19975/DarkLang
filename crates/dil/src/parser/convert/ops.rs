@@ -152,24 +152,31 @@ impl Converter<'_> {
         expected: Option<TypeId>,
     ) -> Use {
         let at = self.loc(node);
-        // `%` name [# index]: the name is one token unless it carries a `#index`, so it is
-        // borrowed from the buffer and only interned
+        let children = self.children(node);
         let mut seen_hash = false;
-        let mut text: Cow<'_, str> = Cow::Borrowed("");
-        for c in self.children(node).iter().skip(1) {
-            let CstChild::Token(t) = c else { continue };
-            if self.token_kind(t) == IrTokenKind::Hash {
-                seen_hash = true;
+        let key = if children.len() == 2
+            && let Some(CstChild::Token(t)) = children.iter().nth(1)
+            && self.token_kind(t) == IrTokenKind::Identifier
+        {
+            self.buf.get_identifier(t)
+        } else {
+            // `%` name [# index]: the name is one token unless it carries a `#index`, so it is
+            // borrowed from the buffer and only interned
+            let mut text: Cow<'_, str> = Cow::Borrowed("");
+            for c in children.iter().skip(1) {
+                let CstChild::Token(t) = c else { continue };
+                if self.token_kind(t) == IrTokenKind::Hash {
+                    seen_hash = true;
+                }
+                let piece = self.tok_str(t);
+                text = if text.is_empty() {
+                    piece
+                } else {
+                    Cow::Owned(text.into_owned() + &piece)
+                };
             }
-            let piece = self.tok_str(t);
-            text = if text.is_empty() {
-                piece
-            } else {
-                Cow::Owned(text.into_owned() + &piece)
-            };
-        }
-        let key = self.ident_of(&text);
-        drop(text);
+            self.ident_of(&text)
+        };
         let found = self
             .lookup_value(key)
             // `%r` alone names the first result of a group
@@ -274,7 +281,7 @@ impl Converter<'_> {
         };
         let name = self.module.get_string(id);
         let at = self.loc(name_node);
-        self.custom_op(node, name, block, at)
+        self.custom_op(node, id, name, block, at)
     }
 
     fn generic_op(&mut self, node: NodeId, name_node: NodeId, block: BlockId) -> Option<OpId> {
@@ -427,31 +434,39 @@ impl Converter<'_> {
                 if self.kind(def) != NodeKind::ValueDef {
                     continue;
                 }
-                let mut base: Cow<'_, str> = Cow::Borrowed("");
-                let mut count = 1usize;
-                let mut after_colon = false;
-                for c in self.children(def).iter().skip(1) {
-                    let CstChild::Token(t) = c else { continue };
-                    if self.token_kind(t) == IrTokenKind::Colon {
-                        after_colon = true;
-                    } else if after_colon {
-                        count = self
-                            .buf
-                            .value_store
-                            .get_int(&self.buf.get_int_literal(t))
-                            .to_usize()
-                            .unwrap_or(1);
-                    } else {
-                        let piece = self.tok_str(t);
-                        base = if base.is_empty() {
-                            piece
+                let def_children = self.children(def);
+                let (base, count) = if def_children.len() == 2
+                    && let Some(CstChild::Token(t)) = def_children.iter().nth(1)
+                    && self.token_kind(t) == IrTokenKind::Identifier
+                {
+                    (self.buf.get_identifier(t), 1usize)
+                } else {
+                    let mut base: Cow<'_, str> = Cow::Borrowed("");
+                    let mut count = 1usize;
+                    let mut after_colon = false;
+                    for c in def_children.iter().skip(1) {
+                        let CstChild::Token(t) = c else { continue };
+                        if self.token_kind(t) == IrTokenKind::Colon {
+                            after_colon = true;
+                        } else if after_colon {
+                            count = self
+                                .buf
+                                .value_store
+                                .get_int(&self.buf.get_int_literal(t))
+                                .to_usize()
+                                .unwrap_or(1);
                         } else {
-                            Cow::Owned(base.into_owned() + &piece)
-                        };
+                            let piece = self.tok_str(t);
+                            base = if base.is_empty() {
+                                piece
+                            } else {
+                                Cow::Owned(base.into_owned() + &piece)
+                            };
+                        }
                     }
-                }
-                let base = self.ident_of(&base);
-                binds.push((base, count.max(1), self.loc(def)));
+                    (self.ident_of(&base), count.max(1))
+                };
+                binds.push((base, count, self.loc(def)));
             }
         }
 
@@ -465,10 +480,11 @@ impl Converter<'_> {
             self.error(at, ResultArityMismatch::diag(name, bound, expected));
         }
 
-        let mut results: Vec<(ValueId, TokenSpanIndex)> = Vec::new();
+        let mut results: thin_vec::ThinVec<(ValueId, TokenSpanIndex)> =
+            thin_vec::ThinVec::with_capacity(bound.max(out_tys.len()));
         let mut index = 0usize;
         for (base, count, def_at) in &binds {
-            let grouped = *count > 1 || false;
+            let grouped = *count > 1;
             for i in 0..*count {
                 let ty = out_tys.get(index).copied().unwrap_or(TypeId::PENDING);
                 let key = if grouped {
@@ -496,7 +512,7 @@ impl Converter<'_> {
             results.push((v, NO_SPAN));
             index += 1;
         }
-        self.module.op_mut(op).results = results.into();
+        self.module.op_mut(op).results = results;
     }
 
     pub(super) fn successor(&mut self, node: NodeId, op: &str) -> Option<Successor> {

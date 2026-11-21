@@ -52,9 +52,11 @@ enum Entry<T> {
     },
 }
 
-/// Slots per segment (a power of two): a key's index is `segment << SHIFT | slot`.
-const SHIFT: u32 = 12;
-const SEGMENT: usize = 1 << SHIFT;
+/// Slots per segment (a power of two): a key's index is `segment << SEGMENT_SHIFT | slot`.
+pub const SEGMENT_SHIFT: u32 = 12;
+pub const SEGMENT_SIZE: usize = 1 << SEGMENT_SHIFT;
+const SHIFT: u32 = SEGMENT_SHIFT;
+const SEGMENT: usize = SEGMENT_SIZE;
 const MASK: u32 = (SEGMENT as u32) - 1;
 
 /// A run of up to [`SEGMENT`] slots with a free list of its own.

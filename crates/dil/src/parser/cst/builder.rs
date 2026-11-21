@@ -68,7 +68,7 @@ pub fn build_with(stream: EventStream, chunks: Vec<Cst>) -> Cst {
     let EventStream { mut events, ops } = stream;
     let mut b = Builder {
         own_nodes: Vec::with_capacity(events.len() / 3),
-        own_children: Vec::new(),
+        own_children: Vec::with_capacity(events.len()),
         next_id: 0,
         child_len: 0,
         spliced: Vec::new(),
@@ -241,6 +241,15 @@ fn stretches<'a, T>(
 /// Fills the finished arrays: the builder's own nodes and child entries, with each chunk's put
 /// where it was spliced in, shifted as it is written.
 fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
+    if b.spliced.is_empty() {
+        return Cst {
+            nodes: b.own_nodes,
+            children: b.own_children,
+            ops,
+            root: b.root,
+        };
+    }
+
     let mut chunks: Vec<Option<Cst>> = chunks.into_iter().map(Some).collect();
     let Builder {
         own_nodes,

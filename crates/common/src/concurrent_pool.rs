@@ -1,13 +1,12 @@
-use boxcar::Vec;
-use dashmap::DashMap;
+use dark_lang_adt::map::{AppendVec, ConcurrentMap};
 
 use crate::index::Index;
 
 pub struct ConcurrentPool<V, I> {
     /// Stable storage — indices are valid for the program lifetime.
-    storage: Vec<V>,
+    storage: AppendVec<V>,
     /// Value → index dedup map.
-    index: DashMap<V, I, ahash::RandomState>,
+    index: ConcurrentMap<V, I>,
 }
 
 impl<V, I> ConcurrentPool<V, I>
@@ -18,8 +17,8 @@ where
 {
     pub fn new() -> Self {
         Self {
-            storage: Vec::new(),
-            index: DashMap::with_hasher(ahash::RandomState::new()),
+            storage: AppendVec::new(),
+            index: ConcurrentMap::default(),
         }
     }
 

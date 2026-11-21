@@ -5,7 +5,7 @@
 //! A type satisfies a trait when its kind is in the set, and a parameter declared with trait `A`
 //! may be used where `B` is required when every kind in `A` is in `B`.
 
-use std::{collections::HashMap, sync::RwLock};
+use dark_lang_adt::map::ConcurrentMap;
 
 use super::{
     context::Context,
@@ -29,27 +29,17 @@ pub const UNIVERSAL: &str = "*";
 
 #[derive(Debug, Default)]
 pub struct TraitTable {
-    defined: RwLock<HashMap<String, Vec<String>>>,
+    defined: ConcurrentMap<String, Vec<String>>,
 }
 
 impl TraitTable {
     /// Defines `name` as the union of `members`. A repeated name keeps its first definition.
     pub fn define(&self, name: &str, members: Vec<String>) {
-        self.defined
-            .write()
-            .expect("trait table lock")
-            .entry(name.to_owned())
-            .or_insert(members);
+        self.defined.entry(name.to_owned()).or_insert(members);
     }
 
     pub fn is_trait(&self, name: &str) -> bool {
-        name == UNIVERSAL
-            || BUILTIN.contains(&name)
-            || self
-                .defined
-                .read()
-                .expect("trait table lock")
-                .contains_key(name)
+        name == UNIVERSAL || BUILTIN.contains(&name) || self.defined.contains_key(name)
     }
 
     /// The kinds a trait covers; `None` for a name that is no trait (or a definition that
@@ -70,12 +60,7 @@ impl TraitTable {
         if depth > 16 {
             return None;
         }
-        let members = self
-            .defined
-            .read()
-            .expect("trait table lock")
-            .get(name)?
-            .clone();
+        let members = self.defined.get(name)?.clone();
         members
             .iter()
             .try_fold(0, |acc, m| self.kinds_at(m, depth + 1).map(|k| acc | k))

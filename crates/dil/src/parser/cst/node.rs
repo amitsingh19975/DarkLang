@@ -216,9 +216,6 @@ pub enum NodeKind {
     /// : !src to !dst
     CastTypeSig,
 
-    /// Predicate keyword in `arith.cmpi <pred>, %a, %b : !type`.
-    ArithPredicate,
-
     Error,
 }
 
@@ -227,12 +224,6 @@ pub enum NodeKind {
 pub struct OpInfo {
     pub kind: OpKind,
     pub name: TokenSpan,
-}
-
-impl NodeKind {
-    pub fn is_type(self) -> bool {
-        matches!(self, NodeKind::Type | NodeKind::FuncType)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

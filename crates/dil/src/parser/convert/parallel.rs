@@ -176,7 +176,8 @@ pub(crate) fn convert_parallel(
     master.collect_capture_tables();
     let pristine = (master.type_aliases.clone(), master.attr_aliases.clone());
     let master_tables = master.capture_tables.clone();
-    master.prepare();
+    let mut table = Vec::new();
+    master.collect_type_defs(cst.root, &mut table);
     if master.type_defs.keys().any(|key| key.len() != 1) {
         return None;
     }

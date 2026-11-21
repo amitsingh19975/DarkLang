@@ -21,12 +21,10 @@ tiering.attach(&vm);          // calls, arguments, hot loops, rare blocks
 
 ## Two levels
 
-A function is first made at the quickest level (a few ms), so native code starts early. When the JIT thread has nothing else to do it makes the
-functions of that module again at the policy's level, together and with the same inlines, as functions of their own (`f$full`), and gives each entry
-to the new code. A loop continuation is made quickly too, then again at the full level for the entries that come after. `wait_idle` waits for this
-work as well. Functions with assembly blocks and functions with a bet are made once.
+A function is first compiled at the quick tier (skipping MLIR canonicalization and LLVM's middle-end optimization pipeline, using `CodeGenOptLevel::Less` code generation so compilation finishes in a few ms while keeping loop variables in registers). When the JIT worker has no urgent requests, it upgrades queued modules and speculated functions in the background at the policy's optimization level (`f$full` / `f$g$full`) with the same inlines and patches their runtime entry cells.
+
+Loop continuations (OSR) prepare their optimized IR copy once and share it between quick and full tiers. Quick-tier OSR code inserts atomic upgrade polls at both the primary loop header and any outermost secondary loop headers reachable from it, so even multi-loop functions transition mid-execution into full-tier native code if the first loop finishes before O2 completes. `wait_idle` waits for queued background upgrades as well. Only functions containing inline assembly blocks are compiled once.
 
 ## Cost of a module
 
-A module takes 5 to 10 ms: MLIR lowering (about 2 ms, skipping the passes of dialects the module does not hold) and LLVM code generation (the rest; one
-target machine serves every module, so code generation is one at a time). The context loads only the dialects the bridge needs.
+A full-tier module takes 5 to 15 ms: MLIR lowering (about 2 ms, skipping passes for dialects not present in the module) and LLVM optimization/code generation. `TieredCompiler` keeps two persistent `TargetMachine`s with separate locks (one for quick-tier `"dark.quick"` modules and one for full-tier modules) so CPU feature setup is paid once and quick and full code generation can overlap. The MLIR context loads only the dialects the bridge needs, and shared tiering state uses lock-free bitsets and sharded concurrent maps from `dark-lang-adt`.

@@ -1,13 +1,11 @@
 use std::{borrow::Cow, fmt::Display, sync::Arc};
 
 use dark_lang_adt::bit_vec::BitVector;
-use dark_lang_adt::sync_bump::SyncBump;
 use dark_lang_diagnostics::{
     converter::LocationConverter,
     location::{Location, LocationBuilder},
     span::Span,
 };
-use smallvec::{SmallVec, smallvec};
 
 use crate::{
     define_index,
@@ -79,33 +77,45 @@ impl LineInfo {
 
 #[derive(Debug)]
 pub struct TokenizedBuffer<K> {
-    /// Where the lexer puts literal values (unescaped strings). Thread-safe, so a finished
-    /// buffer can be read from several threads and several lexers could share one.
-    pub allocator: SyncBump,
     pub value_store: Arc<SharedValueStores>,
     pub source: Arc<SourceManager>,
-    pub computed_strings: SmallVec<[Box<str>; 2]>,
-    pub token_infos: SmallVec<[TokenInfo<K>; 2]>,
-    pub line_infos: SmallVec<[LineInfo; 2]>,
+    pub token_infos: Vec<TokenInfo<K>>,
+    pub line_infos: Vec<LineInfo>,
     pub expected_parse_tree_size: i32,
     pub has_errors: bool,
     pub recovery_tokens: BitVector,
-    pub comments: SmallVec<[Span; 2]>,
+    pub comments: Vec<Span>,
 }
 
 impl<K> TokenizedBuffer<K> {
     pub fn new(value_store: Arc<SharedValueStores>, source: Arc<SourceManager>) -> Self {
         Self {
-            allocator: SyncBump::new(),
             value_store,
             source,
-            computed_strings: smallvec![],
-            token_infos: smallvec![],
-            line_infos: smallvec![],
+            token_infos: Vec::new(),
+            line_infos: Vec::new(),
             expected_parse_tree_size: 0,
             has_errors: false,
             recovery_tokens: BitVector::new(),
-            comments: smallvec![],
+            comments: Vec::new(),
+        }
+    }
+
+    pub fn with_capacity(
+        value_store: Arc<SharedValueStores>,
+        source: Arc<SourceManager>,
+        tokens: usize,
+        lines: usize,
+    ) -> Self {
+        Self {
+            value_store,
+            source,
+            token_infos: Vec::with_capacity(tokens),
+            line_infos: Vec::with_capacity(lines),
+            expected_parse_tree_size: 0,
+            has_errors: false,
+            recovery_tokens: BitVector::new(),
+            comments: Vec::new(),
         }
     }
 }
@@ -176,6 +186,15 @@ impl<K: TokenKind> TokenizedBuffer<K> {
             return Cow::Borrowed(spelling);
         };
 
+        if info.kind.is_identifier() {
+            let id = self.get_identifier(index);
+            return Cow::Borrowed(self.value_store.identifiers().get(id));
+        }
+
+        if info.kind.is_file_start() || info.kind.is_file_end() {
+            return Cow::Borrowed("");
+        }
+
         if info.kind.is_error() {
             return Cow::Borrowed(
                 self.source
@@ -194,17 +213,13 @@ impl<K: TokenKind> TokenizedBuffer<K> {
 
         if info.kind.is_format_text() {
             let id = StringLiteralId::new(info.payload);
-            return Cow::Borrowed(self.value_store.string_literals_ref().get(id));
+            return Cow::Borrowed(self.value_store.string_literals().get(id));
         }
 
         if info.kind.is_string_literal() || info.kind.is_char_literal() {
             let text = &text[info.offset as usize..];
             let relaxed_token = StringLiteral::lex(text).expect("Could not form string literal");
             return Cow::Borrowed(relaxed_token.text());
-        }
-
-        if info.kind.is_file_start() || info.kind.is_file_end() {
-            return Cow::Borrowed("");
         }
 
         let prefix = if info.kind.is_integer_type() {
@@ -231,7 +246,7 @@ impl<K: TokenKind> TokenizedBuffer<K> {
                 format!("{t}{iw}")
             };
             if sw == 1 {
-                return Cow::Owned(format!("{prefix}"));
+                return Cow::Owned(prefix);
             } else if sw == u16::MAX {
                 return Cow::Owned(format!("{prefix}x_"));
             } else {
@@ -239,14 +254,7 @@ impl<K: TokenKind> TokenizedBuffer<K> {
             }
         }
 
-        debug_assert!(
-            info.kind.is_identifier(),
-            "Expected identifier got '{}'",
-            info.kind
-        );
-
-        let id = self.get_identifier(index);
-        Cow::Borrowed(self.value_store.identifiers_ref().get(id))
+        unreachable!("unexpected token kind '{}'", info.kind)
     }
 
     pub fn get_end_loc(&self, index: TokenIndex) -> (LineIndex, u32) {
@@ -561,13 +569,6 @@ impl<'a, K: TokenKind> LocationConverter for TokenDiagnosticConverter<'a, K> {
     }
 }
 
-#[derive(Debug)]
-pub struct CommentInfo<'a> {
-    pub text: &'a str,
-    pub indent: u32,
-    pub start_line: LineIndex,
-}
-
 impl<K: TokenKind> Display for TokenizedBuffer<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Pre-format every row so we can measure column widths accurately.
@@ -578,7 +579,6 @@ impl<K: TokenKind> Display for TokenizedBuffer<K> {
             column: String,
             indent: String,
             recovery: bool,
-            leading: bool,
             text: String,
         }
 
@@ -603,7 +603,6 @@ impl<K: TokenKind> Display for TokenizedBuffer<K> {
                     column: col_no.to_string(),
                     indent: indent.to_string(),
                     recovery: self.is_recovery_token(token),
-                    leading: info.has_leading_space,
                     text,
                 }
             })
@@ -657,10 +656,9 @@ impl<K: TokenKind> Display for TokenizedBuffer<K> {
 
         for r in &rows {
             let flag = if r.recovery { '*' } else { ' ' };
-            let lead = if r.leading { ' ' } else { ' ' }; // always 1 space for alignment
             writeln!(
                 f,
-                "{:<iw$}  {:<kw$}  {:>lw$}  {:>cw$}  {:>nw$}  {flag}{lead}`{}`",
+                "{:<iw$}  {:<kw$}  {:>lw$}  {:>cw$}  {:>nw$}  {flag} `{}`",
                 r.index, r.kind, r.line, r.column, r.indent, r.text,
             )?;
         }

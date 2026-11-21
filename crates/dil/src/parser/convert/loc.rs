@@ -14,7 +14,6 @@ impl Converter<'_> {
     }
 
     fn loc_inner(&mut self, node: NodeId) -> LocId {
-        let _at = self.at(node);
         let loc = match self.kind(node) {
             NodeKind::LocFile => {
                 let tokens = self.child_tokens(node);

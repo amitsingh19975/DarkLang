@@ -1,7 +1,7 @@
 use std::{any::Any, sync::Arc};
 
 use dark_lang_common::concurrent_pool::ConcurrentPool;
-use dashmap::DashMap;
+use dark_lang_adt::map::ConcurrentMap;
 use parking_lot::RwLock;
 
 use super::{
@@ -93,7 +93,7 @@ pub struct Context {
     pub attrs: ConcurrentPool<AttrValue, AttrId>,
     /// Uniqued bulk bytes (dense element data). Attributes hold a `BlobId`, not one node per element.
     pub blobs: ConcurrentPool<Arc<[u8]>, BlobId>,
-    pub extensions: DashMap<std::any::TypeId, Arc<dyn Any + Send + Sync>>,
+    pub extensions: ConcurrentMap<std::any::TypeId, Arc<dyn Any + Send + Sync>>,
     /// The identifiers, string literals and numbers of every module made in this context. Attributes and dialect payloads hold their ids, so modules
     /// that share this context share the store too (lex with it: `TokenizedBuffer::new(ctx.value_store().clone(), …)`); that is what lets a module be
     /// absorbed into another without rewriting a single id (see [`super::absorb`]).
@@ -109,7 +109,7 @@ impl Context {
             types: ConcurrentPool::new(),
             attrs: ConcurrentPool::new(),
             blobs: ConcurrentPool::new(),
-            extensions: DashMap::new(),
+            extensions: ConcurrentMap::default(),
             value_store: Arc::new(dark_lang_common::value_store::SharedValueStores::new()),
         };
 
@@ -132,6 +132,12 @@ impl Context {
     /// Get or lazily constructs a dialect's store
     pub fn extension<T: Default + Any + Send + Sync + 'static>(&self) -> Arc<T> {
         let key = std::any::TypeId::of::<T>();
+        if let Some(existing) = self.extensions.get(&key) {
+            return existing
+                .clone()
+                .downcast::<T>()
+                .expect("extension type id mismatch");
+        }
         self.extensions
             .entry(key)
             .or_insert_with(|| Arc::new(T::default()))

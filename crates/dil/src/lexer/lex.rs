@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use dark_lang_adt::map::FastMap;
 use dark_lang_common::{
     index::Index,
     lexer::{
@@ -13,7 +14,7 @@ use dark_lang_common::{
         },
     },
     likely::{likely, unlikely},
-    value_store::{Radix, Real, SharedValueStores},
+    value_store::{IdentifierId, IntId, Radix, Real, SharedValueStores},
 };
 use dark_lang_diagnostics::{
     basic::Fix,
@@ -66,84 +67,11 @@ pub fn lex_with(
     Lexer::new(store, source_buffer, consumer, codes).lex()
 }
 
-type LexFn<'a> = fn(&mut Lexer, &'a str, &mut usize) -> LexResult;
-
-const fn build_dispatch<'a>() -> [LexFn<'a>; 256] {
-    let mut t: [LexFn<'a>; 256] = [Lexer::lex_error; 256];
-
-    t[b' ' as usize] = Lexer::lex_horizontal_whitespace;
-    t[b'\t' as usize] = Lexer::lex_horizontal_whitespace;
-    t[b'\n' as usize] = Lexer::lex_vertical_whitespace;
-    t[b'\r' as usize] = Lexer::lex_cr;
-
-    // comments or slash
-    t[b'/' as usize] = Lexer::lex_comment_or_slash;
-
-    // Symbols
-    t[b'(' as usize] = Lexer::lex_symbol_token;
-    t[b')' as usize] = Lexer::lex_symbol_token;
-    t[b'[' as usize] = Lexer::lex_symbol_token;
-    t[b']' as usize] = Lexer::lex_symbol_token;
-    t[b'{' as usize] = Lexer::lex_symbol_token;
-    t[b'}' as usize] = Lexer::lex_symbol_token;
-    t[b'<' as usize] = Lexer::lex_symbol_token;
-    t[b'>' as usize] = Lexer::lex_symbol_token;
-    t[b',' as usize] = Lexer::lex_symbol_token;
-    t[b':' as usize] = Lexer::lex_symbol_token;
-    t[b'=' as usize] = Lexer::lex_symbol_token;
-    t[b';' as usize] = Lexer::lex_symbol_token;
-    t[b'?' as usize] = Lexer::lex_symbol_token;
-    t[b'$' as usize] = Lexer::lex_symbol_token;
-    t[b'.' as usize] = Lexer::lex_symbol_token;
-    t[b'@' as usize] = Lexer::lex_symbol_token;
-    t[b'!' as usize] = Lexer::lex_symbol_token;
-    t[b'^' as usize] = Lexer::lex_symbol_token;
-    t[b'#' as usize] = Lexer::lex_symbol_token;
-    t[b'~' as usize] = Lexer::lex_symbol_token;
-    t[b'%' as usize] = Lexer::lex_symbol_token;
-    t[b'-' as usize] = Lexer::lex_symbol_token;
-    t[b'+' as usize] = Lexer::lex_symbol_token;
-    t[b'*' as usize] = Lexer::lex_symbol_token;
-
-    // literals
-    t[b'"' as usize] = Lexer::lex_string_literal;
-    t[b'\'' as usize] = Lexer::lex_string_literal;
-
-    let mut d = b'0';
-    while d <= b'9' {
-        t[d as usize] = Lexer::lex_number_literal;
-        d += 1;
-    }
-
-    // ASCII letters
-    let mut c = b'a';
-    while c <= b'z' {
-        t[c as usize] = Lexer::lex_keyword_or_identifier;
-        c += 1;
-    }
-    c = b'A';
-    while c <= b'Z' {
-        t[c as usize] = Lexer::lex_keyword_or_identifier;
-        c += 1;
-    }
-
-    // unicode lead bytes
-    let mut u = 0x80usize;
-    while u <= 0xFF {
-        t[u] = Lexer::lex_keyword_or_identifier;
-        u += 1;
-    }
-
-    t
-}
-
-static DISPATCH: [LexFn<'static>; 256] = build_dispatch();
-
 pub(super) struct Lexer {
     buffer: TokenizedBuffer,
     line_index: LineIndex,
     has_leading_space: bool,
-    open_groups: SmallVec<[TokenIndex; 2]>,
+    open_groups: SmallVec<[TokenIndex; 16]>,
     has_mismatched_bracket: bool,
     consumer: Arc<ErrorTrackingConsumer>,
     diagnostic_codes: Arc<DiagnosticCodeRegistry>,
@@ -159,6 +87,10 @@ pub(super) struct Lexer {
     orphan_closers: Vec<TokenIndex>,
     /// The format strings (`f"…"`) being lexed, innermost last: in the text between placeholders, or inside the braces of one.
     format_stack: SmallVec<[FormatState; 2]>,
+    /// Per-lexer identifier cache borrowing directly from the pinned source text.
+    ident_cache: FastMap<&'static str, IdentifierId>,
+    /// Per-lexer small-integer cache avoiding `DashMap` / `rug::Integer` on repeated numbers.
+    int_cache: FastMap<i64, IntId>,
 }
 
 /// Where the lexer is in a format string.
@@ -179,12 +111,28 @@ impl Lexer {
         consumer: Arc<dyn Consumer>,
         codes: Arc<DiagnosticCodeRegistry>,
     ) -> Self {
-        let buffer = TokenizedBuffer::new(value_store, source);
+        let len = source.as_str().len();
+        Self::with_capacity(value_store, source, consumer, codes, len)
+    }
+
+    fn with_capacity(
+        value_store: Arc<SharedValueStores>,
+        source: Arc<SourceManager>,
+        consumer: Arc<dyn Consumer>,
+        codes: Arc<DiagnosticCodeRegistry>,
+        byte_len: usize,
+    ) -> Self {
+        let buffer = TokenizedBuffer::with_capacity(
+            value_store,
+            source,
+            (byte_len / 4).max(16),
+            (byte_len / 32).max(8),
+        );
         Self {
             buffer,
             line_index: LineIndex::default(),
             has_leading_space: false,
-            open_groups: smallvec![],
+            open_groups: SmallVec::new(),
             has_mismatched_bracket: false,
             consumer: Arc::new(ErrorTrackingConsumer::new(consumer)),
             diagnostic_codes: codes,
@@ -193,6 +141,8 @@ impl Lexer {
             chunk_mode: false,
             orphan_closers: Vec::new(),
             format_stack: SmallVec::new(),
+            ident_cache: FastMap::default(),
+            int_cache: FastMap::default(),
         }
     }
 
@@ -336,16 +286,40 @@ impl Lexer {
         self.add_lexed_token(info)
     }
 
-    fn skip_horizontal_whitespace(&mut self, source: &str, position: &mut usize) {
-        let bytes = source.as_bytes();
-        while *position < bytes.len() && matches!(bytes[*position as usize], b' ' | b'\t') {
-            *position += 1
+    #[inline(always)]
+    fn intern_ident(&mut self, text: &'static str) -> IdentifierId {
+        if let Some(&id) = self.ident_cache.get(text) {
+            return id;
         }
+        let id = self.buffer.value_store.identifiers().intern(text);
+        self.ident_cache.insert(text, id);
+        id
     }
 
+    #[inline(always)]
+    fn intern_small_int(&mut self, val: i64) -> IntId {
+        if let Some(&id) = self.int_cache.get(&val) {
+            return id;
+        }
+        let id = self.buffer.value_store.intern_int_i64(val);
+        self.int_cache.insert(val, id);
+        id
+    }
+
+    #[inline(always)]
+    fn skip_horizontal_whitespace(&mut self, source: &str, position: &mut usize) {
+        let bytes = source.as_bytes();
+        let mut p = *position;
+        while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
+            p += 1;
+        }
+        *position = p;
+    }
+
+    #[inline]
     fn advance_to_line(&mut self, source: &str, position: &mut usize, to_line_index: LineIndex) {
         debug_assert!(to_line_index >= self.current_line());
-        if to_line_index.value() as usize >= self.buffer.line_infos.len() {
+        if unlikely(to_line_index.value() as usize >= self.buffer.line_infos.len()) {
             // only a chunk can run out of lines; it is discarded
             self.overran.set(true);
             *position = source.len();
@@ -353,33 +327,32 @@ impl Lexer {
         }
         self.line_index = to_line_index;
 
-        let info = self.current_line_info_mut();
-        let offset = info.start;
+        let offset = self.current_line_info().start;
         *position = offset as usize;
         self.skip_horizontal_whitespace(source, position);
 
-        let info = self.current_line_info_mut();
-        info.indent = (*position - offset as usize) as u32;
+        self.current_line_info_mut().indent = (*position - offset as usize) as u32;
     }
 
-    fn lex_horizontal_whitespace(&mut self, source: &str, position: &mut usize) -> LexResult {
-        let bytes = source.as_bytes();
-        debug_assert!(matches!(bytes[*position], b' ' | b'\t'));
+    #[inline(always)]
+    fn lex_horizontal_whitespace(&mut self, source: &str, position: &mut usize) {
         self.note_whitespace();
         self.skip_horizontal_whitespace(source, position);
-        LexResult::no_match()
     }
 
-    fn lex_vertical_whitespace(&mut self, source: &str, position: &mut usize) -> LexResult {
+    #[inline(always)]
+    fn lex_vertical_whitespace(&mut self, source: &str, position: &mut usize) {
         self.note_whitespace();
         self.advance_to_line(source, position, self.next_line());
-        LexResult::no_match()
     }
 
-    fn lex_cr(&mut self, source: &str, position: &mut usize) -> LexResult {
+    #[cold]
+    #[inline(never)]
+    fn lex_cr(&mut self, source: &str, position: &mut usize) {
         let bytes = source.as_bytes();
         if likely(*position + 1 < bytes.len()) && likely(bytes[*position + 1] == b'\n') {
-            return self.lex_vertical_whitespace(source, position);
+            self.lex_vertical_whitespace(source, position);
+            return;
         }
         let is_lfcr = *position > 0 && bytes[*position - 1] == b'\n';
         self.use_source_emitter(|e| {
@@ -395,21 +368,22 @@ impl Lexer {
 
         self.note_whitespace();
         *position += 1;
-        LexResult::no_match()
     }
 
-    fn lex_comment_or_slash(&mut self, source: &str, position: &mut usize) -> LexResult {
+    #[inline]
+    fn lex_comment_or_slash(&mut self, source: &str, position: &mut usize) {
         let bytes = source.as_bytes();
-        debug_assert!(bytes[*position] == b'/');
-
         if likely(*position + 1 < bytes.len()) && matches!(bytes[*position + 1], b'/' | b'*') {
-            return self.lex_comment(source, position);
+            self.lex_comment(source, position);
+            return;
         }
-
-        return self.lex_symbol_token(source, position);
+        self.lex_token(IrTokenKind::Divide, *position as u32);
+        *position += 1;
     }
 
-    fn lex_comment(&mut self, source: &str, position: &mut usize) -> LexResult {
+    #[cold]
+    #[inline(never)]
+    fn lex_comment(&mut self, source: &str, position: &mut usize) {
         let bytes = source.as_bytes();
         debug_assert!(bytes[*position] == b'/');
         match bytes.get(*position + 1) {
@@ -419,7 +393,7 @@ impl Lexer {
         }
     }
 
-    fn lex_line_comment(&mut self, source: &str, position: &mut usize) -> LexResult {
+    fn lex_line_comment(&mut self, source: &str, position: &mut usize) {
         let bytes = source.as_bytes();
         debug_assert!(bytes[*position] == b'/' && bytes[*position + 1] == b'/');
 
@@ -449,7 +423,7 @@ impl Lexer {
         if line_index.value() as usize >= self.buffer.line_infos.len() {
             self.overran.set(true);
             *position = bytes.len();
-            return LexResult::new(true);
+            return;
         }
         *position = self.line_start(line_index);
 
@@ -476,7 +450,6 @@ impl Lexer {
         self.buffer
             .add_comment(indent as u32, comment_start as u32, *position as u32);
         self.advance_to_line(source, position, line_index);
-        LexResult::new(true)
     }
 
     fn line_start(&self, line: LineIndex) -> usize {
@@ -487,7 +460,7 @@ impl Lexer {
         LineIndex::new(line.value() + 1)
     }
 
-    fn lex_block_comment(&mut self, source: &str, position: &mut usize) -> LexResult {
+    fn lex_block_comment(&mut self, source: &str, position: &mut usize) {
         let bytes = source.as_bytes();
         debug_assert!(bytes[*position] == b'/' && bytes[*position + 1] == b'*');
 
@@ -507,7 +480,7 @@ impl Lexer {
                 });
                 *position = bytes.len();
                 self.enter_lines_through(source, *position);
-                return LexResult::no_match();
+                return;
             };
 
             *position += i;
@@ -523,7 +496,7 @@ impl Lexer {
                 });
                 *position = bytes.len();
                 self.enter_lines_through(source, *position);
-                return LexResult::no_match();
+                return;
             };
 
             match (bytes[*position], next) {
@@ -552,7 +525,6 @@ impl Lexer {
         // the lines it spans are behind us: the next newline continues from the line it ends on
         self.enter_lines_through(source, *position);
         self.note_whitespace();
-        LexResult::new(true)
     }
 
     /// Everything before `end` has been consumed: makes the line holding its last byte the
@@ -602,10 +574,47 @@ impl Lexer {
         }
     }
 
-    fn lex_number_literal(&mut self, source: &str, position: &mut usize) -> LexResult {
+    #[inline]
+    fn lex_number_literal(&mut self, source: &str, position: &mut usize) {
+        let bytes = source.as_bytes();
+        let start = *position;
+        let first = bytes[start];
+
+        // Fast path for ordinary ASCII decimal integers (e.g. `0`, `7`, `42`, `%0`, `%123`).
+        // Leading zeros with more digits (`0123`, `0x`, `0b`, `0o`) fall through to `NumberLiteral`.
+        let mut p = start + 1;
+        let mut val: i64 = (first - b'0') as i64;
+        if first != b'0' {
+            while p < bytes.len() && bytes[p].is_ascii_digit() {
+                if p - start >= 18 {
+                    break;
+                }
+                val = val * 10 + (bytes[p] - b'0') as i64;
+                p += 1;
+            }
+        }
+        let next_b = bytes.get(p).copied().unwrap_or(0);
+        let is_plain_int = p - start < 18
+            && !next_b.is_ascii_alphanumeric()
+            && next_b != b'_'
+            && !(next_b == b'.' && self.can_form_real_literal());
+        if likely(is_plain_int) {
+            *position = p;
+            let id = self.intern_small_int(val);
+            self.lex_token_with_payload(IrTokenKind::IntLiteral, start as u32, id.value());
+            return;
+        }
+
+        self.lex_number_literal_slow(source, position);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lex_number_literal_slow(&mut self, source: &str, position: &mut usize) {
         let Some(literal) = NumberLiteral::lex(&source[*position..], self.can_form_real_literal())
         else {
-            return self.lex_error(source, position);
+            self.lex_error(source, position);
+            return;
         };
 
         let start_offset = *position as u32;
@@ -614,10 +623,10 @@ impl Lexer {
 
         let res = self.use_source_emitter(|emitter| literal.compute_value(emitter));
 
-        LexResult::from_token(match res {
+        match res {
             NumberLiteralParseResult::Int(integer) => {
                 let index = self.buffer.value_store.intern_int(integer);
-                self.lex_token_with_payload(IrTokenKind::IntLiteral, start_offset, index.value())
+                self.lex_token_with_payload(IrTokenKind::IntLiteral, start_offset, index.value());
             }
             NumberLiteralParseResult::Real {
                 radix,
@@ -626,16 +635,15 @@ impl Lexer {
             } => {
                 let real = Real::new(mantissa, exponent, radix == Radix::Decimal);
                 let index = self.buffer.value_store.intern_real(real);
-                self.lex_token_with_payload(IrTokenKind::FloatLiteral, start_offset, index.value())
+                self.lex_token_with_payload(IrTokenKind::FloatLiteral, start_offset, index.value());
             }
             NumberLiteralParseResult::UnrecoverableError => {
-                // the payload of an error token is its length in the source
-                self.lex_token_with_payload(IrTokenKind::Error, start_offset, size as i32)
+                self.lex_token_with_payload(IrTokenKind::Error, start_offset, size as i32);
             }
-        })
+        }
     }
 
-    fn undeterminated_string(&self, loc: (*const u8, usize), is_char: bool) {
+    fn unterminated_string(&self, loc: (*const u8, usize), is_char: bool) {
         let (type_, terminator) = if is_char {
             ("character", "'")
         } else {
@@ -655,9 +663,12 @@ impl Lexer {
         })
     }
 
-    fn lex_string_literal(&mut self, source: &str, position: &mut usize) -> LexResult {
+    #[cold]
+    #[inline(never)]
+    fn lex_string_literal(&mut self, source: &str, position: &mut usize) {
         let Some(literal) = StringLiteral::lex(&source[*position..]) else {
-            return self.lex_error(source, position);
+            self.lex_error(source, position);
+            return;
         };
 
         let start_offset = *position as u32;
@@ -671,21 +682,22 @@ impl Lexer {
                 IrTokenKind::Error,
                 start_offset,
                 literal.text().len() as i32,
-            )
+            );
         };
 
         if literal.is_char() {
             if !literal.is_terminated() {
-                self.undeterminated_string((literal.text().as_ptr(), literal.text().len()), true);
-                return lex_err(self).into();
+                self.unterminated_string((literal.text().as_ptr(), literal.text().len()), true);
+                lex_err(self);
+                return;
             }
 
             if let Some(value) = self.use_source_emitter(|e| literal.compute_char_value(e)) {
-                return self
-                    .lex_token_with_payload(IrTokenKind::CharLiteral, start_offset, value.value)
-                    .into();
+                self.lex_token_with_payload(IrTokenKind::CharLiteral, start_offset, value.value);
+                return;
             }
-            return lex_err(self).into();
+            lex_err(self);
+            return;
         }
 
         if literal.is_multiline() {
@@ -696,80 +708,39 @@ impl Lexer {
         }
 
         if !literal.is_terminated() {
-            self.undeterminated_string((literal.text().as_ptr(), literal.text().len()), false);
-            return lex_err(self).into();
+            self.unterminated_string((literal.text().as_ptr(), literal.text().len()), false);
+            lex_err(self);
+            return;
         }
 
-        let value = self.use_source_emitter(|e| literal.compute_value(&self.buffer.allocator, e));
-        let index = self.buffer.value_store.string_literals().intern(value);
-        self.lex_token_with_payload(IrTokenKind::StringLiteral, start_offset, index.value())
-            .into()
+        let index = self.use_source_emitter(|e| {
+            let value = literal.compute_value(e);
+            self.buffer.value_store.string_literals().intern(&*value)
+        });
+        self.lex_token_with_payload(IrTokenKind::StringLiteral, start_offset, index.value());
     }
 
-    fn lex_one_char_symbol_token(
-        &mut self,
-        source: &str,
-        kind: IrTokenKind,
-        position: &mut usize,
-    ) -> LexResult {
-        debug_assert!(!kind.is_error());
-        debug_assert!(kind.fixed_spelling().chars().count() == 1);
-        debug_assert!(
-            source[*position..].starts_with(kind.fixed_spelling()),
-            "Source text starts with {} instead of {} of incoming token kind {}",
-            &source[*position
-                ..(*position + kind.fixed_spelling().len().min(source.len() - *position))],
-            kind.fixed_spelling(),
-            kind
-        );
-
-        let token = self.lex_token(kind, *position as u32);
-        *position += kind.fixed_spelling().len();
-        return LexResult::from_token(token);
-    }
-
+    #[inline(always)]
     fn lex_opening_symbol_token(
         &mut self,
-        source: &str,
         kind: IrTokenKind,
         position: &mut usize,
-    ) -> LexResult {
+    ) {
         debug_assert!(kind.is_opening_symbol());
-        debug_assert!(kind.fixed_spelling().chars().count() == 1);
-        debug_assert!(
-            source[*position..].starts_with(kind.fixed_spelling()),
-            "Source text starts with {} instead of {} of incoming token kind {}",
-            &source[*position
-                ..(*position + kind.fixed_spelling().len().min(source.len() - *position))],
-            kind.fixed_spelling(),
-            kind
-        );
-
         let token = self.lex_token(kind, *position as u32);
         self.open_groups.push(token);
-        *position += kind.fixed_spelling().len();
-        return LexResult::from_token(token);
+        *position += 1;
     }
 
+    #[inline(always)]
     fn lex_closing_symbol_token(
         &mut self,
-        source: &str,
         kind: IrTokenKind,
         position: &mut usize,
-    ) -> LexResult {
+    ) {
         debug_assert!(kind.is_closing_symbol());
-        debug_assert!(kind.fixed_spelling().chars().count() == 1);
-        debug_assert!(
-            source[*position..].starts_with(kind.fixed_spelling()),
-            "Source text starts with {} instead of {} of incoming token kind {}",
-            &source[*position
-                ..(*position + kind.fixed_spelling().len().min(source.len() - *position))],
-            kind.fixed_spelling(),
-            kind
-        );
-
         let offset = *position as u32;
-        *position += kind.fixed_spelling().len();
+        *position += 1;
 
         if unlikely(self.open_groups.is_empty()) {
             let token = self.lex_token(kind, offset);
@@ -778,7 +749,7 @@ impl Lexer {
             } else {
                 self.has_mismatched_bracket = true;
             }
-            return LexResult::from_token(token);
+            return;
         }
 
         let opening_token = self.open_groups.pop().unwrap();
@@ -790,7 +761,7 @@ impl Lexer {
             self.buffer
                 .get_token_info_mut(token)
                 .set_opening_token_index(TokenIndex::INVALID);
-            return LexResult::from_token(token);
+            return;
         }
 
         self.buffer
@@ -798,15 +769,13 @@ impl Lexer {
             .set_closing_token_index(token);
 
         // the `}` that ends a placeholder: back to the text of the format string
-        if kind == IrTokenKind::RBrace {
+        if unlikely(kind == IrTokenKind::RBrace && !self.format_stack.is_empty()) {
             if let Some(top) = self.format_stack.last_mut() {
                 if !top.in_text && self.open_groups.len() + 1 == top.depth {
                     top.in_text = true;
                 }
             }
         }
-
-        return LexResult::from_token(token);
     }
 
     fn lex_file_start(&mut self, source: &str, position: &mut usize) {
@@ -830,7 +799,7 @@ impl Lexer {
         self.lex_token(IrTokenKind::FileEnd, *position as u32);
     }
 
-    fn finilize(&mut self) {
+    fn finalize(&mut self) {
         if self.has_mismatched_bracket || !self.open_groups.is_empty() {
             self.diagnose_and_fix_mismatched_brackets();
         }
@@ -847,106 +816,75 @@ impl Lexer {
         }
     }
 
-    fn lex_symbol_token(&mut self, source: &str, position: &mut usize) -> LexResult {
-        let remaining: &str = &source[*position..];
-
-        let (kind, len) = if remaining.starts_with("->") {
-            (IrTokenKind::Arrow, 2)
-        } else if remaining.starts_with("=>") {
-            (IrTokenKind::FatArrow, 2)
-        } else if remaining.starts_with("...") {
-            (IrTokenKind::DotDotDot, 3)
-        } else if remaining.starts_with("::") {
-            (IrTokenKind::ColonColon, 2)
-        } else if remaining.starts_with("<=") {
-            (IrTokenKind::LAngleEq, 2)
-        } else if remaining.starts_with(">=") {
-            (IrTokenKind::RAngleEq, 2)
-        } else {
-            let kind = match remaining.as_bytes().first() {
-                Some(b'(') => IrTokenKind::LParen,
-                Some(b')') => IrTokenKind::RParen,
-                Some(b'{') => IrTokenKind::LBrace,
-                Some(b'}') => IrTokenKind::RBrace,
-                Some(b'[') => IrTokenKind::LBracket,
-                Some(b']') => IrTokenKind::RBracket,
-                Some(b'<') => IrTokenKind::LAngle,
-                Some(b'>') => IrTokenKind::RAngle,
-                Some(b',') => IrTokenKind::Comma,
-                Some(b':') => IrTokenKind::Colon,
-                Some(b'=') => IrTokenKind::Eq,
-                Some(b';') => IrTokenKind::Semi,
-                Some(b'?') => IrTokenKind::Question,
-                Some(b'$') => IrTokenKind::Dollar,
-                Some(b'.') => IrTokenKind::Dot,
-                Some(b'@') => IrTokenKind::At,
-                Some(b'!') => IrTokenKind::Bang,
-                Some(b'^') => IrTokenKind::Caret,
-                Some(b'#') => IrTokenKind::Hash,
-                Some(b'~') => IrTokenKind::Tilde,
-                Some(b'%') => IrTokenKind::Percentage,
-                Some(b'-') => IrTokenKind::Minus,
-                Some(b'+') => IrTokenKind::Plus,
-                Some(b'*') => IrTokenKind::Star,
-                Some(b'/') => IrTokenKind::Divide,
-                _ => IrTokenKind::Error,
-            };
-
-            if kind.is_opening_symbol() {
-                return self.lex_opening_symbol_token(source, kind, position);
+    #[inline(always)]
+    fn lex_ascii_identifier(&mut self, source: &'static str, position: &mut usize) {
+        let bytes = source.as_bytes();
+        let start = *position;
+        let mut p = start + 1;
+        while p < bytes.len() {
+            let b = bytes[p];
+            if b.is_ascii_alphanumeric() || b == b'_' || b == b'$' {
+                p += 1;
+            } else if unlikely(b >= 0x80) {
+                let tail = scan_identifier_prefix(&bytes[start..]);
+                p = start + tail.len();
+                break;
+            } else {
+                break;
             }
+        }
+        *position = p;
+        let offset = start as u32;
+        // SAFETY: `start..p` is valid UTF-8 (either ASCII or scanned by `scan_identifier_prefix`).
+        let text = unsafe { source.get_unchecked(start..p) };
 
-            if kind.is_closing_symbol() {
-                return self.lex_closing_symbol_token(source, kind, position);
+        match text {
+            "true" => {
+                self.lex_token(IrTokenKind::TrueBoolLiteral, offset);
+                return;
             }
+            "false" => {
+                self.lex_token(IrTokenKind::FalseBoolLiteral, offset);
+                return;
+            }
+            "f" if bytes.get(p) == Some(&b'"') => {
+                *position = p + 1;
+                self.lex_token(IrTokenKind::FormatBegin, offset);
+                self.format_stack.push(FormatState {
+                    in_text: true,
+                    depth: 0,
+                    begin: offset,
+                });
+                return;
+            }
+            _ => {}
+        }
 
-            return self.lex_one_char_symbol_token(source, kind, position);
-        };
-        let offset = *position as u32;
-        *position += len;
-        self.lex_token(kind, offset).into()
+        let id = self.intern_ident(text);
+        self.lex_token_with_payload(IrTokenKind::Identifier, offset, id.value());
     }
 
-    fn lex_keyword_or_identifier(&mut self, source: &str, position: &mut usize) -> LexResult {
+    #[cold]
+    #[inline(never)]
+    fn lex_unicode_identifier(&mut self, source: &'static str, position: &mut usize) {
         let bytes: &[u8] = source[*position..].as_bytes();
         if !is_valid_id_start_byte_seq(bytes) {
-            return self.lex_error(source, position).into();
+            self.lex_error(source, position);
+            return;
         }
 
         let offset = *position as u32;
-        let text = unsafe { std::str::from_utf8_unchecked(scan_identifier_prefix(bytes)) };
-        *position += text.len();
+        let len = scan_identifier_prefix(bytes).len();
+        let text = unsafe { source.get_unchecked(*position..*position + len) };
+        *position += len;
 
-        debug_assert!(!text.is_empty(), "must have at least one character");
-        let kind = match text {
-            "true" => IrTokenKind::TrueBoolLiteral,
-            "false" => IrTokenKind::FalseBoolLiteral,
-            _ => IrTokenKind::Error,
-        };
-
-        if !kind.is_error() {
-            return self.lex_token(kind, offset).into();
-        }
-
-        // `f"`: a format string begins
-        if text == "f" && bytes.get(1) == Some(&b'"') {
-            *position += 1;
-            let token = self.lex_token(IrTokenKind::FormatBegin, offset);
-            self.format_stack.push(FormatState {
-                in_text: true,
-                depth: 0,
-                begin: offset,
-            });
-            return token.into();
-        }
-
-        let id = self.buffer.value_store.identifiers().intern(text);
-        return self
-            .lex_token_with_payload(IrTokenKind::Identifier, offset, id.value())
-            .into();
+        let id = self.intern_ident(text);
+        self.lex_token_with_payload(IrTokenKind::Identifier, offset, id.value());
     }
 
-    fn lex_error(&mut self, source: &str, position: &mut usize) -> LexResult {
+    #[cold]
+    #[inline(never)]
+    fn lex_error(&mut self, source: &str, position: &mut usize) {
         let bytes = source.as_bytes();
         let start = *position;
 
@@ -1001,7 +939,7 @@ impl Lexer {
         let error_len = end - start;
 
         let offset = start as u32;
-        let token = self.lex_token_with_payload(IrTokenKind::Error, offset, error_len as i32);
+        self.lex_token_with_payload(IrTokenKind::Error, offset, error_len as i32);
 
         self.use_source_emitter(|e| {
             e.error(
@@ -1013,11 +951,10 @@ impl Lexer {
         });
 
         *position = end;
-        token.into()
     }
 
     fn lex(mut self) -> TokenizedBuffer {
-        // SAFETY: Lexer cannot modify the token buffer and buffer should be pined stable address.
+        // SAFETY: Lexer cannot modify the token buffer and buffer should be pinned stable address.
         let source: &'static str = unsafe { std::mem::transmute(self.buffer.source.as_str()) };
         debug_assert!(source.len() < i32::MAX as usize);
 
@@ -1036,7 +973,7 @@ impl Lexer {
 
         self.lex_helper(source, &mut position);
 
-        self.finilize();
+        self.finalize();
 
         if self.consumer.seen_error() {
             self.buffer.has_errors = true;
@@ -1083,7 +1020,7 @@ impl Lexer {
         first: bool,
         last: bool,
     ) -> ChunkLex {
-        let mut lexer = Lexer::new(store, source, consumer, codes);
+        let mut lexer = Lexer::with_capacity(store, source, consumer, codes, end - start);
         lexer.chunk_mode = true;
         // SAFETY: as in `lex`: the buffer keeps the source alive and in place.
         let source: &'static str = unsafe { std::mem::transmute(lexer.buffer.source.as_str()) };
@@ -1133,7 +1070,7 @@ impl Lexer {
         }
     }
 
-    fn lex_helper(&mut self, source: &str, position: &mut usize) {
+    fn lex_helper(&mut self, source: &'static str, position: &mut usize) {
         let bytes = source.as_bytes();
         while *position < bytes.len() {
             self.step(source, position, bytes[*position]);
@@ -1145,15 +1082,132 @@ impl Lexer {
 
     /// One token: the text of a format string when inside one (between its placeholders), else what the first byte says.
     #[inline(always)]
-    fn step(&mut self, source: &str, position: &mut usize, byte: u8) {
-        if unlikely(self.format_stack.last().is_some_and(|f| f.in_text)) {
+    fn step(&mut self, source: &'static str, position: &mut usize, byte: u8) {
+        if unlikely(!self.format_stack.is_empty() && self.format_stack.last().is_some_and(|f| f.in_text)) {
             self.lex_format_text(source, position);
             return;
         }
-        // SAFETY: table has 256 entries; byte 0..=255.
-        // transmute: 'static fn → 'a fn, safe — handlers only use 'a data.
-        let f: LexFn = unsafe { std::mem::transmute(*DISPATCH.get_unchecked(byte as usize)) };
-        f(self, source, position);
+        let bytes = source.as_bytes();
+        let pos = *position;
+        match byte {
+            b' ' | b'\t' => self.lex_horizontal_whitespace(source, position),
+            b'\n' => self.lex_vertical_whitespace(source, position),
+            b'\r' => self.lex_cr(source, position),
+            b'a'..=b'z' | b'A'..=b'Z' => self.lex_ascii_identifier(source, position),
+            b'0'..=b'9' => self.lex_number_literal(source, position),
+            b'(' => self.lex_opening_symbol_token(IrTokenKind::LParen, position),
+            b')' => self.lex_closing_symbol_token(IrTokenKind::RParen, position),
+            b'{' => self.lex_opening_symbol_token(IrTokenKind::LBrace, position),
+            b'}' => self.lex_closing_symbol_token(IrTokenKind::RBrace, position),
+            b'[' => self.lex_opening_symbol_token(IrTokenKind::LBracket, position),
+            b']' => self.lex_closing_symbol_token(IrTokenKind::RBracket, position),
+            b',' => {
+                self.lex_token(IrTokenKind::Comma, pos as u32);
+                *position = pos + 1;
+            }
+            b'%' => {
+                self.lex_token(IrTokenKind::Percentage, pos as u32);
+                *position = pos + 1;
+            }
+            b'@' => {
+                self.lex_token(IrTokenKind::At, pos as u32);
+                *position = pos + 1;
+            }
+            b'^' => {
+                self.lex_token(IrTokenKind::Caret, pos as u32);
+                *position = pos + 1;
+            }
+            b'!' => {
+                self.lex_token(IrTokenKind::Bang, pos as u32);
+                *position = pos + 1;
+            }
+            b'#' => {
+                self.lex_token(IrTokenKind::Hash, pos as u32);
+                *position = pos + 1;
+            }
+            b';' => {
+                self.lex_token(IrTokenKind::Semi, pos as u32);
+                *position = pos + 1;
+            }
+            b'?' => {
+                self.lex_token(IrTokenKind::Question, pos as u32);
+                *position = pos + 1;
+            }
+            b'$' => {
+                self.lex_token(IrTokenKind::Dollar, pos as u32);
+                *position = pos + 1;
+            }
+            b'~' => {
+                self.lex_token(IrTokenKind::Tilde, pos as u32);
+                *position = pos + 1;
+            }
+            b'+' => {
+                self.lex_token(IrTokenKind::Plus, pos as u32);
+                *position = pos + 1;
+            }
+            b'*' => {
+                self.lex_token(IrTokenKind::Star, pos as u32);
+                *position = pos + 1;
+            }
+            b'=' => {
+                if bytes.get(pos + 1) == Some(&b'>') {
+                    self.lex_token(IrTokenKind::FatArrow, pos as u32);
+                    *position = pos + 2;
+                } else {
+                    self.lex_token(IrTokenKind::Eq, pos as u32);
+                    *position = pos + 1;
+                }
+            }
+            b':' => {
+                if bytes.get(pos + 1) == Some(&b':') {
+                    self.lex_token(IrTokenKind::ColonColon, pos as u32);
+                    *position = pos + 2;
+                } else {
+                    self.lex_token(IrTokenKind::Colon, pos as u32);
+                    *position = pos + 1;
+                }
+            }
+            b'-' => {
+                if bytes.get(pos + 1) == Some(&b'>') {
+                    self.lex_token(IrTokenKind::Arrow, pos as u32);
+                    *position = pos + 2;
+                } else {
+                    self.lex_token(IrTokenKind::Minus, pos as u32);
+                    *position = pos + 1;
+                }
+            }
+            b'.' => {
+                if bytes.get(pos + 1) == Some(&b'.') && bytes.get(pos + 2) == Some(&b'.') {
+                    self.lex_token(IrTokenKind::DotDotDot, pos as u32);
+                    *position = pos + 3;
+                } else {
+                    self.lex_token(IrTokenKind::Dot, pos as u32);
+                    *position = pos + 1;
+                }
+            }
+            b'<' => {
+                if bytes.get(pos + 1) == Some(&b'=') {
+                    self.lex_token(IrTokenKind::LAngleEq, pos as u32);
+                    *position = pos + 2;
+                } else {
+                    self.lex_token(IrTokenKind::LAngle, pos as u32);
+                    *position = pos + 1;
+                }
+            }
+            b'>' => {
+                if bytes.get(pos + 1) == Some(&b'=') {
+                    self.lex_token(IrTokenKind::RAngleEq, pos as u32);
+                    *position = pos + 2;
+                } else {
+                    self.lex_token(IrTokenKind::RAngle, pos as u32);
+                    *position = pos + 1;
+                }
+            }
+            b'/' => self.lex_comment_or_slash(source, position),
+            b'"' | b'\'' => self.lex_string_literal(source, position),
+            0x80..=0xFF => self.lex_unicode_identifier(source, position),
+            _ => self.lex_error(source, position),
+        }
     }
 
     /// The text of a format string up to its next placeholder or its end. `{{` and `}}` are one brace each and `\"`, `\\`, `\n` and `\t` are escapes; the
@@ -1219,7 +1273,7 @@ impl Lexer {
                 self.format_stack.pop();
             }
             End::Placeholder => {
-                self.lex_opening_symbol_token(source, IrTokenKind::LBrace, position);
+                self.lex_opening_symbol_token(IrTokenKind::LBrace, position);
                 if let Some(top) = self.format_stack.last_mut() {
                     top.in_text = false;
                     top.depth = self.open_groups.len();
@@ -1234,7 +1288,7 @@ impl Lexer {
             End::Line => {
                 let begin = self.format_stack.pop().map_or(start as u32, |f| f.begin) as usize;
                 let shown = &source[begin..at.min(source.len())];
-                self.undeterminated_string((shown.as_ptr(), shown.len()), false);
+                self.unterminated_string((shown.as_ptr(), shown.len()), false);
             }
         }
     }
@@ -1244,7 +1298,7 @@ impl Lexer {
         while let Some(open) = self.format_stack.pop() {
             let shown = &source[open.begin as usize..];
             let shown = &shown[..shown.find('\n').unwrap_or(shown.len())];
-            self.undeterminated_string((shown.as_ptr(), shown.len()), false);
+            self.unterminated_string((shown.as_ptr(), shown.len()), false);
         }
     }
 
@@ -1378,31 +1432,6 @@ pub(super) struct ChunkLex {
     pub orphan_closers: Vec<TokenIndex>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LexResult {
-    formed_token: bool,
-}
-
-impl LexResult {
-    fn new(formed_token: bool) -> Self {
-        Self { formed_token }
-    }
-
-    fn from_token(_token_index: TokenIndex) -> Self {
-        Self::new(true)
-    }
-
-    fn no_match() -> Self {
-        Self::new(false)
-    }
-}
-
-impl From<TokenIndex> for LexResult {
-    fn from(value: TokenIndex) -> Self {
-        LexResult::from_token(value)
-    }
-}
-
 struct ErrorRecoveryBuffer<'a> {
     buffer: &'a mut TokenizedBuffer,
     new_tokens: SmallVec<[(TokenIndex, TokenInfo); 2]>,
@@ -1449,7 +1478,7 @@ impl<'a> ErrorRecoveryBuffer<'a> {
     }
 
     fn apply(&mut self) {
-        let old_tokens = std::mem::replace(&mut self.buffer.token_infos, smallvec![]);
+        let old_tokens = std::mem::take(&mut self.buffer.token_infos);
         let new_size = old_tokens.len() + self.new_tokens.len();
         self.buffer.token_infos.reserve(new_size);
         self.buffer.recovery_tokens.resize(new_size);

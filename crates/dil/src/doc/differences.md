@@ -28,8 +28,10 @@
   `func.func @f() #{target = {...}}`, which erases the function on other targets.
 - **Inline asm verification** against ISA tables generated from LLVM for 17 architectures, and SPIR-V against the Khronos grammar, written result-first
   (`%r = OpIAdd %t %a %b`) or in the grammar's order (see [`asm`](crate::doc::asm)).
-- Dialects for `arith`, `func`, `cf`, `scf`, `memref`, `tensor`, `affine`, `type`, `asm` (see
+- Dialects for `arith`, `func`, `cf`, `scf`, `memref`, `tensor`, `affine`, `type`, `llvm`, `gpu`, `asm`, and more (see
   [`stdlib`](crate::doc::stdlib)).
+- **VM and two-tier JIT**: core interpreter, compact 16-byte bytecode engine, heap/bounds checking, and an MLIR/LLVM ORC JIT with OSR, argument speculation, cross-module inlining, and deoptimization (see [`vm`](crate::doc::vm) and [`jit`](crate::doc::jit)).
+- **Asm clobber inference** from the ISA tables (`asm_to_llvm`).
 
 ## Planned
 
@@ -41,9 +43,7 @@
   Replaces `<{...}>` plus `{...}`.
 - **Specialization** is built (`specialize`, see [`verify`](crate::doc::verify)). `erase-generics` drops the generic functions nothing reaches. Still to come: instances shared across modules. (Structural and dialect verification are
   built: see [`verify`](crate::doc::verify).)
-- **Asm clobber inference** from the ISA tables.
 - **Overlap of `tensor`/`memref`/`vector`**: handled with the ownership dialect if needed.
-- **Interpreter and a JIT/VM**: a reference interpreter is parked in `crates/dil/ref/interp`.
 
 ## Limits
 

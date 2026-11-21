@@ -8,12 +8,18 @@
 //!
 //! A function that fails to build or compile stays in the VM for good (its failure is kept, see [`Tiering::outcome`]); it is not retried.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use dark_lang_adt::{
+    atomic_bitset::AtomicBitSet,
+    dom_tree::KeyedDomTree,
+    map::{ConcurrentMap, FastMap, FastSet},
+};
 use dark_lang_common::{
     index::Index as _,
     runtime::{FuncId, Runtime, Tier},
@@ -266,22 +272,22 @@ impl Profiles {
 #[derive(Default)]
 struct Shared {
     /// Set to make the JIT build every function as written (for comparing, see [`Tiering::disable_speculation`]).
-    no_speculation: std::sync::atomic::AtomicBool,
+    no_speculation: AtomicBool,
     /// Set to stop the JIT from making private copies of functions to inline (see [`Tiering::disable_inlining`]).
-    no_inlining: std::sync::atomic::AtomicBool,
+    no_inlining: AtomicBool,
     /// What the JIT bet on for a function, when it did (see [`build::Speculation`]).
-    speculations: Mutex<HashMap<FuncId, build::Speculation>>,
+    speculations: ConcurrentMap<FuncId, build::Speculation>,
     /// The bets given up because the calls did not fit them.
-    withdrawn: Mutex<HashSet<FuncId>>,
+    withdrawn: AtomicBitSet,
     /// The functions built without their rare blocks, and which blocks (positions).
-    deopted: Mutex<HashMap<FuncId, Vec<usize>>>,
+    deopted: ConcurrentMap<FuncId, Vec<usize>>,
     /// The functions built without their rare blocks that gave the calls back too often, and went back to the interpreter.
-    deopt_failed: Mutex<HashSet<FuncId>>,
+    deopt_failed: AtomicBitSet,
     /// Set to build every function with all its blocks (see [`Tiering::disable_deopt`]).
-    no_deopt: std::sync::atomic::AtomicBool,
-    outcomes: Mutex<HashMap<FuncId, Outcome>>,
+    no_deopt: AtomicBool,
+    outcomes: ConcurrentMap<FuncId, Outcome>,
     /// The loops that were asked for: `(function, header block)` and how it went.
-    osr: Mutex<HashMap<(String, usize), OsrState>>,
+    osr: ConcurrentMap<(String, usize), OsrState>,
     /// Requests sent and not finished.
     pending: Mutex<usize>,
     idle: Condvar,
@@ -291,12 +297,28 @@ pub struct Tiering {
     runtime: Arc<Runtime>,
     policy: Policy,
     shared: Arc<Shared>,
-    requested: Mutex<HashSet<FuncId>>,
+    requested: AtomicBitSet,
     sender: Mutex<Option<Sender<Asked>>>,
-    osr_threshold: std::sync::atomic::AtomicU32,
+    osr_threshold: AtomicU32,
     worker: Mutex<Option<JoinHandle<()>>>,
     functions: Vec<(String, FuncId)>,
     profiles: Arc<Profiles>,
+}
+
+/// Prepared copy of a VM module for OSR compilation, shared between quick and full tiers so both
+/// build from identical IR and live-in signatures without repeating the optimization passes.
+struct OsrPrepared {
+    copy: dark_lang_dil::parser::ir::module::Module,
+    at: usize,
+    header_block: dark_lang_dil::parser::ir::ids::BlockId,
+    inputs: Vec<dark_lang_dil::parser::ir::ids::ValueId>,
+    /// Secondary outermost loop headers reachable from `at`, `(block_pos, block_id, live_inputs)`,
+    /// so quick-tier OSR code can upgrade to full-tier even if the first loop finishes early.
+    extra_headers: Vec<(
+        usize,
+        dark_lang_dil::parser::ir::ids::BlockId,
+        Vec<dark_lang_dil::parser::ir::ids::ValueId>,
+    )>,
 }
 
 /// The native side, made when the first request arrives: the program compiled once for MLIR (the IR is read, never changed), the MLIR
@@ -306,7 +328,7 @@ struct Native {
     orc: Arc<OrcJit>,
     compiled: crate::frontend::Compiled,
     context: melior::Context,
-    done: std::collections::HashSet<String>,
+    done: FastSet<String>,
     /// Whether the program's static data is still to be put in the runtime (the first module does it).
     first: bool,
     level: u8,
@@ -317,18 +339,22 @@ struct Native {
     /// The bets in force: the function, and the counters of how its calls fit (see [`build::Speculation::counters`]).
     bets: Vec<Bet>,
     /// The bet on each function that has one (the private copies of it made for inlining carry it too).
-    speculated: HashMap<String, build::Speculation>,
+    speculated: FastMap<String, build::Speculation>,
     /// The functions made at the quick level that are to be made again at `level` when the JIT has nothing else to do.
-    upgrades: std::collections::VecDeque<Vec<String>>,
+    upgrades: VecDeque<Vec<String>>,
+    /// Speculated functions made at the quick level to be upgraded to `level` in the background.
+    spec_upgrades: VecDeque<(String, FuncId, build::Speculation)>,
     /// How many groups have ever been put in `upgrades` (the worker counts them as work to wait for).
     upgrades_queued: usize,
-    /// The loops continued natively at the quick level, to be made again at the full level.
-    /// The loops made quickly, to be made again at the full level, each with the cell its quick code looks at (the address of the full code goes there).
-    osr_upgrades: std::collections::VecDeque<(OsrJob, &'static std::sync::atomic::AtomicU64)>,
+    /// Loops made quickly to be upgraded at `level`: `(job, prepared, cells)` where `cells[0]` is
+    /// the primary header and `cells[1..]` correspond to `prepared.extra_headers`.
+    osr_upgrades: VecDeque<(OsrJob, OsrPrepared, Vec<Arc<AtomicU64>>)>,
+    /// Keeps OSR upgrade cells alive at stable heap addresses for the lifetime of this JIT.
+    osr_cells: Vec<Arc<AtomicU64>>,
     /// How many modules have private copies of other functions (`f$inl`, `f$inl1`, …): the JIT has one namespace, so each module names its copies apart.
     copies: u32,
     /// The functions that have been made again (`f$full` exists).
-    full: std::collections::HashSet<String>,
+    full: FastSet<String>,
     /// The group whose code is being generated (the looking up of its functions, which makes LLVM generate them, is on another thread) while the next group is built
     /// and optimized here: its entries are patched when this is done.
     finalizing: Option<Finalizing>,
@@ -392,11 +418,11 @@ impl Drop for Native {
 fn reachable(
     compiled: &crate::frontend::Compiled,
     name: &str,
-    done: &std::collections::HashSet<String>,
-) -> std::collections::HashSet<String> {
+    done: &FastSet<String>,
+) -> FastSet<String> {
     use dark_lang_dil::parser::{ir::attr::AttrValue, passes::to_mlir::visit};
     let module = &compiled.module;
-    let functions: HashMap<&str, dark_lang_dil::parser::ir::ids::OpId> = module
+    let functions: FastMap<&str, dark_lang_dil::parser::ir::ids::OpId> = module
         .block_ops(module.module_block())
         .filter(|&op| {
             module.op(op).sym_name.is_valid()
@@ -408,7 +434,7 @@ fn reachable(
         })
         .map(|op| (module.get_ident(module.op(op).sym_name), op))
         .collect();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = FastSet::default();
     let mut pending = vec![name.to_owned()];
     while let Some(next) = pending.pop() {
         if done.contains(&next) || !seen.insert(next.clone()) {
@@ -445,18 +471,164 @@ fn reachable(
     seen
 }
 
+/// Discovers up to 4 outermost secondary loop headers reachable from `plan.header` inside
+/// `plan.blocks`, so quick-tier OSR code can transition to full-tier on subsequent loops too.
+fn secondary_loop_headers(
+    module: &dark_lang_dil::parser::ir::module::Module,
+    func: dark_lang_dil::parser::ir::ids::OpId,
+    blocks: &[dark_lang_dil::parser::ir::ids::BlockId],
+    plan: &dark_lang_dil::vm::osr::Plan,
+) -> Vec<(
+    usize,
+    dark_lang_dil::parser::ir::ids::BlockId,
+    Vec<dark_lang_dil::parser::ir::ids::ValueId>,
+)> {
+    use dark_lang_dil::parser::ir::ids::{BlockId, ValueId};
+
+    let Some(&entry) = blocks.first() else {
+        return Vec::new();
+    };
+    let dom = KeyedDomTree::build(entry, |b: BlockId, out: &mut Vec<BlockId>| {
+        let tail = module.block(b).tail;
+        if tail.is_valid() {
+            out.extend(module.op(tail).successors.iter().map(|s| s.block));
+        }
+    });
+    let in_plan: FastSet<BlockId> = plan.blocks.iter().copied().collect();
+
+    // Candidate secondary loop headers: blocks in `plan.blocks` (other than `plan.header`)
+    // that dominate at least one predecessor inside `plan.blocks`.
+    let mut candidates: Vec<BlockId> = Vec::new();
+    for &b in &plan.blocks {
+        if b == plan.header {
+            continue;
+        }
+        let is_header = plan.blocks.iter().any(|&p| {
+            let tail = module.block(p).tail;
+            tail.is_valid()
+                && module.op(tail).successors.iter().any(|s| s.block == b)
+                && dom.dominates(b, p)
+        });
+        if is_header {
+            candidates.push(b);
+        }
+    }
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+
+    // Check reachability within `plan.blocks` so inner headers nested inside another secondary
+    // loop header are skipped (only outermost secondary loops need their own full-tier entry).
+    let reaches = |from: BlockId, target: BlockId| -> bool {
+        let mut seen = FastSet::default();
+        let mut stack = vec![from];
+        while let Some(cur) = stack.pop() {
+            let tail = module.block(cur).tail;
+            if !tail.is_valid() {
+                continue;
+            }
+            for s in &module.op(tail).successors {
+                if s.block == target {
+                    return true;
+                }
+                if in_plan.contains(&s.block) && seen.insert(s.block) {
+                    stack.push(s.block);
+                }
+            }
+        }
+        false
+    };
+
+    let mut available: FastSet<ValueId> = plan.inputs.iter().copied().collect();
+    for &b in &plan.blocks {
+        available.extend(module.block(b).args.iter().copied());
+        for op in module.block_ops(b) {
+            available.extend(module.op(op).results.iter().map(|&(r, _)| r));
+        }
+    }
+
+    let mut out = Vec::new();
+    for &h in &candidates {
+        let nested = candidates
+            .iter()
+            .any(|&other| other != h && dom.dominates(other, h) && reaches(h, other));
+        if nested {
+            continue;
+        }
+        let Some(pos) = blocks.iter().position(|&b| b == h) else {
+            continue;
+        };
+        let Some(sub) = dark_lang_dil::vm::osr::native_plan(module, func, pos) else {
+            continue;
+        };
+        if sub.inputs.iter().all(|v| available.contains(v)) {
+            out.push((pos, h, sub.inputs));
+            if out.len() >= 4 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 impl Native {
-    /// Compiles the continuation of a loop (see [`build::build_osr`]) and returns the address of its boxed entry and its signature. With checks on, the
-    /// continuation is made from a copy of the VM's module that the `check-accesses` pass has been run on (the VM's own is not changed: it is shared), so the
-    /// loop that goes native is as checked as the functions are; the values it takes are then named, as the copy may use more of the function's values than
-    /// the VM's plan does.
+    /// Prepares a copy of the VM's module for OSR compilation once so both quick and full tiers
+    /// build from the exact same optimized IR and live-in value list.
+    fn prepare_osr(&self, job: &OsrJob) -> Result<OsrPrepared, String> {
+        let original = job.unit.module();
+        let region = *original
+            .op(job.func)
+            .regions
+            .first()
+            .ok_or("a function with no body")?;
+        let header = *original
+            .region(region)
+            .blocks
+            .get(job.header)
+            .ok_or("no such block")?;
+        let mut copy = original.clone();
+        if self.check {
+            frontend::instrument(job.unit.ctx(), &mut copy)?;
+        } else {
+            frontend::lower_asserts(job.unit.ctx(), &mut copy)?;
+        }
+        frontend::optimize(job.unit.ctx(), &mut copy)?;
+        let region = *copy
+            .op(job.func)
+            .regions
+            .first()
+            .ok_or("a function with no body")?;
+        let blocks = copy.region(region).blocks.to_vec();
+        let at = blocks
+            .iter()
+            .position(|b| *b == header)
+            .ok_or("the loop header is gone from the optimized copy")?;
+        let plan = dark_lang_dil::vm::osr::native_plan(&copy, job.func, at)
+            .ok_or("this loop cannot be continued in native code")?;
+        let extra_headers = if self.level > QUICK_LEVEL {
+            secondary_loop_headers(&copy, job.func, &blocks, &plan)
+        } else {
+            Vec::new()
+        };
+        Ok(OsrPrepared {
+            copy,
+            at,
+            header_block: plan.header,
+            inputs: plan.inputs,
+            extra_headers,
+        })
+    }
+
+    /// Compiles the continuation of a loop (see [`build::build_osr`]) from a prepared copy and returns
+    /// the address of its boxed entry, its signature, and the live-in values it takes.
     fn compile_osr(
         &mut self,
         runtime: &Runtime,
         job: &OsrJob,
+        prepared: &OsrPrepared,
         level: u8,
         tag: &str,
-        upgrade: Option<&'static std::sync::atomic::AtomicU64>,
+        upgrade_cells: &[Arc<AtomicU64>],
     ) -> Result<
         (
             usize,
@@ -466,63 +638,58 @@ impl Native {
         String,
     > {
         let name = format!("{}$osr{}{tag}", job.function, job.header);
-        // the continuation is made from a copy of the VM's module: the VM does not optimize (it starts fast), so the copy gets the optimizing passes here (and the
-        // checks, when on, and the asserts as branches to panics, as a backend needs them)
-        let (mut module, sig, inputs) = {
-            let original = job.unit.module();
-            let region = *original
-                .op(job.func)
-                .regions
-                .first()
-                .ok_or("a function with no body")?;
-            let header = *original
-                .region(region)
-                .blocks
-                .get(job.header)
-                .ok_or("no such block")?;
-            let mut copy = original.clone();
-            if self.check {
-                frontend::instrument(job.unit.ctx(), &mut copy)?;
-            } else {
-                frontend::lower_asserts(job.unit.ctx(), &mut copy)?;
+        // the functions made earlier that are worth inlining into the loop get a private copy in its module (a call of one through its entry cell is not inlined)
+        let own: FastSet<String> = std::iter::once(job.function.clone()).collect();
+        let mut inlines = self.choose_inlines(runtime, &own);
+        let generation = self.next_copies();
+        for i in &mut inlines {
+            i.generation = generation;
+        }
+        let mut polls = Vec::new();
+        if let Some(primary) = upgrade_cells.first() {
+            polls.push(build::OsrPoll {
+                block: prepared.header_block,
+                cell: Arc::as_ptr(primary) as u64,
+                inputs: prepared.inputs.clone(),
+            });
+            for ((_, blk, inputs), cell) in
+                prepared.extra_headers.iter().zip(upgrade_cells.iter().skip(1))
+            {
+                polls.push(build::OsrPoll {
+                    block: *blk,
+                    cell: Arc::as_ptr(cell) as u64,
+                    inputs: inputs.clone(),
+                });
             }
-            frontend::optimize(job.unit.ctx(), &mut copy)?;
-            let region = *copy
-                .op(job.func)
-                .regions
-                .first()
-                .ok_or("a function with no body")?;
-            let at = copy
-                .region(region)
-                .blocks
+        }
+        let extra_entries: Vec<(usize, String)> = if upgrade_cells.is_empty() && !tag.is_empty() {
+            prepared
+                .extra_headers
                 .iter()
-                .position(|b| *b == header)
-                .ok_or("the loop header is gone from the optimized copy")?;
-            let plan = dark_lang_dil::vm::osr::native_plan(&copy, job.func, at)
-                .ok_or("this loop cannot be continued in native code")?;
-            // the functions made earlier that are worth inlining into the loop get a private copy in its module (a call of one through its entry cell is not inlined)
-            let own: std::collections::HashSet<String> = std::iter::once(job.function.clone()).collect();
-            let mut inlines = self.choose_inlines(runtime, &own);
-            let generation = self.next_copies();
-            for i in &mut inlines {
-                i.generation = generation;
-            }
-            let (module, sig) = build::build_osr_inlining(
-                &self.context,
-                job.unit.ctx(),
-                &copy,
-                job.func,
-                at,
-                &name,
-                &inlines,
-                upgrade.map(|cell| cell as *const std::sync::atomic::AtomicU64 as u64),
-            )?;
-            (module, sig, Some(plan.inputs.clone()))
+                .map(|&(pos, _, _)| (pos, format!("{}$osr{pos}{tag}", job.function)))
+                .collect()
+        } else {
+            Vec::new()
         };
-        jit::lower(&self.context, &mut module)?;
+        let (mut module, sig) = build::build_osr_inlining(
+            &self.context,
+            job.unit.ctx(),
+            &prepared.copy,
+            job.func,
+            prepared.at,
+            &name,
+            &inlines,
+            &polls,
+            &extra_entries,
+        )?;
+        jit::lower_with(&self.context, &mut module, level > QUICK_LEVEL)?;
         self.orc.publish(runtime)?;
         self.orc.add_module(&module, level)?;
-        Ok((self.orc.lookup(&format!("{name}$boxed"))?, sig, inputs))
+        Ok((
+            self.orc.lookup(&format!("{name}$boxed"))?,
+            sig,
+            Some(prepared.inputs.clone()),
+        ))
     }
 
     /// Builds a function from the VM's own code (blocks and branches) without the blocks that never ran: they call the VM's entry that runs the function on
@@ -542,7 +709,7 @@ impl Native {
             .first()
             .ok_or("a function with no body")?;
         let blocks = module.region(region).blocks.to_vec();
-        let mut stubs = HashMap::new();
+        let mut stubs = FastMap::default();
         for (position, resume) in &job.rare {
             let Some(&block) = blocks.get(*position) else { continue };
             let symbol = format!("{}$resume{position}", job.function);
@@ -578,30 +745,67 @@ impl Native {
         Ok((id, job.rare.iter().map(|(p, _)| *p).collect()))
     }
 
-    /// Looks at how the bets are doing. One that is wrong for too many calls is made again on the values of the last call that missed (a function whose
-    /// arguments changed for good is bet on again, as the JVM compiles again with the profile it has by then), up to [`MAX_REBETS`] times; after that the entry
-    /// of the function goes to the code as written (the guard stays where native code calls it by name, and is only a check then).
-    /// Makes the next function waiting for it again at the full level, as a function of its own (`f$inl`), and gives its entry to the new code: the
-    /// calls that come after run the optimized code, the ones running finish on the quick one. `false` when there is nothing left to make.
+    /// Compiles the next queued quick-tier function group or OSR loop at the full optimization level
+    /// and patches its entry; calls already running finish on the quick code. Returns `false` when
+    /// nothing remains to upgrade or finalize.
     fn upgrade(&mut self, runtime: &Runtime, shared: &Shared) -> bool {
         // the loops first: they are what a program that is running a long loop waits on
-        if let Some((job, cell)) = self.osr_upgrades.pop_front() {
-            let made = self.compile_osr(runtime, &job, self.level, "$full", None);
+        if let Some((job, prepared, cells)) = self.osr_upgrades.pop_front() {
+            let made = self.compile_osr(runtime, &job, &prepared, self.level, "$full", &[]);
             let key = (job.function.clone(), job.header);
             if let Ok((address, sig, inputs)) = made {
-                let mut states = shared.osr.lock().expect("not poisoned");
-                if matches!(states.get(&key), Some(OsrState::Ready(..))) {
-                    states.insert(key, OsrState::Ready(address, sig, inputs));
+                if let Some(mut entry) = shared.osr.get_mut(&key) {
+                    if matches!(*entry, OsrState::Ready(..)) {
+                        *entry = OsrState::Ready(address, sig, inputs);
+                    }
                 }
-                // the loop that is running in the quick code goes on in this at its next trip
-                // (the cell holds the function itself, not its boxed entry: the quick code calls it with the values as they are)
-                if let Ok(function) = self.orc.lookup(&format!("{}$osr{}$full", job.function, job.header)) {
-                    cell.store(function as u64, std::sync::atomic::Ordering::Release);
+                // publish the full-tier entry addresses into each poll cell (primary + secondary loops)
+                if let Some(primary) = cells.first() {
+                    if let Ok(function) =
+                        self.orc.lookup(&format!("{}$osr{}$full", job.function, job.header))
+                    {
+                        primary.store(function as u64, Ordering::Release);
+                    }
+                }
+                for (&(pos, _, _), cell) in
+                    prepared.extra_headers.iter().zip(cells.iter().skip(1))
+                {
+                    if let Ok(function) =
+                        self.orc.lookup(&format!("{}$osr{pos}$full", job.function))
+                    {
+                        cell.store(function as u64, Ordering::Release);
+                    }
                 }
             }
-            let mut pending = shared.pending.lock().expect("not poisoned");
-            *pending = pending.saturating_sub(1);
-            shared.idle.notify_all();
+            dec_pending(shared);
+            return true;
+        }
+        if let Some((name, id, spec)) = self.spec_upgrades.pop_front() {
+            if runtime.tier(id) == Tier::Native && !shared.withdrawn.contains(id.0 as usize) {
+                let (generic, specialized, guard) = (
+                    format!("{name}$gen"),
+                    format!("{name}$spec$full"),
+                    format!("{name}$g$full"),
+                );
+                let _ = (|| -> Result<(), String> {
+                    let mut module = build::build_rebet(
+                        &self.context,
+                        &self.compiled,
+                        &spec,
+                        &generic,
+                        &specialized,
+                        &guard,
+                    )?;
+                    jit::lower(&self.context, &mut module)?;
+                    self.orc.publish(runtime)?;
+                    self.orc.add_module(&module, self.level)?;
+                    let address = self.orc.lookup(&format!("{guard}$boxed"))?;
+                    let seen = runtime.entry(id);
+                    runtime.patch_entry(id, seen, address);
+                    Ok(())
+                })();
+            }
+            dec_pending(shared);
             return true;
         }
         let Some(group) = self.upgrades.pop_front() else {
@@ -611,12 +815,9 @@ impl Native {
         struct Done<'a>(&'a Shared, bool);
         impl Drop for Done<'_> {
             fn drop(&mut self) {
-                if self.1 {
-                    return;
+                if !self.1 {
+                    dec_pending(self.0);
                 }
-                let mut pending = self.0.pending.lock().expect("not poisoned");
-                *pending = pending.saturating_sub(1);
-                self.0.idle.notify_all();
             }
         }
         let mut _done = Done(shared, false);
@@ -626,7 +827,7 @@ impl Native {
             .filter_map(|name| match runtime.lookup(&name) {
                 Some(dark_lang_common::runtime::Symbol::Func(id))
                     if !self.speculated.contains_key(&name)
-                        && !shared.deopted.lock().expect("not poisoned").contains_key(&id)
+                        && !shared.deopted.contains_key(&id)
                         && runtime.tier(id) == Tier::Native =>
                 {
                     Some((name, id))
@@ -637,11 +838,10 @@ impl Native {
         if ready.is_empty() {
             return true;
         }
-        let defining: std::collections::HashSet<String> = ready.iter().map(|(n, _)| n.clone()).collect();
+        let defining: FastSet<String> = ready.iter().map(|(n, _)| n.clone()).collect();
         // (what the quick module inlined is inlined again: the functions made earlier that are small and hot)
         let mut inlines = self.choose_inlines(runtime, &defining);
         inlines.retain(|i| !defining.contains(&i.name));
-        // (the quick module already holds a private copy of each under its name)
         // (the quick module already holds a private copy of each under its name: this one's names are its own)
         let generation = self.next_copies();
         for i in &mut inlines {
@@ -652,9 +852,10 @@ impl Native {
         }
         inlines.extend(ready.iter().map(|(name, _)| build::Inline { name: name.clone(), speculation: None, public: true, generation: 0, external: false }));
         // (what the group calls that was made again before goes to the new code, not the quick one)
-        let mut called = std::collections::HashSet::new();
+        let empty = FastSet::default();
+        let mut called = FastSet::default();
         for name in &defining {
-            called.extend(reachable(&self.compiled, name, &std::collections::HashSet::new()));
+            called.extend(reachable(&self.compiled, name, &empty));
         }
         for name in called {
             if !defining.contains(&name) && self.full.contains(&name) && !inlines.iter().any(|i| i.name == name) {
@@ -666,7 +867,7 @@ impl Native {
                 &self.context,
                 &self.compiled,
                 Some(runtime),
-                &std::collections::HashSet::new(),
+                &empty,
                 false,
                 None,
                 &inlines,
@@ -702,27 +903,25 @@ impl Native {
                 runtime.patch_entry(*id, seen, address);
             }
         }
-        let mut pending = shared.pending.lock().expect("not poisoned");
-        *pending = pending.saturating_sub(1);
-        shared.idle.notify_all();
+        dec_pending(shared);
         true
     }
 
+    /// Reviews active speculation bets and deoptimized functions. A bet that misses too often is
+    /// rebuilt on the last missed call (up to [`MAX_REBETS`] times), or withdrawn back to the generic code.
     fn review(&mut self, runtime: &Runtime, shared: &Shared) {
         // a function built without its rare blocks that gave a call back too often: they were not rare. It goes back to the interpreter, and is built whole
         // when it is hot again.
         let given_back: Vec<FuncId> = shared
             .deopted
-            .lock()
-            .expect("not poisoned")
-            .keys()
-            .copied()
+            .iter()
+            .map(|entry| *entry.key())
             .filter(|id| runtime.resumes(*id) >= RESUME_LIMIT)
             .collect();
         for id in given_back {
             if runtime.revert(id) {
-                shared.deopted.lock().expect("not poisoned").remove(&id);
-                shared.deopt_failed.lock().expect("not poisoned").insert(id);
+                shared.deopted.remove(&id);
+                shared.deopt_failed.insert(id.0 as usize);
             }
         }
         let mut kept = Vec::new();
@@ -741,7 +940,7 @@ impl Native {
             if let Ok(address) = self.orc.lookup(&format!("{}$gen$boxed", bet.name)) {
                 let seen = runtime.entry(bet.id);
                 if runtime.patch_entry(bet.id, seen, address) {
-                    shared.withdrawn.lock().expect("not poisoned").insert(bet.id);
+                    shared.withdrawn.insert(bet.id.0 as usize);
                     continue;
                 }
             }
@@ -803,11 +1002,7 @@ impl Native {
         if !runtime.patch_entry(bet.id, seen, address) {
             return None;
         }
-        shared
-            .speculations
-            .lock()
-            .expect("not poisoned")
-            .insert(bet.id, new.clone());
+        shared.speculations.insert(bet.id, new.clone());
         self.speculated.insert(bet.name.clone(), new.clone());
         Some(Bet {
             id: bet.id,
@@ -854,11 +1049,7 @@ impl Native {
                 });
             }
             self.speculated.insert(name.to_owned(), s.clone());
-            shared
-                .speculations
-                .lock()
-                .expect("not poisoned")
-                .insert(id, s.clone());
+            shared.speculations.insert(id, s.clone());
         }
         let inlining = !shared
             .no_inlining
@@ -940,16 +1131,14 @@ impl Native {
         })
     }
 
-    /// The functions compiled earlier that are worth inlining into the functions of `defining`: each gets a private copy in the module being made (carrying the
-    /// bet on it, without counters).
-    /// Whether the function `name` holds an assembly block.
-    /// The number that tells the private copies of one module from those of another.
+    /// The number that distinguishes private copies of one module from those of another.
     fn next_copies(&mut self) -> u32 {
         let n = self.copies;
         self.copies += 1;
         n
     }
 
+    /// Whether the function `name` holds an assembly block.
     fn has_asm(&self, name: &str) -> bool {
         let module = &self.compiled.module;
         module.block_ops(module.module_block()).any(|op| {
@@ -961,7 +1150,9 @@ impl Native {
         })
     }
 
-    fn choose_inlines(&self, runtime: &Runtime, defining: &std::collections::HashSet<String>) -> Vec<build::Inline> {
+    /// The functions compiled earlier that are worth inlining into `defining`: each gets a private
+    /// copy in the module being made (carrying any speculation bet without counters).
+    fn choose_inlines(&self, runtime: &Runtime, defining: &FastSet<String>) -> Vec<build::Inline> {
         // (what the VM counted, and what native code did through a guard)
         let bets = &self.bets;
         crate::inline::choose(&self.compiled, defining, &self.done, &|name| {
@@ -1019,13 +1210,13 @@ impl Native {
                 &inlines,
             )?;
             self.first = false;
-            jit::lower(&self.context, &mut module)?;
+            let compile_level = self.level.min(QUICK_LEVEL);
+            jit::lower_with(&self.context, &mut module, compile_level > QUICK_LEVEL)?;
             if debug.is_some() {
                 jit::add_debug_info(&self.context, &mut module)?;
             }
             self.orc.publish(runtime)?;
-            // (made quickly, so the program starts running native code sooner; `upgrade` makes it again at the full level in the time the JIT has to spare)
-            self.orc.add_module(&module, self.level.min(QUICK_LEVEL))?;
+            self.orc.add_module(&module, compile_level)?;
             // the heap report names native frames: where each function of the module starts
             for function in &closure {
                 if let Ok(address) = self.orc.lookup(function) {
@@ -1038,13 +1229,20 @@ impl Native {
                     self.registered.push(address);
                 }
             }
-            if self.level > QUICK_LEVEL && speculation.is_none() {
-                // (a function with an assembly block is made once: its blocks are compiled to functions of their own that a copy would repeat)
-                let plain: Vec<String> = closure.iter().filter(|f| !self.has_asm(f)).cloned().collect();
-                // (a module's functions are made again together, as they were made: the calls between them stay inside the module, where LLVM sees through them)
-                if !plain.is_empty() {
-                    self.upgrades_queued += 1;
-                    self.upgrades.push_back(plain);
+            if self.level > QUICK_LEVEL {
+                if let Some(spec) = speculation {
+                    if let Some(dark_lang_common::runtime::Symbol::Func(id)) = runtime.lookup(name) {
+                        self.upgrades_queued += 1;
+                        self.spec_upgrades.push_back((name.to_owned(), id, spec.clone()));
+                    }
+                } else {
+                    // (a function with an assembly block is made once: its blocks are compiled to functions of their own that a copy would repeat)
+                    let plain: Vec<String> = closure.iter().filter(|f| !self.has_asm(f)).cloned().collect();
+                    // (a module's functions are made again together, as they were made: the calls between them stay inside the module, where LLVM sees through them)
+                    if !plain.is_empty() {
+                        self.upgrades_queued += 1;
+                        self.upgrades.push_back(plain);
+                    }
                 }
             }
             self.done.extend(closure);
@@ -1079,7 +1277,7 @@ impl Tiering {
         if policy.check || program.mentions(&["cf.panic", "cf.assert", "spirv.Kill"]) {
             crate::guard::install();
         }
-        // the program is compiled here once to learn its functions; the worker compiles its own copy
+        // Compile once here to discover functions and hand the result straight to the worker.
         let probe = program.compile(policy.check)?;
         let mut functions = Vec::new();
         let mut forced = Vec::new();
@@ -1101,7 +1299,6 @@ impl Tiering {
             }
             functions.push((name, id));
         }
-        // (the worker takes this one when the first function is asked for: the program is not put through the passes twice)
         let precompiled = Some(probe);
 
         static ONCE: std::sync::Once = std::sync::Once::new();
@@ -1122,7 +1319,7 @@ impl Tiering {
             let (runtime, shared) = (runtime.clone(), shared.clone());
             let profiles_for_worker = profiles.clone();
             let source = program.clone();
-            let names: HashMap<FuncId, String> =
+            let names: FastMap<FuncId, String> =
                 functions.iter().map(|(n, id)| (*id, n.clone())).collect();
             std::thread::Builder::new()
                 .name("dark-jit".into())
@@ -1146,9 +1343,9 @@ impl Tiering {
             runtime,
             policy,
             shared,
-            requested: Mutex::new(HashSet::new()),
+            requested: AtomicBitSet::new(),
             sender: Mutex::new(Some(sender)),
-            osr_threshold: std::sync::atomic::AtomicU32::new(OSR_THRESHOLD),
+            osr_threshold: AtomicU32::new(OSR_THRESHOLD),
             worker: Mutex::new(Some(worker)),
             functions,
             profiles,
@@ -1190,12 +1387,8 @@ impl Tiering {
         if !self.runtime.revert(id) {
             return false;
         }
-        self.requested.lock().expect("not poisoned").remove(&id);
-        self.shared
-            .outcomes
-            .lock()
-            .expect("not poisoned")
-            .remove(&id);
+        self.requested.remove(id.0 as usize);
+        self.shared.outcomes.remove(&id);
         true
     }
 
@@ -1244,12 +1437,12 @@ impl Tiering {
 
     /// The blocks (positions in the function) a function was built without, if it was.
     pub fn deopted(&self, id: FuncId) -> Option<Vec<usize>> {
-        self.shared.deopted.lock().expect("not poisoned").get(&id).cloned()
+        self.shared.deopted.get(&id).map(|v| v.clone())
     }
 
     /// Whether a function was built without its rare blocks and had to go back to the interpreter because they were not rare.
     pub fn deopt_failed(&self, id: FuncId) -> bool {
-        self.shared.deopt_failed.lock().expect("not poisoned").contains(&id)
+        self.shared.deopt_failed.contains(id.0 as usize)
     }
 
     /// Stops the JIT from building functions without their rare blocks. For comparing.
@@ -1268,26 +1461,17 @@ impl Tiering {
 
     /// Whether the JIT gave up its bet on a function because too many calls did not fit it (the function runs as written then).
     pub fn withdrawn(&self, id: FuncId) -> bool {
-        self.shared
-            .withdrawn
-            .lock()
-            .expect("not poisoned")
-            .contains(&id)
+        self.shared.withdrawn.contains(id.0 as usize)
     }
 
     /// What the JIT bet on for a function it compiled, if it did.
     pub fn speculation(&self, id: FuncId) -> Option<build::Speculation> {
-        self.shared
-            .speculations
-            .lock()
-            .expect("not poisoned")
-            .get(&id)
-            .cloned()
+        self.shared.speculations.get(&id).map(|s| s.clone())
     }
 
     /// Hands a function to the JIT now (once; asking again does nothing).
     pub fn request(&self, id: FuncId) {
-        if !self.requested.lock().expect("not poisoned").insert(id) {
+        if !self.requested.insert(id.0 as usize) {
             return;
         }
         let sender = self.sender.lock().expect("not poisoned");
@@ -1312,12 +1496,7 @@ impl Tiering {
     }
 
     pub fn outcome(&self, id: FuncId) -> Option<Outcome> {
-        self.shared
-            .outcomes
-            .lock()
-            .expect("not poisoned")
-            .get(&id)
-            .cloned()
+        self.shared.outcomes.get(&id).map(|o| o.clone())
     }
 
     /// Waits until every request so far is done (a test or a shutdown; the VM never needs to).
@@ -1388,19 +1567,21 @@ impl OsrHook for TieringOsr {
 
     fn back_edge(&self, site: &OsrSite<'_>) -> Option<OsrEntry> {
         let key = (site.function.to_owned(), site.header);
-        let mut states = self.0.shared.osr.lock().expect("not poisoned");
-        match states.get(&key) {
-            Some(OsrState::Ready(address, sig, inputs)) => {
-                return Some(OsrEntry {
+        if let Some(state) = self.0.shared.osr.get(&key) {
+            return match &*state {
+                OsrState::Ready(address, sig, inputs) => Some(OsrEntry {
                     address: *address,
                     sig: sig.clone(),
                     inputs: inputs.clone(),
-                });
-            }
-            Some(_) => return None,
-            None => {}
+                }),
+                _ => None,
+            };
         }
         // ask once; the loop goes on in the VM meanwhile
+        let entry = self.0.shared.osr.entry(key);
+        let dark_lang_adt::map::ConcurrentEntry::Vacant(slot) = entry else {
+            return None;
+        };
         let sender = self.0.sender.lock().expect("not poisoned");
         let sent = sender.as_ref().is_some_and(|s| {
             *self.0.shared.pending.lock().expect("not poisoned") += 1;
@@ -1417,14 +1598,11 @@ impl OsrHook for TieringOsr {
             })
             .is_ok()
         });
-        states.insert(
-            key,
-            if sent {
-                OsrState::Pending
-            } else {
-                OsrState::Failed("the JIT thread is gone".into())
-            },
-        );
+        slot.insert(if sent {
+            OsrState::Pending
+        } else {
+            OsrState::Failed("the JIT thread is gone".into())
+        });
         None
     }
 }
@@ -1433,13 +1611,7 @@ impl Tiering {
     /// What became of the request to continue `function` in native code from its loop header number `header`: `Some(Ok(()))` when the code is there,
     /// `Some(Err(why))` when it could not be made (the loop stays in the VM), `None` when none was asked for or it is still being made.
     pub fn osr_outcome(&self, function: &str, header: usize) -> Option<Result<(), String>> {
-        match self
-            .shared
-            .osr
-            .lock()
-            .expect("not poisoned")
-            .get(&(function.to_owned(), header))?
-        {
+        match &*self.shared.osr.get(&(function.to_owned(), header))? {
             OsrState::Ready(..) => Some(Ok(())),
             OsrState::Failed(why) => Some(Err(why.clone())),
             OsrState::Pending => None,
@@ -1449,18 +1621,17 @@ impl Tiering {
 
 /// Work the JIT threads are in the middle of, and whether the process is ending: when it ends, global state of LLVM is destroyed, and a compile that is
 /// still running then crashes. A thread that is not told to stop (the tiering of a VM that is never dropped) is waited for, and starts nothing more.
-static COMPILING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-static ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static COMPILING: AtomicUsize = AtomicUsize::new(0);
+static ENDING: AtomicBool = AtomicBool::new(false);
 
 /// Marks a stretch of JIT work; `None` when the process is ending (do nothing then).
 struct Compiling;
 
 impl Compiling {
     fn start() -> Option<Compiling> {
-        use std::sync::atomic::Ordering::SeqCst;
-        COMPILING.fetch_add(1, SeqCst);
-        if ENDING.load(SeqCst) {
-            COMPILING.fetch_sub(1, SeqCst);
+        COMPILING.fetch_add(1, Ordering::SeqCst);
+        if ENDING.load(Ordering::SeqCst) {
+            COMPILING.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
         Some(Compiling)
@@ -1469,28 +1640,27 @@ impl Compiling {
 
 impl Drop for Compiling {
     fn drop(&mut self) {
-        COMPILING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        COMPILING.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
 extern "C" fn wait_for_the_jit() {
-    use std::sync::atomic::Ordering::SeqCst;
-    ENDING.store(true, SeqCst);
+    ENDING.store(true, Ordering::SeqCst);
     let give_up = Instant::now() + Duration::from_secs(5);
-    while COMPILING.load(SeqCst) > 0 && Instant::now() < give_up {
+    while COMPILING.load(Ordering::SeqCst) > 0 && Instant::now() < give_up {
         std::thread::sleep(Duration::from_millis(1));
     }
 }
 
-fn finish(shared: &Shared, id: FuncId, outcome: Outcome) {
-    shared
-        .outcomes
-        .lock()
-        .expect("not poisoned")
-        .insert(id, outcome);
+fn dec_pending(shared: &Shared) {
     let mut pending = shared.pending.lock().expect("not poisoned");
     *pending = pending.saturating_sub(1);
     shared.idle.notify_all();
+}
+
+fn finish(shared: &Shared, id: FuncId, outcome: Outcome) {
+    shared.outcomes.insert(id, outcome);
+    dec_pending(shared);
 }
 
 impl Drop for Tiering {
@@ -1509,42 +1679,58 @@ fn worker(
     requests: Receiver<Asked>,
     jit: Option<Arc<OrcJit>>,
     source: crate::frontend::Program,
-    names: HashMap<FuncId, String>,
+    names: FastMap<FuncId, String>,
     level: u8,
     check: bool,
     profiles: Arc<Profiles>,
-    mut precompiled: Option<crate::frontend::Compiled>,
+    precompiled: Option<crate::frontend::Compiled>,
 ) {
     // built as soon as the thread starts, while the VM runs the program: the first request finds the JIT ready (a failure to build fails every request the same way)
-    let mut native: Option<Result<Native, String>> =
-        Some(build_native(jit.clone(), &source, level, check, precompiled.take()));
+    let mut native: Result<Native, String> =
+        build_native(jit, &source, level, check, precompiled);
     let mut queue = Queue::default();
     let mut counted = 0usize;
     loop {
         // the functions to be made again are work too: whoever waits for the JIT to be idle waits for them
-        if let Some(Ok(native)) = native.as_ref() {
+        if let Ok(native) = native.as_ref() {
             if native.upgrades_queued > counted {
                 *shared.pending.lock().expect("not poisoned") += native.upgrades_queued - counted;
                 counted = native.upgrades_queued;
             }
         }
-        // everything asked for so far is ranked, and the hottest is compiled next; when nothing is waiting the thread sleeps until something is
+        // everything asked for so far is ranked, and the hottest is compiled next; when nothing is waiting,
+        // immediately process any queued background upgrades or sleep until a new request arrives.
         if queue.is_empty() {
-            // (with functions waiting to be made again the thread looks back soon)
-            let wait = if native.as_ref().is_some_and(|n| n.as_ref().is_ok_and(|n| !n.upgrades.is_empty() || !n.osr_upgrades.is_empty() || n.finalizing.is_some())) { 1 } else { 50 };
-            match requests.recv_timeout(Duration::from_millis(wait)) {
-                Ok(asked) => queue.push(asked.priority, asked.request),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    // nothing to compile: a good time to see how the bets are doing
-                    if let Some(Ok(native)) = native.as_mut() {
-                        let Some(_busy) = Compiling::start() else { break };
-                        if !native.upgrade(&runtime, &shared) {
+            let has_upgrades = native.as_ref().is_ok_and(|n| {
+                !n.upgrades.is_empty()
+                    || !n.spec_upgrades.is_empty()
+                    || !n.osr_upgrades.is_empty()
+                    || n.finalizing.is_some()
+            });
+            if has_upgrades {
+                match requests.try_recv() {
+                    Ok(asked) => queue.push(asked.priority, asked.request),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        if let Ok(native) = native.as_mut() {
+                            let Some(_busy) = Compiling::start() else { break };
+                            native.upgrade(&runtime, &shared);
+                        }
+                        continue;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                }
+            } else {
+                match requests.recv_timeout(Duration::from_millis(50)) {
+                    Ok(asked) => queue.push(asked.priority, asked.request),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if let Ok(native) = native.as_mut() {
+                            let Some(_busy) = Compiling::start() else { break };
                             native.review(&runtime, &shared);
                         }
+                        continue;
                     }
-                    continue;
+                    Err(_) => break,
                 }
-                Err(_) => break,
             }
         }
         while let Ok(asked) = requests.try_recv() {
@@ -1554,55 +1740,66 @@ fn worker(
             continue;
         };
         let Some(_busy) = Compiling::start() else { break };
-        let built = native.get_or_insert_with(|| build_native(jit.clone(), &source, level, check, precompiled.take()));
         let id = match request {
             Request::Func(id) => {
                 // built without its rare blocks already: that is the native code it has
-                if shared.deopted.lock().expect("not poisoned").contains_key(&id) {
+                if shared.deopted.contains_key(&id) {
                     finish(&shared, id, Outcome::Native);
                     continue;
                 }
                 id
             }
             Request::Deopt(job) => {
-                if let Ok(native) = built {
+                if let Ok(native) = native.as_mut() {
                     if let Ok((id, positions)) = native.compile_deopt(&runtime, &job) {
-                        shared.deopted.lock().expect("not poisoned").insert(id, positions);
+                        shared.deopted.insert(id, positions);
                     }
                 }
-                let mut pending = shared.pending.lock().expect("not poisoned");
-                *pending = pending.saturating_sub(1);
-                shared.idle.notify_all();
+                dec_pending(&shared);
                 continue;
             }
             Request::Osr(job) => {
                 let key = (job.function.clone(), job.header);
-                let upgrade_cell: Option<&'static std::sync::atomic::AtomicU64> = match built {
-                    Ok(native) if native.level > QUICK_LEVEL => Some(Box::leak(Box::new(std::sync::atomic::AtomicU64::new(0)))),
-                    _ => None,
-                };
-                let state = match built {
+                let state = match native.as_mut() {
                     Err(why) => OsrState::Failed(why.clone()),
-                    Ok(native) => match native.compile_osr(&runtime, &job, native.level.min(QUICK_LEVEL), "", upgrade_cell) {
-                        Ok((address, sig, inputs)) => {
-                            // (made quickly: the same loop is made again at the full level, for the entries that come after this one, and for the running one at its next trip)
-                            if let Some(cell) = upgrade_cell {
-                                native.upgrades_queued += 1;
-                                native.osr_upgrades.push_back((job.clone(), cell));
-                            }
-                            OsrState::Ready(address, sig, inputs)
-                        }
+                    Ok(native) => match native.prepare_osr(&job) {
                         Err(why) => OsrState::Failed(why),
+                        Ok(prepared) => {
+                            let cells: Vec<Arc<AtomicU64>> = if native.level > QUICK_LEVEL {
+                                (0..1 + prepared.extra_headers.len())
+                                    .map(|_| Arc::new(AtomicU64::new(0)))
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
+                            match native.compile_osr(
+                                &runtime,
+                                &job,
+                                &prepared,
+                                native.level.min(QUICK_LEVEL),
+                                "",
+                                &cells,
+                            ) {
+                                Ok((address, sig, inputs)) => {
+                                    // made quickly: upgrade at the full level in the background, sharing `prepared`
+                                    if !cells.is_empty() {
+                                        native.osr_cells.extend(cells.iter().cloned());
+                                        native.upgrades_queued += 1;
+                                        native.osr_upgrades.push_back((job, prepared, cells));
+                                    }
+                                    OsrState::Ready(address, sig, inputs)
+                                }
+                                Err(why) => OsrState::Failed(why),
+                            }
+                        }
                     },
                 };
-                shared.osr.lock().expect("not poisoned").insert(key, state);
-                let mut pending = shared.pending.lock().expect("not poisoned");
-                *pending = pending.saturating_sub(1);
-                shared.idle.notify_all();
+                shared.osr.insert(key, state);
+                dec_pending(&shared);
                 continue;
             }
         };
-        let outcome = match built {
+        let outcome = match native.as_mut() {
             Err(why) => Outcome::Failed(why.clone()),
             Ok(native) => match names.get(&id) {
                 None => Outcome::Failed("not a function of the program".into()),
@@ -1621,7 +1818,7 @@ fn worker(
             },
         };
         // (the functions this one's module made are work before the request is done: a waiter must not see the JIT idle in between)
-        if let Some(Ok(native)) = native.as_ref() {
+        if let Ok(native) = native.as_ref() {
             if native.upgrades_queued > counted {
                 *shared.pending.lock().expect("not poisoned") += native.upgrades_queued - counted;
                 counted = native.upgrades_queued;
@@ -1652,19 +1849,21 @@ fn build_native(
         orc,
         compiled,
         context: jit::context(),
-        done: Default::default(),
+        done: FastSet::default(),
         first: true,
         level,
         check,
         registered: Vec::new(),
         bets: Vec::new(),
-        speculated: HashMap::new(),
-        upgrades: Default::default(),
+        speculated: FastMap::default(),
+        upgrades: VecDeque::new(),
+        spec_upgrades: VecDeque::new(),
         upgrades_queued: 0,
-        osr_upgrades: Default::default(),
+        osr_upgrades: VecDeque::new(),
+        osr_cells: Vec::new(),
         finalizing: None,
         copies: 0,
-        full: Default::default(),
+        full: FastSet::default(),
     })
 }
 

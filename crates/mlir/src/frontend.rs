@@ -30,22 +30,31 @@ pub struct Compiled {
     pub module: Module,
 }
 
+/// Runs a named pass pipeline on `module`, returning formatted diagnostics on failure.
+fn run_passes(
+    ctx: &Arc<Context>,
+    module: &mut dark_lang_dil::parser::ir::module::Module,
+    spec: &str,
+) -> Result<(), String> {
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse(spec, &registry).map_err(|e| format!("{e}"))?;
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline).keep_going(true);
+    manager
+        .run(ctx, module, &consumer, &codes)
+        .map(|_| ())
+        .map_err(|_| capture.take())
+}
+
 impl Compiled {
     /// Lowers the IR in place for the VM (the lowering the VM gets: `LOWER`). Do it after the MLIR module has been built from the IR
     /// ([`crate::build::build`] does not change the IR, so the IR needs no copy for either path).
     pub fn lower_for_vm(&mut self) -> Result<(), String> {
-        let capture = StringConsumer::new();
-        let consumer: Arc<dyn Consumer> = capture.clone();
-        let codes = dark_lang_diagnostics::code_registry();
-        let mut registry = PassRegistry::new();
-        register_standard(&mut registry);
-        let pipeline = Pipeline::parse(LOWER, &registry).map_err(|e| format!("{e}"))?;
-        let mut manager = PassManager::new();
-        manager.set_pipeline(pipeline).keep_going(true);
-        manager
-            .run(&self.ctx, &mut self.module, &consumer, &codes)
-            .map(|_| ())
-            .map_err(|_| capture.take())
+        run_passes(&self.ctx, &mut self.module, LOWER)
     }
 
     /// The module as text, for looking at (the JIT builds its MLIR module directly: see [`crate::build`]).
@@ -204,25 +213,12 @@ fn run_pipeline(
     crate::costs::install();
     // what the runtime provides (the allocator, the memory checks) resolves in the checks and is declared where the code is built: nothing is added to the program
     module.export_symbols(dark_lang_dil::vm::runtime_symbols());
-    let capture = StringConsumer::new();
-    let consumer: Arc<dyn Consumer> = capture.clone();
-    let codes = dark_lang_diagnostics::code_registry();
-    let mut registry = PassRegistry::new();
-    register_standard(&mut registry);
-    let pipeline = Pipeline::parse(
-        &if check {
-            format!("{STANDARD}, check-accesses, lower-asserts, assume-ranges, {FOR_MLIR}")
-        } else {
-            format!("{STANDARD}, lower-asserts, assume-ranges, {FOR_MLIR}")
-        },
-        &registry,
-    )
-    .map_err(|e| format!("{e}"))?;
-    let mut manager = PassManager::new();
-    manager.set_pipeline(pipeline).keep_going(true);
-    if manager.run(&ctx, &mut module, &consumer, &codes).is_err() {
-        return Err(capture.take());
-    }
+    let spec = if check {
+        format!("{STANDARD}, check-accesses, lower-asserts, assume-ranges, {FOR_MLIR}")
+    } else {
+        format!("{STANDARD}, lower-asserts, assume-ranges, {FOR_MLIR}")
+    };
+    run_passes(&ctx, &mut module, &spec)?;
     Ok(Compiled { ctx, module })
 }
 
@@ -246,22 +242,7 @@ pub fn instrument(
     ctx: &Arc<Context>,
     module: &mut dark_lang_dil::parser::ir::module::Module,
 ) -> Result<(), String> {
-    let capture = StringConsumer::new();
-    let consumer: Arc<dyn Consumer> = capture.clone();
-    let codes = dark_lang_diagnostics::code_registry();
-    let mut registry = PassRegistry::new();
-    register_standard(&mut registry);
-    let pipeline = Pipeline::parse(
-        "check-accesses-in-place, lower-asserts, assume-ranges",
-        &registry,
-    )
-    .map_err(|e| format!("{e}"))?;
-    let mut manager = PassManager::new();
-    manager.set_pipeline(pipeline).keep_going(true);
-    if manager.run(ctx, module, &consumer, &codes).is_err() {
-        return Err(capture.take());
-    }
-    Ok(())
+    run_passes(ctx, module, "check-accesses-in-place, lower-asserts, assume-ranges")
 }
 
 /// The optimizing passes the VM does not run (it starts fast): what the JIT does to a copy of the VM's module before it builds the MLIR, so a struct (a
@@ -270,19 +251,7 @@ pub fn optimize(
     ctx: &Arc<Context>,
     module: &mut dark_lang_dil::parser::ir::module::Module,
 ) -> Result<(), String> {
-    let capture = StringConsumer::new();
-    let consumer: Arc<dyn Consumer> = capture.clone();
-    let codes = dark_lang_diagnostics::code_registry();
-    let mut registry = PassRegistry::new();
-    register_standard(&mut registry);
-    let pipeline =
-        Pipeline::parse("sroa, simplify, simplify-cfg", &registry).map_err(|e| format!("{e}"))?;
-    let mut manager = PassManager::new();
-    manager.set_pipeline(pipeline).keep_going(true);
-    if manager.run(ctx, module, &consumer, &codes).is_err() {
-        return Err(capture.take());
-    }
-    Ok(())
+    run_passes(ctx, module, "sroa, simplify, simplify-cfg")
 }
 
 /// Makes the asserts of a module that is already lowered for the VM (and is not instrumented) into branches to panics, as the code for a backend needs.
@@ -290,16 +259,5 @@ pub fn lower_asserts(
     ctx: &Arc<Context>,
     module: &mut dark_lang_dil::parser::ir::module::Module,
 ) -> Result<(), String> {
-    let capture = StringConsumer::new();
-    let consumer: Arc<dyn Consumer> = capture.clone();
-    let codes = dark_lang_diagnostics::code_registry();
-    let mut registry = PassRegistry::new();
-    register_standard(&mut registry);
-    let pipeline = Pipeline::parse("lower-asserts", &registry).map_err(|e| format!("{e}"))?;
-    let mut manager = PassManager::new();
-    manager.set_pipeline(pipeline).keep_going(true);
-    if manager.run(ctx, module, &consumer, &codes).is_err() {
-        return Err(capture.take());
-    }
-    Ok(())
+    run_passes(ctx, module, "lower-asserts")
 }

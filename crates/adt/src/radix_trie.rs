@@ -1,13 +1,19 @@
 use smallvec::SmallVec;
 use wide::{CmpEq, u8x16, u8x32};
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RadixTrie<D> {
     /// Single place where all the nodes are stored and can be accessed through
     /// index.
     nodes: Vec<RadixNode>,
     /// Storage for the user data and accessed by the data index.
     data: Vec<D>,
+}
+
+impl<D> Default for RadixTrie<D> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

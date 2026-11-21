@@ -15,13 +15,12 @@ vm.call("main", &[Value::Int(3)])?;
 
 * **The first** (`vm::run_core`) holds every value as a `Value` and asks the op's dialect to run each op that is not a plain scalar one. It runs
   everything, under a debugger too, and gives every error a stack.
-* **The bytecode engine** (`vm::bc`) runs the functions that qualify: registers are plain 64 bit words, ops are a flat list, a call is a frame on one
-  stack. It is several times faster (`perf`: 14 to 60 ns per unit of work, against 40 to 560).
+* **The bytecode engine** (`vm::bc`) runs the functions that qualify: registers are plain 64 bit words, ops are a flat array of compact 16-byte instructions with pooled edge/move/call tables, peephole-fused branches/indexed memory ops/power-of-two divisions, and a single flat value stack. It is several times faster (`perf`: 8 to 38 ns per unit of work, against 40 to 560).
 
 A function qualifies when it holds only numbers (integers of any width, floats, addresses, vectors and unions as values of their dialect's) and
 structs and arrays of numbers (a memref descriptor is one), takes nothing from the stack of allocas, and every function it calls qualifies (functions
-that call each other too). An op the engine has no code for (a division by a value, `fptosi`, an `f80`, a vector op) is run by its dialect
-(`Op::Slow`), so the answer and the error are the first interpreter's.
+that call each other too). Less common ops and dialect fallbacks (non-power-of-two variable divisions, `fptosi`, `f80`, vector ops) go through
+`Op::Extra` / `ExtraOp::Slow`, so the hot dispatch loop stays small while preserving the first interpreter's exact semantics and error stacks.
 
 The engine is used when a call starts, except under a debugger. It does what the first one does at the same places: calls are counted for the JIT
 (a callee with native code is called as native code), block entries are counted (the JIT reads them to find blocks that never ran), a hot loop is

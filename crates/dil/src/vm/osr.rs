@@ -9,6 +9,11 @@
 
 use std::sync::Arc;
 
+use dark_lang_adt::{
+    dom_tree::KeyedDomTree,
+    map::{FastMap, FastSet},
+};
+
 use super::{Unit, ffi::Signature};
 use crate::parser::ir::{
     context::Context,
@@ -32,7 +37,7 @@ pub struct Plan {
 /// interpreter that [`plan`] serves alone has a register for each value, and needs no such thing).
 pub fn native_plan(module: &Module, func: OpId, header_index: usize) -> Option<Plan> {
     let plan = plan(module, func, header_index)?;
-    let mut defined = std::collections::HashSet::new();
+    let mut defined = FastSet::default();
     for &b in &plan.blocks {
         defined.extend(module.block(b).args.iter().copied());
         for op in module.block_ops(b) {
@@ -125,64 +130,32 @@ fn defs_dominate_uses(
     module: &Module,
     blocks: &[BlockId],
     header: BlockId,
-    defined: &std::collections::HashSet<ValueId>,
+    defined: &FastSet<ValueId>,
 ) -> bool {
-    use std::collections::{HashMap, HashSet};
-    let index: HashMap<BlockId, usize> = blocks.iter().enumerate().map(|(i, &b)| (b, i)).collect();
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); blocks.len()];
-    for (i, &b) in blocks.iter().enumerate() {
+    let in_scope: FastSet<BlockId> = blocks.iter().copied().collect();
+    let dom = KeyedDomTree::build(header, |b, out| {
         let tail = module.block(b).tail;
         if tail.is_valid() {
             for s in module.op(tail).successors.iter() {
-                if let Some(&j) = index.get(&s.block) {
-                    preds[j].push(i);
+                if in_scope.contains(&s.block) {
+                    out.push(s.block);
                 }
             }
         }
-    }
-    let entry = index[&header];
-    // dominator sets, to a fixed point (functions are small)
-    let all: HashSet<usize> = (0..blocks.len()).collect();
-    let mut dom: Vec<HashSet<usize>> = (0..blocks.len())
-        .map(|i| if i == entry { HashSet::from([entry]) } else { all.clone() })
-        .collect();
-    loop {
-        let mut changed = false;
-        for i in 0..blocks.len() {
-            if i == entry {
-                continue;
-            }
-            let mut next: Option<HashSet<usize>> = None;
-            for &p in &preds[i] {
-                next = Some(match next {
-                    None => dom[p].clone(),
-                    Some(n) => n.intersection(&dom[p]).copied().collect(),
-                });
-            }
-            let mut next = next.unwrap_or_default();
-            next.insert(i);
-            if next != dom[i] {
-                dom[i] = next;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    // where each value is defined
-    let mut at: HashMap<ValueId, usize> = HashMap::new();
-    for (i, &b) in blocks.iter().enumerate() {
+    });
+
+    let mut def_block: FastMap<ValueId, BlockId> = FastMap::default();
+    for &b in blocks {
         for &a in &module.block(b).args {
-            at.insert(a, i);
+            def_block.insert(a, b);
         }
         for op in module.block_ops(b) {
             for &(r, _) in module.op(op).results.iter() {
-                at.insert(r, i);
+                def_block.insert(r, b);
             }
         }
     }
-    for (i, &b) in blocks.iter().enumerate() {
+    for &b in blocks {
         for op in module.block_ops(b) {
             let data = module.op(op);
             for u in data
@@ -191,8 +164,8 @@ fn defs_dominate_uses(
                 .chain(data.successors.iter().flat_map(|s| s.args.iter()))
             {
                 if defined.contains(&u.value) {
-                    if let Some(&d) = at.get(&u.value) {
-                        if !dom[i].contains(&d) {
+                    if let Some(&def) = def_block.get(&u.value) {
+                        if !dom.dominates(def, b) {
                             return false;
                         }
                     }

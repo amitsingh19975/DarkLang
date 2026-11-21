@@ -17,7 +17,13 @@ perf compile NAME             native code made again and again, for a profiler
 PERF_LEVEL=0..3               the JIT's optimization level
 ```
 
-`crates/mlir/perf-after.tsv` holds the numbers of the last change; `perf-baseline.tsv` those before the interpreter work.
+`crates/mlir/perf-after.tsv` holds the latest recorded numbers; `crates/mlir/perf-baseline.tsv` holds the pre-bytecode baseline.
+
+For lexer, CST parser, CST-to-IR conversion, and pass throughput against MLIR, run:
+
+```text
+cargo run --release -p dark-lang-mlir --example ir_vs_mlir
+```
 
 `perf --check FILE [--max PERCENT]` is `--compare` that fails (exit status 1, naming the columns) when the interpreter, compile, native or tiered column of
 a workload is more than PERCENT (40 by default) slower than the kept file; run it after a change to the VM or the JIT. Timings vary by about 10% from run

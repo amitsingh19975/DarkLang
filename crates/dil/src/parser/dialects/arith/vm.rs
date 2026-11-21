@@ -99,7 +99,7 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             register(frame, types[1], &operands[1]),
         ) {
             if let Some(r) = Simd::binary(name, &a, &b) {
-                return finish(frame, op, Value::Simd(r));
+                return finish(frame, op, Value::Simd(std::sync::Arc::new(r)));
             }
         }
     }
@@ -613,7 +613,7 @@ fn dense_constant(
 fn register(frame: &VmFrame<'_>, ty: TypeId, value: &Value) -> Option<Simd> {
     let (elem, _) = simd::shape(frame.ctx, ty)?;
     match value {
-        Value::Simd(s) if s.elem() == elem => Some(*s),
+        Value::Simd(s) if s.elem() == elem => Some(**s),
         Value::Vector(items) => Simd::pack(elem, items),
         _ => None,
     }

@@ -61,7 +61,7 @@ impl BitVector {
     pub fn reserve(&mut self, size: usize) {
         let needed = words_for(size);
         if needed > self.bits.len() {
-            self.bits.resize(needed, 0);
+            self.bits.reserve(needed - self.bits.len());
         }
     }
 
@@ -71,16 +71,53 @@ impl BitVector {
         self.bits[word(idx)] & mask(idx) != 0
     }
 
+    /// Tests bit `idx`, returning `false` if `idx >= self.len()`.
+    #[inline]
+    pub fn test_or_false(&self, idx: usize) -> bool {
+        idx < self.len && (self.bits[word(idx)] & mask(idx) != 0)
+    }
+
     #[inline]
     pub fn set(&mut self, idx: usize) {
         debug_assert!(idx < self.len, "index {idx} out of range {}", self.len);
         self.bits[word(idx)] |= mask(idx);
     }
 
+    /// Sets bit `idx`, growing the bit vector if needed.
+    /// Returns `true` if the bit was previously unset.
+    #[inline]
+    pub fn set_growing(&mut self, idx: usize) -> bool {
+        if idx >= self.len {
+            let new_words = words_for(idx + 1);
+            if new_words > self.bits.len() {
+                self.bits.resize(new_words, 0);
+            }
+            self.len = idx + 1;
+        }
+        let w = &mut self.bits[word(idx)];
+        let m = mask(idx);
+        let was_unset = *w & m == 0;
+        *w |= m;
+        was_unset
+    }
+
     #[inline]
     pub fn reset(&mut self, idx: usize) {
         debug_assert!(idx < self.len, "index {idx} out of range {}", self.len);
         self.bits[word(idx)] &= !mask(idx);
+    }
+
+    /// Clears bit `idx` if it is within bounds. Returns `true` if it was set.
+    #[inline]
+    pub fn reset_if_set(&mut self, idx: usize) -> bool {
+        if idx >= self.len {
+            return false;
+        }
+        let w = &mut self.bits[word(idx)];
+        let m = mask(idx);
+        let was_set = *w & m != 0;
+        *w &= !m;
+        was_set
     }
 
     #[inline]

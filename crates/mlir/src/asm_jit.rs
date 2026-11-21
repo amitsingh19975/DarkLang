@@ -17,11 +17,11 @@
 //! A vector input's slot holds the address of its lanes, and a vector output's the address of room for them.
 
 use std::{
-    collections::HashMap,
     ffi::CString,
-    sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}},
+    sync::{Arc, atomic::{AtomicUsize, Ordering}},
 };
 
+use dark_lang_adt::map::ConcurrentMap;
 use dark_lang_dil::vm::{
     asm::{AsmCompiler, AsmSpec},
     ffi::{Kind, Scalar},
@@ -39,7 +39,7 @@ pub struct AsmJit {
     /// The JIT, made when the first block is compiled when this was built with [`AsmJit::lazy`].
     orc: std::sync::OnceLock<Result<Arc<OrcJit>, String>>,
     /// A block compiled already, by what it is.
-    made: Mutex<HashMap<String, usize>>,
+    made: ConcurrentMap<String, usize>,
 }
 
 /// Names are unique across every `AsmJit` of the process, which may share a JIT.
@@ -60,7 +60,7 @@ impl AsmJit {
     pub fn lazy() -> AsmJit {
         AsmJit {
             orc: std::sync::OnceLock::new(),
-            made: Mutex::new(HashMap::new()),
+            made: ConcurrentMap::default(),
         }
     }
 
@@ -338,8 +338,8 @@ impl AsmCompiler for AsmJit {
             ));
         }
         let key = format!("{spec:?}");
-        if let Some(&done) = self.made.lock().expect("not poisoned").get(&key) {
-            return Ok(done);
+        if let Some(done) = self.made.get(&key) {
+            return Ok(*done);
         }
         let name = format!("__dark_asm_{}", COUNT.fetch_add(1, Ordering::Relaxed));
         // SAFETY: the context, module and builder are made and disposed here; the JIT takes the module and context over when it is added
@@ -356,7 +356,7 @@ impl AsmCompiler for AsmJit {
             orc.add_ir(context, module)?;
             orc.lookup(&name)?
         };
-        self.made.lock().expect("not poisoned").insert(key, address);
+        self.made.insert(key, address);
         Ok(address)
     }
 }

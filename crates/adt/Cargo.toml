@@ -6,6 +6,8 @@ edition = "2024"
 [dependencies]
 compact_str.workspace = true
 ahash.workspace = true
+boxcar.workspace = true
+dashmap.workspace = true
 memmap2.workspace = true
 region.workspace = true
 libc.workspace = true

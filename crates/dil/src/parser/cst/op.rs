@@ -288,6 +288,7 @@ fn custom_op(p: &mut Parser) -> Option<OpInfo> {
     let name = parse_op_name(p);
     n.complete(p, NodeKind::Name);
     let name = name?;
+    let name: &str = &name;
     let name_span = TokenSpan::from_toks(name_tok, TokenIndex::new(p.pos().value() - 1));
 
     let interned = p.intern_op_name(name);
@@ -585,7 +586,7 @@ pub(super) fn statement(p: &mut Parser) {
 // MARK: Locations
 
 fn at_loc(p: &Parser) -> bool {
-    p.at(Identifier) && p.cur_text() == "loc" && p.nth_at(1, LParen)
+    p.at(Identifier) && p.nth_at(1, LParen) && p.cur_ident_str() == "loc"
 }
 
 /// `~name` after an op: the capture table its location is tagged with.
