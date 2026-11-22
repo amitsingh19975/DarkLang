@@ -118,6 +118,10 @@ impl IrDialect for AggregateDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn dump(
         &self,
         writer: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -126,5 +130,91 @@ impl IrDialect for AggregateDialect {
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
         dump::dump(writer, ctx, module, item)
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for AggregateDialect {
+    fn hover_op(
+        &self,
+        lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let base = match op_name {
+            "struct.make" => "Constructs a `struct<...>` value from field operands in declaration order.",
+            "struct.extract" => "Extracts a named field from a `struct<...>` value.",
+            "struct.insert" => "Returns a copy of a `struct<...>` with one named field replaced.",
+            "struct.unpack" => "Unpacks all fields of a `struct<...>` into separate SSA results.",
+            "union.make" => "Constructs a `union<...>` holding the specified field.",
+            "union.extract" => "Reads a `union<...>`'s storage interpreted as the specified field.",
+            "array.make" => "Constructs an `array<NxT>` value from element operands.",
+            "array.extract" => "Extracts an element at constant index from an `array<NxT>`.",
+            "array.insert" => "Returns a copy of an `array<NxT>` with the element at constant index replaced.",
+            "layout.size_of" => "Target byte size of a type (`index`).",
+            "layout.align_of" => "Target alignment in bytes of a type (`index`).",
+            "layout.offset_of" => "Byte offset of a struct field (`index`).",
+            "layout.cache_line" => "Target CPU cache line size in bytes (`index`).",
+            "layout.cache_pad" => "Padding bytes needed to align a type to a cache line (`index`).",
+            "layout.cache_size" => "Size of a type rounded up to a cache line multiple (`index`).",
+            _ => return None,
+        };
+        if let Some(field) = lsp.op_attr_str(op, "field") {
+            Some(format!("{base}\n\nField: `{field}`"))
+        } else {
+            Some(base.to_owned())
+        }
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{LspCompletionKind, push_matching_items};
+        if line_prefix.contains("struct.insert") || line_prefix.contains("array.insert") {
+            push_matching_items(
+                &[("into", "target aggregate to insert into")],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        }
+    }
+
+    fn signature_help(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::{
+            LspSignature, active_comma_index, line_op_and_rest,
+        };
+        let (op, rest) = line_op_and_rest(line_prefix)?;
+        if rest.is_empty() {
+            return None;
+        }
+        let (label, params): (&str, &[&str]) = match op {
+            "struct.make" => ("struct.make %f0, %f1, ... : struct<...>", &["%fields..."]),
+            "struct.extract" => ("struct.extract %s, field : struct<...>", &["%s", "field"]),
+            "struct.insert" => ("struct.insert %val into %s, field : struct<...>", &["%val into %s", "field"]),
+            "union.make" => ("union.make %val, field : union<...>", &["%val", "field"]),
+            "union.extract" => ("union.extract %u, field : union<...>", &["%u", "field"]),
+            "array.make" => ("array.make %e0, %e1, ... : array<NxT>", &["%elements..."]),
+            "array.extract" => ("array.extract %a, idx : array<NxT>", &["%a", "idx"]),
+            "array.insert" => ("array.insert %val into %a, idx : array<NxT>", &["%val into %a", "idx"]),
+            "layout.offset_of" => ("layout.offset_of struct<...>, field", &["type", "field"]),
+            _ => return None,
+        };
+        let active = active_comma_index(rest).min(params.len().saturating_sub(1) as u32);
+        Some(LspSignature {
+            label: label.to_owned(),
+            documentation: None,
+            parameters: params.iter().map(|s| (*s).to_owned()).collect(),
+            active_parameter: Some(active),
+        })
     }
 }

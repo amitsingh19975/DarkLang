@@ -9,6 +9,8 @@
 //! [`Parser::repeat`] / [`Parser::delimited`], which consume a token (or stop) on every
 //! iteration, so a missed `expect` can produce a bad tree but not a hang.
 
+use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
+
 use crate::lexer::tokens::IrTokenKind;
 
 use super::{marker::CompletedMarker, node::NodeKind, parser::Parser};
@@ -95,6 +97,78 @@ impl Parser<'_, '_, '_> {
                 ))
     }
 
+    /// If the opening delimiter at `open` has a matching closer on the same source line within
+    /// this parser's slice, returns that closing token index.
+    fn same_line_matched_close(&self, open: TokenIndex) -> Option<TokenIndex> {
+        let close = self.buf.get_matched_closing_token(open);
+        if !close.is_valid() || close.value() <= open.value() || close.value() >= self.limit {
+            return None;
+        }
+        let open_off = self.buf.get_token_offset(open) as usize;
+        let close_off = self.buf.get_token_offset(close) as usize;
+        let src = self.buf.source.as_str();
+        if close_off <= src.len()
+            && open_off <= close_off
+            && !src[open_off..close_off].contains('\n')
+        {
+            Some(close)
+        } else {
+            None
+        }
+    }
+
+    /// Consume one recovery token, skipping balanced same-line `{ ... }` / `( ... )` / `[ ... ]`
+    /// atomically and tracking multi-line openers in `delims` so a stray `{ ... }` never leaves
+    /// its closing `}` behind to terminate an enclosing region.
+    fn skip_recovery_unit(&mut self, delims: &mut Vec<IrTokenKind>) {
+        let k = self.peek();
+        if let Some(close_kind) = match k {
+            IrTokenKind::LBrace => Some(IrTokenKind::RBrace),
+            IrTokenKind::LParen => Some(IrTokenKind::RParen),
+            IrTokenKind::LBracket => Some(IrTokenKind::RBracket),
+            _ => None,
+        } {
+            if let Some(close_tok) = self.same_line_matched_close(self.pos) {
+                while !self.at_eof() && self.pos.value() <= close_tok.value() {
+                    self.skip_token();
+                }
+                return;
+            }
+            delims.push(close_kind);
+        }
+        self.skip_token();
+    }
+
+    /// Skip tokens until `stop`, the ambient recovery set, or EOF, keeping balanced delimiters
+    /// consumed during recovery paired with their own closers.
+    fn skip_until(&mut self, stop: TokenSet, consume_first: bool) {
+        let mut delims = Vec::new();
+        if consume_first {
+            if self.at_eof() {
+                return;
+            }
+            self.skip_recovery_unit(&mut delims);
+        }
+        while !self.at_eof() {
+            let k = self.peek();
+            if delims.last().copied() == Some(k) {
+                delims.pop();
+                self.skip_token();
+                continue;
+            }
+            if delims.is_empty() {
+                if stop.contains(k) || self.at_recovery() {
+                    break;
+                }
+            } else if self.stmt_start.is_some_and(|starts| starts(self)) {
+                // Stop an unclosed `{`/`(`/ `[` at the next statement so typing an incomplete
+                // delimiter never swallows the rest of the enclosing block or function.
+                break;
+            }
+            self.skip_recovery_unit(&mut delims);
+        }
+    }
+
     /// Skip tokens (into one `Error` node) until `extra`, the ambient set, or EOF.
     /// Consumes nothing if already there.
     pub fn recover(&mut self, extra: TokenSet) {
@@ -102,9 +176,7 @@ impl Parser<'_, '_, '_> {
             return;
         }
         let m = self.start();
-        while !extra.contains(self.peek()) && !self.at_recovery() {
-            self.skip_token();
-        }
+        self.skip_until(extra, false);
         m.complete(self, NodeKind::Error);
     }
 
@@ -128,10 +200,7 @@ impl Parser<'_, '_, '_> {
             return;
         }
         let m = self.start();
-        self.skip_token();
-        while !until.contains(self.peek()) && !self.at_recovery() {
-            self.skip_token();
-        }
+        self.skip_until(until, true);
         m.complete(self, NodeKind::Error);
     }
 

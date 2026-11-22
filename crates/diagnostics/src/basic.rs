@@ -774,6 +774,18 @@ impl Diagnostic {
         &self.labels
     }
 
+    pub fn code(&self) -> Option<&AnnotatedString> {
+        self.code.as_ref()
+    }
+
+    pub fn notes(&self) -> &[AnnotatedString] {
+        &self.notes
+    }
+
+    pub fn help(&self) -> &[AnnotatedString] {
+        &self.help
+    }
+
     pub fn fixes(&self) -> &[Fix] {
         &self.fixit
     }

@@ -16,6 +16,7 @@ use super::context::Context;
 
 pub mod dialect;
 pub mod ids;
+pub mod lsp;
 pub mod match_rule;
 pub mod reg;
 

@@ -33,7 +33,7 @@ use smallvec::{SmallVec, smallvec};
 use super::tokens::IrTokenKind;
 use crate::parser::cst::parallel::ParallelConfig;
 
-pub(crate) type TokenizedBuffer =
+pub type TokenizedBuffer =
     dark_lang_common::lexer::token_buffer::TokenizedBuffer<IrTokenKind>;
 pub(crate) type TokenInfo = dark_lang_common::lexer::token_info::TokenInfo<IrTokenKind>;
 

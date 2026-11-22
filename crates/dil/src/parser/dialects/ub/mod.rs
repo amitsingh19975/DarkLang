@@ -118,6 +118,10 @@ impl IrDialect for UbDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn dump(
         &self,
         writer: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -126,5 +130,19 @@ impl IrDialect for UbDialect {
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
         crate::parser::declarative::dump_item(writer, ctx, module, item, find)
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for UbDialect {
+    fn hover_op(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        (op_name == "ub.poison").then(|| {
+            "Materializes a poison (undefined) value of the given type. Pure, non-constant; passes may fold operations consuming it."
+                .to_owned()
+        })
     }
 }

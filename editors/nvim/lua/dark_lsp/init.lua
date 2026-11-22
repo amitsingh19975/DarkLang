@@ -1,0 +1,349 @@
+--- Neovim LSP integration for Dark Intermediate Language (.dil) via `dark-lsp`.
+---
+--- Supports:
+---   - Explicit binary path (`opts.bin` or `DARK_LSP_BIN` env var) or custom `opts.cmd`
+---   - Automatic detection of this repo's built binary (`target/release/dark-lsp` / `target/debug/dark-lsp`)
+---   - Fallback to `dark-lsp` on `$PATH`
+---   - Works on Neovim 0.10 and 0.11+ without external plugin dependencies.
+
+local M = {}
+
+local state = {
+  configured = false,
+  opts = {},
+  augroup = nil,
+}
+
+--- Resolves the repository root containing `editors/nvim/lua/dark_lsp/init.lua`.
+local function detect_repo_root()
+  local src = debug.getinfo(1, "S").source
+  if src:sub(1, 1) == "@" then
+    src = src:sub(2)
+  end
+  -- .../editors/nvim/lua/dark_lsp/init.lua -> 5 parent steps up to repo root.
+  return vim.fn.fnamemodify(src, ":p:h:h:h:h:h")
+end
+
+--- Resolves the `dark-lsp` command list from user options, `DARK_LSP_BIN`, repo build outputs,
+--- or `$PATH`.
+--- @param opts table
+--- @return string[]|nil cmd, string|nil err
+function M.resolve_cmd(opts)
+  opts = opts or state.opts or {}
+
+  if type(opts.cmd) == "table" and #opts.cmd > 0 then
+    return opts.cmd, nil
+  end
+  if type(opts.cmd) == "string" and opts.cmd ~= "" then
+    return { opts.cmd, "--stdio" }, nil
+  end
+
+  local extra_args = opts.args or { "--stdio" }
+  local function with_args(bin)
+    local cmd = { bin }
+    for _, a in ipairs(extra_args) do
+      table.insert(cmd, a)
+    end
+    return cmd
+  end
+
+  -- 1. Explicit binary path (`opts.bin` or `DARK_LSP_BIN`).
+  local explicit = opts.bin or vim.env.DARK_LSP_BIN
+  if explicit and explicit ~= "" then
+    local expanded = vim.fn.expand(explicit)
+    if vim.fn.executable(expanded) == 1 then
+      return with_args(expanded), nil
+    end
+    return nil, ("dark-lsp binary is not executable: %s"):format(expanded)
+  end
+
+  -- 2. Repo build outputs (`target/release/dark-lsp`, `target/debug/dark-lsp`).
+  local repo_root = opts.repo_root or detect_repo_root()
+  local profiles
+  if opts.profile == "debug" then
+    profiles = { "debug", "release" }
+  elseif opts.profile == "release" then
+    profiles = { "release", "debug" }
+  else
+    -- Prefer whichever built binary is newest, defaulting to release then debug.
+    local rel = repo_root .. "/target/release/dark-lsp"
+    local dbg = repo_root .. "/target/debug/dark-lsp"
+    local rel_ok = vim.fn.executable(rel) == 1
+    local dbg_ok = vim.fn.executable(dbg) == 1
+    if rel_ok and dbg_ok then
+      if vim.fn.getftime(dbg) > vim.fn.getftime(rel) then
+        profiles = { "debug", "release" }
+      else
+        profiles = { "release", "debug" }
+      end
+    else
+      profiles = { "release", "debug" }
+    end
+  end
+
+  for _, profile in ipairs(profiles) do
+    local candidate = repo_root .. "/target/" .. profile .. "/dark-lsp"
+    if vim.fn.executable(candidate) == 1 then
+      return with_args(candidate), nil
+    end
+  end
+
+  -- 3. Fallback to `dark-lsp` on `$PATH`.
+  if vim.fn.executable("dark-lsp") == 1 then
+    return with_args(vim.fn.exepath("dark-lsp")), nil
+  end
+
+  return nil, (
+    "dark-lsp binary not found. Build it with `cargo build -p dark-lang-lsp --bin dark-lsp` "
+    .. "(or run `:DarkLspBuild`), or set `opts.bin` / `DARK_LSP_BIN`."
+  )
+end
+
+local function find_root_dir(bufnr, markers)
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  local start = (name ~= "" and vim.fs.dirname(name)) or vim.fn.getcwd()
+  if vim.fs.root then
+    local root = vim.fs.root(bufnr, markers)
+    if root then
+      return root
+    end
+  else
+    local found = vim.fs.find(markers, { path = start, upward = true })[1]
+    if found then
+      return vim.fs.dirname(found)
+    end
+  end
+  return start
+end
+
+local function setup_highlights()
+  -- Map dark-lsp semantic token types/modifiers cleanly to standard Tree-sitter capture groups
+  -- (with `default = true` so the user's active colorscheme controls the exact palette, matching
+  -- Rust/tree-sitter highlighting in Catppuccin, TokyoNight, Kanagawa, Gruvbox, RosePine, etc.).
+  local links = {
+    ["@lsp.type.comment.dil"] = "@comment",
+    ["@lsp.type.keyword.dil"] = "@keyword",
+    ["@lsp.type.namespace.dil"] = "@module",
+    ["@lsp.type.function.dil"] = "@function",
+    ["@lsp.type.variable.dil"] = "@variable",
+    ["@lsp.type.type.dil"] = "@type",
+    ["@lsp.type.label.dil"] = "@label",
+    ["@lsp.type.decorator.dil"] = "@attribute",
+    ["@lsp.type.number.dil"] = "@number",
+    ["@lsp.type.string.dil"] = "@string",
+    ["@lsp.type.operator.dil"] = "@operator",
+    ["@lsp.type.macro.dil"] = "@function.macro",
+    ["@lsp.type.parameter.dil"] = "@variable.parameter",
+    ["@lsp.type.property.dil"] = "@property",
+    ["@lsp.type.enumMember.dil"] = "@constant",
+    ["@lsp.typemod.type.defaultLibrary.dil"] = "@type.builtin",
+    ["@lsp.typemod.variable.static.dil"] = "@constant",
+    ["@lsp.typemod.function.declaration.dil"] = "@function",
+  }
+  for group, target in pairs(links) do
+    vim.api.nvim_set_hl(0, group, { link = target, default = true })
+  end
+end
+
+local function open_report_buffer(title, text)
+  vim.cmd("botright new")
+  local buf = vim.api.nvim_get_current_buf()
+  vim.bo[buf].buftype = "nofile"
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].filetype = "markdown"
+  vim.api.nvim_buf_set_name(buf, title)
+  local lines = vim.split(text or "", "\n", { plain = true })
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+end
+
+local function get_client(bufnr)
+  local clients = vim.lsp.get_clients({ bufnr = bufnr, name = "dark_lsp" })
+  return clients[1]
+end
+
+local function exec_command(bufnr, command, title)
+  local client = get_client(bufnr)
+  if not client then
+    vim.notify("dark-lsp is not attached to this buffer", vim.log.levels.WARN)
+    return
+  end
+  local uri = vim.uri_from_bufnr(bufnr)
+  client:request("workspace/executeCommand", {
+    command = command,
+    arguments = { uri },
+  }, function(err, result)
+    if err then
+      vim.notify(("dark-lsp %s failed: %s"):format(command, err.message or vim.inspect(err)), vim.log.levels.ERROR)
+      return
+    end
+    if title and type(result) == "string" then
+      open_report_buffer(title, result)
+    end
+  end, bufnr)
+end
+
+local function attach_buffer(bufnr)
+  local opts = state.opts
+  local cmd, err = M.resolve_cmd(opts)
+  if not cmd then
+    vim.notify(err, vim.log.levels.WARN)
+    return
+  end
+
+  local markers = opts.root_markers or { "Cargo.toml", ".git" }
+  local root_dir = find_root_dir(bufnr, markers)
+
+  local client_id = vim.lsp.start({
+    name = "dark_lsp",
+    cmd = cmd,
+    root_dir = root_dir,
+    capabilities = opts.capabilities or vim.lsp.protocol.make_client_capabilities(),
+    init_options = {
+      dark = {
+        fullChecks = opts.full_checks == true,
+      },
+    },
+    settings = {
+      dark = {
+        fullChecks = opts.full_checks == true,
+      },
+    },
+    on_attach = function(client, buf)
+      if opts.inlay_hints ~= false and vim.lsp.inlay_hint then
+        pcall(vim.lsp.inlay_hint.enable, true, { bufnr = buf })
+      end
+      if opts.autocompletion == true and vim.lsp.completion then
+        pcall(vim.lsp.completion.enable, true, client.id, buf, { autotrigger = true })
+      end
+      if type(opts.on_attach) == "function" then
+        opts.on_attach(client, buf)
+      end
+    end,
+  }, {
+    bufnr = bufnr,
+  })
+
+  return client_id
+end
+
+local function register_commands()
+  vim.api.nvim_create_user_command("DarkLspInfo", function()
+    local bufnr = vim.api.nvim_get_current_buf()
+    local cmd, err = M.resolve_cmd(state.opts)
+    local client = get_client(bufnr)
+    local lines = {
+      "dark-lsp status:",
+      "  resolved cmd : " .. (cmd and table.concat(cmd, " ") or ("<missing: " .. tostring(err) .. ">")),
+      "  attached     : " .. (client and ("yes (client id " .. client.id .. ")") or "no"),
+      "  root_dir     : " .. (client and tostring(client.config.root_dir) or "<none>"),
+      "  full_checks  : " .. tostring(state.opts.full_checks == true),
+    }
+    vim.notify(table.concat(lines, "\n"), vim.log.levels.INFO)
+  end, { desc = "Show dark-lsp binary path and connection info" })
+
+  vim.api.nvim_create_user_command("DarkLspRestart", function()
+    for _, client in ipairs(vim.lsp.get_clients({ name = "dark_lsp" })) do
+      client:stop(true)
+    end
+    vim.defer_fn(function()
+      for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+        if vim.api.nvim_buf_is_loaded(bufnr) and vim.bo[bufnr].filetype == "dil" then
+          attach_buffer(bufnr)
+        end
+      end
+    end, 150)
+  end, { desc = "Restart dark-lsp on all open .dil buffers" })
+
+  vim.api.nvim_create_user_command("DarkLspBuild", function(cmd_opts)
+    local profile = (cmd_opts.args ~= "" and cmd_opts.args) or state.opts.profile or "debug"
+    local repo_root = state.opts.repo_root or detect_repo_root()
+    local args = { "cargo", "build", "-p", "dark-lang-lsp", "--bin", "dark-lsp" }
+    if profile == "release" then
+      table.insert(args, "--release")
+    end
+    vim.notify("Building dark-lsp (" .. profile .. ")...", vim.log.levels.INFO)
+    vim.system(args, { cwd = repo_root, text = true }, function(res)
+      vim.schedule(function()
+        if res.code ~= 0 then
+          vim.notify("dark-lsp build failed:\n" .. (res.stderr or ""), vim.log.levels.ERROR)
+          return
+        end
+        state.opts.profile = profile
+        vim.notify("dark-lsp (" .. profile .. ") built successfully; restarting...", vim.log.levels.INFO)
+        vim.cmd("DarkLspRestart")
+      end)
+    end)
+  end, {
+    nargs = "?",
+    complete = function()
+      return { "debug", "release" }
+    end,
+    desc = "Build dark-lsp (debug or release) and restart",
+  })
+
+  vim.api.nvim_create_user_command("DarkLspExplainOwnership", function()
+    exec_command(vim.api.nvim_get_current_buf(), "dark.explainOwnership", "DIL: Explain Ownership")
+  end, { desc = "Run dark.explainOwnership on the current .dil buffer" })
+
+  vim.api.nvim_create_user_command("DarkLspAuditOwnership", function()
+    exec_command(vim.api.nvim_get_current_buf(), "dark.auditOwnership", "DIL: Audit Ownership")
+  end, { desc = "Run dark.auditOwnership on the current .dil buffer" })
+
+  vim.api.nvim_create_user_command("DarkLspFormatCanonical", function()
+    exec_command(vim.api.nvim_get_current_buf(), "dark.formatCanonical", nil)
+  end, { desc = "Format current .dil buffer canonically via compiler dumper" })
+end
+
+--- Configures and enables `dark-lsp` for `.dil` files.
+---
+--- Options (`opts`):
+--- - `bin` (`string?`): Explicit path to the `dark-lsp` executable (overrides `DARK_LSP_BIN` & auto-detect).
+--- - `cmd` (`string[]|string?`): Full command override (e.g. `{ "/path/to/dark-lsp", "--stdio" }`).
+--- - `profile` (`"debug"|"release"|nil`): Preferred Cargo build profile when auto-detecting from `target/`.
+--- - `repo_root` (`string?`): Path to the `dark-lang` workspace root (auto-detected by default).
+--- - `full_checks` (`boolean?`): Enable full `STANDARD` verification pipeline (default `false`).
+--- - `inlay_hints` (`boolean?`): Auto-enable LSP inlay hints on attach (default `true`).
+--- - `root_markers` (`string[]?`): Workspace root markers (default `{ "Cargo.toml", ".git" }`).
+--- - `capabilities` (`table?`): Custom LSP client capabilities (e.g. from `blink.cmp` / `cmp_nvim_lsp`).
+--- - `on_attach` (`fun(client, bufnr)?`): Callback invoked when `dark-lsp` attaches to a buffer.
+function M.setup(opts)
+  state.opts = vim.tbl_deep_extend("force", {}, opts or {})
+  state.configured = true
+
+  vim.filetype.add({ extension = { dil = "dil" } })
+  setup_highlights()
+  register_commands()
+
+  if state.augroup then
+    vim.api.nvim_del_augroup_by_id(state.augroup)
+  end
+  state.augroup = vim.api.nvim_create_augroup("dark_lsp", { clear = true })
+
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = state.augroup,
+    callback = setup_highlights,
+  })
+
+  vim.api.nvim_create_autocmd("FileType", {
+    group = state.augroup,
+    pattern = "dil",
+    callback = function(ev)
+      attach_buffer(ev.buf)
+    end,
+  })
+
+  -- Attach immediately to any already-open `.dil` buffers.
+  for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(bufnr) and vim.bo[bufnr].filetype == "dil" then
+      attach_buffer(bufnr)
+    end
+  end
+end
+
+function M.is_configured()
+  return state.configured
+end
+
+return M

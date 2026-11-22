@@ -90,13 +90,92 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
         attrs.set("dark.pointer_hints", MlirAttr::Array(pointer_hints));
     }
     // purity: what the function does to memory
+    let mut has_memory = false;
     if let Some(effect) = attrs.take("memory") {
         match effect.as_str(module) {
-            Some("none") => attrs.set("dark.memory", MlirAttr::Int(0, None)),
-            Some("read") => attrs.set("dark.memory", MlirAttr::Int(1, None)),
+            Some("none") => {
+                attrs.set("dark.memory", MlirAttr::Int(0, None));
+                has_memory = true;
+            }
+            Some("read") => {
+                attrs.set("dark.memory", MlirAttr::Int(1, None));
+                has_memory = true;
+            }
             _ => {}
         }
     }
+    let has_readonly = attrs.take("readonly").and_then(|a| a.as_flag_bool()).unwrap_or(false);
+    let has_pure = attrs.take("pure").and_then(|a| a.as_flag_bool()).unwrap_or(false);
+    if !has_memory {
+        if has_pure {
+            let takes_addr = inputs.iter().any(|&t| expansion(ctx, module, t).1.is_some());
+            attrs.set("dark.memory", MlirAttr::Int(if takes_addr { 1 } else { 0 }, None));
+        } else if has_readonly {
+            attrs.set("dark.memory", MlirAttr::Int(1, None));
+        }
+    }
+
+    // Function-level LLVM passthrough attributes (`noinline`, `alwaysinline`, `inline`, `cold`,
+    // `nounwind`, `noreturn`): MLIR's `convert-func-to-llvm` forwards `passthrough` directly to
+    // LLVM function attributes, whereas raw unprefixed DIL attributes would be dropped.
+    let mut passthrough: Vec<String> = Vec::new();
+    if let Some(existing) = attrs.take("passthrough") {
+        match existing {
+            MlirAttr::Array(items) => {
+                for item in items {
+                    if let MlirAttr::Str(s) = item {
+                        passthrough.push(s);
+                    } else if let Some(s) = item.as_str(module) {
+                        passthrough.push(s.to_owned());
+                    }
+                }
+            }
+            MlirAttr::Ir(AttrValue::List(items, _)) => {
+                for item in items {
+                    if let AttrValue::Str(s, _) = item {
+                        passthrough.push(module.get_string(s).to_owned());
+                    } else if let AttrValue::Id(i, _) = item {
+                        passthrough.push(module.get_ident(i).to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut push_flag = |flag: &str| {
+        if !passthrough.iter().any(|s| s == flag) {
+            passthrough.push(flag.to_owned());
+        }
+    };
+    let noinline = attrs.take("noinline").and_then(|a| a.as_flag_bool()).unwrap_or(false);
+    let alwaysinline = attrs.take("alwaysinline").and_then(|a| a.as_flag_bool()).unwrap_or(false);
+    let inline = attrs.take("inline").and_then(|a| a.as_flag_bool()).unwrap_or(false);
+    if noinline {
+        push_flag("noinline");
+    } else if alwaysinline {
+        push_flag("alwaysinline");
+    } else if inline {
+        push_flag("inlinehint");
+    }
+    for (dil_key, llvm_flag) in [
+        ("cold", "cold"),
+        ("nounwind", "nounwind"),
+        ("noreturn", "noreturn"),
+    ] {
+        if attrs.take(dil_key).and_then(|a| a.as_flag_bool()).unwrap_or(false) {
+            push_flag(llvm_flag);
+        }
+    }
+    if !passthrough.is_empty() {
+        attrs.set(
+            "passthrough",
+            MlirAttr::Array(passthrough.into_iter().map(MlirAttr::Str).collect()),
+        );
+    }
+
+    // Strip DIL-only compile-time attributes that MLIR's `func.func` does not consume.
+    attrs.take("target");
+    attrs.take("runtime");
 }
 
 /// A function the shared runtime holds (a body-less `func.func` with the `runtime` attribute) is called through its **entry cell**, the

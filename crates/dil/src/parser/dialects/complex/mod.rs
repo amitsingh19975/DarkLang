@@ -190,8 +190,64 @@ impl IrDialect for ComplexDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn vm_exec(&self, frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, String> {
         exec(frame, op)
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for ComplexDialect {
+    fn hover_op(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _op: OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let doc = match kind_of(op_name)? {
+            "binary" => "Binary arithmetic operation on two `complex<T>` values returning `complex<T>`.",
+            "unary" => "Unary function on a `complex<T>` value returning `complex<T>`.",
+            "to_real" => "Extracts a real scalar component (`re`, `im`, `abs`, or `angle`) from `complex<T>`.",
+            "to_bool" => "Compares two `complex<T>` values, returning `i1`.",
+            "create" => "Constructs a `complex<T>` from real and imaginary scalar parts: `complex.create %re, %im : complex<T>`.",
+            "constant" => "Materializes a constant `complex<T>`: `complex.constant [re, im] : complex<T>`.",
+            "powi" => "Raises a `complex<T>` to an integer power: `complex.powi %z, %n : complex<T>, i32`.",
+            _ => return None,
+        };
+        Some(doc.to_owned())
+    }
+
+    fn signature_help(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::{
+            LspSignature, active_comma_index, line_op_and_rest,
+        };
+        let (op, rest) = line_op_and_rest(line_prefix)?;
+        if rest.is_empty() {
+            return None;
+        }
+        let (label, params): (String, &[&str]) = match kind_of(op)? {
+            "binary" => (format!("{op} %lhs, %rhs : complex<T>"), &["%lhs", "%rhs"]),
+            "unary" | "to_real" => (format!("{op} %z : complex<T>"), &["%z"]),
+            "to_bool" => (format!("{op} %lhs, %rhs : complex<T>"), &["%lhs", "%rhs"]),
+            "create" => ("complex.create %re, %im : complex<T>".into(), &["%re", "%im"]),
+            "constant" => ("complex.constant [re : T, im : T] : complex<T>".into(), &["[re, im]"]),
+            "powi" => ("complex.powi %base, %exp : complex<T>, <int>".into(), &["%base", "%exp"]),
+            _ => return None,
+        };
+        let active = active_comma_index(rest).min(params.len().saturating_sub(1) as u32);
+        Some(LspSignature {
+            label,
+            documentation: None,
+            parameters: params.iter().map(|s| (*s).to_owned()).collect(),
+            active_parameter: Some(active),
+        })
     }
 }
 

@@ -370,6 +370,10 @@ impl IrDialect for LinalgDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn lowers_to(&self) -> &'static [&'static str] {
         &["scf"]
     }
@@ -385,3 +389,92 @@ impl IrDialect for LinalgDialect {
 
 #[cfg(test)]
 mod tests;
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for LinalgDialect {
+    fn hover_op(
+        &self,
+        lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let summary = match op_name {
+            "linalg.fill" => Some("Fills destination buffer/tensor `outs(...)` with scalar `ins(...)`."),
+            "linalg.copy" => Some("Elementwise copies `ins(...)` into `outs(...)`."),
+            "linalg.matmul" => Some("2D matrix multiplication `C += A * B` (`ins(%a, %b) outs(%c)`)."),
+            "linalg.matvec" => Some("Matrix-vector product `y += A * x`."),
+            "linalg.vecmat" => Some("Vector-matrix product `y += x * A`."),
+            "linalg.dot" => Some("Inner product of two 1D buffers/tensors into a rank-0 accumulator."),
+            "linalg.batch_matmul" => Some("Batched 3D matrix multiplication `C[b] += A[b] * B[b]`."),
+            "linalg.transpose" => Some("Transposes `ins(...)` into `outs(...)` using `permutation = [...]`."),
+            "linalg.broadcast" => Some("Broadcasts `ins(...)` into `outs(...)` along `dimensions = [...]`."),
+            "linalg.elementwise" => Some("Elementwise operation specified by `kind = #linalg.elementwise_kind<...>`."),
+            "linalg.generic" => Some("Generic structured op defined by `indexing_maps`, `iterator_types`, and a body region."),
+            "linalg.map" => Some("Applies a body region elementwise to `ins(...)`, writing `outs(...)`."),
+            "linalg.reduce" => Some("Reduces `ins(...)` along `dimensions = [...]` using a body region."),
+            "linalg.yield" => Some("Yields scalar element results from a `linalg` body region."),
+            "linalg.index" => Some("Returns the current iteration index along dimension `dim` inside a `linalg` body."),
+            _ => None,
+        };
+        let table_doc = self.table.hover_op(lsp, op, op_name);
+        match (summary, table_doc) {
+            (Some(s), Some(t)) => Some(format!("{s}\n\n{t}")),
+            (Some(s), None) => Some(s.to_owned()),
+            (None, Some(t)) => Some(t),
+            (None, None) => None,
+        }
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{LspCompletionKind, push_matching_snippets};
+        if !line_prefix.contains("linalg.") || line_prefix.contains('{') {
+            return;
+        }
+        push_matching_snippets(
+            &[
+                ("ins", "ins(%${1:a} : ${2:memref<4xf32>})", "input operands"),
+                ("outs", "outs(%${1:out} : ${2:memref<4xf32>})", "output/accumulator operands"),
+                ("permutation", "permutation = [${1:1, 0}]", "dimension permutation"),
+                ("dimensions", "dimensions = [${1:0}]", "broadcast/reduction dimensions"),
+                ("kind", "kind=#linalg.elementwise_kind<${1|add,sub,mul,div,exp,log,abs,negf,maximumf,minimumf|}>", "elementwise op kind"),
+            ],
+            LspCompletionKind::Keyword,
+            token,
+            out,
+        );
+    }
+
+    fn signature_help(
+        &self,
+        lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::{LspSignature, line_op_and_rest};
+        if let Some((op, rest)) = line_op_and_rest(line_prefix) {
+            if !rest.is_empty() {
+                let custom: Option<(&str, &[&str])> = match op {
+                    "linalg.fill" => Some(("linalg.fill ins(%val : T) outs(%dst : memref/tensor)", &["ins(%val : T)", "outs(%dst : ...)"])),
+                    "linalg.matmul" => Some(("linalg.matmul ins(%a, %b : ...) outs(%c : ...)", &["ins(%a, %b : ...)", "outs(%c : ...)"])),
+                    "linalg.transpose" => Some(("linalg.transpose ins(%a : ...) outs(%b : ...) permutation = [...]", &["ins(...)", "outs(...)", "permutation = [...]"])),
+                    _ => None,
+                };
+                if let Some((label, params)) = custom {
+                    return Some(LspSignature {
+                        label: label.to_owned(),
+                        documentation: None,
+                        parameters: params.iter().map(|s| (*s).to_owned()).collect(),
+                        active_parameter: Some(if rest.contains("outs(") { 1 } else { 0 }),
+                    });
+                }
+            }
+        }
+        self.table.signature_help(lsp, offset, line_prefix)
+    }
+}

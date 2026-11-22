@@ -580,6 +580,59 @@ mod tests {
         // a pure function that takes addresses reads through them
         assert_eq!(a.get("dark.memory"), Some(&MlirAttr::Int(1, None)));
         assert!(a.get("memory").is_none());
+        assert!(a.get("pure").is_none());
+    }
+
+    #[test]
+    fn known_function_arith_llvm_and_memref_attributes_map_to_mlir() {
+        // 1. Function attributes (`noinline`, `cold`, `nounwind`, `readonly`) -> `passthrough` + `dark.memory`.
+        let fn_attrs = asked(
+            "func.func @f(%x: i64) -> i64 attributes {noinline, cold, nounwind, readonly} {\n func.return %x : i64\n}",
+            "func.func",
+        );
+        assert_eq!(
+            fn_attrs.get("passthrough"),
+            Some(&MlirAttr::Array(vec![
+                MlirAttr::Str("noinline".into()),
+                MlirAttr::Str("cold".into()),
+                MlirAttr::Str("nounwind".into()),
+            ]))
+        );
+        assert_eq!(fn_attrs.get("dark.memory"), Some(&MlirAttr::Int(1, None)));
+        assert!(fn_attrs.get("noinline").is_none());
+        assert!(fn_attrs.get("cold").is_none());
+        assert!(fn_attrs.get("readonly").is_none());
+
+        // 2. `arith.cmpf` with `fastmath` converts BOTH `fastmath` AND `predicate`.
+        let cmpf = asked(
+            "func.func @f(%a: f32, %b: f32) -> i1 {\n %c = arith.cmpf olt, %a, %b {fastmath = \"nnan\"} : f32\n func.return %c : i1\n}",
+            "arith.cmpf",
+        );
+        assert_eq!(cmpf.get("fastmath"), Some(&MlirAttr::FastMath("nnan".into())));
+        assert_eq!(cmpf.get("predicate"), Some(&MlirAttr::Int(4, None)));
+
+        // 3. `arith.addi` `overflowFlags` -> `MlirAttr::OverflowFlags`.
+        let addi = asked(
+            "func.func @f(%a: i32, %b: i32) -> i32 {\n %r = arith.addi %a, %b {overflowFlags = \"nsw, nuw\"} : i32\n func.return %r : i32\n}",
+            "arith.addi",
+        );
+        assert_eq!(
+            addi.get("overflowFlags"),
+            Some(&MlirAttr::OverflowFlags("nsw,nuw".into()))
+        );
+
+        // 4. `llvm.load` maps `volatile` -> `volatile_`, `readonly` -> `invariant`, `ordering` -> i64, `alignment` -> i64.
+        let load = asked(
+            "func.func @f(%p: !llvm.ptr) -> i64 {\n %v = llvm.load %p {volatile, nontemporal, readonly, alignment = 8, ordering = \"acquire\"} : !llvm.ptr -> i64\n func.return %v : i64\n}",
+            "llvm.load",
+        );
+        assert_eq!(load.get("volatile_"), Some(&MlirAttr::Unit));
+        assert!(load.get("volatile").is_none());
+        assert_eq!(load.get("nontemporal"), Some(&MlirAttr::Unit));
+        assert_eq!(load.get("invariant"), Some(&MlirAttr::Unit));
+        assert!(load.get("readonly").is_none());
+        assert!(matches!(load.get("alignment"), Some(MlirAttr::Int(8, Some(_)))));
+        assert!(matches!(load.get("ordering"), Some(MlirAttr::Int(4, Some(_)))));
     }
 
     /// A dialect of one op that lowers to `ptr` (the VM's choice) or to `arith` (the one it prefers for MLIR), to tell which is taken.

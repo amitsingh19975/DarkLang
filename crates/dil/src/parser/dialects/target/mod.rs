@@ -134,6 +134,10 @@ impl IrDialect for TargetDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn dump(
         &self,
         w: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -171,6 +175,65 @@ impl IrCstParser for TargetDialect {
             return CstParserResult::Success;
         }
         CstParserResult::Skip
+    }
+}
+
+const TARGET_PROPERTIES: &[(&str, &str)] = &[
+    ("arch", "CPU architecture (aarch64, x86_64, riscv64, ...)"),
+    ("os", "operating system (linux, macos, windows, ...)"),
+    ("env", "C library / ABI environment (gnu, musl, msvc, ...)"),
+    ("pointer_width", "pointer width in bits (32 or 64)"),
+    ("endian", "byte order (little or big)"),
+    ("family", "architecture family (x86, arm, riscv, wasm, air, ...)"),
+    ("cpu", "target core or chip (apple-m4, znver4, sm_90, ...)"),
+    ("feature", "target CPU feature (avx2, neon, fp16, ...)"),
+    ("abi", "calling convention ABI (sysv, microsoft, aapcs, eabi)"),
+    ("gpu", "GPU vendor (any, nvidia, amd, apple, metal, khronos, spirv)"),
+    ("gpu_feature", "GPU capability (tensor_cores, bf16, fp8, mfma, wmma, simdgroup_matrix)"),
+    ("compute_capability", "NVIDIA compute capability comparison (\">=8.0\", \"<9\", \"8.6\")"),
+];
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for TargetDialect {
+    fn hover_op(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _op: OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let doc = match op_name {
+            "target.if" => "Compile-time target-conditional block evaluated by `target-eval` (first matching predicate arm is kept; other arms are erased).",
+            "target.yield" => "Terminator for a `target.if` arm.",
+            _ => return None,
+        };
+        Some(doc.to_owned())
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{
+            LspCompletionKind, push_matching_items, push_matching_snippets,
+        };
+        if line_prefix.contains("target.if") || line_prefix.contains("else if") {
+            if line_prefix.contains('{') {
+                push_matching_items(TARGET_PROPERTIES, LspCompletionKind::Attribute, token, out);
+            } else {
+                push_matching_snippets(
+                    &[
+                        ("else if", "else if {${1:arch} = \"${2:x86_64}\"} {\n  $0\n}", "additional target arm"),
+                        ("else", "else {\n  $0\n}", "fallback target arm"),
+                    ],
+                    LspCompletionKind::Keyword,
+                    token,
+                    out,
+                );
+            }
+        }
     }
 }
 

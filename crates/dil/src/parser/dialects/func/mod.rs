@@ -118,6 +118,10 @@ impl IrDialect for FuncDialect {
         }
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn lowers_to(&self) -> &'static [&'static str] {
         &["llvm"]
     }
@@ -296,5 +300,148 @@ impl crate::parser::verify::TypeVerify for FuncDialect {
         instantiate::verify_instantiations(cx, ops);
         // and what a universal parameter is used as has to be possible for one type
         instantiate::verify_definitions(cx, ops);
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for FuncDialect {
+    fn hover_op(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let doc = match op_name {
+            "func.func" => "Defines or declares a function symbol (`@name`), isolated from enclosing SSA values.",
+            "func.call" => "Direct call to a function symbol `@callee(%args...) : (in...) -> out...`.",
+            "func.return" => "Returns values from the enclosing `func.func` (terminator).",
+            "func.constant" => "Materializes a reference to function symbol `@name` as an SSA value.",
+            "func.call_indirect" => "Indirect call through a function-typed SSA value `%fn(%args...)`.",
+            "func.closure" => "Creates a closure value pairing a function symbol with captured SSA values.",
+            "func.call_closure" => "Invokes a closure SSA value with explicit arguments.",
+            _ => return None,
+        };
+        Some(doc.to_owned())
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{
+            LspCompletionKind, push_matching_items, push_matching_snippets,
+        };
+        if !line_prefix.contains("func.func") {
+            return;
+        }
+        let before = line_prefix[..line_prefix.len() - token.len()].trim_end();
+        if before.ends_with("func.func") {
+            push_matching_items(
+                &[
+                    ("public", "visible outside this module"),
+                    ("private", "visible only within this module"),
+                    ("nested", "visible to nested symbol tables"),
+                ],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+            return;
+        }
+        // Inside parameter attr dict `(%a: memref<...> { ... })` vs function `attributes { ... }`.
+        if let Some(brace) = line_prefix.rfind('{') {
+            if line_prefix[brace + 1..].contains('}') {
+                return;
+            }
+            let pre_brace = line_prefix[..brace].trim_end();
+            let in_parens = pre_brace.rfind('(').is_some_and(|lp| {
+                pre_brace.rfind(')').is_none_or(|rp| rp < lp)
+            });
+            if in_parens {
+                push_matching_items(
+                    &[
+                        ("own", "owned buffer parameter (lowers to llvm.noalias)"),
+                        ("borrow", "shared read-only borrow (lowers to llvm.readonly, llvm.nocapture)"),
+                        ("mut", "exclusive mutable borrow (lowers to llvm.noalias, llvm.nocapture)"),
+                        ("out", "write-only output parameter (lowers to llvm.noalias, llvm.writeonly, llvm.nocapture)"),
+                        ("noalias", "LLVM noalias pointer hint"),
+                        ("nocapture", "LLVM captures(none) pointer hint"),
+                        ("readonly", "LLVM readonly pointer hint"),
+                        ("writeonly", "LLVM writeonly pointer hint"),
+                        ("nonnull", "LLVM nonnull pointer hint"),
+                        ("noundef", "LLVM noundef parameter hint"),
+                    ],
+                    LspCompletionKind::Attribute,
+                    token,
+                    out,
+                );
+            } else if pre_brace.ends_with("attributes") || pre_brace.ends_with('#') {
+                push_matching_items(
+                    &[
+                        ("noinline", "forbid inlining (maps to LLVM passthrough \"noinline\")"),
+                        ("alwaysinline", "force inlining (maps to LLVM passthrough \"alwaysinline\")"),
+                        ("inline", "inline hint (maps to LLVM passthrough \"inlinehint\")"),
+                        ("cold", "mark function cold (maps to LLVM passthrough \"cold\")"),
+                        ("nounwind", "function never unwinds (maps to LLVM passthrough \"nounwind\")"),
+                        ("noreturn", "function never returns (maps to LLVM passthrough \"noreturn\")"),
+                        ("pure", "pure function (maps to LLVM memory(none)/memory(read))"),
+                        ("readonly", "reads memory only (maps to LLVM memory(read))"),
+                        ("runtime", "host runtime function dispatched through entry cell"),
+                    ],
+                    LspCompletionKind::Attribute,
+                    token,
+                    out,
+                );
+                push_matching_snippets(
+                    &[
+                        ("memory", "memory = \"${1|none,read|}\"", "memory effect summary (maps to LLVM memory(...))"),
+                        ("target", "target = {${1:arch} = \"${2:aarch64}\"}", "compile-time target predicate"),
+                    ],
+                    LspCompletionKind::Attribute,
+                    token,
+                    out,
+                );
+            }
+        }
+    }
+
+    fn signature_help(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::{
+            LspSignature, active_comma_index, line_op_and_rest,
+        };
+        let (op, rest) = line_op_and_rest(line_prefix)?;
+        let (label, params): (&str, &[&str]) = match op {
+            "func.call_indirect" => (
+                "func.call_indirect %callee(%args...) : (in...) -> out...",
+                &["%callee", "%args..."],
+            ),
+            "func.closure" => (
+                "func.closure @callee(%captures...) : (cap...) -> closure_ty",
+                &["@callee", "%captures..."],
+            ),
+            "func.call_closure" => (
+                "func.call_closure %closure(%args...) : (in...) -> out...",
+                &["%closure", "%args..."],
+            ),
+            _ => return None,
+        };
+        if rest.is_empty() {
+            return None;
+        }
+        let active = active_comma_index(rest).min(params.len().saturating_sub(1) as u32);
+        Some(LspSignature {
+            label: label.to_owned(),
+            documentation: None,
+            parameters: params.iter().map(|s| (*s).to_owned()).collect(),
+            active_parameter: Some(active),
+        })
     }
 }

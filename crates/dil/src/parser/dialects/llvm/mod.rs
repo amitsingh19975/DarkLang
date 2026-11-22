@@ -483,26 +483,80 @@ impl IrDialect for LlvmDialect {
         }
     }
 
-    /// MLIR's `assume` has operand bundles: no bundles, and the segment sizes that say so.
+    /// Maps DIL's canonical memory/atomic/alignment attributes to the exact names and types MLIR's
+    /// `llvm` dialect expects (`volatile` -> `volatile_`, `readonly` -> `invariant` on `llvm.load`,
+    /// `nontemporal`/`inbounds` as unit attrs, `alignment` as `i64`, `ordering` names as `i64`).
     fn mlir_op_attrs(
         &self,
-        _ctx: &Context,
+        ctx: &Context,
         module: &Module,
         op: crate::parser::ir::ids::OpId,
         attrs: &mut crate::parser::ir::mlir::MlirAttrs,
     ) -> Result<(), String> {
+        use crate::parser::ir::mlir::MlirAttr;
+
+        let op_name = module.get_string(module.op(op).name);
+        let i64t = ctx.intern_type(Type::Integer(64));
+
         // flags that only tell the optimizer what may be assumed (`nsw`, `fast`): MLIR's builder has no constructor for them, and the op means what it says without them
         for hint in ["overflowFlags", "fastmathFlags"] {
             let _ = attrs.take(hint);
         }
-        if module.get_string(module.op(op).name) == "llvm.intr.assume" {
+
+        // `volatile` -> MLIR's `volatile_` UnitAttr on LLVM memory/atomic ops.
+        if let Some(v) = attrs.take("volatile") {
+            if v.as_flag_bool().unwrap_or(true) {
+                attrs.set("volatile_", MlirAttr::Unit);
+            }
+        }
+        // `nontemporal` -> UnitAttr when enabled.
+        if let Some(v) = attrs.take("nontemporal") {
+            if v.as_flag_bool().unwrap_or(true) {
+                attrs.set("nontemporal", MlirAttr::Unit);
+            }
+        }
+        // `readonly` on `llvm.load` -> MLIR's `invariant` UnitAttr (`!invariant.load`).
+        if op_name == "llvm.load" {
+            if let Some(v) = attrs.take("readonly") {
+                if v.as_flag_bool().unwrap_or(true) {
+                    attrs.set("invariant", MlirAttr::Unit);
+                }
+            }
+        }
+        // `inbounds` on `llvm.getelementptr` -> UnitAttr when enabled.
+        if op_name == "llvm.getelementptr" {
+            if let Some(v) = attrs.take("inbounds") {
+                if v.as_flag_bool().unwrap_or(true) {
+                    attrs.set("inbounds", MlirAttr::Unit);
+                }
+            }
+        }
+        // `alignment` -> MLIR requires `i64` IntegerAttr on LLVM memory ops.
+        if let Some(a) = attrs.get("alignment") {
+            if let Some(n) = a.as_int(ctx, module) {
+                attrs.set("alignment", MlirAttr::Int(n, Some(i64t)));
+            }
+        }
+        // `ordering` written by name (`acquire`, `release`, `seq_cst`, ...) -> MLIR `i64` enum code.
+        for key in ["ordering", "success_ordering", "failure_ordering"] {
+            if let Some(word) = attrs.get(key).and_then(|v| v.as_str(module)) {
+                let code = memory::ORDERINGS
+                    .iter()
+                    .find(|&&(name, _)| name == word)
+                    .map(|&(_, n)| n)
+                    .ok_or_else(|| format!("`{word}` is not a valid LLVM atomic ordering"))?;
+                attrs.set(key, MlirAttr::Int(code, Some(i64t)));
+            }
+        }
+
+        if op_name == "llvm.intr.assume" {
             attrs.set(
                 "operandSegmentSizes",
-                crate::parser::ir::mlir::MlirAttr::DenseI32(vec![1, 0]),
+                MlirAttr::DenseI32(vec![1, 0]),
             );
             attrs.set(
                 "op_bundle_sizes",
-                crate::parser::ir::mlir::MlirAttr::DenseI32(vec![]),
+                MlirAttr::DenseI32(vec![]),
             );
         }
         Ok(())
@@ -514,6 +568,10 @@ impl IrDialect for LlvmDialect {
 
     fn mlir_ops(&self) -> &'static [&'static str] {
         self.valid_ops()
+    }
+
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
     }
 
     fn dump(
@@ -594,5 +652,164 @@ impl crate::parser::verify::DialectVerify for LlvmDialect {
                 cx.error(op, format!("the relocations of the global `@{name}` are wrong: {why}"));
             }
         }
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for LlvmDialect {
+    fn hover_op(
+        &self,
+        lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let custom = match op_name {
+            "llvm.inline_asm" => Some("MLIR LLVM inline assembly op (`asm_string`, `constraints`)."),
+            "llvm.mlir.global" => Some("Defines a module-level global variable or constant symbol (`@name`)."),
+            "llvm.mlir.addressof" => Some("Produces a `!llvm.ptr` pointing to a global or function symbol `@name`."),
+            "llvm.getelementptr" => Some("Computes an element address offset from a `!llvm.ptr` base without dereferencing memory."),
+            "llvm.load" => Some("Loads a value from an `!llvm.ptr` address."),
+            "llvm.store" => Some("Stores a value to an `!llvm.ptr` address."),
+            "llvm.alloca" => Some("Allocates stack memory on the current function frame, returning `!llvm.ptr`."),
+            "llvm.extractvalue" => Some("Extracts a field/element from an `!llvm.struct` or `!llvm.array` by constant index."),
+            "llvm.insertvalue" => Some("Returns a copy of an `!llvm.struct` or `!llvm.array` with one element replaced."),
+            "llvm.mlir.undef" => Some("Materializes an undefined LLVM SSA value."),
+            "llvm.mlir.zero" => Some("Materializes a zero-initialized LLVM SSA value."),
+            "llvm.unreachable" => Some("Marks an unreachable execution path (terminator)."),
+            _ => None,
+        };
+        let table = super::tables::LLVM_TABLE.hover_op(lsp, op, op_name);
+        match (custom, table) {
+            (Some(c), Some(t)) => Some(format!("{c}\n\n{t}")),
+            (Some(c), None) => Some(c.to_owned()),
+            (None, Some(t)) => Some(t),
+            (None, None) => None,
+        }
+    }
+
+    fn hover_type(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        type_name: &str,
+    ) -> Option<String> {
+        let doc = match type_name {
+            "ptr" => "Opaque LLVM pointer type (`!llvm.ptr`).",
+            "struct" => "LLVM aggregate structure type (`!llvm.struct<(field_types...)>`).",
+            "array" => "LLVM fixed-size array type (`!llvm.array<N x elem>`).",
+            _ => return None,
+        };
+        Some(doc.to_owned())
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{
+            LspCompletionKind, push_matching_items, push_matching_snippets,
+        };
+        if let Some(brace) = line_prefix.rfind('{') {
+            let before = line_prefix[..line_prefix.len() - token.len()].trim_end();
+            if !line_prefix[brace + 1..].contains('}') && !before.ends_with('=') {
+                if line_prefix.contains("llvm.load") || line_prefix.contains("llvm.store") {
+                    push_matching_snippets(
+                        &[
+                            ("alignment", "alignment = ${1:8} : i64", "access alignment in bytes (i64)"),
+                            (
+                                "ordering",
+                                "ordering = \"${1|monotonic,acquire,release,acq_rel,seq_cst,unordered,not_atomic|}\"",
+                                "LLVM atomic memory ordering",
+                            ),
+                            ("syncscope", "syncscope = \"${1:singlethread}\"", "atomic synchronization scope"),
+                        ],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                    push_matching_items(
+                        &[
+                            ("volatile", "volatile access (maps to MLIR llvm `volatile_`)"),
+                            ("nontemporal", "non-temporal cache hint (UnitAttr)"),
+                            ("readonly", "invariant load hint (maps to MLIR llvm `invariant`)"),
+                        ],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                    return;
+                } else if line_prefix.contains("llvm.getelementptr") {
+                    push_matching_items(
+                        &[("inbounds", "pointer arithmetic stays within allocated object")],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                    return;
+                } else if line_prefix.contains("llvm.alloca") {
+                    push_matching_snippets(
+                        &[("alignment", "alignment = ${1:8} : i64", "stack slot alignment in bytes (i64)")],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                    return;
+                } else if line_prefix.contains("llvm.mlir.global") {
+                    push_matching_snippets(
+                        &[
+                            ("alignment", "alignment = ${1:8} : i64", "global symbol alignment in bytes (i64)"),
+                            ("relocs", "relocs = [{offset = ${1:0} : i64, symbol = @${2:sym}}]", "symbol relocation entries"),
+                        ],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                    push_matching_items(
+                        &[
+                            ("constant", "immutable global constant"),
+                            ("dso_local", "symbol resolves within same linkage unit"),
+                        ],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                    return;
+                }
+            }
+        }
+        if line_prefix.contains("llvm.mlir.global") {
+            push_matching_items(
+                &[
+                    ("constant", "immutable global constant"),
+                    ("internal", "internal linkage"),
+                    ("external", "external linkage"),
+                    ("private", "private linkage"),
+                ],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        } else if line_prefix.contains("llvm.inline_asm") {
+            push_matching_items(
+                &[
+                    ("has_side_effects", "assembly has observable side effects"),
+                    ("asm_dialect = intel", "use Intel assembly syntax"),
+                ],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        }
+    }
+
+    fn signature_help(
+        &self,
+        lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        super::tables::LLVM_TABLE.signature_help(lsp, offset, line_prefix)
     }
 }

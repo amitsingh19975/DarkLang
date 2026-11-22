@@ -17,9 +17,13 @@ pub enum MlirAttr {
     Ir(AttrValue),
     /// An integer of the given type (`None`: `i64`).
     Int(i64, Option<TypeId>),
+    /// A boolean attribute (`true` / `false`).
+    Bool(bool),
     Str(String),
     /// `#arith.fastmath<...>`, from the flag names separated by commas.
     FastMath(String),
+    /// `#arith.overflow<...>`, from flag names separated by commas (`nsw`, `nuw`, `none`).
+    OverflowFlags(String),
     Type(TypeId),
     Unit,
     Array(Vec<MlirAttr>),
@@ -57,6 +61,15 @@ impl MlirAttr {
         match self {
             MlirAttr::Ir(AttrValue::Str(s, _)) => Some(module.get_string(*s)),
             MlirAttr::Ir(AttrValue::Id(i, _)) => Some(module.get_ident(*i)),
+            _ => None,
+        }
+    }
+
+    /// Interprets a unit or boolean attribute as `Some(bool)` (`Unit` counts as `true`).
+    pub fn as_flag_bool(&self) -> Option<bool> {
+        match self {
+            MlirAttr::Unit | MlirAttr::Ir(AttrValue::Unit(_)) => Some(true),
+            MlirAttr::Bool(b) | MlirAttr::Ir(AttrValue::Bool(b, _)) => Some(*b),
             _ => None,
         }
     }

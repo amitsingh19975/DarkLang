@@ -60,7 +60,7 @@ pub struct Parser<'buf, 'emit, 'bump> {
 
     /// First token index past this parser's range: `at_eof` holds from here (a chunk parsed on
     /// its own stops at its boundary). `i32::MAX` for a whole file.
-    limit: i32,
+    pub(super) limit: i32,
     /// Interned op names, so a parser interns each distinct name once and the shared pool is not
     /// hit (by every thread, for the same few names) once per op.
     op_names: FastMap<String, dark_lang_common::value_store::StringLiteralId>,

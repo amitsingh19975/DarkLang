@@ -24,7 +24,10 @@
 //! An instruction ends at a newline or `;`, a rule that applies to asm bodies only: the rest of
 //! the language does not look at line breaks.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use dark_lang_adt::map::ConcurrentMap;
 
@@ -184,6 +187,7 @@ type MakeArch = Box<dyn Fn() -> Arc<dyn AsmArch> + Send + Sync>;
 struct Entry {
     make: MakeArch,
     cell: OnceLock<Arc<dyn AsmArch>>,
+    loading: AtomicBool,
 }
 
 /// The architectures a context knows, reached with `ctx.extension::<AsmArchs>()`.
@@ -205,6 +209,7 @@ impl AsmArchs {
             Entry {
                 make: Box::new(move || arch.clone()),
                 cell,
+                loading: AtomicBool::new(true),
             },
         );
     }
@@ -220,6 +225,7 @@ impl AsmArchs {
             Entry {
                 make: Box::new(make),
                 cell: OnceLock::new(),
+                loading: AtomicBool::new(false),
             },
         );
     }
@@ -231,6 +237,29 @@ impl AsmArchs {
     pub fn get(&self, name: &str) -> Option<Arc<dyn AsmArch>> {
         let entry = self.entries.get(name)?.clone();
         Some(entry.cell.get_or_init(|| (entry.make)()).clone())
+    }
+
+    /// Returns `Some(arch)` immediately if `name` is already loaded. Otherwise triggers a single
+    /// background thread to load and cache it and returns `None` without blocking the caller.
+    pub fn try_get_or_preload(&self, name: &str) -> Option<Arc<dyn AsmArch>> {
+        let entry = self.entries.get(name)?.clone();
+        if let Some(arch) = entry.cell.get() {
+            return Some(arch.clone());
+        }
+        if !entry.loading.swap(true, Ordering::AcqRel) {
+            let thread_name = format!("dark-isa-{name}");
+            let _ = std::thread::Builder::new().name(thread_name).spawn(move || {
+                let _ = entry.cell.get_or_init(|| (entry.make)());
+            });
+        }
+        None
+    }
+
+    /// Whether `name` is already loaded in memory.
+    pub fn is_loaded(&self, name: &str) -> bool {
+        self.entries
+            .get(name)
+            .is_some_and(|entry| entry.cell.get().is_some())
     }
 
     /// Registered names, sorted.

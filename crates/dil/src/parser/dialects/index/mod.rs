@@ -241,6 +241,116 @@ impl IrDialect for IndexDialect {
     fn as_converter(&self) -> Option<&dyn IrConverter> {
         Some(self)
     }
+
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for IndexDialect {
+    fn hover_op(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        if let Some(arith_op) = binary(op_name) {
+            return Some(format!(
+                "`index` binary operation (lowers to `{arith_op} : index`)."
+            ));
+        }
+        let doc = match op_name {
+            "index.cmp" => "Compares two `index` operands with predicate (`eq`, `ne`, `slt`, `sle`, `sgt`, `sge`, `ult`, `ule`, `ugt`, `uge`), returning `i1`.",
+            "index.constant" => "Materializes a constant `index` value.",
+            "index.bool.constant" => "Materializes a constant `i1` boolean value.",
+            "index.casts" => "Signed cast between `index` and a signless integer type.",
+            "index.castu" => "Unsigned cast between `index` and a signless integer type.",
+            "index.sizeof" => "Returns the bit width of the `index` type as an `index` value.",
+            _ => return None,
+        };
+        Some(doc.to_owned())
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{LspCompletionItem, LspCompletionKind};
+
+        // Because `index.*` ops are rewritten during conversion, `valid_ops()` is empty; expose
+        // them here when typing `index.`!
+        if let Some(op_filter) = token.strip_prefix("index.") {
+            for &(name, arith) in BINARY {
+                let short = name.strip_prefix("index.").unwrap_or(name);
+                if op_filter.is_empty() || short.starts_with(op_filter) {
+                    let mut item = LspCompletionItem::new(name, LspCompletionKind::Op)
+                        .with_detail(format!("index op ({arith})"))
+                        .with_snippet(format!("{short} %${{1:lhs}}, %${{2:rhs}}"));
+                    item.filter_text = Some(short.to_owned());
+                    out.push(item);
+                }
+            }
+            for &name in OTHER {
+                let short = name.strip_prefix("index.").unwrap_or(name);
+                if op_filter.is_empty() || short.starts_with(op_filter) {
+                    let mut item = LspCompletionItem::new(name, LspCompletionKind::Op)
+                        .with_detail("index op");
+                    item.insert_text = Some(short.to_owned());
+                    item.filter_text = Some(short.to_owned());
+                    out.push(item);
+                }
+            }
+            return;
+        }
+
+        let before = line_prefix[..line_prefix.len() - token.len()].trim_end();
+        if before.ends_with("index.cmp") {
+            for &pred in PREDICATES {
+                if token.is_empty() || pred.starts_with(token) {
+                    out.push(
+                        LspCompletionItem::new(pred, LspCompletionKind::EnumMember)
+                            .with_detail("index comparison predicate"),
+                    );
+                }
+            }
+        }
+    }
+
+    fn signature_help(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::{
+            LspSignature, active_comma_index, line_op_and_rest,
+        };
+        let (op, rest) = line_op_and_rest(line_prefix)?;
+        if rest.is_empty() {
+            return None;
+        }
+        let (label, params): (String, &[&str]) = if binary(op).is_some() {
+            (format!("{op} %lhs, %rhs"), &["%lhs: index", "%rhs: index"])
+        } else {
+            match op {
+                "index.cmp" => ("index.cmp <pred>(%lhs, %rhs)".into(), &["%lhs: index", "%rhs: index"]),
+                "index.casts" => ("index.casts %val : <src> to <dst>".into(), &["%val"]),
+                "index.castu" => ("index.castu %val : <src> to <dst>".into(), &["%val"]),
+                _ => return None,
+            }
+        };
+        let active = active_comma_index(rest).min(params.len().saturating_sub(1) as u32);
+        Some(LspSignature {
+            label,
+            documentation: None,
+            parameters: params.iter().map(|s| (*s).to_owned()).collect(),
+            active_parameter: Some(active),
+        })
+    }
 }
 
 #[allow(dead_code)]

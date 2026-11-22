@@ -77,7 +77,16 @@ keys! {
     // function attributes
     noinline = "noinline",
     alwaysinline = "alwaysinline",
+    inline = "inline",
+    cold = "cold",
+    nounwind = "nounwind",
+    noreturn = "noreturn",
+    pure = "pure",
     readonly = "readonly",
+    memory = "memory",
+    runtime = "runtime",
+    passthrough = "passthrough",
+    invariant = "invariant",
     // aggregates and generics
     field = "field",
     ty = "type",

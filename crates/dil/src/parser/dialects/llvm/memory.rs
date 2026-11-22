@@ -176,7 +176,7 @@ const BIN_OPS: &[(&str, i64)] = &[
 ];
 
 /// LLVM's `AtomicOrdering`.
-const ORDERINGS: &[(&str, i64)] = &[
+pub(super) const ORDERINGS: &[(&str, i64)] = &[
     ("not_atomic", 0),
     ("unordered", 1),
     ("monotonic", 2),

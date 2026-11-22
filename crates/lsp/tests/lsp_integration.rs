@@ -1,0 +1,1253 @@
+//! End-to-end LSP protocol integration tests over `lsp_server::Connection::memory()`,
+//! `DialectLsp` participation tests, and a smoke test over `examples/dil/*.dil`.
+
+use std::{
+    path::PathBuf,
+    str::FromStr,
+    thread,
+};
+
+use dark_lang_lsp::{
+    analysis::{Analysis, AnalysisConfig},
+    handlers,
+    run_connection,
+    workspace::WorkspaceIndex,
+};
+use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
+use lsp_types::{
+    CodeActionContext, CodeActionOrCommand, CodeActionParams, CompletionParams,
+    CompletionResponse, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
+    DocumentFormattingParams, DocumentHighlightParams, DocumentSymbolParams,
+    DocumentSymbolResponse, ExecuteCommandParams, FoldingRangeParams, FormattingOptions,
+    GotoDefinitionParams, GotoDefinitionResponse, HoverContents, HoverParams, InlayHintParams,
+    InitializeParams, InitializedParams, Location, Position, PrepareRenameResponse,
+    PublishDiagnosticsParams, Range, ReferenceContext, ReferenceParams, RenameParams,
+    SemanticTokensParams, SemanticTokensResult,
+    TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
+    TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier, WorkspaceSymbolParams,
+    WorkspaceSymbolResponse,
+    notification::{
+        DidChangeTextDocument, DidOpenTextDocument, Exit, Initialized, Notification as _,
+        PublishDiagnostics,
+    },
+    request::{
+        CodeActionRequest, Completion, DocumentHighlightRequest, DocumentSymbolRequest,
+        ExecuteCommand, FoldingRangeRequest, Formatting, GotoDefinition, HoverRequest,
+        InlayHintRequest, Initialize, PrepareRenameRequest, References, Rename,
+        SemanticTokensFullRequest, Shutdown, WorkspaceSymbolRequest,
+    },
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+struct TestClient {
+    conn: Connection,
+    next_id: i32,
+    server_thread: Option<thread::JoinHandle<()>>,
+}
+
+impl TestClient {
+    fn start() -> Self {
+        let (client_conn, server_conn) = Connection::memory();
+        let handle = thread::spawn(move || {
+            run_connection(&server_conn).expect("server exited cleanly");
+        });
+        let mut client = Self {
+            conn: client_conn,
+            next_id: 1,
+            server_thread: Some(handle),
+        };
+        let init: lsp_types::InitializeResult =
+            client.request::<Initialize>(InitializeParams::default());
+        assert!(init.capabilities.hover_provider.is_some());
+        assert!(init.capabilities.completion_provider.is_some());
+        assert!(init.capabilities.semantic_tokens_provider.is_some());
+        client.notify::<Initialized>(InitializedParams {});
+        client
+    }
+
+    fn request<R>(&mut self, params: R::Params) -> R::Result
+    where
+        R: lsp_types::request::Request,
+        R::Params: Serialize,
+        R::Result: DeserializeOwned,
+    {
+        let id = RequestId::from(self.next_id);
+        self.next_id += 1;
+        let req = Request::new(
+            id.clone(),
+            R::METHOD.to_owned(),
+            serde_json::to_value(params).unwrap(),
+        );
+        self.conn.sender.send(Message::Request(req)).unwrap();
+
+        loop {
+            match self.conn.receiver.recv().expect("server channel open") {
+                Message::Response(Response {
+                    id: resp_id,
+                    result,
+                    error,
+                }) if resp_id == id => {
+                    if let Some(err) = error {
+                        panic!("LSP request {} failed: {:?}", R::METHOD, err);
+                    }
+                    return serde_json::from_value(result.unwrap_or(serde_json::Value::Null))
+                        .unwrap();
+                }
+                Message::Notification(_) | Message::Request(_) | Message::Response(_) => {
+                    // Drain unrelated notifications (e.g. `window/showMessage`) while awaiting response.
+                }
+            }
+        }
+    }
+
+    fn notify<N>(&self, params: N::Params)
+    where
+        N: lsp_types::notification::Notification,
+        N::Params: Serialize,
+    {
+        let notif = Notification::new(
+            N::METHOD.to_owned(),
+            serde_json::to_value(params).unwrap(),
+        );
+        self.conn.sender.send(Message::Notification(notif)).unwrap();
+    }
+
+    fn recv_diagnostics(&self) -> PublishDiagnosticsParams {
+        loop {
+            match self.conn.receiver.recv().expect("server channel open") {
+                Message::Notification(n) if n.method == PublishDiagnostics::METHOD => {
+                    return serde_json::from_value(n.params).unwrap();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn shutdown(mut self) {
+        let _: () = self.request::<Shutdown>(());
+        self.notify::<Exit>(());
+        if let Some(handle) = self.server_thread.take() {
+            handle.join().expect("server thread joined cleanly");
+        }
+    }
+}
+
+fn test_uri(name: &str) -> Uri {
+    Uri::from_str(&format!("file:///tmp/dark_lsp_test/{name}")).unwrap()
+}
+
+fn completion_items(resp: CompletionResponse) -> Vec<lsp_types::CompletionItem> {
+    match resp {
+        CompletionResponse::Array(items) => items,
+        CompletionResponse::List(list) => list.items,
+    }
+}
+
+fn find_pos(src: &str, needle: &str) -> Position {
+    let off = src
+        .find(needle)
+        .unwrap_or_else(|| panic!("needle `{needle}` not found in:\n{src}"));
+    let idx = dark_lang_lsp::document::LineIndex::new(src);
+    idx.position(src, off)
+}
+
+#[test]
+fn full_lsp_protocol_lifecycle_and_features() {
+    let mut client = TestClient::start();
+    let uri = test_uri("sample.dil");
+
+    // 1. Open a file with a type mismatch error so diagnostics fire.
+    let broken = "\
+#tag = 42 : i32
+!word = i64
+
+func.func @helper(%a: i64, %b: i64) -> i64 {
+  %s = arith.addi %a, %b : i64
+  func.return %s : i64
+}
+
+func.func @main(%x: i64) -> i64 {
+  %bad = arith.constant 1 : i32
+  %sum = arith.addi %x, %bad : i64
+  func.return %sum : i64
+}
+";
+    client.notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "dil".into(),
+            version: 1,
+            text: broken.into(),
+        },
+    });
+    let diags = client.recv_diagnostics();
+    assert_eq!(diags.uri, uri);
+    assert!(
+        !diags.diagnostics.is_empty(),
+        "expected type mismatch diagnostic for i32 vs i64"
+    );
+
+    // 2. Apply an incremental edit replacing `: i32` with `: i64` on `%bad` -> diagnostics clear!
+    let fix_pos = find_pos(broken, "1 : i32");
+    client.notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: uri.clone(),
+            version: 2,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: Some(Range::new(
+                Position::new(fix_pos.line, fix_pos.character + 4),
+                Position::new(fix_pos.line, fix_pos.character + 7),
+            )),
+            range_length: None,
+            text: "i64".into(),
+        }],
+    });
+    let diags_after = client.recv_diagnostics();
+    assert!(
+        diags_after.diagnostics.is_empty(),
+        "expected 0 diagnostics after fix, got: {:?}",
+        diags_after.diagnostics
+    );
+
+    let clean = broken.replace("1 : i32", "1 : i64");
+
+    // 3. Hover on SSA value `%sum` and op `arith.addi`.
+    let sum_pos = find_pos(&clean, "%sum : i64");
+    let hover = client
+        .request::<HoverRequest>(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(sum_pos.line, sum_pos.character + 1),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("hover on %sum");
+    let HoverContents::Markup(m) = hover.contents else {
+        panic!("expected markdown hover");
+    };
+    assert!(m.value.contains("%sum: i64"), "hover was: {}", m.value);
+
+    let addi_pos = find_pos(&clean, "arith.addi %a");
+    let op_hover = client
+        .request::<HoverRequest>(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(addi_pos.line, addi_pos.character + 2),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("hover on arith.addi");
+    let HoverContents::Markup(op_md) = op_hover.contents else {
+        panic!("expected markdown hover");
+    };
+    assert!(op_md.value.contains("arith.addi"), "op hover: {}", op_md.value);
+
+    // 4. Go-to-definition from use `%sum` to def `%sum = arith.addi`.
+    let def_resp = client
+        .request::<GotoDefinition>(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(sum_pos.line, sum_pos.character + 1),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("definition for %sum");
+    let GotoDefinitionResponse::Scalar(Location { range, .. }) = def_resp else {
+        panic!("expected scalar location");
+    };
+    assert_eq!(range.start.line, find_pos(&clean, "%sum = arith.addi").line);
+
+    // 5. References + document highlights for `%x`.
+    let x_pos = find_pos(&clean, "%x, %bad");
+    let refs = client
+        .request::<References>(ReferenceParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(x_pos.line, x_pos.character + 1),
+            },
+            context: ReferenceContext {
+                include_declaration: true,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("references for %x");
+    assert_eq!(refs.len(), 2, "expected def + 1 use for %x, got: {refs:?}");
+
+    let highlights = client
+        .request::<DocumentHighlightRequest>(DocumentHighlightParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(x_pos.line, x_pos.character + 1),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("highlights for %x");
+    assert_eq!(highlights.len(), 2);
+
+    // 6. Document symbols + workspace symbols.
+    let doc_syms = client
+        .request::<DocumentSymbolRequest>(DocumentSymbolParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("document symbols");
+    let DocumentSymbolResponse::Nested(syms) = doc_syms else {
+        panic!("expected nested document symbols");
+    };
+    let names: Vec<&str> = syms.iter().map(|s| s.name.as_str()).collect();
+    assert!(names.contains(&"@helper"), "got: {names:?}");
+    assert!(names.contains(&"@main"), "got: {names:?}");
+    assert!(names.contains(&"#tag"), "got: {names:?}");
+    assert!(names.contains(&"!word"), "got: {names:?}");
+
+    let ws_syms = client
+        .request::<WorkspaceSymbolRequest>(WorkspaceSymbolParams {
+            query: "helper".into(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("workspace symbols");
+    let WorkspaceSymbolResponse::Flat(flat) = ws_syms else {
+        panic!("expected flat workspace symbols");
+    };
+    assert!(flat.iter().any(|s| s.name == "@helper"));
+
+    // 7. Semantic tokens + folding ranges + inlay hints.
+    let sem = client
+        .request::<SemanticTokensFullRequest>(SemanticTokensParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("semantic tokens");
+    let SemanticTokensResult::Tokens(tokens) = sem else {
+        panic!("expected full semantic tokens");
+    };
+    assert!(!tokens.data.is_empty());
+
+    let folds = client
+        .request::<FoldingRangeRequest>(FoldingRangeParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("folding ranges");
+    assert!(folds.len() >= 2, "expected folds for both functions");
+
+    let hints = client
+        .request::<InlayHintRequest>(InlayHintParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(Position::new(0, 0), Position::new(20, 0)),
+            work_done_progress_params: Default::default(),
+        })
+        .expect("inlay hints");
+    assert!(!hints.is_empty(), "expected SSA type inlay hints");
+
+    // 8. Prepare rename + rename `%sum` -> `%total`.
+    let prep = client
+        .request::<PrepareRenameRequest>(TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            position: Position::new(sum_pos.line, sum_pos.character + 1),
+        })
+        .expect("prepareRename on %sum");
+    assert!(matches!(
+        prep,
+        PrepareRenameResponse::RangeWithPlaceholder { ref placeholder, .. } if placeholder == "%sum"
+    ));
+
+    let edit = client
+        .request::<Rename>(RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(sum_pos.line, sum_pos.character + 1),
+            },
+            new_name: "total".into(),
+            work_done_progress_params: Default::default(),
+        })
+        .expect("rename edit");
+    let edits = &edit.changes.unwrap()[&uri];
+    assert_eq!(edits.len(), 2);
+    assert!(edits.iter().all(|e| e.new_text == "%total"));
+
+    // 9. Code actions & executeCommand (`dark.explainOwnership`).
+    let actions = client
+        .request::<CodeActionRequest>(CodeActionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+            context: CodeActionContext::default(),
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("code actions");
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        CodeActionOrCommand::CodeAction(ca) if ca.title.contains("Explain ownership")
+    )));
+
+    let report = client.request::<ExecuteCommand>(ExecuteCommandParams {
+        command: "dark.explainOwnership".into(),
+        arguments: vec![serde_json::Value::String(uri.as_str().to_owned())],
+        work_done_progress_params: Default::default(),
+    });
+    assert!(report.is_some());
+
+    // 10. Formatting returns cleanly (already well-formatted -> empty edit list).
+    let fmt = client
+        .request::<Formatting>(DocumentFormattingParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            options: FormattingOptions {
+                tab_size: 2,
+                insert_spaces: true,
+                ..Default::default()
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("formatting");
+    assert!(fmt.is_empty());
+
+    // 11. Completion inside `arith.` completes dialect ops via live registry.
+    let comp = client
+        .request::<Completion>(CompletionParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(addi_pos.line, addi_pos.character + 6), // right after `arith.`
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: None,
+        })
+        .expect("arith. completion");
+    let items = completion_items(comp);
+    assert!(items.iter().any(|i| i.label == "arith.addi"));
+
+    client.shutdown();
+}
+
+#[test]
+fn dialect_lsp_trait_hooks_work_for_arith_and_asm() {
+    let ws = WorkspaceIndex::new();
+
+    // 1. `ArithDialect` implements `DialectLsp`: predicate completion, hover, and signature help.
+    let arith_src = "\
+func.func @cmp(%a: i64, %b: i64) -> i1 {
+  %c = arith.cmpi slt, %a, %b : i64
+  func.return %c : i1
+}
+";
+    let analysis = Analysis::analyze(test_uri("arith.dil"), arith_src, AnalysisConfig::default());
+
+    // Hover on `arith.cmpi` includes the dialect's predicate explanation.
+    let cmpi_pos = find_pos(arith_src, "arith.cmpi");
+    let hover = handlers::hover::handle(&analysis, Position::new(cmpi_pos.line, cmpi_pos.character + 3))
+        .expect("hover on arith.cmpi");
+    let HoverContents::Markup(m) = hover.contents else {
+        panic!("expected markup");
+    };
+    assert!(
+        m.value.contains("signed less than"),
+        "expected ArithDialect::hover_op predicate doc, got:\n{}",
+        m.value
+    );
+
+    // Completion right after `arith.cmpi ` suggests integer comparison predicates via `DialectLsp`.
+    let pred_pos = find_pos(arith_src, "slt");
+    let comp = handlers::completion::handle(&analysis, &ws, pred_pos).expect("cmpi completion");
+    let items = completion_items(comp);
+    assert!(
+        items.iter().any(|i| i.label == "slt" && i.detail.as_deref() == Some("signed less than")),
+        "expected ArithDialect predicate completions, got: {:?}",
+        items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // Signature help inside `arith.cmpi slt, %a, %b` comes from `ArithDialect::signature_help`.
+    let rhs_pos = find_pos(arith_src, "%b :");
+    let sig = handlers::signature_help::handle(&analysis, rhs_pos).expect("cmpi signature help");
+    assert_eq!(sig.active_parameter, Some(2));
+    assert!(sig.signatures[0].label.contains("arith.cmpi"));
+
+    // 2. `AsmDialect` implements `DialectLsp`: registered arch + clause completion.
+    let asm_src = "\
+func.func @f(%a: i64) -> i64 {
+  %r = asm.block aarch64
+  func.return %a : i64
+}
+";
+    let asm_analysis = Analysis::analyze(test_uri("asm.dil"), asm_src, AnalysisConfig::default());
+    let arch_pos = find_pos(asm_src, "aarch64");
+    let asm_comp =
+        handlers::completion::handle(&asm_analysis, &ws, arch_pos).expect("asm.block completion");
+    let asm_items = completion_items(asm_comp);
+    assert!(asm_items.iter().any(|i| i.label == "aarch64"));
+    assert!(asm_items.iter().any(|i| i.label == "ins"));
+    assert!(asm_items.iter().any(|i| i.label == "volatile"));
+}
+
+#[test]
+fn custom_dialect_can_participate_in_all_lsp_hooks() {
+    use std::sync::Arc;
+    use dark_lang_diagnostics::span::Span;
+    use dark_lang_dil::parser::ir::{
+        context::Context,
+        dialect::{
+            dialect::IrDialect,
+            lsp::{
+                DialectLsp, LspCodeAction, LspCompletionItem, LspCompletionKind, LspContext,
+                LspInlayHint, LspInlayKind, LspSemanticToken, LspSignature, LspTextEdit,
+                LspTokenKind,
+            },
+            match_rule::MatchRule,
+        },
+        ids::OpId,
+    };
+
+    #[derive(Debug)]
+    struct ToyDialect;
+
+    impl IrDialect for ToyDialect {
+        fn name(&self) -> &'static str {
+            "toy"
+        }
+        fn match_rules(&self) -> &'static [MatchRule] {
+            &[MatchRule::Prefix("toy.")]
+        }
+        fn valid_ops(&self) -> &'static [&'static str] {
+            &["toy.magic"]
+        }
+        fn as_lsp(&self) -> Option<&dyn DialectLsp> {
+            Some(self)
+        }
+    }
+
+    impl DialectLsp for ToyDialect {
+        fn hover_op(&self, _lsp: &LspContext<'_>, _op: OpId, op_name: &str) -> Option<String> {
+            (op_name == "toy.magic").then(|| "Custom ToyDialect magic operation.".to_owned())
+        }
+
+        fn completions(
+            &self,
+            _lsp: &LspContext<'_>,
+            _offset: usize,
+            line_prefix: &str,
+            _token: &str,
+            out: &mut Vec<LspCompletionItem>,
+        ) {
+            if line_prefix.contains("toy.magic") {
+                out.push(
+                    LspCompletionItem::new("sparkle", LspCompletionKind::EnumMember)
+                        .with_detail("toy sparkle mode"),
+                );
+            }
+        }
+
+        fn signature_help(
+            &self,
+            _lsp: &LspContext<'_>,
+            _offset: usize,
+            line_prefix: &str,
+        ) -> Option<LspSignature> {
+            line_prefix.contains("toy.magic").then(|| LspSignature {
+                label: "toy.magic(%val) -> i64".to_owned(),
+                documentation: Some("Performs toy magic.".to_owned()),
+                parameters: vec!["%val".to_owned()],
+                active_parameter: Some(0),
+            })
+        }
+
+        fn inlay_hints(
+            &self,
+            lsp: &LspContext<'_>,
+            _op: OpId,
+            op_name: &str,
+            out: &mut Vec<LspInlayHint>,
+        ) {
+            if op_name == "toy.magic" {
+                if let Some(off) = lsp.source.find("toy.magic") {
+                    out.push(LspInlayHint {
+                        offset: off + "toy.magic".len(),
+                        label: "/*toy*/".to_owned(),
+                        kind: LspInlayKind::Parameter,
+                        tooltip: None,
+                    });
+                }
+            }
+        }
+
+        fn code_actions(
+            &self,
+            lsp: &LspContext<'_>,
+            _op: OpId,
+            op_name: &str,
+            _range: Span,
+            out: &mut Vec<LspCodeAction>,
+        ) {
+            if op_name == "toy.magic" {
+                if let Some(off) = lsp.source.find("toy.magic") {
+                    out.push(LspCodeAction {
+                        title: "Upgrade toy.magic".to_owned(),
+                        edits: vec![LspTextEdit {
+                            span: Span::new(off, off + "toy.magic".len()),
+                            new_text: "toy.super_magic".to_owned(),
+                        }],
+                        is_preferred: true,
+                    });
+                }
+            }
+        }
+
+        fn semantic_tokens(
+            &self,
+            lsp: &LspContext<'_>,
+            _op: OpId,
+            op_name: &str,
+            out: &mut Vec<LspSemanticToken>,
+        ) {
+            if op_name == "toy.magic" {
+                if let Some(off) = lsp.source.find("toy.magic") {
+                    out.push(LspSemanticToken {
+                        span: Span::new(off, off + "toy.magic".len()),
+                        kind: LspTokenKind::Macro,
+                    });
+                }
+            }
+        }
+    }
+
+    let ctx = Arc::new(Context::new());
+    ctx.registry.write().register(Arc::new(ToyDialect));
+
+    let src = "\
+func.func @demo(%x: i64) -> i64 {
+  %y = \"toy.magic\"(%x) : (i64) -> i64
+  func.return %y : i64
+}
+";
+    let analysis = Analysis::analyze_with_context(
+        test_uri("toy.dil"),
+        src,
+        ctx,
+        AnalysisConfig::default(),
+    );
+    let ws = WorkspaceIndex::new();
+    let op_pos = find_pos(src, "toy.magic");
+
+    // Hover
+    let hover = handlers::hover::handle(&analysis, Position::new(op_pos.line, op_pos.character + 2))
+        .expect("hover on toy.magic");
+    let HoverContents::Markup(md) = hover.contents else {
+        panic!("expected markup");
+    };
+    assert!(md.value.contains("Custom ToyDialect magic operation."), "got: {}", md.value);
+
+    // Completions
+    let comp = handlers::completion::handle(
+        &analysis,
+        &ws,
+        Position::new(op_pos.line, op_pos.character + "toy.magic".len() as u32),
+    )
+    .expect("toy completion");
+    let items = completion_items(comp);
+    assert!(items.iter().any(|i| i.label == "sparkle"));
+
+    // Signature help
+    let sig = handlers::signature_help::handle(
+        &analysis,
+        Position::new(op_pos.line, op_pos.character + "toy.magic".len() as u32),
+    )
+    .expect("toy signature help");
+    assert_eq!(sig.signatures[0].label, "toy.magic(%val) -> i64");
+
+    // Inlay hints
+    let hints = handlers::inlay_hints::handle(
+        &analysis,
+        Range::new(Position::new(0, 0), Position::new(10, 0)),
+    );
+    assert!(hints.iter().any(|h| matches!(
+        &h.label,
+        lsp_types::InlayHintLabel::String(s) if s == "/*toy*/"
+    )));
+
+    // Code actions
+    let actions = handlers::code_actions::handle(
+        &analysis,
+        Range::new(op_pos, Position::new(op_pos.line, op_pos.character + 5)),
+    );
+    assert!(actions.iter().any(|a| matches!(
+        a,
+        CodeActionOrCommand::CodeAction(ca) if ca.title == "Upgrade toy.magic"
+    )));
+
+    // Semantic tokens
+    let sem = handlers::semantic_tokens::handle(&analysis);
+    assert!(!sem.data.is_empty());
+}
+
+#[test]
+fn block_navigation_rename_and_cross_file_definition() {
+    let ws = WorkspaceIndex::new();
+
+    let lib_src = "\
+func.func @shared_add(%a: i64, %b: i64) -> i64 {
+  %r = arith.addi %a, %b : i64
+  func.return %r : i64
+}
+";
+    let lib_uri = test_uri("lib.dil");
+    let lib_analysis = Analysis::analyze(lib_uri.clone(), lib_src, AnalysisConfig::default());
+    ws.index_analysis(&lib_analysis);
+
+    let caller_src = "\
+func.func @caller(%x: i64) -> i64 {
+  cf.br ^loop(%x : i64)
+^loop(%acc: i64):
+  %res = func.call @shared_add(%acc, %x) : (i64, i64) -> i64
+  func.return %res : i64
+}
+";
+    let caller_uri = test_uri("caller.dil");
+    let caller_analysis = Analysis::analyze(caller_uri.clone(), caller_src, AnalysisConfig::default());
+    ws.index_analysis(&caller_analysis);
+
+    // Go-to-definition on `^loop` branch jumps to `^loop(%acc: i64):`.
+    let br_loop = find_pos(caller_src, "^loop(%x");
+    let def = handlers::goto::definition(
+        &caller_analysis,
+        &ws,
+        Position::new(br_loop.line, br_loop.character + 1),
+    )
+    .expect("definition for ^loop");
+    let GotoDefinitionResponse::Scalar(loc) = def else {
+        panic!("expected scalar loc");
+    };
+    assert_eq!(loc.range.start.line, find_pos(caller_src, "^loop(%acc").line);
+
+    // Rename `^loop` -> `^step` updates both header and branch target.
+    let edit = handlers::rename::rename(
+        &caller_analysis,
+        Position::new(br_loop.line, br_loop.character + 1),
+        "step",
+    )
+    .expect("valid rename")
+    .expect("rename edit");
+    let edits = &edit.changes.unwrap()[&caller_uri];
+    assert_eq!(edits.len(), 2);
+    assert!(edits.iter().all(|e| e.new_text == "^step"));
+
+    // Cross-file go-to-definition from `@shared_add` in caller.dil -> lib.dil!
+    let call_sym = find_pos(caller_src, "@shared_add");
+    let cross = handlers::goto::definition(
+        &caller_analysis,
+        &ws,
+        Position::new(call_sym.line, call_sym.character + 2),
+    )
+    .expect("cross-file definition for @shared_add");
+    let GotoDefinitionResponse::Array(locs) = cross else {
+        panic!("expected workspace locations array, got: {cross:?}");
+    };
+    assert!(locs.iter().any(|l| l.uri == lib_uri));
+}
+
+#[test]
+fn every_registered_builtin_dialect_implements_dialect_lsp() {
+    let ctx = dark_lang_dil::parser::ir::context::Context::new();
+    let reg = ctx.registry.read();
+    let dialects = reg.dialects();
+    assert!(
+        dialects.len() >= 45,
+        "expected all core + table dialects registered, got {}",
+        dialects.len()
+    );
+    for d in dialects {
+        assert!(
+            d.as_lsp().is_some(),
+            "dialect `{}` does not implement DialectLsp",
+            d.name()
+        );
+    }
+
+    // Exercise completions & hover across several newly wired dialects (`memref`, `vector`,
+    // `aggregate`, `target`, `index`, `scf`, `gpu`, and a table dialect `tosa`).
+    let ws = WorkspaceIndex::new();
+    let src = "\
+func.func @multi(%a: i64, %b: index, %m: memref<4xf32>, %v: vector<4xf32>) -> i64 {
+  %p = struct.make %a : struct<x: i64>
+  %x = struct.extract %p, x : struct<x: i64>
+  %r = vector.reduction add, %v : vector<4xf32> into f32
+  %z = ub.poison : i64
+  func.return %x : i64
+}
+";
+    let analysis = Analysis::analyze(test_uri("multi.dil"), src, AnalysisConfig::default());
+
+    // `AggregateDialect` hover shows field name.
+    let ext_pos = find_pos(src, "struct.extract");
+    let h = handlers::hover::handle(&analysis, Position::new(ext_pos.line, ext_pos.character + 2))
+        .expect("hover on struct.extract");
+    let HoverContents::Markup(m) = h.contents else { panic!("markup") };
+    assert!(m.value.contains("Field: `x`"), "got: {}", m.value);
+
+    // `VectorDialect` hover shows reduction kind.
+    let red_pos = find_pos(src, "vector.reduction");
+    let vh = handlers::hover::handle(&analysis, Position::new(red_pos.line, red_pos.character + 2))
+        .expect("hover on vector.reduction");
+    let HoverContents::Markup(vm) = vh.contents else { panic!("markup") };
+    assert!(vm.value.contains("sum of all lanes"), "got: {}", vm.value);
+
+    // `UbDialect` hover shows poison semantics.
+    let ub_pos = find_pos(src, "ub.poison");
+    let uh = handlers::hover::handle(&analysis, Position::new(ub_pos.line, ub_pos.character + 2))
+        .expect("hover on ub.poison");
+    let HoverContents::Markup(um) = uh.contents else { panic!("markup") };
+    assert!(um.value.contains("poison"), "got: {}", um.value);
+
+    // `VectorDialect` completion after `vector.reduction ` offers reduction kinds.
+    let kind_pos = find_pos(src, "add, %v");
+    let vc = handlers::completion::handle(&analysis, &ws, kind_pos).expect("vector.reduction comp");
+    let vitems = completion_items(vc);
+    assert!(vitems.iter().any(|i| i.label == "minnumf"));
+
+    // `struct.` dot completion resolves `AggregateDialect` via match rules.
+    let sdot = handlers::completion::handle(
+        &analysis,
+        &ws,
+        Position::new(ext_pos.line, ext_pos.character + "struct.".len() as u32),
+    )
+    .expect("struct. completion");
+    let sitems = completion_items(sdot);
+    assert!(sitems.iter().any(|i| i.label == "struct.extract"));
+
+    // Partial dialect op prefix `arith.c` and multi-dot `llvm.mlir.` return exact `text_edit`s.
+    let partial_src = "func.func @p() {\n  %0 = arith.c\n  llvm.mlir.\n}\n";
+    let partial = Analysis::analyze(test_uri("partial.dil"), partial_src, AnalysisConfig::default());
+    let arith_c_pos = find_pos(partial_src, "arith.c");
+    let arith_c_end = Position::new(arith_c_pos.line, arith_c_pos.character + "arith.c".len() as u32);
+    let ac = completion_items(
+        handlers::completion::handle(&partial, &ws, arith_c_end).expect("arith.c completion"),
+    );
+    let constant_item = ac
+        .iter()
+        .find(|i| i.label == "arith.constant")
+        .expect("arith.constant in arith.c completions");
+    assert_eq!(constant_item.filter_text.as_deref(), Some("arith.constant"));
+    let Some(lsp_types::CompletionTextEdit::Edit(edit)) = &constant_item.text_edit else {
+        panic!("expected text_edit on arith.constant");
+    };
+    assert_eq!(edit.range, Range::new(arith_c_pos, arith_c_end));
+    assert!(edit.new_text.starts_with("arith.constant"), "got: {}", edit.new_text);
+
+    let llvm_dot_pos = find_pos(partial_src, "llvm.mlir.");
+    let llvm_dot_end = Position::new(llvm_dot_pos.line, llvm_dot_pos.character + "llvm.mlir.".len() as u32);
+    let ld = completion_items(
+        handlers::completion::handle(&partial, &ws, llvm_dot_end).expect("llvm.mlir. completion"),
+    );
+    assert!(ld.iter().any(|i| i.label == "llvm.mlir.global"));
+    assert!(ld.iter().any(|i| i.label == "llvm.mlir.addressof"));
+
+    // `TableDialect` (`tosa`) signature help works straight from table rows.
+    let tosa_src = "func.func @t(%x: tensor<4xf32>) {\n  \"tosa.negate\"(%x, \n}\n";
+    let tosa_analysis = Analysis::analyze(test_uri("tosa.dil"), tosa_src, AnalysisConfig::default());
+    let tosa_pos = find_pos(tosa_src, "\n}");
+    let tsig = handlers::signature_help::handle(&tosa_analysis, tosa_pos)
+        .expect("TableDialect signature help for tosa.negate");
+    assert!(tsig.signatures[0].label.contains("tosa.negate"));
+}
+
+#[test]
+fn known_attribute_key_and_value_completions() {
+    let ws = WorkspaceIndex::new();
+    let src = "\
+#a = { align
+func.func @f(%m: memref<8xf32> {bo}, %a: f32, %b: f32, %x: i32, %p: !llvm.ptr) attributes {noi} {
+  %s = arith.addf %a, %b {fa} : f32
+  %t = arith.addf %a, %b {fastmath = \"re\"} : f32
+  %y = arith.addi %x, %x {over} : i32
+  %z = arith.addi %x, %x {overflowFlags = \"ns\"} : i32
+  %v = llvm.load %p {vol} : !llvm.ptr -> i64
+  %w = llvm.load %p {ordering = \"ac\"} : !llvm.ptr -> i64
+  func.return
+}
+";
+    let analysis = Analysis::analyze(test_uri("attrs.dil"), src, AnalysisConfig::default());
+
+    let comp_after = |needle: &str| -> Vec<String> {
+        let p = find_pos(src, needle);
+        let end = Position::new(p.line, p.character + needle.len() as u32);
+        let resp = handlers::completion::handle(&analysis, &ws, end)
+            .unwrap_or_else(|| panic!("expected completion after `{needle}`"));
+        completion_items(resp).into_iter().map(|i| i.label).collect()
+    };
+
+    assert!(comp_after("#a = { align").iter().any(|l| l == "alignment"));
+    assert!(comp_after("{bo").iter().any(|l| l == "borrow"));
+    assert!(comp_after("attributes {noi").iter().any(|l| l == "noinline"));
+    assert!(comp_after("arith.addf %a, %b {fa").iter().any(|l| l == "fastmath"));
+    assert!(comp_after("fastmath = \"re").iter().any(|l| l == "reassoc"));
+    assert!(comp_after("arith.addi %x, %x {over").iter().any(|l| l == "overflowFlags"));
+    assert!(comp_after("overflowFlags = \"ns").iter().any(|l| l == "nsw"));
+    assert!(comp_after("llvm.load %p {vol").iter().any(|l| l == "volatile"));
+    assert!(comp_after("ordering = \"ac").iter().any(|l| l == "acquire"));
+
+    // Direct MLIR / LLVM pass-through attributes (dotted `llvm.*`, unmapped MLIR attrs, `#dialect.attr`).
+    let mlir_src = "\
+#link = #llvm.link
+func.func @g(%p: !llvm.ptr {llvm.noa}) attributes {llvm.emit, sec} {
+  %v = llvm.load %p {llvm.tb, tailCall} : !llvm.ptr -> i64
+  func.return
+}
+";
+    let mlir_analysis = Analysis::analyze(test_uri("mlir_attrs.dil"), mlir_src, AnalysisConfig::default());
+    let comp_mlir = |needle: &str| -> Vec<String> {
+        let p = find_pos(mlir_src, needle);
+        let end = Position::new(p.line, p.character + needle.len() as u32);
+        let resp = handlers::completion::handle(&mlir_analysis, &ws, end)
+            .unwrap_or_else(|| panic!("expected completion after `{needle}`"));
+        completion_items(resp).into_iter().map(|i| i.label).collect()
+    };
+    assert!(comp_mlir("#llvm.link").iter().any(|l| l == "#llvm.linkage"));
+    assert!(comp_mlir("{llvm.noa").iter().any(|l| l == "llvm.noalias"));
+    assert!(comp_mlir("{llvm.emit").iter().any(|l| l == "llvm.emit_c_interface"));
+    assert!(comp_mlir(", sec").iter().any(|l| l == "section"));
+    assert!(comp_mlir("{llvm.tb").iter().any(|l| l == "llvm.tbaa"));
+    assert!(comp_mlir(", tailCall").iter().any(|l| l == "tailCallKind"));
+
+    // Small float & microscaling types (`f8*`, `f6*`, `f4*`, `tf32`, `f80`, `f128`, `mxi8`).
+    let ty_src = "\
+func.func @floats(%a: f8, %b: f8e4, %c: f6, %d: f4, %e: tf3, %f: mxi) {
+  func.return
+}
+";
+    let ty_analysis = Analysis::analyze(test_uri("float_types.dil"), ty_src, AnalysisConfig::default());
+    let comp_ty = |needle: &str| -> Vec<String> {
+        let p = find_pos(ty_src, needle);
+        let end = Position::new(p.line, p.character + needle.len() as u32);
+        let resp = handlers::completion::handle(&ty_analysis, &ws, end)
+            .unwrap_or_else(|| panic!("expected type completion after `{needle}`"));
+        completion_items(resp).into_iter().map(|i| i.label).collect()
+    };
+    let f8s = comp_ty(": f8");
+    assert!(f8s.iter().any(|l| l == "f8E4M3FN"));
+    assert!(f8s.iter().any(|l| l == "f8E5M2"));
+    assert!(f8s.iter().any(|l| l == "f8E8M0FNU"));
+    assert!(f8s.iter().any(|l| l == "f80"));
+    assert!(comp_ty(": f8e4").iter().any(|l| l == "f8E4M3FNUZ"));
+    let f6s = comp_ty(": f6");
+    assert!(f6s.iter().any(|l| l == "f6E2M3FN"));
+    assert!(f6s.iter().any(|l| l == "f6E3M2FN"));
+    assert!(comp_ty(": f4").iter().any(|l| l == "f4E2M1FN"));
+    assert!(comp_ty(": tf3").iter().any(|l| l == "tf32"));
+    assert!(comp_ty(": mxi").iter().any(|l| l == "mxi8"));
+}
+
+#[test]
+fn misplaced_attr_recovery_does_not_cascade_and_diagnostics_are_capped() {
+    // 1. Canonical placement (`arith.constant {attrs} 6 : i64`) produces 0 diagnostics.
+    let valid_src = "\
+func.func @run(%x: i64) -> i64 {
+  %zero = arith.constant 0 : i64
+  cf.br ^head(%zero, %x : i64, i64)
+^head(%i: i64, %acc: i64):
+  %six = arith.constant {fastmath = \"fast\"} 6 : i64
+  %done = arith.cmpi sge, %i, %six : i64
+  cf.cond_br %done, ^exit(%acc : i64), ^step(%i, %acc : i64, i64)
+^step(%j: i64, %a: i64):
+  %one = arith.constant 1 : i64
+  %next = arith.addi %j, %one : i64
+  cf.br ^head(%next, %a : i64, i64)
+^exit(%r: i64):
+  func.return %r : i64
+}
+";
+    let valid = Analysis::analyze(test_uri("valid_attr.dil"), valid_src, AnalysisConfig::default());
+    assert!(
+        valid.diagnostics.is_empty(),
+        "expected 0 diagnostics for valid attr before value, got: {:?}",
+        valid.diagnostics
+    );
+
+    // 2. Misplaced `{fastmath = "fast"}`, `#{fastmath = "fast"}`, `{llvm.noalias}`, or `(1, 2)`
+    //    after `6 : i64` must stay localized to line 4 and NOT break out of `func.func @run`.
+    for bad_tail in [
+        "{fastmath = \"fast\"}",
+        "#{fastmath = \"fast\"}",
+        "{llvm.noalias}",
+        "(1, 2)",
+    ] {
+        let broken_src = format!(
+            "\
+func.func @run(%x: i64) -> i64 {{
+  %zero = arith.constant 0 : i64
+  cf.br ^head(%zero, %x : i64, i64)
+^head(%i: i64, %acc: i64):
+  %six = arith.constant 6 : i64 {bad_tail}
+  %done = arith.cmpi sge, %i, %six : i64
+  cf.cond_br %done, ^exit(%acc : i64), ^step(%i, %acc : i64, i64)
+^step(%j: i64, %a: i64):
+  %one = arith.constant 1 : i64
+  %next = arith.addi %j, %one : i64
+  cf.br ^head(%next, %a : i64, i64)
+^exit(%r: i64):
+  func.return %r : i64
+}}
+"
+        );
+        let analysis = Analysis::analyze(
+            test_uri("misplaced_attr.dil"),
+            &broken_src,
+            AnalysisConfig::default(),
+        );
+        assert_eq!(
+            analysis.diagnostics.len(),
+            1,
+            "expected exactly 1 localized diagnostic for `{bad_tail}`, got: {:?}",
+            analysis.diagnostics
+        );
+        assert_eq!(
+            analysis.diagnostics[0].range.start.line, 4,
+            "expected diagnostic on line 4 for `{bad_tail}`, got: {:?}",
+            analysis.diagnostics[0]
+        );
+        assert!(
+            !analysis.diagnostics[0].message.contains("syntax:"),
+            "diagnostic message should be concise without multi-line syntax dump: {}",
+            analysis.diagnostics[0].message
+        );
+        // Subsequent blocks inside `@run` were still parsed & indexed cleanly.
+        assert!(
+            analysis.index.blocks.values().any(|b| b.label == "step"),
+            "expected ^step block to remain inside @run after recovering `{bad_tail}`"
+        );
+        assert!(
+            analysis.index.blocks.values().any(|b| b.label == "exit"),
+            "expected ^exit block to remain inside @run after recovering `{bad_tail}`"
+        );
+    }
+
+    // 3. Large numbers of errors in one file are capped at `MAX_DIAGNOSTICS_PER_FILE`.
+    let mut noisy = String::from("func.func @noisy() {\n");
+    for i in 0..40 {
+        noisy.push_str(&format!("  %v{i} = bogus.op_{i} : i64\n"));
+    }
+    noisy.push_str("  func.return\n}\n");
+    let capped = Analysis::analyze(test_uri("noisy.dil"), &noisy, AnalysisConfig::default());
+    assert_eq!(
+        capped.diagnostics.len(),
+        dark_lang_lsp::diagnostics::MAX_DIAGNOSTICS_PER_FILE
+    );
+}
+
+#[test]
+fn asm_block_body_completions_and_hover_use_isa_tables() {
+    let ws = WorkspaceIndex::new();
+
+    // 1. AArch64 asm.block: mnemonics, labels, virtual & physical regs, shifts, directives, clauses, hover.
+    let arm_src = "\
+func.func @arm(%a: i64, %b: i64) -> i64 {
+  %r = asm.block aarch64
+    ins(gp64 $a = %a, x1 = %b)
+    outs(x0 : i64)
+    clobbers(memory)
+  {
+    adds x0, $a, x1
+    loop: sub x0, x0, x1, lsl #1
+    .align 4
+  }
+  func.return %r : i64
+}
+";
+    let arm = Analysis::analyze(test_uri("arm_asm.dil"), arm_src, AnalysisConfig::default());
+    let comp_arm = |needle: &str, prefix_len: usize| -> Vec<lsp_types::CompletionItem> {
+        let p = find_pos(arm_src, needle);
+        let pos = Position::new(p.line, p.character + prefix_len as u32);
+        let resp = handlers::completion::handle(&arm, &ws, pos)
+            .unwrap_or_else(|| panic!("expected completion at `{needle}` + {prefix_len}"));
+        completion_items(resp)
+    };
+
+    // Mnemonic completion (`add` -> `add`, `adds` with ISA form detail)
+    let add_items = comp_arm("adds x0", 3);
+    let adds_item = add_items
+        .iter()
+        .find(|i| i.label == "adds")
+        .expect("expected `adds` mnemonic in aarch64 asm.block");
+    assert!(
+        adds_item
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("adds")),
+        "expected ISA form detail for adds, got: {:?}",
+        adds_item.detail
+    );
+
+    // Label + mnemonic (`loop: su` -> `sub`, NOT scalar types like `i64`)
+    let sub_items = comp_arm("sub x0", 2);
+    assert!(sub_items.iter().any(|i| i.label == "sub"));
+    assert!(!sub_items.iter().any(|i| i.label == "i64"));
+
+    // Virtual register (`$a`)
+    let vreg_items = comp_arm("$a, x1", 1);
+    assert!(
+        vreg_items.iter().any(|i| i.label == "$a"),
+        "expected virtual reg $a, got: {:?}",
+        vreg_items.iter().map(|i| &i.label).collect::<Vec<_>>()
+    );
+
+    // Physical register (`x` -> `x0`, `x1`, `xzr`)
+    let reg_items = comp_arm("x1\n", 1);
+    assert!(reg_items.iter().any(|i| i.label == "x0"));
+    assert!(reg_items.iter().any(|i| i.label == "xzr"));
+
+    // Shift keyword (`ls` -> `lsl`, `lsr`)
+    let shift_items = comp_arm("lsl #1", 2);
+    assert!(shift_items.iter().any(|i| i.label == "lsl"));
+
+    // Assembler directive (`.al` -> `.align`)
+    let dir_items = comp_arm(".align 4", 3);
+    assert!(dir_items.iter().any(|i| i.label == ".align"));
+
+    // Header clause completions (`ins(gp` -> `gp64`, `clobbers(mem` -> `memory`)
+    let ins_items = comp_arm("gp64 $a", 2);
+    assert!(ins_items.iter().any(|i| i.label == "gp64"));
+    let clob_items = comp_arm("memory)", 3);
+    assert!(clob_items.iter().any(|i| i.label == "memory"));
+
+    // Hover on `adds` instruction inside asm.block body
+    let adds_pos = find_pos(arm_src, "adds x0");
+    let hover = handlers::hover::handle(&arm, Position::new(adds_pos.line, adds_pos.character + 1))
+        .expect("expected hover on `adds` inside asm.block");
+    let HoverContents::Markup(md) = hover.contents else {
+        panic!("expected markdown hover");
+    };
+    assert!(
+        md.value.contains("adds") && md.value.contains("aarch64"),
+        "unexpected asm.inst hover: {}",
+        md.value
+    );
+
+    // 2. x86_64 asm.block: prefixes (`lock`) + mnemonics (`mov`) + regs (`rax`)
+    let x86_src = "\
+func.func @x86(%a: i64) -> i64 {
+  %r = asm.block x86_64 ins(rax = %a) outs(rax : i64) {
+    lock add rax, rax
+    mov rax, rbx
+  }
+  func.return %r : i64
+}
+";
+    let x86 = Analysis::analyze(test_uri("x86_asm.dil"), x86_src, AnalysisConfig::default());
+    let p_lock = find_pos(x86_src, "lock add");
+    let lock_items = completion_items(
+        handlers::completion::handle(&x86, &ws, Position::new(p_lock.line, p_lock.character + 2))
+            .expect("x86 prefix completion"),
+    );
+    assert!(lock_items.iter().any(|i| i.label == "lock"));
+
+    let p_mov = find_pos(x86_src, "mov rax");
+    let mov_items = completion_items(
+        handlers::completion::handle(&x86, &ws, Position::new(p_mov.line, p_mov.character + 2))
+            .expect("x86 mnemonic completion"),
+    );
+    assert!(mov_items.iter().any(|i| i.label == "mov"));
+
+    let p_rbx = find_pos(x86_src, "rbx");
+    let rbx_items = completion_items(
+        handlers::completion::handle(&x86, &ws, Position::new(p_rbx.line, p_rbx.character + 2))
+            .expect("x86 register completion"),
+    );
+    assert!(rbx_items.iter().any(|i| i.label == "rbx"));
+
+    // 3. SPIR-V asm.block: result-first opcode completion (`%r = OpIA` -> `OpIAdd`)
+    let spv_src = "\
+func.func @spv() {
+  asm.block spirv {
+    %r = OpIAdd %int %a %b
+  }
+  func.return
+}
+";
+    let spv = Analysis::analyze(test_uri("spv_asm.dil"), spv_src, AnalysisConfig::default());
+    let p_op = find_pos(spv_src, "OpIAdd");
+    let spv_items = completion_items(
+        handlers::completion::handle(&spv, &ws, Position::new(p_op.line, p_op.character + 4))
+            .expect("spirv opcode completion"),
+    );
+    assert!(spv_items.iter().any(|i| i.label == "OpIAdd"));
+
+    // 4. Lazy async ISA preloading: `try_get_or_preload` never blocks while loading and runs the
+    //    loader at most once in the background.
+    let archs = dark_lang_dil::parser::cst::asm::AsmArchs::default();
+    let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+    let gate_rx = std::sync::Mutex::new(gate_rx);
+    let load_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let load_count_bg = load_count.clone();
+    archs.register_lazy("slow_isa", move || {
+        load_count_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = gate_rx.lock().unwrap().recv();
+        std::sync::Arc::new(dark_lang_dil::parser::cst::asm::NoArch)
+    });
+
+    assert!(!archs.is_loaded("slow_isa"));
+    assert!(archs.try_get_or_preload("slow_isa").is_none());
+    assert!(archs.try_get_or_preload("slow_isa").is_none());
+    // Release background loader and confirm it loads once and becomes immediately available.
+    gate_tx.send(()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !archs.is_loaded("slow_isa") && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(archs.try_get_or_preload("slow_isa").is_some());
+    assert_eq!(load_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn smoke_test_all_example_dil_files_without_panicking() {
+    let examples_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/dil");
+    assert!(examples_dir.is_dir(), "examples/dil not found at {examples_dir:?}");
+
+    let mut files = Vec::new();
+    let mut stack = vec![examples_dir];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("dil") {
+                files.push(p);
+            }
+        }
+    }
+    assert!(!files.is_empty(), "expected sample .dil files in examples/dil");
+
+    let ws = WorkspaceIndex::new();
+    for path in &files {
+        let text = std::fs::read_to_string(path).unwrap();
+        let uri = dark_lang_lsp::workspace::path_to_uri(path).unwrap();
+        let analysis = Analysis::analyze(uri, &text, AnalysisConfig::default());
+        if path.file_name().and_then(|n| n.to_str()) == Some("asm.dil") {
+            let errors: Vec<_> = analysis
+                .diagnostics
+                .iter()
+                .filter(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR))
+                .collect();
+            assert!(
+                errors.is_empty(),
+                "expected 0 errors in examples/dil/asm.dil, got: {errors:?}"
+            );
+        }
+        ws.index_analysis(&analysis);
+
+        // Exercise core read-only handlers on every real-world example file.
+        let _ = handlers::symbols::document_symbols(&analysis);
+        let _ = handlers::semantic_tokens::handle(&analysis);
+        let _ = handlers::folding::handle(&analysis);
+        let _ = handlers::inlay_hints::handle(
+            &analysis,
+            Range::new(Position::new(0, 0), Position::new(u32::MAX, 0)),
+        );
+    }
+}

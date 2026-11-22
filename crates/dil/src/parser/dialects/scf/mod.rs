@@ -123,6 +123,10 @@ impl IrDialect for ScfDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn lowers_to(&self) -> &'static [&'static str] {
         &["cf"]
     }
@@ -147,5 +151,123 @@ impl IrDialect for ScfDialect {
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
         dump::dump(writer, ctx, module, item)
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for ScfDialect {
+    fn hover_op(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let doc = match op_name {
+            "scf.for" => "Structured counted loop: `scf.for %i = %lb to %ub step %st [iter_args(%a = %init)] { ... }`.",
+            "scf.while" => "Structured while loop with `before` (`scf.condition`) and `do` (`scf.yield`) regions.",
+            "scf.condition" => "Terminates the `before` region of `scf.while`, passing loop-carried values when `%cond` is true.",
+            "scf.yield" => "Yields values from an `scf` region back to its enclosing op.",
+            "scf.execute_region" => "Executes an inline multi-block region once, yielding results via `scf.yield`.",
+            "scf.index_switch" => "Structured switch over an `index` value with `case N { ... }` and `default { ... }` arms.",
+            "scf.parallel" => "Data-parallel multi-dimensional loop with optional `init(...)` reductions via `scf.reduce`.",
+            "scf.forall" => "Parallel loop over an iteration domain with `shared_outs(...)` updated via `scf.forall.in_parallel`.",
+            "scf.reduce" => "Defines an associative reduction combiner inside `scf.parallel`.",
+            "scf.reduce.return" => "Returns the combined value from an `scf.reduce` region.",
+            "scf.forall.in_parallel" => "Terminates `scf.forall` with parallel tensor slice insertions.",
+            _ => return None,
+        };
+        Some(doc.to_owned())
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{LspCompletionKind, push_matching_snippets};
+        if line_prefix.contains("scf.for") && !line_prefix.contains("scf.forall") && !line_prefix.contains('{') {
+            push_matching_snippets(
+                &[
+                    ("to", "to %${1:ub}", "loop upper bound"),
+                    ("step", "step %${1:st}", "loop step"),
+                    ("iter_args", "iter_args(%${1:acc} = %${2:init})", "loop-carried values"),
+                ],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        } else if line_prefix.contains("scf.parallel") && !line_prefix.contains('{') {
+            push_matching_snippets(
+                &[
+                    ("to", "to (%${1:ub})", "upper bounds"),
+                    ("step", "step (%${1:st})", "steps"),
+                    ("init", "init (%${1:zero})", "reduction initial values"),
+                ],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        } else if line_prefix.contains("scf.forall") && !line_prefix.contains('{') {
+            push_matching_snippets(
+                &[
+                    ("in", "in (%${1:n})", "iteration upper bounds"),
+                    ("shared_outs", "shared_outs(%${1:out} = %${2:init})", "shared output tensors"),
+                ],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        } else if line_prefix.contains("scf.index_switch") {
+            push_matching_snippets(
+                &[
+                    ("case", "case ${1:0} {\n  $0\n}", "switch case arm"),
+                    ("default", "default {\n  $0\n}", "default switch arm"),
+                ],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        }
+    }
+
+    fn signature_help(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::{LspSignature, line_op_and_rest};
+        let (op, rest) = line_op_and_rest(line_prefix)?;
+        if rest.is_empty() {
+            return None;
+        }
+        let (label, params): (&str, &[&str]) = match op {
+            "scf.for" => (
+                "scf.for %iv = %lb to %ub step %st [iter_args(%a = %init)] -> (types) { ... }",
+                &["%iv", "%lb", "%ub", "%st", "iter_args"],
+            ),
+            "scf.while" => (
+                "scf.while (%a = %init) : (in) -> (out) { scf.condition(...) } do { scf.yield ... }",
+                &["(%a = %init)", ": (in) -> (out)"],
+            ),
+            "scf.condition" => ("scf.condition(%cond) %args... : types...", &["%cond: i1", "%args..."]),
+            "scf.parallel" => (
+                "scf.parallel (%iv...) = (%lb...) to (%ub...) step (%st...) [init(%z)] { ... }",
+                &["(%iv...)", "(%lb...)", "(%ub...)", "(%st...)"],
+            ),
+            "scf.forall" => (
+                "scf.forall (%iv...) in (%ub...) [shared_outs(%o = %t)] { ... }",
+                &["(%iv...)", "(%ub...)", "shared_outs"],
+            ),
+            _ => return None,
+        };
+        Some(LspSignature {
+            label: label.to_owned(),
+            documentation: None,
+            parameters: params.iter().map(|s| (*s).to_owned()).collect(),
+            active_parameter: Some(0),
+        })
     }
 }

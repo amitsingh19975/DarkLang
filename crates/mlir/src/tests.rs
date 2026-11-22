@@ -5563,3 +5563,31 @@ fn a_loop_made_quickly_goes_on_in_the_full_code_without_changing_the_answer() {
     assert!(tiering.wait_idle(std::time::Duration::from_secs(60)));
     assert!((0..4).any(|h| tiering.osr_outcome("mix", h) == Some(Ok(()))), "the loop was continued natively");
 }
+
+/// Known DIL attributes (`noinline`, `cold`, `overflowFlags`, `fastmath` on `arith.cmpf`,
+/// `volatile` / `readonly` / `alignment` on `llvm.load`) lower cleanly to real MLIR and LLVM IR.
+#[test]
+fn known_attributes_lower_cleanly_to_mlir_and_llvm_ir() {
+    let source = "\
+func.func @add_nsw(%a: i32, %b: i32) -> i32 attributes {noinline, cold, nounwind} {
+  %r = arith.addi %a, %b {overflowFlags = \"nsw\"} : i32
+  func.return %r : i32
+}
+
+func.func @cmp_fast(%a: f32, %b: f32) -> i1 {
+  %c = arith.cmpf olt, %a, %b {fastmath = \"nnan\"} : f32
+  func.return %c : i1
+}
+
+func.func @vol_load(%p: !llvm.ptr) -> i64 {
+  %v = llvm.load %p {volatile, alignment = 8} : !llvm.ptr -> i64
+  func.return %v : i64
+}
+";
+    let stages = crate::inspect::stages_checked(source, 0, false).unwrap();
+    let ir = &stages.iter().find(|s| s.name == "llvm-ir").unwrap().text;
+    assert!(ir.contains("add nsw i32"), "expected `add nsw i32` in:\n{ir}");
+    assert!(ir.contains("fcmp nnan olt"), "expected `fcmp nnan olt` in:\n{ir}");
+    assert!(ir.contains("load volatile i64"), "expected `load volatile i64` in:\n{ir}");
+    assert!(ir.contains("noinline") && ir.contains("cold"), "expected `noinline`/`cold` in:\n{ir}");
+}

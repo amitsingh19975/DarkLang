@@ -1,0 +1,640 @@
+//! Main synchronous LSP event loop over `lsp_server::Connection`.
+
+use std::{
+    collections::VecDeque,
+    error::Error,
+    str::FromStr,
+    sync::Arc,
+};
+
+use dark_lang_adt::map::FastSet;
+
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
+use lsp_types::{
+    ApplyWorkspaceEditParams, CodeActionProviderCapability, CompletionOptions,
+    ExecuteCommandOptions, FoldingRangeProviderCapability, HoverProviderCapability,
+    InitializeParams, MessageType, OneOf, PublishDiagnosticsParams, Range, RenameOptions,
+    SemanticTokensFullOptions, SemanticTokensOptions, SemanticTokensResult,
+    SemanticTokensServerCapabilities, ServerCapabilities, ShowMessageParams, SignatureHelpOptions,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions, TextEdit, TypeDefinitionProviderCapability, Uri, WorkspaceEdit,
+    WorkspaceSymbolResponse,
+    notification::{
+        DidChangeConfiguration, DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument,
+        DidSaveTextDocument, Notification as _, PublishDiagnostics, ShowMessage,
+    },
+    request::{
+        ApplyWorkspaceEdit, CodeActionRequest, Completion, DocumentHighlightRequest,
+        DocumentSymbolRequest, ExecuteCommand, FoldingRangeRequest, Formatting, GotoDefinition,
+        GotoTypeDefinition, HoverRequest, InlayHintRequest, PrepareRenameRequest, References,
+        Rename, Request as _, ResolveCompletionItem, SemanticTokensFullRequest,
+        SignatureHelpRequest, WorkspaceSymbolRequest,
+    },
+};
+use serde_json::Value;
+
+use crate::{
+    analysis::{Analysis, AnalysisConfig, shared_context},
+    document::DocumentStore,
+    handlers::{
+        self,
+        code_actions::{CMD_AUDIT_OWNERSHIP, CMD_EXPLAIN_OWNERSHIP, CMD_FORMAT_CANONICAL},
+    },
+    workspace::{WorkspaceIndex, uri_to_path},
+};
+
+/// Returns the LSP [`ServerCapabilities`] advertised by `dark-lsp`.
+pub fn server_capabilities() -> ServerCapabilities {
+    ServerCapabilities {
+        text_document_sync: Some(TextDocumentSyncCapability::Options(
+            TextDocumentSyncOptions {
+                open_close: Some(true),
+                change: Some(TextDocumentSyncKind::INCREMENTAL),
+                save: Some(TextDocumentSyncSaveOptions::Supported(true)),
+                ..Default::default()
+            },
+        )),
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
+        definition_provider: Some(OneOf::Left(true)),
+        type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
+        references_provider: Some(OneOf::Left(true)),
+        document_highlight_provider: Some(OneOf::Left(true)),
+        document_symbol_provider: Some(OneOf::Left(true)),
+        workspace_symbol_provider: Some(OneOf::Left(true)),
+        semantic_tokens_provider: Some(
+            SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
+                legend: handlers::semantic_tokens::legend(),
+                full: Some(SemanticTokensFullOptions::Bool(true)),
+                ..Default::default()
+            }),
+        ),
+        folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
+        completion_provider: Some(CompletionOptions {
+            trigger_characters: Some(vec![
+                ".".into(),
+                "%".into(),
+                "^".into(),
+                "@".into(),
+                "#".into(),
+                "!".into(),
+                ":".into(),
+                "{".into(),
+            ]),
+            ..Default::default()
+        }),
+        rename_provider: Some(OneOf::Right(RenameOptions {
+            prepare_provider: Some(true),
+            work_done_progress_options: Default::default(),
+        })),
+        inlay_hint_provider: Some(OneOf::Left(true)),
+        signature_help_provider: Some(SignatureHelpOptions {
+            trigger_characters: Some(vec!["(".into(), ",".into(), "<".into()]),
+            ..Default::default()
+        }),
+        code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+        document_formatting_provider: Some(OneOf::Left(true)),
+        execute_command_provider: Some(ExecuteCommandOptions {
+            commands: vec![
+                CMD_EXPLAIN_OWNERSHIP.to_owned(),
+                CMD_AUDIT_OWNERSHIP.to_owned(),
+                CMD_FORMAT_CANONICAL.to_owned(),
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// Runs the LSP server over an established `lsp_server::Connection` (stdio or in-memory for tests).
+pub fn run_connection(conn: &Connection) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let caps = serde_json::to_value(server_capabilities())?;
+    let init_params_val = conn.initialize(caps)?;
+    let init_params: InitializeParams = serde_json::from_value(init_params_val)?;
+
+    let mut server = Server::new(init_params);
+    server.main_loop(conn)
+}
+
+pub struct Server {
+    ctx: Arc<dark_lang_dil::parser::ir::context::Context>,
+    docs: DocumentStore,
+    workspace: Arc<WorkspaceIndex>,
+    config: AnalysisConfig,
+    snippet_support: bool,
+    pending: VecDeque<Message>,
+    next_server_req_id: i32,
+}
+
+impl Server {
+    #[allow(deprecated)]
+    fn new(init: InitializeParams) -> Self {
+        let ctx = shared_context();
+        let workspace = Arc::new(WorkspaceIndex::new());
+
+        // Collect workspace roots and index `.dil` / `.dilm` files in the background using the
+        // shared `Context` so startup is instantaneous and zero dialect setup is duplicated.
+        let mut roots = Vec::new();
+        if let Some(folders) = init.workspace_folders {
+            for f in folders {
+                if let Some(p) = uri_to_path(&f.uri) {
+                    roots.push(p);
+                }
+            }
+        } else if let Some(uri) = init.root_uri {
+            if let Some(p) = uri_to_path(&uri) {
+                roots.push(p);
+            }
+        }
+
+        if !roots.is_empty() {
+            let ws = workspace.clone();
+            let bg_ctx = ctx.clone();
+            std::thread::spawn(move || {
+                for root in roots {
+                    ws.scan_root_with_context(&root, bg_ctx.clone());
+                }
+            });
+        }
+
+        let mut config = AnalysisConfig::default();
+        if let Some(opts) = init.initialization_options {
+            apply_config_json(&mut config, &opts);
+        }
+
+        let snippet_support = init
+            .capabilities
+            .text_document
+            .as_ref()
+            .and_then(|td| td.completion.as_ref())
+            .and_then(|c| c.completion_item.as_ref())
+            .and_then(|ci| ci.snippet_support)
+            .unwrap_or(false);
+
+        Self {
+            ctx,
+            docs: DocumentStore::new(),
+            workspace,
+            config,
+            snippet_support,
+            pending: VecDeque::new(),
+            next_server_req_id: 1,
+        }
+    }
+
+    fn next_message(&mut self, conn: &Connection) -> Option<Message> {
+        if let Some(msg) = self.pending.pop_front() {
+            return Some(msg);
+        }
+        conn.receiver.recv().ok()
+    }
+
+    fn main_loop(&mut self, conn: &Connection) -> Result<(), Box<dyn Error + Send + Sync>> {
+        while let Some(msg) = self.next_message(conn) {
+            match msg {
+                Message::Request(req) => {
+                    if conn.handle_shutdown(&req)? {
+                        return Ok(());
+                    }
+                    let resp = self.handle_request(conn, req);
+                    conn.sender.send(Message::Response(resp))?;
+                }
+                Message::Notification(notif) => {
+                    self.handle_notification(conn, notif)?;
+                }
+                Message::Response(_) => {
+                    // Responses to server-initiated requests (e.g. `workspace/applyEdit`).
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_notification(
+        &mut self,
+        conn: &Connection,
+        notif: Notification,
+    ) -> Result<(), Box<dyn Error + Send + Sync>> {
+        match notif.method.as_str() {
+            DidOpenTextDocument::METHOD => {
+                let params: lsp_types::DidOpenTextDocumentParams =
+                    serde_json::from_value(notif.params)?;
+                let uri = params.text_document.uri;
+                let version = params.text_document.version;
+                let text = params.text_document.text;
+                let analysis = Arc::new(Analysis::analyze_with_context(
+                    uri.clone(),
+                    &text,
+                    self.ctx.clone(),
+                    self.config,
+                ));
+                self.workspace.index_analysis(&analysis);
+                self.docs.open(uri.clone(), version, text, analysis.clone());
+                publish_diagnostics(conn, uri, Some(version), analysis.diagnostics.clone())?;
+            }
+            DidChangeTextDocument::METHOD => {
+                // Coalesce any immediately queued `didChange` notifications so rapid typing bursts
+                // only pay for ONE analysis pass instead of N redundant passes.
+                let mut dirty: Vec<Uri> = Vec::new();
+                let mut dirty_set: FastSet<Uri> = FastSet::default();
+
+                let mut apply_one = |params: lsp_types::DidChangeTextDocumentParams| {
+                    let uri = params.text_document.uri;
+                    let version = params.text_document.version;
+                    if self
+                        .docs
+                        .apply_changes(&uri, version, &params.content_changes)
+                        .is_some()
+                        && dirty_set.insert(uri.clone())
+                    {
+                        dirty.push(uri);
+                    }
+                };
+
+                let first: lsp_types::DidChangeTextDocumentParams =
+                    serde_json::from_value(notif.params)?;
+                apply_one(first);
+
+                while let Ok(next_msg) = conn.receiver.try_recv() {
+                    match next_msg {
+                        Message::Notification(n) if n.method == DidChangeTextDocument::METHOD => {
+                            if let Ok(p) = serde_json::from_value(n.params) {
+                                apply_one(p);
+                            }
+                        }
+                        other => {
+                            self.pending.push_back(other);
+                            break;
+                        }
+                    }
+                }
+
+                for uri in dirty {
+                    if let Some(new_text) = self.docs.get_text(&uri) {
+                        let version = self.docs.get_version(&uri);
+                        let analysis = Arc::new(Analysis::analyze_with_context(
+                            uri.clone(),
+                            &new_text,
+                            self.ctx.clone(),
+                            self.config,
+                        ));
+                        self.workspace.index_analysis(&analysis);
+                        self.docs.set_analysis(&uri, analysis.clone());
+                        publish_diagnostics(conn, uri, version, analysis.diagnostics.clone())?;
+                    }
+                }
+            }
+            DidSaveTextDocument::METHOD => {
+                let params: lsp_types::DidSaveTextDocumentParams =
+                    serde_json::from_value(notif.params)?;
+                let uri = params.text_document.uri;
+                let text_opt = params.text.or_else(|| self.docs.get_text(&uri));
+                if let Some(text) = text_opt {
+                    let version = self.docs.get_version(&uri);
+                    let analysis = Arc::new(Analysis::analyze_with_context(
+                        uri.clone(),
+                        &text,
+                        self.ctx.clone(),
+                        self.config,
+                    ));
+                    self.workspace.index_analysis(&analysis);
+                    self.docs.set_analysis(&uri, analysis.clone());
+                    publish_diagnostics(conn, uri, version, analysis.diagnostics.clone())?;
+                }
+            }
+            DidCloseTextDocument::METHOD => {
+                let params: lsp_types::DidCloseTextDocumentParams =
+                    serde_json::from_value(notif.params)?;
+                let uri = params.text_document.uri;
+                self.docs.close(&uri);
+                publish_diagnostics(conn, uri, None, Vec::new())?;
+            }
+            DidChangeConfiguration::METHOD => {
+                let params: lsp_types::DidChangeConfigurationParams =
+                    serde_json::from_value(notif.params)?;
+                let old_full = self.config.full_checks;
+                apply_config_json(&mut self.config, &params.settings);
+                if self.config.full_checks != old_full {
+                    // Re-analyze all open documents with the updated pipeline setting.
+                    for uri in self.docs.uris() {
+                        if let Some(text) = self.docs.get_text(&uri) {
+                            let version = self.docs.get_version(&uri);
+                            let analysis = Arc::new(Analysis::analyze_with_context(
+                                uri.clone(),
+                                &text,
+                                self.ctx.clone(),
+                                self.config,
+                            ));
+                            self.workspace.index_analysis(&analysis);
+                            self.docs.set_analysis(&uri, analysis.clone());
+                            publish_diagnostics(
+                                conn,
+                                uri,
+                                version,
+                                analysis.diagnostics.clone(),
+                            )?;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn handle_request(&mut self, conn: &Connection, req: Request) -> Response {
+        let id = req.id.clone();
+        match self.dispatch_request(conn, req) {
+            Ok(result) => Response::new_ok(id, result),
+            Err((code, msg)) => Response::new_err(id, code as i32, msg),
+        }
+    }
+
+    fn dispatch_request(
+        &mut self,
+        conn: &Connection,
+        req: Request,
+    ) -> Result<Value, (ErrorCode, String)> {
+        match req.method.as_str() {
+            HoverRequest::METHOD => {
+                let p: lsp_types::HoverParams = parse_params(req.params)?;
+                let uri = &p.text_document_position_params.text_document.uri;
+                let pos = p.text_document_position_params.position;
+                let res = self
+                    .docs
+                    .get_analysis(uri)
+                    .and_then(|a| handlers::hover::handle(&a, pos));
+                to_json(res)
+            }
+            GotoDefinition::METHOD => {
+                let p: lsp_types::GotoDefinitionParams = parse_params(req.params)?;
+                let uri = &p.text_document_position_params.text_document.uri;
+                let pos = p.text_document_position_params.position;
+                let res = self
+                    .docs
+                    .get_analysis(uri)
+                    .and_then(|a| handlers::goto::definition(&a, &self.workspace, pos));
+                to_json(res)
+            }
+            GotoTypeDefinition::METHOD => {
+                let p: lsp_types::request::GotoTypeDefinitionParams = parse_params(req.params)?;
+                let uri = &p.text_document_position_params.text_document.uri;
+                let pos = p.text_document_position_params.position;
+                let res = self
+                    .docs
+                    .get_analysis(uri)
+                    .and_then(|a| handlers::goto::type_definition(&a, pos));
+                to_json(res)
+            }
+            References::METHOD => {
+                let p: lsp_types::ReferenceParams = parse_params(req.params)?;
+                let uri = &p.text_document_position.text_document.uri;
+                let pos = p.text_document_position.position;
+                let include_decl = p.context.include_declaration;
+                let res = self
+                    .docs
+                    .get_analysis(uri)
+                    .and_then(|a| handlers::goto::references(&a, pos, include_decl));
+                to_json(res)
+            }
+            DocumentHighlightRequest::METHOD => {
+                let p: lsp_types::DocumentHighlightParams = parse_params(req.params)?;
+                let uri = &p.text_document_position_params.text_document.uri;
+                let pos = p.text_document_position_params.position;
+                let res = self
+                    .docs
+                    .get_analysis(uri)
+                    .and_then(|a| handlers::goto::document_highlight(&a, pos));
+                to_json(res)
+            }
+            DocumentSymbolRequest::METHOD => {
+                let p: lsp_types::DocumentSymbolParams = parse_params(req.params)?;
+                let res = self
+                    .docs
+                    .get_analysis(&p.text_document.uri)
+                    .map(|a| handlers::symbols::document_symbols(&a));
+                to_json(res)
+            }
+            WorkspaceSymbolRequest::METHOD => {
+                let p: lsp_types::WorkspaceSymbolParams = parse_params(req.params)?;
+                let list = handlers::symbols::workspace_symbols(&self.workspace, &p.query);
+                to_json(Some(WorkspaceSymbolResponse::Flat(list)))
+            }
+            SemanticTokensFullRequest::METHOD => {
+                let p: lsp_types::SemanticTokensParams = parse_params(req.params)?;
+                let res = self
+                    .docs
+                    .get_analysis(&p.text_document.uri)
+                    .map(|a| SemanticTokensResult::Tokens(handlers::semantic_tokens::handle(&a)));
+                to_json(res)
+            }
+            FoldingRangeRequest::METHOD => {
+                let p: lsp_types::FoldingRangeParams = parse_params(req.params)?;
+                let res = self
+                    .docs
+                    .get_analysis(&p.text_document.uri)
+                    .map(|a| handlers::folding::handle(&a));
+                to_json(res)
+            }
+            Completion::METHOD => {
+                let p: lsp_types::CompletionParams = parse_params(req.params)?;
+                let uri = &p.text_document_position.text_document.uri;
+                let pos = p.text_document_position.position;
+                let snippets = self.snippet_support;
+                let res = self.docs.get_analysis(uri).and_then(|a| {
+                    handlers::completion::handle_with_options(&a, &self.workspace, pos, snippets)
+                });
+                to_json(res)
+            }
+            ResolveCompletionItem::METHOD => Ok(req.params),
+            PrepareRenameRequest::METHOD => {
+                let p: lsp_types::TextDocumentPositionParams = parse_params(req.params)?;
+                let res = self
+                    .docs
+                    .get_analysis(&p.text_document.uri)
+                    .and_then(|a| handlers::rename::prepare(&a, p.position));
+                to_json(res)
+            }
+            Rename::METHOD => {
+                let p: lsp_types::RenameParams = parse_params(req.params)?;
+                let uri = &p.text_document_position.text_document.uri;
+                let pos = p.text_document_position.position;
+                let Some(analysis) = self.docs.get_analysis(uri) else {
+                    return to_json(Option::<WorkspaceEdit>::None);
+                };
+                match handlers::rename::rename(&analysis, pos, &p.new_name) {
+                    Ok(edit) => to_json(edit),
+                    Err(msg) => Err((ErrorCode::InvalidParams, msg)),
+                }
+            }
+            InlayHintRequest::METHOD => {
+                let p: lsp_types::InlayHintParams = parse_params(req.params)?;
+                let res = self
+                    .docs
+                    .get_analysis(&p.text_document.uri)
+                    .map(|a| handlers::inlay_hints::handle(&a, p.range));
+                to_json(res)
+            }
+            SignatureHelpRequest::METHOD => {
+                let p: lsp_types::SignatureHelpParams = parse_params(req.params)?;
+                let uri = &p.text_document_position_params.text_document.uri;
+                let pos = p.text_document_position_params.position;
+                let res = self
+                    .docs
+                    .get_analysis(uri)
+                    .and_then(|a| handlers::signature_help::handle(&a, pos));
+                to_json(res)
+            }
+            CodeActionRequest::METHOD => {
+                let p: lsp_types::CodeActionParams = parse_params(req.params)?;
+                let res = self
+                    .docs
+                    .get_analysis(&p.text_document.uri)
+                    .map(|a| handlers::code_actions::handle(&a, p.range));
+                to_json(res)
+            }
+            Formatting::METHOD => {
+                let p: lsp_types::DocumentFormattingParams = parse_params(req.params)?;
+                let res = self
+                    .docs
+                    .get_analysis(&p.text_document.uri)
+                    .and_then(|a| handlers::format::handle(&a, &p.options));
+                to_json(res)
+            }
+            ExecuteCommand::METHOD => {
+                let p: lsp_types::ExecuteCommandParams = parse_params(req.params)?;
+                self.execute_command(conn, &p.command, &p.arguments)
+            }
+            other => Err((
+                ErrorCode::MethodNotFound,
+                format!("unsupported LSP method `{other}`"),
+            )),
+        }
+    }
+
+    fn execute_command(
+        &mut self,
+        conn: &Connection,
+        command: &str,
+        arguments: &[Value],
+    ) -> Result<Value, (ErrorCode, String)> {
+        let uri_str = arguments
+            .first()
+            .and_then(Value::as_str)
+            .ok_or_else(|| (ErrorCode::InvalidParams, "missing document URI argument".into()))?;
+        let uri = Uri::from_str(uri_str)
+            .map_err(|e| (ErrorCode::InvalidParams, format!("invalid URI: {e}")))?;
+        let analysis = self
+            .docs
+            .get_analysis(&uri)
+            .ok_or_else(|| (ErrorCode::InvalidParams, format!("document not open: {uri_str}")))?;
+
+        match command {
+            CMD_EXPLAIN_OWNERSHIP => {
+                let report = analysis
+                    .run_report_pass("explain-ownership")
+                    .map_err(|e| (ErrorCode::InternalError, e))?;
+                let message = if report.trim().is_empty() {
+                    "explain-ownership: no ownership notes for this file.".to_owned()
+                } else {
+                    report
+                };
+                let _ = show_message(conn, MessageType::INFO, message.clone());
+                Ok(Value::String(message))
+            }
+            CMD_AUDIT_OWNERSHIP => {
+                let report = analysis
+                    .run_report_pass("audit-ownership")
+                    .map_err(|e| (ErrorCode::InternalError, e))?;
+                let message = if report.trim().is_empty() {
+                    "audit-ownership: no ownership findings.".to_owned()
+                } else {
+                    report
+                };
+                let _ = show_message(conn, MessageType::INFO, message.clone());
+                Ok(Value::String(message))
+            }
+            CMD_FORMAT_CANONICAL => {
+                let canonical = analysis.dump_canonical();
+                let end = analysis
+                    .line_index
+                    .position(&analysis.source, analysis.source.len());
+                let mut changes = std::collections::HashMap::new();
+                changes.insert(
+                    uri,
+                    vec![TextEdit {
+                        range: Range::new(lsp_types::Position::new(0, 0), end),
+                        new_text: canonical.clone(),
+                    }],
+                );
+                let req_id = RequestId::from(self.next_server_req_id);
+                self.next_server_req_id += 1;
+                let params = ApplyWorkspaceEditParams {
+                    label: Some("DIL canonical format".to_owned()),
+                    edit: WorkspaceEdit {
+                        changes: Some(changes),
+                        ..Default::default()
+                    },
+                };
+                let apply_req = Request::new(
+                    req_id,
+                    ApplyWorkspaceEdit::METHOD.to_owned(),
+                    serde_json::to_value(params).unwrap_or(Value::Null),
+                );
+                let _ = conn.sender.send(Message::Request(apply_req));
+                Ok(Value::String(canonical))
+            }
+            other => Err((
+                ErrorCode::InvalidParams,
+                format!("unknown command `{other}`"),
+            )),
+        }
+    }
+}
+
+fn apply_config_json(cfg: &mut AnalysisConfig, val: &Value) {
+    // Accepts either `{ "fullChecks": true }` or `{ "dark": { "fullChecks": true } }`.
+    let obj = val.get("dark").or(val.get("dil")).unwrap_or(val);
+    if let Some(full) = obj.get("fullChecks").and_then(Value::as_bool) {
+        cfg.full_checks = full;
+    }
+}
+
+fn parse_params<T: serde::de::DeserializeOwned>(val: Value) -> Result<T, (ErrorCode, String)> {
+    serde_json::from_value(val).map_err(|e| (ErrorCode::InvalidParams, e.to_string()))
+}
+
+fn to_json<T: serde::Serialize>(val: T) -> Result<Value, (ErrorCode, String)> {
+    serde_json::to_value(val).map_err(|e| (ErrorCode::InternalError, e.to_string()))
+}
+
+fn publish_diagnostics(
+    conn: &Connection,
+    uri: Uri,
+    version: Option<i32>,
+    diagnostics: Vec<lsp_types::Diagnostic>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let params = PublishDiagnosticsParams {
+        uri,
+        diagnostics,
+        version,
+    };
+    let notif = Notification::new(
+        PublishDiagnostics::METHOD.to_owned(),
+        serde_json::to_value(params)?,
+    );
+    conn.sender.send(Message::Notification(notif))?;
+    Ok(())
+}
+
+fn show_message(
+    conn: &Connection,
+    typ: MessageType,
+    message: String,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let notif = Notification::new(
+        ShowMessage::METHOD.to_owned(),
+        serde_json::to_value(ShowMessageParams { typ, message })?,
+    );
+    conn.sender.send(Message::Notification(notif))?;
+    Ok(())
+}

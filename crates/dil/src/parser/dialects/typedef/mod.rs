@@ -59,6 +59,10 @@ impl IrDialect for TypeDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn dump(
         &self,
         writer: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -74,5 +78,55 @@ impl IrDialect for TypeDialect {
             }
         }
         dump::dump(writer, ctx, module, item)
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for TypeDialect {
+    fn hover_op(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let doc = match op_name {
+            "type.def" => "Defines a named (optionally generic) type symbol `@Name<Params...> = body`. Non-recursive definitions expand on substitution; recursive ones remain nominal.",
+            "type.trait" => "Declares a reusable type constraint/trait symbol for generic parameters.",
+            "type.if" => "Compile-time type-predicate guard inside a generic function, evaluated upon instantiation.",
+            "type.yield" => "Yields values from a `type.if` arm.",
+            _ => return None,
+        };
+        Some(doc.to_owned())
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{LspCompletionKind, push_matching_items};
+        if (line_prefix.contains("type.def") || line_prefix.contains("func.func"))
+            && line_prefix.contains('<')
+            && !line_prefix.contains('>')
+        {
+            let before = line_prefix[..line_prefix.len() - token.len()].trim_end();
+            if before.ends_with(':') {
+                push_matching_items(
+                    &[
+                        ("type", "any type parameter"),
+                        ("integer", "any integer type"),
+                        ("float", "any floating-point type"),
+                        ("numeric", "any integer or floating-point type"),
+                        ("index", "compile-time index constant parameter"),
+                        ("sized", "any type with known target size"),
+                    ],
+                    LspCompletionKind::Type,
+                    token,
+                    out,
+                );
+            }
+        }
     }
 }

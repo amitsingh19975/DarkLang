@@ -30,6 +30,7 @@ pub mod arch;
 mod convert;
 mod cst_parser;
 mod dump;
+mod lsp;
 pub mod spirv;
 mod structure;
 mod verify;
@@ -104,6 +105,10 @@ impl IrDialect for AsmDialect {
     }
 
     fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
+        Some(self)
+    }
+
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
         Some(self)
     }
 

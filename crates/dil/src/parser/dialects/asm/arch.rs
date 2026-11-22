@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use dark_lang_adt::radix_trie::RadixTrie;
 use dark_lang_isa::{Isa, load_zlib};
 
 use crate::parser::cst::asm::{AsmArch, AsmArchs, AsmWord};
@@ -138,6 +139,11 @@ pub struct IsaArch {
     classes: ClassAliases,
     /// Register spellings the blob lacks (ABI names such as RISC-V `a0`).
     aliases: fn(&str) -> bool,
+    /// SIMD radix tries built once on load for O(|prefix| + K) LSP completion.
+    mnemonics_trie: RadixTrie<&'static str>,
+    registers_trie: RadixTrie<&'static str>,
+    shifts_trie: RadixTrie<String>,
+    symbols_trie: RadixTrie<String>,
 }
 
 fn no_aliases(_: &str) -> bool {
@@ -204,6 +210,42 @@ impl IsaArch {
             };
             target.extend(class.values.iter().map(|v| v.to_ascii_lowercase()));
         }
+        let mut mnemonics_trie = RadixTrie::new();
+        for m in isa.mnemonics() {
+            mnemonics_trie.insert_str(&m.to_ascii_lowercase(), m);
+        }
+
+        let mut seen_regs = HashSet::new();
+        let mut registers_trie = RadixTrie::new();
+        for r in isa.reg_classes.iter().flat_map(|c| c.regs.iter().copied()) {
+            if seen_regs.insert(r) {
+                registers_trie.insert_str(&r.to_ascii_lowercase(), r);
+            }
+        }
+        let extra_aliases: &[&'static str] = match name {
+            "aarch64" => &["lr", "fp", "xzr", "wzr", "wsp"],
+            "riscv64" => &[
+                "zero", "ra", "sp", "gp", "tp", "fp", "a0", "a1", "a2", "a3", "a4", "a5", "a6",
+                "a7", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "s0", "s1", "s2", "s3", "s4", "s5",
+                "s6", "s7", "s8", "s9", "s10", "s11",
+            ],
+            _ => &[],
+        };
+        for &alias in extra_aliases {
+            if seen_regs.insert(alias) {
+                registers_trie.insert_str(alias, alias);
+            }
+        }
+
+        let mut shifts_trie = RadixTrie::new();
+        for s in &shifts {
+            shifts_trie.insert_str(s, s.clone());
+        }
+        let mut symbols_trie = RadixTrie::new();
+        for s in &symbols {
+            symbols_trie.insert_str(s, s.clone());
+        }
+
         Arc::new(Self {
             name,
             isa,
@@ -212,6 +254,10 @@ impl IsaArch {
             prefixes,
             classes,
             aliases,
+            mnemonics_trie,
+            registers_trie,
+            shifts_trie,
+            symbols_trie,
         })
     }
 
@@ -251,6 +297,38 @@ impl IsaArch {
         self.prefixes
     }
 
+    /// Returns up to `limit` mnemonics starting with `prefix` (case-insensitive) via SIMD
+    /// `RadixTrie` prefix search.
+    pub fn matching_mnemonics(&self, prefix: &str, limit: usize) -> Vec<&'static str> {
+        trie_prefix_str_refs(&self.mnemonics_trie, prefix, limit)
+    }
+
+    /// Returns up to `limit` registers (including ABI aliases) starting with `prefix`
+    /// (case-insensitive) via SIMD `RadixTrie` prefix search.
+    pub fn matching_registers(&self, prefix: &str, limit: usize) -> Vec<&'static str> {
+        trie_prefix_str_refs(&self.registers_trie, prefix, limit)
+    }
+
+    /// Returns up to `limit` shift/extend keywords starting with `prefix` (case-insensitive).
+    pub fn matching_shifts(&self, prefix: &str, limit: usize) -> Vec<&str> {
+        let lower = prefix.to_ascii_lowercase();
+        self.shifts_trie
+            .prefix_search_str(&lower, limit)
+            .into_iter()
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Returns up to `limit` symbolic immediate keywords starting with `prefix` (case-insensitive).
+    pub fn matching_symbols(&self, prefix: &str, limit: usize) -> Vec<&str> {
+        let lower = prefix.to_ascii_lowercase();
+        self.symbols_trie
+            .prefix_search_str(&lower, limit)
+            .into_iter()
+            .map(String::as_str)
+            .collect()
+    }
+
     /// The registers of the blob, each once, for suggestions.
     pub fn register_names(&self) -> Vec<&str> {
         let mut seen = HashSet::new();
@@ -271,6 +349,23 @@ impl IsaArch {
     pub fn is_register(&self, word: &str) -> bool {
         self.isa.is_valid_reg(word) || self.is_alias(word)
     }
+}
+
+fn trie_prefix_str_refs(
+    trie: &RadixTrie<&'static str>,
+    prefix: &str,
+    limit: usize,
+) -> Vec<&'static str> {
+    let lower = prefix.to_ascii_lowercase();
+    let window = limit.saturating_mul(4).max(limit);
+    let mut out: Vec<&'static str> = trie
+        .prefix_search_str(&lower, window)
+        .into_iter()
+        .copied()
+        .collect();
+    out.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    out.truncate(limit);
+    out
 }
 
 impl AsmArch for IsaArch {

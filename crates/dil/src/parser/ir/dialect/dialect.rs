@@ -134,6 +134,12 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         None
     }
 
+    /// Optional LSP participation hooks (hover docs, completions, signature help, inlay hints,
+    /// code actions, and semantic tokens) for this dialect.
+    fn as_lsp(&self) -> Option<&dyn super::lsp::DialectLsp> {
+        None
+    }
+
     /// The declarative description of an op of this dialect (see `parser::declarative`), if it has
     /// one: its operand constraints and how its result types follow from its operand types.
     fn op_spec(&self, _name: &str) -> Option<&'static crate::parser::declarative::OpSpec> {

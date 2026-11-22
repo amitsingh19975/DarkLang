@@ -112,12 +112,25 @@ pub(super) fn attrs(
             .ok_or_else(|| format!("MLIR has no atomic update `{kind}`"))?;
             attrs.set("kind", MlirAttr::Int(code as i64, Some(i64t)));
         }
+        "memref.load" | "memref.store" => {
+            if let Some(v) = attrs.take("nontemporal") {
+                if let Some(b) = v.as_flag_bool() {
+                    attrs.set("nontemporal", MlirAttr::Bool(b));
+                }
+            }
+            // `readonly` is a DIL-internal hint consumed by `memref/lower.rs`; MLIR's
+            // `memref.load` has no `readonly` attribute.
+            attrs.take("readonly");
+        }
         _ => {}
     }
     if matches!(
         module.get_string(data.name),
         "memref.alloca" | "memref.alloc"
     ) {
+        if let Some(n) = own("alignment").and_then(int) {
+            attrs.set("alignment", MlirAttr::Int(n, Some(i64t)));
+        }
         attrs.set(
             "operandSegmentSizes",
             MlirAttr::DenseI32(vec![data.operands.len() as i32, 0]),

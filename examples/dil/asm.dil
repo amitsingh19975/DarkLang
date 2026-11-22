@@ -13,96 +13,100 @@
 // Architectures: aarch64, x86_64, riscv64, mips, powerpc, ptx.
 
 func.func @examples(%p: i64, %v: i64, %a: i64, %b: i64, %c: i64, %src: i64, %dst: i64, %n: i64, %m: i64, %leaf: i32, %sub: i32, %x: f32, %y: f32) {
-// ── aarch64 ──────────────────────────────────────────────────────────────────
+  // ── aarch64 ────────────────────────────────────────────────────────────────
+  target.if {arch = "aarch64"} {
+    // pinned registers; clobbers (nzcv) are inferred from `adds`
+    %sum = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {
+      adds x0, x0, x1
+    }
 
-// pinned registers; clobbers (nzcv) are inferred from `adds`
-%sum = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {
-  adds x0, x0, x1
-}
+    // let the allocator choose registers; v0 is inferred as clobbered
+    %bits = asm.block aarch64 ins(gp64 $x = %v) outs(gp64 $n : i64) {
+      fmov  d0, $x
+      cnt   v0.8b, v0.8b
+      addv  b0, v0.8b
+      fmov  $n, d0
+    }
 
-// let the allocator choose registers; v0 is inferred as clobbered
-%bits = asm.block aarch64 ins(gp64 $x = %v) outs(gp64 $n : i64) {
-  fmov  d0, $x
-  cnt   v0.8b, v0.8b
-  addv  b0, v0.8b
-  fmov  $n, d0
-}
+    // atomic increment: local numeric labels, loads and stores (memory is inferred)
+    %old = asm.block aarch64 ins(x0 = %p) outs(x1 : i32) volatile {
+    1: ldaxr w1, [x0]
+       add   w2, w1, 1
+       stlxr w3, w2, [x0]
+       cbnz  w3, 1b
+    }
 
-// atomic increment: local numeric labels, loads and stores (memory is inferred)
-%old = asm.block aarch64 ins(x0 = %p) outs(x1 : i32) volatile {
-1: ldaxr w1, [x0]
-   add   w2, w1, 1
-   stlxr w3, w2, [x0]
-   cbnz  w3, 1b
-}
+    // NEON: register lists, post-indexed load, arrangements
+    asm.block aarch64 ins(x0 = %src, x1 = %dst) volatile {
+      ld1  {v0.4s, v1.4s}, [x0], #32
+      fadd v0.4s, v0.4s, v1.4s
+      st1  {v0.4s}, [x1]
+    }
 
-// NEON: register lists, post-indexed load, arrangements
-asm.block aarch64 ins(x0 = %src, x1 = %dst) volatile {
-  ld1  {v0.4s, v1.4s}, [x0], #32
-  fadd v0.4s, v0.4s, v1.4s
-  st1  {v0.4s}, [x1]
-}
+    // shifts, extends, condition codes, barriers
+    asm.block aarch64 ins(x0 = %a, x1 = %b, x2 = %c) outs(x0 : i64) {
+      add  x0, x1, x2, lsl #2
+      ldr  x3, [x1, x2, lsl 3]
+      ldr  x4, [x1, #8]!
+      csel x0, x0, x3, ne
+      dmb  ish
+    }
 
-// shifts, extends, condition codes, barriers
-asm.block aarch64 ins(x0 = %a, x1 = %b, x2 = %c) outs(x0 : i64) {
-  add  x0, x1, x2, lsl #2
-  ldr  x3, [x1, x2, lsl 3]
-  ldr  x4, [x1, #8]!
-  csel x0, x0, x3, ne
-  dmb  ish
-}
+    // raw encoded words, inserted as they are (their effects cannot be inferred)
+    asm.block aarch64 clobbers exact(memory) volatile {
+      .inst 0xd503437f
+    }
+    %len = asm.block aarch64 outs(x0 : i64) {
+      .inst 0x04bf5020
+    }
+  } else if {arch = "x86_64"} {
+    // ── x86_64 ───────────────────────────────────────────────────────────────
 
-// raw encoded words, inserted as they are (their effects cannot be inferred)
-asm.block aarch64 clobbers exact(memory) volatile {
-  .inst 0xd503437f
-}
-%len = asm.block aarch64 outs(x0 : i64) {
-  .inst 0x04bf5020
-}
+    // two results from one instruction
+    %lo, %hi = asm.block x86_64 outs(eax : i32, edx : i32) volatile { rdtsc }
 
-// ── x86_64 ───────────────────────────────────────────────────────────────────
+    // cpuid: ecx is both an input and an output
+    %eax, %ebx, %ecx, %edx = asm.block x86_64 ins(eax = %leaf, ecx = %sub)
+                       outs(eax : i32, ebx : i32, ecx : i32, edx : i32) volatile { cpuid }
 
-// two results from one instruction
-%lo, %hi = asm.block x86_64 outs(eax : i32, edx : i32) volatile { rdtsc }
+    // memory operands carry their access size as an IR type; `lock` and `rep` are prefixes
+    %loaded = asm.block x86_64 ins(rdi = %p) outs(rax : i64) {
+      mov rax, [rdi + 8] : i64
+      lea rdx, [rax + rax*2]
+    }
+    asm.block x86_64 ins(rdi = %p) volatile { lock add [rdi] : i32, 1 }
+    asm.block x86_64 ins(rdi = %dst, rsi = %src, rcx = %n) volatile { rep movsb }
 
-// cpuid: ecx is both an input and an output
-%eax, %ebx, %ecx, %edx = asm.block x86_64 ins(eax = %leaf, ecx = %sub)
-                   outs(eax : i32, ebx : i32, ecx : i32, edx : i32) volatile { cpuid }
+    // AVX-512 mask decorators; x86 has no `.inst`, its encoded bytes are `.byte`
+    asm.block x86_64 ins(k1 = %m) volatile {
+      vaddps zmm0 {k1}{z}, zmm1, zmm2
+      .byte 0x0f, 0x05
+    }
+  } else if {arch = "riscv64"} {
+    // ── riscv64 ──────────────────────────────────────────────────────────────
+    %cycles = asm.block riscv64 outs(a2 : i64) volatile { rdcycle a2 }
+    asm.block riscv64 ins(a1 = %p) volatile { ld t0, 8(a1); sd t0, -16(sp) }
+  } else if {arch = "mips"} {
+    // ── mips ─────────────────────────────────────────────────────────────────
+    asm.block mips { lw $t0, 4($sp) }
+  } else if {arch = "powerpc"} {
+    // ── powerpc ──────────────────────────────────────────────────────────────
+    asm.block powerpc { lwz r3, 8(r1) }
+  }
 
-// memory operands carry their access size as an IR type; `lock` and `rep` are prefixes
-%loaded = asm.block x86_64 ins(rdi = %p) outs(rax : i64) {
-  mov rax, [rdi + 8] : i64
-  lea rdx, [rax + rax*2]
-}
-asm.block x86_64 ins(rdi = %p) volatile { lock add [rdi] : i32, 1 }
-asm.block x86_64 ins(rdi = %dst, rsi = %src, rcx = %n) volatile { rep movsb }
+  // ── ptx (device code, valid on any host target) ────────────────────────────
 
-// AVX-512 mask decorators; x86 has no `.inst`, its encoded bytes are `.byte`
-asm.block x86_64 ins(k1 = %m) volatile {
-  vaddps zmm0 {k1}{z}, zmm1, zmm2
-  .byte 0x0f, 0x05
-}
+  // virtual typed registers, a predicate with negation, dotted mnemonics
+  %r = asm.block ptx ins(f32 $a = %x, f32 $b = %y) outs(f32 $r : f32) {
+    .reg .pred %p1
+    setp.lt.f32 %p1, $a, $b
+    @%p1  mov.f32 $r, $a
+    @!%p1 mov.f32 $r, $b
+  }
 
-// ── riscv64, mips, powerpc ───────────────────────────────────────────────────
-
-%cycles = asm.block riscv64 outs(a2 : i64) volatile { rdcycle a2 }
-asm.block riscv64 ins(a1 = %p) volatile { ld t0, 8(a1); sd t0, -16(sp) }
-asm.block mips { lw $t0, 4($sp) }
-asm.block powerpc { lwz r3, 8(r1) }
-
-// ── ptx ──────────────────────────────────────────────────────────────────────
-
-// virtual typed registers, a predicate with negation, dotted mnemonics
-%r = asm.block ptx ins(f32 $a = %x, f32 $b = %y) outs(f32 $r : f32) {
-  .reg .pred %p1
-  setp.lt.f32 %p1, $a, $b
-  @%p1  mov.f32 $r, $a
-  @!%p1 mov.f32 $r, $b
-}
-
-%w = asm.block ptx ins(u64 $addr = %p) outs(f32 $v : f32) {
-  ld.global.f32 $v, [$addr + 16]
-}
+  %w = asm.block ptx ins(u64 $addr = %p) outs(f32 $v : f32) {
+    ld.global.f32 $v, [$addr + 16]
+  }
 
   func.return
 }
@@ -110,7 +114,7 @@ asm.block powerpc { lwz r3, 8(r1) }
 // ── inside a function, with an attribute dictionary on the block ─────────────
 
 module @kernels {
-  "func.func"() <{function_type = (i64, i64) -> i64, sym_name = "add"}> ({
+  "func.func"() <{function_type = (i64, i64) -> i64, sym_name = "add", target = {arch = "aarch64"}}> ({
   ^bb0(%a: i64, %b: i64):
     %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) attributes {note = "hand written"} {
       add x0, x0, x1

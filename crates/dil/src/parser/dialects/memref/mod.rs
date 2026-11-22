@@ -247,6 +247,10 @@ impl IrDialect for MemrefDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn dump(
         &self,
         writer: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -278,4 +282,176 @@ pub(crate) fn strided_memref(
 ) -> crate::parser::ir::ids::TypeId {
     let attrs = layout::layout_attr(ctx, module, &layout::Layout { strides, offset });
     ctx.intern_type(crate::parser::ir::types::Type::Memref { elem, dims, attrs })
+}
+
+const ATOMIC_RMW_KINDS: &[(&str, &str)] = &[
+    ("addf", "atomic floating-point addition"),
+    ("addi", "atomic integer addition"),
+    ("assign", "atomic exchange / store"),
+    ("maximumf", "atomic float maximum (propagates NaN)"),
+    ("maxs", "atomic signed integer maximum"),
+    ("maxu", "atomic unsigned integer maximum"),
+    ("minimumf", "atomic float minimum (propagates NaN)"),
+    ("mins", "atomic signed integer minimum"),
+    ("minu", "atomic unsigned integer minimum"),
+    ("mulf", "atomic floating-point multiplication"),
+    ("muli", "atomic integer multiplication"),
+    ("ori", "atomic bitwise OR"),
+    ("andi", "atomic bitwise AND"),
+];
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for MemrefDialect {
+    fn hover_op(
+        &self,
+        lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let base = match op_name {
+            "memref.alloc" => "Heap-allocates a `memref` buffer (must be deallocated with `memref.dealloc` or released via `memref.leak`).",
+            "memref.alloca" => "Stack-allocates a `memref` buffer scoped to the enclosing function frame.",
+            "memref.dealloc" => "Frees a heap-allocated `memref` buffer.",
+            "memref.load" => "Loads an element at `[indices...]` from a `memref`.",
+            "memref.store" => "Stores a value at `[indices...]` into a `memref`.",
+            "memref.dim" => "Returns the runtime extent (`index`) of dimension `%idx` of a `memref`.",
+            "memref.rank" => "Returns the rank (`index`) of a `memref`.",
+            "memref.cast" => "Casts between compatible static/dynamic `memref` types.",
+            "memref.copy" => "Copies all elements from `%src` to `%dst` memref.",
+            "memref.subview" => "Creates a strided view `[offsets][sizes][strides]` over an existing `memref` without copying.",
+            "memref.field" => "Creates a `memref` view pointing to a single field of a rank-0 `memref<struct/union<...>>`.",
+            "memref.leak" => "Relinquishes ownership of a heap `memref` so it is never freed.",
+            "memref.atomic_rmw" => "Atomic read-modify-write on a `memref` element, returning the previous value.",
+            "memref.generic_atomic_rmw" => "Custom atomic read-modify-write loop with a body ending in `memref.atomic_yield`.",
+            "memref.atomic_yield" => "Yields the new value to commit inside `memref.generic_atomic_rmw`.",
+            "memref.realloc" => "Resizes a heap `memref` buffer, consuming the old handle.",
+            "memref.global" => "Declares or defines a module-level global `memref` symbol (`@name`).",
+            "memref.get_global" => "Materializes a `memref` view of a `memref.global` symbol.",
+            "memref.collapse_shape" => "Collapses contiguous dimensions of a `memref` without copying.",
+            "memref.expand_shape" => "Expands dimensions of a `memref` into higher rank without copying.",
+            "memref.transpose" => "Permutes the strides of a `memref` without copying.",
+            "memref.reshape" => "Reshapes a contiguous `memref` according to a 1D shape `memref`.",
+            "memref.reinterpret_cast" => "Constructs a new strided `memref` descriptor with explicit offset, sizes, and strides.",
+            "memref.view" => "Reinterprets a 1D byte buffer (`memref<?xi8>`) as a typed `memref` at a byte shift.",
+            "memref.assume_alignment" => "Asserts that the base pointer of a `memref` has the given byte alignment.",
+            "memref.prefetch" => "Hints cache prefetch for a `memref` element.",
+            "memref.dma_start" => "Starts an asynchronous DMA copy between memrefs.",
+            "memref.dma_wait" => "Waits on a `memref.dma_start` completion tag.",
+            "memref.extract_strided_metadata" => "Decomposes a `memref` into base buffer, offset, sizes, and strides.",
+            "memref.extract_aligned_pointer_as_index" => "Extracts the aligned base address of a `memref` as an `index`.",
+            _ => return None,
+        };
+        if op_name == "memref.atomic_rmw" {
+            if let Some(kind) = lsp.op_attr_str(op, "kind") {
+                if let Some(&(_, desc)) = ATOMIC_RMW_KINDS.iter().find(|&&(k, _)| k == kind) {
+                    return Some(format!("{base}\n\nKind `{kind}`: {desc}."));
+                }
+            }
+        }
+        Some(base.to_owned())
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{LspCompletionKind, push_matching_items};
+        let before = line_prefix[..line_prefix.len() - token.len()].trim_end();
+        if let Some(brace) = line_prefix.rfind('{') {
+            if !line_prefix[brace + 1..].contains('}') && !before.ends_with('=') {
+                if line_prefix.contains("memref.alloc") || line_prefix.contains("memref.alloca") {
+                    crate::parser::ir::dialect::lsp::push_matching_snippets(
+                        &[("alignment", "alignment = ${1:16} : i64", "buffer alignment in bytes (i64)")],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                    return;
+                } else if line_prefix.contains("memref.load") || line_prefix.contains("memref.store") {
+                    push_matching_items(
+                        &[
+                            ("nontemporal", "non-temporal access (maps to MLIR `nontemporal = true`)"),
+                            ("readonly", "immutable buffer load hint"),
+                        ],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                    return;
+                } else if line_prefix.contains("memref.global") {
+                    push_matching_items(
+                        &[("constant", "immutable global buffer")],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                    return;
+                }
+            }
+        }
+        if before.ends_with("memref.atomic_rmw") {
+            push_matching_items(ATOMIC_RMW_KINDS, LspCompletionKind::EnumMember, token, out);
+        } else if line_prefix.contains("memref.prefetch") {
+            push_matching_items(
+                &[
+                    ("read", "prefetch for read"),
+                    ("write", "prefetch for write"),
+                    ("locality<0>", "no temporal locality"),
+                    ("locality<1>", "low temporal locality"),
+                    ("locality<2>", "moderate temporal locality"),
+                    ("locality<3>", "high temporal locality"),
+                    ("data", "data cache"),
+                    ("instr", "instruction cache"),
+                ],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        } else if line_prefix.contains("memref.reinterpret_cast") {
+            push_matching_items(
+                &[
+                    ("to offset:", "base offset"),
+                    ("sizes:", "result dimension sizes"),
+                    ("strides:", "result dimension strides"),
+                ],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        }
+    }
+
+    fn signature_help(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::{
+            LspSignature, active_comma_index, line_op_and_rest,
+        };
+        let (op, rest) = line_op_and_rest(line_prefix)?;
+        if rest.is_empty() {
+            return None;
+        }
+        let (label, params): (&str, &[&str]) = match op {
+            "memref.load" => ("memref.load %mem[%i, ...] : memref<...>", &["%mem[indices]"]),
+            "memref.store" => ("memref.store %val, %mem[%i, ...] : memref<...>", &["%val", "%mem[indices]"]),
+            "memref.subview" => ("memref.subview %mem[offsets][sizes][strides] : src to dst", &["%mem[offsets][sizes][strides]"]),
+            "memref.atomic_rmw" => ("memref.atomic_rmw <kind> %val, %mem[%i] : (T, memref<...>) -> T", &["<kind> %val", "%mem[indices]"]),
+            "memref.copy" => ("memref.copy %src, %dst : src_ty to dst_ty", &["%src", "%dst"]),
+            "memref.field" => ("memref.field %mem, field : memref<struct<...>> to memref<T>", &["%mem", "field"]),
+            _ => return None,
+        };
+        let active = active_comma_index(rest).min(params.len().saturating_sub(1) as u32);
+        Some(LspSignature {
+            label: label.to_owned(),
+            documentation: None,
+            parameters: params.iter().map(|s| (*s).to_owned()).collect(),
+            active_parameter: Some(active),
+        })
+    }
 }

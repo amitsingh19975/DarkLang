@@ -25,8 +25,15 @@
 //! Not checked: that an id is defined before it is used, types of operands, capabilities and
 //! extensions, the module layout rules, and extended instruction sets (`OpExtInst`).
 
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
+use dark_lang_adt::radix_trie::RadixTrie;
 use dark_lang_diagnostics::errors::{
     Diag,
     diganostic_error::{
@@ -87,11 +94,55 @@ struct Table {
     insts: HashMap<&'static str, Inst>,
     names: Vec<&'static str>,
     enums: Vec<EnumInfo>,
+    opcodes_trie: RadixTrie<(&'static str, &'static str)>,
 }
 
+static TABLE_CELL: OnceLock<Table> = OnceLock::new();
+static TABLE_LOADING: AtomicBool = AtomicBool::new(false);
+
 fn table() -> &'static Table {
-    static T: OnceLock<Table> = OnceLock::new();
-    T.get_or_init(|| parse(TABLE))
+    TABLE_CELL.get_or_init(|| parse(TABLE))
+}
+
+/// Returns the parsed SPIR-V grammar table if already loaded. Otherwise spawns a one-time
+/// background thread to parse it and returns `None` immediately without blocking the caller.
+fn try_table_or_preload() -> Option<&'static Table> {
+    if let Some(t) = TABLE_CELL.get() {
+        return Some(t);
+    }
+    if !TABLE_LOADING.swap(true, Ordering::AcqRel) {
+        let _ = std::thread::Builder::new()
+            .name("dark-isa-spirv".to_owned())
+            .spawn(|| {
+                let _ = TABLE_CELL.get_or_init(|| parse(TABLE));
+            });
+    }
+    None
+}
+
+/// Non-blocking prefix search of SPIR-V opcodes via `RadixTrie`; returns empty while the table
+/// is still loading in the background.
+pub(super) fn try_matching_opcodes(prefix: &str, limit: usize) -> Vec<(&'static str, &'static str)> {
+    let Some(t) = try_table_or_preload() else {
+        return Vec::new();
+    };
+    let lower = prefix.to_ascii_lowercase();
+    let window = limit.saturating_mul(4).max(limit);
+    let mut matches: Vec<(&'static str, &'static str)> = t
+        .opcodes_trie
+        .prefix_search_str(&lower, window)
+        .into_iter()
+        .copied()
+        .collect();
+    matches.sort_unstable_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
+    matches.truncate(limit);
+    matches
+}
+
+/// Grammar class of a single SPIR-V opcode if the table is already loaded (triggers background
+/// preload if not).
+pub(super) fn try_opcode_class(name: &str) -> Option<&'static str> {
+    try_table_or_preload()?.insts.get(name).map(|inst| inst.class)
 }
 
 fn parse(text: &'static str) -> Table {
@@ -167,6 +218,8 @@ fn parse(text: &'static str) -> Table {
             }
         }
         t.names.push(name);
+        t.opcodes_trie
+            .insert_str(&name.to_ascii_lowercase(), (name, class));
         t.insts.insert(name, Inst { class, items });
     }
     t

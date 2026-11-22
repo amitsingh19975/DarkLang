@@ -190,6 +190,28 @@ impl SymbolTables {
         self.tables.get(&table)?.get(&name).map(|&(op, _)| op)
     }
 
+    /// The symbol `name` defined directly in `table`, together with its definition token.
+    pub fn lookup_with_token(&self, table: OpId, name: IdentifierId) -> Option<(OpId, TokenIndex)> {
+        self.tables.get(&table)?.get(&name).copied()
+    }
+
+    /// Every symbol defined directly in `table` as `(name, op, def_token)`.
+    pub fn defs_in(&self, table: OpId) -> impl Iterator<Item = (IdentifierId, OpId, TokenIndex)> + '_ {
+        self.tables
+            .get(&table)
+            .into_iter()
+            .flat_map(|names| names.iter().map(|(&n, &(op, tok))| (n, op, tok)))
+    }
+
+    /// Every definition across all symbol tables as `(table, name, op, def_token)`.
+    pub fn all_defs(&self) -> impl Iterator<Item = (OpId, IdentifierId, OpId, TokenIndex)> + '_ {
+        self.tables.iter().flat_map(|(&table, names)| {
+            names
+                .iter()
+                .map(move |(&n, &(op, tok))| (table, n, op, tok))
+        })
+    }
+
     /// Every name defined in `table`.
     pub fn names(&self, table: OpId) -> impl Iterator<Item = IdentifierId> + '_ {
         self.tables

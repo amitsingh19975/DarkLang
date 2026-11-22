@@ -163,6 +163,24 @@ MlirAttribute dark_mlir_fastmath(MlirContext context, const char *names) {
   }
   return wrap(mlir::arith::FastMathFlagsAttr::get(unwrap(context), flags));
 }
+// `#arith.overflow<...>` from names separated by commas (`nsw`, `nuw`, `none`; null on unknown flag).
+MlirAttribute dark_mlir_overflow_flags(MlirContext context, const char *names) {
+  mlir::arith::IntegerOverflowFlags flags = mlir::arith::IntegerOverflowFlags::none;
+  std::string all(names);
+  size_t at = 0;
+  while (at <= all.size()) {
+    size_t end = all.find(',', at);
+    if (end == std::string::npos) end = all.size();
+    std::string word = all.substr(at, end - at);
+    if (!word.empty()) {
+      auto flag = mlir::arith::symbolizeIntegerOverflowFlags(word);
+      if (!flag) return MlirAttribute{nullptr};
+      flags = flags | *flag;
+    }
+    at = end + 1;
+  }
+  return wrap(mlir::arith::IntegerOverflowFlagsAttr::get(unwrap(context), flags));
+}
 MlirAttribute dark_mlir_iterator_type(MlirContext context, const char *name) {
   auto kind = mlir::vector::symbolizeIteratorType(name);
   if (!kind) return MlirAttribute{nullptr};

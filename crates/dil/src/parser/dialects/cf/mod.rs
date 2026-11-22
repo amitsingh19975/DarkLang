@@ -102,6 +102,10 @@ impl IrDialect for CfDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn dump(
         &self,
         writer: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -110,5 +114,86 @@ impl IrDialect for CfDialect {
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
         dump::dump(writer, ctx, module, item)
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for CfDialect {
+    fn hover_op(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let doc = match op_name {
+            "cf.br" => "Unconditional branch to successor block `^dest(%args : types...)`.",
+            "cf.cond_br" => "Conditional branch on `i1`: `cf.cond_br %cond, ^true_bb(...), ^false_bb(...)`.",
+            "cf.switch" => "Multi-way integer switch to successor blocks: `cf.switch %flag : i32, [default: ^bb0, 0: ^bb1]`.",
+            "cf.assert" => "Runtime assertion: traps with message/format string when `%cond` (`i1`) is false.",
+            "cf.panic" => "Unconditional runtime trap with message/format string (never returns).",
+            _ => return None,
+        };
+        Some(doc.to_owned())
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{LspCompletionKind, push_matching_snippets};
+        if line_prefix.contains("cf.switch") {
+            push_matching_snippets(
+                &[("default", "default: ^${1:bb0}", "default switch target")],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        } else if line_prefix.contains("cf.assert") || line_prefix.contains("cf.panic") {
+            push_matching_snippets(
+                &[("label", "label ${1:part} f\"${2:message}\"", "attach source-span label to trap")],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        }
+    }
+
+    fn signature_help(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::{
+            LspSignature, active_comma_index, line_op_and_rest,
+        };
+        let (op, rest) = line_op_and_rest(line_prefix)?;
+        if rest.is_empty() {
+            return None;
+        }
+        let (label, params): (&str, &[&str]) = match op {
+            "cf.br" => ("cf.br ^dest(%args : types...)", &["^dest"]),
+            "cf.cond_br" => (
+                "cf.cond_br %cond, ^true_dest(...), ^false_dest(...)",
+                &["%cond: i1", "^true_dest", "^false_dest"],
+            ),
+            "cf.switch" => (
+                "cf.switch %flag : <int>, [default: ^bb, case: ^bb, ...]",
+                &["%flag : <int>", "[cases...]"],
+            ),
+            "cf.assert" => ("cf.assert %ok, \"message\"", &["%ok: i1", "message"]),
+            "cf.panic" => ("cf.panic \"message\"", &["message"]),
+            _ => return None,
+        };
+        let active = active_comma_index(rest).min(params.len().saturating_sub(1) as u32);
+        Some(LspSignature {
+            label: label.to_owned(),
+            documentation: None,
+            parameters: params.iter().map(|s| (*s).to_owned()).collect(),
+            active_parameter: Some(active),
+        })
     }
 }

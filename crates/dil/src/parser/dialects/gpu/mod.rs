@@ -346,6 +346,10 @@ impl IrDialect for GpuDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn dump(
         &self,
         writer: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -357,5 +361,160 @@ impl IrDialect for GpuDialect {
             return Some(done);
         }
         crate::parser::declarative::dump_item(writer, ctx, module, item, find)
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for GpuDialect {
+    fn hover_op(
+        &self,
+        lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let base = match op_name {
+            "gpu.launch" => "Launches a GPU kernel grid of `blocks(gx, gy, gz)` × `threads(bx, by, bz)`.",
+            "gpu.thread_id" => "Thread index within its block along `dim` (`x`, `y`, or `z`).",
+            "gpu.block_id" => "Block index within the grid along `dim` (`x`, `y`, or `z`).",
+            "gpu.block_dim" => "Number of threads per block along `dim` (`x`, `y`, or `z`).",
+            "gpu.grid_dim" => "Number of blocks in the grid along `dim` (`x`, `y`, or `z`).",
+            "gpu.global_id" => "Global thread coordinate `block_id * block_dim + thread_id` along `dim`.",
+            "gpu.shared" => "Allocates zeroed block-shared memory (`ptr`) visible to all threads in the block.",
+            "gpu.all_reduce" => "Block-wide collective reduction (`add`, `mul`, `min`, `max`, `and`, `or`, `xor`); acts as a barrier.",
+            "gpu.subgroup_reduce" => "Subgroup-wide tree reduction over `%width` threads (power of two).",
+            "gpu.mma" => "Block-cooperative matrix multiply-accumulate `C += A * B` on `f32` tiles (`m`, `n`, `k`).",
+            "gpu.shuffle" => "Exchanges a value with another thread in a subgroup (`idx`, `up`, `down`, `xor`).",
+            "gpu.alloc" => "Allocates device memory buffer of `%bytes`.",
+            "gpu.dealloc" => "Frees a device memory buffer allocated by `gpu.alloc`.",
+            "gpu.memcpy" => "Copies `%bytes` from `%src` to `%dst` (host/device).",
+            "gpu.create_stream" => "Creates an asynchronous GPU execution stream.",
+            "gpu.destroy_stream" => "Destroys a GPU execution stream.",
+            "gpu.wait" => "Synchronizes the host until pending GPU launches complete.",
+            "gpu.wait_on" => "Synchronizes on a specific GPU stream.",
+            "gpu.barrier" => "Block-level thread synchronization barrier.",
+            "gpu.terminator" => "Terminates a `gpu.launch` kernel body.",
+            _ => return None,
+        };
+        let mut out = base.to_owned();
+        if let Some(dim) = lsp.op_attr_str(op, "dim") {
+            out.push_str(&format!("\n\nDimension: `{dim}`"));
+        }
+        if let Some(red) = lsp.op_attr_str(op, "op") {
+            out.push_str(&format!("\n\nReduction op: `{red}`"));
+        }
+        if let Some(mode) = lsp.op_attr_str(op, "mode") {
+            out.push_str(&format!("\n\nShuffle mode: `{mode}`"));
+        }
+        Some(out)
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{LspCompletionKind, push_matching_snippets};
+        if line_prefix.contains("gpu.launch") && !line_prefix.contains('{') {
+            push_matching_snippets(
+                &[
+                    ("blocks", "blocks(%${1:gx}, %${2:gy}, %${3:gz})", "grid dimensions in blocks"),
+                    ("threads", "threads(%${1:bx}, %${2:by}, %${3:bz})", "block dimensions in threads"),
+                    ("buffers", "buffers(%${1:buf}[%${2:bytes}])", "device buffer bindings"),
+                    ("stream", "stream(%${1:s})", "asynchronous execution stream"),
+                ],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        } else if let Some(brace) = line_prefix.rfind('{') {
+            let before = line_prefix[..line_prefix.len() - token.len()].trim_end();
+            if !line_prefix[brace + 1..].contains('}') && !before.ends_with('=') {
+                if line_prefix.contains("gpu.thread_id")
+                    || line_prefix.contains("gpu.block_id")
+                    || line_prefix.contains("gpu.block_dim")
+                    || line_prefix.contains("gpu.grid_dim")
+                    || line_prefix.contains("gpu.global_id")
+                {
+                    push_matching_snippets(
+                        &[("dim", "dim = \"${1|x,y,z|}\"", "grid/block dimension axis")],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                } else if line_prefix.contains("gpu.all_reduce")
+                    || line_prefix.contains("gpu.subgroup_reduce")
+                {
+                    push_matching_snippets(
+                        &[("op", "op = \"${1|add,mul,min,max,and,or,xor|}\"", "reduction combiner")],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                } else if line_prefix.contains("gpu.shuffle") {
+                    push_matching_snippets(
+                        &[("mode", "mode = \"${1|xor,idx,up,down|}\"", "shuffle lane mode")],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                } else if line_prefix.contains("gpu.mma") {
+                    push_matching_snippets(
+                        &[
+                            ("m", "m = ${1:16}", "tile M dimension"),
+                            ("n", "n = ${1:16}", "tile N dimension"),
+                            ("k", "k = ${1:16}", "tile K dimension"),
+                        ],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                }
+            }
+        } else if line_prefix.contains("gpu.all_reduce") || line_prefix.contains("gpu.subgroup_reduce") {
+            push_matching_snippets(
+                &[
+                    ("{op = \"add\"}", "{op = \"${1|add,mul,min,max,and,or,xor|}\"}", "reduction combiner"),
+                ],
+                LspCompletionKind::Attribute,
+                token,
+                out,
+            );
+        } else if line_prefix.contains("gpu.shuffle") {
+            push_matching_snippets(
+                &[
+                    ("{mode = \"xor\"}", "{mode = \"${1|xor,idx,up,down|}\"}", "shuffle lane mode"),
+                ],
+                LspCompletionKind::Attribute,
+                token,
+                out,
+            );
+        }
+    }
+
+    fn signature_help(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::{LspSignature, line_op_and_rest};
+        let (op, rest) = line_op_and_rest(line_prefix)?;
+        if rest.is_empty() || op != "gpu.launch" {
+            return None;
+        }
+        Some(LspSignature {
+            label: "gpu.launch blocks(%gx, %gy, %gz) threads(%bx, %by, %bz) [buffers(...)] [stream(%s)] { ... }"
+                .to_owned(),
+            documentation: Some("Launches a GPU kernel body across blocks and threads.".to_owned()),
+            parameters: vec![
+                "blocks(%gx, %gy, %gz)".to_owned(),
+                "threads(%bx, %by, %bz)".to_owned(),
+                "buffers(...)".to_owned(),
+                "stream(%s)".to_owned(),
+            ],
+            active_parameter: Some(0),
+        })
     }
 }

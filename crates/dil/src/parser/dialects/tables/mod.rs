@@ -76,6 +76,8 @@ pub struct Hooks {
 struct Info {
     operands: usize,
     results: usize,
+    operand_names: &'static str,
+    result_names: &'static str,
     /// More than the named ones may be given (a variadic slot, or segments).
     open_operands: bool,
     open_results: bool,
@@ -122,8 +124,10 @@ impl TableDialect {
                     let list: Vec<&str> = c.split(',').collect();
                     (list.len(), list.iter().any(|s| s.ends_with('*')))
                 };
-                let (operands, variadic_in) = slots(cols.next());
-                let (results, variadic_out) = slots(cols.next());
+                let op_col = cols.next().unwrap_or_default();
+                let res_col = cols.next().unwrap_or_default();
+                let (operands, variadic_in) = slots(Some(op_col));
+                let (results, variadic_out) = slots(Some(res_col));
                 let _regions = cols.next();
                 let _successors = cols.next();
                 let letters = cols.next().unwrap_or_default();
@@ -144,6 +148,8 @@ impl TableDialect {
                     Info {
                         operands,
                         results,
+                        operand_names: op_col,
+                        result_names: res_col,
                         open_operands: variadic_in || segments,
                         open_results: variadic_out || segments,
                         flags,
@@ -189,6 +195,10 @@ impl IrDialect for TableDialect {
     }
 
     fn as_verifier(&self) -> Option<&dyn DialectVerify> {
+        Some(self)
+    }
+
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
         Some(self)
     }
 
@@ -417,6 +427,81 @@ mod sequential_acc_tests;
 
 #[cfg(test)]
 mod sequential_loops_tests;
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for TableDialect {
+    fn hover_op(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _op: OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let info = self.parsed().info.get(op_name)?;
+        let mut lines = Vec::new();
+        if !info.operand_names.is_empty() {
+            lines.push(format!("Operands: `{}`", info.operand_names));
+        }
+        if !info.result_names.is_empty() {
+            lines.push(format!("Results: `{}`", info.result_names));
+        }
+        if lines.is_empty() {
+            lines.push(format!("`{}` dialect operation.", self.name));
+        }
+        Some(lines.join("\n\n"))
+    }
+
+    fn hover_type(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        type_name: &str,
+    ) -> Option<String> {
+        if self.builtin_types().contains(&type_name) {
+            Some(format!("Builtin type `!{}.{type_name}`.", self.name))
+        } else {
+            None
+        }
+    }
+
+    fn signature_help(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::{
+            LspSignature, active_comma_index, line_op_and_rest,
+        };
+        let (op_name, rest) = line_op_and_rest(line_prefix)?;
+        let info = self.parsed().info.get(op_name)?;
+        if info.operand_names.is_empty() {
+            return None;
+        }
+        let params: Vec<String> = info
+            .operand_names
+            .split(',')
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if params.is_empty() {
+            return None;
+        }
+        let inner = rest
+            .trim_start()
+            .strip_prefix('(')
+            .unwrap_or(rest.trim_start());
+        let active = active_comma_index(inner).min(params.len().saturating_sub(1) as u32);
+        let label = if info.result_names.is_empty() {
+            format!("\"{op_name}\"({})", info.operand_names)
+        } else {
+            format!("\"{op_name}\"({}) -> ({})", info.operand_names, info.result_names)
+        };
+        Some(LspSignature {
+            label,
+            documentation: None,
+            parameters: params,
+            active_parameter: Some(active),
+        })
+    }
+}
 
 #[cfg(test)]
 mod sequential_acc_more_tests;

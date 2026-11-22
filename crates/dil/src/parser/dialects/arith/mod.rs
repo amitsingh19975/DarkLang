@@ -100,6 +100,10 @@ impl IrDialect for ArithDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn op_spec(&self, name: &str) -> Option<&'static crate::parser::declarative::OpSpec> {
         specs::find(name)
     }
@@ -260,3 +264,174 @@ impl crate::parser::verify::TypeVerify for ArithDialect {
 
 #[cfg(test)]
 mod tests_small;
+
+const CMPI_PREDICATES: &[(&str, &str)] = &[
+    ("eq", "equal"),
+    ("ne", "not equal"),
+    ("slt", "signed less than"),
+    ("sle", "signed less than or equal"),
+    ("sgt", "signed greater than"),
+    ("sge", "signed greater than or equal"),
+    ("ult", "unsigned less than"),
+    ("ule", "unsigned less than or equal"),
+    ("ugt", "unsigned greater than"),
+    ("uge", "unsigned greater than or equal"),
+];
+
+const CMPF_PREDICATES: &[(&str, &str)] = &[
+    ("oeq", "ordered equal"),
+    ("ogt", "ordered greater than"),
+    ("oge", "ordered greater than or equal"),
+    ("olt", "ordered less than"),
+    ("ole", "ordered less than or equal"),
+    ("one", "ordered not equal"),
+    ("ord", "ordered (neither operand is NaN)"),
+    ("ueq", "unordered or equal"),
+    ("ugt", "unordered or greater than"),
+    ("uge", "unordered or greater than or equal"),
+    ("ult", "unordered or less than"),
+    ("ule", "unordered or less than or equal"),
+    ("une", "unordered or not equal"),
+    ("uno", "unordered (either operand is NaN)"),
+    ("true", "always true"),
+    ("false", "always false"),
+];
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for ArithDialect {
+    fn hover_op(
+        &self,
+        lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        match op_name {
+            "arith.cmpi" => {
+                let pred = lsp.op_attr_str(op, "predicate");
+                let desc = pred.and_then(|p| {
+                    CMPI_PREDICATES
+                        .iter()
+                        .find(|&&(k, _)| k == p)
+                        .map(|&(k, d)| format!("Predicate `{k}`: {d}."))
+                });
+                Some(desc.unwrap_or_else(|| {
+                    "Integer comparison producing `i1` (or shaped `i1`).".to_owned()
+                }))
+            }
+            "arith.cmpf" => {
+                let pred = lsp.op_attr_str(op, "predicate");
+                let desc = pred.and_then(|p| {
+                    CMPF_PREDICATES
+                        .iter()
+                        .find(|&&(k, _)| k == p)
+                        .map(|&(k, d)| format!("Predicate `{k}`: {d}."))
+                });
+                Some(desc.unwrap_or_else(|| {
+                    "Floating-point comparison producing `i1` (or shaped `i1`).".to_owned()
+                }))
+            }
+            "arith.constant" => Some("Materializes a scalar, dense, or splat constant SSA value.".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{
+            LspCompletionItem, LspCompletionKind, push_matching_snippets,
+        };
+
+        let before = line_prefix[..line_prefix.len() - token.len()].trim_end();
+        if before.ends_with("arith.cmpi") {
+            for &(pred, desc) in CMPI_PREDICATES {
+                if token.is_empty() || pred.starts_with(token) {
+                    out.push(
+                        LspCompletionItem::new(pred, LspCompletionKind::EnumMember)
+                            .with_detail(desc),
+                    );
+                }
+            }
+            return;
+        }
+        if before.ends_with("arith.cmpf") {
+            for &(pred, desc) in CMPF_PREDICATES {
+                if token.is_empty() || pred.starts_with(token) {
+                    out.push(
+                        LspCompletionItem::new(pred, LspCompletionKind::EnumMember)
+                            .with_detail(desc),
+                    );
+                }
+            }
+            return;
+        }
+        // Inside trailing `{ ... }` attribute dict on an `arith.*` op.
+        if line_prefix.contains("arith.") {
+            if let Some(brace) = line_prefix.rfind('{') {
+                if !line_prefix[brace + 1..].contains('}') && !before.ends_with('=') {
+                    push_matching_snippets(
+                        &[
+                            (
+                                "fastmath",
+                                "fastmath = \"${1|fast,reassoc,nnan,ninf,nsz,arcp,contract,afn,none|}\"",
+                                "IEEE float fast-math flags (maps to #arith.fastmath<...>)",
+                            ),
+                            (
+                                "overflowFlags",
+                                "overflowFlags = \"${1|nsw,nuw,nsw,nuw,none|}\"",
+                                "integer overflow flags (maps to #arith.overflow<...>)",
+                            ),
+                        ],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                }
+            }
+        }
+    }
+
+    fn signature_help(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::LspSignature;
+
+        let rest = match line_prefix.find('=') {
+            Some(eq) => line_prefix[eq + 1..].trim_start(),
+            None => line_prefix.trim_start(),
+        };
+        let (op, sig_label, doc) = if let Some(after) = rest.strip_prefix("arith.cmpi ") {
+            (
+                after,
+                "arith.cmpi <predicate>, %lhs, %rhs : <int-like>",
+                "Integer comparison producing i1 (or shaped i1).",
+            )
+        } else if let Some(after) = rest.strip_prefix("arith.cmpf ") {
+            (
+                after,
+                "arith.cmpf <predicate>, %lhs, %rhs : <float-like>",
+                "Floating-point comparison producing i1 (or shaped i1).",
+            )
+        } else {
+            return None;
+        };
+        let commas = op.bytes().filter(|&b| b == b',').count() as u32;
+        Some(LspSignature {
+            label: sig_label.to_owned(),
+            documentation: Some(doc.to_owned()),
+            parameters: vec![
+                "predicate".to_owned(),
+                "%lhs".to_owned(),
+                "%rhs".to_owned(),
+            ],
+            active_parameter: Some(commas.min(2)),
+        })
+    }
+}

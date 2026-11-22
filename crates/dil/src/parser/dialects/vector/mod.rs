@@ -286,6 +286,10 @@ impl IrDialect for VectorDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn dump(
         &self,
         writer: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -344,5 +348,99 @@ impl crate::parser::convert::dialect::IrConverter for VectorDialect {
             }
             None => ConvertResult::Skip,
         }
+    }
+}
+
+const VECTOR_REDUCTION_KINDS: &[(&str, &str)] = &[
+    ("add", "sum of all lanes"),
+    ("mul", "product of all lanes"),
+    ("minui", "unsigned integer minimum"),
+    ("minsi", "signed integer minimum"),
+    ("maxui", "unsigned integer maximum"),
+    ("maxsi", "signed integer maximum"),
+    ("and", "bitwise AND across lanes"),
+    ("or", "bitwise OR across lanes"),
+    ("xor", "bitwise XOR across lanes"),
+    ("minnumf", "float minimum (ignoring NaN)"),
+    ("maxnumf", "float maximum (ignoring NaN)"),
+    ("minimumf", "float minimum (propagating NaN)"),
+    ("maximumf", "float maximum (propagating NaN)"),
+];
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for VectorDialect {
+    fn hover_op(
+        &self,
+        lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let base = match op_name {
+            "vector.splat" => "Broadcasts a scalar value into every lane of a `vector`.",
+            "vector.broadcast" => "Broadcasts a scalar or lower-rank vector to a larger `vector` shape.",
+            "vector.fma" => "Lane-wise fused multiply-add `a * b + c`.",
+            "vector.extractelement" => "Extracts a single lane from a 1D vector at dynamic `index`.",
+            "vector.insertelement" => "Inserts a scalar into a 1D vector at dynamic `index`.",
+            "vector.reduction" => "Reduces all lanes of a 1D vector into a scalar using a combining kind.",
+            "vector.load" => "Loads a contiguous vector from a `memref`.",
+            "vector.store" => "Stores a contiguous vector into a `memref`.",
+            "vector.transfer_read" => "Reads a vector slice from a `memref`/`tensor` with padding and optional mask.",
+            "vector.transfer_write" => "Writes a vector slice into a `memref`/`tensor`.",
+            "vector.shuffle" => "Permutes lanes from two input vectors using a constant mask.",
+            "vector.extract" => "Extracts a scalar or sub-vector at constant positions.",
+            "vector.insert" => "Inserts a scalar or sub-vector at constant positions.",
+            "vector.contract" => "General vector contraction (dot product, matmul) with affine indexing maps.",
+            "vector.outerproduct" => "Outer product of two 1D vectors with optional accumulator.",
+            "vector.transpose" => "Permutes the dimensions of a multi-dimensional vector.",
+            "vector.shape_cast" => "Flattens or reshapes a vector without changing lane count.",
+            "vector.bitcast" => "Bitcasts a vector to another vector type of equal total bit width.",
+            "vector.print" => "Debug-prints a vector or scalar value.",
+            _ => return None,
+        };
+        if op_name == "vector.reduction" {
+            if let Some(kind) = lsp.op_attr_str(op, "kind") {
+                if let Some(&(_, desc)) = VECTOR_REDUCTION_KINDS.iter().find(|&&(k, _)| k == kind) {
+                    return Some(format!("{base}\n\nKind `{kind}`: {desc}."));
+                }
+            }
+        }
+        Some(base.to_owned())
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{LspCompletionKind, push_matching_items};
+        let before = line_prefix[..line_prefix.len() - token.len()].trim_end();
+        if before.ends_with("vector.reduction") {
+            push_matching_items(VECTOR_REDUCTION_KINDS, LspCompletionKind::EnumMember, token, out);
+        }
+    }
+
+    fn signature_help(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::{
+            LspSignature, active_comma_index, line_op_and_rest,
+        };
+        let (op, rest) = line_op_and_rest(line_prefix)?;
+        if rest.is_empty() || op != "vector.reduction" {
+            return None;
+        }
+        let params = vec!["kind".to_owned(), "%vec".to_owned()];
+        let active = active_comma_index(rest).min(1);
+        Some(LspSignature {
+            label: "vector.reduction <kind>, %vec : vector<NxT> into T".to_owned(),
+            documentation: Some("Reduces all lanes of a vector to a scalar.".to_owned()),
+            parameters: params,
+            active_parameter: Some(active),
+        })
     }
 }

@@ -1,0 +1,20 @@
+[package]
+name = "dark-lang-lsp"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "dark-lsp"
+path = "src/main.rs"
+
+[dependencies]
+dark-lang-adt = { path = "../adt" }
+dark-lang-common = { path = "../common" }
+dark-lang-diagnostics = { path = "../diagnostics" }
+dark-lang-dil = { path = "../dil" }
+dark-lang-features = { path = "../features" }
+lsp-server = "0.7"
+lsp-types = "0.97"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smallvec.workspace = true

@@ -98,4 +98,52 @@ impl IrDialect for BuiltinDialect {
     fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
         Some(self)
     }
+
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for BuiltinDialect {
+    fn hover_op(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let doc = match op_name {
+            "module" | "builtin.module" => {
+                "Top-level symbol-table container isolated from enclosing SSA values."
+            }
+            "builtin.unrealized_conversion_cast" => {
+                "Temporary type-conversion bridge between dialects during lowering."
+            }
+            _ => return None,
+        };
+        Some(doc.to_owned())
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{LspCompletionKind, push_matching_snippets};
+        let before = line_prefix[..line_prefix.len() - token.len()].trim_end();
+        if before.ends_with(':') || before.ends_with("->") || before.ends_with(" to") {
+            push_matching_snippets(
+                &[
+                    ("struct", "struct<${1:x}: ${2:f32}>", "aggregate struct type"),
+                    ("union", "union<${1:a}: ${2:i32}, ${3:b}: ${4:f32}>", "aggregate union type"),
+                    ("array", "array<${1:4}x${2:f32}>", "fixed-length value array type"),
+                ],
+                LspCompletionKind::Type,
+                token,
+                out,
+            );
+        }
+    }
 }

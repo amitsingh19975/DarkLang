@@ -107,6 +107,10 @@ impl IrDialect for TensorDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn dump(
         &self,
         writer: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -115,5 +119,114 @@ impl IrDialect for TensorDialect {
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
         dump::dump(writer, ctx, module, item)
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for TensorDialect {
+    fn hover_op(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let doc = match op_name {
+            "tensor.empty" => "Creates an uninitialized immutable `tensor` of the given shape (one `index` operand per `?`).",
+            "tensor.extract" => "Reads a scalar element from a `tensor` at `[indices...]`.",
+            "tensor.insert" => "Returns a new `tensor` with one element updated at `[indices...]`.",
+            "tensor.splat" => "Broadcasts a scalar value to fill every element of a `tensor`.",
+            "tensor.from_elements" => "Constructs a `tensor` from explicit scalar element operands.",
+            "tensor.dim" => "Returns the runtime extent (`index`) of dimension `%idx` of a `tensor`.",
+            "tensor.rank" => "Returns the rank (`index`) of a `tensor`.",
+            "tensor.cast" => "Casts between compatible static/dynamic `tensor` shapes.",
+            "tensor.extract_slice" => "Extracts a sub-tensor `[offsets][sizes][strides]` (may drop unit dimensions).",
+            "tensor.insert_slice" => "Returns a new `tensor` with a sub-tensor written at `[offsets][sizes][strides]`.",
+            "tensor.parallel_insert_slice" => "Inserts a sub-tensor into a `shared_outs` destination inside `scf.forall.in_parallel`.",
+            "tensor.concat" => "Concatenates tensors along `dim(N)`.",
+            "tensor.collapse_shape" => "Collapses contiguous tensor dimensions into lower rank.",
+            "tensor.expand_shape" => "Expands tensor dimensions into higher rank.",
+            "tensor.reshape" => "Reshapes a tensor using a 1D shape tensor.",
+            "tensor.generate" => "Builds a tensor by evaluating a body region per element coordinate (`tensor.yield`).",
+            "tensor.pad" => "Pads a tensor with `low[...]` and `high[...]` widths using a fill region (`tensor.yield`).",
+            "tensor.yield" => "Yields an element value from `tensor.generate` or `tensor.pad`.",
+            "tensor.gather" => "Gathers slices from a source tensor according to an index tensor.",
+            "tensor.scatter" => "Scatters source slices into a destination tensor according to an index tensor.",
+            "tensor.bitcast" => "Reinterprets the element bit pattern of a tensor to another equal-width element type.",
+            "tensor.pack" => "Packs inner tile dimensions of a tensor into tiled layout.",
+            "tensor.unpack" => "Unpacks a tiled tensor back to untiled layout.",
+            _ => return None,
+        };
+        Some(doc.to_owned())
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{
+            LspCompletionKind, push_matching_items, push_matching_snippets,
+        };
+        if line_prefix.contains("tensor.insert")
+            || line_prefix.contains("tensor.insert_slice")
+            || line_prefix.contains("tensor.parallel_insert_slice")
+        {
+            push_matching_items(
+                &[("into", "destination tensor")],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        } else if line_prefix.contains("tensor.concat") {
+            push_matching_snippets(
+                &[("dim", "dim(${1:0})", "concatenation dimension")],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        } else if line_prefix.contains("tensor.pad") {
+            push_matching_snippets(
+                &[
+                    ("low", "low[${1:0}]", "low padding per dimension"),
+                    ("high", "high[${1:0}]", "high padding per dimension"),
+                ],
+                LspCompletionKind::Keyword,
+                token,
+                out,
+            );
+        }
+    }
+
+    fn signature_help(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+    ) -> Option<crate::parser::ir::dialect::lsp::LspSignature> {
+        use crate::parser::ir::dialect::lsp::{
+            LspSignature, active_comma_index, line_op_and_rest,
+        };
+        let (op, rest) = line_op_and_rest(line_prefix)?;
+        if rest.is_empty() {
+            return None;
+        }
+        let (label, params): (&str, &[&str]) = match op {
+            "tensor.extract" => ("tensor.extract %t[%i, ...] : tensor<...>", &["%t[indices]"]),
+            "tensor.insert" => ("tensor.insert %val into %t[%i, ...] : tensor<...>", &["%val into %t[indices]"]),
+            "tensor.extract_slice" => ("tensor.extract_slice %t[offsets][sizes][strides] : src to dst", &["%t[offsets][sizes][strides]"]),
+            "tensor.insert_slice" => ("tensor.insert_slice %src into %dst[offsets][sizes][strides] : src into dst", &["%src into %dst[offsets][sizes][strides]"]),
+            "tensor.concat" => ("tensor.concat dim(N) %a, %b : (t0, t1) -> out", &["%a", "%b"]),
+            "tensor.pad" => ("tensor.pad %t low[...] high[...] { ^bb0(%i: index): tensor.yield %v } : src to dst", &["%t", "low[...]", "high[...]"]),
+            _ => return None,
+        };
+        let active = active_comma_index(rest).min(params.len().saturating_sub(1) as u32);
+        Some(LspSignature {
+            label: label.to_owned(),
+            documentation: None,
+            parameters: params.iter().map(|s| (*s).to_owned()).collect(),
+            active_parameter: Some(active),
+        })
     }
 }

@@ -21,10 +21,20 @@ pub(super) fn attrs(
     op: OpId,
     attrs: &mut MlirAttrs,
 ) -> Result<(), String> {
-    if super::fastmath::to_mlir(module, attrs)? {
-        return Ok(());
+    let op_name = module.get_string(module.op(op).name);
+
+    // Convert `fastmath` flags without returning early (e.g. `arith.cmpf` carries both `fastmath`
+    // and `predicate`).
+    super::fastmath::to_mlir(module, attrs)?;
+
+    // Convert `overflowFlags` (`"nsw"`, `"nuw"`, `"nsw,nuw"`, `"none"`) to MLIR's
+    // `#arith.overflow<...>` attribute on integer ops that accept it.
+    if let Some(raw) = attrs.get("overflowFlags").and_then(|v| v.as_str(module)) {
+        let normalized = parse_overflow_flags(raw)?;
+        attrs.set("overflowFlags", MlirAttr::OverflowFlags(normalized));
     }
-    let table: &[&str] = match module.get_string(module.op(op).name) {
+
+    let table: &[&str] = match op_name {
         "arith.cmpi" => &INTEGER,
         "arith.cmpf" => &FLOAT,
         _ => return Ok(()),
@@ -39,6 +49,29 @@ pub(super) fn attrs(
         .ok_or_else(|| format!("`{word}` is not a predicate"))?;
     attrs.set("predicate", MlirAttr::Int(n as i64, None));
     Ok(())
+}
+
+fn parse_overflow_flags(text: &str) -> Result<String, String> {
+    let mut nsw = false;
+    let mut nuw = false;
+    for word in text.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+        match word {
+            "none" => {}
+            "nsw" => nsw = true,
+            "nuw" => nuw = true,
+            other => {
+                return Err(format!(
+                    "`{other}` is not an integer overflow flag (nsw, nuw, none)"
+                ));
+            }
+        }
+    }
+    Ok(match (nsw, nuw) {
+        (true, true) => "nsw,nuw".to_owned(),
+        (true, false) => "nsw".to_owned(),
+        (false, true) => "nuw".to_owned(),
+        (false, false) => "none".to_owned(),
+    })
 }
 
 /// An op that computes with a float LLVM cannot (`f80` without x87, `ppcf128`, the remainder of `f128`) is calls of helpers (`vm::emu`); the rest crosses.

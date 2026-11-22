@@ -293,6 +293,10 @@ impl IrDialect for MathDialect {
         Some(self)
     }
 
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
     fn dump(
         &self,
         writer: &mut crate::parser::ir::dumper::Writer<'_>,
@@ -326,6 +330,85 @@ impl crate::parser::convert::dialect::IrConverter for MathDialect {
                 ConvertResult::Success
             }
             None => ConvertResult::Skip,
+        }
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for MathDialect {
+    fn hover_op(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _op: crate::parser::ir::ids::OpId,
+        op_name: &str,
+    ) -> Option<String> {
+        let doc = match op_name {
+            "math.absf" => "Floating-point absolute value.",
+            "math.absi" => "Integer absolute value.",
+            "math.acos" | "math.acosh" | "math.asin" | "math.asinh" | "math.atan" | "math.atanh"
+            | "math.cos" | "math.cosh" | "math.sin" | "math.sinh" | "math.tan" | "math.tanh" => {
+                "Elementwise trigonometric / hyperbolic function on floats."
+            }
+            "math.atan2" => "Two-argument arc tangent `atan2(y, x)`.",
+            "math.cbrt" => "Cube root.",
+            "math.ceil" => "Rounds upward toward `+inf`.",
+            "math.floor" => "Rounds downward toward `-inf`.",
+            "math.round" => "Rounds to nearest integer, halfway cases away from zero.",
+            "math.roundeven" => "Rounds to nearest integer, halfway cases to even.",
+            "math.trunc" => "Truncates fractional part toward zero.",
+            "math.copysign" => "Returns magnitude of first operand with sign of second.",
+            "math.erf" => "Gauss error function.",
+            "math.erfc" => "Complementary error function `1 - erf(x)`.",
+            "math.exp" => "Base-e exponential `e^x`.",
+            "math.exp2" => "Base-2 exponential `2^x`.",
+            "math.expm1" => "Computes `e^x - 1` accurately for small `x`.",
+            "math.log" => "Natural logarithm `ln(x)`.",
+            "math.log2" => "Base-2 logarithm.",
+            "math.log10" => "Base-10 logarithm.",
+            "math.log1p" => "Computes `ln(1 + x)` accurately for small `x`.",
+            "math.sqrt" => "Square root.",
+            "math.rsqrt" => "Reciprocal square root `1 / sqrt(x)`.",
+            "math.powf" => "Floating-point power `a^b`.",
+            "math.fpowi" => "Floating-point base raised to an integer power.",
+            "math.ipowi" => "Integer base raised to an integer power.",
+            "math.fma" => "Fused multiply-add `a * b + c` with a single rounding.",
+            "math.ctlz" => "Count leading zero bits.",
+            "math.cttz" => "Count trailing zero bits.",
+            "math.ctpop" => "Population count (number of set 1-bits).",
+            "math.bswap" => "Byte-swaps an integer whose bit width is a multiple of 8.",
+            "math.isfinite" => "Returns `i1` (or shaped `i1`) true when operand is finite (not NaN or Inf).",
+            "math.isinf" => "Returns `i1` (or shaped `i1`) true when operand is `+Inf` or `-Inf`.",
+            "math.isnan" => "Returns `i1` (or shaped `i1`) true when operand is NaN.",
+            "math.isnormal" => "Returns `i1` (or shaped `i1`) true when operand is a normal floating-point number.",
+            _ => return None,
+        };
+        Some(doc.to_owned())
+    }
+
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{LspCompletionKind, push_matching_snippets};
+        if line_prefix.contains("math.") {
+            if let Some(brace) = line_prefix.rfind('{') {
+                let before = line_prefix[..line_prefix.len() - token.len()].trim_end();
+                if !line_prefix[brace + 1..].contains('}') && !before.ends_with('=') {
+                    push_matching_snippets(
+                        &[(
+                            "fastmath",
+                            "fastmath = \"${1|fast,reassoc,nnan,ninf,nsz,arcp,contract,afn,none|}\"",
+                            "IEEE float fast-math flags (maps to #arith.fastmath<...>)",
+                        )],
+                        LspCompletionKind::Attribute,
+                        token,
+                        out,
+                    );
+                }
+            }
         }
     }
 }

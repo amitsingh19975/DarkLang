@@ -345,6 +345,61 @@ impl<D> RadixTrie<D> {
         self.suggest(input.as_bytes(), max)
     }
 
+    /// Collects up to `max` values whose keys start with `prefix`, in sorted key order.
+    /// Returns an empty `Vec` if no key begins with `prefix`.
+    pub fn prefix_search(&self, prefix: &[u8], max: usize) -> Vec<&D> {
+        if max == 0 || self.nodes.is_empty() {
+            return Vec::new();
+        }
+        let mut node = 0u32;
+        let mut pos = 0usize;
+        loop {
+            let n = &self.nodes[node as usize];
+            let rem = &prefix[pos..];
+            if rem.is_empty() {
+                break;
+            }
+            if rem.len() <= n.edge.len() {
+                if n.edge.starts_with(rem) {
+                    break;
+                }
+                return Vec::new();
+            }
+            if !edge_matches(prefix, pos, &n.edge) {
+                return Vec::new();
+            }
+            pos += n.edge.len();
+            match n.child_for_simd(prefix[pos]) {
+                Some(child) => node = child,
+                None => return Vec::new(),
+            }
+        }
+
+        let mut out = Vec::with_capacity(max.min(64));
+        self.collect_values(node, &mut out, max);
+        out
+    }
+
+    pub fn prefix_search_str(&self, prefix: &str, max: usize) -> Vec<&D> {
+        self.prefix_search(prefix.as_bytes(), max)
+    }
+
+    fn collect_values<'a>(&'a self, node: u32, out: &mut Vec<&'a D>, max: usize) {
+        if out.len() >= max {
+            return;
+        }
+        let n = &self.nodes[node as usize];
+        if n.has_data() {
+            out.push(&self.data[n.data_idx as usize]);
+        }
+        for &child in &n.child_nodes {
+            if out.len() >= max {
+                break;
+            }
+            self.collect_values(child, out, max);
+        }
+    }
+
     fn collect_keys(&self, node: u32, prefix: &mut Vec<u8>, out: &mut Vec<String>, max: usize) {
         if out.len() >= max {
             return;
@@ -907,5 +962,38 @@ mod tests {
             suggest(&t, "xyz", 8),
             vec!["arith.addi".to_string(), "mem.load".to_string()],
         );
+    }
+
+    #[test]
+    fn prefix_search_matches_partial_edges_and_caps_in_sorted_order() {
+        let t = trie(&[
+            ("arith.subi", 1),
+            ("arith.addi", 2),
+            ("arith.addf", 3),
+            ("arith.constant", 4),
+            ("func.call", 5),
+            ("func.return", 6),
+        ]);
+
+        // Prefix ending mid-edge (`"arith.a"` inside `"add"`)
+        let add_hits: Vec<u32> = t.prefix_search_str("arith.a", 10).into_iter().copied().collect();
+        assert_eq!(add_hits, vec![3, 2]); // addf, addi (sorted)
+
+        let arith_hits: Vec<u32> = t.prefix_search_str("arith.", 10).into_iter().copied().collect();
+        assert_eq!(arith_hits, vec![3, 2, 4, 1]); // addf, addi, constant, subi
+
+        // Capped result count
+        let capped: Vec<u32> = t.prefix_search_str("arith.", 2).into_iter().copied().collect();
+        assert_eq!(capped, vec![3, 2]);
+
+        // Empty prefix returns all up to cap in sorted order
+        let all: Vec<u32> = t.prefix_search_str("", 10).into_iter().copied().collect();
+        assert_eq!(all, vec![3, 2, 4, 1, 5, 6]);
+
+        // Non-matching prefixes return empty
+        assert!(t.prefix_search_str("arith.z", 10).is_empty());
+        assert!(t.prefix_search_str("llvm.", 10).is_empty());
+        assert!(t.prefix_search_str("arith.addix", 10).is_empty());
+        assert!(t.prefix_search_str("arith.", 0).is_empty());
     }
 }
