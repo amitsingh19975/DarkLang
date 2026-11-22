@@ -96,18 +96,27 @@ def _is_real(rec: dict) -> bool:
     return bool((rec.get("AsmString") or "").strip())
 
 
-def _mnemonic(rec: dict) -> str:
+_ASM_VAR = re.compile(r"\$\{([A-Za-z0-9_]+)(?::[^{}]*)?\}|\$([A-Za-z0-9_]+)")
+
+
+def _clean_asm(rec: dict) -> str:
     asm = (rec.get("AsmString") or "").replace("\\t", " ").replace("\t", " ")
-    # x86 `{...}` groups are either `{att|intel}` alternations (keep the Intel
-    # side, after `|`) or `{q}`-style size markers (drop). Some ops (CBW/CDQ)
-    # have their whole mnemonic inside such an alternation.
+    # x86 `{...}` groups (not `${var}` operand placeholders!) are either `{att|intel}`
+    # alternations (keep the Intel side, after `|`) or `{q}`-style size markers (drop).
     def pick(m: re.Match) -> str:
         inner = m.group(1)
         return inner.rsplit("|", 1)[1] if "|" in inner else ""
-    asm = re.sub(r"\{([^{}]*)\}", pick, asm).strip()
+    return re.sub(r"(?<!\$)\{([^{}]*)\}", pick, asm).strip()
+
+
+def _mnemonic(rec: dict) -> str:
+    asm = _clean_asm(rec)
     if not asm:
         return ""
     tok = asm.split()[0]
+    # Strip leading `${var}` / `${var:mod}` prefix placeholders (e.g. NVPTX `${usedBytes}ld...`)
+    # without eating bare `$var` pseudo-records (`$target;`, `$$L_brx_$id:`).
+    tok = re.sub(r"^(?:\$\{[^{}]*\})+", "", tok)
     tok = tok.split("$", 1)[0]        # drop operand placeholder: "b.$cond" -> "b."
     return tok.strip("{}. ").lower()
 
@@ -325,13 +334,14 @@ def _expand_dag(j: dict, dag, reg_class_names: set, seen: set) -> list[str]:
 
 # ── operands (OutOperandList = defs, InOperandList = uses) ─────────────────────
 
-def _dag_args(dag) -> list[str]:
+def _dag_args(dag) -> list[tuple[str, str]]:
     if not isinstance(dag, dict) or dag.get("kind") != "dag":
         return []
     out = []
     for arg in dag.get("args", []):
         node = arg[0] if arg else None
-        out.append(node.get("def", "") if isinstance(node, dict) else "")
+        var = arg[1] if len(arg) > 1 and isinstance(arg[1], str) else ""
+        out.append((node.get("def", "") if isinstance(node, dict) else "", var))
     return out
 
 
@@ -370,8 +380,10 @@ class _OperandClassifier:
             return Operand(ty, value_class=vc)
 
         low = cls.lower()
-        # memory operands (x86 i64mem/f128mem/..., generic *mem)
-        if low.endswith("mem") or low.endswith("mem8") or "memop" in low:
+        # memory operands (x86 i64mem/f128mem/..., generic *mem, or printMemOperand like NVPTX ADDR)
+        print_method = (self.j.get(cls, {}).get("PrintMethod") or "").lower()
+        if low.endswith("mem") or low.endswith("mem8") or "memop" in low \
+                or "memoperand" in print_method:
             return Operand(T.MEMORY)
 
         # register lists (SVE tuples ZZ*/ZZZZ*, NEON VecList*) — before reg
@@ -460,8 +472,39 @@ def _looks_imm(low: str) -> bool:
                                   "index", "_fp", "fpimm", "shift_amt"))
 
 
+def _mnemonic_only_vars(rec: dict) -> set[str]:
+    """Operand names interpolated solely into the mnemonic token of `AsmString`
+    (e.g. NVPTX `setp.${cmp:FCmp}$ftz.f32`, `${usedBytes}ld${sem:sem}...`, ARM `adc${s}${p}`,
+    AArch64 `b.$cond`): these are mnemonic qualifiers, not text operands."""
+    asm = _clean_asm(rec)
+    if not asm:
+        return set()
+    parts = asm.split(None, 1)
+    mnem_tok = parts[0]
+    if "," in mnem_tok:
+        mnem_tok, tail = mnem_tok.split(",", 1)
+        rest = tail + (" " + parts[1] if len(parts) > 1 else "")
+    else:
+        rest = parts[1] if len(parts) > 1 else ""
+    mnem_vars = {a or b for a, b in _ASM_VAR.findall(mnem_tok)}
+    if not mnem_vars:
+        return set()
+    rest_vars = {a or b for a, b in _ASM_VAR.findall(rest)}
+    return mnem_vars - rest_vars
+
+
 def _operands(rec: dict, cls: _OperandClassifier) -> tuple[tuple[Operand, ...], int]:
     outs = _dag_args(rec.get("OutOperandList"))
     ins = _dag_args(rec.get("InOperandList"))
-    ops = [cls.classify(c) for c in outs] + [cls.classify(c) for c in ins]
-    return tuple(ops), len(outs)
+    mnem_only = _mnemonic_only_vars(rec)
+    out_ops = [cls.classify(c) for c, _ in outs]
+    in_ops = []
+    for c, var in ins:
+        op = cls.classify(c)
+        # Drop TableGen encoding qualifiers that only appear inside the mnemonic token
+        # (e.g. NVPTX `setp.${cmp:FCmp}$ftz.f32`, `${usedBytes}ld...`, ARM `adc${s}${p}`),
+        # while keeping registers and modeled `CONDCODE` operands (like AArch64 `Bcc`).
+        if var and var in mnem_only and op.type not in (T.REGISTER, T.CONDCODE):
+            continue
+        in_ops.append(op)
+    return tuple(out_ops + in_ops), len(out_ops)

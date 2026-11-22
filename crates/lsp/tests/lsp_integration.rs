@@ -1229,14 +1229,10 @@ fn smoke_test_all_example_dil_files_without_panicking() {
         let uri = dark_lang_lsp::workspace::path_to_uri(path).unwrap();
         let analysis = Analysis::analyze(uri, &text, AnalysisConfig::default());
         if path.file_name().and_then(|n| n.to_str()) == Some("asm.dil") {
-            let errors: Vec<_> = analysis
-                .diagnostics
-                .iter()
-                .filter(|d| d.severity == Some(lsp_types::DiagnosticSeverity::ERROR))
-                .collect();
             assert!(
-                errors.is_empty(),
-                "expected 0 errors in examples/dil/asm.dil, got: {errors:?}"
+                analysis.diagnostics.is_empty(),
+                "expected 0 diagnostics in examples/dil/asm.dil, got: {:?}",
+                analysis.diagnostics
             );
         }
         ws.index_analysis(&analysis);

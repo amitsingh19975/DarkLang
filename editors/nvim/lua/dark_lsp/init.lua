@@ -216,6 +216,39 @@ local function attach_buffer(bufnr)
       end
       if opts.autocompletion == true and vim.lsp.completion then
         pcall(vim.lsp.completion.enable, true, client.id, buf, { autotrigger = true })
+        -- Neovim's built-in `vim.lsp.completion` only auto-triggers on server `triggerCharacters`
+        -- (`.`, `%`, `{`, ...), not when starting a bare word/op on a new line (e.g. `add` inside
+        -- `asm.block` or `arith` at statement start). Trigger once on the first letter of a new
+        -- op/operand/attribute token when the popup menu is not already visible.
+        local comp_group = vim.api.nvim_create_augroup("dark_lsp_complete_" .. buf, { clear = true })
+        vim.api.nvim_create_autocmd("TextChangedI", {
+          group = comp_group,
+          buffer = buf,
+          callback = function()
+            if vim.fn.pumvisible() ~= 0 then
+              return
+            end
+            local col = vim.api.nvim_win_get_cursor(0)[2]
+            local before = vim.api.nvim_get_current_line():sub(1, col)
+            -- Skip line comments and inside string literals.
+            if before:find("//", 1, true) then
+              return
+            end
+            local _, quotes = before:gsub('"', "")
+            if quotes % 2 == 1 then
+              return
+            end
+            if
+              before:match("^%s*%a$")
+              or before:match("^%s*[%w_.]+:%s*%a$")
+              or before:match("=%s*%a$")
+              or before:match("[,({]%s*%a$")
+              or before:match("^%s*[%w_.]+%s+%a$")
+            then
+              vim.lsp.completion.get()
+            end
+          end,
+        })
       end
       if type(opts.on_attach) == "function" then
         opts.on_attach(client, buf)

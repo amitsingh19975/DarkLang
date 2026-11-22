@@ -301,12 +301,13 @@ fn collect_dialect_lsp_completions(
             ext.completions(&lsp_ctx, offset, line_prefix, token, &mut extra);
         }
     }
-    for item in extra {
-        out.push(convert_dialect_item(item, token_range, snippet_support));
+    for (idx, item) in extra.into_iter().enumerate() {
+        out.push(convert_dialect_item(idx, item, token_range, snippet_support));
     }
 }
 
 fn convert_dialect_item(
+    idx: usize,
     item: LspCompletionItem,
     token_range: Range,
     snippet_support: bool,
@@ -343,6 +344,7 @@ fn convert_dialect_item(
     };
     CompletionItem {
         filter_text: Some(item.label.clone()),
+        sort_text: Some(format!("{idx:04}")),
         label: item.label,
         kind: Some(kind),
         detail: item.detail,
