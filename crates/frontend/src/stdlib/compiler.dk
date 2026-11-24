@@ -1,0 +1,8 @@
+builtin :: @use_compiler_intrinsics
+
+enum :: fn.syntax (param)
+
+Option :: enum($T) {
+    some($T),
+    none
+}
