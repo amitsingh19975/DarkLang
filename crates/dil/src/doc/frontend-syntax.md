@@ -72,7 +72,7 @@ S :: struct(packed) { a: i3, b: i5 }
 - Each construct states which attributes it accepts. An unknown or inapplicable attribute is an error that lists the
   valid ones for that target.
 - **Representation goes in parentheses after the keyword; meaning goes in `@` attributes.** `struct(transparent)`,
-  `struct(c)`, `struct(packed)`, `struct(reorder)`, `union(packed)`, `enum(u8)`, `enum(c)`, `enum(c, u8)` (a list), `enum(niche)`:
+  `struct(c)`, `struct(packed)`, `struct(reorder)`, `union(packed)`, `enum(u8)`, `enum(c)`, `enum(c, u8)` (a list):
   how a type is laid out and represented. Attributes say what a declaration means: `@private`, `@inline`, `@shadow`,
   `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@pinned`, `@explicit`, `@unsafe`, `@deref`,
   `@type_info(...)` (sections 25 to 27).
@@ -103,8 +103,24 @@ marked (host) types        no IR type: an error in any IR signature
 
 - Layout is declared, never guessed: a type's layout follows a fixed, documented rule, and `fn.ir` code that touches a
   type uses `layout.offset_of`. C layout is followed only when asked (`struct(c)`, `enum(c)`), as in other languages: C has no
-  standard for enums with payloads, so the default enum layout is the compact one. Optimizations that depend on values
-  (`enum(niche)`) are opt-in on the type.
+  standard for enums with payloads, so the default enum layout is the compact one. A spare bit or a null in a payload is used
+  for the tag automatically (below); `struct(c)` and `enum(c)` opt out.
+- **Optional values.** The IR has no niche layout (no `Option`, no variant type): the front end builds an optional from what
+  the IR has, and the user writes nothing for it. `?T` is as small as `T` when `T` has a free bit pattern, and the rule is one
+  for every type: a type says which patterns it never holds (an integer by its range, section 24), so `?T` keeps `T`'s storage and
+  uses the first free pattern for none. "Is some" is a compare with that pattern, making one is a `select`, and the payload of a
+  none means nothing (two nones are equal whatever it holds).
+  - Pointers (`*T` is non-null, so `?*T` is the pointer with null for none), a `bool`, an enum with unused tags, an integer whose
+    width does not fill its storage (`u7`, `u31`) and a library `Range(T, lo, hi)` or `NonZero(T)` all have free patterns; `u32`,
+    `i64` and the like have none, so `?u32` is a separate tag and 8 bytes.
+  - **Choosing the sentinel.** A type with a range uses the first free pattern after `hi` (`Range(u32, 0, 100)` is none at 101). A type with no
+    range, an integer whose width is not a power of two (`u7`, `u24`, `u31`), uses the largest pattern of its storage, all ones: `?u31` is none at
+    `0xFFFFFFFF`. A full-width integer has no sentinel. Packing looks at the range first: a field of `Range(u32, 0, 100)` in a `packed` struct takes the 7 bits
+    the range needs (stored as `x - lo`), and `?` of it is none at 101 in the same 7 bits, with no tag bit.
+  - Nesting works: `niche_of(?T)` is `niche_of(T)` with its first pattern taken, so `??NonZero(u32)` is still 4 bytes.
+  - It is the front end's decision per type, from the type information (`niche_of(T)`, a comptime query; a type generic over
+    `?T` is decided when it is instantiated), and `struct(c)` or `enum(c)` opts out. The IR needs no word for it: a none is a
+    plain integer or pointer value. (The IR cannot guess it from a plain `struct<i1, ptr>`, whose two fields are both live.)
 - **Enum layout.** The default is compact: the tag is the first byte of every variant, so a variant is
   `struct<tag, its fields...>` and the enum is the union of them; the size is that of the largest variant, and reading
   the tag is a one-byte cast. `enum(u8)` names the tag's type (the smallest that fits by default). A variant with a
@@ -895,7 +911,7 @@ Bark :: fn.trait(r: Requires($T)) {            // `r` is where requirements are 
     r.method("volume", () -> u8)
     r.field("name", str)                       // a required field
     r.assoc_type("Mood")                       // a required associated type
-    r.op(==, (T) -> Bool)                      // a required operator overload
+    r.op(==, (T) -> bool)                      // a required operator overload
     r.extends(Named)                           // another trait's requirements, merged in
     r.require(T.bits >= 8, "needs at least 8 bits")     // a comptime condition, with its reason
 }
@@ -1134,7 +1150,7 @@ d := a.add(4).add(2)   // chains left to right
   assignment derives from (`+= :: @operator(.infix, group: .assignment, base: +)`: `a += b` is `a = a + b` unless
   overloaded). There is no `trait:` field: operators are not linked to traits (section 20).
 - `lazy: .rhs` is a property of the operator, so every overload agrees. The overload's parameter is an ordinary
-  `Bool`; the right side is evaluated on first use inside the body (call-by-need), which is a branch once inlined.
+  `bool`; the right side is evaluated on first use inside the body (call-by-need), which is a branch once inlined.
 
 ### Overloads
 
@@ -1220,20 +1236,17 @@ ops accept scalars or vectors of them).
 ```text
 builtin :: use @compiler(builtin)
 
-SInt :: fn($N: u32, $Lanes: usize = 1) -> type {
-    return @type_info(.integer(signed: true, bits: N, lanes: Lanes)) struct(transparent) {
-        raw: builtin.integer(N, Lanes)           // an IR `iN`, or `vector<Lanes x iN>` when Lanes > 1
-    }
-}
-UInt :: fn($N: u32, $Lanes: usize = 1) -> type {
-    return @type_info(.integer(signed: false, bits: N, lanes: Lanes)) struct(transparent) { raw: builtin.integer(N, Lanes) }
-}
-Mask :: fn($Lanes: usize = 1) -> type {
-    return @type_info(.mask(lanes: Lanes)) struct(transparent) { raw: builtin.mask(Lanes) }
-}
-Bool :: Mask()
+// the compiler's builders live in one namespace per family: `make` builds the type, `spec` describes it, `is` tests it
+SInt :: fn($N: usize, $Lanes: usize = 1) -> type { return builtin.integer.make(N, Lanes, .signed) }     // an IR `iN`, or `vector<Lanes x iN>`
+UInt :: fn($N: usize, $Lanes: usize = 1) -> type { return builtin.integer.make(N, Lanes, .unsigned) }
+Mask :: fn($Lanes: usize = 1) -> type            { return builtin.mask.make(Lanes) }
+Float :: fn($F: FloatFormat, $Lanes: usize = 1) -> type { return builtin.float.make(F, Lanes) }
+isize :: builtin.index.make(.signed)          usize :: builtin.index.make(.unsigned)
+bool :: Mask()
 i32 :: SInt(32)     u8 :: UInt(8)     i32x4 :: SInt(32, 4)     f32 :: Float(.f32)     f32x8 :: Float(.f32, 8)
 ```
+
+The code is `crates/frontend/src/stdlib/base.dk` (`ops.dk` declares the operator tokens; the operators are `fn.op` over inline IR, all `@inline`).
 
 - A comptime value parameter may have a default; an omitted argument takes it, and `SInt(32)` and `SInt(32, 1)` are one
   instantiation. `Float` takes a format and not a bit count (`bf16` and `f16` are both 16 bits); `Mask` has no width.
@@ -1244,9 +1257,9 @@ i32 :: SInt(32)     u8 :: UInt(8)     i32x4 :: SInt(32, 4)     f32 :: Float(.f32
   written in the language (`a.to(Wide) *% b.to(Wide)`, then check that it fits).
 - **Overflow (proposed).** `+ - *` and prefix `-` are checked and trap with a message (`cf.assert`), in every build, and
   the optimizer removes the checks it can prove. `+%` wraps and `+|` saturates (Zig's spelling); `overflowing_add` and
-  friends return `(value, Bool)`. A vector `+` traps if any lane overflows.
-- **Comparisons.** `.==`, `.<` and the rest are lane-wise and return `Mask(lanes)` (a plain `Bool` for scalars); `==`
-  returns one `Bool` (all lanes equal); `<` exists for scalars only. `.&` and `.|` combine masks. `any`, `all` and `select`
+  friends return `(value, bool)`. A vector `+` traps if any lane overflows.
+- **Comparisons.** `.==`, `.<` and the rest are lane-wise and return `Mask(lanes)` (a plain `bool` for scalars); `==`
+  returns one `bool` (all lanes equal); `<` exists for scalars only. `.&` and `.|` combine masks. `any`, `all` and `select`
   are functions.
 - **Division and shifts (proposed).** `/` rounds toward zero and `%` takes the dividend's sign; both trap on zero and on
   `MIN / -1` (any lane). The shift amount is the unsigned counterpart of the same width and lanes and must be below the
@@ -1259,6 +1272,25 @@ i32 :: SInt(32)     u8 :: UInt(8)     i32x4 :: SInt(32, 4)     f32 :: Float(.f32
   prefix `-` on a literal folds into it (`-128i8` is valid). `v + 1` broadcasts through a mixed-operand overload.
 - **`usize` and `isize` (proposed)** are their own lane types over the IR `index` (memrefs index with it), with explicit
   conversions to fixed widths.
+- **Ranges (proposed).** An integer type may hold fewer values than its width allows: `Range(u32, 0, 100)` is `0 <= N <= 100`,
+  `NonZero(T)` is `Range(T, 1, ~0)`. The range is part of the integer type (`builtin.integer.within(T, lo, hi)`, with
+  `low_of(T)`, `high_of(T)` and `Base(T)` beside it), so it follows a value through variables, parameters, fields and generics,
+  and nothing is carried at run time: the IR sees a plain `iN`, and the bounds are a hint to the optimizer (LLVM's `range`).
+  - A range with `lo > hi` wraps: `lo` up to the largest value, then the smallest up to `hi`. That is how `NonZero(i32)` says
+    "everything but 0" with two numbers (`~0` is `-1`, so `Range(i32, 1, -1)`), and an unsigned `~0` is its largest.
+  - Restricting a restricted type intersects the ranges; if the result is not one run, it is an error.
+  - A restricted type converts to its base type for free (same storage). The other way is checked: `NonZero(u32).new(x)` gives
+    `?NonZero(u32)`, and `unsafe` skips the check (the VM asserts the range in a debug build, as it checks other unsafe code).
+  - **Operators give back the base type**: `a + b` of two `NonZero(u32)` can be 0, so the integer operators take the base of
+    their operands (`(a: Integer, b: Base(a.Type)) -> Base(a.Type)`) and the range is lost unless a library overload keeps it
+    (a checked `*` of non-zero unsigned integers is non-zero).
+  - **The free patterns.** The patterns of the width that the range does not hold are one run after `hi`, so `niche_of(T)` is
+    that run's first pattern and its length. `bool` is `Range(u8, 0, 1)`, a pointer is `Range(address, 1, ~0)` (`*T` is
+    non-null), an `iN` that does not fill its storage is `Range(storage, 0, 2^N - 1)`, an enum's tags are `Range(u8, 0, n - 1)`.
+    `?T` keeps `T`'s storage and uses the sentinel the free patterns give (see section 5, optional values).
+  - **In the IR** a restricted integer is a plain `iN`; where a value is made or enters a function, the front end writes `arith.assume_range %x {lo, hi}`
+    (bit patterns in unsigned order, wrapping when `lo > hi`). It lowers to `llvm.intr.assume` for LLVM, which folds comparisons against the range, and
+    to a `cf.assert` in the VM that names the value (`attributes.md`, "Ranges").
 - **VM and JIT.** Integers of any width up to the arithmetic limits and vectors of wide integers run in both. Wide
   integers (over 128 bits) are written to and read from memory (size padded to 16, alignment 16), and a fixed vector has
   a layout when its total size is a power of two (LLVM pads any other, so it has none here); a `memref` of either lowers.
@@ -1299,12 +1331,12 @@ A Jai-style record per type, used for introspection at compile time and at run t
   one `enum(c, u8)` over them. The enum adds the tag; the union of the member structs follows it, so a record is 32 bytes
   (checked in the IR: header 16, payload at offset 4, largest variant 28, alignment 4):
   ```text
-  Flags :: struct(packed) { packed: Bool, transparent: Bool, comptime_only: Bool, signed: Bool, huge: Bool, has_origin: Bool }   // one byte
+  Flags :: struct(packed) { is_packed: bool, is_transparent: bool, comptime_only: bool, signed: bool, huge: bool, has_origin: bool, has_attrs: bool, copy: bool }   // one byte
 
   Header :: struct {
       flags:       Flags,
       align_log2:  u8,
-      extra:       u16,                 // reserved for a small per-variant value
+      extra:       Extra,               // 16 bits for a small per-kind value: `IntExtra { restricted }`, `ArrayExtra { form }`, `RecordExtra`, `FunctionExtra`, `VariantsExtra`
       index:       u32,                 // this record's own number in the array
       size:        u32,                 // 0xFFFFFFFF with `huge`: the real size is in the cold table
       name:        RelStr,              // the display name: `i32`, `Array(i32)`
@@ -1344,40 +1376,43 @@ A Jai-style record per type, used for introspection at compile time and at run t
 - **The rest of the layer** (accepted: the 16-bit `extra` slot for small per-variant values, and the `huge` escape for sizes
   and lengths of 4 GiB or 2^32 elements and more, which keep records at 32 bytes):
   ```text
-  TypeRef :: struct(transparent) { index: u32 }                  // 0 is null (slot 0 is reserved); resolves to base + index * 32
+  TypeRef :: struct(transparent) { index: u31 }                  // resolves to base + index * 32; a reference that may be empty is `?TypeRef`: the free pattern, still 4 bytes
 
   Member  :: struct { name: RelStr, type: TypeRef, offset: u32, flags: u32 }
   Variant :: struct { name: RelStr, value: i64, payload: TypeRef }           // payload is null for a plain variant
-  Param   :: struct { name: RelStr, type: TypeRef }
+  Param   :: struct { name: RelStr, type: TypeRef, mode: Mode }
 
   // the cold region, read by index and only when the flags say there is something
   Origin    :: struct { index: u32, ctor: RelPtr(Ctor), args: RelSlice(Arg) }    // sorted by `index`; `has_origin`
   Ctor      :: struct { name: RelStr, path: RelStr }                              // `std.number.SInt`
-  Arg       :: struct { is_type: Bool, type: TypeRef, value: i64 }
+  Arg       :: struct { is_type: bool, type: TypeRef, value: i64 }
   HugeEntry :: struct { index: u32, size: u64, len: u64 }                         // sorted by `index`; `huge`
+  RangeEntry :: struct { lo: u128, hi: u128, index: u32 }                         // sorted by `index`; `restricted` in an integer's `extra`: the bit patterns of its range
 
   BlobHeader :: struct {
       magic: u32, version: u32,
-      level:   InfoLevel,                 // none, minimal, full
       target:  u64,                       // a hash of the target triple: the layout is baked for it
+      level:   InfoLevel,                 // none, minimal, full (a build setting, `build.dk`)
       records: RelSlice(TypeInfo),        // hot, 32-byte stride, indexed by TypeRef
       names:   RelPtr(StrData),           // cold: the string pool
       members: RelPtr(u8),                // cold: member, variant and param arrays
+      type_attrs: RelSlice(TypeAttr), member_attrs: RelSlice(MemberAttr),   // cold, sorted by record
       origins: RelSlice(Origin),          // cold
+      ranges:  RelSlice(RangeEntry),      // cold: the range of each restricted integer
       huge:    RelSlice(HugeEntry),       // cold
   }
 
   Any :: struct { payload: u64, info: Ptr(TypeInfo) }            // the low bits of `info` hold a size class
   extend Any {
       from     :: fn(x: $T) -> Any { ... }                       // inline when `size_of(T) <= 8`, else a pointer
-      is       :: fn(self, $T: type) -> Bool     { return self.info == T.Type }
+      is       :: fn(self, $T: type) -> bool     { return self.info == T.Type }
       downcast :: fn(self, $T: type) -> ?Ptr(T)  { ... }
   }
 
   // readers: comptime functions, folded when T is concrete
   size_of   :: fn(T: type) -> u64 { h := T.Type.head; return if h.flags.huge { huge_of(h.index).size } else { h.size as u64 } }
   align_of  :: fn(T: type) -> u64 { return 1 << T.Type.head.align_log2 }
-  Signed    :: fn(T: type) -> Bool { return match T.Type { Int(i) => i.head.flags.signed, _ => false } }
+  Signed    :: fn(T: type) -> bool { return match T.Type { Int(i) => i.head.flags.signed, _ => false } }
   fields_of :: fn(T: type) -> Slice(Member) { return match T.Type { Record(r) => r.members.items(), _ => panic("not a record") } }
   origin_of :: fn(T: type) -> ?Ptr(Origin) { ... }               // a lookup in the cold table
   ```
@@ -1671,8 +1706,9 @@ for an undeclared fixity, word operators, redefining a declared (token, fixity),
 without a visible declaration. Trust: a special case for the stdlib's syntax (the trusted list instead), permissions for
 the user's own project.
 
-Spelling: the attributes `@transparent`, `@packed`, `@reorder`, `@niche` and `@repr(...)` (representation is written in parentheses
-after the keyword: `struct(transparent)`, `enum(c, u8)`); an implicit `builtin` (`builtin :: use @compiler(builtin)`).
+Spelling: the attributes `@transparent`, `@packed`, `@reorder` and `@repr(...)` (representation is written in parentheses
+after the keyword: `struct(transparent)`, `enum(c, u8)`); a niche word, whether `enum(niche)`, `@niche` or an IR `struct(niche)` (an optional uses a free
+bit pattern of its payload automatically, section 5), and an explicit set of excluded values (`{0}`, `Without`: ranges only); an implicit `builtin` (`builtin :: use @compiler(builtin)`).
 Ownership and pointers: the keywords `inout x` and `out x` as call-site markers (`&x`), and modes in front of the parameter name
 (`inout x: T`; they are in front of the type); first-class references (`&T`, `&inout T`) with lifetimes, elision and `from` clauses (replaced by modes,
 projections and contagious view types); `own` as the mode word (`move`); `@drop` as an attribute (the `Drop` trait); `&x` as
@@ -1746,3 +1782,7 @@ overloading in v1.
 22. Traits (section 20): the `extend T: Trait` declaration and `@explicit`, `provide` and the `Name :: trait(T) { ... }` sugar, `Drop`
     bound to the compiler, the spellings of the registration methods, and `inline for` and `x.(field)` for comptime field
     access in generated code.
+23. Ranges (section 24): whether `within` on a restricted type that is not one run is an error or a fallback to the base; the checked
+    constructor's name (`new`, `try_from`); whether the VM asserts the range at construction in every build or only in debug; the library
+    overloads that keep a range through an operator; the comptime `niche_of(T)` and where it lives (the type information, a bit in
+    `IntExtra`, and `RangeEntry` for an integer).
