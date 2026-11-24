@@ -59,6 +59,8 @@ struct Facts {
     pointers: Vec<(u32, Vec<String>)>,
     /// `memory(...)`: `0` none, `1` reads through its arguments.
     memory: Option<u64>,
+    /// `(index, bits, lower, upper)`: the `range` of the result (index 0) or of a parameter (1 and up).
+    ranges: Vec<(u32, u32, u64, u64)>,
 }
 
 fn facts_of(module: &Module) -> Vec<Facts> {
@@ -122,11 +124,24 @@ fn facts_of(module: &Module) -> Vec<Facts> {
                 pointers.push((argument, hints));
             }
         }
-        if memory.is_some() || !pointers.is_empty() {
+        let mut ranges = Vec::new();
+        if let Some(list) = f.attribute("dark.range_hints").ok().and_then(|a| ArrayAttribute::try_from(a).ok()) {
+            for i in 0..list.len() {
+                let Some(entry) = list.element(i).ok().and_then(|e| ArrayAttribute::try_from(e).ok()) else { continue };
+                let number = |j: usize| entry.element(j).ok().and_then(|e| IntegerAttribute::try_from(e).ok()).map(|a| a.value());
+                if let (Some(index), Some(bits), Some(lower), Some(upper)) = (number(0), number(1), number(2), number(3)) {
+                    if let (Ok(index), Ok(bits)) = (u32::try_from(index), u32::try_from(bits)) {
+                        ranges.push((index, bits, lower as u64, upper as u64));
+                    }
+                }
+            }
+        }
+        if memory.is_some() || !pointers.is_empty() || !ranges.is_empty() {
             out.push(Facts {
                 name,
                 pointers,
                 memory,
+                ranges,
             });
         }
     }
@@ -171,6 +186,14 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
                 if let Some(attribute) = attribute {
                     unsafe { LLVMAddAttributeAtIndex(function, argument + 1, attribute) };
                 }
+            }
+        }
+        for &(index, bits, lower, upper) in &fact.ranges {
+            // SAFETY: `name` is valid for the length given; one word holds a width of up to 64 bits
+            let kind = unsafe { llvm_sys::core::LLVMGetEnumAttributeKindForName(c"range".as_ptr(), 5) };
+            if kind != 0 {
+                let attribute = unsafe { llvm_sys::core::LLVMCreateConstantRangeAttribute(context, kind, bits, &lower, &upper) };
+                unsafe { LLVMAddAttributeAtIndex(function, index, attribute) };
             }
         }
         if let Some(effects) = fact.memory {

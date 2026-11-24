@@ -10,6 +10,7 @@ pub mod func;
 pub mod ids;
 pub mod keys;
 pub mod layout;
+pub mod range;
 pub mod loc;
 pub mod absorb;
 pub mod dilm;

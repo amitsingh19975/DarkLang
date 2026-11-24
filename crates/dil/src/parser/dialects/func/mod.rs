@@ -344,6 +344,8 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for FuncDialect {
                         ("writeonly", "LLVM writeonly pointer hint"),
                         ("nonnull", "LLVM nonnull pointer hint"),
                         ("noundef", "LLVM noundef parameter hint"),
+                        ("lo", "an integer parameter's lowest value (bit pattern, with `hi` a range that wraps when lo > hi): LLVM `range`, and a check in the VM"),
+                        ("hi", "an integer parameter's highest value (bit pattern)"),
                     ],
                     LspCompletionKind::Attribute,
                     token,

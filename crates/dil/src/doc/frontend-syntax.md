@@ -1288,9 +1288,14 @@ The code is `crates/frontend/src/stdlib/base.dk` (`ops.dk` declares the operator
     that run's first pattern and its length. `bool` is `Range(u8, 0, 1)`, a pointer is `Range(address, 1, ~0)` (`*T` is
     non-null), an `iN` that does not fill its storage is `Range(storage, 0, 2^N - 1)`, an enum's tags are `Range(u8, 0, n - 1)`.
     `?T` keeps `T`'s storage and uses the sentinel the free patterns give (see section 5, optional values).
-  - **In the IR** a restricted integer is a plain `iN`; where a value is made or enters a function, the front end writes `arith.assume_range %x {lo, hi}`
-    (bit patterns in unsigned order, wrapping when `lo > hi`). It lowers to `llvm.intr.assume` for LLVM, which folds comparisons against the range, and
-    to a `cf.assert` in the VM that names the value (`attributes.md`, "Ranges").
+  - **The algorithms** are plain functions in `crates/dil/src/parser/ir/range.rs`, which the compiler's builders call: `IntRange::intersect` is `within`
+    (the result must be one run), `IntRange::free` is `niche_of`, `optional_sentinel` picks where `?T` keeps none (a range: the first free pattern after `hi`; no range
+    and a width that does not fill its storage: all ones of the storage; a full-width integer: none), and `packed_field` and `optional_packed_field` give the bits a packed
+    field takes and what it stores (`x - lo`). They are tested against brute force for every range of the small widths, and the VM's check against them.
+  - **In the IR** a restricted integer is a plain `iN`; where a value is made the front end writes `arith.assume_range %x {lo, hi}`, and on the
+    parameters and results of its functions `{lo, hi}` (bit patterns in unsigned order, wrapping when `lo > hi`). They lower to `llvm.intr.assume` for LLVM, which
+    folds comparisons against the range, plus LLVM's own `range` attribute on the argument and the result, and to a `cf.assert` in the VM that names the value
+    (`attributes.md`, "Ranges"). `Range` has `holds`, `new` (checked), `new_unchecked` (`unsafe`, `builtin.integer.assume`) and `get` in `base.dk`.
 - **VM and JIT.** Integers of any width up to the arithmetic limits and vectors of wide integers run in both. Wide
   integers (over 128 bits) are written to and read from memory (size padded to 16, alignment 16), and a fixed vector has
   a layout when its total size is a power of two (LLVM pads any other, so it has none here); a `memref` of either lowers.

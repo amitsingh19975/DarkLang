@@ -824,6 +824,19 @@ fn programs() -> Vec<(&'static str, String)> {
  %r = arith.addi %s, %c : i32
  func.return %r : i32
 }"#.to_owned()),
+        ("function parameter and result ranges", r#"func.func @rf_inc(%x: i32 {lo = 1, hi = 100}) -> i32 attributes {res_attrs = [{lo = 0, hi = 120}]} {
+ %k = arith.constant 40 : i32
+ %y = arith.addi %x, %k : i32
+ func.return %y : i32
+}
+func.func @t_range_function() -> i32 {
+ %a = arith.constant 5 : i32
+ %b = arith.constant 80 : i32
+ %r1 = func.call @rf_inc(%a) : (i32) -> i32
+ %r2 = func.call @rf_inc(%b) : (i32) -> i32
+ %s = arith.addi %r1, %r2 : i32
+ func.return %s : i32
+}"#.to_owned()),
         ("llvm aggregates", "func.func @t_llvm_agg() -> i32 {\n %zero = \"llvm.mlir.zero\"() : () -> !llvm.struct<(i32, f32)>\n %a = \"llvm.mlir.constant\"() <{value = 40 : i32}> : () -> i32\n %s = \"llvm.insertvalue\"(%zero, %a) <{position = array<i64: 0>}> : (!llvm.struct<(i32, f32)>, i32) -> !llvm.struct<(i32, f32)>\n %x = \"llvm.extractvalue\"(%s) <{position = array<i64: 0>}> : (!llvm.struct<(i32, f32)>) -> i32\n %arr = \"llvm.mlir.zero\"() : () -> !llvm.array<3 x i32>\n %two = \"llvm.mlir.constant\"() <{value = 2 : i32}> : () -> i32\n %b = \"llvm.insertvalue\"(%arr, %two) <{position = array<i64: 2>}> : (!llvm.array<3 x i32>, i32) -> !llvm.array<3 x i32>\n %y = \"llvm.extractvalue\"(%b) <{position = array<i64: 2>}> : (!llvm.array<3 x i32>) -> i32\n %r = \"llvm.add\"(%x, %y) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32\n func.return %r : i32\n}".to_owned()),
         ("nested modules", "module @nlib {\n func.func @bump(%a: i32) -> i32 {\n %one = arith.constant 1 : i32\n %r = arith.addi %a, %one : i32\n func.return %r : i32\n }\n func.func @twice(%a: i32) -> i32 {\n %b = func.call @bump(%a) : (i32) -> i32\n %c = func.call @bump(%b) : (i32) -> i32\n func.return %c : i32\n }\n}\nfunc.func @t_nested() -> i32 {\n %a = arith.constant 40 : i32\n %r = func.call @nlib::@twice(%a) : (i32) -> i32\n func.return %r : i32\n}".to_owned()),
         ("smt", "func.func @t_smt() -> i32 {\n %r = smt.solver () : () -> i32 {\n %x = smt.declare_fun \"x\" : !smt.bv<8>\n %one = smt.bv.constant #smt.bv<1> : !smt.bv<8>\n %zero = smt.bv.constant #smt.bv<0> : !smt.bv<8>\n %s = smt.bv.add %x, %one : !smt.bv<8>\n %e = smt.eq %s, %zero : !smt.bv<8>\n smt.assert %e\n %a = smt.check sat {\n %c = arith.constant 10 : i32\n smt.yield %c : i32\n } unknown {\n %c = arith.constant 0 : i32\n smt.yield %c : i32\n } unsat {\n %c = arith.constant 20 : i32\n smt.yield %c : i32\n } -> i32\n %c254 = smt.bv.constant #smt.bv<254> : !smt.bv<8>\n %ne = smt.eq %x, %c254 : !smt.bv<8>\n smt.push 1\n smt.assert %ne\n %b = smt.check sat {\n %c = arith.constant 100 : i32\n smt.yield %c : i32\n } unknown {\n %c = arith.constant 0 : i32\n smt.yield %c : i32\n } unsat {\n %c = arith.constant 200 : i32\n smt.yield %c : i32\n } -> i32\n smt.pop 1\n %t = arith.addi %a, %b : i32\n smt.yield %t : i32\n }\n func.return %r : i32\n}".to_owned()),

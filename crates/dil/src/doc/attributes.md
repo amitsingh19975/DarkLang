@@ -76,9 +76,14 @@ unsigned order, both included; when `lo > hi` the range wraps (`lo` up to the la
 - **LLVM** (`assume-ranges`, in the JIT's pipeline): `llvm.intr.assume` of the tests the range is made of, which are the shapes LLVM reads a range from (checked with `opt`: each folds a
   comparison against the range): `x u>= lo` and `x u<= hi` for a range that does not wrap (a bound that is the end of the width is left out), `x != e` when one value is left out, and one
   `or` of the two bounds for a range that wraps. The whole width is no test at all. The op is then its operand.
-- **VM** (`check-ranges`, in `VM_LOWER`): the same tests, then `cf.assert` with the message `the value 0 is outside the range 1 to 4294967295 (it wraps) the program promised`, so a
+- **VM** (`check-ranges`, in `VM_LOWER`): the same tests, then `cf.assert` with the message `the value: 0 is outside the range 1 to 4294967295 (it wraps) the program promised`, so a
   violation stops the program where it is made. A module that has already been lowered for the VM has these checks and no assumes.
-- A type, an `IntSpec` or a function parameter does not carry a range in the IR: a front end that has restricted integer types writes `arith.assume_range` where a value is made or enters a function.
+- **A function's parameters and results** carry a range the same way: `func.func @f(%x: i32 {lo = 1, hi = 100}) -> i32 attributes {res_attrs = [{lo = 0, hi = 120}]}`. The tests are made at the
+  entry (on the parameter) and before each `func.return` (on the result), by `assume-ranges` and `check-ranges`; and LLVM is given the `range` of the argument and of the result
+  (`range(i32 1, 101) %0`, `range(i32 0, 121) i32 @f(...)`: `upper` is not included, and `range(i32 1, 0)` is every value but 0), which is what lets it use the range of a result at a call it
+  does not inline. Integers of up to 64 bits; a range of the whole width is no attribute (LLVM takes neither an empty nor a full range). The message names the argument or the result:
+  `argument 0: 0 is outside the range 1 to 100 the program promised`.
+- A type or an `IntSpec` does not carry a range in the IR: a front end that has restricted integer types writes `arith.assume_range` where a value is made, and `{lo, hi}` on the parameters and results of its functions.
 
 ## Inference
 

@@ -8,6 +8,9 @@
 //!   turned `own`, `borrow`, `mut`, `out` into `noalias`, `readonly`, `nocapture`, `writeonly`). `argument` is the position in the argument list
 //!   LLVM sees: a pointer is one argument, and a memref is its descriptor (allocated pointer, aligned pointer, offset, sizes, strides), whose
 //!   hints belong to the aligned pointer, the second.
+//! * `dark.range_hints = [[position, bits, lower, upper], ...]`: a parameter or the result that has a range (`{lo, hi}` in its `arg_attrs` or `res_attrs`) as LLVM's
+//!   `range(iN lower, upper)` (`upper` is not included, and the range wraps when it is below `lower`), at `position`: 0 for the result, 1 and up for the parameters.
+//!   Integers of up to 64 bits.
 //! * `dark.memory`: `0` for a `pure` function that takes no address, `1` for one that only reads through the addresses it takes (`memory = "none"`
 //!   or `"read"`, which `export-facts` wrote).
 //!
@@ -50,6 +53,43 @@ fn expansion(
     }
 }
 
+/// `{lo, hi}` of a parameter or result entry as `[position, bits, lower, upper]` (the range LLVM spells: `lower` up to, not including, `upper`), for an integer of up to
+/// 64 bits whose range is not all of the width.
+fn range_hint(ctx: &Context, module: &Module, entry: &AttrValue, ty: crate::parser::ir::ids::TypeId, position: usize) -> Option<MlirAttr> {
+    let AttrValue::Dict(items, _) = entry else { return None };
+    let bound = |name: &str| {
+        let key = module.attr_key(name);
+        let (_, v) = items.iter().find(|(k, _)| *k == key)?;
+        match ctx.get_attr(*v)? {
+            AttrValue::Int(id, _) => module.get_int(*id),
+            AttrValue::Typed { value, .. } => match ctx.get_attr(*value)? {
+                AttrValue::Int(id, _) => module.get_int(*id),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let (lo, hi) = (bound("lo")?, bound("hi")?);
+    let Some(Type::Integer(bits)) = ctx.get_type(ty.base()) else { return None };
+    let bits = *bits;
+    if !(1..=64).contains(&bits) {
+        return None;
+    }
+    let mask: u64 = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+    let lower = lo as u64 & mask;
+    let upper = (hi as u64).wrapping_add(1) & mask;
+    // every value: LLVM does not take an empty or a full range
+    if lower == upper {
+        return None;
+    }
+    Some(MlirAttr::Array(vec![
+        MlirAttr::Int(position as i64, None),
+        MlirAttr::Int(i64::from(bits), None),
+        MlirAttr::Int(lower as i64, None),
+        MlirAttr::Int(upper as i64, None),
+    ]))
+}
+
 pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAttrs) {
     if module.get_string(module.op(op).name) != "func.func" {
         return;
@@ -82,6 +122,32 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
             }
             start += width;
         }
+    }
+    // a range on a parameter or on the result, for LLVM
+    let outputs = match attrs.get("function_type") {
+        Some(MlirAttr::Ir(AttrValue::Type(ty, _))) => match ctx.get_type(ty.base()) {
+            Some(Type::Func(sig)) => sig.outputs.to_vec(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let mut range_hints: Vec<MlirAttr> = Vec::new();
+    if let Some(MlirAttr::Ir(AttrValue::List(entries, _))) = attrs.get("arg_attrs").cloned() {
+        let mut start = 0usize;
+        for (i, entry) in entries.iter().enumerate() {
+            if let Some(ty) = inputs.get(i) {
+                range_hints.extend(range_hint(ctx, module, entry, *ty, start + 1));
+                start += expansion(ctx, module, *ty).0;
+            }
+        }
+    }
+    if let Some(MlirAttr::Ir(AttrValue::List(entries, _))) = attrs.get("res_attrs").cloned() {
+        if let ([entry], [ty]) = (&entries[..], &outputs[..]) {
+            range_hints.extend(range_hint(ctx, module, entry, *ty, 0));
+        }
+    }
+    if !range_hints.is_empty() {
+        attrs.set("dark.range_hints", MlirAttr::Array(range_hints));
     }
     // nothing stays on the parameters: MLIR takes only dialect attributes there, and the hints go to the LLVM function
     attrs.take("arg_attrs");

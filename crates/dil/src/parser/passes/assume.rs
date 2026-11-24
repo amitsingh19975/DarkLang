@@ -158,61 +158,124 @@ fn range_tests(
     Some(tests)
 }
 
-/// `arith.assume_range`: the tests, told to LLVM (`llvm.intr.assume` of each), and the op is its operand.
-fn assume_range_op(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
-    let [x] = rw.operands::<1>(op)?;
-    let (lo, hi) = (pattern(rw, op, "lo")?, pattern(rw, op, "hi")?);
-    for t in range_tests(rw, op, x, lo, hi)? {
-        let made = rw.create_before(op, OpSpec::new("llvm.intr.assume").operand(t));
-        rw.editor.copy_name_span(made, op);
-    }
-    rw.replace(op, &[x])
-}
-
-/// `arith.assume_range`, for the VM: the tests are checked, and the program stops where one fails, naming the value.
-fn check_range_op(rw: &mut Rewriter<'_, '_>, op: OpId) -> Option<()> {
+/// The tests of `lo <= x <= hi` before `anchor`: told to LLVM (`llvm.intr.assume` of each), or for the VM checked together (`cf.assert`, naming `what`).
+fn emit_tests(rw: &mut Rewriter<'_, '_>, anchor: OpId, x: crate::parser::ir::ids::ValueId, lo: i128, hi: i128, check: bool, what: &str) -> Option<()> {
     use crate::parser::ir::template::{Spec, Template};
-    let [x] = rw.operands::<1>(op)?;
-    let (lo, hi) = (pattern(rw, op, "lo")?, pattern(rw, op, "hi")?);
+    let tests = range_tests(rw, anchor, x, lo, hi)?;
+    if !check {
+        for t in tests {
+            let made = rw.create_before(anchor, OpSpec::new("llvm.intr.assume").operand(t));
+            rw.editor.copy_name_span(made, anchor);
+        }
+        return Some(());
+    }
     let i1 = rw.ctx().intern_type(Type::Integer(1));
-    let tests = range_tests(rw, op, x, lo, hi)?;
     let mut ok = None;
     for t in tests {
         ok = Some(match ok {
             None => t,
             Some(all) => {
-                let both = rw.create_before(op, OpSpec::new("arith.andi").operands(&[all, t]).result(i1));
+                let both = rw.create_before(anchor, OpSpec::new("arith.andi").operands(&[all, t]).result(i1));
                 rw.results(both)[0]
             }
         });
     }
-    if let Some(ok) = ok {
-        let ty = rw.module().value(x).ty;
-        let bits = match rw.ctx().get_type(ty.base()) {
-            Some(Type::Integer(n)) => *n,
-            _ => 0,
-        };
-        let max: u128 = if bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };
-        let (lo, hi) = (lo as u128 & max, hi as u128 & max);
-        let wraps = if lo > hi { " (it wraps)" } else { "" };
-        let text = Template::new().text("the value ").value(Spec::Unsigned).text(&format!(" is outside the range {lo} to {hi}{wraps} the program promised")).to_text();
-        let id = rw.module().intern_string(&text);
-        let msg = rw.ctx().intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
-        let made = rw.create_before(op, OpSpec::new("cf.assert").operands(&[ok, x]).attr("msg", msg));
-        rw.editor.copy_name_span(made, op);
-    }
+    let Some(ok) = ok else { return Some(()) };
+    let ty = rw.module().value(x).ty;
+    let bits = match rw.ctx().get_type(ty.base()) {
+        Some(Type::Integer(n)) => *n,
+        _ => 0,
+    };
+    let max: u128 = if bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };
+    let (lo, hi) = (lo as u128 & max, hi as u128 & max);
+    let wraps = if lo > hi { " (it wraps)" } else { "" };
+    let text = Template::new().text(&format!("{what}: ")).value(Spec::Unsigned).text(&format!(" is outside the range {lo} to {hi}{wraps} the program promised")).to_text();
+    let id = rw.module().intern_string(&text);
+    let msg = rw.ctx().intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID));
+    let made = rw.create_before(anchor, OpSpec::new("cf.assert").operands(&[ok, x]).attr("msg", msg));
+    rw.editor.copy_name_span(made, anchor);
+    Some(())
+}
+
+/// `arith.assume_range`: the tests, and the op is its operand.
+fn assume_range_op(rw: &mut Rewriter<'_, '_>, op: OpId, check: bool) -> Option<()> {
+    let [x] = rw.operands::<1>(op)?;
+    let (lo, hi) = (pattern(rw, op, "lo")?, pattern(rw, op, "hi")?);
+    emit_tests(rw, op, x, lo, hi, check, "the value")?;
     rw.replace(op, &[x])
+}
+
+/// The `lo` and `hi` of one entry of a function's `arg_attrs` or `res_attrs`.
+fn bounds_of(rw: &Rewriter<'_, '_>, entry: &AttrValue) -> Option<(i128, i128)> {
+    let AttrValue::Dict(items, _) = entry else { return None };
+    let get = |name: &str| {
+        let key = rw.module().attr_key(name);
+        let (_, v) = items.iter().find(|(k, _)| *k == key)?;
+        match rw.ctx().get_attr(*v)? {
+            AttrValue::Int(id, _) => rw.module().get_int(*id),
+            AttrValue::Typed { value, .. } => match rw.ctx().get_attr(*value)? {
+                AttrValue::Int(id, _) => rw.module().get_int(*id),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    Some((get("lo")?, get("hi")?))
+}
+
+/// A function's parameters and results that have a range (`{lo, hi}` in `arg_attrs` and `res_attrs`): the tests at the entry, and before each return.
+/// (LLVM also gets them as the `range` of the argument and of the result, where the function is translated.)
+fn boundary(rw: &mut Rewriter<'_, '_>, func: OpId, check: bool) -> Option<()> {
+    use crate::parser::ir::walk::ops_under;
+    if rw.m().attr(func, DONE).is_some() {
+        return None;
+    }
+    let list = |rw: &Rewriter<'_, '_>, key: &str| match rw.m().attr(func, key).cloned() {
+        Some(AttrValue::List(entries, _)) => entries.iter().map(|e| bounds_of(rw, e)).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let (args, results) = (list(rw, "arg_attrs"), list(rw, "res_attrs"));
+    if args.iter().chain(&results).all(Option::is_none) {
+        return None;
+    }
+    let (entry, anchor, returns) = {
+        let module = rw.module();
+        let region = *module.op(func).regions.first()?;
+        let entry = *module.region(region).blocks.first()?;
+        let anchor = module.block_ops(entry).next()?;
+        let returns: Vec<OpId> = ops_under(module, func).into_iter().filter(|&o| module.get_string(module.op(o).name) == "func.return").collect();
+        (entry, anchor, returns)
+    };
+    let params = rw.block_args(entry);
+    for (i, bound) in args.iter().enumerate() {
+        if let (Some((lo, hi)), Some(&x)) = (bound, params.get(i)) {
+            emit_tests(rw, anchor, x, *lo, *hi, check, &format!("argument {i}"))?;
+        }
+    }
+    for ret in returns {
+        let values: Vec<_> = rw.module().op(ret).operands.iter().map(|u| u.value).collect();
+        for (j, bound) in results.iter().enumerate() {
+            if let (Some((lo, hi)), Some(&x)) = (bound, values.get(j)) {
+                emit_tests(rw, ret, x, *lo, *hi, check, "the result")?;
+            }
+        }
+    }
+    let unit = rw.ctx().intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+    rw.modify(func, |m| m.set_attr(DONE, unit));
+    Some(())
 }
 
 pub fn check_ranges() -> PatternPass {
     let mut set = PatternSet::new();
-    set.on("arith.assume_range").named("check-range").run(check_range_op);
+    set.on("arith.assume_range").named("check-range").run(|rw, op| assume_range_op(rw, op, true));
+    set.on("func.func").named("check-boundary").run(|rw, op| boundary(rw, op, true));
     PatternPass::new("check-ranges", set).with_config(GreedyConfig { reseed: false, erase_trivially_dead: false, ..GreedyConfig::default() })
 }
 
 pub fn assume_ranges() -> PatternPass {
     let mut set = PatternSet::new();
-    set.on("arith.assume_range").named("assume-range-op").run(assume_range_op);
+    set.on("arith.assume_range").named("assume-range-op").run(|rw, op| assume_range_op(rw, op, false));
+    set.on("func.func").named("assume-boundary").run(|rw, op| boundary(rw, op, false));
     set.on_any().named("assume-range").run(|rw, op| {
         if rw.m().attr(op, DONE).is_some() {
             return None;
@@ -277,7 +340,7 @@ mod tests {
         for x in [0, 101, 5000] {
             let r = through("i32", 1, 100, x);
             let message = r.expect_err("outside the range");
-            assert!(message.contains(&format!("the value {x} is outside the range 1 to 100")), "{message}");
+            assert!(message.contains(&format!("the value: {x} is outside the range 1 to 100")), "{message}");
         }
     }
 
@@ -292,6 +355,49 @@ mod tests {
         assert_eq!(through("i32", -5, 5, 4), Ok(Value::Int(4)));
         assert!(through("i32", -5, 5, 6).is_err());
         assert!(through("i32", -5, 5, -6).is_err());
+    }
+
+    /// `x + 40` through a function whose parameter and result have ranges.
+    fn boundary(x: i64) -> Result<Value, String> {
+        let vm = Vm::new();
+        vm.add_source(
+            "func.func @run(%x: i32 {lo = 1, hi = 100}) -> i32 attributes {res_attrs = [{lo = 0, hi = 120}]} {
+  %k = arith.constant 40 : i32
+  %y = arith.addi %x, %k : i32
+  func.return %y : i32
+}",
+        )?;
+        vm.call("run", &[Value::Int(x)])
+    }
+
+    #[test]
+    fn the_ranges_of_a_function_are_checked_at_its_entry_and_its_return() {
+        assert_eq!(boundary(5), Ok(Value::Int(45)));
+        assert_eq!(boundary(80), Ok(Value::Int(120)));
+        // the argument is outside
+        let message = boundary(0).expect_err("argument 0 is outside 1 to 100");
+        assert!(message.contains("argument 0: 0 is outside the range 1 to 100"), "{message}");
+        // the argument is in, and the result (121) is not
+        let message = boundary(81).expect_err("the result is outside 0 to 120");
+        assert!(message.contains("the result: 121 is outside the range 0 to 120"), "{message}");
+    }
+
+    /// The lowering and the range library agree: the VM stops on exactly the values `IntRange::holds` says are outside.
+    #[test]
+    fn the_check_agrees_with_the_range_library() {
+        use crate::parser::ir::range::IntRange;
+        let marks: [u8; 6] = [0, 1, 5, 127, 128, 255];
+        let samples: [u8; 9] = [0, 1, 2, 5, 6, 100, 127, 128, 255];
+        for lo in marks {
+            for hi in marks {
+                let range = IntRange::new(8, i128::from(lo), i128::from(hi)).unwrap();
+                for x in samples {
+                    // the literals are the patterns as signed `i8`s
+                    let result = through("i8", i64::from(lo as i8), i64::from(hi as i8), i64::from(x as i8));
+                    assert_eq!(result.is_ok(), range.holds(u128::from(x)), "lo {lo} hi {hi} x {x}: {result:?}");
+                }
+            }
+        }
     }
 
     #[test]

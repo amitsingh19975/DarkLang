@@ -531,6 +531,19 @@ mod hints {
     }
 
     #[test]
+    fn the_ranges_of_a_function_reach_llvm_as_range_attributes() {
+        // 1 ..= 100 is `range(i32 1, 101)`; -1 wraps (every value but 0, `range(i32 1, 0)`); a range of the whole width is no attribute
+        let text = ir(
+            "func.func @f(%x: i32 {lo = 1, hi = 100}, %y: i32 {lo = 1, hi = -1}, %z: i8 {lo = 0, hi = 255}) -> i32 attributes {res_attrs = [{lo = 0, hi = 9}]} {\n %k = arith.constant 3 : i32\n %r = arith.remui %x, %k : i32\n func.return %r : i32\n}",
+        );
+        let f = line(&text, "f");
+        assert!(f.contains("range(i32 0, 10) i32 @f("), "{f}");
+        assert!(f.contains("range(i32 1, 101) %0"), "{f}");
+        assert!(f.contains("range(i32 1, 0) %1"), "{f}");
+        assert!(!f.contains("i8 range") && !f.contains("range(i8"), "{f}");
+    }
+
+    #[test]
     fn a_pure_function_has_no_effects_on_memory_but_what_it_reads() {
         let text = ir(
             "func.func @twice(%x: i64) -> i64 attributes {pure} {\n %y = arith.addi %x, %x : i64\n func.return %y : i64\n}\n\
