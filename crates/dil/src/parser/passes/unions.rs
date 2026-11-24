@@ -1097,8 +1097,13 @@ fn patterns(set: &mut PatternSet, little: bool) {
             let [_, to] = operands[..] else { return None };
             let is_ptr = rw.m().name(op) == "llvm.store";
             if is_ptr {
-                // the slot's bytes go behind the address
-                let bytes = layout_of(rw.module(), rw.ctx(), ty)?.size;
+                // the slot's bytes go behind the address: as many as the union holds. By now `u` is the slot, a `memref`, whose own size
+                // is its descriptor (24 bytes), so the union is the element of its type
+                let union = match rw.ctx().get_type(ty.base()) {
+                    Some(Type::Memref { elem, .. }) => *elem,
+                    _ => ty,
+                };
+                let bytes = layout_of(rw.module(), rw.ctx(), union)?.size;
                 let from = address_of(rw, op, u);
                 copy_bytes(rw, op, to, from, bytes);
             } else {

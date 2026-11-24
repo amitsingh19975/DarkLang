@@ -122,6 +122,46 @@ pub fn size_of(module: &Module, ctx: &Context, ty: TypeId) -> Result<usize, Stri
         })
 }
 
+/// An integer of `bits` (more than 128) from memory: its bytes, the low one first (what the target holds an integer as).
+///
+/// # Safety
+/// `address` must point at `bits.div_ceil(8)` readable bytes.
+unsafe fn load_wide(address: usize, bits: u32) -> Value {
+    // SAFETY: the caller's contract
+    let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, bits.div_ceil(8) as usize) };
+    let mut n = rug::Integer::from_digits(bytes, rug::integer::Order::Lsf);
+    // the bits of the top byte above `bits` are padding, and the value has none
+    n.keep_bits_mut(bits);
+    Value::Wide(Arc::new(n))
+}
+
+/// Writes an integer of `bits` (more than 128) as its bytes, the low one first, and zero for the padding up to `size`.
+///
+/// # Safety
+/// `address` must point at `size` writable bytes.
+unsafe fn store_wide(address: usize, size: usize, bits: u32, value: &Value) -> Result<(), String> {
+    let pattern = match value {
+        Value::Wide(n) => (**n).clone(),
+        // a small value of a wide type: its two's complement pattern at the full width
+        Value::Int(n) => {
+            let mut n = rug::Integer::from(*n);
+            n.keep_bits_mut(bits);
+            n
+        }
+        _ => return Err("an integer wider than 128 bits holds a big integer".into()),
+    };
+    let digits = pattern.to_digits::<u8>(rug::integer::Order::Lsf);
+    if digits.len() > size {
+        return Err(format!("a value of {} bytes does not fit an integer of {bits} bits", digits.len()));
+    }
+    // SAFETY: the caller's contract
+    unsafe {
+        std::ptr::write_bytes(address as *mut u8, 0, size);
+        std::ptr::copy_nonoverlapping(digits.as_ptr(), address as *mut u8, digits.len());
+    }
+    Ok(())
+}
+
 /// Reads a value of type `ty` at `address`.
 ///
 /// # Safety
@@ -175,8 +215,11 @@ pub unsafe fn load(
         )));
     }
     let kind = Kind::of(ctx, ty)?;
-    if matches!(kind, Kind::Int { bits, .. } if bits > 128) {
-        return Err("integers wider than 128 bits are not read from memory yet".into());
+    if let Kind::Int { bits, .. } = kind {
+        if bits > 128 {
+            // SAFETY: the caller's contract covers `size_of(ty)` bytes, which hold the `bits` of the integer
+            return Ok(unsafe { load_wide(address, bits as u32) });
+        }
     }
     if matches!(kind, Kind::Memref { .. }) {
         return Err(
@@ -252,8 +295,12 @@ pub unsafe fn store(
         return Ok(());
     }
     let kind = Kind::of(ctx, ty)?;
-    if matches!(kind, Kind::Int { bits, .. } if bits > 128) {
-        return Err("integers wider than 128 bits are not written to memory yet".into());
+    if let Kind::Int { bits, .. } = kind {
+        if bits > 128 {
+            let size = size_of(module, ctx, ty)?;
+            // SAFETY: the caller's contract covers `size_of(ty)` bytes
+            return unsafe { store_wide(address, size, bits as u32, value) };
+        }
     }
     if matches!(kind, Kind::Memref { .. }) {
         return Err(

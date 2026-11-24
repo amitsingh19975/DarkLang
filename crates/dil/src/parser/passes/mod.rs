@@ -131,7 +131,7 @@ pub const LOWER: &str = "flatten-symbols, lower-control-vm, lower-packed, lower-
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
-pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, target-eval, specialize, ownership-instances, verify-dialects";
+pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, target-eval, specialize, target-eval, ownership-instances, verify-dialects";
 
 /// What the VM runs to lower: only the lowerings it needs to run the IR (`LOWER` without its clean-up and its promotions).
 pub const VM_LOWER: &str = "flatten-symbols, lower-control-vm, lower-packed, lower-unions, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";

@@ -14,6 +14,9 @@ use crate::parser::{
 pub fn target_eval() -> PatternPass {
     let mut patterns = PatternSet::new();
     add_patterns(&mut patterns);
+    // `layout.size_of` and the rest of its family are queries of the target too: each becomes an `arith.constant` (what the VM
+    // runs and what `simplify` folds further), once its type is concrete
+    crate::parser::dialects::aggregate::add_layout_patterns(&mut patterns);
     // only the queries: what else is dead is for the passes that follow
     PatternPass::new("target-eval", patterns).with_config(GreedyConfig {
         erase_trivially_dead: false,

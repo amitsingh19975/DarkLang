@@ -7,7 +7,7 @@ use super::{
     context::Context,
     ids::TypeId,
     module::Module,
-    types::{AggKind, FloatKind, Repr, Type},
+    types::{AggKind, FloatKind, Repr, Type, VecDim},
 };
 
 /// How much room a type takes and how it must be aligned.
@@ -21,8 +21,8 @@ fn round_up(n: u64, align: u64) -> u64 {
     n.div_ceil(align) * align
 }
 
-/// The layout of `ty`, or none for a type with no size known here (a function type, a vector, a
-/// type that is unresolved, a generic parameter).
+/// The layout of `ty`, or none for a type with no size known here (a function type, a scalable vector or one
+/// whose size is not a power of two, a type that is unresolved, a generic parameter).
 pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayout> {
     let word = u64::from(module.target.pointer_width() / 8);
     let scalar = |n: u64| Some(TypeLayout { size: n, align: n });
@@ -30,6 +30,26 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
         Type::Mxi8 => scalar(1),
         Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(&n) => {
             scalar(u64::from(n.div_ceil(8).next_power_of_two()))
+        }
+        // wider than any native integer: its bytes, padded to 16 and aligned as an `i128` (what LLVM does for an
+        // integer larger than the largest it has a rule for), the low byte first
+        Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if n > 128 => Some(TypeLayout {
+            size: round_up(u64::from(n).div_ceil(8), 16),
+            align: 16,
+        }),
+        // a fixed vector is its lanes one after the other, aligned to its whole size, which LLVM only does when that
+        // size is a power of two (it pads any other to the next one, and a front end gets that wrong silently)
+        Type::Vector { elem, dims } => {
+            let lane = layout_of(module, ctx, elem)?;
+            let mut lanes = 1u64;
+            for d in &dims {
+                match d {
+                    VecDim::Fixed(k) => lanes = lanes.checked_mul(u64::from(*k))?,
+                    _ => return None,
+                }
+            }
+            let size = lane.size.checked_mul(lanes)?;
+            size.is_power_of_two().then_some(TypeLayout { size, align: size })
         }
         Type::Float(FloatKind::F16 | FloatKind::BF16) => scalar(2),
         Type::Float(FloatKind::F32) => scalar(4),
@@ -419,5 +439,65 @@ mod tests {
             )
         );
         assert_eq!(of("(i32) -> i32").0, None);
+    }
+
+    #[test]
+    fn an_integer_wider_than_128_bits_is_its_bytes_padded_to_16_and_aligned_as_an_i128() {
+        let sixteen = |size| Some(TypeLayout { size, align: 16 });
+        assert_eq!(of("i128").0, sixteen(16));
+        assert_eq!(of("i129").0, sixteen(32));
+        assert_eq!(of("i200").0, sixteen(32));
+        assert_eq!(of("i256").0, sixteen(32));
+        assert_eq!(of("i4096").0, sixteen(512));
+        // a field of one is placed at its alignment: a 0, b 16, c 48, 64 in all
+        let (layout, offsets) = of("struct<a: i8, b: i256, c: i32>");
+        assert_eq!(
+            (layout.map(|l| l.size), offsets),
+            (Some(64), Some(vec![0, 16, 48]))
+        );
+    }
+
+    #[test]
+    fn a_type_info_record_is_forty_bytes_with_the_same_header_in_every_variant() {
+        // the compact enum layout: a union of variant structs, each starting with the tag and the common fields
+        const COMMON: &str = "tag: i8, flags: i8, algn: i16, idx: i32, size: i64, name: i32, origin: i32";
+        let header = vec![0, 1, 2, 4, 8, 16, 20];
+        for (fields, tail, size) in [
+            ("signed: i1, bits: i32, lanes: i32", vec![24, 28, 32], 40),
+            ("format: i8, lanes: i32", vec![24, 28], 32),
+            ("len: i64, elem: i32, form: i8", vec![24, 32, 36], 40),
+            ("members_off: i32, members_len: i32, layout: i8, is_union: i1", vec![24, 28, 32, 33], 40),
+        ] {
+            let (layout, offsets) = of(&format!("struct<{COMMON}, {fields}>"));
+            let want: Vec<u64> = header.iter().chain(&tail).copied().collect();
+            assert_eq!((layout.map(|l| l.size), offsets), (Some(size), Some(want)), "{fields}");
+        }
+        let union = format!(
+            "union<int: struct<{COMMON}, signed: i1, bits: i32, lanes: i32>, array: struct<{COMMON}, len: i64, elem: i32, form: i8>, \
+             float: struct<{COMMON}, format: i8, lanes: i32>>"
+        );
+        assert_eq!(of(&union).0, Some(TypeLayout { size: 40, align: 8 }));
+        // `reorder` moves the tag, which is why the variants of an enum are laid out in the order the front end gives them
+        let (_, offsets) = of(&format!("struct<reorder, {COMMON}, signed: i1, bits: i32, lanes: i32>"));
+        assert_ne!(offsets.unwrap()[0], 0);
+    }
+
+    #[test]
+    fn a_fixed_vector_is_its_lanes_aligned_to_its_size_when_that_is_a_power_of_two() {
+        assert_eq!(of("vector<4xi32>").0, Some(TypeLayout { size: 16, align: 16 }));
+        assert_eq!(of("vector<2xi64>").0, Some(TypeLayout { size: 16, align: 16 }));
+        assert_eq!(of("vector<2xi256>").0, Some(TypeLayout { size: 64, align: 64 }));
+        assert_eq!(of("vector<2x4xf32>").0, Some(TypeLayout { size: 32, align: 32 }));
+        // LLVM pads any other size to the next power of two, which is a layout nothing here agrees on: no layout
+        assert_eq!(of("vector<3xi32>").0, None);
+        assert_eq!(of("vector<3xi256>").0, None);
+        // a scalable vector has no size until it runs
+        assert_eq!(of("vector<[4]xi32>").0, None);
+        // a vector in a struct sits at its alignment: a 0, v 16, 32 in all
+        let (layout, offsets) = of("struct<a: i8, v: vector<4xi32>>");
+        assert_eq!(
+            (layout.map(|l| l.size), offsets),
+            (Some(32), Some(vec![0, 16]))
+        );
     }
 }

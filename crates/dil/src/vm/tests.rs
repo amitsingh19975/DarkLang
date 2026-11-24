@@ -3750,3 +3750,121 @@ fn interpreter_speed() {
         vm.call("down", &[Value::Int(5_000)])
     });
 }
+
+/// Runs `src` and returns the integer `name` gives back.
+fn run_int(src: &str, name: &str) -> Value {
+    let vm = Vm::new();
+    vm.add_source(src).unwrap();
+    vm.call(name, &[]).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+#[test]
+fn an_integer_wider_than_128_bits_is_written_to_memory_and_read_back() {
+    // positive, negative (the pattern is two's complement at the full width), and a width that is not a multiple of 8
+    let src = "func.func @plain() -> i64 {\n %m = memref.alloca() : memref<2xi256>\n %a = arith.constant 6 : i256\n %b = arith.addi %a, %a : i256\n \
+        %one = arith.constant 1 : index\n memref.store %b, %m[%one] : memref<2xi256>\n %l = memref.load %m[%one] : memref<2xi256>\n \
+        %r = arith.trunci %l : i256 to i64\n func.return %r : i64\n}\n\
+        func.func @negative() -> i64 {\n %m = memref.alloca() : memref<1xi256>\n %a = arith.constant -5 : i256\n %z = arith.constant 0 : index\n \
+        memref.store %a, %m[%z] : memref<1xi256>\n %l = memref.load %m[%z] : memref<1xi256>\n %k = arith.constant 4 : i256\n \
+        %s = arith.addi %l, %k : i256\n %r = arith.trunci %s : i256 to i64\n func.return %r : i64\n}\n\
+        func.func @odd() -> i64 {\n %m = memref.alloca() : memref<3xi200>\n %a = arith.constant 123456789012345678901234567890 : i200\n \
+        %two = arith.constant 2 : index\n memref.store %a, %m[%two] : memref<3xi200>\n %l = memref.load %m[%two] : memref<3xi200>\n \
+        %sh = arith.constant 60 : i200\n %h = arith.shrui %l, %sh : i200\n %r = arith.trunci %h : i200 to i64\n func.return %r : i64\n}";
+    assert_eq!(run_int(src, "plain"), Value::Int(12));
+    assert_eq!(run_int(src, "negative"), Value::Int(-1));
+    assert_eq!(run_int(src, "odd"), Value::Int(107_081_695_084));
+}
+
+#[test]
+fn a_struct_with_a_wide_integer_field_is_stored_at_its_layout() {
+    let src = "!rec = struct<a: i8, b: i256, c: i32>\n\
+        func.func @f() -> i64 {\n %m = memref.alloca() : memref<1x!rec>\n %a = arith.constant 1 : i8\n %b = arith.constant 99 : i256\n %c = arith.constant 7 : i32\n \
+        %z = arith.constant 0 : index\n %s = struct.make %a, %b, %c : !rec\n memref.store %s, %m[%z] : memref<1x!rec>\n %l = memref.load %m[%z] : memref<1x!rec>\n \
+        %fb = struct.extract %l, b : !rec\n %fc = struct.extract %l, c : !rec\n %tb = arith.trunci %fb : i256 to i64\n %cc = arith.extui %fc : i32 to i64\n \
+        %r = arith.addi %tb, %cc : i64\n func.return %r : i64\n}";
+    assert_eq!(run_int(src, "f"), Value::Int(106));
+}
+
+#[test]
+fn a_vector_is_stored_in_a_memref_whatever_its_lanes() {
+    let src = |lane: &str, lanes: u32, splat_of: &str| {
+        format!(
+            "func.func @f() -> i64 {{\n %m = memref.alloca() : memref<2xvector<{lanes}x{lane}>>\n %a = arith.constant {splat_of} : {lane}\n \
+            %v = vector.splat %a : vector<{lanes}x{lane}>\n %one = arith.constant 1 : index\n memref.store %v, %m[%one] : memref<2xvector<{lanes}x{lane}>>\n \
+            %l = memref.load %m[%one] : memref<2xvector<{lanes}x{lane}>>\n %z = arith.constant 1 : index\n \
+            %e = vector.extractelement %l[%z] : vector<{lanes}x{lane}>\n {tail}\n}}",
+            tail = if lane == "i64" {
+                "func.return %e : i64".to_owned()
+            } else {
+                format!("%r = arith.trunci %e : {lane} to i64\n func.return %r : i64")
+            }
+        )
+    };
+    assert_eq!(run_int(&src("i64", 2, "6"), "f"), Value::Int(6));
+    assert_eq!(run_int(&src("i256", 2, "7"), "f"), Value::Int(7));
+    assert_eq!(run_int(&src("i128", 4, "8"), "f"), Value::Int(8));
+}
+
+#[test]
+fn a_vector_of_wide_integers_computes_lane_by_lane() {
+    let src = "func.func @add() -> i64 {\n %a = arith.constant 5 : i256\n %v = vector.splat %a : vector<4xi256>\n %w = arith.addi %v, %v : vector<4xi256>\n \
+        %i = arith.constant 2 : index\n %e = vector.extractelement %w[%i] : vector<4xi256>\n %r = arith.trunci %e : i256 to i64\n func.return %r : i64\n}\n\
+        func.func @divrem() -> i64 {\n %a = arith.constant 1000 : i256\n %b = arith.constant 7 : i256\n %va = vector.splat %a : vector<2xi256>\n \
+        %vb = vector.splat %b : vector<2xi256>\n %q = arith.divui %va, %vb : vector<2xi256>\n %m = arith.remsi %va, %vb : vector<2xi256>\n \
+        %t = arith.addi %q, %m : vector<2xi256>\n %i = arith.constant 0 : index\n %e = vector.extractelement %t[%i] : vector<2xi256>\n \
+        %r = arith.trunci %e : i256 to i64\n func.return %r : i64\n}\n\
+        func.func @select() -> i64 {\n %a = arith.constant 7 : i256\n %b = arith.constant 9 : i256\n %va = vector.splat %a : vector<4xi256>\n \
+        %vb = vector.splat %b : vector<4xi256>\n %m = arith.cmpi ult, %va, %vb : vector<4xi256>\n %s = arith.select %m, %va, %vb : vector<4xi256>\n \
+        %i = arith.constant 0 : index\n %e = vector.extractelement %s[%i] : vector<4xi256>\n %r = arith.trunci %e : i256 to i64\n func.return %r : i64\n}\n\
+        func.func @widen() -> i64 {\n %a = arith.constant -3 : i32\n %v = vector.splat %a : vector<4xi32>\n %w = arith.extsi %v : vector<4xi32> to vector<4xi256>\n \
+        %x = arith.muli %w, %w : vector<4xi256>\n %t = arith.trunci %x : vector<4xi256> to vector<4xi64>\n %i = arith.constant 3 : index\n \
+        %e = vector.extractelement %t[%i] : vector<4xi64>\n func.return %e : i64\n}\n\
+        func.func @callee(%v: vector<2xi256>) -> vector<2xi256> {\n %r = arith.addi %v, %v : vector<2xi256>\n func.return %r : vector<2xi256>\n}\n\
+        func.func @call() -> i64 {\n %a = arith.constant 21 : i256\n %v = vector.splat %a : vector<2xi256>\n \
+        %w = func.call @callee(%v) : (vector<2xi256>) -> vector<2xi256>\n %i = arith.constant 1 : index\n %e = vector.extractelement %w[%i] : vector<2xi256>\n \
+        %r = arith.trunci %e : i256 to i64\n func.return %r : i64\n}";
+    assert_eq!(run_int(src, "add"), Value::Int(10));
+    assert_eq!(run_int(src, "divrem"), Value::Int(148));
+    assert_eq!(run_int(src, "select"), Value::Int(7));
+    assert_eq!(run_int(src, "widen"), Value::Int(9));
+    assert_eq!(run_int(src, "call"), Value::Int(42));
+}
+
+#[test]
+fn a_vector_of_one_lane_computes_like_a_scalar() {
+    let src = "func.func @f() -> i32 {\n %a = arith.constant 5 : i32\n %v = vector.splat %a : vector<1xi32>\n %w = arith.addi %v, %v : vector<1xi32>\n \
+        %i = arith.constant 0 : index\n %e = vector.extractelement %w[%i] : vector<1xi32>\n func.return %e : i32\n}";
+    assert_eq!(run_int(src, "f"), Value::Int(10));
+}
+
+/// A union stored through a pointer is copied whole, and no further: the lowering used to copy the size of the slot's descriptor (24 bytes).
+#[test]
+fn a_union_stored_through_a_pointer_is_copied_by_its_own_size() {
+    // 40 bytes: the last word used to be lost
+    let big = "!B = struct<f0: i64, f1: i64, f2: i64, f3: i64, f4: i64>\n!S = struct<tag: i8>\n!U = union<a: !S, b: !B>\n\
+        func.func @f() -> i64 {\n %n = arith.constant 64 : index\n %p = llvm.alloca %n x i8 : (index) -> !llvm.ptr\n %c0 = arith.constant 100 : i64\n %c1 = arith.constant 101 : i64\n \
+        %c2 = arith.constant 102 : i64\n %c3 = arith.constant 103 : i64\n %c4 = arith.constant 104 : i64\n %s = struct.make %c0, %c1, %c2, %c3, %c4 : !B\n \
+        %u = union.make %s, b : !U\n llvm.store %u, %p : !U, !llvm.ptr\n %o = arith.constant 32 : i64\n %a = llvm.getelementptr %p[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8\n \
+        %r = llvm.load %a : !llvm.ptr -> i64\n func.return %r : i64\n}";
+    assert_eq!(run_int(big, "f"), Value::Int(104));
+    // 16 bytes: the 8 bytes behind it are not touched
+    let small = "!B = struct<f0: i64, f1: i64>\n!S = struct<tag: i8>\n!U = union<a: !S, b: !B>\n\
+        func.func @f() -> i64 {\n %n = arith.constant 64 : index\n %p = llvm.alloca %n x i8 : (index) -> !llvm.ptr\n %o = arith.constant 16 : i64\n \
+        %guard = llvm.getelementptr %p[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8\n %sentinel = arith.constant 777 : i64\n llvm.store %sentinel, %guard : i64, !llvm.ptr\n \
+        %c0 = arith.constant 1 : i64\n %c1 = arith.constant 2 : i64\n %s = struct.make %c0, %c1 : !B\n %u = union.make %s, b : !U\n llvm.store %u, %p : !U, !llvm.ptr\n \
+        %r = llvm.load %guard : !llvm.ptr -> i64\n func.return %r : i64\n}";
+    assert_eq!(run_int(small, "f"), Value::Int(777));
+}
+
+#[test]
+fn the_layout_of_a_type_is_a_constant_before_the_vm_runs_it() {
+    // `layout.size_of`, `align_of` and `offset_of` are folded to constants by the checks the VM starts with
+    let src = "func.func @size() -> index {\n %n = layout.size_of : struct<a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
+        func.func @align() -> index {\n %n = layout.align_of : struct<a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
+        func.func @offset() -> index {\n %n = layout.offset_of c : struct<a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
+        func.func @wide() -> index {\n %n = layout.size_of : i256\n func.return %n : index\n}";
+    assert_eq!(run_int(src, "size"), Value::Int(24));
+    assert_eq!(run_int(src, "align"), Value::Int(8));
+    assert_eq!(run_int(src, "offset"), Value::Int(16));
+    assert_eq!(run_int(src, "wide"), Value::Int(32));
+}
