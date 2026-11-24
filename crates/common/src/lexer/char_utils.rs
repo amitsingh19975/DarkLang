@@ -36,7 +36,6 @@ const ID_BMP: BitSet = {
     t.set_range(b'A' as u32, b'Z' as u32);
     t.set_range(b'a' as u32, b'z' as u32);
     t.set(b'_' as u32);
-    t.set(b'$' as u32);
 
     t.set(0x00A8);
     t.set(0x00AA);
@@ -138,7 +137,7 @@ const fn is_id_supplementary(c: u32) -> bool {
 pub fn is_id_start(c: char) -> bool {
     let cp = c as u32;
     if cp < 0x80 {
-        matches!(c, 'A'..='Z' | 'a'..='z' | '_' | '$')
+        matches!(c, 'A'..='Z' | 'a'..='z' | '_')
     } else if cp <= 0xFFFF {
         ID_BMP.get(cp)
     } else {
@@ -185,7 +184,6 @@ const ASCII_ID_START: [bool; 128] = {
         c += 1;
     }
     t[b'_' as usize] = true;
-    t[b'$' as usize] = true;
     t
 };
 
@@ -196,6 +194,8 @@ const ASCII_ID_CONTINUE: [bool; 128] = {
         t[c as usize] = true;
         c += 1;
     }
+    // `$` continues an identifier but never starts one, so `$T` is `$` then `T`.
+    t[b'$' as usize] = true;
     t
 };
 
@@ -285,12 +285,18 @@ pub fn scan_identifier_prefix(text: &[u8]) -> &[u8] {
     &text[..i]
 }
 
+/// The longest run of operator characters at the start of `text`.
+///
+/// A `.` is part of the run only if the run starts with one (Swift's rule): `..`, `...`, `..<`
+/// and `.+` are operators, while `+.+` is `+` and then `.+`, and `a+.b` is `a + .b`. A lone `.`
+/// is the member-access token, so the two never meet.
 pub fn scan_operator_prefix(text: &[u8]) -> &[u8] {
     let mut i = 0;
+    let starts_with_dot = text.first() == Some(&b'.');
     while i < text.len() {
         let b = text[i];
         if b < 0x80 {
-            if OP_BMP.get(b as u32) {
+            if OP_BMP.get(b as u32) && (b != b'.' || starts_with_dot) {
                 i += 1;
             } else {
                 break;
@@ -349,7 +355,9 @@ mod tests {
     }
     #[test]
     fn ascii_dollar() {
-        assert_eq!(scan("$foo"), "$foo");
+        // `$` continues an identifier but never starts one.
+        assert_eq!(scan("foo$bar"), "foo$bar");
+        assert!(!is_valid_id_start_byte_seq(b"$foo"));
     }
     #[test]
     fn ascii_underscore() {
@@ -427,6 +435,19 @@ mod tests {
         assert_eq!(scan_op("\u{2192}+"), "\u{2192}+");
     }
     #[test]
+    fn op_dot_only_in_a_run_that_starts_with_one() {
+        assert_eq!(scan_op("..<x"), "..<");
+        assert_eq!(scan_op("...x"), "...");
+        assert_eq!(scan_op(".+ x"), ".+");
+        assert_eq!(scan_op(".+.*"), ".+.*");
+        assert_eq!(scan_op("+.+"), "+");
+        assert_eq!(scan_op("+.b"), "+");
+        assert_eq!(scan_op("<=.x"), "<=");
+        assert_eq!(scan_op("\u{2192}.+"), "\u{2192}");
+        assert_eq!(scan_op(".b"), ".");
+    }
+
+    #[test]
     fn op_supplementary_excluded() {
         // No operator chars in supplementary planes
         assert_eq!(scan_op("\u{1F600}+"), "");
@@ -443,7 +464,8 @@ mod tests {
         assert!(is_id_start('a'));
         assert!(is_id_start('Z'));
         assert!(is_id_start('_'));
-        assert!(is_id_start('$'));
+        assert!(!is_id_start('$'));
+        assert!(is_id_continue('$'));
         assert!(!is_id_start('0'));
         assert!(!is_id_start('+'));
     }
