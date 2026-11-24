@@ -749,6 +749,50 @@ fn programs() -> Vec<(&'static str, String)> {
         ("llvm memory in mlir syntax", "func.func @t_llvm_memory_syntax() -> i32 {\n %n = arith.constant 4 : i64\n %one = arith.constant 1 : index\n %five = arith.constant 5 : i32\n %nine = arith.constant 9 : i32\n %p = llvm.alloca %n x i32 {alignment = 4 : i64} : (i64) -> !llvm.ptr\n %q = llvm.getelementptr %p[%one] : (!llvm.ptr, index) -> !llvm.ptr, i32\n llvm.store %five, %q {alignment = 4 : i64} : i32, !llvm.ptr\n %pair = llvm.cmpxchg %q, %five, %nine seq_cst seq_cst : !llvm.ptr, i32\n %old = \"llvm.extractvalue\"(%pair) <{position = array<i64: 0>}> : (!llvm.struct<(i32, i1)>) -> i32\n %added = llvm.atomicrmw add %q, %five seq_cst : !llvm.ptr, i32\n %now = llvm.load %q : !llvm.ptr -> i32\n %f = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<a: i8, b: i32>\n %w = llvm.load %f : !llvm.ptr -> i32\n %i = llvm.ptrtoint %q : !llvm.ptr to i64\n %back = llvm.inttoptr %i : i64 to !llvm.ptr\n %again = llvm.load %back : !llvm.ptr -> i32\n %s = arith.addi %old, %added : i32\n %s2 = arith.addi %s, %now : i32\n %s3 = arith.addi %s2, %again : i32\n %r = arith.addi %s3, %w : i32\n func.return %r : i32\n}".to_owned()),
         ("llvm branches", "func.func @t_llvm_branch() -> f32 {\n %a = \"llvm.mlir.constant\"() <{value = 9.0 : f32}> : () -> f32\n %t = \"llvm.mlir.constant\"() <{value = true}> : () -> i1\n \"llvm.cond_br\"(%t)[^yes, ^no] <{operandSegmentSizes = array<i32: 1, 0, 0>}> : (i1) -> ()\n^yes:\n %r = \"llvm.intr.sqrt\"(%a) <{fastmathFlags = #llvm.fastmath<none>}> : (f32) -> f32\n \"llvm.br\"()[^done(%r : f32)] : () -> ()\n^no:\n \"llvm.br\"()[^done(%a : f32)] : () -> ()\n^done(%x: f32):\n \"llvm.return\"(%x) : (f32) -> ()\n}".to_owned()),
         ("llvm intrinsics", "func.func @t_llvm_intr() -> i32 {\n %n = \"llvm.mlir.constant\"() <{value = 8 : i64}> : () -> i64\n %four = \"llvm.mlir.constant\"() <{value = 4 : i64}> : () -> i64\n %v = \"llvm.mlir.constant\"() <{value = 7 : i8}> : () -> i8\n %a = \"llvm.alloca\"(%n) <{elem_type = i8}> : (i64) -> !llvm.ptr\n %b = \"llvm.alloca\"(%n) <{elem_type = i8}> : (i64) -> !llvm.ptr\n \"llvm.intr.memset\"(%a, %v, %four) <{isVolatile = false}> : (!llvm.ptr, i8, i64) -> ()\n \"llvm.intr.memcpy\"(%b, %a, %four) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i64) -> ()\n %x = \"llvm.load\"(%b) : (!llvm.ptr) -> i32\n %big = \"llvm.mlir.constant\"() <{value = 5 : i32}> : () -> i32\n %small = \"llvm.mlir.constant\"() <{value = 9 : i32}> : () -> i32\n %m = \"llvm.intr.smax\"(%big, %small) : (i32, i32) -> i32\n %c = \"llvm.intr.ucmp\"(%big, %small) : (i32, i32) -> i32\n %s = \"llvm.add\"(%m, %c) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32\n %r = \"llvm.add\"(%s, %x) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32\n func.return %r : i32\n}".to_owned()),
+        ("llvm saturating, overflow and bit intrinsics", r#"func.func @t_llvm_sat() -> i32 {
+ %max = "llvm.mlir.constant"() <{value = 2147483647 : i32}> : () -> i32
+ %five = "llvm.mlir.constant"() <{value = 5 : i32}> : () -> i32
+ %m1 = "llvm.mlir.constant"() <{value = -1 : i32}> : () -> i32
+ %a = "llvm.intr.sadd.sat"(%max, %five) : (i32, i32) -> i32
+ %b = "llvm.intr.uadd.sat"(%m1, %five) : (i32, i32) -> i32
+ %c = "llvm.intr.usub.sat"(%five, %max) : (i32, i32) -> i32
+ %d = "llvm.intr.ssub.sat"(%five, %max) : (i32, i32) -> i32
+ %e = "llvm.intr.ushl.sat"(%five, %five) : (i32, i32) -> i32
+ %p = "llvm.intr.sadd.with.overflow"(%max, %five) : (i32, i32) -> !llvm.struct<(i32, i1)>
+ %pf = "llvm.extractvalue"(%p) <{position = array<i64: 1>}> : (!llvm.struct<(i32, i1)>) -> i1
+ %f = "llvm.zext"(%pf) : (i1) -> i32
+ %q = "llvm.intr.umul.with.overflow"(%m1, %five) : (i32, i32) -> !llvm.struct<(i32, i1)>
+ %qv = "llvm.extractvalue"(%q) <{position = array<i64: 0>}> : (!llvm.struct<(i32, i1)>) -> i32
+ %g = "llvm.intr.bitreverse"(%five) : (i32) -> i32
+ %s1 = "llvm.add"(%a, %b) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+ %s2 = "llvm.add"(%s1, %c) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+ %s3 = "llvm.add"(%s2, %d) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+ %s4 = "llvm.add"(%s3, %e) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+ %s5 = "llvm.add"(%s4, %f) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+ %s6 = "llvm.add"(%s5, %qv) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+ %s7 = "llvm.add"(%s6, %g) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+ func.return %s7 : i32
+}"#.to_owned()),
+        ("llvm masked memory, vector-predicated and vector intrinsics", r#"func.func @t_llvm_vec() -> i32 {
+ %n = "llvm.mlir.constant"() <{value = 4 : i64}> : () -> i64
+ %buf = "llvm.alloca"(%n) <{elem_type = i32}> : (i64) -> !llvm.ptr
+ %v = "llvm.mlir.constant"() <{value = dense<[1, 2, 3, 4]> : vector<4xi32>}> : () -> vector<4xi32>
+ %m = "llvm.mlir.constant"() <{value = dense<[true, false, true, true]> : vector<4xi1>}> : () -> vector<4xi1>
+ %pass = "llvm.mlir.constant"() <{value = dense<100> : vector<4xi32>}> : () -> vector<4xi32>
+ "llvm.intr.masked.store"(%v, %buf, %m) <{alignment = 4 : i32}> : (vector<4xi32>, !llvm.ptr, vector<4xi1>) -> ()
+ %l = "llvm.intr.masked.load"(%buf, %m, %pass) <{alignment = 4 : i32}> : (!llvm.ptr, vector<4xi1>, vector<4xi32>) -> vector<4xi32>
+ %evl = "llvm.mlir.constant"() <{value = 3 : i32}> : () -> i32
+ %start = "llvm.mlir.constant"() <{value = 10 : i32}> : () -> i32
+ %r = "llvm.intr.vp.reduce.add"(%start, %l, %m, %evl) : (i32, vector<4xi32>, vector<4xi1>, i32) -> i32
+ %one = "llvm.mlir.constant"() <{value = dense<1> : vector<4xi32>}> : () -> vector<4xi32>
+ %ss = "llvm.intr.vp.add"(%l, %one, %m, %evl) : (vector<4xi32>, vector<4xi32>, vector<4xi1>, i32) -> vector<4xi32>
+ %i0 = "llvm.mlir.constant"() <{value = 0 : i32}> : () -> i32
+ %x0 = "llvm.extractelement"(%ss, %i0) : (vector<4xi32>, i32) -> i32
+ %u = "llvm.intr.vector.reduce.add"(%v) : (vector<4xi32>) -> i32
+ %t = "llvm.add"(%r, %x0) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+ %w = "llvm.add"(%t, %u) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32
+ func.return %w : i32
+}"#.to_owned()),
         ("llvm aggregates", "func.func @t_llvm_agg() -> i32 {\n %zero = \"llvm.mlir.zero\"() : () -> !llvm.struct<(i32, f32)>\n %a = \"llvm.mlir.constant\"() <{value = 40 : i32}> : () -> i32\n %s = \"llvm.insertvalue\"(%zero, %a) <{position = array<i64: 0>}> : (!llvm.struct<(i32, f32)>, i32) -> !llvm.struct<(i32, f32)>\n %x = \"llvm.extractvalue\"(%s) <{position = array<i64: 0>}> : (!llvm.struct<(i32, f32)>) -> i32\n %arr = \"llvm.mlir.zero\"() : () -> !llvm.array<3 x i32>\n %two = \"llvm.mlir.constant\"() <{value = 2 : i32}> : () -> i32\n %b = \"llvm.insertvalue\"(%arr, %two) <{position = array<i64: 2>}> : (!llvm.array<3 x i32>, i32) -> !llvm.array<3 x i32>\n %y = \"llvm.extractvalue\"(%b) <{position = array<i64: 2>}> : (!llvm.array<3 x i32>) -> i32\n %r = \"llvm.add\"(%x, %y) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32\n func.return %r : i32\n}".to_owned()),
         ("nested modules", "module @nlib {\n func.func @bump(%a: i32) -> i32 {\n %one = arith.constant 1 : i32\n %r = arith.addi %a, %one : i32\n func.return %r : i32\n }\n func.func @twice(%a: i32) -> i32 {\n %b = func.call @bump(%a) : (i32) -> i32\n %c = func.call @bump(%b) : (i32) -> i32\n func.return %c : i32\n }\n}\nfunc.func @t_nested() -> i32 {\n %a = arith.constant 40 : i32\n %r = func.call @nlib::@twice(%a) : (i32) -> i32\n func.return %r : i32\n}".to_owned()),
         ("smt", "func.func @t_smt() -> i32 {\n %r = smt.solver () : () -> i32 {\n %x = smt.declare_fun \"x\" : !smt.bv<8>\n %one = smt.bv.constant #smt.bv<1> : !smt.bv<8>\n %zero = smt.bv.constant #smt.bv<0> : !smt.bv<8>\n %s = smt.bv.add %x, %one : !smt.bv<8>\n %e = smt.eq %s, %zero : !smt.bv<8>\n smt.assert %e\n %a = smt.check sat {\n %c = arith.constant 10 : i32\n smt.yield %c : i32\n } unknown {\n %c = arith.constant 0 : i32\n smt.yield %c : i32\n } unsat {\n %c = arith.constant 20 : i32\n smt.yield %c : i32\n } -> i32\n %c254 = smt.bv.constant #smt.bv<254> : !smt.bv<8>\n %ne = smt.eq %x, %c254 : !smt.bv<8>\n smt.push 1\n smt.assert %ne\n %b = smt.check sat {\n %c = arith.constant 100 : i32\n smt.yield %c : i32\n } unknown {\n %c = arith.constant 0 : i32\n smt.yield %c : i32\n } unsat {\n %c = arith.constant 200 : i32\n smt.yield %c : i32\n } -> i32\n smt.pop 1\n %t = arith.addi %a, %b : i32\n smt.yield %t : i32\n }\n func.return %r : i32\n}".to_owned()),

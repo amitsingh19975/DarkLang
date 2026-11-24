@@ -125,19 +125,20 @@ pub fn lowered() -> &'static [&'static str] {
             "llvm.intr.debugtrap", "llvm.intr.ubsantrap", "llvm.intr.prefetch", "llvm.intr.annotation", "llvm.intr.dbg.declare", "llvm.intr.dbg.value", "llvm.intr.dbg.label",
             "llvm.intr.experimental.noalias.scope.decl", "llvm.intr.arithmetic.fence",
         ]);
+        names.extend(super::intrinsics::NAMES.iter().copied());
         Box::leak(names.into_boxed_slice())
     })
 }
 
-fn operands_of(rw: &Rw, op: OpId) -> Vec<ValueId> {
+pub(super) fn operands_of(rw: &Rw, op: OpId) -> Vec<ValueId> {
     rw.module().op(op).operands.iter().map(|u| u.value).collect()
 }
 
-fn result_ty(rw: &Rw, op: OpId) -> Option<TypeId> {
+pub(super) fn result_ty(rw: &Rw, op: OpId) -> Option<TypeId> {
     Some(rw.module().value(*rw.results(op).first()?).ty)
 }
 
-fn int_attr(rw: &Rw, op: OpId, key: &str) -> Option<i64> {
+pub(super) fn int_attr(rw: &Rw, op: OpId, key: &str) -> Option<i64> {
     match rw.m().attr(op, key)? {
         AttrValue::Int(id, _) => rw.module().integer(*id)?.to_i64(),
         AttrValue::Typed { value, .. } => match rw.ctx().get_attr(*value)? {
@@ -148,19 +149,19 @@ fn int_attr(rw: &Rw, op: OpId, key: &str) -> Option<i64> {
     }
 }
 
-fn str_attr(rw: &Rw, text: &str) -> crate::parser::ir::ids::AttrId {
+pub(super) fn str_attr(rw: &Rw, text: &str) -> crate::parser::ir::ids::AttrId {
     let id = rw.module().intern_string(text);
     rw.ctx().intern_attr(AttrValue::Str(id, TokenSpanIndex::INVALID))
 }
 
-fn int_const(rw: &mut Rw, op: OpId, n: i128, ty: TypeId) -> ValueId {
+pub(super) fn int_const(rw: &mut Rw, op: OpId, n: i128, ty: TypeId) -> ValueId {
     let id = rw.module().intern_int(n);
     let inner = rw.ctx().intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
     let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
     rw.constant(op, typed, ty)
 }
 
-fn made(rw: &mut Rw, op: OpId, spec: OpSpec) -> ValueId {
+pub(super) fn made(rw: &mut Rw, op: OpId, spec: OpSpec) -> ValueId {
     let o = rw.create_before(op, spec);
     rw.results(o).first().copied().unwrap_or(ValueId::INVALID)
 }
@@ -170,6 +171,7 @@ const INT_PREDICATES: [&str; 10] = ["eq", "ne", "slt", "sle", "sgt", "sge", "ult
 const FLOAT_PREDICATES: [&str; 16] = ["false", "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "ugt", "uge", "ult", "ule", "une", "uno", "true"];
 
 pub fn patterns(set: &mut PatternSet) {
+    super::intrinsics::patterns(set);
     more_patterns(set);
     aggregate_patterns(set);
     for &(name, to) in ARITH {
@@ -352,7 +354,7 @@ pub fn patterns(set: &mut PatternSet) {
 }
 
 /// An `scf.for` over `0..count` whose body `body(rw, iv_block, iv)` fills (the loop's own `scf.yield` ends it).
-fn byte_loop(rw: &mut Rw, op: OpId, count: ValueId, body: impl FnOnce(&mut Rw, crate::parser::ir::ids::BlockId, ValueId) -> Option<()>) -> Option<()> {
+pub(super) fn byte_loop(rw: &mut Rw, op: OpId, count: ValueId, body: impl FnOnce(&mut Rw, crate::parser::ir::ids::BlockId, ValueId) -> Option<()>) -> Option<()> {
     let index = rw.ctx().intern_type(Type::Index);
     let bytes = made(rw, op, OpSpec::new("arith.index_cast").operand(count).result(index));
     let (zero, one) = (int_const(rw, op, 0, index), int_const(rw, op, 1, index));
@@ -364,12 +366,12 @@ fn byte_loop(rw: &mut Rw, op: OpId, count: ValueId, body: impl FnOnce(&mut Rw, c
     Some(())
 }
 
-fn at_end(rw: &mut Rw, block: crate::parser::ir::ids::BlockId, spec: OpSpec) -> ValueId {
+pub(super) fn at_end(rw: &mut Rw, block: crate::parser::ir::ids::BlockId, spec: OpSpec) -> ValueId {
     let o = rw.create_at_end(block, spec);
     rw.results(o).first().copied().unwrap_or(ValueId::INVALID)
 }
 
-fn byte_attr(rw: &Rw, ty: TypeId) -> crate::parser::ir::ids::AttrId {
+pub(super) fn byte_attr(rw: &Rw, ty: TypeId) -> crate::parser::ir::ids::AttrId {
     rw.ctx().intern_attr(AttrValue::Type(ty, TokenSpanIndex::INVALID))
 }
 
@@ -487,7 +489,7 @@ pub fn more_patterns(set: &mut PatternSet) {
 }
 
 /// The zero of a type: a number's, the null pointer, or the aggregate of the zeros of its parts.
-fn zero_of(rw: &mut Rw, op: OpId, ty: TypeId) -> Option<ValueId> {
+pub(super) fn zero_of(rw: &mut Rw, op: OpId, ty: TypeId) -> Option<ValueId> {
     match rw.ctx().get_type(ty.base())?.clone() {
         Type::Integer(_) | Type::Index => Some(int_const(rw, op, 0, ty)),
         Type::Ptr => {

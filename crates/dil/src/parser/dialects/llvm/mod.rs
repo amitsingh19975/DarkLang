@@ -13,6 +13,7 @@
 use std::sync::RwLock;
 
 pub mod build;
+mod intrinsics;
 mod lower;
 pub(crate) mod memory;
 pub(crate) mod vm;
@@ -531,8 +532,8 @@ impl IrDialect for LlvmDialect {
                 }
             }
         }
-        // `alignment` -> MLIR requires `i64` IntegerAttr on LLVM memory ops.
-        if let Some(a) = attrs.get("alignment") {
+        // `alignment` -> MLIR requires `i64` IntegerAttr on LLVM memory ops (the intrinsics, `masked.load` and its kind, take an `i32`: they keep what was written).
+        if let Some(a) = attrs.get("alignment").filter(|_| !op_name.starts_with("llvm.intr.")) {
             if let Some(n) = a.as_int(ctx, module) {
                 attrs.set("alignment", MlirAttr::Int(n, Some(i64t)));
             }
@@ -677,13 +678,13 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for LlvmDialect {
             "llvm.unreachable" => Some("Marks an unreachable execution path (terminator)."),
             _ => None,
         };
+        let described = intrinsics::describe(op_name);
+        let custom = custom.map(str::to_owned).or(described);
         let table = super::tables::LLVM_TABLE.hover_op(lsp, op, op_name);
-        match (custom, table) {
-            (Some(c), Some(t)) => Some(format!("{c}\n\n{t}")),
-            (Some(c), None) => Some(c.to_owned()),
-            (None, Some(t)) => Some(t),
-            (None, None) => None,
-        }
+        // where the op runs: the ones the VM lowers, and the ones that only the JIT has
+        let status = op_name.starts_with("llvm.intr.").then(|| intrinsics::vm_status(lower::lowered().contains(&op_name)));
+        let parts: Vec<String> = [custom, table, status.map(str::to_owned)].into_iter().flatten().collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 
     fn hover_type(
