@@ -15,6 +15,7 @@ use std::sync::RwLock;
 pub mod build;
 mod intrinsics;
 mod lower;
+mod syntax;
 pub(crate) mod memory;
 pub(crate) mod vm;
 
@@ -308,6 +309,9 @@ impl crate::parser::cst::dialect::IrCstParser for LlvmDialect {
 
     fn parse_op(&self, p: &mut crate::parser::cst::parser::Parser, name: &str) -> crate::parser::cst::dialect::CstParserResult {
         use crate::lexer::tokens::IrTokenKind::{At, Identifier};
+        if syntax::handles(name) {
+            return syntax::parse(p, name);
+        }
         if memory::handles(name) {
             return memory::parse(p, name);
         }
@@ -324,6 +328,9 @@ impl crate::parser::cst::dialect::IrCstParser for LlvmDialect {
 
 impl crate::parser::convert::dialect::IrConverter for LlvmDialect {
     fn convert_op(&self, cx: &mut crate::parser::convert::dialect::OpConv<'_, '_>, name: &str) -> crate::parser::convert::dialect::ConvertResult {
+        if syntax::handles(name) {
+            return syntax::convert(cx, name);
+        }
         if memory::handles(name) {
             return memory::convert(cx, name);
         }
@@ -575,6 +582,11 @@ impl IrDialect for LlvmDialect {
         Some(self)
     }
 
+    /// The ops written in the custom syntax of `syntax.rs`: the editor offers their form, and the types are checked against it.
+    fn op_spec(&self, name: &str) -> Option<&'static crate::parser::declarative::OpSpec> {
+        syntax::find(name)
+    }
+
     fn dump(
         &self,
         w: &mut Writer<'_>,
@@ -587,6 +599,7 @@ impl IrDialect for LlvmDialect {
                 "llvm.inline_asm" => inline_asm(w, ctx, module, op),
                 "llvm.extractvalue" => extractvalue(w, ctx, module, op),
                 name @ ("llvm.insertvalue" | "llvm.mlir.undef") => memory(w, ctx, module, op, name),
+                name if self::syntax::handles(name) => self::syntax::dump(w, ctx, module, op),
                 name if self::memory::handles(name) => self::memory::dump(w, ctx, module, op),
                 _ => None,
             },
@@ -636,6 +649,8 @@ mod tests;
 
 #[cfg(test)]
 mod memory_tests;
+#[cfg(test)]
+mod syntax_tests;
 
 impl crate::parser::verify::DialectVerify for LlvmDialect {
     fn verify(&self, cx: &crate::parser::verify::VerifyCx<'_>, ops: &[crate::parser::ir::ids::OpId]) {
