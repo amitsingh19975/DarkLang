@@ -125,17 +125,6 @@ impl Env<'_, '_> {
                         roles[i] = Role::Touch;
                         continue;
                     }
-                    // a closure is lent to a parameter that says it only borrows it, and is given away by any other
-                    let closure_in_frame = self.is_frame_closure(v)
-                        && !matches!(
-                            sig.and_then(|s| s.params.get(i).copied().flatten()),
-                            Some(Mode::Borrow)
-                        )
-                        && !c.is_unchecked(op);
-                    if closure_in_frame {
-                        roles[i] = Role::Consume;
-                        continue;
-                    }
                     let role = match sig.and_then(|s| s.params.get(i).copied().flatten()) {
                         Some(Mode::Own) => {
                             exclusive.push((i, v));
@@ -837,17 +826,6 @@ impl Env<'_, '_> {
                 }
             }
         }
-    }
-
-    /// Whether `v` is a closure whose environment is on this function's frame.
-    fn is_frame_closure(&self, v: ValueId) -> bool {
-        let ty = self.checks.module.value(v).ty;
-        crate::parser::dialects::func::closure::closure_sig(self.checks.ctx, self.checks.module, ty)
-            .is_some()
-            && self
-                .leaves
-                .get(&v)
-                .is_some_and(|l| l.iter().any(|(_, k)| *k == Kind::Stack))
     }
 
     /// Whether the slots of the memory a slot is in are followed: it was allocated here and has not

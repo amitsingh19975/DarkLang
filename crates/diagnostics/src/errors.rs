@@ -644,7 +644,7 @@ pub mod diganostic_error {
         };
         StackEscapes("E173", name: &str, action: &str) {
             msg: [code(name) " is a stack slot and cannot " val(action)]
-            , help: ["stack memory (a " code("memref.alloca") ", the environment of a " code("func.closure") ") lives only until this function returns, and doing that would let it outlive its frame"
+            , help: ["stack memory (a " code("memref.alloca") ") lives only until this function returns, and doing that would let it outlive its frame"
                      "\nlend it with " code("{borrow}") ", " code("{mut}") " or " code("{out}") ", or allocate with " code("memref.alloc") " to give it away"]
             , class: User
         };

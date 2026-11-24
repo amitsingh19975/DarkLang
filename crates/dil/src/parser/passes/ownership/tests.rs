@@ -2921,49 +2921,6 @@ fn a_loan_that_is_live_on_one_way_only_is_held_where_it_is_made() {
     assert!(!ok && report.contains("E176"), "{report}");
 }
 
-const CLOSURE: &str = "struct<fn: (!llvm.ptr, i64) -> i64, env: !llvm.ptr>";
-const BODY: &str = "func.func private @body(!llvm.ptr, i64) -> i64\n";
-
-#[test]
-fn a_closure_is_the_frames_and_cannot_leave_it() {
-    // called where it is made, and lent to a parameter that only borrows it
-    ok(&format!(
-        "{BODY}func.func private @each({CLOSURE} {{borrow}}, i64)\n\
-         func.func @f(%k: i64) -> i64 {{\n %c = func.closure @body(%k) : (i64) -> i64\n %r = func.call_closure %c(%k) : (i64) -> i64\n func.call @each(%c, %k) : ({CLOSURE}, i64) -> ()\n func.return %r : i64\n}}"
-    ));
-    // returned
-    fails(
-        &format!(
-            "{BODY}func.func @f(%k: i64) -> {CLOSURE} {{\n %c = func.closure @body(%k) : (i64) -> i64\n func.return %c : {CLOSURE}\n}}"
-        ),
-        "E173",
-    );
-    // stored
-    fails(
-        &format!(
-            "{BODY}func.func @f(%k: i64, %p: !llvm.ptr) {{\n %c = func.closure @body(%k) : (i64) -> i64\n llvm.store %c, %p : {CLOSURE}, !llvm.ptr\n func.return\n}}"
-        ),
-        "E173",
-    );
-    // given to a parameter that does not say it borrows (it may keep it), or one that owns it
-    fails(
-        &format!(
-            "{BODY}func.func private @keep({CLOSURE}, i64)\n\
-             func.func @f(%k: i64) {{\n %c = func.closure @body(%k) : (i64) -> i64\n func.call @keep(%c, %k) : ({CLOSURE}, i64) -> ()\n func.return\n}}"
-        ),
-        "E173",
-    );
-    // the program can say it knows better
-    ok(&format!(
-        "{BODY}func.func private @keep({CLOSURE}, i64)\n\
-         func.func @f(%k: i64) {{\n %c = func.closure @body(%k) : (i64) -> i64\n func.call @keep(%c, %k) {{unchecked}} : ({CLOSURE}, i64) -> ()\n func.return\n}}"
-    ));
-    // a closure that arrives as a parameter is not this frame's: it is whoever made it
-    ok(&format!(
-        "func.func @f(%c: {CLOSURE} {{borrow}}, %k: i64) -> i64 {{\n %r = func.call_closure %c(%k) : (i64) -> i64\n func.return %r : i64\n}}"
-    ));
-}
-
 #[test]
 fn naming_the_parameters_of_a_declaration_points_at_the_name() {
     let c = crate::testing::convert::run("func.func private @body(%e: !llvm.ptr, %x: i64) -> i64\n");

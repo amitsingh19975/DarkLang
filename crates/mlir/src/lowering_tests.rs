@@ -242,8 +242,6 @@ fn control_cases() -> Vec<(String, String)> {
         raw("func.call", "func.func @g(%a: i64) -> i64 {\n func.return %a : i64\n}\nfunc.func @f(%a: i64) -> i64 {\n %r = func.call @g(%a) : (i64) -> i64\n func.return %r : i64\n}"),
         raw("func.constant", "func.func @g(%a: i64) -> i64 {\n func.return %a : i64\n}\nfunc.func @f() -> i64 {\n %fn = func.constant @g : (i64) -> i64\n %n = arith.constant 3 : i64\n %r = func.call_indirect %fn(%n) : (i64) -> i64\n func.return %r : i64\n}"),
         raw("func.call_indirect", "func.func @g(%a: i64) -> i64 {\n func.return %a : i64\n}\nfunc.func @f(%n: i64) -> i64 {\n %fn = func.constant @g : (i64) -> i64\n %r = func.call_indirect %fn(%n) : (i64) -> i64\n func.return %r : i64\n}"),
-        raw("func.closure", "func.func @body(%e: !llvm.ptr, %x: i64) -> i64 {\n func.return %x : i64\n}\nfunc.func @f(%k: i64) -> i64 {\n %c = func.closure @body(%k) : (i64) -> i64\n %r = func.call_closure %c(%k) : (i64) -> i64\n func.return %r : i64\n}"),
-        raw("func.call_closure", "func.func @body(%e: !llvm.ptr, %x: i64) -> i64 {\n func.return %x : i64\n}\nfunc.func @f(%k: i64) -> i64 {\n %c = func.closure @body() : (i64) -> i64\n %r = func.call_closure %c(%k) : (i64) -> i64\n func.return %r : i64\n}"),
         raw("ub.poison", "func.func @f() -> i32 {\n %p = ub.poison : i32\n func.return %p : i32\n}"),
     ]
 }

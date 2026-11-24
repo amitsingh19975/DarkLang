@@ -23,7 +23,6 @@ use crate::parser::{
     },
 };
 
-pub(crate) mod closure;
 mod convert;
 mod cst_parser;
 mod dump;
@@ -56,9 +55,14 @@ impl IrDialect for FuncDialect {
         Ok(())
     }
 
-    // closures are lowered to what MLIR has (`closure.rs`)
     fn mlir_ops(&self) -> &'static [&'static str] {
-        self.backend_ops()
+        &[
+            "func.func",
+            "func.call",
+            "func.return",
+            "func.constant",
+            "func.call_indirect",
+        ]
     }
 
     fn mlir_convert(
@@ -101,18 +105,14 @@ impl IrDialect for FuncDialect {
             "func.return",
             "func.constant",
             "func.call_indirect",
-            "func.closure",
-            "func.call_closure",
         ]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
         match name {
             "func.func" => OpFlags::SYMBOL | OpFlags::ISOLATED_FROM_ABOVE,
-            "func.call" | "func.call_indirect" | "func.call_closure" => OpFlags::CALL,
+            "func.call" | "func.call_indirect" => OpFlags::CALL,
             "func.constant" => OpFlags::PURE,
-            // the captures are read when it is made, and the room for them is the frame's
-            "func.closure" => OpFlags::empty(),
             "func.return" => OpFlags::TERMINATOR | OpFlags::RETURN | OpFlags::NORETURN,
             _ => OpFlags::empty(),
         }
@@ -120,33 +120,6 @@ impl IrDialect for FuncDialect {
 
     fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
         Some(self)
-    }
-
-    fn lowers_to(&self) -> &'static [&'static str] {
-        &["llvm"]
-    }
-
-    /// Only the closures are lowered; the other ops are the backend's.
-    fn backend_ops(&self) -> &'static [&'static str] {
-        &[
-            "func.func",
-            "func.call",
-            "func.return",
-            "func.constant",
-            "func.call_indirect",
-        ]
-    }
-
-    fn lowering_patterns(
-        &self,
-        to: &str,
-        patterns: &mut crate::parser::rewrite::PatternSet,
-    ) -> bool {
-        if to != "llvm" {
-            return false;
-        }
-        closure::patterns(patterns);
-        true
     }
 
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
@@ -316,8 +289,6 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for FuncDialect {
             "func.return" => "Returns values from the enclosing `func.func` (terminator).",
             "func.constant" => "Materializes a reference to function symbol `@name` as an SSA value.",
             "func.call_indirect" => "Indirect call through a function-typed SSA value `%fn(%args...)`.",
-            "func.closure" => "Creates a closure value pairing a function symbol with captured SSA values.",
-            "func.call_closure" => "Invokes a closure SSA value with explicit arguments.",
             _ => return None,
         };
         Some(doc.to_owned())
@@ -422,14 +393,6 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for FuncDialect {
             "func.call_indirect" => (
                 "func.call_indirect %callee(%args...) : (in...) -> out...",
                 &["%callee", "%args..."],
-            ),
-            "func.closure" => (
-                "func.closure @callee(%captures...) : (cap...) -> closure_ty",
-                &["@callee", "%captures..."],
-            ),
-            "func.call_closure" => (
-                "func.call_closure %closure(%args...) : (in...) -> out...",
-                &["%closure", "%args..."],
             ),
             _ => return None,
         };

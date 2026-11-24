@@ -1838,24 +1838,6 @@ fn scaleb_multiplies_by_a_power_of_two_and_poison_is_a_zero() {
     assert_eq!(vm.call("poison", &[]), Ok(Value::Int(0)));
 }
 
-const CLOSURE_BODY: &str = "func.func @add(%e: !llvm.ptr, %x: i64) -> i64 {\n %a = llvm.getelementptr %e[0, 0] : (!llvm.ptr) -> !llvm.ptr, struct<c0: i64, c1: i64>\n %av = llvm.load %a : !llvm.ptr -> i64\n %b = llvm.getelementptr %e[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<c0: i64, c1: i64>\n %bv = llvm.load %b : !llvm.ptr -> i64\n %s = arith.addi %x, %av : i64\n %r = arith.addi %s, %bv : i64\n func.return %r : i64\n}\n";
-
-#[test]
-fn a_closure_is_a_function_and_the_values_it_captured() {
-    let vm = Vm::new();
-    vm.set_leak_report(false);
-    vm.add_source(&format!(
-        "{CLOSURE_BODY}\
-         func.func @direct(%x: i64) -> i64 {{\n %k = arith.constant 5 : i64\n %m = arith.constant 100 : i64\n %c = func.closure @add(%k, %m) : (i64) -> i64\n %r = func.call_closure %c(%x) : (i64) -> i64\n func.return %r : i64\n}}\n\
-         func.func @apply(%c: struct<fn: (!llvm.ptr, i64) -> i64, env: !llvm.ptr>, %x: i64) -> i64 {{\n %r = func.call_closure %c(%x) : (i64) -> i64\n func.return %r : i64\n}}\n\
-         func.func @passed(%x: i64) -> i64 {{\n %k = arith.constant 7 : i64\n %m = arith.constant 1000 : i64\n %c = func.closure @add(%k, %m) : (i64) -> i64\n %r = func.call @apply(%c, %x) : (struct<fn: (!llvm.ptr, i64) -> i64, env: !llvm.ptr>, i64) -> i64\n func.return %r : i64\n}}"
-    ))
-    .unwrap();
-    // called where it is made (a direct call), and passed on as a value (a call through the function it holds)
-    assert_eq!(vm.call("direct", &[Value::Int(10)]), Ok(Value::Int(115)));
-    assert_eq!(vm.call("passed", &[Value::Int(10)]), Ok(Value::Int(1017)));
-}
-
 #[test]
 fn forall_and_parallel_loops_run_their_iterations_on_several_threads() {
     let vm = Vm::new();

@@ -683,15 +683,7 @@ impl Checks<'_> {
             "func.call" => rep::Action::GiveToParam {
                 callee: self.callee_op(op),
                 param: i,
-                // a closure of this frame is lent only to a parameter that says it borrows it
-                keeps: crate::parser::dialects::func::closure::closure_sig(
-                    self.ctx,
-                    self.module,
-                    self.module.value(data.operands[i].value).ty,
-                )
-                .is_some()
-                    && self.sig_of(op).and_then(|s| s.params.get(i).copied().flatten())
-                        != Some(Mode::Borrow),
+                keeps: false,
             },
             "func.return" => rep::Action::Return,
             "memref.cast" => rep::Action::Cast,
@@ -884,13 +876,6 @@ impl Checks<'_> {
                         }
                     }
                     match module.get_string(d.name) {
-                        // a closure's environment is room in this frame: the closure is the frame's, as a stack slot is (it cannot be returned, stored or given
-                        // away; a call may borrow it)
-                        "func.closure" => {
-                            if let Some(&(r, _)) = d.results.first() {
-                                flow.set_leaves(r, vec![("env".to_owned(), Kind::Stack)]);
-                            }
-                        }
                         // static memory: shared, read and written, never freed or given away
                         "memref.get_global" => {
                             if let Some(&(r, _)) = d.results.first() {

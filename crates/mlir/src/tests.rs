@@ -4031,42 +4031,6 @@ fn structs_and_vectors_are_written_in_a_message_the_same_in_the_vm_and_natively(
 }
 
 #[test]
-fn a_closure_runs_natively_like_in_the_vm() {
-    use crate::tier::{Policy, Tiering};
-    use dark_lang_common::runtime::Runtime;
-    use dark_lang_dil::vm::{Value, Vm};
-    let source = "func.func @inc(%e: !llvm.ptr, %x: i64) -> i64 {\n %a = llvm.getelementptr %e[0, 0] : (!llvm.ptr) -> !llvm.ptr, struct<c0: i64, c1: i64>\n %av = llvm.load %a : !llvm.ptr -> i64\n %b = llvm.getelementptr %e[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<c0: i64, c1: i64>\n %bv = llvm.load %b : !llvm.ptr -> i64\n %s = arith.addi %x, %av : i64\n %r = arith.addi %s, %bv : i64\n func.return %r : i64\n}\n\
-        func.func @f(%a: i64) -> i64 {\n %k = arith.constant 5 : i64\n %m = arith.constant 100 : i64\n %c = func.closure @inc(%k, %m) : (i64) -> i64\n %r = func.call_closure %c(%a) : (i64) -> i64\n func.return %r : i64\n}";
-    let runtime = Arc::new(Runtime::new());
-    let vm = Vm::with_runtime(runtime.clone());
-    vm.add_source(source).unwrap();
-    assert_eq!(vm.call("f", &[Value::Int(10)]), Ok(Value::Int(115)));
-    let tiering = Arc::new(
-        Tiering::start(
-            runtime,
-            source,
-            Policy {
-                threshold: 1,
-                level: 0,
-                check: false,
-            },
-        )
-        .unwrap(),
-    );
-    for (_, id) in tiering.functions().to_vec() {
-        tiering.request(id);
-    }
-    tiering.wait_idle(std::time::Duration::from_secs(60));
-    let hook = tiering.clone();
-    vm.set_call_hook(move |id| hook.called(id));
-    assert!(
-        crate::tier::is_native(vm.runtime(), vm.function_id("f").unwrap()),
-        "f runs natively"
-    );
-    assert_eq!(vm.call("f", &[Value::Int(10)]), Ok(Value::Int(115)));
-}
-
-#[test]
 fn a_parallel_loop_runs_natively_as_an_ordinary_loop() {
     use crate::tier::{Policy, Tiering};
     use dark_lang_common::runtime::Runtime;

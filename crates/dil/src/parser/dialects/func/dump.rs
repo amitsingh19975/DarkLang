@@ -44,8 +44,6 @@ pub(super) fn dump(
             w.write_str(" : ")?;
             w.write_type(ctx, module, module.value(op.operands[0].value).ty)
         })()),
-        "func.closure" if op.results.len() == 1 => closure(w, ctx, module, op),
-        "func.call_closure" if !op.operands.is_empty() => call_closure(w, ctx, module, op),
         "func.return" if op.results.is_empty() => Some(ret(w, ctx, module, op)),
         _ => None,
     }
@@ -276,51 +274,4 @@ fn ret(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> fmt::Resu
         types(w, ctx, module, &tys)?;
     }
     Ok(())
-}
-
-/// The signature a closure is called with, written `(A, B) -> (R)`.
-fn closure_signature(
-    w: &mut Writer<'_>,
-    ctx: &Context,
-    module: &Module,
-    closure: crate::parser::ir::ids::TypeId,
-) -> Option<fmt::Result> {
-    let sig = super::closure::closure_sig(ctx, module, closure)?;
-    Some((|| {
-        w.write_str("(")?;
-        types(w, ctx, module, &sig.inputs)?;
-        w.write_str(") -> (")?;
-        types(w, ctx, module, &sig.outputs)?;
-        w.write_str(")")
-    })())
-}
-
-fn closure(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
-    let path = match attr(ctx, module, op, "callee")? {
-        AttrValue::SymbolRef(path, _) => path.clone(),
-        _ => return None,
-    };
-    super::closure::closure_sig(ctx, module, module.value(op.results[0].0).ty)?;
-    Some((|| {
-        w.write_str("func.closure ")?;
-        w.write_symbol_ref(module, &path)?;
-        w.write_str("(")?;
-        w.write_uses(module, &op.operands)?;
-        w.write_str(") : ")?;
-        closure_signature(w, ctx, module, module.value(op.results[0].0).ty)
-            .unwrap_or(Ok(()))
-    })())
-}
-
-fn call_closure(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Option<fmt::Result> {
-    let closure = module.value(op.operands[0].value).ty;
-    super::closure::closure_sig(ctx, module, closure)?;
-    Some((|| {
-        w.write_str("func.call_closure ")?;
-        w.write_uses(module, &op.operands[0..1])?;
-        w.write_str("(")?;
-        w.write_uses(module, &op.operands[1..])?;
-        w.write_str(") : ")?;
-        closure_signature(w, ctx, module, closure).unwrap_or(Ok(()))
-    })())
 }
