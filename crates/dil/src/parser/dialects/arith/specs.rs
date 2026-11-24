@@ -87,6 +87,24 @@ static NEGF: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
+/// `%y = arith.assume_range %x {lo = 1, hi = 4294967295} : i32`: the same integer, which the program promises is in `lo ..= hi`: both are bit patterns
+/// in unsigned order, and a range with `lo > hi` wraps (`lo` up to the largest value, then the smallest up to `hi`), so `{lo = 1, hi = -1}` is every `i32` but 0.
+/// It is undefined behaviour when `x` is outside, which the optimizer is told and the VM checks (`assume-ranges`, `check-ranges`). Not pure: it must not move
+/// above the test that makes it true.
+static ASSUME_RANGE: OpSpec = OpSpec {
+    name: "arith.assume_range",
+    operands: &[OperandSpec { constraint: Constraint::IntLike, ..ONE }],
+    results: &[ResultSpec {
+        name: "result",
+        ty: TypeRule::Same("operand"),
+        constraint: Constraint::Any,
+    }],
+    format: "$operand attr-dict : type($operand)",
+    flags: OpFlags::MAY_TRAP,
+    hidden: &[],
+    type_attrs: &[],
+};
+
 /// `%sum, %overflow = arith.addui_extended %a, %b : i32, i1`: the sum, and whether it wrapped.
 static ADDUI_EXTENDED: OpSpec = OpSpec {
     name: "arith.addui_extended",
@@ -198,6 +216,7 @@ pub(super) static ALL: &[&OpSpec] = &[
     &MAXNUMF,
     &MINNUMF,
     &NEGF,
+    &ASSUME_RANGE,
 ];
 
 pub(super) fn find(name: &str) -> Option<&'static OpSpec> {

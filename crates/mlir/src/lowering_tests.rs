@@ -104,6 +104,12 @@ fn arith_cases() -> Vec<(String, String)> {
     }
     cases.push(case("arith.negf", "%a: f64", "f64", "%r = arith.negf %a : f64"));
     cases.push(case(
+        "arith.assume_range",
+        "%a: i32",
+        "i32",
+        "%r = arith.assume_range %a {lo = 1 : i32, hi = -1 : i32} : i32",
+    ));
+    cases.push(case(
         "arith.scaleb",
         "%a: f32, %b: i32",
         "f32",

@@ -60,6 +60,26 @@ Claimed by the builtin dialect when the identifier is first in attribute positio
 
 Anything else that is a bare identifier in attribute position is a **type** (`{ty = i32}`).
 
+## Ranges
+
+A value that is only some of the integers of its width is told to the optimizer, and checked by the VM, in two ways. Both are promises: a value outside the range is undefined behaviour.
+
+```text
+%i = arith.addi %x, %y {range = [0, 7]} : index          an op's result is in 0 <= result <= 7 (signed, no wrapping)
+%v = arith.assume_range %x {lo = 1, hi = -1} : i32       the same integer, promised to be in lo ..= hi
+```
+
+`arith.assume_range` is for a value with no op of its own to carry the attribute (a parameter, a loaded value, a value whose type says it is restricted). `lo` and `hi` are bit patterns in
+unsigned order, both included; when `lo > hi` the range wraps (`lo` up to the largest value, then the smallest up to `hi`), so `{lo = 1, hi = -1}` is every `i32` but 0, and
+`{lo = -5, hi = 5}` is the patterns from 2^32 - 5 on to 5. The result is the operand. The op is not pure, so nothing moves it above the test that makes it true.
+
+- **LLVM** (`assume-ranges`, in the JIT's pipeline): `llvm.intr.assume` of the tests the range is made of, which are the shapes LLVM reads a range from (checked with `opt`: each folds a
+  comparison against the range): `x u>= lo` and `x u<= hi` for a range that does not wrap (a bound that is the end of the width is left out), `x != e` when one value is left out, and one
+  `or` of the two bounds for a range that wraps. The whole width is no test at all. The op is then its operand.
+- **VM** (`check-ranges`, in `VM_LOWER`): the same tests, then `cf.assert` with the message `the value 0 is outside the range 1 to 4294967295 (it wraps) the program promised`, so a
+  violation stops the program where it is made. A module that has already been lowered for the VM has these checks and no assumes.
+- A type, an `IntSpec` or a function parameter does not carry a range in the IR: a front end that has restricted integer types writes `arith.assume_range` where a value is made or enters a function.
+
 ## Inference
 
 The CST accepts a missing type everywhere it is optional. The converter fills it in from usage:

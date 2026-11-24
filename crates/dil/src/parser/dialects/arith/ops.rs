@@ -152,6 +152,7 @@ pub(crate) const ALL: &[&str] = &[
     "arith.index_cast",
     "arith.index_castui",
     "arith.bitcast",
+    "arith.assume_range",
 ];
 
 pub(crate) fn classify(name: &str) -> Option<OpClass> {

@@ -330,6 +330,11 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for ArithDialect {
                 }))
             }
             "arith.constant" => Some("Materializes a scalar, dense, or splat constant SSA value.".to_owned()),
+            "arith.assume_range" => Some(
+                "The same integer, which the program promises is in `lo ..= hi` (bit patterns, unsigned order; a range with `lo > hi` wraps, so `{lo = 1, hi = -1}` is every integer but 0). \
+                 It is undefined behaviour when the value is outside: LLVM is told (`llvm.intr.assume`), and the VM stops there and names the value."
+                    .to_owned(),
+            ),
             _ => None,
         }
     }
@@ -381,6 +386,16 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for ArithDialect {
                                 "IEEE float fast-math flags (maps to #arith.fastmath<...>)",
                             ),
                             (
+                                "lo",
+                                "lo = ${1:0} : ${2:i32}",
+                                "`arith.assume_range`: the lowest value, as a bit pattern (the range wraps when lo > hi)",
+                            ),
+                            (
+                                "hi",
+                                "hi = ${1:0} : ${2:i32}",
+                                "`arith.assume_range`: the highest value, as a bit pattern",
+                            ),
+                            (
                                 "overflowFlags",
                                 "overflowFlags = \"${1|nsw,nuw,nsw,nuw,none|}\"",
                                 "integer overflow flags (maps to #arith.overflow<...>)",
@@ -418,6 +433,12 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for ArithDialect {
                 after,
                 "arith.cmpf <predicate>, %lhs, %rhs : <float-like>",
                 "Floating-point comparison producing i1 (or shaped i1).",
+            )
+        } else if let Some(after) = rest.strip_prefix("arith.assume_range ") {
+            (
+                after,
+                "arith.assume_range %x {lo = <pattern>, hi = <pattern>} : <int>",
+                "The same integer, promised to be in lo ..= hi (bit patterns, unsigned order; wraps when lo > hi).",
             )
         } else {
             return None;
