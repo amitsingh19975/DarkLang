@@ -10,7 +10,7 @@
 //
 // The body is one instruction per line (or separated by `;`), destination first, memory in
 // brackets. An access size is an IR type after the bracket, only where no register fixes it.
-// Architectures: aarch64, x86_64, riscv64, mips, powerpc, ptx.
+// Architectures: aarch64, x86_64, riscv64, mips, powerpc (ptx and amdgcn are device assembly: see asm_reference.dil).
 
 func.func @examples(%p: i64, %v: i64, %a: i64, %b: i64, %c: i64, %src: i64, %dst: i64, %n: i64, %m: i64, %leaf: i32, %sub: i32, %x: f32, %y: f32) {
   // ── aarch64 ────────────────────────────────────────────────────────────────
@@ -94,19 +94,8 @@ func.func @examples(%p: i64, %v: i64, %a: i64, %b: i64, %c: i64, %src: i64, %dst
     asm.block powerpc { lwz r3, 8(r1) }
   }
 
-  // ── ptx (device code, valid on any host target) ────────────────────────────
-
-  // virtual typed registers, a predicate with negation, dotted mnemonics
-  %r = asm.block ptx ins(f32 $a = %x, f32 $b = %y) outs(f32 $r : f32) {
-    .reg .pred %p1
-    setp.lt.f32 %p1, $a, $b
-    @%p1  mov.f32 $r, $a
-    @!%p1 mov.f32 $r, $b
-  }
-
-  %w = asm.block ptx ins(u64 $addr = %p) outs(f32 $v : f32) {
-    ld.global.f32 $v, [$addr + 16]
-  }
+  // Device assembly (`ptx`, `amdgcn`) is not here: it goes in the body of a gpu kernel, which is compiled for the device, and a host function
+  // that holds it is an error. `asm_reference.dil` has the ptx forms.
 
   func.return
 }

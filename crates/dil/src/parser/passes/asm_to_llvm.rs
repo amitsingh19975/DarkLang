@@ -30,11 +30,12 @@
 //!   `1b`) are local already.
 //! - `volatile`, or neither `pure` nor `readonly`, is `has_side_effects`.
 //!
-//! A block with several outputs gets the struct `llvm.inline_asm` returns, taken apart by `llvm.extractvalue`. `spirv` and `wasm` have no LLVM inline assembly and are reported (E187).
+//! A block with several outputs gets the struct `llvm.inline_asm` returns, taken apart by `llvm.extractvalue`. `spirv` and `wasm` have no LLVM inline assembly and are reported (E187). `ptx` and `amdgcn` blocks are device assembly: in a host function they are reported too, not handed to the host's backend.
 
 use std::fmt::Write as _;
 
 use dark_lang_common::index::Index as _;
+use dark_lang_features::cpu::CpuArch;
 
 use crate::parser::{
     cst::asm::AsmArchs,
@@ -126,6 +127,23 @@ fn style(arch: &str) -> Result<Style, String> {
         ),
         _ => Ok(Style::Gnu),
     }
+}
+
+/// The architecture an `asm.block` names (empty when it names none).
+pub(crate) fn arch_of(module: &Module, ctx: &Context, block: OpId) -> &'static str {
+    str_of(module, ctx, block, "arch").unwrap_or("")
+}
+
+/// Device assembly (`ptx`, `amdgcn`) is for the device: written into a host function it would be handed to the host's backend,
+/// which has no such registers (NVPTX's `f` is not a constraint of AArch64, and LLVM exits the process on it), so it is reported here.
+pub(crate) fn host_can_assemble(module: &Module, arch: &str) -> Result<(), String> {
+    let target = module.target.arch();
+    if matches!(arch, "ptx" | "amdgcn") && !matches!(target, CpuArch::Nvptx64 | CpuArch::Amdgcn) {
+        return Err(format!(
+            "{arch}: this is device assembly and the code is for the host ({target:?}); put it in the body of a gpu kernel, which is compiled for the device"
+        ));
+    }
+    Ok(())
 }
 
 /// The LLVM constraint letter of a register class.
@@ -862,6 +880,7 @@ pub(crate) fn convert(
     emit: &mut MlirEmit,
 ) -> Result<bool, String> {
     let arch = str_of(module, ctx, block, "arch").unwrap_or("");
+    host_can_assemble(module, arch)?;
     let found = ctx.extension::<AsmArchs>().get(arch);
     let isa = found.as_ref().and_then(|a| a.isa_arch()).map(|a| a.isa());
     let l = lower_block(module, ctx, isa, block).map_err(|why| format!("{arch}: {why}"))?;

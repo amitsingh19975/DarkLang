@@ -75,6 +75,9 @@ impl Vm {
                     .expect("not poisoned")
                     .clone()
                     .ok_or("inline assembly needs an assembler: install one with `Vm::set_asm_compiler` (the JIT has one)")?;
+                // the VM runs the block on the host: device assembly has no host to run on
+                let arch = crate::parser::passes::asm_to_llvm::arch_of(module, ctx, op);
+                crate::parser::passes::asm_to_llvm::host_can_assemble(module, arch)?;
                 let spec = crate::parser::passes::asm_to_llvm::thunk_spec(ctx, module, op)?;
                 let address = compiler.compile(&spec)?;
                 let thunk = Arc::new(Thunk {

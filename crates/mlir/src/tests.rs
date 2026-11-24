@@ -2419,6 +2419,21 @@ fn every_example_program_has_native_stages() {
 }
 
 #[test]
+fn device_assembly_in_a_host_function_is_reported_and_not_handed_to_the_host_backend() {
+    // NVPTX's `f` is not a constraint of AArch64: LLVM used to exit the process on it, with no way to catch that
+    let host = "func.func @f(%x: f32, %y: f32) -> f32 {\n %r = asm.block ptx ins(f32 $a = %x, f32 $b = %y) outs(f32 $r : f32) {\n  mov.f32 $r, $a\n }\n func.return %r : f32\n}";
+    let error = crate::inspect::stages(host, 2).err().expect("a ptx block in a host function is an error");
+    // the diagnostic wraps its lines
+    let error = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(error.contains("this is device assembly"), "{error}");
+    // the host assembly of the example builds native stages (it used to have ptx blocks in a host function, which crashed LLVM)
+    let example = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil/asm.dil")).unwrap();
+    if let Err(e) = crate::inspect::stages(&example, 2) {
+        panic!("{e}");
+    }
+}
+
+#[test]
 fn the_vm_and_the_jit_agree_on_every_value_of_a_program() {
     use crate::diff::compare;
     use dark_lang_dil::vm::Value;
