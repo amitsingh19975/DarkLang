@@ -125,15 +125,17 @@ Base :: fn(T: type) -> type {
 
 // making a value of a restricted type, and getting the number back
 extend Range($T, $Lo, $Hi) {
-    // is x one of the values (a range that wraps holds what is on either side of the gap)
-    holds :: fn(x: Base(T)) -> bool {
-        return if Lo <= Hi { Lo <= x && x <= Hi } else { x >= Lo || x <= Hi }
-    }
-
-    // checked: none when x is outside the range (`?` and `some` and `none` are the optional values of the library, section 5 of the design)
-    new :: fn(x: Base(T)) -> ?Range(T, Lo, Hi) {
-        return if holds(x) { some(new_unchecked(x)) } else { none }
-    }
+    // These two need `if` and `else`, which are defined with `fn.syntax` (not yet), and `new` the optional values.
+    //
+    // // is x one of the values (a range that wraps holds what is on either side of the gap)
+    // holds :: fn(x: Base(T)) -> bool {
+    //     return if Lo <= Hi { Lo <= x && x <= Hi } else { x >= Lo || x <= Hi }
+    // }
+    //
+    // // checked: none when x is outside the range
+    // new :: fn(x: Base(T)) -> ?Range(T, Lo, Hi) {
+    //     return if holds(x) { some(new_unchecked(x)) } else { none }
+    // }
 
     // the caller promises x is in the range: the VM stops here if it is not, and LLVM is told it is (`arith.assume_range`)
     @unsafe
