@@ -1,0 +1,1 @@
+InfoLevel :: enum(u8) { none, minimal, full }

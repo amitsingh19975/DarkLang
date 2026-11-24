@@ -1,0 +1,246 @@
+use .base
+use .build
+
+RelPtr :: fn($T: type) -> type {
+    return struct(transparent) {
+        off: i32,
+    }
+}
+
+RelSlice :: fn($T: type) -> type {
+    return struct(c) {
+        off: i32,
+        len: u32,
+    }
+}
+
+StrData :: struct(c) { len: u32 }
+RelStr :: RelPtr(StrData)
+
+// a record's number in the array; 31 bits, so `?TypeRef` (a reference that may be empty) is as small as a `TypeRef`: the spare bit holds the tag
+TypeRef :: struct(transparent) { index: u31 }
+
+// the small integers the packed words below are made of
+u2 :: UInt(2)
+u31 :: UInt(31)
+
+Mode      :: enum(u2) { in, inout, out, move }
+ArrayForm :: enum(u2) { array, slice, vector }
+Layout    :: enum(u2) { reorder, c, packed }
+
+Flags :: struct(packed) {
+    is_packed: bool,
+    is_transparent: bool,
+    comptime_only: bool,
+    signed: bool,
+    huge: bool,
+    has_origin: bool,
+    has_attrs: bool,
+    copy: bool,
+}
+
+IntExtra      :: struct(packed) { restricted: bool }     // the integer has a range narrower than its width: it is in `BlobHeader.ranges`
+ArrayExtra    :: struct(packed) { form: ArrayForm }
+RecordExtra   :: struct(packed) { layout: Layout, is_union: bool, pinned: bool }
+FunctionExtra :: struct(packed) { result_mode: Mode, unsafe: bool, variadic: bool }
+VariantsExtra :: struct(packed) { has_payload: bool, pinned: bool }
+
+Extra :: union(packed) {
+    raw: u16,
+    integer: IntExtra,
+    array: ArrayExtra,
+    record: RecordExtra,
+    function: FunctionExtra,
+    variants: VariantsExtra,
+}
+
+// Everything from here to `BlobHeader` is the file format of the type information: `struct(c)` and `enum(c)` fix the order and the offsets (the compiler's writer
+// and the readers both take them from these declarations), where a plain `struct` may be reordered. A record is 32 bytes: the tag, then the largest variant.
+Header :: struct(c) {
+    flags:      Flags,
+    align_log2: u8,
+    extra:      Extra,       // read the variant the kind says: `record` for a record, `function` for a function, ...
+    index:      u32,
+    size:       u32,
+    name:       RelStr,
+}
+
+IntInfo :: struct(c) {
+    using head: Header, // splats the header's fields into this struct, and `head` names the whole header
+    bits: u32,
+    lanes: u32,
+}
+
+FloatInfo :: struct(c) {
+    using head: Header,
+    format: FloatFormat,
+    lanes: u32,
+}
+
+MaskInfo :: struct(c) {
+    using head: Header,
+    lanes: u32,
+}
+
+PointerInfo :: struct(c) {
+    using head: Header,
+    to: TypeRef,
+}
+
+ArrayInfo :: struct(c) {
+    using head: Header,
+    len: u32,
+    elem: TypeRef,
+}
+
+RecordInfo :: struct(c) {
+    using head: Header,
+    members: RelSlice(Member),
+}
+
+VariantsInfo :: struct(c) {
+    using head: Header,
+    variants: RelSlice(Variant),
+    tag_type: TypeRef,
+}
+
+FunctionInfo :: struct(c) {
+    using head: Header,
+    params: RelSlice(Param),
+    result: ?TypeRef,       // none for a function that returns nothing
+}
+
+TypeInfo :: enum(c, u8) {
+    Int: IntInfo,
+    Float: FloatInfo,
+    Mask: MaskInfo,
+    Pointer: PointerInfo,
+    Array: ArrayInfo,
+    Record: RecordInfo,
+    Variants: VariantsInfo,
+    Function: FunctionInfo,
+    Opaque: Header,
+}
+
+MemberFlags :: struct(packed) {
+    private: bool,
+    has_attrs: bool,
+    pinned: bool,
+}
+
+Member :: struct(c) {
+    name: RelStr,
+    type: TypeRef,
+    offset: u32,
+    flags: MemberFlags,
+}
+
+Variant :: struct(c) {
+    name: RelStr,
+    value: i64,
+    payload: ?TypeRef,      // none for a plain variant
+    flags: MemberFlags,
+}
+
+Param :: struct(c) {
+    name: RelStr,
+    type: TypeRef,
+    mode: Mode,
+}
+
+Attr :: struct(c) {
+    name: RelStr,
+    args: RelSlice(AttrArg),
+}
+
+ArgKind :: enum(u8) {
+    int,
+    bool,
+    float,
+    string,
+    type,
+}
+
+AttrArg :: struct(c) {
+    name: RelStr,
+    kind: ArgKind,
+    // an `int` or a `bool`: the value; a `float`: its bits; a `type`: a `TypeRef` index; a `string`: an offset into the string pool (`BlobHeader.names`)
+    value: u64,
+}
+
+// the attributes of a type (`has_attrs` in its flags) and of one of its members (`has_attrs` in the member's), each sorted by `record`
+TypeAttr :: struct(c) {
+    record: u32,
+    attr: RelPtr(Attr),
+}
+
+MemberAttr :: struct(c) {
+    record: u32,
+    member: u32,
+    attr: RelPtr(Attr),
+}
+
+Origin :: struct(c) {
+    index: u32,
+    ctor: RelPtr(Ctor),
+    args: RelSlice(Arg),
+}
+
+Ctor :: struct(c) {
+    name: RelStr,
+    path: RelStr,
+}
+
+Arg :: struct(c) {
+    is_type: bool,
+    type: TypeRef,
+    value: i64,
+}
+
+// the widths are fixed (not `usize`): a blob is read by the compiler on the host for a target that may be another size
+// the range of a `Range(T, lo, hi)` integer (`restricted`): the bit patterns of `lo` and `hi`; a range that wraps (`lo > hi` as `T` orders them) holds
+// `lo` up to the largest value and the smallest up to `hi`. The free patterns, where `?T` keeps its none, are the ones after `hi`
+RangeEntry :: struct(c) {
+    lo: u128,
+    hi: u128,
+    index: u32,
+}
+
+HugeEntry :: struct(c) {
+    index: u32,
+    size: u64,
+    len: u64,
+}
+
+BlobHeader :: struct(c) {
+    magic: u32,
+    version: u32,
+    target: u64,
+    level: InfoLevel,
+    records: RelSlice(TypeInfo),
+    names:   RelPtr(StrData),
+    members: RelPtr(u8),
+    type_attrs:   RelSlice(TypeAttr),
+    member_attrs: RelSlice(MemberAttr),
+    origins: RelSlice(Origin),
+    ranges:  RelSlice(RangeEntry),
+    huge:    RelSlice(HugeEntry),
+}
+
+VTableHeader :: struct(c) {
+    size: u64,
+    align: u32,
+    drop: RelPtr(u8),
+    info: TypeRef,
+}
+
+@compiler(Type.info)
+type_info :: fn($T: type) -> in TypeInfo
+
+/** Implement after when we declare basic syntax like match
+extend TypeInfo {
+    fields :: (in self) -> [Member] {
+        
+    }
+}
+*/
