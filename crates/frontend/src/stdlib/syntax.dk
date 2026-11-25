@@ -1,4 +1,4 @@
-builtin :: @use_compiler_intrinsics
+builtin :: use @compiler(builtin)
 
 enum :: fn.syntax (param)
 
