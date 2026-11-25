@@ -661,6 +661,18 @@ mod attributes {
             "{ir}"
         );
     }
+
+    #[test]
+    fn our_functions_and_the_calls_between_them_are_fastcc_and_the_boxed_entry_is_c() {
+        let compiled = frontend::compile("func.func @g(%a: i64) -> i64 {\n %r = arith.addi %a, %a : i64\n func.return %r : i64\n}\nfunc.func @f(%a: i64) -> i64 {\n %r = func.call @g(%a) : (i64) -> i64\n func.return %r : i64\n}").unwrap_or_else(|e| panic!("{e}"));
+        let context = jit::context();
+        let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        jit::lower(&context, &mut module).expect("lowers");
+        let ir = crate::orc::llvm_ir(&module).expect("translates");
+        assert!(ir.contains("define fastcc i64 @f(") && ir.contains("define fastcc i64 @g("), "{ir}");
+        assert!(ir.contains("call fastcc i64 @g("), "{ir}");
+        assert!(!ir.contains("fastcc void @f$boxed") && !ir.contains("define fastcc void @\"f$boxed"), "{ir}");
+    }
 }
 
 mod shared {

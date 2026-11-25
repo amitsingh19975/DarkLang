@@ -298,6 +298,53 @@ unsafe fn mark_streaming(context: LLVMContextRef, ir: LLVMModuleRef) {
     }
 }
 
+/// The `dark` calling convention (see asm.md): every function the module defines is `fastcc`, and so is every direct call to one.
+/// MLIR drops `llvm.cconv` when it translates, so it is set here. Left as C: the `$boxed` entries (the cross-tier boundary),
+/// and declarations (libc, the runtime's helpers, archives). An indirect call is `fastcc` too: a pointer is taken to one of our functions.
+unsafe fn use_dark_convention(ir: LLVMModuleRef) {
+    use llvm_sys::core::{
+        LLVMCountBasicBlocks, LLVMGetCalledValue, LLVMGetFirstBasicBlock,
+        LLVMGetFirstFunction, LLVMGetFirstInstruction, LLVMGetFunctionCallConv, LLVMGetInstructionOpcode,
+        LLVMGetNextBasicBlock, LLVMGetNextFunction, LLVMGetNextInstruction, LLVMGetValueName2,
+        LLVMIsAFunction, LLVMSetFunctionCallConv, LLVMSetInstructionCallConv,
+    };
+    const FAST: u32 = 8; // LLVMFastCallConv
+    let is_boxed = |function| unsafe {
+        let mut len = 0;
+        let name = LLVMGetValueName2(function, &mut len);
+        std::slice::from_raw_parts(name as *const u8, len).ends_with(b"$boxed")
+    };
+    // SAFETY: the module is the caller's, alive for the call
+    unsafe {
+        let mut function = LLVMGetFirstFunction(ir);
+        while !function.is_null() {
+            if LLVMCountBasicBlocks(function) > 0 && !is_boxed(function) {
+                LLVMSetFunctionCallConv(function, FAST);
+            }
+            function = LLVMGetNextFunction(function);
+        }
+        let mut function = LLVMGetFirstFunction(ir);
+        while !function.is_null() {
+            let mut block = LLVMGetFirstBasicBlock(function);
+            while !block.is_null() {
+                let mut instruction = LLVMGetFirstInstruction(block);
+                while !instruction.is_null() {
+                    let opcode = LLVMGetInstructionOpcode(instruction);
+                    if matches!(opcode, llvm_sys::LLVMOpcode::LLVMCall | llvm_sys::LLVMOpcode::LLVMInvoke) {
+                        let callee = LLVMGetCalledValue(instruction);
+                        if LLVMIsAFunction(callee).is_null() || LLVMGetFunctionCallConv(callee) == FAST {
+                            LLVMSetInstructionCallConv(instruction, FAST);
+                        }
+                    }
+                    instruction = LLVMGetNextInstruction(instruction);
+                }
+                block = LLVMGetNextBasicBlock(block);
+            }
+            function = LLVMGetNextFunction(function);
+        }
+    }
+}
+
 /// Translates `module` (in the `llvm` dialect) to LLVM IR in a context of its own, with the facts of its functions on them.
 fn translate(module: &Module) -> Result<(LLVMContextRef, LLVMModuleRef), String> {
     unsafe {
@@ -314,6 +361,7 @@ fn translate(module: &Module) -> Result<(LLVMContextRef, LLVMModuleRef), String>
         }
         apply_facts(context, ir, &facts_of(module));
         mark_streaming(context, ir);
+        use_dark_convention(ir);
         Ok((context, ir))
     }
 }
