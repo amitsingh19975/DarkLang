@@ -1,8 +1,133 @@
 builtin :: use @compiler(builtin)
 
-enum :: fn.syntax (param)
+// The compiler's own ids: copy, `==` and hash, no fields, no arithmetic, never built here. They cross the boundary as plain integers.
+Token   :: builtin.id.token     // one lexed token
+Ident   :: builtin.id.ident     // an interned name
+Node    :: builtin.id.node      // a piece of parsed syntax (an expression, statement, block, pattern or type); made only by `builtin.node.*`
+Span    :: builtin.id.span      // a source range
+ShapeId :: builtin.id.shape     // a declared sub-pattern, by name: a `Syntax` constant converts to it where an `Atom` is expected
+Builder :: builtin.id.builder   // what a form runs on its captures
 
-Option :: enum($T) {
-    some($T),
-    none
+Mode :: enum {
+    @compiler(Mode.opt)  opt,
+    @compiler(Mode.many) many,
+    @compiler(Mode.some) some,
 }
+
+Category :: enum {
+    @compiler(Category.stmt) stmt,
+    @compiler(Category.expr) expr,
+    @compiler(Category.item) item,
+    @compiler(Category.type) type,
+    @compiler(Category.pat)  pat,
+}
+
+Leaf :: enum {
+    @compiler(Parser.token)      token,
+    @compiler(Parser.iden)       iden,
+    @compiler(Parser.literal)    literal,
+    @compiler(Parser.string)     string,
+    @compiler(Parser.expr)       expr,
+    @compiler(Parser.stmt)       stmt,
+    @compiler(Parser.block)      block,
+    @compiler(Parser.binder)     binder,
+    @compiler(Parser.pat)        pat,
+    @compiler(Parser.type)       type,
+    @compiler(Parser.item_decl)  item,
+    @compiler(Parser.call_block) call_block,
+    @compiler(Parser.ssa)        ssa,
+    @compiler(Parser.ir_region)  ir_region,
+}
+
+Atom :: union {
+    @compiler(Kind.Atom.leaf)  leaf: Leaf,
+    @compiler(Kind.Atom.shape) shape: ShapeId,
+    @compiler(Kind.Atom.token) token: Token,
+}
+
+// `.one_of(...)`
+Alt :: struct {
+    @compiler(Kind.Alt.of) of: Array(Atom)
+}
+
+RepOf :: union {
+    @compiler(Kind.RepOf.atom) atom: Atom,
+    @compiler(Kind.RepOf.alt)  alt: Alt,
+}
+
+// `.opt(k)`, `.many(k, sep)`, `.some(k, sep)`
+Rep :: struct {
+    @compiler(Kind.Rep.of)   of: RepOf,
+    @compiler(Kind.Rep.mode) mode: Mode,
+    @compiler(Kind.Rep.sep)  sep: ?Token,
+}
+
+Kind :: union {
+    @compiler(Kind.atom) atom: Atom,
+    @compiler(Kind.alt)  alt: Alt,
+    @compiler(Kind.rep)  rep: Rep,
+}
+
+Name :: union {
+    @compiler(Name.ident) ident: Ident,
+    @compiler(Name.token) token: Token,
+}
+
+Item :: struct {
+    @compiler(Item.name) name: Name,
+    @compiler(Item.kind) kind: Kind = .token,
+}
+
+Signature :: struct {
+    @compiler(Signature.items)  items: Array(Item),
+    @compiler(Signature.result) result: ?Category,    // none: a sub-pattern, usable only as a kind
+}
+
+Syntax :: fn($R: type) -> type {
+    return struct {
+        @compiler(Syntax.sig)   sig: Signature,
+        @compiler(Syntax.build) build: Builder,
+    }
+}
+
+// =====================================================================================================================
+// Flavours. The grammar of a flavour's parameter list is itself syntax, so the helpers it is made of are written as the
+// `Syntax` values `fn.syntax` stands for, which need no flavour. The order matters: these three, then `fn.syntax`;
+// from the declaration of the flavour on, `fn.syntax` can be written. (`fn.ir` is defined by the compiler.)
+// =====================================================================================================================
+
+// `: k` after an item's name; `k` is evaluated at comptime as a Kind
+@private
+KindAnn :: Syntax(Kind){
+    sig = { result = none, items = [
+        { name = ':' },
+        { name = k, kind = .expr } ] },
+    build = fn(k: Node) -> Kind { builtin.syntax.kind_of(k) },
+}
+
+// one item of a form's list: `name` or `name: kind`, where the name is an identifier or an exact token
+@private
+ItemPat :: Syntax(Item){
+    sig = { result = none, items = [
+        { name = name, kind = .one_of(.iden, .token) },
+        { name = ann,  kind = .opt(KindAnn) } ] },
+    build = fn(name: Name, ann: ?Kind) -> Item { builtin.syntax.item(name, ann) },
+}
+
+// `-> stmt`: only the names of `Category` are accepted, so a wrong one is an error at the token and completion and hover list the
+// possible results (`stmt`, `expr`, `item`, `type`, `pat`) from the signature
+@private
+ResultAnn :: Syntax(Category){
+    sig = { result = none, items = [
+        { name = '->' },
+        { name = c, kind = builtin.syntax.variants(Category) } ] },
+    build = fn(c: Token) -> Category { builtin.syntax.variant_of(Category, c) },
+}
+
+fn.syntax :: @fn.flavour(
+    attrs:  allow(private, inline, shadow, since(int), deprecated(string)),
+    items:  .many(ItemPat, ','),
+    result: .opt(ResultAnn),
+    body:   .call_block,
+)
+
