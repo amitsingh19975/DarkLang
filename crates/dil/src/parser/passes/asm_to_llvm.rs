@@ -835,7 +835,7 @@ pub(crate) fn thunk_spec(
     let l = lower_block(module, ctx, isa, block).map_err(|why| format!("{arch}: {why}"))?;
     let data = module.op(block);
     let plain = |ty: TypeId| -> Result<Kind, String> {
-        let kind = Kind::of(ctx, ty)?;
+        let kind = Kind::of_scalar(ctx, ty)?;
         match kind {
             Kind::Int { bits, .. } if bits <= 128 => Ok(kind),
             Kind::F16 | Kind::BF16 | Kind::F32 | Kind::F64 | Kind::Ptr => Ok(kind),

@@ -394,6 +394,8 @@ pub fn to_raw(
             hi: 0,
         },
         Kind::Void => RawValue::default(),
+        // (the signatures of boxed entries are made with `Kind::of_scalar`)
+        Kind::Struct(_) => return Err("a struct by value has no slot".into()),
     })
 }
 
@@ -453,7 +455,7 @@ pub unsafe fn from_raw(kind: Kind, raw: RawValue) -> Value {
             Float::with_val(106, f64::from_bits(raw.lo)) + f64::from_bits(raw.hi),
         )),
         Kind::Ptr => Value::Int(raw.lo as i64),
-        Kind::Void => Value::Int(0),
+        Kind::Void | Kind::Struct(_) => Value::Int(0),
     }
 }
 

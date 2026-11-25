@@ -1077,7 +1077,7 @@ impl Vm {
         let params = plan
             .inputs
             .iter()
-            .map(|v| ffi::Kind::of(ctx, unit.module.value(*v).ty))
+            .map(|v| ffi::Kind::of_scalar(ctx, unit.module.value(*v).ty))
             .collect::<Result<Vec<_>, _>>()?;
         let function_type = match unit_attr(unit, func, "function_type") {
             Some(AttrValue::Type(ty, _)) => *ty,
@@ -1088,7 +1088,7 @@ impl Vm {
         };
         let ret = match function.outputs.as_slice() {
             [] => ffi::Kind::Void,
-            [one] => ffi::Kind::of(ctx, *one)?,
+            [one] => ffi::Kind::of_scalar(ctx, *one)?,
             _ => return Err("more than one result".into()),
         };
         // only values a boxed slot holds as they are
@@ -1362,7 +1362,7 @@ impl Vm {
                     .any(|&r| !unit.module.region(r).blocks.is_empty());
             if defined {
                 let sig = unit_attr(&unit, op, "function_type").and_then(|a| match a {
-                    AttrValue::Type(ty, _) => Signature::of(&unit.ctx, *ty, false).ok(),
+                    AttrValue::Type(ty, _) => Signature::of(&unit.ctx, *ty, false).and_then(Signature::scalars).ok(),
                     _ => None,
                 });
                 found.push((unit.module.get_ident(data.sym_name).to_owned(), op, sig));
@@ -1464,7 +1464,7 @@ impl Vm {
             let Some(AttrValue::Type(ty, _)) = unit_attr(&unit, op, "function_type") else {
                 continue;
             };
-            let Ok(sig) = Signature::of(&unit.ctx, *ty, false) else {
+            let Ok(sig) = Signature::of(&unit.ctx, *ty, false).and_then(Signature::scalars) else {
                 continue;
             };
             self.inner.host_sigs.insert(name.to_owned(), sig);

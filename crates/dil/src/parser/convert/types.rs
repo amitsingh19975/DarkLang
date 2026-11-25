@@ -110,12 +110,32 @@ impl Converter<'_> {
             "none" => self.intern(Type::Aggregate {
                 kind: AggKind::Struct,
                 fields: SmallVec::new(),
-                repr: crate::parser::ir::types::Repr::C,
+                repr: crate::parser::ir::types::Repr::default(),
             }),
             "tuple" => {
-                // a tuple is a struct whose fields are named by position
-                let fields = self
-                    .param_types(params)
+                // a tuple is a struct whose fields are named by position, and is laid out as any struct is (`tuple<A, B>` is `struct<0: A, 1: B>`);
+                // C's is the tuple of `!llvm.struct<(A, B)>`, which is `struct<c, 0: A, 1: B>` and is written `tuple<c, A, B>` (a layout word first, as a struct has it)
+                let mut repr = crate::parser::ir::types::Repr::default();
+                let mut elements = Vec::new();
+                if let Some(params) = params {
+                    for (at, n) in self.child_nodes(params).into_iter().enumerate() {
+                        // a bare word first is the layout, as in a struct (so a type alias called `c`, `reorder` or `packed` cannot be the first element)
+                        if at == 0 && self.kind(n) == NodeKind::Name {
+                            let word = match self.name_text(n).as_str() {
+                                "c" => Some(crate::parser::ir::types::Repr::C),
+                                "reorder" => Some(crate::parser::ir::types::Repr::Reorder),
+                                "packed" => Some(crate::parser::ir::types::Repr::Packed),
+                                _ => None,
+                            };
+                            if let Some(word) = word {
+                                repr = word;
+                                continue;
+                            }
+                        }
+                        elements.push(self.type_node(n));
+                    }
+                }
+                let fields = elements
                     .into_iter()
                     .enumerate()
                     .map(|(i, ty)| Field {
@@ -123,11 +143,7 @@ impl Converter<'_> {
                         ty,
                     })
                     .collect();
-                self.intern(Type::Aggregate {
-                    kind: AggKind::Struct,
-                    fields,
-                    repr: crate::parser::ir::types::Repr::C,
-                })
+                self.intern(Type::Aggregate { kind: AggKind::Struct, fields, repr })
             }
             "struct" | "union" => {
                 let kind = if name == "struct" {
@@ -153,11 +169,11 @@ impl Converter<'_> {
     }
 
     /// `struct<x: f32, y: T>`: the `Field` children of a `TypeParams` node. A bare word among them says how it is laid
-    /// out: `struct<packed, a: i8, b: i32>`, `struct<reorder, …>`, or `c` (the default).
+    /// out: `struct<packed, a: i8, b: i32>`, `struct<c, …>` for C's layout, or none (the language's, which is `reorder`).
     fn aggregate(&mut self, kind: AggKind, params: Option<NodeId>) -> TypeId {
         use crate::parser::ir::types::Repr;
         let mut fields: SmallVec<[Field; 3]> = SmallVec::new();
-        let mut repr = Repr::C;
+        let mut repr = Repr::default();
         let Some(params) = params else {
             return self.intern(Type::Aggregate { kind, fields, repr });
         };

@@ -123,7 +123,8 @@ fn bits(kind: Kind) -> u32 {
         Kind::Int { bits, .. } => bits,
         Kind::F16 | Kind::BF16 => 16,
         Kind::Narrow(k) => k.width(),
-        Kind::Memref { .. } | Kind::Vector { .. } => 64,
+        // (a struct by value has no slot: the signatures of boxed entries are made with `Kind::of_scalar`)
+        Kind::Memref { .. } | Kind::Vector { .. } | Kind::Struct(_) => 64,
         Kind::F32 => 32,
         Kind::F80 => 80,
         Kind::F128 | Kind::PpcF128 => 128,
@@ -365,6 +366,7 @@ pub(crate) fn add_wrapper<'c>(
                 }
                 Kind::PpcF128 => return Err("MLIR has no ppc_fp128 type".into()),
                 Kind::Narrow(_) => return Err("a small float is not passed to native code".into()),
+                Kind::Struct(_) => return Err("a struct by value is not passed to native code".into()),
                 Kind::Void => return Err("a void parameter".into()),
             };
             values.push(value);
@@ -429,6 +431,7 @@ pub(crate) fn add_wrapper<'c>(
                 }
                 Kind::PpcF128 => return Err("MLIR has no ppc_fp128 type".into()),
                 Kind::Narrow(_) => return Err("a small float is not passed to native code".into()),
+                Kind::Struct(_) => return Err("a struct by value is not returned from native code".into()),
                 Kind::Vector { elem, lanes } => {
                     // the caller put the address of room for the lanes in the result slot
                     let (element, rank) = vector_parts(ty);

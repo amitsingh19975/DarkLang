@@ -418,7 +418,7 @@ mod dialects {
     #[test]
     fn a_field_is_at_the_offset_the_layout_gives_it() {
         let orc = jitted(
-            "func.func @b(%p: !llvm.ptr) -> i32 {\n %q = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<a: i8, b: i32>\n %v = llvm.load %q : !llvm.ptr -> i32\n func.return %v : i32\n}",
+            "func.func @b(%p: !llvm.ptr) -> i32 {\n %q = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<c, a: i8, b: i32>\n %v = llvm.load %q : !llvm.ptr -> i32\n func.return %v : i32\n}",
         );
         #[repr(C)]
         struct S {
@@ -769,7 +769,7 @@ mod fork {
     use super::*;
 
     const PROGRAM: &str = "func.func @shift(%a: memref<16xf32>, %b: memref<16xf32> {mut}) {\n affine.for %i = 0 to 15 {\n %v = affine.load %a[%i + 1] : memref<16xf32>\n affine.store %v, %b[%i] : memref<16xf32>\n }\n func.return\n}\n\
-         func.func @field(%p: !llvm.ptr) -> i32 {\n %q = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<a: i8, b: i32>\n %v = llvm.load %q : !llvm.ptr -> i32\n func.return %v : i32\n}";
+         func.func @field(%p: !llvm.ptr) -> i32 {\n %q = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<c, a: i8, b: i32>\n %v = llvm.load %q : !llvm.ptr -> i32\n func.return %v : i32\n}";
 
     #[test]
     fn building_mlir_leaves_the_ir_as_it_was() {

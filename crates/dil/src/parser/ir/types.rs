@@ -126,13 +126,17 @@ impl AggKind {
 }
 
 /// How an aggregate is laid out in memory: the language decides, per type, as C's `repr` and `packed` do.
+///
+/// The default is the language's own layout, `Reorder`: compact, and not the order of the declaration. C's layout is asked for (`struct<c, ...>`), and is what
+/// everything that is shared with C or LLVM is: the tuple `!llvm.struct<(i32, f32)>`, a memref's descriptor, the type-information records, a struct that crosses
+/// an `extern` call. A union has all its fields at offset 0 whichever it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Repr {
-    /// The fields in the order they are declared, each at a multiple of its alignment: what C does. The default.
-    #[default]
+    /// The fields in the order they are declared, each at a multiple of its alignment: what C does. Written `c`.
     C,
     /// The fields placed by decreasing alignment, so no padding lies between them: the smallest the struct can be, at
-    /// the cost of an offset that is not the order of the declaration. For a struct no C code sees.
+    /// the cost of an offset that is not the order of the declaration. The default, so it has no keyword (`reorder` still reads as it).
+    #[default]
     Reorder,
     /// As Zig's `packed struct`: one integer of as many bits as the fields hold, the first field in its least significant
     /// bits, whatever the target (so a field of 3 bits and one of 5 make a byte). It holds integers, floats, pointers
@@ -143,8 +147,8 @@ pub enum Repr {
 impl Repr {
     pub fn keyword(self) -> Option<&'static str> {
         match self {
-            Repr::C => None,
-            Repr::Reorder => Some("reorder"),
+            Repr::C => Some("c"),
+            Repr::Reorder => None,
             Repr::Packed => Some("packed"),
         }
     }
@@ -1051,7 +1055,7 @@ mod tests {
                     ty: *t,
                 })
                 .collect(),
-            repr: Repr::C,
+            repr: Repr::default(),
         })
     }
 

@@ -307,6 +307,21 @@ pub(super) fn convert(
             else {
                 return Ok(false);
             };
+            // a C function (`lib = "..."`) that takes or returns a struct by value: LLVM does not follow the C ABI for an aggregate (it returns `{i32, i32}` in two
+            // registers, where C packs `div_t` into one), so the call is made by the VM, which has libffi, and the function that makes it stays there
+            if let Some(&callee) = path.last() {
+                let declared = module.block_ops(module.module_block()).find(|&d| {
+                    module.op(d).sym_name == callee && module.get_string(module.op(d).name) == "func.func" && ir_attr(ctx, module, d, "lib").is_some()
+                });
+                if let Some(MlirAttr::Ir(AttrValue::Type(ty, _))) = declared.and_then(|d| ir_attr(ctx, module, d, "function_type")) {
+                    if let Ok(sig) = crate::vm::ffi::Signature::of(ctx, ty, false) {
+                        let by_value = |k: &Kind| matches!(k, Kind::Struct(_));
+                        if by_value(&sig.ret) || sig.params.iter().any(by_value) {
+                            return Err("a call to a C function with a struct by value is made by the VM, not by native code".into());
+                        }
+                    }
+                }
+            }
             let Some(&callee) = path.last() else {
                 return Ok(false);
             };
@@ -326,14 +341,14 @@ pub(super) fn convert(
                 .op(op)
                 .operands
                 .iter()
-                .map(|u| Kind::of(ctx, module.value(u.value).ty))
+                .map(|u| Kind::of_scalar(ctx, module.value(u.value).ty))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| {
                     format!("a call through an entry cell takes scalars and pointers: {e}")
                 })?;
             let output = result_type(module, op, 0);
             let ret_kind = match output {
-                Some(t) => Some(Kind::of(ctx, t).map_err(|e| {
+                Some(t) => Some(Kind::of_scalar(ctx, t).map_err(|e| {
                     format!("a call through an entry cell returns a scalar or a pointer: {e}")
                 })?),
                 None => None,
@@ -430,6 +445,7 @@ pub(super) fn convert(
                         emit.op("llvm.zext", &[narrow], &[i128t], vec![])[0]
                     }
                     Kind::Narrow(_) => return Err("a small float is not passed to native code".into()),
+                    Kind::Struct(_) => return Err("a struct by value is not passed to native code".into()),
                     Kind::F128 => emit.op("llvm.bitcast", &[*value], &[i128t], vec![])[0],
                     Kind::F16 | Kind::BF16 | Kind::F32 | Kind::F64 | Kind::F80 | Kind::PpcF128 => {
                         let as_int =
@@ -703,6 +719,7 @@ pub(super) fn convert(
                                     return Err("a result in memory is read from its buffer".into());
                                 }
                                 Kind::Narrow(_) => return Err("a small float is not returned from native code".into()),
+                                Kind::Struct(_) => return Err("a struct by value is not returned from native code".into()),
                                 Kind::Void => return Err("a void result".into()),
                             }
                         }

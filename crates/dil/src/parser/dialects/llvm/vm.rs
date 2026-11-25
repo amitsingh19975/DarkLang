@@ -274,7 +274,7 @@ fn scalar_kind(
     frame: &VmFrame<'_>,
     ty: crate::parser::ir::ids::TypeId,
 ) -> Result<(crate::vm::ffi::Kind, usize), String> {
-    let kind = crate::vm::ffi::Kind::of(frame.ctx, ty)?;
+    let kind = crate::vm::ffi::Kind::of_scalar(frame.ctx, ty)?;
     Ok((kind, memory::size_of(frame.module, frame.ctx, ty)?))
 }
 

@@ -934,11 +934,11 @@ impl<'a> Writer<'a> {
             Type::Memref { elem, dims, attrs } => {
                 self.write_shaped(ctx, module, "memref", *elem, dims, *attrs)
             }
-            // a struct whose fields are named 0, 1, 2…: written as the tuple it is
+            // a struct whose fields are named 0, 1, 2…: written as the tuple it is (the layout word first when it is not the language's: `tuple<c, i32, f32>`)
             Type::Aggregate {
                 kind: crate::parser::ir::types::AggKind::Struct,
                 fields,
-                repr: crate::parser::ir::types::Repr::C,
+                repr,
             } if !fields.is_empty()
                 && fields
                     .iter()
@@ -946,6 +946,10 @@ impl<'a> Writer<'a> {
                     .all(|(i, f)| module.get_string(f.name) == i.to_string()) =>
             {
                 self.output.write_str("tuple<")?;
+                if let Some(word) = repr.keyword() {
+                    self.output.write_str(word)?;
+                    self.output.write_str(", ")?;
+                }
                 for (i, f) in fields.iter().enumerate() {
                     if i > 0 {
                         self.output.write_str(", ")?;

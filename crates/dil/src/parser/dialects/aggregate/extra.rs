@@ -377,9 +377,19 @@ mod tests {
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }
-        // the same type, written as a struct with positions for names
+        // no word is the language's layout and prints with none (`reorder` reads as it); `c` is C's and is kept
+        let text = round_trip("func.func private @f(struct<a: i8, b: i32>, struct<reorder, a: i8, b: i32>, struct<c, a: i8, b: i32>)");
+        assert_eq!(text.matches("struct<a: i8, b: i32>").count(), 2, "{text}");
+        assert_eq!(text.matches("struct<c, a: i8, b: i32>").count(), 1, "{text}");
+        // the same type, written as a struct with positions for names (a tuple is a struct: the language's layout)
         let text = round_trip("func.func private @f(struct<0: i32, 1: f32>, tuple<i32, f32>)");
         assert!(text.matches("tuple<i32, f32>").count() == 2, "{text}");
+        // with a layout word first, as a struct has it: `tuple<c, ...>` is `struct<c, 0: ...>`, and an `!llvm.struct` is one
+        let text = round_trip("func.func private @f(struct<c, 0: i32, 1: f32>, tuple<c, i32, f32>, !llvm.struct<(i32, f32)>, tuple<i32, f32>, tuple<reorder, i32, f32>)");
+        assert_eq!(text.matches("tuple<c, i32, f32>").count(), 3, "{text}");
+        assert_eq!(text.matches("tuple<i32, f32>").count(), 2, "{text}");
+        let text = round_trip("func.func private @f(tuple<packed, i3, i5>)");
+        assert!(text.contains("tuple<packed, i3, i5>"), "{text}");
         // and with the layout of a struct
         let text = after(
             &format!(

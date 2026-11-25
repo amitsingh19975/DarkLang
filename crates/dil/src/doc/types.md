@@ -68,15 +68,19 @@ attributes. Scalable brackets are accepted on any shaped type; rejecting them ou
 converter's job.
 
 `struct` and `union` take `name: type` fields, and before them a word for the layout, as Zig has `extern`, `struct` and
-`packed struct`: `c` (the default: fields as declared, each at a multiple of its alignment, what C does), `reorder` (by
-decreasing alignment: no padding between fields, the smallest the struct can be, for one no C code sees) or `packed`.
+`packed struct`: none (the default, the language's own layout, also written `reorder`: by decreasing alignment, no padding
+between fields, the smallest the struct can be), `c` (fields as declared, each at a multiple of its alignment, what C does)
+or `packed`. Everything shared with C or LLVM is `c`: `!llvm.struct<(i32, f32)>`, a memref's descriptor, the type-information
+records, and a struct a C function takes. A tuple is a struct whose fields are named by position, so `tuple<A, B>` is `struct<0: A, 1: B>` and
+is laid out as any struct is; `tuple<c, A, B>` is `struct<c, 0: A, 1: B>` (what `!llvm.struct<(A, B)>` is), and a struct of positional fields prints as a tuple. A variant of an enum is a `c` struct that
+starts with the tag, so the tag is at offset 0 in every variant (a plain struct would put it after a wider field).
 A packed aggregate is **one integer** of as many bits as its fields hold, the first field in the least significant
 bits, on every target: `struct<packed, a: i3, b: i5>` is an `i8` with `a` in bits 0..3 and `b` in bits 3..8 (so it is
 how a bitfield is written). It holds integers, floats, pointers and other packed aggregates, at most 128 bits; a field of
 it has no address (`memref.field` of one is refused). A packed union is as wide as its widest field. The type keeps its
 declared order whatever the layout (`struct.make` takes the fields as declared); only the offsets move, and
 `layout.size_of`, `offset_of` and every lowering use the same rule. The layout is part of the type:
-`struct<packed, a: i8>` and `struct<a: i8>` are two types.
+`struct<packed, a: i8>`, `struct<c, a: i8>` and `struct<a: i8>` are three types.
 
 **Byte order.** Memory holds a multi-byte integer as the target does (`TargetSpec::is_little_endian`), and values in
 registers have no byte order. So `arith.bitcast` of a float and an integer, and the bit positions of a packed struct,

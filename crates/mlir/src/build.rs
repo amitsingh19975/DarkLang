@@ -272,7 +272,8 @@ pub fn build_rebet<'c>(
         speculation.counters,
         false,
     )?;
-    let sig = Signature::of(&compiled.ctx, function_type, false)?;
+    // (a boxed entry has no struct by value: it is only passed to a C function the program declares)
+    let sig = Signature::of(&compiled.ctx, function_type, false).and_then(Signature::scalars)?;
     let params = sig
         .params
         .iter()
@@ -533,7 +534,7 @@ fn build_impl_data<'c>(
             continue;
         };
         let (Ok(sig), Some(DilType::Func(types))) = (
-            Signature::of(&compiled.ctx, function_type, false),
+            Signature::of(&compiled.ctx, function_type, false).and_then(Signature::scalars),
             compiled.ctx.get_type(function_type.base()).cloned(),
         ) else {
             continue;
@@ -883,7 +884,7 @@ fn build_osr_with<'c>(
             outputs: outputs.iter().copied().collect(),
         });
         let id = dil.intern_type(osr_type);
-        match Signature::of(dil, id, false) {
+        match Signature::of(dil, id, false).and_then(Signature::scalars) {
             Ok(sig) => {
                 let params: Result<Vec<_>, String> = sig
                     .params

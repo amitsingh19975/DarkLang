@@ -37,8 +37,12 @@ impl IrCstParser for BuiltinDialect {
                 "tensor" | "memref" | "vector" | "array" => {
                     type_params(p, Params::Shaped);
                 }
-                "complex" | "tuple" => {
+                "complex" => {
                     type_params(p, Params::Types);
+                }
+                // the layout word first, as a struct has it: `tuple<c, i32, f32>`
+                "tuple" => {
+                    type_params(p, Params::Tuple);
                 }
                 "struct" | "union" => {
                     type_params(p, Params::Fields);
@@ -158,6 +162,8 @@ enum Params {
     Shaped,
     /// `<type, type, ...>`
     Types,
+    /// `<type, ...>` after an optional layout word (`c`, `reorder`, `packed`)
+    Tuple,
     /// `<name: type, ...>`
     Fields,
     /// `<"text", "text">`
@@ -173,6 +179,17 @@ fn type_params(p: &mut Parser, kind: Params) -> CompletedMarker {
             p.delimited(RAngle, Some(Comma), |p| match kind {
                 Params::Types => {
                     p.ty();
+                }
+                Params::Tuple => {
+                    // (only the first element, and only the words of a layout: another bare word is a type)
+                    let is_first = std::mem::take(&mut first);
+                    if is_first && p.at(Identifier) && matches!(&*p.nth_text(0), "c" | "reorder" | "packed") && (p.nth_at(1, Comma) || p.nth_at(1, RAngle)) {
+                        let n = p.start();
+                        p.bump_any();
+                        n.complete(p, NodeKind::Name);
+                    } else {
+                        p.ty();
+                    }
                 }
                 Params::Strings => {
                     let n = p.start();

@@ -746,7 +746,7 @@ fn programs() -> Vec<(&'static str, String)> {
         ("shard", f32_fn("t_shard", " %t = tensor.splat %f3 : tensor<4xf32>\n %s = \"shard.sharding\"() <{grid = @g, split_axes = []}> : () -> !shard.sharding\n %x = \"shard.shard\"(%t, %s) : (tensor<4xf32>, !shard.sharding) -> tensor<4xf32>\n %y = \"shard.all_reduce\"(%x) <{grid = @g, reduction = #shard<partial sum>}> : (tensor<4xf32>) -> tensor<4xf32>\n %p = \"shard.process_linear_index\"() <{grid = @g}> : () -> index\n %v = tensor.extract %y[%p] : tensor<4xf32>\n func.return %v : f32").replacen("func.func @t_shard", "shard.grid @g(shape = 1)\nfunc.func @t_shard", 1)),
         ("llvm arithmetic", "func.func @t_llvm_arith() -> i32 {\n %a = \"llvm.mlir.constant\"() <{value = 20 : i32}> : () -> i32\n %b = \"llvm.mlir.constant\"() <{value = 6 : i32}> : () -> i32\n %s = \"llvm.add\"(%a, %b) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32\n %m = \"llvm.mul\"(%s, %b) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32\n %d = \"llvm.sdiv\"(%m, %a) : (i32, i32) -> i32\n %lt = \"llvm.icmp\"(%b, %a) <{predicate = 2 : i64}> : (i32, i32) -> i1\n %r = \"llvm.select\"(%lt, %d, %b) : (i1, i32, i32) -> i32\n func.return %r : i32\n}".to_owned()),
         ("llvm memory", "func.func @t_llvm_memory() -> i32 {\n %n = \"llvm.mlir.constant\"() <{value = 4 : i64}> : () -> i64\n %one = \"llvm.mlir.constant\"() <{value = 1 : i64}> : () -> i64\n %v = \"llvm.mlir.constant\"() <{value = 42 : i32}> : () -> i32\n %p = \"llvm.alloca\"(%n) <{elem_type = i32, alignment = 4 : i64}> : (i64) -> !llvm.ptr\n %q = \"llvm.getelementptr\"(%p, %one) <{elem_type = i32, rawConstantIndices = array<i32: -2147483648>}> : (!llvm.ptr, i64) -> !llvm.ptr\n \"llvm.store\"(%v, %q) : (i32, !llvm.ptr) -> ()\n %x = \"llvm.load\"(%q) : (!llvm.ptr) -> i32\n func.return %x : i32\n}".to_owned()),
-        ("llvm memory in mlir syntax", "func.func @t_llvm_memory_syntax() -> i32 {\n %n = arith.constant 4 : i64\n %one = arith.constant 1 : index\n %five = arith.constant 5 : i32\n %nine = arith.constant 9 : i32\n %p = llvm.alloca %n x i32 {alignment = 4 : i64} : (i64) -> !llvm.ptr\n %q = llvm.getelementptr %p[%one] : (!llvm.ptr, index) -> !llvm.ptr, i32\n llvm.store %five, %q {alignment = 4 : i64} : i32, !llvm.ptr\n %pair = llvm.cmpxchg %q, %five, %nine seq_cst seq_cst : !llvm.ptr, i32\n %old = \"llvm.extractvalue\"(%pair) <{position = array<i64: 0>}> : (!llvm.struct<(i32, i1)>) -> i32\n %added = llvm.atomicrmw add %q, %five seq_cst : !llvm.ptr, i32\n %now = llvm.load %q : !llvm.ptr -> i32\n %f = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<a: i8, b: i32>\n %w = llvm.load %f : !llvm.ptr -> i32\n %i = llvm.ptrtoint %q : !llvm.ptr to i64\n %back = llvm.inttoptr %i : i64 to !llvm.ptr\n %again = llvm.load %back : !llvm.ptr -> i32\n %s = arith.addi %old, %added : i32\n %s2 = arith.addi %s, %now : i32\n %s3 = arith.addi %s2, %again : i32\n %r = arith.addi %s3, %w : i32\n func.return %r : i32\n}".to_owned()),
+        ("llvm memory in mlir syntax", "func.func @t_llvm_memory_syntax() -> i32 {\n %n = arith.constant 4 : i64\n %one = arith.constant 1 : index\n %five = arith.constant 5 : i32\n %nine = arith.constant 9 : i32\n %p = llvm.alloca %n x i32 {alignment = 4 : i64} : (i64) -> !llvm.ptr\n %q = llvm.getelementptr %p[%one] : (!llvm.ptr, index) -> !llvm.ptr, i32\n llvm.store %five, %q {alignment = 4 : i64} : i32, !llvm.ptr\n %pair = llvm.cmpxchg %q, %five, %nine seq_cst seq_cst : !llvm.ptr, i32\n %old = \"llvm.extractvalue\"(%pair) <{position = array<i64: 0>}> : (!llvm.struct<(i32, i1)>) -> i32\n %added = llvm.atomicrmw add %q, %five seq_cst : !llvm.ptr, i32\n %now = llvm.load %q : !llvm.ptr -> i32\n %f = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<c, a: i8, b: i32>\n %w = llvm.load %f : !llvm.ptr -> i32\n %i = llvm.ptrtoint %q : !llvm.ptr to i64\n %back = llvm.inttoptr %i : i64 to !llvm.ptr\n %again = llvm.load %back : !llvm.ptr -> i32\n %s = arith.addi %old, %added : i32\n %s2 = arith.addi %s, %now : i32\n %s3 = arith.addi %s2, %again : i32\n %r = arith.addi %s3, %w : i32\n func.return %r : i32\n}".to_owned()),
         ("llvm branches", "func.func @t_llvm_branch() -> f32 {\n %a = \"llvm.mlir.constant\"() <{value = 9.0 : f32}> : () -> f32\n %t = \"llvm.mlir.constant\"() <{value = true}> : () -> i1\n \"llvm.cond_br\"(%t)[^yes, ^no] <{operandSegmentSizes = array<i32: 1, 0, 0>}> : (i1) -> ()\n^yes:\n %r = \"llvm.intr.sqrt\"(%a) <{fastmathFlags = #llvm.fastmath<none>}> : (f32) -> f32\n \"llvm.br\"()[^done(%r : f32)] : () -> ()\n^no:\n \"llvm.br\"()[^done(%a : f32)] : () -> ()\n^done(%x: f32):\n \"llvm.return\"(%x) : (f32) -> ()\n}".to_owned()),
         ("llvm intrinsics", "func.func @t_llvm_intr() -> i32 {\n %n = \"llvm.mlir.constant\"() <{value = 8 : i64}> : () -> i64\n %four = \"llvm.mlir.constant\"() <{value = 4 : i64}> : () -> i64\n %v = \"llvm.mlir.constant\"() <{value = 7 : i8}> : () -> i8\n %a = \"llvm.alloca\"(%n) <{elem_type = i8}> : (i64) -> !llvm.ptr\n %b = \"llvm.alloca\"(%n) <{elem_type = i8}> : (i64) -> !llvm.ptr\n \"llvm.intr.memset\"(%a, %v, %four) <{isVolatile = false}> : (!llvm.ptr, i8, i64) -> ()\n \"llvm.intr.memcpy\"(%b, %a, %four) <{isVolatile = false}> : (!llvm.ptr, !llvm.ptr, i64) -> ()\n %x = \"llvm.load\"(%b) : (!llvm.ptr) -> i32\n %big = \"llvm.mlir.constant\"() <{value = 5 : i32}> : () -> i32\n %small = \"llvm.mlir.constant\"() <{value = 9 : i32}> : () -> i32\n %m = \"llvm.intr.smax\"(%big, %small) : (i32, i32) -> i32\n %c = \"llvm.intr.ucmp\"(%big, %small) : (i32, i32) -> i32\n %s = \"llvm.add\"(%m, %c) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32\n %r = \"llvm.add\"(%s, %x) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32\n func.return %r : i32\n}".to_owned()),
         ("llvm saturating, overflow and bit intrinsics", r#"func.func @t_llvm_sat() -> i32 {
@@ -836,6 +836,40 @@ func.func @t_range_function() -> i32 {
  %r2 = func.call @rf_inc(%b) : (i32) -> i32
  %s = arith.addi %r1, %r2 : i32
  func.return %s : i32
+}"#.to_owned()),
+        ("the default and the C layout of a struct in memory", r#"func.func @t_default_layout() -> i64 {
+ %one = arith.constant 1 : i64
+ %p = llvm.alloca %one x struct<a: i8, b: i64, c: i8, d: i32> : (i64) -> !llvm.ptr
+ %q = llvm.alloca %one x struct<c, a: i8, b: i64, c: i8, d: i32> : (i64) -> !llvm.ptr
+ %a = arith.constant 3 : i8
+ %b = arith.constant 4000000000 : i64
+ %c = arith.constant 5 : i8
+ %d = arith.constant 600 : i32
+ %pa = llvm.getelementptr %p[0, 0] : (!llvm.ptr) -> !llvm.ptr, struct<a: i8, b: i64, c: i8, d: i32>
+ %pb = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<a: i8, b: i64, c: i8, d: i32>
+ %pc = llvm.getelementptr %p[0, 2] : (!llvm.ptr) -> !llvm.ptr, struct<a: i8, b: i64, c: i8, d: i32>
+ %pd = llvm.getelementptr %p[0, 3] : (!llvm.ptr) -> !llvm.ptr, struct<a: i8, b: i64, c: i8, d: i32>
+ llvm.store %a, %pa : i8, !llvm.ptr
+ llvm.store %b, %pb : i64, !llvm.ptr
+ llvm.store %c, %pc : i8, !llvm.ptr
+ llvm.store %d, %pd : i32, !llvm.ptr
+ %qa = llvm.getelementptr %q[0, 0] : (!llvm.ptr) -> !llvm.ptr, struct<c, a: i8, b: i64, c: i8, d: i32>
+ %qb = llvm.getelementptr %q[0, 1] : (!llvm.ptr) -> !llvm.ptr, struct<c, a: i8, b: i64, c: i8, d: i32>
+ llvm.store %a, %qa : i8, !llvm.ptr
+ llvm.store %b, %qb : i64, !llvm.ptr
+ %ra = llvm.load %pa : !llvm.ptr -> i8
+ %rb = llvm.load %pb : !llvm.ptr -> i64
+ %rc = llvm.load %pc : !llvm.ptr -> i8
+ %rd = llvm.load %pd : !llvm.ptr -> i32
+ %sa = arith.extui %ra : i8 to i64
+ %sc = arith.extui %rc : i8 to i64
+ %sd = arith.extui %rd : i32 to i64
+ %qr = llvm.load %qb : !llvm.ptr -> i64
+ %t1 = arith.addi %sa, %rb : i64
+ %t2 = arith.addi %t1, %sc : i64
+ %t3 = arith.addi %t2, %sd : i64
+ %t4 = arith.addi %t3, %qr : i64
+ func.return %t4 : i64
 }"#.to_owned()),
         ("llvm aggregates", "func.func @t_llvm_agg() -> i32 {\n %zero = \"llvm.mlir.zero\"() : () -> !llvm.struct<(i32, f32)>\n %a = \"llvm.mlir.constant\"() <{value = 40 : i32}> : () -> i32\n %s = \"llvm.insertvalue\"(%zero, %a) <{position = array<i64: 0>}> : (!llvm.struct<(i32, f32)>, i32) -> !llvm.struct<(i32, f32)>\n %x = \"llvm.extractvalue\"(%s) <{position = array<i64: 0>}> : (!llvm.struct<(i32, f32)>) -> i32\n %arr = \"llvm.mlir.zero\"() : () -> !llvm.array<3 x i32>\n %two = \"llvm.mlir.constant\"() <{value = 2 : i32}> : () -> i32\n %b = \"llvm.insertvalue\"(%arr, %two) <{position = array<i64: 2>}> : (!llvm.array<3 x i32>, i32) -> !llvm.array<3 x i32>\n %y = \"llvm.extractvalue\"(%b) <{position = array<i64: 2>}> : (!llvm.array<3 x i32>) -> i32\n %r = \"llvm.add\"(%x, %y) <{overflowFlags = #llvm.overflow<none>}> : (i32, i32) -> i32\n func.return %r : i32\n}".to_owned()),
         ("nested modules", "module @nlib {\n func.func @bump(%a: i32) -> i32 {\n %one = arith.constant 1 : i32\n %r = arith.addi %a, %one : i32\n func.return %r : i32\n }\n func.func @twice(%a: i32) -> i32 {\n %b = func.call @bump(%a) : (i32) -> i32\n %c = func.call @bump(%b) : (i32) -> i32\n func.return %c : i32\n }\n}\nfunc.func @t_nested() -> i32 {\n %a = arith.constant 40 : i32\n %r = func.call @nlib::@twice(%a) : (i32) -> i32\n func.return %r : i32\n}".to_owned()),
@@ -1550,4 +1584,25 @@ fn the_new_dialects_run_natively_as_in_the_vm() {
 fn a_wasm_global_and_spirv_functions_with_calls_lower_to_mlir_and_compile() {
     lowers("wasmssa.global @wg i32 mutable : {\n %k = wasmssa.const 40 : i32\n wasmssa.return %k : i32\n}\nwasmssa.func @t_wasm_global(%p: !wasmssa<local ref to i32>) -> i32 {\n %g = wasmssa.global_get @wg : i32\n %a = wasmssa.local_get %p : ref to i32\n %u = wasmssa.add %g %a : i32\n wasmssa.global_set @wg to %u : i32\n %v = wasmssa.global_get @wg : i32\n wasmssa.local_set %p : ref to i32 to %v : i32\n %r = wasmssa.call @wasm_other(%v) : (i32) -> i32\n wasmssa.return %r : i32\n}\nwasmssa.func @wasm_other(%a: !wasmssa<local ref to i32>) -> i32 {\n %x = wasmssa.local_get %a : ref to i32\n wasmssa.return %x : i32\n}").unwrap();
     lowers("spirv.func @t_spirv_call() -> i32 \"None\" {\n %c = spirv.Constant 21 : i32\n %r = spirv.FunctionCall @spirv_twice(%c) : (i32) -> i32\n spirv.ReturnValue %r : i32\n}\nspirv.func @spirv_twice(%a: i32) -> i32 \"None\" {\n %r = spirv.IAdd %a, %a : i32\n spirv.ReturnValue %r : i32\n}").unwrap();
+}
+
+/// Native code does not make a C call with a struct by value: the C ABI for one is per target and LLVM does not do it (it returns `{i32, i32}` in two registers, where C packs a
+/// `div_t` into one, so the remainder came back wrong). The JIT refuses the program (`E191`, as for any op it cannot convert), and the VM, which has libffi, runs it.
+#[test]
+fn a_c_call_with_a_struct_by_value_is_not_made_by_native_code() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    use std::sync::Arc;
+    let source = "func.func private @div(i32, i32) -> struct<c, quot: i32, rem: i32> attributes {lib = \"c\", cc = \"c\"}\n\
+        func.func @remainder(%a: i32, %b: i32) -> i32 {\n %d = func.call @div(%a, %b) : (i32, i32) -> struct<c, quot: i32, rem: i32>\n \
+        %r = struct.extract %d, rem : struct<c, quot: i32, rem: i32>\n func.return %r : i32\n}";
+    let runtime = Arc::new(Runtime::new());
+    let started = Tiering::start(runtime.clone(), source, Policy { threshold: 1, level: 0, check: false });
+    let message = started.err().expect("the JIT refuses a struct by value in a C call");
+    assert!(message.contains("struct by value"), "{message}");
+    // the VM does it, through libffi
+    let vm = Vm::with_runtime(runtime);
+    vm.add_source(source).unwrap();
+    assert_eq!(vm.call("remainder", &[Value::Int(47), Value::Int(5)]), Ok(Value::Int(2)));
 }

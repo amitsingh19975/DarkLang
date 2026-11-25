@@ -8,6 +8,18 @@
 //!
 //! `lib` is a library name (`"c"`, `"libm"`), a file name or a path; `"process"` is the running program itself. `symbol` is the name in the
 //! library when it differs from the function's.
+//!
+//! A parameter or a result may be a struct **by value**, `struct<c, ...>` or `tuple<c, ...>` (C's layout: the language's own is not, and the declaration is refused with
+//! that said), whose fields are integers up to 64 bits, `f32`, `f64`, pointers, structs and arrays of them (a union has none by value):
+//!
+//! ```text
+//! func.func private @div(i32, i32) -> struct<c, quot: i32, rem: i32> attributes {lib = "c", cc = "c"}
+//! func.func private @ldiv(i64, i64) -> struct<c, quot: i64, rem: i64> attributes {lib = "c", cc = "c"}
+//! ```
+//!
+//! libffi passes it as the target's C ABI does (in registers, in two, or in memory, a large result through a pointer the caller makes). Only the VM does
+//! this: native code does not make such a call (LLVM does not follow the C ABI for an aggregate, and a remainder came back wrong), so the JIT refuses the
+//! program (`E191`) and the VM runs it. A struct by value is not in a boxed entry, a callback or an exported function.
 
 use std::ffi::{CStr, CString, c_void};
 use std::sync::Arc;

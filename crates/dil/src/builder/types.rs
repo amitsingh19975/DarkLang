@@ -228,7 +228,7 @@ impl Types {
         self.intern(Type::Aggregate {
             kind: crate::parser::ir::types::AggKind::Struct,
             fields,
-            repr: crate::parser::ir::types::Repr::C,
+            repr: crate::parser::ir::types::Repr::default(),
         })
     }
 
@@ -378,7 +378,7 @@ impl Builder {
         self.types.intern(Type::Aggregate {
             kind,
             fields: out,
-            repr: crate::parser::ir::types::Repr::C,
+            repr: crate::parser::ir::types::Repr::default(),
         })
     }
 }

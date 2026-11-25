@@ -313,25 +313,25 @@ mod tests {
 
     #[test]
     fn the_language_picks_the_layout_of_each_struct() {
-        // as C lays it out: a 0, b 8, c 16, d 20, 24 in all
+        // the language's layout is the default: reordered by alignment, b 0, d 8, a 12, c 13, 16 in all; the order of the type is untouched
         let (layout, offsets) = of("struct<a: i8, b: i64, c: i8, d: i32>");
-        assert_eq!(
-            (layout.map(|l| l.size), offsets),
-            (Some(24), Some(vec![0, 8, 16, 20]))
-        );
-        // `c` says the same
-        assert_eq!(
-            of("struct<c, a: i8, b: i64, c: i8, d: i32>")
-                .0
-                .map(|l| (l.size, l.align)),
-            Some((24, 8))
-        );
-        // reordered by alignment: b 0, d 8, a 12, c 13, 16 in all; the order of the type is untouched
-        let (layout, offsets) = of("struct<reorder, a: i8, b: i64, c: i8, d: i32>");
         assert_eq!(
             (layout.map(|l| (l.size, l.align)), offsets),
             (Some((16, 8)), Some(vec![12, 0, 13, 8]))
         );
+        // `reorder` says the same
+        assert_eq!(of("struct<reorder, a: i8, b: i64, c: i8, d: i32>"), of("struct<a: i8, b: i64, c: i8, d: i32>"));
+        // `c` asks for C's: in the order declared, a 0, b 8, c 16, d 20, 24 in all
+        let (layout, offsets) = of("struct<c, a: i8, b: i64, c: i8, d: i32>");
+        assert_eq!(
+            (layout.map(|l| (l.size, l.align)), offsets),
+            (Some((24, 8)), Some(vec![0, 8, 16, 20]))
+        );
+        // a tuple is a struct, so it is the language's too, and `tuple<c, ...>` (which `!llvm.struct` is) is C's
+        assert_eq!(of("tuple<i8, i64, i8, i32>"), of("struct<0: i8, 1: i64, 2: i8, 3: i32>"));
+        assert_eq!(of("tuple<i8, i64, i8, i32>").0.map(|l| l.size), Some(16));
+        assert_eq!(of("tuple<c, i8, i64, i8, i32>").0.map(|l| l.size), Some(24));
+        assert_eq!(of("!llvm.struct<(i8, i64, i8, i32)>").0.map(|l| l.size), Some(24));
     }
 
     #[test]
@@ -397,7 +397,7 @@ mod tests {
 
     #[test]
     fn a_struct_pads_each_field_to_its_alignment_and_the_whole_to_the_largest() {
-        let (l, o) = of("struct<a: i8, b: i32, c: i8>");
+        let (l, o) = of("struct<c, a: i8, b: i32, c: i8>");
         assert_eq!(
             (l, o),
             (Some(TypeLayout { size: 12, align: 4 }), Some(vec![0, 4, 8]))
@@ -407,7 +407,7 @@ mod tests {
             (l, o),
             (Some(TypeLayout { size: 8, align: 4 }), Some(vec![0, 4]))
         );
-        let (l, o) = of("struct<a: i8, b: f64>");
+        let (l, o) = of("struct<c, a: i8, b: f64>");
         assert_eq!(
             (l, o),
             (Some(TypeLayout { size: 16, align: 8 }), Some(vec![0, 8]))
@@ -450,7 +450,7 @@ mod tests {
         assert_eq!(of("i256").0, sixteen(32));
         assert_eq!(of("i4096").0, sixteen(512));
         // a field of one is placed at its alignment: a 0, b 16, c 48, 64 in all
-        let (layout, offsets) = of("struct<a: i8, b: i256, c: i32>");
+        let (layout, offsets) = of("struct<c, a: i8, b: i256, c: i32>");
         assert_eq!(
             (layout.map(|l| l.size), offsets),
             (Some(64), Some(vec![0, 16, 48]))
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn a_type_info_record_is_forty_bytes_with_the_same_header_in_every_variant() {
-        // the compact enum layout: a union of variant structs, each starting with the tag and the common fields
+        // the compact enum layout: a union of variant structs, each starting with the tag and the common fields; a variant is `c`, so its tag stays first
         const COMMON: &str = "tag: i8, flags: i8, algn: i16, idx: i32, size: i64, name: i32, origin: i32";
         let header = vec![0, 1, 2, 4, 8, 16, 20];
         for (fields, tail, size) in [
@@ -468,13 +468,13 @@ mod tests {
             ("len: i64, elem: i32, form: i8", vec![24, 32, 36], 40),
             ("members_off: i32, members_len: i32, layout: i8, is_union: i1", vec![24, 28, 32, 33], 40),
         ] {
-            let (layout, offsets) = of(&format!("struct<{COMMON}, {fields}>"));
+            let (layout, offsets) = of(&format!("struct<c, {COMMON}, {fields}>"));
             let want: Vec<u64> = header.iter().chain(&tail).copied().collect();
             assert_eq!((layout.map(|l| l.size), offsets), (Some(size), Some(want)), "{fields}");
         }
         let union = format!(
-            "union<int: struct<{COMMON}, signed: i1, bits: i32, lanes: i32>, array: struct<{COMMON}, len: i64, elem: i32, form: i8>, \
-             float: struct<{COMMON}, format: i8, lanes: i32>>"
+            "union<int: struct<c, {COMMON}, signed: i1, bits: i32, lanes: i32>, array: struct<c, {COMMON}, len: i64, elem: i32, form: i8>, \
+             float: struct<c, {COMMON}, format: i8, lanes: i32>>"
         );
         assert_eq!(of(&union).0, Some(TypeLayout { size: 40, align: 8 }));
         // `reorder` moves the tag, which is why the variants of an enum are laid out in the order the front end gives them
@@ -494,7 +494,7 @@ mod tests {
         // a scalable vector has no size until it runs
         assert_eq!(of("vector<[4]xi32>").0, None);
         // a vector in a struct sits at its alignment: a 0, v 16, 32 in all
-        let (layout, offsets) = of("struct<a: i8, v: vector<4xi32>>");
+        let (layout, offsets) = of("struct<c, a: i8, v: vector<4xi32>>");
         assert_eq!(
             (layout.map(|l| l.size), offsets),
             (Some(32), Some(vec![0, 16]))

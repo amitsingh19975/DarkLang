@@ -103,7 +103,10 @@ marked (host) types        no IR type: an error in any IR signature
 
 - Layout is declared, never guessed: a type's layout follows a fixed, documented rule, and `fn.ir` code that touches a
   type uses `layout.offset_of`. C layout is followed only when asked (`struct(c)`, `enum(c)`), as in other languages: C has no
-  standard for enums with payloads, so the default enum layout is the compact one. A spare bit or a null in a payload is used
+  standard for enums with payloads, so the default enum layout is the compact one. The IR says the same: a plain `struct<...>`
+  is the language's layout (fields by decreasing alignment), `struct<c, ...>` is C's, and `!llvm.struct` is C. A tuple is the struct of positional fields (`tuple<A, B>` is
+  `struct<0: A, 1: B>`, `tuple<c, A, B>` is `struct<c, 0: A, 1: B>`), so it is laid out and optimized as any struct is. A variant of an enum is
+  a `c` struct that starts with the tag, which the front end writes in the order it wants (so the tag stays first). A spare bit or a null in a payload is used
   for the tag automatically (below); `struct(c)` and `enum(c)` opt out.
 - **Optional values.** The IR has no niche layout (no `Option`, no variant type): the front end builds an optional from what
   the IR has, and the user writes nothing for it. `?T` is as small as `T` when `T` has a free bit pattern, and the rule is one

@@ -2292,6 +2292,50 @@ fn a_declared_library_function_is_opened_and_called() {
 }
 
 #[test]
+fn a_c_function_that_returns_a_struct_by_value() {
+    // `div_t div(int, int)` is 8 bytes, in a register; `ldiv_t ldiv(long, long)` is 16, in two
+    let vm = Vm::new();
+    vm.add_source(
+        "func.func private @div(i32, i32) -> struct<c, quot: i32, rem: i32> attributes {lib = \"c\", cc = \"c\"}\n\
+         func.func private @ldiv(i64, i64) -> struct<c, quot: i64, rem: i64> attributes {lib = \"c\", cc = \"c\"}\n\
+         func.func @quot(%a: i32, %b: i32) -> i32 {\n %d = func.call @div(%a, %b) : (i32, i32) -> struct<c, quot: i32, rem: i32>\n \
+         %q = struct.extract %d, quot : struct<c, quot: i32, rem: i32>\n %r = struct.extract %d, rem : struct<c, quot: i32, rem: i32>\n \
+         %h = arith.constant 100 : i32\n %s = arith.muli %q, %h : i32\n %t = arith.addi %s, %r : i32\n func.return %t : i32\n}\n\
+         func.func @wide(%a: i64, %b: i64) -> i64 {\n %d = func.call @ldiv(%a, %b) : (i64, i64) -> struct<c, quot: i64, rem: i64>\n \
+         %q = struct.extract %d, quot : struct<c, quot: i64, rem: i64>\n func.return %q : i64\n}",
+    )
+    .unwrap();
+    // 47 / 5: quotient 9, remainder 2
+    assert_eq!(vm.call("quot", &[Value::Int(47), Value::Int(5)]), Ok(Value::Int(902)));
+    assert_eq!(vm.call("wide", &[Value::Int(1_000_000_000_007), Value::Int(1000)]), Ok(Value::Int(1_000_000_000)));
+    // called directly, it gives the struct value
+    let Ok(Value::Struct(fields)) = vm.call("div", &[Value::Int(47), Value::Int(5)]) else { panic!("a struct") };
+    assert_eq!(fields.to_vec(), [Value::Int(9), Value::Int(2)]);
+}
+
+#[test]
+fn a_struct_passed_to_c_must_be_the_c_layout() {
+    // the language's own layout is not C's: `struct<quot: i32, rem: i32>` is reordered, so it is refused where the function is declared
+    let vm = Vm::new();
+    let r = vm.add_source("func.func private @div(i32, i32) -> struct<quot: i32, rem: i32> attributes {lib = \"c\", cc = \"c\"}");
+    let message = r.expect_err("a struct that is not C's");
+    assert!(message.contains("struct<c, ...>"), "{message}");
+    // a union has none by value
+    let vm = Vm::new();
+    let message = vm.add_source("func.func private @f(union<a: i32, b: f32>) attributes {lib = \"c\", cc = \"c\"}").expect_err("a union");
+    assert!(message.contains("union"), "{message}");
+}
+
+#[test]
+fn a_function_the_vm_exports_has_no_struct_by_value() {
+    // a boxed entry, a callback and native code take scalars: a function of the program with a struct parameter is not given a C signature
+    let vm = Vm::new();
+    vm.add_source("func.func @f(%s: struct<c, a: i32, b: i32>) -> i32 {\n %a = struct.extract %s, a : struct<c, a: i32, b: i32>\n func.return %a : i32\n}").unwrap();
+    let arg = Value::Struct(std::sync::Arc::new(vec![Value::Int(5), Value::Int(6)]));
+    assert_eq!(vm.call("f", &[arg]), Ok(Value::Int(5)));
+}
+
+#[test]
 fn a_variadic_function_takes_the_extra_arguments() {
     let vm = Vm::new();
     let out = vm.add_buffer("out", 64).unwrap();
@@ -3841,12 +3885,15 @@ fn a_union_stored_through_a_pointer_is_copied_by_its_own_size() {
 #[test]
 fn the_layout_of_a_type_is_a_constant_before_the_vm_runs_it() {
     // `layout.size_of`, `align_of` and `offset_of` are folded to constants by the checks the VM starts with
-    let src = "func.func @size() -> index {\n %n = layout.size_of : struct<a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
-        func.func @align() -> index {\n %n = layout.align_of : struct<a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
-        func.func @offset() -> index {\n %n = layout.offset_of c : struct<a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
-        func.func @wide() -> index {\n %n = layout.size_of : i256\n func.return %n : index\n}";
+    let src = "func.func @size() -> index {\n %n = layout.size_of : struct<c, a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
+        func.func @align() -> index {\n %n = layout.align_of : struct<c, a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
+        func.func @offset() -> index {\n %n = layout.offset_of c : struct<c, a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
+        func.func @wide() -> index {\n %n = layout.size_of : i256\n func.return %n : index\n}\n\
+        func.func @compact() -> index {\n %n = layout.size_of : struct<a: i8, b: i64, c: i32>\n func.return %n : index\n}";
     assert_eq!(run_int(src, "size"), Value::Int(24));
     assert_eq!(run_int(src, "align"), Value::Int(8));
     assert_eq!(run_int(src, "offset"), Value::Int(16));
+    // with no word the layout is the language's: the fields by alignment, 16 bytes
+    assert_eq!(run_int(src, "compact"), Value::Int(16));
     assert_eq!(run_int(src, "wide"), Value::Int(32));
 }
