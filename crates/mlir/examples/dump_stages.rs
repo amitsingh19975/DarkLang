@@ -3,6 +3,7 @@
 //! ```text
 //! cargo run -p dark-lang-mlir --example dump_stages -- examples/dil/native_check.dil cell llvm-ir
 //! cargo run -p dark-lang-mlir --example dump_stages -- examples/dil/native_check.dil cell optimized --check
+//! cargo run -p dark-lang-mlir --example dump_stages -- examples/dil/native_check.dil cell asm --level 0
 //! ```
 
 fn main() -> Result<(), String> {
@@ -12,9 +13,10 @@ fn main() -> Result<(), String> {
         args.get(1).ok_or("a function")?,
         args.get(2).map(String::as_str).unwrap_or("optimized"),
     );
+    let level = args.iter().position(|a| a == "--level").and_then(|i| args.get(i + 1)).and_then(|n| n.parse().ok()).unwrap_or(2);
     let check = args.iter().any(|a| a == "--check");
     let source = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let stages = dark_lang_mlir::inspect::stages_checked(&source, 2, check)?;
+    let stages = dark_lang_mlir::inspect::stages_checked(&source, level, check)?;
     let found = stages.iter().find(|s| s.name == stage).ok_or_else(|| {
         format!(
             "no stage `{stage}`: {}",
