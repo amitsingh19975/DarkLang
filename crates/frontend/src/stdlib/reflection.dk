@@ -1,5 +1,6 @@
 use .base
 use .build
+use .syntax      // Ident
 
 RelPtr :: fn($T: type) -> type {
     return struct(transparent) {
@@ -43,7 +44,7 @@ IntExtra      :: struct(packed) { restricted: bool }     // the integer has a ra
 ArrayExtra    :: struct(packed) { form: ArrayForm }
 RecordExtra   :: struct(packed) { layout: Layout, is_union: bool, pinned: bool }
 FunctionExtra :: struct(packed) { result_mode: Mode, unsafe: bool, variadic: bool }
-VariantsExtra :: struct(packed) { has_payload: bool, pinned: bool }
+VariantsExtra :: struct(packed) { has_payload: bool, pinned: bool, open: bool }   // open: values other than the variants are valid (`enum(T, open)`)
 
 Extra :: union(packed) {
     raw: u16,
@@ -111,15 +112,15 @@ FunctionInfo :: struct(c) {
 }
 
 TypeInfo :: enum(c, u8) {
-    Int: IntInfo,
-    Float: FloatInfo,
-    Mask: MaskInfo,
-    Pointer: PointerInfo,
-    Array: ArrayInfo,
-    Record: RecordInfo,
-    Variants: VariantsInfo,
-    Function: FunctionInfo,
-    Opaque: Header,
+    int(IntInfo),
+    float(FloatInfo),
+    mask(MaskInfo),
+    pointer(PointerInfo),
+    array(ArrayInfo),
+    record(RecordInfo),
+    variants(VariantsInfo),
+    function(FunctionInfo),
+    opaque(Header),
 }
 
 MemberFlags :: struct(packed) {
@@ -236,6 +237,33 @@ VTableHeader :: struct(c) {
 
 @compiler(Type.info)
 type_info :: fn($T: type) -> in TypeInfo
+
+// Names as identifiers, for compile-time code (section 40): `self.#(f.ident)` splices the member's own name, the user's exactly. Only at compile
+// time: an `Ident` is the compiler's interned name, and the blob keeps the text (`name`).
+extend Member {
+    @compiler(Member.ident)
+    ident :: fn(self: in Member) -> Ident
+}
+
+extend Variant {
+    @compiler(Variant.ident)
+    ident :: fn(self: in Variant) -> Ident
+}
+
+extend Param {
+    @compiler(Param.ident)
+    ident :: fn(self: in Param) -> Ident
+}
+
+// On a function type, the parts of its signature as types: `F.Params` is the tuple of the parameter types (forwarded with `...args: F.Params`) and
+// `F.Result` the result type (`()` when it returns nothing). Wrappers are written with them: `fn(...args: F.Params) -> F.Result { return f(...args) }`.
+extend $F where F.Info is .function(_) {
+    @compiler(Type.fn_params)
+    Params :: type
+
+    @compiler(Type.fn_result)
+    Result :: type
+}
 
 /** Implement after when we declare basic syntax like match
 extend TypeInfo {

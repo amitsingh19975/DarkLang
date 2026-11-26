@@ -30,6 +30,7 @@ Leaf :: enum {
     @compiler(Parser.expr)       expr,
     @compiler(Parser.stmt)       stmt,
     @compiler(Parser.block)      block,
+    @compiler(Parser.item_block) item_block,    // `{ ... }` holding declarations, not statements
     @compiler(Parser.binder)     binder,
     @compiler(Parser.pat)        pat,
     @compiler(Parser.type)       type,
@@ -39,10 +40,10 @@ Leaf :: enum {
     @compiler(Parser.ir_region)  ir_region,
 }
 
-Atom :: union {
-    @compiler(Kind.Atom.leaf)  leaf: Leaf,
-    @compiler(Kind.Atom.shape) shape: ShapeId,
-    @compiler(Kind.Atom.token) token: Token,
+Atom :: enum {
+    @compiler(Kind.Atom.leaf)  leaf(Leaf),
+    @compiler(Kind.Atom.shape) shape(ShapeId),
+    @compiler(Kind.Atom.token) exact(Token),    // one exact token; not `token`, which would make `.token` (the leaf: any token) ambiguous
 }
 
 // `.one_of(...)`
@@ -50,9 +51,9 @@ Alt :: struct {
     @compiler(Kind.Alt.of) of: Array(Atom)
 }
 
-RepOf :: union {
-    @compiler(Kind.RepOf.atom) atom: Atom,
-    @compiler(Kind.RepOf.alt)  alt: Alt,
+RepOf :: enum {
+    @compiler(Kind.RepOf.atom) atom(Atom),
+    @compiler(Kind.RepOf.alt)  alt(Alt),
 }
 
 // `.opt(k)`, `.many(k, sep)`, `.some(k, sep)`
@@ -62,20 +63,26 @@ Rep :: struct {
     @compiler(Kind.Rep.sep)  sep: ?Token,
 }
 
-Kind :: union {
-    @compiler(Kind.atom) atom: Atom,
-    @compiler(Kind.alt)  alt: Alt,
-    @compiler(Kind.rep)  rep: Rep,
+Kind :: enum {
+    @compiler(Kind.atom) atom(Atom),
+    @compiler(Kind.alt)  alt(Alt),
+    @compiler(Kind.rep)  rep(Rep),
 }
 
-Name :: union {
-    @compiler(Name.ident) ident: Ident,
-    @compiler(Name.token) token: Token,
+Name :: enum {
+    @compiler(Name.ident) ident(Ident),
+    @compiler(Name.token) token(Token),
 }
 
 Item :: struct {
-    @compiler(Item.name) name: Name,
-    @compiler(Item.kind) kind: Kind = .token,
+    @compiler(Item.name)   name: Name,
+    @compiler(Item.kind)   kind: Kind = .token,
+    @compiler(Item.glued)  glued: bool = false,    // no whitespace between the previous item's token and this one's; whitespace is ignored when false
+}
+
+// `.glued` in a form's item list: it sets `glued` on the item after it. It is not an item itself.
+Glue :: enum {
+    @compiler(Glue.glued) glued,
 }
 
 Signature :: struct {
@@ -92,15 +99,15 @@ Syntax :: fn($R: type) -> type {
 
 // =====================================================================================================================
 // Flavours. The grammar of a flavour's parameter list is itself syntax, so the helpers it is made of are written as the
-// `Syntax` values `fn.syntax` stands for, which need no flavour. The order matters: these three, then `fn.syntax`;
+// `Syntax` values `fn.syntax` stands for, which need no flavour. The order matters: these four, then `fn.syntax`;
 // from the declaration of the flavour on, `fn.syntax` can be written. (`fn.ir` is defined by the compiler.)
 // =====================================================================================================================
 
 // `: k` after an item's name; `k` is evaluated at comptime as a Kind
 @private
 KindAnn :: Syntax(Kind){
-    sig = { result = none, items = [
-        { name = ':' },
+    sig = { result = .none, items = [
+        { name = ":" },
         { name = k, kind = .expr } ] },
     build = fn(k: Node) -> Kind { builtin.syntax.kind_of(k) },
 }
@@ -108,26 +115,158 @@ KindAnn :: Syntax(Kind){
 // one item of a form's list: `name` or `name: kind`, where the name is an identifier or an exact token
 @private
 ItemPat :: Syntax(Item){
-    sig = { result = none, items = [
+    sig = { result = .none, items = [
         { name = name, kind = .one_of(.iden, .token) },
         { name = ann,  kind = .opt(KindAnn) } ] },
     build = fn(name: Name, ann: ?Kind) -> Item { builtin.syntax.item(name, ann) },
+}
+
+// `.glued` between two items: the next token follows the previous one with no whitespace (`"#", .glued, "if"`). It is data here, so its own
+// second token is marked glued directly instead of through the flavour that this pattern helps to define.
+@private
+GluePat :: Syntax(Glue){
+    sig = { result = .none, items = [
+        { name = "." },
+        { name = "glued", glued = true } ] },
+    build = fn() -> Glue { .glued },
 }
 
 // `-> stmt`: only the names of `Category` are accepted, so a wrong one is an error at the token and completion and hover list the
 // possible results (`stmt`, `expr`, `item`, `type`, `pat`) from the signature
 @private
 ResultAnn :: Syntax(Category){
-    sig = { result = none, items = [
-        { name = '->' },
+    sig = { result = .none, items = [
+        { name = "->" },
         { name = c, kind = builtin.syntax.variants(Category) } ] },
     build = fn(c: Token) -> Category { builtin.syntax.variant_of(Category, c) },
 }
 
 fn.syntax :: @fn.flavour(
     attrs:  allow(private, inline, shadow, since(int), deprecated(string)),
-    items:  .many(ItemPat, ','),
+    items:  .many(.one_of(ItemPat, GluePat), ","),      // the compiler applies each `.glued` to the item after it
     result: .opt(ResultAnn),
     body:   .call_block,
 )
 
+// MARK: If-else Syntax
+
+@private
+else_if :: fn.syntax(else, if, c: .expr, body: .block) {
+    builtin.node.else_if(c, body)
+}
+
+@private
+else_end :: fn.syntax(else, body: .block) {
+    body
+}
+
+if_ :: fn.syntax(if, c: .expr, then: .block, arms: .many(else_if), last: .opt(else_end)) -> expr {
+    builtin.node.if(c, then, arms, last)
+}
+
+@private
+ct_else_if :: fn.syntax(else, #, .glued, if, c: .expr, body: .block) {
+    builtin.node.else_if(c, body)
+}
+
+// the last `else { }` of a compile-time chain is the same pattern as the runtime one
+
+ct_if :: fn.syntax(#, .glued, if, c: .expr, then: .block, arms: .many(ct_else_if), last: .opt(else_end)) -> expr {
+    builtin.node.ct_if(c, then, arms, last, expose: false)
+}
+
+// the declarations of the chosen branch join the enclosing scope; it has no value, so it is a statement
+using_ct_if_stmt :: fn.syntax(
+    using, #, .glued, if,
+    c: .expr,
+    then: .block,
+    arms: .many(ct_else_if),
+    last: .opt(else_end)
+) -> stmt {
+    builtin.node.ct_if(c, then, arms, last, expose: true)
+}
+
+// the same at item level: the branches hold declarations
+@private
+ct_else_if_items :: fn.syntax(else, #, .glued, if, c: .expr, body: .item_block) {
+    builtin.node.else_if(c, body)
+}
+
+@private
+else_end_items :: fn.syntax(else, body: .item_block) {
+    body
+}
+
+using_ct_if_item :: fn.syntax(
+    using, #, .glued, if,
+    c: .expr,
+    then: .item_block,
+    arms: .many(ct_else_if_items),
+    last: .opt(else_end_items)
+) -> item {
+    builtin.node.ct_if(c, then, arms, last, expose: true)
+}
+
+// MARK: Match Syntax
+
+// `if g` after an arm's pattern; it sees the pattern's bindings and does not count for exhaustiveness
+@private
+match_guard :: fn.syntax(if, g: .expr) {
+    g
+}
+
+// `pattern [if guard] => value`; the pattern is the compiler's `.pat` (deep, with `|` at any depth)
+@private
+match_arm :: fn.syntax(p: .pat, g: .opt(match_guard), =>, body: .one_of(.block, .expr)) {
+    builtin.node.arm(p, g, body)
+}
+
+// arms are separated by commas; after an arm whose body is a block the comma may be left out (the same rule as the `;` after a
+// block-like statement), and a trailing comma is allowed
+match_ :: fn.syntax(match, s: .expr, "{", arms: .many(match_arm, ","), "}") -> expr {
+    builtin.node.match(s, arms)
+}
+
+// the scrutinee is a compile-time value: only the chosen arm is checked and compiled, so the arms may have different types
+ct_match :: fn.syntax(#, .glued, match, s: .expr, "{", arms: .many(match_arm, ","), "}") -> expr {
+    builtin.node.ct_match(s, arms)
+}
+
+// MARK: Loop Syntax
+
+// one clause of a loop header: `pattern in iterable`. A comma between clauses is a product (nested loops); a zip is a tuple of iterables
+// matched by a tuple pattern, `(x, y) in (xs, ys)`. The pattern carries the element's mode (`inout x`, `move x`).
+@private
+loop_clause :: fn.syntax(p: .pat, in, it: .expr) {
+    builtin.node.loop_clause(p, it)
+}
+
+// as a value, a `for` or a `while` is `?T`: `break v` gives `.some(v)`, running out gives `.none`
+for_ :: fn.syntax(for, clauses: .some(loop_clause, ","), body: .block) -> expr {
+    builtin.node.for(clauses, body)
+}
+
+while_ :: fn.syntax(while, c: .expr, body: .block) -> expr {
+    builtin.node.while(c, body)
+}
+
+// `for { }`: no header, so it ends only through `break`. Its type is the type of its `break` values (`never` when it has none), not `?T`.
+// After `for`, a block can't start a pattern, so this and the header form are told apart at the first token.
+for_ever :: fn.syntax(for, body: .block) -> expr {
+    builtin.node.loop(body)
+}
+
+// compile time: unrolled over a tuple, a pack or a comptime array; each copy of the body is checked with its own element type
+ct_for :: fn.syntax(#, .glued, for, clauses: .some(loop_clause, ","), body: .block) -> expr {
+    builtin.node.ct_for(clauses, body)
+}
+
+// a variant of `for`: iterations are independent and may run in any order, at the same time
+for_parallel :: fn.syntax(for, .glued, ".", .glued, parallel, clauses: .some(loop_clause, ","), body: .block) -> stmt {
+    builtin.node.for_parallel(clauses, body)
+}
+
+// a part of `for.parallel`, valid only inside its body: writes to outer variables in it are reductions (per-worker copies, combined at the end)
+for_reduce :: fn.syntax(for, .glued, ".", .glued, reduce, body: .one_of(.block, .stmt)) -> stmt {
+    builtin.node.for_reduce(body)
+}

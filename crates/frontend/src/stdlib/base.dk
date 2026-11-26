@@ -134,7 +134,7 @@ extend Range($T, $Lo, $Hi) {
     //
     // // checked: none when x is outside the range
     // new :: fn(x: Base(T)) -> ?Range(T, Lo, Hi) {
-    //     return if holds(x) { some(new_unchecked(x)) } else { none }
+    //     return if holds(x) { .some(new_unchecked(x)) } else { .none }
     // }
 
     // the caller promises x is in the range: the VM stops here if it is not, and LLVM is told it is (`arith.assume_range`)

@@ -1,0 +1,60 @@
+use .base
+use .reflection
+
+// One type for the owner and the view, 16 bytes. The mode decides which: `in Any` is a view of a value that lives
+// somewhere else (no drop), and `Any` owns its value (dropped through the allocator of its provenance). No allocator is
+// stored: the compiler knows statically which context made an owner (section 26, provenance).
+Any :: struct {
+    type: *TypeInfo,
+    data: *u8,
+}
+
+// Unsafe primitives (section 27; `write` and `read` are placeholders until they are designed):
+//   ptr_of(x)          the address of a place
+//   write(p, move x)   move a value into the memory p points at
+//   read(p)            a view of the value at p
+
+extend Any {
+    // A view of any value; its source is `x` (the default `from(x)`), so `x` is passed by pointer.
+    view :: fn(x: in $T) -> in Any
+    where !T.Info.head.flags.comptime_only {
+        return Any {
+            type = unsafe { ptr_of(T.Info) },
+            data = unsafe { ptr_of(x) },
+        }
+    }
+
+    // An `Any` is already its own view: more specific than the generic one, so it wins and nothing is wrapped twice.
+    view :: fn(self: in Any) -> in Any {
+        return self
+    }
+
+    // An owner, allocated through the context (the default `from(.ctx)`): it is dropped through the same context.
+    box :: fn(x: move $T) -> Any
+    where !T.Info.head.flags.comptime_only {
+        p := context.allocator.alloc(size_of(T), align_of(T))
+        unsafe { write(p, move x) }
+        return Any { type = unsafe { ptr_of(T.Info) }, data = p }
+    }
+
+    // The compiler calls the drop glue with the context of the owner's provenance, so `context.allocator` here is the
+    // allocator that made the block, whatever the context is where the owner goes out of scope.
+    // The value's own destructor is the record's drop glue (null when the type has nothing to drop, section 26).
+    // TODO: `Header` in reflection.dk needs the `drop` slot.
+    @drop
+    drop :: fn(self: move Any) {
+        if self.type.head.drop is .some(glue) { unsafe { glue(self.data) } }
+        context.allocator.free(self.data, self.type.head.size, 1 << self.type.head.align_log2)
+    }
+
+    // Is the value a `T`? One pointer comparison: records are unique.
+    is :: fn(self: in Any, $T: type) -> bool {
+        return self.type == unsafe { ptr_of(T.Info) }
+    }
+
+    // A view of the value as a `T`, if it is one.
+    get :: fn(self: in Any, $T: type) -> ?in T {
+        if !self.is(T) { return .none }
+        return .some(unsafe { read(self.data as *T) })
+    }
+}
