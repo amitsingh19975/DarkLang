@@ -30,21 +30,21 @@ ArrayForm :: enum(u2) { array, slice, vector }
 Layout    :: enum(u2) { reorder, c, packed }
 
 Flags :: struct(packed) {
-    is_packed: bool,
-    is_transparent: bool,
-    comptime_only: bool,
+    isPacked: bool,
+    isTransparent: bool,
+    comptimeOnly: bool,
     signed: bool,
     huge: bool,
-    has_origin: bool,
-    has_attrs: bool,
+    hasOrigin: bool,
+    hasAttrs: bool,
     copy: bool,
 }
 
 IntExtra      :: struct(packed) { restricted: bool }     // the integer has a range narrower than its width: it is in `BlobHeader.ranges`
 ArrayExtra    :: struct(packed) { form: ArrayForm }
-RecordExtra   :: struct(packed) { layout: Layout, is_union: bool, pinned: bool }
-FunctionExtra :: struct(packed) { result_mode: Mode, unsafe: bool, variadic: bool }
-VariantsExtra :: struct(packed) { has_payload: bool, pinned: bool, open: bool }   // open: values other than the variants are valid (`enum(T, open)`)
+RecordExtra   :: struct(packed) { layout: Layout, isUnion: bool, pinned: bool }
+FunctionExtra :: struct(packed) { resultMode: Mode, unsafe: bool, variadic: bool }
+VariantsExtra :: struct(packed) { hasPayload: bool, pinned: bool, open: bool }   // open: values other than the variants are valid (`enum(T, open)`)
 
 Extra :: union(packed) {
     raw: u16,
@@ -59,7 +59,7 @@ Extra :: union(packed) {
 // and the readers both take them from these declarations), where a plain `struct` may be reordered. A record is 32 bytes: the tag, then the largest variant.
 Header :: struct(c) {
     flags:      Flags,
-    align_log2: u8,
+    alignLog2: u8,
     extra:      Extra,       // read the variant the kind says: `record` for a record, `function` for a function, ...
     index:      u32,
     size:       u32,
@@ -102,7 +102,7 @@ RecordInfo :: struct(c) {
 VariantsInfo :: struct(c) {
     using head: Header,
     variants: RelSlice(Variant),
-    tag_type: TypeRef,
+    tagType: TypeRef,
 }
 
 FunctionInfo :: struct(c) {
@@ -125,7 +125,7 @@ TypeInfo :: enum(c, u8) {
 
 MemberFlags :: struct(packed) {
     private: bool,
-    has_attrs: bool,
+    hasAttrs: bool,
     pinned: bool,
 }
 
@@ -169,7 +169,7 @@ AttrArg :: struct(c) {
     value: u64,
 }
 
-// the attributes of a type (`has_attrs` in its flags) and of one of its members (`has_attrs` in the member's), each sorted by `record`
+// the attributes of a type (`hasAttrs` in its flags) and of one of its members (`hasAttrs` in the member's), each sorted by `record`
 TypeAttr :: struct(c) {
     record: u32,
     attr: RelPtr(Attr),
@@ -193,7 +193,7 @@ Ctor :: struct(c) {
 }
 
 Arg :: struct(c) {
-    is_type: bool,
+    isType: bool,
     type: TypeRef,
     value: i64,
 }
@@ -221,8 +221,8 @@ BlobHeader :: struct(c) {
     records: RelSlice(TypeInfo),
     names:   RelPtr(StrData),
     members: RelPtr(u8),
-    type_attrs:   RelSlice(TypeAttr),
-    member_attrs: RelSlice(MemberAttr),
+    typeAttrs:   RelSlice(TypeAttr),
+    memberAttrs: RelSlice(MemberAttr),
     origins: RelSlice(Origin),
     ranges:  RelSlice(RangeEntry),
     huge:    RelSlice(HugeEntry),
@@ -236,7 +236,7 @@ VTableHeader :: struct(c) {
 }
 
 @compiler(Type.info)
-type_info :: fn($T: type) -> in TypeInfo
+typeInfo :: fn($T: type) -> in TypeInfo
 
 // Names as identifiers, for compile-time code (section 40): `self.#(f.ident)` splices the member's own name, the user's exactly. Only at compile
 // time: an `Ident` is the compiler's interned name, and the blob keeps the text (`name`).
@@ -253,6 +253,12 @@ extend Variant {
 extend Param {
     @compiler(Param.ident)
     ident :: fn(self: in Param) -> Ident
+}
+
+// The facts kept in the packed `extra` word, read without knowing where they are packed: `v.hasPayload()`, not `v.extra.variants.hasPayload`
+extend VariantsInfo {
+    hasPayload :: fn(self: in VariantsInfo) -> bool { return self.extra.variants.hasPayload }
+    isOpen     :: fn(self: in VariantsInfo) -> bool { return self.extra.variants.open }
 }
 
 // On a function type, the parts of its signature as types: `F.Params` is the tuple of the parameter types (forwarded with `...args: F.Params`) and

@@ -45,7 +45,7 @@ Outside IR bodies `@name` starts an attribute or directive; inside an IR region 
   `match`, `step`). It is allowed wherever an identifier is (declarations, fields, variants, parameters, member access). `x.r#Info` is a
   user member called `Info`, and `x.Info` stays the record. The prefix is exactly `r#` followed by an identifier start, so it doesn't clash
   with `#if` after a name or with a raw string, `r#"..."`, if there ever is one. The name in type information has no `r#`.
-- Naming (Swift's): types, including associated and nested ones, are PascalCase; fields, methods, functions and enum variants are camelCase
+- Naming (Swift's): types, including associated and nested ones, are PascalCase; fields, methods, functions, enum variants and attributes are camelCase
   (`.some`, `.wouldBlock`), so a variant never collides with the reserved `Type` and `Info` (a lint, section 30).
 - `$` may continue an identifier (`a$b`) but never starts one, so `$T` is `$` then `T` (generic binders, section 19).
 - Operators are maximal runs of operator characters, with a `.` allowed only in a run that starts with one; fixity comes
@@ -68,11 +68,11 @@ S :: struct(packed) { a: i3, b: i5 }
 ```
 
 - An **attribute** is `@name(args)` written before what it annotates: a declaration, an enum variant, a struct field,
-  a union member, or a type-constructor expression (`return @type_info(...) struct(transparent) { ... }`). Zero or more may precede
+  a union member, or a type-constructor expression (`return @typeInfo(...) struct(transparent) { ... }`). Zero or more may precede
   it, on one line or stacked on lines above. The arguments are ordinary expressions; a compiler path is written
   unquoted: `@compiler(Parser.token)`.
 - A **value directive** is the same `@name(args)` on the right side of `::`; it produces a compile-time value.
-  `@fn.flavour` and `@intrinsics_api` are available in the compiler tree only; `@paste` (section 6) and `@operator`
+  `@fn.flavour` and `@intrinsicsApi` are available in the compiler tree only; `@paste` (section 6) and `@operator`
   (section 22) are open to everyone.
 - A **statement directive** is `@name(args)` standing alone as an item or statement, with no declaration after it and
   no value (`@paste(..., as: .code)`).
@@ -85,7 +85,7 @@ S :: struct(packed) { a: i3, b: i5 }
   |---|---|---|
   | `X(...)` | representation: layout or storage | `struct(c)`, `struct(packed)`, `struct(transparent)`, `enum(u8)`, `enum(c, u8)` |
   | `X.name` | a variant of the construct (its grammar or lowering differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `for.parallel`; a part: `for.reduce` |
-  | `@attr` | a property or a hint: the grammar is unchanged | `@private`, `@inline`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@pinned`, `@explicit`, `@unsafe`, `@deref`, `@drop`, `@unroll(N)`, `@type_info(...)` |
+  | `@attr` | a property or a hint: the grammar is unchanged | `@private`, `@inline`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@pinned`, `@explicit`, `@unsafe`, `@deref`, `@drop`, `@unroll(N)`, `@typeInfo(...)` |
   | `#X`, `#( )`, `#{ }`, `#[ ]` | compile time: a construct, an evaluation, a quote, functions applied to a declaration | `#if`, `#match`, `#for`, `#ir`; `#(fib(30))`; `#{ x + 1 }`; `#[flags]` (section 40) |
 
   An `@attr` is read by the compiler and runs no user code; `#[f]` runs the compile-time function `f` on the declaration (section 40).
@@ -123,7 +123,7 @@ marked (host) types        no IR type: an error in any IR signature
 ```
 
 - Layout is declared, never guessed: a type's layout follows a fixed, documented rule, and `fn.ir` code that touches a
-  type uses `layout.offset_of`. C layout is followed only when asked (`struct(c)`, `enum(c)`), as in other languages: C has no
+  type uses `layout.offsetOf`. C layout is followed only when asked (`struct(c)`, `enum(c)`), as in other languages: C has no
   standard for enums with payloads, so the default enum layout is the compact one. The IR says the same: a plain `struct<...>`
   is the language's layout (fields by decreasing alignment), `struct<c, ...>` is C's, and `!llvm.struct` is C. A tuple is the struct of positional fields (`tuple<A, B>` is
   `struct<0: A, 1: B>`, `tuple<c, A, B>` is `struct<c, 0: A, 1: B>`), so it is laid out and optimized as any struct is. A variant of an enum is
@@ -141,8 +141,8 @@ marked (host) types        no IR type: an error in any IR signature
     range, an integer whose width is not a power of two (`u7`, `u24`, `u31`), uses the largest pattern of its storage, all ones: `?u31` is none at
     `0xFFFFFFFF`. A full-width integer has no sentinel. Packing looks at the range first: a field of `Range(u32, 0, 100)` in a `packed` struct takes the 7 bits
     the range needs (stored as `x - lo`), and `?` of it is none at 101 in the same 7 bits, with no tag bit.
-  - Nesting works: `niche_of(?T)` is `niche_of(T)` with its first pattern taken, so `??NonZero(u32)` is still 4 bytes.
-  - It is the front end's decision per type, from the type information (`niche_of(T)`, a comptime query; a type generic over
+  - Nesting works: `nicheOf(?T)` is `nicheOf(T)` with its first pattern taken, so `??NonZero(u32)` is still 4 bytes.
+  - It is the front end's decision per type, from the type information (`nicheOf(T)`, a comptime query; a type generic over
     `?T` is decided when it is instantiated), and `struct(c)` or `enum(c)` opts out. The IR needs no word for it: a none is a
     plain integer or pointer value. (The IR cannot guess it from a plain `struct<i1, ptr>`, whose two fields are both live.)
 - **Enum layout.** The default is compact: the tag is the first byte of every variant, so a variant is
@@ -158,14 +158,14 @@ marked (host) types        no IR type: an error in any IR signature
   first `using` field.
 - Parameter modes (`in`, `inout`, `out`, `move`, section 26) map to the IR ownership attributes (`borrow`, `mut`, `out`,
   `own`), so the ownership verifier runs on language functions and `fn.ir` alike.
-- A language function is an IR `func.func`. Its symbol is its path (`std.array.with_capacity`); an overload gets a
+- A language function is an IR `func.func`. Its symbol is its path (`std.array.withCapacity`); an overload gets a
   mangled suffix from its signature.
 
 ### The marker
 
 An attribute on a type (name undecided, written *marked* here) for types that never exist at runtime. It means:
 
-1. The type has no target layout: target `size_of`, runtime storage and FFI are errors. It does have a host layout in
+1. The type has no target layout: target `sizeOf`, runtime storage and FFI are errors. It does have a host layout in
    the VM, so comptime code constructs, matches and stores values normally.
 2. A value of the type can't reach runtime code or an IR signature.
 3. It propagates to containing types and to functions that take, return or build such values. Calling such a function
@@ -192,8 +192,8 @@ Array :: fn($T: type) -> type { return struct { ptr: Ptr(T), len: index, cap: in
 Bool  :: enum { false, true }
 Optional :: fn($T: type) -> type { return enum { none, some(T) } }
 
-opt_type   :: fn.syntax(?, t: .type) -> type { builtin.node.type_app(Optional, t) }
-slice_type :: fn.syntax("[", "]", t: .type) -> type { builtin.node.type_app(Slice, t) }
+optType   :: fn.syntax(?, t: .type) -> type { builtin.node.typeApp(Optional, t) }
+sliceType :: fn.syntax("[", "]", t: .type) -> type { builtin.node.typeApp(Slice, t) }
 ```
 
 - `uX` of any width is `UInt(X)`. Signedness lives in the language's operations, not in the IR type, so a `u8` is an
@@ -208,25 +208,25 @@ The compiler knows hook names, not types. A literal with an expected type calls 
 are `@explicit` traits (a type opts in, as in Swift), bound to the compiler with `@compiler(Literal.*)`:
 ```text
 @compiler(Literal.int) @explicit
-FromIntLiteral :: trait(T) { from_int :: fn(v: IntLit) -> T }                 // IntLit: an arbitrary-precision comptime value
+FromIntLiteral :: trait(T) { fromInt :: fn(v: IntLit) -> T }                 // IntLit: an arbitrary-precision comptime value
 
 extend SInt($N, $K): FromIntLiteral {
-    from_int :: fn(v: IntLit) -> Self {
-        check(v.fits_signed(N), "{v} does not fit in {name_of(Self)}")        // the error text is the library's
-        return Self.splat(Self.Scalar.from_bits(v.to_bits(N)))
+    fromInt :: fn(v: IntLit) -> Self {
+        check(v.fitsSigned(N), "{v} does not fit in {nameOf(Self)}")        // the error text is the library's
+        return Self.splat(Self.Scalar.fromBits(v.toBits(N)))
     }
 }
 
 @compiler(Literal.string) @explicit
-FromStringLiteral :: trait(T) { from_string :: fn(bytes: []u8) -> T }         // the bytes are an immortal view of read-only data
+FromStringLiteral :: trait(T) { fromString :: fn(bytes: []u8) -> T }         // the bytes are an immortal view of read-only data
 
 @compiler(Literal.array) @explicit
-FromArrayLiteral :: trait(T, Elem: type) { from_array :: fn(elems: move [$N]Elem) -> T }
-extend [..]$T: FromArrayLiteral(T) { from_array :: fn(elems: move [$N]T) -> Self { ... } }
+FromArrayLiteral :: trait(T, Elem: type) { fromArray :: fn(elems: move [$N]Elem) -> T }
+extend [..]$T: FromArrayLiteral(T) { fromArray :: fn(elems: move [$N]T) -> Self { ... } }
 
 @compiler(Literal.none) @explicit
-FromNoneLiteral :: trait(T) { from_none :: fn() -> T }
-extend ?$T: FromNoneLiteral { from_none :: fn() -> Self { return none } }
+FromNoneLiteral :: trait(T) { fromNone :: fn() -> T }
+extend ?$T: FromNoneLiteral { fromNone :: fn() -> Self { return none } }
 ```
 - There are protocols for floats, booleans, characters, and later dictionaries and string interpolation. The hooks are pure
   comptime functions, so they fold to constants and cost nothing at run time; a hook's `check` message is the error.
@@ -252,7 +252,7 @@ use.syntax app.ctl                             (placeholder spelling) activates 
 src  :: @paste("../enum.dk", as: .string)      the file's text as a comptime String
 blob :: @paste("table.bin", as: .bytes)        the file's bytes as a Slice(u8)
 
-api       :: @intrinsics_api(5)                the root file of the stdlib's compiler tree declares exactly one
+api       :: @intrinsicsApi(5)                the root file of the stdlib's compiler tree declares exactly one
 fn.syntax :: @fn.flavour(...)                  compiler tree only: declares a declaration flavour (section 11)
 ```
 
@@ -270,7 +270,7 @@ fn.syntax :: @fn.flavour(...)                  compiler tree only: declares a de
 - Everything an import brings is scoped to the file or block that wrote it. There is no re-export of any kind: an
   import is visible only inside its own file or block. A name is handed on with an ordinary public alias
   (`Array :: core.Array`); forms are never handed on, so each file imports the syntax it uses.
-- A path in `use` starts with `self`, a package found under a root registered by the build script (`w.add_root`), or
+- A path in `use` starts with `self`, a package found under a root registered by the build script (`w.addRoot`), or
   the stdlib. A package is a folder under a root, and its entry file has a fixed name by convention
   (`module.dk`, placeholder). A name found under two roots is an error; there is no silent search order. Name imports
   never block the parse; only the syntax imports do (section 16).
@@ -283,7 +283,7 @@ fn.syntax :: @fn.flavour(...)                  compiler tree only: declares a de
   - `.string`, `.bytes`: a comptime value; nothing is parsed; only the content hash joins the cache key.
 - A mode that makes a value needs a left-hand name; a mode that doesn't must not have one. Both mismatches are errors
   that name the right form.
-- A file has one role: `Member` (`.module` or `w.add_dir`) or `Pasted` (`.code`). A conflict is an error naming both
+- A file has one role: `Member` (`.module` or `w.addDir`) or `Pasted` (`.code`). A conflict is an error naming both
   sites, independent of thread timing. A file nothing references is never parsed (a lazy unit). A `.code` file is
   never parsed on its own, so it needs no marker; the language server parses an unreferenced file ad hoc as a
   single-file module. Include cycles through `.code` are errors (found with the include stack); a `.module` cycle is
@@ -292,7 +292,7 @@ fn.syntax :: @fn.flavour(...)                  compiler tree only: declares a de
 - New stdlib forms carry `@since(N)`, so a unit on an older edition doesn't see them.
 - Visibility: public by default, `@private` limits a name to its package, `@private(file)` to its file.
 - `@` names are a fixed set owned by the compiler. An unknown or restricted attribute or directive is an error that
-  lists the known ones. `@compiler`, `@fn.flavour` and `@intrinsics_api` are accepted only in the compiler tree;
+  lists the known ones. `@compiler`, `@fn.flavour` and `@intrinsicsApi` are accepted only in the compiler tree;
   `@paste` is open.
 
 ## 7. Functions and flavours
@@ -313,7 +313,7 @@ step :: fn(n: Node) -> Node                                    // a builtin: no 
 - `fn.ir` is open to everyone, like `unsafe`: the IR is a user-facing language here and the verifier and ownership
   passes run on it. In `fn.ir` the context is an explicit parameter (`%ctx`); a plain `fn` passes it implicitly and
   the lowering adds it. Generic binders (`$T`) are written in the parameter list like any function's (section 19).
-- A language function is callable from IR (`func.call @with_capacity(%ctx, %cap)`) and an `fn.ir` function is callable
+- A language function is callable from IR (`func.call @withCapacity(%ctx, %cap)`) and an `fn.ir` function is callable
   from the language with a typed signature.
 - A `fn` declaration may omit its body only if it has `@compiler`; otherwise it is an error. The builtins live in the
   compiler tree's `builtin` module (`builtin.node.step`, `builtin.parse.expr`, ...) as such declarations. A builtin
@@ -334,11 +334,11 @@ total := #ir(%p = &count) -> index {      // explicit bindings: addresses, expre
 
 - `#ir` is an ordinary stdlib form, not a compiler directive:
   ```text
-  @private Bind  :: fn.syntax(ssa: .ssa, =, v: .expr) { builtin.node.ir_bind(ssa, v) }
+  @private Bind  :: fn.syntax(ssa: .ssa, =, v: .expr) { builtin.node.irBind(ssa, v) }
   @private Ret   :: fn.syntax(->, t: .type) { t }
   @private Binds :: fn.syntax("(", bs: .many(Bind, ","), ")") { bs }
-  ir_snippet :: fn.syntax(#, ir, binds: .opt(Binds), r: .opt(Ret), body: .ir_region) -> expr {
-      builtin.node.ir_snippet(binds, r, body)
+  irSnippet :: fn.syntax(#, ir, binds: .opt(Binds), r: .opt(Ret), body: .irRegion) -> expr {
+      builtin.node.irSnippet(binds, r, body)
   }
   ```
 - **Capture.** A `%x` use with no definition in the snippet or in the explicit bindings is looked up among the visible
@@ -366,8 +366,8 @@ Name :: fn.syntax( item, item, ... ) [-> Category] { call-only body }
 item  := ident ":" Kind          capture (an ident without a kind is an error)
        | "tok" [":" Kind]        exact token when the kind is omitted (default .token)
        | .glued                  no whitespace between the previous token and the next
-Kind  := .leaf | SyntaxName | "tok" | .one_of(k, ...) | .opt(k) | .many(k, sep) | .some(k, sep)
-Leaf  := token iden literal string expr stmt block binder pat type item call_block ssa ir_region
+Kind  := .leaf | SyntaxName | "tok" | .oneOf(k, ...) | .opt(k) | .many(k, sep) | .some(k, sep)
+Leaf  := token iden literal string expr stmt block binder pat type item callBlock ssa irRegion
 Category := stmt expr item type pat
 ```
 
@@ -382,9 +382,9 @@ Category := stmt expr item type pat
 - In an item position, a word or an operator with no `: kind` after it is an exact token, and keeps the kind the lexer gave it (a keyword-like
   word, an operator), which is what highlighting and hover show: `fn.syntax(else, if, c: .expr, body: .block)`, `fn.syntax(->, t: .type)`.
   A token that would be read as part of the list itself is written as a string, which must lex as exactly one token: `,` `:` `.` and the
-  brackets `( ) [ ] { }` (`"("`, `"{"`). In a kind position (inside `.one_of`, `.opt`, `.many`) a bare name is an expression, so a token there is
-  always a string: `.one_of("while", "until")`. A char literal (`'x'`) is never a token.
-- A token item may be named: `how: .one_of("while", "until")` captures which token matched.
+  brackets `( ) [ ] { }` (`"("`, `"{"`). In a kind position (inside `.oneOf`, `.opt`, `.many`) a bare name is an expression, so a token there is
+  always a string: `.oneOf("while", "until")`. A char literal (`'x'`) is never a token.
+- A token item may be named: `how: .oneOf("while", "until")` captures which token matched.
 - Captures reach the body as named parameters, in order, typed by their kind. Literal tokens carry no value and are
   not parameters.
 
@@ -395,13 +395,13 @@ Category := stmt expr item type pat
 | other leaves, a sub-pattern | `Node` / that pattern's result |
 | `.opt(k)` | `?T` |
 | `.many(k, sep)`, `.some(k, sep)` | `Array(T)`, non-empty for `.some` |
-| `.one_of(a, b)` | a union of the members' types |
+| `.oneOf(a, b)` | a union of the members' types |
 
 - The v1 body of a `fn.syntax` is `builtin` calls, calls to other forms, literals and capture names. Anything that
   calls another function is a general comptime body (section 13, tiers 2 and 3). A v1 body must be pure.
 - Overload sets are formed by the matcher from shared leading literals and resolved by specificity (literal token,
   then `.iden` or `.literal`, then `.expr`). Equal specificity on the same input is an error that names both forms.
-  Calling a form from another form (`for_in(x, it, body)`) resolves by argument kinds, with literals skipped.
+  Calling a form from another form (`forIn(x, it, body)`) resolves by argument kinds, with literals skipped.
 
 ## 10. The syntax data model, and compiler bindings
 
@@ -422,15 +422,15 @@ Leaf :: enum {
     @compiler(Parser.expr)       expr,        @compiler(Parser.stmt)       stmt,
     @compiler(Parser.block)      block,       @compiler(Parser.binder)     binder,
     @compiler(Parser.pat)        pat,         @compiler(Parser.type)       type,
-    @compiler(Parser.item_decl)  item,        @compiler(Parser.call_block) call_block,
-    @compiler(Parser.ssa)        ssa,         @compiler(Parser.ir_region)  ir_region,
+    @compiler(Parser.item_decl)  item,        @compiler(Parser.call_block) callBlock,
+    @compiler(Parser.ssa)        ssa,         @compiler(Parser.ir_region)  irRegion,
 }
 ShapeId :: struct(transparent) { @compiler(Shape.raw) raw: u32 }          // a declared sub-pattern, by name
 
 Atom :: enum {
     @compiler(Kind.Atom.leaf) leaf(Leaf),   @compiler(Kind.Atom.shape) shape(ShapeId),   @compiler(Kind.Atom.token) exact(Token),
 }
-Alt  :: struct { @compiler(Kind.Alt.of) of: Array(Atom) }                 // .one_of(...)
+Alt  :: struct { @compiler(Kind.Alt.of) of: Array(Atom) }                 // .oneOf(...)
 RepOf :: enum { @compiler(Kind.RepOf.atom) atom(Atom),   @compiler(Kind.RepOf.alt) alt(Alt) }
 Rep  :: struct {                                                          // .opt / .many / .some
     @compiler(Kind.Rep.of)   of: RepOf,
@@ -458,7 +458,7 @@ Flavour :: struct { ... }                                                 // att
   is generic in its result).
 - `fn.syntax` is sugar for a `Syntax` value:
   ```text
-  for_in :: Syntax(Node){
+  forIn :: Syntax(Node){
       sig = { result = .stmt, items = [
           { name = "for" },
           { name = x,    kind = .binder },
@@ -469,7 +469,7 @@ Flavour :: struct { ... }                                                 // att
       build = fn(x: Node, it: Node, s: ?Node, body: Node) -> Node { builtin.node.for(x, it, body, step: s) },
   }
   ```
-- Helper constructors (`Alt.one_of`, `Rep.opt`, `Rep.many`, `Rep.some`) are static functions found by the leading dot.
+- Helper constructors (`Alt.oneOf`, `Rep.opt`, `Rep.many`, `Rep.some`) are static functions found by the leading dot.
   Sub-pattern atoms are `ShapeId`s: naming a `Syntax` constant where an `Atom` is expected converts to its id.
 
 ### Compiler bindings (`@compiler`)
@@ -500,24 +500,24 @@ name or position. It is accepted only in the compiler tree.
 ## 11. Flavour declarations (the prototype of `fn.syntax`)
 
 ```text
-@private KindAnn   :: fn.syntax(":", k: .expr) { builtin.syntax.kind_of(k) }    // k is evaluated at comptime as a Kind
-@private ItemPat   :: fn.syntax(name: .one_of(.iden, .token), ann: .opt(KindAnn)) { builtin.syntax.item(name, ann) }
-@private ResultAnn :: fn.syntax(->, c: .iden) { variant_named(Category, c) }
+@private KindAnn   :: fn.syntax(":", k: .expr) { builtin.syntax.kindOf(k) }    // k is evaluated at comptime as a Kind
+@private ItemPat   :: fn.syntax(name: .oneOf(.iden, .token), ann: .opt(KindAnn)) { builtin.syntax.item(name, ann) }
+@private ResultAnn :: fn.syntax(->, c: .iden) { variantNamed(Category, c) }
 
 fn.syntax :: @fn.flavour(
     attrs:  allow(private, inline, shadow, since(int), deprecated(string)),   // placeholder spelling
     items:  .many(ItemPat, ","),
     result: .opt(ResultAnn),
-    body:   .call_block,
+    body:   .callBlock,
 )
 
-@private IrParam :: fn.syntax(name: .ssa, ":", t: .type) { builtin.syntax.ir_param(name, t) }
+@private IrParam :: fn.syntax(name: .ssa, ":", t: .type) { builtin.syntax.irParam(name, t) }
 
 fn.ir :: @fn.flavour(
     attrs:  allow(private, inline, since(int), deprecated(string)),
     items:  .many(IrParam, ","),
     result: .opt(ResultAnn),
-    body:   .ir_region,
+    body:   .irRegion,
 )
 ```
 
@@ -533,9 +533,9 @@ fn.ir :: @fn.flavour(
 ## 12. Forms (examples)
 
 ```text
-@private Step :: fn.syntax(step, n: .one_of(.iden, .literal)) { builtin.node.step(n) }
+@private Step :: fn.syntax(step, n: .oneOf(.iden, .literal)) { builtin.node.step(n) }
 
-for_in :: fn.syntax(for, x: .binder, in, it: .expr, s: .opt(Step), body: .block) -> stmt {
+forIn :: fn.syntax(for, x: .binder, in, it: .expr, s: .opt(Step), body: .block) -> stmt {
     builtin.node.for(x, it, body, step: s)
 }
 
@@ -546,7 +546,7 @@ unless :: fn.syntax(unless, c: .expr, body: .block) -> stmt {
 @private Arm :: fn.syntax(p: .pat, =>, e: .expr) { builtin.node.arm(p, e) }
 match_ :: fn.syntax(match, s: .expr, "{", arms: .many(Arm, ","), "}") -> expr { builtin.node.match(s, arms) }
 
-loop_kw :: fn.syntax(loop, how: .one_of("while", "until"), c: .expr, body: .block) -> stmt { ... }  // how = the matched Token
+loopKw :: fn.syntax(loop, how: .oneOf("while", "until"), c: .expr, body: .block) -> stmt { ... }  // how = the matched Token
 ```
 
 A user file and the optional build program:
@@ -555,7 +555,7 @@ A user file and the optional build program:
 use std.core
 use std.io
 
-foreach :: fn.syntax(foreach, it: .expr, as, x: .binder, body: .block) -> stmt { for_in(x, it, body) }
+foreach :: fn.syntax(foreach, it: .expr, as, x: .binder, body: .block) -> stmt { forIn(x, it, body) }
 
 main :: fn() {
     total := 0
@@ -567,7 +567,7 @@ main :: fn() {
 // build.dark
 build :: fn(w: Workspace) {
     std.build.default(w)
-    w.set_opt(.speed)
+    w.setOpt(.speed)
 }
 ```
 
@@ -618,7 +618,7 @@ one extra load.
    Calls to other forms are inlined into the caller's plan at definition (cycles are already errors), so a user form
    built on stdlib forms is still tier 1. Argument kinds are checked once against each builtin's declared signature;
    execution trusts the plan. A plan stores `BuiltinId`s (not pointers) so tables stay position-independent; ids come
-   from the registry and are guarded by `@intrinsics_api`.
+   from the registry and are guarded by `@intrinsicsApi`.
 2. **VM.** Any other body is an ordinary comptime function called through the mapped `Capture` data, and runs on the VM.
 3. **JIT.** The existing counter-based promotion tiers a hot body up in the background and swaps the function pointer
    in, as for other tiered functions. Nothing is special for syntax.
@@ -658,7 +658,7 @@ entries into scratch memory; ids cross as integers.
 
 - The stdlib package is selected by the driver or the build program; opting out means supplying another stdlib package.
   Its `compiler` module tree is the only place `builtin` exists and the only place `@compiler`, `@fn.flavour` and
-  `@intrinsics_api` are accepted. A user module named `compiler.dark` is an ordinary module: identity is the stdlib
+  `@intrinsicsApi` are accepted. A user module named `compiler.dark` is an ordinary module: identity is the stdlib
   package's canonical path, never a file name or a search order.
 - `builtin` is the namespace of the bodiless `@compiler` functions (parsers, node constructors, syntax helpers, the
   number-type builders, `check`, registration). A file of that tree names it explicitly with
@@ -667,11 +667,11 @@ entries into scratch memory; ids cross as integers.
 - Target primitives are IR types and ops (`fn.ir`), not `builtin`.
 - Compiler primitives, the complete list: the IR types and ops; the type builders `builtin.integer(N, lanes)`, `builtin.float(format, lanes)` and
   `builtin.mask(lanes)` (a lane count of 1 is the scalar IR type, never `vector<1xT>`); the marked host types; every `@compiler`
-  binding (types, variants, fields, builtin functions) and the registry behind them; enum reflection (`variant_count`,
-  `variant_index`, `variant_named`); `shape_named` (identifier to `ShapeId`); `check(cond, message)` (one generic
+  binding (types, variants, fields, builtin functions) and the registry behind them; enum reflection (`variantCount`,
+  `variantIndex`, `variantNamed`); `shapeNamed` (identifier to `ShapeId`); `check(cond, message)` (one generic
   definition-time error code, with the text written in the language); registration; the matcher and table builder; the
   evaluator and module ordering.
-- The root file of the tree declares `api :: @intrinsics_api(N)`. A mismatch with the compiler is an error ("targets
+- The root file of the tree declares `api :: @intrinsicsApi(N)`. A mismatch with the compiler is an error ("targets
   API 3, this compiler provides 5"). Precompiled units record the hash and API of the compiler module they were built
   against, plus the schema hash of the bound types they use, and loading a mismatching unit is an error.
 - Users can write `fn.syntax` forms and use attributes, `fn.ir` and `#ir`. They can't use `@compiler`, call `builtin`,
@@ -680,8 +680,8 @@ entries into scratch memory; ids cross as integers.
 ## 15. Modules, ordering, the build program
 
 - **Unit.** The compile unit is a *package*, declared by the build program with an entry file
-  (`w.add_package("app", entry: "main.dark")`). Its files are the entry plus the files it adds with
-  `@paste(..., as: .module)` (or a directory added with `w.add_dir`), parsed lazily as they are reached; the
+  (`w.addPackage("app", entry: "main.dark")`). Its files are the entry plus the files it adds with
+  `@paste(..., as: .module)` (or a directory added with `w.addDir`), parsed lazily as they are reached; the
   directories below a package are not units. Files of one module share names with no `use`.
 - **Cycles.** Name imports and `.module` loads may form cycles inside a unit (as modules in a Rust crate may): they
   resolve in the stage graph and never block the parse. Semantic cycles (a type containing itself by value, a constant
@@ -700,15 +700,15 @@ entries into scratch memory; ids cross as integers.
   is written in the language, ships with the toolchain, and is callable as `std.build.default(w)` for composition.
 - Two phases. Phase 1 compiles and runs the build program with the bundled stdlib. Phase 2 compiles the project with
   the resulting configuration. Settings that change the grammar (the stdlib package, the edition) must be set before
-  the first `add_file`; later they are frozen and setting one is an error.
+  the first `addFile`; later they are frozen and setting one is an error.
 - Only the root build program runs; dependencies don't run build code and can export helpers as library functions.
   There is no manifest: packages and dependencies are declared in the build program, in the language
-  (`geom := w.add_package("geom", path: "../geom", hash: "...")`, `w.add_package("app", entry: "main.dark",
+  (`geom := w.addPackage("geom", path: "../geom", hash: "...")`, `w.addPackage("app", entry: "main.dark",
   deps: [geom])`). The first segment of a `use` path is a name bound that way. The resolved table (name, directory,
   hash, dependencies) is the one data artifact between the build program and the compiler, read through the usual
   `@compiler` binding. A generated lockfile (`w.lock()`) is possible; whether hashes are inline or locked is open.
-  Generated text can be added without a file: `w.add_source(name, text)`.
-- There is no `package.dark` and no manifest. The build script registers roots (`w.add_root("deps")`) and the entry
+  Generated text can be added without a file: `w.addSource(name, text)`.
+- There is no `package.dark` and no manifest. The build script registers roots (`w.addRoot("deps")`) and the entry
   of the root package; a dependency's own dependencies are found from the `use` paths in its sources, resolved
   against the roots as files are reached (a lazy graph). The build script writes a lock into the build directory: name,
   root and content hash of each resolved package. The next run verifies against it and fails on a mismatch unless an
@@ -907,7 +907,7 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
   error. `$T` alone is a type binder; a comptime value binder in a type takes its type from that type's declaration
   (`Array($T, $N)`), and a standalone comptime value parameter is written `$N: UInt` *(placeholder: details)*.
 - **Defaults.** A type or value binder in a type's parameter list may have a default, which may use the binders before it:
-  `Simd :: struct($T: type, $Lanes: Lanes = get_target_simd_len(T), $Scalable = false) { ... }`. It is used when the argument is left out,
+  `Simd :: struct($T: type, $Lanes: Lanes = getTargetSimdLen(T), $Scalable = false) { ... }`. It is used when the argument is left out,
   and an argument given by name (`Simd(f32, Scalable = true)`) skips the ones before it that have defaults.
 - **Naming a binder at the call.** `Name = value` anywhere in the argument list, where `Name` is a binder of that
   function: `make(T = i32)`. The same form sets an associated type in a trait or type application:
@@ -953,7 +953,7 @@ Bark :: fn.trait(r: Requires($T)) {            // `r` is where requirements are 
     r.method("bark", () -> str)                // a function with a receiver (the signature leaves it out)
     r.method("volume", () -> u8)
     r.field("name", str)                       // a required field
-    r.assoc_type("Mood")                       // a required associated type
+    r.assocType("Mood")                       // a required associated type
     r.op(==, (T) -> bool)                      // a required operator overload
     r.extends(Named)                           // another trait's requirements, merged in
     r.require(T.bits >= 8, "needs at least 8 bits")     // a comptime condition, with its reason
@@ -980,7 +980,7 @@ Numeric :: trait(T) {                          // sugar for the same thing
 - **One body, two modes.** In *Check* mode (the subject is a concrete type) the registration calls look the member up in
   the type's member table and record any failure with its reason. In *Collect* mode (the subject is the opaque binder of
   a generic) they only record the requirement, and that list is what a generic body may use (checked at definition) and
-  what a vtable is built from. Collection stops at the first step that needs a concrete subject (`for f in fields_of(T)`):
+  what a vtable is built from. Collection stops at the first step that needs a concrete subject (`for f in fieldsOf(T)`):
   what was registered before it is still known, the rest is checked at instantiation, and the result carries
   `complete = false`.
 - Satisfaction is structural: a type satisfies a trait if it has the members with exactly the required signatures; an
@@ -1003,7 +1003,7 @@ extend Square: Shape {                                         // the checked de
 }
 
 Drop :: fn.trait(r: Requires($T)) {                            // satisfied by a function marked `@drop` (section 26), whatever its name
-    r.has_drop()
+    r.hasDrop()
 }
 ```
 - **Satisfaction is structural, and a declaration is the optional enforcement.** A type satisfies a trait if it has the
@@ -1028,19 +1028,19 @@ Drop :: fn.trait(r: Requires($T)) {                            // satisfied by a
 
 Worked example, `Debug` (a provided default plus a generated requirement gives a "derive" with no extra feature):
 ```text
-Debug :: trait(T) { fmt :: fn(self, f: inout Formatter) { debug_walk(self, f) } }       // the default walks the fields
+Debug :: trait(T) { fmt :: fn(self, f: inout Formatter) { debugWalk(self, f) } }       // the default walks the fields
 
 Debug :: fn.trait(r: Requires($T)) {                                                  // the generator form: a loop over fields
-    for field in fields_of(T) { r.require(Debug(field.type), "field `" + field.name + "` must be Debug") }
-    fmt :: fn(self: T, f: inout Formatter) { debug_walk(self, f) }
+    for field in fieldsOf(T) { r.require(Debug(field.type), "field `" + field.name + "` must be Debug") }
+    fmt :: fn(self: T, f: inout Formatter) { debugWalk(self, f) }
     r.provide("fmt", fmt)
 }
-debug_walk :: fn(x: $T, f: inout Formatter) where Struct(T) {
-    f.write(name_of(T)); f.write(" { ")
-    #for field in fields_of(T) { f.write(field.name); f.write(": "); x.(field).fmt(&f); f.write(", ") }   // unrolled per type
+debugWalk :: fn(x: $T, f: inout Formatter) where Struct(T) {
+    f.write(nameOf(T)); f.write(" { ")
+    #for field in fieldsOf(T) { f.write(field.name); f.write(": "); x.(field).fmt(&f); f.write(", ") }   // unrolled per type
     f.write("}")
 }
-extend i32: Debug { fmt :: fn(self, f: inout Formatter) { f.write(int_to_text(self)) } }         // leaves are written by hand
+extend i32: Debug { fmt :: fn(self, f: inout Formatter) { f.write(intToText(self)) } }         // leaves are written by hand
 extend Point: Debug { fmt :: fn(self, f: inout Formatter) { ... } }                                 // an explicit one overrides the default
 // a struct with a `*u8` field: error: field `handle` must be Debug: `*u8` has no `fmt`
 ```
@@ -1054,7 +1054,7 @@ The recursive case (a type holding a box of itself) treats a cycle as satisfied 
 - Each (trait, type, visible-extension-set) result is memoized in a small per-type vector. The trait body runs once in
   Check mode (a lookup in the member table for each registration). Most files have one visible set, so most types
   have one entry. A failure keeps its missing members or reasons for diagnostics ("`f64` doesn't satisfy `Hashable`:
-  missing `hash(f64) -> u64`; `hash_bits` has a similar name").
+  missing `hash(f64) -> u64`; `hashBits` has a similar name").
 - Entries are lazy and are invalidated by the interface hashes of the type's and the trait's packages. A package's
   cached interface holds the entries for its own types and its own extensions; others are computed on demand and
   cached by the build. The reverse query (which traits does `T` satisfy) runs only the traits in the current file's
@@ -1064,10 +1064,10 @@ The recursive case (a type holding a box of itself) treats a cycle as satisfied 
 
 ```text
 Dyn :: fn($Tr: Trait) -> type { return struct { data: Ptr(u8), table: Ptr(VTable(Tr)) } }    // a fat pointer: two words
-dyn_type :: fn.syntax(dyn, t: .type) -> type { builtin.node.type_app(Dyn, t) }              // sugar: `dyn Shape`
+dynType :: fn.syntax(dyn, t: .type) -> type { builtin.node.typeApp(Dyn, t) }              // sugar: `dyn Shape`
 
 total :: fn(shapes: Slice(dyn Shape)) -> f64 { ... }     // static dispatch is `a: Shape`, dynamic is `a: dyn Shape`
-d := p.as_dyn(Shape)                                      // explicit, with the satisfaction check `Shape(T)`
+d := p.asDyn(Shape)                                      // explicit, with the satisfaction check `Shape(T)`
 d.area()                                                  // UFCS: a load of the slot and an indirect call
 ```
 
@@ -1166,7 +1166,7 @@ d := a.add(4).add(2)   // chains left to right
 +   :: @operator(.infix, group: .addition)
 -   :: @operator(.infix, group: .addition)
 -   :: @operator(.prefix)                                   // same token, another fixity
-&&  :: @operator(.infix, group: .logical_and, lazy: .rhs)
+&&  :: @operator(.infix, group: .logicalAnd, lazy: .rhs)
 <+> :: @operator(.infix, group: .addition)                  // a user token
 ```
 
@@ -1180,12 +1180,12 @@ d := a.add(4).add(2)   // chains left to right
 - The data model is in the language, with `@compiler` bindings as in section 10:
   ```text
   Fixity   :: enum { infix, prefix, postfix }
-  Group    :: enum { shift, multiplication, addition, range, comparison, logical_and, logical_or, assignment }
+  Group    :: enum { shift, multiplication, addition, range, comparison, logicalAnd, logicalOr, assignment }
   Laziness :: enum { none, rhs }
   Operator :: struct { token: Token, fixity: Fixity, group: ?Group, lazy: Laziness = .none, name: str = "", base: ?Token = none }
   ```
 - Groups are a fixed stdlib enum in v1, tightest to loosest after postfix and prefix: `shift`, `multiplication`,
-  `addition`, `range`, `comparison` (non-associative: `a < b < c` is an error), `logical_and`, `logical_or`,
+  `addition`, `range`, `comparison` (non-associative: `a < b < c` is an error), `logicalAnd`, `logicalOr`,
   `assignment` (right-associative). Bitwise operators follow Swift, not C (`&` with multiplication, `|` and `^` with
   addition), so `a & b == c` means `(a & b) == c`. Prefix and postfix bind tighter than every infix group and need no
   group. User-defined groups are later (they need partial-order merging across imports). The parser's binding powers
@@ -1232,7 +1232,7 @@ d := a.add(4).add(2)   // chains left to right
 
 ### Trusted syntax list
 
-- The build script holds a list of trusted packages (`w.trust_syntax(pkg)`, `w.untrust_syntax(pkg)`). The stdlib is on
+- The build script holds a list of trusted packages (`w.trustSyntax(pkg)`, `w.untrustSyntax(pkg)`). The stdlib is on
   it by default and can be removed, so syntax has no stdlib exception. Only the root script edits it, it is frozen
   before the first file is registered, and it is ordered: a trusted package sees only the trusted packages listed
   before it. A dependency can't promote itself.
@@ -1241,7 +1241,7 @@ d := a.add(4).add(2)   // chains left to right
   are never implicit: a trusted package's functions and types still need a `use`. Trusted packages are parsed first,
   in list order. Any other package's forms need an explicit syntax import (`use.syntax`, placeholder).
 - The trust list controls grammar visibility only. The compiler-tree privileges of section 14 (`builtin`, `@compiler`,
-  `@intrinsics_api`) still belong to the stdlib package selected by the driver.
+  `@intrinsicsApi`) still belong to the stdlib package selected by the driver.
 
 ### Permissions for external packages
 
@@ -1252,7 +1252,7 @@ d := a.add(4).add(2)   // chains left to right
   program's runtime is not sandboxed. Form bodies stay pure whatever the grants.
 - Capabilities: `fs.read(globs)`, `fs.write(globs)` (default: the build directory only), `net`, `env`, `process`,
   `clock`, `random`, and `native` (= `asm` | `ffi`, which implies all; not the language's `unsafe`, section 27). Granted per package by the root script:
-  `w.grant("codegen", .fs_read("src/**"), .fs_write(build_dir))`, `w.grant("legacy_native", .all)`. The default is none.
+  `w.grant("codegen", .fsRead("src/**"), .fsWrite(buildDir))`, `w.grant("legacy_native", .all)`. The default is none.
 - **Static effects.** Each function has an effect set inferred from the ops and builtins it calls (builtins and
   dialect ops declare theirs; `asm` and extern calls are `native`). Effects flow to callers. A comptime run is checked
   once at its start against the grant of the package that defines the running code. A package calling another's
@@ -1264,11 +1264,11 @@ d := a.add(4).add(2)   // chains left to right
 - **Asm and ffi** run only under the `.all` grant (the VM and the JIT refuse otherwise), because they can issue a
   syscall around the checks. `native` infects callers, except through a contained-boundary attribute (spelling open)
   that states a narrower effect set for callers; only an `.all` package may write it. The build script can also forbid
-  language `unsafe` code in a package (`w.forbid_unsafe(pkg)`, section 27).
+  language `unsafe` code in a package (`w.forbidUnsafe(pkg)`, section 27).
 - Files read by comptime code join the unit's cache key with their content hash. `clock`, `random` and `env` make a
   result uncacheable unless granted explicitly. Effect sets are part of a package's interface hash. Per-package limits
   (`w.limit("pkg", fuel: ..., mem: ...)`) use the VM's fuel and allocation tracking.
-- Diagnostics name the chain ("`gen.tables` needs `fs.read` through `std.fs.read_all`; package `gen` has no grant;
+- Diagnostics name the chain ("`gen.tables` needs `fs.read` through `std.fs.readAll`; package `gen` has no grant;
   grant it in `build.dk`").
 
 ## 24. Numbers (the integer layer)
@@ -1300,7 +1300,7 @@ The code is `crates/frontend/src/stdlib/base.dk` (`ops.dk` declares the operator
 - One body per kind covers every width and lane count; IR appears only at the leaves. Multiplication and conversions are
   written in the language (`a.to(Wide) *% b.to(Wide)`, then check that it fits).
 - **Overflow (proposed).** `+ - *` and prefix `-` are checked and trap with a message (`cf.assert`), in every build, and
-  the optimizer removes the checks it can prove. `+%` wraps and `+|` saturates (Zig's spelling); `overflowing_add` and
+  the optimizer removes the checks it can prove. `+%` wraps and `+|` saturates (Zig's spelling); `overflowingAdd` and
   friends return `(value, bool)`. A vector `+` traps if any lane overflows.
 - **Comparisons.** `.==`, `.<` and the rest are lane-wise and return `Mask(lanes)` (a plain `bool` for scalars); `==`
   returns one `bool` (all lanes equal); `<` exists for scalars only. `.&` and `.|` combine masks. `any`, `all` and `select`
@@ -1308,9 +1308,9 @@ The code is `crates/frontend/src/stdlib/base.dk` (`ops.dk` declares the operator
 - **Division and shifts (proposed).** `/` rounds toward zero and `%` takes the dividend's sign; both trap on zero and on
   `MIN / -1` (any lane). The shift amount is the unsigned counterpart of the same width and lanes and must be below the
   width, else trap; `<<%` masks it. `>>` is arithmetic for `SInt` and logical for `UInt`. Rotates, `popcount`,
-  `leading_zeros`, `trailing_zeros`, `byte_swap` and `reverse_bits` are functions over the IR's intrinsics.
-- **Conversions (proposed).** None implicit, and no mixed-signedness operators. `x.to(T)` (lossless only), `x.try_to(T)`
-  (`?T`), `x.wrap_to(T)`, `x.sat_to(T)`, and `x.bits_as(T)` for a same-width reinterpretation. Float conversions follow.
+  `leadingZeros`, `trailingZeros`, `byteSwap` and `reverseBits` are functions over the IR's intrinsics.
+- **Conversions (proposed).** None implicit, and no mixed-signedness operators. `x.to(T)` (lossless only), `x.tryTo(T)`
+  (`?T`), `x.wrapTo(T)`, `x.satTo(T)`, and `x.bitsAs(T)` for a same-width reinterpretation. Float conversions follow.
 - **Literals (proposed).** An integer literal is an arbitrary-precision comptime value that takes the type its context
   asks for if it fits (an error otherwise); with no context it defaults to `i32`, late. Suffixes (`5u8`) fix the type. A
   prefix `-` on a literal folds into it (`-128i8` is valid). `v + 1` broadcasts through a mixed-operand overload.
@@ -1318,7 +1318,7 @@ The code is `crates/frontend/src/stdlib/base.dk` (`ops.dk` declares the operator
   conversions to fixed widths.
 - **Ranges (proposed).** An integer type may hold fewer values than its width allows: `Range(u32, 0, 100)` is `0 <= N <= 100`,
   `NonZero(T)` is `Range(T, 1, ~0)`. The range is part of the integer type (`builtin.integer.within(T, lo, hi)`, with
-  `low_of(T)`, `high_of(T)` and `Base(T)` beside it), so it follows a value through variables, parameters, fields and generics,
+  `lowOf(T)`, `highOf(T)` and `Base(T)` beside it), so it follows a value through variables, parameters, fields and generics,
   and nothing is carried at run time: the IR sees a plain `iN`, and the bounds are a hint to the optimizer (LLVM's `range`).
   - A range with `lo > hi` wraps: `lo` up to the largest value, then the smallest up to `hi`. That is how `NonZero(i32)` says
     "everything but 0" with two numbers (`~0` is `-1`, so `Range(i32, 1, -1)`), and an unsigned `~0` is its largest.
@@ -1328,18 +1328,18 @@ The code is `crates/frontend/src/stdlib/base.dk` (`ops.dk` declares the operator
   - **Operators give back the base type**: `a + b` of two `NonZero(u32)` can be 0, so the integer operators take the base of
     their operands (`(a: Integer, b: Base(a.Type)) -> Base(a.Type)`) and the range is lost unless a library overload keeps it
     (a checked `*` of non-zero unsigned integers is non-zero).
-  - **The free patterns.** The patterns of the width that the range does not hold are one run after `hi`, so `niche_of(T)` is
+  - **The free patterns.** The patterns of the width that the range does not hold are one run after `hi`, so `nicheOf(T)` is
     that run's first pattern and its length. `bool` is `Range(u8, 0, 1)`, a pointer is `Range(address, 1, ~0)` (`*T` is
     non-null), an `iN` that does not fill its storage is `Range(storage, 0, 2^N - 1)`, an enum's tags are `Range(u8, 0, n - 1)`.
     `?T` keeps `T`'s storage and uses the sentinel the free patterns give (see section 5, optional values).
   - **The algorithms** are plain functions in `crates/dil/src/parser/ir/range.rs`, which the compiler's builders call: `IntRange::intersect` is `within`
-    (the result must be one run), `IntRange::free` is `niche_of`, `optional_sentinel` picks where `?T` keeps none (a range: the first free pattern after `hi`; no range
+    (the result must be one run), `IntRange::free` is `nicheOf`, `optional_sentinel` picks where `?T` keeps none (a range: the first free pattern after `hi`; no range
     and a width that does not fill its storage: all ones of the storage; a full-width integer: none), and `packed_field` and `optional_packed_field` give the bits a packed
     field takes and what it stores (`x - lo`). They are tested against brute force for every range of the small widths, and the VM's check against them.
   - **In the IR** a restricted integer is a plain `iN`; where a value is made the front end writes `arith.assume_range %x {lo, hi}`, and on the
     parameters and results of its functions `{lo, hi}` (bit patterns in unsigned order, wrapping when `lo > hi`). They lower to `llvm.intr.assume` for LLVM, which
     folds comparisons against the range, plus LLVM's own `range` attribute on the argument and the result, and to a `cf.assert` in the VM that names the value
-    (`attributes.md`, "Ranges"). `Range` has `holds`, `new` (checked), `new_unchecked` (`unsafe`, `builtin.integer.assume`) and `get` in `base.dk`.
+    (`attributes.md`, "Ranges"). `Range` has `holds`, `new` (checked), `newUnchecked` (`unsafe`, `builtin.integer.assume`) and `get` in `base.dk`.
 - **VM and JIT.** Integers of any width up to the arithmetic limits and vectors of wide integers run in both. Wide
   integers (over 128 bits) are written to and read from memory (size padded to 16, alignment 16), and a fixed vector has
   a layout when its total size is a power of two (LLVM pads any other, so it has none here); a `memref` of either lowers.
@@ -1349,30 +1349,30 @@ The code is `crates/frontend/src/stdlib/base.dk` (`ops.dk` declares the operator
 
 A Jai-style record per type, used for introspection at compile time and at run time.
 
-- **Comptime and runtime from one layout.** At compile time `type_info(T)` is answered from the type interner (the `type`
+- **Comptime and runtime from one layout.** At compile time `typeInfo(T)` is answered from the type interner (the `type`
   value is the id). At run time it is a pointer to a static record in a blob. One layout function produces both. A type
   that is comptime-only (marked) has no runtime record.
 - **The record.** A 16-byte header (tag, flags, align, size, name as a self-relative offset) and a payload that depends on
   the tag; strings and pointers are self-relative offsets, so the blob is position-independent. Records are emitted on
-  demand, only for types reachable from a `type_info(T)` call (the transitive closure over members), deduplicated by the
+  demand, only for types reachable from a `typeInfo(T)` call (the transitive closure over members), deduplicated by the
   interner. For an instance of a type constructor the record also holds the constructor and its arguments (`SInt` with
   `32, 1`), so `info.ctor == SInt` replaces name tests and generic code can read `args`.
 - **Where the information comes from.** The IR is signless and structural (`SInt(32)` and `UInt(32)` are both `i32`, and
   a transparent type lowers to the bare field type), so the information comes from the language type: derived from the
-  declaration for structs, enums, unions, arrays, pointers and functions, and declared with `@type_info(...)` by library
+  declaration for structs, enums, unions, arrays, pointers and functions, and declared with `@typeInfo(...)` by library
   primitives (`SInt`, `UInt`, `Mask`, `Float`). `Signed(T)` is a test on that record.
-- **Declaring a record by hand: `@type_info(...)`.** The compiler derives the record of a struct, enum, union, array,
+- **Declaring a record by hand: `@typeInfo(...)`.** The compiler derives the record of a struct, enum, union, array,
   pointer or function from its declaration. It can't derive the meaning of a library primitive from its shape:
   `SInt(32)` and `UInt(32)` are both `struct(transparent)` over an IR `i32`, with the signedness and lane count only in
   the library. So such a type states its record, as an attribute on the type-constructor expression:
-  `@type_info(.integer(signed: false, bits: N, lanes: Lanes)) struct(transparent) { ... }`. The argument is a value of a
+  `@typeInfo(.integer(signed: false, bits: N, lanes: Lanes)) struct(transparent) { ... }`. The argument is a value of a
   compiler-bound enum of record kinds (`.integer(signed, bits, lanes)`, `.float(format, lanes)`, `.mask(lanes)`,
   `.pointer(to)`, ...), and the compiler copies it into the record (the `Int` tag, the `signed` flag, bits and lanes). It
   checks the spec against the layout: `bits * lanes` must match the size of the representation, so a spec that says 32
-  bits for a `raw: i64` is an error. Only library primitives need it; `Signed(T)`, `lanes_of(T)` and `T.Info` reflection
+  bits for a `raw: i64` is an error. Only library primitives need it; `Signed(T)`, `lanesOf(T)` and `T.Info` reflection
   read what it wrote.
 - **IR first.** The language's own struct and enum forms don't exist yet, so the record is defined in IR (a `type.def`
-  with a tagged union payload) and `type_info` is a compiler-provided function. The language-to-IR mapping is one to one
+  with a tagged union payload) and `typeInfo` is a compiler-provided function. The language-to-IR mapping is one to one
   (section 4), so when the language can declare `TypeInfo` it must produce the identical IR type; a test compares the two.
   First slice: integers, floats, masks, pointers, arrays, plain structs (members with names, types and offsets), and
   `ctor` and `args`. Enums with value names, functions, attributes and argument names come after.
@@ -1380,11 +1380,11 @@ A Jai-style record per type, used for introspection at compile time and at run t
   one `enum(c, u8)` over them. The enum adds the tag; the union of the member structs follows it, so a record is 32 bytes
   (checked in the IR: header 16, payload at offset 4, largest variant 28, alignment 4):
   ```text
-  Flags :: struct(packed) { is_packed: bool, is_transparent: bool, comptime_only: bool, signed: bool, huge: bool, has_origin: bool, has_attrs: bool, copy: bool }   // one byte
+  Flags :: struct(packed) { isPacked: bool, isTransparent: bool, comptimeOnly: bool, signed: bool, huge: bool, hasOrigin: bool, hasAttrs: bool, copy: bool }   // one byte
 
   Header :: struct {
       flags:       Flags,
-      align_log2:  u8,
+      alignLog2:  u8,
       extra:       Extra,               // 16 bits for a small per-kind value: `IntExtra { restricted }`, `ArrayExtra { form }`, `RecordExtra`, `FunctionExtra`, `VariantsExtra`
       index:       u32,                 // this record's own number in the array
       size:        u32,                 // 0xFFFFFFFF with `huge`: the real size is in the cold table
@@ -1396,8 +1396,8 @@ A Jai-style record per type, used for introspection at compile time and at run t
   MaskInfo     :: struct { using head: Header, lanes: u32 }
   PointerInfo  :: struct { using head: Header, to: TypeRef }
   ArrayInfo    :: struct { using head: Header, len: u32, elem: TypeRef }                      // `huge`: the real length is cold; `form` is in `extra`
-  RecordInfo   :: struct { using head: Header, members: RelSlice(Member) }                    // layout and is_union are in `extra`
-  VariantsInfo :: struct { using head: Header, variants: RelSlice(Variant), tag_type: TypeRef }
+  RecordInfo   :: struct { using head: Header, members: RelSlice(Member) }                    // layout and isUnion are in `extra`
+  VariantsInfo :: struct { using head: Header, variants: RelSlice(Variant), tagType: TypeRef }
   FunctionInfo :: struct { using head: Header, params: RelSlice(Param), result: TypeRef }
 
   TypeInfo :: enum(c, u8) {
@@ -1409,8 +1409,8 @@ A Jai-style record per type, used for introspection at compile time and at run t
   - **Why 32 bytes:** every field has alignment at most 4, so the union is 4-aligned and the tag takes a 4-byte slot,
     not 8. Two records fit a 64-byte cache line without straddling, and `index * 32` is a shift.
   - **Moved out of the hot record** (to the cold region, read by index): the origin of an instance of a type constructor
-    (`origin_of(info)`, present when `has_origin`), sizes of 4 GiB or more, and array lengths of 2^32 or more (`huge`).
-    The accessors `size_of` and `len_of` hide the escape.
+    (`originOf(info)`, present when `hasOrigin`), sizes of 4 GiB or more, and array lengths of 2^32 or more (`huge`).
+    The accessors `sizeOf` and `lenOf` hide the escape.
   - References to other records are `TypeRef`, a dense `u32` index into the record array (members, variants, params and
     strings stay self-relative slices). The blob has a header and three regions: the hot records array, the string pool
     and the cold data (members, origins, huge sizes); it records the info level and a hash of the target.
@@ -1432,9 +1432,9 @@ A Jai-style record per type, used for introspection at compile time and at run t
   Param   :: struct { name: RelStr, type: TypeRef, mode: Mode }
 
   // the cold region, read by index and only when the flags say there is something
-  Origin    :: struct { index: u32, ctor: RelPtr(Ctor), args: RelSlice(Arg) }    // sorted by `index`; `has_origin`
+  Origin    :: struct { index: u32, ctor: RelPtr(Ctor), args: RelSlice(Arg) }    // sorted by `index`; `hasOrigin`
   Ctor      :: struct { name: RelStr, path: RelStr }                              // `std.number.SInt`
-  Arg       :: struct { is_type: bool, type: TypeRef, value: i64 }
+  Arg       :: struct { isType: bool, type: TypeRef, value: i64 }
   HugeEntry :: struct { index: u32, size: u64, len: u64 }                         // sorted by `index`; `huge`
   RangeEntry :: struct { lo: u128, hi: u128, index: u32 }                         // sorted by `index`; `restricted` in an integer's `extra`: the bit patterns of its range
 
@@ -1445,7 +1445,7 @@ A Jai-style record per type, used for introspection at compile time and at run t
       records: RelSlice(TypeInfo),        // hot, 32-byte stride, indexed by TypeRef
       names:   RelPtr(StrData),           // cold: the string pool
       members: RelPtr(u8),                // cold: member, variant and param arrays
-      type_attrs: RelSlice(TypeAttr), member_attrs: RelSlice(MemberAttr),   // cold, sorted by record
+      typeAttrs: RelSlice(TypeAttr), memberAttrs: RelSlice(MemberAttr),   // cold, sorted by record
       origins: RelSlice(Origin),          // cold
       ranges:  RelSlice(RangeEntry),      // cold: the range of each restricted integer
       huge:    RelSlice(HugeEntry),       // cold
@@ -1455,19 +1455,19 @@ A Jai-style record per type, used for introspection at compile time and at run t
   extend Any {
       view :: fn(x: in $T) -> in Any { ... }                     // a view of x, no allocation
       box  :: fn(x: move $T) -> Any { ... }                      // an owner, allocated through the context (`from(.ctx)`)
-      is   :: fn(self: in Any, $T: type) -> bool { return self.type == addr_of(T.Info) }
+      is   :: fn(self: in Any, $T: type) -> bool { return self.type == addrOf(T.Info) }
       get  :: fn(self: in Any, $T: type) -> ?in T { ... }
   }
 
   // readers: comptime functions, folded when T is concrete
-  size_of   :: fn(T: type) -> u64 { h := T.Info.head; return if h.flags.huge { huge_of(h.index).size } else { h.size as u64 } }
-  align_of  :: fn(T: type) -> u64 { return 1 << T.Info.head.align_log2 }
+  sizeOf   :: fn(T: type) -> u64 { h := T.Info.head; return if h.flags.huge { hugeOf(h.index).size } else { h.size as u64 } }
+  alignOf  :: fn(T: type) -> u64 { return 1 << T.Info.head.alignLog2 }
   Signed    :: fn(T: type) -> bool { return match T.Info { .int(i) => i.head.flags.signed, _ => false } }
-  fields_of :: fn(T: type) -> Slice(Member) { return match T.Info { Record(r) => r.members.items(), _ => panic("not a record") } }
-  origin_of :: fn(T: type) -> ?Ptr(Origin) { ... }               // a lookup in the cold table
+  fieldsOf :: fn(T: type) -> Slice(Member) { return match T.Info { Record(r) => r.members.items(), _ => panic("not a record") } }
+  originOf :: fn(T: type) -> ?Ptr(Origin) { ... }               // a lookup in the cold table
   ```
-  Open: the exact encoding of `extra` (array form; record layout and is_union), the `match` pattern syntax that binds a
-  variant's struct as a reference (`Int(i)`), and the `if` expression used in `size_of`.
+  Open: the exact encoding of `extra` (array form; record layout and isUnion), the `match` pattern syntax that binds a
+  variant's struct as a reference (`Int(i)`), and the `if` expression used in `sizeOf`.
 - **The IR's `type` dialect** (`type.def`, `type.trait`, `type.if`/`type.yield`) stays the mechanism for kind dispatch
   *inside* IR bodies (integer against float, an exact type), resolved at specialization. It can't see signedness or
   constructor identity. The split: language-level questions (overload selection) from type info at comptime; kind
@@ -1479,8 +1479,8 @@ A Jai-style record per type, used for introspection at compile time and at run t
   constant global with a small header (size, align, drop, a pointer to the type's record) and the slots in the trait's
   registration order, built where the coercion happens for that concrete type, on demand and deduplicated by
   (type, trait). Comptime code can still read a trait's requirements through the comptime `Requires` value.
-  **Skipped for now:** any trait question on an `Any` at run time (`satisfies`, `as_dyn`). An `Any` is a payload plus a
-  pointer to its type record, and `any.downcast(T)` is an identity comparison (`info == type_info(T)`, a key hash across
+  **Skipped for now:** any trait question on an `Any` at run time (`satisfies`, `asDyn`). An `Any` is a payload plus a
+  pointer to its type record, and `any.downcast(T)` is an identity comparison (`info == typeInfo(T)`, a key hash across
   blobs) that returns a typed pointer, after which dispatch is static. Later options, recorded: run-time checking would need
   method entries (name, signature, address as a relocation) in the records of types that reach `Any`, a trait function
   that is run-time checkable (it reads type info and calls registration methods only), and a cache per (trait, type); or a
@@ -1490,11 +1490,11 @@ A Jai-style record per type, used for introspection at compile time and at run t
   is a type the member gives the record of the type it denotes, on any other expression the record of its static type.
   A record is a safe read-only view of immortal data (a projection from a static region, no `unsafe`), so a run-time variable of kind
   `type` holds a pointer to its record, and `a.Info == T.Info` is the identity test a downcast uses (one pointer comparison, records being
-  unique). `type_info(T)` stays as the one `@compiler` built-in underneath: `T.Info` desugars to it. A comptime-only (marked) type has no
+  unique). `typeInfo(T)` stays as the one `@compiler` built-in underneath: `T.Info` desugars to it. A comptime-only (marked) type has no
   run-time record, so `.Info` on it is usable at compile time only. `.Type` is the type itself and never the record.
 - **Storage (decided).**
   1. One whole-program blob, built at program assembly: units contribute facts (names, member names and types,
-     constructor and arguments, `@type_info` payloads, in their cached `.dilm`) and requests (the types whose record
+     constructor and arguments, `@typeInfo` payloads, in their cached `.dilm`) and requests (the types whose record
      something asks for); the builder merges them, so what is emitted depends on what the whole program reaches.
   2. Identity across units is a canonical description hashed to 128 bits with a structural check on a match: nominal types
      by declaration path plus the owning unit's hash, instances by constructor key plus argument keys, tuples, arrays,
@@ -1549,7 +1549,7 @@ consume(move a)                        // `a` is dead from here
 ```
 - **`&x` is a marker, never a value, and one marker serves `inout` and `out`.** It is valid only as a call argument (or as the root of a projection used as one,
   `f(&p.x)`), so it can never produce a reference to store, which keeps "no reference types"; the parser reads it by
-  position and fixity, so it doesn't clash with the bitwise `&`. A raw pointer is made with `ptr_of(x)`, in unsafe code.
+  position and fixity, so it doesn't clash with the bitwise `&`. A raw pointer is made with `ptrOf(x)`, in unsafe code.
 - A borrow lasts for the call or the block that made it; **nothing safe can hold one longer**. There are no reference
   types (`&T`) in safe code, no lifetimes in types, no region names in signatures.
 - Results are `move` by default (the caller owns what is returned). `self` is `in` by default.
@@ -1588,13 +1588,13 @@ consume(move a)                        // `a` is dead from here
 | `[]T` | a slice, a pointer and a length: a view, contagiously borrowed |
 | `[..]T` | a growable array (`Array(T)`): owns heap memory, moves, `clone()` is explicit |
 
-- Sugar forms, as for `?T`: `slice_type :: fn.syntax("[", "]", t: .type) -> type { ... }` and so on.
+- Sugar forms, as for `?T`: `sliceType :: fn.syntax("[", "]", t: .type) -> type { ... }` and so on.
 - Element access comes from the mode of the place holding the view: `xs: []T` (in) reads, `xs: inout []T` writes. There is no
-  separate mutable slice type. `xs[i]` is bounds-checked and returns a place (a projection); `get_unchecked` is `@unsafe`.
+  separate mutable slice type. `xs[i]` is bounds-checked and returns a place (a projection); `getUnchecked` is `@unsafe`.
 - An array or growable array converts to a slice at a call argument (a borrow for the call; `a[..]` is the explicit form).
   `a[1..3]`, `a[2..]` and `a[..]` are sub-slices, projections of `a`. The range forms are in section 32.
 - A live slice keeps its owner borrowed, so `a.push(x)` while a slice of `a` is used later is an error, which gives what a
-  lifetime checker gives from one rule. `split_at(xs: inout []T, i: u64) -> (inout []T, inout []T)` returns two disjoint views and
+  lifetime checker gives from one rule. `splitAt(xs: inout []T, i: u64) -> (inout []T, inout []T)` returns two disjoint views and
   is a safe stdlib function with a small `unsafe` block inside.
 - IR: `[N]T` is the `array` type, `[]T` is the library struct `{ptr, len}` with a `{borrow}` or `{mut}` view, and `[..]T`
   an owning struct whose buffer is `{own}`.
@@ -1611,7 +1611,7 @@ extend Array($T) {
         self.len += 1
     }
     index :: fn(self, i: u64) -> in T { assert(i < self.len, "index out of bounds"); return unsafe { *self.ptr.add(i) } }
-    as_slice :: fn(self) -> in []T { return unsafe { Slice(self.ptr, self.len) } }
+    asSlice :: fn(self) -> in []T { return unsafe { Slice(self.ptr, self.len) } }
 }
 extend Array($T) {
     @drop
@@ -1625,7 +1625,7 @@ Box :: fn($T: type) -> type { return @pinned struct { ptr: *T } }               
 extend Box($T) {
     new :: fn(x: move T) -> Self { p := unsafe { alloc(T, 1) }; unsafe { p.write(x) }; return Self { ptr: p } }
     @deref deref :: fn(self) -> inout Target { return unsafe { *self.ptr } }       // auto-deref is opt-in
-    into_inner :: fn(self: move Self) -> T { v := unsafe { self.ptr.read() }; unsafe { free(self.ptr) }; forget(self); return v }
+    intoInner :: fn(self: move Self) -> T { v := unsafe { self.ptr.read() }; unsafe { free(self.ptr) }; forget(self); return v }
 }
 extend Box($T) { @drop drop :: fn(self: move Self) { _ = unsafe { self.ptr.read() }; unsafe { free(self.ptr) } } }
 
@@ -1657,9 +1657,9 @@ extend Pool($T) {
   type with no `@drop` and trivial fields has none. At the last use of an owner that was not moved the compiler calls the glue, with the context of
   the owner's provenance (below). The record's `Header` has a `drop` slot pointing at the glue (null when there is none): `Any` and containers
   drop values through it. `drop(x)` calls the glue of any value, for generic code that doesn't know the function's name.
-- **`Drop` and `needs_drop`.** The trait `Drop :: fn.trait(r: Requires($T)) { r.has_drop() }` (section 20) holds when `T` has its own `@drop`;
-  `needs_drop(T)` (a comptime function, not a trait) holds when dropping a `T` does anything, its own `@drop` or a field's, so a container skips
-  the loop over its elements with `#if needs_drop(T)`. A type can't be both `@copy` and `Drop`.
+- **`Drop` and `needsDrop`.** The trait `Drop :: fn.trait(r: Requires($T)) { r.hasDrop() }` (section 20) holds when `T` has its own `@drop`;
+  `needsDrop(T)` (a comptime function, not a trait) holds when dropping a `T` does anything, its own `@drop` or a field's, so a container skips
+  the loop over its elements with `#if needsDrop(T)`. A type can't be both `@copy` and `Drop`.
 
 ### Allocators and provenance
 
@@ -1718,7 +1718,7 @@ it through that one.
   interface records its signature and whether it uses the context. The IR may carry the provenance as an ownership attribute, so an imported
   module is re-verified (`verify-ownership`) and not trusted. A C function (`cc = "c"`) never receives the context, and an owning type in its
   signature is an error: C returns raw pointers, and taking ownership is explicit and `@unsafe`, inside a `with` of the allocator that made the block (`with allocator =
-  libc_malloc { a := unsafe { Any.adopt(p, T) } }`). A hand-written declaration of a `dark` function without a module interface is `@unsafe` (a promise that it obeys the contract)
+  libcMalloc { a := unsafe { Any.adopt(p, T) } }`). A hand-written declaration of a `dark` function without a module interface is `@unsafe` (a promise that it obeys the contract)
   and states `@usesContext` when it takes the context; everywhere else that fact is inferred, and an attribute that a visible body contradicts is an error.
 - **What is not tracked:** raw pointers, `@unsafe` code and C, where the discipline is the programmer's.
 
@@ -1727,14 +1727,14 @@ it through that one.
 Status: the block and function forms are decided; the rest is *proposed*.
 
 - **Raw pointers** `*T` (non-null) and `?*T` (nullable, with a null niche, so C-compatible) are library types over
-  `!llvm.ptr`; `*T` in a type position is sugar for `Ptr(T)`. `ptr_of(x)` makes one from a place; `r as *T` converts. They
+  `!llvm.ptr`; `*T` in a type position is sugar for `Ptr(T)`. `ptrOf(x)` makes one from a place; `r as *T` converts. They
   carry no ownership. `*p` is a prefix operator whose result is an `inout` view, so `*p = v` works; pointer arithmetic is
   `fn.op` overloads on `Ptr`. `&x` is only the call-site marker for mutable arguments (section 26), never a reference or an address, and it stays the bitwise operator elsewhere.
 - **What needs `unsafe`**: dereference (also `p.x` through a pointer, `p[i]`, `load`, `store`), arithmetic that can leave the
-  object (`p + n`, `from_addr`; the wrapping forms and `addr()` are safe), calling an `@unsafe` function or an `extern`
+  object (`p + n`, `fromAddr`; the wrapping forms and `addr()` are safe), calling an `@unsafe` function or an `extern`
   function, reinterpretation to a type with invalid values or reading a variant the tag doesn't name, unchecked operations
-  (`unchecked_add`, `assume`, `unreachable`), moving a pinned type and forging a view's source. Creating a pointer,
-  comparing, `is_null` and casts between pointer types are safe.
+  (`uncheckedAdd`, `assume`, `unreachable`), moving a pinned type and forging a view's source. Creating a pointer,
+  comparing, `isNull` and casts between pointer types are safe.
 - **Forms.** `unsafe { ... }` is a compiler-known block. `@unsafe` on a function makes callers write a block; the **body of
   an `@unsafe` function is not unsafe by itself** (each operation sits in its own block, so a search for `unsafe {` is an
   audit). `fn.ir`, `#ir` and `asm.block` are unsafe contexts by themselves; a safe function may wrap them and the author
@@ -1753,7 +1753,7 @@ Status: the block and function forms are decided; the rest is *proposed*.
 - **Safety contracts** that structure can't establish (`Zeroable`, "safe to share across threads") are `@explicit @unsafe`
   traits: declared by the type's author with `extend T: Trait { }`, never derived structurally.
 - **Tooling and policy**: an unsafe report per package; the build script can forbid language `unsafe` in an external package
-  (`w.forbid_unsafe(pkg)`). The permission capability that gates asm and ffi at compile time is renamed `native` (section 23)
+  (`w.forbidUnsafe(pkg)`). The permission capability that gates asm and ffi at compile time is renamed `native` (section 23)
   so the two meanings stop sharing a word.
 - **Operator lexing for pointers** (proposed): in a prefix position an operator run that is not declared is split into the
   longest declared prefix operators from the left, so `**p` and `&&x` work (a declared `**` still wins). And an operator
@@ -1835,7 +1835,7 @@ bit pattern of its payload automatically, section 5), and an explicit set of exc
 Ownership and pointers: the keywords `inout x` and `out x` as call-site markers (`&x`), and modes in front of the parameter name
 (`inout x: T`; they are in front of the type); first-class references (`&T`, `&inout T`) with lifetimes, elision and `from` clauses (replaced by modes,
 projections and contagious view types; the provenance `from(...)` of section 26 is a different thing and is kept); `own` as the mode word (`move`); `&x` as
-raw address-of (`ptr_of`); `.*` and postfix `^` as the deref (`*p`); auto-deref of raw pointers outside `unsafe`; a
+raw address-of (`ptrOf`); `.*` and postfix `^` as the deref (`*p`); auto-deref of raw pointers outside `unsafe`; a
 separate mutable slice type; the permission capability named `unsafe` (`native`).
 Traits: nominal-only traits and structural-only traits (the hybrid: structural satisfaction, the optional `extend T: Trait`
 declaration, `@explicit` where it must be declared); linking operators to traits (`trait:` on `@operator`); a trait record
@@ -1848,14 +1848,14 @@ Traits: separate declarative and predicate tiers (one builder body with Check an
 builder with `.end()`; `impl` conformance. Dynamic dispatch: a vtable pointer inside the object (a fat pointer instead);
 `a: Trait` as a field type. Numbers: a separate `Simd` wrapper type (the lane count is a parameter of the integer types);
 `vector<1xT>` for a scalar (the lane count 1 is the scalar); a width limit for vectors of wide integers (the VM and the
-JIT agree on them); `is_app`-style name tests (constructor and arguments in the type info).
+JIT agree on them); `isApp`-style name tests (constructor and arguments in the type info).
 
 Native plugins and `dlopen`; generated Rust for the matcher; `macro`, `infix`, `prefix` and `elab` as separate forms;
 `$name:kind` captures and `$(...)*` repetition; `__builtin_` names; implicit modules, the prelude, `no_implicit`,
 `pub(global)` and an allowed list; the `form` and `shape` keywords; `fn.private` as a flavour; the flags group in
 parentheses (`fn(private)(...)`) and the lookahead rule it needed; `@define`; `@Path` after names and type-level
 `@Parser`; `mirror(...)`, layout-identical mirrors and by-name default mapping; `fn.extern`; recursive or pointer-based
-`Kind`; `list(...)` and `Set` in the model; `|` and `?` as item-position syntax (now `.one_of`, `.opt`); operator
+`Kind`; `list(...)` and `Set` in the model; `|` and `?` as item-position syntax (now `.oneOf`, `.opt`); operator
 overloading in v1.
 
 Enums: two variants with one value (the second name is an alias, a constant); `= X` on a variant with a payload (a payload enum's tags
@@ -1870,8 +1870,8 @@ unhygienic quotes by default; level syntax for nested quotes; a prefix `#f` (it 
 
 1. The name of the marker attribute (*marked* above): `meta`, `host`, `ephemeral` or other.
 2. Imports (decided in sections 6 and 15; open parts): the spelling of the explicit syntax import (`use.syntax`) and
-   of the build-script grant (`w.trust_syntax`); the entry file name (`module.dk`); whether forms are exported per
-   package or per module (so what a stdlib `use std.control` activates); the root and lock APIs (`add_root`,
+   of the build-script grant (`w.trustSyntax`); the entry file name (`module.dk`); whether forms are exported per
+   package or per module (so what a stdlib `use std.control` activates); the root and lock APIs (`addRoot`,
    `lock`); `Source :: struct { name: String, text: String }` in the stdlib. The `@paste` name and its modes
    (`.module`, `.code`, `.string`, `.bytes`) are kept.
 3. The home of `int(N)` and the `allow(...)` spelling in flavours (generics spelling is decided in section 19; the
@@ -1894,13 +1894,13 @@ unhygienic quotes by default; level syntax for nested quotes; a prefix `#f` (it 
     `.all` packages; the stdlib's default grant.
 15. Receiver modes (own, borrow, mut) for `self` and for UFCS calls, with the ownership design; a lexer test for
     `4.add(1)`.
-16. Trait details: the registration method names (`method`, `function`, `field`, `assoc_type`, `op`, `extends`,
+16. Trait details: the registration method names (`method`, `function`, `field`, `assocType`, `op`, `extends`,
     `require`), the shape of the `Requires`/`Trait` value, and whether `extend` may add associated constants to a type
     from a foreign package without limits.
 17. Dynamic dispatch (section 20): the `static: true` opt-out spelling, multi-trait upcasting (not in v1), the owning box
     (with the ownership design), and the struct-from-fields primitive the compiler tree needs for `VTable(Tr)`.
 18. Numbers (section 24): everything marked *proposed* (overflow rules, division and shifts, conversions, literals,
-    `usize` over `index`), the comptime-default rule for value parameters, and the spelling of `@type_info`.
+    `usize` over `index`), the comptime-default rule for value parameters, and the spelling of `@typeInfo`.
 19. Type information (section 25): the encoding of `extra`, the `match` pattern syntax over a place, the first slice of
     tags, the `type.if` shape queries, the blob builder and its `.dilm` facts, run-time trait checks on an `Any` (skipped
     for now; downcast is by identity), and the attribute that leaves a type out of runtime info.
@@ -1909,13 +1909,13 @@ unhygienic quotes by default; level syntax for nested quotes; a prefix `#f` (it 
     spelling (decided in section 32: `..`, `..=`), the implicit array-to-slice conversion at call arguments, and the library
     primitives (`alloc`, `realloc`, `free`, `read`, `write`, `forget`, `dangling`).
 21. Unsafe and pointers (section 27): the set of unsafe operations, whether `@unsafe` bodies stay non-unsafe contexts, the
-    prefix-run splitting and postfix-before-`.` rules, `@deref`, and the `native` rename with `forbid_unsafe`.
-22. Traits (section 20): the `extend T: Trait` declaration and `@explicit`, `provide` and the `Name :: trait(T) { ... }` sugar, `r.has_drop()`
+    prefix-run splitting and postfix-before-`.` rules, `@deref`, and the `native` rename with `forbidUnsafe`.
+22. Traits (section 20): the `extend T: Trait` declaration and `@explicit`, `provide` and the `Name :: trait(T) { ... }` sugar, `r.hasDrop()`
     against a general `r.marked(.drop, signature)` for any attribute-marked function, the spellings of the registration methods, and `x.(field)` for comptime field
     access in generated code.
 23. Ranges (section 24): whether `within` on a restricted type that is not one run is an error or a fallback to the base; the checked
-    constructor's name (`new`, `try_from`); whether the VM asserts the range at construction in every build or only in debug; the library
-    overloads that keep a range through an operator; the comptime `niche_of(T)` and where it lives (the type information, a bit in
+    constructor's name (`new`, `tryFrom`); whether the VM asserts the range at construction in every build or only in debug; the library
+    overloads that keep a range through an operator; the comptime `nicheOf(T)` and where it lives (the type information, a bit in
     `IntExtra`, and `RangeEntry` for an integer).
 24. Closures (Swift and Kotlin style, discussed and parked): the `->` separator, the implicit `it` for one parameter, local-only `return`,
     and the capture rules (borrow by default, `move` to escape). The rule that a trailing closure is not taken in a condition
@@ -1934,7 +1934,7 @@ unhygienic quotes by default; level syntax for nested quotes; a prefix `#f` (it 
 30. Vectors (section 36): whether `Lanes` is a named type or a plain `UInt`; the tile type for two-dimensional scalable vectors (SME);
     the strict sizeless rule for scalable vectors; whether the compiler infers streaming mode or an attribute sets it.
 31. `match` (section 37): the type pattern for union and `Any` values (`T as name`, or an `is`-style form); `using #match` for declarations; a `#match` with a run-time guard.
-32. Names (sections 2 and 19): whether the camelCase rule for fields, methods, functions and variants (and PascalCase for types) is a lint or an error; raw
+32. Names (sections 2 and 19): whether the camelCase rule for fields, methods, functions, variants and attributes (and PascalCase for types) is a lint or an error; raw
     strings `r#"..."#`, if any, against the raw identifier `r#name`.
 33. Provenance (section 26): the spelling of `with allocator = ... { }`; the type record's `drop` slot that `Any.drop` needs (and `clone`);
     re-verifying provenance from the IR of an imported module; threads.
@@ -2047,7 +2047,7 @@ found := search@ {
 ### Forms
 
 ```text
-@private Else :: fn.syntax(else, e: .one_of(.block, .expr)) { e }          // and the same with .stmt and .item for `#if` at those levels
+@private Else :: fn.syntax(else, e: .oneOf(.block, .expr)) { e }          // and the same with .stmt and .item for `#if` at those levels
 if_ :: fn.syntax(if, c: .expr, then: .block, e: .opt(Else)) -> expr { builtin.node.if(c, then, e) }
 ```
 
@@ -2130,8 +2130,8 @@ m := ["a": 1, "b": 2]             // entries with `key: value`; `[:]` is the emp
 ```
 
 - A list literal is one form, `"[", entries, "]"`, where an entry is an expression with an optional `: expression`. The compiler needs all
-  entries to have a colon or none. The expected type picks the container, and the elements go to a hook of that type (`from_elements`,
-  `from_pairs`; section 30 item 5). Every container, the library's and the user's, gets literals through the same hook.
+  entries to have a colon or none. The expected type picks the container, and the elements go to a hook of that type (`fromElements`,
+  `fromPairs`; section 30 item 5). Every container, the library's and the user's, gets literals through the same hook.
 - Repeat is `[value; dims]`, where each dimension is an expression or `_`, which takes it from the expected type. `_` with no expected type is
   an error that says so, and a dynamic dimension can't be inferred (write the size).
 - `[]` with no expected type is an error (the element type is unknown).
@@ -2161,7 +2161,7 @@ m := ["a": 1, "b": 2]             // entries with `key: value`; `[:]` is the emp
 img: [480, 640, 3]u8 = load(path)
 img[100..200, 50..150, 0]          // a [100, 100]u8 crop of the red channel
 img[(..).rev(), .., ..]            // flipped vertically
-n := read_count()
+n := readCount()
 buf: [?, 3]f32 = [0; n, 3]         // the first dimension chosen at run time
 ```
 
@@ -2217,9 +2217,9 @@ A SIMD vector is a library type over the IR's `vector<NxT>` (fixed) and `vector<
 SME). It has no bracket sugar, because brackets belong to arrays and tensors. Nothing is reserved: the scalable case is a parameter.
 
 ```text
-Simd :: struct($T: type, $Lanes: Lanes = get_target_simd_len(T), $Scalable = false) where {
-    require(is_power_of_two(Lanes), "lanes must be a power of two")
-    require(Scalable or Lanes <= max_fixed_lanes(T), "too many lanes for this target")
+Simd :: struct($T: type, $Lanes: Lanes = getTargetSimdLen(T), $Scalable = false) where {
+    require(isPowerOfTwo(Lanes), "lanes must be a power of two")
+    require(Scalable or Lanes <= maxFixedLanes(T), "too many lanes for this target")
 } { ... }
 
 v: Simd(f32)                          // the target's native width, fixed
@@ -2232,13 +2232,13 @@ f32x4 :: Simd(f32, 4)                 // aliases for the usual shapes are ordina
   `s.lanes()` (that is, `Lanes` times the hardware multiplier, read by a library function, not a reserved name). A fixed vector with `Lanes = 1` is
   the scalar type, never `vector<1xT>` (section 14); a scalable `[1]` is a real vector.
 - The default is always fixed, and it is the native width for the module's target (its baseline features), not for the function that uses it: an
-  attribute such as `@target_feature` on one function does not change it, and a type that depends on it makes a precompiled module target-specific.
+  attribute such as `@targetFeature` on one function does not change it, and a type that depends on it makes a precompiled module target-specific.
   A scalable vector is always written. Otherwise `Simd(f32)` would be sizeless on an SVE target and sized on x86, and a struct holding one would compile on
   one and fail on the other.
 - Lane-wise arithmetic uses the ordinary operators and comparison uses `.==`, `.<` and the rest (section 22). A comparison gives `Simd(T, Lanes, Scalable).Mask`,
   an associated type with the same parameters.
 - `Simd.splat(x)` and `Simd.iota()` (the IR's `stepvector`) make a vector. A list literal is for fixed vectors only (a scalable one has no known length).
-  Loops over a scalable vector use a mask (`Mask.while_lt(i, n)`, the IR's `get.active.lane.mask`).
+  Loops over a scalable vector use a mask (`Mask.whileLt(i, n)`, the IR's `get.active.lane.mask`).
 
 ### Scalable vectors have no size
 
@@ -2346,7 +2346,7 @@ for.parallel i in 0..n, j in 0..m { }        // independent iterations
   `else` follows for an expected `?T` (section 31). There is no loop `else` (Python's `for ... else` reads as "if empty"); a fallback is a method on
   the optional or a `match`:
   ```text
-  first_neg: ?i32 = for x in xs { if x < 0 { break x } }
+  firstNeg: ?i32 = for x in xs { if x < 0 { break x } }
   n := (for x in xs { if x < 0 { break x } }).or(0)
   ```
 - **Labels**, as decided in section 31: `outer@ for ... { break@outer }`, `continue@outer`, `break@outer v`.
@@ -2354,7 +2354,7 @@ for.parallel i in 0..n, j in 0..m { }        // independent iterations
   element, each checked with its own type: `#` for the reason it is on `#if` and `#match`.
 - **Desugaring.** `for x in xs { body }` is
   ```text
-  it := xs.iter()                                   // `inout x`: iter_mut(); `move x`: into_iter()
+  it := xs.iter()                                   // `inout x`: iterMut(); `move x`: intoIter()
   for { match it.next() { .some(x) => body, .none => break } }
   ```
   `next` returns `?in T`, `?inout T` or `?T`, so the binder's mode picks the method. A product nests the loops.
@@ -2599,7 +2599,7 @@ Perm :: flags(enum { read, write, exec })
 ```text
 // std: flags (section 39)
 flags :: fn($E: type) -> type
-where E.Info is .variants(v) && !v.hasPayload {
+where E.Info is .variants(v) && !v.hasPayload() {
     return #{
         enum(#(flagTag(v)), open) {
             #for (x, i) in (#(v.variants), 0..) { #(x.ident) = #(1 << i) }
@@ -2687,5 +2687,5 @@ extend Perm { ... }
 
 ### What type information needs
 
-The record of section 25 is what these functions read. It needs: `open` on an enum (in `VariantsExtra`), a member's name as an `Ident` (`f.ident`,
+The record of section 25 is what these functions read. It needs: `open` on an enum (in `VariantsExtra`, read as `v.isOpen()`, next to `v.hasPayload()`), a member's name as an `Ident` (`f.ident`,
 for `self.#(f.ident)`), and `Params` and `Result` as types on a function type. Purity for `memoize` waits for effects.

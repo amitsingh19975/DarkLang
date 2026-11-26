@@ -30,14 +30,14 @@ Leaf :: enum {
     @compiler(Parser.expr)       expr,
     @compiler(Parser.stmt)       stmt,
     @compiler(Parser.block)      block,
-    @compiler(Parser.item_block) item_block,    // `{ ... }` holding declarations, not statements
+    @compiler(Parser.item_block) itemBlock,    // `{ ... }` holding declarations, not statements
     @compiler(Parser.binder)     binder,
     @compiler(Parser.pat)        pat,
     @compiler(Parser.type)       type,
     @compiler(Parser.item_decl)  item,
-    @compiler(Parser.call_block) call_block,
+    @compiler(Parser.call_block) callBlock,
     @compiler(Parser.ssa)        ssa,
-    @compiler(Parser.ir_region)  ir_region,
+    @compiler(Parser.ir_region)  irRegion,
 }
 
 Atom :: enum {
@@ -46,7 +46,7 @@ Atom :: enum {
     @compiler(Kind.Atom.token) exact(Token),    // one exact token; not `token`, which would make `.token` (the leaf: any token) ambiguous
 }
 
-// `.one_of(...)`
+// `.oneOf(...)`
 Alt :: struct {
     @compiler(Kind.Alt.of) of: Array(Atom)
 }
@@ -109,14 +109,14 @@ KindAnn :: Syntax(Kind){
     sig = { result = .none, items = [
         { name = ":" },
         { name = k, kind = .expr } ] },
-    build = fn(k: Node) -> Kind { builtin.syntax.kind_of(k) },
+    build = fn(k: Node) -> Kind { builtin.syntax.kindOf(k) },
 }
 
 // one item of a form's list: `name` or `name: kind`, where the name is an identifier or an exact token
 @private
 ItemPat :: Syntax(Item){
     sig = { result = .none, items = [
-        { name = name, kind = .one_of(.iden, .token) },
+        { name = name, kind = .oneOf(.iden, .token) },
         { name = ann,  kind = .opt(KindAnn) } ] },
     build = fn(name: Name, ann: ?Kind) -> Item { builtin.syntax.item(name, ann) },
 }
@@ -138,98 +138,98 @@ ResultAnn :: Syntax(Category){
     sig = { result = .none, items = [
         { name = "->" },
         { name = c, kind = builtin.syntax.variants(Category) } ] },
-    build = fn(c: Token) -> Category { builtin.syntax.variant_of(Category, c) },
+    build = fn(c: Token) -> Category { builtin.syntax.variantOf(Category, c) },
 }
 
 fn.syntax :: @fn.flavour(
     attrs:  allow(private, inline, shadow, since(int), deprecated(string)),
-    items:  .many(.one_of(ItemPat, GluePat), ","),      // the compiler applies each `.glued` to the item after it
+    items:  .many(.oneOf(ItemPat, GluePat), ","),      // the compiler applies each `.glued` to the item after it
     result: .opt(ResultAnn),
-    body:   .call_block,
+    body:   .callBlock,
 )
 
 // MARK: If-else Syntax
 
 @private
-else_if :: fn.syntax(else, if, c: .expr, body: .block) {
-    builtin.node.else_if(c, body)
+elseIf :: fn.syntax(else, if, c: .expr, body: .block) {
+    builtin.node.elseIf(c, body)
 }
 
 @private
-else_end :: fn.syntax(else, body: .block) {
+elseEnd :: fn.syntax(else, body: .block) {
     body
 }
 
-if_ :: fn.syntax(if, c: .expr, then: .block, arms: .many(else_if), last: .opt(else_end)) -> expr {
+if_ :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
     builtin.node.if(c, then, arms, last)
 }
 
 @private
-ct_else_if :: fn.syntax(else, #, .glued, if, c: .expr, body: .block) {
-    builtin.node.else_if(c, body)
+ctElseIf :: fn.syntax(else, #, .glued, if, c: .expr, body: .block) {
+    builtin.node.elseIf(c, body)
 }
 
 // the last `else { }` of a compile-time chain is the same pattern as the runtime one
 
-ct_if :: fn.syntax(#, .glued, if, c: .expr, then: .block, arms: .many(ct_else_if), last: .opt(else_end)) -> expr {
-    builtin.node.ct_if(c, then, arms, last, expose: false)
+ctIf :: fn.syntax(#, .glued, if, c: .expr, then: .block, arms: .many(ctElseIf), last: .opt(elseEnd)) -> expr {
+    builtin.node.ctIf(c, then, arms, last, expose: false)
 }
 
 // the declarations of the chosen branch join the enclosing scope; it has no value, so it is a statement
-using_ct_if_stmt :: fn.syntax(
+usingCtIfStmt :: fn.syntax(
     using, #, .glued, if,
     c: .expr,
     then: .block,
-    arms: .many(ct_else_if),
-    last: .opt(else_end)
+    arms: .many(ctElseIf),
+    last: .opt(elseEnd)
 ) -> stmt {
-    builtin.node.ct_if(c, then, arms, last, expose: true)
+    builtin.node.ctIf(c, then, arms, last, expose: true)
 }
 
 // the same at item level: the branches hold declarations
 @private
-ct_else_if_items :: fn.syntax(else, #, .glued, if, c: .expr, body: .item_block) {
-    builtin.node.else_if(c, body)
+ctElseIfItems :: fn.syntax(else, #, .glued, if, c: .expr, body: .itemBlock) {
+    builtin.node.elseIf(c, body)
 }
 
 @private
-else_end_items :: fn.syntax(else, body: .item_block) {
+elseEndItems :: fn.syntax(else, body: .itemBlock) {
     body
 }
 
-using_ct_if_item :: fn.syntax(
+usingCtIfItem :: fn.syntax(
     using, #, .glued, if,
     c: .expr,
-    then: .item_block,
-    arms: .many(ct_else_if_items),
-    last: .opt(else_end_items)
+    then: .itemBlock,
+    arms: .many(ctElseIfItems),
+    last: .opt(elseEndItems)
 ) -> item {
-    builtin.node.ct_if(c, then, arms, last, expose: true)
+    builtin.node.ctIf(c, then, arms, last, expose: true)
 }
 
 // MARK: Match Syntax
 
 // `if g` after an arm's pattern; it sees the pattern's bindings and does not count for exhaustiveness
 @private
-match_guard :: fn.syntax(if, g: .expr) {
+matchGuard :: fn.syntax(if, g: .expr) {
     g
 }
 
 // `pattern [if guard] => value`; the pattern is the compiler's `.pat` (deep, with `|` at any depth)
 @private
-match_arm :: fn.syntax(p: .pat, g: .opt(match_guard), =>, body: .one_of(.block, .expr)) {
+matchArm :: fn.syntax(p: .pat, g: .opt(matchGuard), =>, body: .oneOf(.block, .expr)) {
     builtin.node.arm(p, g, body)
 }
 
 // arms are separated by commas; after an arm whose body is a block the comma may be left out (the same rule as the `;` after a
 // block-like statement), and a trailing comma is allowed
-match_ :: fn.syntax(match, s: .expr, "{", arms: .many(match_arm, ","), "}") -> expr {
+match_ :: fn.syntax(match, s: .expr, "{", arms: .many(matchArm, ","), "}") -> expr {
     builtin.node.match(s, arms)
 }
 
 // the scrutinee is a compile-time value: only the chosen arm is checked and compiled, so the arms may have different types
-ct_match :: fn.syntax(#, .glued, match, s: .expr, "{", arms: .many(match_arm, ","), "}") -> expr {
-    builtin.node.ct_match(s, arms)
+ctMatch :: fn.syntax(#, .glued, match, s: .expr, "{", arms: .many(matchArm, ","), "}") -> expr {
+    builtin.node.ctMatch(s, arms)
 }
 
 // MARK: Loop Syntax
@@ -237,12 +237,12 @@ ct_match :: fn.syntax(#, .glued, match, s: .expr, "{", arms: .many(match_arm, ",
 // one clause of a loop header: `pattern in iterable`. A comma between clauses is a product (nested loops); a zip is a tuple of iterables
 // matched by a tuple pattern, `(x, y) in (xs, ys)`. The pattern carries the element's mode (`inout x`, `move x`).
 @private
-loop_clause :: fn.syntax(p: .pat, in, it: .expr) {
-    builtin.node.loop_clause(p, it)
+loopClause :: fn.syntax(p: .pat, in, it: .expr) {
+    builtin.node.loopClause(p, it)
 }
 
 // as a value, a `for` or a `while` is `?T`: `break v` gives `.some(v)`, running out gives `.none`
-for_ :: fn.syntax(for, clauses: .some(loop_clause, ","), body: .block) -> expr {
+for_ :: fn.syntax(for, clauses: .some(loopClause, ","), body: .block) -> expr {
     builtin.node.for(clauses, body)
 }
 
@@ -252,21 +252,21 @@ while_ :: fn.syntax(while, c: .expr, body: .block) -> expr {
 
 // `for { }`: no header, so it ends only through `break`. Its type is the type of its `break` values (`never` when it has none), not `?T`.
 // After `for`, a block can't start a pattern, so this and the header form are told apart at the first token.
-for_ever :: fn.syntax(for, body: .block) -> expr {
+forEver :: fn.syntax(for, body: .block) -> expr {
     builtin.node.loop(body)
 }
 
 // compile time: unrolled over a tuple, a pack or a comptime array; each copy of the body is checked with its own element type
-ct_for :: fn.syntax(#, .glued, for, clauses: .some(loop_clause, ","), body: .block) -> expr {
-    builtin.node.ct_for(clauses, body)
+ctFor :: fn.syntax(#, .glued, for, clauses: .some(loopClause, ","), body: .block) -> expr {
+    builtin.node.ctFor(clauses, body)
 }
 
 // a variant of `for`: iterations are independent and may run in any order, at the same time
-for_parallel :: fn.syntax(for, .glued, ".", .glued, parallel, clauses: .some(loop_clause, ","), body: .block) -> stmt {
-    builtin.node.for_parallel(clauses, body)
+forParallel :: fn.syntax(for, .glued, ".", .glued, parallel, clauses: .some(loopClause, ","), body: .block) -> stmt {
+    builtin.node.forParallel(clauses, body)
 }
 
 // a part of `for.parallel`, valid only inside its body: writes to outer variables in it are reductions (per-worker copies, combined at the end)
-for_reduce :: fn.syntax(for, .glued, ".", .glued, reduce, body: .one_of(.block, .stmt)) -> stmt {
-    builtin.node.for_reduce(body)
+forReduce :: fn.syntax(for, .glued, ".", .glued, reduce, body: .oneOf(.block, .stmt)) -> stmt {
+    builtin.node.forReduce(body)
 }

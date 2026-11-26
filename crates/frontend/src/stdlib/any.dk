@@ -10,17 +10,17 @@ Any :: struct {
 }
 
 // Unsafe primitives (section 27; `write` and `read` are placeholders until they are designed):
-//   ptr_of(x)          the address of a place
+//   ptrOf(x)          the address of a place
 //   write(p, move x)   move a value into the memory p points at
 //   read(p)            a view of the value at p
 
 extend Any {
     // A view of any value; its source is `x` (the default `from(x)`), so `x` is passed by pointer.
     view :: fn(x: in $T) -> in Any
-    where !T.Info.head.flags.comptime_only {
+    where !T.Info.head.flags.comptimeOnly {
         return Any {
-            type = unsafe { ptr_of(T.Info) },
-            data = unsafe { ptr_of(x) },
+            type = unsafe { ptrOf(T.Info) },
+            data = unsafe { ptrOf(x) },
         }
     }
 
@@ -31,10 +31,10 @@ extend Any {
 
     // An owner, allocated through the context (the default `from(.ctx)`): it is dropped through the same context.
     box :: fn(x: move $T) -> Any
-    where !T.Info.head.flags.comptime_only {
-        p := context.allocator.alloc(size_of(T), align_of(T))
+    where !T.Info.head.flags.comptimeOnly {
+        p := context.allocator.alloc(sizeOf(T), alignOf(T))
         unsafe { write(p, move x) }
-        return Any { type = unsafe { ptr_of(T.Info) }, data = p }
+        return Any { type = unsafe { ptrOf(T.Info) }, data = p }
     }
 
     // The compiler calls the drop glue with the context of the owner's provenance, so `context.allocator` here is the
@@ -44,12 +44,12 @@ extend Any {
     @drop
     drop :: fn(self: move Any) {
         if self.type.head.drop is .some(glue) { unsafe { glue(self.data) } }
-        context.allocator.free(self.data, self.type.head.size, 1 << self.type.head.align_log2)
+        context.allocator.free(self.data, self.type.head.size, 1 << self.type.head.alignLog2)
     }
 
     // Is the value a `T`? One pointer comparison: records are unique.
     is :: fn(self: in Any, $T: type) -> bool {
-        return self.type == unsafe { ptr_of(T.Info) }
+        return self.type == unsafe { ptrOf(T.Info) }
     }
 
     // A view of the value as a `T`, if it is one.

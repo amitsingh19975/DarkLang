@@ -64,7 +64,7 @@ IntSpec :: struct {
     @compiler(Spec.lanes)  lanes: usize,
 }
 
-int_spec :: fn(T: type) -> IntSpec {
+intSpec :: fn(T: type) -> IntSpec {
     return builtin.integer.spec(T)
 }
 
@@ -73,7 +73,7 @@ FloatSpec :: struct {
     @compiler(FloatSpec.lanes)  lanes: usize,
 }
 
-float_spec :: fn(T: type) -> FloatSpec {
+floatSpec :: fn(T: type) -> FloatSpec {
     return builtin.float.spec(T)
 }
 
@@ -81,8 +81,8 @@ Integer :: fn(T: type) -> bool {
     return builtin.integer.is(T)
 }
 
-Signed   :: fn(T: type) -> bool { return Integer(T) && int_spec(T).signed }
-Unsigned :: fn(T: type) -> bool { return Integer(T) && !int_spec(T).signed }
+Signed   :: fn(T: type) -> bool { return Integer(T) && intSpec(T).signed }
+Unsigned :: fn(T: type) -> bool { return Integer(T) && !intSpec(T).signed }
 
 Floating :: fn(T: type) -> bool {
     return builtin.float.is(T)
@@ -109,12 +109,12 @@ NonZero :: fn($T: Integer) -> type {
     return Range(T, 1, ~0)
 }
 
-// the bounds of the values T holds (all of the width for `u32`); a range that wraps has `low_of(T) > high_of(T)`
-low_of :: fn($T: Integer) -> Base(T) {
+// the bounds of the values T holds (all of the width for `u32`); a range that wraps has `lowOf(T) > highOf(T)`
+lowOf :: fn($T: Integer) -> Base(T) {
     return builtin.integer.low(T)
 }
 
-high_of :: fn($T: Integer) -> Base(T) {
+highOf :: fn($T: Integer) -> Base(T) {
     return builtin.integer.high(T)
 }
 
@@ -134,18 +134,18 @@ extend Range($T, $Lo, $Hi) {
     //
     // // checked: none when x is outside the range
     // new :: fn(x: Base(T)) -> ?Range(T, Lo, Hi) {
-    //     return if holds(x) { .some(new_unchecked(x)) } else { .none }
+    //     return if holds(x) { .some(newUnchecked(x)) } else { .none }
     // }
 
     // the caller promises x is in the range: the VM stops here if it is not, and LLVM is told it is (`arith.assume_range`)
     @unsafe
-    new_unchecked :: fn(x: Base(T)) -> Range(T, Lo, Hi) {
+    newUnchecked :: fn(x: Base(T)) -> Range(T, Lo, Hi) {
         return builtin.integer.assume(Range(T, Lo, Hi), x)
     }
 
     // back to the plain integer: nothing happens at run time
     get :: fn(self) -> Base(T) {
-        return builtin.integer.base_value(self)
+        return builtin.integer.baseValue(self)
     }
 }
 
@@ -308,7 +308,7 @@ extend Range($T, $Lo, $Hi) {
 
 @inline
 *| :: fn.op (a: Signed, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %bm1 = (int_spec(a.Type).bits - 1) as Base(a.Type)) {
+    return #ir(!T = Base(a.Type), %bm1 = (intSpec(a.Type).bits - 1) as Base(a.Type)) {
         %zero = arith.constant 0 : T
         %one = arith.constant 1 : T
         %ones = arith.constant -1 : T
@@ -340,7 +340,7 @@ extend Range($T, $Lo, $Hi) {
 
 @inline
 / :: fn.op (a: Signed, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %bm1 = (int_spec(a.Type).bits - 1) as Base(a.Type), %t = true) {
+    return #ir(!T = Base(a.Type), %bm1 = (intSpec(a.Type).bits - 1) as Base(a.Type), %t = true) {
         %zero = arith.constant 0 : T
         %one = arith.constant 1 : T
         %ones = arith.constant -1 : T
@@ -370,7 +370,7 @@ extend Range($T, $Lo, $Hi) {
 
 @inline
 % :: fn.op (a: Signed, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %bm1 = (int_spec(a.Type).bits - 1) as Base(a.Type), %t = true) {
+    return #ir(!T = Base(a.Type), %bm1 = (intSpec(a.Type).bits - 1) as Base(a.Type), %t = true) {
         %zero = arith.constant 0 : T
         %one = arith.constant 1 : T
         %ones = arith.constant -1 : T
@@ -426,7 +426,7 @@ extend Range($T, $Lo, $Hi) {
 
 @inline
 << :: fn.op (a: Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %bits = int_spec(a.Type).bits as Base(a.Type)) {
+    return #ir(!T = Base(a.Type), %bits = intSpec(a.Type).bits as Base(a.Type)) {
         %ok = arith.cmpi ult, %b, %bits : T
         cf.assert %ok, f"shift amount out of range: {%a:u} << {%b:u} (width {%bits:u})"
         %r = arith.shli %a, %b : T
@@ -436,7 +436,7 @@ extend Range($T, $Lo, $Hi) {
 
 @inline
 << :: fn.op (a: Signed, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %bits = int_spec(a.Type).bits as Base(a.Type)) {
+    return #ir(!T = Base(a.Type), %bits = intSpec(a.Type).bits as Base(a.Type)) {
         %ok = arith.cmpi ult, %b, %bits : T
         cf.assert %ok, f"shift amount out of range: {%a} << {%b} (width {%bits})"
         %r = arith.shli %a, %b : T
@@ -446,7 +446,7 @@ extend Range($T, $Lo, $Hi) {
 
 @inline
 <<% :: fn.op (a: Integer, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %mask = (int_spec(a.Type).bits - 1) as Base(a.Type)) {
+    return #ir(!T = Base(a.Type), %mask = (intSpec(a.Type).bits - 1) as Base(a.Type)) {
         %m = arith.andi %b, %mask : T
         %r = arith.shli %a, %m : T
         yield %r : T
@@ -455,7 +455,7 @@ extend Range($T, $Lo, $Hi) {
 
 @inline
 >> :: fn.op (a: Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %bits = int_spec(a.Type).bits as Base(a.Type)) {
+    return #ir(!T = Base(a.Type), %bits = intSpec(a.Type).bits as Base(a.Type)) {
         %ok = arith.cmpi ult, %b, %bits : T
         cf.assert %ok, f"shift amount out of range: {%a:u} >> {%b:u} (width {%bits:u})"
         %r = arith.shrui %a, %b : T
@@ -465,7 +465,7 @@ extend Range($T, $Lo, $Hi) {
 
 @inline
 >> :: fn.op (a: Signed, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %bits = int_spec(a.Type).bits as Base(a.Type)) {
+    return #ir(!T = Base(a.Type), %bits = intSpec(a.Type).bits as Base(a.Type)) {
         %ok = arith.cmpi ult, %b, %bits : T
         cf.assert %ok, f"shift amount out of range: {%a} >> {%b} (width {%bits})"
         %r = arith.shrsi %a, %b : T
@@ -475,7 +475,7 @@ extend Range($T, $Lo, $Hi) {
 
 @inline
 >>% :: fn.op (a: Unsigned, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %mask = (int_spec(a.Type).bits - 1) as Base(a.Type)) {
+    return #ir(!T = Base(a.Type), %mask = (intSpec(a.Type).bits - 1) as Base(a.Type)) {
         %m = arith.andi %b, %mask : T
         %r = arith.shrui %a, %m : T
         yield %r : T
@@ -484,7 +484,7 @@ extend Range($T, $Lo, $Hi) {
 
 @inline
 >>% :: fn.op (a: Signed, b: Base(a.Type)) -> Base(a.Type) {
-    return #ir(!T = Base(a.Type), %mask = (int_spec(a.Type).bits - 1) as Base(a.Type)) {
+    return #ir(!T = Base(a.Type), %mask = (intSpec(a.Type).bits - 1) as Base(a.Type)) {
         %m = arith.andi %b, %mask : T
         %r = arith.shrsi %a, %m : T
         yield %r : T
@@ -494,7 +494,7 @@ extend Range($T, $Lo, $Hi) {
 // ---- comparisons: scalar, result is bool ----
 
 @inline
-== :: fn.op (a: Integer, b: Base(a.Type)) -> bool where int_spec(a.Type).lanes == 1 {
+== :: fn.op (a: Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi eq, %a, %b : T
         yield %r : i1
@@ -502,7 +502,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
-!= :: fn.op (a: Integer, b: Base(a.Type)) -> bool where int_spec(a.Type).lanes == 1 {
+!= :: fn.op (a: Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi ne, %a, %b : T
         yield %r : i1
@@ -510,7 +510,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
-< :: fn.op (a: Unsigned, b: Base(a.Type)) -> bool where int_spec(a.Type).lanes == 1 {
+< :: fn.op (a: Unsigned, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi ult, %a, %b : T
         yield %r : i1
@@ -518,7 +518,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
-< :: fn.op (a: Signed, b: Base(a.Type)) -> bool where int_spec(a.Type).lanes == 1 {
+< :: fn.op (a: Signed, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi slt, %a, %b : T
         yield %r : i1
@@ -526,7 +526,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
-<= :: fn.op (a: Unsigned, b: Base(a.Type)) -> bool where int_spec(a.Type).lanes == 1 {
+<= :: fn.op (a: Unsigned, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi ule, %a, %b : T
         yield %r : i1
@@ -534,7 +534,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
-<= :: fn.op (a: Signed, b: Base(a.Type)) -> bool where int_spec(a.Type).lanes == 1 {
+<= :: fn.op (a: Signed, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi sle, %a, %b : T
         yield %r : i1
@@ -542,7 +542,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
-> :: fn.op (a: Unsigned, b: Base(a.Type)) -> bool where int_spec(a.Type).lanes == 1 {
+> :: fn.op (a: Unsigned, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi ugt, %a, %b : T
         yield %r : i1
@@ -550,7 +550,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
-> :: fn.op (a: Signed, b: Base(a.Type)) -> bool where int_spec(a.Type).lanes == 1 {
+> :: fn.op (a: Signed, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi sgt, %a, %b : T
         yield %r : i1
@@ -558,7 +558,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
->= :: fn.op (a: Unsigned, b: Base(a.Type)) -> bool where int_spec(a.Type).lanes == 1 {
+>= :: fn.op (a: Unsigned, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi uge, %a, %b : T
         yield %r : i1
@@ -566,7 +566,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
->= :: fn.op (a: Signed, b: Base(a.Type)) -> bool where int_spec(a.Type).lanes == 1 {
+>= :: fn.op (a: Signed, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 {
     return #ir(!T = Base(a.Type)) {
         %r = arith.cmpi sge, %a, %b : T
         yield %r : i1
@@ -576,80 +576,80 @@ extend Range($T, $Lo, $Hi) {
 // ---- comparisons: lane-wise, result is a mask with one bit per lane ----
 
 @inline
-.== :: fn.op (a: Integer, b: Base(a.Type)) -> Mask(int_spec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(int_spec(a.Type).lanes)) {
+.== :: fn.op (a: Integer, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
         %r = arith.cmpi eq, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.!= :: fn.op (a: Integer, b: Base(a.Type)) -> Mask(int_spec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(int_spec(a.Type).lanes)) {
+.!= :: fn.op (a: Integer, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
         %r = arith.cmpi ne, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.< :: fn.op (a: Unsigned, b: Base(a.Type)) -> Mask(int_spec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(int_spec(a.Type).lanes)) {
+.< :: fn.op (a: Unsigned, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
         %r = arith.cmpi ult, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.< :: fn.op (a: Signed, b: Base(a.Type)) -> Mask(int_spec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(int_spec(a.Type).lanes)) {
+.< :: fn.op (a: Signed, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
         %r = arith.cmpi slt, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.<= :: fn.op (a: Unsigned, b: Base(a.Type)) -> Mask(int_spec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(int_spec(a.Type).lanes)) {
+.<= :: fn.op (a: Unsigned, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
         %r = arith.cmpi ule, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.<= :: fn.op (a: Signed, b: Base(a.Type)) -> Mask(int_spec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(int_spec(a.Type).lanes)) {
+.<= :: fn.op (a: Signed, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
         %r = arith.cmpi sle, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.> :: fn.op (a: Unsigned, b: Base(a.Type)) -> Mask(int_spec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(int_spec(a.Type).lanes)) {
+.> :: fn.op (a: Unsigned, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
         %r = arith.cmpi ugt, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.> :: fn.op (a: Signed, b: Base(a.Type)) -> Mask(int_spec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(int_spec(a.Type).lanes)) {
+.> :: fn.op (a: Signed, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
         %r = arith.cmpi sgt, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.>= :: fn.op (a: Unsigned, b: Base(a.Type)) -> Mask(int_spec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(int_spec(a.Type).lanes)) {
+.>= :: fn.op (a: Unsigned, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
         %r = arith.cmpi uge, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.>= :: fn.op (a: Signed, b: Base(a.Type)) -> Mask(int_spec(a.Type).lanes) {
-    return #ir(!T = Base(a.Type), !M = Mask(int_spec(a.Type).lanes)) {
+.>= :: fn.op (a: Signed, b: Base(a.Type)) -> Mask(intSpec(a.Type).lanes) {
+    return #ir(!T = Base(a.Type), !M = Mask(intSpec(a.Type).lanes)) {
         %r = arith.cmpi sge, %a, %b : T
         yield %r : M
     }
@@ -749,7 +749,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
-== :: fn.op (a: Floating, b: a.Type) -> bool where float_spec(a.Type).lanes == 1 {
+== :: fn.op (a: Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
     return #ir(!T = a.Type) {
         %r = arith.cmpf oeq, %a, %b : T
         yield %r : i1
@@ -757,7 +757,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
-!= :: fn.op (a: Floating, b: a.Type) -> bool where float_spec(a.Type).lanes == 1 {
+!= :: fn.op (a: Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
     return #ir(!T = a.Type) {
         %r = arith.cmpf une, %a, %b : T
         yield %r : i1
@@ -765,7 +765,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
-< :: fn.op (a: Floating, b: a.Type) -> bool where float_spec(a.Type).lanes == 1 {
+< :: fn.op (a: Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
     return #ir(!T = a.Type) {
         %r = arith.cmpf olt, %a, %b : T
         yield %r : i1
@@ -773,7 +773,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
-<= :: fn.op (a: Floating, b: a.Type) -> bool where float_spec(a.Type).lanes == 1 {
+<= :: fn.op (a: Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
     return #ir(!T = a.Type) {
         %r = arith.cmpf ole, %a, %b : T
         yield %r : i1
@@ -781,7 +781,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
-> :: fn.op (a: Floating, b: a.Type) -> bool where float_spec(a.Type).lanes == 1 {
+> :: fn.op (a: Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
     return #ir(!T = a.Type) {
         %r = arith.cmpf ogt, %a, %b : T
         yield %r : i1
@@ -789,7 +789,7 @@ extend Range($T, $Lo, $Hi) {
 }
 
 @inline
->= :: fn.op (a: Floating, b: a.Type) -> bool where float_spec(a.Type).lanes == 1 {
+>= :: fn.op (a: Floating, b: a.Type) -> bool where floatSpec(a.Type).lanes == 1 {
     return #ir(!T = a.Type) {
         %r = arith.cmpf oge, %a, %b : T
         yield %r : i1
@@ -799,48 +799,48 @@ extend Range($T, $Lo, $Hi) {
 // ---- float comparisons: lane-wise, result is a mask with one bit per lane ----
 
 @inline
-.== :: fn.op (a: Floating, b: a.Type) -> Mask(float_spec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(float_spec(a.Type).lanes)) {
+.== :: fn.op (a: Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
+    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
         %r = arith.cmpf oeq, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.!= :: fn.op (a: Floating, b: a.Type) -> Mask(float_spec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(float_spec(a.Type).lanes)) {
+.!= :: fn.op (a: Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
+    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
         %r = arith.cmpf une, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.< :: fn.op (a: Floating, b: a.Type) -> Mask(float_spec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(float_spec(a.Type).lanes)) {
+.< :: fn.op (a: Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
+    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
         %r = arith.cmpf olt, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.<= :: fn.op (a: Floating, b: a.Type) -> Mask(float_spec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(float_spec(a.Type).lanes)) {
+.<= :: fn.op (a: Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
+    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
         %r = arith.cmpf ole, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.> :: fn.op (a: Floating, b: a.Type) -> Mask(float_spec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(float_spec(a.Type).lanes)) {
+.> :: fn.op (a: Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
+    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
         %r = arith.cmpf ogt, %a, %b : T
         yield %r : M
     }
 }
 
 @inline
-.>= :: fn.op (a: Floating, b: a.Type) -> Mask(float_spec(a.Type).lanes) {
-    return #ir(!T = a.Type, !M = Mask(float_spec(a.Type).lanes)) {
+.>= :: fn.op (a: Floating, b: a.Type) -> Mask(floatSpec(a.Type).lanes) {
+    return #ir(!T = a.Type, !M = Mask(floatSpec(a.Type).lanes)) {
         %r = arith.cmpf oge, %a, %b : T
         yield %r : M
     }
