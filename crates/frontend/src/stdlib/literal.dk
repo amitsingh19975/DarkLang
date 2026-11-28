@@ -1,0 +1,5 @@
+@compiler(Literal.string)
+FromStringLiteral :: trait {
+    fromString :: fn(bytes: []u8) -> Self
+}
+

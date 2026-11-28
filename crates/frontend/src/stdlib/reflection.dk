@@ -1,18 +1,14 @@
 use .base
 use .build
-use .syntax      // Ident
+use .syntax.{ Ident }     // only the name type: syntax.dk has its own `Mode`
 
-RelPtr :: fn($T: type) -> type {
-    return struct(transparent) {
-        off: i32,
-    }
+RelPtr :: struct(transparent, $T: type) {
+    off: i32,
 }
 
-RelSlice :: fn($T: type) -> type {
-    return struct(c) {
-        off: i32,
-        len: u32,
-    }
+RelSlice :: struct(c, $T: type) {
+    off: i32,
+    len: u32,
 }
 
 StrData :: struct(c) { len: u32 }
@@ -59,7 +55,7 @@ Extra :: union(packed) {
 // and the readers both take them from these declarations), where a plain `struct` may be reordered. A record is 32 bytes: the tag, then the largest variant.
 Header :: struct(c) {
     flags:      Flags,
-    alignLog2: u8,
+    alignLog2:  u8,
     extra:      Extra,       // read the variant the kind says: `record` for a record, `function` for a function, ...
     index:      u32,
     size:       u32,
@@ -242,23 +238,23 @@ typeInfo :: fn($T: type) -> in TypeInfo
 // time: an `Ident` is the compiler's interned name, and the blob keeps the text (`name`).
 extend Member {
     @compiler(Member.ident)
-    ident :: fn(self: in Member) -> Ident
+    ident :: fn(self) -> Ident
 }
 
 extend Variant {
     @compiler(Variant.ident)
-    ident :: fn(self: in Variant) -> Ident
+    ident :: fn(self) -> Ident
 }
 
 extend Param {
     @compiler(Param.ident)
-    ident :: fn(self: in Param) -> Ident
+    ident :: fn(self) -> Ident
 }
 
 // The facts kept in the packed `extra` word, read without knowing where they are packed: `v.hasPayload()`, not `v.extra.variants.hasPayload`
 extend VariantsInfo {
-    hasPayload :: fn(self: in VariantsInfo) -> bool { return self.extra.variants.hasPayload }
-    isOpen     :: fn(self: in VariantsInfo) -> bool { return self.extra.variants.open }
+    hasPayload :: fn(self) -> bool = self.extra.variants.hasPayload
+    isOpen     :: fn(self) -> bool = self.extra.variants.open
 }
 
 // On a function type, the parts of its signature as types: `F.Params` is the tuple of the parameter types (forwarded with `...args: F.Params`) and

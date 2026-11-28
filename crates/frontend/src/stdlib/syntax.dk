@@ -1,12 +1,14 @@
 builtin :: use @compiler(builtin)
 
-// The compiler's own ids: copy, `==` and hash, no fields, no arithmetic, never built here. They cross the boundary as plain integers.
-Token   :: builtin.id.token     // one lexed token
-Ident   :: builtin.id.ident     // an interned name
-Node    :: builtin.id.node      // a piece of parsed syntax (an expression, statement, block, pattern or type); made only by `builtin.node.*`
-Span    :: builtin.id.span      // a source range
-ShapeId :: builtin.id.shape     // a declared sub-pattern, by name: a `Syntax` constant converts to it where an `Atom` is expected
-Builder :: builtin.id.builder   // what a form runs on its captures
+// The compiler's own ids. `opaque`: no fields the language can see. The binding gives each its layout (a plain integer across the boundary)
+// and copy, `==` and hash; nothing else (no arithmetic), and none is built here. An opaque type without a binding is an incomplete type, used
+// only behind a pointer (an FFI handle).
+@compiler(Token)   Token   :: struct(opaque)    // one lexed token
+@compiler(Ident)   Ident   :: struct(opaque)    // an interned name
+@compiler(Code)    Code    :: struct(opaque)    // a piece of parsed syntax of any kind (Jai's `Code`); made only by quotes, `Code.parse` and `builtin.node.*`
+@compiler(Span)    Span    :: struct(opaque)    // a source range
+@compiler(ShapeId) ShapeId :: struct(opaque)    // a declared sub-pattern, by name: a `Syntax` constant converts to it where an `Atom` is expected
+@compiler(Builder) Builder :: struct(opaque)    // what a form runs on its captures
 
 Mode :: enum {
     @compiler(Mode.opt)  opt,
@@ -76,7 +78,7 @@ Name :: enum {
 
 Item :: struct {
     @compiler(Item.name)   name: Name,
-    @compiler(Item.kind)   kind: Kind = .token,
+    @compiler(Item.kind)   kind: ?Kind = .none,    // none: the name is the exact token to match (`else`, `"{"`)
     @compiler(Item.glued)  glued: bool = false,    // no whitespace between the previous item's token and this one's; whitespace is ignored when false
 }
 
@@ -90,11 +92,43 @@ Signature :: struct {
     @compiler(Signature.result) result: ?Category,    // none: a sub-pattern, usable only as a kind
 }
 
-Syntax :: fn($R: type) -> type {
-    return struct {
-        @compiler(Syntax.sig)   sig: Signature,
-        @compiler(Syntax.build) build: Builder,
-    }
+Syntax :: struct($R: type) {
+    @compiler(Syntax.sig)   sig: Signature,
+    @compiler(Syntax.build) build: Builder,
+}
+
+// Code as a value (section 40): what a quote `#{ }` makes, what a `Code` parameter receives, what `#( )` and a form's builder insert. A quote is
+// parsed where it is written with one grammar, a statement list (a lone expression is that expression; a pattern is read from the expression it
+// parses as), so a syntax error is reported at the quote. Whether the code fits where it is inserted is checked at the splice, and an error
+// names both places.
+//
+// A function with a `Code` parameter runs at compile time at each call: the argument is quoted, not evaluated, the other parameters must be
+// compile-time values, and the call is replaced by the code it returns, before anything else sees it. `#run assert(c)` is therefore
+// `#run { if !(c) { panic(...) } }`: the same `assert` checks at compile time.
+extend Code {
+    // what the code is; a splice checks that it fits its position
+    @compiler(Code.kind)
+    kind :: fn(self) -> Category
+
+    // the source as it was written, for messages (`i < self.len`)
+    @compiler(Code.text)
+    text :: fn(self) -> []u8
+
+    // where it was written; for code made by a quote, the quote's span
+    @compiler(Code.span)
+    span :: fn(self) -> Span
+
+    // code from text built at compile time, with a quote's grammar; a parse error is reported at the call and at the line in the generated
+    // text (section 40)
+    @compiler(Code.parse)
+    parse :: fn(s: []u8) -> Code
+}
+
+// Where a span starts, for messages (`file:line:col`); lines and columns count from 1.
+extend Span {
+    @compiler(Span.file) file :: fn(self) -> []u8
+    @compiler(Span.line) line :: fn(self) -> u32
+    @compiler(Span.col)  col  :: fn(self) -> u32
 }
 
 // =====================================================================================================================
@@ -109,7 +143,7 @@ KindAnn :: Syntax(Kind){
     sig = { result = .none, items = [
         { name = ":" },
         { name = k, kind = .expr } ] },
-    build = fn(k: Node) -> Kind { builtin.syntax.kindOf(k) },
+    build = fn(k: Code) -> Kind { builtin.syntax.kindOf(k) },
 }
 
 // one item of a form's list: `name` or `name: kind`, where the name is an identifier or an exact token
@@ -160,7 +194,7 @@ elseEnd :: fn.syntax(else, body: .block) {
     body
 }
 
-if_ :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
+r#if :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
     builtin.node.if(c, then, arms, last)
 }
 
@@ -172,7 +206,7 @@ ctElseIf :: fn.syntax(else, #, .glued, if, c: .expr, body: .block) {
 // the last `else { }` of a compile-time chain is the same pattern as the runtime one
 
 ctIf :: fn.syntax(#, .glued, if, c: .expr, then: .block, arms: .many(ctElseIf), last: .opt(elseEnd)) -> expr {
-    builtin.node.ctIf(c, then, arms, last, expose: false)
+    builtin.node.ctIf(c, then, arms, last, expose = false)
 }
 
 // the declarations of the chosen branch join the enclosing scope; it has no value, so it is a statement
@@ -183,7 +217,7 @@ usingCtIfStmt :: fn.syntax(
     arms: .many(ctElseIf),
     last: .opt(elseEnd)
 ) -> stmt {
-    builtin.node.ctIf(c, then, arms, last, expose: true)
+    builtin.node.ctIf(c, then, arms, last, expose = true)
 }
 
 // the same at item level: the branches hold declarations
@@ -204,7 +238,7 @@ usingCtIfItem :: fn.syntax(
     arms: .many(ctElseIfItems),
     last: .opt(elseEndItems)
 ) -> item {
-    builtin.node.ctIf(c, then, arms, last, expose: true)
+    builtin.node.ctIf(c, then, arms, last, expose = true)
 }
 
 // MARK: Match Syntax
@@ -223,7 +257,7 @@ matchArm :: fn.syntax(p: .pat, g: .opt(matchGuard), =>, body: .oneOf(.block, .ex
 
 // arms are separated by commas; after an arm whose body is a block the comma may be left out (the same rule as the `;` after a
 // block-like statement), and a trailing comma is allowed
-match_ :: fn.syntax(match, s: .expr, "{", arms: .many(matchArm, ","), "}") -> expr {
+r#match :: fn.syntax(match, s: .expr, "{", arms: .many(matchArm, ","), "}") -> expr {
     builtin.node.match(s, arms)
 }
 
@@ -234,6 +268,9 @@ ctMatch :: fn.syntax(#, .glued, match, s: .expr, "{", arms: .many(matchArm, ",")
 
 // MARK: Loop Syntax
 
+// `return`, `break@l`, `continue@l` and `defer` are the compiler's, not forms here: whether their value continues on the next line is a
+// line-end decision the parser makes (section 44). Labels (`name@ for ...`) are the compiler's too.
+
 // one clause of a loop header: `pattern in iterable`. A comma between clauses is a product (nested loops); a zip is a tuple of iterables
 // matched by a tuple pattern, `(x, y) in (xs, ys)`. The pattern carries the element's mode (`inout x`, `move x`).
 @private
@@ -241,13 +278,19 @@ loopClause :: fn.syntax(p: .pat, in, it: .expr) {
     builtin.node.loopClause(p, it)
 }
 
-// as a value, a `for` or a `while` is `?T`: `break v` gives `.some(v)`, running out gives `.none`
-for_ :: fn.syntax(for, clauses: .some(loopClause, ","), body: .block) -> expr {
-    builtin.node.for(clauses, body)
+// `with opts` at the end of a loop's header: how it is tuned (`LoopOptions` or `ParallelOptions`, loop.dk); the loop gives `opts` its type
+@private
+loopWith :: fn.syntax(with, opts: .expr) {
+    opts
 }
 
-while_ :: fn.syntax(while, c: .expr, body: .block) -> expr {
-    builtin.node.while(c, body)
+// as a value, a `for` or a `while` is `?T`: `break v` gives `.some(v)`, running out gives `.none`
+r#for :: fn.syntax(for, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> expr {
+    builtin.node.for(clauses, opts, body)
+}
+
+r#while :: fn.syntax(while, c: .expr, opts: .opt(loopWith), body: .block) -> expr {
+    builtin.node.while(c, opts, body)
 }
 
 // `for { }`: no header, so it ends only through `break`. Its type is the type of its `break` values (`never` when it has none), not `?T`.
@@ -262,8 +305,8 @@ ctFor :: fn.syntax(#, .glued, for, clauses: .some(loopClause, ","), body: .block
 }
 
 // a variant of `for`: iterations are independent and may run in any order, at the same time
-forParallel :: fn.syntax(for, .glued, ".", .glued, parallel, clauses: .some(loopClause, ","), body: .block) -> stmt {
-    builtin.node.forParallel(clauses, body)
+forParallel :: fn.syntax(for, .glued, ".", .glued, parallel, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> stmt {
+    builtin.node.forParallel(clauses, opts, body)
 }
 
 // a part of `for.parallel`, valid only inside its body: writes to outer variables in it are reductions (per-worker copies, combined at the end)

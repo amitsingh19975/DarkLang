@@ -1,5 +1,8 @@
 use .base
 use .reflection
+use .allocator.{ Align }
+use .loc.{ Loc }
+use .assert.{ panic }
 
 // One type for the owner and the view, 16 bytes. The mode decides which: `in Any` is a view of a value that lives
 // somewhere else (no drop), and `Any` owns its value (dropped through the allocator of its provenance). No allocator is
@@ -9,8 +12,9 @@ Any :: struct {
     data: *u8,
 }
 
-// Unsafe primitives (section 27; `write` and `read` are placeholders until they are designed):
-//   ptrOf(x)          the address of a place
+// Pointer primitives (section 27; `write` and `read` are placeholders until they are designed). Making a pointer is safe; reading or
+// writing through one is not:
+//   ptrOf(x)          the address of a place (safe)
 //   write(p, move x)   move a value into the memory p points at
 //   read(p)            a view of the value at p
 
@@ -19,41 +23,41 @@ extend Any {
     view :: fn(x: in $T) -> in Any
     where !T.Info.head.flags.comptimeOnly {
         return Any {
-            type = unsafe { ptrOf(T.Info) },
-            data = unsafe { ptrOf(x) },
+            type = ptrOf(T.Info),
+            data = ptrOf(x),
         }
     }
 
     // An `Any` is already its own view: more specific than the generic one, so it wins and nothing is wrapped twice.
-    view :: fn(self: in Any) -> in Any {
-        return self
-    }
+    view :: fn(self) -> in Any = self
 
-    // An owner, allocated through the context (the default `from(.ctx)`): it is dropped through the same context.
-    box :: fn(x: move $T) -> Any
+    // An owner, allocated through the caller's context (the default `from(ctx)`): it is dropped through the same context.
+    // Out of memory stops the program, as `heap` does; an allocator that can run out (an arena) reaches this path.
+    // `at` is the caller's place: the allocation and an out-of-memory stop are reported there, not here.
+    box :: fn(ctx, x: move $T, at: Loc = #loc) -> Any
     where !T.Info.head.flags.comptimeOnly {
-        p := context.allocator.alloc(sizeOf(T), alignOf(T))
-        unsafe { write(p, move x) }
-        return Any { type = unsafe { ptrOf(T.Info) }, data = p }
+        if ctx.allocator.alloc(sizeOf(T), Align.of(T), at = at) is .some(p) {
+            unsafe { write(p as *T, move x) }
+            return Any { type = ptrOf(T.Info), data = p }
+        }
+        panic("out of memory", at = at)
     }
 
-    // The compiler calls the drop glue with the context of the owner's provenance, so `context.allocator` here is the
-    // allocator that made the block, whatever the context is where the owner goes out of scope.
+    // `self.ctx` is the context of the owner's provenance (section 26), so `self.ctx.allocator` is the allocator that made the
+    // block, whatever the context is where the owner goes out of scope.
     // The value's own destructor is the record's drop glue (null when the type has nothing to drop, section 26).
     // TODO: `Header` in reflection.dk needs the `drop` slot.
     @drop
-    drop :: fn(self: move Any) {
+    drop :: fn(move self) {
         if self.type.head.drop is .some(glue) { unsafe { glue(self.data) } }
-        context.allocator.free(self.data, self.type.head.size, 1 << self.type.head.alignLog2)
+        self.ctx.allocator.free(self.data, self.type.head.size.to(usize), Align { log2 = self.type.head.alignLog2 })
     }
 
     // Is the value a `T`? One pointer comparison: records are unique.
-    is :: fn(self: in Any, $T: type) -> bool {
-        return self.type == unsafe { ptrOf(T.Info) }
-    }
+    is :: fn(self, $T: type) -> bool = self.type == ptrOf(T.Info)
 
     // A view of the value as a `T`, if it is one.
-    get :: fn(self: in Any, $T: type) -> ?in T {
+    get :: fn(self, $T: type) -> ?in T {
         if !self.is(T) { return .none }
         return .some(unsafe { read(self.data as *T) })
     }

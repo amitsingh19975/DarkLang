@@ -1,0 +1,30 @@
+use .syntax.{ Span }
+use .string.{ str }
+
+// A place in the source, at run time (section 45). `#loc` makes one: the place where it is written, which in a default argument is the
+// call site (`at: Loc = #loc`). A capture makes one for a part of an expression: `price#p * count#c` binds `p` and `c` to the places of
+// `price` and `count`. It is an index into the table of places the compiler emits for the module, so it is 4 bytes, immortal and
+// copied freely. In the IR it is an op's location (`loc(...)`, or a capture table `~t`), so a report draws the marked source.
+@compiler(Loc) @copy
+Loc :: struct(transparent) {
+    index: u32,
+}
+
+extend Loc {
+    // compile time: the place of a span (`Loc.of(cond.span())` in `assert`)
+    @compiler(Loc.of)
+    of :: fn(s: Span) -> Self
+
+    // the text of the place, for code that writes it itself (a logger); a report draws the source instead
+    @compiler(Loc.file) file :: fn(self) -> str
+    @compiler(Loc.line) line :: fn(self) -> u32     // from 1
+    @compiler(Loc.col)  col  :: fn(self) -> u32     // from 1
+}
+
+// A place and what to say about it: a report draws the source once and marks each label's place with its text (the IR's `label part "text"`,
+// section 45). A text with run-time values (`"price is {price}"`) needs interpolation to reach the IR's format arguments, as `assert`'s message
+// does; until then `text` is a `str` known at compile time.
+Label :: struct {
+    at: Loc,
+    text: str,
+}

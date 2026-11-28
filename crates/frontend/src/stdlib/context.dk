@@ -1,0 +1,8 @@
+use .allocator
+
+// The context: passed implicitly to every function that uses it (the `dark` convention). A body that reads it or changes it for a scope names
+// it `ctx` in its parameter list; an owner's own context is `self.ctx` (section 26).
+@compiler(Context)
+Context :: struct {
+    allocator: in Allocator
+}

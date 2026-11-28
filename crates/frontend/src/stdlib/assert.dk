@@ -1,0 +1,38 @@
+use .syntax.{ Code }
+use .string.{ str }
+use .loc.{ Loc, Label }
+builtin :: use @compiler(builtin)
+
+// `assert(cond)` or `assert(cond, "why")`: stops the program when `cond` is false, in every build.
+//
+// `cond` is a `Code` parameter, so a call runs this body at compile time and is replaced by the code it returns (section 40). The place is not
+// text in the message: the op is tagged with the condition's span (`loc`), and the report draws that source with the condition marked, as a
+// compile error is drawn, then the stack. So the message is one short constant, a passing assert costs one compare and branch, and nothing is
+// formatted at run time. `#run assert(cond)` checks at compile time instead: the expanded assert runs there, and a failure is a compile error
+// with the same report.
+//
+// `message` is a compile-time string; a message with run-time values waits for interpolated strings to reach the IR's format arguments (`cf.assert`
+// already takes them). `labels` mark more places, as `panic`'s do; a capture written in `cond` binds at the call site, so a later argument
+// can name it:
+//
+//   assert(price#p * count#c <= budget, "over budget", labels = [.{ at = p, text = "the price" }, .{ at = c, text = "the count" }])
+assert :: fn(cond: Code, message: str = "", labels: []Label = []) -> Code {
+    msg := if message.len() == 0 { "assertion failed" } else { "assertion failed: {message}" }
+
+    // `cond` is spliced once, so it is evaluated once; it must be a `bool`, checked where it lands (an error names the call and this line).
+    // `cf.assert %cond, "..." label p "..." ~t` with `~t = [whole = loc(...), p = loc(...)]`: the failure path is cold and traps with the
+    // message and the marked source.
+    return #{ builtin.assert(#(cond), #(msg), loc = #(Loc.of(cond.span())), labels = #(labels)) }
+}
+
+// Stops the program with `msg`. `at` defaults to the caller's place (`#loc` in a default argument is the call site), so the report points at
+// the line that called `panic`; a wrapper forwards its own `at` (`panic("...", at = at)`) to point at its caller instead. `labels` mark more
+// places, usually parts captured with `expr#name`:
+//
+//   total := price#p * count#c
+//   if total > budget { panic("over budget", labels = [.{ at = p, text = "price is {price}" }, .{ at = c, text = "count is {count}" }]) }
+panic :: fn(msg: str, at: Loc = #loc, labels: []Label = []) -> never {
+    // `cf.panic "..." label p "..." label c "..." ~t`, with `~t = [whole = ..., p = ..., c = ...]`: the report draws the source once, marks
+    // each label, then the stack
+    builtin.panic(msg, loc = at, labels = labels)
+}

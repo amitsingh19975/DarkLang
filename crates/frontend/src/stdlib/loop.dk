@@ -1,0 +1,34 @@
+// How a loop is tuned: the value after `with` at the end of its header (section 38). Nothing here changes what a loop means.
+//
+//   for i in 0..n with .{ unroll = 4 } { ... }
+//   for.parallel i in 0..n with .{ grain = cfg.batch, schedule = .dynamic, vectorize = 8 } { ... }
+//
+// `for` and `while` take `LoopOptions` and `for.parallel` takes `ParallelOptions`, so an option that doesn't apply to a loop is a type error
+// (`grain` on a plain `for`). A `$` field is known at compile time: its value is a literal or a constant, and it is not stored at run time.
+
+LoopOptions :: struct {
+    $unroll:    ?u32 = .none,       // none: the optimizer decides
+    $vectorize: ?u32 = .none,       // lanes; none: the optimizer decides; 1 forbids it
+}
+
+// how the iterations are split between workers
+Schedule :: enum(u8) {
+    adaptive,       // halve until the pieces are small and let idle workers steal (the default)
+    static,         // one even block per worker
+    dynamic,        // chunks of `grain` handed out as workers free up
+}
+
+// where the loop runs; the device comes from the build target
+Device :: enum(u8) {
+    cpu,
+    gpu,            // lowered to a kernel
+}
+
+ParallelOptions :: struct {
+    using loop: LoopOptions,                // unroll and vectorize apply to each worker's piece
+    grain:          ?usize   = .none,       // the fewest iterations a task takes; none: adaptive splitting
+    schedule:       Schedule = .adaptive,
+    workers:        ?u32     = .none,       // the most workers this loop uses; none: the whole pool
+    $deterministic: bool     = false,       // reductions combine in a tree whose shape depends only on the iteration count: the same bits every run
+    $device:        Device   = .cpu,
+}
