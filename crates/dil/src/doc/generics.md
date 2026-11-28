@@ -1,9 +1,9 @@
-# Generics (rewrite: design, not built)
+# Generics (rewrite)
 
-Status: **stages 1 to 4 built** (2026-11-28): positional parameters, the `gen` dialect with its meaning table and bound checks,
-specialization in DIL that lowers `gen` ops per instance, the MLIR `gen` dialect that a generic DIL function is built into, and
-`gen-specialize` in MLIR, run by the JIT. Stage 5 is proposed, and with it the switch of the default native path to MLIR specialization. This replaces the current generics (`Type::Generic` tied to its owner op, `type.def` applications, `type.if`, the `specialize`
-pass that clones `@f$i32`, universal parameters checked at each instance); the old parts stay until their stage replaces them.
+Status: **stages 1 to 5 built** (2026-11-28): positional parameters, the `gen` dialect with its meaning table and bound checks,
+specialization in DIL that lowers `gen` ops per instance, the MLIR `gen` dialect that a generic DIL function is built into,
+`gen-specialize` in MLIR, run by the JIT, and the old forms removed (`type.if`, universal parameters, concrete ops on a parameter,
+the instantiation checks). **Not switched yet**: the default native path still specializes in DIL first (see stage 5).
 
 ## Goals
 
@@ -56,7 +56,7 @@ the comparisons, division, remainder and right shift (an unsigned one is open).
   generic optimizer folds, reassociates where allowed, and CSEs them without knowing `T`.
 - **There is no `type.if`.** A choice by type is a trait function (`gen.call`), whose implementations differ per type. A choice that is truly
   local is `gen.select_kind {integer = ^a, float = ^b}`, resolved at specialization; it exists for the stdlib's leaves and is rare. Both
-  wait for `trait.impl` (open); `type.if` keeps working until then.
+  wait for `trait.impl` (open); until then a body has no choice by type.
 
 ### Bounds: traits as sets of required `gen` operations (built)
 
@@ -67,8 +67,9 @@ func.func @sum<T: numeric>(...)
 
 A bound is a list of what the type must provide. The body may use exactly that: using `gen.div` on a `T: numeric` is an error **at the op,
 where the function is written** (`E241`, in `verify-types`). `integer` gives every operation, `float` and `number` all but the bit ones,
-`type` none; a `type.trait` gives what all its kinds have; an unbounded `<T>` gives everything until universal parameters are removed. On a
-concrete type a `gen` op needs a meaning (`E243`); an unknown name in a `gen.trait` is `E242`. A `gen.trait` is registered when it is
+`type` none; a `type.trait` gives what all its kinds have; an unbounded `<T>` is `<T: type>`. A concrete op on a parameter (`arith.addi`
+on `T`) is `E244`, which names the `gen` op to use. On a concrete type a `gen` op needs a meaning (`E243`); an unknown name in a
+`gen.trait` is `E242`. A `gen.trait` is registered when it is
 converted, and one that came from a `.dilm` is found in the module. Trait functions in a bound (`fn @area : (Self) -> f64`) come with
 `trait.impl`. There are no universal parameters (`<T>` that accepts anything until an instance fails): a parameter with
 no bound can only be moved, copied and passed on. A call whose types don't satisfy the bound is an error at the call, naming what is missing.
@@ -113,7 +114,7 @@ A C++ dialect in `crates/mlir/shim`, defined with ODS and built by `build.rs` th
 
 1. **Model and syntax** (built): positional parameters, the `gen` dialect and its table, `gen.trait`, bounds checked at the op; the parser,
    converter, printer and `.dilm` codec. The builder makes `gen` ops with its generic `op` call; typed helpers come with stage 2. The old
-   forms keep working until stage 5.
+   forms kept working until stage 5.
 2. **DIL specialization** (built): `gen` ops lowered per instance before instances are compared, vector constants, VM tests. Seeding the
    e-graph with only what lowering changed waits for a measurement; a tensor's `zero` and `one` are not lowered yet.
 3. **MLIR dialect** (built): `crates/mlir/shim/gen/Gen.td` (ODS: `!gen.param<i>` with the memref and vector element interfaces, the
@@ -130,11 +131,14 @@ A C++ dialect in `crates/mlir/shim`, defined with ODS and built by `build.rs` th
    the generic functions. `jit::lower_with` runs it first. Tests: one instance per set of types and no `gen` left; an uncalled generic
    function is dropped; and the same generic program specialized in MLIR and run natively gives the VM's answers (DIL-specialized) for
    `i32`, `i64`, `f32` and `f64`.
-   **Not switched yet**: the default native path (`frontend::compile`, `STANDARD`) still specializes in DIL first, and a `.dilm` keeps a
-   generic function as DIL only. Both wait for stage 5: a generic body written the old way (`arith.addi` on `T`, `type.if`) cannot be built
-   into MLIR, whose `arith` refuses `!gen.param`. A generic value parameter (`N: index` as a dimension) is not built into MLIR yet either.
-5. **Removal**: `Type::Generic(owner, index)`, `type.if`, the old `specialize`, universal parameters, E154/E155 as they are; the docs
-   (`types.md`, `verify.md`, `differences.md`, `leftovers.md`) and the tests move to the new forms.
+5. **Removal** (built): `type.if`/`type.yield` and their checks (`E157`–`E159`), universal parameters (`<T>` is `<T: type>`; an older
+   `.dilm`'s `*` is read as `type`), concrete ops on a parameter (`E244`, replacing `E154`), the per-instance checks (`E155`, `E156`), and
+   `specialize`'s `type.if` splicing. The tests, examples (`crates/cli/src/test_0.dil`) and docs (`verify.md`, `stdlib.md`,
+   `differences.md`, `grammar.md`) use the `gen` forms.
+   **Not switched yet**: the default native path (`frontend::compile`, `STANDARD`/`FOR_MLIR`) still runs `specialize` and
+   `erase-generics` in DIL before building MLIR, and a `.dilm` keeps a generic function as DIL only. Switching needs a generic value
+   parameter (`N: index` as a dimension) built into MLIR, which is not done; until then MLIR specialization runs only for what reaches
+   the JIT generic.
 
 Each stage is its own commit and leaves every existing test passing.
 

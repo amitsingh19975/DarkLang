@@ -656,7 +656,7 @@ fn generic_header_inner(p: &mut Parser) -> CompletedMarker {
             p.err_bump("a parameter name");
         }
         n.complete(p, NodeKind::Name);
-        // no `: trait` makes a universal parameter: anything goes until it is instantiated
+        // no `: trait` is `: type`: the parameter can only be moved and passed on
         if p.at(Colon) {
             p.bump(Colon);
             parse_type(p);

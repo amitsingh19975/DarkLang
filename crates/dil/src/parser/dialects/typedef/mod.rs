@@ -21,7 +21,6 @@ use crate::parser::{
 mod convert;
 mod cst_parser;
 mod dump;
-pub mod guard;
 
 #[derive(Debug, Default)]
 pub struct TypeDialect;
@@ -36,13 +35,12 @@ impl IrDialect for TypeDialect {
     }
 
     fn valid_ops(&self) -> &'static [&'static str] {
-        &["type.def", "type.trait", "type.if", "type.yield"]
+        &["type.def", "type.trait"]
     }
 
     fn op_flags(&self, name: &str) -> OpFlags {
         match name {
             "type.def" | "type.trait" => OpFlags::SYMBOL | OpFlags::PURE,
-            "type.yield" => OpFlags::TERMINATOR | OpFlags::YIELD,
             _ => OpFlags::empty(),
         }
     }
@@ -51,9 +49,6 @@ impl IrDialect for TypeDialect {
         Some(self)
     }
 
-    fn as_verifier(&self) -> Option<&dyn crate::parser::verify::DialectVerify> {
-        Some(self)
-    }
 
     fn as_converter(&self) -> Option<&dyn crate::parser::convert::dialect::IrConverter> {
         Some(self)
@@ -70,13 +65,6 @@ impl IrDialect for TypeDialect {
         module: &crate::parser::ir::module::Module,
         item: crate::parser::ir::dumper::DumpItem<'_>,
     ) -> Option<std::fmt::Result> {
-        if let crate::parser::ir::dumper::DumpItem::Operation(op) = &item {
-            match module.get_string(op.name) {
-                "type.if" => return guard::dump(writer, ctx, module, op),
-                "type.yield" => return guard::dump_yield(writer, ctx, module, op),
-                _ => {}
-            }
-        }
         dump::dump(writer, ctx, module, item)
     }
 }
@@ -91,8 +79,6 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for TypeDialect {
         let doc = match op_name {
             "type.def" => "Defines a named (optionally generic) type symbol `@Name<Params...> = body`. Non-recursive definitions expand on substitution; recursive ones remain nominal.",
             "type.trait" => "Declares a reusable type constraint/trait symbol for generic parameters.",
-            "type.if" => "Compile-time type-predicate guard inside a generic function, evaluated upon instantiation.",
-            "type.yield" => "Yields values from a `type.if` arm.",
             _ => return None,
         };
         Some(doc.to_owned())

@@ -890,18 +890,16 @@ impl<'a> OpConv<'_, 'a> {
         ty: TypeId,
     ) -> dark_lang_diagnostics::errors::Diag {
         use dark_lang_diagnostics::errors::diganostic_error::{
-            OperandTypeMismatch, TraitNotGuaranteed,
+            OperandTypeMismatch,
         };
         let elem = crate::parser::declarative::shape::element(self, ty);
-        if let (Some(word), Some(Type::Generic(var))) = (trait_word, self.type_of(elem)) {
-            if let (Some(declared), Some(name)) = (
-                self.generic_constraint(var),
-                self.generic_name(var).or_else(|| {
-                    self.conv.generics.last().and_then(|s| s.iter().find(|(_, i)| i.var == var).map(|(n, _)| n.as_str()))
-                }),
-            ) {
-                return TraitNotGuaranteed::diag(name, op, word, &declared);
-            }
+        if let (Some(_), Some(Type::Generic(var))) = (trait_word, self.type_of(elem)) {
+            let name = self
+                .generic_name(var)
+                .or_else(|| self.conv.generics.last().and_then(|s| s.iter().find(|(_, i)| i.var == var).map(|(n, _)| n.as_str())))
+                .unwrap_or("T");
+            let instead = crate::parser::dialects::generic::gen_for(op).unwrap_or("a gen op");
+            return dark_lang_diagnostics::errors::diganostic_error::ConcreteOpOnParam::diag(op, name, instead);
         }
         OperandTypeMismatch::diag("the operand", op, expected, &self.type_string(ty))
     }

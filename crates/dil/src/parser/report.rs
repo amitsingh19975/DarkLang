@@ -445,7 +445,7 @@ impl TemplateMapper {
     ///
     /// ```text
     /// # a comment
-    /// [UseAfterMove]                     a kind name, or a catalog code such as [E155]
+    /// [UseAfterMove]                     a kind name, or a catalog code such as [E244]
     /// code = E0382
     /// message = use of moved value: `{value}`
     /// primary = value used here after move
@@ -513,7 +513,7 @@ impl TemplateMapper {
         Ok(mapper)
     }
 
-    /// The words for reports of `key`: a kind name (`UseAfterMove`) or a catalog code (`E155`).
+    /// The words for reports of `key`: a kind name (`UseAfterMove`) or a catalog code (`E244`).
     pub fn on(mut self, key: &str, template: Template) -> Self {
         self.templates.insert(key.to_owned(), template);
         self
@@ -1262,32 +1262,32 @@ mod tests {
     fn a_catalog_diagnostic_a_user_can_cause_goes_to_the_mapper_too() {
         use crate::parser::pass::{DiagCounts, PassDiagnostics};
         use dark_lang_diagnostics::errors::diganostic_error::{
-            InstantiationFails, UnresolvedSymbol,
+            ConcreteOpOnParam, UnresolvedSymbol,
         };
         let c = run(IR);
         let capture = StringConsumer::new();
         let consumer: Arc<dyn Consumer> = capture.clone();
         let codes = dark_lang_diagnostics::code_registry();
-        // the arguments the catalog entry was made with are the placeholders: `InstantiationFails(callee, binding)`
+        // the arguments the catalog entry was made with are the placeholders: `ConcreteOpOnParam(op, param, instead)`
         c.ctx.extension::<MapperSlot>().set(Some(Arc::new(
             TemplateMapper::parse(
-                "[E155]\nmessage = cannot call `{callee}` with these types ({binding})\n",
+                "[E244]\nmessage = `{param}` is generic here, so write `{instead}` for `{op}`\n",
             )
             .unwrap(),
         )));
         let counts = DiagCounts::default();
         let diagnostics = PassDiagnostics::new(&c.module, &c.ctx, &consumer, &codes, &counts);
         let op = c.module.ops.iter().next().map(|(id, _)| id).unwrap();
-        diagnostics.error_at(op, InstantiationFails::diag("f", "i32"));
+        diagnostics.error_at(op, ConcreteOpOnParam::diag("arith.addi", "T", "gen.add"));
         // an invariant is not offered to the mapper, whatever it maps
         diagnostics.error_at(op, UnresolvedSymbol::diag("g"));
         let out = capture.take();
         assert!(
-            out.contains("cannot call `f` with these types (i32)"),
+            out.contains("`T` is generic here, so write `gen.add` for `arith.addi`"),
             "{out}"
         );
         assert!(
-            out.contains("g") && out.matches("cannot call").count() == 1,
+            out.contains("g") && out.matches("is generic here").count() == 1,
             "{out}"
         );
     }

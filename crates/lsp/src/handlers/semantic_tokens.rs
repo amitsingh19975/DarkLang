@@ -396,8 +396,6 @@ fn is_keyword_op(analysis: &Analysis, name: &str) -> bool {
             | "affine.yield"
             | "type.def"
             | "type.trait"
-            | "type.if"
-            | "type.yield"
             | "target.if"
             | "target.yield"
             | "gpu.launch"

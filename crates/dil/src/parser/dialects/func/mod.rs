@@ -26,7 +26,7 @@ use crate::parser::{
 mod convert;
 mod cst_parser;
 mod dump;
-pub(crate) mod instantiate;
+pub(crate) mod bindings;
 
 mod mlir;
 
@@ -298,10 +298,6 @@ impl crate::parser::verify::TypeVerify for FuncDialect {
                 crate::parser::verify::check_return_with(cx, op, function_type);
             }
         }
-        // a generic function used with real types: each unbound parameter's uses are checked now
-        instantiate::verify_instantiations(cx, ops);
-        // and what a universal parameter is used as has to be possible for one type
-        instantiate::verify_definitions(cx, ops);
     }
 }
 

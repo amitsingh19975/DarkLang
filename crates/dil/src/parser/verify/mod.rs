@@ -33,6 +33,6 @@ pub use dialect::{
 };
 pub use structural::StructuralVerifyPass;
 pub use types::{
-    Exact, Finding, Need, TypeEnv, TypeVerify, TypeVerifyPass, bool_like, check_return,
+    Finding, TypeEnv, TypeVerify, TypeVerifyPass, bool_like, check_return,
     check_return_with, declared_returns, declared_returns_with, op_findings, type_string,
 };

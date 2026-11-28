@@ -20,7 +20,7 @@
 - **Declarative op descriptions** (`parser::declarative`): one spec and format string drive an op's
   parser, converter and printer (see [`declarative`](crate::doc::declarative)).
 - **Symbols**: tables, `@a::@b` lookup, `E063`/`E064` with "first defined here".
-- **Generic functions and types**: `func.func @f<T: integer>` (bounded, checked once) and `func.func @f<T>` (universal, checked at each instantiation), `type.def`, user traits, `where`, and `type.if` to choose a body by type.
+- **Generic functions and types**: `func.func @f<T: number>` with positional parameters, checked once where they are written; a body works on `T` with `gen` ops (`gen.add`, lowered per instance), bounds are `gen.trait`s, plus `type.def`, `where`, and specialization in both DIL and MLIR (see [`generics`](crate::doc::generics)).
 - **Locations** are aliasable (`#loc`), and each diagnostic marks the whole construct.
 - **A standard check pipeline** (`verify-structure, verify-types, simplify, verify-dialects`): the types are checked before anything reads them, and code for another target is removed before the dialects check it (see
   [`verify`](crate::doc::verify)). Types are written, never inferred; `--verify-each` checks them after every pass.

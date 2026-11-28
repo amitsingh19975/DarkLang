@@ -606,9 +606,6 @@ fn affine_ops_lower() {
 
 // MARK: target, type, asm and the ops that passes make
 
-/// A generic function whose body depends on its type (`type.if` takes the arm for the type it is made for), and the call that makes it.
-const TYPE_IF: &str = "func.func @add<T>(%a: T, %b: T) -> T {\n type.if {T = \"integer\"} {\n %s = arith.addi %a, %b : T\n } else if {T = \"float\"} {\n %s = arith.addf %a, %b : T\n }\n func.return %a : T\n}\nfunc.func @f(%x: i32) -> i32 {\n %r = func.call @add(%x, %x) : (i32, i32) -> i32\n func.return %r : i32\n}";
-
 fn compile_time_cases() -> Vec<(String, String)> {
     let target_if = "func.func @f(%a: i64) -> i64 {\n target.if {arch = \"aarch64\"} {\n %r = arith.addi %a, %a : i64\n target.yield\n } else if {arch = \"x86_64\"} {\n %r = arith.subi %a, %a : i64\n target.yield\n } else {\n target.yield\n }\n func.return %a : i64\n}";
     let type_def = "type.def @pair<T: type> = tuple<T, T>\nfunc.func @f(%p: @pair<i32>) -> i32 {\n %a = struct.extract %p, 0 : @pair<i32>\n func.return %a : i32\n}";
@@ -617,8 +614,6 @@ fn compile_time_cases() -> Vec<(String, String)> {
         raw("target.yield", target_if),
         raw("type.def", type_def),
         raw("type.trait", "type.trait @numeric = integer, float\nfunc.func @f(%a: i32) -> i32 {\n func.return %a : i32\n}"),
-        raw("type.if", TYPE_IF),
-        raw("type.yield", TYPE_IF),
     ]
 }
 

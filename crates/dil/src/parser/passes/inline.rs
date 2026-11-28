@@ -21,7 +21,7 @@
 //!   dead once it is inlined, so the code does not grow; each constant argument gets a bonus of 10, for
 //!   the folding it allows.
 //!
-//! A generic function, one with a `type.if`, and one with no body are never inlined. A function that
+//! A generic function and one with no body are never inlined. A function that
 //! holds a call to another inlinable function is inlined into after that one (in a later round), so
 //! a function that calls itself, or two that call each other, are never inlined and the pass ends. A
 //! call inside a structured op (`scf.for`) is left until the structure is lowered: a block is split
@@ -124,7 +124,7 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
     }
     let generics = module.keys.generics;
     let (force, never) = (module.attr_key("inline"), module.attr_key("noinline"));
-    // the functions that may be inlined: a body, not generic, no `type.if`, not marked `noinline`
+    // the functions that may be inlined: a body, not generic, not marked `noinline`
     let mut eligible: AHashMap<IdentifierId, OpId> = AHashMap::new();
     for (id, op) in module.ops.iter() {
         if op.name != func
@@ -135,13 +135,6 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
             || module.region(op.regions[0]).blocks.is_empty()
             || has_key(module, ctx, id, generics)
             || has_key(module, ctx, id, never)
-        {
-            continue;
-        }
-        let body = ops_under(module, id);
-        if body
-            .iter()
-            .any(|&o| module.get_string(module.op(o).name) == "type.if")
         {
             continue;
         }

@@ -125,7 +125,7 @@ mod functions {
             b.call_with(&id, &[CalleeArg::Type(b.f32())], &[a[1]]);
         });
         let t = text(b);
-        assert!(t.contains("func.func @id<T: type>(%x: T) -> T"), "{t}");
+        assert!(t.contains("func.func @id<T>(%x: T) -> T"), "{t}");
         assert!(t.contains("func.call @id<f32>"), "{t}");
     }
 

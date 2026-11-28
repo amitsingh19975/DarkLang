@@ -11,13 +11,13 @@
 //! A type parameter (`T: integer`) satisfies what its constraint says; generic bodies are checked
 //! against their declared constraints when they are converted.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
 use ahash::AHashMap;
 use dark_lang_common::index::Index;
 use dark_lang_diagnostics::errors::diganostic_error::{
     OperandTypeMismatch, ResultArityMismatch, ResultTypeMismatch, ReturnArityMismatch,
-    ReturnDeclaredHere, ReturnTypeMismatch, TraitNotGuaranteed, TypeMismatch,
+    ReturnDeclaredHere, ReturnTypeMismatch, TypeMismatch,
     UnexpectedOperandCount, UntypedValue,
 };
 use dark_lang_diagnostics::{
@@ -28,15 +28,14 @@ use rayon::prelude::*;
 
 use crate::parser::{
     declarative::{Arity, Constraint, OpSpec, TypeRule},
-    dialects::typedef::guard::{effective_constraint, innermost_arm},
     ir::{
         attr::AttrValue,
         context::Context,
         dumper::generic_param_name,
         ids::{OpId, RegionId, TypeId, ValueId},
         module::Module,
-        traits::{FLOAT, INT, Satisfaction, TraitTable, UNIVERSAL},
-        types::{Bindings, GenericVar, Type, subst},
+        traits::Satisfaction,
+        types::{Bindings, Type, subst},
     },
     pass::{Effect, Pass, PassCx, PassFailure, PassResult},
     verify::{VerifyCx, VerifyOptions, dialect::group_by_dialect},
@@ -57,28 +56,6 @@ pub struct TypeEnv<'a> {
     pub bindings: Option<&'a Bindings>,
     /// The op being checked, for the needs recorded while it is.
     current: Cell<OpId>,
-    /// Whether anyone is collecting needs: checked before anything is recorded.
-    collecting: Cell<bool>,
-    /// What the ops checked ask of generic parameters, when someone is collecting it.
-    needs: RefCell<Option<Vec<Need>>>,
-}
-
-/// What one op asks of a universal parameter: a kind of type, and for `i1` or `index` exactly that.
-#[derive(Debug, Clone, Copy)]
-pub struct Need {
-    pub var: GenericVar,
-    pub op: OpId,
-    /// The `type.if` arm the op is in, if any: what different arms ask is not compared.
-    pub arm: Option<(OpId, usize)>,
-    pub kinds: u8,
-    pub exact: Option<Exact>,
-    pub word: &'static str,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Exact {
-    I1,
-    Index,
 }
 
 impl<'a> TypeEnv<'a> {
@@ -88,49 +65,12 @@ impl<'a> TypeEnv<'a> {
             ctx,
             bindings,
             current: Cell::new(OpId::INVALID),
-            collecting: Cell::new(false),
-            needs: RefCell::new(None),
         }
     }
 
     /// The op the checks that follow are about.
     pub fn current_op(&self, op: OpId) {
         self.current.set(op);
-    }
-
-    /// Starts recording what the ops checked from now on ask of universal parameters.
-    pub fn collect_needs(&self) {
-        self.collecting.set(true);
-        *self.needs.borrow_mut() = Some(Vec::new());
-    }
-
-    /// What was recorded since [`Self::collect_needs`].
-    pub fn take_needs(&self) -> Vec<Need> {
-        self.needs.borrow_mut().take().unwrap_or_default()
-    }
-
-    fn record(&self, constraint: Constraint, ty: TypeId) {
-        let mut needs = self.needs.borrow_mut();
-        let Some(needs) = needs.as_mut() else { return };
-        let Some(Type::Generic(var)) = self.ctx.get_type(element(self.ctx, ty)) else {
-            return;
-        };
-        let (kinds, exact, word) = match constraint {
-            Constraint::IntLike => (INT, None, "integer"),
-            Constraint::FloatLike => (FLOAT, None, "float"),
-            Constraint::I1Like => (INT, Some(Exact::I1), "i1"),
-            Constraint::Index => (INT, Some(Exact::Index), "index"),
-            _ => return,
-        };
-        let op = self.current.get();
-        needs.push(Need {
-            var: *var,
-            op,
-            arm: innermost_arm(self.module, op),
-            kinds,
-            exact,
-            word,
-        });
     }
 
     /// `ty` with the parameters this environment binds replaced by their types.
@@ -152,25 +92,9 @@ impl<'a> TypeEnv<'a> {
         out
     }
 
-    /// Whether `ty` has what `constraint` asks for. A bounded parameter has what its bound
-    /// implies; a universal one is not known until it is instantiated.
+    /// Whether `ty` has what `constraint` asks for. A type parameter has no concrete kind: a constraint that asks for one refuses it.
     pub fn satisfies(&self, constraint: Constraint, ty: TypeId) -> Satisfaction {
-        let answer = self.answer(constraint, ty);
-        // a bounded parameter's uses are recorded too: they say how much of the bound is used
-        if self.collecting.get() {
-            self.record(constraint, ty);
-        }
-        answer
-    }
-
-    /// What parameter `var` is known to be where the op being checked is: its declared constraint,
-    /// narrowed by the `type.if` arms around the op.
-    fn declared(&self, var: GenericVar) -> Option<String> {
-        match self.current.get() {
-            op if op.is_valid() => effective_constraint(self.module, self.ctx, op, var),
-            // no op being checked: no header to say what the parameter is
-            _ => None,
-        }
+        self.answer(constraint, ty)
     }
 
     fn answer(&self, constraint: Constraint, ty: TypeId) -> Satisfaction {
@@ -210,19 +134,9 @@ impl<'a> TypeEnv<'a> {
             };
         }
 
-        let table = self.ctx.extension::<TraitTable>();
-        let declared = |var| self.declared(var);
+        // a type parameter: no concrete kind, so a concrete op that asks for one is refused (`E244`); a generic body uses `gen` ops
         match constraint {
-            Constraint::Any => Satisfaction::Yes,
-            Constraint::IntLike => table.satisfaction(self.ctx, "integer", ty, &declared),
-            Constraint::FloatLike => table.satisfaction(self.ctx, "float", ty, &declared),
-            Constraint::I1Like | Constraint::Index => match self.ctx.get_type(elem) {
-                Some(Type::Generic(var)) => match declared(*var) {
-                    Some(have) if have != UNIVERSAL => Satisfaction::No,
-                    _ => Satisfaction::Deferred,
-                },
-                _ => Satisfaction::No,
-            },
+            Constraint::IntLike | Constraint::FloatLike | Constraint::I1Like | Constraint::Index => Satisfaction::No,
             _ => Satisfaction::Yes,
         }
     }
@@ -241,15 +155,13 @@ impl<'a> TypeEnv<'a> {
             return None;
         }
         if let Some(Type::Generic(var)) = self.ctx.get_type(element(self.ctx, ty)) {
-            if let (Some(name), Some(declared), Some(needed)) = (
-                self.module
-                    .enclosing_generic(self.ctx, self.current.get())
-                    .and_then(|f| generic_param_name(self.ctx, self.module, f, *var)),
-                self.declared(*var),
-                constraint.trait_word(),
-            ) {
-                return Some(TraitNotGuaranteed::diag(name, op_name, needed, &declared));
-            }
+            let name = self
+                .module
+                .enclosing_generic(self.ctx, self.current.get())
+                .and_then(|f| generic_param_name(self.ctx, self.module, f, *var))
+                .unwrap_or("T");
+            let instead = crate::parser::dialects::generic::gen_for(op_name).unwrap_or("a gen op");
+            return Some(dark_lang_diagnostics::errors::diganostic_error::ConcreteOpOnParam::diag(op_name, name, instead));
         }
         let shown = self.show(ty);
         if let Some(diag) = constraint.custom_diag(&shown) {

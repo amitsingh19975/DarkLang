@@ -17,26 +17,13 @@ pub fn element(cx: &OpConv, ty: TypeId) -> TypeId {
     }
 }
 
-/// A type parameter counts as what its constraint says (`T: integer` is integer-like): that is
-/// what lets a generic body be checked once.
-fn param_is(cx: &OpConv, ty: TypeId, wanted: &str) -> bool {
-    match cx.type_of(element(cx, ty)) {
-        Some(Type::Generic(var)) => cx
-            .generic_constraint(var)
-            .is_some_and(|have| cx.trait_implies(&have, wanted)),
-        _ => false,
-    }
-}
-
+/// A type parameter is no concrete kind: a concrete op is refused on it (`E244`), and a generic body uses `gen` ops instead.
 pub fn is_int_like(cx: &OpConv, ty: TypeId) -> bool {
-    matches!(
-        cx.type_of(element(cx, ty)),
-        Some(Type::Integer(_)) | Some(Type::Index)
-    ) || param_is(cx, ty, "integer")
+    matches!(cx.type_of(element(cx, ty)), Some(Type::Integer(_)) | Some(Type::Index))
 }
 
 pub fn is_float_like(cx: &OpConv, ty: TypeId) -> bool {
-    matches!(cx.type_of(element(cx, ty)), Some(Type::Float(_))) || param_is(cx, ty, "float")
+    matches!(cx.type_of(element(cx, ty)), Some(Type::Float(_)))
 }
 
 pub fn is_i1_like(cx: &OpConv, ty: TypeId) -> bool {

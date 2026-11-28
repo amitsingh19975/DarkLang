@@ -1,5 +1,5 @@
-// Generics: a universal parameter (`<T>`) is checked where it is instantiated, and `type.if`
-// chooses a body by the type T gets. Every arm yields a value of the same type.
+// Generics: a body works on its parameter with `gen` ops, checked against the bound where they are
+// written; specializing makes `gen.add` an `arith.addi` for i32 and an `arith.addf` for f32.
 //
 // Stack slots: `--lower` runs `lower` (every lowerable dialect, until none is left) and then `mem2reg`, which turns a one-element
 // `memref.alloca` that is only loaded and stored into values, with block arguments where paths meet.
@@ -22,16 +22,8 @@
 //   cargo run -- --check --verify-each ./crates/cli/src/test_0.dil
 //   cargo run -- --check --lower --print-ir-after mem2reg ./crates/cli/src/test_0.dil
 
-func.func @mix<T>(%a: T, %b: T) -> T {
-    %r = type.if {T = "integer"} -> (T) {
-        %s = arith.addi %a, %b : T
-        type.yield %s : T
-    } else if {T = "float"} {
-        %t = arith.addf %a, %b : T
-        type.yield %t : T
-    } else {
-        type.yield %a : T
-    }
+func.func @mix<T: number>(%a: T, %b: T) -> T {
+    %r = gen.add %a, %b : T
     func.return %r : T
 }
 

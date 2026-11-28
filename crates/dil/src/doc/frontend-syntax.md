@@ -1595,10 +1595,11 @@ A Jai-style record per type, used for introspection at compile time and at run t
   ```
   Open: the exact encoding of `extra` (array form; record layout and isUnion), the `match` pattern syntax that binds a
   variant's struct as a reference (`.int(i)`), and the `if` expression used in `sizeOf`.
-- **The IR's `type` dialect** (`type.def`, `type.trait`, `type.if`/`type.yield`) stays the mechanism for kind dispatch
-  *inside* IR bodies (integer against float, an exact type), resolved at specialization. It can't see signedness or
+- **The IR's `gen` dialect** (`gen.add`, `gen.lt`, ..., `gen.trait`; see `generics.md`) is the mechanism for kind dispatch
+  *inside* IR bodies: each `gen` op has a meaning per kind (integer against float), chosen at specialization. `type.if` is
+  gone; a choice by type beyond that waits for trait functions (`gen.call`) or `gen.select_kind`. It can't see signedness or
   constructor identity. The split: language-level questions (overload selection) from type info at comptime; kind
-  dispatch inside a body from `type.if`. A small extension is proposed: shape queries (`"vector"`, `"scalar"`) so `any`,
+  dispatch inside a body from `gen` ops. A small extension is proposed: shape queries (`"vector"`, `"scalar"`) so `any`,
   `all` and `select` can be one generic IR body.
 - **Traits at run time: only vtables, and nothing for `Any`.** A trait is a comptime function; its requirement list, `complete`
   flag and satisfaction answers live in the compiler's cache, and its types are comptime-only (marked), so a trait has no
@@ -2190,7 +2191,7 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
 18. Numbers (section 24): everything marked *proposed* (overflow rules, division and shifts, conversions, literals,
     `usize` over `index`), the comptime-default rule for value parameters, and the spelling of `@typeInfo`.
 19. Type information (section 25): the encoding of `extra`, the `match` pattern syntax over a place, the first slice of
-    tags, the `type.if` shape queries, the blob builder and its `.dilm` facts, run-time trait checks on an `Any` (skipped
+    tags, the `gen` shape queries, the blob builder and its `.dilm` facts, run-time trait checks on an `Any` (skipped
     for now; downcast is by identity), and the attribute that leaves a type out of runtime info.
 20. Ownership and modes (section 26): the call-site marker rules (explicit `move x` for named values; `&x` marks both `inout` and
     `out` arguments, decided), the exact single-source rule for returned views, `@copy` checking, range

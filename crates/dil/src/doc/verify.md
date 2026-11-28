@@ -96,7 +96,7 @@ unconditional branch, a return and the `memref` descriptor casts are free), a ca
 argument; the callee is inlined when that cost, less the bonuses, is under the threshold, which is 225
 (325 for a callee marked `inlinehint`, 50 or 5 when the function the call is in is `optsize` or
 `minsize`). The bonuses are 15000 for a `private` function called from one place (it is dead once
-inlined) and 10 for each constant argument. A generic function, one with a `type.if`, and a
+inlined) and 10 for each constant argument. A generic function and a
 declaration are never inlined. The call must be in the body of a function, not inside a structured op.
 The block of the call is split; the callee's blocks are copied between the halves; each `func.return`
 branches to the second half, which takes the results as block arguments. A function that calls an
@@ -416,11 +416,11 @@ A use is shown at the variable when the front end said where it is written
 (`Builder::set_operand_loc`, `Op::operand_locs`), else at the whole op. A function is named in a
 message by its `Loc::Name` if it has one (what the source calls it), else `@name`. A front end that
 does not want to write Rust gives a `TemplateMapper` a `Template` per kind (`UseAfterMove`) or per
-catalog code (`E155`): message, code, primary label, labels by role (`origin`, `moved`, ...), notes and
-help, with `{value}`, `{callee}`, `{param}`, `{action}`, `{mode}`, `{given}` filled in. For a catalog diagnostic the placeholders are the names of the arguments it was made with (`InstantiationFails(callee, binding)` gives `{callee}` and `{binding}`; `Diag::args`). `TemplateMapper::parse` reads the same table from text (`[UseAfterMove]`, `message = ...`, `label.moved = ...`, `help = ...`), so a front end keeps its messages in a file. Locations of a
+catalog code (`E244`): message, code, primary label, labels by role (`origin`, `moved`, ...), notes and
+help, with `{value}`, `{callee}`, `{param}`, `{action}`, `{mode}`, `{given}` filled in. For a catalog diagnostic the placeholders are the names of the arguments it was made with (`ConcreteOpOnParam(op, param, instead)` gives `{op}`, `{param}` and `{instead}`; `Diag::args`). `TemplateMapper::parse` reads the same table from text (`[UseAfterMove]`, `message = ...`, `label.moved = ...`, `help = ...`), so a front end keeps its messages in a file. Locations of a
 front end's tokens print as `loc(source(file, first, last))` and read back.
 
-What is the user's and what is the IR's: the catalog entry says (`class: User` on the entry puts `Diag::class` at `User`; an entry without it is an invariant). Ownership reports and the generic-bound errors `E154` / `E155` are user errors. The verify passes and `E161`
+What is the user's and what is the IR's: the catalog entry says (`class: User` on the entry puts `Diag::class` at `User`; an entry without it is an invariant). Ownership reports and the generic errors (`E241`–`E244`) are user errors. The verify passes and `E161`
 are invariants of the IR: they stay in IR terms (the op as IR text), and a front end should treat them
 as an internal error. A front end's code (`E0382`) is registered on first use.
 
@@ -490,15 +490,15 @@ pass that breaks a type is the one named in the report.
 ```
 
 A call of a generic function whose parameters all get real types is answered by an **instance**: a
-copy of the function with the parameters replaced, named `mix$i32`, with no parameters of its own. A
-`type.if` in it is gone: the arm its types select is spliced in and its `type.yield` values replace the
-results. So what the instance holds is plain code, and the passes after it (`simplify`, the dialect
+copy of the function with the parameters replaced, named `mix$i32`, with no parameters of its own. Its
+`gen` ops are lowered to the concrete ops their meaning gives for those types (`gen.add` on `i32` is
+`arith.addi`; see [`generics`](crate::doc::generics)). So what the instance holds is plain code, and the passes after it (`simplify`, the dialect
 checks) treat it like any other function.
 
 - **One instance per set of types.** Instances are found by function and types, so a hundred calls with
   `i32` make one copy, and a recursive instance calls itself.
 - **Identical instances are one function.** After a copy is made, what it holds is fingerprinted
-  (ops, attributes, types, and what each op reads as a position, not by name); a copy that comes out
+  (ops, attributes, types, and what each op reads as a position, not by name) once its `gen` ops are lowered; a copy that comes out
   the same as an existing instance (a parameter the body does not use) is dropped and its calls use
   the existing one.
 - **In turn.** Calls inside an instance are specialized too.
@@ -508,51 +508,22 @@ checks) treat it like any other function.
   another generic function that is not itself instantiated names parameters, not types, and waits.
   Nothing happens, and the module is not opened for editing, when there is no generic function.
 
-## Generic parameters: universal and bounded
+## Generic parameters and bounds
 
 ```text
-func.func @add<T>(%a: T, %b: T) -> T { ... }             universal: anything, checked when used
-func.func @add<T: integer>(%a: T, %b: T) -> T { ... }    bounded: checked once, against the bound
+func.func @id<T>(%a: T) -> T { ... }                     no bound: `type`, only moved and passed on
+func.func @add<T: number>(%a: T, %b: T) -> T {
+  %s = gen.add %a, %b : T                                   a `gen` op, allowed by the bound
+  ...
 ```
 
-A parameter **written without a bound is universal**, as in a C++ template: every use of it in the
-body is accepted where the function is written, because nothing is known about it yet. `verify-types`
-checks the body again at each call, with the parameter replaced by the type the call gives it, and an
-op that cannot take that type fails there (`E155`, at the call, with a label on each failing use). The
-same callee with the same types is checked once.
-
-A universal parameter also has to be **consistent**: it stands for one type, so what the body asks of
-it must be possible for one type. `arith.addi` wants an integer and `arith.addf` a float, and nothing
-is both, so using one `T` with both is rejected where the function is written (`E156`, with a label on
-the earlier use), not at some later call. Uses in different arms of a `type.if` are not compared, since
-each arm only runs for the types it selects.
-
-### `type.if`
-
-```text
-type.if {T = "integer"} { %s = arith.addi %a, %b : T }
-else if {T = "float"} { %s = arith.addf %a, %b : T }
-else { ... }
-```
-
-`type.if` chooses by type, as `target.if` does by target: the first arm whose query holds runs, and a
-body yields no values. A key is a generic parameter of the enclosing function; a value is a trait
-(`"integer"`, `"!float"` for the opposite, or one defined with `type.trait`) or a type (`i32`). Inside
-an arm the parameter is what the query says, so `arith.addi` is accepted on `T` in the `integer` arm
-and `arith.addi` in the `float` arm is `E154`. What different arms ask of `T` is not compared, and
-when the function is instantiated only the arm its types select is checked. A `type.if` may produce values:
-`%r = type.if {T = "integer"} -> (T) { ... type.yield %s : T } else { ... type.yield %t : T }`. Every arm
-yields the same types (a value that depends on the type, not one whose type does), and an `else` is
-required because exactly one arm runs (`E159`). A key that is no
-parameter (`E157`) or a value that is no trait or type (`E158`) is reported. `type.if` stays in the IR
-until the function is specialized.
-
-A parameter **with a bound is checked once**, where the function is written, against what the bound
-promises, as in Rust: `T: float` cannot be added with `arith.addi` (`E154`, which says what the bound
-lacks and offers to strengthen it or drop it). The call only has to satisfy the bound (`E103`).
-`T: type` is a bound that promises nothing, so no op may use `T`; leave the bound off for a universal
-parameter. Every op states what it accepts (its constraints: integer, float, ...), and a type has it
-when its kind does, a parameter when its bound implies it.
+A body applies **`gen` ops** to a parameter, never a concrete op: `arith.addi` on `T` is `E244`, which
+names the `gen` op to write instead. A parameter is **checked once**, where the function is written: a
+`gen` op its bound does not give is `E241` (`T: float` gives no `gen.and`; a parameter written without
+a bound is `T: type`, which gives nothing, so it can only be moved, copied and passed on). On a concrete
+type a `gen` op needs a meaning (`E243`), and a `gen.trait` naming an unknown operation is `E242`. A call
+only has to satisfy the bound (`E103`), so an instance never fails. There is no choice by type in a body
+(the old `type.if` is gone); see [`generics`](crate::doc::generics).
 
 ## `verify-structure`
 

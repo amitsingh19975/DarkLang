@@ -35,7 +35,7 @@ mod header {
     }
 
     #[test]
-    fn a_parameter_without_a_constraint_is_universal_not_an_error() {
+    fn a_parameter_without_a_constraint_is_not_an_error() {
         let p = parse("test.gfunc @f<T>() { }\ntest.noop");
         assert!(!p.has_error, "{}", p.diagnostics);
         assert_lossless(&p);

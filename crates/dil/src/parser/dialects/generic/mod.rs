@@ -279,6 +279,28 @@ fn element(ctx: &Context, ty: TypeId) -> TypeId {
     }
 }
 
+/// The `gen` op to write instead of the concrete `op` in a generic body (`arith.addi` and `arith.addf` are `gen.add`), for the message that
+/// refuses a concrete op on a parameter (`E244`). `None` when no `gen` op does what it does.
+pub fn gen_for(op: &str) -> Option<&'static str> {
+    Some(match op.strip_prefix("arith.")? {
+        "addi" | "addf" => "gen.add",
+        "subi" | "subf" => "gen.sub",
+        "muli" | "mulf" => "gen.mul",
+        "divsi" | "divui" | "divf" => "gen.div",
+        "remsi" | "remui" | "remf" => "gen.rem",
+        "negf" => "gen.neg",
+        "andi" => "gen.and",
+        "ori" => "gen.or",
+        "xori" => "gen.xor",
+        "shli" => "gen.shl",
+        "shrsi" | "shrui" => "gen.shr",
+        "cmpi" | "cmpf" => "gen.eq, gen.ne, gen.lt, gen.le, gen.gt or gen.ge",
+        "constant" => "gen.zero or gen.one",
+        "extsi" | "extui" | "trunci" | "extf" | "truncf" | "sitofp" | "uitofp" | "fptosi" | "fptoui" | "index_cast" => "gen.cast",
+        _ => return None,
+    })
+}
+
 // MARK: Specializing
 
 /// Rewrites every `gen` op under `root` whose type is now concrete to the op it means, and returns how many it rewrote. Specialization calls it
@@ -407,8 +429,8 @@ impl GenTraits {
     }
 }
 
-/// What a parameter bound by `bound` gives a body: every operation for `integer` (and, until universal parameters are removed, for an unbounded
-/// `<T>`), all but the bit ones for `float` and `number`, none for `type`, and the listed ones for a `gen.trait`. A `type.trait` gives what all
+/// What a parameter bound by `bound` gives a body: every operation for `integer`,
+/// all but the bit ones for `float` and `number`, none for `type` (an unbounded `<T>`), and the listed ones for a `gen.trait`. A `type.trait` gives what all
 /// its kinds have. `None` for a name that is no bound.
 ///
 /// A `gen.trait` converted from text is registered when it is converted; one that came another way (decoded from a `.dilm`, made by the
@@ -445,9 +467,10 @@ fn trait_in_module(module: &Module, ctx: &Context, name: &str) -> Option<Operati
 
 fn known_operations(ctx: &Context, bound: &str) -> Option<Operations> {
     match bound {
-        "integer" | UNIVERSAL => return Some(Operations::ALL),
+        "integer" => return Some(Operations::ALL),
         "float" | "number" => return Some(Operations::NUMERIC),
-        "type" => return Some(Operations::NONE),
+        // an unbounded `<T>` is `type`; a universal parameter of an older `.dilm` is read the same way
+        "type" | UNIVERSAL => return Some(Operations::NONE),
         _ => {}
     }
     if let Some(ops) = ctx.extension::<GenTraits>().get(bound) {
@@ -731,7 +754,7 @@ impl TypeVerify for GenDialect {
                 let Some(owner) = module.enclosing_generic(ctx, op) else {
                     return;
                 };
-                let Some(bound) = crate::parser::dialects::typedef::guard::effective_constraint(module, ctx, op, var) else {
+                let Some(bound) = crate::parser::ir::traits::declared_constraint(module, ctx, owner, var) else {
                     return;
                 };
                 let given = operations_of(module, ctx, &bound).unwrap_or(Operations::NONE);

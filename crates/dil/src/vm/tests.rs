@@ -144,7 +144,7 @@ fn a_generic_function_of_a_module_made_apart_is_specialized_for_its_callers() {
         "main.dil",
     )
     .unwrap();
-    let lib = parse_module(&ctx, "func.func @add<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n func.return %s : T\n}", "lib.dil").unwrap();
+    let lib = parse_module(&ctx, "func.func @add<T: integer>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n func.return %s : T\n}", "lib.dil").unwrap();
     main.absorb_module(&ctx, lib, "lib").unwrap();
     let vm = Vm::new();
     vm.add_module(ctx, main, "unit").unwrap();
@@ -166,7 +166,7 @@ const DILM_LIB: &str = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant
     func.func @twice(%a: i64) -> i64 {\n %b = func.call @inc(%a) : (i64) -> i64\n %c = func.call @inc(%b) : (i64) -> i64\n func.return %c : i64\n}\n\
     func.func @unused(%a: i64) -> i64 {\n %t = arith.constant 7 : i64\n %r = arith.muli %a, %t : i64\n func.return %r : i64\n}\n\
     func.func @mem(%n: i64) -> i64 {\n %one = arith.constant 1 : i64\n %p = llvm.alloca %one x i64 : (i64) -> !llvm.ptr\n llvm.store %n, %p : i64, !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> i64\n func.return %v : i64\n}\n\
-    func.func @add<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n func.return %s : T\n}";
+    func.func @add<T: integer>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n func.return %s : T\n}";
 
 /// The library is written in one context and read in another: nothing of the first is needed to read the file.
 #[test]
@@ -577,7 +577,7 @@ fn a_function_can_be_imported_as_its_declaration() {
     let lib_ctx = Arc::new(Context::new());
     let lib_src = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}\n\
         func.func @fast(%a: i64) -> i64 attributes {inline} {\n func.return %a : i64\n}\n\
-        func.func @add<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n func.return %s : T\n}";
+        func.func @add<T: integer>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n func.return %s : T\n}";
     let lib = parse_module(&lib_ctx, lib_src, "lib.dil").unwrap();
     let file = DilmFile::open(crate::parser::ir::dilm::write(&lib_ctx, &lib).unwrap()).unwrap();
     assert!(file.item("inc").unwrap().interface.is_some() && file.item("add").unwrap().interface.is_none());

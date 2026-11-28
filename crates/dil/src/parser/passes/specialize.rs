@@ -1,16 +1,15 @@
 //! `specialize`: a generic function called with real types becomes a function of its own.
 //!
 //! ```text
-//! func.func @mix<T>(%a: T, %b: T) -> T { type.if {T = "integer"} -> (T) { … } else { … } … }
+//! func.func @mix<T: number>(%a: T, %b: T) -> T { %s = gen.add %a, %b : T … }
 //! %p = func.call @mix(%x, %x) : (i32, i32) -> i32        becomes   func.call @mix$i32
 //! ```
 //!
 //! Each call of a generic function whose parameters are all given types that mention no
 //! parameter is answered by an *instance*: a copy of the function with the parameters replaced by
-//! those types, named `mix$i32`. The copy has no parameters, and a `type.if` in it is gone: the
-//! arm its types select is spliced in place and its `type.yield` values replace the results, so
-//! what the instance holds is plain code that the passes after this one (target selection,
-//! constant folding, the dialect checks) treat as any other function.
+//! those types, named `mix$i32`. The copy has no parameters, and its `gen` ops are rewritten to the ops they mean for those types
+//! (`generic::lower`), so what the instance holds is plain code that the passes after this one (target selection, constant folding, the
+//! dialect checks) treat as any other function.
 //!
 //! One instance serves every call with the same types: instances are found by function and
 //! types, so a hundred calls with `i32` make one copy. Calls inside an instance are specialized in
@@ -21,7 +20,7 @@ use ahash::AHashMap;
 use dark_lang_common::{index::Index as _, value_store::IdentifierId};
 
 use crate::parser::{
-    dialects::{func::instantiate::bindings_for_call, typedef::guard},
+    dialects::func::bindings::bindings_for_call,
     ir::{
         attr::AttrValue,
         context::Context,
@@ -292,13 +291,9 @@ struct Copy<'a> {
     ctx: &'a Context,
     bindings: &'a Bindings,
     values: AHashMap<ValueId, ValueId>,
-    /// A `type.if` result is the value its selected arm yields.
-    alias: AHashMap<ValueId, ValueId>,
     blocks: AHashMap<BlockId, BlockId>,
     /// The copies of the ops that have operands or successors to fill in once every value exists.
     fill: Vec<(OpId, OpId)>,
-    /// Values defined by the original that a copy must not use because they belong to a spliced `type.if`.
-    failed: bool,
 }
 
 /// Makes the instance of `callee` for `bindings` named `name`, next to it, and defines the symbol.
@@ -311,18 +306,12 @@ pub(super) fn copy_detached(
     callee: OpId,
     bindings: &Bindings,
 ) -> Option<OpId> {
-    // an arm that is not one block cannot be spliced: leave such a function generic
-    if !splices_cleanly(module, ctx, callee, bindings) {
-        return None;
-    }
     let mut cp = Copy {
         ctx,
         bindings,
         values: AHashMap::new(),
-        alias: AHashMap::new(),
         blocks: AHashMap::new(),
         fill: Vec::new(),
-        failed: false,
     };
 
     let new = copy_op(module, &mut cp, callee, BlockId::INVALID, None)?;
@@ -357,9 +346,6 @@ pub(super) fn copy_detached(
         let o = module.op_mut(copy);
         o.operands = operands.into();
         o.successors = successors.into();
-    }
-    if cp.failed {
-        return None;
     }
     Some(new)
 }
@@ -416,27 +402,8 @@ fn clone_instance(
     Some(new)
 }
 
-/// Whether every `type.if` in `func` selects, for `bindings`, an arm of one block (or none).
-fn splices_cleanly(module: &Module, ctx: &Context, func: OpId, bindings: &Bindings) -> bool {
-    crate::parser::ir::walk::ops_under(module, func)
-        .into_iter()
-        .all(|op| {
-            if module.get_string(module.op(op).name) != "type.if" {
-                return true;
-            }
-            let k = guard::selected_region(module, ctx, op, bindings);
-            match module.op(op).regions.get(k) {
-                Some(&region) => module.region(region).blocks.len() == 1,
-                None => module.op(op).results.is_empty(),
-            }
-        })
-}
-
-/// The copy of `value`, following a `type.if` result to what its arm yields.
-fn resolve(cp: &Copy<'_>, mut value: ValueId) -> ValueId {
-    while let Some(&yielded) = cp.alias.get(&value) {
-        value = yielded;
-    }
+/// The copy of `value` (a value from outside the function is itself).
+fn resolve(cp: &Copy<'_>, value: ValueId) -> ValueId {
     cp.values.get(&value).copied().unwrap_or(value)
 }
 
@@ -509,7 +476,6 @@ fn copy_value(module: &mut Module, cp: &mut Copy<'_>, old: ValueId, def: ValueDe
 }
 
 /// Copies `op` and what is nested in it. Returns the copy, which is not yet linked into a block.
-/// A `type.if` is not copied: see [`splice_type_if`].
 fn copy_op(
     module: &mut Module,
     cp: &mut Copy<'_>,
@@ -613,7 +579,7 @@ fn copy_region(
     Some(new)
 }
 
-/// The ops of `from`, copied to the end of `to`; a `type.if` among them is replaced by its arm.
+/// The ops of `from`, copied to the end of `to`.
 fn copy_block_ops(
     module: &mut Module,
     cp: &mut Copy<'_>,
@@ -622,47 +588,8 @@ fn copy_block_ops(
 ) -> Option<()> {
     let ops: Vec<OpId> = module.block_ops(from).collect();
     for op in ops {
-        if module.get_string(module.op(op).name) == "type.if" {
-            splice_type_if(module, cp, op, to)?;
-            continue;
-        }
         let new = copy_op(module, cp, op, to, None)?;
         module.append_op(to, new);
-    }
-    Some(())
-}
-
-/// Replaces `type.if` `op` by the arm the instance's types select: its ops are copied to the end of
-/// `to`, and each result is the value the arm yields. No arm and no `else` leaves nothing.
-fn splice_type_if(module: &mut Module, cp: &mut Copy<'_>, op: OpId, to: BlockId) -> Option<()> {
-    let k = guard::selected_region(module, cp.ctx, op, cp.bindings);
-    let Some(&region) = module.op(op).regions.get(k) else {
-        return Some(());
-    };
-    let &[block] = module.region(region).blocks.as_slice() else {
-        return None;
-    };
-    let ops: Vec<OpId> = module.block_ops(block).collect();
-    let mut yielded: Vec<ValueId> = Vec::new();
-    for inner in ops {
-        if module.get_string(module.op(inner).name) == "type.yield" {
-            yielded = module.op(inner).operands.iter().map(|u| u.value).collect();
-            continue;
-        }
-        if module.get_string(module.op(inner).name) == "type.if" {
-            splice_type_if(module, cp, inner, to)?;
-            continue;
-        }
-        let new = copy_op(module, cp, inner, to, None)?;
-        module.append_op(to, new);
-    }
-    let results: Vec<ValueId> = module.op(op).results.iter().map(|(v, _)| *v).collect();
-    if results.len() != yielded.len() {
-        cp.failed = true;
-        return Some(());
-    }
-    for (result, value) in results.into_iter().zip(yielded) {
-        cp.alias.insert(result, value);
     }
     Some(())
 }

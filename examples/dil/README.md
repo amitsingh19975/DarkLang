@@ -30,7 +30,7 @@ cargo run -p dark-lang-dil --example builder_basics
 ```
 
 `crates/cli/src/test_0.dil` and `crates/cli/src/asm.dil` are the files for the check pipeline: target
-selection (`target.if`), constant folding, generics (`type.if`) and one verified inline-asm block per
+selection (`target.if`), constant folding, generics (`gen` ops) and one verified inline-asm block per
 architecture. Run them with `--check` (add `--verify-each` to check the types after every pass) and a
 `--target` (see the header comment of each file).
 

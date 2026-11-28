@@ -1607,19 +1607,19 @@ mod generics {
             "func.func @f<T: type, U: number, V: float, N: index>(%a: T, %b: U, %c: V) {\n func.return\n}",
         );
         assert!(
-            t.contains("<T: type, U: number, V: float, N: index>"),
+            t.contains("<T, U: number, V: float, N: index>"),
             "{t}"
         );
     }
 
     #[test]
     fn the_body_is_checked_through_the_constraint() {
-        // `T: integer` makes integer ops legal on T, once, for every instantiation
+        // a body works on T with `gen` ops, which its bound gives
         round_trip(
-            "func.func @double<T: integer>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}",
+            "func.func @double<T: integer>(%a: T) -> T {\n %r = gen.add %a, %a : T\n func.return %r : T\n}",
         );
         round_trip(
-            "func.func @half<T: float>(%a: T) -> T {\n %r = arith.divf %a, %a : T\n func.return %r : T\n}",
+            "func.func @half<T: float>(%a: T) -> T {\n %r = gen.div %a, %a : T\n func.return %r : T\n}",
         );
     }
 
@@ -1628,16 +1628,14 @@ mod generics {
         let c = run(
             "func.func @f<T: float>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}",
         );
-        assert!(has_code(&c, "E154"), "{}", c.diagnostics);
-        let c = run(
-            "func.func @f<T: type>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}",
-        );
-        assert!(has_code(&c, "E154"), "{}", c.diagnostics);
-        // no bound at all: universal, so nothing is held against the body here
-        let c = run(
-            "func.func @f<T>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}",
-        );
-        assert!(!c.has_error, "{}", c.diagnostics);
+        assert!(has_code(&c, "E244"), "{}", c.diagnostics);
+        // a concrete op on a parameter is refused whatever the bound: it is a `gen` op's job
+        for bound in ["<T: integer>", "<T: type>", "<T>"] {
+            let c = run(&format!(
+                "func.func @f{bound}(%a: T) -> T {{\n %r = arith.addi %a, %a : T\n func.return %r : T\n}}"
+            ));
+            assert!(has_code(&c, "E244"), "{bound}: {}", c.diagnostics);
+        }
     }
 
     #[test]
@@ -2668,7 +2666,7 @@ mod type_def {
     #[test]
     fn a_definition_round_trips() {
         let t = round_trip("type.def @pair<T: type> = tuple<T, T>");
-        assert!(t.contains("type.def @pair<T: type> = tuple<T, T>"), "{t}");
+        assert!(t.contains("type.def @pair<T> = tuple<T, T>"), "{t}");
         let t = round_trip("type.def @point = tuple<i32, i32>");
         assert!(t.contains("type.def @point = tuple<i32, i32>"), "{t}");
         let t = round_trip("type.def @matrix<T: type, M: index, N: index> = tensor<MxNxT>");
@@ -3512,15 +3510,15 @@ mod small {
 
     #[test]
     fn what_a_trait_allows_in_a_body() {
-        // `whole` is just `integer`, so integer ops are fine on it
+        // `whole` is just `integer`, so the bit ops are fine on it
         round_trip(
-            "type.trait @whole = integer\nfunc.func @f<T: whole>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}",
+            "type.trait @whole = integer\nfunc.func @f<T: whole>(%a: T) -> T {\n %r = gen.xor %a, %a : T\n func.return %r : T\n}",
         );
-        // `numeric` could be a float: integer ops are not
+        // a concrete op is refused on a parameter, whatever its trait
         let c = run(&format!(
             "{NUMERIC}func.func @f<T: numeric>(%a: T) -> T {{\n %r = arith.addi %a, %a : T\n func.return %r : T\n}}"
         ));
-        assert!(has_code(&c, "E154"), "{}", c.diagnostics);
+        assert!(has_code(&c, "E244"), "{}", c.diagnostics);
     }
 
     #[test]

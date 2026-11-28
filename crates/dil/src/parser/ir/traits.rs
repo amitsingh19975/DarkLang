@@ -21,10 +21,8 @@ pub const OTHER: Kinds = 4;
 
 pub const BUILTIN: &[&str] = &["type", "integer", "float", "number"];
 
-/// The constraint of a parameter written without one (`<T>`): universal, as in a C++ template.
-/// Every use of it is accepted where the function is written and checked where it is
-/// instantiated with a real type. (`<T: type>` is the opposite: a bound that promises nothing,
-/// so no op may use `T` at all.)
+/// What used to mark a parameter written without a bound (`<T>`, universal). A parameter with no bound is now `type` (`doc/generics.md`);
+/// the name stays for `.dilm` files written before, which are read as `type`.
 pub const UNIVERSAL: &str = "*";
 
 #[derive(Debug, Default)]
@@ -68,10 +66,6 @@ impl TraitTable {
 
     /// Whether something declared `have` may be used where `need` is required.
     pub fn implies(&self, have: &str, need: &str) -> bool {
-        // a universal parameter is checked when it is instantiated
-        if have == UNIVERSAL {
-            return true;
-        }
         match (self.kinds(have), self.kinds(need)) {
             (Some(h), Some(n)) => h & !n == 0,
             _ => have == need,
@@ -108,8 +102,6 @@ impl TraitTable {
 pub enum Satisfaction {
     Yes,
     No,
-    /// A universal parameter (`<T>`): not known until it is instantiated.
-    Deferred,
 }
 
 /// The constraint parameter `var` was declared with (`integer`, `*` for none), from the
@@ -182,42 +174,6 @@ pub fn declared_sites(
     let name = [token(0)?, token(1)?];
     let constraint = token(2).zip(token(3)).map(|(a, b)| [a, b]);
     Some((name, constraint))
-}
-
-impl TraitTable {
-    /// Whether `ty` (a shaped type counts as its element) satisfies the trait `need`. A parameter
-    /// satisfies what its declared constraint implies; a universal one defers the question.
-    pub fn satisfaction(
-        &self,
-        ctx: &Context,
-        need: &str,
-        ty: TypeId,
-        declared: &dyn Fn(GenericVar) -> Option<String>,
-    ) -> Satisfaction {
-        let Some(wanted) = self.kinds(need) else {
-            return Satisfaction::Yes;
-        };
-        let elem = match ctx.get_type(ty.base()) {
-            Some(
-                Type::Vector { elem, .. } | Type::Tensor { elem, .. } | Type::Memref { elem, .. },
-            ) => *elem,
-            _ => ty,
-        };
-        match ctx.get_type(elem.base()) {
-            Some(Type::Generic(var)) => match declared(*var) {
-                Some(have) if have == UNIVERSAL => Satisfaction::Deferred,
-                Some(have) if self.implies(&have, need) => Satisfaction::Yes,
-                Some(_) => Satisfaction::No,
-                None => Satisfaction::Deferred,
-            },
-            Some(Type::Integer(_) | Type::Index) if wanted & INT != 0 => Satisfaction::Yes,
-            Some(Type::Float(_)) if wanted & FLOAT != 0 => Satisfaction::Yes,
-            Some(Type::Integer(_) | Type::Index | Type::Float(_)) => Satisfaction::No,
-            Some(_) if wanted & OTHER != 0 => Satisfaction::Yes,
-            Some(_) => Satisfaction::No,
-            None => Satisfaction::Yes,
-        }
-    }
 }
 
 #[cfg(test)]

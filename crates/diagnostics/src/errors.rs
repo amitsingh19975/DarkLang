@@ -536,45 +536,6 @@ pub mod diganostic_error {
             msg: [code(value) " is not a value of the target property " code(key)]
             , help: ["each property has its own values" "\na value may be a list (any of them) or start with " code("!") " (not)"]
         };
-        TraitNotGuaranteed("E154", param: &str, op: &str, needed: &str, declared: &str) {
-            msg: [code(param) " is only known to be " code(declared) ", but " code(op) " needs " expected(needed)]
-            , help: ["a parameter with a bound promises only what its bound promises"
-                     "\nto fix it, change one side:"
-                     "\n  1  strengthen the bound: " code("<T: ") expected(needed) code(">")
-                     "\n  2  or drop the bound, so " code(param) " is universal and each use is checked when it is instantiated"]
-            , class: User
-        };
-        InstantiationFails("E155", callee: &str, binding: &str) {
-            msg: ["instantiating " ident(callee) " with " code(binding) " fails"]
-            , help: ["a parameter written without a bound accepts anything where the function is written"
-                     "\nits uses are checked when it is replaced by a real type, and this one does not fit"
-                     "\nto fix it, change one side:"
-                     "\n  1  bound the parameter, so the mistake shows where the function is written: " code("<T: integer>")
-                     "\n  2  or call it with a type that every use in the body accepts"]
-            , class: User
-        };
-        ConflictingNeeds("E156", param: &str, first: &str, second: &str) {
-            msg: [code(param) " is used as both " expected(first) " and " expected(second)]
-            , help: ["a parameter stands for one type, and no type is both"
-                     "\nto fix it, change one side:"
-                     "\n  1  use only operations that work on one kind of type"
-                     "\n  2  or choose by type: put each kind in its own " code("type.if") " arm"]
-        };
-        TypeIfUnknownParam("E157", name: &str) {
-            msg: ["a " code("type.if") " query names " code(name) ", which is no parameter of the enclosing function"]
-            , help: ["the keys of a type query are the generic parameters of the function it is in"
-                     "\n  " code("type.if {T = \"integer\"} { ... } else { ... }")]
-        };
-        TypeIfBadValue("E158", param: &str, value: &str) {
-            msg: [code(value) " is not a trait or a type that " code(param) " can be asked about"]
-            , help: ["write a trait (" code("integer") ", " code("float") ", " code("number") ", or one defined with " code("type.trait") ") or a type (" code("i32") ")"
-                     "\nstart a trait with " code("!") " to ask the opposite"]
-        };
-        TypeIfNeedsElse("E159") {
-            msg: [code("type.if") " with results needs an " code("else") " arm"]
-            , help: ["exactly one arm runs for each type, and each must give the results"
-                     "\nadd " code("else { ... type.yield %v : T }") " so every type has a value"]
-        };
         NoLowering("E161", op: &str, to: &str) {
             msg: [code(op) " is still here after lowering to " code(to)]
             , help: ["lowering turns an op into ops of " code(to) " and removes it"
@@ -830,6 +791,12 @@ pub mod diganostic_error {
         GenUnknownOperation("E242", name: &str) {
             msg: [code(name) " is no operation a " code("gen.trait") " can list"]
             , help: ["the operations are add, sub, mul, div, rem, neg, and, or, xor, shl, shr, eq, ord, zero, one, cast"]
+            , class: User
+        };
+        ConcreteOpOnParam("E244", op: &str, param: &str, instead: &str) {
+            msg: [code(op) " works on concrete types, and " code(param) " is a type parameter"]
+            , help: ["a generic body says what it does to a parameter with " code("gen") " ops, which become the concrete op for each instance: "
+                     "use " code(instead)]
             , class: User
         };
         GenNoMeaning("E243", op: &str, ty: &str) {

@@ -29,28 +29,24 @@ func.func private @ext(i32, f32) -> (i32, f32)    a declaration: types only, no 
 
 ```text
 func.func @double<T: integer>(%a: T) -> T {         T is in scope for the signature and the body
-  %r = arith.addi %a, %a : T                         legal because T: integer
+  %r = gen.add %a, %a : T                            a gen op: arith.addi once T is i32, legal because T: integer
   func.return %r : T
 }
-func.func @fill<T: type, N: index>(%a: tensor<NxT>) -> tensor<NxT> { … }
+func.func @fill<T, N: index>(%a: tensor<NxT>) -> tensor<NxT> { … }
 
 %x = func.call @double<i32>(%a) : (i32) -> i32       explicit arguments
 %y = func.call @double(%b) : (i64) -> i64            or inferred from the types at the call
 ```
 
-- **Parameters.** `<T>` declares a *universal* type parameter, `<T: trait>` a *bounded* one,
+- **Parameters.** `<T: trait>` declares a type parameter, `<T>` is `<T: type>`, and
   `<N: index>` (a type as the constraint) a *constant* one. Traits: `type` (a bound that promises
-  nothing), `integer`, `float`, `number` (integer or float). Constant parameters are dimensions: `tensor<NxT>`, `vector<4xT>`,
+  nothing), `integer`, `float`, `number` (integer or float), and the ones `gen.trait` defines. Constant parameters are dimensions: `tensor<NxT>`, `vector<4xT>`,
   `tensor<Nx4xT>`. A parameter is visible only in its function; two functions may use one name.
-- **Bounded: checked once.** The body is checked against the bound, not against each instance (as
-  in Rust): `T: integer` makes `arith.addi` legal on `T`, `T: float` does not (`E154`). The
-  declarations live in the op's `generics` attribute and types mention them as `Type::Generic`
-  (printed by name).
-- **Universal: checked at each use.** `<T>` accepts any use of `T` where the function is written (as
-  in a C++ template) and is checked where it is instantiated, with `T` replaced by the call's type
-  (`E155`). One `T` still has to be consistent: `arith.addi` and `arith.addf` on the same `T` is
-  rejected where it is written (`E156`). See [`verify`](crate::doc::verify) for both, and `type.if`
-  to choose a body by type.
+- **Checked once.** A body works on `T` with `gen` ops, and the bound is all it may use (as in
+  Rust): `T: integer` gives `gen.and`, `T: float` does not (`E241`). A concrete op on `T` is `E244`.
+  The declarations live in the op's `generics` attribute and types mention them as `Type::Generic`
+  (a position, printed by name). See [`generics`](crate::doc::generics) and
+  [`verify`](crate::doc::verify).
 - **Calls.** After symbols are resolved, every `func.call` is checked against its callee (the
   dialect's `finish` hook): argument and result counts (`E065`), types (`E066`), the number of
   generic arguments (`E102`), a type outside its constraint (`E103`), a parameter nothing
@@ -58,7 +54,7 @@ func.func @fill<T: type, N: index>(%a: tensor<NxT>) -> tensor<NxT> { … }
   `T` must be one type everywhere, `N` comes from the shape. A caller's own parameter satisfies a
   constraint it implies (`U: integer` satisfies `number`).
 - **Instances.** The `specialize` pass copies a generic function for each set of types a call gives it
-  (`mix$i32`), applying the bindings with `types::subst` and resolving `type.if`; see
+  (`mix$i32`), applying the bindings with `types::subst` and lowering its `gen` ops; see
   [`verify`](crate::doc::verify).
 
 ## `llvm` memory
@@ -228,31 +224,14 @@ dialect has `affine.apply #map(%dims)[%symbols]` and `affine.for %i = 0 to 10 st
 ## `type`
 
 ```text
-type.def @pair<T: type> = tuple<T, T>        @pair<i32> in a type is tuple<i32, i32>
-type.def @list<T: type> = tuple<T, @list<T>>   recursive: stays nominal
+type.def @pair<T> = tuple<T, T>              @pair<i32> in a type is tuple<i32, i32>
+type.def @list<T> = tuple<T, @list<T>>         recursive: stays nominal
 type.trait @numeric = integer, float          a trait: the union of others
 ```
 
 Definitions may be used before they are written, also inside `module`s (`@lib::@pair<i32>`). A
 trait is a set of kinds of type: `T: numeric` accepts integers and floats, and a parameter declared
 `integer` may be used where `numeric` is required.
-
-```text
-%r = type.if {T = "integer"} -> (T) {        choose a body by the type T gets
-  %s = arith.addi %a, %b : T
-  type.yield %s : T
-} else if {T = "float"} {
-  %t = arith.addf %a, %b : T
-  type.yield %t : T
-} else {
-  type.yield %a : T
-}
-```
-
-`type.if` picks the first arm whose query (`T = "integer"`, `"!float"`, `i32`) holds for the
-function's parameters, as `target.if` does for targets. Inside an arm `T` is what the query says, and
-every arm yields the same types; with results an `else` is required. The ops are `type.if` and
-`type.yield`; `E157`–`E159` report a bad query or a missing `else` (see [`verify`](crate::doc::verify)).
 
 ## Naming types: `where`
 

@@ -76,10 +76,10 @@ impl Converter<'_> {
                         | NodeKind::SymbolType
                 )
             }) else {
-                // `<T>`: universal, anything until it is instantiated
+                // `<T>`: bounded by `type`, so it can be moved, copied and passed on, and nothing else
                 out.push(GenericDecl {
                     name,
-                    constraint: Constraint::Trait(crate::parser::ir::traits::UNIVERSAL.to_owned()),
+                    constraint: Constraint::Trait("type".to_owned()),
                     name_at,
                     constraint_at: None,
                 });

@@ -16,7 +16,7 @@ use crate::{dilm, frontend, jit, orc::OrcJit};
 const LIB: &str = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}\n\
     func.func @twice(%a: i64) -> i64 {\n %b = func.call @inc(%a) : (i64) -> i64\n %c = func.call @inc(%b) : (i64) -> i64\n func.return %c : i64\n}\n\
     func.func @unused(%a: i64) -> i64 {\n %t = arith.constant 7 : i64\n %r = arith.muli %a, %t : i64\n func.return %r : i64\n}\n\
-    func.func @add<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n func.return %s : T\n}";
+    func.func @add<T: integer>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n func.return %s : T\n}";
 
 const MAIN: &str = "module @lib {\n func.func private @twice(i64) -> i64\n}\n\
     func.func @go(%n: i64) -> i64 {\n %r = func.call @lib::@twice(%n) : (i64) -> i64\n func.return %r : i64\n}";

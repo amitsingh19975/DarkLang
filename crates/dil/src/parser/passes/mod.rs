@@ -7,7 +7,7 @@
 //!                      arm its target takes, a function named for another target goes, arithmetic on
 //!                      constants becomes constants). On a generic function this is done once, for
 //!                      what does not depend on its parameters, and not once per instance
-//! specialize         a generic function called with real types gets an instance, `type.if` resolved
+//! specialize         a generic function called with real types gets an instance, its `gen` ops lowered
 //! simplify-instances round 2: the same, but only on the instances `specialize` made (the rest has
 //!                      not changed since round 1), where the types are known
 //! lower-math         (not in the standard pipelines) a `math` function on a float is a call of the C library function
@@ -447,65 +447,14 @@ mod tests {
         );
     }
 
-    /// `<T>` is universal: uses are accepted where the function is written and checked where it
-    /// is instantiated. `<T: integer>` is bounded: checked once, against the bound.
-    const UNIVERSAL: &str = "func.func @add<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n func.return %s : T\n}\n";
+    /// A generic body says what it does to a parameter with `gen` ops (`doc/generics.md`), checked once where it is written.
+    const ADD: &str = "func.func @add<T: number>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n func.return %s : T\n}\n";
 
     #[test]
-    fn a_universal_parameter_is_checked_where_it_is_instantiated() {
-        let ok = format!(
-            "{UNIVERSAL}func.func @main(%n: i32) {{\n %r = func.call @add(%n, %n) : (i32, i32) -> i32\n func.return\n}}"
-        );
-        let (_, report, ok) = standard(&ok, CpuArch::AArch64);
-        assert!(ok, "an integer instantiation works: {report}");
-
-        let bad = format!(
-            "{UNIVERSAL}func.func @main(%x: f32) {{\n %r = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}"
-        );
-        let (_, report, ok) = standard(&bad, CpuArch::AArch64);
-        assert!(!ok);
-        assert!(
-            report.contains("instantiating @add with T = f32 fails"),
-            "{report}"
-        );
-        assert!(
-            report.contains("must be an integer type, found f32"),
-            "{report}"
-        );
-        assert!(report.contains("bound the parameter"), "{report}");
-    }
-
-    #[test]
-    fn a_universal_parameter_cannot_be_used_as_both_integer_and_float() {
-        let src = "func.func @mix<T>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n %t = arith.addf %s, %b : T\n func.return %t : T\n}";
-        let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(!ok);
-        assert!(
-            report.contains("T is used as both integer and float"),
-            "{report}"
-        );
-        assert!(report.contains("needs integer, here"), "{report}");
-        // two uses of one kind are fine, and so are two different parameters
-        let ok_src = "func.func @twice<T, U>(%a: T, %b: T, %x: U, %y: U) -> T {\n %s = arith.addi %a, %b : T\n %t = arith.muli %s, %b : T\n %f = arith.addf %x, %y : U\n func.return %t : T\n}";
-        let (_, report, ok) = standard(ok_src, CpuArch::AArch64);
-        assert!(ok, "{report}");
-    }
-
-    /// One body per kind of type: each arm asks `T` for what only it needs.
-    const BY_TYPE: &str = "func.func @add<T>(%a: T, %b: T) -> T {\n\
-        type.if {T = \"integer\"} {\n %s = arith.addi %a, %b : T\n} \
-        else if {T = \"float\"} {\n %s = arith.addf %a, %b : T\n}\n\
-        func.return %a : T\n}\n";
-
-    #[test]
-    fn a_type_if_lets_each_arm_use_the_parameter_its_own_way() {
-        // written: integer ops in the integer arm, float ops in the float arm, no clash
-        let (_, report, ok) = standard(BY_TYPE, CpuArch::AArch64);
-        assert!(ok, "{report}");
-        // instantiated: only the arm the types select is checked
-        for ty in ["i32", "f32"] {
+    fn a_generic_body_works_for_every_type_its_bound_allows() {
+        for ty in ["i32", "f32", "i64", "f64"] {
             let src = format!(
-                "{BY_TYPE}func.func @main(%x: {ty}) {{\n %r = func.call @add(%x, %x) : ({ty}, {ty}) -> {ty}\n func.return\n}}"
+                "{ADD}func.func @main(%x: {ty}) {{\n %r = func.call @add(%x, %x) : ({ty}, {ty}) -> {ty}\n func.return\n}}"
             );
             let (_, report, ok) = standard(&src, CpuArch::AArch64);
             assert!(ok, "{ty}: {report}");
@@ -513,94 +462,27 @@ mod tests {
     }
 
     #[test]
-    fn inside_an_arm_the_parameter_is_what_the_query_says() {
-        // `addi` in the float arm: T is a float there
-        let src = "func.func @bad<T>(%a: T, %b: T) -> T {\n type.if {T = \"float\"} {\n %s = arith.addi %a, %b : T\n}\n func.return %a : T\n}";
-        let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(!ok);
+    fn a_concrete_op_on_a_parameter_is_refused_where_it_is_written() {
+        let src = "func.func @add<T: integer>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n func.return %s : T\n}";
+        // it is refused when the function is converted, at the op
+        let c = run(src);
         assert!(
-            report.contains("T is only known to be float, but arith.addi needs integer"),
-            "{report}"
+            c.has_error && c.diagnostics.contains("E244") && c.diagnostics.contains("gen.add"),
+            "{}",
+            c.diagnostics
         );
     }
 
     #[test]
-    fn what_one_arm_asks_is_not_compared_with_another() {
-        // the same arm asking both is still a clash
-        let src = "func.func @clash<T>(%a: T, %b: T) -> T {\n type.if {T = \"number\"} {\n %s = arith.addi %a, %b : T\n %t = arith.addf %s, %b : T\n}\n func.return %a : T\n}";
-        let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(!ok, "{report}");
-    }
-
-    #[test]
-    fn a_type_if_query_names_a_parameter_and_a_trait() {
-        let src = "func.func @f<T>(%a: T) {\n type.if {U = \"integer\"} { }\n func.return\n}";
-        let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(
-            !ok && report.contains("U, which is no parameter of the enclosing function"),
-            "{report}"
-        );
-        assert!(report.contains("its parameters are T"), "{report}");
-        let src = "func.func @f<T>(%a: T) {\n type.if {T = \"nonsense\"} { }\n func.return\n}";
-        let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(
-            !ok && report.contains("nonsense is not a trait or a type"),
-            "{report}"
-        );
-    }
-
-    /// A value that depends on the type: every arm yields one of the same type.
-    const YIELDING: &str = "func.func @mix<T>(%a: T, %b: T) -> T {\n\
-        %r = type.if {T = \"integer\"} -> (T) {\n %s = arith.addi %a, %b : T\n type.yield %s : T\n} \
-        else if {T = \"float\"} {\n %t = arith.addf %a, %b : T\n type.yield %t : T\n} \
-        else {\n type.yield %a : T\n}\n\
-        func.return %r : T\n}\n";
-
-    #[test]
-    fn a_type_if_can_yield_a_value_of_one_type_from_every_arm() {
-        let (_, report, ok) = standard(YIELDING, CpuArch::AArch64);
+    fn an_unbounded_parameter_is_type_and_can_only_be_passed_on() {
+        let id = "func.func @id<T>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%x: f64) -> f64 {\n %r = func.call @id(%x) : (f64) -> f64\n func.return %r : f64\n}";
+        let (_, report, ok) = standard(id, CpuArch::AArch64);
         assert!(ok, "{report}");
-        let src = format!(
-            "{YIELDING}func.func @main(%x: i32, %y: f32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n %q = func.call @mix(%y, %y) : (f32, f32) -> f32\n func.return\n}}"
-        );
-        let (_, report, ok) = standard(&src, CpuArch::AArch64);
-        assert!(ok, "{report}");
-        let text = crate::testing::convert::round_trip(YIELDING);
-        assert!(
-            text.contains(r#"%r = type.if {T = "integer"} -> (T) {"#)
-                && text.contains("type.yield %s : T"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_type_if_with_results_needs_an_else_and_matching_yields() {
-        let src = "func.func @f<T>(%a: T) -> T {\n %r = type.if {T = \"integer\"} -> (T) {\n type.yield %a : T\n}\n func.return %r : T\n}";
-        let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(
-            !ok && report.contains("type.if with results needs an else arm"),
-            "{report}"
-        );
-        let src = "func.func @f<T>(%a: T, %n: i32) -> T {\n %r = type.if {T = \"integer\"} -> (T) {\n type.yield %n : i32\n} else {\n type.yield %a : T\n}\n func.return %r : T\n}";
-        let (_, report, ok) = standard(src, CpuArch::AArch64);
-        assert!(!ok, "{report}");
-    }
-
-    #[test]
-    fn an_instantiation_failure_offers_the_bound_its_uses_need() {
-        let src = format!(
-            "{UNIVERSAL}func.func @main(%x: f32) {{\n %r = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}"
-        );
-        let (_, report, _) = standard(&src, CpuArch::AArch64);
-        assert!(
-            report.contains("bound `T` by `integer`, which is all its uses need"),
-            "{report}"
-        );
-        assert!(report.contains("T → T: integer"), "{report}");
-        assert!(
-            report.contains("T is declared here, with no bound"),
-            "{report}"
-        );
+        // `<T>` is `<T: type>`, and prints as it was written
+        assert!(crate::testing::convert::round_trip(id).contains("@id<T>("));
+        let add = "func.func @add<T>(%a: T) -> T {\n %s = gen.add %a, %a : T\n func.return %s : T\n}";
+        let (_, report, ok) = standard(add, CpuArch::AArch64);
+        assert!(!ok && report.contains("E241"), "`type` gives no operation: {report}");
     }
 
     #[test]
@@ -806,14 +688,16 @@ mod tests {
         );
     }
 
+    const MIX: &str = "func.func @mix<T: number>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n func.return %s : T\n}\n";
+
     #[test]
     fn a_generic_function_called_with_real_types_gets_an_instance_per_set_of_types() {
         let src = format!(
-            "{YIELDING}func.func @main(%x: i32, %y: f32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n %q = func.call @mix(%y, %y) : (f32, f32) -> f32\n func.return\n}}"
+            "{MIX}func.func @main(%x: i32, %y: f32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n %q = func.call @mix(%y, %y) : (f32, f32) -> f32\n func.return\n}}"
         );
         let (text, report, ok) = standard(&src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
-        // each instance holds only the arm its types select, and no `type.if`
+        // each instance holds the meaning of `gen.add` for its type, and no `gen` op
         let instance = |name: &str| {
             let at = text
                 .find(&format!("@\"{name}\"("))
@@ -822,14 +706,14 @@ mod tests {
         };
         let int = instance("mix$i32");
         assert!(
-            int.contains("arith.addi") && !int.contains("arith.addf") && !int.contains("type.if"),
+            int.contains("arith.addi") && !int.contains("arith.addf") && !int.contains("gen."),
             "{int}"
         );
         let float = instance("mix$f32");
         assert!(
             float.contains("arith.addf")
                 && !float.contains("arith.addi")
-                && !float.contains("type.if"),
+                && !float.contains("gen."),
             "{float}"
         );
         // the calls name them, and the generic function is still there
@@ -838,23 +722,13 @@ mod tests {
                 && text.contains("func.call @\"mix$f32\"(%y, %y)"),
             "{text}"
         );
-        assert!(text.contains("func.func @mix<T>("), "{text}");
-        // a type that no arm names takes the `else`
-        let src = format!(
-            "{YIELDING}func.func @main(%b: !llvm.ptr) {{\n %c = func.call @mix(%b, %b) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr\n func.return\n}}"
-        );
-        let (text, report, ok) = standard(&src, CpuArch::AArch64);
-        assert!(ok, "{report}\n{text}");
-        assert!(
-            text.contains("func.func @\"mix$_llvm_ptr\"(%a: !llvm.ptr, %b: !llvm.ptr) -> !llvm.ptr"),
-            "{text}"
-        );
+        assert!(text.contains("func.func @mix<T: number>("), "{text}");
     }
 
     #[test]
     fn calls_with_the_same_types_share_one_instance() {
         let src = format!(
-            "{YIELDING}func.func @main(%x: i32) {{\n %a = func.call @mix(%x, %x) : (i32, i32) -> i32\n %b = func.call @mix(%a, %x) : (i32, i32) -> i32\n %c = func.call @mix(%b, %a) : (i32, i32) -> i32\n func.return\n}}"
+            "{MIX}func.func @main(%x: i32) {{\n %a = func.call @mix(%x, %x) : (i32, i32) -> i32\n %b = func.call @mix(%a, %x) : (i32, i32) -> i32\n %c = func.call @mix(%b, %a) : (i32, i32) -> i32\n func.return\n}}"
         );
         let (text, report, ok) = standard(&src, CpuArch::AArch64);
         assert!(ok, "{report}");
@@ -865,7 +739,7 @@ mod tests {
     #[test]
     fn instances_that_come_out_identical_are_one_function() {
         // `U` is not used, so `g<i32, f32>` and `g<i32, i64>` are the same function
-        let src = "func.func @g<T, U>(%a: T) -> T {\n %s = arith.addi %a, %a : T\n func.return %s : T\n}\n\
+        let src = "func.func @g<T: number, U>(%a: T) -> T {\n %s = gen.add %a, %a : T\n func.return %s : T\n}\n\
             func.func @main(%x: i32) {\n %p = func.call @g<i32, f32>(%x) : (i32) -> i32\n %q = func.call @g<i32, i64>(%x) : (i32) -> i32\n func.return\n}";
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
@@ -905,14 +779,14 @@ mod tests {
     #[test]
     fn generic_functions_nothing_reaches_are_erased_after_specializing() {
         let src = format!(
-            "{YIELDING}func.func @unused<T>(%a: T) -> T {{\n func.return %a : T\n}}\n\
+            "{MIX}func.func @unused<T>(%a: T) -> T {{\n func.return %a : T\n}}\n\
              func.func @main(%x: i32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n func.return\n}}"
         );
         let (text, report, ok) = erasing(&src);
         assert!(ok, "{report}\n{text}");
         // `mix` was specialized and nothing else refers to it; `unused` was never called
         assert!(
-            !text.contains("func.func @mix<T>") && !text.contains("@unused"),
+            !text.contains("func.func @mix<") && !text.contains("@unused"),
             "{text}"
         );
         assert!(
@@ -973,67 +847,6 @@ mod tests {
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
         assert!(!text.contains("$"), "{text}");
-    }
-
-    #[test]
-    fn a_type_if_prints_as_it_is_written() {
-        let text = crate::testing::convert::round_trip(BY_TYPE);
-        assert!(
-            text.contains(r#"type.if {T = "integer"} {"#)
-                && text.contains(r#"else if {T = "float"} {"#),
-            "{text}"
-        );
-        assert!(!text.contains("type.yield"), "{text}");
-    }
-
-    #[test]
-    fn an_instantiation_is_checked_once_for_the_same_types() {
-        let src = format!(
-            "{UNIVERSAL}func.func @main(%x: f32) {{\n %a = func.call @add(%x, %x) : (f32, f32) -> f32\n %b = func.call @add(%x, %x) : (f32, f32) -> f32\n func.return\n}}"
-        );
-        let (_, report, _) = standard(&src, CpuArch::AArch64);
-        assert_eq!(report.matches("instantiating @add").count(), 1, "{report}");
-    }
-
-    #[test]
-    fn a_bounded_parameter_is_checked_against_its_bound_where_it_is_written() {
-        let check = |bound: &str| {
-            let src = format!(
-                "func.func @add<T: {bound}>(%a: T, %b: T) -> T {{\n %s = arith.addi %a, %b : T\n func.return %s : T\n}}"
-            );
-            let c = run(&src);
-            (
-                c.has_error,
-                c.diagnostics
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            )
-        };
-        // `type` promises nothing: addi cannot use it
-        let (failed, report) = check("type");
-        assert!(
-            failed && report.contains("T is only known to be type, but arith.addi needs integer"),
-            "{report}"
-        );
-        assert!(
-            report.contains("strengthen the bound") && report.contains("universal"),
-            "{report}"
-        );
-        // `integer` promises enough, `float` does not
-        let (failed, report) = check("integer");
-        assert!(!failed, "{report}");
-        let (failed, report) = check("float");
-        assert!(
-            failed && report.contains("T is only known to be float"),
-            "{report}"
-        );
-    }
-
-    #[test]
-    fn a_universal_parameter_prints_without_a_constraint() {
-        let text = crate::testing::convert::round_trip(UNIVERSAL);
-        assert!(text.contains("@add<T>("), "{text}");
     }
 
     #[test]
@@ -1262,7 +1075,7 @@ mod tests {
     fn the_first_pipeline_alone_leaves_generic_functions_alone() {
         // the first pipeline optimizes without specializing: no instance appears
         let mut c = run(&format!(
-            "{YIELDING}func.func @main(%x: i32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n func.return\n}}"
+            "{MIX}func.func @main(%x: i32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n func.return\n}}"
         ));
         c.module.target =
             TargetSpec::new(TargetTriple::new(CpuArch::AArch64, OperatingSystem::Linux));
@@ -1277,7 +1090,7 @@ mod tests {
                 .is_ok()
         );
         let out = text(&c.ctx, &c.module);
-        assert!(!out.contains("mix$") && out.contains("type.if"), "{out}");
+        assert!(!out.contains("mix$") && out.contains("gen.add"), "{out}");
     }
 
     #[test]
