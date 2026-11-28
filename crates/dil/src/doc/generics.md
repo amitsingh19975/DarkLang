@@ -3,7 +3,8 @@
 Status: **stages 1 to 5 built** (2026-11-28): positional parameters, the `gen` dialect with its meaning table and bound checks,
 specialization in DIL that lowers `gen` ops per instance, the MLIR `gen` dialect that a generic DIL function is built into,
 `gen-specialize` in MLIR, run by the JIT, and the old forms removed (`type.if`, universal parameters, concrete ops on a parameter,
-the instantiation checks). **Not switched yet**: the default native path still specializes in DIL first (see stage 5).
+the instantiation checks), and the header replaced by parameters written where they are used (`!gen.t<0: number>`, `#gen.v<1>`).
+**Not switched yet**: the default native path still specializes in DIL first (see stage 5).
 
 ## Goals
 
@@ -14,36 +15,44 @@ the instantiation checks). **Not switched yet**: the default native path still s
 
 ## The model
 
-### Type parameters are positions, not ops (built)
+### Parameters are written where they are used (built)
 
 ```text
-func.func @sum<T: numeric>(%xs: memref<?xT>) -> T
+!T = !gen.t<0: numeric>                              the type parameter at position 0, bounded by `numeric`
+func.func @sum(%xs: memref<?x!T>) -> !T              no header: the signature's parameters are the function's
+func.func @lanes(%v: vector<#gen.v<1>x!T>) -> !T     `#gen.v<1>`: the value parameter at position 1, an `index`
+type.def @pair = tuple<!gen.t<0>, !gen.t<0>>        `!gen.t<0>` is bounded by `type`
 ```
 
-A type parameter is `Type::Generic(GenericVar { index })`, the `index`th parameter of the **nearest enclosing generic header**, written by
-its name as before (`T`; the name is only for printing). It names no op, so cloning, inlining and moving a body need no remapping:
-instantiating is replacing position `i` by the `i`th argument. A value parameter (`N: index`) is a position too, used where a constant goes.
+As in MLIR, a parameter is a type of its own, written where it is used: `!gen.t<i: trait>` is a type parameter (`!gen.t<i>` is bounded by
+`type`), `#gen.v<i>` a value parameter (an `index`; `#gen.v<i: i32>` for another integer), as a dimension (`tensor<#gen.v<1>x4x!T>`) or as an
+argument of an application (`@matrix<!T, #gen.v<1>>`). There is no header: a function's parameters are the ones its signature uses (a
+`type.def`'s, the ones its body uses), and the converter records them in the `generics` attribute, which is what makes the op generic. A
+position nothing uses is a type parameter bounded by `type`; explicit arguments (`@f<i32, f32>`) give every position, in order.
 
-- **Which header**: `Module::enclosing_generic(ctx, op)` is the op itself or the nearest op around it with a `generics` attribute. The
-  lookups take it explicitly (`declared_constraint`, `declared_sites`, `generic_param_name`); the printer tracks the generic symbol it is
-  writing, the converter answers from the header in scope, and the builder keeps the `type.def`s being built.
-- **Unification**: a callee's `T` and a caller's own `T` are the same type now, so `unify` binds a parameter even when the types are equal
+- **The bound is on every use.** `Type::Generic(GenericVar { index, bound })`: the position and its bound (a trait, or the type of a value),
+  so a use stands alone, the printer writes it back as it was written, and a check reads the bound from the parameter itself. Every use
+  of a position carries the same bound (`E246` otherwise); an alias names it once (`!T = !gen.t<0: number>`). A malformed one is `E245`.
+- **Positions, not ops.** A parameter names no op, so cloning, inlining and moving a body need no remapping: instantiating is replacing
+  position `i` by the `i`th argument (bindings are by position). `Module::enclosing_generic(ctx, op)` is the op itself or the nearest op
+  around it with a `generics` attribute.
+- **Unification**: a callee's `!gen.t<0>` and a caller's own are the same type, so `unify` binds a parameter even when the types are equal
   (to the caller's parameter); only a pattern with no parameter in it is done when it equals what it is matched against.
-- `.dilm` writes a parameter as its position alone.
+- `.dilm` writes a parameter as its position and its bound (format 7).
 
-`type.def @pair<T> = tuple<!T, !T>` is a type function: `@pair<i32>` is reduced to `tuple<i32, i32>` when it is written. Only a recursive
-definition stays applied (`@list<!T>`), as now.
+`type.def @pair = tuple<!gen.t<0>, !gen.t<0>>` is a type function: `@pair<i32>` is reduced to `tuple<i32, i32>` when it is written. Only a
+recursive definition stays applied (`@list<!gen.t<0>>`).
 
 ### Operations on a parameter: the `gen` dialect (built: `parser/dialects/generic`)
 
 A body applies `gen` ops to a parameter, which say what is done, not how:
 
 ```text
-%z = gen.zero : T
-%s = gen.add %a, %b : T                  // arith.addi or arith.addf, chosen per instance
-%c = gen.lt %a, %b : T                   // cmpi slt or cmpf olt, by T's kind; also eq, ne, le, gt, ge
-%w = gen.cast %a : T to f64              // extsi, trunci, sitofp, fptosi, extf, truncf
-%r = gen.call @Shape::area(%s) : (T) -> f64      // later: a trait function, the satisfying type's own, per instance
+%z = gen.zero : !T
+%s = gen.add %a, %b : !T                 // arith.addi or arith.addf, chosen per instance
+%c = gen.lt %a, %b : !T                  // cmpi slt or cmpf olt, by the kind of !T; also eq, ne, le, gt, ge
+%w = gen.cast %a : !T to f64             // extsi, trunci, sitofp, fptosi, extf, truncf
+%r = gen.call @Shape::area(%s) : (!T) -> f64     // later: a trait function, the satisfying type's own, per instance
 ```
 
 The ops: `add sub mul div rem neg and or xor shl shr eq ne lt le gt ge zero one cast`. A comparison is an op of its own (no predicate
@@ -62,17 +71,17 @@ the comparisons, division, remainder and right shift (an unsigned one is open).
 
 ```text
 gen.trait @numeric = [add, sub, mul, eq, ord, zero, one]          // the operations a type must give a meaning to
-func.func @sum<T: numeric>(...)
+func.func @sum(%a: !gen.t<0: numeric>, ...)
 ```
 
-A bound is a list of what the type must provide. The body may use exactly that: using `gen.div` on a `T: numeric` is an error **at the op,
-where the function is written** (`E241`, in `verify-types`). `integer` gives every operation, `float` and `number` all but the bit ones,
-`type` none; a `type.trait` gives what all its kinds have; an unbounded `<T>` is `<T: type>`. A concrete op on a parameter (`arith.addi`
-on `T`) is `E244`, which names the `gen` op to use. On a concrete type a `gen` op needs a meaning (`E243`); an unknown name in a
+A bound is a list of what the type must provide. The body may use exactly that: using `gen.and` on a `!gen.t<0: numeric>` is an error **at
+the op, where the function is written** (`E241`, in `verify-types`). `integer` gives every operation, `float` and `number` all but the bit
+ones, `type` none; a `type.trait` gives what all its kinds have; `!gen.t<0>` is bounded by `type`. A concrete op on a parameter
+(`arith.addi` on `!gen.t<0: integer>`) is `E244`, which names the `gen` op to use. On a concrete type a `gen` op needs a meaning (`E243`); an unknown name in a
 `gen.trait` is `E242`. A `gen.trait` is registered when it is
 converted, and one that came from a `.dilm` is found in the module. Trait functions in a bound (`fn @area : (Self) -> f64`) come with
-`trait.impl`. There are no universal parameters (`<T>` that accepts anything until an instance fails): a parameter with
-no bound can only be moved, copied and passed on. A call whose types don't satisfy the bound is an error at the call, naming what is missing.
+`trait.impl`. There are no universal parameters (that accept anything until an instance fails): a parameter bounded by
+`type` can only be moved, copied and passed on. A call whose types don't satisfy the bound is an error at the call, naming what is missing.
 
 ## Specialization
 
@@ -101,8 +110,8 @@ runs it, so the VM only ever runs concrete code: the `gen` tests run one generic
 
 A C++ dialect in `crates/mlir/shim`, defined with ODS and built by `build.rs` through TableGen:
 
-- `!gen.param<i>` (implements `MemRefElementTypeInterface`, so `memref<?x!gen.param<0>>` is valid), the `gen` ops above, and
-  `gen.func`-level generic headers as an attribute on `func.func`.
+- `!gen.param<i>` (implements `MemRefElementTypeInterface`, so `memref<?x!gen.param<0>>` is valid) and the `gen` ops above. DIL's
+  `!gen.t<i: bound>` is built as `!gen.param<i>`: MLIR has no bounds, which DIL has already checked.
 - DIL's generic functions are converted to it instead of being specialized first; MLIR's own passes (canonicalize, CSE, inline, the affine
   loop passes) then run once on the generic body.
 - `gen-specialize`, a C++ pass, makes the instances (same key, same rewrite table) before `convert-to-llvm`. The LLVM dialect and LLVM never
@@ -131,20 +140,19 @@ A C++ dialect in `crates/mlir/shim`, defined with ODS and built by `build.rs` th
    the generic functions. `jit::lower_with` runs it first. Tests: one instance per set of types and no `gen` left; an uncalled generic
    function is dropped; and the same generic program specialized in MLIR and run natively gives the VM's answers (DIL-specialized) for
    `i32`, `i64`, `f32` and `f64`.
-5. **Removal** (built): `type.if`/`type.yield` and their checks (`E157`–`E159`), universal parameters (`<T>` is `<T: type>`; an older
-   `.dilm`'s `*` is read as `type`), concrete ops on a parameter (`E244`, replacing `E154`), the per-instance checks (`E155`, `E156`), and
-   `specialize`'s `type.if` splicing. The tests, examples (`crates/cli/src/test_0.dil`) and docs (`verify.md`, `stdlib.md`,
-   `differences.md`, `grammar.md`) use the `gen` forms.
+5. **Removal** (built): `type.if`/`type.yield` and their checks (`E157`–`E159`), universal parameters, concrete ops on a parameter
+   (`E244`, replacing `E154`), the per-instance checks (`E155`, `E156`), and `specialize`'s `type.if` splicing. Then the header itself:
+   `<T: number, N: index>` is gone, and a parameter is written where it is used (`!gen.t<0: number>`, `#gen.v<1>`), its bound on every
+   use (`E245` for a malformed one, `E246` for two bounds of one position). The tests, examples and docs use these forms.
    **Not switched yet**: the default native path (`frontend::compile`, `STANDARD`/`FOR_MLIR`) still runs `specialize` and
    `erase-generics` in DIL before building MLIR, and a `.dilm` keeps a generic function as DIL only. Switching needs a generic value
-   parameter (`N: index` as a dimension) built into MLIR, which is not done; until then MLIR specialization runs only for what reaches
+   parameter (`#gen.v<i>` as a dimension) built into MLIR, which is not done; until then MLIR specialization runs only for what reaches
    the JIT generic.
 
 Each stage is its own commit and leaves every existing test passing.
 
 ## Open
 
-- The header's spelling: `<T: numeric>` as now, or another.
 - Unsigned integers in the meaning table (`gen.lt` is `slt` on the IR's signless integers).
 - The full list of `gen` ops and of builtin traits (`numeric`, `integer`, `float`, `ordered`, `bits`).
 - How a user type gives a `gen` op a meaning (`trait.impl @point : numeric { add = @point_add, ... }`).

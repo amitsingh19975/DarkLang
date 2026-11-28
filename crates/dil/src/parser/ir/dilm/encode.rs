@@ -343,8 +343,19 @@ impl<'a> Encoder<'a> {
     }
 
     fn var(&mut self, w: &mut Writer, var: GenericVar) -> Result<(), DilmError> {
-        // a position in the header of the generic symbol around the use: nothing else to write
+        // a position among the parameters of the generic symbol around the use, and its bound
         w.var(u64::from(var.index));
+        match var.bound {
+            crate::parser::ir::types::Bound::Trait(name) => {
+                w.u8(0);
+                w.var(self.string(name));
+            }
+            crate::parser::ir::types::Bound::Value(ty) => {
+                w.u8(1);
+                let ty = self.ty(ty)?;
+                w.var(ty);
+            }
+        }
         Ok(())
     }
 

@@ -166,7 +166,7 @@ tuple, function type       tuple<...>, function type
 struct(transparent)         exactly its single field's IR type
 struct(opaque)              no fields the language sees: with `@compiler(X)`, the compiler's type (an id: an integer, copy, `==`, hash);
                             without one, an incomplete type, used only behind a pointer (an FFI handle: no size, never a local or a field)
-Foo<T> generic             type.def @Foo<T: type> = ...
+Foo<T> generic             type.def @Foo = ... (its parameters, `!gen.t<0>`, written where they are used)
 marked (host) types        no IR type: an error in any IR signature
 ```
 
@@ -966,8 +966,8 @@ Frame { kind: u8, state: u8, aux: u16, node_mark: u32, a: u32, b: u32 }       //
 
 ## 19. Generics
 
-A generic function names its type parameters with `$T` binders in the parameter list. The IR's `<T: ...>` header is
-not used in this language (it stays the IR's own text syntax, section 4).
+A generic function names its type parameters with `$T` binders in the parameter list. The IR has no header: it writes a
+parameter where it is used, by position and bound (`!gen.t<0: number>`, `#gen.v<1>`; section 4).
 
 ```text
 first :: fn(xs: Slice($T)) -> ?T { ... }                  // $T introduces T; later uses are plain T
@@ -1016,7 +1016,7 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
   so a bound is an ordinary call. `:` always means "has type" and is not used for bounds.
 - **Trait as a parameter type.** `a: Numeric` means "some type satisfying `Numeric`": an anonymous binder per such
   parameter, like Rust's `impl Trait`. It desugars to `a: $T0 where Numeric(T0)`; the binders are numbered in order
-  and lower to the IR header like any other. In a parameter position a trait is always static; as a field type it is
+  and lower to IR parameters (`!gen.t<i: bound>`) like any other. In a parameter position a trait is always static; as a field type it is
   an error (there is no dynamic dispatch). A trait function's first parameter is the subject: `a: Into(f64)` fills
   the remaining parameters and leaves the subject implicit; in a `where` the full call is written `Into(T, f64)`.
 - **Combining traits.** `&` (both) and `|` (either) are ordinary overloaded operators on trait values, resolved by

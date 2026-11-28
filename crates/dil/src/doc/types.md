@@ -88,7 +88,7 @@ mean the same everywhere, while a union read as a smaller field than the one wri
 little endian target and its high bits on a big endian one (`lower-unions` shifts). Data in the other byte order is
 converted with `math.bswap`, never through types. They are structural: two field lists with the same
 names, order and types are one type, and a repeated name is `E108`. Give one a name, and generics,
-with `type.def`: `type.def @bits<T: type> = union<i: i32, f: T>`. The ops on them are in the
+with `type.def`: `type.def @bits = union<i: i32, f: !gen.t<0>>`. The ops on them are in the
 standard library chapter.
 
 ## Function types

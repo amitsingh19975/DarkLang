@@ -271,10 +271,14 @@ impl<T, K: ArenaKey> Arena<T, K> {
 
     /// Moves the values of slots `from..` out, in slot order, and shrinks the arena to `from`
     /// slots. For arenas nothing was ever removed from: `None` (and nothing moved) if a slot in
-    /// the range is free or the free list is not empty.
+    /// the range is free or the free list is not empty. Nothing is past `from` when the arena has
+    /// fewer slots (a fork that reserved up to a segment boundary and made nothing there).
     pub fn take_tail(&mut self, from: usize) -> Option<Vec<T>> {
-        if self.has_free() || from > self.slots() {
+        if self.has_free() {
             return None;
+        }
+        if from >= self.slots() {
+            return Some(Vec::new());
         }
         let total = self.slots() - from;
         let mut out = Vec::with_capacity(total);

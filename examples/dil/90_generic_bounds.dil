@@ -2,28 +2,35 @@
 //
 //   cargo run -p dark-lang-cli -- examples/dil/90_generic_bounds.dil --check
 
-// E242 (a conversion error, so it stops the file before the type checks below; uncomment it to see it):
-// `frobnicate` is no operation a bound can list
+// Conversion errors stop the file before the type checks below; uncomment one to see it:
+//
+// E242: `frobnicate` is no operation a bound can list
 // gen.trait @odd = [add, frobnicate]
+//
+// E245: a parameter needs a position
+// func.func @nameless(%a: !gen.t<T>) { func.return }
+//
+// E246: every use of a position carries the same bound (an alias names it once)
+// func.func @two_bounds(%a: !gen.t<0: number>, %b: !gen.t<0: integer>) { func.return }
 
 gen.trait @addable = [add]
 
 // E241: `gen.mul` needs `mul` of `T`, which its bound `addable` does not give
-func.func @square<T: addable>(%a: T) -> T {
-  %r = gen.mul %a, %a : T
-  func.return %r : T
+func.func @square(%a: !gen.t<0: addable>) -> !gen.t<0: addable> {
+  %r = gen.mul %a, %a : !gen.t<0: addable>
+  func.return %r : !gen.t<0: addable>
 }
 
 // E241: a float has no bit operations, so `float` does not give `and`
-func.func @mask<T: float>(%a: T) -> T {
-  %r = gen.and %a, %a : T
-  func.return %r : T
+func.func @mask(%a: !gen.t<0: float>) -> !gen.t<0: float> {
+  %r = gen.and %a, %a : !gen.t<0: float>
+  func.return %r : !gen.t<0: float>
 }
 
 // E241: `type` gives nothing: a parameter bound by it can only be moved and passed on
-func.func @add_any<T: type>(%a: T) -> T {
-  %r = gen.add %a, %a : T
-  func.return %r : T
+func.func @add_any(%a: !gen.t<0>) -> !gen.t<0> {
+  %r = gen.add %a, %a : !gen.t<0>
+  func.return %r : !gen.t<0>
 }
 
 // E243: on a concrete type a gen op needs a meaning, and `xor` has none for f32

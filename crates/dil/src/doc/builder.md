@@ -154,7 +154,7 @@ use dark_lang_dil::builder::prelude::*;
 
 let mut b = Builder::new();
 let i32 = b.i32();
-let mut d = b.type_def("list");                  // type.def @list<T: type> = tuple<T, @list<T>>
+let mut d = b.type_def("list");                  // type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>
 let t = d.generic("T", "type");
 let list = d.define(|b, me| {
     let rest = me.apply(b, &[t.into()]);         // applying itself makes it recursive

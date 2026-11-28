@@ -172,8 +172,7 @@ pub(crate) struct Converter<'a> {
     /// The block of the op being converted: where its symbol references are made from.
     cur_block: BlockId,
 
-    /// Generic parameters in scope (`func.func @f<T: integer, N: index>`), innermost last.
-    generics: Vec<generics::GenericScope>,
+    /// Generic parameters in scope (`func.func @f`), innermost last.
     /// Dialects with at least one converted op, for their `finish` hook.
     used_dialects: Vec<crate::parser::ir::dialect::reg::DialectId>,
 
@@ -234,7 +233,6 @@ impl<'a> Converter<'a> {
             symbol_uses: Vec::new(),
             alias_syms: Vec::new(),
             cur_block: BlockId::INVALID,
-            generics: Vec::new(),
             used_dialects: Vec::new(),
             loc_alias_depth: 0,
             reported: 0,

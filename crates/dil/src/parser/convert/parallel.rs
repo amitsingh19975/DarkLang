@@ -1,7 +1,7 @@
 //! Converting top-level items on several threads.
 //!
 //! Functions are isolated from above: an item's body reads nothing from another item. What items
-//! share is declared up front (aliases, `type.def`s, the ids of ops that own generic parameters),
+//! share is declared up front (aliases, `type.def`s),
 //! so after one pass for that, each group of items converts into its own copy of the module
 //! ([`Module::fork`]), and the copies are joined in item order ([`crate::parser::ir::merge`]).
 //! The joined module is the one a single thread builds, id for id.

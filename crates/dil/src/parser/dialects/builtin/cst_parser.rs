@@ -237,20 +237,28 @@ fn type_params(p: &mut Parser, kind: Params) -> CompletedMarker {
 
 /// A dimension list ending in the element type, or a plain element type (`tensor<f32>`).
 fn shape_or_type(p: &mut Parser) -> CompletedMarker {
-    if !matches!(p.peek(), IntLiteral | Question | Star | LBracket) {
+    if !matches!(p.peek(), IntLiteral | Question | Star | LBracket | Hash) {
         return p.ty();
     }
 
     let m = p.start();
-    p.bump_any();
-    // `[4]` marks a scalable dimension: `vector<[4]xf32>`, `vector<2x[4]xf32>`
+    if p.at(Hash) {
+        value_param(p);
+    } else {
+        p.bump_any();
+    }
+    // `[4]` marks a scalable dimension: `vector<[4]xf32>`, `vector<2x[4]xf32>`; `#gen.v<1>` is a value parameter
     while p.glued()
         && matches!(
             p.peek(),
-            Identifier | IntLiteral | Question | Star | LBracket | RBracket
+            Identifier | IntLiteral | Question | Star | LBracket | RBracket | Hash
         )
     {
-        p.bump_any();
+        if p.at(Hash) {
+            value_param(p);
+        } else {
+            p.bump_any();
+        }
     }
     // a dialect element type ends the run: `2x!ns.name<…>`
     if p.at(Bang) && p.glued() {
@@ -261,4 +269,27 @@ fn shape_or_type(p: &mut Parser) -> CompletedMarker {
         type_params(p, Params::Shaped);
     }
     m.complete(p, NodeKind::ShapeDims)
+}
+
+/// `#gen.v<1>` (or `#gen.v<1: i32>`) as a dimension: its tokens, up to the `>` that closes it, stay in the dimension run.
+fn value_param(p: &mut Parser) {
+    p.bump(Hash);
+    while p.glued() && matches!(p.peek(), Identifier | Dot) {
+        p.bump_any();
+    }
+    if !(p.at(LAngle) && p.glued()) {
+        return;
+    }
+    let mut depth = 0usize;
+    while !p.at_eof() {
+        match p.peek() {
+            LAngle => depth += 1,
+            RAngle => depth -= 1,
+            _ => {}
+        }
+        p.bump_any();
+        if depth == 0 {
+            return;
+        }
+    }
 }

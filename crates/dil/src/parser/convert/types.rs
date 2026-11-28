@@ -63,10 +63,10 @@ impl Converter<'_> {
         self.builtin_named(&name, params, at)
     }
 
-    /// Whether the bare word `name` names a type here (`i32`, `index`, a local alias, a generic parameter); a word that does not is an enumerator
-    /// in an attribute (`#linalg.elementwise_kind<add>`).
+    /// Whether the bare word `name` names a type here (`i32`, `index`, a local alias); a word that does not is an enumerator in an attribute
+    /// (`#linalg.elementwise_kind<add>`).
     pub(super) fn is_type_word(&self, name: &str) -> bool {
-        scalar_type(name).is_some() || self.local_type(name).is_some() || self.type_param(name).is_some()
+        scalar_type(name).is_some() || self.local_type(name).is_some()
     }
 
     fn builtin_named(&mut self, name: &str, params: Option<NodeId>, at: Where) -> TypeId {
@@ -154,11 +154,7 @@ impl Converter<'_> {
                 self.aggregate(kind, params)
             }
             _ if self.local_type(name).is_some() => self.local_type(name).unwrap_or(TypeId::POISON),
-            _ => match self
-                .type_param(name)
-                .map(Type::Generic)
-                .or_else(|| scalar_type(name))
-            {
+            _ => match scalar_type(name) {
                 Some(ty) => self.intern(ty),
                 None => {
                     self.error(at, UnknownType::diag(name));
@@ -273,22 +269,7 @@ impl Converter<'_> {
             return TypeId::POISON;
         };
 
-        // `tensor<NxT>`: a dimension run that starts with a constant parameter lexes as one
-        // identifier, so it arrives as a type
-        let param_run = (self.kind(first) == NodeKind::BuiltinType
-            && self.find(first, NodeKind::TypeParams).is_none())
-        .then(|| self.find(first, NodeKind::Name))
-        .flatten()
-        .map(|n| self.name_text(n))
-        .filter(|text| self.const_dim_param(text).is_some());
-
-        let (dims, elem) = if let Some(text) = param_run {
-            let at = self.loc(first);
-            match self.shape_from_text(text, Vec::new(), at) {
-                Some(parsed) => parsed,
-                None => return TypeId::POISON,
-            }
-        } else if self.kind(first) == NodeKind::ShapeDims {
+        let (dims, elem) = if self.kind(first) == NodeKind::ShapeDims {
             match self.shape_dims(first) {
                 Some(parsed) => parsed,
                 None => return TypeId::POISON,
@@ -442,14 +423,15 @@ impl Converter<'_> {
                         }
                     }
                 }
-                _ => match self.const_dim_param(&text[i..]) {
-                    // `NxT`: a constant parameter used as a dimension
-                    Some((len, var)) => {
-                        i += len;
-                        RawDim::Param(var)
-                    }
-                    None => break,
-                },
+                // `#gen.v<1>`: a value parameter used as a dimension
+                b'#' => {
+                    let Some((len, var)) = self.value_param_text(&text[i..], at) else {
+                        return None;
+                    };
+                    i += len;
+                    RawDim::Param(var)
+                }
+                _ => break,
             };
             dims.push(dim);
             if i < bytes.len() && bytes[i] == b'x' {
@@ -520,6 +502,11 @@ impl Converter<'_> {
 
         if body.is_none() && self.has_type_alias(&name) {
             return self.type_alias(&name, at);
+        }
+        // `!gen.t<0: number>`: a type parameter, with its bound
+        if name == crate::parser::dialects::generic::TYPE_PARAM {
+            let text = body.map(|b| self.node_spelling(b)).unwrap_or_default();
+            return self.type_param_text(&text, at);
         }
 
         let dialect = self.lookup_dialect(&name, ParseContext::TypeInner);
@@ -594,28 +581,6 @@ impl Converter<'_> {
             .find_map(|s| s.get(name).copied())
     }
 
-    /// The type parameter `name` of an enclosing generic symbol.
-    fn type_param(&self, name: &str) -> Option<crate::parser::ir::types::GenericVar> {
-        self.generics
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name))
-            .and_then(|g| (!g.is_const).then_some(g.var))
-    }
-
-    /// If `rest` starts with the name of a constant parameter followed by `x`, its length and
-    /// the parameter (the longest such name).
-    fn const_dim_param(&self, rest: &str) -> Option<(usize, crate::parser::ir::types::GenericVar)> {
-        self.generics
-            .iter()
-            .flat_map(|scope| scope.iter())
-            .filter(|(name, g)| {
-                g.is_const && rest.starts_with(name.as_str()) && rest[name.len()..].starts_with('x')
-            })
-            .max_by_key(|(name, _)| name.len())
-            .map(|(name, g)| (name.len(), g.var))
-    }
-
     pub(super) fn lookup_dialect(&self, name: &str, ctx: ParseContext) -> DialectId {
         let slot = &self.dialect_lookups[match ctx {
             ParseContext::OpBody => 0,
@@ -638,7 +603,7 @@ impl Converter<'_> {
 }
 
 /// `iN`, `f32`, `index`, ...
-fn scalar_type(name: &str) -> Option<Type> {
+pub(super) fn scalar_type(name: &str) -> Option<Type> {
     if name == "index" {
         return Some(Type::Index);
     }

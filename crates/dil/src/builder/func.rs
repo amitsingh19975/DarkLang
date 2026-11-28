@@ -402,21 +402,17 @@ impl Builder {
         generics: &[(GenericParam, GenericVar)],
         at: &'static Location<'static>,
     ) -> crate::parser::ir::ids::AttrId {
-        let (name_key, constraint_key) = (self.module.keys.name, self.module.keys.constraint);
+        let constraint_key = self.module.keys.constraint;
         let entries = generics
             .iter()
             .map(|(p, _)| {
-                let name = self.attr_id(&Attr::Str(p.name().to_owned()), at);
                 let constraint = match p {
                     GenericParam::Type { constraint, .. } => {
                         self.attr_id(&Attr::Str(constraint.clone()), at)
                     }
                     GenericParam::Const { ty, .. } => self.attr_id(&Attr::Type(*ty), at),
                 };
-                AttrValue::Dict(
-                    vec![(name_key, name), (constraint_key, constraint)],
-                    NO_SPAN,
-                )
+                AttrValue::Dict(vec![(constraint_key, constraint)], NO_SPAN)
             })
             .collect();
         self.ctx.intern_attr(AttrValue::List(entries, NO_SPAN))
@@ -435,8 +431,7 @@ impl<'b> FuncBuilder<'b> {
                 self.at,
             );
         }
-        let var = GenericVar { index: self.generics.len() as u32,
-        };
+        let var = GenericVar::of_trait(&self.b.ctx, self.generics.len() as u32, constraint);
         self.generics.push((
             GenericParam::Type {
                 name: name.to_owned(),
@@ -450,8 +445,7 @@ impl<'b> FuncBuilder<'b> {
     /// Adds a constant parameter `N` of type `ty` (`index`, say), and returns the dimension that
     /// stands for it: `b.tensor(&[n], f32)`.
     pub fn const_generic(&mut self, name: &str, ty: Ty) -> Dim {
-        let var = GenericVar { index: self.generics.len() as u32,
-        };
+        let var = GenericVar::of_value(self.generics.len() as u32, ty.0);
         self.generics.push((
             GenericParam::Const {
                 name: name.to_owned(),

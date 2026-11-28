@@ -67,7 +67,6 @@ pub(super) fn dump(
     Some((|| {
         w.write_str("type.def ")?;
         w.write_symbol_ref(module, &[op.sym_name])?;
-        w.write_generics_header(ctx, module, op.attrs)?;
         w.write_str(" = ")?;
         w.write_type(ctx, module, body)
     })())

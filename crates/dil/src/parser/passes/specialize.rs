@@ -1,7 +1,7 @@
 //! `specialize`: a generic function called with real types becomes a function of its own.
 //!
 //! ```text
-//! func.func @mix<T: number>(%a: T, %b: T) -> T { %s = gen.add %a, %b : T … }
+//! func.func @mix(%a: !gen.t<0: number>, %b: !gen.t<0: number>) -> !gen.t<0: number> { %s = gen.add %a, %b : !gen.t<0: number> … }
 //! %p = func.call @mix(%x, %x) : (i32, i32) -> i32        becomes   func.call @mix$i32
 //! ```
 //!
@@ -29,7 +29,7 @@ use crate::parser::{
         module::Module,
         op::{Block, Op, Region, Use},
         symbols::SymbolUse,
-        types::{Binding, Bindings, GenericVar, is_generic, subst},
+        types::{Binding, Bindings, is_generic, subst},
         value::{Value, ValueDef},
     },
     pass::{ChangeSet, Effect, MutationEvent, Pass, PassCx, PassResult},
@@ -224,8 +224,7 @@ fn answerable(
     };
     let bindings = bindings_for_call(module, ctx, call, callee)?;
     for i in 0..params.len() {
-        match bindings.get(GenericVar { index: i as u32,
-        })? {
+        match bindings.at(i as u32)? {
             Binding::Type(ty) if !is_generic(ctx, ty) => {}
             Binding::Extent(_) | Binding::Dynamic => {}
             _ => return None,
@@ -261,8 +260,7 @@ fn instance_name(
     .unwrap_or(0);
     for i in 0..params {
         name.push('$');
-        match bindings.get(GenericVar { index: i as u32,
-        }) {
+        match bindings.at(i as u32) {
             Some(Binding::Type(ty)) => {
                 let mut text = String::new();
                 let _ =

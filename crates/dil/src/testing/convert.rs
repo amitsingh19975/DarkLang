@@ -1589,25 +1589,25 @@ mod func {
 mod generics {
     use super::*;
 
-    const ID: &str = "func.func @id<T: integer>(%a: T) -> T {\n func.return %a : T\n}\n";
+    const ID: &str = "func.func @id(%a: !gen.t<0: integer>) -> !gen.t<0: integer> {\n func.return %a : !gen.t<0: integer>\n}\n";
 
     #[test]
     fn a_generic_function_round_trips_by_parameter_name() {
         let t = round_trip(ID);
         assert!(
-            t.starts_with("func.func @id<T: integer>(%a: T) -> T {"),
+            t.starts_with("func.func @id(%a: !gen.t<0: integer>) -> !gen.t<0: integer> {"),
             "{t}"
         );
-        assert!(t.contains("func.return %a : T"), "{t}");
+        assert!(t.contains("func.return %a : !gen.t<0: integer>"), "{t}");
     }
 
     #[test]
     fn several_parameters_and_constraints() {
         let t = round_trip(
-            "func.func @f<T: type, U: number, V: float, N: index>(%a: T, %b: U, %c: V) {\n func.return\n}",
+            "func.func @f(%a: !gen.t<0>, %b: !gen.t<1: number>, %c: !gen.t<2: float>, %d: memref<#gen.v<3>xi8>) {\n func.return\n}",
         );
         assert!(
-            t.contains("<T, U: number, V: float, N: index>"),
+            t.contains("(%a: !gen.t<0>, %b: !gen.t<1: number>, %c: !gen.t<2: float>, %d: memref<#gen.v<3>xi8>)"),
             "{t}"
         );
     }
@@ -1616,25 +1616,25 @@ mod generics {
     fn the_body_is_checked_through_the_constraint() {
         // a body works on T with `gen` ops, which its bound gives
         round_trip(
-            "func.func @double<T: integer>(%a: T) -> T {\n %r = gen.add %a, %a : T\n func.return %r : T\n}",
+            "func.func @double(%a: !gen.t<0: integer>) -> !gen.t<0: integer> {\n %r = gen.add %a, %a : !gen.t<0: integer>\n func.return %r : !gen.t<0: integer>\n}",
         );
         round_trip(
-            "func.func @half<T: float>(%a: T) -> T {\n %r = gen.div %a, %a : T\n func.return %r : T\n}",
+            "func.func @half(%a: !gen.t<0: float>) -> !gen.t<0: float> {\n %r = gen.div %a, %a : !gen.t<0: float>\n func.return %r : !gen.t<0: float>\n}",
         );
     }
 
     #[test]
     fn the_constraint_forbids_the_wrong_operations() {
         let c = run(
-            "func.func @f<T: float>(%a: T) -> T {\n %r = arith.addi %a, %a : T\n func.return %r : T\n}",
+            "func.func @f(%a: !gen.t<0: float>) -> !gen.t<0: float> {\n %r = arith.addi %a, %a : !gen.t<0: float>\n func.return %r : !gen.t<0: float>\n}",
         );
         assert!(has_code(&c, "E244"), "{}", c.diagnostics);
         // a concrete op on a parameter is refused whatever the bound: it is a `gen` op's job
-        for bound in ["<T: integer>", "<T: type>", "<T>"] {
+        for t in ["!gen.t<0: integer>", "!gen.t<0: type>", "!gen.t<0>"] {
             let c = run(&format!(
-                "func.func @f{bound}(%a: T) -> T {{\n %r = arith.addi %a, %a : T\n func.return %r : T\n}}"
+                "func.func @f(%a: {t}) -> {t} {{\n %r = arith.addi %a, %a : {t}\n func.return %r : {t}\n}}"
             ));
-            assert!(has_code(&c, "E244"), "{bound}: {}", c.diagnostics);
+            assert!(has_code(&c, "E244"), "{t}: {}", c.diagnostics);
         }
     }
 
@@ -1649,26 +1649,26 @@ mod generics {
     #[test]
     fn functions_may_reuse_a_parameter_name() {
         round_trip(&format!(
-            "{ID}func.func @other<T: float>(%a: T) -> T {{\n func.return %a : T\n}}"
+            "{ID}func.func @other(%a: !gen.t<0: float>) -> !gen.t<0: float> {{\n func.return %a : !gen.t<0: float>\n}}"
         ));
     }
 
     #[test]
     fn an_unknown_constraint() {
-        let c = run("func.func @f<T: wat>(%a: i32) {\n func.return\n}");
+        let c = run("func.func @f(%a: !gen.t<0: wat>) {\n func.return\n}");
         assert!(has_code(&c, "E096"), "{}", c.diagnostics);
     }
 
     #[test]
     fn constant_parameters_in_shapes() {
         let t = round_trip(
-            "func.func @f<T: type, N: index>(%a: tensor<NxT>, %b: vector<NxT>) -> tensor<NxT> {\n\
-             func.return %a : tensor<NxT>\n}",
+            "func.func @f(%a: tensor<#gen.v<1>x!gen.t<0>>, %b: vector<#gen.v<1>x!gen.t<0>>) -> tensor<#gen.v<1>x!gen.t<0>> {\n\
+             func.return %a : tensor<#gen.v<1>x!gen.t<0>>\n}",
         );
-        assert!(t.contains("tensor<NxT>"), "{t}");
-        assert!(t.contains("vector<NxT>"), "{t}");
+        assert!(t.contains("tensor<#gen.v<1>x!gen.t<0>>"), "{t}");
+        assert!(t.contains("vector<#gen.v<1>x!gen.t<0>>"), "{t}");
         round_trip(
-            "func.func @g<T: type, N: index>(%a: tensor<4xT>, %b: tensor<Nx4xT>, %c: tensor<?xT>) {\n func.return\n}",
+            "func.func @g(%a: tensor<4x!gen.t<0>>, %b: tensor<#gen.v<1>x4x!gen.t<0>>, %c: tensor<?x!gen.t<0>>) {\n func.return\n}",
         );
     }
 
@@ -1693,7 +1693,7 @@ mod generics {
     #[test]
     fn shapes_are_inferred_too() {
         round_trip(
-            "func.func @fill<T: type, N: index>(%a: tensor<NxT>) -> tensor<NxT> {\n func.return %a : tensor<NxT>\n}\n\
+            "func.func @fill(%a: tensor<#gen.v<1>x!gen.t<0>>) -> tensor<#gen.v<1>x!gen.t<0>> {\n func.return %a : tensor<#gen.v<1>x!gen.t<0>>\n}\n\
              func.func @m(%x: tensor<16xf32>) -> tensor<16xf32> {\n\
              %r = func.call @fill(%x) : (tensor<16xf32>) -> tensor<16xf32>\n func.return %r : tensor<16xf32>\n}",
         );
@@ -1702,7 +1702,7 @@ mod generics {
     #[test]
     fn constant_arguments_may_be_given() {
         round_trip(
-            "func.func @fill<T: type, N: index>(%a: tensor<NxT>) -> tensor<NxT> {\n func.return %a : tensor<NxT>\n}\n\
+            "func.func @fill(%a: tensor<#gen.v<1>x!gen.t<0>>) -> tensor<#gen.v<1>x!gen.t<0>> {\n func.return %a : tensor<#gen.v<1>x!gen.t<0>>\n}\n\
              func.func @m(%x: tensor<16xf32>) -> tensor<16xf32> {\n\
              %r = func.call @fill<f32, 16>(%x) : (tensor<16xf32>) -> tensor<16xf32>\n func.return %r : tensor<16xf32>\n}",
         );
@@ -1711,7 +1711,7 @@ mod generics {
     #[test]
     fn a_wrong_constant_argument() {
         let c = run(
-            "func.func @fill<T: type, N: index>(%a: tensor<NxT>) {\n func.return\n}\n\
+            "func.func @fill(%a: tensor<#gen.v<1>x!gen.t<0>>) {\n func.return\n}\n\
              func.func @m(%x: tensor<16xf32>) {\n func.call @fill<f32, 8>(%x) : (tensor<16xf32>) -> ()\n func.return\n}",
         );
         assert!(has_code(&c, "E066"), "{}", c.diagnostics);
@@ -1751,7 +1751,7 @@ mod generics {
         assert!(has_code(&c, "E066"), "{}", c.diagnostics);
         // T cannot be two types
         let c = run(
-            "func.func @same<T: type>(%a: T, %b: T) {\n func.return\n}\n\
+            "func.func @same(%a: !gen.t<0>, %b: !gen.t<0>) {\n func.return\n}\n\
              func.func @m(%x: i32, %y: f32) {\n func.call @same(%x, %y) : (i32, f32) -> ()\n func.return\n}",
         );
         assert!(has_code(&c, "E066"), "{}", c.diagnostics);
@@ -1759,39 +1759,40 @@ mod generics {
 
     #[test]
     fn a_parameter_that_cannot_be_inferred() {
+        // the signature uses position 1 only, so nothing at a call says what position 0 is
         let c = run(
-            "func.func @zero<T: integer>() -> i32 {\n %z = arith.constant 0 : i32\n func.return %z : i32\n}\n\
-             func.func @m() {\n %r = func.call @zero() : () -> i32\n func.return\n}",
+            "func.func @zero(%a: !gen.t<1>) -> i32 {\n %z = arith.constant 0 : i32\n func.return %z : i32\n}\n\
+             func.func @m(%x: f32) {\n %r = func.call @zero(%x) : (f32) -> i32\n func.return\n}",
         );
         assert!(has_code(&c, "E060"), "{}", c.diagnostics);
         // giving it makes it fine
         round_trip(
-            "func.func @zero<T: integer>() -> i32 {\n %z = arith.constant 0 : i32\n func.return %z : i32\n}\n\
-             func.func @m() {\n %r = func.call @zero<i8>() : () -> i32\n func.return\n}",
+            "func.func @zero(%a: !gen.t<1>) -> i32 {\n %z = arith.constant 0 : i32\n func.return %z : i32\n}\n\
+             func.func @m(%x: f32) {\n %r = func.call @zero<i8, f32>(%x) : (f32) -> i32\n func.return\n}",
         );
     }
 
     #[test]
     fn a_generic_function_calls_another_with_its_own_parameter() {
         round_trip(&format!(
-            "{ID}func.func @outer<U: integer>(%a: U) -> U {{\n %r = func.call @id<U>(%a) : (U) -> U\n func.return %r : U\n}}"
+            "{ID}func.func @outer(%a: !gen.t<0: integer>) -> !gen.t<0: integer> {{\n %r = func.call @id<!gen.t<0: integer>>(%a) : (!gen.t<0: integer>) -> !gen.t<0: integer>\n func.return %r : !gen.t<0: integer>\n}}"
         ));
         // `U: float` does not satisfy `integer`
         let c = run(&format!(
-            "{ID}func.func @outer<U: float>(%a: U) -> U {{\n %r = func.call @id<U>(%a) : (U) -> U\n func.return %r : U\n}}"
+            "{ID}func.func @outer(%a: !gen.t<0: float>) -> !gen.t<0: float> {{\n %r = func.call @id<!gen.t<0: float>>(%a) : (!gen.t<0: float>) -> !gen.t<0: float>\n func.return %r : !gen.t<0: float>\n}}"
         ));
         assert!(has_code(&c, "E103"), "{}", c.diagnostics);
         // `integer` is a `number`
         round_trip(
-            "func.func @num<T: number>(%a: T) -> T {\n func.return %a : T\n}\n\
-             func.func @outer<U: integer>(%a: U) -> U {\n %r = func.call @num(%a) : (U) -> U\n func.return %r : U\n}",
+            "func.func @num(%a: !gen.t<0: number>) -> !gen.t<0: number> {\n func.return %a : !gen.t<0: number>\n}\n\
+             func.func @outer(%a: !gen.t<0: integer>) -> !gen.t<0: integer> {\n %r = func.call @num(%a) : (!gen.t<0: integer>) -> !gen.t<0: integer>\n func.return %r : !gen.t<0: integer>\n}",
         );
     }
 
     #[test]
     fn generic_recursion() {
         round_trip(
-            "func.func @rec<T: integer>(%a: T) -> T {\n %r = func.call @rec<T>(%a) : (T) -> T\n func.return %r : T\n}",
+            "func.func @rec(%a: !gen.t<0: integer>) -> !gen.t<0: integer> {\n %r = func.call @rec<!gen.t<0: integer>>(%a) : (!gen.t<0: integer>) -> !gen.t<0: integer>\n func.return %r : !gen.t<0: integer>\n}",
         );
     }
 
@@ -2665,18 +2666,18 @@ mod type_def {
 
     #[test]
     fn a_definition_round_trips() {
-        let t = round_trip("type.def @pair<T: type> = tuple<T, T>");
-        assert!(t.contains("type.def @pair<T> = tuple<T, T>"), "{t}");
+        let t = round_trip("type.def @pair = tuple<!gen.t<0>, !gen.t<0>>");
+        assert!(t.contains("type.def @pair = tuple<!gen.t<0>, !gen.t<0>>"), "{t}");
         let t = round_trip("type.def @point = tuple<i32, i32>");
         assert!(t.contains("type.def @point = tuple<i32, i32>"), "{t}");
-        let t = round_trip("type.def @matrix<T: type, M: index, N: index> = tensor<MxNxT>");
-        assert!(t.contains("tensor<MxNxT>"), "{t}");
+        let t = round_trip("type.def @matrix = tensor<#gen.v<1>x#gen.v<2>x!gen.t<0>>");
+        assert!(t.contains("tensor<#gen.v<1>x#gen.v<2>x!gen.t<0>>"), "{t}");
     }
 
     #[test]
     fn an_application_is_the_expanded_type() {
         let t = round_trip(&format!(
-            "type.def @pair<T: type> = tuple<T, T>\n{}",
+            "type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\n{}",
             using(" %x = \"d.make\"() : () -> @pair<i32>")
         ));
         assert!(t.contains("-> (tuple<i32, i32>)"), "{t}");
@@ -2690,7 +2691,7 @@ mod type_def {
     fn applications_and_spelled_out_types_are_equal() {
         // the operand check passes only if both are the same interned type
         round_trip(&format!(
-            "type.def @pair<T: type> = tuple<T, T>\n{}",
+            "type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\n{}",
             using(
                 " %x = \"d.make\"() : () -> @pair<i32>\n \"d.use\"(%x) : (tuple<i32, i32>) -> ()"
             )
@@ -2700,7 +2701,7 @@ mod type_def {
     #[test]
     fn constant_arguments_fill_dimensions() {
         let t = round_trip(&format!(
-            "type.def @matrix<T: type, M: index, N: index> = tensor<MxNxT>\n{}",
+            "type.def @matrix = tensor<#gen.v<1>x#gen.v<2>x!gen.t<0>>\n{}",
             using(" %m = \"d.make\"() : () -> @matrix<f32, 4, 8>")
         ));
         assert!(t.contains("tensor<4x8xf32>"), "{t}");
@@ -2709,7 +2710,7 @@ mod type_def {
     #[test]
     fn a_definition_may_come_after_its_use() {
         let t = round_trip(&format!(
-            "{}\ntype.def @pair<T: type> = tuple<T, T>",
+            "{}\ntype.def @pair = tuple<!gen.t<0>, !gen.t<0>>",
             using(" %x = \"d.make\"() : () -> @pair<i64>")
         ));
         assert!(t.contains("tuple<i64, i64>"), "{t}");
@@ -2718,7 +2719,7 @@ mod type_def {
     #[test]
     fn definitions_may_use_each_other_in_any_order() {
         let t = round_trip(&format!(
-            "type.def @outer<T: type> = tuple<@inner<T>, T>\ntype.def @inner<U: type> = complex<U>\n{}",
+            "type.def @outer = tuple<@inner<!gen.t<0>>, !gen.t<0>>\ntype.def @inner = complex<!gen.t<0>>\n{}",
             using(" %x = \"d.make\"() : () -> @outer<f32>")
         ));
         assert!(t.contains("tuple<complex<f32>, f32>"), "{t}");
@@ -2727,7 +2728,7 @@ mod type_def {
     #[test]
     fn applications_nest() {
         let t = round_trip(&format!(
-            "type.def @pair<T: type> = tuple<T, T>\n{}",
+            "type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\n{}",
             using(" %x = \"d.make\"() : () -> @pair<@pair<i32>>")
         ));
         assert!(t.contains("tuple<tuple<i32, i32>, tuple<i32, i32>>"), "{t}");
@@ -2736,16 +2737,16 @@ mod type_def {
     #[test]
     fn a_function_can_pass_its_own_parameters_on() {
         let t = round_trip(
-            "type.def @matrix<T: type, M: index, N: index> = tensor<MxNxT>\n\
-             func.func @f<E: type, K: index>(%m: @matrix<E, K, 4>) -> @matrix<E, K, 4> {\n func.return %m : tensor<Kx4xE>\n}",
+            "type.def @matrix = tensor<#gen.v<1>x#gen.v<2>x!gen.t<0>>\n\
+             func.func @f(%m: @matrix<!gen.t<0>, #gen.v<1>, 4>) -> @matrix<!gen.t<0>, #gen.v<1>, 4> {\n func.return %m : tensor<#gen.v<1>x4x!gen.t<0>>\n}",
         );
-        assert!(t.contains("tensor<Kx4xE>"), "{t}");
+        assert!(t.contains("tensor<#gen.v<1>x4x!gen.t<0>>"), "{t}");
     }
 
     #[test]
     fn a_recursive_definition_stays_nominal() {
         let t = round_trip(&format!(
-            "type.def @list<T: type> = tuple<T, @list<T>>\n{}",
+            "type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>\n{}",
             using(" %x = \"d.make\"() : () -> @list<i32>")
         ));
         assert!(t.contains("-> (@list<i32>)"), "{t}");
@@ -2755,11 +2756,11 @@ mod type_def {
     fn recursive_types_have_identity() {
         // the same application is one type; different arguments are different types
         round_trip(&format!(
-            "type.def @list<T: type> = tuple<T, @list<T>>\n{}",
+            "type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>\n{}",
             using(" %x = \"d.make\"() : () -> @list<i32>\n \"d.use\"(%x) : (@list<i32>) -> ()")
         ));
         let c = run(&format!(
-            "type.def @list<T: type> = tuple<T, @list<T>>\n{}",
+            "type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>\n{}",
             using(" %x = \"d.make\"() : () -> @list<i32>\n \"d.use\"(%x) : (@list<f32>) -> ()")
         ));
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
@@ -2769,7 +2770,7 @@ mod type_def {
     fn the_body_sees_only_its_own_parameters() {
         // `U` belongs to the function, not to the definition
         let c = run(
-            "type.def @bad<T: type> = tuple<T, U>\nfunc.func @f<U: type>(%a: U) {\n %x = \"d.make\"() : () -> @bad<i32>\n func.return\n}",
+            "type.def @bad = tuple<!gen.t<0>, U>\nfunc.func @f(%a: !gen.t<0>) {\n %x = \"d.make\"() : () -> @bad<i32>\n func.return\n}",
         );
         assert!(has_code(&c, "E096"), "{}", c.diagnostics);
     }
@@ -2777,12 +2778,12 @@ mod type_def {
     #[test]
     fn the_wrong_number_of_arguments() {
         let c = run(&format!(
-            "type.def @pair<T: type> = tuple<T, T>\n{}",
+            "type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\n{}",
             using(" %x = \"d.make\"() : () -> @pair<i32, i32>")
         ));
         assert!(has_code(&c, "E102"), "{}", c.diagnostics);
         let c = run(&format!(
-            "type.def @pair<T: type> = tuple<T, T>\n{}",
+            "type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\n{}",
             using(" %x = \"d.make\"() : () -> @pair")
         ));
         assert!(has_code(&c, "E102"), "{}", c.diagnostics);
@@ -2791,12 +2792,12 @@ mod type_def {
     #[test]
     fn arguments_satisfy_their_constraints() {
         let c = run(&format!(
-            "type.def @num<T: integer> = tuple<T, T>\n{}",
+            "type.def @num = tuple<!gen.t<0: integer>, !gen.t<0: integer>>\n{}",
             using(" %x = \"d.make\"() : () -> @num<f32>")
         ));
         assert!(has_code(&c, "E103"), "{}", c.diagnostics);
         round_trip(&format!(
-            "type.def @num<T: integer> = tuple<T, T>\n{}",
+            "type.def @num = tuple<!gen.t<0: integer>, !gen.t<0: integer>>\n{}",
             using(" %x = \"d.make\"() : () -> @num<i8>")
         ));
     }
@@ -2804,12 +2805,12 @@ mod type_def {
     #[test]
     fn a_type_where_a_constant_belongs() {
         let c = run(&format!(
-            "type.def @v<T: type, N: index> = vector<NxT>\n{}",
+            "type.def @v = vector<#gen.v<1>x!gen.t<0>>\n{}",
             using(" %x = \"d.make\"() : () -> @v<f32, i32>")
         ));
         assert!(has_code(&c, "E103"), "{}", c.diagnostics);
         let c = run(&format!(
-            "type.def @v<T: type, N: index> = vector<NxT>\n{}",
+            "type.def @v = vector<#gen.v<1>x!gen.t<0>>\n{}",
             using(" %x = \"d.make\"() : () -> @v<4, 4>")
         ));
         assert!(has_code(&c, "E103"), "{}", c.diagnostics);
@@ -2830,7 +2831,7 @@ mod type_def {
     #[test]
     fn definitions_in_modules_are_reached_by_path() {
         let t = round_trip(
-            "module @lib {\n type.def @pair<T: type> = tuple<T, T>\n}\n\
+            "module @lib {\n type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\n}\n\
              func.func @f() {\n %x = \"d.make\"() : () -> @lib::@pair<i32>\n func.return\n}",
         );
         assert!(t.contains("tuple<i32, i32>"), "{t}");
@@ -2839,11 +2840,11 @@ mod type_def {
     #[test]
     fn a_module_sees_its_own_definitions_by_bare_name() {
         round_trip(
-            "module @lib {\n type.def @pair<T: type> = tuple<T, T>\n func.func @f() {\n %x = \"d.make\"() : () -> @pair<i32>\n func.return\n }\n}",
+            "module @lib {\n type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\n func.func @f() {\n %x = \"d.make\"() : () -> @pair<i32>\n func.return\n }\n}",
         );
         // but not the outer ones: lookup is in the nearest table only
         let c = run(
-            "type.def @pair<T: type> = tuple<T, T>\nmodule @lib {\n func.func @f() {\n %x = \"d.make\"() : () -> @pair<i32>\n func.return\n }\n}",
+            "type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\nmodule @lib {\n func.func @f() {\n %x = \"d.make\"() : () -> @pair<i32>\n func.return\n }\n}",
         );
         assert!(has_code(&c, "E063"), "{}", c.diagnostics);
     }
@@ -2858,7 +2859,7 @@ mod type_def {
     #[test]
     fn a_definition_used_in_a_signature() {
         let t = round_trip(
-            "type.def @pair<T: type> = tuple<T, T>\n\
+            "type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\n\
              func.func private @make(i32) -> @pair<i32>\n",
         );
         assert!(t.contains("-> tuple<i32, i32>"), "{t}");
@@ -2867,7 +2868,7 @@ mod type_def {
     #[test]
     fn errors_in_a_body_are_reported_once() {
         let c = run(&format!(
-            "type.def @bad<T: type> = tuple<T, wat>\n{}",
+            "type.def @bad = tuple<!gen.t<0>, wat>\n{}",
             using(" %x = \"d.make\"() : () -> @bad<i32>\n %y = \"d.make\"() : () -> @bad<i64>")
         ));
         assert_eq!(
@@ -2882,7 +2883,7 @@ mod type_def {
     fn mutual_recursion_through_applications() {
         // each mentions the other: both end up nominal where they close the cycle
         let c = run(&format!(
-            "type.def @a<T: type> = tuple<T, @b<T>>\ntype.def @b<T: type> = tuple<T, @a<T>>\n{}",
+            "type.def @a = tuple<!gen.t<0>, @b<!gen.t<0>>>\ntype.def @b = tuple<!gen.t<0>, @a<!gen.t<0>>>\n{}",
             using(" %x = \"d.make\"() : () -> @a<i32>")
         ));
         assert!(!c.has_error, "{}", c.diagnostics);
@@ -3412,8 +3413,8 @@ mod small {
         let t = round_trip("\"d.op\"() : () -> (tensor<*xf32>, memref<*xi8>)");
         assert!(t.contains("tensor<*xf32>"), "{t}");
         assert!(t.contains("memref<*xi8>"), "{t}");
-        let t = round_trip("func.func @f<T: type>(%a: tensor<*xT>) {\n func.return\n}");
-        assert!(t.contains("tensor<*xT>"), "{t}");
+        let t = round_trip("func.func @f(%a: tensor<*x!gen.t<0>>) {\n func.return\n}");
+        assert!(t.contains("tensor<*x!gen.t<0>>"), "{t}");
     }
 
     #[test]
@@ -3465,16 +3466,16 @@ mod small {
     #[test]
     fn a_trait_constrains_a_parameter() {
         let t = round_trip(&format!(
-            "{NUMERIC}func.func @id<T: numeric>(%a: T) -> T {{\n func.return %a : T\n}}\n\
+            "{NUMERIC}func.func @id(%a: !gen.t<0: numeric>) -> !gen.t<0: numeric> {{\n func.return %a : !gen.t<0: numeric>\n}}\n\
              func.func @m(%x: i32, %y: f32) {{\n %a = func.call @id<i32>(%x) : (i32) -> i32\n %b = func.call @id(%y) : (f32) -> f32\n func.return\n}}"
         ));
-        assert!(t.contains("@id<T: numeric>"), "{t}");
+        assert!(t.contains("@id(%a: !gen.t<0: numeric>)"), "{t}");
     }
 
     #[test]
     fn a_type_outside_the_trait_is_rejected() {
         let c = run(&format!(
-            "{NUMERIC}func.func @id<T: numeric>(%a: T) -> T {{\n func.return %a : T\n}}\n\
+            "{NUMERIC}func.func @id(%a: !gen.t<0: numeric>) -> !gen.t<0: numeric> {{\n func.return %a : !gen.t<0: numeric>\n}}\n\
              func.func @m(%t: tensor<4xf32>) {{\n %a = func.call @id(%t) : (tensor<4xf32>) -> tensor<4xf32>\n func.return\n}}"
         ));
         assert!(has_code(&c, "E103"), "{}", c.diagnostics);
@@ -3484,7 +3485,7 @@ mod small {
     #[test]
     fn a_trait_may_be_defined_after_it_is_used() {
         round_trip(&format!(
-            "func.func @id<T: numeric>(%a: T) -> T {{\n func.return %a : T\n}}\n{NUMERIC}"
+            "func.func @id(%a: !gen.t<0: numeric>) -> !gen.t<0: numeric> {{\n func.return %a : !gen.t<0: numeric>\n}}\n{NUMERIC}"
         ));
     }
 
@@ -3492,7 +3493,7 @@ mod small {
     fn traits_are_built_from_traits() {
         round_trip(
             "type.trait @whole = integer\ntype.trait @everything = whole, float\n\
-             func.func @id<T: everything>(%a: T) -> T {\n func.return %a : T\n}",
+             func.func @id(%a: !gen.t<0: everything>) -> !gen.t<0: everything> {\n func.return %a : !gen.t<0: everything>\n}",
         );
     }
 
@@ -3512,11 +3513,11 @@ mod small {
     fn what_a_trait_allows_in_a_body() {
         // `whole` is just `integer`, so the bit ops are fine on it
         round_trip(
-            "type.trait @whole = integer\nfunc.func @f<T: whole>(%a: T) -> T {\n %r = gen.xor %a, %a : T\n func.return %r : T\n}",
+            "type.trait @whole = integer\nfunc.func @f(%a: !gen.t<0: whole>) -> !gen.t<0: whole> {\n %r = gen.xor %a, %a : !gen.t<0: whole>\n func.return %r : !gen.t<0: whole>\n}",
         );
         // a concrete op is refused on a parameter, whatever its trait
         let c = run(&format!(
-            "{NUMERIC}func.func @f<T: numeric>(%a: T) -> T {{\n %r = arith.addi %a, %a : T\n func.return %r : T\n}}"
+            "{NUMERIC}func.func @f(%a: !gen.t<0: numeric>) -> !gen.t<0: numeric> {{\n %r = arith.addi %a, %a : !gen.t<0: numeric>\n func.return %r : !gen.t<0: numeric>\n}}"
         ));
         assert!(has_code(&c, "E244"), "{}", c.diagnostics);
     }
@@ -3524,20 +3525,20 @@ mod small {
     #[test]
     fn a_parameter_satisfies_what_its_trait_implies() {
         round_trip(&format!(
-            "{NUMERIC}func.func @num<T: numeric>(%a: T) -> T {{\n func.return %a : T\n}}\n\
-             func.func @outer<U: integer>(%a: U) -> U {{\n %r = func.call @num<U>(%a) : (U) -> U\n func.return %r : U\n}}"
+            "{NUMERIC}func.func @num(%a: !gen.t<0: numeric>) -> !gen.t<0: numeric> {{\n func.return %a : !gen.t<0: numeric>\n}}\n\
+             func.func @outer(%a: !gen.t<0: integer>) -> !gen.t<0: integer> {{\n %r = func.call @num<!gen.t<0: integer>>(%a) : (!gen.t<0: integer>) -> !gen.t<0: integer>\n func.return %r : !gen.t<0: integer>\n}}"
         ));
         let c = run(&format!(
-            "type.trait @only_int = integer\nfunc.func @int<T: only_int>(%a: T) -> T {{\n func.return %a : T\n}}\n\
-             {NUMERIC}func.func @outer<U: numeric>(%a: U) -> U {{\n %r = func.call @int<U>(%a) : (U) -> U\n func.return %r : U\n}}"
+            "type.trait @only_int = integer\nfunc.func @int(%a: !gen.t<0: only_int>) -> !gen.t<0: only_int> {{\n func.return %a : !gen.t<0: only_int>\n}}\n\
+             {NUMERIC}func.func @outer(%a: !gen.t<0: numeric>) -> !gen.t<0: numeric> {{\n %r = func.call @int<!gen.t<0: numeric>>(%a) : (!gen.t<0: numeric>) -> !gen.t<0: numeric>\n func.return %r : !gen.t<0: numeric>\n}}"
         ));
         assert!(has_code(&c, "E103"), "{}", c.diagnostics);
     }
 
     #[test]
     fn an_unknown_trait_is_a_type() {
-        // a word that is no trait is read as a type, and reported if it is not one
-        let c = run("func.func @f<T: wat>(%a: i32) {\n func.return\n}");
+        // a bound that is no trait is reported as an unknown type
+        let c = run("func.func @f(%a: !gen.t<0: wat>) {\n func.return\n}");
         assert!(has_code(&c, "E096"), "{}", c.diagnostics);
     }
 
@@ -3546,19 +3547,19 @@ mod small {
     #[test]
     fn where_names_a_type() {
         let t = round_trip(
-            "func.func @f<T: type>(%a: M) -> M where M = tensor<4xT> {\n func.return %a : M\n}",
+            "func.func @f(%a: M) -> M where M = tensor<4x!gen.t<0>> {\n func.return %a : M\n}",
         );
-        assert!(t.contains("(%a: tensor<4xT>) -> tensor<4xT>"), "{t}");
+        assert!(t.contains("(%a: tensor<4x!gen.t<0>>) -> tensor<4x!gen.t<0>>"), "{t}");
     }
 
     #[test]
     fn where_bindings_see_earlier_ones() {
         let t = round_trip(
-            "func.func @f<T: type>(%a: B) where A = tuple<T, T>, B = complex<f32> {\n func.return\n}",
+            "func.func @f(%a: B) where A = tuple<!gen.t<0>, !gen.t<0>>, B = complex<f32> {\n func.return\n}",
         );
         assert!(t.contains("complex<f32>"), "{t}");
         round_trip(
-            "func.func @g<T: type>(%a: B) where A = tuple<T, T>, B = tuple<A, A> {\n func.return\n}",
+            "func.func @g(%a: B) where A = tuple<!gen.t<0>, !gen.t<0>>, B = tuple<A, A> {\n func.return\n}",
         );
     }
 
@@ -3682,7 +3683,7 @@ mod aggregate_tests {
     #[test]
     fn a_field_type_may_be_a_parameter() {
         let t = round_trip(
-            "type.def @bits<T: type> = union<i: i32, f: T>\n\
+            "type.def @bits = union<i: i32, f: !gen.t<0>>\n\
              func.func @f(%b: @bits<f32>) {\n func.return\n}",
         );
         assert!(t.contains("union<i: i32, f: f32>"), "{t}");
@@ -3691,8 +3692,8 @@ mod aggregate_tests {
     #[test]
     fn a_generic_function_binds_through_a_field() {
         round_trip(
-            "func.func @first<T: type>(%p: struct<a: T, b: T>) -> T {\n\
-             %a = struct.extract %p, a : struct<a: T, b: T>\n func.return %a : T\n}\n\
+            "func.func @first(%p: struct<a: !gen.t<0>, b: !gen.t<0>>) -> !gen.t<0> {\n\
+             %a = struct.extract %p, a : struct<a: !gen.t<0>, b: !gen.t<0>>\n func.return %a : !gen.t<0>\n}\n\
              func.func @m(%p: struct<a: i32, b: i32>) -> i32 {\n\
              %r = func.call @first(%p) : (struct<a: i32, b: i32>) -> i32\n func.return %r : i32\n}",
         );

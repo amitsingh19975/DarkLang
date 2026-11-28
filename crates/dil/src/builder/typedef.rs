@@ -62,13 +62,13 @@ impl Builder {
     /// let mut b = Builder::new();
     /// let i32 = b.i32();
     ///
-    /// // type.def @pair<T: type> = tuple<T, T>
+    /// // type.def @pair = tuple<!gen.t<0>, !gen.t<0>>
     /// let mut d = b.type_def("pair");
     /// let t = d.generic("T", "type");
     /// let pair = d.define(|b, _| b.tuple(&[t, t]));
     /// let _ints = pair.apply(&mut b, &[i32.into()]);
     ///
-    /// // type.def @list<T: type> = tuple<T, @list<T>>: recursive
+    /// // type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>: recursive
     /// let mut d = b.type_def("list");
     /// let t = d.generic("T", "type");
     /// let list = d.define(|b, me| {
@@ -88,42 +88,6 @@ impl Builder {
             name: name.to_owned(),
             at,
             generics: Vec::new(),
-        }
-    }
-
-    /// The trait `constraint` of the parameter `var`, if the header it belongs to says: the `type.def` whose body is being built, else the
-    /// generic function around the block ops go into.
-    fn declared_constraint(&self, var: GenericVar) -> Option<String> {
-        let owner = match self.generic_scope.last() {
-            Some(&op) => op,
-            None => {
-                let region = self.module.block(self.block).parent;
-                let op = self.module.region(region).parent;
-                self.module.enclosing_generic(&self.ctx, op)?
-            }
-        };
-        let key = self.module.keys.generics;
-        let crate::parser::ir::attr::AttrValue::Dict(items, _) =
-            self.ctx.get_attr(self.module.op(owner).attrs)?
-        else {
-            return None;
-        };
-        let (_, list) = items.iter().find(|(k, _)| *k == key)?;
-        let crate::parser::ir::attr::AttrValue::List(entries, _) = self.ctx.get_attr(*list)? else {
-            return None;
-        };
-        let crate::parser::ir::attr::AttrValue::Dict(fields, _) =
-            entries.get(var.index as usize)?
-        else {
-            return None;
-        };
-        let key = self.module.keys.constraint;
-        let (_, v) = fields.iter().find(|(k, _)| *k == key)?;
-        match self.ctx.get_attr(*v)? {
-            crate::parser::ir::attr::AttrValue::Str(s, _) => {
-                Some(self.module.get_string(*s).to_owned())
-            }
-            _ => None,
         }
     }
 
@@ -156,7 +120,7 @@ impl Builder {
         for ((param, var), arg) in info.params.iter().zip(given) {
             match (param, arg) {
                 (GenericParam::Type { constraint, name }, CalleeArg::Type(t)) => {
-                    if !table.holds(&self.ctx, constraint, t.0, &|v| self.declared_constraint(v)) {
+                    if !table.holds(&self.ctx, constraint, t.0, &|v| v.trait_name(&self.ctx).map(str::to_owned)) {
                         let shown = self.type_string(*t);
                         self.fail(None, format!("{shown} does not satisfy `{constraint}`, needed by `{name}` of {display}"), at);
                         return self.poison_type();
@@ -214,8 +178,7 @@ impl<'b> TypeDefBuilder<'b> {
                 self.at,
             );
         }
-        let var = GenericVar { index: self.generics.len() as u32,
-        };
+        let var = GenericVar::of_trait(&self.b.ctx, self.generics.len() as u32, constraint);
         self.generics.push((
             GenericParam::Type {
                 name: name.to_owned(),
@@ -229,8 +192,7 @@ impl<'b> TypeDefBuilder<'b> {
     /// Adds a constant parameter `N` of type `ty` (`index`, say), and returns the dimension that
     /// stands for it.
     pub fn const_generic(&mut self, name: &str, ty: Ty) -> Dim {
-        let var = GenericVar { index: self.generics.len() as u32,
-        };
+        let var = GenericVar::of_value(self.generics.len() as u32, ty.0);
         self.generics.push((
             GenericParam::Const {
                 name: name.to_owned(),

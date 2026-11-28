@@ -448,7 +448,7 @@ mod tests {
     }
 
     /// A generic body says what it does to a parameter with `gen` ops (`doc/generics.md`), checked once where it is written.
-    const ADD: &str = "func.func @add<T: number>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n func.return %s : T\n}\n";
+    const ADD: &str = "func.func @add(%a: !gen.t<0: number>, %b: !gen.t<0: number>) -> !gen.t<0: number> {\n %s = gen.add %a, %b : !gen.t<0: number>\n func.return %s : !gen.t<0: number>\n}\n";
 
     #[test]
     fn a_generic_body_works_for_every_type_its_bound_allows() {
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn a_concrete_op_on_a_parameter_is_refused_where_it_is_written() {
-        let src = "func.func @add<T: integer>(%a: T, %b: T) -> T {\n %s = arith.addi %a, %b : T\n func.return %s : T\n}";
+        let src = "func.func @add(%a: !gen.t<0: integer>, %b: !gen.t<0: integer>) -> !gen.t<0: integer> {\n %s = arith.addi %a, %b : !gen.t<0: integer>\n func.return %s : !gen.t<0: integer>\n}";
         // it is refused when the function is converted, at the op
         let c = run(src);
         assert!(
@@ -475,12 +475,12 @@ mod tests {
 
     #[test]
     fn an_unbounded_parameter_is_type_and_can_only_be_passed_on() {
-        let id = "func.func @id<T>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%x: f64) -> f64 {\n %r = func.call @id(%x) : (f64) -> f64\n func.return %r : f64\n}";
+        let id = "func.func @id(%a: !gen.t<0>) -> !gen.t<0> {\n func.return %a : !gen.t<0>\n}\nfunc.func @m(%x: f64) -> f64 {\n %r = func.call @id(%x) : (f64) -> f64\n func.return %r : f64\n}";
         let (_, report, ok) = standard(id, CpuArch::AArch64);
         assert!(ok, "{report}");
-        // `<T>` is `<T: type>`, and prints as it was written
-        assert!(crate::testing::convert::round_trip(id).contains("@id<T>("));
-        let add = "func.func @add<T>(%a: T) -> T {\n %s = gen.add %a, %a : T\n func.return %s : T\n}";
+        // `!gen.t<0>` is bounded by `type`, and prints as it was written
+        assert!(crate::testing::convert::round_trip(id).contains("@id(%a: !gen.t<0>) -> !gen.t<0>"));
+        let add = "func.func @add(%a: !gen.t<0>) -> !gen.t<0> {\n %s = gen.add %a, %a : !gen.t<0>\n func.return %s : !gen.t<0>\n}";
         let (_, report, ok) = standard(add, CpuArch::AArch64);
         assert!(!ok && report.contains("E241"), "`type` gives no operation: {report}");
     }
@@ -505,17 +505,17 @@ mod tests {
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
         // the trait `type` fits it
-        let src = "func.func @id<T: type>(%a: T) -> T {\n func.return %a : T\n}\nfunc.func @m(%p: !llvm.ptr) {\n %q = func.call @id(%p) : (!llvm.ptr) -> !llvm.ptr\n func.return\n}";
+        let src = "func.func @id(%a: !gen.t<0>) -> !gen.t<0> {\n func.return %a : !gen.t<0>\n}\nfunc.func @m(%p: !llvm.ptr) {\n %q = func.call @id(%p) : (!llvm.ptr) -> !llvm.ptr\n func.return\n}";
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
     }
 
     #[test]
     fn an_array_may_have_a_length_that_is_a_parameter() {
-        let src = "func.func @first<T: type, N: index>(%a: array<NxT>) -> T {\n %x = array.extract %a, 0 : array<NxT>\n func.return %x : T\n}\n\
+        let src = "func.func @first(%a: array<#gen.v<1>x!gen.t<0>>) -> !gen.t<0> {\n %x = array.extract %a, 0 : array<#gen.v<1>x!gen.t<0>>\n func.return %x : !gen.t<0>\n}\n\
             func.func @m(%p: i32, %q: i32) -> i32 {\n %a = array.make %p, %q : array<2xi32>\n %r = func.call @first(%a) : (array<2xi32>) -> i32\n func.return %r : i32\n}";
         let text = crate::testing::convert::round_trip(src);
-        assert!(text.contains("array<NxT>"), "{text}");
+        assert!(text.contains("array<#gen.v<1>x!gen.t<0>>"), "{text}");
         let (_, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
     }
@@ -544,30 +544,30 @@ mod tests {
         );
     }
 
-    const OPTION: &str = "type.def @Option<T: type> = struct<tag: i1, payload: union<some: T>>\n\
-        type.def @Result<T: type, E: type> = struct<tag: i1, payload: union<ok: T, err: E>>\n";
+    const OPTION: &str = "type.def @Option = struct<tag: i1, payload: union<some: !gen.t<0>>>\n\
+        type.def @Result = struct<tag: i1, payload: union<ok: !gen.t<0>, err: !gen.t<1>>>\n";
 
     #[test]
     fn option_and_result_are_a_struct_of_a_tag_and_a_union() {
         // written with the alias everywhere, over a type parameter, and called with real types
         let src = format!(
             "{OPTION}\
-            func.func @some<T>(%x: T) -> @Option<T> {{\n\
-             %p = union.make %x, some : union<some: T>\n %t = arith.constant true\n\
-             %o = struct.make %t, %p : @Option<T>\n\
-             func.return %o : @Option<T>\n}}\n\
-            func.func @unwrap_or<T>(%o: @Option<T>, %d: T) -> T {{\n\
-             %tag = struct.extract %o, tag : @Option<T>\n\
+            func.func @some(%x: !gen.t<0>) -> @Option<!gen.t<0>> {{\n\
+             %p = union.make %x, some : union<some: !gen.t<0>>\n %t = arith.constant true\n\
+             %o = struct.make %t, %p : @Option<!gen.t<0>>\n\
+             func.return %o : @Option<!gen.t<0>>\n}}\n\
+            func.func @unwrap_or(%o: @Option<!gen.t<0>>, %d: !gen.t<0>) -> !gen.t<0> {{\n\
+             %tag = struct.extract %o, tag : @Option<!gen.t<0>>\n\
              cf.cond_br %tag, ^yes, ^no\n\
             ^yes:\n\
-             %p = struct.extract %o, payload : @Option<T>\n\
-             %v = union.extract %p, some : union<some: T>\n\
-             func.return %v : T\n\
-            ^no:\n func.return %d : T\n}}\n\
-            func.func @ok<T, E>(%x: T) -> @Result<T, E> {{\n\
-             %p = union.make %x, ok : union<ok: T, err: E>\n %t = arith.constant true\n\
-             %r = struct.make %t, %p : @Result<T, E>\n\
-             func.return %r : @Result<T, E>\n}}\n\
+             %p = struct.extract %o, payload : @Option<!gen.t<0>>\n\
+             %v = union.extract %p, some : union<some: !gen.t<0>>\n\
+             func.return %v : !gen.t<0>\n\
+            ^no:\n func.return %d : !gen.t<0>\n}}\n\
+            func.func @ok(%x: !gen.t<0>) -> @Result<!gen.t<0>, !gen.t<1>> {{\n\
+             %p = union.make %x, ok : union<ok: !gen.t<0>, err: !gen.t<1>>\n %t = arith.constant true\n\
+             %r = struct.make %t, %p : @Result<!gen.t<0>, !gen.t<1>>\n\
+             func.return %r : @Result<!gen.t<0>, !gen.t<1>>\n}}\n\
             func.func @main(%x: i32, %d: i32) -> i32 {{\n\
              %o = func.call @some<i32>(%x) : (i32) -> @Option<i32>\n\
              %v = func.call @unwrap_or<i32>(%o, %d) : (@Option<i32>, i32) -> i32\n\
@@ -688,7 +688,7 @@ mod tests {
         );
     }
 
-    const MIX: &str = "func.func @mix<T: number>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n func.return %s : T\n}\n";
+    const MIX: &str = "func.func @mix(%a: !gen.t<0: number>, %b: !gen.t<0: number>) -> !gen.t<0: number> {\n %s = gen.add %a, %b : !gen.t<0: number>\n func.return %s : !gen.t<0: number>\n}\n";
 
     #[test]
     fn a_generic_function_called_with_real_types_gets_an_instance_per_set_of_types() {
@@ -722,7 +722,7 @@ mod tests {
                 && text.contains("func.call @\"mix$f32\"(%y, %y)"),
             "{text}"
         );
-        assert!(text.contains("func.func @mix<T: number>("), "{text}");
+        assert!(text.contains("func.func @mix("), "{text}");
     }
 
     #[test]
@@ -738,9 +738,9 @@ mod tests {
 
     #[test]
     fn instances_that_come_out_identical_are_one_function() {
-        // `U` is not used, so `g<i32, f32>` and `g<i32, i64>` are the same function
-        let src = "func.func @g<T: number, U>(%a: T) -> T {\n %s = gen.add %a, %a : T\n func.return %s : T\n}\n\
-            func.func @main(%x: i32) {\n %p = func.call @g<i32, f32>(%x) : (i32) -> i32\n %q = func.call @g<i32, i64>(%x) : (i32) -> i32\n func.return\n}";
+        // position 0 is not used, so `g<f32, i32>` and `g<i64, i32>` are the same function
+        let src = "func.func @g(%a: !gen.t<1: number>) -> !gen.t<1: number> {\n %s = gen.add %a, %a : !gen.t<1: number>\n func.return %s : !gen.t<1: number>\n}\n\
+            func.func @main(%x: i32) {\n %p = func.call @g<f32, i32>(%x) : (i32) -> i32\n %q = func.call @g<i64, i32>(%x) : (i32) -> i32\n func.return\n}";
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
         assert_eq!(
@@ -779,7 +779,7 @@ mod tests {
     #[test]
     fn generic_functions_nothing_reaches_are_erased_after_specializing() {
         let src = format!(
-            "{MIX}func.func @unused<T>(%a: T) -> T {{\n func.return %a : T\n}}\n\
+            "{MIX}func.func @unused(%a: !gen.t<0>) -> !gen.t<0> {{\n func.return %a : !gen.t<0>\n}}\n\
              func.func @main(%x: i32) {{\n %p = func.call @mix(%x, %x) : (i32, i32) -> i32\n func.return\n}}"
         );
         let (text, report, ok) = erasing(&src);
@@ -798,8 +798,8 @@ mod tests {
     #[test]
     fn a_generic_function_a_kept_one_still_calls_stays() {
         // `outer` is generic and uncalled, so it goes, and `inner`, which only it calls, goes with it
-        let src = "func.func @inner<T>(%a: T) -> T {\n func.return %a : T\n}\n\
-            func.func @outer<T>(%a: T) -> T {\n %r = func.call @inner<T>(%a) : (T) -> T\n func.return %r : T\n}\n\
+        let src = "func.func @inner(%a: !gen.t<0>) -> !gen.t<0> {\n func.return %a : !gen.t<0>\n}\n\
+            func.func @outer(%a: !gen.t<0>) -> !gen.t<0> {\n %r = func.call @inner<!gen.t<0>>(%a) : (!gen.t<0>) -> !gen.t<0>\n func.return %r : !gen.t<0>\n}\n\
             func.func @main(%x: i32) {\n func.return\n}";
         let (text, report, ok) = erasing(src);
         assert!(ok, "{report}\n{text}");
@@ -808,17 +808,17 @@ mod tests {
             "{text}"
         );
         // a generic function that a function which stays refers to is kept, even uninstantiated
-        let src = "func.func @g<T>(%a: T) -> T {\n func.return %a : T\n}\n\
+        let src = "func.func @g(%a: !gen.t<0>) -> !gen.t<0> {\n func.return %a : !gen.t<0>\n}\n\
             func.func @main(%x: i32) {\n \"x.use\"() {callee = @g} : () -> ()\n func.return\n}";
         let (text, report, ok) = erasing(src);
         assert!(ok, "{report}\n{text}");
-        assert!(text.contains("@g<T>"), "{text}");
+        assert!(text.contains("func.func @g("), "{text}");
     }
 
     #[test]
     fn calls_inside_an_instance_are_specialized_in_turn() {
-        let src = "func.func @inner<T>(%a: T) -> T {\n func.return %a : T\n}\n\
-            func.func @outer<T>(%a: T) -> T {\n %r = func.call @inner(%a) : (T) -> T\n func.return %r : T\n}\n\
+        let src = "func.func @inner(%a: !gen.t<0>) -> !gen.t<0> {\n func.return %a : !gen.t<0>\n}\n\
+            func.func @outer(%a: !gen.t<0>) -> !gen.t<0> {\n %r = func.call @inner(%a) : (!gen.t<0>) -> !gen.t<0>\n func.return %r : !gen.t<0>\n}\n\
             func.func @main(%x: i64) {\n %y = func.call @outer(%x) : (i64) -> i64\n func.return\n}";
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
@@ -831,7 +831,7 @@ mod tests {
 
     #[test]
     fn a_recursive_instance_calls_itself() {
-        let src = "func.func @f<T>(%a: T, %n: i32) -> T {\n %r = func.call @f<T>(%a, %n) : (T, i32) -> T\n func.return %r : T\n}\n\
+        let src = "func.func @f(%a: !gen.t<0>, %n: i32) -> !gen.t<0> {\n %r = func.call @f<!gen.t<0>>(%a, %n) : (!gen.t<0>, i32) -> !gen.t<0>\n func.return %r : !gen.t<0>\n}\n\
             func.func @main(%x: f32, %n: i32) {\n %y = func.call @f(%x, %n) : (f32, i32) -> f32\n func.return\n}";
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}\n{text}");
@@ -842,8 +842,8 @@ mod tests {
     #[test]
     fn a_call_that_names_a_parameter_of_its_own_function_is_left_for_later() {
         // `outer` is not called, so its call of `inner<T>` has no real types to answer with
-        let src = "func.func @inner<T>(%a: T) -> T {\n func.return %a : T\n}\n\
-            func.func @outer<T>(%a: T) -> T {\n %r = func.call @inner(%a) : (T) -> T\n func.return %r : T\n}";
+        let src = "func.func @inner(%a: !gen.t<0>) -> !gen.t<0> {\n func.return %a : !gen.t<0>\n}\n\
+            func.func @outer(%a: !gen.t<0>) -> !gen.t<0> {\n %r = func.call @inner(%a) : (!gen.t<0>) -> !gen.t<0>\n func.return %r : !gen.t<0>\n}";
         let (text, report, ok) = standard(src, CpuArch::AArch64);
         assert!(ok, "{report}");
         assert!(!text.contains("$"), "{text}");
@@ -1036,7 +1036,7 @@ mod tests {
         // run `specialize, simplify-instances` with no first round: the instance is simplified, a
         // function that was always there is not (it would have been in the first round)
         let src = "func.func @plain() -> i32 {\n %a = arith.constant 6 : i32\n %b = arith.constant 7 : i32\n %p = arith.muli %a, %b : i32\n func.return %p : i32\n}\n\
-            func.func @g<T>(%x: T) -> i32 {\n %a = arith.constant 6 : i32\n %b = arith.constant 7 : i32\n %p = arith.muli %a, %b : i32\n func.return %p : i32\n}\n\
+            func.func @g(%x: !gen.t<0>) -> i32 {\n %a = arith.constant 6 : i32\n %b = arith.constant 7 : i32\n %p = arith.muli %a, %b : i32\n func.return %p : i32\n}\n\
             func.func @main(%n: i32) {\n %r = func.call @g(%n) : (i32) -> i32\n func.return\n}";
         let mut c = run(src);
         c.module.target =

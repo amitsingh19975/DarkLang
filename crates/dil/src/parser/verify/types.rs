@@ -31,7 +31,6 @@ use crate::parser::{
     ir::{
         attr::AttrValue,
         context::Context,
-        dumper::generic_param_name,
         ids::{OpId, RegionId, TypeId, ValueId},
         module::Module,
         traits::Satisfaction,
@@ -155,13 +154,9 @@ impl<'a> TypeEnv<'a> {
             return None;
         }
         if let Some(Type::Generic(var)) = self.ctx.get_type(element(self.ctx, ty)) {
-            let name = self
-                .module
-                .enclosing_generic(self.ctx, self.current.get())
-                .and_then(|f| generic_param_name(self.ctx, self.module, f, *var))
-                .unwrap_or("T");
+            let name = self.show(self.ctx.intern_type(Type::Generic(*var)));
             let instead = crate::parser::dialects::generic::gen_for(op_name).unwrap_or("a gen op");
-            return Some(dark_lang_diagnostics::errors::diganostic_error::ConcreteOpOnParam::diag(op_name, name, instead));
+            return Some(dark_lang_diagnostics::errors::diganostic_error::ConcreteOpOnParam::diag(op_name, &name, instead));
         }
         let shown = self.show(ty);
         if let Some(diag) = constraint.custom_diag(&shown) {

@@ -94,8 +94,8 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         let ctx = Arc::new(dark_lang_dil::parser::ir::context::Context::new());
         let module = dark_lang_dil::vm::parse_module(
             &ctx,
-            "func.func @poly<T: number>(%x: T, %a: T) -> T {\n %xx = gen.mul %x, %x : T\n %ax = gen.mul %a, %xx : T\n \
-             %one = gen.one : T\n %r = gen.add %ax, %one : T\n %lt = gen.lt %r, %x : T\n %f = gen.cast %r : T to f64\n func.return %r : T\n}",
+            "func.func @poly(%x: !gen.t<0: number>, %a: !gen.t<0: number>) -> !gen.t<0: number> {\n %xx = gen.mul %x, %x : !gen.t<0: number>\n %ax = gen.mul %a, %xx : !gen.t<0: number>\n \
+             %one = gen.one : !gen.t<0: number>\n %r = gen.add %ax, %one : !gen.t<0: number>\n %lt = gen.lt %r, %x : !gen.t<0: number>\n %f = gen.cast %r : !gen.t<0: number> to f64\n func.return %r : !gen.t<0: number>\n}",
             "poly.dil",
         )
         .expect("parses");
@@ -109,10 +109,10 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         }
     }
 
-    const PROGRAM: &str = "func.func @poly<T: number>(%x: T, %a: T, %b: T) -> T {\n %xx = gen.mul %x, %x : T\n %ax = gen.mul %a, %xx : T\n \
-                           %r = gen.add %ax, %b : T\n func.return %r : T\n}\n\
-                           func.func @shift<T: number>(%a: T) -> f64 {\n %n = gen.neg %a : T\n %one = gen.one : T\n %s = gen.add %n, %one : T\n \
-                           %lt = gen.lt %s, %a : T\n %f = gen.cast %s : T to f64\n func.return %f : f64\n}\n\
+    const PROGRAM: &str = "func.func @poly(%x: !gen.t<0: number>, %a: !gen.t<0: number>, %b: !gen.t<0: number>) -> !gen.t<0: number> {\n %xx = gen.mul %x, %x : !gen.t<0: number>\n %ax = gen.mul %a, %xx : !gen.t<0: number>\n \
+                           %r = gen.add %ax, %b : !gen.t<0: number>\n func.return %r : !gen.t<0: number>\n}\n\
+                           func.func @shift(%a: !gen.t<0: number>) -> f64 {\n %n = gen.neg %a : !gen.t<0: number>\n %one = gen.one : !gen.t<0: number>\n %s = gen.add %n, %one : !gen.t<0: number>\n \
+                           %lt = gen.lt %s, %a : !gen.t<0: number>\n %f = gen.cast %s : !gen.t<0: number> to f64\n func.return %f : f64\n}\n\
                            func.func @pi(%x: i64) -> i64 {\n %r = func.call @poly(%x, %x, %x) : (i64, i64, i64) -> i64\n func.return %r : i64\n}\n\
                            func.func @pf(%x: f64) -> f64 {\n %r = func.call @poly(%x, %x, %x) : (f64, f64, f64) -> f64\n func.return %r : f64\n}\n\
                            func.func @si(%x: i32) -> f64 {\n %r = func.call @shift(%x) : (i32) -> f64\n func.return %r : f64\n}\n\
@@ -185,7 +185,7 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         let ctx = Arc::new(dark_lang_dil::parser::ir::context::Context::new());
         let module = dark_lang_dil::vm::parse_module(
             &ctx,
-            "func.func @twice<T: number>(%a: T) -> T {\n %s = gen.add %a, %a : T\n func.return %s : T\n}\n\
+            "func.func @twice(%a: !gen.t<0: number>) -> !gen.t<0: number> {\n %s = gen.add %a, %a : !gen.t<0: number>\n func.return %s : !gen.t<0: number>\n}\n\
              func.func @answer() -> i64 {\n %c = arith.constant 42 : i64\n func.return %c : i64\n}",
             "lib.dil",
         )

@@ -3,32 +3,31 @@
 //! A definition is a symbol that names a type with parameters:
 //!
 //! ```text
-//! type.def @matrix<T: type, M: index, N: index> = tensor<MxNxT>
-//! type.def @list<T: type> = tuple<T, @list<T>>        recursive
+//! type.def @matrix = tensor<#gen.v<1>x#gen.v<2>x!gen.t<0>>
+//! type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>        recursive
 //! ```
+//!
+//! Its parameters are the ones its body uses (`doc/generics.md`).
 //!
 //! An application is replaced by the definition's body with the arguments substituted, so the
 //! module only ever holds the expanded type. A definition that mentions itself cannot be
 //! expanded: it stays as `Type::Apply`, a nominal type with the definition's identity.
 //!
 //! Definitions may be used before they are written, at any depth of `module`s, so they are
-//! collected before anything else is converted. Each gets a placeholder op that its generic
-//! parameters are owned by; converting the real `type.def` op later reuses that op.
+//! collected before anything else is converted. Each gets a placeholder op, which converting the
+//! real `type.def` op later reuses.
 
 use dark_lang_diagnostics::errors::diganostic_error::{
     ConstraintNotSatisfied, GenericArgCount, UnresolvedSymbol,
 };
 use smallvec::SmallVec;
 
-use super::{
-    generics::{Constraint, GenericDecl},
-    *,
-};
+use super::*;
 use crate::parser::ir::{
     attr::AttrValue,
     ids::OpId,
     op::Op,
-    types::{Binding, Bindings, GenericArg, GenericVar, Type, subst},
+    types::{Binding, Bindings, Bound, GenericArg, GenericVar, Type, subst},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,14 +43,14 @@ pub(super) struct TypeDef {
     pub node: NodeId,
     pub op: OpId,
     pub state: DefState,
-    pub decls: Vec<GenericDecl>,
+    pub params: Vec<GenericVar>,
     pub body: TypeId,
     pub recursive: bool,
 }
 
 /// What `type.def` conversion needs to know about a definition.
 pub struct TypeDefInfo {
-    pub decls: Vec<GenericDecl>,
+    pub params: Vec<GenericVar>,
     pub body: TypeId,
 }
 
@@ -70,7 +69,7 @@ impl Converter<'_> {
     // MARK: Collecting
 
     /// The children of `container` that collecting looks at: the ones that can hold more ops, and
-    /// ops that are a `type.def`, a `type.trait`, a `module` or have a generic header. Most ops
+    /// ops that are a `type.def`, a `type.trait` or a `module`. Most ops
     /// are none of these, so a pass over many is split across threads and keeps only the few.
     fn relevant_children(&self, container: NodeId) -> Vec<NodeId> {
         use rayon::prelude::*;
@@ -110,13 +109,6 @@ impl Converter<'_> {
                 continue;
             }
             let op_name = self.name_text(name_node);
-            // an op with a generic header owns its parameters, so it gets an id up front too
-            if op_name != "type.def" && self.find(item, NodeKind::GenericHeader).is_some() {
-                let name = self.module.intern_string(&op_name);
-                let op = self.module.add_op(Op::new(name));
-                self.predeclared.insert(item, op);
-                continue;
-            }
             match op_name.as_str() {
                 "type.def" => {
                     let Some(sym) = self.symbol_name_of(item) else {
@@ -137,14 +129,14 @@ impl Converter<'_> {
                             node: item,
                             op,
                             state: DefState::Pending,
-                            decls: Vec::new(),
+                            params: Vec::new(),
                             body: TypeId::POISON,
                             recursive: false,
                         },
                     );
                     self.type_def_keys.insert(item, key);
                 }
-                // traits are defined up front too, so a header can name one written later
+                // traits are defined up front too, so a bound can name one written later
                 "type.trait" => {
                     if let Some(sym) = self.symbol_name_of(item) {
                         let members: Vec<String> = self
@@ -208,26 +200,19 @@ impl Converter<'_> {
             return;
         }
         def.state = DefState::Active;
-        let (node, op) = (def.node, def.op);
+        let node = def.node;
 
-        // the body sees only its own parameters, whatever it was applied from
-        let outer = std::mem::take(&mut self.generics);
-        let decls = match self.find(node, NodeKind::GenericHeader) {
-            Some(header) => self.read_generic_header(header),
-            None => Vec::new(),
-        };
-        self.push_generics(&decls, op);
+        // the parameters are the ones the body uses
         let body = self
             .child_nodes(node)
             .into_iter()
             .find(|&n| is_type_kind(self.kind(n)))
             .map(|n| self.type_node(n))
             .unwrap_or(TypeId::POISON);
-        self.pop_generics();
-        self.generics = outer;
+        let params = self.params_used(&[body], |conv| conv.loc(node));
 
         if let Some(def) = self.type_defs.get_mut(key) {
-            def.decls = decls;
+            def.params = params;
             def.body = body;
             def.state = DefState::Done;
         }
@@ -239,7 +224,7 @@ impl Converter<'_> {
         self.complete_type_def(&key);
         let def = self.type_defs.get(&key)?;
         Some(TypeDefInfo {
-            decls: def.decls.clone(),
+            params: def.params.clone(),
             body: def.body,
         })
     }
@@ -282,18 +267,18 @@ impl Converter<'_> {
             None => Vec::new(),
         };
 
-        let (op, decls, body, state, recursive) = {
+        let (op, params, body, state, recursive) = {
             let d = &self.type_defs[&key];
-            (d.op, d.decls.clone(), d.body, d.state, d.recursive)
+            (d.op, d.params.clone(), d.body, d.state, d.recursive)
         };
         // while a definition is being converted its parameters are not known yet: an application
         // of itself from its own body takes whatever it is given
         if state != DefState::Active {
-            if args.len() != decls.len() {
-                self.error(at, GenericArgCount::diag(&display, decls.len(), args.len()));
+            if args.len() != params.len() {
+                self.error(at, GenericArgCount::diag(&display, params.len(), args.len()));
                 return TypeId::POISON;
             }
-            if !self.check_args(&decls, &args, at) {
+            if !self.check_args(&params, &args, at) {
                 return TypeId::POISON;
             }
         }
@@ -316,10 +301,8 @@ impl Converter<'_> {
 
         let mut bindings = Bindings::new();
         for (i, arg) in args.iter().enumerate() {
-            let var = GenericVar { index: i as u32,
-            };
-            bindings.insert(
-                var,
+            bindings.insert_at(
+                i as u32,
                 match *arg {
                     GenericArg::Type(t) => Binding::Type(t),
                     GenericArg::Param(p) => Binding::Param(p),
@@ -348,51 +331,45 @@ impl Converter<'_> {
             node
         };
         if is_type_kind(self.kind(inner)) {
-            // a lone name that is a constant parameter in scope passes that parameter on
-            if self.kind(inner) == NodeKind::BuiltinType
-                && self.find(inner, NodeKind::TypeParams).is_none()
-            {
-                if let Some(name) = self.find(inner, NodeKind::Name) {
-                    let text = self.name_text(name);
-                    let found = self
-                        .generics
-                        .iter()
-                        .rev()
-                        .find_map(|s| s.get(&text))
-                        .filter(|g| g.is_const)
-                        .map(|g| g.var);
-                    if let Some(var) = found {
-                        return GenericArg::Param(var);
-                    }
-                }
-            }
             return GenericArg::Type(self.type_node(inner));
+        }
+        // `#gen.v<1>`: a value parameter of the symbol around the application, passed on
+        let text = self.node_spelling(inner);
+        if let Some(body) = text.strip_prefix(&format!("#{}", crate::parser::dialects::generic::VALUE_PARAM)) {
+            let at = self.loc(inner);
+            if let Some(var) = self.value_param(body, at) {
+                return GenericArg::Param(var);
+            }
         }
         GenericArg::Const(self.attr_node(inner))
     }
 
     /// Each argument must be the kind its parameter is, and satisfy its constraint.
-    fn check_args(&mut self, decls: &[GenericDecl], args: &[GenericArg], at: Where) -> bool {
+    fn check_args(&mut self, params: &[GenericVar], args: &[GenericArg], at: Where) -> bool {
         let mut ok = true;
-        for (decl, arg) in decls.iter().zip(args) {
+        for (param, arg) in params.iter().zip(args) {
             let shown = match arg {
                 GenericArg::Type(t) => self.type_str(*t),
                 GenericArg::Const(_) => "a constant".to_owned(),
                 GenericArg::Param(_) => "a constant parameter".to_owned(),
             };
-            let good = match (&decl.constraint, arg) {
-                (Constraint::Trait(c), GenericArg::Type(t)) => self.satisfies(c, *t),
-                (Constraint::Type(_), GenericArg::Const(_) | GenericArg::Param(_)) => true,
+            let good = match (param.bound, arg) {
+                (Bound::Trait(_), GenericArg::Type(t)) => {
+                    let c = param.trait_name(self.ctx).unwrap_or("type");
+                    self.satisfies(c, *t)
+                }
+                (Bound::Value(_), GenericArg::Const(_) | GenericArg::Param(_)) => true,
                 _ => false,
             };
             if !good {
-                let wanted = match &decl.constraint {
-                    Constraint::Trait(c) => c.clone(),
-                    Constraint::Type(t) => format!("a constant of type {}", self.type_str(*t)),
+                let wanted = match param.bound {
+                    Bound::Trait(_) => param.trait_name(self.ctx).unwrap_or("type").to_owned(),
+                    Bound::Value(t) => format!("a constant of type {}", self.type_str(t)),
                 };
+                let name = self.param_str(*param);
                 self.error(
                     at,
-                    ConstraintNotSatisfied::diag(&shown, &decl.name, &wanted),
+                    ConstraintNotSatisfied::diag(&shown, &name, &wanted),
                 );
                 ok = false;
             }
@@ -407,13 +384,11 @@ fn is_relevant(cst: &Cst, buf: &TokenizedBuffer, item: NodeId) -> bool {
     match cst.node(item).kind {
         NodeKind::Region | NodeKind::Block => true,
         NodeKind::Op => {
-            let (mut name, mut header) = (None, false);
+            let mut name = None;
             for c in cst.children_of(item) {
                 if let CstChild::Node(n) = c {
-                    match cst.node(n).kind {
-                        NodeKind::Name if name.is_none() => name = Some(n),
-                        NodeKind::GenericHeader => header = true,
-                        _ => {}
+                    if cst.node(n).kind == NodeKind::Name && name.is_none() {
+                        name = Some(n);
                     }
                 }
             }
@@ -425,15 +400,12 @@ fn is_relevant(cst: &Cst, buf: &TokenizedBuffer, item: NodeId) -> bool {
                 CstChild::Node(_) => None,
             });
             let mut tokens = tokens.peekable();
-            // written as a string: the generic form, which has no generic header or custom name
+            // written as a string: the generic form, which has no custom name
             if tokens
                 .peek()
                 .is_some_and(|&t| buf.get_kind(t) == IrTokenKind::StringLiteral)
             {
                 return false;
-            }
-            if header {
-                return true;
             }
             let text: String = tokens.map(|t| buf.get_token_text(t).into_owned()).collect();
             matches!(text.as_str(), "type.def" | "type.trait" | "module")

@@ -28,22 +28,26 @@ func.func private @ext(i32, f32) -> (i32, f32)    a declaration: types only, no 
 ## Generic functions
 
 ```text
-func.func @double<T: integer>(%a: T) -> T {         T is in scope for the signature and the body
-  %r = gen.add %a, %a : T                            a gen op: arith.addi once T is i32, legal because T: integer
-  func.return %r : T
+!T = !gen.t<0: integer>                             the type parameter at position 0, named once by an alias
+func.func @double(%a: !T) -> !T {                   no header: the signature's parameters are the function's
+  %r = gen.add %a, %a : !T                           a gen op: arith.addi once !T is i32, legal because the bound is integer
+  func.return %r : !T
 }
-func.func @fill<T, N: index>(%a: tensor<NxT>) -> tensor<NxT> { … }
+func.func @fill(%a: tensor<#gen.v<1>x!gen.t<0>>) -> tensor<#gen.v<1>x!gen.t<0>> { … }
 
 %x = func.call @double<i32>(%a) : (i32) -> i32       explicit arguments
 %y = func.call @double(%b) : (i64) -> i64            or inferred from the types at the call
 ```
 
-- **Parameters.** `<T: trait>` declares a type parameter, `<T>` is `<T: type>`, and
-  `<N: index>` (a type as the constraint) a *constant* one. Traits: `type` (a bound that promises
-  nothing), `integer`, `float`, `number` (integer or float), and the ones `gen.trait` defines. Constant parameters are dimensions: `tensor<NxT>`, `vector<4xT>`,
-  `tensor<Nx4xT>`. A parameter is visible only in its function; two functions may use one name.
-- **Checked once.** A body works on `T` with `gen` ops, and the bound is all it may use (as in
-  Rust): `T: integer` gives `gen.and`, `T: float` does not (`E241`). A concrete op on `T` is `E244`.
+- **Parameters.** Written where they are used, as in MLIR: `!gen.t<i: trait>` is the type parameter at
+  position `i` (`!gen.t<i>` is bounded by `type`), `#gen.v<i>` a *value* parameter (an `index`;
+  `#gen.v<i: i32>` for another integer). Every use carries the bound (`E246` if two differ), so an alias
+  names it once. Traits: `type` (a bound that promises nothing), `integer`, `float`, `number` (integer or
+  float), and the ones `gen.trait` defines. Value parameters are dimensions: `tensor<#gen.v<1>x!T>`,
+  `tensor<#gen.v<1>x4x!T>`. A function's parameters are the ones its signature uses.
+- **Checked once.** A body works on a parameter with `gen` ops, and the bound is all it may use (as in
+  Rust): `!gen.t<0: integer>` gives `gen.and`, `!gen.t<0: float>` does not (`E241`). A concrete op on a
+  parameter is `E244`.
   The declarations live in the op's `generics` attribute and types mention them as `Type::Generic`
   (a position, printed by name). See [`generics`](crate::doc::generics) and
   [`verify`](crate::doc::verify).
@@ -201,12 +205,13 @@ A sum type needs no op of its own: it is a `struct` of a tag and a `union` of th
 `type.def` over type parameters makes it generic.
 
 ```text
-type.def @Option<T: type> = struct<tag: i1, payload: union<some: T>>
-type.def @Result<T: type, E: type> = struct<tag: i1, payload: union<ok: T, err: E>>
+type.def @Option = struct<tag: i1, payload: union<some: !gen.t<0>>>
+type.def @Result = struct<tag: i1, payload: union<ok: !gen.t<0>, err: !gen.t<1>>>
 
-%p = union.make %x, some : union<some: T>             construct: the payload, then the tag
-%o = struct.make %t, %p : @Option<T>
-%tag = struct.extract %o, tag : @Option<T>            match: branch on the tag, then read that variant
+!T = !gen.t<0>
+%p = union.make %x, some : union<some: !T>            construct: the payload, then the tag
+%o = struct.make %t, %p : @Option<!T>
+%tag = struct.extract %o, tag : @Option<!T>           match: branch on the tag, then read that variant
 cf.cond_br %tag, ^yes, ^no
 ```
 
@@ -224,19 +229,20 @@ dialect has `affine.apply #map(%dims)[%symbols]` and `affine.for %i = 0 to 10 st
 ## `type`
 
 ```text
-type.def @pair<T> = tuple<T, T>              @pair<i32> in a type is tuple<i32, i32>
-type.def @list<T> = tuple<T, @list<T>>         recursive: stays nominal
+type.def @pair = tuple<!gen.t<0>, !gen.t<0>>             @pair<i32> in a type is tuple<i32, i32>
+type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>     recursive: stays nominal
 type.trait @numeric = integer, float          a trait: the union of others
 ```
 
 Definitions may be used before they are written, also inside `module`s (`@lib::@pair<i32>`). A
-trait is a set of kinds of type: `T: numeric` accepts integers and floats, and a parameter declared
-`integer` may be used where `numeric` is required.
+trait is a set of kinds of type: `!gen.t<0: numeric>` accepts integers and floats, and a parameter
+bounded by `integer` may be used where `numeric` is required. A definition's parameters are the ones
+its body uses.
 
 ## Naming types: `where`
 
 ```text
-func.func @f<T: type>(%a: M) -> M where M = tensor<4xT> { … }
+func.func @f(%a: M) -> M where M = tensor<4x!gen.t<0>> { … }
 ```
 
 Names for types, in scope in the signature and the body of that function only.

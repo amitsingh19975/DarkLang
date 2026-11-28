@@ -511,16 +511,18 @@ checks) treat it like any other function.
 ## Generic parameters and bounds
 
 ```text
-func.func @id<T>(%a: T) -> T { ... }                     no bound: `type`, only moved and passed on
-func.func @add<T: number>(%a: T, %b: T) -> T {
-  %s = gen.add %a, %b : T                                   a `gen` op, allowed by the bound
+func.func @id(%a: !gen.t<0>) -> !gen.t<0> { ... }         no bound: `type`, only moved and passed on
+!T = !gen.t<0: number>
+func.func @add(%a: !T, %b: !T) -> !T {
+  %s = gen.add %a, %b : !T                                  a `gen` op, allowed by the bound
   ...
 ```
 
-A body applies **`gen` ops** to a parameter, never a concrete op: `arith.addi` on `T` is `E244`, which
-names the `gen` op to write instead. A parameter is **checked once**, where the function is written: a
-`gen` op its bound does not give is `E241` (`T: float` gives no `gen.and`; a parameter written without
-a bound is `T: type`, which gives nothing, so it can only be moved, copied and passed on). On a concrete
+A body applies **`gen` ops** to a parameter, never a concrete op: `arith.addi` on `!T` is `E244`, which
+names the `gen` op to write instead. A parameter carries its bound on every use (`E246` when two uses of
+one position differ, `E245` for one that is not a parameter), and is **checked once**, where the function
+is written: a `gen` op its bound does not give is `E241` (`!gen.t<0: float>` gives no `gen.and`;
+`!gen.t<0>` is bounded by `type`, which gives nothing, so it can only be moved, copied and passed on). On a concrete
 type a `gen` op needs a meaning (`E243`), and a `gen.trait` naming an unknown operation is `E242`. A call
 only has to satisfy the bound (`E103`), so an instance never fails. There is no choice by type in a body
 (the old `type.if` is gone); see [`generics`](crate::doc::generics).

@@ -1,5 +1,6 @@
-// Generics: a body works on its parameter with `gen` ops, checked against the bound where they are
-// written; specializing makes `gen.add` an `arith.addi` for i32 and an `arith.addf` for f32.
+// Generics: a parameter is written where it is used (`!gen.t<0: number>`, named once by the alias `!T`),
+// and a body works on it with `gen` ops, checked against the bound where they are written;
+// specializing makes `gen.add` an `arith.addi` for i32 and an `arith.addf` for f32.
 //
 // Stack slots: `--lower` runs `lower` (every lowerable dialect, until none is left) and then `mem2reg`, which turns a one-element
 // `memref.alloca` that is only loaded and stored into values, with block arguments where paths meet.
@@ -22,9 +23,10 @@
 //   cargo run -- --check --verify-each ./crates/cli/src/test_0.dil
 //   cargo run -- --check --lower --print-ir-after mem2reg ./crates/cli/src/test_0.dil
 
-func.func @mix<T: number>(%a: T, %b: T) -> T {
-    %r = gen.add %a, %b : T
-    func.return %r : T
+!T = !gen.t<0: number>
+func.func @mix(%a: !T, %b: !T) -> !T {
+    %r = gen.add %a, %b : !T
+    func.return %r : !T
 }
 
 func.func @main(%x: i32, %y: f32) {

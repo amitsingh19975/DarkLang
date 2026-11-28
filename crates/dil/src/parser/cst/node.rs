@@ -113,12 +113,6 @@ pub enum NodeKind {
     /// `name: type` inside `struct<…>` / `union<…>`.
     Field,
 
-    /// `<T: integer, N: index>` after a symbol name: the parameters of a generic function or
-    /// `type.def`, scoped to that symbol.
-    GenericHeader,
-    /// `T: integer`: a `Name`, `:`, and the constraint (a type such as `type`, `index`, or a
-    /// trait name; the CST does not decide which).
-    GenericParam,
     /// `where M = tensor<4xT>, ...` after a function's results: names for types, in scope in the
     /// signature and the body.
     WhereClause,

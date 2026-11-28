@@ -1,9 +1,9 @@
 //! The `type` dialect: named, parametric types.
 //!
 //! ```text
-//! type.def @pair<T: type> = tuple<T, T>
-//! type.def @matrix<T: type, M: index, N: index> = tensor<MxNxT>
-//! type.def @list<T: type> = tuple<T, @list<T>>         recursive: stays a nominal type
+//! type.def @pair = tuple<!gen.t<0>, !gen.t<0>>
+//! type.def @matrix = tensor<#gen.v<1>x#gen.v<2>x!gen.t<0>>
+//! type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>         recursive: stays a nominal type
 //! ```
 //!
 //! A `type.def` defines a symbol. `@pair<i32>` in type position is the body with the arguments

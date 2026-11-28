@@ -66,8 +66,6 @@ pub struct Writer<'a> {
     output: &'a mut dyn fmt::Write,
     indent: usize,
     options: DumpOptions,
-    /// The generic symbol being written, whose header names the type parameters printed inside it (a parameter is only a position).
-    generic: Option<OpId>,
 }
 
 impl<'a> Writer<'a> {
@@ -85,7 +83,6 @@ impl<'a> Writer<'a> {
             output,
             indent: 0,
             options,
-            generic: None,
         }
     }
 
@@ -272,20 +269,7 @@ impl<'a> Writer<'a> {
     }
 
     pub fn write_op(&mut self, ctx: &Context, module: &Module, id: OpId) -> fmt::Result {
-        // the parameters used inside a generic symbol are its header's: names come from there
-        let outer = self.generic;
-        if module.enclosing_generic(ctx, id) == Some(id) {
-            self.generic = Some(id);
-        }
-        let written = self.write_op_inner(ctx, module, id);
-        self.generic = outer;
-        written
-    }
-
-    /// Writes a type parameter used outside any generic symbol being written (a type printed on its own) by `fallback` and its position.
-    pub fn in_generic(&mut self, owner: Option<OpId>) -> &mut Self {
-        self.generic = owner;
-        self
+        self.write_op_inner(ctx, module, id)
     }
 
     fn write_op_inner(&mut self, ctx: &Context, module: &Module, id: OpId) -> fmt::Result {
@@ -496,56 +480,6 @@ impl<'a> Writer<'a> {
             })?;
         }
         Ok(())
-    }
-
-    /// `<T: integer, N: index>` from a `generics` attribute; nothing if there is none.
-    pub(crate) fn write_generics_header(
-        &mut self,
-        ctx: &Context,
-        module: &Module,
-        attrs: AttrId,
-    ) -> fmt::Result {
-        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(attrs) else {
-            return Ok(());
-        };
-        let key = module.keys.generics;
-        let Some((_, list)) = items.iter().find(|(k, _)| *k == key) else {
-            return Ok(());
-        };
-        let Some(AttrValue::List(entries, _)) = ctx.get_attr(*list) else {
-            return Ok(());
-        };
-        let (name_key, constraint_key) = (module.keys.name, module.keys.constraint);
-        self.output.write_char('<')?;
-        for (i, entry) in entries.iter().enumerate() {
-            let AttrValue::Dict(fields, _) = entry else {
-                continue;
-            };
-            if i != 0 {
-                self.output.write_str(", ")?;
-            }
-            let field = |key| {
-                fields
-                    .iter()
-                    .find(|(k, _)| *k == key)
-                    .and_then(|(_, v)| ctx.get_attr(*v))
-            };
-            if let Some(AttrValue::Str(name, _)) = field(name_key) {
-                self.output.write_str(module.get_string(*name))?;
-            }
-            // `<T>` is `<T: type>`: the bound that promises nothing is not written
-            if matches!(field(constraint_key), Some(AttrValue::Str(c, _)) if module.get_string(*c) == "type")
-            {
-                continue;
-            }
-            self.output.write_str(": ")?;
-            match field(constraint_key) {
-                Some(AttrValue::Str(c, _)) => self.output.write_str(module.get_string(*c))?,
-                Some(AttrValue::Type(ty, _)) => self.write_type(ctx, module, *ty)?,
-                _ => {}
-            }
-        }
-        self.output.write_char('>')
     }
 
     /// `^label(%a, %b : T1, T2)`: a branch target with the values it is passed.
@@ -1001,7 +935,7 @@ impl<'a> Writer<'a> {
                 self.output.write_str("array<")?;
                 match len {
                     Dim::Fixed(n) => write!(self.output, "{n}")?,
-                    Dim::Param(var) => self.write_generic_name(ctx, module, *var, "N")?,
+                    Dim::Param(var) => self.write_generic_param(ctx, module, *var)?,
                     Dim::Dynamic => self.output.write_char('?')?,
                 }
                 self.output.write_char('x')?;
@@ -1015,7 +949,7 @@ impl<'a> Writer<'a> {
                 self.output.write_char('>')
             }
             Type::Func(signature) => self.write_type_signature(ctx, module, signature),
-            Type::Generic(var) => self.write_generic_name(ctx, module, *var, "T"),
+            Type::Generic(var) => self.write_generic_param(ctx, module, *var),
             Type::Apply { def, args } => {
                 match module
                     .ops
@@ -1042,7 +976,7 @@ impl<'a> Writer<'a> {
                                 None => self.output.write_str("?")?,
                             },
                             GenericArg::Param(v) => {
-                                self.write_generic_name(ctx, module, *v, "N")?
+                                self.write_generic_param(ctx, module, *v)?
                             }
                         }
                     }
@@ -1571,18 +1505,23 @@ impl<'a> Writer<'a> {
         write!(self.output, "{}", module.buf.value_store.get_real(&id))
     }
 
-    /// A generic parameter by the name its function declared (`generics` attribute of the
-    /// owner op); `fallback` plus its position when that is not known.
-    fn write_generic_name(
-        &mut self,
-        ctx: &Context,
-        module: &Module,
-        var: super::types::GenericVar,
-        fallback: &str,
-    ) -> fmt::Result {
-        match self.generic.and_then(|owner| generic_param_name(ctx, module, owner, var)) {
-            Some(name) => self.output.write_str(name),
-            None => write!(self.output, "{fallback}{}", var.index),
+    /// A generic parameter as it is written: `!gen.t<0: number>` (`!gen.t<0>` for `type`), `#gen.v<1>` (`#gen.v<1: i32>` for a value
+    /// that is not an `index`).
+    fn write_generic_param(&mut self, ctx: &Context, module: &Module, var: super::types::GenericVar) -> fmt::Result {
+        use crate::parser::dialects::generic::{TYPE_PARAM, VALUE_PARAM};
+        match var.bound {
+            super::types::Bound::Trait(_) => match var.trait_name(ctx) {
+                Some(bound) if bound != "type" => write!(self.output, "!{TYPE_PARAM}<{}: {bound}>", var.index),
+                _ => write!(self.output, "!{TYPE_PARAM}<{}>", var.index),
+            },
+            super::types::Bound::Value(ty) => {
+                write!(self.output, "#{VALUE_PARAM}<{}", var.index)?;
+                if !matches!(ctx.get_type(ty), Some(Type::Index)) {
+                    self.output.write_str(": ")?;
+                    self.write_type(ctx, module, ty)?;
+                }
+                self.output.write_char('>')
+            }
         }
     }
 
@@ -1590,7 +1529,7 @@ impl<'a> Writer<'a> {
         match dim {
             VecDim::Fixed(n) => write!(self.output, "{n}"),
             VecDim::Scalable(n) => write!(self.output, "[{n}]"),
-            VecDim::Param(v) => self.write_generic_name(ctx, module, v, "N"),
+            VecDim::Param(v) => self.write_generic_param(ctx, module, v),
         }
     }
 
@@ -1598,7 +1537,7 @@ impl<'a> Writer<'a> {
         match dim {
             Dim::Fixed(n) => write!(self.output, "{n}"),
             Dim::Dynamic => self.output.write_char('?'),
-            Dim::Param(v) => self.write_generic_name(ctx, module, v, "N"),
+            Dim::Param(v) => self.write_generic_param(ctx, module, v),
         }
     }
 }
@@ -1624,30 +1563,3 @@ pub(crate) fn is_bare_name(text: &str) -> bool {
     ident(parts.next().unwrap_or("")) && parts.all(|p| ident(p) || number(p))
 }
 
-/// The declared name of generic parameter `var`: entry `index` of the `generics` attribute of `owner`, the generic symbol whose header it is in
-/// (a list of `{name = "T", constraint = ...}`).
-pub(crate) fn generic_param_name(
-    ctx: &Context,
-    module: &Module,
-    owner: super::ids::OpId,
-    var: super::types::GenericVar,
-) -> Option<&'static str> {
-    let owner = module.ops.get(owner)?;
-    let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else {
-        return None;
-    };
-    let key = module.keys.generics;
-    let (_, list) = items.iter().find(|(k, _)| *k == key)?;
-    let AttrValue::List(entries, _) = ctx.get_attr(*list)? else {
-        return None;
-    };
-    let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else {
-        return None;
-    };
-    let name_key = module.keys.name;
-    let (_, name) = fields.iter().find(|(k, _)| *k == name_key)?;
-    match ctx.get_attr(*name)? {
-        AttrValue::Str(s, _) => Some(module.get_string(*s)),
-        _ => None,
-    }
-}

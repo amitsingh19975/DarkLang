@@ -517,7 +517,7 @@ mod convert {
     #[test]
     fn mixed_items_and_nesting() {
         same_output(&format!(
-            "type.def @pair<T: type> = tuple<T, T>\n{}module @m {{\n{}}}\ntype.trait @n = integer, float\n{}",
+            "type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\n{}module @m {{\n{}}}\ntype.trait @n = integer, float\n{}",
             functions_from(0, 8),
             functions_from(0, 3),
             functions_from(100, 8)
@@ -525,11 +525,11 @@ mod convert {
     }
 
     #[test]
-    fn generic_functions_keep_one_id_per_owner() {
+    fn generic_functions_convert_as_they_do_in_order() {
         let mut src = String::from("type.trait @num = integer, float\n");
         for i in 0..30 {
             src.push_str(&format!(
-                "func.func @id{i}<T: num>(%a: T) -> T {{\n func.return %a : T\n}}\n\
+                "func.func @id{i}(%a: !gen.t<0: num>) -> !gen.t<0: num> {{\n func.return %a : !gen.t<0: num>\n}}\n\
                  func.func @use{i}(%x: i32) -> i32 {{\n %r = func.call @id{i}(%x) : (i32) -> i32\n func.return %r : i32\n}}\n"
             ));
         }

@@ -147,7 +147,6 @@ fn function(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) -> Opti
             w.write_str(" ")?;
         }
         w.write_symbol_ref(module, &[op.sym_name])?;
-        w.write_generics_header(ctx, module, op.attrs)?;
         w.write_str("(")?;
         match &blocks {
             Some(blocks) => {

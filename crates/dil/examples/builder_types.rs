@@ -18,13 +18,13 @@ fn main() {
             b.struct_make(point, &[y, x])
         });
 
-    // type.def @pair<T: type> = tuple<T, T>
+    // type.def @pair = tuple<!gen.t<0>, !gen.t<0>>
     let mut d = b.type_def("pair");
     let t = d.generic("T", "type");
     let pair = d.define(|b, _| b.tuple(&[t, t]));
     let pair_of_ints = pair.apply(&mut b, &[i32.into()]);
 
-    // type.def @list<T: type> = tuple<T, @list<T>>: applying itself makes it recursive
+    // type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>: applying itself makes it recursive
     let mut d = b.type_def("list");
     let t = d.generic("T", "type");
     let list = d.define(|b, me| {

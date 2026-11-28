@@ -28,20 +28,20 @@ fn checked(src: &str) -> String {
     format!("{}{}", c.diagnostics, capture.take())
 }
 
-const SUM: &str = "func.func @f<T: number>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n %d = gen.sub %s, %b : T\n \
-                   %c = gen.lt %a, %b : T\n %z = gen.zero : T\n %n = gen.neg %z : T\n %w = gen.cast %a : T to f64\n func.return %s : T\n}";
+const SUM: &str = "func.func @f(%a: !gen.t<0: number>, %b: !gen.t<0: number>) -> !gen.t<0: number> {\n %s = gen.add %a, %b : !gen.t<0: number>\n %d = gen.sub %s, %b : !gen.t<0: number>\n \
+                   %c = gen.lt %a, %b : !gen.t<0: number>\n %z = gen.zero : !gen.t<0: number>\n %n = gen.neg %z : !gen.t<0: number>\n %w = gen.cast %a : !gen.t<0: number> to f64\n func.return %s : !gen.t<0: number>\n}";
 
 #[test]
 fn gen_ops_round_trip() {
     let text = round_trip(SUM);
-    for op in ["gen.add", "gen.sub", "gen.lt", "gen.zero", "gen.neg", "gen.cast %a : T to f64"] {
+    for op in ["gen.add", "gen.sub", "gen.lt", "gen.zero", "gen.neg", "gen.cast %a : !gen.t<0: number> to f64"] {
         assert!(text.contains(op), "{op}:\n{text}");
     }
 }
 
 #[test]
 fn a_gen_trait_round_trips_and_is_a_bound() {
-    let src = "gen.trait @addable = [add, eq, zero]\nfunc.func @f<T: addable>(%a: T) -> T {\n %s = gen.add %a, %a : T\n func.return %s : T\n}";
+    let src = "gen.trait @addable = [add, eq, zero]\nfunc.func @f(%a: !gen.t<0: addable>) -> !gen.t<0: addable> {\n %s = gen.add %a, %a : !gen.t<0: addable>\n func.return %s : !gen.t<0: addable>\n}";
     let text = round_trip(src);
     assert!(text.contains("gen.trait @addable = [add, eq, zero]"), "{text}");
     assert_eq!(checked(src), "", "a body that uses only what its bound gives is fine");
@@ -49,15 +49,15 @@ fn a_gen_trait_round_trips_and_is_a_bound() {
 
 #[test]
 fn an_operation_the_bound_does_not_give_is_an_error_where_the_body_is_written() {
-    let float = "func.func @f<T: float>(%a: T) -> T {\n %s = gen.and %a, %a : T\n func.return %s : T\n}";
+    let float = "func.func @f(%a: !gen.t<0: float>) -> !gen.t<0: float> {\n %s = gen.and %a, %a : !gen.t<0: float>\n func.return %s : !gen.t<0: float>\n}";
     let shown = checked(float);
     assert!(shown.contains("E241") && shown.contains("and"), "{shown}");
 
-    let listed = "gen.trait @addable = [add]\nfunc.func @f<T: addable>(%a: T) -> T {\n %s = gen.mul %a, %a : T\n func.return %s : T\n}";
+    let listed = "gen.trait @addable = [add]\nfunc.func @f(%a: !gen.t<0: addable>) -> !gen.t<0: addable> {\n %s = gen.mul %a, %a : !gen.t<0: addable>\n func.return %s : !gen.t<0: addable>\n}";
     let shown = checked(listed);
     assert!(shown.contains("E241") && shown.contains("mul") && shown.contains("addable"), "{shown}");
 
-    let nothing = "func.func @f<T: type>(%a: T) -> T {\n %s = gen.add %a, %a : T\n func.return %s : T\n}";
+    let nothing = "func.func @f(%a: !gen.t<0>) -> !gen.t<0> {\n %s = gen.add %a, %a : !gen.t<0>\n func.return %s : !gen.t<0>\n}";
     assert!(checked(nothing).contains("E241"));
 
     assert_eq!(checked(SUM), "", "`number` gives arithmetic, comparisons, constants and casts");
@@ -126,7 +126,7 @@ fn bounds_give_operations() {
 #[test]
 fn a_gen_trait_read_from_a_dilm_is_still_a_bound() {
     use crate::parser::ir::dilm::{DilmFile, Roots, write};
-    let lib = run("gen.trait @addable = [add]\nfunc.func @f<T: addable>(%a: T) -> T {\n %s = gen.add %a, %a : T\n func.return %s : T\n}");
+    let lib = run("gen.trait @addable = [add]\nfunc.func @f(%a: !gen.t<0: addable>) -> !gen.t<0: addable> {\n %s = gen.add %a, %a : !gen.t<0: addable>\n func.return %s : !gen.t<0: addable>\n}");
     assert!(!lib.has_error, "{}", lib.diagnostics);
     let file = DilmFile::open(write(&lib.ctx, &lib.module).expect("writes")).expect("opens");
     // another context: nothing there has converted the trait from text
@@ -151,10 +151,10 @@ fn a_gen_trait_read_from_a_dilm_is_still_a_bound() {
 #[test]
 fn a_gen_body_specialized_for_each_type_runs_on_the_vm() {
     use crate::vm::{Value, Vm};
-    let src = "func.func @poly<T: number>(%x: T, %a: T, %b: T) -> T {\n %xx = gen.mul %x, %x : T\n %ax = gen.mul %a, %xx : T\n \
-               %r = gen.add %ax, %b : T\n func.return %r : T\n}\n\
-               func.func @shift<T: number>(%a: T) -> f64 {\n %n = gen.neg %a : T\n %one = gen.one : T\n %s = gen.add %n, %one : T\n \
-               %f = gen.cast %s : T to f64\n func.return %f : f64\n}\n\
+    let src = "func.func @poly(%x: !gen.t<0: number>, %a: !gen.t<0: number>, %b: !gen.t<0: number>) -> !gen.t<0: number> {\n %xx = gen.mul %x, %x : !gen.t<0: number>\n %ax = gen.mul %a, %xx : !gen.t<0: number>\n \
+               %r = gen.add %ax, %b : !gen.t<0: number>\n func.return %r : !gen.t<0: number>\n}\n\
+               func.func @shift(%a: !gen.t<0: number>) -> f64 {\n %n = gen.neg %a : !gen.t<0: number>\n %one = gen.one : !gen.t<0: number>\n %s = gen.add %n, %one : !gen.t<0: number>\n \
+               %f = gen.cast %s : !gen.t<0: number> to f64\n func.return %f : f64\n}\n\
                func.func @pi(%x: i64) -> i64 {\n %r = func.call @poly(%x, %x, %x) : (i64, i64, i64) -> i64\n func.return %r : i64\n}\n\
                func.func @pf(%x: f64) -> f64 {\n %r = func.call @poly(%x, %x, %x) : (f64, f64, f64) -> f64\n func.return %r : f64\n}\n\
                func.func @si(%x: i32) -> f64 {\n %r = func.call @shift(%x) : (i32) -> f64\n func.return %r : f64\n}\n\
@@ -174,8 +174,8 @@ fn a_gen_body_specialized_for_each_type_runs_on_the_vm() {
 #[test]
 fn constants_and_negation_on_a_vector() {
     use crate::vm::{Value, Vm};
-    let src = "func.func @g<T: number, N: index>(%v: vector<NxT>) -> vector<NxT> {\n %n = gen.neg %v : vector<NxT>\n \
-               %one = gen.one : vector<NxT>\n %r = gen.add %n, %one : vector<NxT>\n func.return %r : vector<NxT>\n}\n\
+    let src = "func.func @g(%v: vector<#gen.v<1>x!gen.t<0: number>>) -> vector<#gen.v<1>x!gen.t<0: number>> {\n %n = gen.neg %v : vector<#gen.v<1>x!gen.t<0: number>>\n \
+               %one = gen.one : vector<#gen.v<1>x!gen.t<0: number>>\n %r = gen.add %n, %one : vector<#gen.v<1>x!gen.t<0: number>>\n func.return %r : vector<#gen.v<1>x!gen.t<0: number>>\n}\n\
                func.func @f(%v: vector<2xi32>) -> vector<2xi32> {\n %r = func.call @g(%v) : (vector<2xi32>) -> vector<2xi32>\n func.return %r : vector<2xi32>\n}";
     let vm = Vm::new();
     vm.set_leak_report(false);

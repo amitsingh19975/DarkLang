@@ -56,7 +56,7 @@ pub use link::{Bodies, LinkReport, Roots, import_module};
 pub use upgrade::{CURRENT_EDITION, OpRecord, Upgrader, UpgraderRegistry};
 
 /// The version of the layout of the file. A file of another version is not read.
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 
 const MAGIC: &[u8; 4] = b"DILM";
 

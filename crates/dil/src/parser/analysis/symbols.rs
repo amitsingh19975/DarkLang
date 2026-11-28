@@ -579,8 +579,8 @@ mod tests {
     #[test]
     fn an_applied_recursive_type_def_is_a_reference() {
         let c = crate::testing::convert::run(
-            "type.def @list<T: type> = tuple<T, @list<T>>\n\
-             type.def @unused<T: type> = tuple<T, @unused<T>>\n\
+            "type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>\n\
+             type.def @unused = tuple<!gen.t<0>, @unused<!gen.t<0>>>\n\
              func.func @f(%l: @list<i32>) {\n func.return\n}",
         );
         assert!(!c.has_error, "{}", c.diagnostics);
@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn applications_inside_other_types_and_signatures_are_found() {
         let c = crate::testing::convert::run(
-            "type.def @list<T: type> = tuple<T, @list<T>>\n\
+            "type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>\n\
              func.func @g(%a: tuple<i32, @list<f32>>) -> @list<i32> {\n func.return %a\n}",
         );
         let info = analyse(&c.module, &c.ctx);
@@ -624,7 +624,7 @@ mod tests {
     #[test]
     fn a_non_recursive_type_def_is_expanded_so_nothing_applies_it() {
         let c = crate::testing::convert::run(
-            "type.def @pair<T: type> = tuple<T, T>\nfunc.func @f(%p: @pair<i32>) {\n func.return\n}",
+            "type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\nfunc.func @f(%p: @pair<i32>) {\n func.return\n}",
         );
         let info = analyse(&c.module, &c.ctx);
         assert!(!info.is_type_used(type_def_of(&c.module, "pair")));
@@ -650,7 +650,7 @@ mod tests {
     #[test]
     fn an_erased_definition_that_is_still_applied_is_dangling() {
         let mut c = crate::testing::convert::run(
-            "type.def @list<T: type> = tuple<T, @list<T>>\nfunc.func @f(%l: @list<i32>) {\n func.return\n}",
+            "type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>\nfunc.func @f(%l: @list<i32>) {\n func.return\n}",
         );
         let list = type_def_of(&c.module, "list");
         c.module.remove_op(list);

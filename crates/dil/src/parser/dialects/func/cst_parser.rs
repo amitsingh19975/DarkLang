@@ -21,10 +21,6 @@ impl IrCstParser for FuncDialect {
             "func.func" => {
                 p.visibility();
                 p.symbol_ref();
-                // `<T: integer, N: index>`
-                if p.at(LAngle) {
-                    p.generic_header();
-                }
                 params(p);
                 p.opt_result_types();
                 // `where M = tensor<4xT>`

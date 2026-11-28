@@ -485,7 +485,7 @@ impl Converter<'_> {
             .module
             .intern_token_span(TokenSpan::new(at.first, name_len));
         self.note_dialect_used(dialect_id);
-        // an op created ahead of time keeps its identity (generic parameters are owned by it)
+        // an op created ahead of time (a `type.def`) keeps its identity
         let id = match self.predeclared.remove(&node) {
             Some(id) => {
                 *self.module.op_mut(id) = op;
@@ -807,60 +807,26 @@ impl<'a> OpConv<'_, 'a> {
         self.conv.type_def_info(self.node)
     }
 
-    /// Records `decls` as the op's `generics` attribute without putting them in scope.
-    pub fn record_generics(&mut self, decls: &[super::generics::GenericDecl]) {
-        let attr = self.conv.generics_attr(decls);
+    /// Records the parameters `types` use as the op's `generics` attribute (a generic function's signature, a `type.def`'s body): what
+    /// makes the op a generic symbol. Nothing when they use none.
+    pub fn derive_generics(&mut self, types: &[TypeId]) {
+        let node = self.node;
+        let params = self.conv.params_used(types, |conv| conv.loc(node));
+        if !params.is_empty() {
+            let attr = self.conv.generics_attr(&params);
+            self.set_attr("generics", attr);
+        }
+    }
+
+    /// Records `params` as the op's `generics` attribute.
+    pub fn record_generics(&mut self, params: &[crate::parser::ir::types::GenericVar]) {
+        let attr = self.conv.generics_attr(params);
         self.set_attr("generics", attr);
     }
 
-    /// Reads the parameters of a `GenericHeader` node.
-    pub fn read_generics(&mut self, header: NodeId) -> Vec<super::generics::GenericDecl> {
-        self.conv.read_generic_header(header)
-    }
-
-    /// Declares generic parameters of this op (a function's `<T: integer, N: index>`) and puts
-    /// them in scope until [`Self::end_generics`]; records them in the `generics` attribute.
-    /// Types and dimensions written after this can use them. Returns the parameters in order.
-    pub fn declare_generics(
-        &mut self,
-        decls: &[super::generics::GenericDecl],
-    ) -> Vec<crate::parser::ir::types::GenericVar> {
-        let vars = self.conv.push_generics(decls, self.id);
-        let attr = self.conv.generics_attr(decls);
-        self.set_attr("generics", attr);
-        vars
-    }
-
-    /// The generic symbol whose header the parameters used by this op belong to: the op itself or the nearest one around it.
+    /// The generic symbol the parameters used by this op belong to: the op itself or the nearest one around it.
     pub fn generic_owner(&self) -> Option<crate::parser::ir::ids::OpId> {
         self.conv.module.enclosing_generic(self.conv.ctx, self.id)
-    }
-
-    /// The declared name of a type parameter used by this op, from the header in scope.
-    pub fn generic_name(&self, var: crate::parser::ir::types::GenericVar) -> Option<&'static str> {
-        crate::parser::ir::dumper::generic_param_name(self.conv.ctx, &self.conv.module, self.generic_owner()?, var)
-    }
-
-    /// The trait (`integer`, `float`, `number`, `type`) a type parameter was declared with: from the header being converted when one is in
-    /// scope, else from the `generics` attribute of the generic symbol around this op.
-    pub fn generic_constraint(&self, var: crate::parser::ir::types::GenericVar) -> Option<String> {
-        if let Some(scope) = self.conv.generics.last() {
-            if let Some(info) = scope.values().find(|i| i.var == var) {
-                return info.constraint.clone();
-            }
-        }
-        let AttrValue::List(entries, _) = self.attr_of(self.generic_owner()?, "generics")? else {
-            return None;
-        };
-        let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else {
-            return None;
-        };
-        let key = self.conv.module.keys.constraint;
-        let (_, value) = fields.iter().find(|(k, _)| *k == key)?;
-        match self.conv.ctx.get_attr(*value)? {
-            AttrValue::Str(s, _) => Some(self.conv.module.get_string(*s).to_owned()),
-            _ => None,
-        }
     }
 
     /// Starts a scope of names for types (a `where` clause), ended by [`Self::end_local_types`].
@@ -894,12 +860,9 @@ impl<'a> OpConv<'_, 'a> {
         };
         let elem = crate::parser::declarative::shape::element(self, ty);
         if let (Some(_), Some(Type::Generic(var))) = (trait_word, self.type_of(elem)) {
-            let name = self
-                .generic_name(var)
-                .or_else(|| self.conv.generics.last().and_then(|s| s.iter().find(|(_, i)| i.var == var).map(|(n, _)| n.as_str())))
-                .unwrap_or("T");
+            let name = self.conv.param_str(var);
             let instead = crate::parser::dialects::generic::gen_for(op).unwrap_or("a gen op");
-            return dark_lang_diagnostics::errors::diganostic_error::ConcreteOpOnParam::diag(op, name, instead);
+            return dark_lang_diagnostics::errors::diganostic_error::ConcreteOpOnParam::diag(op, &name, instead);
         }
         OperandTypeMismatch::diag("the operand", op, expected, &self.type_string(ty))
     }
@@ -910,10 +873,6 @@ impl<'a> OpConv<'_, 'a> {
             .ctx
             .extension::<crate::parser::ir::traits::TraitTable>()
             .implies(have, need)
-    }
-
-    pub fn end_generics(&mut self) {
-        self.conv.pop_generics();
     }
 
     // MARK: Building the op

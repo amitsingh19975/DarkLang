@@ -1,51 +1,30 @@
-//! Generic symbols: `<T: integer, N: index>` headers, `@f<i32, 16>` bindings and `@sym<…>`
-//! applications in type position.
+//! Generic symbols: `!gen.t<0: integer>` / `#gen.v<1>` parameters, `@f<i32, 16>` bindings and `@sym<…>` applications in type
+//! position.
 
 use super::*;
 use crate::parser::cst::node::NodeKind as K;
 
-mod header {
+mod params {
     use super::*;
 
     #[test]
-    fn function_header() {
-        let p = parse_ok("test.gfunc @f<T: integer, N: index>(%a: i32) -> i32 { }");
-        assert_eq!(p.count(K::GenericHeader), 1);
-        assert_eq!(p.count(K::GenericParam), 2);
-        let h = p.nodes(K::GenericHeader)[0];
-        assert_eq!(p.text(h), "< T : integer , N : index >");
+    fn a_parameter_is_a_type_written_where_it_is_used() {
+        let p = parse_ok("test.gfunc @f(%a: !gen.t<0: integer>, %v: vector<#gen.v<1>x!gen.t<0: integer>>) -> !gen.t<0: integer> { }");
+        assert_eq!(p.count(K::ShapeDims), 1);
+        let d = p.nodes(K::ShapeDims)[0];
+        assert!(p.text(d).starts_with("# gen . v < 1 >"), "{}", p.text(d));
     }
 
     #[test]
-    fn no_header_is_still_fine() {
-        let p = parse_ok("test.gfunc @f(%a: i32) -> i32 { }");
-        assert_eq!(p.count(K::GenericHeader), 0);
-    }
-
-    #[test]
-    fn empty_header_and_trailing_comma() {
-        parse_ok("test.gfunc @f<>() { }");
-        parse_ok("test.gfunc @f<T: type,>() { }");
-    }
-
-    #[test]
-    fn constraint_is_a_type() {
-        let p = parse_ok("test.gfunc @f<T: tensor<4xf32>>() { }");
-        assert_eq!(p.count(K::GenericParam), 1);
-    }
-
-    #[test]
-    fn a_parameter_without_a_constraint_is_not_an_error() {
-        let p = parse("test.gfunc @f<T>() { }\ntest.noop");
-        assert!(!p.has_error, "{}", p.diagnostics);
+    fn a_header_is_not_part_of_the_syntax_any_more() {
+        let p = parse("test.gfunc @f<T: integer>(%a: i32) -> i32 { }\ntest.noop");
+        assert!(p.has_error, "{}", p.diagnostics);
         assert_lossless(&p);
     }
 
     #[test]
-    fn bad_name_is_one_error() {
-        let p = parse("test.gfunc @f<1: type>() { }\ntest.noop");
-        assert_eq!(p.error_count(), 1, "{}", p.diagnostics);
-        assert_lossless(&p);
+    fn a_value_parameter_may_name_its_type() {
+        parse_ok("test.gfunc @f(%a: tensor<#gen.v<0: i32>x4xf32>) { }");
     }
 }
 
@@ -103,14 +82,13 @@ mod symbol_types {
     }
 
     #[test]
-    fn typedef_with_header() {
-        let p = parse_ok("test.typedef @matrix<T: type, M: index, N: index> = tensor<4x4xf32>");
-        assert_eq!(p.count(K::GenericParam), 3);
+    fn typedef_with_parameters() {
+        parse_ok("test.typedef @matrix = tensor<#gen.v<1>x#gen.v<2>x!gen.t<0>>");
     }
 
     #[test]
     fn recursive_typedef() {
-        parse_ok("test.typedef @list<T: type> = tuple<T, @list<T>>");
+        parse_ok("test.typedef @list = tuple<!gen.t<0>, @list<!gen.t<0>>>");
     }
 
     #[test]
@@ -131,7 +109,7 @@ mod robustness {
 
     #[test]
     fn truncations_terminate_losslessly() {
-        let src = "test.gfunc @f<T: integer, N: index>(%a: @m<T, N>) -> @p<T> { }\n\
+        let src = "test.gfunc @f(%a: @m<!gen.t<0: integer>, #gen.v<1>>) -> @p<!gen.t<0: integer>> { }\n\
                    %r = test.gcall @f<i32, 16>(%a) : (@p<i32>) -> i32";
         for end in 0..=src.len() {
             if !src.is_char_boundary(end) {

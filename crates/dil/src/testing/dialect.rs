@@ -150,12 +150,9 @@ impl IrCstParser for TestDialect {
                     p.colon_types();
                 }
             }
-            // test.gfunc @f<T: integer, N: index>(%a: i32) -> i32 { … }
+            // test.gfunc @f(%a: !gen.t<0: integer>) -> i32 { … }
             "test.gfunc" => {
                 p.symbol_ref();
-                if p.at(LAngle) {
-                    p.generic_header();
-                }
                 p.param_list();
                 p.opt_result_types();
                 p.region();
@@ -169,12 +166,9 @@ impl IrCstParser for TestDialect {
                 p.operands_in(LParen, RParen);
                 p.colon_type();
             }
-            // test.typedef @matrix<T: type, M: index> = tensor<MxT>
+            // test.typedef @matrix = tensor<#gen.v<1>x!gen.t<0>>
             "test.typedef" => {
                 p.symbol_ref();
-                if p.at(LAngle) {
-                    p.generic_header();
-                }
                 p.expect(Eq);
                 p.ty();
             }

@@ -1,234 +1,155 @@
-//! Generic parameters: reading a `<T: integer, N: index>` header, keeping the parameters in scope
-//! while a symbol is converted, and checking an argument against a constraint.
+//! Generic parameters, written where they are used: `!gen.t<0: number>` is the type parameter at position 0 bounded by `number`, and
+//! `#gen.v<1>` the value parameter at position 1 (an `index` unless a type follows: `#gen.v<1: i32>`). A use carries its bound, and every
+//! use of a position carries the same one (an alias names it once: `!T = !gen.t<0: number>`). The parameters of a generic symbol are the
+//! ones its signature (or a `type.def`'s body) uses, recorded in its `generics` attribute.
 
-use ahash::AHashMap as HashMap;
+use std::collections::{BTreeMap, HashSet};
 
-use dark_lang_diagnostics::errors::diganostic_error::UnknownType;
+use dark_lang_diagnostics::errors::diganostic_error::{BadGenericParam, ParamBoundsDiffer, UnknownType};
 
 use super::*;
-use crate::parser::ir::{
-    attr::AttrValue,
-    ids::{AttrId, TypeId},
-    loc::TokenSpanIndex,
-    types::{GenericVar, Type},
+use crate::parser::{
+    dialects::generic::{TYPE_PARAM, VALUE_PARAM},
+    ir::{
+        attr::AttrValue,
+        ids::{AttrId, TypeId},
+        loc::TokenSpanIndex,
+        types::{Bound, GenericVar, Type, params_of},
+    },
 };
 
 /// The traits a type parameter can be constrained by.
 pub use crate::parser::ir::traits::BUILTIN as TRAITS;
 
-/// What a parameter is declared to be.
-#[derive(Debug, Clone)]
-pub enum Constraint {
-    /// A type parameter: `T: integer`.
-    Trait(String),
-    /// A constant parameter whose value has this type: `N: index`.
-    Type(TypeId),
+/// `<0:number>` (as written, without spaces): the position and the bound.
+fn split(text: &str) -> Option<(u32, Option<&str>)> {
+    let inner = text.strip_prefix('<')?.strip_suffix('>')?;
+    let (index, bound) = match inner.split_once(':') {
+        Some((i, b)) => (i, Some(b)),
+        None => (inner, None),
+    };
+    Some((index.parse().ok()?, bound.filter(|b| !b.is_empty())))
 }
-
-/// One parameter of a header.
-#[derive(Debug, Clone)]
-pub struct GenericDecl {
-    pub name: String,
-    pub constraint: Constraint,
-    /// Where the name and the constraint were written, for a fix that edits them.
-    pub name_at: Where,
-    pub constraint_at: Option<Where>,
-}
-
-impl GenericDecl {
-    pub fn is_const(&self) -> bool {
-        matches!(self.constraint, Constraint::Type(_))
-    }
-}
-
-/// A parameter in scope.
-#[derive(Debug, Clone)]
-pub(super) struct GenericInfo {
-    pub var: GenericVar,
-    pub is_const: bool,
-    /// The trait of a type parameter.
-    pub constraint: Option<String>,
-}
-
-pub(super) type GenericScope = HashMap<String, GenericInfo>;
 
 impl Converter<'_> {
-    /// The parameters of a `GenericHeader` node. A constraint that names a trait makes a type
-    /// parameter; one that is a type (`index`, `i32`) makes a constant one.
-    pub(super) fn read_generic_header(&mut self, header: NodeId) -> Vec<GenericDecl> {
-        let mut out = Vec::new();
-        for p in self.child_nodes(header) {
-            if self.kind(p) != NodeKind::GenericParam {
-                continue;
-            }
-            let Some(name) = self.find(p, NodeKind::Name) else {
-                continue;
-            };
-            let name_at = self.loc(name);
-            let name = self.name_text(name);
-            let Some(constraint) = self.child_nodes(p).into_iter().find(|&n| {
-                matches!(
-                    self.kind(n),
-                    NodeKind::BuiltinType
-                        | NodeKind::Type
-                        | NodeKind::TypeRef
-                        | NodeKind::FuncType
-                        | NodeKind::SymbolType
-                )
-            }) else {
-                // `<T>`: bounded by `type`, so it can be moved, copied and passed on, and nothing else
-                out.push(GenericDecl {
-                    name,
-                    constraint: Constraint::Trait("type".to_owned()),
-                    name_at,
-                    constraint_at: None,
-                });
-                continue;
-            };
-            // a lone identifier is a trait unless it names a type
-            let word = (self.kind(constraint) == NodeKind::BuiltinType
-                && self.find(constraint, NodeKind::TypeParams).is_none())
-            .then(|| self.find(constraint, NodeKind::Name))
-            .flatten()
-            .map(|n| self.name_text(n));
-            let table = self
-                .ctx
-                .extension::<crate::parser::ir::traits::TraitTable>();
-            let constraint_kind = match word {
-                Some(w) if table.is_trait(&w) => Constraint::Trait(w),
+    /// `!gen.t<…>` whose `<…>` is `text`.
+    pub(super) fn type_param_text(&mut self, text: &str, at: Where) -> TypeId {
+        let Some((index, bound)) = split(text) else {
+            self.error(at, BadGenericParam::diag(&format!("!{TYPE_PARAM}{text}")));
+            return TypeId::POISON;
+        };
+        let bound = bound.unwrap_or("type");
+        if !self.ctx.extension::<crate::parser::ir::traits::TraitTable>().is_trait(bound) {
+            self.error(at, UnknownType::diag(bound));
+            return TypeId::POISON;
+        }
+        let var = GenericVar::of_trait(self.ctx, index, bound);
+        self.intern(Type::Generic(var))
+    }
+
+    /// `#gen.v<…>` at the start of `rest` (a dimension run): how long it is, and the parameter.
+    pub(super) fn value_param_text(&mut self, rest: &str, at: Where) -> Option<(usize, GenericVar)> {
+        let head = format!("#{VALUE_PARAM}");
+        let parsed = rest
+            .strip_prefix(&head)
+            .and_then(|r| r.find('>').map(|close| &r[..=close]))
+            .map(|body| (head.len() + body.len(), body));
+        let Some((len, body)) = parsed else {
+            self.error(at, BadGenericParam::diag(rest));
+            return None;
+        };
+        let var = self.value_param(body, at)?;
+        Some((len, var))
+    }
+
+    /// `#gen.v<…>` whose `<…>` is `text`: the value parameter, `index` unless its type is written.
+    pub(super) fn value_param(&mut self, text: &str, at: Where) -> Option<GenericVar> {
+        let Some((index, ty)) = split(text) else {
+            self.error(at, BadGenericParam::diag(&format!("#{VALUE_PARAM}{text}")));
+            return None;
+        };
+        let ty = match ty {
+            None => Type::Index,
+            Some(name) => match super::types::scalar_type(name) {
+                Some(t @ (Type::Index | Type::Integer(_))) => t,
                 _ => {
-                    let ty = self.type_node(constraint);
-                    if matches!(
-                        self.ctx.get_type(ty.base()),
-                        Some(Type::Integer(_)) | Some(Type::Index) | Some(Type::Float(_))
-                    ) {
-                        Constraint::Type(ty)
-                    } else {
-                        if ty != TypeId::POISON {
-                            let at = self.loc(constraint);
-                            let shown = self.type_str(ty);
-                            self.error(at, UnknownType::diag(&shown));
-                        }
-                        continue;
-                    }
+                    self.error(at, UnknownType::diag(name));
+                    return None;
                 }
-            };
-            let constraint_at = Some(self.loc(constraint));
-            out.push(GenericDecl {
-                name,
-                constraint: constraint_kind,
-                name_at,
-                constraint_at,
+            },
+        };
+        let ty = self.intern(ty);
+        Some(GenericVar::of_value(index, ty))
+    }
+
+    /// The parameters `types` use, by position: what a generic symbol written with them has. A position nothing uses is a type parameter
+    /// bounded by `type`; a position used with two bounds is reported at `at` (asked for only then: a location is made for it).
+    pub(super) fn params_used(&mut self, types: &[TypeId], at: impl FnOnce(&Self) -> Where) -> Vec<GenericVar> {
+        let mut found: BTreeMap<u32, GenericVar> = BTreeMap::new();
+        let mut clash = None;
+        let mut seen = HashSet::new();
+        for &ty in types {
+            params_of(self.ctx, ty, &mut seen, &mut |var| match found.get(&var.index) {
+                Some(first) if *first != var => {
+                    clash.get_or_insert((*first, var));
+                }
+                Some(_) => {}
+                None => {
+                    found.insert(var.index, var);
+                }
             });
         }
-        out
-    }
-
-    /// Puts `decls` in scope, owned by `owner`, until [`Self::pop_generics`].
-    pub(super) fn push_generics(
-        &mut self,
-        decls: &[GenericDecl],
-        _owner: crate::parser::ir::ids::OpId,
-    ) -> Vec<GenericVar> {
-        let mut scope = GenericScope::new();
-        let mut vars = Vec::new();
-        for (index, d) in decls.iter().enumerate() {
-            let var = GenericVar {
-                index: index as u32,
-            };
-            scope.insert(
-                d.name.clone(),
-                GenericInfo {
-                    var,
-                    is_const: d.is_const(),
-                    constraint: match &d.constraint {
-                        Constraint::Trait(t) => Some(t.clone()),
-                        Constraint::Type(_) => None,
-                    },
-                },
-            );
-            vars.push(var);
+        if let Some((first, second)) = clash {
+            let at = at(self);
+            let (a, b) = (self.param_str(first), self.param_str(second));
+            self.error(at, ParamBoundsDiffer::diag(&first.index.to_string(), &a, &b));
         }
-        self.generics.push(scope);
-        vars
+        let Some(&last) = found.keys().next_back() else {
+            return Vec::new();
+        };
+        (0..=last)
+            .map(|i| found.get(&i).copied().unwrap_or_else(|| GenericVar::of_trait(self.ctx, i, "type")))
+            .collect()
     }
 
-    pub(super) fn pop_generics(&mut self) {
-        self.generics.pop();
+    /// How a parameter is written.
+    pub(super) fn param_str(&self, var: GenericVar) -> String {
+        match var.bound {
+            Bound::Trait(_) => {
+                let ty = self.ctx.intern_type(Type::Generic(var));
+                self.type_str(ty)
+            }
+            Bound::Value(ty) => match self.ctx.get_type(ty) {
+                Some(Type::Index) => format!("#{VALUE_PARAM}<{}>", var.index),
+                _ => format!("#{VALUE_PARAM}<{}: {}>", var.index, self.type_str(ty)),
+            },
+        }
     }
 
-    /// The trait a type parameter in scope was declared with.
-    pub(super) fn var_constraint(&self, var: GenericVar) -> Option<String> {
-        self.generics
+    /// The `generics` attribute of a symbol whose parameters are `params`: a list of `{constraint}`, the trait of a type parameter or the
+    /// type of a value parameter.
+    pub(super) fn generics_attr(&mut self, params: &[GenericVar]) -> AttrId {
+        let constraint_key = self.module.keys.constraint;
+        let entries = params
             .iter()
-            .flat_map(|s| s.values())
-            .find(|g| g.var == var)
-            .and_then(|g| g.constraint.clone())
-    }
-
-    /// The `generics` attribute describing `decls`: a list of `{name, constraint}`.
-    pub(super) fn generics_attr(&mut self, decls: &[GenericDecl]) -> AttrId {
-        let (name_key, constraint_key, at_key) = (
-            self.module.keys.name,
-            self.module.keys.constraint,
-            self.module.intern_string("at"),
-        );
-        let entries = decls
-            .iter()
-            .map(|d| {
-                let text = self.module.intern_string(&d.name);
-                let name = self
-                    .ctx
-                    .intern_attr(AttrValue::Str(text, TokenSpanIndex::INVALID));
-                // the tokens the name and the constraint were written with (token indices, which
-                // every module of one file shares), for a fix that edits them: name first and last,
-                // then the constraint's, or -1 for none
-                let tokens = {
-                    let c = d.constraint_at;
-                    [
-                        Some(d.name_at.first),
-                        Some(d.name_at.last),
-                        c.map(|w| w.first),
-                        c.map(|w| w.last),
-                    ]
-                };
-                let at = AttrValue::List(
-                    tokens
-                        .iter()
-                        .map(|t| {
-                            let n = t.map_or(-1, |t| t.value() as i128);
-                            AttrValue::Int(self.module.intern_int(n), TokenSpanIndex::INVALID)
-                        })
-                        .collect(),
-                    TokenSpanIndex::INVALID,
-                );
-                let at = self.ctx.intern_attr(at);
-                let constraint = match &d.constraint {
-                    Constraint::Trait(t) => {
-                        let s = self.module.intern_string(t);
-                        self.ctx
-                            .intern_attr(AttrValue::Str(s, TokenSpanIndex::INVALID))
+            .map(|var| {
+                let constraint = match var.bound {
+                    Bound::Trait(_) => {
+                        let name = var.trait_name(self.ctx).unwrap_or("type");
+                        let s = self.module.intern_string(name);
+                        self.ctx.intern_attr(AttrValue::Str(s, TokenSpanIndex::INVALID))
                     }
-                    Constraint::Type(ty) => self
-                        .ctx
-                        .intern_attr(AttrValue::Type(*ty, TokenSpanIndex::INVALID)),
+                    Bound::Value(ty) => self.ctx.intern_attr(AttrValue::Type(ty, TokenSpanIndex::INVALID)),
                 };
-                AttrValue::Dict(
-                    vec![(name_key, name), (constraint_key, constraint), (at_key, at)],
-                    TokenSpanIndex::INVALID,
-                )
+                AttrValue::Dict(vec![(constraint_key, constraint)], TokenSpanIndex::INVALID)
             })
             .collect();
-        self.ctx
-            .intern_attr(AttrValue::List(entries, TokenSpanIndex::INVALID))
+        self.ctx.intern_attr(AttrValue::List(entries, TokenSpanIndex::INVALID))
     }
 
-    /// Whether `ty` satisfies the trait `constraint`. A parameter of an enclosing symbol
-    /// satisfies what its own constraint implies.
+    /// Whether `ty` satisfies the trait `constraint`. A parameter satisfies what its own bound implies.
     pub(super) fn satisfies(&self, constraint: &str, ty: TypeId) -> bool {
-        let table = self
-            .ctx
-            .extension::<crate::parser::ir::traits::TraitTable>();
-        table.holds(self.ctx, constraint, ty, &|v| self.var_constraint(v))
+        let table = self.ctx.extension::<crate::parser::ir::traits::TraitTable>();
+        table.holds(self.ctx, constraint, ty, &|v| v.trait_name(self.ctx).map(str::to_owned))
     }
 }

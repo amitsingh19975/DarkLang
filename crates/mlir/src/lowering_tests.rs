@@ -608,7 +608,7 @@ fn affine_ops_lower() {
 
 fn compile_time_cases() -> Vec<(String, String)> {
     let target_if = "func.func @f(%a: i64) -> i64 {\n target.if {arch = \"aarch64\"} {\n %r = arith.addi %a, %a : i64\n target.yield\n } else if {arch = \"x86_64\"} {\n %r = arith.subi %a, %a : i64\n target.yield\n } else {\n target.yield\n }\n func.return %a : i64\n}";
-    let type_def = "type.def @pair<T: type> = tuple<T, T>\nfunc.func @f(%p: @pair<i32>) -> i32 {\n %a = struct.extract %p, 0 : @pair<i32>\n func.return %a : i32\n}";
+    let type_def = "type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\nfunc.func @f(%p: @pair<i32>) -> i32 {\n %a = struct.extract %p, 0 : @pair<i32>\n func.return %a : i32\n}";
     vec![
         raw("target.if", target_if),
         raw("target.yield", target_if),

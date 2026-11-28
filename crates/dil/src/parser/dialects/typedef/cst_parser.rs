@@ -15,12 +15,9 @@ use super::TypeDialect;
 impl IrCstParser for TypeDialect {
     fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
         match name {
-            // type.def @name[<T: type, N: index>] = type
+            // type.def @name = type    (its parameters are the `!gen.t`/`#gen.v` the type uses)
             "type.def" => {
                 p.symbol_ref();
-                if p.at(LAngle) {
-                    p.generic_header();
-                }
                 p.expect(Eq);
                 p.ty();
             }

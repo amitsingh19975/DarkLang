@@ -799,6 +799,18 @@ pub mod diganostic_error {
                      "use " code(instead)]
             , class: User
         };
+        BadGenericParam("E245", written: &str) {
+            msg: [code(written) " is not a parameter"]
+            , help: ["a type parameter is " code("!gen.t<i>") " or " code("!gen.t<i: trait>") ", a value parameter " code("#gen.v<i>") " or " code("#gen.v<i: i32>")
+                     "\n" code("i") " is its position among the parameters of the symbol it is written in"]
+            , class: User
+        };
+        ParamBoundsDiffer("E246", index: &str, first: &str, second: &str) {
+            msg: ["parameter " code(index) " is written as both " code(first) " and " code(second)]
+            , help: ["a parameter has one bound, written on every use of its position"
+                     "\nname it once with an alias, and write the alias everywhere: " code("!T = !gen.t<0: number>")]
+            , class: User
+        };
         GenNoMeaning("E243", op: &str, ty: &str) {
             msg: [code(op) " has no meaning for " code(ty)]
             , help: ["a " code("gen") " op means one op per kind of type: integers have every operation, floats all but the bit ones, and other types none"]

@@ -120,7 +120,6 @@ A dialect that defines generic functions or type constructors uses two parser he
 
 | Helper | Parses |
 |---|---|
-| `p.generic_header()` | `<T: integer, N: index>` after the symbol's name (`GenericHeader` of `GenericParam`s) |
 | `p.generic_args()` | `<i32, 16>` after a `symbol_ref`; an `@sym<…>` argument is a type application |
 
 Parameters are scoped to the symbol. In type position, `@matrix<i32, 4, 4>` is a `SymbolType`: a

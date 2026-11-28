@@ -3,7 +3,7 @@
 use crate::parser::ir::{
     attr::AttrValue,
     ids::OpId,
-    types::{Binding, Bindings, GenericVar, Type, unify},
+    types::{Binding, Bindings, Type, unify},
 };
 
 /// The types the parameters of `callee` are given at `call`: written (`@f<i32>`), else what the
@@ -26,12 +26,11 @@ pub(crate) fn bindings_for_call(
             .find(|(k, _)| *k == wanted)
             .and_then(|(_, v)| ctx.get_attr(*v))
     };
-    let var = |i: usize| GenericVar { index: i as u32 };
     let mut bindings = Bindings::new();
     if let Some(AttrValue::List(args, _)) = attr(call, bindings_key) {
         for (i, arg) in args.iter().enumerate() {
             if let AttrValue::Type(ty, _) = arg {
-                bindings.insert(var(i), Binding::Type(*ty));
+                bindings.insert_at(i as u32, Binding::Type(*ty));
             }
         }
     }

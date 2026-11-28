@@ -34,7 +34,7 @@ const LIB: &str = "func.func @sum_to(%n: i64) -> i64 {\n %zero = arith.constant 
     func.func @sum_array(%n: i64) -> i64 {\n %i0 = arith.constant 0 : index\n %i1 = arith.constant 1 : index\n \
     %buf = memref.alloca() : memref<2xi64>\n %b = arith.constant 2 : i64\n memref.store %n, %buf[%i0] : memref<2xi64>\n memref.store %b, %buf[%i1] : memref<2xi64>\n \
     %x = memref.load %buf[%i0] : memref<2xi64>\n %y = memref.load %buf[%i1] : memref<2xi64>\n %t = arith.addi %x, %y : i64\n func.return %t : i64\n}\n\
-    func.func @add<T: integer>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n func.return %s : T\n}\n\
+    func.func @add(%a: !gen.t<0: integer>, %b: !gen.t<0: integer>) -> !gen.t<0: integer> {\n %s = gen.add %a, %b : !gen.t<0: integer>\n func.return %s : !gen.t<0: integer>\n}\n\
     module @inner {\n func.func @leaf(%a: i64) -> i64 {\n %h = arith.constant 100 : i64\n %r = arith.addi %a, %h : i64\n func.return %r : i64\n }\n \
     func.func @deep(%a: i64) -> i64 {\n %r = func.call @leaf(%a) : (i64) -> i64\n func.return %r : i64\n }\n}";
 

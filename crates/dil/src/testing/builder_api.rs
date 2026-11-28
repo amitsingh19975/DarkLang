@@ -125,7 +125,7 @@ mod functions {
             b.call_with(&id, &[CalleeArg::Type(b.f32())], &[a[1]]);
         });
         let t = text(b);
-        assert!(t.contains("func.func @id<T>(%x: T) -> T"), "{t}");
+        assert!(t.contains("func.func @id(%x: !gen.t<0>) -> !gen.t<0>"), "{t}");
         assert!(t.contains("func.call @id<f32>"), "{t}");
     }
 
@@ -509,7 +509,7 @@ mod dialects {
         b.func("f").arg("p", ints).arg("m", m44).define(|_, _| ());
         let text = text(b);
         let parsed = round_trip(
-            "type.def @pair<T: type> = tuple<T, T>\ntype.def @matrix<T: type, M: index, N: index> = tensor<MxNxT>\nfunc.func @f(%p: @pair<i32>, %m: @matrix<f32, 4, 4>) {\n func.return\n}",
+            "type.def @pair = tuple<!gen.t<0>, !gen.t<0>>\ntype.def @matrix = tensor<#gen.v<1>x#gen.v<2>x!gen.t<0>>\nfunc.func @f(%p: @pair<i32>, %m: @matrix<f32, 4, 4>) {\n func.return\n}",
         );
         assert_eq!(text, parsed);
     }
@@ -528,7 +528,7 @@ mod dialects {
         b.func("f").arg("l", ints).define(|_, _| ());
         let text = text(b);
         let parsed = round_trip(
-            "type.def @list<T: type> = tuple<T, @list<T>>\nfunc.func @f(%l: @list<i32>) {\n func.return\n}",
+            "type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>\nfunc.func @f(%l: @list<i32>) {\n func.return\n}",
         );
         assert_eq!(text, parsed);
         assert!(text.contains("%l: @list<i32>"), "{text}");

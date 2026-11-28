@@ -144,7 +144,7 @@ fn a_generic_function_of_a_module_made_apart_is_specialized_for_its_callers() {
         "main.dil",
     )
     .unwrap();
-    let lib = parse_module(&ctx, "func.func @add<T: integer>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n func.return %s : T\n}", "lib.dil").unwrap();
+    let lib = parse_module(&ctx, "func.func @add(%a: !gen.t<0: integer>, %b: !gen.t<0: integer>) -> !gen.t<0: integer> {\n %s = gen.add %a, %b : !gen.t<0: integer>\n func.return %s : !gen.t<0: integer>\n}", "lib.dil").unwrap();
     main.absorb_module(&ctx, lib, "lib").unwrap();
     let vm = Vm::new();
     vm.add_module(ctx, main, "unit").unwrap();
@@ -166,7 +166,7 @@ const DILM_LIB: &str = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant
     func.func @twice(%a: i64) -> i64 {\n %b = func.call @inc(%a) : (i64) -> i64\n %c = func.call @inc(%b) : (i64) -> i64\n func.return %c : i64\n}\n\
     func.func @unused(%a: i64) -> i64 {\n %t = arith.constant 7 : i64\n %r = arith.muli %a, %t : i64\n func.return %r : i64\n}\n\
     func.func @mem(%n: i64) -> i64 {\n %one = arith.constant 1 : i64\n %p = llvm.alloca %one x i64 : (i64) -> !llvm.ptr\n llvm.store %n, %p : i64, !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> i64\n func.return %v : i64\n}\n\
-    func.func @add<T: integer>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n func.return %s : T\n}";
+    func.func @add(%a: !gen.t<0: integer>, %b: !gen.t<0: integer>) -> !gen.t<0: integer> {\n %s = gen.add %a, %b : !gen.t<0: integer>\n func.return %s : !gen.t<0: integer>\n}";
 
 /// The library is written in one context and read in another: nothing of the first is needed to read the file.
 #[test]
@@ -226,7 +226,7 @@ fn the_items_of_a_dilm_file_hash_as_they_were_written() {
     let sources = [
         LOOP,
         DILM_LIB,
-        "func.func @first<T: type, N: index>(%a: array<NxT>) -> T {\n %x = array.extract %a, 0 : array<NxT>\n func.return %x : T\n}\n\
+        "func.func @first(%a: array<#gen.v<1>x!gen.t<0>>) -> !gen.t<0> {\n %x = array.extract %a, 0 : array<#gen.v<1>x!gen.t<0>>\n func.return %x : !gen.t<0>\n}\n\
          func.func @m(%p: i32, %q: i32) -> i32 {\n %a = array.make %p, %q : array<2xi32>\n %r = func.call @first(%a) : (array<2xi32>) -> i32\n func.return %r : i32\n}",
         "func.func @v(%a: f32) -> f32 {\n %s = vector.splat %a : vector<4xf32>\n %t = arith.addf %s, %s : vector<4xf32>\n %i = arith.constant 2 : index\n %e = vector.extract %t[2] : f32 from vector<4xf32>\n func.return %e : f32\n}",
         "func.func @d() -> tensor<2xi32> {\n %c = arith.constant dense<[1, 2]> : tensor<2xi32>\n func.return %c : tensor<2xi32>\n}",
@@ -330,7 +330,7 @@ fn an_error_in_an_imported_item_names_the_line_of_the_library() {
 fn items_that_apply_the_type_def_of_another_item_link_with_it() {
     use crate::parser::ir::dilm::{Bodies, DilmFile, Roots};
     let lib_ctx = Arc::new(Context::new());
-    let lib_src = "type.def @list<T: type> = tuple<T, @list<T>>\n\
+    let lib_src = "type.def @list = tuple<!gen.t<0>, @list<!gen.t<0>>>\n\
         func.func @take_i32(%l: @list<i32>) -> i32 {\n %z = arith.constant 0 : i32\n func.return %z : i32\n}\n\
         func.func @take_i64(%l: @list<i64>) -> i64 {\n %z = arith.constant 0 : i64\n func.return %z : i64\n}";
     let lib = parse_module(&lib_ctx, lib_src, "lib.dil").unwrap();
@@ -362,7 +362,7 @@ fn items_that_apply_the_type_def_of_another_item_link_with_it() {
 fn type_defs_that_name_each_other_link() {
     use crate::parser::ir::dilm::{DilmFile, Roots};
     let ctx = Arc::new(Context::new());
-    let lib = parse_module(&ctx, "type.def @a<T: type> = tuple<T, @b<T>>\ntype.def @b<T: type> = tuple<T, @a<T>>", "lib.dil").unwrap();
+    let lib = parse_module(&ctx, "type.def @a = tuple<!gen.t<0>, @b<!gen.t<0>>>\ntype.def @b = tuple<!gen.t<0>, @a<!gen.t<0>>>", "lib.dil").unwrap();
     let file = DilmFile::open(crate::parser::ir::dilm::write(&ctx, &lib).unwrap()).unwrap();
     let mut main = parse_module(&ctx, "func.func @go() {\n func.return\n}", "main.dil").unwrap();
     assert_eq!(main.link_dilm(&ctx, &file, "lib", Roots::All).unwrap().loaded, ["a", "b"]);
@@ -577,7 +577,7 @@ fn a_function_can_be_imported_as_its_declaration() {
     let lib_ctx = Arc::new(Context::new());
     let lib_src = "func.func @inc(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}\n\
         func.func @fast(%a: i64) -> i64 attributes {inline} {\n func.return %a : i64\n}\n\
-        func.func @add<T: integer>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n func.return %s : T\n}";
+        func.func @add(%a: !gen.t<0: integer>, %b: !gen.t<0: integer>) -> !gen.t<0: integer> {\n %s = gen.add %a, %b : !gen.t<0: integer>\n func.return %s : !gen.t<0: integer>\n}";
     let lib = parse_module(&lib_ctx, lib_src, "lib.dil").unwrap();
     let file = DilmFile::open(crate::parser::ir::dilm::write(&lib_ctx, &lib).unwrap()).unwrap();
     assert!(file.item("inc").unwrap().interface.is_some() && file.item("add").unwrap().interface.is_none());
@@ -1718,7 +1718,7 @@ fn an_affine_loop_carries_values_like_an_scf_one() {
 #[test]
 fn a_generic_function_over_an_array_of_any_length_runs() {
     let vm = Vm::new();
-    let source = "func.func @first<T: type, N: index>(%a: array<NxT>) -> T {\n %x = array.extract %a, 0 : array<NxT>\n func.return %x : T\n}\n\
+    let source = "func.func @first(%a: array<#gen.v<1>x!gen.t<0>>) -> !gen.t<0> {\n %x = array.extract %a, 0 : array<#gen.v<1>x!gen.t<0>>\n func.return %x : !gen.t<0>\n}\n\
         func.func @m(%p: i32, %q: i32) -> i32 {\n %a = array.make %p, %q : array<2xi32>\n %r = func.call @first(%a) : (array<2xi32>) -> i32\n func.return %r : i32\n}";
     vm.add_source(source).unwrap();
     assert_eq!(vm.call("m", &[Value::Int(7), Value::Int(9)]), Ok(Value::Int(7)));

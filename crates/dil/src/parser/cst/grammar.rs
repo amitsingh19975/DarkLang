@@ -643,29 +643,6 @@ fn symbol_type(p: &mut Parser) -> CompletedMarker {
     m.complete(p, NodeKind::SymbolType)
 }
 
-/// `<T: integer, N: index>`, or `<T>` for a parameter with no constraint
-fn generic_header_inner(p: &mut Parser) -> CompletedMarker {
-    let m = p.start();
-    p.expect(LAngle);
-    p.delimited(RAngle, Some(Comma), |p| {
-        let param = p.start();
-        let n = p.start();
-        if p.at(Identifier) {
-            p.bump_any();
-        } else {
-            p.err_bump("a parameter name");
-        }
-        n.complete(p, NodeKind::Name);
-        // no `: trait` is `: type`: the parameter can only be moved and passed on
-        if p.at(Colon) {
-            p.bump(Colon);
-            parse_type(p);
-        }
-        param.complete(p, NodeKind::GenericParam);
-    });
-    m.complete(p, NodeKind::GenericHeader)
-}
-
 /// `<i32, 16>`
 fn generic_args_inner(p: &mut Parser) -> CompletedMarker {
     let m = p.start();
@@ -773,12 +750,6 @@ impl Parser<'_, '_, '_> {
     /// error and returns an `Error` node if none starts here.
     pub fn ty(&mut self) -> CompletedMarker {
         parse_type(self)
-    }
-
-    /// The parameter header of a generic symbol: `<T: integer, N: index>`. Requires `<`.
-    /// Dialects call it after the symbol name of a generic function or `type.def`.
-    pub fn generic_header(&mut self) -> CompletedMarker {
-        self.nested(|p| generic_header_inner(p))
     }
 
     /// The arguments binding a generic symbol: `<i32, 16>`. Requires `<`. Dialects call it

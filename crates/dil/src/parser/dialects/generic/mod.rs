@@ -3,14 +3,19 @@
 //! ```text
 //! gen.trait @numeric = [add, sub, mul, eq, ord, zero, one]     a bound: the operations a type must give a meaning to
 //!
-//! func.func @sum<T: numeric>(%a: T, %b: T) -> T {
-//!   %s = gen.add %a, %b : T             arith.addi for an integer, arith.addf for a float
-//!   %c = gen.lt %a, %b : T              arith.cmpi slt, or arith.cmpf olt
-//!   %z = gen.zero : T                   arith.constant 0, or 0.0
-//!   %w = gen.cast %a : T to f64         extsi, trunci, sitofp, fptosi, extf, truncf
+//! !T = !gen.t<0: numeric>                  the type parameter at position 0, bounded by `numeric`
+//! func.func @sum(%a: !T, %b: !T) -> !T {
+//!   %s = gen.add %a, %b : !T            arith.addi for an integer, arith.addf for a float
+//!   %c = gen.lt %a, %b : !T             arith.cmpi slt, or arith.cmpf olt
+//!   %z = gen.zero : !T                  arith.constant 0, or 0.0
+//!   %w = gen.cast %a : !T to f64        extsi, trunci, sitofp, fptosi, extf, truncf
 //!   ...
 //! }
 //! ```
+//!
+//! A parameter is written where it is used, with its position and bound: `!gen.t<i: trait>` is a type parameter (`!gen.t<i>` is bounded
+//! by `type`), `#gen.v<i>` a value parameter (an `index`; `#gen.v<i: i32>` for another type), as a dimension (`vector<#gen.v<1>x!T>`) or
+//! an argument (`@matrix<!T, #gen.v<1>>`). A generic function's parameters are the ones its signature uses.
 //!
 //! A `gen` op says what is done, not how: each one has a **meaning** per kind of type ([`meaning`]), the concrete op specialization rewrites
 //! it to. A body may use an operation on `T` only when `T`'s bound gives it ([`operations_of`]); that is checked where the body is written
@@ -47,6 +52,11 @@ use crate::{
         verify::{Finding, TypeEnv, TypeVerify},
     },
 };
+
+/// The type that writes a type parameter: `!gen.t<0: number>`.
+pub const TYPE_PARAM: &str = "gen.t";
+/// The attribute that writes a value parameter: `#gen.v<1>`.
+pub const VALUE_PARAM: &str = "gen.v";
 
 // MARK: Operations and their meanings
 
@@ -750,17 +760,12 @@ impl TypeVerify for GenDialect {
         };
         match ctx.get_type(element(ctx, ty).base()) {
             Some(Type::Generic(var)) => {
-                let var = *var;
-                let Some(owner) = module.enclosing_generic(ctx, op) else {
-                    return;
-                };
-                let Some(bound) = crate::parser::ir::traits::declared_constraint(module, ctx, owner, var) else {
-                    return;
-                };
-                let given = operations_of(module, ctx, &bound).unwrap_or(Operations::NONE);
+                // a parameter carries its bound
+                let bound = var.trait_name(ctx).unwrap_or("type");
+                let given = operations_of(module, ctx, bound).unwrap_or(Operations::NONE);
                 if !given.has(operation) {
-                    let param = crate::parser::ir::dumper::generic_param_name(ctx, module, owner, var).unwrap_or("T");
-                    out.push(Finding { op, diag: GenOpNotInBound::diag(name, param, &bound, operation.name()) });
+                    let param = env.show(ctx.intern_type(Type::Generic(*var)));
+                    out.push(Finding { op, diag: GenOpNotInBound::diag(name, &param, bound, operation.name()) });
                 }
             }
             _ => {

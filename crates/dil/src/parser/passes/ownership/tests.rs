@@ -2272,8 +2272,8 @@ fn generic_code_is_checked_again_once_its_types_are_known() {
     // in the body `T` is not known to hold a buffer, so what is taken out of the struct is not followed
     let drops = |dropped: &str| {
         format!(
-            "func.func private @sink_t<T>(T {{own}})\n\
-             func.func @unwrap<T>(%s: struct<a: T> {{own}}) {{\n %y = struct.unpack %s : struct<a: T>\n {dropped}func.return\n}}\n\
+            "func.func private @sink_t(!gen.t<0> {{own}})\n\
+             func.func @unwrap(%s: struct<a: !gen.t<0>> {{own}}) {{\n %y = struct.unpack %s : struct<a: !gen.t<0>>\n {dropped}func.return\n}}\n\
              func.func @main(%n: index) {{\n %b = memref.alloc(%n) : {BUF}\n %s = struct.make %b : struct<a: {BUF}>\n func.call @unwrap<{BUF}>(%s) : (struct<a: {BUF}>) -> ()\n func.return\n}}"
         )
     };
@@ -2287,7 +2287,7 @@ fn generic_code_is_checked_again_once_its_types_are_known() {
     let (report, passed) = check(&bad, after);
     assert!(!passed && report.contains("E169"), "{report}");
     // dropped by a generic callee that takes it
-    let good = drops("func.call @sink_t<T>(%y) : (T) -> ()\n ");
+    let good = drops("func.call @sink_t<!gen.t<0>>(%y) : (!gen.t<0>) -> ()\n ");
     let (report, passed) = check(&good, after);
     assert!(passed, "{report}");
 }

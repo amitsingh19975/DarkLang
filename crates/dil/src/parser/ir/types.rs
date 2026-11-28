@@ -4,8 +4,8 @@
 //! written bare (`i32`, `tensor<4xf32>`), dialect types with `!` (`!ns.name<…>`).
 //!
 //! Generic code adds three things:
-//! - [`Type::Generic`], a type parameter `T` declared on a symbol's header;
-//! - [`Dim::Param`] / [`VecDim::Param`], a value parameter `N` used as a dimension;
+//! - [`Type::Generic`], a type parameter `!gen.t<0: number>`;
+//! - [`Dim::Param`] / [`VecDim::Param`], a value parameter `#gen.v<1>` used as a dimension;
 //! - [`Type::Apply`], a `type.def` symbol applied to arguments that cannot be reduced (a
 //!   recursive definition).
 //!
@@ -203,12 +203,48 @@ impl Type {
     }
 }
 
-/// A parameter of a generic symbol: its position in the header of the **nearest enclosing generic symbol** (a function or a `type.def`), and nothing
-/// else. It names no op, so cloning, inlining and moving a body need no remapping, and instantiating is replacing position `i` by the `i`th
-/// argument. Which header a parameter belongs to is where the type is used: [`Module::enclosing_generic`] finds it.
+/// A parameter of a generic symbol, written where it is used: `!gen.t<0: number>` (a type parameter) or `#gen.v<1>` (a value parameter).
+/// `index` is its position among the parameters of the **nearest enclosing generic symbol** (a function or a `type.def`), and `bound` is
+/// what it was written with, which every use of the position repeats (an alias keeps that short: `!T = !gen.t<0: number>`). It names no
+/// op, so cloning, inlining and moving a body need no remapping, and instantiating is replacing position `i` by the `i`th argument (bindings
+/// are by position). Which symbol a parameter belongs to is where the type is used: [`Module::enclosing_generic`] finds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GenericVar {
     pub index: u32,
+    pub bound: Bound,
+}
+
+/// What a parameter is bounded by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Bound {
+    /// A type parameter and the trait it must satisfy (`type` when none is written).
+    Trait(StringLiteralId),
+    /// A value parameter and the type of its value (`index` when none is written).
+    Value(TypeId),
+}
+
+impl GenericVar {
+    /// The type parameter at `index` bounded by the trait `bound`.
+    pub fn of_trait(ctx: &Context, index: u32, bound: &str) -> Self {
+        Self { index, bound: Bound::Trait(ctx.value_store().string_literals().intern(bound)) }
+    }
+
+    /// The value parameter at `index` whose value has type `ty`.
+    pub fn of_value(index: u32, ty: TypeId) -> Self {
+        Self { index, bound: Bound::Value(ty) }
+    }
+
+    /// The trait of a type parameter.
+    pub fn trait_name(&self, ctx: &Context) -> Option<&'static str> {
+        match self.bound {
+            Bound::Trait(s) => Some(ctx.value_store().string_literals_ref().get(s)),
+            Bound::Value(_) => None,
+        }
+    }
+
+    pub fn is_value(&self) -> bool {
+        matches!(self.bound, Bound::Value(_))
+    }
 }
 
 /// An argument of a symbol application or a binding: a type, or a constant.
@@ -754,11 +790,11 @@ pub enum Binding {
     Param(GenericVar),
 }
 
-/// Parameter -> value. Small and linearly searched: a symbol has few parameters. Equal binding
+/// Parameter -> value, by position. Small and linearly searched: a symbol has few parameters. Equal binding
 /// sets hash equal, which is what the specialization cache keys on (keep entries sorted by
 /// `index` when building a key).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct Bindings(SmallVec<[(GenericVar, Binding); 4]>);
+pub struct Bindings(SmallVec<[(u32, Binding); 4]>);
 
 impl Bindings {
     pub fn new() -> Self {
@@ -772,14 +808,29 @@ impl Bindings {
 
     /// Binds `var`, replacing an earlier binding of the same parameter.
     pub fn insert(&mut self, var: GenericVar, binding: Binding) {
-        match self.0.iter_mut().find(|(v, _)| *v == var) {
+        self.insert_at(var.index, binding);
+    }
+
+    /// Binds the parameter at `index`, replacing an earlier binding of it.
+    pub fn insert_at(&mut self, index: u32, binding: Binding) {
+        match self.0.iter_mut().find(|(i, _)| *i == index) {
             Some(slot) => slot.1 = binding,
-            None => self.0.push((var, binding)),
+            None => self.0.push((index, binding)),
         }
     }
 
     pub fn get(&self, var: GenericVar) -> Option<Binding> {
-        self.0.iter().find(|(v, _)| *v == var).map(|(_, b)| *b)
+        self.at(var.index)
+    }
+
+    /// The binding of the parameter at `index`.
+    pub fn at(&self, index: u32) -> Option<Binding> {
+        self.0.iter().find(|(i, _)| *i == index).map(|(_, b)| *b)
+    }
+
+    /// The positions bound, with what each is bound to.
+    pub fn iter(&self) -> impl Iterator<Item = (u32, Binding)> + '_ {
+        self.0.iter().copied()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -844,6 +895,65 @@ pub fn is_generic(ctx: &Context, ty: TypeId) -> bool {
         result
     }
     go(ctx, ty, &mut HashMap::new())
+}
+
+/// Calls `found` with every parameter `ty` mentions (a type parameter, a dimension, an argument of an application), once per distinct
+/// type visited. `seen` is shared between calls, so walking many types visits each shared subtree once.
+pub fn params_of(ctx: &Context, ty: TypeId, seen: &mut std::collections::HashSet<TypeId>, found: &mut dyn FnMut(GenericVar)) {
+    let base = ty.base();
+    if !seen.insert(base) {
+        return;
+    }
+    let Some(t) = ctx.get_type(base) else {
+        return;
+    };
+    let dim = |d: &Dim, found: &mut dyn FnMut(GenericVar)| {
+        if let Dim::Param(v) = d {
+            found(*v);
+        }
+    };
+    match t {
+        Type::Generic(var) => found(*var),
+        Type::Vector { elem, dims } => {
+            for d in dims {
+                if let VecDim::Param(v) = d {
+                    found(*v);
+                }
+            }
+            params_of(ctx, *elem, seen, found);
+        }
+        Type::Tensor { elem, dims, .. } | Type::Memref { elem, dims, .. } => {
+            for d in dims {
+                dim(d, found);
+            }
+            params_of(ctx, *elem, seen, found);
+        }
+        Type::Array { elem, len } => {
+            dim(len, found);
+            params_of(ctx, *elem, seen, found);
+        }
+        Type::Complex(inner) | Type::Unranked { elem: inner, .. } => params_of(ctx, *inner, seen, found),
+        Type::Aggregate { fields, .. } => {
+            for f in fields.iter() {
+                params_of(ctx, f.ty, seen, found);
+            }
+        }
+        Type::Func(sig) => {
+            for t in sig.inputs.iter().chain(&sig.outputs) {
+                params_of(ctx, *t, seen, found);
+            }
+        }
+        Type::Apply { args, .. } => {
+            for a in args.iter() {
+                match a {
+                    GenericArg::Type(t) => params_of(ctx, *t, seen, found),
+                    GenericArg::Param(v) => found(*v),
+                    GenericArg::Const(_) => {}
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 struct Subst<'a> {
@@ -981,8 +1091,9 @@ mod tests {
         a.insert(0)
     }
 
+    /// A parameter at `index`; these tests never read its bound.
     fn var(_owner: OpId, index: u32) -> GenericVar {
-        GenericVar { index }
+        GenericVar { index, bound: Bound::Value(TypeId::POISON) }
     }
 
     #[test]

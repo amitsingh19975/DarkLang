@@ -28,8 +28,8 @@ impl IrConverter for TypeDialect {
 
                 // converted once, here or by a use that came first
                 if let Some(info) = cx.type_def() {
-                    if cx.find(NodeKind::GenericHeader).is_some() {
-                        cx.record_generics(&info.decls);
+                    if !info.params.is_empty() {
+                        cx.record_generics(&info.params);
                     }
                     let body = cx.type_attr(info.body);
                     cx.set_attr("type", body);

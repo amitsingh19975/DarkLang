@@ -85,8 +85,17 @@ impl<'a> Tables<'a> {
         (self.resolve)(name).ok_or_else(|| DilmError::Corrupt(format!("the item names `{name}`, which is not defined before it")))
     }
 
-    fn var(&self, r: &mut Reader) -> Result<GenericVar, DilmError> {
-        Ok(GenericVar { index: r.var()? as u32 })
+    /// A parameter: its position, then its bound (0 and a trait's name, or 1 and the type of a value).
+    fn var(&mut self, r: &mut Reader) -> Result<GenericVar, DilmError> {
+        let index = r.var()? as u32;
+        Ok(match r.u8()? {
+            0 => GenericVar::of_trait(self.ctx, index, self.s(r.var()?)?),
+            1 => {
+                let ty = self.ty(r.var()?)?;
+                GenericVar::of_value(index, ty)
+            }
+            _ => return Err(DilmError::Corrupt("a parameter bound of a kind that is not known".into())),
+        })
     }
 
     fn dim(&mut self, r: &mut Reader) -> Result<Dim, DilmError> {

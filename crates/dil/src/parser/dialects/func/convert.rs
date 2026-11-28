@@ -24,7 +24,7 @@ use crate::parser::{
         ids::{OpId, TypeId},
         loc::TokenSpanIndex,
         op::RegionKind,
-        types::{Binding, Bindings, GenericVar, Type, TypeSig, subst, unify},
+        types::{Binding, Bindings, Type, TypeSig, subst, unify},
     },
 };
 
@@ -84,12 +84,6 @@ fn function(cx: &mut OpConv) {
     let name_at = cx.at_node(name_node);
     cx.set_sym_name_at(&name, name_at);
     let sym_attr = cx.str_attr(&name);
-
-    // generic parameters, in scope for the signature and the body
-    let generics = match cx.find(NodeKind::GenericHeader) {
-        Some(header) => declare_generics(cx, header),
-        None => false,
-    };
 
     // `where M = tensor<4xT>`: names for types, usable in the signature and the body
     let where_clause = cx.find(NodeKind::WhereClause);
@@ -192,6 +186,8 @@ fn function(cx: &mut OpConv) {
         ]),
         None => cx.set_attrs(&[("sym_name", sym_attr), ("function_type", ty_attr)]),
     }
+    // the parameters the signature uses (`!gen.t<0: number>`) make the function generic
+    cx.derive_generics(&[func_ty]);
 
     if any_arg_attrs {
         let list = cx.intern_attr(AttrValue::List(arg_attrs, TokenSpanIndex::INVALID));
@@ -240,18 +236,7 @@ fn function(cx: &mut OpConv) {
     if where_clause.is_some() {
         cx.end_local_types();
     }
-    if generics {
-        cx.end_generics();
-    }
     cx.results(&[]);
-}
-
-/// `<T: integer, N: index>`: declares the parameters (and records them in the `generics`
-/// attribute).
-fn declare_generics(cx: &mut OpConv, header: NodeId) -> bool {
-    let decls = cx.read_generics(header);
-    cx.declare_generics(&decls);
-    true
 }
 
 /// `%r = func.call @f(%a, %b) : (i32, i32) -> i32`
@@ -451,53 +436,59 @@ fn ret(cx: &mut OpConv) {
 // MARK: Checking calls against callees
 
 struct GenericParamInfo {
+    /// How the parameter is written (`!gen.t<0: number>`, `#gen.v<1>`), to name it in a message.
     name: String,
-    /// `Some(trait)` for a type parameter; `None` for a constant parameter.
+    /// `Some(trait)` for a type parameter; `None` for a value parameter.
     constraint: Option<String>,
 }
 
 fn generics_of(cx: &CheckCx, func: OpId) -> Vec<GenericParamInfo> {
+    use crate::parser::dialects::generic::{TYPE_PARAM, VALUE_PARAM};
     let Some(AttrValue::List(entries, _)) = cx.attr_of(func, "generics") else {
         return Vec::new();
     };
     let module = cx.module();
-    let (name_key, constraint_key) = (module.keys.name, module.keys.constraint);
+    let constraint_key = module.keys.constraint;
     entries
         .iter()
-        .filter_map(|entry| {
+        .enumerate()
+        .filter_map(|(i, entry)| {
             let AttrValue::Dict(fields, _) = entry else {
                 return None;
             };
-            let field = |key| {
-                fields
-                    .iter()
-                    .find(|(k, _)| *k == key)
-                    .and_then(|(_, v)| cx.ctx().get_attr(*v))
-            };
-            let name = match field(name_key)? {
-                AttrValue::Str(s, _) => module.get_string(*s).to_owned(),
+            let value = fields
+                .iter()
+                .find(|(k, _)| *k == constraint_key)
+                .and_then(|(_, v)| cx.ctx().get_attr(*v))?;
+            Some(match value {
+                AttrValue::Str(s, _) => {
+                    let bound = module.get_string(*s).to_owned();
+                    let name = if bound == "type" {
+                        format!("!{TYPE_PARAM}<{i}>")
+                    } else {
+                        format!("!{TYPE_PARAM}<{i}: {bound}>")
+                    };
+                    GenericParamInfo { name, constraint: Some(bound) }
+                }
+                AttrValue::Type(ty, _) => {
+                    let name = match cx.ctx().get_type(*ty) {
+                        Some(Type::Index) => format!("#{VALUE_PARAM}<{i}>"),
+                        _ => format!("#{VALUE_PARAM}<{i}: {}>", cx.type_string(*ty)),
+                    };
+                    GenericParamInfo { name, constraint: None }
+                }
                 _ => return None,
-            };
-            let constraint = match field(constraint_key)? {
-                AttrValue::Str(s, _) => Some(module.get_string(*s).to_owned()),
-                _ => None,
-            };
-            Some(GenericParamInfo { name, constraint })
+            })
         })
         .collect()
 }
 
-/// Whether `ty`, a type written at `at`, satisfies `constraint`. A parameter in `ty` belongs to the generic symbol around `at` (the caller).
-fn satisfies(cx: &CheckCx, at: OpId, constraint: &str, ty: TypeId) -> bool {
+/// Whether `ty` satisfies `constraint`. A parameter in `ty` (the caller's own) satisfies what its bound implies.
+fn satisfies(cx: &CheckCx, constraint: &str, ty: TypeId) -> bool {
     let table = cx
         .ctx()
         .extension::<crate::parser::ir::traits::TraitTable>();
-    let owner = cx.module().enclosing_generic(cx.ctx(), at);
-    table.holds(cx.ctx(), constraint, ty, &|var| {
-        generics_of(cx, owner?)
-            .get(var.index as usize)
-            .and_then(|p| p.constraint.clone())
-    })
+    table.holds(cx.ctx(), constraint, ty, &|var| var.trait_name(cx.ctx()).map(str::to_owned))
 }
 
 fn function_sig(cx: &CheckCx, func: OpId) -> Option<TypeSig> {
@@ -580,8 +571,6 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
 
         let params = generics_of(cx, callee);
         let mut bindings = Bindings::new();
-        let var = |i: usize| GenericVar { index: i as u32,
-        };
 
         // explicit arguments: `@f<i32, 16>`
         if let Some(AttrValue::List(args, _)) = cx.attr_of(call, "bindings") {
@@ -595,11 +584,11 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
             let mut ok = true;
             for (i, (arg, param)) in args.iter().zip(&params).enumerate() {
                 match (arg, param.constraint.is_some()) {
-                    (AttrValue::Type(ty, _), true) => bindings.insert(var(i), Binding::Type(*ty)),
+                    (AttrValue::Type(ty, _), true) => bindings.insert_at(i as u32, Binding::Type(*ty)),
                     (AttrValue::Int(id, _), false) => {
                         let n = cx.module().buf.value_store.get_int(id).to_u64();
                         match n {
-                            Some(n) => bindings.insert(var(i), Binding::Extent(n)),
+                            Some(n) => bindings.insert_at(i as u32, Binding::Extent(n)),
                             None => {
                                 cx.error_at_op(
                                     call,
@@ -680,11 +669,11 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
 
         // every parameter bound, and each type parameter inside its constraint
         for (i, param) in params.iter().enumerate() {
-            match bindings.get(var(i)) {
+            match bindings.at(i as u32) {
                 None => cx.error_at_op(call, CannotInferType::diag(&param.name, &callee_name)),
                 Some(Binding::Type(ty)) => {
                     if let Some(c) = &param.constraint {
-                        if !satisfies(cx, call, c, ty) {
+                        if !satisfies(cx, c, ty) {
                             let arg = cx.type_string(ty);
                             cx.error_at_op(
                                 call,
