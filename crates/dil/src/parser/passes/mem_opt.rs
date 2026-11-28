@@ -591,6 +591,18 @@ fn block(
         let alias = Alias { module, roots };
         let m = Matchers::new(module, ctx);
         match name.as_str() {
+            // A volatile access happens as written: it is never forwarded, merged or dropped, and what it reads or writes is no fact for
+            // a later access. It may read what other places hold, so their stores stay; a store may change what is known of them.
+            "memref.load" | "llvm.load" | "memref.store" | "llvm.store" if m.attr(op, "volatile").is_some() => {
+                for (_, f) in facts.iter_mut() {
+                    f.read = true;
+                }
+                if name.ends_with("store") && operands.len() >= 2 {
+                    let key = key_of(&m, operands[1], &operands[2..]);
+                    calls.retain(|c| !c.reads_memory);
+                    facts.retain(|(k, _)| !alias.may_alias(k, &key));
+                }
+            }
             "memref.load" | "llvm.load" if !operands.is_empty() && data.results.len() == 1 => {
                 let key = key_of(&m, operands[0], &operands[1..]);
                 let result = data.results[0].0;

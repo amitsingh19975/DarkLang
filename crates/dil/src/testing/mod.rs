@@ -62,6 +62,8 @@ mod ownership_fuzz;
 mod parallel;
 #[cfg(test)]
 mod recovery;
+#[cfg(test)]
+mod volatile;
 
 /// One parsed source string: the tree, its tokens, and everything the parser reported.
 pub struct Parsed {

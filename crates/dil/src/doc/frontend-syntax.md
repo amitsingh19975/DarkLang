@@ -1995,6 +1995,27 @@ Status: the block and function forms are decided; the rest is *proposed*.
   `noalias`), an invalid value, reaching `unreachable`, and an unchecked operation that violates its stated condition.
 - **Safety contracts** that structure can't establish (`Zeroable`, "safe to share across threads") are `@explicit @unsafe`
   traits: declared by the type's author with `extend T: Trait { }`, never derived structurally.
+- **Volatile access** is two pointer operations, not a type qualifier: `unsafe { p.readVolatile() }` and `unsafe { p.writeVolatile(v) }` are
+  `llvm.load %p {volatile}` and `llvm.store %v, %p {volatile}`. Each one happens, in the order written: no pass removes, merges, hoists or
+  reorders it against another volatile access (the IR's guarantee). For a register layout the stdlib wraps them, so code that has the pointer
+  needs no `unsafe` per access:
+  ```text
+  Volatile :: struct(transparent, $T: type) { raw: T }
+  extend Volatile($T) {
+      get :: fn(self) -> T = unsafe { ptrOf(self.raw).readVolatile() }
+      set :: fn(inout self, v: T) { unsafe { ptrOf(self.raw).writeVolatile(v) } }
+  }
+
+  Uart :: struct(c) { data: Volatile(u32), status: Volatile(u32) }
+  uart := unsafe { Ptr(Uart).fromAddr(0x4000_1000) }      // the one unsafe step: trusting the address
+  while uart.status.get() & 1 == 0 { }                       // every read happens; none is merged or hoisted
+  uart.data.set(c.to(u32))
+  ```
+  Volatile is for memory a device or another agent outside the program changes (memory-mapped registers, DMA buffers). It is **not** for
+  threads: it neither orders accesses between threads nor makes them atomic, so a flag shared with a thread or a signal handler needs atomics
+  (not designed yet). Keeping a benchmark's value from being optimized away is a separate tool, `blackBox(x)` (an empty `asm.block ... volatile`),
+  not a volatile access. C's `volatile T` (every access to a type, spreading through pointers) and Zig's `*volatile T` (a third pointer kind)
+  were not taken: `Volatile(T)` gives the same effect as a library type.
 - **Tooling and policy**: an unsafe report per package; the build script can forbid language `unsafe` in an external package
   (`w.forbidUnsafe(pkg)`). The permission capability that gates asm and ffi at compile time is renamed `native` (section 23)
   so the two meanings stop sharing a word.
