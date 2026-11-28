@@ -12,6 +12,7 @@
 #include "mlir/CAPI/IR.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/AttrTypeSubElements.h"
@@ -396,6 +397,8 @@ int dark_mlir_gen_specialize(MlirOperation module, char *error, size_t capacity)
       instance = callee.clone();
       instance->removeAttr("generics");
       instance.setPrivate();
+      // the same instance may be made in several modules (a program's and an imported item's): they are one function, so the linker keeps one
+      instance->setAttr("llvm.linkage", LLVM::LinkageAttr::get(top.getContext(), LLVM::Linkage::LinkonceODR));
       AttrTypeReplacer replacer;
       replacer.addReplacement([&](ParamType p) -> std::optional<Type> {
         if (p.getIndex() < bound.size())

@@ -205,21 +205,41 @@ pub fn compile_module(
     run_pipeline(ctx, module, false)
 }
 
+/// A library through the checks and the passes of the MLIR path, as [`compile_module`] does, except that a generic function nothing in it calls stays:
+/// it is for the programs that import the library (a `.dilm` file keeps it as MLIR too, see `crate::dilm`).
+pub fn compile_library(
+    ctx: Arc<Context>,
+    module: dark_lang_dil::parser::ir::module::Module,
+) -> Result<Compiled, String> {
+    run_pipeline_with(ctx, module, false, true)
+}
+
 /// The standard checks and the passes of the MLIR path on a module that is made (parsed or built).
 fn run_pipeline(
     ctx: Arc<Context>,
+    module: dark_lang_dil::parser::ir::module::Module,
+    check: bool,
+) -> Result<Compiled, String> {
+    run_pipeline_with(ctx, module, check, false)
+}
+
+/// [`run_pipeline`]; `keep_generics` leaves out `erase-generics`.
+fn run_pipeline_with(
+    ctx: Arc<Context>,
     mut module: dark_lang_dil::parser::ir::module::Module,
     check: bool,
+    keep_generics: bool,
 ) -> Result<Compiled, String> {
     // what an op costs on the target is what LLVM says it costs there (the e-graph of `simplify` asks)
     crate::costs::install();
     // what the runtime provides (the allocator, the memory checks) resolves in the checks and is declared where the code is built: nothing is added to the program
     module.export_symbols(dark_lang_dil::vm::runtime_symbols());
     // the standard checks, with only the specialization MLIR cannot do itself
+    let for_mlir = if keep_generics { FOR_MLIR.replace("erase-generics, ", "") } else { FOR_MLIR.to_owned() };
     let spec = if check {
-        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, check-accesses, lower-asserts, assume-ranges, {FOR_MLIR}")
+        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, check-accesses, lower-asserts, assume-ranges, {for_mlir}")
     } else {
-        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, lower-asserts, assume-ranges, {FOR_MLIR}")
+        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, lower-asserts, assume-ranges, {for_mlir}")
     };
     run_passes(&ctx, &mut module, &spec)?;
     Ok(Compiled { ctx, module })

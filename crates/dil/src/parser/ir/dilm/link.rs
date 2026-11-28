@@ -27,16 +27,21 @@ pub enum Roots {
 /// Which items come with their body, the others as a declaration (see `Item::interface`).
 ///
 /// A generic function always needs its body (the importer makes the instances), and so does a function marked `inline` unless `None` is asked for. An item whose
-/// payload is MLIR has no IR body: it comes as a declaration, whatever is asked, and the JIT supplies the code.
+/// payload is MLIR has no IR body: it comes as a declaration, whatever is asked, and the JIT supplies the code. With `None`, a generic function that the file
+/// also holds as MLIR (a [`GEN_ARTIFACT`]) comes as a declaration too: MLIR makes its instances from that (`dilm::link_generics` in the MLIR crate).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bodies {
     /// Every item that has IR as its body, as a definition.
     All,
     /// The bodies of generic functions and of functions marked `inline`; the rest are declarations.
     GenericsOnly,
-    /// Only generic functions keep their body (a declaration of one could not be instantiated); every other function is a declaration.
+    /// Only generic functions keep their body, and only the ones the file has no MLIR form of (a declaration of those could not be instantiated); every other
+    /// function is a declaration.
     None,
 }
+
+/// The kind of the artifact that holds a generic function as MLIR, the `gen` dialect's, written by the MLIR crate: one per item, with an empty key.
+pub const GEN_ARTIFACT: &str = "gen";
 
 /// What a link did.
 #[derive(Debug, Clone)]
@@ -134,7 +139,7 @@ impl Module {
             (Some(_), Payload::Ir) => match st.bodies {
                 Bodies::All => false,
                 Bodies::GenericsOnly => !item.inline && !item.generic,
-                Bodies::None => !item.generic,
+                Bodies::None => !item.generic || item.artifacts.iter().any(|a| a.kind == GEN_ARTIFACT),
             },
             (None, Payload::Ir) => false,
         };

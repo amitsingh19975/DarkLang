@@ -580,7 +580,8 @@ fn a_function_can_be_imported_as_its_declaration() {
         func.func @add(%a: !gen.t<0: integer>, %b: !gen.t<0: integer>) -> !gen.t<0: integer> {\n %s = gen.add %a, %b : !gen.t<0: integer>\n func.return %s : !gen.t<0: integer>\n}";
     let lib = parse_module(&lib_ctx, lib_src, "lib.dil").unwrap();
     let file = DilmFile::open(crate::parser::ir::dilm::write(&lib_ctx, &lib).unwrap()).unwrap();
-    assert!(file.item("inc").unwrap().interface.is_some() && file.item("add").unwrap().interface.is_none());
+    // a generic function has its declaration too (a program that has it as MLIR reads that), but a file of IR has no MLIR form of it, so it comes with its body
+    assert!(file.item("inc").unwrap().interface.is_some() && file.item("add").unwrap().interface.is_some());
     assert!(file.item("fast").unwrap().inline);
 
     let user = |call: &str| format!("func.func @go(%n: i64) -> i64 {{\n %a = {call}\n %b = func.call @lib::@fast(%a) : (i64) -> i64\n %c = func.call @lib::@add(%b, %b) : (i64, i64) -> i64\n func.return %c : i64\n}}");

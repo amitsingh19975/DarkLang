@@ -55,8 +55,8 @@ pub(super) fn encode(ctx: &Context, module: &Module, root: OpId) -> Result<ItemD
     }
     let data = module.op(root);
     let is_function = module.get_string(data.name) == "func.func" && !data.regions.is_empty();
-    let generic = has_attr(ctx, module, data.attrs, "generics");
-    let interface = if is_function && !generic {
+    // (a generic function has one too: its declaration is what a program that has it as MLIR reads, see `Bodies::None`)
+    let interface = if is_function {
         let decl = Shape::declaration(module, root);
         let (bytes, needs) = Encoder::new(ctx, module, &decl, true).run_all()?;
         let mut refs = Vec::new();

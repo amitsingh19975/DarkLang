@@ -5,7 +5,7 @@ specialization in DIL that lowers `gen` ops per instance, the MLIR `gen` dialect
 `gen-specialize` in MLIR, run by the JIT, and the old forms removed (`type.if`, universal parameters, concrete ops on a parameter,
 the instantiation checks), and the header replaced by parameters written where they are used (`!gen.t<0: number>`, `#gen.v<1>`).
 The native path specializes in MLIR: DIL makes instances only of the generic functions MLIR cannot hold generically (see "The native
-path" below). A `.dilm` still keeps a generic function as DIL only.
+path" below). A `.dilm` keeps a generic function as DIL and, when MLIR can hold it, as MLIR `gen` bytecode too.
 
 ## Goals
 
@@ -127,8 +127,14 @@ A C++ dialect in `crates/mlir/shim`, defined with ODS and built by `build.rs` th
   with those sizes, and the instance is named after both (`@first$i64$4`, as DIL names it). Its signature has the sizes; its body, written
   for `?`, gets each argument through a `memref.cast`/`tensor.cast` at the entry and gives each result through one before its return, and
   canonicalization folds the casts into what uses them. A generic function is no entry, so the bridge makes no `$boxed` wrapper for one.
-- Later: a `.dilm` keeps a generic function as DIL (for the VM and for programs that specialize in DIL) **and** as MLIR `gen` bytecode (for
-  native code, already optimized generically). Today it keeps it as DIL only.
+- An instance is `linkonce_odr`: a program's module and an imported item's may each make `@lib::add$i64`, and the linker keeps one.
+- **`.dilm`** (built): a library written with MLIR items (`crates/mlir/src/dilm.rs`) is compiled with its generic functions kept
+  (`frontend::compile_library`: no `erase-generics`). A generic function stays an IR item (for the VM and for programs that specialize in
+  DIL) and, when `kept_for_mlir` holds it, also gets a `gen` artifact (`GEN_ARTIFACT`): the function built alone as MLIR, canonicalized and
+  CSE'd, so it is optimized once, where the library is written. Its IR item has an interface (its declaration) like any function. A program
+  that imports with `Bodies::None` gets such a function as a generic declaration, no IR body; `dilm::link_generics` (or
+  `Imports::link_generics`) then puts the stored body into the program's MLIR module before `gen-specialize`, with the generic functions
+  that body calls, in turn. An MLIR item that calls a generic function of its file gets it the same way when it is read.
 
 ### The native path (built)
 
@@ -177,8 +183,8 @@ gives the VM's answers, a concrete `gen` op included.
    use (`E245` for a malformed one, `E246` for two bounds of one position). The tests, examples and docs use these forms.
    Then the native path was switched to MLIR specialization (`specialize-for-mlir`, see "The native path"), and `LOWER`/`VM_LOWER`
    drop unreached generic functions and lower concrete `gen` ops (`lower-gen`) first. Then value parameters in MLIR (`?` and `gen.dims`).
-   Open: a value parameter as a vector's size or as the size of a memref the body makes (specialized in DIL), and MLIR `gen` payloads in
-   a `.dilm`.
+   Then MLIR `gen` payloads in a `.dilm` (`gen` artifacts, `link_generics`). Open: a value parameter as a vector's size or as the size of
+   a memref the body makes (specialized in DIL).
 
 Each stage is its own commit and leaves every existing test passing.
 

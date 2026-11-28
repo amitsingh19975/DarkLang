@@ -96,7 +96,7 @@ pub use promote::PromoteAllocsPass;
 pub use purity::{PurityPass, PurityVerifyPass};
 pub use simplify::{simplify, simplify_instances, simplify_patterns};
 pub use simplify_cfg::SimplifyCfgPass;
-pub use specialize::SpecializePass;
+pub use specialize::{SpecializePass, kept_for_mlir};
 pub use split_slots::split_slots;
 pub use sroa::SroaPass;
 pub use symbol_dce::SymbolDcePass;

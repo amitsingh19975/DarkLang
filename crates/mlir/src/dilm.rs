@@ -5,9 +5,13 @@
 //! pass pipeline, so what is stored is what MLIR can still optimize. The module of an item defines the item and only declares the other functions of
 //! the file, so it is read apart from them and the JIT joins them by name.
 //!
-//! * Writing ([`write`]): the functions of the module are compiled by the MLIR path ([`crate::frontend`]), each built alone ([`crate::build::build_functions`]),
-//!   and written with `mlirOperationWriteBytecode`. What has no MLIR form stays IR in the same file: a generic function (the importer makes its instances),
-//!   and what is not a function.
+//! * Writing ([`write`]): the functions of the module are compiled by the MLIR path ([`crate::frontend::compile_library`]), each built alone
+//!   ([`crate::build::build_functions`]), and written with `mlirOperationWriteBytecode`. What has no MLIR form stays IR in the same file: what is not a
+//!   function, and a generic function (the importer makes its instances; the VM specializes the IR). A generic function MLIR can hold generically
+//!   (`kept_for_mlir`) is written as MLIR too, canonicalized once, as the item's `gen` artifact ([`GEN_ARTIFACT`]).
+//! * Generic functions ([`link_generics`]): a program that imports with `Bodies::None` gets such a function as a generic declaration; its MLIR module, before
+//!   `gen-specialize`, takes the stored body (and the generic functions it calls), so the importer neither reads the IR nor optimizes the body again.
+//!   An item that calls a generic function of its file gets it the same way when it is read.
 //! * Reading ([`read`]): the items reached from the roots (and what they refer to) are parsed back, and their symbols are renamed to the importer's
 //!   (`inc` is `lib::inc` when the file is imported as `lib`, which is the name the program's own `@lib::@inc` has after `flatten-symbols`).
 //!   [`add_to_jit`] lowers them and adds them to an [`OrcJit`].
@@ -27,7 +31,7 @@ use dark_lang_common::runtime::Runtime;
 use dark_lang_dil::parser::ir::{
     attr::AttrValue,
     context::Context as DilContext,
-    dilm::{DilmError, DilmFile, Item, Payload},
+    dilm::{DilmError, DilmFile, GEN_ARTIFACT, Item, Payload},
     module::Module as DilModule,
 };
 use melior::{
@@ -101,7 +105,7 @@ fn key_text(key: &[u8]) -> String {
 fn write_impl(context: &Context, ctx: &Arc<DilContext>, module: &DilModule, objects: &[ObjectArtifact]) -> Result<Vec<u8>, DilmError> {
     let mut compiled_module = module.clone();
     compiled_module.target = dark_lang_features::target::TargetSpec::host(true);
-    let compiled = frontend::compile_module(ctx.clone(), compiled_module).map_err(DilmError::Unsupported)?;
+    let compiled = frontend::compile_library(ctx.clone(), compiled_module).map_err(DilmError::Unsupported)?;
     let defined: Vec<String> = {
         let m = &compiled.module;
         m.block_ops(m.module_block())
@@ -111,6 +115,22 @@ fn write_impl(context: &Context, ctx: &Arc<DilContext>, module: &DilModule, obje
     };
     // the static data the module defines, written as the items that define it
     let statics = build::static_data(context, &compiled).map_err(DilmError::Unsupported)?;
+    // the generic functions MLIR holds as they are: they are written as MLIR too
+    let kept: HashSet<String> = {
+        let m = &compiled.module;
+        let generics = m.keys.generics;
+        let functions: Vec<_> = m
+            .block_ops(m.module_block())
+            .filter(|&op| {
+                m.get_string(m.op(op).name) == "func.func"
+                    && matches!(compiled.ctx.get_attr(m.op(op).attrs).as_deref(), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == generics))
+            })
+            .collect();
+        dark_lang_dil::parser::passes::kept_for_mlir(m, &compiled.ctx, &functions)
+            .into_iter()
+            .map(|op| m.get_ident(m.op(op).sym_name).to_owned())
+            .collect()
+    };
     dark_lang_dil::parser::ir::dilm::write_with_artifacts(ctx, module, Payload::Mlir, &mut |op| {
         let data = module.op(op);
         if is_global(module.get_string(data.name)) {
@@ -134,12 +154,33 @@ fn write_impl(context: &Context, ctx: &Arc<DilContext>, module: &DilModule, obje
         let built = build::build_functions(context, &compiled, None, &only, false).map_err(DilmError::Unsupported)?;
         bytecode(&built).map(Some).map_err(DilmError::Unsupported)
     }, &mut |item| {
-        Ok(objects
+        let mut out: Vec<dark_lang_dil::parser::ir::dilm::Artifact> = objects
             .iter()
             .filter(|o| o.item == item.name)
             .map(|o| dark_lang_dil::parser::ir::dilm::Artifact { kind: "object".to_owned(), key: key_text(&o.key), bytes: o.bytes.clone() })
-            .collect())
+            .collect();
+        // (only generic functions are in `kept`)
+        if kept.contains(item.name) {
+            out.push(dark_lang_dil::parser::ir::dilm::Artifact {
+                kind: GEN_ARTIFACT.to_owned(),
+                key: String::new(),
+                bytes: generic_bytecode(context, &compiled, item.name).map_err(DilmError::Unsupported)?,
+            });
+        }
+        Ok(out)
     })
+}
+
+/// The generic function `name` of `compiled` as MLIR (its parameters `!gen.param<i>`, the other functions declared), canonicalized and with its common
+/// subexpressions shared, so an importer specializes a body that is optimized already.
+fn generic_bytecode(context: &Context, compiled: &frontend::Compiled, name: &str) -> Result<Vec<u8>, String> {
+    let only: HashSet<String> = [name.to_owned()].into_iter().collect();
+    let mut built = build::build_functions(context, compiled, None, &only, false)?;
+    let manager = melior::pass::PassManager::new(context);
+    manager.add_pass(melior::pass::transform::create_canonicalizer());
+    manager.add_pass(melior::pass::transform::create_cse());
+    manager.run(&mut built).map_err(|e| format!("optimizing the generic function `{name}`: {e}"))?;
+    bytecode(&built)
 }
 
 /// What an item of an MLIR file holds once it is read.
@@ -254,9 +295,81 @@ pub fn read_items<'c>(
             out.push((name, Read::Object(bytes)));
             continue;
         }
-        out.push((name, Read::Code(parse_code(context, file, item, &names, alias)?)));
+        let mut module = parse_code(context, file, item, &names, alias)?;
+        // a generic function of the file it calls: its stored body, so `gen-specialize` makes the instance when the item is lowered
+        link_generics(context, &mut module, file, alias)?;
+        out.push((name, Read::Code(module)));
     }
     Ok(out)
+}
+
+/// Gives each generic function `module` declares as `alias::name`, when `file` holds it as MLIR (its [`GEN_ARTIFACT`]), the body stored there, and adds
+/// what that body names and `module` does not have (the generic functions it calls get theirs in turn; the other functions come as declarations, which the
+/// JIT supplies). Run it before `gen-specialize` (`jit::lower`). Returns the generic functions linked, `alias::name`.
+pub fn link_generics(context: &Context, module: &mut Module, file: &DilmFile, alias: &str) -> Result<Vec<String>, String> {
+    use melior::ir::RegionLike;
+    let names: HashSet<&str> = file.items().iter().map(|i| i.name.as_str()).collect();
+    let prefix = format!("{alias}::");
+    let mut linked = Vec::new();
+    loop {
+        // the generic declarations the file has a body for
+        let wanted: Vec<String> = symbols(module)
+            .into_iter()
+            .filter(|(name, op)| {
+                op.attribute("generics").is_ok()
+                    && !op.regions().any(|r| r.first_block().is_some())
+                    && !linked.contains(name)
+                    && name
+                        .strip_prefix(&prefix)
+                        .and_then(|short| file.item(short))
+                        .is_some_and(|item| file.artifact(item, GEN_ARTIFACT, "").is_some())
+            })
+            .map(|(name, _)| name)
+            .collect();
+        if wanted.is_empty() {
+            return Ok(linked);
+        }
+        for full in wanted {
+            let item = file.item(&full[prefix.len()..]).ok_or("an item that is gone")?;
+            let bytes = file.artifact(item, GEN_ARTIFACT, "").ok_or("an artifact that is gone")?;
+            // SAFETY: the buffer is alive for the call; the context is the one the module is made in
+            let raw = unsafe {
+                mlir_sys::mlirModuleCreateParse(context.to_raw(), mlir_sys::MlirStringRef { data: bytes.as_ptr() as *const _, length: bytes.len() })
+            };
+            if raw.ptr.is_null() {
+                return Err(format!("MLIR could not read the generic form of `{}`", item.name));
+            }
+            // SAFETY: a module MLIR just made, owned here
+            let mut stored = unsafe { Module::from_raw(raw) };
+            rename(context, &mut stored, &names, alias);
+            let present: HashSet<String> = symbols(module).into_iter().map(|(name, _)| name).collect();
+            // what the body refers to: the stored module declares every function of the file
+            let body = symbols(&stored).into_iter().find(|(n, _)| *n == full).map(|(_, op)| op.to_string()).unwrap_or_default();
+            let named = |name: &str| body.contains(&format!("@\"{name}\"")) || body.contains(&format!("@{name}("));
+            for (name, op) in symbols(&stored) {
+                if name != full && !named(&name) {
+                    continue;
+                }
+                if name == full {
+                    // the declaration goes, the definition takes its place
+                    if let Some((_, old)) = symbols(module).into_iter().find(|(n, _)| *n == full) {
+                        // SAFETY: an operation of `module`, taken out of its block and then destroyed; nothing holds it
+                        unsafe {
+                            let raw = old.to_raw();
+                            mlir_sys::mlirOperationRemoveFromParent(raw);
+                            mlir_sys::mlirOperationDestroy(raw);
+                        }
+                    }
+                } else if present.contains(&name) {
+                    continue;
+                }
+                // SAFETY: the copy is owned here until the block takes it; both modules are of `context`
+                let copy = unsafe { melior::ir::Operation::from_raw(mlir_sys::mlirOperationClone(op.to_raw())) };
+                module.body().append_operation(copy);
+            }
+            linked.push(full);
+        }
+    }
 }
 
 /// The MLIR module of the function item `item`, its symbols renamed to `alias::name`.
@@ -485,6 +598,16 @@ impl Imports {
             jit_.write_relocations(&self.runtime, &full, &relocs)?;
         }
         Ok(now)
+    }
+
+    /// Gives the generic functions `module` declares from the imported files their stored bodies ([`link_generics`]), before `jit::lower`. Returns the
+    /// ones linked.
+    pub fn link_generics(&self, context: &Context, module: &mut Module) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        for (alias, file) in &self.files {
+            out.extend(link_generics(context, module, file, alias)?);
+        }
+        Ok(out)
     }
 
     /// Reads what `module` (MLIR, before or after the lowering to `llvm`) declares and does not define, if it is an item of an imported file.

@@ -439,7 +439,7 @@ fn the_machine_code_kept_in_the_file_is_linked_without_compiling() {
     // (one object for each alias the file may be imported as)
     assert!(with.items().iter().filter(|i| i.payload == Payload::Mlir).all(|i| i.artifacts().filter(|(kind, _)| *kind == "object").count() == 2));
     let without = DilmFile::open(dilm::write(&context, &ctx, &lib).unwrap()).unwrap();
-    assert!(without.items().iter().all(|i| i.artifacts().next().is_none()));
+    assert!(without.items().iter().all(|i| i.artifacts().all(|(kind, _)| kind != "object")));
 
     let run = |file: DilmFile| {
         let context = jit::context();
@@ -902,4 +902,80 @@ fn llvm_reads_constants_of_every_layout_that_hold_an_address() {
         let f = optimized_function(&text, name);
         assert!(f.contains(constant), "{name}: {f}");
     }
+}
+
+// MARK: generic functions as MLIR
+
+const GENERIC_LIB: &str = "!I = !gen.t<0: integer>\n\
+    func.func @add(%a: !I, %b: !I) -> !I {\n %s = gen.add %a, %b : !I\n func.return %s : !I\n}\n\
+    func.func @twice_g(%a: !I) -> !I {\n %r = func.call @add(%a, %a) : (!I, !I) -> !I\n func.return %r : !I\n}\n\
+    func.func @inc_one(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = func.call @add(%a, %one) : (i64, i64) -> i64\n func.return %r : i64\n}\n\
+    func.func @sum(%p: struct<a: !I, b: !I>) -> !I {\n %a = struct.extract %p, a : struct<a: !I, b: !I>\n %b = struct.extract %p, b : struct<a: !I, b: !I>\n \
+    %s = gen.add %a, %b : !I\n func.return %s : !I\n}";
+
+fn generic_file() -> DilmFile {
+    let ctx = Arc::new(DilContext::new());
+    let lib = parse_module(&ctx, GENERIC_LIB, "lib.dil").unwrap();
+    DilmFile::open(dilm::write(&jit::context(), &ctx, &lib).unwrap_or_else(|e| panic!("{e}"))).unwrap()
+}
+
+/// A generic function MLIR can hold is written as MLIR too (its `gen` artifact), next to its IR; one it cannot hold (a parameter in a struct) is IR only.
+#[test]
+fn a_generic_function_is_kept_as_ir_and_as_generic_mlir() {
+    use dark_lang_dil::parser::ir::dilm::GEN_ARTIFACT;
+    let file = generic_file();
+    let item = |name: &str| file.item(name).unwrap();
+    for name in ["add", "twice_g", "sum"] {
+        assert_eq!(item(name).payload, Payload::Ir, "{name} keeps its IR, for the VM");
+    }
+    for name in ["add", "twice_g"] {
+        let stored = file.artifact(item(name), GEN_ARTIFACT, "").unwrap_or_else(|| panic!("{name} has its MLIR form"));
+        assert!(stored.starts_with(b"ML\xefR"), "{name}: MLIR bytecode");
+    }
+    assert!(file.artifact(item("sum"), GEN_ARTIFACT, "").is_none(), "a parameter in a struct has no MLIR form");
+    // the concrete function that calls a generic one is MLIR as before
+    assert_eq!(item("inc_one").payload, Payload::Mlir);
+}
+
+/// A program that imports with `Bodies::None` gets the generic functions as declarations, no IR body; its MLIR module takes the stored bodies, MLIR makes
+/// the instances, and the concrete item that calls a generic function of its file gets that function's body when it is loaded.
+#[test]
+fn a_program_specializes_the_stored_mlir_of_an_imported_generic_function() {
+    use crate::dilm::Imports;
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::parser::ir::dilm::{Bodies, Roots};
+    let file = generic_file();
+    let ctx = Arc::new(DilContext::new());
+    let mut main = parse_module(
+        &ctx,
+        "func.func @go(%n: i64) -> i64 {\n %a = func.call @lib::@twice_g(%n) : (i64) -> i64\n %b = func.call @lib::@inc_one(%a) : (i64) -> i64\n \
+         %c = func.call @lib::@add(%b, %b) : (i64, i64) -> i64\n func.return %c : i64\n}",
+        "main.dil",
+    )
+    .unwrap();
+    let report = main.link_dilm_with(&ctx, &file, "lib", Roots::Referenced, Bodies::None).unwrap_or_else(|e| panic!("{e}"));
+    let mut declared = report.declarations.clone();
+    declared.sort();
+    // the generic functions too: the file has them as MLIR
+    assert_eq!(declared, ["add", "inc_one", "twice_g"]);
+    let compiled = frontend::compile_module(ctx, main).unwrap_or_else(|e| panic!("{e}"));
+    let context = jit::context();
+    let mut module = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}:\n{}", compiled.text()));
+    let mut imports = Imports::new(Arc::new(Runtime::new()), 2);
+    imports.add("lib", file);
+    let imports = Arc::new(imports);
+    let mut linked = imports.link_generics(&context, &mut module).unwrap_or_else(|e| panic!("{e}"));
+    linked.sort();
+    assert_eq!(linked, ["lib::add", "lib::twice_g"]);
+    assert!(melior::ir::operation::OperationLike::verify(&module.as_operation()), "{}", module.as_operation());
+    jit::lower(&context, &mut module).unwrap_or_else(|e| panic!("{e}"));
+    let orc = Arc::new(OrcJit::new().unwrap());
+    imports.attach(&orc);
+    orc.add_module(&module, 2).unwrap();
+    let go: extern "C" fn(i64) -> i64 = unsafe { std::mem::transmute(orc.lookup("go").unwrap()) };
+    // a = 2n, b = 2n + 1, c = 2b
+    for n in [0i64, 5, -7] {
+        assert_eq!(go(n), 4 * n + 2, "go({n})");
+    }
+    assert_eq!(imports.loaded(), ["lib::inc_one"]);
 }
