@@ -43,9 +43,25 @@ void dark_mlir_load_gen(MlirContext context) { unwrap(context)->getOrLoadDialect
 
 MlirType dark_mlir_gen_param(MlirContext context, unsigned index) { return wrap(ParamType::get(unwrap(context), index)); }
 
-// `!gen.vector<[shape], elem>`: a size `-1 - i` is the value parameter at position i.
-MlirType dark_mlir_gen_vector(MlirContext context, const int64_t *shape, size_t rank, MlirType elem) {
-  return wrap(LanesType::get(unwrap(context), llvm::ArrayRef<int64_t>(shape, rank), unwrap(elem)));
+// `!gen.struct<[fields], reorder>`: a struct with a type parameter in a field, its fields in declared order.
+MlirType dark_mlir_gen_struct(MlirContext context, const MlirType *fields, size_t count, unsigned reorder) {
+  SmallVector<Type> types;
+  for (size_t i = 0; i < count; ++i)
+    types.push_back(unwrap(fields[i]));
+  return wrap(StructType::get(unwrap(context), types, reorder));
+}
+
+// `!gen.union<[fields]>`: a union with a type parameter in a field.
+MlirType dark_mlir_gen_union(MlirContext context, const MlirType *fields, size_t count) {
+  SmallVector<Type> types;
+  for (size_t i = 0; i < count; ++i)
+    types.push_back(unwrap(fields[i]));
+  return wrap(UnionType::get(unwrap(context), types));
+}
+
+// `!gen.array<length, elem>`: a length `-1 - i` is the value parameter at position i.
+MlirType dark_mlir_gen_array(MlirContext context, int64_t length, MlirType elem) {
+  return wrap(ArrayType::get(unwrap(context), length, unwrap(elem)));
 }
 
 // The position of a `!gen.param<i>`, or -1 for another type.

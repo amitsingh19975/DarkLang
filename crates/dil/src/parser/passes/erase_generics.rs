@@ -17,11 +17,21 @@ use crate::parser::{
 
 /// Removes the generic functions no function that stays refers to.
 #[derive(Clone, Copy, Default)]
-pub struct EraseGenericsPass;
+pub struct EraseGenericsPass {
+    /// A library's (`erase-generics-for-library`): a generic function MLIR holds generically stays even when nothing calls it, for the
+    /// programs that import the library; the others go (they are written from the IR, which keeps them).
+    library: bool,
+}
+
+impl EraseGenericsPass {
+    pub fn for_library() -> Self {
+        Self { library: true }
+    }
+}
 
 impl Pass for EraseGenericsPass {
     fn name(&self) -> &'static str {
-        "erase-generics"
+        if self.library { "erase-generics-for-library" } else { "erase-generics" }
     }
 
     fn effect(&self) -> Effect {
@@ -88,9 +98,15 @@ impl Pass for EraseGenericsPass {
             }
         }
 
-        // reached from what stays: every function that is not generic, and the module itself
+        // reached from what stays: every function that is not generic, and the module itself (and, in a library, what MLIR holds)
         let mut kept: AHashSet<OpId> = AHashSet::new();
         let mut work: Vec<Option<OpId>> = vec![None];
+        if self.library {
+            let generic: Vec<OpId> = generic.iter().copied().collect();
+            let held = super::specialize::kept_for_mlir(module, &ctx, &generic);
+            work.extend(held.iter().map(|&op| Some(op)));
+            kept.extend(held);
+        }
         work.extend(funcs.iter().filter(|&&(_, g)| !g).map(|&(op, _)| Some(op)));
         while let Some(from) = work.pop() {
             for &to in refs.get(&from).into_iter().flatten() {

@@ -116,6 +116,77 @@ fn position_attr(at: usize) -> MlirAttr {
     MlirAttr::DenseI64(vec![at as i64])
 }
 
+/// The `gen` ops an op on a struct or array with a parameter in it becomes (`crates/mlir/shim/gen`): `gen.undef`, `gen.insertvalue` and
+/// `gen.extractvalue` at the place a field is *declared*, since where it is laid out depends on the types; `gen-specialize` makes them the
+/// `llvm` ops once they are known. `Ok(false)` when the op's aggregate has no parameter.
+fn convert_generic(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirEmit) -> Result<bool, String> {
+    let data = module.op(op);
+    let name = module.get_string(data.name);
+    let aggregate = match name {
+        "struct.make" | "array.make" | "union.make" => result_type(module, op, 0),
+        _ => data.operands.last().map(|u| module.value(u.value).ty),
+    };
+    let Some(aggregate) = aggregate.filter(|&t| crate::parser::ir::types::is_generic(ctx, t)) else {
+        return Ok(false);
+    };
+    // where a field is declared: a struct's by its name, an array's element by its number
+    let declared = |field: dark_lang_common::value_store::StringLiteralId| -> Option<usize> {
+        match ctx.get_type(aggregate.base())? {
+            Type::Aggregate { fields, .. } => fields.iter().position(|f| f.name == field),
+            Type::Array { .. } => module.get_string(field).parse().ok(),
+            _ => None,
+        }
+    };
+    let operands = operands_of(module, op);
+    match name {
+        "struct.make" | "array.make" => {
+            let mut acc = emit.op("gen.undef", &[], &[aggregate], vec![])[0];
+            for (at, &part) in operands.iter().enumerate() {
+                acc = emit.op("gen.insertvalue", &[acc, part], &[aggregate], vec![("position", MlirAttr::Int(at as i64, None))])[0];
+            }
+            emit.replace_with(&[acc]);
+        }
+        "struct.extract" | "array.extract" => {
+            let [s] = operands[..] else { return Ok(false) };
+            let at = declared(field_of(ctx, module, op).ok_or("no field")?).ok_or("no such field")?;
+            let wanted = result_type(module, op, 0).ok_or("no result")?;
+            let got = emit.op("gen.extractvalue", &[s], &[wanted], vec![("position", MlirAttr::Int(at as i64, None))]);
+            emit.replace_with(&got);
+        }
+        "struct.insert" | "array.insert" => {
+            let [v, s] = operands[..] else { return Ok(false) };
+            let at = declared(field_of(ctx, module, op).ok_or("no field")?).ok_or("no such field")?;
+            let made = emit.op("gen.insertvalue", &[s, v], &[aggregate], vec![("position", MlirAttr::Int(at as i64, None))]);
+            emit.replace_with(&made);
+        }
+        // a union with a parameter in it: its field by the place it is declared at; `gen-specialize` gives it a slot of the instance's size
+        "union.make" => {
+            let [x] = operands[..] else { return Ok(false) };
+            let at = declared(field_of(ctx, module, op).ok_or("no field")?).ok_or("no such field")?;
+            let made = emit.op("gen.union_make", &[x], &[aggregate], vec![("position", MlirAttr::Int(at as i64, None))]);
+            emit.replace_with(&made);
+        }
+        "union.extract" => {
+            let [u] = operands[..] else { return Ok(false) };
+            let at = declared(field_of(ctx, module, op).ok_or("no field")?).ok_or("no such field")?;
+            let wanted = result_type(module, op, 0).ok_or("no result")?;
+            let got = emit.op("gen.union_extract", &[u], &[wanted], vec![("position", MlirAttr::Int(at as i64, None))]);
+            emit.replace_with(&got);
+        }
+        "struct.unpack" => {
+            let [s] = operands[..] else { return Ok(false) };
+            let mut values = Vec::new();
+            for at in 0..data.results.len() {
+                let wanted = result_type(module, op, at).ok_or("no result")?;
+                values.push(emit.op("gen.extractvalue", &[s], &[wanted], vec![("position", MlirAttr::Int(at as i64, None))])[0]);
+            }
+            emit.replace_with(&values);
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// The `llvm` ops an op of `struct` becomes; `Ok(false)` for one with no form here.
 pub(super) fn convert(
     ctx: &Context,
@@ -123,6 +194,9 @@ pub(super) fn convert(
     op: OpId,
     emit: &mut MlirEmit,
 ) -> Result<bool, String> {
+    if convert_generic(ctx, module, op, emit)? {
+        return Ok(true);
+    }
     let operands = operands_of(module, op);
     match module.get_string(module.op(op).name) {
         "array.make" => {
@@ -262,6 +336,10 @@ pub(super) fn convert_type(
     ty: TypeId,
     convert: &dyn Fn(TypeId) -> TypeId,
 ) -> Option<TypeId> {
+    // one with a parameter in it is the `gen` dialect's, laid out when it is specialized (`crates/mlir/shim/gen`)
+    if crate::parser::ir::types::is_generic(ctx, ty) {
+        return None;
+    }
     if let Some(Type::Array { elem, len }) = ctx.get_type(ty.base()).cloned() {
         return Some(ctx.extension::<LlvmTypes>().array_of(
             ctx,

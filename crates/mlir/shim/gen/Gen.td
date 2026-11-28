@@ -27,17 +27,69 @@ def Gen_ParamType : TypeDef<Gen_Dialect, "Param", [MemRefElementTypeInterface, V
   let assemblyFormat = "`<` $index `>`";
 }
 
-// A vector some of whose sizes are value parameters: `!gen.vector<[-2, 4], !gen.param<0>>` is DIL's `vector<#gen.v<1>x4x!gen.t<0>>` (a size
-// `-1 - i` is the value parameter at position i). MLIR's vector has only numbers for sizes; `gen-specialize` makes this one (the class is
-// `LanesType`, not to be mistaken for MLIR's `VectorType`).
-def Gen_LanesType : TypeDef<Gen_Dialect, "Lanes"> {
-  let mnemonic = "vector";
-  let summary = "a vector whose sizes may be value parameters";
-  let parameters = (ins ArrayRefParameter<"int64_t">:$shape, "Type":$elementType);
-  let assemblyFormat = "`<` `[` $shape `]` `,` $elementType `>`";
+// A struct with a type parameter in a field: `!gen.struct<[!gen.param<0>, i8], 1>` (the fields in the order they are declared; 1 when the
+// language may reorder them, by decreasing alignment, as DIL's `reorder` does, 0 for C's order). `gen-specialize` makes it an `!llvm.struct`
+// in the order the instance's types give.
+def Gen_StructType : TypeDef<Gen_Dialect, "Struct"> {
+  let mnemonic = "struct";
+  let summary = "a struct with a type parameter in a field";
+  let parameters = (ins ArrayRefParameter<"Type">:$fields, "unsigned":$reorder);
+  let assemblyFormat = "`<` `[` $fields `]` `,` $reorder `>`";
+}
+
+// An array with a type parameter as its element or a value parameter as its length: `!gen.array<-2, !gen.param<0>>` (a length `-1 - i` is
+// the value parameter at position i). `gen-specialize` makes it an `!llvm.array`.
+def Gen_ArrayType : TypeDef<Gen_Dialect, "Array"> {
+  let mnemonic = "array";
+  let summary = "an array with a parameter in it";
+  let parameters = (ins "int64_t":$length, "Type":$elementType);
+  let assemblyFormat = "`<` $length `,` $elementType `>`";
+}
+
+// A union with a parameter in a field, used only inside the function (not in its signature, not passed on): `!gen.union<[!gen.param<0>,
+// i64]>`. `gen-specialize` makes it a pointer to a stack slot of the size and alignment of its largest field.
+def Gen_UnionType : TypeDef<Gen_Dialect, "Union"> {
+  let mnemonic = "union";
+  let summary = "a union with a type parameter in a field";
+  let parameters = (ins ArrayRefParameter<"Type">:$fields);
+  let assemblyFormat = "`<` `[` $fields `]` `>`";
 }
 
 class Gen_Op<string mnemonic, list<Trait> traits = []> : Op<Gen_Dialect, mnemonic, traits>;
+
+// `%s = gen.undef : !gen.struct<…>`, `%t = gen.insertvalue %s[0], %v : !gen.struct<…>, T`, `%v = gen.extractvalue %s[0] : !gen.struct<…> -> T`:
+// `llvm.mlir.undef`, `llvm.insertvalue` and `llvm.extractvalue` of a struct or array with a parameter in it, by the position a field is
+// declared at; `gen-specialize` makes them those ops, at the position the instance's layout gives (an `index` field is held as an `i64`).
+def Gen_UndefOp : Gen_Op<"undef", [Pure]> {
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "attr-dict `:` type($result)";
+}
+
+def Gen_InsertValueOp : Gen_Op<"insertvalue", [Pure, AllTypesMatch<["container", "result"]>]> {
+  let arguments = (ins AnyType:$container, AnyType:$value, I64Attr:$position);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$container `[` $position `]` `,` $value attr-dict `:` type($container) `,` type($value)";
+}
+
+def Gen_ExtractValueOp : Gen_Op<"extractvalue", [Pure]> {
+  let arguments = (ins AnyType:$container, I64Attr:$position);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$container `[` $position `]` attr-dict `:` type($container) `->` type($result)";
+}
+
+// `%u = gen.union_make %x [0] : T -> !gen.union<…>`, `%x = gen.union_extract %u [0] : !gen.union<…> -> T`: a union's field, by the place it is
+// declared at; `gen-specialize` makes them a store into the union's slot and a load from it.
+def Gen_UnionMakeOp : Gen_Op<"union_make"> {
+  let arguments = (ins AnyType:$value, I64Attr:$position);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$value `[` $position `]` attr-dict `:` type($value) `->` type($result)";
+}
+
+def Gen_UnionExtractOp : Gen_Op<"union_extract"> {
+  let arguments = (ins AnyType:$union_, I64Attr:$position);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$union_ `[` $position `]` attr-dict `:` type($union_) `->` type($result)";
+}
 
 // `%n = gen.value 1 : index`: the value of the value parameter at a position (`#gen.v<1>`), as the size of a memref the body makes. An
 // instance has the number there, or the size of the argument the parameter came from when that size is not known.

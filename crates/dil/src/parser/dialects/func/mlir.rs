@@ -91,6 +91,10 @@ fn range_hint(ctx: &Context, module: &Module, entry: &AttrValue, ty: crate::pars
 }
 
 pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAttrs) {
+    if module.get_string(module.op(op).name) == "func.call" {
+        generic_bindings(ctx, module, op, attrs);
+        return;
+    }
     if module.get_string(module.op(op).name) != "func.func" {
         return;
     }
@@ -864,4 +868,42 @@ fn vector_from_memory(
     } else {
         current
     }
+}
+
+/// A call of a generic function (`gen.call` in MLIR) says what it binds each type parameter to, as DIL's `bindings_for_call` finds it:
+/// `gen.types = [i64, unit, …]`, a type for a type parameter and a unit for a value parameter (those bind from the sizes at the call).
+/// `gen-specialize` takes them as they are: a struct the call passes is laid out already, and its fields cannot be read back from it. A call
+/// inside a generic function binds to that function's own parameters (`!gen.param<i>`), which its instance replaces.
+fn generic_bindings(ctx: &Context, module: &Module, call: OpId, attrs: &mut MlirAttrs) {
+    use crate::parser::ir::symbols::SymbolUse;
+    let attr = |id: OpId, key| match ctx.get_attr(module.op(id).attrs) {
+        Some(AttrValue::Dict(items, _)) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)),
+        _ => None,
+    };
+    let Some(AttrValue::SymbolRef(path, _)) = attr(call, module.keys.callee) else {
+        return;
+    };
+    let use_ = SymbolUse {
+        block: module.op(call).parent,
+        op: call,
+        path: path.iter().copied().collect(),
+        at: dark_lang_common::lexer::token_buffer::TokenIndex::INVALID,
+        ends: Default::default(),
+    };
+    let Ok(callee) = module.symbols.resolve(module, &use_) else {
+        return;
+    };
+    let Some(AttrValue::List(params, _)) = attr(callee, module.keys.generics) else {
+        return;
+    };
+    let Some(bindings) = super::bindings::bindings_for_call(module, ctx, call, callee) else {
+        return;
+    };
+    let entries = (0..params.len() as u32)
+        .map(|i| match bindings.at(i) {
+            Some(crate::parser::ir::types::Binding::Type(t)) => MlirAttr::Type(t),
+            _ => MlirAttr::Unit,
+        })
+        .collect();
+    attrs.set("gen.types", MlirAttr::Array(entries));
 }

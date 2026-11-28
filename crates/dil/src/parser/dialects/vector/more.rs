@@ -471,7 +471,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             }
             if let Some((elem, dims)) = require_vector(cx, name, from) {
                 let in_range = position.len() <= dims.len()
-                    && position.iter().zip(dims.iter()).all(|(&p, d)| matches!(d, VecDim::Fixed(k) if p >= 0 && (p as u64) < u64::from(*k)));
+                    && position.iter().zip(dims.iter()).all(|(&p, d)| in_bounds(p, d));
                 let rest: SmallVec<[VecDim; 2]> =
                     dims.iter().skip(position.len()).copied().collect();
                 let expected = if rest.is_empty() {
@@ -511,7 +511,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
                     cx.intern_type(Type::Vector { elem, dims: rest })
                 };
                 let in_range = position.len() <= dims.len()
-                    && position.iter().zip(dims.iter()).all(|(&p, d)| matches!(d, VecDim::Fixed(k) if p >= 0 && (p as u64) < u64::from(*k)));
+                    && position.iter().zip(dims.iter()).all(|(&p, d)| in_bounds(p, d));
                 if !in_range || expected != value_ty {
                     mismatch(
                         cx,
@@ -791,4 +791,14 @@ pub(super) fn dump(
         }
         _ => Err(fmt::Error),
     })())
+}
+
+/// Whether position `p` is inside dimension `d`. A size that is a value parameter is known only in an instance, where MLIR checks it again;
+/// in the generic body any position that is not negative may be.
+fn in_bounds(p: i64, d: &VecDim) -> bool {
+    match d {
+        VecDim::Fixed(k) => p >= 0 && (p as u64) < u64::from(*k),
+        VecDim::Param(_) => p >= 0,
+        VecDim::Scalable(_) => false,
+    }
 }

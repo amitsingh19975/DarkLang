@@ -56,8 +56,10 @@ use crate::parser::{
 #[derive(Clone, Copy, Default)]
 pub struct LowerUnionsPass;
 
+/// A union with a parameter in it has no layout until it is specialized: it is left as it is (MLIR's `gen-specialize` gives it a slot, see
+/// `doc/generics.md`).
 fn is_union(ctx: &Context, ty: TypeId) -> bool {
-    matches!(
+    !crate::parser::ir::types::is_generic(ctx, ty) && matches!(
         ctx.get_type(ty.base()),
         Some(Type::Aggregate {
             kind: AggKind::Union,
@@ -67,6 +69,9 @@ fn is_union(ctx: &Context, ty: TypeId) -> bool {
 }
 
 fn has_union(ctx: &Context, ty: TypeId) -> bool {
+    if crate::parser::ir::types::is_generic(ctx, ty) {
+        return false;
+    }
     match ctx.get_type(ty.base()) {
         Some(Type::Aggregate {
             kind: AggKind::Union,
@@ -194,6 +199,9 @@ fn register_form(ctx: &Context, module: &Module, union: TypeId) -> Option<TypeId
 
 /// Every union type in `ty`.
 fn collect(ctx: &Context, ty: TypeId, out: &mut Vec<TypeId>) {
+    if crate::parser::ir::types::is_generic(ctx, ty) {
+        return;
+    }
     match ctx.get_type(ty.base()) {
         Some(Type::Aggregate {
             kind: AggKind::Union,
@@ -964,6 +972,9 @@ fn patterns(set: &mut PatternSet, little: bool) {
             return None;
         };
         let ty = rw.module().value(result).ty;
+        if crate::parser::ir::types::is_generic(rw.ctx(), ty) {
+            return None;
+        }
         // held as an integer: the bits of the field (of each scalar in it), widened and put where memory puts them
         if let Some(Type::Integer(n)) = rw.ctx().get_type(ty.base()).cloned() {
             let whole = u64::from(n / 8);
@@ -1025,6 +1036,9 @@ fn patterns(set: &mut PatternSet, little: bool) {
                 return None;
             };
             let ty = rw.module().value(result).ty;
+            if crate::parser::ir::types::is_generic(rw.ctx(), rw.module().value(u).ty) {
+                return None;
+            }
             if let Some(Type::Integer(n)) =
                 rw.ctx().get_type(rw.module().value(u).ty.base()).cloned()
             {

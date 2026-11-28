@@ -910,8 +910,7 @@ const GENERIC_LIB: &str = "!I = !gen.t<0: integer>\n\
     func.func @add(%a: !I, %b: !I) -> !I {\n %s = gen.add %a, %b : !I\n func.return %s : !I\n}\n\
     func.func @twice_g(%a: !I) -> !I {\n %r = func.call @add(%a, %a) : (!I, !I) -> !I\n func.return %r : !I\n}\n\
     func.func @inc_one(%a: i64) -> i64 {\n %one = arith.constant 1 : i64\n %r = func.call @add(%a, %one) : (i64, i64) -> i64\n func.return %r : i64\n}\n\
-    func.func @sum(%p: struct<a: !I, b: !I>) -> !I {\n %a = struct.extract %p, a : struct<a: !I, b: !I>\n %b = struct.extract %p, b : struct<a: !I, b: !I>\n \
-    %s = gen.add %a, %b : !I\n func.return %s : !I\n}";
+    func.func @wrap(%x: !I) -> union<a: !I, b: i64> {\n %u = union.make %x, a : union<a: !I, b: i64>\n func.return %u : union<a: !I, b: i64>\n}";
 
 fn generic_file() -> DilmFile {
     let ctx = Arc::new(DilContext::new());
@@ -919,20 +918,20 @@ fn generic_file() -> DilmFile {
     DilmFile::open(dilm::write(&jit::context(), &ctx, &lib).unwrap_or_else(|e| panic!("{e}"))).unwrap()
 }
 
-/// A generic function MLIR can hold is written as MLIR too (its `gen` artifact), next to its IR; one it cannot hold (a parameter in a struct) is IR only.
+/// A generic function MLIR can hold is written as MLIR too (its `gen` artifact), next to its IR; one it cannot hold (a union with a parameter in its signature, which concrete code takes in the form `lower-unions` gives it) is IR only.
 #[test]
 fn a_generic_function_is_kept_as_ir_and_as_generic_mlir() {
     use dark_lang_dil::parser::ir::dilm::GEN_ARTIFACT;
     let file = generic_file();
     let item = |name: &str| file.item(name).unwrap();
-    for name in ["add", "twice_g", "sum"] {
+    for name in ["add", "twice_g", "wrap"] {
         assert_eq!(item(name).payload, Payload::Ir, "{name} keeps its IR, for the VM");
     }
     for name in ["add", "twice_g"] {
         let stored = file.artifact(item(name), GEN_ARTIFACT, "").unwrap_or_else(|| panic!("{name} has its MLIR form"));
         assert!(stored.starts_with(b"ML\xefR"), "{name}: MLIR bytecode");
     }
-    assert!(file.artifact(item("sum"), GEN_ARTIFACT, "").is_none(), "a parameter in a struct has no MLIR form");
+    assert!(file.artifact(item("wrap"), GEN_ARTIFACT, "").is_none(), "a union with a parameter in the signature has no MLIR form");
     // the concrete function that calls a generic one is MLIR as before
     assert_eq!(item("inc_one").payload, Payload::Mlir);
 }

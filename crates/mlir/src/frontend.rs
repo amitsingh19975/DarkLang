@@ -205,8 +205,8 @@ pub fn compile_module(
     run_pipeline(ctx, module, false)
 }
 
-/// A library through the checks and the passes of the MLIR path, as [`compile_module`] does, except that a generic function nothing in it calls stays:
-/// it is for the programs that import the library (a `.dilm` file keeps it as MLIR too, see `crate::dilm`).
+/// A library through the checks and the passes of the MLIR path, as [`compile_module`] does, except that a generic function MLIR holds stays when
+/// nothing in it calls it: it is for the programs that import the library (a `.dilm` file keeps it as MLIR too, see `crate::dilm`).
 pub fn compile_library(
     ctx: Arc<Context>,
     module: dark_lang_dil::parser::ir::module::Module,
@@ -223,7 +223,7 @@ fn run_pipeline(
     run_pipeline_with(ctx, module, check, false)
 }
 
-/// [`run_pipeline`]; `keep_generics` leaves out `erase-generics`.
+/// [`run_pipeline`]; `keep_generics` keeps the generic functions MLIR holds (`erase-generics-for-library`).
 fn run_pipeline_with(
     ctx: Arc<Context>,
     mut module: dark_lang_dil::parser::ir::module::Module,
@@ -235,7 +235,8 @@ fn run_pipeline_with(
     // what the runtime provides (the allocator, the memory checks) resolves in the checks and is declared where the code is built: nothing is added to the program
     module.export_symbols(dark_lang_dil::vm::runtime_symbols());
     // the standard checks, with only the specialization MLIR cannot do itself
-    let for_mlir = if keep_generics { FOR_MLIR.replace("erase-generics, ", "") } else { FOR_MLIR.to_owned() };
+    // (a library keeps the generic functions MLIR holds, for the programs that import it)
+    let for_mlir = if keep_generics { FOR_MLIR.replace("erase-generics, ", "erase-generics-for-library, ") } else { FOR_MLIR.to_owned() };
     let spec = if check {
         format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, check-accesses, lower-asserts, assume-ranges, {for_mlir}")
     } else {

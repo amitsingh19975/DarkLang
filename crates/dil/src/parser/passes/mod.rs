@@ -223,6 +223,7 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("specialize", SpecializePass::default)
         .register("specialize-for-mlir", SpecializePass::for_mlir)
         .register("erase-generics", EraseGenericsPass::default)
+        .register("erase-generics-for-library", EraseGenericsPass::for_library)
         .register("lower-gen", LowerGenPass::default)
         .register("simplify", simplify)
         .register("simplify-patterns", simplify_patterns)

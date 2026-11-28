@@ -1123,25 +1123,14 @@ impl<'c, 'm> Builder<'c, 'm> {
             }
             DilType::Vector { elem, dims } => {
                 let elem = self.ty(elem)?;
-                // a value parameter as a size: MLIR's vector cannot have it, the `gen` dialect's can (`gen-specialize` makes it a vector)
-                if dims.iter().any(|d| matches!(d, VecDim::Param(_))) {
-                    let shape = dims
-                        .iter()
-                        .map(|d| match d {
-                            VecDim::Fixed(n) => Ok(i64::from(*n)),
-                            VecDim::Param(var) => Ok(crate::gen_dialect::value_size(var.index)),
-                            VecDim::Scalable(_) => Err("a scalable size next to a value parameter".to_owned()),
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    return Ok(crate::gen_dialect::vector(self.ctx, &shape, elem));
-                }
                 let mut shape = Vec::new();
                 let mut scalable = Vec::new();
                 for d in &dims {
                     match d {
                         VecDim::Fixed(n) => (shape.push(i64::from(*n)), scalable.push(false)),
                         VecDim::Scalable(n) => (shape.push(i64::from(*n)), scalable.push(true)),
-                        VecDim::Param(_) => unreachable!("handled above"),
+                        // a value parameter: a number no real vector has, which `gen-specialize` replaces by the size a call gives
+                        VecDim::Param(var) => (shape.push(crate::gen_dialect::PLACEHOLDER + i64::from(var.index)), scalable.push(false)),
                     };
                 }
                 // SAFETY: the arrays outlive the call, and the element type is a valid type of this context
@@ -1184,6 +1173,34 @@ impl<'c, 'm> Builder<'c, 'm> {
             },
             // a type parameter of a generic function: its position, as the `gen` dialect's type (`shim/gen`)
             DilType::Generic(var) => crate::gen_dialect::param(self.ctx, var.index),
+            // a struct or an array with a parameter in it: the `gen` dialect's, which `gen-specialize` lays out once the parameters are known
+            // (the `struct` dialect writes the others as `!llvm.struct`/`!llvm.array`)
+            DilType::Aggregate { kind: dark_lang_dil::parser::ir::types::AggKind::Struct, fields, repr }
+                if repr != dark_lang_dil::parser::ir::types::Repr::Packed =>
+            {
+                let ptr = self.dil.intern_type(DilType::Ptr);
+                let fields = fields
+                    .iter()
+                    .map(|f| match self.dil.get_type(f.ty.base()) {
+                        // a function value is its address
+                        Some(DilType::Func(_)) => self.ty(ptr),
+                        _ => self.ty(f.ty),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                crate::gen_dialect::structure(self.ctx, &fields, repr == dark_lang_dil::parser::ir::types::Repr::Reorder)
+            }
+            DilType::Aggregate { kind: dark_lang_dil::parser::ir::types::AggKind::Union, fields, .. } => {
+                let fields = fields.iter().map(|f| self.ty(f.ty)).collect::<Result<Vec<_>, _>>()?;
+                crate::gen_dialect::union(self.ctx, &fields)
+            }
+            DilType::Array { elem, len } => {
+                let length = match len {
+                    Dim::Fixed(n) => n as i64,
+                    Dim::Param(var) => crate::gen_dialect::value_length(var.index),
+                    Dim::Dynamic => return Err("an array of a length that is not known".into()),
+                };
+                crate::gen_dialect::array(self.ctx, length, self.ty(elem)?)
+            }
             other => return Err(format!("the type {other:?}")),
         })
     }
