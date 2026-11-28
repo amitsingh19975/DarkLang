@@ -113,28 +113,12 @@ impl Emu {
     }
 }
 
-/// Whether the target has no x87 unit (`f80` is emulated there).
-pub fn no_x87(module: &Module) -> bool {
-    let triple = module.target.triple.llvm_string();
-    !(triple.starts_with("x86_64")
-        || triple.starts_with("i386")
-        || triple.starts_with("i486")
-        || triple.starts_with("i586")
-        || triple.starts_with("i686"))
-}
-
 /// Whether values of this float kind are carried as an `i128` (no MLIR/LLVM type for them here).
-pub fn carried_as_integer(module: &Module, kind: FloatKind) -> bool {
-    match kind {
-        FloatKind::PpcF128 => true,
-        FloatKind::F80 => no_x87(module),
-        _ => false,
-    }
-}
-
-/// Whether `f80` is emulated on this target.
-pub fn emulated(module: &Module) -> bool {
-    no_x87(module)
+///
+/// `f80` is emulated on every target, x86 too: the helpers round exactly (MPFR at 64 bits), so native code gives the VM's answer bit for bit, where
+/// x87 code would call the C library's `sinl`, `expl`, ... (not correctly rounded) and LLVM cannot select every op on `x86_fp80`.
+pub fn carried_as_integer(_module: &Module, kind: FloatKind) -> bool {
+    matches!(kind, FloatKind::PpcF128 | FloatKind::F80)
 }
 
 /// The signature of a helper by name.

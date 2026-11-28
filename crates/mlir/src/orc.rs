@@ -562,6 +562,15 @@ impl OrcJit {
             let triple = CStr::from_ptr(LLVMOrcLLJITGetTripleString(jit)).to_owned();
             let layout = CStr::from_ptr(LLVMOrcLLJITGetDataLayoutStr(jit)).to_owned();
 
+            // The OpenMP runtime the parallel loops call (`__kmpc_*`) is found in the process. Nothing in Rust calls it, so a linker with
+            // `--as-needed` (the Linux default) leaves it out of the program: load it here, globally, so the search below finds it.
+            #[cfg(dark_omp)]
+            {
+                let path = CString::new(env!("DARK_OMP_LIB")).expect("no NUL in the libomp path");
+                if llvm_sys::support::LLVMLoadLibraryPermanently(path.as_ptr()) != 0 {
+                    return Err(format!("cannot load the OpenMP runtime {}", env!("DARK_OMP_LIB")));
+                }
+            }
             let mut generator: LLVMOrcDefinitionGeneratorRef = std::ptr::null_mut();
             let error = LLVMOrcCreateDynamicLibrarySearchGeneratorForProcess(
                 &mut generator,

@@ -354,7 +354,7 @@ impl<'a> MlirTypes<'a> {
                 elem: self.convert(elem),
                 dims,
             }),
-            // no x87 here: an `f80` is its bits (see `vm::f80`)
+            // an `f80` (emulated on every target) or `ppcf128` is its bits (see `vm::emu`)
             Some(Type::Float(kind)) if crate::vm::emu::carried_as_integer(self.module, kind) => {
                 self.ctx.intern_type(Type::Integer(128))
             }

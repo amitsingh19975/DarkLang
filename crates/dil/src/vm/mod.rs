@@ -403,7 +403,7 @@ pub(crate) enum Callable {
 /// * `c`: the platform's C convention (what `dlsym` symbols normally are).
 /// * `dark`: the VM's own convention, which does not exist yet; until it does a function with no `cc` is called as `c`.
 /// * a named convention of the platform's libffi: `sysv`/`unix64`/`win64`/`gnuw64` on x86-64, `sysv` (also `aapcs64`) on aarch64,
-///   `cdecl`/`stdcall`/`fastcall`/`thiscall`/`pascal`/`register` on 32-bit x86, `sysv`/`vfp` on arm. One the target does not have is an error.
+///   `cdecl`/`stdcall`/`fastcall`/`thiscall`/`pascal`/`register` on 32-bit x86, `sysv`/`vfp` on arm, `sysv` on s390x and riscv. One the target does not have is an error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cc {
     C,
@@ -413,6 +413,15 @@ pub enum Cc {
 
 /// The conventions libffi has on this target, by name.
 fn named_conventions() -> &'static [(&'static str, libffi::middle::FfiAbi)] {
+    #[cfg(any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "s390x",
+        target_arch = "riscv64",
+        target_arch = "riscv32"
+    ))]
     use libffi::raw as r;
     #[cfg(all(target_arch = "x86_64", unix))]
     {
@@ -466,11 +475,18 @@ fn named_conventions() -> &'static [(&'static str, libffi::middle::FfiAbi)] {
     {
         &[("sysv", r::ffi_abi_FFI_SYSV), ("vfp", r::ffi_abi_FFI_VFP)]
     }
+    #[cfg(any(target_arch = "s390x", target_arch = "riscv64", target_arch = "riscv32"))]
+    {
+        &[("sysv", r::ffi_abi_FFI_SYSV)]
+    }
     #[cfg(not(any(
         target_arch = "x86_64",
         target_arch = "x86",
         target_arch = "aarch64",
-        target_arch = "arm"
+        target_arch = "arm",
+        target_arch = "s390x",
+        target_arch = "riscv64",
+        target_arch = "riscv32"
     )))]
     {
         &[]

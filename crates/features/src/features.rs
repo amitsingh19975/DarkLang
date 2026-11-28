@@ -111,6 +111,8 @@ static DETECTED_FEATURES: Lazy<CpuFeatures> = Lazy::new(|| detect_cpu_features()
 
 /// Detect available CPU features
 pub fn detect_cpu_features() -> CpuFeatures {
+    // filled only on x86 and aarch64; empty elsewhere
+    #[cfg_attr(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")), allow(unused_mut))]
     let mut features = HashSet::new();
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -324,8 +326,6 @@ pub fn get_features() -> &'static CpuFeatures {
 }
 
 pub mod sme {
-    use std::arch::asm;
-
     use crate::simd::native;
 
     use super::get_features;
@@ -333,26 +333,22 @@ pub mod sme {
     /// Prolog: Only enable SM (Streaming Mode)
     #[inline(always)]
     pub unsafe fn enter_streaming_mode() {
+        // 1. Enable ONLY Streaming Mode (SM)
+        // This should NOT crash on M4.
+        #[cfg(target_arch = "aarch64")]
         unsafe {
-            #[cfg(target_arch = "aarch64")]
-            {
-                // 1. Enable ONLY Streaming Mode (SM)
-                // This should NOT crash on M4.
-                std::arch::asm!(".inst 0xd503437f", "isb");
-            }
+            std::arch::asm!(".inst 0xd503437f", "isb");
         }
     }
 
     /// Epilog: Only disable SM (Streaming Mode)
     #[inline(always)]
     pub unsafe fn exit_streaming_mode() {
+        // msr svcrsm, #0 (Disable only SM)
+        // Opcode: 0xd503427f (Notice the '27' instead of '42')
+        #[cfg(target_arch = "aarch64")]
         unsafe {
-            #[cfg(target_arch = "aarch64")]
-            {
-                // msr svcrsm, #0 (Disable only SM)
-                // Opcode: 0xd503427f (Notice the '27' instead of '42')
-                asm!(".inst 0xd503427f", "isb");
-            }
+            std::arch::asm!(".inst 0xd503427f", "isb");
         }
     }
 
@@ -360,30 +356,28 @@ pub mod sme {
     /// Must be called between enter/exit or it may trigger SIGILL.
     #[inline(always)]
     pub unsafe fn get_svl() -> usize {
-        unsafe {
-            // Mock 512-bit for non-ARM testing
-            let default = native::ALIGN;
+        // Mock 512-bit for non-ARM testing
+        let default = native::ALIGN;
 
-            if !get_features().has_feature(super::CpuFeature::SME) {
-                return default;
-            }
-
-            #[cfg(target_arch = "aarch64")]
-            {
-                // 1. Enter ONLY for the duration of the instruction
-                enter_streaming_mode();
-
-                let len: u64;
-                // rdsvl x0, #1
-                asm!(".inst 0x04bf5020", out("x0") len);
-
-                // 3. Exit IMMEDIATELY before returning to Rust code
-                exit_streaming_mode();
-                len as usize
-            }
-            #[cfg(not(target_arch = "aarch64"))]
-            default
+        if !get_features().has_feature(super::CpuFeature::SME) {
+            return default;
         }
+
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            // 1. Enter ONLY for the duration of the instruction
+            enter_streaming_mode();
+
+            let len: u64;
+            // rdsvl x0, #1
+            std::arch::asm!(".inst 0x04bf5020", out("x0") len);
+
+            // 3. Exit IMMEDIATELY before returning to Rust code
+            exit_streaming_mode();
+            len as usize
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        default
     }
 
     pub fn is_streaming_mode_enabled() -> bool {

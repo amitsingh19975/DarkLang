@@ -110,17 +110,23 @@ fn a_module_with_assembly_goes_through_the_mlir_path() {
         "main.dil",
     )
     .unwrap();
+    // assembly for another architecture is refused (E136), so the block is the host's
+    let (block, line, mnemonic) = match std::env::consts::ARCH {
+        "aarch64" => ("asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n adds x0, x0, x1\n }", "adds x0, x0, x1", "adds"),
+        "x86_64" => ("asm.block x86_64 ins(rax = %a, rbx = %b) outs(rax : i64) {\n add rax, rbx\n }", "add rax, rbx", "add"),
+        _ => return,
+    };
     let lib = parse_module(
         &ctx,
-        "func.func @f(%a: i64, %b: i64) -> i64 {\n %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n adds x0, x0, x1\n }\n func.return %s : i64\n}",
+        &format!("func.func @f(%a: i64, %b: i64) -> i64 {{\n %s = {block}\n func.return %s : i64\n}}"),
         "lib.dil",
     )
     .unwrap();
     main.absorb_module(&ctx, lib, "lib").unwrap();
     let compiled = crate::frontend::compile_module(ctx, main).unwrap_or_else(|e| panic!("{e}"));
-    assert!(compiled.text().contains("adds x0, x0, x1"), "{}", compiled.text());
+    assert!(compiled.text().contains(line), "{}", compiled.text());
     let context = crate::jit::context();
     let mlir = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
     let text = mlir.as_operation().to_string();
-    assert!(text.contains("llvm.inline_asm") && text.contains("adds"), "{text}");
+    assert!(text.contains("llvm.inline_asm") && text.contains(mnemonic), "{text}");
 }

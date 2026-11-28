@@ -17,8 +17,8 @@ impl DataRegion {
             const HUGE_PAGE_SZ: usize = 2 * 1024 * 1024;
             let huge_capacity = align_up(capacity, HUGE_PAGE_SZ);
             let mut opts = memmap2::MmapOptions::new();
-            // MAP_HUGETLB | MAP_HUGE_2MB (0x40000 | (21 << 26))
-            opts.custom_flags(libc::MAP_HUGETLB | (21 << libc::MAP_HUGE_SHIFT));
+            // MAP_HUGETLB | MAP_HUGE_2MB: 2^21-byte pages
+            opts.huge(Some(21));
 
             if let Ok(mmap) = opts.len(huge_capacity).map_anon() {
                 return Ok(Self {

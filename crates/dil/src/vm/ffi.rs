@@ -454,7 +454,7 @@ fn write(kind: Kind, value: &Value, out: &mut [u8]) -> Result<(), String> {
     match kind {
         Kind::Int { bits, .. } => {
             let n = c_bits(bits) as usize / 8;
-            out[..n].copy_from_slice(&value.int()?.to_le_bytes()[..n]);
+            super::memory::put_uint(&mut out[..n], value.int()? as u64 as u128, super::memory::NATIVE_LITTLE);
         }
         Kind::F32 => out[..4].copy_from_slice(&(value.float()? as f32).to_ne_bytes()),
         Kind::F64 => out[..8].copy_from_slice(&value.float()?.to_ne_bytes()),
@@ -481,10 +481,9 @@ fn read(kind: Kind, bytes: &[u8]) -> Value {
     match kind {
         Kind::Int { bits, .. } => {
             let n = c_bits(bits) as usize / 8;
-            let mut word = [0u8; 8];
-            word[..n].copy_from_slice(&bytes[..n]);
+            let word = super::memory::get_uint(&bytes[..n], super::memory::NATIVE_LITTLE) as u64;
             // the VM keeps an integer as its low `bits`, zero above (see `num`)
-            Value::Int((u64::from_le_bytes(word) & super::num::mask(bits)) as i64)
+            Value::Int((word & super::num::mask(bits)) as i64)
         }
         Kind::F32 => Value::Float(f64::from(f32::from_ne_bytes(bytes[..4].try_into().expect("four bytes")))),
         Kind::F64 => Value::Float(f64::from_ne_bytes(bytes[..8].try_into().expect("eight bytes"))),

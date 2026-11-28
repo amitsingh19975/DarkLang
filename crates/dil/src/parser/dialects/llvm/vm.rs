@@ -215,10 +215,12 @@ pub(super) fn relocate(
     Ok(())
 }
 
-/// Writes `address` as `width` little endian bytes at `at`, inside the data of a global.
+/// Writes `address` as `width` bytes in the machine's order at `at`, inside the data of a global.
 pub(crate) fn write_address(at: usize, address: u64, width: usize) {
+    let mut bytes = [0u8; 8];
+    crate::vm::memory::put_uint(&mut bytes[..width], u128::from(address), crate::vm::memory::NATIVE_LITTLE);
     // SAFETY: inside the data of the global (its relocations were checked against its size)
-    unsafe { std::ptr::copy_nonoverlapping(address.to_le_bytes().as_ptr(), at as *mut u8, width) };
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, width) };
 }
 
 /// An atomic update of the value at an address: a compare-and-swap loop on the bits, `SeqCst`. The VM's threads (and native code) see one

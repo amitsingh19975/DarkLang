@@ -74,7 +74,7 @@ fn parse_overflow_flags(text: &str) -> Result<String, String> {
     })
 }
 
-/// An op that computes with a float LLVM cannot (`f80` without x87, `ppcf128`, the remainder of `f128`) is calls of helpers (`vm::emu`); the rest crosses.
+/// An op that computes with a float LLVM cannot (`f80`, `ppcf128`, the remainder of `f128`) is calls of helpers (`vm::emu`); the rest crosses.
 pub(super) fn convert(
     ctx: &Context,
     module: &Module,

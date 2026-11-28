@@ -264,6 +264,9 @@ impl DualMappedArena {
         if len == 0 {
             return;
         }
+        // only the aarch64 path walks the range
+        #[cfg(not(target_arch = "aarch64"))]
+        let _ = offset;
 
         #[cfg(target_arch = "x86_64")]
         {

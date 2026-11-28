@@ -53,11 +53,14 @@ fn main() {
     let libdir = llvm_config(&["--libdir"]);
     let found = ["dylib", "so"]
         .iter()
-        .any(|ext| std::path::Path::new(&libdir).join(format!("libomp.{ext}")).exists());
-    if found {
+        .map(|ext| std::path::Path::new(&libdir).join(format!("libomp.{ext}")))
+        .find(|path| path.exists());
+    if let Some(path) = found {
         println!("cargo:rustc-link-search=native={libdir}");
         println!("cargo:rustc-link-lib=dylib=omp");
         println!("cargo:rustc-cfg=dark_omp");
+        // the JIT loads it by this path too (see `orc.rs`): on Linux the linker drops a library no Rust code calls
+        println!("cargo:rustc-env=DARK_OMP_LIB={}", path.display());
     } else {
         println!("cargo:warning=no libomp in {libdir}: the JIT runs parallel loops as ordinary loops");
     }

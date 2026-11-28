@@ -2267,8 +2267,15 @@ fn the_functions_the_vm_provides_need_no_declaration_where_memref_lowers_to_them
 #[test]
 fn inline_assembly_needs_an_assembler_and_says_so_when_it_runs() {
     // the VM compiles a block to a function through an `AsmCompiler` the host installs (the JIT has one); without it the block is an error when it runs
+    // a block for another architecture is refused when the module is added (E136), so it is written for the host
+    let block = match std::env::consts::ARCH {
+        "aarch64" => "asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n adds x0, x0, x1\n }",
+        "x86_64" => "asm.block x86_64 ins(rax = %a, rbx = %b) outs(rax : i64) {\n add rax, rbx\n }",
+        "riscv64" => "asm.block riscv64 ins(a0 = %a, a1 = %b) outs(a0 : i64) {\n add a0, a0, a1\n }",
+        _ => return,
+    };
     let vm = Vm::new();
-    vm.add_source("func.func @f(%a: i64, %b: i64) -> i64 {\n %s = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {\n adds x0, x0, x1\n }\n func.return %s : i64\n}")
+    vm.add_source(&format!("func.func @f(%a: i64, %b: i64) -> i64 {{\n %s = {block}\n func.return %s : i64\n}}"))
         .unwrap();
     let error = vm.call("f", &[Value::Int(1), Value::Int(2)]).unwrap_err();
     assert!(error.contains("assembler") && error.contains("asm.block") || error.contains("assembler"), "{error}");

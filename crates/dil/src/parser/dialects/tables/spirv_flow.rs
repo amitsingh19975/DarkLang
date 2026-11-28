@@ -781,6 +781,8 @@ fn encode(rw: &Rw, value: &AttrValue, ty: TypeId, buf: &mut [u8]) -> Option<()> 
         let n = bytes.len().min(buf.len());
         buf[..n].copy_from_slice(&bytes[..n]);
     };
+    // memory on the target: a number in its byte order (dense data is little endian, see `ir::dense`)
+    let little = rw.module().target.is_little_endian();
     match rw.ctx().get_type(ty.base())?.clone() {
         Type::Integer(_) | Type::Index => {
             let n = match value {
@@ -788,25 +790,34 @@ fn encode(rw: &Rw, value: &AttrValue, ty: TypeId, buf: &mut [u8]) -> Option<()> 
                 AttrValue::Bool(b, _) => i128::from(b),
                 _ => return None,
             };
-            put(buf, &n.to_le_bytes());
+            let size = crate::vm::memory::size_of(rw.module(), rw.ctx(), ty).ok()?.min(16).min(buf.len());
+            crate::vm::memory::put_uint(&mut buf[..size], n as u128, little);
             Some(())
         }
         Type::Float(k) => {
             let AttrValue::Real(id, _) = value else { return None };
             let real = rw.module().buf.value_store.get_real(&id);
             let f: f64 = real.to_string().replace(' ', "").parse().ok()?;
-            match k.width() {
-                32 => put(buf, &(f as f32).to_le_bytes()),
-                64 => put(buf, &f.to_le_bytes()),
+            let (bits, size) = match k.width() {
+                32 => (u128::from((f as f32).to_bits()), 4),
+                64 => (u128::from(f.to_bits()), 8),
                 _ => return None,
-            }
+            };
+            crate::vm::memory::put_uint(buf.get_mut(..size)?, bits, little);
             Some(())
         }
         Type::Vector { elem, .. } => {
             let each = crate::vm::memory::size_of(rw.module(), rw.ctx(), elem).ok()?;
             match value {
-                AttrValue::Dense { data: DenseData::Packed { blob, .. }, .. } => {
-                    put(buf, rw.ctx().get_blob(blob)?);
+                AttrValue::Dense { data: DenseData::Packed { blob, bits, .. }, .. } => {
+                    let data = rw.ctx().get_blob(blob)?;
+                    put(buf, data);
+                    if !little && bits > 8 {
+                        let n = data.len().min(buf.len());
+                        for element in buf[..n].chunks_mut(bits as usize / 8) {
+                            element.reverse();
+                        }
+                    }
                     Some(())
                 }
                 AttrValue::Dense { data: DenseData::Splat(v), .. } => {

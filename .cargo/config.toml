@@ -5,3 +5,9 @@ TABLEGEN_220_PREFIX = "/opt/homebrew/opt/llvm"
 LLVM_SYS_221_PREFIX = "/opt/homebrew/opt/llvm"
 # bindgen (for `mlir-sys`) needs the system headers
 BINDGEN_EXTRA_CLANG_ARGS = "-isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+
+# The VM finds the native frames of a heap report or a trap by walking frame pointers (see `vm::track::native_stack_of`) and names them with
+# `dladdr`. Apple's arm64 ABI always keeps frame pointers and `dladdr` reads local symbols there; on Linux neither holds, so Rust code built for it
+# keeps its frame pointers and exports its symbols (`-rdynamic`) on purpose.
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "force-frame-pointers=yes", "-C", "link-arg=-rdynamic"]

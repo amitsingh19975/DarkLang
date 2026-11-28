@@ -120,11 +120,14 @@ impl std::error::Error for ParseTargetError {}
 impl TargetTriple {
     /// The host triple the compiler is running on.
     pub const fn current() -> Self {
+        let arch = CpuArch::current();
+        let little = cfg!(target_endian = "little");
         Self {
-            arch: CpuArch::current(),
+            arch,
             os: OperatingSystem::current(),
             env: TargetEnv::current(),
-            little: None,
+            // the byte order this program was built for, kept only when the architecture's default is the other (`powerpc64le`)
+            little: if arch.is_little_endian() == little { None } else { Some(little) },
         }
     }
 

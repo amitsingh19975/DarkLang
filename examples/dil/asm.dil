@@ -77,10 +77,13 @@ func.func @examples(%p: i64, %v: i64, %a: i64, %b: i64, %c: i64, %src: i64, %dst
     asm.block x86_64 ins(rdi = %p) volatile { lock add [rdi] : i32, 1 }
     asm.block x86_64 ins(rdi = %dst, rsi = %src, rcx = %n) volatile { rep movsb }
 
-    // AVX-512 mask decorators; x86 has no `.inst`, its encoded bytes are `.byte`
-    asm.block x86_64 ins(k1 = %m) volatile {
-      vaddps zmm0 {k1}{z}, zmm1, zmm2
-      .byte 0x0f, 0x05
+    // AVX-512 mask decorators; x86 has no `.inst`, its encoded bytes are `.byte`.
+    // Only on a target with AVX-512: elsewhere LLVM has no k registers and stops the process.
+    target.if {feature = "avx512f"} {
+      asm.block x86_64 ins(k1 = %m) volatile {
+        vaddps zmm0 {k1}{z}, zmm1, zmm2
+        .byte 0x0f, 0x05
+      }
     }
   } else if {arch = "riscv64"} {
     // ── riscv64 ──────────────────────────────────────────────────────────────

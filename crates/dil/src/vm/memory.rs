@@ -1,6 +1,7 @@
 //! Typed memory for the VM: reading and writing a value of an IR type at an address (`llvm.load`, `llvm.store`), by the layout the IR gives the
 //! type (`ir::layout`: C rules for a struct, the target's pointer width), so what the VM writes is what native code reads and the other way.
 //! Reads and writes are unaligned-safe. Addresses are real addresses: the memory is the program's (allocas, the runtime's data, what the host gave).
+//! A number is held in the machine's own byte order ([`NATIVE_LITTLE`]), since native code, C and the host read the same memory.
 
 use std::sync::Arc;
 
@@ -16,6 +17,59 @@ use crate::parser::ir::{
     module::Module,
     types::{FloatKind, Type, VecDim},
 };
+
+/// Whether the VM's memory holds a number least significant byte first: the machine's own order (memory is shared with native code, C and the
+/// host).
+pub const NATIVE_LITTLE: bool = cfg!(target_endian = "little");
+
+/// Writes the low `out.len()` bytes (at most 16) of `v`, least significant first when `little`, else most significant first.
+pub fn put_uint(out: &mut [u8], v: u128, little: bool) {
+    let n = out.len();
+    if little {
+        out.copy_from_slice(&v.to_le_bytes()[..n]);
+    } else {
+        out.copy_from_slice(&v.to_be_bytes()[16 - n..]);
+    }
+}
+
+/// The unsigned number `bytes` (at most 16) hold, least significant first when `little`, else most significant first.
+pub fn get_uint(bytes: &[u8], little: bool) -> u128 {
+    let n = bytes.len();
+    let mut buf = [0u8; 16];
+    if little {
+        buf[..n].copy_from_slice(bytes);
+        u128::from_le_bytes(buf)
+    } else {
+        buf[16 - n..].copy_from_slice(bytes);
+        u128::from_be_bytes(buf)
+    }
+}
+
+/// The bytes an integer wider than 128 bits is held in: `pattern` (its `bits` bits, non-negative) in its `bits.div_ceil(8)` bytes in the machine's
+/// order, then zero up to `size` (LLVM keeps the value at the start of the room on either kind of machine).
+pub(crate) fn wide_to_bytes(pattern: &rug::Integer, bits: u32, size: usize) -> Result<Vec<u8>, String> {
+    let store = bits.div_ceil(8) as usize;
+    let mut digits = pattern.to_digits::<u8>(rug::integer::Order::Lsf);
+    if digits.len() > store || store > size {
+        return Err(format!("a value of {} bytes does not fit an integer of {bits} bits", digits.len()));
+    }
+    digits.resize(store, 0);
+    if !NATIVE_LITTLE {
+        digits.reverse();
+    }
+    digits.resize(size, 0);
+    Ok(digits)
+}
+
+/// The integer of `bits` (more than 128) whose bytes start `bytes` (the inverse of [`wide_to_bytes`]).
+pub(crate) fn wide_from_bytes(bytes: &[u8], bits: u32) -> rug::Integer {
+    let store = &bytes[..bits.div_ceil(8) as usize];
+    let order = if NATIVE_LITTLE { rug::integer::Order::Lsf } else { rug::integer::Order::Msf };
+    let mut n = rug::Integer::from_digits(store, order);
+    // the bits of the top byte above `bits` are padding, and the value has none
+    n.keep_bits_mut(bits);
+    n
+}
 
 /// `vscale`: how many 128-bit granules a scalable vector has on this machine, so `vector<[4]xf32>` is `4 * vscale()` lanes. It is what native code
 /// gets: on an Apple M4 the streaming vector length of SME (`hw.optional.arm.sme_max_svl_b`, 64 bytes, so 4), on Linux the SVE vector length
@@ -122,20 +176,17 @@ pub fn size_of(module: &Module, ctx: &Context, ty: TypeId) -> Result<usize, Stri
         })
 }
 
-/// An integer of `bits` (more than 128) from memory: its bytes, the low one first (what the target holds an integer as).
+/// An integer of `bits` (more than 128) from memory: its bytes in the machine's order (what the target holds an integer as).
 ///
 /// # Safety
 /// `address` must point at `bits.div_ceil(8)` readable bytes.
 unsafe fn load_wide(address: usize, bits: u32) -> Value {
     // SAFETY: the caller's contract
     let bytes = unsafe { std::slice::from_raw_parts(address as *const u8, bits.div_ceil(8) as usize) };
-    let mut n = rug::Integer::from_digits(bytes, rug::integer::Order::Lsf);
-    // the bits of the top byte above `bits` are padding, and the value has none
-    n.keep_bits_mut(bits);
-    Value::Wide(Arc::new(n))
+    Value::Wide(Arc::new(wide_from_bytes(bytes, bits)))
 }
 
-/// Writes an integer of `bits` (more than 128) as its bytes, the low one first, and zero for the padding up to `size`.
+/// Writes an integer of `bits` (more than 128) as its bytes in the machine's order, and zero for the padding up to `size`.
 ///
 /// # Safety
 /// `address` must point at `size` writable bytes.
@@ -150,15 +201,9 @@ unsafe fn store_wide(address: usize, size: usize, bits: u32, value: &Value) -> R
         }
         _ => return Err("an integer wider than 128 bits holds a big integer".into()),
     };
-    let digits = pattern.to_digits::<u8>(rug::integer::Order::Lsf);
-    if digits.len() > size {
-        return Err(format!("a value of {} bytes does not fit an integer of {bits} bits", digits.len()));
-    }
+    let bytes = wide_to_bytes(&pattern, bits, size)?;
     // SAFETY: the caller's contract
-    unsafe {
-        std::ptr::write_bytes(address as *mut u8, 0, size);
-        std::ptr::copy_nonoverlapping(digits.as_ptr(), address as *mut u8, digits.len());
-    }
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, size) };
     Ok(())
 }
 
@@ -230,9 +275,10 @@ pub unsafe fn load(
     let mut bytes = [0u8; 16];
     // SAFETY: the caller's contract
     unsafe { std::ptr::copy_nonoverlapping(address as *const u8, bytes.as_mut_ptr(), size) };
+    let v = get_uint(&bytes[..size], NATIVE_LITTLE);
     let raw = RawValue {
-        lo: u64::from_le_bytes(bytes[..8].try_into().expect("8 bytes")),
-        hi: u64::from_le_bytes(bytes[8..].try_into().expect("8 bytes")),
+        lo: v as u64,
+        hi: (v >> 64) as u64,
     };
     // SAFETY: a scalar slot: nothing is dereferenced for these kinds
     Ok(unsafe { from_raw(kind, raw) })
@@ -308,10 +354,9 @@ pub unsafe fn store(
         );
     }
     let raw = to_raw(kind, value, &mut Vec::new())?;
-    let mut bytes = [0u8; 16];
-    bytes[..8].copy_from_slice(&raw.lo.to_le_bytes());
-    bytes[8..].copy_from_slice(&raw.hi.to_le_bytes());
     let size = size_of(module, ctx, ty)?.min(16);
+    let mut bytes = [0u8; 16];
+    put_uint(&mut bytes[..size], (u128::from(raw.hi) << 64) | u128::from(raw.lo), NATIVE_LITTLE);
     // SAFETY: the caller's contract
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), address as *mut u8, size) };
     Ok(())

@@ -75,6 +75,20 @@ impl CpuArch {
         return CpuArch::Wasm32;
         #[cfg(target_arch = "wasm64")]
         return CpuArch::Wasm64;
+        #[cfg(target_arch = "s390x")]
+        return CpuArch::SystemZ;
+        #[cfg(target_arch = "sparc64")]
+        return CpuArch::Sparc64;
+        #[cfg(target_arch = "sparc")]
+        return CpuArch::Sparc32;
+        #[cfg(target_arch = "loongarch64")]
+        return CpuArch::LoongArch64;
+        #[cfg(target_arch = "loongarch32")]
+        return CpuArch::LoongArch32;
+        #[cfg(target_arch = "hexagon")]
+        return CpuArch::Hexagon;
+        #[cfg(target_arch = "bpf")]
+        return CpuArch::Bpf;
         #[cfg(not(any(
             target_arch = "x86_64",
             target_arch = "x86",
@@ -88,6 +102,13 @@ impl CpuArch {
             target_arch = "powerpc",
             target_arch = "wasm32",
             target_arch = "wasm64",
+            target_arch = "s390x",
+            target_arch = "sparc64",
+            target_arch = "sparc",
+            target_arch = "loongarch64",
+            target_arch = "loongarch32",
+            target_arch = "hexagon",
+            target_arch = "bpf",
         )))]
         return CpuArch::Unknown;
     }

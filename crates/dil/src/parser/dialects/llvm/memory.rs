@@ -860,7 +860,7 @@ pub(super) fn global_data(
     Ok(out)
 }
 
-/// The data of a global of `size` bytes: `value` laid out (little endian), or zeros.
+/// The data of a global of `size` bytes: `value` laid out in the target's byte order, or zeros.
 pub(crate) fn data_of(
     module: &Module,
     ctx: &Context,
@@ -885,6 +885,12 @@ pub(crate) fn data_of(
                 ));
             }
             bytes[..packed.len()].copy_from_slice(packed);
+            // dense data is little endian (`ir::dense`); memory on a big endian target holds each element the other way round
+            if !module.target.is_little_endian() && *bits > 8 {
+                for element in bytes[..packed.len()].chunks_mut(*bits as usize / 8) {
+                    element.reverse();
+                }
+            }
         }
         Some(AttrValue::Dense {
             data: DenseData::Splat(v),
@@ -1079,8 +1085,8 @@ impl InitBuilder<'_> {
     /// An integer constant of up to 64 bits, or of 128 as two halves.
     fn integer(&mut self, ty: crate::parser::ir::ids::TypeId, bits: u32, at: usize) -> Option<crate::parser::ir::mlir::MlirValue> {
         let raw = self.bytes(at, (bits as usize).div_ceil(8).min(16))?;
-        let mut word = [0u8; 16];
-        word[..raw.len()].copy_from_slice(raw);
+        // the image is in the target's byte order (see `data_of`): as little endian bytes from here on
+        let word = crate::vm::memory::get_uint(raw, self.module.target.is_little_endian()).to_le_bytes();
         let part = |this: &mut Self, bytes: [u8; 8], width: u32| {
             let wide = this.ctx.intern_type(Type::Integer(width));
             let unsigned = u64::from_le_bytes(bytes);
@@ -1173,10 +1179,9 @@ impl InitBuilder<'_> {
                         let mut values = Vec::with_capacity(n as usize);
                         for i in 0..n as usize {
                             let raw = self.bytes(at + i * step, step)?;
-                            let mut word = [0u8; 8];
-                            word[..raw.len()].copy_from_slice(raw);
+                            let word = crate::vm::memory::get_uint(raw, self.module.target.is_little_endian()) as u64;
                             let shift = 64 - bits;
-                            values.push(((u64::from_le_bytes(word) << shift) as i64) >> shift);
+                            values.push(((word << shift) as i64) >> shift);
                         }
                         return Some(self.emit.op("llvm.mlir.constant", &[], &[lowered], vec![("value", MlirAttr::DenseInts(values, elem_lowered))])[0]);
                     }

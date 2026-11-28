@@ -25,12 +25,23 @@ use super::{
     num::{mask, to_big},
 };
 
-/// One slot of the boxed protocol.
+/// One slot of the boxed protocol. Native code reads and writes a slot as one `i128`, so `lo` is its low half in memory: first on a little
+/// endian machine, second on a big endian one.
+#[cfg(target_endian = "little")]
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RawValue {
     pub lo: u64,
     pub hi: u64,
+}
+
+/// One slot of the boxed protocol (see the little endian one).
+#[cfg(target_endian = "big")]
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RawValue {
+    pub hi: u64,
+    pub lo: u64,
 }
 
 /// A boxed entry.
@@ -81,6 +92,22 @@ fn to_words(n: &Integer, bits: u32) -> Vec<u64> {
     (0..words(bits))
         .map(|i| (pattern.clone() >> (64 * i as u32)).to_u64_wrapping())
         .collect()
+}
+
+/// The words an integer wider than 128 bits is passed in (a slot points at them): the bytes memory holds it in, which native code loads as one
+/// `iN` (on a little endian machine, its words least significant first).
+fn to_memory_words(n: &Integer, bits: u32) -> Result<Box<[u64]>, String> {
+    let bytes = super::memory::wide_to_bytes(&n.clone().keep_bits(bits), bits, words(bits) * 8)?;
+    Ok(bytes
+        .chunks(8)
+        .map(|c| u64::from_ne_bytes(c.try_into().expect("8 bytes")))
+        .collect())
+}
+
+/// The integer of `bits` in words laid out as [`to_memory_words`] lays them out.
+fn from_memory_words(words: &[u64], bits: u32) -> Integer {
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
+    super::memory::wide_from_bytes(&bytes, bits)
 }
 
 fn from_words(words: &[u64], bits: u32) -> Integer {
@@ -237,21 +264,16 @@ fn serialize_lanes(
     for (i, item) in items.iter().enumerate() {
         if let super::ffi::Scalar::Int { bits, .. } = elem {
             if bits > 128 {
-                // an integer wider than a slot: its words, little endian, in the lane's bytes
-                let lane: Vec<u8> = to_words(&item.integer()?, bits)
-                    .iter()
-                    .flat_map(|w| w.to_le_bytes())
-                    .collect();
-                bytes[i * size..i * size + lane.len().min(size)]
-                    .copy_from_slice(&lane[..lane.len().min(size)]);
+                // an integer wider than a slot: its bytes as memory holds it, in the lane's bytes
+                let pattern = item.integer()?.keep_bits(bits);
+                let lane = super::memory::wide_to_bytes(&pattern, bits, size)?;
+                bytes[i * size..(i + 1) * size].copy_from_slice(&lane);
                 continue;
             }
         }
         let raw = to_raw(elem.kind(), item, &mut Vec::new())?;
-        let mut lane = [0u8; 16];
-        lane[..8].copy_from_slice(&raw.lo.to_le_bytes());
-        lane[8..].copy_from_slice(&raw.hi.to_le_bytes());
-        bytes[i * size..(i + 1) * size].copy_from_slice(&lane[..size]);
+        let v = (u128::from(raw.hi) << 64) | u128::from(raw.lo);
+        super::memory::put_uint(&mut bytes[i * size..(i + 1) * size], v, super::memory::NATIVE_LITTLE);
     }
     Ok(words)
 }
@@ -266,22 +288,13 @@ fn bytemuck_bytes(words: &mut [u64]) -> &mut [u8] {
 fn lane_from_bytes(elem: super::ffi::Scalar, bytes: &[u8]) -> Value {
     if let super::ffi::Scalar::Int { bits, .. } = elem {
         if bits > 128 {
-            let words: Vec<u64> = bytes[..elem.bytes()]
-                .chunks(8)
-                .map(|c| {
-                    c.iter()
-                        .enumerate()
-                        .fold(0u64, |w, (i, b)| w | (*b as u64) << (8 * i))
-                })
-                .collect();
-            return Value::Wide(Arc::new(from_words(&words, bits)));
+            return Value::Wide(Arc::new(super::memory::wide_from_bytes(bytes, bits)));
         }
     }
-    let mut lane = [0u8; 16];
-    lane[..elem.bytes()].copy_from_slice(&bytes[..elem.bytes()]);
+    let v = super::memory::get_uint(&bytes[..elem.bytes().min(16)], super::memory::NATIVE_LITTLE);
     let raw = RawValue {
-        lo: u64::from_le_bytes(lane[..8].try_into().expect("8 bytes")),
-        hi: u64::from_le_bytes(lane[8..].try_into().expect("8 bytes")),
+        lo: v as u64,
+        hi: (v >> 64) as u64,
     };
     // SAFETY: a scalar slot: nothing is dereferenced
     unsafe { from_raw(elem.kind(), raw) }
@@ -296,7 +309,7 @@ pub fn to_raw(
 ) -> Result<RawValue, String> {
     Ok(match kind {
         Kind::Int { bits, .. } if bits > 128 => {
-            let buffer: Box<[u64]> = to_words(&value.integer()?, bits).into();
+            let buffer = to_memory_words(&value.integer()?, bits)?;
             let raw = RawValue {
                 lo: buffer.as_ptr() as u64,
                 hi: 0,
@@ -408,7 +421,7 @@ pub unsafe fn from_raw(kind: Kind, raw: RawValue) -> Value {
         Kind::Int { bits, .. } if bits > 128 => {
             // SAFETY: the caller's contract
             let w = unsafe { std::slice::from_raw_parts(raw.lo as *const u64, words(bits)) };
-            Value::Wide(Arc::new(from_words(w, bits)))
+            Value::Wide(Arc::new(from_memory_words(w, bits)))
         }
         Kind::Int { bits, .. } if bits > 64 => {
             Value::Wide(Arc::new(from_words(&[raw.lo, raw.hi], bits)))
@@ -519,7 +532,7 @@ pub unsafe fn write_ret(kind: Kind, value: &Value, ret: *mut RawValue) -> Result
             }
         }
         Kind::Int { bits, .. } if bits > 128 => {
-            let w = to_words(&value.integer()?, bits);
+            let w = to_memory_words(&value.integer()?, bits)?;
             // SAFETY: the caller's contract
             unsafe { std::ptr::copy_nonoverlapping(w.as_ptr(), (*ret).lo as *mut u64, w.len()) };
         }
