@@ -87,7 +87,7 @@ pub trait CfOps {
         default: (Block, &[Value]),
         cases: &[(i128, Block, &[Value])],
     );
-    /// `cf.panic f"message"`: ends the call with `message`, whose values are `values` in order. `labels` are `(part, text, values)`: the parts of the capture
+    /// `cf.panic "message"`: ends the call with `message`, whose values are `values` in order. `labels` are `(part, text, values)`: the parts of the capture
     /// table the op is tagged with (see [`Builder::loc_tagged`]) that the report marks, each with its text and the values that text takes after the message's.
     fn panic(
         &mut self,
@@ -95,7 +95,7 @@ pub trait CfOps {
         values: &[Value],
         labels: &[(&str, &Template, &[Value])],
     );
-    /// `cf.assert %cond, f"message"`: the same, if `cond` is false.
+    /// `cf.assert %cond, "message"`: the same, if `cond` is false.
     fn assert(
         &mut self,
         cond: Value,

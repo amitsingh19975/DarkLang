@@ -1,4 +1,4 @@
-//! `lower-asserts`: `cf.assert %ok, f"…"` as the code for a backend: a branch on `%ok` to the rest of the block, or to a block of its own that ends in
+//! `lower-asserts`: `cf.assert %ok, "…"` as the code for a backend: a branch on `%ok` to the rest of the block, or to a block of its own that ends in
 //! the `cf.panic` with the same message, labels and values (and the same place: the op's location and its capture table). A comparison feeding the branch is
 //! an ordinary one, so LLVM folds it when it can show the assert holds, and the block that panics is cold.
 

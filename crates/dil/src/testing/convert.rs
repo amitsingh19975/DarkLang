@@ -4009,23 +4009,23 @@ mod panics {
         let text = round_trip(
             "~w = [ whole = loc(\"g.dk\":1:1 to 1:20), index = loc(\"g.dk\":1:9 to 1:14) ]\n\
              func.func @f(%ok: i1, %i: index, %n: index) {\n\
-               cf.assert %ok, f\"index {%i} is out of bounds for size {%n:u} ({index:src})\" label index f\"this index is {%i:x}\" ~w\n\
+               cf.assert %ok, \"index {%i} is out of bounds for size {%n:u} ({index:src})\" label index \"this index is {%i:x}\" ~w\n\
                cf.panic \"unreachable\"\n\
              }",
         );
-        assert!(text.contains("cf.assert %ok, f\"index {%i} is out of bounds for size {%n:u} ({index:src})\" label index f\"this index is {%i:x}\" ~w"), "{text}");
+        assert!(text.contains("cf.assert %ok, \"index {%i} is out of bounds for size {%n:u} ({index:src})\" label index \"this index is {%i:x}\" ~w"), "{text}");
         assert!(text.contains("cf.panic \"unreachable\""), "{text}");
     }
 
     #[test]
     fn the_values_of_a_message_are_operands_of_the_op() {
         let c = run(
-            "func.func @f(%ok: i1, %p: !llvm.ptr, %n: index, %i: index) {\n cf.assert %ok, f\"{(%p, %n):str} at {%i}\" label x f\"{%i}\"\n}",
+            "func.func @f(%ok: i1, %p: !llvm.ptr, %n: index, %i: index) {\n cf.assert %ok, \"{(%p, %n):str} at {%i}\" label x \"{%i}\"\n}",
         );
         assert!(!c.has_error, "{}", c.diagnostics);
         assert!(
             c.text
-                .contains("cf.assert %ok, f\"{(%p, %n):str} at {%i}\" label x f\"{%i}\""),
+                .contains("cf.assert %ok, \"{(%p, %n):str} at {%i}\" label x \"{%i}\""),
             "{}",
             c.text
         );
@@ -4034,8 +4034,8 @@ mod panics {
     #[test]
     fn braces_and_quotes_in_the_text_survive() {
         let text =
-            round_trip("func.func @f(%i: index) {\n cf.panic f\"{{%i}} is \\\"{%i}\\\"\"\n}");
-        assert!(text.contains("f\"{{%i}} is \\\"{%i}\\\"\""), "{text}");
+            round_trip("func.func @f(%i: index) {\n cf.panic \"\\{%i\\} is \\\"{%i}\\\"\"\n}");
+        assert!(text.contains("\"\\{%i\\} is \\\"{%i}\\\"\""), "{text}");
     }
 
     #[test]
@@ -4047,9 +4047,9 @@ mod panics {
     #[test]
     fn a_bad_placeholder_is_reported() {
         for (text, wanted) in [
-            ("f\"{(%a, %b)}\"", "pair of values is a string"),
-            ("f\"{%a:q}\"", "not a spec of a value"),
-            ("f\"{name}\"", "part of the source"),
+            ("\"{(%a, %b)}\"", "pair of values is a string"),
+            ("\"{%a:q}\"", "not a spec of a value"),
+            ("\"{name}\"", "part of the source"),
         ] {
             let c = run(&format!(
                 "func.func @f(%a: index, %b: index) {{\n cf.panic {text}\n}}"

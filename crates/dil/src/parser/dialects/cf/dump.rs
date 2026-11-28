@@ -105,7 +105,7 @@ fn attr_strings(ctx: &Context, module: &Module, op: &Op, key: &str) -> Vec<Strin
     }
 }
 
-/// `cf.assert %ok, f"msg {%x}" label part f"text"` and `cf.panic f"msg"`: `first` is the position of the first operand a template holds.
+/// `cf.assert %ok, "msg {%x}" label part "text"` and `cf.panic "msg"`: `first` is the position of the first operand a template holds.
 fn panic_form(
     w: &mut Writer<'_>,
     ctx: &Context,
@@ -146,9 +146,14 @@ fn template(
 ) -> fmt::Result {
     let Ok(template) = Template::parse(text) else {
         // (not a template: written as the string it is)
-        return write!(w, "\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+        return write!(
+            w,
+            "\"{}\"",
+            text.replace('\\', "\\\\").replace('"', "\\\"").replace('{', "\\{").replace('}', "\\}")
+        );
     };
-    let escape = |text: &str, plain: bool| {
+    // a `{` in the text is escaped, plain string or not: it would start a placeholder
+    let escape = |text: &str| {
         let mut out = String::new();
         for c in text.chars() {
             match c {
@@ -156,8 +161,8 @@ fn template(
                 '\\' => out.push_str("\\\\"),
                 '\n' => out.push_str("\\n"),
                 '\t' => out.push_str("\\t"),
-                '{' if !plain => out.push_str("{{"),
-                '}' if !plain => out.push_str("}}"),
+                '{' => out.push_str("\\{"),
+                '}' => out.push_str("\\}"),
                 c => out.push(c),
             }
         }
@@ -175,12 +180,12 @@ fn template(
                 }
             })
             .collect();
-        return write!(w, "\"{}\"", escape(&text, true));
+        return write!(w, "\"{}\"", escape(&text));
     }
-    w.write_str("f\"")?;
+    w.write_str("\"")?;
     for piece in &template.pieces {
         match piece {
-            Piece::Text(text) => w.write_str(&escape(text, false))?,
+            Piece::Text(text) => w.write_str(&escape(text))?,
             Piece::Capture(name) => write!(w, "{{{name}:src}}")?,
             Piece::Value(spec) => {
                 w.write_str("{")?;

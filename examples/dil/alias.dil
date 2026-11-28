@@ -67,10 +67,10 @@
 // affine attributes compose with everything else
 #layouts = { rows = #row_major, order = [#identity, #swap], shape = #bounded }
 
-// names may also be numbers, dotted, or quoted
+// names may also be numbers or dotted; a quote after `#` starts a raw string, so an attribute alias name is never quoted
 #7           = 1
 #opts.fast   = true
-#"two words" = "quoted name"
+#raw         = #"a "quoted" {brace} \n kept as text"#
 
 // ── type aliases ─────────────────────────────────────────────────────────────
 

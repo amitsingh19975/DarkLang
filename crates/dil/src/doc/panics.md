@@ -7,12 +7,13 @@ use the same capture tables for their own reports.
 ## Format strings
 
 ```text
-f"index {%i} is out of bounds for size {%n:u} ({index:src})"
+"index {%i} is out of bounds for size {%n:u} ({index:src})"
 ```
 
-A string that begins `f"` is lexed into tokens: `FormatBegin`, then `FormatText` and placeholders, then `FormatEnd`. A placeholder is `{`, ordinary tokens,
-`}`. Nothing else in a placeholder is special, so `%i` is a real use of a value, and an editor sees it as one. A format string is on one line. In the
-text, `{{` and `}}` are a brace each, and `\"`, `\\`, `\n`, `\t` are escapes. A plain `"…"` is a literal, braces and all.
+There is no prefix: a string with a placeholder is a format string, lexed into tokens: `FormatBegin`, then `FormatText` and placeholders, then
+`FormatEnd`. A placeholder is `{`, ordinary tokens, `}`. Nothing else in a placeholder is special, so `%i` is a real use of a value, and an editor sees
+it as one. A format string is on one line. A literal brace is `\{` (or `\}`), and `\"`, `\\`, `\n`, `\t`, `\r`, `\0`, `\'` are the other escapes; a
+string with no placeholder is a plain literal. The printer writes every brace in a string as `\{` or `\}`, so printed text reads back the same.
 
 | Placeholder | Writes |
 |---|---|
@@ -41,7 +42,7 @@ or generic is not something it can know. The front end formats those itself, in 
 ```text
 ^fail:
   %text, %len = func.call @point_to_text(%p) : (!Point) -> (!llvm.ptr, index)     // the language's own code, run only here
-  cf.panic f"bad point {(%text, %len):str}" ~site
+  cf.panic "bad point {(%text, %len):str}" ~site
 ```
 
 This costs nothing on the path that does not fail, needs no support from the IR, and keeps every language free to print its types its own way. If a need
@@ -67,12 +68,12 @@ a report; the other names are the parts that labels and `{part:src}` refer to. A
 
 ```text
 cf.panic "this state cannot be reached"
-cf.assert %ok, f"index {%i} is out of bounds for size {%n:u}"
-    label array f"has {%n} elements" label index f"this index is {%i}" ~write
+cf.assert %ok, "index {%i} is out of bounds for size {%n:u}"
+    label array "has {%n} elements" label index "this index is {%i}" ~write
 ```
 
 `cf.panic` ends the call and never returns. `cf.assert %ok, …` does the same when `%ok` is false. The values the format strings name are operands of the op, in
-the order they are written (the message's, then each label's). `label part f"text"` marks the part of the source called `part` with the text; the op must be
+the order they are written (the message's, then each label's). `label part "text"` marks the part of the source called `part` with the text; the op must be
 tagged with a table that has it.
 
 The call comes back as `Err` with a report: the message, then the source with the marked parts, drawn by the diagnostics renderer as a compile error is, then the

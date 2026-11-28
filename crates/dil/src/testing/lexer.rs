@@ -129,7 +129,7 @@ mod format_strings {
 
     #[test]
     fn a_format_string_is_text_and_placeholders_made_of_ordinary_tokens() {
-        let t = tokens("f\"index {%i} of {%n:u}!\"");
+        let t = tokens("\"index {%i} of {%n:u}!\"");
         assert_eq!(
             t.iter().map(|t| t.0).collect::<Vec<_>>(),
             [
@@ -159,18 +159,27 @@ mod format_strings {
     }
 
     #[test]
-    fn braces_and_quotes_in_the_text_are_escaped() {
-        let t = tokens("f\"{{x}} \\\"q\\\" \\\\ \"");
-        assert_eq!(
-            t.iter().map(|t| t.0).collect::<Vec<_>>(),
-            [FormatBegin, FormatText, FormatEnd]
-        );
-        assert_eq!(t[1].1, "{x} \"q\" \\ ");
+    fn escaped_braces_and_quotes_are_text() {
+        let t = tokens("\"\\{x\\} \\\"q\\\" \\\\ {%v}\"");
+        assert_eq!(t[0].0, FormatBegin);
+        assert_eq!((t[1].0, t[1].1.as_str()), (FormatText, "{x} \"q\" \\ "));
+    }
+
+    #[test]
+    fn a_string_with_only_escaped_braces_is_a_plain_string() {
+        assert_eq!(kinds("\"a \\{b\\} c\""), [StringLiteral]);
+    }
+
+    #[test]
+    fn a_closing_brace_alone_is_text() {
+        assert_eq!(kinds("\"a } b\""), [StringLiteral]);
+        let t = tokens("\"a } {%x}\"");
+        assert_eq!((t[1].0, t[1].1.as_str()), (FormatText, "a } "));
     }
 
     #[test]
     fn a_format_string_nests_inside_a_placeholder() {
-        let k = kinds("f\"a {f\"b {%x}\"} c\"");
+        let k = kinds("\"a {\"b {%x}\"} c\"");
         assert_eq!(k.iter().filter(|k| **k == FormatBegin).count(), 2);
         assert_eq!(k.iter().filter(|k| **k == FormatEnd).count(), 2);
         assert_eq!(k.iter().filter(|k| **k == LBrace).count(), 2);
@@ -178,25 +187,51 @@ mod format_strings {
     }
 
     #[test]
-    fn a_plain_string_and_an_identifier_f_are_what_they_were() {
-        assert_eq!(kinds("\"a {b} c\""), [StringLiteral]);
+    fn a_raw_string_keeps_its_braces_and_interpolates_with_its_hashes() {
+        assert_eq!(kinds("#\"={rax},{rax}\"#"), [StringLiteral]);
+        let t = tokens("#\"{\"id\": #{%x}}\"#");
+        assert_eq!(
+            t.iter().map(|t| t.0).collect::<Vec<_>>(),
+            [FormatBegin, FormatText, LBrace, Percentage, Identifier, RBrace, FormatText, FormatEnd]
+        );
+        assert_eq!(t[1].1, "{\"id\": ");
+        assert_eq!(t[6].1, "}");
+    }
+
+    #[test]
+    fn a_raw_string_escape_takes_its_hashes() {
+        let t = tokens("#\"a\\#nb \\n {x} \\#{ #{%v}\"#");
+        assert_eq!(t[0].0, FormatBegin);
+        assert_eq!(t[1].1, "a\nb \\n {x} { ");
+    }
+
+    #[test]
+    fn a_raw_string_without_its_closing_hashes_is_unterminated() {
+        let (buf, diagnostics) = lexed("#\"two words\" = 1");
+        assert!(buf.has_errors);
+        let shown = diagnostics.take();
+        assert!(shown.contains("E030") && shown.contains("Insert `\"#`"), "{shown}");
+    }
+
+    #[test]
+    fn a_hash_not_before_a_quote_is_a_hash() {
+        assert_eq!(kinds("#a"), [Hash, Identifier]);
+    }
+
+    #[test]
+    fn an_identifier_f_before_a_string_is_an_identifier() {
         assert_eq!(kinds("f \"x\""), [Identifier, StringLiteral]);
-        assert_eq!(kinds("fx\"y\""), [Identifier, StringLiteral]);
+        assert_eq!(kinds("f\"x\""), [Identifier, StringLiteral]);
     }
 
     #[test]
     fn a_format_string_that_never_ends_is_reported() {
-        let (buf, diagnostics) = lexed("f\"abc\n%x");
+        let (buf, diagnostics) = lexed("\"abc {%x}\n%x");
         assert!(buf.has_errors);
         let shown = diagnostics.take();
         assert!(
             shown.contains("E030") && shown.contains("missing its terminator"),
             "{shown}"
         );
-    }
-
-    #[test]
-    fn a_lone_closing_brace_is_an_error_token() {
-        assert!(kinds("f\"a } b\"").contains(&Error));
     }
 }

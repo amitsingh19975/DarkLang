@@ -10,9 +10,10 @@ pub enum IrTokenKind {
     FloatLiteral,
     StringLiteral,
     CharLiteral,
-    // == Format strings: `f"index {%i} of {%n:u}"` is FormatBegin, FormatText, `{`, tokens, `}`, FormatText, FormatEnd
-    FormatBegin, // f"
-    FormatText, // the text between placeholders (`{{`, `}}` and escapes already resolved: the payload is the string)
+    // == Format strings: a string with a placeholder, `"index {%i} of {%n:u}"`, is FormatBegin, FormatText, `{`, tokens, `}`, FormatText,
+    // FormatEnd. A string without one is a StringLiteral.
+    FormatBegin, // "
+    FormatText, // the text between placeholders (escapes such as `\{` already resolved: the payload is the string)
     FormatEnd,  // "
     TrueBoolLiteral,
     FalseBoolLiteral,
@@ -98,7 +99,7 @@ impl IrTokenKind {
             Self::Caret => "^",
             Self::Hash => "#",
             Self::Tilde => "~",
-            Self::FormatBegin => "f\"",
+            Self::FormatBegin => "\"",
             Self::FormatEnd => "\"",
             Self::Underscore => "_",
             Self::Percentage => "%",

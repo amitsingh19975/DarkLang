@@ -173,13 +173,13 @@ pub enum NodeKind {
     CaptureEntry,
     /// `~name` after an op: the table its location is tagged with (a `Name`)
     CaptureTag,
-    /// `f"text {%x} more"`: the tokens of a format string, with each placeholder as a `FormatPlaceholder`
+    /// `"text {%x} more"`: the tokens of a format string, with each placeholder as a `FormatPlaceholder`
     FormatString,
     /// `{%x}`, `{%x:u}`, `{(%p, %n):str}`, `{name:src}`: value uses or a `Name`, and a `FormatSpec`
     FormatPlaceholder,
     /// the spec after the `:` of a placeholder
     FormatSpec,
-    /// `label name f"text"` of `cf.panic` and `cf.assert`: a `Name` and the text (a `FormatString` or a string token)
+    /// `label name "text"` of `cf.panic` and `cf.assert`: a `Name` and the text (a `FormatString` or a string token)
     PanicLabel,
 
     /// { ^label: ... }

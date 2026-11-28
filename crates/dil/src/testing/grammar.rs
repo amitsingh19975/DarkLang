@@ -47,8 +47,15 @@ mod names {
     }
 
     #[test]
-    fn string_name_may_contain_spaces() {
-        assert_eq!(name_of("#\"name with space\" = 1;"), "\"name with space\"");
+    fn a_type_alias_name_may_be_quoted() {
+        assert_eq!(name_of("!\"name with space\" = i32;"), "\"name with space\"");
+    }
+
+    #[test]
+    fn a_quote_after_a_hash_is_a_raw_string_not_an_alias_name() {
+        // `#"…"#` is a raw string, so `#"name"` is no alias name (MLIR has no quoted alias names either)
+        let p = parse("#\"name with space\"# = 1;");
+        assert!(p.count(K::AttrAlias) == 0 && !p.is_clean(), "{}", p.diagnostics);
     }
 
     #[test]

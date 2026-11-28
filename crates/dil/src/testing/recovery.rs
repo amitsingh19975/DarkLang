@@ -10,7 +10,7 @@ const CORPUS: &[&str] = &[
     "#a = {x = 1 : i32, y = [2, 3], z};",
     "#a = [[1], [2, 3], {k = \"v\"}];",
     "#a = 1; #b = #a; !c = i32;",
-    "#\"n n\" = true; #d.e.f = 'c';",
+    "!\"n n\" = i1; #d.e.f = 'c'; #r = #\"raw {x} \\#n\"#;",
     "!t = i7; !g = !type.generic<\"T\", 0>; !u = !t; !f = (i32, f32) -> (i64);",
     "!s = tensor<4x?xf32>; !m = memref<8x8xf32, #l, 1>; !v = vector<4xf32>; !c = complex<f32>;",
     "#d = dense<[1, 2]> : tensor<2xi32>; #u = unit; #s = @a::@b; #q = @\"x y\";",

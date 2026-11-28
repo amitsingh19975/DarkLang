@@ -85,7 +85,7 @@ pub(super) struct Lexer {
     /// link to be made when the chunks are joined (`orphan_closers`).
     chunk_mode: bool,
     orphan_closers: Vec<TokenIndex>,
-    /// The format strings (`f"…"`) being lexed, innermost last: in the text between placeholders, or inside the braces of one.
+    /// The format strings (strings with a placeholder, `"… {%x} …"`) being lexed, innermost last: in the text between placeholders, or inside the braces of one.
     format_stack: SmallVec<[FormatState; 2]>,
     /// Per-lexer identifier cache borrowing directly from the pinned source text.
     ident_cache: FastMap<&'static str, IdentifierId>,
@@ -100,8 +100,10 @@ struct FormatState {
     in_text: bool,
     /// `open_groups.len()` just after the `{` that opened the placeholder being lexed.
     depth: usize,
-    /// Where the `f"` is, for the report of one that never ends.
+    /// Where the string starts, for the report of one that never ends.
     begin: u32,
+    /// The `#` around a raw string: its placeholders are `#{`, its escapes `\#`, and it ends at `"#`.
+    hashes: u8,
 }
 
 impl Lexer {
@@ -644,10 +646,15 @@ impl Lexer {
     }
 
     fn unterminated_string(&self, loc: (*const u8, usize), is_char: bool) {
+        // a raw string ends at `"` and as many `#` as it starts with
+        // SAFETY: `loc` is a slice of the source being lexed
+        let text = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(loc.0, loc.1)) };
+        let hashes = text.bytes().take_while(|&b| b == b'#').count();
+        let closing = format!("\"{}", "#".repeat(hashes));
         let (type_, terminator) = if is_char {
             ("character", "'")
         } else {
-            ("string", "\"")
+            ("string", closing.as_str())
         };
         self.use_source_emitter(|e| {
             e.error(loc, UnterminatedString::diag(type_))
@@ -672,6 +679,20 @@ impl Lexer {
         };
 
         let start_offset = *position as u32;
+
+        // a string with a placeholder: its text and its placeholders are lexed as format tokens, starting after the opening quote
+        if !literal.is_char() && literal.has_interpolation() {
+            let hashes = literal.hash_level();
+            self.lex_token(IrTokenKind::FormatBegin, start_offset);
+            *position += hashes + 1;
+            self.format_stack.push(FormatState {
+                in_text: true,
+                depth: 0,
+                begin: start_offset,
+                hashes: hashes as u8,
+            });
+            return;
+        }
         let size = literal.text().len();
         *position += size;
 
@@ -845,16 +866,6 @@ impl Lexer {
             }
             "false" => {
                 self.lex_token(IrTokenKind::FalseBoolLiteral, offset);
-                return;
-            }
-            "f" if bytes.get(p) == Some(&b'"') => {
-                *position = p + 1;
-                self.lex_token(IrTokenKind::FormatBegin, offset);
-                self.format_stack.push(FormatState {
-                    in_text: true,
-                    depth: 0,
-                    begin: offset,
-                });
                 return;
             }
             _ => {}
@@ -1121,6 +1132,8 @@ impl Lexer {
                 self.lex_token(IrTokenKind::Bang, pos as u32);
                 *position = pos + 1;
             }
+            // `#"..."#`, `##"..."##`: a raw string. A `#` before a quote is never an alias name: `#"two words"` is not a name (MLIR has none either).
+            b'#' if bytes[pos..].iter().find(|&&b| b != b'#') == Some(&b'"') => self.lex_string_literal(source, position),
             b'#' => {
                 self.lex_token(IrTokenKind::Hash, pos as u32);
                 *position = pos + 1;
@@ -1210,17 +1223,20 @@ impl Lexer {
         }
     }
 
-    /// The text of a format string up to its next placeholder or its end. `{{` and `}}` are one brace each and `\"`, `\\`, `\n` and `\t` are escapes; the
-    /// token's payload is the text with those resolved. A format string is on one line.
+    /// The text of a format string up to its next placeholder or its end. In a string with N `#`, a placeholder opens with N `#` and `{`, an
+    /// escape is `\` and N `#`, and the string ends at `"` and N `#`; any other `{`, `}`, `"` or `#` is text. The escapes are `\n`, `\t`, `\r`,
+    /// `\0`, `\"`, `\'`, `\\`, `\{` and `\}`; the token's payload is the text with them resolved. A format string is on one line.
     fn lex_format_text(&mut self, source: &str, position: &mut usize) {
         let bytes = source.as_bytes();
+        let hashes = self.format_stack.last().map_or(0, |f| f.hashes as usize);
+        let hashes_at =
+            |at: usize| hashes == 0 || bytes.get(at..at + hashes).is_some_and(|h| h.iter().all(|&b| b == b'#'));
         let start = *position;
         let mut text = String::new();
         let mut at = start;
         enum End {
             Quote,
             Placeholder,
-            Stray,
             Line,
         }
         let end = loop {
@@ -1229,30 +1245,25 @@ impl Lexer {
             };
             match byte {
                 b'\n' | b'\r' => break End::Line,
-                b'"' => break End::Quote,
-                b'{' if bytes.get(at + 1) == Some(&b'{') => {
-                    text.push('{');
-                    at += 2;
-                }
-                b'{' => break End::Placeholder,
-                b'}' if bytes.get(at + 1) == Some(&b'}') => {
-                    text.push('}');
-                    at += 2;
-                }
-                b'}' => break End::Stray,
-                b'\\' => {
-                    match bytes.get(at + 1) {
+                b'"' if hashes_at(at + 1) => break End::Quote,
+                b'{' if hashes == 0 => break End::Placeholder,
+                b'#' if hashes > 0 && hashes_at(at) && bytes.get(at + hashes) == Some(&b'{') => break End::Placeholder,
+                b'\\' if hashes_at(at + 1) => {
+                    let after = at + 1 + hashes;
+                    match bytes.get(after) {
                         Some(b'n') => text.push('\n'),
                         Some(b't') => text.push('\t'),
-                        Some(b'"') => text.push('"'),
-                        Some(b'\\') => text.push('\\'),
-                        Some(&other) => {
-                            text.push('\\');
-                            text.push(other as char);
+                        Some(b'r') => text.push('\r'),
+                        Some(b'0') => text.push('\0'),
+                        Some(&c @ (b'"' | b'\'' | b'\\' | b'{' | b'}')) => text.push(c as char),
+                        // not an escape this string knows: kept as written
+                        _ => {
+                            text.push_str(&source[at..after.min(bytes.len())]);
+                            at = after;
+                            continue;
                         }
-                        None => text.push('\\'),
                     }
-                    at += 2;
+                    at = after + 1;
                 }
                 _ => {
                     let c = source[at..].chars().next().expect("a character");
@@ -1269,20 +1280,16 @@ impl Lexer {
         match end {
             End::Quote => {
                 self.lex_token(IrTokenKind::FormatEnd, at as u32);
-                *position = at + 1;
+                *position = at + 1 + hashes;
                 self.format_stack.pop();
             }
             End::Placeholder => {
+                *position = at + hashes;
                 self.lex_opening_symbol_token(IrTokenKind::LBrace, position);
                 if let Some(top) = self.format_stack.last_mut() {
                     top.in_text = false;
                     top.depth = self.open_groups.len();
                 }
-            }
-            // a `}` that closes nothing: an error token, and the text goes on
-            End::Stray => {
-                self.lex_token_with_payload(IrTokenKind::Error, at as u32, 1);
-                *position = at + 1;
             }
             // the line ended inside the string
             End::Line => {

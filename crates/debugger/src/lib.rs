@@ -407,7 +407,7 @@ mod tests {
 
     #[test]
     fn a_panic_stops_the_program_with_its_report_in_the_console() {
-        let program = "func.func @boom(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %ok = arith.cmpi ne, %n, %z : i64\n cf.assert %ok, f\"%n was {%n}\"\n func.return %n : i64\n}";
+        let program = "func.func @boom(%n: i64) -> i64 {\n %z = arith.constant 0 : i64\n %ok = arith.cmpi ne, %n, %z : i64\n cf.assert %ok, \"%n was {%n}\"\n func.return %n : i64\n}";
         let result = session_vm(
             program,
             "boom",
@@ -434,7 +434,7 @@ mod tests {
         std::fs::write(&file, "fn update():\n  board[row + 1] = piece\n").unwrap();
         let program = format!(
             "~w = [ whole = loc(\"{file}\":2:3 to 2:25), array = loc(\"{file}\":2:3 to 2:8), index = loc(\"{file}\":2:9 to 2:16) ]\n\
-             func.func @boom(%n: i64) -> i64 {{\n %z = arith.constant 0 : i64\n %ok = arith.cmpi ne, %n, %z : i64\n cf.assert %ok, f\"bad {{%n}}\" ~w\n func.return %n : i64\n}}\n\
+             func.func @boom(%n: i64) -> i64 {{\n %z = arith.constant 0 : i64\n %ok = arith.cmpi ne, %n, %z : i64\n cf.assert %ok, \"bad {{%n}}\" ~w\n func.return %n : i64\n}}\n\
              func.func @plain(%n: i64) -> i64 {{\n func.return %n : i64\n}}"
         );
         let result = session_vm(&program, "boom", &[Value::Int(0)], |_| {}, |e| {

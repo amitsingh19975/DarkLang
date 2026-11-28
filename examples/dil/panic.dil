@@ -20,7 +20,7 @@ func.func @update(%row: index) -> index {
   %n = arith.constant 4 : index
   %ok = arith.cmpi ult, %i, %n : index
   // a value is `{%x}` (`{%x:u}` unsigned, `{%x:x}` hex); `{part:src}` is the source text under a part of the table
-  cf.assert %ok, f"index {%i} is out of bounds for size {%n:u} ({index:src})" label array f"has {%n} elements" label index f"this index is {%i}" ~write
+  cf.assert %ok, "index {%i} is out of bounds for size {%n:u} ({index:src})" label array "has {%n} elements" label index "this index is {%i}" ~write
   func.return %i : index
 }
 

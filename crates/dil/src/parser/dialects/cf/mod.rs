@@ -6,7 +6,7 @@
 //! cf.switch %flag : i32, [default: ^other, 0: ^zero(%a : i32), 7: ^seven]
 //! cf.assert %ok, "what was wrong"                  traps with the message when %ok is false
 //! cf.panic "what was wrong"                         ends the call with the message (never comes back)
-//! cf.assert %ok, f"index {%i} of {%n:u}" label index f"is {%i}"   ~table
+//! cf.assert %ok, "index {%i} of {%n:u}" label index "is {%i}"   ~table
 //!                                                  a format string: `{%v}` is a value (`:u` unsigned, `:x` hex), `{(%p, %n):str}` a string,
 //!                                                  `{part:src}` the source under a part of the `~table` (a capture table the op is tagged
 //!                                                  with); each `label part` marks that part of the source with the text
@@ -153,7 +153,7 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for CfDialect {
             );
         } else if line_prefix.contains("cf.assert") || line_prefix.contains("cf.panic") {
             push_matching_snippets(
-                &[("label", "label ${1:part} f\"${2:message}\"", "attach source-span label to trap")],
+                &[("label", "label ${1:part} \"${2:message}\"", "attach source-span label to trap")],
                 LspCompletionKind::Keyword,
                 token,
                 out,

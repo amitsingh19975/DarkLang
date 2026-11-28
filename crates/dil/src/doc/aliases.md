@@ -12,13 +12,15 @@ ever a reference.
 
 ## Names
 
-An alias name is parsed as a value name: an identifier, a number, a dotted path, or a quoted string.
+An alias name is parsed as a value name: an identifier, a number or a dotted path. A type alias name may also be a quoted string
+(`!"two words"`). An attribute alias name may not: `#"` starts a raw string (`#"a {b} \n"#`, `##"..."##`), and MLIR has no quoted alias names
+either.
 
 ```text
 #config  = {level = 3 : i32}
 #7       = 1
 #opts.fast = true
-#"two words" = "quoted"
+#raw     = #"text with "quotes" and {braces}"#
 !elem    = f32
 !8       = i8
 !my.index = index

@@ -35,99 +35,133 @@ pub struct StringLiteral<'a> {
     multi_line_kind: MultiLineKind,
     hash_level: i32,
     content_needs_validation: bool,
+    has_interpolation: bool,
     is_terminated: bool,
 }
 
 impl<'a> StringLiteral<'a> {
+    /// Lexes one string or character literal at the start of `input`: `"..."`, `'c'`, or a raw string `#"..."#` with any number of `#`.
+    ///
+    /// In a string written with N `#`, the escapes and the interpolation take N `#` too: `\#n` and `#{x}` in `#"..."#`, `\n` and `{x}` in
+    /// `"..."`. A literal `{` in a plain string is `\{`. A placeholder `{...}` is skipped as a whole, with the braces and strings nested in it,
+    /// so a `"` or a `}` inside one does not end anything; `has_interpolation` says whether there is one. A character literal has none.
     pub fn lex(input: &'a str) -> Option<Self> {
-        let source_text_size = input.len();
-
-        let mut cursor = input.find(|c: char| c != '#').unwrap_or(0);
-        let hash_level = cursor;
-
-        let introducer: Introducer = Introducer::lex(&input[cursor..])?;
-        cursor += introducer.prefix_size;
-        let prefix_len = cursor;
-
-        let mut terminator = CompactString::new(introducer.terminator);
-        let mut escape = CompactString::new("\\");
-        (0..hash_level).for_each(|_| {
-            escape.push('#');
-            terminator.push('#');
-        });
-
-        let mut content_needs_validation = introducer.kind == MultiLineKind::Char;
-        let mut found_char = false;
+        let size = input.len();
         let bytes = input.as_bytes();
+        let hash_level = bytes.iter().take_while(|&&b| b == b'#').count();
 
-        while cursor < source_text_size {
-            let ch = bytes[cursor] as char;
+        let introducer: Introducer = Introducer::lex(&input[hash_level..])?;
+        let prefix_len = hash_level + introducer.prefix_size;
+        let is_char = introducer.kind == MultiLineKind::Char;
+        let quote = introducer.terminator.as_bytes()[0];
 
-            // Fast path: skip non-interesting characters
-            let is_interesting = matches!(ch, '\\' | '"' | '\n' | ' ' | '\t' | '\'');
-            if found_char && !is_interesting {
-                cursor += 1;
+        let mut content_needs_validation = is_char;
+        let mut has_interpolation = false;
+        let mut cursor = prefix_len;
+
+        while cursor < size {
+            let byte = bytes[cursor];
+            if byte == quote && Self::hashes_follow(bytes, cursor + 1, hash_level) {
+                let content = &input[prefix_len..cursor];
+                return Some(Self {
+                    source: &input[..cursor + 1 + hash_level],
+                    content,
+                    content_needs_validation,
+                    hash_level: hash_level as i32,
+                    multi_line_kind: Self::kind_of(introducer.kind, content),
+                    has_interpolation,
+                    is_terminated: true,
+                });
+            }
+            if byte == b'\\' && Self::hashes_follow(bytes, cursor + 1, hash_level) {
+                // the escape and the character it escapes, so `\"` and `\\` neither end the string nor start another escape
+                content_needs_validation = true;
+                cursor += 1 + hash_level;
+                if let Some(c) = input.get(cursor..).and_then(|rest| rest.chars().next()) {
+                    cursor += c.len_utf8();
+                }
                 continue;
             }
-
-            match ch {
-                '"' | '\'' => {
-                    if input[cursor..].starts_with(terminator.as_str()) {
-                        let content = &input[prefix_len..cursor];
-                        let text = &input[..cursor + terminator.len()];
-                        return Some(Self {
-                            source: text,
-                            content,
-                            content_needs_validation,
-                            hash_level: hash_level as i32,
-                            multi_line_kind: introducer.kind,
-                            is_terminated: true,
-                        });
-                    }
-                    found_char = true;
-                }
-
-                ' ' | '\n' => {
-                    // Not interesting - don't set found_char
-                }
-
-                '\\' => {
-                    let after_backslash = &input[cursor + 1..];
-                    let escape_suffix = &escape[1..]; // Everything after the leading '\'
-
-                    if escape.len() == 1 || after_backslash.starts_with(escape_suffix) {
-                        // Consume the full escape prefix
-                        cursor += escape.len();
-                        content_needs_validation = true;
-
-                        // Skip past 'u' for unicode escapes
-                        if cursor < source_text_size && bytes[cursor] == b'u' {
-                            cursor += 1;
-                        }
+            if !is_char && Self::placeholder_at(bytes, cursor, hash_level) {
+                has_interpolation = true;
+                match Self::skip_placeholder(input, cursor + hash_level + 1) {
+                    Some(end) => {
+                        cursor = end;
                         continue;
                     }
-
-                    // Not our escape sequence - treat as regular char
-                    found_char = true;
-                }
-
-                _ => {
-                    found_char = true;
+                    None => break,
                 }
             }
-
             cursor += 1;
         }
 
         // Unterminated string literal
+        let content = &input[prefix_len..];
         Some(Self {
             source: input,
-            content: &input[prefix_len..],
+            content,
             content_needs_validation,
             hash_level: hash_level as i32,
-            multi_line_kind: introducer.kind,
+            multi_line_kind: Self::kind_of(introducer.kind, content),
+            has_interpolation,
             is_terminated: false,
         })
+    }
+
+    /// A string is multi-line when its content has a line end; the introducer only knows whether it is a character literal.
+    fn kind_of(introduced: MultiLineKind, content: &str) -> MultiLineKind {
+        match introduced {
+            MultiLineKind::Char => MultiLineKind::Char,
+            _ if content.contains('\n') => MultiLineKind::MultiLine,
+            _ => MultiLineKind::NotMultiLine,
+        }
+    }
+
+    /// `n` `#` at `at`.
+    #[inline]
+    fn hashes_follow(bytes: &[u8], at: usize, n: usize) -> bool {
+        n == 0 || bytes.get(at..at + n).is_some_and(|h| h.iter().all(|&b| b == b'#'))
+    }
+
+    /// The opener of a placeholder at `at`: `{` in a plain string, `#{` with one `#`, `##{` with two.
+    #[inline]
+    fn placeholder_at(bytes: &[u8], at: usize, hash_level: usize) -> bool {
+        Self::hashes_follow(bytes, at, hash_level) && bytes.get(at + hash_level) == Some(&b'{')
+    }
+
+    /// Where the placeholder that starts just after its `{` at `start` ends (after its `}`), or `None` when the input ends first. Braces
+    /// nest, and a string or character literal inside it is skipped as a whole.
+    fn skip_placeholder(input: &'a str, start: usize) -> Option<usize> {
+        let bytes = input.as_bytes();
+        let mut depth = 1usize;
+        let mut at = start;
+        while at < bytes.len() {
+            match bytes[at] {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(at + 1);
+                    }
+                }
+                b'"' | b'\'' | b'#' => {
+                    let hashes = bytes[at..].iter().take_while(|&&b| b == b'#').count();
+                    if matches!(bytes.get(at + hashes), Some(b'"' | b'\'')) {
+                        let inner = Self::lex(&input[at..])?;
+                        if !inner.is_terminated() {
+                            return None;
+                        }
+                        at += inner.text().len();
+                        continue;
+                    }
+                    at += hashes.max(1);
+                    continue;
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        None
     }
 
     pub fn text(&self) -> &'a str {
@@ -154,11 +188,22 @@ impl<'a> StringLiteral<'a> {
         self.is_terminated
     }
 
+    /// The string has a placeholder (`{x}`, or `#{x}` in `#"..."#`): its value is not its text, so `compute_value` is not for it.
+    pub fn has_interpolation(&self) -> bool {
+        self.has_interpolation
+    }
+
+    /// The number of `#` around a raw string (0 for a plain one).
+    pub fn hash_level(&self) -> usize {
+        self.hash_level as usize
+    }
+
     pub fn compute_value(
         &self,
         emitter: &'a Emitter<'a, (*const u8, usize)>,
     ) -> Cow<'a, str> {
         debug_assert!(self.is_terminated());
+        debug_assert!(!self.has_interpolation(), "an interpolated string has no single value");
 
         let terminator = Introducer::STRING_INDICATOR;
         let indent = if self.multi_line_kind == MultiLineKind::MultiLine {
@@ -480,6 +525,12 @@ impl<'a> StringLiteral<'a> {
             '\\' => {
                 buffer.push('\\');
             }
+            '{' => {
+                buffer.push('{');
+            }
+            '}' => {
+                buffer.push('}');
+            }
 
             '0' => {
                 buffer.push('\0');
@@ -589,7 +640,7 @@ impl<'a> StringLiteral<'a> {
                     .error((base_ptr, 1), UnknownEscapeSequence::diag(ch))
                     .annotations(|labels| {
                         labels
-                    .help("Valid escape sequences are: \\t, \\n, \\r, \\\", \\', \\\\, \\0, \\x, \\u",
+                    .help("Valid escape sequences are: \\t, \\n, \\r, \\\", \\', \\\\, \\{, \\}, \\0, \\x, \\u",
                     )
                     })
                     .emit()
@@ -877,5 +928,59 @@ impl Introducer {
         }
 
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StringLiteral;
+
+    fn lexed(src: &str) -> (String, bool, bool) {
+        let l = StringLiteral::lex(src).expect("a literal");
+        (l.text().to_string(), l.is_terminated(), l.has_interpolation())
+    }
+
+    #[test]
+    fn an_escaped_quote_does_not_end_the_string() {
+        assert_eq!(lexed(r#""a\"b" rest"#), (r#""a\"b""#.into(), true, false));
+    }
+
+    #[test]
+    fn an_escaped_backslash_does_not_escape_the_quote() {
+        assert_eq!(lexed(r#""a\\" rest"#), (r#""a\\""#.into(), true, false));
+    }
+
+    #[test]
+    fn an_escaped_brace_is_not_a_placeholder() {
+        assert_eq!(lexed(r#""a \{x} b" rest"#), (r#""a \{x} b""#.into(), true, false));
+    }
+
+    #[test]
+    fn a_placeholder_is_skipped_with_the_strings_and_braces_in_it() {
+        let src = r#""a {f("}", { 1 })} b" rest"#;
+        assert_eq!(lexed(src), (r#""a {f("}", { 1 })} b""#.into(), true, true));
+    }
+
+    #[test]
+    fn a_raw_string_interpolates_with_its_hashes_only() {
+        assert_eq!(lexed(r##"#"{"id": 1}"# rest"##), (r##"#"{"id": 1}"#"##.into(), true, false));
+        assert_eq!(lexed(r##"#"{"id": #{id}}"# rest"##), (r##"#"{"id": #{id}}"#"##.into(), true, true));
+        assert_eq!(lexed(r###"##"a #{x} ##{y}"## rest"###), (r###"##"a #{x} ##{y}"##"###.into(), true, true));
+    }
+
+    #[test]
+    fn a_raw_string_ends_only_at_its_hashes() {
+        assert_eq!(lexed(r##"#"say "hi" \n"# rest"##), (r##"#"say "hi" \n"#"##.into(), true, false));
+    }
+
+    #[test]
+    fn an_unclosed_placeholder_leaves_the_string_unterminated() {
+        let (_, terminated, interpolated) = lexed(r#""a {x b""#);
+        assert!(!terminated && interpolated);
+    }
+
+    #[test]
+    fn a_character_literal_has_no_placeholder() {
+        assert_eq!(lexed("'{' rest"), ("'{'".into(), true, false));
     }
 }

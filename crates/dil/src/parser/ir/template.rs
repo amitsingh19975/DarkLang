@@ -1,6 +1,6 @@
 //! Message templates: the text of a `cf.panic` or `cf.assert` message and of its labels, with the places that runtime values and parts of the source go.
 //!
-//! In IR text a template is a format string, `f"index {%i} of {%n:u}"`, whose placeholders hold real tokens (`%i` is a use of a value). The IR keeps the
+//! In IR text a template is a format string, `"index {%i} of {%n:u}"`, whose placeholders hold real tokens (`%i` is a use of a value). The IR keeps the
 //! template as pieces, written in one canonical text (the `msg` attribute), where the values are the placeholders without a name, taken in order:
 //!
 //! ```text

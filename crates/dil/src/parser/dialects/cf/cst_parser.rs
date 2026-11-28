@@ -47,14 +47,14 @@ impl IrCstParser for CfDialect {
                     });
                 }
             }
-            // cf.assert %ok, f"message {%x}" label part f"text"
+            // cf.assert %ok, "message {%x}" label part "text"
             "cf.assert" => {
                 p.value_use();
                 p.expect(Comma);
                 message(p);
                 panic_tail(p);
             }
-            // cf.panic f"message {%x}" label part f"text"
+            // cf.panic "message {%x}" label part "text"
             "cf.panic" => {
                 message(p);
                 panic_tail(p);
@@ -124,7 +124,7 @@ fn switch_syntax() -> AnnotatedString {
         .build()
 }
 
-/// The message: a format string (`f"index {%i}"`) or a plain string, which is its text as it is.
+/// The message: a format string (`"index {%i}"`) or a plain string, which is its text as it is.
 fn message(p: &mut Parser) {
     if p.at(FormatBegin) {
         format_string(p);
@@ -133,7 +133,7 @@ fn message(p: &mut Parser) {
     }
 }
 
-/// `label part f"text"`, any number: the parts of the source (the names of the capture table the op is tagged with, `~table`) that the report marks.
+/// `label part "text"`, any number: the parts of the source (the names of the capture table the op is tagged with, `~table`) that the report marks.
 fn panic_tail(p: &mut Parser) {
     while p.at(Identifier) && p.cur_text() == "label" {
         let label = p.start();
@@ -144,7 +144,7 @@ fn panic_tail(p: &mut Parser) {
     }
 }
 
-/// `f"text {%value} text {%n:u} {(%ptr, %len):str} {part:src}"`.
+/// `"text {%value} text {%n:u} {(%ptr, %len):str} {part:src}"`.
 fn format_string(p: &mut Parser) {
     let m = p.start();
     p.bump(FormatBegin);
@@ -215,12 +215,12 @@ fn panic_syntax() -> AnnotatedString {
                 .plain(" ")
                 .value("%ok")
                 .plain(", ")
-                .string("f\"index {")
+                .string("\"index {")
                 .value("%i")
                 .string("} is out of range\"")
                 .plain(" label ")
                 .plain("part ")
-                .string("f\"this is {")
+                .string("\"this is {")
                 .value("%i")
                 .string("}\"")
                 .plain("   or   cf.panic ")
