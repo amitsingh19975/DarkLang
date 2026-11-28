@@ -46,7 +46,7 @@ use crate::{
             ids::{OpId, TypeId, ValueId},
             loc::TokenSpanIndex,
             module::Module,
-            traits::{TraitTable, UNIVERSAL},
+            traits::TraitTable,
             types::Type,
         },
         verify::{Finding, TypeEnv, TypeVerify},
@@ -479,8 +479,7 @@ fn known_operations(ctx: &Context, bound: &str) -> Option<Operations> {
     match bound {
         "integer" => return Some(Operations::ALL),
         "float" | "number" => return Some(Operations::NUMERIC),
-        // an unbounded `<T>` is `type`; a universal parameter of an older `.dilm` is read the same way
-        "type" | UNIVERSAL => return Some(Operations::NONE),
+        "type" => return Some(Operations::NONE),
         _ => {}
     }
     if let Some(ops) = ctx.extension::<GenTraits>().get(bound) {

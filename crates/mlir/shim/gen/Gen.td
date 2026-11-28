@@ -27,9 +27,9 @@ def Gen_ParamType : TypeDef<Gen_Dialect, "Param", [MemRefElementTypeInterface, V
   let assemblyFormat = "`<` $index `>`";
 }
 
-// A struct with a type parameter in a field: `!gen.struct<[!gen.param<0>, i8], 1>` (the fields in the order they are declared; 1 when the
-// language may reorder them, by decreasing alignment, as DIL's `reorder` does, 0 for C's order). `gen-specialize` makes it an `!llvm.struct`
-// in the order the instance's types give.
+// A struct with a type parameter in a field: `!gen.struct<[!gen.param<0>, i8], 1>` (the fields in the order they are declared; 0 for C's
+// order, 1 when the language may reorder them as DIL's `reorder` does, 2 for a packed struct). `gen-specialize` makes it what DIL makes it
+// for the instance's types: an `!llvm.struct` in DIL's order, or a packed struct's integer.
 def Gen_StructType : TypeDef<Gen_Dialect, "Struct"> {
   let mnemonic = "struct";
   let summary = "a struct with a type parameter in a field";
@@ -89,6 +89,15 @@ def Gen_UnionExtractOp : Gen_Op<"union_extract"> {
   let arguments = (ins AnyType:$union_, I64Attr:$position);
   let results = (outs AnyType:$result);
   let assemblyFormat = "$union_ `[` $position `]` attr-dict `:` type($union_) `->` type($result)";
+}
+
+// `%r = "gen.op"(%a, %b) {deferred = "llvm.load", …}`: an op MLIR does not take on a parameter's type as it is (DIL's `defer_for_mlir` says
+// which), deferred: `gen-specialize` builds the op `deferred` names once the types are concrete, with these operands, results, the other
+// attributes and the regions, so MLIR checks it then.
+def Gen_DeferredOp : Gen_Op<"op"> {
+  let arguments = (ins StrAttr:$deferred, Variadic<AnyType>:$args);
+  let results = (outs Variadic<AnyType>:$results);
+  let regions = (region VariadicRegion<AnyRegion>:$bodies);
 }
 
 // `%n = gen.value 1 : index`: the value of the value parameter at a position (`#gen.v<1>`), as the size of a memref the body makes. An

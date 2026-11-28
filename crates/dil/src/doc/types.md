@@ -84,8 +84,8 @@ declared order whatever the layout (`struct.make` takes the fields as declared);
 
 **Byte order.** Memory holds a multi-byte integer as the target does (`TargetSpec::is_little_endian`), and values in
 registers have no byte order. So `arith.bitcast` of a float and an integer, and the bit positions of a packed struct,
-mean the same everywhere, while a union read as a smaller field than the one written follows memory: its low bits on a
-little endian target and its high bits on a big endian one (`lower-unions` shifts). Data in the other byte order is
+mean the same everywhere, while a union read as another field than the one written follows memory, since a field goes through it
+(`lower-unions`): a narrower one is the low bytes on a little endian target and the high ones on a big endian one. Data in the other byte order is
 converted with `math.bswap`, never through types. They are structural: two field lists with the same
 names, order and types are one type, and a repeated name is `E108`. Give one a name, and generics,
 with `type.def`: `type.def @bits = union<i: i32, f: !gen.t<0>>`. The ops on them are in the

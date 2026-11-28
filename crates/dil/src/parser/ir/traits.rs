@@ -21,9 +21,6 @@ pub const OTHER: Kinds = 4;
 
 pub const BUILTIN: &[&str] = &["type", "integer", "float", "number"];
 
-/// What used to mark a parameter written without a bound (`<T>`, universal). A parameter with no bound is now `type` (`doc/generics.md`);
-/// the name stays for `.dilm` files written before, which are read as `type`.
-pub const UNIVERSAL: &str = "*";
 
 #[derive(Debug, Default)]
 pub struct TraitTable {
@@ -37,7 +34,7 @@ impl TraitTable {
     }
 
     pub fn is_trait(&self, name: &str) -> bool {
-        name == UNIVERSAL || BUILTIN.contains(&name) || self.defined.contains_key(name)
+        BUILTIN.contains(&name) || self.defined.contains_key(name)
     }
 
     /// The kinds a trait covers; `None` for a name that is no trait (or a definition that
@@ -48,7 +45,7 @@ impl TraitTable {
 
     fn kinds_at(&self, name: &str, depth: usize) -> Option<Kinds> {
         match name {
-            "type" | UNIVERSAL => return Some(INT | FLOAT | OTHER),
+            "type" => return Some(INT | FLOAT | OTHER),
             "integer" => return Some(INT),
             "float" => return Some(FLOAT),
             "number" => return Some(INT | FLOAT),

@@ -367,12 +367,10 @@ fn callee_of(module: &Module, ctx: &Context, call: OpId) -> Option<OpId> {
 // MARK: What MLIR specializes
 
 /// The generic functions among `functions` that MLIR can hold generically, so `gen-specialize` makes their instances:
-/// - every type it is written with is one MLIR can write ([`mlir_type`]): no packed struct with a parameter in it; a union with one only
-///   inside the function (not in its signature, not passed to a call), made, read and carried by structured control flow;
-/// - every op on a value of a type parameter's type is one MLIR takes on `!gen.param` (`gen`, `func`, `cf`, `scf`, `memref`, `affine`, `ub`,
-///   `vector`, `arith.select`), and every op on a struct or array with a parameter in it is one the `struct` dialect writes as `gen` ops;
-/// - a value of a tensor or memref type with a value parameter as a size comes from the arguments, a call, a structured op, `memref.cast`,
-///   or `memref.alloc`/`alloca` when each such size is sure to be known in an instance (a vector's or an array's, or an input's);
+/// - every type it is written with is one MLIR can write ([`mlir_type`]);
+/// - every op is one MLIR takes as it is, or one deferred until it is specialized ([`defer_for_mlir`]) that does not branch;
+/// - a value of a tensor or memref type with a value parameter as a size that an op makes has that size in an instance: an allocation's is
+///   known (a vector's or an array's, or an input's), a deferred op's is a number (a vector's or an array's);
 /// - every generic function it calls is kept too.
 pub fn kept_for_mlir(module: &Module, ctx: &Context, functions: &[OpId]) -> AHashSet<OpId> {
     let generics = module.keys.generics;
@@ -404,6 +402,43 @@ pub fn kept_for_mlir(module: &Module, ctx: &Context, functions: &[OpId]) -> AHas
     }
 }
 
+/// Whether `op` (in a generic function MLIR holds) is built as `gen.op`, its real op deferred until it is specialized: its types mention a
+/// parameter and MLIR does not take it as it is. MLIR takes the ops that take any type (`gen`, `func`, `cf`, `scf`, `affine`, `ub`,
+/// `arith.select`, `memref` and `vector` on a type parameter's elements), the ones the `struct` dialect writes as `gen` ops (a struct's,
+/// an array's, a union's), an allocation of a parameter's size (`gen.value`), a cast, and any op whose types have no type parameter and no
+/// size the op would need as an operand. Anything else waits: `gen-specialize` builds it by its name once the types are concrete, so it is
+/// checked as MLIR checks it then. The one rule both `kept_for_mlir` and the bridge (`crates/mlir`'s `build`) ask.
+pub fn defer_for_mlir(module: &Module, ctx: &Context, op: OpId) -> bool {
+    let data = module.op(op);
+    let types: Vec<TypeId> = data
+        .results
+        .iter()
+        .map(|(v, _)| module.value(*v).ty)
+        .chain(data.operands.iter().map(|u| module.value(u.value).ty))
+        .collect();
+    if !types.iter().any(|&t| is_generic(ctx, t)) {
+        return false;
+    }
+    let name = module.get_string(data.name);
+    if ["gen.", "func.", "cf.", "scf.", "affine.", "ub."].iter().any(|p| name.starts_with(p)) || name == "arith.select" {
+        return false;
+    }
+    if matches!(
+        name,
+        "struct.make" | "struct.extract" | "struct.insert" | "struct.unpack" | "array.make" | "array.extract" | "array.insert" | "union.make"
+            | "union.extract" | "memref.alloc" | "memref.alloca" | "memref.cast"
+    ) {
+        return false;
+    }
+    // a struct, array or union of the `gen` dialect, or a type parameter where MLIR wants an LLVM or builtin type
+    let aggregate = types.iter().any(|&t| generic_aggregate(ctx, t) || generic_union(ctx, t));
+    let element_only = ["memref.", "vector."].iter().any(|p| name.starts_with(p));
+    let param = types.iter().any(|&t| has_type_param(ctx, t));
+    // an op that makes a tensor or memref of a parameter's size from nothing but its attributes would need the size as an operand
+    let sized_result = data.results.iter().any(|(v, _)| has_value_dim(ctx, module.value(*v).ty));
+    aggregate || (param && !element_only) || sized_result
+}
+
 /// Whether `f`, a generic function, is one MLIR can hold as it is (see [`kept_for_mlir`]), leaving out what it calls.
 fn holds_generically(module: &Module, ctx: &Context, f: OpId) -> bool {
     use crate::parser::ir::types::Type;
@@ -416,23 +451,28 @@ fn holds_generically(module: &Module, ctx: &Context, f: OpId) -> bool {
         Some(AttrValue::Type(ty, _)) => Some(*ty),
         _ => None,
     });
-    // (a union with a parameter in it does not cross the signature: its form is the instance's own, a slot, which no caller knows)
     let sig = match signature.and_then(|t| ctx.get_type(t.base())) {
-        Some(Type::Func(sig)) if sig.inputs.iter().chain(&sig.outputs).all(|&t| mlir_type(ctx, t) && !generic_union(ctx, t)) => sig.clone(),
+        Some(Type::Func(sig)) if sig.inputs.iter().chain(&sig.outputs).all(|&t| mlir_type(ctx, t)) => sig.clone(),
         _ => return false,
     };
-    // the value parameters whose size is sure to be known in an instance: a vector's is a number at every call, and an input's tensor or
-    // memref gives its own when the call's is `?` (`gen.value` reads it there)
+    // the value parameters whose size is sure to be known in an instance: a vector's or an array's is a number at every call, and an input's
+    // tensor or memref gives its own when the call's is `?` (`gen.value` reads it there)
     let mut sized = std::collections::HashSet::new();
+    let mut statically = std::collections::HashSet::new();
     for (i, &t) in sig.inputs.iter().chain(&sig.outputs).enumerate() {
         let input = i < sig.inputs.len();
         match ctx.get_type(t.base()) {
-            Some(Type::Vector { dims, .. }) => sized.extend(dims.iter().filter_map(|d| match d {
-                crate::parser::ir::types::VecDim::Param(v) => Some(v.index),
-                _ => None,
-            })),
+            Some(Type::Vector { dims, .. }) => {
+                for d in dims.iter() {
+                    if let crate::parser::ir::types::VecDim::Param(v) = d {
+                        sized.insert(v.index);
+                        statically.insert(v.index);
+                    }
+                }
+            }
             Some(Type::Array { len: crate::parser::ir::types::Dim::Param(v), .. }) => {
                 sized.insert(v.index);
+                statically.insert(v.index);
             }
             Some(Type::Tensor { dims, .. } | Type::Memref { dims, .. }) if input => sized.extend(dims.iter().filter_map(|d| match d {
                 crate::parser::ir::types::Dim::Param(v) => Some(v.index),
@@ -441,17 +481,12 @@ fn holds_generically(module: &Module, ctx: &Context, f: OpId) -> bool {
             _ => {}
         }
     }
-    // the body: what each op makes and reads, and the arguments of its blocks. An op on a value of a type parameter's type is one MLIR takes on
-    // `!gen.param` (they take any type); one on a struct or array with a parameter in it is one the `struct` dialect writes as `gen` ops; a type
-    // whose only parameter is a size (`vector<#gen.v<1>xi32>`, a placeholder number in MLIR) is an ordinary type, which any op takes
-    let on_param = |name: &str| {
-        ["gen.", "func.", "cf.", "scf.", "memref.", "affine.", "ub.", "vector."].iter().any(|p| name.starts_with(p)) || name == "arith.select"
-    };
-    let on_aggregate = |name: &str| {
-        matches!(
-            name,
-            "struct.make" | "struct.extract" | "struct.insert" | "struct.unpack" | "array.make" | "array.extract" | "array.insert"
-        ) || ["func.", "cf.", "scf."].iter().any(|p| name.starts_with(p))
+    let params_in = |ty: TypeId, set: &std::collections::HashSet<u32>| match ctx.get_type(ty.base()) {
+        Some(Type::Memref { dims, .. } | Type::Tensor { dims, .. }) => dims.iter().all(|d| match d {
+            crate::parser::ir::types::Dim::Param(var) => set.contains(&var.index),
+            _ => true,
+        }),
+        _ => true,
     };
     for op in crate::parser::ir::walk::ops_under(module, f) {
         let data = module.op(op);
@@ -465,36 +500,24 @@ fn holds_generically(module: &Module, ctx: &Context, f: OpId) -> bool {
             return false;
         }
         let name = module.get_string(data.name);
-        if types.iter().any(|&t| generic_union(ctx, t)) {
-            // made, read, and carried by structured control flow, and nothing else: it stays in the function
-            if !(matches!(name, "union.make" | "union.extract") || ["cf.", "scf."].iter().any(|p| name.starts_with(p))) {
-                return false;
-            }
-            continue;
-        }
-        if types.iter().any(|&t| generic_aggregate(ctx, t)) && !on_aggregate(name) {
+        let deferred = defer_for_mlir(module, ctx, op);
+        // (a deferred op is rebuilt by its name, operands, attributes and regions: one that branches is not)
+        if deferred && !data.successors.is_empty() {
             return false;
         }
-        if types.iter().any(|&t| has_type_param(ctx, t)) && !on_param(name) && !on_aggregate(name) {
-            return false;
-        }
-        // a value of a type with a value parameter in it comes from the arguments, a call or a structured op's results, or from an allocation
-        // whose sizes are sure to be known (MLIR gives it them as `gen.value` operands); another op that makes one would need its sizes as
-        // operands in MLIR
+        // a value of a type with a value parameter in it that an op makes: an allocation's size comes from `gen.value`, so it must be known
+        // in an instance; a deferred op's is in its type, so it must be a number there
         for (v, _) in data.results.iter() {
             let ty = module.value(*v).ty;
             if !has_value_dim(ctx, ty) || name == "func.call" || name == "memref.cast" || name.starts_with("scf.") {
                 continue;
             }
-            let allocation = matches!(name, "memref.alloc" | "memref.alloca");
-            let known = match ctx.get_type(ty.base()) {
-                Some(Type::Memref { dims, .. }) => dims.iter().all(|d| match d {
-                    crate::parser::ir::types::Dim::Param(var) => sized.contains(&var.index),
-                    _ => true,
-                }),
-                _ => false,
+            let known = if matches!(name, "memref.alloc" | "memref.alloca") {
+                params_in(ty, &sized)
+            } else {
+                deferred && params_in(ty, &statically)
             };
-            if !(allocation && known) {
+            if !known {
                 return false;
             }
         }
@@ -511,24 +534,24 @@ fn holds_generically(module: &Module, ctx: &Context, f: OpId) -> bool {
 
 /// Whether MLIR can write `ty` with a parameter in it: a type parameter is `!gen.param<i>`; a vector's size that is a value parameter a
 /// placeholder number; a tensor's or memref's dimension that is one `?`; a struct (a tuple is one) or an array with a parameter in it
-/// `!gen.struct`/`!gen.array`, laid out once it is specialized; a union `!gen.union`, a stack slot of the instance (it cannot take the form
-/// `lower-unions` would give concrete code, a register or a slot by the sizes of its fields, so it stays in its function). A type with no
-/// parameter always can.
+/// `!gen.struct`/`!gen.array` (a packed struct too), a union `!gen.union`: each takes the form DIL gives it for the instance's types, asked
+/// when it is specialized (a struct in DIL's order, a packed struct and a union in a register their integer). A type with no parameter
+/// always can.
 fn mlir_type(ctx: &Context, ty: TypeId) -> bool {
-    use crate::parser::ir::types::{AggKind, Dim, Repr, Type};
+    use crate::parser::ir::types::{Dim, Type};
     if !is_generic(ctx, ty) {
         return true;
     }
-    // what may be an element: a value, not a struct, array or union of the `gen` dialect, nor a memref with a parameter as a size
+    // what may be the element of a vector, tensor or memref: a value (MLIR's shaped types take no `gen` struct, array or union), with no
+    // parameter as a size; and what may be a field: any of those, or a struct, array or union of the `gen` dialect itself
     let element = |t: TypeId| mlir_type(ctx, t) && !generic_aggregate(ctx, t) && !generic_union(ctx, t) && !has_value_dim(ctx, t);
+    let field = |t: TypeId| mlir_type(ctx, t) && !has_value_dim(ctx, t);
     match ctx.get_type(ty.base()) {
         Some(Type::Generic(var)) => !var.is_value(),
         Some(Type::Vector { elem, .. }) => element(*elem),
         Some(Type::Tensor { elem, .. } | Type::Memref { elem, .. } | Type::Unranked { elem, .. }) => element(*elem),
-        Some(Type::Aggregate { kind: AggKind::Struct, fields, repr }) => *repr != Repr::Packed && fields.iter().all(|f| element(f.ty)),
-        Some(Type::Array { elem, len }) => matches!(len, Dim::Fixed(_) | Dim::Param(_)) && element(*elem),
-        // a union is a slot of the instance (`gen-specialize`); where it may be used is up to the function (`holds_generically`)
-        Some(Type::Aggregate { kind: AggKind::Union, fields, .. }) => fields.iter().all(|f| element(f.ty)),
+        Some(Type::Aggregate { fields, .. }) => fields.iter().all(|f| field(f.ty)),
+        Some(Type::Array { elem, len }) => matches!(len, Dim::Fixed(_) | Dim::Param(_)) && field(*elem),
         _ => false,
     }
 }

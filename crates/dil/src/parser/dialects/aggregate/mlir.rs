@@ -22,19 +22,10 @@ use crate::parser::{
     },
 };
 
-/// The order a struct's fields are laid out in: as declared, or (`reorder`) the most aligned first.
+/// The order a struct's fields are laid out in (`layout::physical_order_for`, which `gen-specialize` asks too).
 fn physical_order(module: &Module, ctx: &Context, fields: &[Field], repr: Repr) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..fields.len()).collect();
-    if repr == Repr::Reorder {
-        if let Some(aligns) = fields
-            .iter()
-            .map(|f| layout::layout_of(module, ctx, f.ty).map(|l| l.align))
-            .collect::<Option<Vec<_>>>()
-        {
-            order.sort_by(|&a, &b| aligns[b].cmp(&aligns[a]));
-        }
-    }
-    order
+    let types: Vec<_> = fields.iter().map(|f| f.ty).collect();
+    layout::physical_order_for(module.target.pointer_width(), ctx, &types, repr)
 }
 
 /// Where the field called `name` is in the struct `ty`, as LLVM counts.

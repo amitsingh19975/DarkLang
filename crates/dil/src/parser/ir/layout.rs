@@ -23,8 +23,8 @@ fn round_up(n: u64, align: u64) -> u64 {
 
 /// The layout of `ty`, or none for a type with no size known here (a function type, a scalable vector or one
 /// whose size is not a power of two, a type that is unresolved, a generic parameter).
-pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayout> {
-    let word = u64::from(module.target.pointer_width() / 8);
+pub fn layout_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<TypeLayout> {
+    let word = u64::from(pointer_width / 8);
     let scalar = |n: u64| Some(TypeLayout { size: n, align: n });
     match ctx.get_type(ty.base())?.clone() {
         Type::Mxi8 => scalar(1),
@@ -40,7 +40,7 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
         // a fixed vector is its lanes one after the other, aligned to its whole size, which LLVM only does when that
         // size is a power of two (it pads any other to the next one, and a front end gets that wrong silently)
         Type::Vector { elem, dims } => {
-            let lane = layout_of(module, ctx, elem)?;
+            let lane = layout_for(pointer_width, ctx, elem)?;
             let mut lanes = 1u64;
             for d in &dims {
                 match d {
@@ -58,7 +58,7 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
         Type::Float(k) if k.format().is_some() => scalar(u64::from(k.storage_bytes())),
         // a complex number: the real part and the imaginary part, one after the other
         Type::Complex(inner) => {
-            let l = layout_of(module, ctx, inner)?;
+            let l = layout_for(pointer_width, ctx, inner)?;
             Some(TypeLayout { size: 2 * l.size, align: l.align })
         }
         Type::Index | Type::Ptr => scalar(word),
@@ -68,7 +68,7 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
             align: word,
         }),
         Type::Array { elem, len } => {
-            let l = layout_of(module, ctx, elem)?;
+            let l = layout_for(pointer_width, ctx, elem)?;
             Some(TypeLayout {
                 size: l.size.checked_mul(len.value()?)?,
                 align: l.align,
@@ -82,7 +82,7 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
         Type::Aggregate {
             repr: Repr::Packed, ..
         } => {
-            let bits = bit_size(module, ctx, ty)?;
+            let bits = bit_size_for(pointer_width, ctx, ty)?;
             match bits {
                 0 => Some(TypeLayout { size: 0, align: 1 }),
                 1..=128 => scalar(bits.div_ceil(8).next_power_of_two()),
@@ -96,7 +96,7 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
         } => {
             let layouts = fields
                 .iter()
-                .map(|f| layout_of(module, ctx, f.ty))
+                .map(|f| layout_for(pointer_width, ctx, f.ty))
                 .collect::<Option<Vec<_>>>()?;
             Some(struct_layout(&layouts, repr).0)
         }
@@ -107,7 +107,7 @@ pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayou
         } => {
             let layouts = fields
                 .iter()
-                .map(|f| layout_of(module, ctx, f.ty))
+                .map(|f| layout_for(pointer_width, ctx, f.ty))
                 .collect::<Option<Vec<_>>>()?;
             let align = layouts.iter().map(|l| l.align).max().unwrap_or(1);
             let size = layouts.iter().map(|l| l.size).max().unwrap_or(0);
@@ -148,9 +148,9 @@ fn struct_layout(fields: &[TypeLayout], repr: Repr) -> (TypeLayout, Vec<u64>) {
 
 /// The bits a type takes in a packed aggregate, which has no padding: an integer or a float is as wide as it is, a pointer
 /// or an `index` a word, a packed struct the sum of its fields and a packed union its widest. Nothing else can be in one.
-pub fn bit_size(module: &Module, ctx: &Context, ty: TypeId) -> Option<u64> {
+pub fn bit_size_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<u64> {
     use super::types::Repr;
-    let word = u64::from(module.target.pointer_width());
+    let word = u64::from(pointer_width);
     match ctx.get_type(ty.base())?.clone() {
         Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) => Some(u64::from(n)),
         Type::Mxi8 => Some(8),
@@ -163,23 +163,29 @@ pub fn bit_size(module: &Module, ctx: &Context, ty: TypeId) -> Option<u64> {
             kind: AggKind::Struct,
             fields,
             repr: Repr::Packed,
-        } => fields.iter().map(|f| bit_size(module, ctx, f.ty)).sum(),
+        } => fields.iter().map(|f| bit_size_for(pointer_width, ctx, f.ty)).sum(),
         Type::Aggregate {
             kind: AggKind::Union,
             fields,
             repr: Repr::Packed,
         } => fields
             .iter()
-            .map(|f| bit_size(module, ctx, f.ty))
+            .map(|f| bit_size_for(pointer_width, ctx, f.ty))
             .collect::<Option<Vec<_>>>()
             .map(|all| all.into_iter().max().unwrap_or(0)),
         _ => None,
     }
 }
 
-/// Whether `ty` can be a field of a packed aggregate: an integer, a float, a pointer, `index` or another packed aggregate.
+/// Whether `ty` can be a field of a packed aggregate: an integer, a float, a pointer, `index` or another packed aggregate, or a type parameter
+/// whose bound allows only integers and floats (each of its instances is one of those).
 pub fn packable(ctx: &Context, ty: TypeId) -> bool {
     use super::types::Repr;
+    if let Some(Type::Generic(var)) = ctx.get_type(ty.base()) {
+        use super::traits::{FLOAT, INT, TraitTable};
+        let kinds = var.trait_name(ctx).and_then(|bound| ctx.extension::<TraitTable>().kinds(bound));
+        return kinds.is_some_and(|k| k != 0 && k & !(INT | FLOAT) == 0);
+    }
     matches!(
         ctx.get_type(ty.base()),
         Some(
@@ -201,7 +207,7 @@ pub fn packable(ctx: &Context, ty: TypeId) -> bool {
 /// Where each field of a packed struct starts, in bits from the least significant bit of the integer it is (in the order
 /// the fields are declared, which is the order they fill it in). All 0 for a union. This is the same on every target: it
 /// is a position in an integer, not in memory.
-pub fn bit_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
+pub fn bit_offsets_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
     use super::types::Repr;
     match ctx.get_type(ty.base())?.clone() {
         Type::Aggregate {
@@ -213,7 +219,7 @@ pub fn bit_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64
             let mut out = Vec::with_capacity(fields.len());
             for f in fields.iter() {
                 out.push(at);
-                at += bit_size(module, ctx, f.ty)?;
+                at += bit_size_for(pointer_width, ctx, f.ty)?;
             }
             Some(out)
         }
@@ -224,7 +230,7 @@ pub fn bit_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64
         } => {
             fields
                 .iter()
-                .map(|f| bit_size(module, ctx, f.ty))
+                .map(|f| bit_size_for(pointer_width, ctx, f.ty))
                 .collect::<Option<Vec<_>>>()?;
             Some(vec![0; fields.len()])
         }
@@ -235,6 +241,7 @@ pub fn bit_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64
 /// The byte offset of each field of the aggregate `ty`, in the order they are declared (all 0 for
 /// a union), or none when the type is not an aggregate or a field has no known size.
 pub fn field_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
+    let pointer_width = module.target.pointer_width();
     match ctx.get_type(ty.base())?.clone() {
         // the fields of a packed aggregate are bits of one integer, at no byte offset (see `bit_offsets`)
         Type::Aggregate {
@@ -242,7 +249,7 @@ pub fn field_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u
             fields,
             ..
         } => {
-            bit_size(module, ctx, ty)?;
+            bit_size_for(pointer_width, ctx, ty)?;
             Some(vec![0; fields.len()])
         }
         Type::Aggregate {
@@ -252,7 +259,7 @@ pub fn field_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u
         } => {
             let layouts = fields
                 .iter()
-                .map(|f| layout_of(module, ctx, f.ty))
+                .map(|f| layout_for(pointer_width, ctx, f.ty))
                 .collect::<Option<Vec<_>>>()?;
             Some(struct_layout(&layouts, repr).1)
         }
@@ -263,13 +270,55 @@ pub fn field_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u
         } => {
             fields
                 .iter()
-                .map(|f| layout_of(module, ctx, f.ty))
+                .map(|f| layout_for(pointer_width, ctx, f.ty))
                 .collect::<Option<Vec<_>>>()?;
             Some(vec![0; fields.len()])
         }
         _ => None,
     }
 }
+
+/// The order a struct's fields are laid out in, by declared position: as declared, or (`reorder`) the most aligned first (a stable sort,
+/// so fields of one alignment keep their order). The one rule both the `struct` dialect's MLIR form and `gen-specialize` use.
+pub fn physical_order_for(pointer_width: u32, ctx: &Context, fields: &[TypeId], repr: super::types::Repr) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..fields.len()).collect();
+    if repr == super::types::Repr::Reorder {
+        if let Some(aligns) = fields.iter().map(|&f| layout_for(pointer_width, ctx, f).map(|l| l.align)).collect::<Option<Vec<_>>>() {
+            order.sort_by(|&a, &b| aligns[b].cmp(&aligns[a]));
+        }
+    }
+    order
+}
+
+/// What a value of the union `union` is held as, as Rust holds one: its storage, as large and as aligned as the union (every field at offset 0).
+/// A union as large as its alignment of 1, 2, 4, 8 or 16 bytes is that integer (`union<a: i32, b: f32>` is an `i32`); any other is that
+/// many integers of its alignment (`union<a: struct<i32, i32, i32>, b: i8>` is `array<3xi32>`). A field is read and written through memory
+/// (`lower-unions`), so the storage is the one form a union has, in a function, across calls, in a field and in a buffer. The one rule
+/// `lower-unions` and `gen-specialize` (`crates/mlir`) both use. `None` when a field has no size.
+pub fn union_storage_for(pointer_width: u32, ctx: &Context, union: TypeId) -> Option<TypeId> {
+    let l = layout_for(pointer_width, ctx, union)?;
+    if l.size == l.align && matches!(l.size, 1 | 2 | 4 | 8 | 16) {
+        return Some(ctx.intern_type(Type::Integer(l.size as u32 * 8)));
+    }
+    let unit = ctx.intern_type(Type::Integer(l.align.max(1) as u32 * 8));
+    Some(ctx.intern_type(Type::Array { elem: unit, len: super::types::Dim::Fixed(l.size / l.align.max(1)) }))
+}
+
+/// [`layout_for`] for the module's target.
+pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayout> {
+    layout_for(module.target.pointer_width(), ctx, ty)
+}
+
+/// [`bit_size_for`] for the module's target.
+pub fn bit_size(module: &Module, ctx: &Context, ty: TypeId) -> Option<u64> {
+    bit_size_for(module.target.pointer_width(), ctx, ty)
+}
+
+/// [`bit_offsets_for`] for the module's target.
+pub fn bit_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
+    bit_offsets_for(module.target.pointer_width(), ctx, ty)
+}
+
 
 #[cfg(test)]
 mod tests {

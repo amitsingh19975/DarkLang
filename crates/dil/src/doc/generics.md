@@ -131,18 +131,27 @@ A C++ dialect in `crates/mlir/shim`, defined with ODS and built by `build.rs` th
   `PLACEHOLDER + i` (2^20 + i, `gen_dialect::PLACEHOLDER`; no real vector is that long), in a real `vector` type: every vector op takes it,
   and a scalable size beside it keeps its flag (`vector<[4]x1048577x…>`). A call binds the parameter to the size its vector has, and the
   instance has `vector<4xi64>` there.
-- **Structs, tuples and arrays** (built): one with a parameter in it is `!gen.struct<[fields in declared order], reorder>` or
-  `!gen.array<length, elem>` (a length `-1 - i` is parameter `i`); the `struct` dialect writes its ops as `gen.undef`, `gen.insertvalue`
-  and `gen.extractvalue` by the place a field is *declared* at. `gen-specialize` lays it out as the `struct` dialect does (fields by
-  decreasing ABI alignment, a stable sort, when it may be reordered; an `index` field held as an `i64`), into `!llvm.struct`/`!llvm.array`
-  and the `llvm` ops at the places that layout gives. A struct cannot be bound from the laid-out struct a caller passes, so each `gen.call`
-  says what DIL bound its type parameters to (`gen.types = [i64, unit, …]`, the func dialect's MLIR attributes), and `gen-specialize`
-  takes that. A packed struct with a parameter in it stays in DIL (`lower-packed` lays it out by bits).
-- **Unions** (built, inside a function): a union with a parameter in it is `!gen.union<[fields]>`, made and read with `gen.union_make` and
-  `gen.union_extract`; in an instance each make is a stack slot at the entry, as large and aligned as the largest bound field, stored into
-  and loaded from. That form is the instance's own, while concrete code takes a union in the form `lower-unions` chooses by the sizes (a
-  register or a slot, a result returned through a slot the caller makes), so such a union stays inside its function: it is not in the
-  signature, not passed to a call, not a field. `lower-unions` leaves a union with a parameter in it alone (it has no layout yet).
+- **DIL's rules, asked** (built): what an instance's layout is depends on its types, and concrete code takes the form DIL gives it, so
+  `gen-specialize` asks DIL instead of having rules of its own. `gen_dialect::specialize` passes a callback (`Rules`): the shim asks a
+  question about concrete MLIR types (a struct's field order, a union's storage, a packed struct's bit offsets, what a `gen` op or
+  `gen.cast` is), and Rust maps the types to DIL's and answers with DIL's own code (`physical_order_for`, `union_storage_for`,
+  `bit_offsets_for`, `meaning`, `cast_meaning`; the `*_for` functions take the target's pointer width instead of a module). The shim only
+  emits ops.
+- **Structs, tuples, arrays and packed structs** (built): one with a parameter in it is `!gen.struct<[fields in declared order], layout>`
+  (0 C's order, 1 may be reordered, 2 packed) or `!gen.array<length, elem>` (a length `-1 - i` is parameter `i`); the `struct` dialect writes
+  its ops as `gen.undef`, `gen.insertvalue` and `gen.extractvalue` by the place a field is *declared* at. `gen-specialize` gives it DIL's form:
+  an `!llvm.struct` in DIL's order (an `index` field held as an `i64`) with the `llvm` ops at the places that gives, or a packed struct's
+  integer with its fields' bits put and taken as `lower-packed` does. A struct cannot be bound from the laid-out struct a caller passes, so
+  each `gen.call` says what DIL bound its type parameters to (`gen.types = [i64, unit, …]`), and `gen-specialize` takes that. A type
+  parameter can be a packed struct's field when its bound allows only integers and floats (`packable`).
+- **Unions** (built): a union with a parameter in it is `!gen.union<[fields]>`, made and read with `gen.union_make` and `gen.union_extract`.
+  In an instance it is its storage, as `lower-unions` makes concrete code's (asked: `union_storage_for`, an integer or `array<N x iA>`), and
+  a field goes through a slot of it, stored and loaded; it crosses signatures, calls and fields like any value. `lower-unions` and
+  `lower-packed` leave a union or packed struct with a parameter alone.
+- **Deferred ops** (built): an op MLIR does not take on a parameter's type as it is (`llvm.load` of one, say, or an op that makes a memref of a
+  parameter's size from its attributes) is built as `gen.op` (`deferred = "llvm.load"`, the operands, results, attributes and regions);
+  `gen-specialize` builds the real op once the types are concrete, so MLIR checks it then. DIL's `defer_for_mlir` decides which, for both the
+  bridge and `kept_for_mlir`.
 - **An allocation of a parameter's size** (built): `memref.alloca() : memref<#gen.v<1>x!T>` is built with its size as an operand,
   `gen.value 1 : index` (the memref dialect's `mlir_convert`), and `gen-specialize` makes that the number the call gives, or, when the call's
   size is `?`, `memref.dim` of the argument the parameter came from. DIL's `specialize` does the same for the VM (`size_allocations`).
@@ -163,14 +172,12 @@ verify-dialects`), then `FOR_MLIR`. `specialize-for-mlir` makes instances only o
 (`specialize::kept_for_mlir`), and leaves the calls of the rest as they are, built as `gen.call`s for `gen-specialize`. MLIR keeps a function
 generic when:
 
-- every type is one MLIR can write (`mlir_type`): a type parameter as a value or an element; a value parameter as a tensor's or memref's
-  dimension (`?`), a vector's size (a placeholder) or an array's length; a struct, tuple or array with a parameter in it (not packed); a
-  union with one only inside the function (see above);
-- every op on a value of a type parameter's type is one MLIR takes on `!gen.param` (`gen`, `func`, `cf`, `scf`, `memref`, `affine`, `ub`,
-  `vector`, `arith.select`), every op on a struct or array with a parameter in it one the `struct` dialect writes as `gen` ops, and a type
-  whose only parameter is a size is an ordinary type that any op takes;
-- a value of a tensor or memref type with a value parameter as a size comes from the arguments, a call, a structured op, `memref.cast`, or
-  `memref.alloc`/`alloca` when each such size is sure to be known in an instance (a vector's or an array's, or an input's);
+- every type is one MLIR can write (`mlir_type`): a type parameter as a value or an element; a value parameter as a dimension, a vector's
+  size (a placeholder) or an array's length; a struct, tuple, array, packed struct or union with a parameter in it (not as the element of a
+  vector, tensor or memref: MLIR's shaped types take no `gen` type there);
+- every op is one MLIR takes as it is, or one deferred until it is specialized (`defer_for_mlir`) that does not branch;
+- a value of a tensor or memref type with a value parameter as a size that an op makes has that size in an instance: an allocation's is
+  known (a vector's or an array's, or an input's), a deferred op's is a number (a vector's or an array's);
 - every generic function it calls is kept too, so a kept body never calls one DIL specialized.
 
 `compile_both` builds the MLIR module from that IR and then lowers the same IR for the VM, specializing what was left to MLIR first
@@ -206,12 +213,13 @@ the sizes and layouts their calls give, and run natively it gives the VM's answe
    Then the native path was switched to MLIR specialization (`specialize-for-mlir`, see "The native path"), and `LOWER`/`VM_LOWER`
    drop unreached generic functions and lower concrete `gen` ops (`lower-gen`) first. Then value parameters in MLIR (`?` and `gen.dims`).
    Then MLIR `gen` payloads in a `.dilm` (`gen` artifacts, `link_generics`), value parameters as a vector's size and as the size of an
-   allocation (`gen.value`), then structs, tuples and arrays (`!gen.struct`/`!gen.array`, bound by `gen.types`), unions inside a function
-   (`!gen.union`, a slot), any vector op and scalable sizes beside a parameter (placeholder sizes). What stays specialized in DIL: a union
-   with a parameter in it that crosses the signature, a call or a field (concrete code takes it in `lower-unions`'s form, which depends on
-   the sizes); a packed struct with a parameter in it (`lower-packed` lays it out by bits); an op MLIR does not take on `!gen.param` (`llvm`
-   memory ops on a type parameter, say); an op other than an allocation, a cast, a call or a structured op that makes a memref of a
-   parameter's size; and a caller of such a function. A library (`compile_library`) keeps only the generic functions MLIR holds
+   allocation (`gen.value`), then structs, tuples and arrays (`!gen.struct`/`!gen.array`, bound by `gen.types`), any vector op and scalable
+   sizes beside a parameter (placeholder sizes). Then `gen-specialize` asks DIL's rules through a callback instead of copying them (field
+   order, a union's storage, packed structs, the meaning table), unions took Rust's one form (their storage, a field through memory: no
+   register or slot split, no signature rewriting), and so unions cross signatures, calls and fields, packed structs take a numeric
+   parameter, and any op MLIR refuses on a parameter waits as `gen.op`. What stays specialized in DIL: a `gen` struct, array or union as the
+   element of a vector, tensor or memref, a deferred op that branches, an op other than an allocation that makes a memref whose parameter
+   size is not sure to be a number, and a caller of such a function. A library (`compile_library`) keeps only the generic functions MLIR holds
    (`erase-generics-for-library`); the rest are written as IR.
 
 Each stage is its own commit and leaves every existing test passing.

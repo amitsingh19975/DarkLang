@@ -777,140 +777,47 @@ mod tests {
     const U: &str = "union<i: i32, f: f32>";
     // 12 bytes and a struct field: no register holds it
     const BIG: &str = "union<a: struct<x: i32, y: i32, z: i32>, b: i32>";
-    const ALL: &str = "lower-unions, lower, convert-memref-types, flatten-aggregates, sroa, simplify, verify-structure, verify-types, verify-lowered";
-    const DECLS: &str = "func.func private @malloc(index) -> !llvm.ptr\nfunc.func private @free(!llvm.ptr)\nfunc.func private @memcpy(!llvm.ptr, !llvm.ptr, index)\n";
 
+    /// A union is its storage, as in Rust: an integer when it is as large as its alignment of 1 to 16 bytes, else that many integers of its
+    /// alignment; it crosses calls, results, blocks and fields as that, and a field is read and written through a slot.
     #[test]
-    fn a_union_of_scalars_is_an_integer_and_a_field_is_its_bits() {
+    fn a_union_is_its_storage_wherever_it_goes() {
+        let st = format!("struct<n: i32, u: {U}>");
         let (text, ok) = after(
             &format!(
-                "func.func @f(%x: i32) -> f32 {{\n %u = union.make %x, i : {U}\n %r = union.extract %u, f : {U}\n func.return %r : f32\n}}"
+                "func.func @make(%x: i32) -> {U} {{\n %u = union.make %x, i : {U}\n func.return %u : {U}\n}}\n\
+                 func.func @f(%c: i1, %y: f32, %s: {st}, %n: i32) -> f32 {{\n %a = func.call @make(%n) : (i32) -> {U}\n %b = union.make %y, f : {U}\n \
+                 cf.cond_br %c, ^t(%a), ^t(%b)\n^t(%u: {U}):\n %w = struct.extract %s, u : {st}\n %r = union.extract %u, f : {U}\n func.return %r : f32\n}}\n\
+                 func.func @big(%x: i32) -> {BIG} {{\n %u = union.make %x, b : {BIG}\n func.return %u : {BIG}\n}}"
             ),
-            ALL,
+            "lower-unions, verify-structure, verify-types",
         );
         assert!(ok, "{text}");
-        // no memory: the bits of %x are the float
-        assert!(
-            !text.contains("union.")
-                && !text.contains("llvm.alloca")
-                && !text.contains("llvm.load")
-                && text.contains("arith.bitcast %x : i32 to f32"),
-            "{text}"
-        );
+        assert!(!text.contains("union"), "no union is left: {text}");
+        assert!(text.contains("@make(%x: i32) -> i32") && text.contains("struct<n: i32, u: i32>"), "{text}");
+        assert!(text.contains("@big(%x: i32) -> array<3xi32>"), "the storage of 12 bytes aligned to 4: {text}");
+        assert!(text.contains("llvm.alloca") && text.contains("llvm.store") && text.contains("llvm.load"), "{text}");
     }
 
+    /// What a union holds read back through another field is its bytes, on the VM as natively (LLVM makes the slot bit operations).
     #[test]
-    fn a_union_read_as_the_field_written_is_that_value() {
-        let (text, ok) = after(
-            &format!(
-                "func.func @f(%x: i32) -> i32 {{\n %u = union.make %x, i : {U}\n %r = union.extract %u, i : {U}\n func.return %r : i32\n}}"
-            ),
-            ALL,
+    fn a_field_read_through_another_is_its_bytes() {
+        use crate::vm::{Value, Vm};
+        let pair = "union<p: struct<c, lo: i16, hi: i16>, w: i32>";
+        let src = format!(
+            "func.func @bits(%x: f32) -> i32 {{\n %u = union.make %x, f : {U}\n %r = union.extract %u, i : {U}\n func.return %r : i32\n}}\n\
+             func.func @halves(%a: i16, %b: i16) -> i32 {{\n %s = struct.make %a, %b : struct<c, lo: i16, hi: i16>\n %u = union.make %s, p : {pair}\n \
+             %r = union.extract %u, w : {pair}\n func.return %r : i32\n}}\n\
+             func.func @same(%x: i32) -> i32 {{\n %u = union.make %x, b : {BIG}\n %r = union.extract %u, b : {BIG}\n func.return %r : i32\n}}"
         );
-        assert!(ok, "{text}");
-        assert!(
-            !text.contains("union.") && text.contains("func.return %x"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_smaller_field_is_widened_and_narrowed() {
-        let w = "union<b: i8, w: i32>";
-        let (text, ok) = after(
-            &format!(
-                "func.func @f(%x: i8) -> i8 {{\n %u = union.make %x, b : {w}\n %r = union.extract %u, b : {w}\n func.return %r : i8\n}}"
-            ),
-            ALL,
-        );
-        assert!(ok, "{text}");
-        let (text, ok) = after(
-            &format!(
-                "func.func @f(%x: i8) -> i32 {{\n %u = union.make %x, b : {w}\n %r = union.extract %u, w : {w}\n func.return %r : i32\n}}"
-            ),
-            ALL,
-        );
-        assert!(ok, "{text}");
-        assert!(
-            text.contains("arith.extui %x : i8 to i32") && !text.contains("union."),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_union_with_a_pointer_in_a_register_goes_through_to_int() {
-        let w = "union<p: !llvm.ptr, n: i64>";
-        let (text, ok) = after(
-            &format!(
-                "func.func @f(%p: !llvm.ptr) -> i64 {{\n %u = union.make %p, p : {w}\n %r = union.extract %u, n : {w}\n func.return %r : i64\n}}"
-            ),
-            ALL,
-        );
-        assert!(ok, "{text}");
-        assert!(
-            text.contains("llvm.ptrtoint") && !text.contains("union."),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_union_loaded_and_stored_whole_is_an_integer_in_memory() {
-        let (text, ok) = after(
-            &format!(
-                "func.func @f(%p: !llvm.ptr, %x: i32) -> f32 {{\n %u = union.make %x, i : {U}\n llvm.store %u, %p : {U}, !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> {U}\n %r = union.extract %v, f : {U}\n func.return %r : f32\n}}"
-            ),
-            ALL,
-        );
-        assert!(ok, "{text}");
-        assert!(
-            !text.contains("union.")
-                && text.contains("llvm.store %x, %p : i32, !llvm.ptr")
-                && text.contains("llvm.load %p : !llvm.ptr -> i32"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_union_in_a_register_crosses_calls_returns_and_blocks_as_an_integer() {
-        let (text, ok) = after(
-            &format!(
-                "func.func @make(%x: i32) -> {U} {{\n %u = union.make %x, i : {U}\n func.return %u : {U}\n}}\nfunc.func @g(%u: {U}) -> f32 {{\n %r = union.extract %u, f : {U}\n func.return %r : f32\n}}\n\
-                 func.func @f(%c: i1, %x: i32, %y: f32) -> f32 {{\n %a = func.call @make(%x) : (i32) -> {U}\n %b = union.make %y, f : {U}\n cf.cond_br %c, ^t(%a), ^t(%b)\n^t(%u: {U}):\n %r = func.call @g(%u) : ({U}) -> f32\n func.return %r : f32\n}}"
-            ),
-            ALL,
-        );
-        assert!(ok, "{text}");
-        assert!(
-            !text.contains("union.")
-                && !text.contains("memref")
-                && !text.contains("llvm.alloca")
-                && !text.contains("memcpy"),
-            "{text}"
-        );
-        assert!(
-            text.contains("func.func @make(%x: i32) -> i32")
-                || text.contains("-> (i32)")
-                || text.contains("-> i32"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_union_that_does_not_fit_a_register_goes_through_a_slot() {
-        let (text, ok) = after(
-            &format!(
-                "{DECLS}func.func @make(%x: i32) -> {BIG} {{\n %u = union.make %x, b : {BIG}\n func.return %u : {BIG}\n}}\nfunc.func @f(%x: i32) -> i32 {{\n %u = func.call @make(%x) : (i32) -> {BIG}\n %r = union.extract %u, b : {BIG}\n func.return %r : i32\n}}"
-            ),
-            ALL,
-        );
-        assert!(ok, "{text}");
-        // the callee fills the slot the caller gave; the stack holds it, never the heap
-        assert!(
-            !text.contains("union.")
-                && text.contains("llvm.alloca")
-                && !text.contains("func.call @malloc"),
-            "{text}"
-        );
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(&src).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.call("bits", &[Value::Float(1.5)]), Ok(Value::Int(i64::from(1.5f32.to_bits() as i32))));
+        let little = i64::from(3i32 | (5 << 16));
+        assert_eq!(vm.call("halves", &[Value::Int(3), Value::Int(5)]), Ok(Value::Int(little)), "the low half first in memory");
+        // (the VM gives an `i32` it loads back as its 32 bits)
+        assert_eq!(vm.call("same", &[Value::Int(-9)]), Ok(Value::Int(i64::from(-9i32 as u32))));
     }
 
     #[test]
@@ -960,29 +867,6 @@ mod tests {
         let (text, ok) = after(&two, "split-slots, verify-structure, verify-types");
         assert!(
             ok && text.contains("memref.alloca() : memref<union"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn on_a_big_endian_target_a_narrower_union_field_is_the_high_bits() {
-        let w = "union<b: i8, w: i32>";
-        let make = format!(
-            "func.func @f(%x: i8) -> i32 {{\n %u = union.make %x, b : {w}\n %r = union.extract %u, w : {w}\n func.return %r : i32\n}}"
-        );
-        let (text, ok) = after_on(&make, ALL, Some("powerpc64-unknown-linux-gnu"));
-        assert!(ok, "{text}");
-        // the byte is the first one in memory: the most significant
-        assert!(text.contains("arith.shli") && text.contains("24"), "{text}");
-        let (text, ok) = after_on(&make, ALL, Some("x86_64-unknown-linux-gnu"));
-        assert!(ok && !text.contains("arith.shli"), "{text}");
-        // and reading it back as the byte undoes the shift
-        let back = format!(
-            "func.func @f(%x: i32) -> i8 {{\n %u = union.make %x, w : {w}\n %r = union.extract %u, b : {w}\n func.return %r : i8\n}}"
-        );
-        let (text, ok) = after_on(&back, ALL, Some("s390x-unknown-linux-gnu"));
-        assert!(
-            ok && text.contains("arith.shrui") && text.contains("arith.trunci"),
             "{text}"
         );
     }
@@ -1109,122 +993,5 @@ mod tests {
             "lower-packed",
         );
         assert!(!ok && text.contains("E161"), "{text}");
-    }
-
-    #[test]
-    fn a_union_that_fits_a_register_can_be_a_field_of_a_struct() {
-        let st = format!("struct<n: i32, u: {U}>");
-        let (text, ok) = after(
-            &format!(
-                "func.func @f(%n: i32, %x: i32) -> f32 {{\n %u = union.make %x, i : {U}\n %s = struct.make %n, %u : {st}\n %v = struct.extract %s, u : {st}\n %r = union.extract %v, f : {U}\n func.return %r : f32\n}}"
-            ),
-            ALL,
-        );
-        assert!(ok, "{text}");
-        assert!(!text.contains("union."), "{text}");
-        // the room it took is the room it takes
-        let (text, ok) = after(
-            &format!(
-                "func.func @g(%s: {st}) -> i32 {{\n %v = struct.extract %s, u : {st}\n %r = union.extract %v, i : {U}\n func.return %r : i32\n}}"
-            ),
-            ALL,
-        );
-        assert!(ok && text.contains("func.return %a4"), "{text}");
-    }
-
-    #[test]
-    fn a_union_too_big_for_a_register_cannot_be_a_field() {
-        let st = format!("struct<n: i32, u: {BIG}>");
-        let (text, ok) = after(&format!("func.func @g(%s: {st}) {{\n func.return\n}}"), ALL);
-        let _ = text;
-        // (a function that only takes one is checked by what holds the value)
-        let (text, ok2) = after(
-            &format!(
-                "func.func @g(%s: {st}) -> i32 {{\n %n = struct.extract %s, n : {st}\n func.return %n : i32\n}}"
-            ),
-            ALL,
-        );
-        assert!(!ok2 && text.contains("E161"), "{text} {ok}");
-    }
-
-    #[test]
-    fn a_struct_of_scalars_can_be_a_field_of_a_union_in_a_register() {
-        let un = "union<p: struct<lo: i16, hi: i16>, w: i32>";
-        let make = format!(
-            "func.func @f(%a: i16, %b: i16) -> i32 {{\n %s = struct.make %a, %b : struct<lo: i16, hi: i16>\n %u = union.make %s, p : {un}\n %r = union.extract %u, w : {un}\n func.return %r : i32\n}}"
-        );
-        // little endian: lo is the low half, hi is shifted up by 16
-        let (text, ok) = after_on(&make, ALL, Some("x86_64-unknown-linux-gnu"));
-        assert!(ok, "{text}");
-        assert!(
-            !text.contains("union.")
-                && !text.contains("struct.")
-                && text.contains("arith.shli")
-                && text.contains("16"),
-            "{text}"
-        );
-        // and back: the fields are read out of the integer
-        let back = format!(
-            "func.func @f(%w: i32) -> i16 {{\n %u = union.make %w, w : {un}\n %s = union.extract %u, p : {un}\n %h = struct.extract %s, hi : struct<lo: i16, hi: i16>\n func.return %h : i16\n}}"
-        );
-        let (text, ok) = after_on(&back, ALL, Some("x86_64-unknown-linux-gnu"));
-        assert!(
-            ok && text.contains("arith.shrui")
-                && text.contains("arith.trunci")
-                && !text.contains("union."),
-            "{text}"
-        );
-        // big endian: the first field is the high half, so `lo` is the one that is shifted up
-        let (text, ok) = after_on(&make, ALL, Some("s390x-unknown-linux-gnu"));
-        assert!(
-            ok && text.contains("arith.shli") && !text.contains("union."),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn a_little_endian_powerpc_or_mips_is_little_endian() {
-        let w = "union<b: i8, w: i32>";
-        let src = format!(
-            "func.func @f(%x: i8) -> i32 {{\n %u = union.make %x, b : {w}\n %r = union.extract %u, w : {w}\n func.return %r : i32\n}}"
-        );
-        for (target, shifts) in [
-            ("powerpc64le-unknown-linux-gnu", false),
-            ("mipsel-unknown-linux-gnu", false),
-            ("powerpc64-unknown-linux-gnu", true),
-            ("mips-unknown-linux-gnu", true),
-        ] {
-            let (text, ok) = after_on(&src, ALL, Some(target));
-            assert!(
-                ok && text.contains("arith.shli") == shifts,
-                "{target}: {text}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_field_of_odd_width_is_placed_by_the_room_it_takes() {
-        // an i24 takes 4 bytes in memory: on a big endian target it is still the low bits of the integer
-        let w = "union<t: i24, w: i32>";
-        let src = format!(
-            "func.func @f(%x: i24) -> i32 {{\n %u = union.make %x, t : {w}\n %r = union.extract %u, w : {w}\n func.return %r : i32\n}}"
-        );
-        let (text, ok) = after_on(&src, ALL, Some("s390x-unknown-linux-gnu"));
-        assert!(ok && !text.contains("arith.shli"), "{text}");
-    }
-
-    #[test]
-    fn a_union_that_fits_a_register_can_be_a_field_of_a_union() {
-        let inner = "union<x: i16, y: i16>";
-        let outer = format!("union<a: {inner}, w: i32>");
-        let src = format!(
-            "func.func @f(%v: i16) -> i32 {{\n %i = union.make %v, y : {inner}\n %o = union.make %i, a : {outer}\n %r = union.extract %o, w : {outer}\n func.return %r : i32\n}}"
-        );
-        let (text, ok) = after(&src, ALL);
-        assert!(ok, "{text}");
-        assert!(
-            !text.contains("union.") && !text.contains("llvm.alloca"),
-            "{text}"
-        );
     }
 }

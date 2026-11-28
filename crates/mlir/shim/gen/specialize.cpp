@@ -14,7 +14,6 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
-#include "mlir/Interfaces/DataLayoutInterfaces.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/AttrTypeSubElements.h"
@@ -81,8 +80,11 @@ bool unify(Type pattern, Type actual, SmallVectorImpl<Type> &bound, SmallVectorI
   if (pattern == actual)
     return true;
   // a struct with a parameter in it: what its fields are is the call's `gen.types`, and the actual one is laid out already
+  // (a packed one is an integer; a union a register's integer, or a slot's address)
   if (llvm::isa<StructType>(pattern))
-    return llvm::isa<LLVM::LLVMStructType>(actual);
+    return llvm::isa<LLVM::LLVMStructType, IntegerType>(actual);
+  if (llvm::isa<UnionType>(pattern))
+    return llvm::isa<IntegerType, LLVM::LLVMPointerType>(actual);
   if (auto pa = llvm::dyn_cast<ArrayType>(pattern)) {
     auto aa = llvm::dyn_cast<LLVM::LLVMArrayType>(actual);
     if (!aa)
@@ -215,122 +217,167 @@ void applySizes(func::FuncOp instance, ArrayRef<DimSite> sites, ArrayRef<std::op
   instance->removeAttr("gen.dims");
 }
 
-enum class Kind { Int, Float, Other };
+// MARK: The rules, from DIL
+//
+// What DIL decides is asked, never copied: the order a struct's fields are laid out in, what a union is held as, where a packed struct's
+// fields are, and what a `gen` op or `gen.cast` is for concrete types. `gen_dialect.rs` answers with DIL's own code (`physical_order_for`,
+// `union_storage_for`, `bit_offsets_for`, `meaning`, `cast_meaning`), so an instance takes exactly the form concrete code has. This file
+// only emits the ops.
 
-Kind kindOf(Type type) {
-  Type elem = getElementTypeOrSelf(type);
-  if (llvm::isa<IntegerType, IndexType>(elem))
-    return Kind::Int;
-  if (llvm::isa<FloatType>(elem))
-    return Kind::Float;
-  return Kind::Other;
+struct DarkGenRules {
+  void *cx;
+  int64_t (*ask)(void *, int32_t, const MlirType *, size_t, int64_t, const char *, int64_t *, size_t);
+};
+
+enum Question : int32_t { kOrder = 2, kUnion = 3, kPacked = 4, kMeaning = 5, kCast = 6 };
+
+class Rules {
+public:
+  explicit Rules(const DarkGenRules *rules) : rules(rules) {}
+
+  // The answer to `q` about `types`, or nothing when DIL has none.
+  std::optional<SmallVector<int64_t>> ask(Question q, ArrayRef<Type> types, int64_t arg = -1, StringRef name = "") const {
+    SmallVector<MlirType> raw;
+    for (Type t : types)
+      raw.push_back(wrap(t));
+    std::string n = name.str();
+    SmallVector<int64_t> out(1024);
+    int64_t got = rules->ask(rules->cx, q, raw.data(), raw.size(), arg, n.c_str(), out.data(), out.size());
+    if (got < 0)
+      return std::nullopt;
+    out.resize(static_cast<size_t>(got));
+    return out;
+  }
+
+  // An answer that is a name (one byte to a number).
+  std::optional<std::string> text(Question q, ArrayRef<Type> types, StringRef name = "") const {
+    auto a = ask(q, types, -1, name);
+    if (!a)
+      return std::nullopt;
+    std::string out;
+    for (int64_t c : *a)
+      out.push_back(static_cast<char>(c));
+    return out;
+  }
+
+private:
+  const DarkGenRules *rules;
+};
+
+// A type's bits as an integer, and their width: an integer as it is, a float bitcast, an `index` or a pointer its 64 bits (as `lower-unions`
+// and `lower-packed` take them).
+std::pair<Value, unsigned> toBits(OpBuilder &b, Location loc, Value v) {
+  Type t = v.getType();
+  auto i64 = IntegerType::get(b.getContext(), 64);
+  if (auto i = llvm::dyn_cast<IntegerType>(t))
+    return {v, i.getWidth()};
+  if (auto f = llvm::dyn_cast<FloatType>(t))
+    return {arith::BitcastOp::create(b, loc, IntegerType::get(b.getContext(), f.getWidth()), v).getResult(), f.getWidth()};
+  if (llvm::isa<LLVM::LLVMPointerType>(t))
+    return {LLVM::PtrToIntOp::create(b, loc, i64, v).getResult(), 64};
+  return {arith::IndexCastUIOp::create(b, loc, i64, v).getResult(), 64};
 }
 
-unsigned widthOf(Type type) {
-  Type elem = getElementTypeOrSelf(type);
-  if (auto i = llvm::dyn_cast<IntegerType>(elem))
-    return i.getWidth();
-  if (auto f = llvm::dyn_cast<FloatType>(elem))
-    return f.getWidth();
-  return 0;
+// The integer `bits` as a value of `t` (the inverse of `toBits`).
+Value fromBits(OpBuilder &b, Location loc, Value bits, Type t) {
+  if (llvm::isa<IntegerType>(t))
+    return bits;
+  if (llvm::isa<FloatType>(t))
+    return arith::BitcastOp::create(b, loc, t, bits).getResult();
+  if (llvm::isa<LLVM::LLVMPointerType>(t))
+    return LLVM::IntToPtrOp::create(b, loc, t, bits).getResult();
+  return arith::IndexCastUIOp::create(b, loc, t, bits).getResult();
 }
 
-// The value `gen.cast` from `from`'s type to `to` is.
-FailureOr<Value> castTo(OpBuilder &b, Location loc, Value from, Type to) {
-  Type ft = from.getType();
-  if (ft == to)
-    return from;
-  Kind fk = kindOf(ft), tk = kindOf(to);
-  bool findex = llvm::isa<IndexType>(getElementTypeOrSelf(ft)), tindex = llvm::isa<IndexType>(getElementTypeOrSelf(to));
-  if (fk == Kind::Int && tk == Kind::Int && (findex || tindex))
-    return arith::IndexCastOp::create(b, loc, to, from).getResult();
-  unsigned fw = widthOf(ft), tw = widthOf(to);
-  if (fk == Kind::Int && tk == Kind::Float)
-    return arith::SIToFPOp::create(b, loc, to, from).getResult();
-  if (fk == Kind::Float && tk == Kind::Int)
-    return arith::FPToSIOp::create(b, loc, to, from).getResult();
-  if (fk == Kind::Int && tk == Kind::Int)
-    return fw < tw ? arith::ExtSIOp::create(b, loc, to, from).getResult() : arith::TruncIOp::create(b, loc, to, from).getResult();
-  if (fk == Kind::Float && tk == Kind::Float)
-    return fw < tw ? arith::ExtFOp::create(b, loc, to, from).getResult() : arith::TruncFOp::create(b, loc, to, from).getResult();
-  return failure();
+Value intConstant(OpBuilder &b, Location loc, IntegerType t, const APInt &n) {
+  return arith::ConstantOp::create(b, loc, IntegerAttr::get(t, n)).getResult();
 }
 
-// The value a `gen` op is for its now concrete types, built before it.
-FailureOr<Value> meaning(OpBuilder &b, Operation *op) {
+// `x`'s bits at bit `offset` of an integer of type `whole`, the rest zero.
+Value put(OpBuilder &b, Location loc, Value x, unsigned offset, IntegerType whole) {
+  auto [bits, width] = toBits(b, loc, x);
+  Value wide = width < whole.getWidth() ? arith::ExtUIOp::create(b, loc, whole, bits).getResult() : bits;
+  if (offset == 0)
+    return wide;
+  return arith::ShLIOp::create(b, loc, wide, intConstant(b, loc, whole, APInt(whole.getWidth(), offset))).getResult();
+}
+
+// The `width` bits at bit `offset` of the integer `from`, as a value of `t`.
+Value take(OpBuilder &b, Location loc, Value from, unsigned offset, unsigned width, Type t) {
+  auto whole = llvm::cast<IntegerType>(from.getType());
+  Value shifted = offset > 0 ? arith::ShRUIOp::create(b, loc, from, intConstant(b, loc, whole, APInt(whole.getWidth(), offset))).getResult() : from;
+  Value narrow = width < whole.getWidth() ? arith::TruncIOp::create(b, loc, IntegerType::get(b.getContext(), width), shifted).getResult() : shifted;
+  return fromBits(b, loc, narrow, t);
+}
+
+// The value a `gen` op is for its now concrete types, built before it: `zero`, `one` and an integer's `neg` as DIL makes them, the rest as
+// DIL's meaning table says.
+FailureOr<Value> meaning(OpBuilder &b, Operation *op, const Rules &rules) {
   Location loc = op->getLoc();
   StringRef name = op->getName().stripDialect();
   Type ty = op->getNumOperands() ? op->getOperand(0).getType() : op->getResult(0).getType();
-  Kind k = kindOf(ty);
-  if (k == Kind::Other)
+  Type elem = getElementTypeOrSelf(ty);
+  bool isInt = llvm::isa<IntegerType, IndexType>(elem), isFloat = llvm::isa<FloatType>(elem);
+  if (!isInt && !isFloat)
     return failure();
-  bool i = k == Kind::Int;
-  auto lhs = [&] { return op->getOperand(0); };
-  auto rhs = [&] { return op->getOperand(1); };
-  if (name == "add")
-    return i ? arith::AddIOp::create(b, loc, lhs(), rhs()).getResult() : arith::AddFOp::create(b, loc, lhs(), rhs()).getResult();
-  if (name == "sub")
-    return i ? arith::SubIOp::create(b, loc, lhs(), rhs()).getResult() : arith::SubFOp::create(b, loc, lhs(), rhs()).getResult();
-  if (name == "mul")
-    return i ? arith::MulIOp::create(b, loc, lhs(), rhs()).getResult() : arith::MulFOp::create(b, loc, lhs(), rhs()).getResult();
-  if (name == "div")
-    return i ? arith::DivSIOp::create(b, loc, lhs(), rhs()).getResult() : arith::DivFOp::create(b, loc, lhs(), rhs()).getResult();
-  if (name == "rem")
-    return i ? arith::RemSIOp::create(b, loc, lhs(), rhs()).getResult() : arith::RemFOp::create(b, loc, lhs(), rhs()).getResult();
-  if (i && name == "and")
-    return arith::AndIOp::create(b, loc, lhs(), rhs()).getResult();
-  if (i && name == "or")
-    return arith::OrIOp::create(b, loc, lhs(), rhs()).getResult();
-  if (i && name == "xor")
-    return arith::XOrIOp::create(b, loc, lhs(), rhs()).getResult();
-  if (i && name == "shl")
-    return arith::ShLIOp::create(b, loc, lhs(), rhs()).getResult();
-  if (i && name == "shr")
-    return arith::ShRSIOp::create(b, loc, lhs(), rhs()).getResult();
-  if (name == "neg") {
-    if (!i)
-      return arith::NegFOp::create(b, loc, lhs()).getResult();
-    Value zero = arith::ConstantOp::create(b, loc, llvm::cast<TypedAttr>(b.getZeroAttr(ty))).getResult();
-    return arith::SubIOp::create(b, loc, zero, lhs()).getResult();
-  }
   if (name == "zero")
     return arith::ConstantOp::create(b, loc, llvm::cast<TypedAttr>(b.getZeroAttr(ty))).getResult();
   if (name == "one")
     return arith::ConstantOp::create(b, loc, llvm::cast<TypedAttr>(b.getOneAttr(ty))).getResult();
-  if (name == "cast")
-    return castTo(b, loc, lhs(), op->getResult(0).getType());
-  struct Cmp {
-    const char *name;
-    arith::CmpIPredicate ip;
-    arith::CmpFPredicate fp;
-  };
-  static const Cmp cmps[] = {
-      {"eq", arith::CmpIPredicate::eq, arith::CmpFPredicate::OEQ},
-      {"ne", arith::CmpIPredicate::ne, arith::CmpFPredicate::UNE},
-      {"lt", arith::CmpIPredicate::slt, arith::CmpFPredicate::OLT},
-      {"le", arith::CmpIPredicate::sle, arith::CmpFPredicate::OLE},
-      {"gt", arith::CmpIPredicate::sgt, arith::CmpFPredicate::OGT},
-      {"ge", arith::CmpIPredicate::sge, arith::CmpFPredicate::OGE},
-  };
-  for (const Cmp &c : cmps)
-    if (name == c.name)
-      return i ? arith::CmpIOp::create(b, loc, c.ip, lhs(), rhs()).getResult()
-               : arith::CmpFOp::create(b, loc, c.fp, lhs(), rhs()).getResult();
-  return failure();
+  if (name == "neg" && isInt) {
+    Value zero = arith::ConstantOp::create(b, loc, llvm::cast<TypedAttr>(b.getZeroAttr(ty))).getResult();
+    return arith::SubIOp::create(b, loc, zero, op->getOperand(0)).getResult();
+  }
+  std::optional<std::string> what;
+  std::string predicate;
+  Type result = op->getResult(0).getType();
+  if (name == "cast") {
+    what = rules.text(kCast, {ty, result});
+    if (what && what->empty())
+      return op->getOperand(0);
+  } else {
+    what = rules.text(kMeaning, {ty}, op->getName().getStringRef());
+    if (what) {
+      size_t zero = what->find('\0');
+      if (zero != std::string::npos) {
+        predicate = what->substr(zero + 1);
+        what->resize(zero);
+      }
+    }
+  }
+  if (!what || what->empty())
+    return failure();
+  OperationState state(loc, *what);
+  state.addOperands(op->getOperands());
+  state.addTypes(result);
+  if (!predicate.empty()) {
+    if (*what == "arith.cmpi") {
+      auto p = arith::symbolizeCmpIPredicate(predicate);
+      if (!p)
+        return failure();
+      state.addAttribute("predicate", arith::CmpIPredicateAttr::get(b.getContext(), *p));
+    } else {
+      auto p = arith::symbolizeCmpFPredicate(predicate);
+      if (!p)
+        return failure();
+      state.addAttribute("predicate", arith::CmpFPredicateAttr::get(b.getContext(), *p));
+    }
+  }
+  return b.create(state)->getResult(0);
 }
 
 // Rewrites the `gen` ops under `root` to the ops they mean; the name of the first that has none.
-LogicalResult lower(Operation *root, std::string &error) {
+LogicalResult lower(Operation *root, std::string &error, const Rules &rules) {
   SmallVector<Operation *> ops;
-  // (a `gen.call` is answered by the specialization itself)
+  // (a `gen.call` is answered by the specialization itself, and the ops of an aggregate and a size by their own lowering)
   root->walk([&](Operation *op) {
     if (op->getDialect() && op->getDialect()->getNamespace() == "gen" &&
-        !llvm::isa<CallOp, ValueOp, UndefOp, InsertValueOp, ExtractValueOp, UnionMakeOp, UnionExtractOp>(op))
+        !llvm::isa<CallOp, ValueOp, UndefOp, InsertValueOp, ExtractValueOp, UnionMakeOp, UnionExtractOp, DeferredOp>(op))
       ops.push_back(op);
   });
   for (Operation *op : ops) {
     OpBuilder b(op);
-    FailureOr<Value> value = meaning(b, op);
+    FailureOr<Value> value = meaning(b, op, rules);
     if (failed(value)) {
       std::string type;
       llvm::raw_string_ostream os(type);
@@ -346,12 +393,12 @@ LogicalResult lower(Operation *root, std::string &error) {
 }
 
 // The types an instance has: a type parameter is what it was bound to, a placeholder size of a vector or a parameter length of an array the
-// size it was bound to, and a `!gen.struct`/`!gen.array` the `llvm` one (a struct's fields in DIL's order: by decreasing alignment when it may
-// be reordered, a stable sort, else as declared; an `index` field held as an `i64`, as the `struct` dialect writes it).
+// size it was bound to, and a `!gen.struct`/`!gen.array`/`!gen.union` the form DIL gives it (asked: see `Rules`): a struct an `!llvm.struct`
+// in DIL's order (an `index` field held as an `i64`), a packed struct the integer of its bits, a union its storage.
 struct Concrete {
   ArrayRef<Type> bound;
   ArrayRef<std::optional<int64_t>> values;
-  DataLayout &layout;
+  const Rules &rules;
 
   std::optional<int64_t> size(unsigned i) const {
     if (i < values.size() && values[i] && !ShapedType::isDynamic(*values[i]))
@@ -363,16 +410,25 @@ struct Concrete {
     return llvm::isa<IndexType>(t) ? Type(IntegerType::get(t.getContext(), 64)) : t;
   }
 
+  SmallVector<Type> fields(ArrayRef<Type> declared) {
+    SmallVector<Type> out;
+    for (Type f : declared)
+      out.push_back((*this)(f));
+    return out;
+  }
+
   // The declared fields of `st` in the order they are laid out.
   SmallVector<unsigned> order(StructType st) {
     SmallVector<unsigned> order;
-    SmallVector<uint64_t> aligns;
-    for (auto [i, f] : llvm::enumerate(st.getFields())) {
-      order.push_back(static_cast<unsigned>(i));
-      aligns.push_back(layout.getTypeABIAlignment(stored((*this)(f))));
+    for (unsigned i = 0; i < st.getFields().size(); ++i)
+      order.push_back(i);
+    if (st.getReorder() == 2)
+      return order;
+    if (auto asked = rules.ask(kOrder, fields(st.getFields()), st.getReorder() == 1 ? 1 : 0)) {
+      order.clear();
+      for (int64_t i : *asked)
+        order.push_back(static_cast<unsigned>(i));
     }
-    if (st.getReorder())
-      std::stable_sort(order.begin(), order.end(), [&](unsigned a, unsigned b) { return aligns[a] > aligns[b]; });
     return order;
   }
 
@@ -394,14 +450,28 @@ struct Concrete {
       return VectorType::get(shape, (*this)(v.getElementType()), v.getScalableDims());
     }
     if (auto st = llvm::dyn_cast<StructType>(t)) {
-      SmallVector<Type> fields;
+      if (st.getReorder() == 2) {
+        auto bits = rules.ask(kPacked, fields(st.getFields()));
+        if (!bits || bits->empty() || (*bits)[0] <= 0)
+          return t;
+        return IntegerType::get(t.getContext(), static_cast<unsigned>((*bits)[0]));
+      }
+      SmallVector<Type> laid;
       for (unsigned i : order(st))
-        fields.push_back(stored((*this)(st.getFields()[i])));
-      return LLVM::LLVMStructType::getLiteral(t.getContext(), fields);
+        laid.push_back(stored((*this)(st.getFields()[i])));
+      return LLVM::LLVMStructType::getLiteral(t.getContext(), laid);
     }
-    // a union is the address of its slot (see `lowerUnions`)
-    if (llvm::isa<UnionType>(t))
-      return LLVM::LLVMPointerType::get(t.getContext());
+    // a union is its storage, as DIL holds it: an integer, or that many integers of its alignment
+    if (auto u = llvm::dyn_cast<UnionType>(t)) {
+      auto a = rules.ask(kUnion, fields(u.getFields()));
+      if (!a || a->empty())
+        return t;
+      if ((*a)[0] == 0 && a->size() == 2)
+        return IntegerType::get(t.getContext(), static_cast<unsigned>((*a)[1]));
+      if (a->size() == 3)
+        return LLVM::LLVMArrayType::get(IntegerType::get(t.getContext(), static_cast<unsigned>((*a)[2])), static_cast<unsigned>((*a)[1]));
+      return t;
+    }
     if (auto a = llvm::dyn_cast<ArrayType>(t)) {
       int64_t length = a.getLength();
       if (length < 0) {
@@ -416,7 +486,8 @@ struct Concrete {
   }
 };
 
-// The `gen` ops of a struct or an array in an instance, whose types are `llvm`'s now, as the `llvm` ops at the place the layout gave
+// The `gen` ops of a struct or an array in an instance, whose types are concrete now: of a packed struct (an integer) the bits at the
+// offsets DIL gave (`bitoffset`, `bitwidth`), as `lower-packed` makes them; of another the `llvm` ops at the place the layout gave
 // (`physical`), with an `index` field cast from the `i64` it is held as.
 void lowerAggregates(func::FuncOp instance) {
   SmallVector<Operation *> ops;
@@ -429,7 +500,24 @@ void lowerAggregates(func::FuncOp instance) {
     Location loc = op->getLoc();
     Value made;
     if (auto u = llvm::dyn_cast<UndefOp>(op)) {
-      made = LLVM::UndefOp::create(b, loc, u.getType()).getResult();
+      if (auto whole = llvm::dyn_cast<IntegerType>(u.getType()))
+        made = intConstant(b, loc, whole, APInt(whole.getWidth(), 0));
+      else
+        made = LLVM::UndefOp::create(b, loc, u.getType()).getResult();
+    } else if (auto bitoffset = op->getAttrOfType<IntegerAttr>("bitoffset")) {
+      unsigned offset = static_cast<unsigned>(bitoffset.getInt());
+      unsigned width = static_cast<unsigned>(op->getAttrOfType<IntegerAttr>("bitwidth").getInt());
+      if (auto e = llvm::dyn_cast<ExtractValueOp>(op)) {
+        made = take(b, loc, e.getContainer(), offset, width, e.getType());
+      } else {
+        auto in = llvm::cast<InsertValueOp>(op);
+        auto whole = llvm::cast<IntegerType>(in.getContainer().getType());
+        // the field's bits cleared, then the new ones in
+        APInt mask = APInt::getBitsSet(whole.getWidth(), offset, offset + width);
+        Value held = arith::AndIOp::create(b, loc, in.getContainer(), intConstant(b, loc, whole, mask)).getResult();
+        Value cleared = arith::XOrIOp::create(b, loc, in.getContainer(), held).getResult();
+        made = arith::OrIOp::create(b, loc, cleared, put(b, loc, in.getValue(), offset, whole)).getResult();
+      }
     } else {
       int64_t at = op->getAttrOfType<IntegerAttr>("physical").getInt();
       if (auto e = llvm::dyn_cast<ExtractValueOp>(op)) {
@@ -450,9 +538,9 @@ void lowerAggregates(func::FuncOp instance) {
   }
 }
 
-// The union ops of an instance: each `gen.union_make` is a stack slot made at the entry (so a loop does not grow the stack) that the field is
-// stored into, and the union is its address; `gen.union_extract` loads the field from it. A union never leaves its function, so the form is
-// its own (an `index` field held as an `i64`).
+// The union ops of an instance, as `lower-unions` makes them: the union is its storage, and a field is read and written through memory, a
+// slot of the storage made at the entry (so a loop does not grow the stack). `gen.union_make` stores the field and loads the storage;
+// `gen.union_extract` stores the storage and loads the field (an `index` as the `i64` it is held as).
 void lowerUnions(func::FuncOp instance) {
   if (instance.isExternal())
     return;
@@ -469,28 +557,43 @@ void lowerUnions(func::FuncOp instance) {
   Block &entry = instance.getBody().front();
   OpBuilder top(&entry, entry.begin());
   Value one = LLVM::ConstantOp::create(top, instance.getLoc(), i64, top.getI64IntegerAttr(1)).getResult();
+  auto held = [&](Type t) { return llvm::isa<IndexType>(t) ? Type(i64) : t; };
   for (Operation *op : ops) {
     OpBuilder b(op);
     Location loc = op->getLoc();
-    if (auto make = llvm::dyn_cast<UnionMakeOp>(op)) {
-      uint64_t size = make->getAttrOfType<IntegerAttr>("size").getInt();
-      uint64_t align = make->getAttrOfType<IntegerAttr>("align").getInt();
-      auto bytes = LLVM::LLVMArrayType::get(IntegerType::get(ctx, 8), std::max<uint64_t>(size, 1));
-      Value slot = LLVM::AllocaOp::create(top, loc, ptr, bytes, one, static_cast<unsigned>(align)).getResult();
-      Value value = make.getValue();
-      if (llvm::isa<IndexType>(value.getType()))
-        value = arith::IndexCastOp::create(b, loc, i64, value).getResult();
-      LLVM::StoreOp::create(b, loc, value, slot);
-      make.getResult().replaceAllUsesWith(slot);
-    } else {
-      auto extract = llvm::cast<UnionExtractOp>(op);
-      Type wanted = extract.getType();
-      Type held = llvm::isa<IndexType>(wanted) ? Type(i64) : wanted;
-      Value field = LLVM::LoadOp::create(b, loc, held, extract.getUnion_()).getResult();
-      if (held != wanted)
-        field = arith::IndexCastOp::create(b, loc, wanted, field).getResult();
-      extract.getResult().replaceAllUsesWith(field);
-    }
+    Value from = op->getOperand(0);
+    Type storage = llvm::isa<UnionMakeOp>(op) ? op->getResult(0).getType() : from.getType();
+    Type wanted = op->getResult(0).getType();
+    // (right after the constant each time: the op that was first in the block may be one erased below)
+    top.setInsertionPointAfter(one.getDefiningOp());
+    Value slot = LLVM::AllocaOp::create(top, loc, ptr, storage, one).getResult();
+    if (llvm::isa<IndexType>(from.getType()))
+      from = arith::IndexCastOp::create(b, loc, i64, from).getResult();
+    LLVM::StoreOp::create(b, loc, from, slot);
+    Value loaded = LLVM::LoadOp::create(b, loc, held(wanted), slot).getResult();
+    if (held(wanted) != wanted)
+      loaded = arith::IndexCastOp::create(b, loc, wanted, loaded).getResult();
+    op->getResult(0).replaceAllUsesWith(loaded);
+    op->erase();
+  }
+}
+
+// Each `gen.op` of an instance as the op it defers, now that its types are concrete: the same operands, results, attributes and regions.
+void restoreDeferred(func::FuncOp instance) {
+  SmallVector<DeferredOp> ops;
+  instance.walk([&](DeferredOp op) { ops.push_back(op); });
+  for (DeferredOp op : ops) {
+    OpBuilder b(op);
+    OperationState state(op.getLoc(), op.getDeferred());
+    state.addOperands(op.getArgs());
+    state.addTypes(op.getResultTypes());
+    for (NamedAttribute a : op->getAttrs())
+      if (a.getName() != op.getDeferredAttrName())
+        state.addAttribute(a.getName(), a.getValue());
+    for (Region &r : op.getBodies())
+      state.addRegion()->takeBody(r);
+    Operation *made = b.create(state);
+    op->replaceAllUsesWith(made->getResults());
     op->erase();
   }
 }
@@ -531,7 +634,8 @@ extern "C" {
 
 // Specializes the generic functions of `module` for their calls and removes them. The number of instances made, or -1 with the reason in
 // `error` (at most `capacity` bytes, ended by a zero).
-int dark_mlir_gen_specialize(MlirOperation module, char *error, size_t capacity) {
+int dark_mlir_gen_specialize(MlirOperation module, const DarkGenRules *asked, char *error, size_t capacity) {
+  Rules rules(asked);
   auto top = llvm::dyn_cast<ModuleOp>(unwrap(module));
   auto fail = [&](const std::string &why) {
     if (capacity) {
@@ -551,12 +655,11 @@ int dark_mlir_gen_specialize(MlirOperation module, char *error, size_t capacity)
   // a `gen` op written on a concrete type (`gen.mul : i64`) is the op it means there, as an instance's are
   for (auto f : top.getOps<func::FuncOp>()) {
     std::string why;
-    if (!isGeneric(f) && failed(lower(f, why)))
+    if (!isGeneric(f) && failed(lower(f, why, rules)))
       return fail(why);
   }
   if (generics.empty())
     return 0;
-  DataLayout layout(top);
 
   // the calls to answer: those outside generic functions first, then those of each instance made
   SmallVector<CallOp> work;
@@ -636,31 +739,31 @@ int dark_mlir_gen_specialize(MlirOperation module, char *error, size_t capacity)
       instance.setPrivate();
       // the same instance may be made in several modules (a program's and an imported item's): they are one function, so the linker keeps one
       instance->setAttr("llvm.linkage", LLVM::LinkageAttr::get(top.getContext(), LLVM::Linkage::LinkonceODR));
-      Concrete concrete{bound, values, layout};
-      // a struct's field is at the place the instance's layout gives it: found before the types are replaced, while the struct still says
-      // what its fields are in declared order
+      Concrete concrete{bound, values, rules};
+      auto i64 = IntegerType::get(top.getContext(), 64);
+      auto number = [&](int64_t n) { return IntegerAttr::get(i64, n); };
+      bool unanswered = false;
+      // where a struct's field is, found before the types are replaced, while the struct still says what its fields are in declared order:
+      // the place in the laid-out struct, or a packed struct's bits
       instance.walk([&](Operation *op) {
         if (!llvm::isa<InsertValueOp, ExtractValueOp>(op))
           return;
         int64_t declared = op->getAttrOfType<IntegerAttr>("position").getInt();
-        int64_t at = declared;
-        if (auto st = llvm::dyn_cast<StructType>(op->getOperand(0).getType()))
-          at = concrete.place(st, declared);
-        op->setAttr("physical", IntegerAttr::get(IntegerType::get(top.getContext(), 64), at));
-      });
-      // a union's slot is as large and as aligned as its largest field, found while the union still says what its fields are
-      instance.walk([&](UnionMakeOp make) {
-        auto u = llvm::cast<UnionType>(make.getType());
-        uint64_t size = 0, align = 1;
-        for (Type f : u.getFields()) {
-          Type held = Concrete::stored(concrete(f));
-          size = std::max<uint64_t>(size, layout.getTypeSize(held).getFixedValue());
-          align = std::max<uint64_t>(align, layout.getTypeABIAlignment(held));
+        auto st = llvm::dyn_cast<StructType>(op->getOperand(0).getType());
+        if (st && st.getReorder() == 2) {
+          auto bits = rules.ask(kPacked, concrete.fields(st.getFields()), declared);
+          if (!bits || bits->size() < 2) {
+            unanswered = true;
+            return;
+          }
+          op->setAttr("bitoffset", number((*bits)[0]));
+          op->setAttr("bitwidth", number((*bits)[1]));
+          return;
         }
-        auto i64 = IntegerType::get(top.getContext(), 64);
-        make->setAttr("size", IntegerAttr::get(i64, size));
-        make->setAttr("align", IntegerAttr::get(i64, align));
+        op->setAttr("physical", number(st ? concrete.place(st, declared) : declared));
       });
+      if (unanswered)
+        return fail("@" + callee.getName().str() + ": DIL has no layout for a struct or union of the types its call gives");
       AttrTypeReplacer replacer;
       replacer.addReplacement([&](ParamType p) -> std::optional<Type> {
         if (p.getIndex() < bound.size())
@@ -674,6 +777,7 @@ int dark_mlir_gen_specialize(MlirOperation module, char *error, size_t capacity)
       replacer.recursivelyReplaceElementsIn(instance, /*replaceAttrs=*/true, /*replaceLocs=*/false, /*replaceTypes=*/true);
       lowerAggregates(instance);
       lowerUnions(instance);
+      restoreDeferred(instance);
       top.push_back(instance);
       // the symbol table makes the copy's name unique; it then takes its readable one (`@poly$f64`) when that is free
       symbols.insert(instance);
@@ -681,7 +785,7 @@ int dark_mlir_gen_specialize(MlirOperation module, char *error, size_t capacity)
       if (!symbols.lookup(wanted))
         (void)symbols.rename(instance, StringAttr::get(top.getContext(), wanted));
       std::string why;
-      if (failed(lower(instance, why)))
+      if (failed(lower(instance, why, rules)))
         return fail(why);
       applySizes(instance, sites, values);
       if (failed(lowerValues(instance, sites, values, why)))

@@ -1175,9 +1175,7 @@ impl<'c, 'm> Builder<'c, 'm> {
             DilType::Generic(var) => crate::gen_dialect::param(self.ctx, var.index),
             // a struct or an array with a parameter in it: the `gen` dialect's, which `gen-specialize` lays out once the parameters are known
             // (the `struct` dialect writes the others as `!llvm.struct`/`!llvm.array`)
-            DilType::Aggregate { kind: dark_lang_dil::parser::ir::types::AggKind::Struct, fields, repr }
-                if repr != dark_lang_dil::parser::ir::types::Repr::Packed =>
-            {
+            DilType::Aggregate { kind: dark_lang_dil::parser::ir::types::AggKind::Struct, fields, repr } => {
                 let ptr = self.dil.intern_type(DilType::Ptr);
                 let fields = fields
                     .iter()
@@ -1187,7 +1185,7 @@ impl<'c, 'm> Builder<'c, 'm> {
                         _ => self.ty(f.ty),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                crate::gen_dialect::structure(self.ctx, &fields, repr == dark_lang_dil::parser::ir::types::Repr::Reorder)
+                crate::gen_dialect::structure(self.ctx, &fields, repr)
             }
             DilType::Aggregate { kind: dark_lang_dil::parser::ir::types::AggKind::Union, fields, .. } => {
                 let fields = fields.iter().map(|f| self.ty(f.ty)).collect::<Result<Vec<_>, _>>()?;
@@ -1845,11 +1843,16 @@ impl<'c, 'm> Builder<'c, 'm> {
         if let Some(other) = self.dialect(op.dialect).and_then(|d| d.mlir_name(self.dil, self.ours, id)) {
             name = other.to_owned();
         }
+        // an op MLIR does not take on a parameter's type as it is waits for `gen-specialize`, which builds it by this name
+        let deferred = dark_lang_dil::parser::passes::defer_for_mlir(self.ours, self.dil, id).then(|| std::mem::replace(&mut name, crate::gen_dialect::DEFERRED.to_owned()));
         let at = |e: String| format!("{name}: {e}");
 
         // the location is taken now: the ops of its regions change the line while they are built
         let location = self.location();
         let mut attrs = self.attributes(id, &op).map_err(at)?;
+        if let Some(real) = &deferred {
+            attrs.push((crate::gen_dialect::DEFERRED_NAME.into(), StringAttribute::new(self.ctx, real).into()));
+        }
         // (the function of a speculation is built under other names)
         if let Some(new) = self.rename.take() {
             attrs.retain(|(n, _)| n != "sym_name");

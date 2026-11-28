@@ -14,16 +14,19 @@ unsafe extern "C" {
     fn dark_mlir_gen_struct(context: mlir_sys::MlirContext, fields: *const mlir_sys::MlirType, count: usize, reorder: u32) -> mlir_sys::MlirType;
     fn dark_mlir_gen_array(context: mlir_sys::MlirContext, length: i64, elem: mlir_sys::MlirType) -> mlir_sys::MlirType;
     fn dark_mlir_gen_union(context: mlir_sys::MlirContext, fields: *const mlir_sys::MlirType, count: usize) -> mlir_sys::MlirType;
+    fn dark_mlir_llvm_array_length(ty: mlir_sys::MlirType) -> i64;
     // `shim/gen/specialize.cpp`
-    fn dark_mlir_gen_specialize(module: mlir_sys::MlirOperation, error: *mut std::ffi::c_char, capacity: usize) -> i32;
+    fn dark_mlir_gen_specialize(module: mlir_sys::MlirOperation, rules: *const Rules, error: *mut std::ffi::c_char, capacity: usize) -> i32;
 }
 
 /// `gen-specialize`: makes an instance of each generic function (a `func.func` with `generics`) for each set of concrete types its calls give,
 /// with its `gen` ops rewritten to `arith`, points the calls at them, and removes the generic functions. The number of instances made.
 pub fn specialize(module: &mut melior::ir::Module<'_>) -> Result<u32, String> {
     let mut error = vec![0 as std::ffi::c_char; 512];
-    // SAFETY: the module's operation, and a buffer of the size given
-    let made = unsafe { dark_mlir_gen_specialize(module.as_operation().to_raw(), error.as_mut_ptr(), error.len()) };
+    let mut answerer = Answerer::host();
+    let rules = Rules { cx: &mut answerer as *mut Answerer as *mut std::ffi::c_void, ask: answer };
+    // SAFETY: the module's operation, the rules (alive for the call: the shim does not keep them), and a buffer of the size given
+    let made = unsafe { dark_mlir_gen_specialize(module.as_operation().to_raw(), &rules, error.as_mut_ptr(), error.len()) };
     if made < 0 {
         // SAFETY: the shim wrote a string ended by a zero into the buffer
         let why = unsafe { std::ffi::CStr::from_ptr(error.as_ptr()) };
@@ -38,6 +41,11 @@ pub fn param(context: &Context, index: u32) -> Type<'_> {
     unsafe { Type::from_raw(dark_mlir_gen_param(context.to_raw(), index)) }
 }
 
+/// The `gen` op an op MLIR does not take on a parameter's type is built as, its real one deferred until it is specialized (DIL's
+/// `defer_for_mlir` says which); the attribute that names the real one.
+pub const DEFERRED: &str = "gen.op";
+pub const DEFERRED_NAME: &str = "deferred";
+
 /// The size a value parameter has in a vector's type until `gen-specialize` gives it its own: `PLACEHOLDER + index`. MLIR's vector has only
 /// numbers for sizes, so a vector with a parameter is a real `vector` whose size is this number (and every vector op takes it); no real vector
 /// is that long.
@@ -48,11 +56,18 @@ pub fn value_length(index: u32) -> i64 {
     -1 - i64::from(index)
 }
 
-/// `!gen.struct<[fields], reorder>`: a struct with a type parameter in a field, `fields` in the order they are declared.
-pub fn structure<'c>(context: &'c Context, fields: &[Type<'c>], reorder: bool) -> Type<'c> {
+/// `!gen.struct<[fields], layout>`: a struct with a type parameter in a field, `fields` in the order they are declared; `layout` 0 for C's
+/// order, 1 when it may be reordered, 2 for a packed struct (the integer of its bits).
+pub fn structure<'c>(context: &'c Context, fields: &[Type<'c>], repr: dark_lang_dil::parser::ir::types::Repr) -> Type<'c> {
+    use dark_lang_dil::parser::ir::types::Repr;
+    let layout = match repr {
+        Repr::C => 0,
+        Repr::Reorder => 1,
+        Repr::Packed => 2,
+    };
     let raw: Vec<mlir_sys::MlirType> = fields.iter().map(|t| t.to_raw()).collect();
     // SAFETY: types of this context; the array is read during the call
-    unsafe { Type::from_raw(dark_mlir_gen_struct(context.to_raw(), raw.as_ptr(), raw.len(), u32::from(reorder))) }
+    unsafe { Type::from_raw(dark_mlir_gen_struct(context.to_raw(), raw.as_ptr(), raw.len(), layout)) }
 }
 
 /// `!gen.union<[fields]>`: a union with a type parameter in a field, `fields` in the order they are declared.
@@ -73,6 +88,196 @@ pub fn param_index(ty: Type<'_>) -> Option<u32> {
     // SAFETY: reads the type only
     let index = unsafe { dark_mlir_gen_param_index(ty.to_raw()) };
     u32::try_from(index).ok()
+}
+
+// MARK: The rules, from DIL
+
+/// What `gen-specialize` asks DIL, so an instance takes the form concrete code has: one implementation of each rule, DIL's (`layout`,
+/// `lower-unions`, the `gen` meaning table). The shim calls `ask` with a question, the MLIR types it is about, an argument, a name, and a buffer
+/// for the answer; it returns how much of the buffer it wrote, or -1 when DIL has no answer.
+#[repr(C)]
+struct Rules {
+    cx: *mut std::ffi::c_void,
+    ask: unsafe extern "C" fn(*mut std::ffi::c_void, i32, *const mlir_sys::MlirType, usize, i64, *const std::ffi::c_char, *mut i64, usize) -> i64,
+}
+
+/// The questions (`shim/gen/specialize.cpp` has the same numbers).
+mod question {
+    /// `types`: the fields of a struct as laid out from declared order, `arg` 1 when it may be reordered (`physical_order_for`).
+    pub const ORDER: i32 = 2;
+    /// `types`: the fields of a union: its storage (`union_storage_for`), `[0, bits]` for an integer or `[1, count, bits]` for that many
+    /// integers of that width.
+    pub const UNION: i32 = 3;
+    /// `types`: the fields of a packed struct; `arg` -1: its bits; `arg` i: field i's bit offset and width (`bit_offsets_for`).
+    pub const PACKED: i32 = 4;
+    /// `name` a `gen` op, `types[0]` its operand's type: the concrete op and the predicate of a comparison, as bytes (`meaning`).
+    pub const MEANING: i32 = 5;
+    /// `types[0]` to `types[1]`: the op `gen.cast` is (`cast_meaning`), as bytes; nothing when the types are the same.
+    pub const CAST: i32 = 6;
+}
+
+/// The DIL side of the rules: the types it is asked about, as DIL's, in a context of its own.
+struct Answerer {
+    dil: dark_lang_dil::parser::ir::context::Context,
+    pointer_width: u32,
+}
+
+impl Answerer {
+    /// For the machine this runs on: the JIT's.
+    fn host() -> Answerer {
+        let target = dark_lang_features::target::TargetSpec::host(true);
+        Answerer { dil: dark_lang_dil::parser::ir::context::Context::new(), pointer_width: target.pointer_width() }
+    }
+
+    /// The DIL type an MLIR type of an instance is (a laid-out struct is a struct of C's order, a union in a register its integer).
+    fn dil_type(&self, ty: mlir_sys::MlirType) -> Option<dark_lang_dil::parser::ir::ids::TypeId> {
+        use dark_lang_dil::parser::ir::types::{AggKind, Dim, Field, FloatKind, Repr, Type as D, VecDim};
+        use mlir_sys::*;
+        let ctx = &self.dil;
+        // SAFETY: each call only reads the type, which is alive for the question
+        let made = unsafe {
+            if mlirTypeIsAInteger(ty) {
+                D::Integer(mlirIntegerTypeGetWidth(ty))
+            } else if mlirTypeIsAIndex(ty) {
+                D::Index
+            } else if mlirTypeIsAF16(ty) {
+                D::Float(FloatKind::F16)
+            } else if mlirTypeIsABF16(ty) {
+                D::Float(FloatKind::BF16)
+            } else if mlirTypeIsAF32(ty) {
+                D::Float(FloatKind::F32)
+            } else if mlirTypeIsAF64(ty) {
+                D::Float(FloatKind::F64)
+            } else if mlirTypeIsALLVMPointerType(ty) {
+                D::Ptr
+            } else if mlirTypeIsALLVMStructType(ty) {
+                let n = mlirLLVMStructTypeGetNumElementTypes(ty);
+                let mut fields = Vec::new();
+                for i in 0..n {
+                    let name = ctx.value_store().string_literals().intern(i.to_string());
+                    fields.push(Field { name, ty: self.dil_type(mlirLLVMStructTypeGetElementType(ty, i))? });
+                }
+                D::Aggregate { kind: AggKind::Struct, fields: fields.into(), repr: Repr::C }
+            } else if dark_mlir_llvm_array_length(ty) >= 0 {
+                let elem = self.dil_type(mlirLLVMArrayTypeGetElementType(ty))?;
+                D::Array { elem, len: Dim::Fixed(dark_mlir_llvm_array_length(ty) as u64) }
+            } else if mlirTypeIsAVector(ty) {
+                let elem = self.dil_type(mlirShapedTypeGetElementType(ty))?;
+                let mut dims = Vec::new();
+                for d in 0..mlirShapedTypeGetRank(ty) as isize {
+                    let n = u32::try_from(mlirShapedTypeGetDimSize(ty, d)).ok()?;
+                    dims.push(if mlirVectorTypeIsDimScalable(ty, d) { VecDim::Scalable(n) } else { VecDim::Fixed(n) });
+                }
+                D::Vector { elem, dims: dims.into() }
+            } else if mlirTypeIsAMemRef(ty) {
+                let elem = self.dil_type(mlirShapedTypeGetElementType(ty))?;
+                let dims = (0..mlirShapedTypeGetRank(ty) as isize)
+                    .map(|d| match mlirShapedTypeGetDimSize(ty, d) {
+                        n if n < 0 => Dim::Dynamic,
+                        n => Dim::Fixed(n as u64),
+                    })
+                    .collect();
+                D::Memref { elem, dims, attrs: dark_lang_dil::parser::ir::ids::AttrId::INVALID }
+            } else if mlirTypeIsAComplex(ty) {
+                D::Complex(self.dil_type(mlirComplexTypeGetElementType(ty))?)
+            } else {
+                return None;
+            }
+        };
+        Some(ctx.intern_type(made))
+    }
+
+    fn aggregate(&self, kind: dark_lang_dil::parser::ir::types::AggKind, repr: dark_lang_dil::parser::ir::types::Repr, fields: &[mlir_sys::MlirType]) -> Option<dark_lang_dil::parser::ir::ids::TypeId> {
+        use dark_lang_dil::parser::ir::types::{Field, Type as D};
+        let fields = fields
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| Some(Field { name: self.dil.value_store().string_literals().intern(i.to_string()), ty: self.dil_type(t)? }))
+            .collect::<Option<Vec<_>>>()?
+            .into();
+        Some(self.dil.intern_type(D::Aggregate { kind, fields, repr }))
+    }
+
+    /// The answer to `question`, as numbers (or the bytes of a name, packed one to a number).
+    fn answer(&self, question: i32, types: &[mlir_sys::MlirType], arg: i64, name: &str) -> Option<Vec<i64>> {
+        use dark_lang_dil::parser::{
+            dialects::generic,
+            ir::{
+                layout::{bit_offsets_for, bit_size_for, physical_order_for, union_storage_for},
+                types::{AggKind, Repr, Type as D},
+            },
+        };
+        let (ctx, width) = (&self.dil, self.pointer_width);
+        let text = |s: &str| Some(s.bytes().map(i64::from).collect::<Vec<_>>());
+        match question {
+            question::ORDER => {
+                let fields = types.iter().map(|&t| self.dil_type(t)).collect::<Option<Vec<_>>>()?;
+                let repr = if arg == 1 { Repr::Reorder } else { Repr::C };
+                Some(physical_order_for(width, ctx, &fields, repr).into_iter().map(|i| i as i64).collect())
+            }
+            question::UNION => {
+                let union = self.aggregate(AggKind::Union, Repr::default(), types)?;
+                match ctx.get_type(union_storage_for(width, ctx, union)?)? {
+                    D::Integer(bits) => Some(vec![0, i64::from(*bits)]),
+                    D::Array { elem, len } => Some(vec![1, len.value()? as i64, i64::from(ctx.get_type(*elem)?.int_bits()?)]),
+                    _ => None,
+                }
+            }
+            question::PACKED => {
+                let packed = self.aggregate(AggKind::Struct, Repr::Packed, types)?;
+                if arg < 0 {
+                    return Some(vec![bit_size_for(width, ctx, packed)? as i64]);
+                }
+                let offsets = bit_offsets_for(width, ctx, packed)?;
+                let field = self.dil_type(*types.get(arg as usize)?)?;
+                Some(vec![*offsets.get(arg as usize)? as i64, bit_size_for(width, ctx, field)? as i64])
+            }
+            question::MEANING => {
+                let kind = generic::kind_of(ctx, self.dil_type(*types.first()?)?)?;
+                let m = generic::meaning(name, kind)?;
+                text(&format!("{}\0{}", m.op, m.predicate.unwrap_or("")))
+            }
+            question::CAST => {
+                let (from, to) = (self.dil_type(*types.first()?)?, self.dil_type(*types.get(1)?)?);
+                match generic::cast_meaning(ctx, from, to) {
+                    Some(m) => text(m.op),
+                    None if from == to => Some(Vec::new()),
+                    None => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The `ask` of [`Rules`].
+unsafe extern "C" fn answer(
+    cx: *mut std::ffi::c_void,
+    question: i32,
+    types: *const mlir_sys::MlirType,
+    count: usize,
+    arg: i64,
+    name: *const std::ffi::c_char,
+    out: *mut i64,
+    capacity: usize,
+) -> i64 {
+    // SAFETY: `cx` is the `Answerer` `specialize` passed, alive for the call; the shim gives `count` types, a name ended by a zero (or
+    // null), and a buffer of `capacity` numbers
+    let (answerer, types, name) = unsafe {
+        (
+            &*(cx as *const Answerer),
+            if count == 0 { &[][..] } else { std::slice::from_raw_parts(types, count) },
+            if name.is_null() { "" } else { std::ffi::CStr::from_ptr(name).to_str().unwrap_or("") },
+        )
+    };
+    match answerer.answer(question, types, arg, name) {
+        Some(values) if values.len() <= capacity => {
+            // SAFETY: the buffer holds `capacity` numbers, and this writes no more
+            unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len()) };
+            values.len() as i64
+        }
+        _ => -1,
+    }
 }
 
 #[cfg(test)]
@@ -300,8 +505,9 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         // the struct and the array are `llvm`'s, and their fields are read with `llvm.extractvalue`
         assert!(specialized.contains("!llvm.struct<(i64, i64)>") && specialized.contains("!llvm.array<3 x i64>"), "{specialized}");
         assert!(specialized.contains("llvm.extractvalue"), "{specialized}");
-        // the union's slot: 8 bytes, aligned to 8, stored into and loaded from
-        assert!(specialized.contains("llvm.alloca") && specialized.contains("!llvm.array<8 x i8>"), "{specialized}");
+        // the union is its storage, as DIL holds it (`union_storage_for`, asked): `union<a: i64, b: i64>` is an `i64`, its field read and
+        // written through a slot of it, which LLVM makes nothing
+        assert!(specialized.contains("llvm.alloca %c1_i64 x i64") || specialized.contains("x i64 : (i64) -> !llvm.ptr"), "{specialized}");
         assert!(!specialized.contains("gen."), "{specialized}");
         // the VM's copy of the IR has no generic function left
         let mut vm_text = String::new();
@@ -406,6 +612,101 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         assert!(built.as_operation().verify(), "{specialized}");
         assert!(specialized.contains("@twice$f32$2(%arg0: vector<[4]x2xf32>) -> vector<[4]x2xf32>"), "{specialized}");
         assert!(specialized.contains("arith.addf"), "{specialized}");
+    }
+
+    /// What DIL lays out by the sizes of the types crosses a call: a union returned to concrete code (held in a register, as `lower-unions`
+    /// holds it there), a packed struct (the integer of its bits, as `lower-packed` makes it), and an op MLIR does not take on a parameter
+    /// (`llvm.load` of one), deferred as `gen.op`. DIL's rules are asked, not copied, and the answers are the VM's.
+    const ACROSS: &str = "!T = !gen.t<0: number>\n\
+        func.func @wrap(%x: !T) -> union<a: !T, b: i64> {\n %u = union.make %x, a : union<a: !T, b: i64>\n func.return %u : union<a: !T, b: i64>\n}\n\
+        func.func @pk(%x: !T, %y: !T) -> struct<packed, a: !T, b: !T> {\n %p = struct.make %x, %y : struct<packed, a: !T, b: !T>\n \
+        func.return %p : struct<packed, a: !T, b: !T>\n}\n\
+        func.func @second(%p: struct<packed, a: !T, b: !T>) -> !T {\n %b = struct.extract %p, b : struct<packed, a: !T, b: !T>\n func.return %b : !T\n}\n\
+        func.func @deref(%p: !llvm.ptr) -> !T {\n %v = llvm.load %p : !llvm.ptr -> !T\n func.return %v : !T\n}\n\
+        func.func @ui(%x: i64) -> i64 {\n %u = func.call @wrap(%x) : (i64) -> union<a: i64, b: i64>\n %r = union.extract %u, b : union<a: i64, b: i64>\n func.return %r : i64\n}\n\
+        func.func @uf(%x: f32) -> i64 {\n %u = func.call @wrap(%x) : (f32) -> union<a: f32, b: i64>\n %r = union.extract %u, b : union<a: f32, b: i64>\n func.return %r : i64\n}\n\
+        func.func @pi(%x: i8, %y: i8) -> i8 {\n %p = func.call @pk(%x, %y) : (i8, i8) -> struct<packed, a: i8, b: i8>\n \
+        %b = func.call @second(%p) : (struct<packed, a: i8, b: i8>) -> i8\n %a = struct.extract %p, a : struct<packed, a: i8, b: i8>\n %r = arith.subi %b, %a : i8\n func.return %r : i8\n}\n\
+        func.func @di(%x: i64) -> i64 {\n %one = arith.constant 1 : i64\n %p = llvm.alloca %one x i64 : (i64) -> !llvm.ptr\n llvm.store %x, %p : i64, !llvm.ptr\n \
+        %v = func.call @deref(%p) : (!llvm.ptr) -> i64\n func.return %v : i64\n}";
+
+    #[test]
+    fn layouts_dil_chooses_cross_calls_into_mlir_instances() {
+        use dark_lang_dil::vm::{Value, Vm};
+
+        use crate::orc::OrcJit;
+
+        let context = jit::context();
+        let compiled = crate::frontend::compile(ACROSS).unwrap_or_else(|e| panic!("{e}"));
+        let mut built = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        let printed = built.as_operation().to_string();
+        // all four reached MLIR generic; the union and the packed struct are the `gen` dialect's, the load waits as `gen.op`
+        for call in ["wrap", "pk", "second", "deref"] {
+            assert!(printed.contains(&format!("gen.call @{call}(")), "{call}:\n{printed}");
+        }
+        assert!(printed.contains("!gen.union<[!gen.param<0>, i64]>") && printed.contains("!gen.struct<[!gen.param<0>, !gen.param<0>], 2>"), "{printed}");
+        assert!(printed.contains("\"gen.op\"") && printed.contains("deferred = \"llvm.load\""), "{printed}");
+        let mut probe = Module::parse(&context, &printed).expect("prints back");
+        specialize(&mut probe).unwrap_or_else(|e| panic!("{e}"));
+        let specialized = probe.as_operation().to_string();
+        // DIL's forms: the union a register's `i64`, the packed struct of two `i8`s an `i16`, the load an `llvm.load` again
+        assert!(specialized.contains("@wrap$i64(%arg0: i64) -> i64") && specialized.contains("@wrap$f32(%arg0: f32) -> i64"), "{specialized}");
+        assert!(specialized.contains("@pk$i8(%arg0: i8, %arg1: i8) -> i16"), "{specialized}");
+        assert!(specialized.contains("llvm.load") && !specialized.contains("gen."), "{specialized}");
+
+        jit::lower(&context, &mut built).unwrap_or_else(|e| panic!("{e}"));
+        let orc = OrcJit::new().expect("a JIT");
+        orc.add_module(&built, 2).expect("compiles");
+        // SAFETY: the functions of this module, with these signatures
+        let (ui, uf, pi, di): (extern "C" fn(i64) -> i64, extern "C" fn(f32) -> i64, extern "C" fn(i8, i8) -> i8, extern "C" fn(i64) -> i64) = unsafe {
+            (
+                std::mem::transmute(orc.lookup("ui").expect("ui")),
+                std::mem::transmute(orc.lookup("uf").expect("uf")),
+                std::mem::transmute(orc.lookup("pi").expect("pi")),
+                std::mem::transmute(orc.lookup("di").expect("di")),
+            )
+        };
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(ACROSS).unwrap_or_else(|e| panic!("{e}"));
+        for x in [-5i64, 0, 77] {
+            assert_eq!(vm.call("ui", &[Value::Int(x)]), Ok(Value::Int(ui(x))), "ui({x})");
+            assert_eq!(vm.call("di", &[Value::Int(x)]), Ok(Value::Int(di(x))), "di({x})");
+        }
+        for x in [1.5f32, -2.0] {
+            assert_eq!(vm.call("uf", &[Value::Float(f64::from(x))]), Ok(Value::Int(uf(x))), "uf({x})");
+        }
+        assert_eq!(vm.call("pi", &[Value::Int(3), Value::Int(10)]), Ok(Value::Int(i64::from(pi(3, 10)))));
+        // the bits of 1.5 are the low ones of the union's register; `pi` reads the packed struct back
+        assert_eq!((ui(7), uf(1.5), pi(3, 10), di(42)), (7, i64::from(1.5f32.to_bits()), 7, 42));
+    }
+
+    /// A union of any size has one form, its storage (here 12 bytes aligned to 4: `array<3 x i32>`), so concrete code with one runs natively
+    /// as on the VM: across a call, with a field read back through another.
+    #[test]
+    fn a_union_of_any_size_runs_natively() {
+        use dark_lang_dil::vm::{Value, Vm};
+
+        use crate::orc::OrcJit;
+
+        const SRC: &str = "!P = struct<c, x: i32, y: i32, z: i32>\n!U = union<p: !P, w: i32>\n\
+            func.func @make(%a: i32, %b: i32, %c: i32) -> !U {\n %s = struct.make %a, %b, %c : !P\n %u = union.make %s, p : !U\n func.return %u : !U\n}\n\
+            func.func @go(%a: i32, %b: i32, %c: i32) -> i32 {\n %u = func.call @make(%a, %b, %c) : (i32, i32, i32) -> !U\n \
+            %w = union.extract %u, w : !U\n %s = union.extract %u, p : !U\n %z = struct.extract %s, z : !P\n %r = arith.addi %w, %z : i32\n func.return %r : i32\n}";
+        let context = jit::context();
+        let compiled = crate::frontend::compile(SRC).unwrap_or_else(|e| panic!("{e}"));
+        let mut built = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        assert!(built.as_operation().to_string().contains("!llvm.array<3 x i32>"), "{}", built.as_operation());
+        jit::lower(&context, &mut built).unwrap_or_else(|e| panic!("{e}"));
+        let orc = OrcJit::new().expect("a JIT");
+        orc.add_module(&built, 2).expect("compiles");
+        // SAFETY: a function of this module, with this signature
+        let go: extern "C" fn(i32, i32, i32) -> i32 = unsafe { std::mem::transmute(orc.lookup("go").expect("go")) };
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(SRC).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(go(4, 5, 6), 10, "the first field's bytes are `w`, and `z` is the third");
+        assert_eq!(vm.call("go", &[Value::Int(4), Value::Int(5), Value::Int(6)]), Ok(Value::Int(i64::from(go(4, 5, 6)))));
     }
 
     #[test]

@@ -40,15 +40,14 @@ lower-control, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-s
 Structs stay values in the lowered IR (MLIR takes them by value; a backend with none, such as Cranelift, runs
 `flatten-aggregates` itself: it passes every struct that crosses a function boundary or a block edge field by field, a
 struct in a struct recursively, and reads and writes a struct in memory a field at a time at the offsets `ir::layout`
-gives). A union has no form in any backend, so `lower-unions` (first after `lower-control`) always removes it. One whose
-fields are all scalars and that is 1, 2, 4, 8 or 16 bytes is the integer of that many bits: it lives in a register,
-`union.make` widens a field's bits into it (`arith.bitcast`, `llvm.ptrtoint`, `arith.extui`) and `union.extract` narrows them
-out (`arith.trunci` and the cast back), and it passes through calls, returns and blocks as any integer. Any other union
-is the rank 0 `memref` of its stack slot (never the heap): `union.make` is a store through a `memref.field` view,
-`union.extract` a load through another view of the same bytes, one read or written whole in memory a `memref.copy`, and
-a union result an extra leading slot the caller makes and the callee copies into. `split-slots` then turns a struct slot
-used only a field at a time (and a union slot used through one field) into a one element slot for each field, which
-`mem2reg` keeps in registers: no memory at all. How a struct is laid out is the language's choice, per type (`struct<packed, …>`, `struct<reorder, …>`, `c`: see `types.md`). `vector` and `math` ops are final: the VM runs them itself and the JIT backends have
+gives). A union has no form in any backend, so `lower-unions` (first after `lower-control`) always removes it, as Rust does: a
+union is its storage (`layout::union_storage_for`), an integer when it is as large as its alignment of 1, 2, 4, 8 or 16
+bytes, else that many integers of its alignment (`array<3xi32>` for 12 bytes aligned to 4). Every value, parameter,
+result, block argument, field and buffer element of a union type becomes the storage, so it crosses calls and blocks as
+any value and no signature changes. A field goes through memory: `union.make` stores it in a slot of the storage
+(`llvm.alloca` at the entry) and loads the storage back, `union.extract` stores the storage and loads the field. LLVM's
+SROA makes a small union's slot the bit operations; the byte order is memory's own. `split-slots` turns a struct slot
+used only a field at a time into a one element slot for each field, which `mem2reg` keeps in registers: no memory at all. How a struct is laid out is the language's choice, per type (`struct<packed, …>`, `struct<reorder, …>`, `c`: see `types.md`). `vector` and `math` ops are final: the VM runs them itself and the JIT backends have
 them (`lower-math` is for a target without the functions). `verify-lowered` ends the pipeline: every op in a function must
 be of a dialect a backend takes (`arith`, `cf`, `func`, `llvm`, `ub`, `math`, `vector`, `builtin`, `struct`, `layout`,
 plus the descriptor bridges), else `E161` names it, which is how a missing lowering shows up (generic functions are

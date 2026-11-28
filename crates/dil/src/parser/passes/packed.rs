@@ -31,13 +31,14 @@ use crate::parser::{
     rewrite::{OpSpec, PatternSet, Rewriter, apply_patterns_once},
 };
 
-use super::unions::{from_bits, int_constant, to_bits};
 
 #[derive(Clone, Copy, Default)]
 pub struct LowerPackedPass;
 
+/// A packed struct with a parameter in it has no bits until it is specialized: it is left as it is (MLIR's `gen-specialize` asks DIL's rule
+/// for it then, see `doc/generics.md`).
 fn is_packed(ctx: &Context, ty: TypeId) -> bool {
-    matches!(
+    !crate::parser::ir::types::is_generic(ctx, ty) && matches!(
         ctx.get_type(ty.base()),
         Some(Type::Aggregate {
             repr: Repr::Packed,
@@ -47,6 +48,9 @@ fn is_packed(ctx: &Context, ty: TypeId) -> bool {
 }
 
 fn has_packed(ctx: &Context, ty: TypeId) -> bool {
+    if crate::parser::ir::types::is_generic(ctx, ty) {
+        return false;
+    }
     match ctx.get_type(ty.base()) {
         Some(Type::Aggregate {
             repr: Repr::Packed, ..
@@ -64,6 +68,9 @@ fn has_packed(ctx: &Context, ty: TypeId) -> bool {
 
 /// Every packed aggregate type in `ty`.
 fn collect(ctx: &Context, ty: TypeId, out: &mut Vec<TypeId>) {
+    if crate::parser::ir::types::is_generic(ctx, ty) {
+        return;
+    }
     match ctx.get_type(ty.base()) {
         Some(Type::Aggregate {
             repr: Repr::Packed, ..
@@ -522,4 +529,76 @@ fn patterns(set: &mut PatternSet) {
             let joined = rw.results(joined)[0];
             rw.replace(op, &[joined])
         });
+}
+
+/// `x` as an integer of its own width (a float's bits, a pointer's address), made before `anchor`.
+fn to_bits(
+    rw: &mut Rewriter<'_, '_>,
+    anchor: OpId,
+    x: ValueId,
+) -> Option<(ValueId, u32)> {
+    let ty = rw.module().value(x).ty;
+    let (kind, width) = match rw.ctx().get_type(ty.base())? {
+        Type::Integer(n) => ("", *n),
+        Type::Float(
+            crate::parser::ir::types::FloatKind::F16 | crate::parser::ir::types::FloatKind::BF16,
+        ) => ("arith.bitcast", 16),
+        Type::Float(crate::parser::ir::types::FloatKind::F32) => ("arith.bitcast", 32),
+        Type::Float(crate::parser::ir::types::FloatKind::F64) => ("arith.bitcast", 64),
+        Type::Ptr => ("llvm.ptrtoint", 64),
+        Type::Index => ("arith.index_castui", 64),
+        _ => return None,
+    };
+    if kind.is_empty() {
+        return Some((x, width));
+    }
+    let int = rw.ctx().intern_type(Type::Integer(width));
+    let made = rw.create_before(
+        anchor,
+        OpSpec::new(match kind {
+            "arith.bitcast" => "arith.bitcast",
+            "llvm.ptrtoint" => "llvm.ptrtoint",
+            _ => "arith.index_castui",
+        })
+        .operand(x)
+        .result(int),
+    );
+    Some((rw.results(made)[0], width))
+}
+
+/// An integer of `width` bits as a value of `ty`, made before `anchor`.
+fn from_bits(
+    rw: &mut Rewriter<'_, '_>,
+    anchor: OpId,
+    bits: ValueId,
+    ty: TypeId,
+) -> Option<ValueId> {
+    let kind = match rw.ctx().get_type(ty.base())? {
+        Type::Integer(_) => return Some(bits),
+        Type::Float(_) => "arith.bitcast",
+        Type::Ptr => "llvm.inttoptr",
+        Type::Index => "arith.index_castui",
+        _ => return None,
+    };
+    let made = rw.create_before(anchor, OpSpec::new(kind).operand(bits).result(ty));
+    Some(rw.results(made)[0])
+}
+
+/// The integer `n` in the type `ty`, made before `anchor`.
+fn int_constant(
+    rw: &mut Rewriter<'_, '_>,
+    anchor: OpId,
+    ty: TypeId,
+    n: i128,
+) -> ValueId {
+    let id = rw.module().intern_int(n);
+    let inner = rw
+        .ctx()
+        .intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+    let typed = rw.ctx().intern_attr(AttrValue::Typed {
+        value: inner,
+        ty,
+        span: TokenSpanIndex::INVALID,
+    });
+    rw.constant(anchor, typed, ty)
 }

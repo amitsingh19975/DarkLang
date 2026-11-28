@@ -2,6 +2,7 @@
 // context, make a `!gen.param<i>`, and read the position of one back.
 
 #include "mlir/CAPI/IR.h"
+#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Dialect.h"
@@ -62,6 +63,13 @@ MlirType dark_mlir_gen_union(MlirContext context, const MlirType *fields, size_t
 // `!gen.array<length, elem>`: a length `-1 - i` is the value parameter at position i.
 MlirType dark_mlir_gen_array(MlirContext context, int64_t length, MlirType elem) {
   return wrap(ArrayType::get(unwrap(context), length, unwrap(elem)));
+}
+
+// The length of an `!llvm.array`, or -1 for another type (the C API has no getter for it).
+int64_t dark_mlir_llvm_array_length(MlirType type) {
+  if (auto a = llvm::dyn_cast<LLVM::LLVMArrayType>(unwrap(type)))
+    return static_cast<int64_t>(a.getNumElements());
+  return -1;
 }
 
 // The position of a `!gen.param<i>`, or -1 for another type.
