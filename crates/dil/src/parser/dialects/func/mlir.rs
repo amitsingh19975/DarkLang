@@ -94,6 +94,28 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     if module.get_string(module.op(op).name) != "func.func" {
         return;
     }
+    // a value parameter used as a dimension of the signature is written `?` in MLIR, which has no other way to: `gen.dims` says which
+    // dimension is which parameter, four numbers each (0 for an input or 1 for a result, its position, the dimension, the parameter), so
+    // `gen-specialize` binds it from the sizes at a call and gives the instance those sizes
+    if let Some(MlirAttr::Ir(AttrValue::Type(ty, _))) = attrs.get("function_type") {
+        if let Some(Type::Func(sig)) = ctx.get_type(ty.base()) {
+            let mut dims = Vec::new();
+            for (io, types) in [(0i64, &sig.inputs), (1, &sig.outputs)] {
+                for (position, t) in types.iter().enumerate() {
+                    if let Some(Type::Tensor { dims: shape, .. } | Type::Memref { dims: shape, .. }) = ctx.get_type(t.base()) {
+                        for (d, dim) in shape.iter().enumerate() {
+                            if let crate::parser::ir::types::Dim::Param(var) = dim {
+                                dims.extend([io, position as i64, d as i64, i64::from(var.index)]);
+                            }
+                        }
+                    }
+                }
+            }
+            if !dims.is_empty() {
+                attrs.set("gen.dims", MlirAttr::DenseI64(dims));
+            }
+        }
+    }
     let inputs = match attrs.get("function_type") {
         Some(MlirAttr::Ir(AttrValue::Type(ty, _))) => match ctx.get_type(ty.base()) {
             Some(Type::Func(sig)) => sig.inputs.to_vec(),

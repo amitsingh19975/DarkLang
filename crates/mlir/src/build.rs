@@ -528,8 +528,10 @@ fn build_impl_data<'c>(
         let public_copy = data.sym_name.is_valid()
             && inlines.iter().any(|n| n.public && n.name == compiled.module.get_ident(data.sym_name));
         let defined = is_function(op) && (wanted(op) || public_copy);
+        // a generic function is no entry: `gen-specialize` makes its instances, and drops it
+        let generic = ir_attr(&compiled.ctx, &compiled.module, op, "generics").is_some();
         let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
-            ir_attr(&compiled.ctx, &compiled.module, op, "function_type").filter(|_| defined)
+            ir_attr(&compiled.ctx, &compiled.module, op, "function_type").filter(|_| defined && !generic)
         else {
             continue;
         };
@@ -1035,7 +1037,9 @@ impl<'c, 'm> Builder<'c, 'm> {
             match d {
                 Dim::Fixed(n) => Ok(*n as i64),
                 Dim::Dynamic => Ok(i64::MIN),
-                Dim::Param(_) => Err("a generic dimension".to_owned()),
+                // a value parameter: MLIR's sizes are numbers or `?`, so it is `?` here, and the function's `gen.dims` says which parameter it
+                // is (`gen-specialize` gives an instance its size)
+                Dim::Param(_) => Ok(i64::MIN),
             }
         };
         Ok(match ty {

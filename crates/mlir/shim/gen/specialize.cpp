@@ -3,10 +3,17 @@
 // types this makes an instance: a copy with every `!gen.param<i>` replaced by the type the call binds, and its `gen` ops rewritten to the
 // `arith` ops they mean (the same table as DIL's `generic::meaning`). Calls inside an instance are specialized in turn; one instance serves
 // every call with the same types. The generic functions are removed at the end, so what reaches `convert-to-llvm` is plain code.
+//
+// A value parameter used as a dimension of the signature is `?` in MLIR's types (they have no other way to write it), and the function's
+// `gen.dims` says which: four numbers each, (0 for an input or 1 for a result, its position, the dimension, the parameter). A call binds it
+// to the size its own type has there, and the instance's signature has that size: its body still sees `?`, through a cast at the entry
+// and before each return, which canonicalization folds into what uses it.
 
 #include "mlir/CAPI/IR.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/AttrTypeSubElements.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -20,6 +27,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstring>
+#include <optional>
 #include <string>
 
 #include "GenDialect.h.inc"
@@ -75,18 +83,91 @@ bool mentionsParam(Type type) {
   return found;
 }
 
-std::string mangled(func::FuncOp callee, ArrayRef<Type> bound) {
+// `gen.dims` of a function: (input or result, position, dimension, parameter) per value parameter used as a dimension of its signature.
+struct DimSite {
+  bool result;
+  unsigned position, dim, param;
+};
+
+SmallVector<DimSite> dimSites(func::FuncOp f) {
+  SmallVector<DimSite> sites;
+  auto dims = f->getAttrOfType<DenseI64ArrayAttr>("gen.dims");
+  if (!dims)
+    return sites;
+  ArrayRef<int64_t> v = dims.asArrayRef();
+  for (size_t i = 0; i + 3 < v.size(); i += 4)
+    sites.push_back({v[i] == 1, static_cast<unsigned>(v[i + 1]), static_cast<unsigned>(v[i + 2]), static_cast<unsigned>(v[i + 3])});
+  return sites;
+}
+
+// `type` (a ranked memref or tensor) with dimension `dim` of size `size`; null for any other type.
+Type withDim(Type type, unsigned dim, int64_t size) {
+  auto shaped = llvm::dyn_cast<ShapedType>(type);
+  if (!shaped || !shaped.hasRank() || dim >= shaped.getRank() || !llvm::isa<MemRefType, RankedTensorType>(type))
+    return {};
+  SmallVector<int64_t> shape(shaped.getShape());
+  shape[dim] = size;
+  return shaped.cloneWith(shape, shaped.getElementType());
+}
+
+// The instance's name: the function's, then each parameter's type or size (`?` for a dynamic one), as DIL names its instances.
+std::string mangled(func::FuncOp callee, ArrayRef<Type> bound, ArrayRef<std::optional<int64_t>> values) {
   std::string name = callee.getName().str();
-  for (Type t : bound) {
+  size_t n = std::max(bound.size(), values.size());
+  for (size_t i = 0; i < n; ++i) {
     std::string text;
-    llvm::raw_string_ostream os(text);
-    t.print(os);
-    os.flush();
+    if (i < values.size() && values[i]) {
+      text = ShapedType::isDynamic(*values[i]) ? "_" : std::to_string(*values[i]);
+    } else if (i < bound.size() && bound[i]) {
+      llvm::raw_string_ostream os(text);
+      bound[i].print(os);
+      os.flush();
+    }
     name += '$';
     for (char c : text)
       name += (std::isalnum(static_cast<unsigned char>(c)) || c == '_') ? c : '_';
   }
   return name;
+}
+
+// Gives an instance the sizes its value parameters were bound to: its signature has them, and its body, written for `?`, gets the
+// arguments through a cast and gives its results through one.
+void applySizes(func::FuncOp instance, ArrayRef<DimSite> sites, ArrayRef<std::optional<int64_t>> values) {
+  FunctionType sig = instance.getFunctionType();
+  SmallVector<Type> inputs(sig.getInputs()), results(sig.getResults());
+  for (const DimSite &site : sites) {
+    if (site.param >= values.size() || !values[site.param] || ShapedType::isDynamic(*values[site.param]))
+      continue;
+    Type &slot = site.result ? results[site.position] : inputs[site.position];
+    if (Type sized = withDim(slot, site.dim, *values[site.param]))
+      slot = sized;
+  }
+  auto cast = [](OpBuilder &b, Location loc, Value v, Type to) -> Value {
+    if (llvm::isa<MemRefType>(to))
+      return memref::CastOp::create(b, loc, to, v).getResult();
+    return tensor::CastOp::create(b, loc, to, v).getResult();
+  };
+  if (!instance.isExternal()) {
+    Block &entry = instance.getBody().front();
+    OpBuilder b(&entry, entry.begin());
+    for (unsigned i = 0; i < inputs.size(); ++i) {
+      BlockArgument arg = entry.getArgument(i);
+      Type written = arg.getType();
+      if (written == inputs[i])
+        continue;
+      arg.setType(inputs[i]);
+      Value seen = cast(b, instance.getLoc(), arg, written);
+      arg.replaceAllUsesExcept(seen, seen.getDefiningOp());
+    }
+    instance.walk([&](func::ReturnOp ret) {
+      OpBuilder rb(ret);
+      for (unsigned i = 0; i < ret.getNumOperands() && i < results.size(); ++i)
+        if (ret.getOperand(i).getType() != results[i])
+          ret->setOperand(i, cast(rb, ret.getLoc(), ret.getOperand(i), results[i]));
+    });
+  }
+  instance.setFunctionType(FunctionType::get(instance.getContext(), inputs, results));
+  instance->removeAttr("gen.dims");
 }
 
 enum class Kind { Int, Float, Other };
@@ -265,18 +346,51 @@ int dark_mlir_gen_specialize(MlirOperation module, char *error, size_t capacity)
     if (!callee)
       return fail("gen.call of @" + call.getCallee().str() + ", which is no function here");
     FunctionType sig = callee.getFunctionType();
-    SmallVector<Type> bound;
     bool ok = sig.getNumInputs() == call.getArgs().size() && sig.getNumResults() == call->getNumResults();
-    for (unsigned i = 0; ok && i < sig.getNumInputs(); ++i)
-      ok = unify(sig.getInput(i), call.getArgs()[i].getType(), bound);
-    for (unsigned i = 0; ok && i < sig.getNumResults(); ++i)
-      ok = unify(sig.getResult(i), call->getResult(i).getType(), bound);
-    for (Type t : bound)
-      ok = ok && t && !mentionsParam(t);
+    if (!ok)
+      return fail("the call of @" + callee.getName().str() + " does not give each of its type parameters one concrete type");
+    // the value parameters first: each takes the size the call's type has where the signature has it; the signature, with those sizes,
+    // is then matched for the type parameters
+    SmallVector<Type> inputs(sig.getInputs()), results(sig.getResults());
+    SmallVector<std::optional<int64_t>> values;
+    SmallVector<DimSite> sites = dimSites(callee);
+    for (const DimSite &site : sites) {
+      Type actual = site.result ? call->getResult(site.position).getType() : call.getArgs()[site.position].getType();
+      auto shaped = llvm::dyn_cast<ShapedType>(actual);
+      if (!shaped || !shaped.hasRank() || site.dim >= shaped.getRank())
+        return fail("the call of @" + callee.getName().str() + " gives no size for one of its value parameters");
+      int64_t size = shaped.getDimSize(site.dim);
+      if (values.size() <= site.param)
+        values.resize(site.param + 1);
+      if (values[site.param] && *values[site.param] != size)
+        return fail("the call of @" + callee.getName().str() + " gives one of its value parameters two sizes");
+      values[site.param] = size;
+      Type &slot = site.result ? results[site.position] : inputs[site.position];
+      if (Type sized = withDim(slot, site.dim, size))
+        slot = sized;
+    }
+    SmallVector<Type> bound;
+    for (unsigned i = 0; ok && i < inputs.size(); ++i)
+      ok = unify(inputs[i], call.getArgs()[i].getType(), bound);
+    for (unsigned i = 0; ok && i < results.size(); ++i)
+      ok = unify(results[i], call->getResult(i).getType(), bound);
+    // every position is a type parameter that got a concrete type, or a value parameter that got a size
+    for (size_t i = 0; ok && i < std::max(bound.size(), values.size()); ++i) {
+      bool isValue = i < values.size() && values[i];
+      Type t = i < bound.size() ? bound[i] : Type();
+      ok = isValue ? !t : (t && !mentionsParam(t));
+    }
     if (!ok)
       return fail("the call of @" + callee.getName().str() + " does not give each of its type parameters one concrete type");
 
-    Attribute key = ArrayAttr::get(top.getContext(), llvm::to_vector(llvm::map_range(bound, [](Type t) -> Attribute { return TypeAttr::get(t); })));
+    SmallVector<Attribute> keyParts;
+    for (size_t i = 0; i < std::max(bound.size(), values.size()); ++i) {
+      if (i < values.size() && values[i])
+        keyParts.push_back(IntegerAttr::get(IntegerType::get(top.getContext(), 64), *values[i]));
+      else
+        keyParts.push_back(TypeAttr::get(bound[i]));
+    }
+    Attribute key = ArrayAttr::get(top.getContext(), keyParts);
     func::FuncOp instance = made.lookup({callee.getOperation(), key});
     if (!instance) {
       instance = callee.clone();
@@ -292,12 +406,13 @@ int dark_mlir_gen_specialize(MlirOperation module, char *error, size_t capacity)
       top.push_back(instance);
       // the symbol table makes the copy's name unique; it then takes its readable one (`@poly$f64`) when that is free
       symbols.insert(instance);
-      std::string wanted = mangled(callee, bound);
+      std::string wanted = mangled(callee, bound, values);
       if (!symbols.lookup(wanted))
         (void)symbols.rename(instance, StringAttr::get(top.getContext(), wanted));
       std::string why;
       if (failed(lower(instance, why)))
         return fail(why);
+      applySizes(instance, sites, values);
       made[{callee.getOperation(), key}] = instance;
       ++instances;
       collect(instance);

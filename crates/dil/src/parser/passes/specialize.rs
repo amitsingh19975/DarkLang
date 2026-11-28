@@ -266,18 +266,21 @@ fn callee_of(module: &Module, ctx: &Context, call: OpId) -> Option<OpId> {
 
 // MARK: What MLIR specializes
 
-/// The generic functions among `functions` that MLIR can hold generically, so `gen-specialize` makes their instances: every parameter is a
-/// type (MLIR has no value parameters), a parameter appears only as a value or the element of a vector, tensor or memref of known or
-/// dynamic size (MLIR's `!gen.param` is no field of a struct, union or array, and `lower-unions` needs a layout), every op on a value of a
-/// parameter's type is one MLIR takes on `!gen.param` (`gen`, `func`, `cf`, `scf`, `memref`, `affine`, `ub`, `arith.select`), and every
-/// generic function it calls is kept too.
+/// The generic functions among `functions` that MLIR can hold generically, so `gen-specialize` makes their instances:
+/// - a type parameter appears only as a value or the element of a vector, tensor or memref (MLIR's `!gen.param` is no field of a struct,
+///   union or array, and `lower-unions` needs a layout);
+/// - a value parameter appears only as a dimension of a tensor or memref, which MLIR writes `?` (a vector's sizes are numbers), and no op
+///   but a call or a structured op makes a value of such a type (`memref.alloc()` would need the size as an operand in MLIR);
+/// - every op on a value of a parameter's type is one MLIR takes on `!gen.param` (`gen`, `func`, `cf`, `scf`, `memref`, `affine`, `ub`,
+///   `arith.select`);
+/// - every generic function it calls is kept too.
 pub fn kept_for_mlir(module: &Module, ctx: &Context, functions: &[OpId]) -> AHashSet<OpId> {
     let generics = module.keys.generics;
     let call_name = module.intern_string("func.call");
     let mut kept: AHashSet<OpId> = functions
         .iter()
         .copied()
-        .filter(|&f| holds_generically(module, ctx, f, generics))
+        .filter(|&f| holds_generically(module, ctx, f))
         .collect();
     // a kept function's generic callees must be kept: drop the ones that call one that is not, until none does
     loop {
@@ -302,32 +305,11 @@ pub fn kept_for_mlir(module: &Module, ctx: &Context, functions: &[OpId]) -> AHas
 }
 
 /// Whether `f`, a generic function, is one MLIR can hold as it is (see [`kept_for_mlir`]), leaving out what it calls.
-fn holds_generically(
-    module: &Module,
-    ctx: &Context,
-    f: OpId,
-    generics: dark_lang_common::value_store::StringLiteralId,
-) -> bool {
+fn holds_generically(module: &Module, ctx: &Context, f: OpId) -> bool {
     use crate::parser::ir::types::Type;
-    // every parameter a type parameter
     let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(f).attrs) else {
         return false;
     };
-    let constraint = module.keys.constraint;
-    let all_types = items
-        .iter()
-        .find(|(k, _)| *k == generics)
-        .and_then(|(_, list)| match ctx.get_attr(*list) {
-            Some(AttrValue::List(entries, _)) => Some(entries.iter().all(|e| {
-                matches!(e, AttrValue::Dict(fields, _) if fields.iter().any(|(k, v)| *k == constraint
-                    && matches!(ctx.get_attr(*v), Some(AttrValue::Str(..)))))
-            })),
-            _ => None,
-        })
-        .unwrap_or(false);
-    if !all_types {
-        return false;
-    }
     // the signature
     let function_type = module.attr_key("function_type");
     let signature = items.iter().find(|(k, _)| *k == function_type).and_then(|(_, v)| match ctx.get_attr(*v) {
@@ -358,7 +340,15 @@ fn holds_generically(
                 touches = true;
             }
         }
-        if touches && !allowed(module.get_string(data.name)) {
+        let name = module.get_string(data.name);
+        if touches && !allowed(name) {
+            return false;
+        }
+        // a value of a type with a value parameter in it comes from the arguments, a call or a structured op's results: an op that makes one
+        // (`memref.alloc() : memref<#gen.v<1>xf32>`) would need its size as an operand in MLIR
+        if !(name == "func.call" || name.starts_with("scf."))
+            && data.results.iter().any(|(v, _)| has_value_dim(ctx, module.value(*v).ty))
+        {
             return false;
         }
         for region in data.regions.iter() {
@@ -372,22 +362,27 @@ fn holds_generically(
     true
 }
 
-/// Whether MLIR can write `ty` with `!gen.param` in it: a parameter as a value, or the element of a vector, tensor or memref whose
-/// sizes are numbers or `?`. A type with no parameter always can.
+/// Whether MLIR can write `ty` with `!gen.param` in it: a type parameter as a value, or the element of a vector, tensor or memref, whose
+/// sizes are numbers, `?`, or (a tensor's or a memref's) a value parameter, which is `?` there too. A type with no parameter always can.
 fn mlir_type(ctx: &Context, ty: TypeId) -> bool {
-    use crate::parser::ir::types::{Dim, Type, VecDim};
+    use crate::parser::ir::types::{Type, VecDim};
     if !is_generic(ctx, ty) {
         return true;
     }
     match ctx.get_type(ty.base()) {
         Some(Type::Generic(var)) => !var.is_value(),
         Some(Type::Vector { elem, dims }) => dims.iter().all(|d| !matches!(d, VecDim::Param(_))) && mlir_type(ctx, *elem),
-        Some(Type::Tensor { elem, dims, .. } | Type::Memref { elem, dims, .. }) => {
-            dims.iter().all(|d| !matches!(d, Dim::Param(_))) && mlir_type(ctx, *elem)
-        }
+        // a value parameter as a dimension is `?` in MLIR (`gen.dims` says which parameter it is)
+        Some(Type::Tensor { elem, .. } | Type::Memref { elem, .. }) => mlir_type(ctx, *elem) && !has_value_dim(ctx, *elem),
         Some(Type::Unranked { elem, .. }) => mlir_type(ctx, *elem),
         _ => false,
     }
+}
+
+/// Whether `ty` is a tensor or memref with a value parameter as one of its dimensions.
+fn has_value_dim(ctx: &Context, ty: TypeId) -> bool {
+    use crate::parser::ir::types::{Dim, Type};
+    matches!(ctx.get_type(ty.base()), Some(Type::Tensor { dims, .. } | Type::Memref { dims, .. }) if dims.iter().any(|d| matches!(d, Dim::Param(_))))
 }
 
 /// `mix$i32`: the function's name and the types, in characters a name may hold; a second instance
