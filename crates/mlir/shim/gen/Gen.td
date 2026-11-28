@@ -1,0 +1,88 @@
+//===- Gen.td - the `gen` dialect: operations on a type parameter ---------===//
+//
+// The MLIR side of DIL's `gen` dialect (crates/dil/src/doc/generics.md, stage 3). A generic function keeps its type parameters as
+// `!gen.param<i>` (position i of the function's header), and what its body does to them as `gen` ops; MLIR's own passes run on that once,
+// and `gen-specialize` (stage 4) makes the instances before `convert-to-llvm`.
+//
+//===----------------------------------------------------------------------===//
+
+include "mlir/IR/OpBase.td"
+include "mlir/IR/AttrTypeBase.td"
+include "mlir/IR/BuiltinTypeInterfaces.td"
+include "mlir/Interfaces/SideEffectInterfaces.td"
+include "mlir/Interfaces/InferTypeOpInterface.td"
+
+def Gen_Dialect : Dialect {
+  let name = "gen";
+  let cppNamespace = "::dark::gen";
+  let summary = "Operations on values of a generic type parameter";
+  let useDefaultTypePrinterParser = 1;
+}
+
+// A type parameter: its position in the header of the generic function it is used in. It can be the element of a memref or a vector.
+def Gen_ParamType : TypeDef<Gen_Dialect, "Param", [MemRefElementTypeInterface, VectorElementTypeInterface]> {
+  let mnemonic = "param";
+  let summary = "a type parameter, by its position in the function's header";
+  let parameters = (ins "unsigned":$index);
+  let assemblyFormat = "`<` $index `>`";
+}
+
+class Gen_Op<string mnemonic, list<Trait> traits = []> : Op<Gen_Dialect, mnemonic, traits>;
+
+// `%r = gen.<op> %a, %b : T`
+class Gen_Binary<string mnemonic, list<Trait> traits = []>
+    : Gen_Op<mnemonic, !listconcat(traits, [SameOperandsAndResultType])> {
+  let arguments = (ins AnyType:$lhs, AnyType:$rhs);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($result)";
+}
+
+def Gen_AddOp : Gen_Binary<"add", [Pure, Commutative]>;
+def Gen_SubOp : Gen_Binary<"sub", [Pure]>;
+def Gen_MulOp : Gen_Binary<"mul", [Pure, Commutative]>;
+// a division or remainder by zero traps for an integer: not pure
+def Gen_DivOp : Gen_Binary<"div">;
+def Gen_RemOp : Gen_Binary<"rem">;
+def Gen_AndOp : Gen_Binary<"and", [Pure, Commutative]>;
+def Gen_OrOp  : Gen_Binary<"or", [Pure, Commutative]>;
+def Gen_XorOp : Gen_Binary<"xor", [Pure, Commutative]>;
+def Gen_ShlOp : Gen_Binary<"shl", [Pure]>;
+def Gen_ShrOp : Gen_Binary<"shr", [Pure]>;
+
+// `%c = gen.<op> %a, %b : T -> i1` (or a shaped i1)
+class Gen_Compare<string mnemonic>
+    : Gen_Op<mnemonic, [Pure, SameTypeOperands]> {
+  let arguments = (ins AnyType:$lhs, AnyType:$rhs);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs) `->` type($result)";
+}
+
+def Gen_EqOp : Gen_Compare<"eq">;
+def Gen_NeOp : Gen_Compare<"ne">;
+def Gen_LtOp : Gen_Compare<"lt">;
+def Gen_LeOp : Gen_Compare<"le">;
+def Gen_GtOp : Gen_Compare<"gt">;
+def Gen_GeOp : Gen_Compare<"ge">;
+
+// `%n = gen.neg %a : T`
+def Gen_NegOp : Gen_Op<"neg", [Pure, SameOperandsAndResultType]> {
+  let arguments = (ins AnyType:$operand);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$operand attr-dict `:` type($result)";
+}
+
+// `%z = gen.zero : T`
+class Gen_Constant<string mnemonic> : Gen_Op<mnemonic, [Pure]> {
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "attr-dict `:` type($result)";
+}
+
+def Gen_ZeroOp : Gen_Constant<"zero">;
+def Gen_OneOp  : Gen_Constant<"one">;
+
+// `%w = gen.cast %a : T to U`
+def Gen_CastOp : Gen_Op<"cast", [Pure]> {
+  let arguments = (ins AnyType:$operand);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$operand attr-dict `:` type($operand) `to` type($result)";
+}

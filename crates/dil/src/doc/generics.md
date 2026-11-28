@@ -1,7 +1,8 @@
 # Generics (rewrite: design, not built)
 
-Status: **stage 1 built** (2026-11-28): positional parameters and the `gen` dialect with its meaning table and bound checks. Stages 2 to 5
-are proposed. This replaces the current generics (`Type::Generic` tied to its owner op, `type.def` applications, `type.if`, the `specialize`
+Status: **stages 1 to 3 built** (2026-11-28): positional parameters, the `gen` dialect with its meaning table and bound checks,
+specialization in DIL that lowers `gen` ops per instance, and the MLIR `gen` dialect that a generic DIL function is built into. Stages 4
+and 5 are proposed. This replaces the current generics (`Type::Generic` tied to its owner op, `type.def` applications, `type.if`, the `specialize`
 pass that clones `@f$i32`, universal parameters checked at each instance); the old parts stay until their stage replaces them.
 
 ## Goals
@@ -74,23 +75,26 @@ no bound can only be moved, copied and passed on. A call whose types don't satis
 
 ## Specialization
 
-### Key: the layout class, not the type
+### Sharing: by what the code is (built)
 
-An instance is keyed by what its code depends on: for each parameter, its **layout class** (size, alignment, register class) and the
-implementations the body's `gen` ops select. `Range(u8, 1, 9)` and `Range(u8, 1, 10)` share the `u8` instance; `i32` and `u32` share one
-when the body only adds and compares for equality; two `T`s whose instances are the same IR share one function, named by the hash of the key
-(`@sum$7f3a…`, with the readable types in a debug attribute).
+An instance is made per callee and types, its `gen` ops are lowered (`generic::lower`), and only then is its content compared with the
+instances made before it (`fingerprint`): two sets of types whose code comes out the same share one function. Types with one layout are one
+IR type already (the front end's `Range(u8, 1, 9)` is `i8` here), so they share an instance without a key of their own. Instances keep
+readable names (`@poly$f64`); the hash names of the draft would only make them harder to read.
 
-### Incremental: only what `T` touches
+### Re-optimizing an instance
 
-The generic body has been optimized. Specializing substitutes the parameters, rewrites the `gen` ops to concrete ops, and then runs only the
-**cheap concrete passes** (constant folding of what became constant, peepholes on the new ops, the target checks) on the ops that changed,
-by the event log the pass framework already keeps. A full optimizing round is not repeated per instance.
+The generic body was simplified before `specialize` (folding, CSE and dead code work on `gen` ops, which are pure). `simplify-instances` then
+runs on the instances only: the pattern driver seeds just the ops some pattern or fold can act on, and returns at once when there are none.
+The e-graph and hoisting still look at a whole instance, because lowering is what makes the integer arithmetic they work on. Seeding them
+with only the blocks lowering touched is the next step, once a measurement shows instances costing time.
 
-### In DIL (for the VM)
+### In DIL (for the VM) (built)
 
-`specialize` (rewritten): calls with concrete types get instances, as above; generic functions nothing reaches are dropped
-(`erase-generics`). The VM's pipeline (`VM_CHECKS`) keeps running it, so the VM only ever runs concrete code.
+`specialize` makes an instance for each call with concrete types and lowers its `gen` ops by the meaning table: `arith` ops, `cmpi`/`cmpf`
+with their predicate, `arith.constant` for `zero` and `one` (splatted with `vector.splat` for a vector), `subi` from zero for an integer
+`neg`, and the casts by kind and width. Generic functions nothing reaches are dropped (`erase-generics`). The VM's pipeline (`VM_CHECKS`)
+runs it, so the VM only ever runs concrete code: the `gen` tests run one generic body on the VM for `i32`, `i64`, `f32`, `f64` and a vector.
 
 ### In MLIR (for the JIT and binaries)
 
@@ -110,9 +114,14 @@ A C++ dialect in `crates/mlir/shim`, defined with ODS and built by `build.rs` th
 1. **Model and syntax** (built): positional parameters, the `gen` dialect and its table, `gen.trait`, bounds checked at the op; the parser,
    converter, printer and `.dilm` codec. The builder makes `gen` ops with its generic `op` call; typed helpers come with stage 2. The old
    forms keep working until stage 5.
-2. **DIL specialization**: layout-class keys, hash names, incremental concrete passes; VM parity tests (every generic test run on the VM and,
-   through the old path, natively).
-3. **MLIR dialect**: the C++ `gen` dialect, TableGen in `build.rs`, conversion from DIL `gen`, round-trip and verifier tests.
+2. **DIL specialization** (built): `gen` ops lowered per instance before instances are compared, vector constants, VM tests. Seeding the
+   e-graph with only what lowering changed waits for a measurement; a tensor's `zero` and `one` are not lowered yet.
+3. **MLIR dialect** (built): `crates/mlir/shim/gen/Gen.td` (ODS: `!gen.param<i>` with the memref and vector element interfaces, the
+   `gen` ops) and `gen.cpp`; `build.rs` runs `mlir-tblgen` from the same LLVM and compiles it into the shim, which links the one static MLIR
+   `mlir-sys` links. `jit::context` loads it; `gen_dialect.rs` makes and reads `!gen.param<i>`. The builder turns a DIL parameter into
+   `!gen.param<i>`, and the DIL `gen` ops cross by name (`mlir_ops`). Tests: parse, verify and print back; the verifier refuses operands of
+   two parameters; a generic DIL function builds into verified generic MLIR. The MLIR `gen.lt` writes its result type
+   (`: !gen.param<0> -> i1`), since MLIR's format can't infer it.
 4. **MLIR specialization and native code**: `gen-specialize`, the JIT pipeline, `.dilm` MLIR payloads for generic items; tests that the VM and
    native code agree on every generic test.
 5. **Removal**: `Type::Generic(owner, index)`, `type.if`, the old `specialize`, universal parameters, E154/E155 as they are; the docs

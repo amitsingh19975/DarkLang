@@ -30,6 +30,9 @@ pub fn context() -> Context {
         context.get_or_load_dialect(dialect);
     }
     register_all_llvm_translations(&context);
+    // our own `gen` dialect (`shim/gen`): generic bodies keep their parameters as `!gen.param<i>` until `gen-specialize`
+    // SAFETY: a context we own, and a dialect built against the same MLIR
+    unsafe { crate::gen_dialect::dark_mlir_load_gen(context.to_raw()) };
     context
 }
 

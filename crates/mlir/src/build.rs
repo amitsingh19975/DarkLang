@@ -1166,6 +1166,8 @@ impl<'c, 'm> Builder<'c, 'm> {
                 }
                 other => return Err(format!("the dialect type !{other}")),
             },
+            // a type parameter of a generic function: its position, as the `gen` dialect's type (`shim/gen`)
+            DilType::Generic(var) => crate::gen_dialect::param(self.ctx, var.index),
             other => return Err(format!("the type {other:?}")),
         })
     }

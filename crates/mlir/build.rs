@@ -25,7 +25,37 @@ fn llvm_config(args: &[&str]) -> String {
         .to_owned()
 }
 
+/// Runs `mlir-tblgen` (from the same LLVM) on `shim/gen/Gen.td` for each generated file of the `gen` dialect, into `out`.
+fn tablegen_gen_dialect(out: &std::path::Path) {
+    let bindir = llvm_config(&["--bindir"]);
+    let includedir = llvm_config(&["--includedir"]);
+    let tblgen = format!("{bindir}/mlir-tblgen");
+    let jobs: [(&str, &[&str]); 6] = [
+        ("GenDialect.h.inc", &["-gen-dialect-decls", "-dialect=gen"]),
+        ("GenDialect.cpp.inc", &["-gen-dialect-defs", "-dialect=gen"]),
+        ("GenTypes.h.inc", &["-gen-typedef-decls", "-typedefs-dialect=gen"]),
+        ("GenTypes.cpp.inc", &["-gen-typedef-defs", "-typedefs-dialect=gen"]),
+        ("GenOps.h.inc", &["-gen-op-decls"]),
+        ("GenOps.cpp.inc", &["-gen-op-defs"]),
+    ];
+    for (file, args) in jobs {
+        let status = Command::new(&tblgen)
+            .args(args)
+            .arg(format!("-I{includedir}"))
+            .arg("shim/gen/Gen.td")
+            .arg("-o")
+            .arg(out.join(file))
+            .status()
+            .unwrap_or_else(|e| panic!("cannot run `{tblgen}`: {e}"));
+        assert!(status.success(), "`mlir-tblgen {}` failed on shim/gen/Gen.td", args.join(" "));
+    }
+}
+
 fn main() {
+    println!("cargo:rerun-if-changed=shim/gen/Gen.td");
+    println!("cargo:rerun-if-changed=shim/gen/gen.cpp");
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    tablegen_gen_dialect(&out);
     println!("cargo:rerun-if-changed=shim/lljit.cpp");
     println!("cargo:rerun-if-changed=shim/costs.cpp");
     println!("cargo:rerun-if-env-changed=LLVM_SYS_221_PREFIX");
@@ -34,6 +64,9 @@ fn main() {
         .cpp(true)
         .file("shim/lljit.cpp")
         .file("shim/costs.cpp")
+        // the `gen` dialect, from what `mlir-tblgen` made of `shim/gen/Gen.td`
+        .file("shim/gen/gen.cpp")
+        .include(&out)
         .include(llvm_config(&["--includedir"]))
         .std("c++17")
         .flag_if_supported("-fno-exceptions")

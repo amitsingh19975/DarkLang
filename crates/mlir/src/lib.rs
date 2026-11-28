@@ -14,6 +14,7 @@ pub mod costs;
 pub mod diff;
 pub mod dilm;
 pub mod frontend;
+pub mod gen_dialect;
 pub mod guard;
 pub mod inline;
 pub mod inspect;
