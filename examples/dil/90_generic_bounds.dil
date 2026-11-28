@@ -1,0 +1,33 @@
+// Invalid on purpose: the errors of the `gen` dialect (crates/dil/src/doc/generics.md). Each is reported where it is written.
+//
+//   cargo run -p dark-lang-cli -- examples/dil/90_generic_bounds.dil --check
+
+// E242 (a conversion error, so it stops the file before the type checks below; uncomment it to see it):
+// `frobnicate` is no operation a bound can list
+// gen.trait @odd = [add, frobnicate]
+
+gen.trait @addable = [add]
+
+// E241: `gen.mul` needs `mul` of `T`, which its bound `addable` does not give
+func.func @square<T: addable>(%a: T) -> T {
+  %r = gen.mul %a, %a : T
+  func.return %r : T
+}
+
+// E241: a float has no bit operations, so `float` does not give `and`
+func.func @mask<T: float>(%a: T) -> T {
+  %r = gen.and %a, %a : T
+  func.return %r : T
+}
+
+// E241: `type` gives nothing: a parameter bound by it can only be moved and passed on
+func.func @add_any<T: type>(%a: T) -> T {
+  %r = gen.add %a, %a : T
+  func.return %r : T
+}
+
+// E243: on a concrete type a gen op needs a meaning, and `xor` has none for f32
+func.func @flip(%a: f32) -> f32 {
+  %r = gen.xor %a, %a : f32
+  func.return %r : f32
+}

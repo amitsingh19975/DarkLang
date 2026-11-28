@@ -1,0 +1,87 @@
+// Generic functions and the `gen` dialect (crates/dil/src/doc/generics.md).
+//
+// A type parameter is a position in the header of the generic function (or `type.def`) it is used in: `T` here is "parameter 0 of the
+// function around this op". A body does not apply a concrete op to a parameter: it uses `gen` ops, which say what is done, and each has a
+// meaning per kind of type (`gen.add` is `arith.addi` for an integer, `arith.addf` for a float), chosen when the function is specialized.
+// A bound lists what a type must give, and it is all a body may use: that is checked here, where the body is written, so an instance of a
+// function never fails. See `90_generic_bounds.dil` for the errors.
+
+// ── bounds: what a type must give, and all a body may use ───────────────────────────────────────────────────────────────────────────
+// `integer` gives every operation, `float` and `number` all but the bit ones (and, or, xor, shl, shr), `type` none
+gen.trait @addable = [add, zero]
+gen.trait @ordered = [eq, ord]
+gen.trait @numeric = [add, sub, mul, div, neg, eq, ord, zero, one, cast]
+
+// ── gen ops on a parameter ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+func.func @twice<T: addable>(%a: T) -> T {
+  %s = gen.add %a, %a : T
+  func.return %s : T
+}
+
+// a comparison gives an i1, which concrete ops take as they are
+func.func @max<T: ordered>(%a: T, %b: T) -> T {
+  %lt = gen.lt %a, %b : T
+  %m = arith.select %lt, %b, %a : T
+  func.return %m : T
+}
+
+// a * x * x + b, for any numeric type
+func.func @poly<T: numeric>(%x: T, %a: T, %b: T) -> T {
+  %xx = gen.mul %x, %x : T
+  %ax = gen.mul %a, %xx : T
+  %r = gen.add %ax, %b : T
+  func.return %r : T
+}
+
+// constants of the parameter's type, and a cast to a concrete one (extsi, trunci, sitofp, fptosi, extf or truncf, by the types)
+func.func @mean<T: numeric>(%a: T, %b: T) -> f64 {
+  %s = gen.add %a, %b : T
+  %f = gen.cast %s : T to f64
+  %two = arith.constant 2.0 : f64
+  %m = arith.divf %f, %two : f64
+  func.return %m : f64
+}
+
+func.func @next<T: numeric>(%a: T) -> T {
+  %one = gen.one : T
+  %r = gen.add %a, %one : T
+  func.return %r : T
+}
+
+// the bit operations need an integer bound
+func.func @low_bits<T: integer>(%a: T, %mask: T) -> T {
+  %r = gen.and %a, %mask : T
+  func.return %r : T
+}
+
+// ── a generic function calling another ──────────────────────────────────────────────────────────────────────────────────────────────
+// @twice's `T` and this function's own `T` are both position 0: the call binds the callee's to the caller's
+func.func @four_times<T: addable>(%a: T) -> T {
+  %t = func.call @twice(%a) : (T) -> T
+  %f = func.call @twice(%t) : (T) -> T
+  func.return %f : T
+}
+
+// ── value parameters: N is a constant, used where one goes ──────────────────────────────────────────────────────────────────────────
+func.func @double_lanes<T: addable, N: index>(%v: vector<NxT>) -> vector<NxT> {
+  %s = gen.add %v, %v : vector<NxT>
+  func.return %s : vector<NxT>
+}
+
+// a generic type: `@pair<i32>` is `tuple<i32, i32>` where it is written
+type.def @pair<T: type> = tuple<T, T>
+
+// ── concrete code ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// a call with concrete types gets an instance when the module is specialized: @twice for i32 and for f32, @poly for f32
+func.func @main(%i: i32, %f: f32, %p: @pair<i32>) -> f32 {
+  %a = func.call @twice(%i) : (i32) -> i32
+  %b = func.call @twice<f32>(%f) : (f32) -> f32
+  %c = func.call @poly(%b, %f, %f) : (f32, f32, f32) -> f32
+  func.return %c : f32
+}
+
+// a gen op on a concrete type is fine when it has a meaning there (it is the same as writing the concrete op)
+func.func @square(%a: i64) -> i64 {
+  %r = gen.mul %a, %a : i64
+  func.return %r : i64
+}

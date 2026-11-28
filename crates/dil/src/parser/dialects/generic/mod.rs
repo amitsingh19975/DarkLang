@@ -38,7 +38,7 @@ use crate::{
             dialect::{dialect::IrDialect, match_rule::MatchRule},
             dumper::{DumpItem, Writer},
             flags::OpFlags,
-            ids::{OpId, TypeId},
+            ids::{OpId, TypeId, ValueId},
             loc::TokenSpanIndex,
             module::Module,
             traits::{TraitTable, UNIVERSAL},
@@ -277,6 +277,115 @@ fn element(ctx: &Context, ty: TypeId) -> TypeId {
         Some(Type::Vector { elem, .. }) | Some(Type::Tensor { elem, .. }) | Some(Type::Memref { elem, .. }) => *elem,
         _ => ty,
     }
+}
+
+// MARK: Specializing
+
+/// Rewrites every `gen` op under `root` whose type is now concrete to the op it means, and returns how many it rewrote. Specialization calls it
+/// on an instance once its parameters are replaced, so what the instance holds is plain `arith` code. An op still on a parameter is left (a body
+/// that is not instantiated yet), and so is one the table has nothing for: the type checks report that (`E243`).
+///
+/// `gen.neg` of an integer is `arith.subi` from a zero made before it; `gen.zero` and `gen.one` are `arith.constant`s, splatted with
+/// `vector.splat` for a vector (a tensor's are left, for now); a `gen.cast` between equal types is its operand.
+pub fn lower(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, root: OpId) -> u64 {
+    let ops: Vec<OpId> = {
+        let module = ed.module();
+        crate::parser::ir::walk::ops_under(module, root)
+            .into_iter()
+            .filter(|&op| {
+                let name = module.get_string(module.op(op).name);
+                name != "gen.trait" && name.starts_with("gen.")
+            })
+            .collect()
+    };
+    let mut rewritten = 0;
+    for op in ops {
+        if lower_one(ed, ctx, op).is_some() {
+            rewritten += 1;
+        }
+    }
+    rewritten
+}
+
+fn lower_one(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, op: OpId) -> Option<()> {
+    let (name, operands, result, result_ty) = {
+        let module = ed.module();
+        let data = module.op(op);
+        let (result, _) = *data.results.first()?;
+        (
+            module.get_string(data.name).to_owned(),
+            data.operands.iter().map(|u| u.value).collect::<Vec<_>>(),
+            result,
+            module.value(result).ty,
+        )
+    };
+    let ty = match operands.first() {
+        Some(&v) => ed.module().value(v).ty,
+        None => result_ty,
+    };
+    if crate::parser::ir::types::is_generic(ctx, ty) || crate::parser::ir::types::is_generic(ctx, result_ty) {
+        return None;
+    }
+    let kind = kind_of(ctx, ty)?;
+    let make = |ed: &mut crate::parser::pass::Editor<'_>, name: &str, operands: &[ValueId], attrs: &[(&str, crate::parser::ir::ids::AttrId)]| {
+        let new = ed.create_op_before(ctx, op, name, operands, &[result_ty], attrs);
+        ed.module().op(new).results[0].0
+    };
+    let new = match name.as_str() {
+        "gen.cast" => match cast_meaning(ctx, ty, result_ty) {
+            Some(m) => make(ed, m.op, &operands, &[]),
+            None if ty == result_ty => operands[0],
+            None => return None,
+        },
+        "gen.zero" | "gen.one" => splatted(ed, ctx, op, kind, result_ty, i32::from(name == "gen.one"))?,
+        "gen.neg" if kind == Kind::Int => {
+            let zero = splatted(ed, ctx, op, kind, result_ty, 0)?;
+            make(ed, "arith.subi", &[zero, operands[0]], &[])
+        }
+        _ => {
+            let m = meaning(&name, kind)?;
+            match m.predicate {
+                Some(p) => {
+                    let p = ctx.intern_attr(AttrValue::Str(ed.module().intern_string(p), TokenSpanIndex::INVALID));
+                    make(ed, m.op, &operands, &[("predicate", p)])
+                }
+                None => make(ed, m.op, &operands, &[]),
+            }
+        }
+    };
+    ed.replace_all_uses(result, new);
+    ed.erase_op(op);
+    Some(())
+}
+
+/// The value `n` of `ty`, made before `op`: an `arith.constant` of a scalar, and that constant splatted to a vector. `None` for another shape.
+fn splatted(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, op: OpId, kind: Kind, ty: TypeId, n: i32) -> Option<ValueId> {
+    let scalar = element(ctx, ty);
+    let value = constant(ed, ctx, kind, scalar, n);
+    let c = ed.create_op_before(ctx, op, "arith.constant", &[], &[scalar], &[("value", value)]);
+    let c = ed.module().op(c).results[0].0;
+    if scalar == ty {
+        return Some(c);
+    }
+    if !matches!(ctx.get_type(ty), Some(Type::Vector { .. })) {
+        return None;
+    }
+    let s = ed.create_op_before(ctx, op, "vector.splat", &[c], &[ty], &[]);
+    Some(ed.module().op(s).results[0].0)
+}
+
+/// The typed constant `n` of a scalar of `kind`, as `arith.constant`'s `value`.
+fn constant(ed: &crate::parser::pass::Editor<'_>, ctx: &Context, kind: Kind, ty: TypeId, n: i32) -> crate::parser::ir::ids::AttrId {
+    let store = &ed.module().buf.value_store;
+    let inner = match kind {
+        Kind::Int => AttrValue::Int(store.intern_int(rug::Integer::from(n)), TokenSpanIndex::INVALID),
+        Kind::Float => AttrValue::Real(
+            store.intern_real(dark_lang_common::value_store::Real::new(rug::Integer::from(n), rug::Integer::from(0), true)),
+            TokenSpanIndex::INVALID,
+        ),
+    };
+    let value = ctx.intern_attr(inner);
+    ctx.intern_attr(AttrValue::Typed { value, ty, span: TokenSpanIndex::INVALID })
 }
 
 // MARK: Bounds
@@ -668,6 +777,12 @@ impl IrDialect for GenDialect {
 
     fn op_spec(&self, name: &str) -> Option<&'static OpSpec> {
         find(name)
+    }
+
+    /// The ops that cross to MLIR's `gen` dialect (`crates/mlir/shim/gen`) as they are: every one but `gen.trait`, a bound, which MLIR has
+    /// no use for.
+    fn mlir_ops(&self) -> &'static [&'static str] {
+        &OPS[1..]
     }
 
     fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {

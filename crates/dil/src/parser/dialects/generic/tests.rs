@@ -146,3 +146,42 @@ fn a_gen_trait_read_from_a_dilm_is_still_a_bound() {
     let shown = capture.take();
     assert!(!shown.contains("E241"), "the linked body uses only what its bound gives:\n{shown}");
 }
+
+/// A generic body of `gen` ops, specialized for an integer and a float, runs on the VM: each instance holds the ops its types mean.
+#[test]
+fn a_gen_body_specialized_for_each_type_runs_on_the_vm() {
+    use crate::vm::{Value, Vm};
+    let src = "func.func @poly<T: number>(%x: T, %a: T, %b: T) -> T {\n %xx = gen.mul %x, %x : T\n %ax = gen.mul %a, %xx : T\n \
+               %r = gen.add %ax, %b : T\n func.return %r : T\n}\n\
+               func.func @shift<T: number>(%a: T) -> f64 {\n %n = gen.neg %a : T\n %one = gen.one : T\n %s = gen.add %n, %one : T\n \
+               %f = gen.cast %s : T to f64\n func.return %f : f64\n}\n\
+               func.func @pi(%x: i64) -> i64 {\n %r = func.call @poly(%x, %x, %x) : (i64, i64, i64) -> i64\n func.return %r : i64\n}\n\
+               func.func @pf(%x: f64) -> f64 {\n %r = func.call @poly(%x, %x, %x) : (f64, f64, f64) -> f64\n func.return %r : f64\n}\n\
+               func.func @si(%x: i32) -> f64 {\n %r = func.call @shift(%x) : (i32) -> f64\n func.return %r : f64\n}\n\
+               func.func @sf(%x: f32) -> f64 {\n %r = func.call @shift(%x) : (f32) -> f64\n func.return %r : f64\n}";
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_source(src).unwrap_or_else(|e| panic!("{e}"));
+    // x * x * x + x
+    assert_eq!(vm.call("pi", &[Value::Int(3)]), Ok(Value::Int(30)));
+    assert_eq!(vm.call("pf", &[Value::Float(1.5)]), Ok(Value::Float(1.5 * 1.5 * 1.5 + 1.5)));
+    // -a + 1, as f64
+    assert_eq!(vm.call("si", &[Value::Int(5)]), Ok(Value::Float(-4.0)));
+    assert_eq!(vm.call("sf", &[Value::Float(2.5)]), Ok(Value::Float(-1.5)));
+}
+
+/// `gen.zero`, `gen.one` and an integer `gen.neg` on a vector are the scalar constant splatted to its lanes.
+#[test]
+fn constants_and_negation_on_a_vector() {
+    use crate::vm::{Value, Vm};
+    let src = "func.func @g<T: number, N: index>(%v: vector<NxT>) -> vector<NxT> {\n %n = gen.neg %v : vector<NxT>\n \
+               %one = gen.one : vector<NxT>\n %r = gen.add %n, %one : vector<NxT>\n func.return %r : vector<NxT>\n}\n\
+               func.func @f(%v: vector<2xi32>) -> vector<2xi32> {\n %r = func.call @g(%v) : (vector<2xi32>) -> vector<2xi32>\n func.return %r : vector<2xi32>\n}";
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_source(src).unwrap_or_else(|e| panic!("{e}"));
+    let got = vm.call("f", &[Value::Vector(Arc::new(vec![Value::Int(5), Value::Int(-2)]))]).expect("runs");
+    let lanes = got.lanes().expect("a vector");
+    // lanes come back as their bit patterns: -4 in an i32 lane
+    assert_eq!(lanes, vec![Value::Int(i64::from(-4i32 as u32)), Value::Int(3)]);
+}

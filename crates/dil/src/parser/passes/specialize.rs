@@ -127,6 +127,9 @@ impl Pass for SpecializePass {
                         else {
                             continue;
                         };
+                        // what the body does to its parameters becomes the ops it means for these types, before the content is
+                        // compared, so two types whose code comes out the same share one function
+                        crate::parser::dialects::generic::lower(&mut ed, ctx, new);
                         let content = fingerprint(ed.module(), ctx, new);
                         let kept = match by_content.get(&content) {
                             // the same function under another set of types (a parameter the body does not use)

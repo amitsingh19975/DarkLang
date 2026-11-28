@@ -34,6 +34,15 @@ selection (`target.if`), constant folding, generics (`type.if`) and one verified
 architecture. Run them with `--check` (add `--verify-each` to check the types after every pass) and a
 `--target` (see the header comment of each file).
 
+`generics.dil` is a reference for generic functions and the `gen` dialect (`crates/dil/src/doc/generics.md`): bounds as `gen.trait`
+lists, `gen` ops on a parameter, comparisons, constants and casts, a generic function calling another with its own parameter, a value
+parameter, and concrete calls that specialization answers. `90_generic_bounds.dil` shows the errors (`E241` to `E243`), each where the body
+is written:
+
+```sh
+cargo run -p dark-lang-cli -- examples/dil/90_generic_bounds.dil --check
+```
+
 `heap_report.dil` shows the VM's heap and what it reports: a leak with its call stack, a double free, a free of an address nobody allocated, `memref.alloc`/`dealloc` (freed by hand, and freed by the ownership pass), a buffer leaked on purpose with `memref.leak`, a result handed to the host, and an error with a stack trace:
 
 ```sh
