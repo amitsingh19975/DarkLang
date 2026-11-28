@@ -91,11 +91,20 @@ impl Builder {
         }
     }
 
-    /// The trait `constraint` of the parameter `var`, if its owner says.
+    /// The trait `constraint` of the parameter `var`, if the header it belongs to says: the `type.def` whose body is being built, else the
+    /// generic function around the block ops go into.
     fn declared_constraint(&self, var: GenericVar) -> Option<String> {
+        let owner = match self.generic_scope.last() {
+            Some(&op) => op,
+            None => {
+                let region = self.module.block(self.block).parent;
+                let op = self.module.region(region).parent;
+                self.module.enclosing_generic(&self.ctx, op)?
+            }
+        };
         let key = self.module.keys.generics;
         let crate::parser::ir::attr::AttrValue::Dict(items, _) =
-            self.ctx.get_attr(self.module.op(var.owner).attrs)?
+            self.ctx.get_attr(self.module.op(owner).attrs)?
         else {
             return None;
         };
@@ -205,9 +214,7 @@ impl<'b> TypeDefBuilder<'b> {
                 self.at,
             );
         }
-        let var = GenericVar {
-            owner: self.op,
-            index: self.generics.len() as u32,
+        let var = GenericVar { index: self.generics.len() as u32,
         };
         self.generics.push((
             GenericParam::Type {
@@ -222,9 +229,7 @@ impl<'b> TypeDefBuilder<'b> {
     /// Adds a constant parameter `N` of type `ty` (`index`, say), and returns the dimension that
     /// stands for it.
     pub fn const_generic(&mut self, name: &str, ty: Ty) -> Dim {
-        let var = GenericVar {
-            owner: self.op,
-            index: self.generics.len() as u32,
+        let var = GenericVar { index: self.generics.len() as u32,
         };
         self.generics.push((
             GenericParam::Const {
@@ -253,7 +258,9 @@ impl<'b> TypeDefBuilder<'b> {
                 recursive: false,
             },
         );
+        self.b.generic_scope.push(self.op);
         let ty = body(self.b, def);
+        self.b.generic_scope.pop();
         if ty.0 == crate::parser::ir::ids::TypeId::POISON {
             self.b.module.remove_op(self.op);
             return def;

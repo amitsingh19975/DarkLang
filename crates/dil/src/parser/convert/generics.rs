@@ -128,13 +128,12 @@ impl Converter<'_> {
     pub(super) fn push_generics(
         &mut self,
         decls: &[GenericDecl],
-        owner: crate::parser::ir::ids::OpId,
+        _owner: crate::parser::ir::ids::OpId,
     ) -> Vec<GenericVar> {
         let mut scope = GenericScope::new();
         let mut vars = Vec::new();
         for (index, d) in decls.iter().enumerate() {
             let var = GenericVar {
-                owner,
                 index: index as u32,
             };
             scope.insert(

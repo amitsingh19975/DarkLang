@@ -290,6 +290,25 @@ impl SymbolTables {
 }
 
 impl Module {
+    /// The generic symbol whose header the type parameters used at `op` belong to: `op` itself when it has a `generics` attribute (a generic
+    /// function or `type.def`), else the nearest op around it that has one. `None` outside every generic symbol.
+    pub fn enclosing_generic(&self, ctx: &super::context::Context, mut op: OpId) -> Option<OpId> {
+        use super::attr::AttrValue;
+        let key = self.keys.generics;
+        // ops nest finitely; the bound only guards against a malformed parent chain
+        for _ in 0..self.ops.len() + 1 {
+            let data = self.ops.get(op)?;
+            if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs) {
+                if items.iter().any(|(k, _)| *k == key) {
+                    return Some(op);
+                }
+            }
+            let region = self.blocks.get(data.parent)?.parent;
+            op = self.regions.get(region)?.parent;
+        }
+        None
+    }
+
     /// The nearest symbol-table op around `block`: the op owning the region that holds it, or
     /// that op's own nearest table when it is not one.
     pub fn enclosing_table(&self, mut block: BlockId) -> Option<OpId> {

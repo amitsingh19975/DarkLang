@@ -272,11 +272,9 @@ fn var_named(module: &Module, ctx: &Context, func: OpId, name: &str) -> Option<G
         return None;
     };
     (0..entries.len())
-        .map(|i| GenericVar {
-            owner: func,
-            index: i as u32,
+        .map(|i| GenericVar { index: i as u32,
         })
-        .find(|&var| generic_param_name(ctx, module, var) == Some(name))
+        .find(|&var| generic_param_name(ctx, module, func, var) == Some(name))
 }
 
 /// The trait a type has, as a name the trait table knows.
@@ -317,14 +315,15 @@ pub fn effective_constraint(
             }
         }
     }
-    declared_constraint(module, ctx, var)
+    module.enclosing_generic(ctx, op).and_then(|f| declared_constraint(module, ctx, f, var))
 }
 
 /// Whether type `ty` is what `value` asks about: a trait it has (or does not, for `!trait`), or
-/// that very type. A type that is not known yet (itself a universal parameter) is taken to match.
+/// that very type. A type that is not known yet (itself a universal parameter) is taken to match. Specialization only asks with types
+/// that mention no parameter, so a parameter in `ty` has no header to look up and promises nothing.
 fn query_holds(module: &Module, ctx: &Context, ty: TypeId, value: &AttrValue) -> bool {
     let table = ctx.extension::<TraitTable>();
-    let declared = |var| declared_constraint(module, ctx, var);
+    let declared = |_: GenericVar| -> Option<String> { None };
     match value {
         AttrValue::Str(s, _) => {
             let word = module.get_string(*s);
@@ -457,7 +456,8 @@ impl DialectVerify for TypeDialect {
                                         generic_param_name(
                                             ctx,
                                             module,
-                                            GenericVar { owner: f, index: i },
+                                            f,
+                                            GenericVar { index: i },
                                         )
                                     })
                                     .collect()

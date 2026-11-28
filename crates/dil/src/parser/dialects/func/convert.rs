@@ -487,12 +487,14 @@ fn generics_of(cx: &CheckCx, func: OpId) -> Vec<GenericParamInfo> {
         .collect()
 }
 
-fn satisfies(cx: &CheckCx, constraint: &str, ty: TypeId) -> bool {
+/// Whether `ty`, a type written at `at`, satisfies `constraint`. A parameter in `ty` belongs to the generic symbol around `at` (the caller).
+fn satisfies(cx: &CheckCx, at: OpId, constraint: &str, ty: TypeId) -> bool {
     let table = cx
         .ctx()
         .extension::<crate::parser::ir::traits::TraitTable>();
+    let owner = cx.module().enclosing_generic(cx.ctx(), at);
     table.holds(cx.ctx(), constraint, ty, &|var| {
-        generics_of(cx, var.owner)
+        generics_of(cx, owner?)
             .get(var.index as usize)
             .and_then(|p| p.constraint.clone())
     })
@@ -578,9 +580,7 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
 
         let params = generics_of(cx, callee);
         let mut bindings = Bindings::new();
-        let var = |i: usize| GenericVar {
-            owner: callee,
-            index: i as u32,
+        let var = |i: usize| GenericVar { index: i as u32,
         };
 
         // explicit arguments: `@f<i32, 16>`
@@ -684,7 +684,7 @@ fn check_calls(cx: &mut CheckCx, calls: &[OpId]) {
                 None => cx.error_at_op(call, CannotInferType::diag(&param.name, &callee_name)),
                 Some(Binding::Type(ty)) => {
                     if let Some(c) = &param.constraint {
-                        if !satisfies(cx, c, ty) {
+                        if !satisfies(cx, call, c, ty) {
                             let arg = cx.type_string(ty);
                             cx.error_at_op(
                                 call,

@@ -71,12 +71,7 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
         };
         let universal: Vec<usize> = (0..params.len())
             .filter(|&i| {
-                declared_constraint(
-                    module,
-                    ctx,
-                    GenericVar {
-                        owner: callee,
-                        index: i as u32,
+                declared_constraint(module, ctx, callee, GenericVar { index: i as u32,
                     },
                 )
                 .as_deref()
@@ -88,9 +83,7 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
         }
 
         // the types the parameters were given: written (`@f<i32>`), else what the call's types say
-        let var = |i: usize| GenericVar {
-            owner: callee,
-            index: i as u32,
+        let var = |i: usize| GenericVar { index: i as u32,
         };
         let Some(bindings) = bindings_for_call(module, ctx, call, callee) else {
             continue;
@@ -128,7 +121,7 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
             .filter_map(|&i| match bindings.get(var(i)) {
                 Some(Binding::Type(ty)) => Some(format!(
                     "{} = {}",
-                    generic_param_name(ctx, module, var(i)).unwrap_or("T"),
+                    generic_param_name(ctx, module, callee, var(i)).unwrap_or("T"),
                     env.show(ty)
                 )),
                 _ => None,
@@ -143,15 +136,15 @@ pub(super) fn verify_instantiations(cx: &VerifyCx<'_>, ops: &[OpId]) {
         let needs = needs_of(module, ctx, callee);
         let fixes: Vec<_> = universal
             .iter()
-            .filter_map(|&i| add_bound_fix(module, ctx, var(i), &needs))
+            .filter_map(|&i| add_bound_fix(module, ctx, callee, var(i), &needs))
             .collect();
         // where each parameter is declared, so the fix has its line to show
         let declared_at: Vec<_> = universal
             .iter()
             .filter_map(|&i| {
                 let (name_tokens, _) =
-                    crate::parser::ir::traits::declared_sites(module, ctx, var(i))?;
-                Some((name_tokens[0], generic_param_name(ctx, module, var(i))?))
+                    crate::parser::ir::traits::declared_sites(module, ctx, callee, var(i))?;
+                Some((name_tokens[0], generic_param_name(ctx, module, callee, var(i))?))
             })
             .collect();
         cx.diagnostics()
@@ -196,9 +189,7 @@ pub(crate) fn bindings_for_call(
             .find(|(k, _)| *k == wanted)
             .and_then(|(_, v)| ctx.get_attr(*v))
     };
-    let var = |i: usize| GenericVar {
-        owner: callee,
-        index: i as u32,
+    let var = |i: usize| GenericVar { index: i as u32,
     };
     let mut bindings = Bindings::new();
     if let Some(AttrValue::List(args, _)) = attr(call, bindings_key) {
@@ -270,13 +261,14 @@ fn kinds_needed(needs: &[Need], var: GenericVar) -> u8 {
 fn add_bound_fix(
     module: &crate::parser::ir::module::Module,
     ctx: &crate::parser::ir::context::Context,
+    owner: OpId,
     var: GenericVar,
     needs: &[Need],
 ) -> Option<dark_lang_diagnostics::basic::Fix> {
     use dark_lang_diagnostics::basic::{Applicability, Confidence};
     let word = bound_for(kinds_needed(needs, var))?;
-    let name = generic_param_name(ctx, module, var)?;
-    let ([first, last], _) = crate::parser::ir::traits::declared_sites(module, ctx, var)?;
+    let name = generic_param_name(ctx, module, owner, var)?;
+    let ([first, last], _) = crate::parser::ir::traits::declared_sites(module, ctx, owner, var)?;
     let fix = crate::parser::utils::replace_tokens_fix(
         module,
         first,
@@ -311,12 +303,10 @@ pub(super) fn verify_definitions(cx: &VerifyCx<'_>, ops: &[OpId]) {
         let Some(AttrValue::List(params, _)) = ctx.get_attr(*list) else {
             continue;
         };
-        let var = |i: usize| GenericVar {
-            owner: func,
-            index: i as u32,
+        let var = |i: usize| GenericVar { index: i as u32,
         };
         let declared: Vec<Option<String>> = (0..params.len())
-            .map(|i| declared_constraint(module, ctx, var(i)))
+            .map(|i| declared_constraint(module, ctx, func, var(i)))
             .collect();
         let any_universal = declared.iter().any(|d| d.as_deref() == Some(UNIVERSAL));
         if !any_universal {
@@ -341,7 +331,7 @@ pub(super) fn verify_definitions(cx: &VerifyCx<'_>, ops: &[OpId]) {
             });
             let Some(earlier) = clash else { continue };
             reported.insert(need.var);
-            let name = generic_param_name(ctx, module, need.var).unwrap_or("T");
+            let name = generic_param_name(ctx, module, func, need.var).unwrap_or("T");
             let (first, second) = (earlier.word, need.word);
             let first_op = earlier.op;
             cx.diagnostics().error_with(

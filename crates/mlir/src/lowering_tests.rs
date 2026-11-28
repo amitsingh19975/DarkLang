@@ -688,6 +688,9 @@ fn every_op_has_a_case() {
                 || d.name() == "llvm"
                 // the dialects that are tables of generic ops: they cross to MLIR as they are, and the table dialect's own tests cover them
                 || dark_lang_dil::parser::dialects::tables::all().iter().any(|t| dark_lang_dil::parser::ir::dialect::dialect::IrDialect::name(t) == d.name())
+                // `gen` ops are what a generic body does to a parameter: specialization rewrites each to the op it means for the instance's types
+                // (`arith`), and a `gen.trait` is a bound, so neither reaches MLIR until the MLIR `gen` dialect exists (`doc/generics.md`, stage 3)
+                || d.name() == "gen"
                 // the assembly ops are tested for the architecture this runs on
                 || (d.name() == "asm" && asm_here)
                 || (d.name() == "asm" && !asm_here);

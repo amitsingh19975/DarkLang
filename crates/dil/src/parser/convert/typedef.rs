@@ -316,9 +316,7 @@ impl Converter<'_> {
 
         let mut bindings = Bindings::new();
         for (i, arg) in args.iter().enumerate() {
-            let var = GenericVar {
-                owner: op,
-                index: i as u32,
+            let var = GenericVar { index: i as u32,
             };
             bindings.insert(
                 var,

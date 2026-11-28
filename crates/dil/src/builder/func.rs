@@ -435,9 +435,7 @@ impl<'b> FuncBuilder<'b> {
                 self.at,
             );
         }
-        let var = GenericVar {
-            owner: self.op,
-            index: self.generics.len() as u32,
+        let var = GenericVar { index: self.generics.len() as u32,
         };
         self.generics.push((
             GenericParam::Type {
@@ -452,9 +450,7 @@ impl<'b> FuncBuilder<'b> {
     /// Adds a constant parameter `N` of type `ty` (`index`, say), and returns the dimension that
     /// stands for it: `b.tensor(&[n], f32)`.
     pub fn const_generic(&mut self, name: &str, ty: Ty) -> Dim {
-        let var = GenericVar {
-            owner: self.op,
-            index: self.generics.len() as u32,
+        let var = GenericVar { index: self.generics.len() as u32,
         };
         self.generics.push((
             GenericParam::Const {

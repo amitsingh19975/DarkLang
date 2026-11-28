@@ -35,7 +35,7 @@ use crate::parser::{
         dumper::generic_param_name,
         ids::{OpId, RegionId, TypeId, ValueId},
         module::Module,
-        traits::{FLOAT, INT, Satisfaction, TraitTable, UNIVERSAL, declared_constraint},
+        traits::{FLOAT, INT, Satisfaction, TraitTable, UNIVERSAL},
         types::{Bindings, GenericVar, Type, subst},
     },
     pass::{Effect, Pass, PassCx, PassFailure, PassResult},
@@ -168,7 +168,8 @@ impl<'a> TypeEnv<'a> {
     fn declared(&self, var: GenericVar) -> Option<String> {
         match self.current.get() {
             op if op.is_valid() => effective_constraint(self.module, self.ctx, op, var),
-            _ => declared_constraint(self.module, self.ctx, var),
+            // no op being checked: no header to say what the parameter is
+            _ => None,
         }
     }
 
@@ -241,7 +242,9 @@ impl<'a> TypeEnv<'a> {
         }
         if let Some(Type::Generic(var)) = self.ctx.get_type(element(self.ctx, ty)) {
             if let (Some(name), Some(declared), Some(needed)) = (
-                generic_param_name(self.ctx, self.module, *var),
+                self.module
+                    .enclosing_generic(self.ctx, self.current.get())
+                    .and_then(|f| generic_param_name(self.ctx, self.module, f, *var)),
                 self.declared(*var),
                 constraint.trait_word(),
             ) {

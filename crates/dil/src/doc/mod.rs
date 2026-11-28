@@ -62,6 +62,11 @@ pub mod verify {
     #![doc = include_str!("verify.md")]
 }
 
+/// Generic functions: positional parameters, the `gen` dialect, bounds, specialization.
+pub mod generics {
+    #![doc = include_str!("generics.md")]
+}
+
 /// Describing an op once.
 pub mod declarative {
     #![doc = include_str!("declarative.md")]

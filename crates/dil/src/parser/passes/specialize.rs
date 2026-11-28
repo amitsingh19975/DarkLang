@@ -222,9 +222,7 @@ fn answerable(
     };
     let bindings = bindings_for_call(module, ctx, call, callee)?;
     for i in 0..params.len() {
-        match bindings.get(GenericVar {
-            owner: callee,
-            index: i as u32,
+        match bindings.get(GenericVar { index: i as u32,
         })? {
             Binding::Type(ty) if !is_generic(ctx, ty) => {}
             Binding::Extent(_) | Binding::Dynamic => {}
@@ -261,9 +259,7 @@ fn instance_name(
     .unwrap_or(0);
     for i in 0..params {
         name.push('$');
-        match bindings.get(GenericVar {
-            owner: callee,
-            index: i as u32,
+        match bindings.get(GenericVar { index: i as u32,
         }) {
             Some(Binding::Type(ty)) => {
                 let mut text = String::new();

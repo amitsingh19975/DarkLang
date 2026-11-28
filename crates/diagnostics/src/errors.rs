@@ -821,6 +821,22 @@ pub mod diganostic_error {
             msg: ["unknown trait " code(name)]
             , help: ["the traits are `type`, `integer`, `float`, `number` and the ones a `type.trait` defines"]
         };
+        GenOpNotInBound("E241", op: &str, param: &str, bound: &str, operation: &str) {
+            msg: [code(op) " needs " ident(operation) " of " code(param) ", which its bound " code(bound) " does not give"]
+            , help: ["a generic body may use only what its parameter's bound lists: add " ident(operation) " to the bound, or bound "
+                     code(param) " by a trait that has it (`integer` gives every operation, `float` all but the bit ones)"]
+            , class: User
+        };
+        GenUnknownOperation("E242", name: &str) {
+            msg: [code(name) " is no operation a " code("gen.trait") " can list"]
+            , help: ["the operations are add, sub, mul, div, rem, neg, and, or, xor, shl, shr, eq, ord, zero, one, cast"]
+            , class: User
+        };
+        GenNoMeaning("E243", op: &str, ty: &str) {
+            msg: [code(op) " has no meaning for " code(ty)]
+            , help: ["a " code("gen") " op means one op per kind of type: integers have every operation, floats all but the bit ones, and other types none"]
+            , class: User
+        };
         DuplicateField("E108", name: &str) {
             msg: ["field " ident(name) " is declared twice"]
         };

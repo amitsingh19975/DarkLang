@@ -831,9 +831,25 @@ impl<'a> OpConv<'_, 'a> {
         vars
     }
 
-    /// The trait (`integer`, `float`, `number`, `type`) a type parameter was declared with.
+    /// The generic symbol whose header the parameters used by this op belong to: the op itself or the nearest one around it.
+    pub fn generic_owner(&self) -> Option<crate::parser::ir::ids::OpId> {
+        self.conv.module.enclosing_generic(self.conv.ctx, self.id)
+    }
+
+    /// The declared name of a type parameter used by this op, from the header in scope.
+    pub fn generic_name(&self, var: crate::parser::ir::types::GenericVar) -> Option<&'static str> {
+        crate::parser::ir::dumper::generic_param_name(self.conv.ctx, &self.conv.module, self.generic_owner()?, var)
+    }
+
+    /// The trait (`integer`, `float`, `number`, `type`) a type parameter was declared with: from the header being converted when one is in
+    /// scope, else from the `generics` attribute of the generic symbol around this op.
     pub fn generic_constraint(&self, var: crate::parser::ir::types::GenericVar) -> Option<String> {
-        let AttrValue::List(entries, _) = self.attr_of(var.owner, "generics")? else {
+        if let Some(scope) = self.conv.generics.last() {
+            if let Some(info) = scope.values().find(|i| i.var == var) {
+                return info.constraint.clone();
+            }
+        }
+        let AttrValue::List(entries, _) = self.attr_of(self.generic_owner()?, "generics")? else {
             return None;
         };
         let AttrValue::Dict(fields, _) = entries.get(var.index as usize)? else {
@@ -880,11 +896,9 @@ impl<'a> OpConv<'_, 'a> {
         if let (Some(word), Some(Type::Generic(var))) = (trait_word, self.type_of(elem)) {
             if let (Some(declared), Some(name)) = (
                 self.generic_constraint(var),
-                crate::parser::ir::dumper::generic_param_name(
-                    self.conv.ctx,
-                    &self.conv.module,
-                    var,
-                ),
+                self.generic_name(var).or_else(|| {
+                    self.conv.generics.last().and_then(|s| s.iter().find(|(_, i)| i.var == var).map(|(n, _)| n.as_str()))
+                }),
             ) {
                 return TraitNotGuaranteed::diag(name, op, word, &declared);
             }

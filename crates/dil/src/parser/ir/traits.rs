@@ -113,14 +113,15 @@ pub enum Satisfaction {
 }
 
 /// The constraint parameter `var` was declared with (`integer`, `*` for none), from the
-/// `generics` attribute of its owner.
+/// `generics` attribute of `owner`, the generic symbol whose header it is in.
 pub fn declared_constraint(
     module: &super::module::Module,
     ctx: &Context,
+    owner: super::ids::OpId,
     var: GenericVar,
 ) -> Option<String> {
     use super::attr::AttrValue;
-    let owner = module.ops.get(var.owner)?;
+    let owner = module.ops.get(owner)?;
     let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else {
         return None;
     };
@@ -145,6 +146,7 @@ pub fn declared_constraint(
 pub fn declared_sites(
     module: &super::module::Module,
     ctx: &Context,
+    owner: super::ids::OpId,
     var: GenericVar,
 ) -> Option<(
     [dark_lang_common::lexer::token_buffer::TokenIndex; 2],
@@ -152,7 +154,7 @@ pub fn declared_sites(
 )> {
     use super::attr::AttrValue;
     use dark_lang_common::lexer::token_buffer::TokenIndex;
-    let owner = module.ops.get(var.owner)?;
+    let owner = module.ops.get(owner)?;
     let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else {
         return None;
     };

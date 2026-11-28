@@ -1,0 +1,148 @@
+//! The `gen` dialect: syntax, the meaning table, and the bound checks.
+
+use std::sync::Arc;
+
+use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+use super::*;
+use crate::{
+    parser::{
+        pass::{PassManager, PassRegistry, Pipeline},
+        passes::register_standard,
+    },
+    testing::convert::{round_trip, run},
+};
+
+/// The diagnostics of converting `src` and checking its structure and types.
+fn checked(src: &str) -> String {
+    let mut c = run(src);
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse("verify-structure, verify-types", &registry).expect("a known pipeline");
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline).keep_going(true);
+    let _ = manager.run(&c.ctx, &mut c.module, &consumer, &codes);
+    format!("{}{}", c.diagnostics, capture.take())
+}
+
+const SUM: &str = "func.func @f<T: number>(%a: T, %b: T) -> T {\n %s = gen.add %a, %b : T\n %d = gen.sub %s, %b : T\n \
+                   %c = gen.lt %a, %b : T\n %z = gen.zero : T\n %n = gen.neg %z : T\n %w = gen.cast %a : T to f64\n func.return %s : T\n}";
+
+#[test]
+fn gen_ops_round_trip() {
+    let text = round_trip(SUM);
+    for op in ["gen.add", "gen.sub", "gen.lt", "gen.zero", "gen.neg", "gen.cast %a : T to f64"] {
+        assert!(text.contains(op), "{op}:\n{text}");
+    }
+}
+
+#[test]
+fn a_gen_trait_round_trips_and_is_a_bound() {
+    let src = "gen.trait @addable = [add, eq, zero]\nfunc.func @f<T: addable>(%a: T) -> T {\n %s = gen.add %a, %a : T\n func.return %s : T\n}";
+    let text = round_trip(src);
+    assert!(text.contains("gen.trait @addable = [add, eq, zero]"), "{text}");
+    assert_eq!(checked(src), "", "a body that uses only what its bound gives is fine");
+}
+
+#[test]
+fn an_operation_the_bound_does_not_give_is_an_error_where_the_body_is_written() {
+    let float = "func.func @f<T: float>(%a: T) -> T {\n %s = gen.and %a, %a : T\n func.return %s : T\n}";
+    let shown = checked(float);
+    assert!(shown.contains("E241") && shown.contains("and"), "{shown}");
+
+    let listed = "gen.trait @addable = [add]\nfunc.func @f<T: addable>(%a: T) -> T {\n %s = gen.mul %a, %a : T\n func.return %s : T\n}";
+    let shown = checked(listed);
+    assert!(shown.contains("E241") && shown.contains("mul") && shown.contains("addable"), "{shown}");
+
+    let nothing = "func.func @f<T: type>(%a: T) -> T {\n %s = gen.add %a, %a : T\n func.return %s : T\n}";
+    assert!(checked(nothing).contains("E241"));
+
+    assert_eq!(checked(SUM), "", "`number` gives arithmetic, comparisons, constants and casts");
+}
+
+#[test]
+fn a_gen_op_on_a_concrete_type_needs_a_meaning() {
+    assert_eq!(checked("func.func @f(%a: i32) -> i32 {\n %s = gen.add %a, %a : i32\n func.return %s : i32\n}"), "");
+    let shown = checked("func.func @f(%a: f32) -> f32 {\n %s = gen.xor %a, %a : f32\n func.return %s : f32\n}");
+    assert!(shown.contains("E243"), "{shown}");
+}
+
+#[test]
+fn an_unknown_operation_in_a_trait_is_an_error() {
+    let c = run("gen.trait @odd = [add, frobnicate]");
+    assert!(c.diagnostics.contains("E242") && c.diagnostics.contains("frobnicate"), "{}", c.diagnostics);
+}
+
+#[test]
+fn the_meaning_table() {
+    let m = |op: &str, k: Kind| meaning(op, k).map(|m| (m.op, m.predicate));
+    assert_eq!(m("gen.add", Kind::Int), Some(("arith.addi", None)));
+    assert_eq!(m("gen.add", Kind::Float), Some(("arith.addf", None)));
+    assert_eq!(m("gen.lt", Kind::Int), Some(("arith.cmpi", Some("slt"))));
+    assert_eq!(m("gen.lt", Kind::Float), Some(("arith.cmpf", Some("olt"))));
+    assert_eq!(m("gen.and", Kind::Float), None);
+    assert_eq!(m("gen.neg", Kind::Float), Some(("arith.negf", None)));
+    // every op has a meaning for an integer, and every one but the bit ones for a float
+    for op in OPS.iter().filter(|o| **o != "gen.trait" && **o != "gen.cast") {
+        let operation = Operation::of_op(op).expect("an operation");
+        assert!(meaning(op, Kind::Int).is_some(), "{op}");
+        assert_eq!(meaning(op, Kind::Float).is_some(), !operation.is_bits(), "{op}");
+    }
+}
+
+#[test]
+fn casts_by_kind_and_width() {
+    let ctx = Context::new();
+    let t = |ty: Type| ctx.intern_type(ty);
+    let (i8_, i32_, f32_, f64_) = (
+        t(Type::Integer(8)),
+        t(Type::Integer(32)),
+        t(Type::Float(crate::parser::ir::types::FloatKind::F32)),
+        t(Type::Float(crate::parser::ir::types::FloatKind::F64)),
+    );
+    let c = |a, b| cast_meaning(&ctx, a, b).map(|m| m.op);
+    assert_eq!(c(i8_, i32_), Some("arith.extsi"));
+    assert_eq!(c(i32_, i8_), Some("arith.trunci"));
+    assert_eq!(c(i32_, f64_), Some("arith.sitofp"));
+    assert_eq!(c(f64_, i32_), Some("arith.fptosi"));
+    assert_eq!(c(f32_, f64_), Some("arith.extf"));
+    assert_eq!(c(f64_, f32_), Some("arith.truncf"));
+    assert_eq!(c(i32_, i32_), None);
+}
+
+#[test]
+fn bounds_give_operations() {
+    let c = run("");
+    let ops = |b: &str| operations_of(&c.module, &c.ctx, b).expect("a bound");
+    assert!(ops("integer").has(Operation::Shl));
+    assert!(!ops("float").has(Operation::Shl) && ops("float").has(Operation::Div));
+    assert!(!ops("type").has(Operation::Add));
+    assert_eq!(operations_of(&c.module, &c.ctx, "no-such-bound"), None);
+}
+
+#[test]
+fn a_gen_trait_read_from_a_dilm_is_still_a_bound() {
+    use crate::parser::ir::dilm::{DilmFile, Roots, write};
+    let lib = run("gen.trait @addable = [add]\nfunc.func @f<T: addable>(%a: T) -> T {\n %s = gen.add %a, %a : T\n func.return %s : T\n}");
+    assert!(!lib.has_error, "{}", lib.diagnostics);
+    let file = DilmFile::open(write(&lib.ctx, &lib.module).expect("writes")).expect("opens");
+    // another context: nothing there has converted the trait from text
+    let mut main = run("");
+    main.module.link_dilm(&main.ctx, &file, "lib", Roots::All).expect("links");
+    let mut text = String::new();
+    crate::parser::ir::dumper::Writer::new(&mut text).write_module(&main.ctx, &main.module).expect("prints");
+    assert!(text.contains("gen.trait @addable") && text.contains("gen.add"), "the trait and the body came along:\n{text}");
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let mut manager = PassManager::new();
+    manager.set_pipeline(Pipeline::parse("verify-types", &registry).expect("a known pipeline")).keep_going(true);
+    let _ = manager.run(&main.ctx, &mut main.module, &consumer, &codes);
+    let shown = capture.take();
+    assert!(!shown.contains("E241"), "the linked body uses only what its bound gives:\n{shown}");
+}

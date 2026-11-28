@@ -6,6 +6,8 @@ pub mod builtin;
 pub mod cf;
 pub mod complex;
 pub mod func;
+/// The `gen` dialect (`gen` is a reserved word in Rust 2024).
+pub mod generic;
 pub mod index;
 pub mod gpu;
 pub mod linalg;

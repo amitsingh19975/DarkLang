@@ -203,11 +203,11 @@ impl Type {
     }
 }
 
-/// A parameter of a generic symbol, identified by the declaring symbol and its position in the
-/// header, so two symbols' `T`s never collide and nothing needs a manual uid.
+/// A parameter of a generic symbol: its position in the header of the **nearest enclosing generic symbol** (a function or a `type.def`), and nothing
+/// else. It names no op, so cloning, inlining and moving a body need no remapping, and instantiating is replacing position `i` by the `i`th
+/// argument. Which header a parameter belongs to is where the type is used: [`Module::enclosing_generic`] finds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GenericVar {
-    pub owner: OpId,
     pub index: u32,
 }
 
@@ -608,7 +608,9 @@ impl Dim {
 /// `subst(pattern, bindings) == actual` afterwards when this returns true and every parameter
 /// of the pattern got bound.
 pub fn unify(ctx: &Context, pattern: TypeId, actual: TypeId, bindings: &mut Bindings) -> bool {
-    if pattern == actual {
+    // A parameter is a position, so the callee's `T` and a caller's own `T` are the same type: equal types still bind what the pattern names
+    // (to the caller's parameter), and only a pattern with no parameter in it is done when it equals what it is matched against.
+    if pattern == actual && !is_generic(ctx, pattern) {
         return true;
     }
     let (p, a) = (pattern.base(), actual.base());
@@ -979,8 +981,8 @@ mod tests {
         a.insert(0)
     }
 
-    fn var(owner: OpId, index: u32) -> GenericVar {
-        GenericVar { owner, index }
+    fn var(_owner: OpId, index: u32) -> GenericVar {
+        GenericVar { index }
     }
 
     #[test]
@@ -1189,20 +1191,18 @@ mod tests {
     }
 
     #[test]
-    fn parameters_of_different_owners_do_not_collide() {
+    fn a_callee_parameter_matched_against_the_callers_own_binds_to_it() {
+        // `f<T>` calls `g<T>` with its own `T`: both are position 0, the same type, and the callee's still gets bound (to the caller's)
         let ctx = Context::new();
-        let (a, b_) = (owner(), {
-            // a second distinct op id
-            let mut arena: Arena<u8, OpId> = Arena::new();
-            arena.insert(0);
-            arena.insert(0)
-        });
-        let ta = ctx.intern_type(Type::Generic(var(a, 0)));
-        let tb = ctx.intern_type(Type::Generic(var(b_, 0)));
-        assert_ne!(ta, tb);
-        let binds = Bindings::new().with(var(a, 0), Binding::Type(i32_(&ctx)));
-        assert_eq!(subst(&ctx, ta, &binds), i32_(&ctx));
-        assert_eq!(subst(&ctx, tb, &binds), tb);
+        let t = ctx.intern_type(Type::Generic(var(owner(), 0)));
+        let mut binds = Bindings::new();
+        assert!(unify(&ctx, t, t, &mut binds));
+        assert_eq!(binds.get(var(owner(), 0)), Some(Binding::Type(t)));
+        assert_eq!(subst(&ctx, t, &binds), t);
+        // and a concrete type still binds as before
+        let mut binds = Bindings::new();
+        assert!(unify(&ctx, t, i32_(&ctx), &mut binds));
+        assert_eq!(subst(&ctx, t, &binds), i32_(&ctx));
     }
 
     #[test]

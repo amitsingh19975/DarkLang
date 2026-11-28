@@ -86,8 +86,7 @@ impl<'a> Tables<'a> {
     }
 
     fn var(&self, r: &mut Reader) -> Result<GenericVar, DilmError> {
-        let owner = self.op_ref(r.var()?)?;
-        Ok(GenericVar { owner, index: r.var()? as u32 })
+        Ok(GenericVar { index: r.var()? as u32 })
     }
 
     fn dim(&mut self, r: &mut Reader) -> Result<Dim, DilmError> {

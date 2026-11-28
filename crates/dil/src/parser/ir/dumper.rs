@@ -66,6 +66,8 @@ pub struct Writer<'a> {
     output: &'a mut dyn fmt::Write,
     indent: usize,
     options: DumpOptions,
+    /// The generic symbol being written, whose header names the type parameters printed inside it (a parameter is only a position).
+    generic: Option<OpId>,
 }
 
 impl<'a> Writer<'a> {
@@ -83,6 +85,7 @@ impl<'a> Writer<'a> {
             output,
             indent: 0,
             options,
+            generic: None,
         }
     }
 
@@ -269,6 +272,23 @@ impl<'a> Writer<'a> {
     }
 
     pub fn write_op(&mut self, ctx: &Context, module: &Module, id: OpId) -> fmt::Result {
+        // the parameters used inside a generic symbol are its header's: names come from there
+        let outer = self.generic;
+        if module.enclosing_generic(ctx, id) == Some(id) {
+            self.generic = Some(id);
+        }
+        let written = self.write_op_inner(ctx, module, id);
+        self.generic = outer;
+        written
+    }
+
+    /// Writes a type parameter used outside any generic symbol being written (a type printed on its own) by `fallback` and its position.
+    pub fn in_generic(&mut self, owner: Option<OpId>) -> &mut Self {
+        self.generic = owner;
+        self
+    }
+
+    fn write_op_inner(&mut self, ctx: &Context, module: &Module, id: OpId) -> fmt::Result {
         let op = module.op(id);
 
         let printed = self.write_results(ctx, module, op)?;
@@ -1560,7 +1580,7 @@ impl<'a> Writer<'a> {
         var: super::types::GenericVar,
         fallback: &str,
     ) -> fmt::Result {
-        match generic_param_name(ctx, module, var) {
+        match self.generic.and_then(|owner| generic_param_name(ctx, module, owner, var)) {
             Some(name) => self.output.write_str(name),
             None => write!(self.output, "{fallback}{}", var.index),
         }
@@ -1604,14 +1624,15 @@ pub(crate) fn is_bare_name(text: &str) -> bool {
     ident(parts.next().unwrap_or("")) && parts.all(|p| ident(p) || number(p))
 }
 
-/// The declared name of generic parameter `var`: entry `index` of its owner's `generics`
-/// attribute (a list of `{name = "T", constraint = ...}`).
+/// The declared name of generic parameter `var`: entry `index` of the `generics` attribute of `owner`, the generic symbol whose header it is in
+/// (a list of `{name = "T", constraint = ...}`).
 pub(crate) fn generic_param_name(
     ctx: &Context,
     module: &Module,
+    owner: super::ids::OpId,
     var: super::types::GenericVar,
 ) -> Option<&'static str> {
-    let owner = module.ops.get(var.owner)?;
+    let owner = module.ops.get(owner)?;
     let AttrValue::Dict(items, _) = ctx.get_attr(owner.attrs)? else {
         return None;
     };

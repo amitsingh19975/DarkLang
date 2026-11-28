@@ -1,0 +1,717 @@
+//! The `gen` dialect: what a generic body does to a value of a type parameter (`doc/generics.md`).
+//!
+//! ```text
+//! gen.trait @numeric = [add, sub, mul, eq, ord, zero, one]     a bound: the operations a type must give a meaning to
+//!
+//! func.func @sum<T: numeric>(%a: T, %b: T) -> T {
+//!   %s = gen.add %a, %b : T             arith.addi for an integer, arith.addf for a float
+//!   %c = gen.lt %a, %b : T              arith.cmpi slt, or arith.cmpf olt
+//!   %z = gen.zero : T                   arith.constant 0, or 0.0
+//!   %w = gen.cast %a : T to f64         extsi, trunci, sitofp, fptosi, extf, truncf
+//!   ...
+//! }
+//! ```
+//!
+//! A `gen` op says what is done, not how: each one has a **meaning** per kind of type ([`meaning`]), the concrete op specialization rewrites
+//! it to. A body may use an operation on `T` only when `T`'s bound gives it ([`operations_of`]); that is checked where the body is written
+//! (`verify-types`, `E241`), so an instance never fails. On a concrete type a `gen` op must have a meaning (`E243`).
+
+use dark_lang_adt::map::ConcurrentMap;
+use dark_lang_diagnostics::{
+    annotated_string::AnnotatedString,
+    errors::diganostic_error::{GenNoMeaning, GenOpNotInBound, GenUnknownOperation},
+};
+
+use crate::{
+    lexer::tokens::IrTokenKind::*,
+    parser::{
+        convert::dialect::{ConvertResult, IrConverter, OpConv},
+        cst::{
+            dialect::{CstParserResult, IrCstParser},
+            node::NodeKind,
+            parser::Parser,
+        },
+        declarative::{Arity, Constraint, Declarative, OpSpec, OperandSpec, ResultSpec, TypeRule},
+        ir::{
+            attr::AttrValue,
+            context::Context,
+            dialect::{dialect::IrDialect, match_rule::MatchRule},
+            dumper::{DumpItem, Writer},
+            flags::OpFlags,
+            ids::{OpId, TypeId},
+            loc::TokenSpanIndex,
+            module::Module,
+            traits::{TraitTable, UNIVERSAL},
+            types::Type,
+        },
+        verify::{Finding, TypeEnv, TypeVerify},
+    },
+};
+
+// MARK: Operations and their meanings
+
+/// An operation a type can give a meaning to: what a bound lists and a `gen` op needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Operation {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Neg,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    /// `gen.eq`, `gen.ne`.
+    Eq,
+    /// `gen.lt`, `gen.le`, `gen.gt`, `gen.ge`.
+    Ord,
+    Zero,
+    One,
+    Cast,
+}
+
+impl Operation {
+    pub const ALL: [Operation; 16] = [
+        Self::Add,
+        Self::Sub,
+        Self::Mul,
+        Self::Div,
+        Self::Rem,
+        Self::Neg,
+        Self::And,
+        Self::Or,
+        Self::Xor,
+        Self::Shl,
+        Self::Shr,
+        Self::Eq,
+        Self::Ord,
+        Self::Zero,
+        Self::One,
+        Self::Cast,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Sub => "sub",
+            Self::Mul => "mul",
+            Self::Div => "div",
+            Self::Rem => "rem",
+            Self::Neg => "neg",
+            Self::And => "and",
+            Self::Or => "or",
+            Self::Xor => "xor",
+            Self::Shl => "shl",
+            Self::Shr => "shr",
+            Self::Eq => "eq",
+            Self::Ord => "ord",
+            Self::Zero => "zero",
+            Self::One => "one",
+            Self::Cast => "cast",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|o| o.name() == name)
+    }
+
+    /// The bit operations: an integer has them, a float does not.
+    pub fn is_bits(self) -> bool {
+        matches!(self, Self::And | Self::Or | Self::Xor | Self::Shl | Self::Shr)
+    }
+
+    fn bit(self) -> u32 {
+        1 << (self as u32)
+    }
+
+    /// The operation the `gen` op called `op` needs.
+    pub fn of_op(op: &str) -> Option<Self> {
+        Some(match op {
+            "gen.add" => Self::Add,
+            "gen.sub" => Self::Sub,
+            "gen.mul" => Self::Mul,
+            "gen.div" => Self::Div,
+            "gen.rem" => Self::Rem,
+            "gen.neg" => Self::Neg,
+            "gen.and" => Self::And,
+            "gen.or" => Self::Or,
+            "gen.xor" => Self::Xor,
+            "gen.shl" => Self::Shl,
+            "gen.shr" => Self::Shr,
+            "gen.eq" | "gen.ne" => Self::Eq,
+            "gen.lt" | "gen.le" | "gen.gt" | "gen.ge" => Self::Ord,
+            "gen.zero" => Self::Zero,
+            "gen.one" => Self::One,
+            "gen.cast" => Self::Cast,
+            _ => return None,
+        })
+    }
+}
+
+/// A set of operations, one bit each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Operations(u32);
+
+impl Operations {
+    pub const NONE: Self = Self(0);
+    pub const ALL: Self = Self((1 << 16) - 1);
+    /// Everything but the bit operations: what a float gives.
+    pub const NUMERIC: Self = Self(Self::ALL.0 & !BITS);
+
+    pub fn of(list: &[Operation]) -> Self {
+        Self(list.iter().fold(0, |acc, o| acc | o.bit()))
+    }
+
+    pub fn has(self, op: Operation) -> bool {
+        self.0 & op.bit() != 0
+    }
+
+    pub fn has_bits(self) -> bool {
+        self.0 & BITS != 0
+    }
+}
+
+const BITS: u32 = (1 << Operation::And as u32)
+    | (1 << Operation::Or as u32)
+    | (1 << Operation::Xor as u32)
+    | (1 << Operation::Shl as u32)
+    | (1 << Operation::Shr as u32);
+
+/// The kind of type that decides what a `gen` op means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Int,
+    Float,
+}
+
+/// The kind of `ty`, or of the elements of a shaped `ty`; `None` for a type no `gen` op has a meaning for.
+pub fn kind_of(ctx: &Context, ty: TypeId) -> Option<Kind> {
+    match ctx.get_type(element(ctx, ty).base())? {
+        Type::Integer(_) | Type::Index => Some(Kind::Int),
+        Type::Float(_) => Some(Kind::Float),
+        _ => None,
+    }
+}
+
+/// The concrete op a `gen` op is for a value of one kind: the name, and the predicate of a comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Meaning {
+    pub op: &'static str,
+    pub predicate: Option<&'static str>,
+}
+
+const fn m(op: &'static str) -> Option<Meaning> {
+    Some(Meaning { op, predicate: None })
+}
+
+const fn cmp(op: &'static str, predicate: &'static str) -> Option<Meaning> {
+    Some(Meaning { op, predicate: Some(predicate) })
+}
+
+/// What the `gen` op `op` is for a value of `kind`: the op specialization rewrites it to. `None` when that kind has no such operation (the
+/// bit ones on a float). `gen.neg` of an integer is `arith.subi` from zero; `gen.zero` and `gen.one` are `arith.constant`. An integer is
+/// signed for the comparisons, division, remainder and right shift (the IR's integers are signless; an unsigned one is open,
+/// `doc/generics.md`). `gen.cast` depends on both types: [`cast_meaning`].
+pub fn meaning(op: &str, kind: Kind) -> Option<Meaning> {
+    use Kind::*;
+    match (op, kind) {
+        ("gen.add", Int) => m("arith.addi"),
+        ("gen.add", Float) => m("arith.addf"),
+        ("gen.sub", Int) => m("arith.subi"),
+        ("gen.sub", Float) => m("arith.subf"),
+        ("gen.mul", Int) => m("arith.muli"),
+        ("gen.mul", Float) => m("arith.mulf"),
+        ("gen.div", Int) => m("arith.divsi"),
+        ("gen.div", Float) => m("arith.divf"),
+        ("gen.rem", Int) => m("arith.remsi"),
+        ("gen.rem", Float) => m("arith.remf"),
+        ("gen.neg", Int) => m("arith.subi"),
+        ("gen.neg", Float) => m("arith.negf"),
+        ("gen.and", Int) => m("arith.andi"),
+        ("gen.or", Int) => m("arith.ori"),
+        ("gen.xor", Int) => m("arith.xori"),
+        ("gen.shl", Int) => m("arith.shli"),
+        ("gen.shr", Int) => m("arith.shrsi"),
+        ("gen.eq", Int) => cmp("arith.cmpi", "eq"),
+        ("gen.ne", Int) => cmp("arith.cmpi", "ne"),
+        ("gen.lt", Int) => cmp("arith.cmpi", "slt"),
+        ("gen.le", Int) => cmp("arith.cmpi", "sle"),
+        ("gen.gt", Int) => cmp("arith.cmpi", "sgt"),
+        ("gen.ge", Int) => cmp("arith.cmpi", "sge"),
+        ("gen.eq", Float) => cmp("arith.cmpf", "oeq"),
+        ("gen.ne", Float) => cmp("arith.cmpf", "une"),
+        ("gen.lt", Float) => cmp("arith.cmpf", "olt"),
+        ("gen.le", Float) => cmp("arith.cmpf", "ole"),
+        ("gen.gt", Float) => cmp("arith.cmpf", "ogt"),
+        ("gen.ge", Float) => cmp("arith.cmpf", "oge"),
+        ("gen.zero" | "gen.one", _) => m("arith.constant"),
+        _ => None,
+    }
+}
+
+/// What `gen.cast` from `from` to `to` is: the conversion by kinds and widths, or `None` when the types are the same (the cast is its operand)
+/// or not both numbers.
+pub fn cast_meaning(ctx: &Context, from: TypeId, to: TypeId) -> Option<Meaning> {
+    let width = |ty: TypeId| match ctx.get_type(element(ctx, ty).base()) {
+        Some(Type::Integer(w)) => Some(*w),
+        Some(Type::Float(f)) => Some(f.width()),
+        _ => None,
+    };
+    let (a, b) = (width(from)?, width(to)?);
+    match (kind_of(ctx, from)?, kind_of(ctx, to)?) {
+        (Kind::Int, Kind::Float) => m("arith.sitofp"),
+        (Kind::Float, Kind::Int) => m("arith.fptosi"),
+        (Kind::Int, Kind::Int) if a < b => m("arith.extsi"),
+        (Kind::Int, Kind::Int) if a > b => m("arith.trunci"),
+        (Kind::Float, Kind::Float) if a < b => m("arith.extf"),
+        (Kind::Float, Kind::Float) if a > b => m("arith.truncf"),
+        _ => None,
+    }
+}
+
+fn element(ctx: &Context, ty: TypeId) -> TypeId {
+    match ctx.get_type(ty) {
+        Some(Type::Vector { elem, .. }) | Some(Type::Tensor { elem, .. }) | Some(Type::Memref { elem, .. }) => *elem,
+        _ => ty,
+    }
+}
+
+// MARK: Bounds
+
+/// The `gen.trait`s defined, by name: what each lets a body use.
+#[derive(Debug, Default)]
+pub struct GenTraits {
+    defined: ConcurrentMap<String, Operations>,
+}
+
+impl GenTraits {
+    /// Defines `name`; a repeated name keeps its first definition.
+    pub fn define(&self, name: &str, ops: Operations) {
+        self.defined.entry(name.to_owned()).or_insert(ops);
+    }
+
+    pub fn get(&self, name: &str) -> Option<Operations> {
+        self.defined.get(name).map(|o| *o)
+    }
+}
+
+/// What a parameter bound by `bound` gives a body: every operation for `integer` (and, until universal parameters are removed, for an unbounded
+/// `<T>`), all but the bit ones for `float` and `number`, none for `type`, and the listed ones for a `gen.trait`. A `type.trait` gives what all
+/// its kinds have. `None` for a name that is no bound.
+///
+/// A `gen.trait` converted from text is registered when it is converted; one that came another way (decoded from a `.dilm`, made by the
+/// builder) is found in `module` and registered then.
+pub fn operations_of(module: &Module, ctx: &Context, bound: &str) -> Option<Operations> {
+    if let Some(ops) = known_operations(ctx, bound) {
+        return Some(ops);
+    }
+    let ops = trait_in_module(module, ctx, bound)?;
+    ctx.extension::<GenTraits>().define(bound, ops);
+    Some(ops)
+}
+
+/// The operations the `gen.trait` called `name` in `module` lists.
+fn trait_in_module(module: &Module, ctx: &Context, name: &str) -> Option<Operations> {
+    let (op_name, key) = (module.intern_string("gen.trait"), module.intern_string("operations"));
+    let (_, op) = module.ops.iter().find(|(_, op)| op.name == op_name && module.get_ident(op.sym_name) == name)?;
+    let AttrValue::Dict(items, _) = ctx.get_attr(op.attrs)? else {
+        return None;
+    };
+    let (_, v) = items.iter().find(|(k, _)| *k == key)?;
+    let AttrValue::List(names, _) = ctx.get_attr(*v)? else {
+        return None;
+    };
+    let ops: Vec<Operation> = names
+        .iter()
+        .filter_map(|n| match n {
+            AttrValue::Str(s, _) => Operation::parse(module.get_string(*s)),
+            _ => None,
+        })
+        .collect();
+    Some(Operations::of(&ops))
+}
+
+fn known_operations(ctx: &Context, bound: &str) -> Option<Operations> {
+    match bound {
+        "integer" | UNIVERSAL => return Some(Operations::ALL),
+        "float" | "number" => return Some(Operations::NUMERIC),
+        "type" => return Some(Operations::NONE),
+        _ => {}
+    }
+    if let Some(ops) = ctx.extension::<GenTraits>().get(bound) {
+        return Some(ops);
+    }
+    let kinds = ctx.extension::<TraitTable>().kinds(bound)?;
+    use crate::parser::ir::traits::{FLOAT, INT, OTHER};
+    Some(match kinds {
+        k if k & OTHER != 0 => Operations::NONE,
+        k if k & FLOAT != 0 => Operations::NUMERIC,
+        k if k & INT != 0 => Operations::ALL,
+        _ => Operations::NONE,
+    })
+}
+
+// MARK: Ops
+
+const TWO: OperandSpec = OperandSpec { name: "operands", arity: Arity::Exactly(2), constraint: Constraint::Any, ty: TypeRule::Free };
+const ONE: OperandSpec = OperandSpec { name: "operand", arity: Arity::Exactly(1), constraint: Constraint::Any, ty: TypeRule::Free };
+
+/// `%r = gen.<op> %a, %b : T`
+macro_rules! binary {
+    ($(($ident:ident, $name:literal, $flags:expr)),* $(,)?) => {$(
+        static $ident: OpSpec = OpSpec {
+            name: $name,
+            operands: &[TWO],
+            results: &[ResultSpec { name: "result", ty: TypeRule::Same("operands"), constraint: Constraint::Any }],
+            format: "$operands attr-dict : type($operands)",
+            flags: $flags,
+            hidden: &[],
+            type_attrs: &[],
+        };
+    )*};
+}
+
+/// `%c = gen.<op> %a, %b : T`, an `i1` (or a shaped one)
+macro_rules! compare {
+    ($(($ident:ident, $name:literal)),* $(,)?) => {$(
+        static $ident: OpSpec = OpSpec {
+            name: $name,
+            operands: &[TWO],
+            results: &[ResultSpec { name: "result", ty: TypeRule::BoolLike("operands"), constraint: Constraint::Any }],
+            format: "$operands attr-dict : type($operands)",
+            flags: OpFlags::PURE,
+            hidden: &[],
+            type_attrs: &[],
+        };
+    )*};
+}
+
+/// `%z = gen.<op> : T`
+macro_rules! constant {
+    ($(($ident:ident, $name:literal)),* $(,)?) => {$(
+        static $ident: OpSpec = OpSpec {
+            name: $name,
+            operands: &[],
+            results: &[ResultSpec { name: "result", ty: TypeRule::Free, constraint: Constraint::Sized }],
+            format: "attr-dict : type($result)",
+            flags: OpFlags::PURE,
+            hidden: &[],
+            type_attrs: &[],
+        };
+    )*};
+}
+
+const PURE: OpFlags = OpFlags::PURE;
+const COMM: OpFlags = OpFlags::PURE.union(OpFlags::COMMUTATIVE);
+// a division or remainder by zero traps (an integer one), so they are not pure
+const TRAPS: OpFlags = OpFlags::MAY_TRAP;
+
+binary! {
+    (ADD, "gen.add", COMM),
+    (SUB, "gen.sub", PURE),
+    (MUL, "gen.mul", COMM),
+    (DIV, "gen.div", TRAPS),
+    (REM, "gen.rem", TRAPS),
+    (AND, "gen.and", COMM),
+    (OR, "gen.or", COMM),
+    (XOR, "gen.xor", COMM),
+    (SHL, "gen.shl", PURE),
+    (SHR, "gen.shr", PURE),
+}
+
+compare! {
+    (EQ, "gen.eq"),
+    (NE, "gen.ne"),
+    (LT, "gen.lt"),
+    (LE, "gen.le"),
+    (GT, "gen.gt"),
+    (GE, "gen.ge"),
+}
+
+constant! {
+    (ZERO, "gen.zero"),
+    (ONE_, "gen.one"),
+}
+
+/// `%n = gen.neg %a : T`
+static NEG: OpSpec = OpSpec {
+    name: "gen.neg",
+    operands: &[ONE],
+    results: &[ResultSpec { name: "result", ty: TypeRule::Same("operand"), constraint: Constraint::Any }],
+    format: "$operand attr-dict : type($operand)",
+    flags: PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+/// `%w = gen.cast %a : T to U`
+static CAST: OpSpec = OpSpec {
+    name: "gen.cast",
+    operands: &[ONE],
+    results: &[ResultSpec { name: "result", ty: TypeRule::Free, constraint: Constraint::Sized }],
+    format: "$operand attr-dict : type($operand) to type($result)",
+    flags: PURE,
+    hidden: &[],
+    type_attrs: &[],
+};
+
+static SPECS: &[&OpSpec] = &[
+    &ADD, &SUB, &MUL, &DIV, &REM, &AND, &OR, &XOR, &SHL, &SHR, &EQ, &NE, &LT, &LE, &GT, &GE, &ZERO, &ONE_, &NEG, &CAST,
+];
+
+const OPS: &[&str] = &[
+    "gen.trait", "gen.add", "gen.sub", "gen.mul", "gen.div", "gen.rem", "gen.and", "gen.or", "gen.xor", "gen.shl", "gen.shr", "gen.eq",
+    "gen.ne", "gen.lt", "gen.le", "gen.gt", "gen.ge", "gen.zero", "gen.one", "gen.neg", "gen.cast",
+];
+
+fn find(name: &str) -> Option<&'static OpSpec> {
+    SPECS.iter().copied().find(|s| s.name == name)
+}
+
+#[derive(Debug, Default)]
+pub struct GenDialect;
+
+impl Declarative for GenDialect {
+    fn spec(&self, name: &str) -> Option<&'static OpSpec> {
+        find(name)
+    }
+}
+
+// MARK: gen.trait
+
+impl IrCstParser for GenDialect {
+    fn parse_op(&self, p: &mut Parser, name: &str) -> CstParserResult {
+        if name == "gen.trait" {
+            // gen.trait @name = [add, sub, ...]
+            p.symbol_ref();
+            p.expect(Eq);
+            if p.expect(LBracket) {
+                p.delimited(RBracket, Some(Comma), |p| {
+                    let n = p.start();
+                    p.expect(Identifier);
+                    n.complete(p, NodeKind::Name);
+                });
+            }
+            return CstParserResult::Success;
+        }
+        match find(name) {
+            Some(spec) => crate::parser::declarative::parse(p, spec),
+            None => CstParserResult::Skip,
+        }
+    }
+
+    fn op_syntax(&self, name: &str) -> Option<fn() -> AnnotatedString> {
+        (name == "gen.trait").then_some(trait_syntax as fn() -> AnnotatedString)
+    }
+}
+
+fn trait_syntax() -> AnnotatedString {
+    AnnotatedString::builder()
+        .plain("syntax: ")
+        .syntax(|s| s.keyword("gen.trait").plain(" ").global("@name").plain(" = ").punct("[").ty("add").punct(", ...]"))
+        .plain("\n  the operations a type bound by @name must give a meaning to, and all a generic body may use on it")
+        .build()
+}
+
+impl IrConverter for GenDialect {
+    fn convert_op(&self, cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
+        if name != "gen.trait" {
+            return match find(name) {
+                Some(spec) => {
+                    crate::parser::declarative::convert(cx, spec);
+                    ConvertResult::Success
+                }
+                None => ConvertResult::Skip,
+            };
+        }
+        let Some(sym) = cx.find(NodeKind::SymboldRef) else {
+            return ConvertResult::Success;
+        };
+        let Some(name_node) = cx.find_in(sym, NodeKind::Name) else {
+            return ConvertResult::Success;
+        };
+        let text = cx.name_text(name_node);
+        let at = cx.at_node(name_node);
+        cx.set_sym_name_at(&text, at);
+        let attr = cx.str_attr(&text);
+        cx.set_attr("sym_name", attr);
+
+        // the operations are the names after the op's own
+        let mut list = Vec::new();
+        let mut ops = Vec::new();
+        for n in cx.find_all(NodeKind::Name).into_iter().skip(1) {
+            let word = cx.name_text(n);
+            match Operation::parse(&word) {
+                Some(op) => {
+                    ops.push(op);
+                    list.push(AttrValue::Str(cx.string_id(&word), TokenSpanIndex::INVALID));
+                }
+                None => cx.error_node(n, GenUnknownOperation::diag(&word)),
+            }
+        }
+        let attr = cx.intern_attr(AttrValue::List(list, TokenSpanIndex::INVALID));
+        cx.set_attr("operations", attr);
+        cx.results(&[]);
+
+        // known as a bound from here on: an integer gives every operation, a float all but the bit ones
+        let ops = Operations::of(&ops);
+        cx.ctx().extension::<GenTraits>().define(&text, ops);
+        let mut kinds = vec!["integer".to_owned()];
+        if !ops.has_bits() {
+            kinds.push("float".to_owned());
+        }
+        cx.ctx().extension::<TraitTable>().define(&text, kinds);
+        ConvertResult::Success
+    }
+}
+
+fn dump_trait(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &crate::parser::ir::op::Op) -> Option<std::fmt::Result> {
+    let key = module.intern_string("operations");
+    let AttrValue::Dict(items, _) = ctx.get_attr(op.attrs)? else {
+        return None;
+    };
+    let (_, v) = items.iter().find(|(k, _)| *k == key)?;
+    let AttrValue::List(names, _) = ctx.get_attr(*v)? else {
+        return None;
+    };
+    Some((|| {
+        w.write_str("gen.trait ")?;
+        w.write_symbol_ref(module, &[op.sym_name])?;
+        w.write_str(" = [")?;
+        for (i, n) in names.iter().enumerate() {
+            if i != 0 {
+                w.write_str(", ")?;
+            }
+            if let AttrValue::Str(s, _) = n {
+                w.write_str(module.get_string(*s))?;
+            }
+        }
+        w.write_str("]")
+    })())
+}
+
+// MARK: Checks
+
+impl TypeVerify for GenDialect {
+    fn checks_op(&self, name: &str) -> bool {
+        name != "gen.trait" && name.starts_with("gen.")
+    }
+
+    /// A `gen` op on a parameter needs its operation in the parameter's bound (`E241`); on a concrete type it needs a meaning (`E243`).
+    fn type_findings(&self, env: &TypeEnv<'_>, op: OpId, out: &mut Vec<Finding>) {
+        let (module, ctx) = (env.module, env.ctx);
+        let data = module.op(op);
+        let name = module.get_string(data.name);
+        let Some(operation) = Operation::of_op(name) else {
+            return;
+        };
+        // the type the operation is done on: the operand's, or what a constant makes
+        let ty = match data.operands.first() {
+            Some(u) => env.ty(u.value),
+            None => match data.results.first() {
+                Some((v, _)) => env.ty(*v),
+                None => return,
+            },
+        };
+        match ctx.get_type(element(ctx, ty).base()) {
+            Some(Type::Generic(var)) => {
+                let var = *var;
+                let Some(owner) = module.enclosing_generic(ctx, op) else {
+                    return;
+                };
+                let Some(bound) = crate::parser::dialects::typedef::guard::effective_constraint(module, ctx, op, var) else {
+                    return;
+                };
+                let given = operations_of(module, ctx, &bound).unwrap_or(Operations::NONE);
+                if !given.has(operation) {
+                    let param = crate::parser::ir::dumper::generic_param_name(ctx, module, owner, var).unwrap_or("T");
+                    out.push(Finding { op, diag: GenOpNotInBound::diag(name, param, &bound, operation.name()) });
+                }
+            }
+            _ => {
+                let has = match operation {
+                    Operation::Cast => kind_of(ctx, ty).is_some(),
+                    _ => kind_of(ctx, ty).and_then(|k| meaning(name, k)).is_some(),
+                };
+                if !has {
+                    out.push(Finding { op, diag: GenNoMeaning::diag(name, &env.show(ty)) });
+                }
+            }
+        }
+    }
+}
+
+// MARK: The dialect
+
+impl IrDialect for GenDialect {
+    fn name(&self) -> &'static str {
+        "gen"
+    }
+
+    fn match_rules(&self) -> &'static [MatchRule] {
+        &[MatchRule::Prefix("gen.")]
+    }
+
+    fn valid_ops(&self) -> &'static [&'static str] {
+        OPS
+    }
+
+    fn op_flags(&self, name: &str) -> OpFlags {
+        if name == "gen.trait" {
+            return OpFlags::SYMBOL | OpFlags::PURE;
+        }
+        find(name).map_or(OpFlags::empty(), |spec| spec.flags)
+    }
+
+    fn op_spec(&self, name: &str) -> Option<&'static OpSpec> {
+        find(name)
+    }
+
+    fn as_cst_parser(&self) -> Option<&dyn IrCstParser> {
+        Some(self)
+    }
+
+    fn as_converter(&self) -> Option<&dyn IrConverter> {
+        Some(self)
+    }
+
+    fn as_type_verifier(&self) -> Option<&dyn TypeVerify> {
+        Some(self)
+    }
+
+    fn as_lsp(&self) -> Option<&dyn crate::parser::ir::dialect::lsp::DialectLsp> {
+        Some(self)
+    }
+
+    fn dump(&self, writer: &mut Writer<'_>, ctx: &Context, module: &Module, item: DumpItem<'_>) -> Option<std::fmt::Result> {
+        if let DumpItem::Operation(op) = item {
+            if module.get_string(op.name) == "gen.trait" {
+                return dump_trait(writer, ctx, module, op);
+            }
+        }
+        crate::parser::declarative::dump_item(writer, ctx, module, item, find)
+    }
+}
+
+impl crate::parser::ir::dialect::lsp::DialectLsp for GenDialect {
+    fn hover_op(&self, _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>, _op: OpId, op_name: &str) -> Option<String> {
+        if op_name == "gen.trait" {
+            return Some("A bound for type parameters: the operations a type must give a meaning to, and all a generic body may use on it.".to_owned());
+        }
+        let operation = Operation::of_op(op_name)?;
+        let int = meaning(op_name, Kind::Int).map(|m| m.op);
+        let float = meaning(op_name, Kind::Float).map(|m| m.op);
+        Some(format!(
+            "`{op_name}`: the `{}` operation on a value of a type parameter. Specialized to {} for an integer and {} for a float.",
+            operation.name(),
+            int.map_or("nothing".to_owned(), |o| format!("`{o}`")),
+            float.map_or("nothing".to_owned(), |o| format!("`{o}`")),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests;

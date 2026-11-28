@@ -208,7 +208,7 @@ struct Rewriter<'a> {
 
 impl Rewriter<'_> {
     fn var(&self, var: GenericVar) -> GenericVar {
-        GenericVar { owner: self.ops.get(&var.owner).copied().unwrap_or(var.owner), index: var.index }
+        var
     }
 
     fn dialect(&self, id: DialectId) -> DialectId {

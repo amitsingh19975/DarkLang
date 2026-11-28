@@ -343,7 +343,7 @@ impl<'a> Encoder<'a> {
     }
 
     fn var(&mut self, w: &mut Writer, var: GenericVar) -> Result<(), DilmError> {
-        w.var(self.op_ref(var.owner, "a generic parameter")?);
+        // a position in the header of the generic symbol around the use: nothing else to write
         w.var(u64::from(var.index));
         Ok(())
     }

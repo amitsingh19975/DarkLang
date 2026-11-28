@@ -38,6 +38,7 @@ pub fn builtins() -> Vec<ArcDialect> {
         Arc::new(TypeDialect),
         Arc::new(TargetDialect),
         Arc::new(UbDialect),
+        Arc::new(crate::parser::dialects::generic::GenDialect),
         Arc::new(IndexDialect),
         Arc::new(ComplexDialect),
         Arc::new(LlvmDialect),

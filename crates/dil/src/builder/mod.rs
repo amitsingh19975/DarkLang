@@ -304,6 +304,9 @@ pub struct Builder {
     uses: Vec<SymbolUse>,
     /// Region labels already used (`bb0`…), per region.
     labels: std::collections::HashMap<RegionId, HashSet<IdentifierId>>,
+    /// The `type.def`s whose body is being built, innermost last: their headers name the parameters a type uses there (a function's body is
+    /// found from the block ops go into).
+    generic_scope: Vec<OpId>,
 }
 
 impl Default for Builder {
@@ -358,6 +361,7 @@ impl Builder {
             defs: Vec::new(),
             uses: Vec::new(),
             labels: Default::default(),
+            generic_scope: Vec::new(),
         }
     }
 
