@@ -80,6 +80,14 @@ class Gen_Constant<string mnemonic> : Gen_Op<mnemonic, [Pure]> {
 def Gen_ZeroOp : Gen_Constant<"zero">;
 def Gen_OneOp  : Gen_Constant<"one">;
 
+// `%r = gen.call @f(%a, %b) : (i32, i32) -> i32`: a call of a generic function that is not instantiated yet (MLIR's `func.call` checks its
+// types against the callee's parameters); `gen-specialize` makes it a `func.call` of the instance.
+def Gen_CallOp : Gen_Op<"call"> {
+  let arguments = (ins FlatSymbolRefAttr:$callee, Variadic<AnyType>:$args);
+  let results = (outs Variadic<AnyType>:$results);
+  let assemblyFormat = "$callee `(` $args `)` attr-dict `:` functional-type($args, $results)";
+}
+
 // `%w = gen.cast %a : T to U`
 def Gen_CastOp : Gen_Op<"cast", [Pure]> {
   let arguments = (ins AnyType:$operand);

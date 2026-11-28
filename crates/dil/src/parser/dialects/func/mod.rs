@@ -75,6 +75,35 @@ impl IrDialect for FuncDialect {
         mlir::convert(ctx, module, op, emit)
     }
 
+    /// A call of a generic function is built as `gen.call` (`crates/mlir/shim/gen`), which `gen-specialize` turns into a call of an instance.
+    fn mlir_name(
+        &self,
+        ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+    ) -> Option<&'static str> {
+        use crate::parser::ir::{attr::AttrValue, symbols::SymbolUse};
+        if module.get_string(module.op(op).name) != "func.call" {
+            return None;
+        }
+        let attr = |id: crate::parser::ir::ids::OpId, key| match ctx.get_attr(module.op(id).attrs) {
+            Some(AttrValue::Dict(items, _)) => items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v)),
+            _ => None,
+        };
+        let Some(AttrValue::SymbolRef(path, _)) = attr(op, module.keys.callee) else {
+            return None;
+        };
+        let use_ = SymbolUse {
+            block: module.op(op).parent,
+            op,
+            path: path.iter().copied().collect(),
+            at: dark_lang_common::lexer::token_buffer::TokenIndex::INVALID,
+            ends: Default::default(),
+        };
+        let callee = module.symbols.resolve(module, &use_).ok()?;
+        (module.ops.contains(callee) && attr(callee, module.keys.generics).is_some()).then_some("gen.call")
+    }
+
     fn mlir_region_count(
         &self,
         _ctx: &crate::parser::ir::context::Context,

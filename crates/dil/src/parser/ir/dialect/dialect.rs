@@ -291,6 +291,17 @@ pub trait IrDialect: std::fmt::Debug + Send + Sync + 'static {
         module.op(op).regions.len()
     }
 
+    /// The name MLIR builds `op` (an op of this dialect) under, when it is not the op's own: a call of a generic function is `gen.call`, since
+    /// MLIR's `func.call` checks its types against the callee's parameters. `None` keeps the op's name.
+    fn mlir_name(
+        &self,
+        _ctx: &Context,
+        _module: &crate::parser::ir::module::Module,
+        _op: crate::parser::ir::ids::OpId,
+    ) -> Option<&'static str> {
+        None
+    }
+
     /// How the dialect checks the types of its ops, right after the structure is (see
     /// [`TypeVerify`](crate::parser::verify::TypeVerify)).
     fn as_type_verifier(&self) -> Option<&dyn crate::parser::verify::TypeVerify> {

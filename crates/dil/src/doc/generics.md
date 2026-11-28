@@ -1,8 +1,8 @@
 # Generics (rewrite: design, not built)
 
-Status: **stages 1 to 3 built** (2026-11-28): positional parameters, the `gen` dialect with its meaning table and bound checks,
-specialization in DIL that lowers `gen` ops per instance, and the MLIR `gen` dialect that a generic DIL function is built into. Stages 4
-and 5 are proposed. This replaces the current generics (`Type::Generic` tied to its owner op, `type.def` applications, `type.if`, the `specialize`
+Status: **stages 1 to 4 built** (2026-11-28): positional parameters, the `gen` dialect with its meaning table and bound checks,
+specialization in DIL that lowers `gen` ops per instance, the MLIR `gen` dialect that a generic DIL function is built into, and
+`gen-specialize` in MLIR, run by the JIT. Stage 5 is proposed, and with it the switch of the default native path to MLIR specialization. This replaces the current generics (`Type::Generic` tied to its owner op, `type.def` applications, `type.if`, the `specialize`
 pass that clones `@f$i32`, universal parameters checked at each instance); the old parts stay until their stage replaces them.
 
 ## Goals
@@ -122,8 +122,17 @@ A C++ dialect in `crates/mlir/shim`, defined with ODS and built by `build.rs` th
    `!gen.param<i>`, and the DIL `gen` ops cross by name (`mlir_ops`). Tests: parse, verify and print back; the verifier refuses operands of
    two parameters; a generic DIL function builds into verified generic MLIR. The MLIR `gen.lt` writes its result type
    (`: !gen.param<0> -> i1`), since MLIR's format can't infer it.
-4. **MLIR specialization and native code**: `gen-specialize`, the JIT pipeline, `.dilm` MLIR payloads for generic items; tests that the VM and
-   native code agree on every generic test.
+4. **MLIR specialization and native code** (built): `shim/gen/specialize.cpp` is `gen-specialize`. A call of a generic function is built as
+   `gen.call` (the `func` dialect's `mlir_name` hook: MLIR's `func.call` checks its types against the callee's parameters); the pass binds the
+   callee's `!gen.param<i>` by matching its signature against the call, clones it once per set of types (`AttrTypeReplacer` replaces the
+   parameters everywhere, the function type and block arguments too), rewrites its `gen` ops to `arith` with MLIR's typed builders (the
+   same table as DIL's), specializes the calls inside in turn, makes each `gen.call` a `func.call` of its instance (`@poly$f64`), and drops
+   the generic functions. `jit::lower_with` runs it first. Tests: one instance per set of types and no `gen` left; an uncalled generic
+   function is dropped; and the same generic program specialized in MLIR and run natively gives the VM's answers (DIL-specialized) for
+   `i32`, `i64`, `f32` and `f64`.
+   **Not switched yet**: the default native path (`frontend::compile`, `STANDARD`) still specializes in DIL first, and a `.dilm` keeps a
+   generic function as DIL only. Both wait for stage 5: a generic body written the old way (`arith.addi` on `T`, `type.if`) cannot be built
+   into MLIR, whose `arith` refuses `!gen.param`. A generic value parameter (`N: index` as a dimension) is not built into MLIR yet either.
 5. **Removal**: `Type::Generic(owner, index)`, `type.if`, the old `specialize`, universal parameters, E154/E155 as they are; the docs
    (`types.md`, `verify.md`, `differences.md`, `leftovers.md`) and the tests move to the new forms.
 

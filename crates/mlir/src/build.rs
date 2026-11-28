@@ -1807,7 +1807,11 @@ impl<'c, 'm> Builder<'c, 'm> {
 
     fn op(&mut self, id: OpId) -> Result<melior::ir::Operation<'c>, String> {
         let op = self.ours.op(id).clone();
-        let name = self.ours.get_string(op.name).to_owned();
+        let mut name = self.ours.get_string(op.name).to_owned();
+        // the name MLIR builds it under, when its dialect says another (a call of a generic function)
+        if let Some(other) = self.dialect(op.dialect).and_then(|d| d.mlir_name(self.dil, self.ours, id)) {
+            name = other.to_owned();
+        }
         let at = |e: String| format!("{name}: {e}");
 
         // the location is taken now: the ops of its regions change the line while they are built

@@ -44,6 +44,8 @@ pub fn lower(context: &Context, module: &mut Module) -> Result<(), String> {
 /// Lowers `module` to the `llvm` dialect; quick-tier callers pass `canonicalize = false` to skip
 /// MLIR's canonicalizer when fast compilation matters more than folding.
 pub fn lower_with(context: &Context, module: &mut Module, canonicalize: bool) -> Result<(), String> {
+    // generic functions first: instances with concrete types, so nothing after this sees a type parameter
+    crate::gen_dialect::specialize(module)?;
     let has = dialects_in(module);
     let scf = has.scf || has.affine || has.vector;
     let manager = PassManager::new(context);

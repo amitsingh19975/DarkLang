@@ -11,6 +11,22 @@ unsafe extern "C" {
     pub(crate) fn dark_mlir_load_gen(context: mlir_sys::MlirContext);
     fn dark_mlir_gen_param(context: mlir_sys::MlirContext, index: u32) -> mlir_sys::MlirType;
     fn dark_mlir_gen_param_index(ty: mlir_sys::MlirType) -> i32;
+    // `shim/gen/specialize.cpp`
+    fn dark_mlir_gen_specialize(module: mlir_sys::MlirOperation, error: *mut std::ffi::c_char, capacity: usize) -> i32;
+}
+
+/// `gen-specialize`: makes an instance of each generic function (a `func.func` with `generics`) for each set of concrete types its calls give,
+/// with its `gen` ops rewritten to `arith`, points the calls at them, and removes the generic functions. The number of instances made.
+pub fn specialize(module: &mut melior::ir::Module<'_>) -> Result<u32, String> {
+    let mut error = vec![0 as std::ffi::c_char; 512];
+    // SAFETY: the module's operation, and a buffer of the size given
+    let made = unsafe { dark_mlir_gen_specialize(module.as_operation().to_raw(), error.as_mut_ptr(), error.len()) };
+    if made < 0 {
+        // SAFETY: the shim wrote a string ended by a zero into the buffer
+        let why = unsafe { std::ffi::CStr::from_ptr(error.as_ptr()) };
+        return Err(format!("gen-specialize: {}", why.to_string_lossy()));
+    }
+    Ok(made as u32)
 }
 
 /// `!gen.param<index>`: the type parameter at `index` of the generic function it is used in.
@@ -91,6 +107,98 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         for want in ["!gen.param<0>", "gen.mul", "gen.one", "gen.add", "gen.lt", "gen.cast"] {
             assert!(printed.contains(want), "{want}:\n{printed}");
         }
+    }
+
+    const PROGRAM: &str = "func.func @poly<T: number>(%x: T, %a: T, %b: T) -> T {\n %xx = gen.mul %x, %x : T\n %ax = gen.mul %a, %xx : T\n \
+                           %r = gen.add %ax, %b : T\n func.return %r : T\n}\n\
+                           func.func @shift<T: number>(%a: T) -> f64 {\n %n = gen.neg %a : T\n %one = gen.one : T\n %s = gen.add %n, %one : T\n \
+                           %lt = gen.lt %s, %a : T\n %f = gen.cast %s : T to f64\n func.return %f : f64\n}\n\
+                           func.func @pi(%x: i64) -> i64 {\n %r = func.call @poly(%x, %x, %x) : (i64, i64, i64) -> i64\n func.return %r : i64\n}\n\
+                           func.func @pf(%x: f64) -> f64 {\n %r = func.call @poly(%x, %x, %x) : (f64, f64, f64) -> f64\n func.return %r : f64\n}\n\
+                           func.func @si(%x: i32) -> f64 {\n %r = func.call @shift(%x) : (i32) -> f64\n func.return %r : f64\n}\n\
+                           func.func @sf(%x: f32) -> f64 {\n %r = func.call @shift(%x) : (f32) -> f64\n func.return %r : f64\n}";
+
+    /// The same generic program, specialized in MLIR and run natively, and specialized in DIL and run on the VM: the same answers.
+    #[test]
+    fn generic_code_specialized_in_mlir_runs_natively_as_the_vm_runs_it() {
+        use std::sync::Arc;
+
+        use dark_lang_dil::vm::{Value, Vm};
+
+        use crate::orc::OrcJit;
+
+        let ctx = Arc::new(dark_lang_dil::parser::ir::context::Context::new());
+        let module = dark_lang_dil::vm::parse_module(&ctx, PROGRAM, "generic.dil").expect("parses");
+        let compiled = crate::frontend::Compiled { ctx, module };
+        let context = jit::context();
+        let mut built = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        jit::lower(&context, &mut built).unwrap_or_else(|e| panic!("{e}"));
+        let orc = OrcJit::new().expect("a JIT");
+        orc.add_module(&built, 2).expect("compiles");
+        // SAFETY: the functions of this module, with these signatures
+        let (pi, pf, si, sf): (extern "C" fn(i64) -> i64, extern "C" fn(f64) -> f64, extern "C" fn(i32) -> f64, extern "C" fn(f32) -> f64) = unsafe {
+            (
+                std::mem::transmute(orc.lookup("pi").expect("pi")),
+                std::mem::transmute(orc.lookup("pf").expect("pf")),
+                std::mem::transmute(orc.lookup("si").expect("si")),
+                std::mem::transmute(orc.lookup("sf").expect("sf")),
+            )
+        };
+
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(PROGRAM).unwrap_or_else(|e| panic!("{e}"));
+        for x in [-3i64, 0, 2, 7] {
+            assert_eq!(vm.call("pi", &[Value::Int(x)]), Ok(Value::Int(pi(x))), "pi({x})");
+            assert_eq!(vm.call("si", &[Value::Int(x)]), Ok(Value::Float(si(x as i32))), "si({x})");
+        }
+        for x in [-1.5f64, 0.0, 2.25] {
+            assert_eq!(vm.call("pf", &[Value::Float(x)]), Ok(Value::Float(pf(x))), "pf({x})");
+            assert_eq!(vm.call("sf", &[Value::Float(x)]), Ok(Value::Float(sf(x as f32))), "sf({x})");
+        }
+        assert_eq!(pi(3), 30);
+        assert_eq!(sf(2.5), -1.5);
+    }
+
+    /// One instance per set of types, named after them; the generic functions are gone.
+    #[test]
+    fn mlir_specialization_makes_one_instance_per_set_of_types() {
+        use std::sync::Arc;
+        let ctx = Arc::new(dark_lang_dil::parser::ir::context::Context::new());
+        let module = dark_lang_dil::vm::parse_module(&ctx, PROGRAM, "generic.dil").expect("parses");
+        let compiled = crate::frontend::Compiled { ctx, module };
+        let context = jit::context();
+        let mut built = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(specialize(&mut built), Ok(4));
+        assert!(built.as_operation().verify(), "verifies:\n{}", built.as_operation());
+        let printed = built.as_operation().to_string();
+        for name in ["@poly$i64", "@poly$f64", "@shift$i32", "@shift$f32"] {
+            assert!(printed.contains(name), "{name}:\n{printed}");
+        }
+        assert!(!printed.contains("gen."), "no gen op or type is left:\n{printed}");
+    }
+
+    /// A generic function nothing calls is dropped by lowering, so the rest still reaches LLVM.
+    #[test]
+    fn an_uncalled_generic_function_is_dropped_when_lowering() {
+        use std::sync::Arc;
+        let ctx = Arc::new(dark_lang_dil::parser::ir::context::Context::new());
+        let module = dark_lang_dil::vm::parse_module(
+            &ctx,
+            "func.func @twice<T: number>(%a: T) -> T {\n %s = gen.add %a, %a : T\n func.return %s : T\n}\n\
+             func.func @answer() -> i64 {\n %c = arith.constant 42 : i64\n func.return %c : i64\n}",
+            "lib.dil",
+        )
+        .expect("parses");
+        let compiled = crate::frontend::Compiled { ctx, module };
+        let context = jit::context();
+        let mut built = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        jit::lower(&context, &mut built).unwrap_or_else(|e| panic!("{e}"));
+        let orc = crate::orc::OrcJit::new().expect("a JIT");
+        orc.add_module(&built, 2).expect("compiles");
+        // SAFETY: a function of this module, with this signature
+        let answer: extern "C" fn() -> i64 = unsafe { std::mem::transmute(orc.lookup("answer").expect("answer")) };
+        assert_eq!(answer(), 42);
     }
 
     #[test]

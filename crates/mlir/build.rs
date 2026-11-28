@@ -54,6 +54,7 @@ fn tablegen_gen_dialect(out: &std::path::Path) {
 fn main() {
     println!("cargo:rerun-if-changed=shim/gen/Gen.td");
     println!("cargo:rerun-if-changed=shim/gen/gen.cpp");
+    println!("cargo:rerun-if-changed=shim/gen/specialize.cpp");
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     tablegen_gen_dialect(&out);
     println!("cargo:rerun-if-changed=shim/lljit.cpp");
@@ -66,6 +67,7 @@ fn main() {
         .file("shim/costs.cpp")
         // the `gen` dialect, from what `mlir-tblgen` made of `shim/gen/Gen.td`
         .file("shim/gen/gen.cpp")
+        .file("shim/gen/specialize.cpp")
         .include(&out)
         .include(llvm_config(&["--includedir"]))
         .std("c++17")
