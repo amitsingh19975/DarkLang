@@ -155,7 +155,7 @@ fn written_operands(cx: &mut OpConv) -> Vec<crate::parser::cst::NodeId> {
 fn walk(ctx: &crate::parser::ir::context::Context, mut ty: TypeId, indices: &[i64]) -> Option<TypeId> {
     for &i in indices {
         ty = match ctx.get_type(ty.base())? {
-            Type::Aggregate { fields, .. } => fields.get(usize::try_from(i).ok()?)?.ty,
+            Type::Struct { fields, .. } => fields.get(usize::try_from(i).ok()?)?.ty,
             Type::Array { elem, .. } | Type::Vector { elem, .. } => *elem,
             _ => return None,
         };
@@ -174,7 +174,7 @@ fn int_of(ctx: &crate::parser::ir::context::Context, module: &crate::parser::ir:
 /// The element of a composite that `n` operands construct.
 fn part_type(cx: &OpConv, composite: TypeId, i: usize) -> Option<TypeId> {
     match cx.type_of(composite)? {
-        Type::Aggregate { fields, .. } => fields.get(i).map(|f| f.ty),
+        Type::Struct { fields, .. } => fields.get(i).map(|f| f.ty),
         Type::Array { elem, .. } | Type::Vector { elem, .. } => Some(elem),
         _ => None,
     }
@@ -298,7 +298,7 @@ fn ty_of(rw: &Rw, v: ValueId) -> TypeId {
 /// (`true` for an array or struct, the type of part `i`, the number of parts) of a composite.
 fn parts(rw: &Rw, ty: TypeId) -> Option<(Shape, usize)> {
     match rw.ctx().get_type(ty.base())? {
-        Type::Aggregate { fields, .. } => Some((Shape::Struct, fields.len())),
+        Type::Struct { fields, .. } => Some((Shape::Struct, fields.len())),
         Type::Array { len, .. } => Some((Shape::Array, len.value()? as usize)),
         Type::Vector { dims, .. } => Some((Shape::Vector, match dims.first()? {
             crate::parser::ir::types::VecDim::Fixed(n) => *n as usize,
@@ -317,7 +317,7 @@ enum Shape {
 
 fn part_ty(rw: &Rw, ty: TypeId, i: usize) -> Option<TypeId> {
     match rw.ctx().get_type(ty.base())? {
-        Type::Aggregate { fields, .. } => fields.get(i).map(|f| f.ty),
+        Type::Struct { fields, .. } => fields.get(i).map(|f| f.ty),
         Type::Array { elem, .. } | Type::Vector { elem, .. } => Some(*elem),
         _ => None,
     }

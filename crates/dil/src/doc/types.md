@@ -53,9 +53,9 @@ memref<8x8xf32, #layout, 1>      trailing attributes: layout, memory space
 tensor<4x4xvector<4xf32>>        nested element types
 complex<f32>                     takes a type
 tuple<i32, f32, tensor<2xi8>>    takes types
-struct<x: f32, y: f32>           named fields, all present
-union<i: i32, f: f32>            named fields, sharing storage
-struct<packed, a: i8, b: i32>    a bare word first says how it is laid out in memory
+struct<x: f32, y: f32>           named fields, C's layout
+struct<reorder, a: i8, b: i32>   a word first says how it is laid out in memory
+struct<[reorder, packed], a: i3, b: i5>   two words in brackets
 ```
 
 A dimension list is written without spaces (`4x8xf32`). The lexer splits it into glued tokens
@@ -67,29 +67,39 @@ dimensions belongs to that element type and nests as another `TypeParams`.
 attributes. Scalable brackets are accepted on any shaped type; rejecting them outside `vector` is the
 converter's job.
 
-`struct` and `union` take `name: type` fields, and before them a word for the layout, as Zig has `extern`, `struct` and
-`packed struct`: none (the default, the language's own layout, also written `reorder`: by decreasing alignment, no padding
-between fields, the smallest the struct can be), `c` (fields as declared, each at a multiple of its alignment, what C does)
-or `packed`. Everything shared with C or LLVM is `c`: `!llvm.struct<(i32, f32)>`, a memref's descriptor, the type-information
-records, and a struct a C function takes. A tuple is a struct whose fields are named by position, so `tuple<A, B>` is `struct<0: A, 1: B>` and
-is laid out as any struct is; `tuple<c, A, B>` is `struct<c, 0: A, 1: B>` (what `!llvm.struct<(A, B)>` is), and a struct of positional fields prints as a tuple. A variant of an enum is a `c` struct that
-starts with the tag, so the tag is at offset 0 in every variant (a plain struct would put it after a wider field).
-A packed aggregate is **one integer** of as many bits as its fields hold, the first field in the least significant
-bits, on every target: `struct<packed, a: i3, b: i5>` is an `i8` with `a` in bits 0..3 and `b` in bits 3..8 (so it is
-how a bitfield is written). It holds integers, floats, pointers and other packed aggregates, at most 128 bits; a field of
-it has no address (`memref.field` of one is refused). A packed union is as wide as its widest field. The type keeps its
-declared order whatever the layout (`struct.make` takes the fields as declared); only the offsets move, and
-`layout.size_of`, `offset_of` and every lowering use the same rule. The layout is part of the type:
-`struct<packed, a: i8>`, `struct<c, a: i8>` and `struct<a: i8>` are three types.
+`struct` takes `name: type` fields, and before them the words of its layout, which the front end chooses per type:
+
+- none: C's layout, and `!llvm.struct`'s. The fields in the order written, each at the next multiple of its alignment, the whole
+  padded to the largest alignment. Everything shared with C or LLVM is this: `!llvm.struct<(i32, f32)>`, a memref's descriptor, the
+  type-information records, a struct a C function takes.
+- `reorder`: the fields placed by decreasing alignment (a stable sort: fields of one alignment keep their order), so no padding lies
+  between them. The type keeps the order written (`struct.make` takes the fields as written, `struct.extract` names one); only the
+  offsets move. This is how a generic struct gets the best order for each instance: the rule runs on the instance's types.
+- `packed`: as Zig's `packed struct`, **one integer** of as many bits as the fields hold, the first field in the least significant
+  bits, on every target: `struct<packed, a: i3, b: i5>` is an `i8` with `a` in bits 0..3 and `b` in bits 3..8 (so it is how a
+  bitfield is written). It holds integers, floats, pointers and other packed structs, at most 128 bits; a field of it has no address
+  (`memref.field` of one is refused). `lower-packed` makes it the integer.
+- `[reorder, packed]`: packed, the widest field first.
+
+`layout.size_of`, `offset_of` and every lowering use the same rule (`ir/layout.rs`). The layout is part of the type:
+`struct<packed, a: i8>`, `struct<reorder, a: i8>` and `struct<a: i8>` are three types. A tuple is a struct whose fields are named
+by position, so `tuple<A, B>` is `struct<0: A, 1: B>`, `tuple<reorder, A, B>` is `struct<reorder, 0: A, 1: B>`, and a struct of
+positional fields prints as a tuple.
+
+There is no union type. A front end holds a union as its storage, as Rust does: an integer when it is as large as its alignment of
+1, 2, 4, 8 or 16 bytes, otherwise `array<size/align x i(align*8)>`; a field is stored into a slot of the storage and loaded back
+(`llvm.alloca`, `llvm.store`, `llvm.load`), which LLVM's SROA turns into a bitcast or an `extractvalue`. An enum is a `struct` of a
+tag and that storage.
 
 **Byte order.** Memory holds a multi-byte integer as the target does (`TargetSpec::is_little_endian`), and values in
 registers have no byte order. So `arith.bitcast` of a float and an integer, and the bit positions of a packed struct,
-mean the same everywhere, while a union read as another field than the one written follows memory, since a field goes through it
-(`lower-unions`): a narrower one is the low bytes on a little endian target and the high ones on a big endian one. Data in the other byte order is
-converted with `math.bswap`, never through types. They are structural: two field lists with the same
-names, order and types are one type, and a repeated name is `E108`. Give one a name, and generics,
-with `type.def`: `type.def @bits = union<i: i32, f: !gen.t<0>>`. The ops on them are in the
-standard library chapter.
+mean the same everywhere, while storage written as one type and read as another follows memory: a narrower one is the low bytes
+on a little endian target and the high ones on a big endian one. Data in the other byte order is converted with `math.bswap`,
+never through types.
+
+Structs are structural: two field lists with the same names, order, types and layout are one type, and a repeated name is `E108`.
+Give one a name, and generics, with `type.def`: `type.def @pair = struct<reorder, a: !gen.t<0>, b: i8>`. The ops on them are in
+the standard library chapter.
 
 ## Function types
 

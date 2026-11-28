@@ -236,7 +236,7 @@ mod tests {
 
 /// The zero of a type, for a value that has none to give (`ub.poison`): an integer, a float, a pointer, or a struct or a vector of those.
 pub fn zero_value(ctx: &Context, ty: TypeId, index_bits: u32) -> Result<Value, String> {
-    use crate::parser::ir::types::{AggKind, Type, VecDim};
+    use crate::parser::ir::types::{Type, VecDim};
     use std::sync::Arc;
     let base = ty.base();
     match ctx.get_type(base).cloned() {
@@ -252,8 +252,7 @@ pub fn zero_value(ctx: &Context, ty: TypeId, index_bits: u32) -> Result<Value, S
                 Ok(Value::Float(0.0))
             }
         }
-        Some(Type::Aggregate {
-            kind: AggKind::Struct,
+        Some(Type::Struct {
             fields,
             ..
         }) => Ok(Value::Struct(Arc::new(

@@ -461,7 +461,7 @@ fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
 /// The type of the parts of the pair `(T, T)` that `IAddCarry` and the like give.
 fn pair_part(cx: &mut OpConv, pair: TypeId) -> TypeId {
     match cx.type_of(pair) {
-        Some(Type::Aggregate { fields, .. }) if !fields.is_empty() => fields[0].ty,
+        Some(Type::Struct { fields, .. }) if !fields.is_empty() => fields[0].ty,
         _ => pair,
     }
 }
@@ -562,7 +562,7 @@ fn lower(rw: &mut Rw, op: crate::parser::ir::ids::OpId, how: How) -> Option<()> 
             let value = rw.m().attr(op, "value")?.clone();
             let attr = rw.ctx().intern_attr(value);
             // an array, a struct or a matrix is made of its parts
-            if matches!(rw.ctx().get_type(ty.base())?, Type::Array { .. } | Type::Aggregate { .. }) {
+            if matches!(rw.ctx().get_type(ty.base())?, Type::Array { .. } | Type::Struct { .. }) {
                 let made = composite_constant(rw, op, attr, ty)?;
                 return rw.replace(op, &[made]);
             }
@@ -742,7 +742,7 @@ pub(super) fn composite_constant(rw: &mut Rw, op: crate::parser::ir::ids::OpId, 
             let _ = len;
             vec![elem; n]
         }
-        Type::Aggregate { fields, .. } => fields.iter().map(|f| f.ty).collect(),
+        Type::Struct { fields, .. } => fields.iter().map(|f| f.ty).collect(),
         _ => {
             // a leaf: a literal gets the type it stands for
             let literal = match written {

@@ -47,6 +47,7 @@ use crate::{
 
 use super::vm::{int_of, raw_indices};
 use crate::parser::ir::layout::field_offsets;
+use crate::parser::ir::types::StructLayout;
 
 const fn one(name: &'static str, constraint: Constraint, ty: TypeRule) -> OperandSpec {
     OperandSpec {
@@ -431,11 +432,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
                         ty,
                     })
                     .collect();
-                let pair = cx.intern_type(Type::Aggregate {
-                    kind: crate::parser::ir::types::AggKind::Struct,
-                    fields,
-                    repr: crate::parser::ir::types::Repr::C,
-                });
+                let pair = cx.intern_type(Type::Struct { fields, layout: crate::parser::ir::types::StructLayout::empty() });
                 cx.results(&[pair]);
             }
             ConvertResult::Success
@@ -497,7 +494,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             let mut part = container;
             for &i in &positions {
                 part = match cx.type_of(part) {
-                    Some(Type::Aggregate { fields, .. }) => match fields.get(i as usize) {
+                    Some(Type::Struct { fields, .. }) => match fields.get(i as usize) {
                         Some(f) => f.ty,
                         None => break,
                     },
@@ -985,7 +982,7 @@ impl InitBuilder<'_> {
 
     /// The size and the alignment LLVM gives a type of `lowered` (the types that come out of [`Self::lowered`]).
     fn llvm_layout(&self, ty: crate::parser::ir::ids::TypeId) -> Option<(usize, usize)> {
-        use crate::parser::ir::types::{AggKind, Dim, FloatKind};
+        use crate::parser::ir::types::{Dim, FloatKind};
         match self.ctx.get_type(ty.base())?.clone() {
             Type::Integer(n) if (1..=128).contains(&n) => {
                 let size = (n as usize).div_ceil(8).next_power_of_two();
@@ -1000,7 +997,7 @@ impl InitBuilder<'_> {
                 let (size, align) = self.llvm_layout(elem)?;
                 Some((size.checked_mul(n as usize)?, align))
             }
-            Type::Aggregate { kind: AggKind::Struct, fields, .. } => {
+            Type::Struct { fields, .. } => {
                 let (mut at, mut align) = (0usize, 1usize);
                 for f in &fields {
                     let (size, a) = self.llvm_layout(f.ty)?;
@@ -1015,7 +1012,7 @@ impl InitBuilder<'_> {
 
     /// The offset LLVM gives field `index` of the struct type `ty`.
     fn llvm_offset(&self, ty: crate::parser::ir::ids::TypeId, index: usize) -> Option<usize> {
-        let Type::Aggregate { fields, .. } = self.ctx.get_type(ty.base())?.clone() else { return None };
+        let Type::Struct { fields, .. } = self.ctx.get_type(ty.base())?.clone() else { return None };
         let mut at = 0usize;
         for (i, f) in fields.iter().enumerate() {
             let (size, a) = self.llvm_layout(f.ty)?;
@@ -1028,24 +1025,23 @@ impl InitBuilder<'_> {
         None
     }
 
-    /// The order the fields of a struct are laid out in: as declared, or by offset for a reordered one.
-    fn order(&self, ty: crate::parser::ir::ids::TypeId, count: usize) -> Option<Vec<usize>> {
-        let offsets = field_offsets(self.module, self.ctx, ty)?;
-        let mut order: Vec<usize> = (0..count).collect();
-        order.sort_by_key(|&i| (offsets[i], i));
-        Some(order)
+    /// The order the fields of the struct `ty` are placed in, by position (`layout::physical_order_for`).
+    fn order(&self, ty: crate::parser::ir::ids::TypeId) -> Option<Vec<usize>> {
+        let Type::Struct { fields, layout } = self.ctx.get_type(ty.base())?.clone() else { return None };
+        let types: Vec<_> = fields.iter().map(|f| f.ty).collect();
+        Some(crate::parser::ir::layout::physical_order_for(self.module.target.pointer_width(), self.ctx, &types, layout))
     }
 
     /// The type that LLVM has for `ty`, with the layout we give it, or `None` when there is none or it differs.
     fn lowered(&self, ty: crate::parser::ir::ids::TypeId) -> Option<crate::parser::ir::ids::TypeId> {
-        use crate::parser::ir::types::{AggKind, Dim, FloatKind, Repr};
+        use crate::parser::ir::types::{Dim, FloatKind};
         let ours = crate::parser::ir::layout::layout_of(self.module, self.ctx, ty)?;
         let lowered = match self.ctx.get_type(ty.base())?.clone() {
             Type::Integer(n) if (1..=128).contains(&n) => ty,
             Type::Index => self.ctx.intern_type(Type::Integer(self.module.target.pointer_width())),
             Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64 | FloatKind::F128) | Type::Ptr => ty,
             Type::Array { elem, len: Dim::Fixed(n) } => self.ctx.intern_type(Type::Array { elem: self.lowered(elem)?, len: Dim::Fixed(n) }),
-            Type::Aggregate { kind: AggKind::Struct, repr: Repr::Packed, .. } => {
+            Type::Struct { layout, .. } if layout.contains(StructLayout::PACKED) => {
                 // the integer it is
                 let bits = crate::parser::ir::layout::bit_size(self.module, self.ctx, ty)?;
                 if !matches!(bits, 8 | 16 | 32 | 64 | 128) {
@@ -1053,13 +1049,12 @@ impl InitBuilder<'_> {
                 }
                 self.ctx.intern_type(Type::Integer(bits as u32))
             }
-            Type::Aggregate { kind: AggKind::Struct, repr, fields } => {
-                let order = if repr == Repr::Reorder { self.order(ty, fields.len())? } else { (0..fields.len()).collect() };
+            Type::Struct { fields, .. } => {
                 let mut placed = smallvec::SmallVec::new();
-                for &i in &order {
+                for i in self.order(ty)? {
                     placed.push(crate::parser::ir::types::Field { name: fields[i].name, ty: self.lowered(fields[i].ty)? });
                 }
-                self.ctx.intern_type(Type::Aggregate { kind: AggKind::Struct, fields: placed, repr: Repr::C })
+                self.ctx.intern_type(Type::Struct { fields: placed, layout: StructLayout::empty() })
             }
             _ => return None,
         };
@@ -1068,12 +1063,11 @@ impl InitBuilder<'_> {
             return None;
         }
         // each field of a struct is where LLVM puts it
-        if let Some(Type::Aggregate { kind: AggKind::Struct, repr, fields }) = self.ctx.get_type(ty.base()).map(|t| (*t).clone()) {
-            if repr != Repr::Packed {
-                let order = if repr == Repr::Reorder { self.order(ty, fields.len())? } else { (0..fields.len()).collect() };
+        if let Some(Type::Struct { layout, .. }) = self.ctx.get_type(ty.base()) {
+            if !layout.contains(StructLayout::PACKED) {
                 let ours = field_offsets(self.module, self.ctx, ty)?;
-                for (at, &i) in order.iter().enumerate() {
-                    if self.llvm_offset(lowered, at)? as u64 != ours[i] {
+                for (place, i) in self.order(ty)?.into_iter().enumerate() {
+                    if self.llvm_offset(lowered, place)? as u64 != ours[i] {
                         return None;
                     }
                 }
@@ -1109,7 +1103,7 @@ impl InitBuilder<'_> {
 
     /// The value of type `ty` (an IR type) at byte `at` of the data, of the type [`Self::lowered`] says.
     fn value(&mut self, ty: crate::parser::ir::ids::TypeId, at: usize) -> Option<crate::parser::ir::mlir::MlirValue> {
-        use crate::parser::ir::types::{AggKind, Dim, FloatKind, Repr};
+        use crate::parser::ir::types::{Dim, FloatKind};
         if self.emit.ops.len() > INITIALIZER_OPS {
             return None;
         }
@@ -1194,15 +1188,14 @@ impl InitBuilder<'_> {
                 Some(acc)
             }
             // a packed struct is the integer its fields make
-            Type::Aggregate { kind: AggKind::Struct, repr: Repr::Packed, .. } => {
+            Type::Struct { layout, .. } if layout.contains(StructLayout::PACKED) => {
                 let Some(Type::Integer(bits)) = self.ctx.get_type(lowered.base()).map(|t| (*t).clone()) else { return None };
                 self.integer(lowered, bits, at)
             }
-            Type::Aggregate { kind: AggKind::Struct, repr, fields } => {
+            Type::Struct { fields, .. } => {
                 let offsets = field_offsets(self.module, self.ctx, ty)?;
-                let order = if repr == Repr::Reorder { self.order(ty, fields.len())? } else { (0..fields.len()).collect() };
                 let mut acc = self.emit.op("llvm.mlir.undef", &[], &[lowered], vec![])[0];
-                for (place, &i) in order.iter().enumerate() {
+                for (place, i) in self.order(ty)?.into_iter().enumerate() {
                     let part = self.value(fields[i].ty, at + *offsets.get(i)? as usize)?;
                     acc = self.emit.op("llvm.insertvalue", &[acc, part], &[lowered], vec![("position", MlirAttr::DenseI64(vec![place as i64]))])[0];
                 }

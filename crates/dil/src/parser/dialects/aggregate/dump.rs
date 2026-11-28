@@ -1,4 +1,4 @@
-//! Printing `struct` / `union` ops in their custom syntax.
+//! Printing `struct` / `array` ops in their custom syntax.
 
 use std::fmt;
 
@@ -57,7 +57,7 @@ pub(super) fn dump(
             w.write_str(" : ")?;
             w.write_type(ctx, module, result_ty())
         })(),
-        "struct.extract" | "union.extract" | "array.extract" if n == 1 && one_result => {
+        "struct.extract" | "array.extract" if n == 1 && one_result => {
             let f = field(ctx, module, op)?;
             (|| {
                 write!(w, "{name} ")?;
@@ -81,18 +81,6 @@ pub(super) fn dump(
                 w.write_extra_attrs(ctx, module, op.attrs, &["field"], " ")?;
                 w.write_str(" : ")?;
                 w.write_type(ctx, module, agg_ty(1))
-            })()
-        }
-        "union.make" if n == 1 && one_result => {
-            let f = field(ctx, module, op)?;
-            (|| {
-                w.write_str("union.make ")?;
-                w.write_uses(module, &op.operands)?;
-                w.write_str(", ")?;
-                w.write_name(f)?;
-                w.write_extra_attrs(ctx, module, op.attrs, &["field"], " ")?;
-                w.write_str(" : ")?;
-                w.write_type(ctx, module, result_ty())
             })()
         }
         _ => return None,

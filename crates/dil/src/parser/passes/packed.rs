@@ -24,7 +24,7 @@ use crate::parser::{
         ids::{AttrId, OpId, TypeId, ValueId},
         layout::{bit_offsets, bit_size},
         loc::TokenSpanIndex,
-        types::{Repr, Type, TypeSig},
+        types::{StructLayout, Type, TypeSig},
         walk::ops_under,
     },
     pass::{Effect, Pass, PassCx, PassFailure, PassResult},
@@ -40,10 +40,7 @@ pub struct LowerPackedPass;
 fn is_packed(ctx: &Context, ty: TypeId) -> bool {
     !crate::parser::ir::types::is_generic(ctx, ty) && matches!(
         ctx.get_type(ty.base()),
-        Some(Type::Aggregate {
-            repr: Repr::Packed,
-            ..
-        })
+        Some(Type::Struct { layout, .. }) if layout.contains(StructLayout::PACKED)
     )
 }
 
@@ -52,10 +49,8 @@ fn has_packed(ctx: &Context, ty: TypeId) -> bool {
         return false;
     }
     match ctx.get_type(ty.base()) {
-        Some(Type::Aggregate {
-            repr: Repr::Packed, ..
-        }) => true,
-        Some(Type::Aggregate { fields, .. }) => fields.iter().any(|f| has_packed(ctx, f.ty)),
+        Some(Type::Struct { layout, .. }) if layout.contains(StructLayout::PACKED) => true,
+        Some(Type::Struct { fields, .. }) => fields.iter().any(|f| has_packed(ctx, f.ty)),
         Some(Type::Func(sig)) => sig
             .inputs
             .iter()
@@ -66,16 +61,14 @@ fn has_packed(ctx: &Context, ty: TypeId) -> bool {
     }
 }
 
-/// Every packed aggregate type in `ty`.
+/// Every packed struct type in `ty`.
 fn collect(ctx: &Context, ty: TypeId, out: &mut Vec<TypeId>) {
     if crate::parser::ir::types::is_generic(ctx, ty) {
         return;
     }
     match ctx.get_type(ty.base()) {
-        Some(Type::Aggregate {
-            repr: Repr::Packed, ..
-        }) => out.push(ty.base()),
-        Some(Type::Aggregate { fields, .. }) => {
+        Some(Type::Struct { layout, .. }) if layout.contains(StructLayout::PACKED) => out.push(ty.base()),
+        Some(Type::Struct { fields, .. }) => {
             for f in fields {
                 collect(ctx, f.ty, out);
             }
@@ -98,12 +91,9 @@ impl Conv {
     fn convert(&self, ctx: &Context, ty: TypeId) -> TypeId {
         let base = ty.base();
         let new = match ctx.get_type(base).cloned() {
-            Some(Type::Aggregate {
-                repr: Repr::Packed, ..
-            }) => self.integers.get(&base).copied().unwrap_or(base),
-            Some(Type::Aggregate { kind, fields, repr }) if has_packed(ctx, base) => ctx
-                .intern_type(Type::Aggregate {
-                    kind,
+            Some(Type::Struct { layout, .. }) if layout.contains(StructLayout::PACKED) => self.integers.get(&base).copied().unwrap_or(base),
+            Some(Type::Struct { fields, layout }) if has_packed(ctx, base) => ctx
+                .intern_type(Type::Struct {
                     fields: fields
                         .iter()
                         .map(|f| crate::parser::ir::types::Field {
@@ -111,7 +101,7 @@ impl Conv {
                             ty: self.convert(ctx, f.ty),
                         })
                         .collect(),
-                    repr,
+                    layout,
                 }),
             Some(Type::Func(sig)) if has_packed(ctx, base) => {
                 ctx.intern_type(Type::Func(TypeSig {
@@ -235,7 +225,7 @@ impl Pass for LowerPackedPass {
                 if let Some(t) = aggregate
                     .filter(|t| is_packed(ctx, *t) && conv.integers.contains_key(&t.base()))
                 {
-                    let Some(Type::Aggregate { fields, .. }) = ctx.get_type(t.base()).cloned()
+                    let Some(Type::Struct { fields, .. }) = ctx.get_type(t.base()).cloned()
                     else {
                         continue;
                     };

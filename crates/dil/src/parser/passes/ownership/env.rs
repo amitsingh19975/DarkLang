@@ -260,7 +260,7 @@ impl Env<'_, '_> {
             | "memref.atomic_yield" => roles.iter_mut().for_each(|r| *r = Role::Pass),
             "scf.condition" => roles.iter_mut().skip(1).for_each(|r| *r = Role::Pass),
             // an owned value is moved into the aggregate unless the op lends it
-            "struct.make" | "union.make" | "struct.insert" => {
+            "struct.make" | "struct.insert" => {
                 for (i, &v) in operands.iter().enumerate() {
                     if name == "struct.insert" && i == 1 {
                         continue;
@@ -311,7 +311,7 @@ impl Env<'_, '_> {
             _ => {}
         }
         // one buffer put in twice, with a way to change it among them: the struct would hold two ways in
-        if matches!(name, "struct.make" | "union.make" | "struct.insert") && !c.is_unchecked(op) {
+        if matches!(name, "struct.make" | "struct.insert") && !c.is_unchecked(op) {
             let changes = |k: usize| matches!(roles[k], Role::Update | Role::Consume | Role::Write);
             'pairs: for i in 1..operands.len() {
                 for first in 0..i {
@@ -352,7 +352,7 @@ impl Env<'_, '_> {
         }
         match name {
             _ if c.is_unchecked(op) => {}
-            "struct.extract" | "union.extract" => self.extract_effects(op, st, out),
+            "struct.extract" => self.extract_effects(op, st, out),
             "struct.insert" => self.insert_effects(op, st, out),
             "memref.store" => self.store_effects(op, st, out),
             "memref.load" => self.load_effects(op, st, out),
@@ -1434,11 +1434,10 @@ impl Env<'_, '_> {
         let Some(all) = self.leaves.get(&s) else {
             return;
         };
-        let union = module.get_string(data.name) == "union.extract";
         let loc = PassLoc::Operand { op, index: 0 };
         let mine: Vec<(String, Kind)> = all
             .iter()
-            .filter(|(p, _)| union || is_under(p, &field))
+            .filter(|(p, _)| is_under(p, &field))
             .cloned()
             .collect();
         if st.moved.contains_key(&s) {

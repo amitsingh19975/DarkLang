@@ -320,7 +320,7 @@ impl Checks<'_> {
         }
         let (root, mut path) = place_of(module, self.ctx, container);
         if !indices.is_empty() {
-            path.push((self.index_text(indices), false));
+            path.push(self.index_text(indices));
             path = compose_windows(path);
         }
         let local = Matchers::new(module, self.ctx)
@@ -371,7 +371,7 @@ impl Checks<'_> {
         field_name(self.module, self.ctx, op)
     }
 
-    /// The field that operand `i` of `struct.make`, `union.make` or `struct.insert` is stored into.
+    /// The field that operand `i` of `struct.make` or `struct.insert` is stored into.
     pub(super) fn stored_field(&self, op: OpId, i: usize) -> Option<String> {
         let module = self.module;
         let data = module.op(op);
@@ -443,7 +443,7 @@ impl Checks<'_> {
         let data = module.op(op);
         let name = module.get_string(data.name);
         match name {
-            "struct.make" | "union.make" | "struct.insert" => {
+            "struct.make" | "struct.insert" => {
                 let Some(&(r, _)) = data.results.first() else {
                     return;
                 };
@@ -507,17 +507,6 @@ impl Checks<'_> {
                         leaves.push((field, lent_as(k, mode)));
                     }
                 }
-                if name == "union.make" {
-                    leaves = collapse(&leaves)
-                        .map(|k| vec![(UNION_LEAF.to_owned(), k)])
-                        .unwrap_or_default();
-                }
-                if name == "union.make" {
-                    held = held
-                        .into_iter()
-                        .map(|(_, l)| (UNION_LEAF.to_owned(), l))
-                        .collect();
-                }
                 if leaves.iter().any(|(_, k)| *k == Kind::Owned) {
                     flow.kind(
                         r,
@@ -531,7 +520,7 @@ impl Checks<'_> {
                 flow.set_leaves(r, leaves);
                 flow.set_loans(r, None, held);
             }
-            "struct.extract" | "union.extract" => {
+            "struct.extract" => {
                 let (Some(s), Some(&(r, _)), Some(field)) = (
                     data.operands.first(),
                     data.results.first(),
@@ -542,11 +531,7 @@ impl Checks<'_> {
                 let Some(all) = flow.leaves.get(&s.value).cloned() else {
                     return;
                 };
-                let parts = if name == "union.extract" {
-                    all
-                } else {
-                    under(&all, &field)
-                };
+                let parts = under(&all, &field);
                 let mode = self.extract_mode(op);
                 self.field_result(flow, op, s.value, r, &field, &parts, mode);
             }
@@ -607,7 +592,7 @@ impl Checks<'_> {
             let inner = flow
                 .loans
                 .get(&from)
-                .and_then(|l| l.iter().find(|(p, _)| *p == full || *p == UNION_LEAF))
+                .and_then(|l| l.iter().find(|(p, _)| *p == full))
                 .map(|(_, l)| l.clone());
             let loan = match (inner, mode) {
                 (Some(l), _) => Some(l),
@@ -688,7 +673,7 @@ impl Checks<'_> {
             "func.return" => rep::Action::Return,
             "memref.cast" => rep::Action::Cast,
             "memref.leak" => rep::Action::Leak,
-            "struct.make" | "union.make" | "struct.insert" | "struct.unpack" => {
+            "struct.make" | "struct.insert" | "struct.unpack" => {
                 rep::Action::Pack(module.get_string(data.name).to_owned())
             }
             "scf.for"
@@ -1214,8 +1199,7 @@ impl Checks<'_> {
                                 }
                             }
                         }
-                        "struct.make" | "union.make" | "struct.insert" | "struct.extract"
-                        | "union.extract" | "struct.unpack" => {
+                        "struct.make" | "struct.insert" | "struct.extract" | "struct.unpack" => {
                             self.aggregate_flow(op, &mut flow);
                         }
                         _ => {}
@@ -1431,7 +1415,7 @@ impl Checks<'_> {
             let mut place = place_with(loans, module, self.ctx, value);
             let indices = operands.get(from..).unwrap_or(&[]);
             if !indices.is_empty() {
-                place.1.push((self.index_text(indices), false));
+                place.1.push(self.index_text(indices));
                 place.1 = compose_windows(place.1);
             }
             Some(Access {
@@ -1554,7 +1538,7 @@ impl Checks<'_> {
                     }
                 }
             }
-            "struct.make" | "union.make" | "struct.insert" => {
+            "struct.make" | "struct.insert" => {
                 for i in 0..operands.len() {
                     if name == "struct.insert" && i == 1 {
                         found.push(if owned(1) { at(1, true, "moved") } else { None });
@@ -1572,7 +1556,7 @@ impl Checks<'_> {
                     });
                 }
             }
-            "struct.extract" | "union.extract" => {
+            "struct.extract" => {
                 if let (Some(mut a), Some(field)) = (at(0, false, "borrowed"), self.field_attr(op))
                 {
                     if name == "struct.extract" {

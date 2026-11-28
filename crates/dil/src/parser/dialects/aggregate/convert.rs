@@ -1,4 +1,4 @@
-//! IR for the `struct` and `union` ops.
+//! IR for the `struct` and `array` ops.
 
 use dark_lang_diagnostics::errors::diganostic_error::{
     OperandTypeMismatch, UnexpectedOperandCount, UnknownField,
@@ -11,16 +11,16 @@ use crate::parser::{
     dialects::shaped::{op_uses, uses_of},
     ir::{
         ids::TypeId,
-        types::{AggKind, Field, Type},
+        types::{Field, Type},
     },
 };
 
 use super::AggregateDialect;
 
-/// The type after the `:`, checked to be an aggregate of `kind` (`None` for an array: its elements are the fields, named by position).
-fn aggregate(cx: &mut OpConv, name: &str, kind: Option<AggKind>) -> Option<(TypeId, SmallVec<[Field; 3]>)> {
+/// The type after the `:`, checked to be a struct (or, `array`, an array: its elements are the fields, named by position).
+fn aggregate(cx: &mut OpConv, name: &str, array: bool) -> Option<(TypeId, SmallVec<[Field; 3]>)> {
     let ty = cx.colon_type()?;
-    let Some(kind) = kind else {
+    if array {
         if let Some(Type::Array { elem, len }) = cx.type_of(ty) {
             // (the elements of an array of a length that is a parameter are not listed: any position is one)
             let fields = (0..len.value().unwrap_or(0).min(1 << 20))
@@ -34,25 +34,12 @@ fn aggregate(cx: &mut OpConv, name: &str, kind: Option<AggKind>) -> Option<(Type
         let (at, found) = (cx.at(), cx.type_string(ty));
         cx.error(at, OperandTypeMismatch::diag("the operand", name, "an array type", &found));
         return None;
-    };
-    if let Some(Type::Aggregate {
-        kind: k, fields, ..
-    }) = cx.type_of(ty)
-    {
-        if k == kind {
-            return Some((ty, fields));
-        }
+    }
+    if let Some(Type::Struct { fields, .. }) = cx.type_of(ty) {
+        return Some((ty, fields));
     }
     let (at, found) = (cx.at(), cx.type_string(ty));
-    cx.error(
-        at,
-        OperandTypeMismatch::diag(
-            "the operand",
-            name,
-            &format!("a {} type", kind.name()),
-            &found,
-        ),
-    );
+    cx.error(at, OperandTypeMismatch::diag("the operand", name, "a struct type", &found));
     None
 }
 
@@ -96,14 +83,7 @@ impl IrConverter for AggregateDialect {
         if super::extra::is_extra(name) {
             return super::extra::convert(cx, name);
         }
-        let kind = if name.starts_with("array.") {
-            None
-        } else if name.starts_with("struct.") {
-            Some(AggKind::Struct)
-        } else {
-            Some(AggKind::Union)
-        };
-        let Some((ty, fields)) = aggregate(cx, name, kind) else {
+        let Some((ty, fields)) = aggregate(cx, name, name.starts_with("array.")) else {
             cx.results(&[TypeId::POISON]);
             return ConvertResult::Success;
         };
@@ -131,7 +111,7 @@ impl IrConverter for AggregateDialect {
                 attrs(cx);
                 cx.results(&[ty]);
             }
-            "struct.extract" | "union.extract" | "array.extract" => {
+            "struct.extract" | "array.extract" => {
                 let field = field_of(cx, ty, &fields);
                 if let Some(&p) = op_uses(cx).first() {
                     cx.operand(p, Some(ty));
@@ -145,14 +125,6 @@ impl IrConverter for AggregateDialect {
                 if let (Some(&v), Some(&p)) = (uses.first(), uses.get(1)) {
                     cx.operand(v, field.map(|f| f.ty));
                     cx.operand(p, Some(ty));
-                }
-                attrs(cx);
-                cx.results(&[ty]);
-            }
-            "union.make" => {
-                let field = field_of(cx, ty, &fields);
-                if let Some(&v) = op_uses(cx).first() {
-                    cx.operand(v, field.map(|f| f.ty));
                 }
                 attrs(cx);
                 cx.results(&[ty]);

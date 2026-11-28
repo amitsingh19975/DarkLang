@@ -1,4 +1,4 @@
-//! `struct` / `union` op syntax.
+//! `struct` / `array` op syntax.
 
 use dark_lang_diagnostics::annotated_string::AnnotatedString;
 
@@ -34,8 +34,8 @@ impl IrCstParser for AggregateDialect {
                 p.opt_attr_dict();
                 p.colon_type();
             }
-            // struct.extract %p, x : struct<…>      union.extract %u, f : union<…>
-            "struct.extract" | "union.extract" | "array.extract" => {
+            // struct.extract %p, x : struct<…>
+            "struct.extract" | "array.extract" => {
                 p.value_use();
                 p.expect(Comma);
                 field(p);
@@ -46,14 +46,6 @@ impl IrCstParser for AggregateDialect {
             "struct.insert" | "array.insert" => {
                 p.value_use();
                 p.expect_kw("into");
-                p.value_use();
-                p.expect(Comma);
-                field(p);
-                p.opt_attr_dict();
-                p.colon_type();
-            }
-            // union.make %v, f : union<…>
-            "union.make" => {
                 p.value_use();
                 p.expect(Comma);
                 field(p);

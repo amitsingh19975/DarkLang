@@ -75,13 +75,11 @@ pub enum Type {
         /// Fixed, or a constant parameter `N` of the enclosing generic symbol (never `?`).
         len: Dim,
     },
-    /// `struct<x: f32, y: f32>` / `union<i: i32, f: f32>`: named fields, structural (two equal
-    /// field lists are the same type; a `type.def` gives one a name).
-    Aggregate {
-        kind: AggKind,
+    /// `struct<x: f32, y: f32>`: named fields. Structural: two equal field lists with the same layout are the same type; a
+    /// `type.def` gives one a name. How it is laid out is the front end's to say (see [`StructLayout`]).
+    Struct {
         fields: SmallVec<[Field; 3]>,
-        /// How it is laid out in memory (see [`Repr`]).
-        repr: Repr,
+        layout: StructLayout,
     },
     /// `(A, B) -> (C)`
     Func(TypeSig),
@@ -108,53 +106,45 @@ pub enum Type {
     Poison,
 }
 
-/// Whether the fields of an [`Type::Aggregate`] are all present (`Struct`) or share storage
-/// (`Union`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum AggKind {
-    Struct,
-    Union,
+bitflags::bitflags! {
+    /// How a struct is laid out in memory, written first in its brackets: none (`struct<a: i8, b: i32>`) is C's layout and
+    /// `!llvm.struct`'s, the fields in the order written, each at the next multiple of its alignment; `struct<reorder, …>`,
+    /// `struct<packed, …>`, or both as `struct<[reorder, packed], …>`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+    pub struct StructLayout: u8 {
+        /// The fields placed by decreasing alignment (a stable sort, so fields of one alignment keep their order): no padding
+        /// between them, at the cost of offsets that are not the order written. In a packed struct, by decreasing width.
+        const REORDER = 1;
+        /// As Zig's `packed struct`: one integer of as many bits as the fields hold, the first field (after `reorder`) in its
+        /// least significant bits, whatever the target. It holds integers, floats, pointers and other packed structs only.
+        const PACKED = 2;
+    }
 }
 
-impl AggKind {
-    pub fn name(self) -> &'static str {
-        match self {
-            AggKind::Struct => "struct",
-            AggKind::Union => "union",
+impl StructLayout {
+    /// The words it is written with, in order.
+    pub fn words(self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.contains(Self::REORDER) {
+            out.push("reorder");
+        }
+        if self.contains(Self::PACKED) {
+            out.push("packed");
+        }
+        out
+    }
+
+    /// The flag a word names.
+    pub fn of_word(word: &str) -> Option<Self> {
+        match word {
+            "reorder" => Some(Self::REORDER),
+            "packed" => Some(Self::PACKED),
+            _ => None,
         }
     }
 }
 
-/// How an aggregate is laid out in memory: the language decides, per type, as C's `repr` and `packed` do.
-///
-/// The default is the language's own layout, `Reorder`: compact, and not the order of the declaration. C's layout is asked for (`struct<c, ...>`), and is what
-/// everything that is shared with C or LLVM is: the tuple `!llvm.struct<(i32, f32)>`, a memref's descriptor, the type-information records, a struct that crosses
-/// an `extern` call. A union has all its fields at offset 0 whichever it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Repr {
-    /// The fields in the order they are declared, each at a multiple of its alignment: what C does. Written `c`.
-    C,
-    /// The fields placed by decreasing alignment, so no padding lies between them: the smallest the struct can be, at
-    /// the cost of an offset that is not the order of the declaration. The default, so it has no keyword (`reorder` still reads as it).
-    #[default]
-    Reorder,
-    /// As Zig's `packed struct`: one integer of as many bits as the fields hold, the first field in its least significant
-    /// bits, whatever the target (so a field of 3 bits and one of 5 make a byte). It holds integers, floats, pointers
-    /// and other packed aggregates only. In memory the integer is stored as the target stores any integer.
-    Packed,
-}
-
-impl Repr {
-    pub fn keyword(self) -> Option<&'static str> {
-        match self {
-            Repr::C => Some("c"),
-            Repr::Reorder => None,
-            Repr::Packed => Some("packed"),
-        }
-    }
-}
-
-/// A named field of an aggregate type.
+/// A named field of a struct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Field {
     pub name: StringLiteralId,
@@ -184,7 +174,7 @@ impl Type {
                 .ok()
                 .filter(|&i| len.value().is_none_or(|n| (i as u64) < n));
         }
-        let Type::Aggregate { fields, .. } = self else {
+        let Type::Struct { fields, .. } = self else {
             return None;
         };
         fields
@@ -727,18 +717,10 @@ pub fn unify(ctx: &Context, pattern: TypeId, actual: TypeId, bindings: &mut Bind
             },
         ) => pm == am && unify(ctx, *pe, *ae, bindings),
         (
-            Type::Aggregate {
-                kind: pk,
-                fields: pf,
-                ..
-            },
-            Type::Aggregate {
-                kind: ak,
-                fields: af,
-                ..
-            },
+            Type::Struct { fields: pf, layout: pl },
+            Type::Struct { fields: af, layout: al },
         ) => {
-            pk == ak
+            pl == al
                 && pf.len() == af.len()
                 && pf
                     .iter()
@@ -882,7 +864,7 @@ pub fn is_generic(ctx: &Context, ty: TypeId) -> bool {
                     matches!(len, Dim::Param(_)) || go(ctx, *elem, memo)
                 }
                 Type::Unranked { elem, .. } => go(ctx, *elem, memo),
-                Type::Aggregate { fields, .. } => fields.iter().any(|f| go(ctx, f.ty, memo)),
+                Type::Struct { fields, .. } => fields.iter().any(|f| go(ctx, f.ty, memo)),
                 Type::Func(sig) => sig
                     .inputs
                     .iter()
@@ -933,7 +915,7 @@ pub fn params_of(ctx: &Context, ty: TypeId, seen: &mut std::collections::HashSet
             params_of(ctx, *elem, seen, found);
         }
         Type::Complex(inner) | Type::Unranked { elem: inner, .. } => params_of(ctx, *inner, seen, found),
-        Type::Aggregate { fields, .. } => {
+        Type::Struct { fields, .. } => {
             for f in fields.iter() {
                 params_of(ctx, f.ty, seen, found);
             }
@@ -1013,8 +995,7 @@ impl Subst<'_> {
                 memref: *memref,
                 elem: self.ty(*elem),
             },
-            Type::Aggregate { kind, fields, repr } => Type::Aggregate {
-                kind: *kind,
+            Type::Struct { fields, layout } => Type::Struct {
                 fields: fields
                     .iter()
                     .map(|f| Field {
@@ -1022,7 +1003,7 @@ impl Subst<'_> {
                         ty: self.ty(f.ty),
                     })
                     .collect(),
-                repr: *repr,
+                layout: *layout,
             },
             Type::Func(sig) => Type::Func(TypeSig {
                 inputs: sig.inputs.iter().map(|t| self.ty(*t)).collect(),
@@ -1158,8 +1139,7 @@ mod tests {
     /// `tuple<…>`: a struct whose fields are named by position.
     fn tuple_of(ctx: &Context, items: &[TypeId]) -> TypeId {
         let store = dark_lang_common::value_store::SharedValueStores::new();
-        ctx.intern_type(Type::Aggregate {
-            kind: AggKind::Struct,
+        ctx.intern_type(Type::Struct {
             fields: items
                 .iter()
                 .enumerate()
@@ -1168,7 +1148,7 @@ mod tests {
                     ty: *t,
                 })
                 .collect(),
-            repr: Repr::default(),
+            layout: StructLayout::empty(),
         })
     }
 

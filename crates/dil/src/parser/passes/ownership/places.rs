@@ -9,13 +9,13 @@ pub(super) fn field_name(module: &Module, ctx: &Context, op: OpId) -> Option<Str
 }
 
 /// Where a memref points: the memref it is a view of (through `cast` and `field`), and the fields it
-/// goes through, each with whether the aggregate it is a field of is a union.
+/// goes through.
 pub(super) fn place_of(
     module: &Module,
     ctx: &Context,
     mut v: ValueId,
-) -> (ValueId, Vec<(String, bool)>) {
-    use crate::parser::ir::{types::AggKind, value::ValueDef};
+) -> (ValueId, Path) {
+    use crate::parser::ir::value::ValueDef;
     let mut path = Vec::new();
     loop {
         let ValueDef::OpResult { op } = module.value(v).def else {
@@ -38,21 +38,11 @@ pub(super) fn place_of(
             | "memref.extract_strided_metadata" => v = src,
             // a window onto part of the buffer: which part, when it is written in the op
             "memref.subview" => {
-                path.push((window_segment(module, ctx, op), false));
+                path.push(window_segment(module, ctx, op));
                 v = src;
             }
             "memref.field" => {
-                let union = match ctx.get_type(module.value(src).ty) {
-                    Some(Type::Memref { elem, .. }) => matches!(
-                        ctx.get_type(*elem),
-                        Some(Type::Aggregate {
-                            kind: AggKind::Union,
-                            ..
-                        })
-                    ),
-                    _ => false,
-                };
-                path.push((field_name(module, ctx, op).unwrap_or_default(), union));
+                path.push(field_name(module, ctx, op).unwrap_or_default());
                 v = src;
             }
             _ => break,
@@ -247,8 +237,8 @@ pub(super) fn window_has(dims: &[Dim], index: &[i64]) -> bool {
 pub(super) fn compose_windows(path: Path) -> Path {
     let mut out: Path = Vec::with_capacity(path.len());
     for seg in path {
-        if seg.0.starts_with('[') {
-            if let Some(window) = out.last().and_then(|l| window_dims(&l.0)) {
+        if seg.starts_with('[') {
+            if let Some(window) = out.last().and_then(|l| window_dims(&l)) {
                 // a window that starts past a base known only at run time: the index stays past that base
                 if let (
                     Some(idx),
@@ -259,17 +249,17 @@ pub(super) fn compose_windows(path: Path) -> Path {
                             ..
                         },
                     ],
-                ) = (index_of(&seg.0), window.as_slice())
+                ) = (index_of(&seg), window.as_slice())
                 {
                     if *base != 0 && idx.len() == 1 {
                         if let Some(at) = idx[0].checked_mul(*t).and_then(|d| d.checked_add(*k)) {
                             *out.last_mut().expect("there is a last") =
-                                (format!("[b{base:x}+{at}]"), false);
+                                format!("[b{base:x}+{at}]");
                             continue;
                         }
                     }
                 }
-                let absolute = index_of(&seg.0).and_then(|idx| {
+                let absolute = index_of(&seg).and_then(|idx| {
                     (idx.len() == window.len())
                         .then(|| {
                             window
@@ -286,20 +276,17 @@ pub(super) fn compose_windows(path: Path) -> Path {
                         .flatten()
                 });
                 *out.last_mut().expect("there is a last") = match absolute {
-                    Some(idx) => (
-                        format!(
-                            "[{}]",
-                            idx.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
-                        ),
-                        false,
+                    Some(idx) => format!(
+                        "[{}]",
+                        idx.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
                     ),
-                    None => ("[*]".to_owned(), false),
+                    None => "[*]".to_owned(),
                 };
                 continue;
             }
         }
-        if let (Some(last), Some(inner)) = (out.last(), window_dims(&seg.0)) {
-            if let Some(outer) = window_dims(&last.0) {
+        if let (Some(last), Some(inner)) = (out.last(), window_dims(&seg)) {
+            if let Some(outer) = window_dims(&last) {
                 let dims: Vec<Dim> = outer
                     .iter()
                     .zip(&inner)
@@ -328,7 +315,7 @@ pub(super) fn compose_windows(path: Path) -> Path {
                         stride: o.stride.zip(i.stride).and_then(|(a, b)| a.checked_mul(b)),
                     })
                     .collect();
-                *out.last_mut().expect("there is a last") = (window_text(&dims), false);
+                *out.last_mut().expect("there is a last") = window_text(&dims);
                 continue;
             }
         }
@@ -374,33 +361,33 @@ pub(super) fn windows_disjoint(a: &[Dim], b: &[Dim]) -> bool {
 }
 
 /// Whether two memrefs may be (parts of) the same memory: views of one memref overlap unless they
-/// go through different fields of a struct. A union's fields share storage.
+/// go through different fields of a struct.
 pub(super) fn places_overlap(module: &Module, ctx: &Context, a: ValueId, b: ValueId) -> bool {
     let ((ra, pa), (rb, pb)) = (place_of(module, ctx, a), place_of(module, ctx, b));
     ra == rb && paths_overlap(&pa, &pb)
 }
 
-/// The fields from a root to a part of it, each with whether the aggregate it is a field of is a union.
-pub(super) type Path = Vec<(String, bool)>;
+/// The fields (and elements and windows) from a root to a part of it.
+pub(super) type Path = Vec<String>;
 
 /// Whether two parts of one root can be the same memory.
 pub(super) fn paths_overlap(pa: &Path, pb: &Path) -> bool {
     for (x, y) in pa.iter().zip(pb) {
         // windows onto the same buffer: apart when no element is in both
-        if let (Some(a), Some(b)) = (window_dims(&x.0), window_dims(&y.0)) {
+        if let (Some(a), Some(b)) = (window_dims(&x), window_dims(&y)) {
             if windows_disjoint(&a, &b) {
                 return false;
             }
             continue;
         }
         // element against element: apart when both are known and differ, or past the same base by different amounts
-        if x.0.starts_with('[') && y.0.starts_with('[') {
-            if let (Some(a), Some(b)) = (index_of(&x.0), index_of(&y.0)) {
+        if x.starts_with('[') && y.starts_with('[') {
+            if let (Some(a), Some(b)) = (index_of(&x), index_of(&y)) {
                 if a != b {
                     return false;
                 }
             }
-            if let (Some((bx, kx)), Some((by, ky))) = (sym_of(&x.0), sym_of(&y.0)) {
+            if let (Some((bx, kx)), Some((by, ky))) = (sym_of(&x), sym_of(&y)) {
                 if bx == by && kx != ky {
                     return false;
                 }
@@ -426,21 +413,21 @@ pub(super) fn paths_overlap(pa: &Path, pb: &Path) -> bool {
             },
             _ => true,
         };
-        if (x.0.starts_with('#') && y.0.starts_with('[') && !element_in(&x.0, &y.0))
-            || (y.0.starts_with('#') && x.0.starts_with('[') && !element_in(&y.0, &x.0))
+        if (x.starts_with('#') && y.starts_with('[') && !element_in(&x, &y))
+            || (y.starts_with('#') && x.starts_with('[') && !element_in(&y, &x))
         {
             return false;
         }
-        if x.0.starts_with('#')
-            || y.0.starts_with('#')
-            || x.0.starts_with('[')
-            || y.0.starts_with('[')
+        if x.starts_with('#')
+            || y.starts_with('#')
+            || x.starts_with('[')
+            || y.starts_with('[')
         {
             continue;
         }
-        if x.0 != y.0 {
-            // they leave each other at a struct: apart; at a union: the same bytes
-            return x.1;
+        if x != y {
+            // they leave each other at a struct: apart
+            return false;
         }
     }
     // one is the whole of the other, or the same
@@ -494,7 +481,7 @@ pub(super) fn place_text(key: &str) -> String {
 /// The fields of a path, as the text a slot is known by.
 pub(super) fn path_text(path: &Path) -> String {
     path.iter()
-        .map(|(n, _)| n.as_str())
+        .map(String::as_str)
         .collect::<Vec<_>>()
         .join(".")
 }
@@ -502,6 +489,6 @@ pub(super) fn path_text(path: &Path) -> String {
 pub(super) fn segments(path: &str) -> Path {
     path.split('.')
         .filter(|s| !s.is_empty())
-        .map(|s| (s.to_owned(), false))
+        .map(str::to_owned)
         .collect()
 }

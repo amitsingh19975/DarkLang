@@ -37,7 +37,6 @@ impl IrDialect for BuiltinDialect {
             "opaque",
             "distinct",
             "struct",
-            "union",
             "dense",
             "dense_resource",
             "sparse",
@@ -137,7 +136,6 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for BuiltinDialect {
             push_matching_snippets(
                 &[
                     ("struct", "struct<${1:x}: ${2:f32}>", "aggregate struct type"),
-                    ("union", "union<${1:a}: ${2:i32}, ${3:b}: ${4:f32}>", "aggregate union type"),
                     ("array", "array<${1:4}x${2:f32}>", "fixed-length value array type"),
                 ],
                 LspCompletionKind::Type,

@@ -1,13 +1,14 @@
-//! The layout of a type in memory: its size, its alignment, and where the fields of an aggregate
-//! are. The rules are those of C for a struct (fields in order, each at the next multiple of its
-//! alignment, the whole padded to the largest alignment) and for a union (every field at 0, the size
-//! of the largest padded to the largest alignment). Sizes are in bytes, for the module's target.
+//! The layout of a type in memory: its size, its alignment, and where the fields of a struct are. A
+//! struct is laid out as C lays one out (fields in order, each at the next multiple of its alignment, the
+//! whole padded to the largest alignment) unless it says otherwise ([`StructLayout`]): `reorder` places the
+//! fields by decreasing alignment first, `packed` makes it one integer of its fields' bits. Sizes are in
+//! bytes, for the module's target.
 
 use super::{
     context::Context,
     ids::TypeId,
     module::Module,
-    types::{AggKind, FloatKind, Repr, Type, VecDim},
+    types::{FloatKind, StructLayout, Type, VecDim},
 };
 
 /// How much room a type takes and how it must be aligned.
@@ -78,59 +79,39 @@ pub fn layout_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<TypeL
             size: word * 2,
             align: word,
         }),
-        // a packed aggregate is one integer of as many bits as it holds (see `bit_size`)
-        Type::Aggregate {
-            repr: Repr::Packed, ..
-        } => {
-            let bits = bit_size_for(pointer_width, ctx, ty)?;
-            match bits {
-                0 => Some(TypeLayout { size: 0, align: 1 }),
-                1..=128 => scalar(bits.div_ceil(8).next_power_of_two()),
-                _ => None,
-            }
-        }
-        Type::Aggregate {
-            kind: AggKind::Struct,
-            fields,
-            repr,
-        } => {
+        // a packed struct is one integer of as many bits as it holds (see `bit_size_for`)
+        Type::Struct { layout, .. } if layout.contains(StructLayout::PACKED) => match bit_size_for(pointer_width, ctx, ty)? {
+            0 => Some(TypeLayout { size: 0, align: 1 }),
+            bits @ 1..=128 => scalar(bits.div_ceil(8).next_power_of_two()),
+            _ => None,
+        },
+        Type::Struct { fields, layout } => {
             let layouts = fields
                 .iter()
                 .map(|f| layout_for(pointer_width, ctx, f.ty))
                 .collect::<Option<Vec<_>>>()?;
-            Some(struct_layout(&layouts, repr).0)
-        }
-        Type::Aggregate {
-            kind: AggKind::Union,
-            fields,
-            ..
-        } => {
-            let layouts = fields
-                .iter()
-                .map(|f| layout_for(pointer_width, ctx, f.ty))
-                .collect::<Option<Vec<_>>>()?;
-            let align = layouts.iter().map(|l| l.align).max().unwrap_or(1);
-            let size = layouts.iter().map(|l| l.size).max().unwrap_or(0);
-            Some(TypeLayout {
-                size: round_up(size, align),
-                align,
-            })
+            Some(struct_layout(&layouts, &byte_order(&layouts, layout)).0)
         }
         _ => None,
     }
 }
 
-/// The layout of a struct whose fields have `fields` layouts, and the offset of each field (by declared position).
-fn struct_layout(fields: &[TypeLayout], repr: Repr) -> (TypeLayout, Vec<u64>) {
-    let mut order: Vec<usize> = (0..fields.len()).collect();
-    if repr == Repr::Reorder {
-        // the most aligned first; fields of one alignment keep their order
-        order.sort_by(|&a, &b| fields[b].align.cmp(&fields[a].align));
+/// The order the fields of a struct of `layouts` are placed in, by position: as written, or (`reorder`) the most aligned first.
+fn byte_order(layouts: &[TypeLayout], layout: StructLayout) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..layouts.len()).collect();
+    if layout.contains(StructLayout::REORDER) {
+        // a stable sort: fields of one alignment keep their order
+        order.sort_by(|&a, &b| layouts[b].align.cmp(&layouts[a].align));
     }
+    order
+}
+
+/// The layout of a struct whose fields have `fields` layouts, placed in `order`, and the offset of each field (by its position).
+fn struct_layout(fields: &[TypeLayout], order: &[usize]) -> (TypeLayout, Vec<u64>) {
     let mut at = 0;
     let mut align = 1;
     let mut offsets = vec![0; fields.len()];
-    for i in order {
+    for &i in order {
         let f = fields[i];
         at = round_up(at, f.align);
         align = align.max(f.align);
@@ -146,10 +127,30 @@ fn struct_layout(fields: &[TypeLayout], repr: Repr) -> (TypeLayout, Vec<u64>) {
     )
 }
 
-/// The bits a type takes in a packed aggregate, which has no padding: an integer or a float is as wide as it is, a pointer
-/// or an `index` a word, a packed struct the sum of its fields and a packed union its widest. Nothing else can be in one.
+/// The order the fields of a struct are placed in, by position: as written; with `reorder`, the most aligned first (a packed struct's,
+/// the widest first). A stable sort, so fields that tie keep their order. The one rule the `struct` dialect's MLIR form, `lower-packed`
+/// and `gen-specialize` (asked, from `crates/mlir`) use. A field with no size keeps the order as written.
+pub fn physical_order_for(pointer_width: u32, ctx: &Context, fields: &[TypeId], layout: StructLayout) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..fields.len()).collect();
+    if !layout.contains(StructLayout::REORDER) {
+        return order;
+    }
+    let key = |&f: &TypeId| {
+        if layout.contains(StructLayout::PACKED) {
+            bit_size_for(pointer_width, ctx, f)
+        } else {
+            layout_for(pointer_width, ctx, f).map(|l| l.align)
+        }
+    };
+    if let Some(keys) = fields.iter().map(key).collect::<Option<Vec<_>>>() {
+        order.sort_by(|&a, &b| keys[b].cmp(&keys[a]));
+    }
+    order
+}
+
+/// The bits a type takes in a packed struct, which has no padding: an integer or a float is as wide as it is, a pointer or an `index`
+/// a word, a packed struct the sum of its fields. Nothing else can be in one.
 pub fn bit_size_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<u64> {
-    use super::types::Repr;
     let word = u64::from(pointer_width);
     match ctx.get_type(ty.base())?.clone() {
         Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) => Some(u64::from(n)),
@@ -159,149 +160,64 @@ pub fn bit_size_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<u64
         Type::Float(FloatKind::F64) => Some(64),
         Type::Float(k) if k.format().is_some() => Some(u64::from(k.width())),
         Type::Index | Type::Ptr => Some(word),
-        Type::Aggregate {
-            kind: AggKind::Struct,
-            fields,
-            repr: Repr::Packed,
-        } => fields.iter().map(|f| bit_size_for(pointer_width, ctx, f.ty)).sum(),
-        Type::Aggregate {
-            kind: AggKind::Union,
-            fields,
-            repr: Repr::Packed,
-        } => fields
-            .iter()
-            .map(|f| bit_size_for(pointer_width, ctx, f.ty))
-            .collect::<Option<Vec<_>>>()
-            .map(|all| all.into_iter().max().unwrap_or(0)),
+        Type::Struct { fields, layout } if layout.contains(StructLayout::PACKED) => {
+            fields.iter().map(|f| bit_size_for(pointer_width, ctx, f.ty)).sum()
+        }
         _ => None,
     }
 }
 
-/// Whether `ty` can be a field of a packed aggregate: an integer, a float, a pointer, `index` or another packed aggregate, or a type parameter
+/// Whether `ty` can be a field of a packed struct: an integer, a float, a pointer, `index` or another packed struct, or a type parameter
 /// whose bound allows only integers and floats (each of its instances is one of those).
 pub fn packable(ctx: &Context, ty: TypeId) -> bool {
-    use super::types::Repr;
-    if let Some(Type::Generic(var)) = ctx.get_type(ty.base()) {
-        use super::traits::{FLOAT, INT, TraitTable};
-        let kinds = var.trait_name(ctx).and_then(|bound| ctx.extension::<TraitTable>().kinds(bound));
-        return kinds.is_some_and(|k| k != 0 && k & !(INT | FLOAT) == 0);
+    match ctx.get_type(ty.base()) {
+        Some(Type::Generic(var)) => {
+            use super::traits::{FLOAT, INT, TraitTable};
+            let kinds = var.trait_name(ctx).and_then(|bound| ctx.extension::<TraitTable>().kinds(bound));
+            kinds.is_some_and(|k| k != 0 && k & !(INT | FLOAT) == 0)
+        }
+        Some(Type::Struct { layout, .. }) => layout.contains(StructLayout::PACKED),
+        Some(Type::Integer(_) | Type::Signed(_) | Type::Unsigned(_) | Type::Mxi8 | Type::Index | Type::Ptr) => true,
+        Some(Type::Float(k)) => matches!(k, FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64) || k.format().is_some(),
+        _ => false,
     }
-    matches!(
-        ctx.get_type(ty.base()),
-        Some(
-            Type::Integer(_)
-                | Type::Signed(_)
-                | Type::Unsigned(_)
-                | Type::Mxi8
-                | Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64)
-                | Type::Float(FloatKind::TF32 | FloatKind::F8E3M4 | FloatKind::F8E4M3 | FloatKind::F8E4M3FN | FloatKind::F8E4M3FNUZ | FloatKind::F8E4M3B11FNUZ | FloatKind::F8E5M2 | FloatKind::F8E5M2FNUZ | FloatKind::F8E8M0FNU | FloatKind::F8E5M3FNU | FloatKind::F6E2M3FN | FloatKind::F6E3M2FN | FloatKind::F4E2M1FN)
-                | Type::Index
-                | Type::Ptr
-        ) | Some(Type::Aggregate {
-            repr: Repr::Packed,
-            ..
-        })
-    )
 }
 
-/// Where each field of a packed struct starts, in bits from the least significant bit of the integer it is (in the order
-/// the fields are declared, which is the order they fill it in). All 0 for a union. This is the same on every target: it
-/// is a position in an integer, not in memory.
+/// Where each field of a packed struct starts, in bits from the least significant bit of the integer it is, by the field's position (the
+/// fields fill it in their physical order). This is the same on every target: it is a position in an integer, not in memory.
 pub fn bit_offsets_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
-    use super::types::Repr;
-    match ctx.get_type(ty.base())?.clone() {
-        Type::Aggregate {
-            kind: AggKind::Struct,
-            fields,
-            repr: Repr::Packed,
-        } => {
-            let mut at = 0;
-            let mut out = Vec::with_capacity(fields.len());
-            for f in fields.iter() {
-                out.push(at);
-                at += bit_size_for(pointer_width, ctx, f.ty)?;
-            }
-            Some(out)
-        }
-        Type::Aggregate {
-            kind: AggKind::Union,
-            fields,
-            repr: Repr::Packed,
-        } => {
-            fields
-                .iter()
-                .map(|f| bit_size_for(pointer_width, ctx, f.ty))
-                .collect::<Option<Vec<_>>>()?;
-            Some(vec![0; fields.len()])
-        }
-        _ => None,
+    let Type::Struct { fields, layout } = ctx.get_type(ty.base())?.clone() else {
+        return None;
+    };
+    if !layout.contains(StructLayout::PACKED) {
+        return None;
     }
+    let types: Vec<TypeId> = fields.iter().map(|f| f.ty).collect();
+    let mut at = 0;
+    let mut out = vec![0; fields.len()];
+    for i in physical_order_for(pointer_width, ctx, &types, layout) {
+        out[i] = at;
+        at += bit_size_for(pointer_width, ctx, types[i])?;
+    }
+    Some(out)
 }
 
-/// The byte offset of each field of the aggregate `ty`, in the order they are declared (all 0 for
-/// a union), or none when the type is not an aggregate or a field has no known size.
+/// The byte offset of each field of the struct `ty`, by position, or none when the type is not a struct or a field has no known size. The
+/// fields of a packed struct are bits of one integer, at no byte offset (see [`bit_offsets_for`]).
 pub fn field_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
     let pointer_width = module.target.pointer_width();
-    match ctx.get_type(ty.base())?.clone() {
-        // the fields of a packed aggregate are bits of one integer, at no byte offset (see `bit_offsets`)
-        Type::Aggregate {
-            repr: Repr::Packed,
-            fields,
-            ..
-        } => {
-            bit_size_for(pointer_width, ctx, ty)?;
-            Some(vec![0; fields.len()])
-        }
-        Type::Aggregate {
-            kind: AggKind::Struct,
-            fields,
-            repr,
-        } => {
-            let layouts = fields
-                .iter()
-                .map(|f| layout_for(pointer_width, ctx, f.ty))
-                .collect::<Option<Vec<_>>>()?;
-            Some(struct_layout(&layouts, repr).1)
-        }
-        Type::Aggregate {
-            kind: AggKind::Union,
-            fields,
-            ..
-        } => {
-            fields
-                .iter()
-                .map(|f| layout_for(pointer_width, ctx, f.ty))
-                .collect::<Option<Vec<_>>>()?;
-            Some(vec![0; fields.len()])
-        }
-        _ => None,
+    let Type::Struct { fields, layout } = ctx.get_type(ty.base())?.clone() else {
+        return None;
+    };
+    if layout.contains(StructLayout::PACKED) {
+        bit_size_for(pointer_width, ctx, ty)?;
+        return Some(vec![0; fields.len()]);
     }
-}
-
-/// The order a struct's fields are laid out in, by declared position: as declared, or (`reorder`) the most aligned first (a stable sort,
-/// so fields of one alignment keep their order). The one rule both the `struct` dialect's MLIR form and `gen-specialize` use.
-pub fn physical_order_for(pointer_width: u32, ctx: &Context, fields: &[TypeId], repr: super::types::Repr) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..fields.len()).collect();
-    if repr == super::types::Repr::Reorder {
-        if let Some(aligns) = fields.iter().map(|&f| layout_for(pointer_width, ctx, f).map(|l| l.align)).collect::<Option<Vec<_>>>() {
-            order.sort_by(|&a, &b| aligns[b].cmp(&aligns[a]));
-        }
-    }
-    order
-}
-
-/// What a value of the union `union` is held as, as Rust holds one: its storage, as large and as aligned as the union (every field at offset 0).
-/// A union as large as its alignment of 1, 2, 4, 8 or 16 bytes is that integer (`union<a: i32, b: f32>` is an `i32`); any other is that
-/// many integers of its alignment (`union<a: struct<i32, i32, i32>, b: i8>` is `array<3xi32>`). A field is read and written through memory
-/// (`lower-unions`), so the storage is the one form a union has, in a function, across calls, in a field and in a buffer. The one rule
-/// `lower-unions` and `gen-specialize` (`crates/mlir`) both use. `None` when a field has no size.
-pub fn union_storage_for(pointer_width: u32, ctx: &Context, union: TypeId) -> Option<TypeId> {
-    let l = layout_for(pointer_width, ctx, union)?;
-    if l.size == l.align && matches!(l.size, 1 | 2 | 4 | 8 | 16) {
-        return Some(ctx.intern_type(Type::Integer(l.size as u32 * 8)));
-    }
-    let unit = ctx.intern_type(Type::Integer(l.align.max(1) as u32 * 8));
-    Some(ctx.intern_type(Type::Array { elem: unit, len: super::types::Dim::Fixed(l.size / l.align.max(1)) }))
+    let layouts = fields
+        .iter()
+        .map(|f| layout_for(pointer_width, ctx, f.ty))
+        .collect::<Option<Vec<_>>>()?;
+    Some(struct_layout(&layouts, &byte_order(&layouts, layout)).1)
 }
 
 /// [`layout_for`] for the module's target.
@@ -318,7 +234,6 @@ pub fn bit_size(module: &Module, ctx: &Context, ty: TypeId) -> Option<u64> {
 pub fn bit_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
     bit_offsets_for(module.target.pointer_width(), ctx, ty)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -361,26 +276,23 @@ mod tests {
     }
 
     #[test]
-    fn the_language_picks_the_layout_of_each_struct() {
-        // the language's layout is the default: reordered by alignment, b 0, d 8, a 12, c 13, 16 in all; the order of the type is untouched
+    fn a_struct_is_cs_layout_unless_it_says_reorder() {
+        // no word is C's: in the order written, a 0, b 8, c 16, d 20, 24 in all
         let (layout, offsets) = of("struct<a: i8, b: i64, c: i8, d: i32>");
-        assert_eq!(
-            (layout.map(|l| (l.size, l.align)), offsets),
-            (Some((16, 8)), Some(vec![12, 0, 13, 8]))
-        );
-        // `reorder` says the same
-        assert_eq!(of("struct<reorder, a: i8, b: i64, c: i8, d: i32>"), of("struct<a: i8, b: i64, c: i8, d: i32>"));
-        // `c` asks for C's: in the order declared, a 0, b 8, c 16, d 20, 24 in all
-        let (layout, offsets) = of("struct<c, a: i8, b: i64, c: i8, d: i32>");
         assert_eq!(
             (layout.map(|l| (l.size, l.align)), offsets),
             (Some((24, 8)), Some(vec![0, 8, 16, 20]))
         );
-        // a tuple is a struct, so it is the language's too, and `tuple<c, ...>` (which `!llvm.struct` is) is C's
+        // `reorder` places them by alignment: b 0, d 8, a 12, c 13, 16 in all; the order of the type is untouched
+        let (layout, offsets) = of("struct<reorder, a: i8, b: i64, c: i8, d: i32>");
+        assert_eq!(
+            (layout.map(|l| (l.size, l.align)), offsets),
+            (Some((16, 8)), Some(vec![12, 0, 13, 8]))
+        );
+        // a tuple is a struct, `!llvm.struct` is C's, and a tuple takes the words too
         assert_eq!(of("tuple<i8, i64, i8, i32>"), of("struct<0: i8, 1: i64, 2: i8, 3: i32>"));
-        assert_eq!(of("tuple<i8, i64, i8, i32>").0.map(|l| l.size), Some(16));
-        assert_eq!(of("tuple<c, i8, i64, i8, i32>").0.map(|l| l.size), Some(24));
         assert_eq!(of("!llvm.struct<(i8, i64, i8, i32)>").0.map(|l| l.size), Some(24));
+        assert_eq!(of("tuple<reorder, i8, i64, i8, i32>").0.map(|l| l.size), Some(16));
     }
 
     #[test]
@@ -401,13 +313,6 @@ mod tests {
                 .0
                 .map(|l| (l.size, l.align)),
             Some((2, 2))
-        );
-        // a union of them is as wide as the widest
-        assert_eq!(
-            of("union<packed, a: i8, b: i64>")
-                .0
-                .map(|l| (l.size, l.align)),
-            Some((8, 8))
         );
         // (what has no fixed bits, and one wider than 128, are refused where they are written: see `lower-packed`'s tests)
     }
@@ -445,8 +350,33 @@ mod tests {
     }
 
     #[test]
+    fn reorder_and_packed_fill_the_integer_widest_first() {
+        let c = run("func.func private @f(struct<[reorder, packed], a: i3, b: i8, c: i5>)");
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let f = c
+            .module
+            .ops
+            .iter()
+            .find(|(id, op)| c.module.get_string(op.name) == "func.func" && c.module.op(*id).sym_name.is_valid())
+            .map(|(id, _)| id)
+            .unwrap();
+        let key = c.module.attr_key("function_type");
+        let Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) = c.ctx.get_attr(c.module.op(f).attrs) else { panic!() };
+        let (_, v) = items.iter().find(|(k, _)| *k == key).unwrap();
+        let Some(crate::parser::ir::attr::AttrValue::Type(t, _)) = c.ctx.get_attr(*v) else { panic!() };
+        let Some(Type::Func(sig)) = c.ctx.get_type(t.base()) else { panic!() };
+        // b (8 bits) first, then c (5), then a (3): b at 0, c at 8, a at 13
+        assert_eq!(bit_offsets(&c.module, &c.ctx, sig.inputs[0]), Some(vec![13, 0, 8]));
+        // a word twice, or one that is not a layout word, is reported
+        for bad in ["struct<[reorder, reorder], a: i8>", "struct<[c], a: i8>"] {
+            let c = run(&format!("func.func private @f({bad})"));
+            assert!(c.has_error, "{bad}");
+        }
+    }
+
+    #[test]
     fn a_struct_pads_each_field_to_its_alignment_and_the_whole_to_the_largest() {
-        let (l, o) = of("struct<c, a: i8, b: i32, c: i8>");
+        let (l, o) = of("struct<a: i8, b: i32, c: i8>");
         assert_eq!(
             (l, o),
             (Some(TypeLayout { size: 12, align: 4 }), Some(vec![0, 4, 8]))
@@ -456,19 +386,10 @@ mod tests {
             (l, o),
             (Some(TypeLayout { size: 8, align: 4 }), Some(vec![0, 4]))
         );
-        let (l, o) = of("struct<c, a: i8, b: f64>");
+        let (l, o) = of("struct<a: i8, b: f64>");
         assert_eq!(
             (l, o),
             (Some(TypeLayout { size: 16, align: 8 }), Some(vec![0, 8]))
-        );
-    }
-
-    #[test]
-    fn a_union_puts_every_field_at_zero_and_is_as_big_as_the_largest() {
-        let (l, o) = of("union<i: i8, f: f64, p: i32>");
-        assert_eq!(
-            (l, o),
-            (Some(TypeLayout { size: 8, align: 8 }), Some(vec![0, 0, 0]))
         );
     }
 
@@ -499,7 +420,7 @@ mod tests {
         assert_eq!(of("i256").0, sixteen(32));
         assert_eq!(of("i4096").0, sixteen(512));
         // a field of one is placed at its alignment: a 0, b 16, c 48, 64 in all
-        let (layout, offsets) = of("struct<c, a: i8, b: i256, c: i32>");
+        let (layout, offsets) = of("struct<a: i8, b: i256, c: i32>");
         assert_eq!(
             (layout.map(|l| l.size), offsets),
             (Some(64), Some(vec![0, 16, 48]))
@@ -508,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_type_info_record_is_forty_bytes_with_the_same_header_in_every_variant() {
-        // the compact enum layout: a union of variant structs, each starting with the tag and the common fields; a variant is `c`, so its tag stays first
+        // each variant starts with the tag and the common fields, in the order written
         const COMMON: &str = "tag: i8, flags: i8, algn: i16, idx: i32, size: i64, name: i32, origin: i32";
         let header = vec![0, 1, 2, 4, 8, 16, 20];
         for (fields, tail, size) in [
@@ -517,16 +438,11 @@ mod tests {
             ("len: i64, elem: i32, form: i8", vec![24, 32, 36], 40),
             ("members_off: i32, members_len: i32, layout: i8, is_union: i1", vec![24, 28, 32, 33], 40),
         ] {
-            let (layout, offsets) = of(&format!("struct<c, {COMMON}, {fields}>"));
+            let (layout, offsets) = of(&format!("struct<{COMMON}, {fields}>"));
             let want: Vec<u64> = header.iter().chain(&tail).copied().collect();
             assert_eq!((layout.map(|l| l.size), offsets), (Some(size), Some(want)), "{fields}");
         }
-        let union = format!(
-            "union<int: struct<c, {COMMON}, signed: i1, bits: i32, lanes: i32>, array: struct<c, {COMMON}, len: i64, elem: i32, form: i8>, \
-             float: struct<c, {COMMON}, format: i8, lanes: i32>>"
-        );
-        assert_eq!(of(&union).0, Some(TypeLayout { size: 40, align: 8 }));
-        // `reorder` moves the tag, which is why the variants of an enum are laid out in the order the front end gives them
+        // `reorder` moves the tag, which is why the variants of an enum are written without it
         let (_, offsets) = of(&format!("struct<reorder, {COMMON}, signed: i1, bits: i32, lanes: i32>"));
         assert_ne!(offsets.unwrap()[0], 0);
     }
@@ -543,7 +459,7 @@ mod tests {
         // a scalable vector has no size until it runs
         assert_eq!(of("vector<[4]xi32>").0, None);
         // a vector in a struct sits at its alignment: a 0, v 16, 32 in all
-        let (layout, offsets) = of("struct<c, a: i8, v: vector<4xi32>>");
+        let (layout, offsets) = of("struct<a: i8, v: vector<4xi32>>");
         assert_eq!(
             (layout.map(|l| l.size), offsets),
             (Some(32), Some(vec![0, 16]))

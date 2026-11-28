@@ -34,20 +34,17 @@ value numbering, loop motion and inlining better, so none of that is done here f
 lowering pipeline after the standard one, with only cheap clean-up:
 
 ```text
-lower-control, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered
+lower-control, lower-packed, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered
 ```
 
 Structs stay values in the lowered IR (MLIR takes them by value; a backend with none, such as Cranelift, runs
 `flatten-aggregates` itself: it passes every struct that crosses a function boundary or a block edge field by field, a
 struct in a struct recursively, and reads and writes a struct in memory a field at a time at the offsets `ir::layout`
-gives). A union has no form in any backend, so `lower-unions` (first after `lower-control`) always removes it, as Rust does: a
-union is its storage (`layout::union_storage_for`), an integer when it is as large as its alignment of 1, 2, 4, 8 or 16
-bytes, else that many integers of its alignment (`array<3xi32>` for 12 bytes aligned to 4). Every value, parameter,
-result, block argument, field and buffer element of a union type becomes the storage, so it crosses calls and blocks as
-any value and no signature changes. A field goes through memory: `union.make` stores it in a slot of the storage
-(`llvm.alloca` at the entry) and loads the storage back, `union.extract` stores the storage and loads the field. LLVM's
-SROA makes a small union's slot the bit operations; the byte order is memory's own. `split-slots` turns a struct slot
-used only a field at a time into a one element slot for each field, which `mem2reg` keeps in registers: no memory at all. How a struct is laid out is the language's choice, per type (`struct<packed, …>`, `struct<reorder, …>`, `c`: see `types.md`). `vector` and `math` ops are final: the VM runs them itself and the JIT backends have
+gives). A packed struct has no form in any backend, so `lower-packed` (first after `lower-control`) makes it the integer of
+its fields' bits. The IR has no union: a front end writes one as its storage and its fields through memory (see `types.md`).
+`split-slots` turns a struct slot used only a field at a time into a one element slot for each field, which `mem2reg` keeps
+in registers: no memory at all. How a struct is laid out is the front end's choice, per type (none for C's, `reorder`,
+`packed`, `[reorder, packed]`: see `types.md`). `vector` and `math` ops are final: the VM runs them itself and the JIT backends have
 them (`lower-math` is for a target without the functions). `verify-lowered` ends the pipeline: every op in a function must
 be of a dialect a backend takes (`arith`, `cf`, `func`, `llvm`, `ub`, `math`, `vector`, `builtin`, `struct`, `layout`,
 plus the descriptor bridges), else `E161` names it, which is how a missing lowering shows up (generic functions are
@@ -200,18 +197,18 @@ value round the back edge). `inline` gives the values of the body it copies new 
 two values alike.
 
 `memref.field %s, a : memref<struct<a: i32, b: f64>> to memref<i32>` is a view of one field of a struct
-or union that lives in memory (a rank-0 `memref<struct<…>>`): a memref of the field over the same
+that lives in memory (a rank-0 `memref<struct<…>>`): a memref of the field over the same
 memory, so loads and stores through it change the field in place. It lowers to the aligned address
 moved on by the field's byte offset, from `ir::layout` (C rules: fields in order, each at a multiple
-of its alignment, the whole padded to the largest alignment; every field of a union at 0). The
-same layout gives the size of a buffer of a struct, a union or a tuple. For ownership a view has
+of its alignment, the whole padded to the largest alignment; with `reorder`, the most aligned placed
+first). The same layout gives the size of a buffer of a struct or a tuple. For ownership a view has
 the rights of its whole (read only for a `{borrow}`, writable for the rest) but is never owned: it
 cannot be freed or given away, and a view of a stack slot cannot leave the frame. Two memrefs are
 the same memory unless their views go through different fields of a struct: `E166` compares those
 paths, so the views of `.a` and `.b` can be lent together while `.a` twice, or a field with its whole,
-cannot. The fields of a union share storage, so two of them conflict.
+cannot.
 
-The aggregate ops are `struct.make` / `extract` / `insert`, `union.make` / `extract`, and `struct.unpack` (every field at once, as results). A tuple is not a separate
+The aggregate ops are `struct.make` / `extract` / `insert` and `struct.unpack` (every field at once, as results). A tuple is not a separate
 kind: `tuple<i32, f32>` is the struct whose fields are named `0` and `1` (a field may be named by its
 position), so the struct ops do for it, the layout queries `layout.size_of`, `layout.align_of` and
 `layout.offset_of` (an `index`, folded to a constant by `simplify` once the type is concrete), and the
@@ -224,8 +221,8 @@ The verifier does not drop anything; it checks that every owned value is, on eve
 path that ends without one is `E169` (the check is part of `verify-ownership`, always on). The pass
 `insert-drops` runs just before it and writes the drops the front end left out, at the last use of the
 owner and of its views, for a `memref` (`memref.dealloc`) and for a type with a function marked
-`attributes {drop}` (`func.func private @close(!res.fd {own}) attributes {drop}`). It leaves structs,
-unions and memory that holds owners to the front end, so those still report `E169`; so does a type whose
+`attributes {drop}` (`func.func private @close(!res.fd {own}) attributes {drop}`). It leaves structs
+and memory that holds owners to the front end, so those still report `E169`; so does a type whose
 drop function is marked `attributes {drop = "manual"}`. A drop that is
 already written consumes the owner, so the pass adds nothing to it.
 `memref.leak %b : T` gives up the lifetime of an owned buffer: it consumes `%b` (so a use, a free or a
@@ -236,9 +233,9 @@ stored and returned, and not freed or given to an `{own}` parameter (`E164`). It
 Which function is a type's destructor, when a value dies, and the order of fields are the front
 end's: it inserts the calls, and this check proves it placed them correctly.
 
-A struct or union that holds a `memref` or a `!llvm.ptr` is not a way around the checks: the checker keeps one
+A struct that holds a `memref` or a `!llvm.ptr` is not a way around the checks: the checker keeps one
 kind per buffer in it. The rule is that an op moves what it consumes and borrows what it reads.
-`struct.make` / `union.make` / `struct.insert` move an owned operand in (a view stays the view it was);
+`struct.make` / `struct.insert` move an owned operand in (a view stays the view it was);
 `{borrow = ["a"]}` or `{mut = ["b"]}` on the op lends an owned operand instead, and it stays owned (the
 fields are listed by name). `struct.extract` lends the field read only for as long as the struct lives;
 `{mut}` lends it exclusively, `{own}` moves it out (`E164` if the field is a view). `struct.unpack` moves
@@ -247,8 +244,7 @@ and leaves the struct as it was. A struct with a field moved out is partly moved
 or the struct as a whole, is `E163` afterwards, the other fields are still there. A struct that still
 owns a buffer on some path is `E169`; replacing an owned field with `struct.insert` is `E175` unless it
 was taken out first. A mode on a struct parameter or result applies to every buffer in it (`E171` on a
-struct with none); a union is one buffer, because only the front end knows which member is live. A
-struct holding a `memref.alloca` slot cannot be returned or given away (`E173`). Buffers held in
+struct with none). A struct holding a `memref.alloca` slot cannot be returned or given away (`E173`). Buffers held in
 memory are tracked too (below).
 
 A view, or a struct field that holds one, is a **loan** of the memory it was taken from, and it lasts
@@ -256,7 +252,7 @@ as long as its holder is used (by last use, not by scope): the result of `memref
 stored in a struct with `{borrow}` / `{mut}`, a view stored in a struct, a field read out with
 `struct.extract`. While a loan is held, any use of the same memory has to allow it. A loan that is
 exclusive (`{mut}`, or any field view of an owned memref) allows nothing else; one that is read only
-allows only reads; different fields of a struct do not overlap, and a union's do. Freeing, writing,
+allows only reads; different fields of a struct do not overlap. Freeing, writing,
 moving, lending mutably or reading the owner (or another view) against a held loan is `E176`, with
 the place the loan began and the later use that keeps it alive. A struct holding a loan is a holder
 in turn, so `struct.make %a, %x {borrow = ["v"]}` while `%a` holds an exclusive loan of `%x` is

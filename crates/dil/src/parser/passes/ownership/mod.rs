@@ -59,9 +59,9 @@
 //! returning with it on the frame, while a slot is full is `E180`. A callee given the memory to change
 //! (`{mut}`, `{own}`, `{out}`) can fill or empty it, so its slots are not followed after.
 //!
-//! # Structs and unions
+//! # Structs
 //!
-//! A struct or union that holds a `memref` or a `ptr` owns or lends it field by field: the checker
+//! A struct that holds a `memref` or a `ptr` owns or lends it field by field: the checker
 //! tracks one kind per buffer in it (its *leaves*), so an aggregate cannot be used to hide a buffer
 //! from the checks. An op moves what it consumes and borrows what it reads:
 //!
@@ -78,8 +78,7 @@
 //! ```
 //!
 //! A struct that still owns a buffer must be taken apart, passed to an `{own}` parameter or returned as
-//! an `{own}` result, or the leak check reports it. A union is one leaf: only the front end knows which
-//! member is live, so it owns whatever is in it as a whole.
+//! an `{own}` result, or the leak check reports it.
 
 //! # Layout
 //!
@@ -99,7 +98,7 @@ use crate::parser::{
         context::Context,
         ids::{BlockId, OpId, RegionId, TypeId, ValueId},
         module::Module,
-        types::{AggKind, Type},
+        types::{Type},
         walk::ops_under,
     },
     pass::{Effect, Pass, PassCx, PassFailure, PassLoc, PassResult},

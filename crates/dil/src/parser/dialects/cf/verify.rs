@@ -164,7 +164,7 @@ fn leaf_misfit(
     ty: crate::parser::ir::ids::TypeId,
     depth: usize,
 ) -> Option<String> {
-    use crate::parser::ir::types::{AggKind, FloatKind, Repr, VecDim};
+    use crate::parser::ir::types::{FloatKind, VecDim};
     let ctx = cx.ctx();
     if depth > 8 {
         return Some("a value that deep is not written".into());
@@ -176,17 +176,13 @@ fn leaf_misfit(
     };
     let kind = ctx.get_type(ty.base()).cloned();
     match &kind {
-        Some(Type::Aggregate {
-            kind: AggKind::Struct,
-            fields,
-            repr,
-        }) if *repr != Repr::Packed => {
+        Some(Type::Struct { fields, layout }) if !layout.contains(crate::parser::ir::types::StructLayout::PACKED) => {
             return fields
                 .iter()
                 .find_map(|f| leaf_misfit(cx, spec, f.ty, depth + 1));
         }
-        Some(Type::Aggregate { .. }) => {
-            return Some("a union is written by a front end, as the integer it lowers to".into());
+        Some(Type::Struct { .. }) => {
+            return Some("a packed struct is written by a front end, as the integer it lowers to".into());
         }
         Some(Type::Vector { elem, dims }) => {
             if !matches!(dims[..], [VecDim::Fixed(_)]) {

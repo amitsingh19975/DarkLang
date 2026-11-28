@@ -334,8 +334,6 @@ fn aggregate_cases() -> Vec<(String, String)> {
         raw("array.extract", "func.func @f(%s: array<3xi32>) -> i32 {\n %r = array.extract %s, 2 : array<3xi32>\n func.return %r : i32\n}"),
         raw("array.insert", "func.func @f(%s: array<3xi32>, %v: i32) -> array<3xi32> {\n %t = array.insert %v into %s, 1 : array<3xi32>\n func.return %t : array<3xi32>\n}"),
         raw("struct.unpack", "func.func @f(%s: struct<a: i32, b: i32>) -> i32 {\n %a, %b = struct.unpack %s : struct<a: i32, b: i32>\n %r = arith.addi %a, %b : i32\n func.return %r : i32\n}"),
-        raw("union.make", "func.func @f(%v: f32) -> union<i: i32, f: f32> {\n %u = union.make %v, f : union<i: i32, f: f32>\n func.return %u : union<i: i32, f: f32>\n}"),
-        raw("union.extract", "func.func @f(%u: union<i: i32, f: f32>) -> i32 {\n %w = union.extract %u, i : union<i: i32, f: f32>\n func.return %w : i32\n}"),
         raw("layout.size_of", "func.func @f() -> index {\n %n = layout.size_of : struct<a: i8, b: i32>\n func.return %n : index\n}"),
         raw("layout.align_of", "func.func @f() -> index {\n %n = layout.align_of : struct<a: i8, b: i32>\n func.return %n : index\n}"),
         raw("layout.offset_of", "func.func @f() -> index {\n %n = layout.offset_of b : struct<a: i8, b: i32>\n func.return %n : index\n}"),

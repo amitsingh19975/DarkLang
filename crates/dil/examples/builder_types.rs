@@ -1,4 +1,4 @@
-//! Types: structs and unions, `type.def` (generic and recursive), integers of any width.
+//! Types: structs, `type.def` (generic and recursive), integers of any width.
 //!
 //! cargo run -p dark-lang-dil --example builder_types
 
@@ -8,7 +8,7 @@ fn main() {
     let mut b = Builder::new();
     let (i32, f32, i256) = (b.i32(), b.f32(), b.i(256));
 
-    // struct and union types are structural
+    // struct types are structural
     let point = b.struct_type(&[("x", f32), ("y", f32)]);
     b.func("flip")
         .arg("p", point)

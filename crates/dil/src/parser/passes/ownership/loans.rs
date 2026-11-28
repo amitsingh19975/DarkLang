@@ -31,17 +31,14 @@ pub(super) enum Key {
     Field(String),
     /// The elements from `.0` to `.1` along the first dimension (an element is a span of one).
     Span(i64, i64),
-    /// A union's field, or an element or window that is only known at run time.
+    /// An element or window that is only known at run time.
     Wild,
 }
 
 pub(super) fn key_of(path: &Path) -> Key {
-    let Some((name, union)) = path.first() else {
+    let Some(name) = path.first() else {
         return Key::Whole;
     };
-    if *union {
-        return Key::Wild;
-    }
     if let Some(dims) = window_dims(name) {
         return match dims.first() {
             Some(Dim {

@@ -269,7 +269,7 @@ fn field_view(cx: &mut OpConv, name: &str) {
     let at = cx.at();
     // one struct in memory: no dimensions, and the element is an aggregate that has the field
     let wanted = match cx.type_of(a.1.elem) {
-        Some(Type::Aggregate { fields, .. }) if a.1.rank() == 0 => {
+        Some(Type::Struct { fields, .. }) if a.1.rank() == 0 => {
             let id = cx.string_id(&text);
             match fields.iter().find(|f| f.name == id) {
                 Some(f) => Some(f.ty),

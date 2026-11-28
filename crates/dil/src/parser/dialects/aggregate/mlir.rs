@@ -6,9 +6,9 @@
 //! %x = struct.extract %s, y : …                         %x = llvm.extractvalue %s[1] : !llvm.struct<(i64, f32)>
 //! ```
 //!
-//! A struct of the `reorder` repr lists its fields in the order the layout puts them (`ir::layout`), so the layout LLVM
-//! computes for the struct is the one `llvm.getelementptr` uses. A packed struct is an integer by now (`lower-packed`), and a `union`
-//! has no form here: it is an integer (`lower-unions`) or it is reported.
+//! A struct lists its fields in the order the layout places them (`ir::layout::physical_order_for`: as written, or by alignment for
+//! `reorder`), so the layout LLVM computes for the struct is the one `llvm.getelementptr` uses. A packed struct is an integer by now
+//! (`lower-packed`).
 
 use crate::parser::{
     dialects::llvm::LlvmTypes,
@@ -18,14 +18,14 @@ use crate::parser::{
         layout,
         mlir::{MlirAttr, MlirEmit, MlirValue, operands_of, result_type},
         module::Module,
-        types::{AggKind, Field, Repr, Type},
+        types::{Field, StructLayout, Type},
     },
 };
 
-/// The order a struct's fields are laid out in (`layout::physical_order_for`, which `gen-specialize` asks too).
-fn physical_order(module: &Module, ctx: &Context, fields: &[Field], repr: Repr) -> Vec<usize> {
+/// The order a struct's fields are placed in, by position (`layout::physical_order_for`, which `gen-specialize` asks too).
+fn physical_order(module: &Module, ctx: &Context, fields: &[Field], layout: StructLayout) -> Vec<usize> {
     let types: Vec<_> = fields.iter().map(|f| f.ty).collect();
-    layout::physical_order_for(module.target.pointer_width(), ctx, &types, repr)
+    layout::physical_order_for(module.target.pointer_width(), ctx, &types, layout)
 }
 
 /// Where the field called `name` is in the struct `ty`, as LLVM counts.
@@ -40,18 +40,11 @@ pub(crate) fn position(
     if let Some(Type::Array { .. }) = found {
         return module.get_string(name).parse().ok();
     }
-    let Some(Type::Aggregate {
-        kind: AggKind::Struct,
-        fields,
-        repr,
-    }) = found
-    else {
+    let Some(Type::Struct { fields, layout }) = found else {
         return None;
     };
     let declared = fields.iter().position(|f| f.name == name)?;
-    physical_order(module, ctx, &fields, repr)
-        .iter()
-        .position(|&i| i == declared)
+    physical_order(module, ctx, &fields, layout).iter().position(|&i| i == declared)
 }
 
 fn field_of(
@@ -114,7 +107,7 @@ fn convert_generic(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirEmit
     let data = module.op(op);
     let name = module.get_string(data.name);
     let aggregate = match name {
-        "struct.make" | "array.make" | "union.make" => result_type(module, op, 0),
+        "struct.make" | "array.make" => result_type(module, op, 0),
         _ => data.operands.last().map(|u| module.value(u.value).ty),
     };
     let Some(aggregate) = aggregate.filter(|&t| crate::parser::ir::types::is_generic(ctx, t)) else {
@@ -123,7 +116,7 @@ fn convert_generic(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirEmit
     // where a field is declared: a struct's by its name, an array's element by its number
     let declared = |field: dark_lang_common::value_store::StringLiteralId| -> Option<usize> {
         match ctx.get_type(aggregate.base())? {
-            Type::Aggregate { fields, .. } => fields.iter().position(|f| f.name == field),
+            Type::Struct { fields, .. } => fields.iter().position(|f| f.name == field),
             Type::Array { .. } => module.get_string(field).parse().ok(),
             _ => None,
         }
@@ -149,20 +142,6 @@ fn convert_generic(ctx: &Context, module: &Module, op: OpId, emit: &mut MlirEmit
             let at = declared(field_of(ctx, module, op).ok_or("no field")?).ok_or("no such field")?;
             let made = emit.op("gen.insertvalue", &[s, v], &[aggregate], vec![("position", MlirAttr::Int(at as i64, None))]);
             emit.replace_with(&made);
-        }
-        // a union with a parameter in it: its field by the place it is declared at; `gen-specialize` gives it a slot of the instance's size
-        "union.make" => {
-            let [x] = operands[..] else { return Ok(false) };
-            let at = declared(field_of(ctx, module, op).ok_or("no field")?).ok_or("no such field")?;
-            let made = emit.op("gen.union_make", &[x], &[aggregate], vec![("position", MlirAttr::Int(at as i64, None))]);
-            emit.replace_with(&made);
-        }
-        "union.extract" => {
-            let [u] = operands[..] else { return Ok(false) };
-            let at = declared(field_of(ctx, module, op).ok_or("no field")?).ok_or("no such field")?;
-            let wanted = result_type(module, op, 0).ok_or("no result")?;
-            let got = emit.op("gen.union_extract", &[u], &[wanted], vec![("position", MlirAttr::Int(at as i64, None))]);
-            emit.replace_with(&got);
         }
         "struct.unpack" => {
             let [s] = operands[..] else { return Ok(false) };
@@ -210,20 +189,14 @@ pub(super) fn convert(
         }
         "struct.make" => {
             let ty = result_type(module, op, 0).ok_or("no result")?;
-            let Some(Type::Aggregate {
-                kind: AggKind::Struct,
-                fields,
-                repr,
-            }) = ctx.get_type(ty.base()).cloned()
-            else {
+            let Some(Type::Struct { fields, layout }) = ctx.get_type(ty.base()).cloned() else {
                 return Ok(false);
             };
-            if repr == Repr::Packed {
+            if layout.contains(StructLayout::PACKED) {
                 return Ok(false);
             }
-            let order = physical_order(module, ctx, &fields, repr);
             let mut acc = emit.op("llvm.mlir.undef", &[], &[ty], vec![])[0];
-            for (at, &declared) in order.iter().enumerate() {
+            for (at, declared) in physical_order(module, ctx, &fields, layout).into_iter().enumerate() {
                 let part = *operands.get(declared).ok_or("a field without a value")?;
                 let part = to_field(ctx, emit, part, fields[declared].ty);
                 acc = emit.op(
@@ -288,22 +261,13 @@ pub(super) fn convert(
             let MlirValue::Ir(value) = s else {
                 return Ok(false);
             };
-            let ty = module.value(value).ty;
-            let Some(Type::Aggregate {
-                kind: AggKind::Struct,
-                fields,
-                repr,
-            }) = ctx.get_type(ty.base()).cloned()
-            else {
+            let Some(Type::Struct { fields, layout }) = ctx.get_type(module.value(value).ty.base()).cloned() else {
                 return Ok(false);
             };
-            let order = physical_order(module, ctx, &fields, repr);
+            let order = physical_order(module, ctx, &fields, layout);
             let mut values = Vec::new();
             for declared in 0..module.op(op).results.len() {
-                let at = order
-                    .iter()
-                    .position(|&i| i == declared)
-                    .ok_or("a field out of range")?;
+                let at = order.iter().position(|&i| i == declared).ok_or("a field out of range")?;
                 let wanted = result_type(module, op, declared).ok_or("no result")?;
                 let extracted = emit.op(
                     "llvm.extractvalue",
@@ -320,7 +284,7 @@ pub(super) fn convert(
     Ok(true)
 }
 
-/// A struct is `!llvm.struct<(…)>`, its fields in layout order; an array `!llvm.array<N x T>`.
+/// A struct is `!llvm.struct<(…)>`, its fields in the order they are placed; an array `!llvm.array<N x T>`.
 pub(super) fn convert_type(
     ctx: &Context,
     module: &Module,
@@ -339,23 +303,17 @@ pub(super) fn convert_type(
             u32::try_from(len.value()?).ok()?,
         ));
     }
-    let Some(Type::Aggregate {
-        kind: AggKind::Struct,
-        fields,
-        repr,
-    }) = ctx.get_type(ty.base()).cloned()
-    else {
+    let Some(Type::Struct { fields, layout }) = ctx.get_type(ty.base()).cloned() else {
         return None;
     };
-    if repr == Repr::Packed {
+    if layout.contains(StructLayout::PACKED) {
         return None;
     }
-    let order = physical_order(module, ctx, &fields, repr);
     // a function value is the address of the function (`func.constant`), which is what a field holds
     let ptr = ctx.intern_type(Type::Ptr);
-    let converted: Vec<TypeId> = order
-        .iter()
-        .map(|&i| {
+    let converted: Vec<TypeId> = physical_order(module, ctx, &fields, layout)
+        .into_iter()
+        .map(|i| {
             let ty = fields[i].ty;
             if matches!(ctx.get_type(ty.base()), Some(Type::Func(_))) {
                 convert(ptr)

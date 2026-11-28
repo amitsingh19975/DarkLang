@@ -22,7 +22,7 @@ fn position(frame: &VmFrame<'_>, op: OpId, at: usize) -> Result<usize, String> {
         };
     }
     let ty = frame.ctx.get_type(ty.base()).cloned();
-    let Some(Type::Aggregate { fields, .. }) = ty else {
+    let Some(Type::Struct { fields, .. }) = ty else {
         return Err("not a struct".into());
     };
     let wanted = match frame.attr(op, "field") {

@@ -7,9 +7,7 @@
 //! ```
 //!
 //! Each field slot is a one element slot of a scalar, which `mem2reg` then keeps in a register: the struct costs no memory
-//! at all. A struct whose slot is also read or written whole, copied or passed on is left as it is. A union slot that is
-//! only used through one field is a slot of that field (the fields of one type share nothing else); one used through
-//! several is left, as the same bytes are read as more than one type.
+//! at all. A struct whose slot is also read or written whole, copied or passed on is left as it is.
 
 use ahash::AHashMap;
 
@@ -17,7 +15,7 @@ use crate::parser::{
     ir::{
         attr::AttrValue,
         ids::{AttrId, OpId, ValueId},
-        types::{AggKind, Type},
+        types::{Type},
     },
     rewrite::{GreedyConfig, OpSpec, PatternPass, PatternSet},
 };
@@ -36,7 +34,7 @@ pub fn split_slots() -> PatternPass {
         if !dims.is_empty() || !rw.module().op(op).operands.is_empty() {
             return None;
         }
-        let Some(Type::Aggregate { kind, fields, .. }) = rw.ctx().get_type(elem.base()).cloned()
+        let Some(Type::Struct { fields, .. }) = rw.ctx().get_type(elem.base()).cloned()
         else {
             return None;
         };
@@ -61,10 +59,6 @@ pub fn split_slots() -> PatternPass {
             if !used.contains(name) {
                 used.push(name.clone());
             }
-        }
-        // a union read as more than one field is the same bytes as more than one type
-        if kind == AggKind::Union && used.len() > 1 {
-            return None;
         }
         let mut made: AHashMap<String, ValueId> = AHashMap::new();
         for name in &used {

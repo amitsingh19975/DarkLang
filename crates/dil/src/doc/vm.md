@@ -17,7 +17,7 @@ vm.call("main", &[Value::Int(3)])?;
   everything, under a debugger too, and gives every error a stack.
 * **The bytecode engine** (`vm::bc`) runs the functions that qualify: registers are plain 64 bit words, ops are a flat array of compact 16-byte instructions with pooled edge/move/call tables, peephole-fused branches/indexed memory ops/power-of-two divisions, and a single flat value stack. It is several times faster (`perf`: 8 to 38 ns per unit of work, against 40 to 560).
 
-A function qualifies when it holds only numbers (integers of any width, floats, addresses, vectors and unions as values of their dialect's) and
+A function qualifies when it holds only numbers (integers of any width, floats, addresses, and vectors as values of their dialect's) and
 structs and arrays of numbers (a memref descriptor is one), takes nothing from the stack of allocas, and every function it calls qualifies (functions
 that call each other too). Less common ops and dialect fallbacks (non-power-of-two variable divisions, `fptosi`, `f80`, vector ops) go through
 `Op::Extra` / `ExtraOp::Slow`, so the hot dispatch loop stays small while preserving the first interpreter's exact semantics and error stacks.
@@ -36,4 +36,4 @@ offered to the OSR hook, memory is checked when checking is on, and an error car
 | integer up to 64 bits, address, float up to 64 bits | one |
 | integer of 65 to 128 bits | two (low, high) |
 | struct, array | one word for each number in it, grouped by its shape |
-| integer over 128 bits, `f80`, `f128`, vector, union | a `Value` in the frame's boxed registers |
+| integer over 128 bits, `f80`, `f128`, vector | a `Value` in the frame's boxed registers |

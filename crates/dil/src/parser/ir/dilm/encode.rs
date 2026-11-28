@@ -207,7 +207,7 @@ mod tag {
     pub const UNRANKED: u8 = 12;
     pub const COMPLEX: u8 = 13;
     pub const ARRAY: u8 = 14;
-    pub const AGGREGATE: u8 = 15;
+    pub const STRUCT: u8 = 15;
     pub const FUNC: u8 = 16;
     pub const DIALECT: u8 = 17;
     pub const GENERIC: u8 = 18;
@@ -467,17 +467,9 @@ impl<'a> Encoder<'a> {
                 w.var(self.ty(*elem)?);
                 self.dim(w, *len)?;
             }
-            Type::Aggregate { kind, fields, repr } => {
-                w.u8(AGGREGATE);
-                w.u8(match kind {
-                    crate::parser::ir::types::AggKind::Struct => 0,
-                    crate::parser::ir::types::AggKind::Union => 1,
-                });
-                w.u8(match repr {
-                    crate::parser::ir::types::Repr::C => 0,
-                    crate::parser::ir::types::Repr::Reorder => 1,
-                    crate::parser::ir::types::Repr::Packed => 2,
-                });
+            Type::Struct { fields, layout } => {
+                w.u8(STRUCT);
+                w.u8(layout.bits());
                 w.len(fields.len());
                 for field in fields {
                     w.var(self.string(field.name));

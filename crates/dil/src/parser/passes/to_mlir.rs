@@ -382,7 +382,7 @@ mod tests {
     #[test]
     fn an_op_with_no_mlir_form_is_announced_when_the_normal_lowering_has_one() {
         let (report, ok) = checked(
-            "func.func @f(%s: memref<struct<c, a: i8, b: i32>>) -> memref<i32> {\n %b = memref.field %s, b : memref<struct<c, a: i8, b: i32>> to memref<i32>\n func.return %b : memref<i32>\n}",
+            "func.func @f(%s: memref<struct<a: i8, b: i32>>) -> memref<i32> {\n %b = memref.field %s, b : memref<struct<a: i8, b: i32>> to memref<i32>\n func.return %b : memref<i32>\n}",
         );
         assert!(ok, "{report}");
         assert!(
@@ -461,7 +461,7 @@ mod tests {
     #[test]
     fn the_fallback_lowers_a_copy_and_leaves_the_function_alone() {
         let c = run(
-            "func.func @f(%s: memref<struct<c, a: i8, b: i32>>) -> memref<i32> {\n %b = memref.field %s, b : memref<struct<c, a: i8, b: i32>> to memref<i32>\n func.return %b : memref<i32>\n}",
+            "func.func @f(%s: memref<struct<a: i8, b: i32>>) -> memref<i32> {\n %b = memref.field %s, b : memref<struct<a: i8, b: i32>> to memref<i32>\n func.return %b : memref<i32>\n}",
         );
         let f = ops_under(&c.module, c.module.root)
             .into_iter()

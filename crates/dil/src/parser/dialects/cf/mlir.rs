@@ -384,11 +384,7 @@ fn word_of(
             )
         }
         // the fields of a struct, one after the other (the position is where LLVM counts the field: the layout may reorder them)
-        Some(Type::Aggregate {
-            kind: crate::parser::ir::types::AggKind::Struct,
-            fields,
-            repr,
-        }) if repr != crate::parser::ir::types::Repr::Packed => {
+        Some(Type::Struct { fields, layout }) if !layout.contains(crate::parser::ir::types::StructLayout::PACKED) => {
             let mut kinds = Vec::new();
             let mut words = Vec::new();
             for field in &fields {

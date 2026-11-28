@@ -1044,7 +1044,7 @@ impl FuncCode {
                     }
                 };
                 // a struct of scalars: each field at its offset
-                if let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()) {
+                if let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()) {
                     let offsets = crate::parser::ir::layout::field_offsets(module, ctx, ty)?;
                     let fields: Vec<(usize, Mem)> = fields
                         .iter()
@@ -1147,7 +1147,7 @@ impl FuncCode {
                 };
                 let at = match ty {
                     Type::Array { .. } => module.get_string(wanted).parse().ok()?,
-                    Type::Aggregate { fields, .. } => {
+                    Type::Struct { fields, .. } => {
                         fields.iter().position(|f| f.name == wanted)?
                     }
                     _ => return None,

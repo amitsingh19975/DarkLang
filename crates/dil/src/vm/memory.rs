@@ -248,7 +248,7 @@ pub unsafe fn load(
             unsafe { load(module, ctx, address + step, part) }?,
         ])));
     }
-    if let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()).cloned() {
+    if let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()).cloned() {
         let offsets = field_offsets(module, ctx, ty).ok_or("an aggregate with no layout")?;
         // SAFETY: as above
         return Ok(Value::Struct(Arc::new(
@@ -329,7 +329,7 @@ pub unsafe fn store(
         }
         return Ok(());
     }
-    if let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()).cloned() {
+    if let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()).cloned() {
         let Value::Struct(items) = value else {
             return Err("a struct type holds a struct value".into());
         };

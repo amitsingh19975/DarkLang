@@ -20,7 +20,7 @@ use crate::parser::{
         loc::{LocId, TokenSpanIndex},
         module::Module,
         op::{Block, Op, Param, Region, RegionKind, Successor, Use},
-        types::{AggKind, Dim, Field, GenericArg, GenericVar, Repr, Type, TypeSig, VecDim},
+        types::{Dim, Field, GenericArg, GenericVar, Type, TypeSig, VecDim},
         value::{Value, ValueDef},
     },
 };
@@ -176,20 +176,16 @@ impl<'a> Tables<'a> {
                 let elem = self.ty(r.var()?)?;
                 Type::Array { elem, len: self.dim(r)? }
             }
-            AGGREGATE => {
-                let kind = if r.u8()? == 0 { AggKind::Struct } else { AggKind::Union };
-                let repr = match r.u8()? {
-                    0 => Repr::C,
-                    1 => Repr::Reorder,
-                    _ => Repr::Packed,
-                };
+            STRUCT => {
+                let layout = crate::parser::ir::types::StructLayout::from_bits(r.u8()?)
+                    .ok_or_else(|| DilmError::Corrupt("a struct layout that is not known".into()))?;
                 let n = r.count()?;
                 let mut fields = SmallVec::new();
                 for _ in 0..n {
                     let name = self.module.intern_string(self.s(r.var()?)?);
                     fields.push(Field { name, ty: self.ty(r.var()?)? });
                 }
-                Type::Aggregate { kind, fields, repr }
+                Type::Struct { fields, layout }
             }
             FUNC => {
                 let mut sig = TypeSig { inputs: SmallVec::new(), outputs: SmallVec::new() };

@@ -85,11 +85,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
             let Some(ty) = cx.colon_type() else {
                 return ConvertResult::Success;
             };
-            let Some(Type::Aggregate {
-                kind: crate::parser::ir::types::AggKind::Struct,
-                fields,
-                ..
-            }) = cx.type_of(ty)
+            let Some(Type::Struct { fields, .. }) = cx.type_of(ty)
             else {
                 let (at, found) = (cx.at(), cx.type_string(ty));
                 cx.error(
@@ -121,7 +117,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
                     let text = cx.name_text(node);
                     let at = cx.at();
                     let id = cx.string_id(&text);
-                    let known = matches!(cx.type_of(ty), Some(Type::Aggregate { fields, .. }) if fields.iter().any(|f| f.name == id));
+                    let known = matches!(cx.type_of(ty), Some(Type::Struct { fields, .. }) if fields.iter().any(|f| f.name == id));
                     if !known {
                         let agg = cx.type_string(ty);
                         cx.error(at, UnknownField::diag(&text, &agg));
@@ -377,19 +373,14 @@ mod tests {
         ] {
             assert!(text.contains(line), "{line}: {text}");
         }
-        // no word is the language's layout and prints with none (`reorder` reads as it); `c` is C's and is kept
-        let text = round_trip("func.func private @f(struct<a: i8, b: i32>, struct<reorder, a: i8, b: i32>, struct<c, a: i8, b: i32>)");
-        assert_eq!(text.matches("struct<a: i8, b: i32>").count(), 2, "{text}");
-        assert_eq!(text.matches("struct<c, a: i8, b: i32>").count(), 1, "{text}");
-        // the same type, written as a struct with positions for names (a tuple is a struct: the language's layout)
-        let text = round_trip("func.func private @f(struct<0: i32, 1: f32>, tuple<i32, f32>)");
-        assert!(text.matches("tuple<i32, f32>").count() == 2, "{text}");
-        // with a layout word first, as a struct has it: `tuple<c, ...>` is `struct<c, 0: ...>`, and an `!llvm.struct` is one
-        let text = round_trip("func.func private @f(struct<c, 0: i32, 1: f32>, tuple<c, i32, f32>, !llvm.struct<(i32, f32)>, tuple<i32, f32>, tuple<reorder, i32, f32>)");
-        assert_eq!(text.matches("tuple<c, i32, f32>").count(), 3, "{text}");
-        assert_eq!(text.matches("tuple<i32, f32>").count(), 2, "{text}");
-        let text = round_trip("func.func private @f(tuple<packed, i3, i5>)");
-        assert!(text.contains("tuple<packed, i3, i5>"), "{text}");
+        // the same type, written as a struct with positions for names; an `!llvm.struct` is one too
+        let text = round_trip("func.func private @f(struct<0: i32, 1: f32>, tuple<i32, f32>, !llvm.struct<(i32, f32)>)");
+        assert_eq!(text.matches("tuple<i32, f32>").count(), 3, "{text}");
+        // the layout words print as written: none is C's, one bare, two in brackets; the layout is part of the type
+        let text = round_trip("func.func private @f(struct<a: i8, b: i32>, struct<reorder, a: i8, b: i32>, struct<[reorder, packed], a: i3, b: i5>, tuple<reorder, i8, i32>, tuple<packed, i3, i5>)");
+        for t in ["struct<a: i8, b: i32>", "struct<reorder, a: i8, b: i32>", "struct<[reorder, packed], a: i3, b: i5>", "tuple<reorder, i8, i32>", "tuple<packed, i3, i5>"] {
+            assert_eq!(text.matches(t).count(), 1, "{t}: {text}");
+        }
         // and with the layout of a struct
         let text = after(
             &format!(
@@ -467,12 +458,6 @@ mod tests {
         );
         // the layout moves it by the offset where it runs (the VM, and the JIT as a byte offset): lowering leaves it as it is
         let text = after(&src, "lower, verify-structure, verify-types");
-        assert!(text.contains("llvm.getelementptr %p[0, 1]"), "{text}");
-        // a union's parts are all at 0
-        let text = after(
-            "func.func @f(%p: !llvm.ptr) -> !llvm.ptr {\n %q = llvm.getelementptr %p[0, 1] : (!llvm.ptr) -> !llvm.ptr, union<i: i32, f: f64>\n func.return %q : !llvm.ptr\n}",
-            "lower, verify-structure, verify-types",
-        );
         assert!(text.contains("llvm.getelementptr %p[0, 1]"), "{text}");
     }
 

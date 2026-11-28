@@ -201,7 +201,7 @@ fn lower(rw: &mut Rw, op: OpId, name: &str) -> Option<()> {
             let [v] = rw.operands::<1>(op)?;
             let pair = result_ty(rw, op)?;
             let half = match rw.ctx().get_type(pair.base())?.clone() {
-                Type::Aggregate { fields, .. } => fields.first()?.ty,
+                Type::Struct { fields, .. } => fields.first()?.ty,
                 _ => return None,
             };
             let n = lanes_of(rw, half)? as i64;

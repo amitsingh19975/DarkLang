@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! tensor<4x?xf32>   tensor<*xf32>   memref<8x8xf32, #layout, 1>   vector<4xf32>
-//! complex<f32>      tuple<i32, f32>      struct<x: f32, y: f32>      union<i: i32, f: f32>
+//! complex<f32>      tuple<i32, f32>      struct<x: f32, y: f32>      struct<reorder, a: i8, b: i32>      struct<[reorder, packed], a: i3>
 //! dense<[1, 2, 3]> : tensor<3xi32>      dense_resource<"blob"> : T      sparse<…> : T
 //! unit
 //! ```
@@ -40,11 +40,11 @@ impl IrCstParser for BuiltinDialect {
                 "complex" => {
                     type_params(p, Params::Types);
                 }
-                // the layout word first, as a struct has it: `tuple<c, i32, f32>`
+                // the layout words first, as a struct has them: `tuple<reorder, i32, i8>`
                 "tuple" => {
                     type_params(p, Params::Tuple);
                 }
-                "struct" | "union" => {
+                "struct" => {
                     type_params(p, Params::Fields);
                 }
                 "opaque" => {
@@ -162,9 +162,9 @@ enum Params {
     Shaped,
     /// `<type, type, ...>`
     Types,
-    /// `<type, ...>` after an optional layout word (`c`, `reorder`, `packed`)
+    /// `<type, ...>` after optional layout words
     Tuple,
-    /// `<name: type, ...>`
+    /// `<name: type, ...>` after optional layout words
     Fields,
     /// `<"text", "text">`
     Strings,
@@ -177,19 +177,11 @@ fn type_params(p: &mut Parser, kind: Params) -> CompletedMarker {
         if p.expect(LAngle) {
             let mut first = true;
             p.delimited(RAngle, Some(Comma), |p| match kind {
-                Params::Types => {
-                    p.ty();
+                Params::Tuple | Params::Fields if std::mem::take(&mut first) && at_layout_words(p) => {
+                    layout_words(p);
                 }
-                Params::Tuple => {
-                    // (only the first element, and only the words of a layout: another bare word is a type)
-                    let is_first = std::mem::take(&mut first);
-                    if is_first && p.at(Identifier) && matches!(&*p.nth_text(0), "c" | "reorder" | "packed") && (p.nth_at(1, Comma) || p.nth_at(1, RAngle)) {
-                        let n = p.start();
-                        p.bump_any();
-                        n.complete(p, NodeKind::Name);
-                    } else {
-                        p.ty();
-                    }
+                Params::Types | Params::Tuple => {
+                    p.ty();
                 }
                 Params::Strings => {
                     let n = p.start();
@@ -198,14 +190,6 @@ fn type_params(p: &mut Parser, kind: Params) -> CompletedMarker {
                     } else {
                         p.err_bump("a string");
                     }
-                    n.complete(p, NodeKind::Name);
-                }
-                // a bare word is how the type is laid out: `struct<packed, a: i8>`
-                Params::Fields
-                    if p.at(Identifier) && (p.nth_at(1, Comma) || p.nth_at(1, RAngle)) =>
-                {
-                    let n = p.start();
-                    p.bump_any();
                     n.complete(p, NodeKind::Name);
                 }
                 Params::Fields => {
@@ -233,6 +217,33 @@ fn type_params(p: &mut Parser, kind: Params) -> CompletedMarker {
         }
         m.complete(p, NodeKind::TypeParams)
     })
+}
+
+/// The words of a layout (`reorder`, `packed`): a list of them, or one followed by the end or a comma (a type alias may have the same name only
+/// when it is not first).
+fn at_layout_words(p: &mut Parser) -> bool {
+    p.at(LBracket)
+        || (p.at(Identifier) && matches!(&*p.nth_text(0), "reorder" | "packed") && (p.nth_at(1, Comma) || p.nth_at(1, RAngle)))
+}
+
+/// `reorder` or `[reorder, packed]`, as a `LayoutWords` node of `Name`s.
+fn layout_words(p: &mut Parser) {
+    let m = p.start();
+    let word = |p: &mut Parser| {
+        let n = p.start();
+        if p.at(Identifier) {
+            p.bump_any();
+        } else {
+            p.err_bump("a layout word (`reorder`, `packed`)");
+        }
+        n.complete(p, NodeKind::Name);
+    };
+    if p.eat(LBracket) {
+        p.delimited(RBracket, Some(Comma), word);
+    } else {
+        word(p);
+    }
+    m.complete(p, NodeKind::LayoutWords);
 }
 
 /// A dimension list ending in the element type, or a plain element type (`tensor<f32>`).

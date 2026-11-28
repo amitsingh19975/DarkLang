@@ -853,6 +853,20 @@ impl<'a> Writer<'a> {
 
     /// Prints a type in the surface syntax: builtin types bare (`i32`, `f32`, `index`,
     /// `tensor<4x?xf32>`), dialect types with `!`.
+    /// A struct's layout words, `reorder` or `[reorder, packed]`, and a comma when `more` follows; nothing for C's layout.
+    fn write_layout_words(&mut self, layout: crate::parser::ir::types::StructLayout, more: bool) -> fmt::Result {
+        let words = layout.words();
+        match words.as_slice() {
+            [] => return Ok(()),
+            [one] => self.output.write_str(one)?,
+            many => write!(self.output, "[{}]", many.join(", "))?,
+        }
+        if more {
+            self.output.write_str(", ")?;
+        }
+        Ok(())
+    }
+
     pub fn write_type(&mut self, ctx: &Context, module: &Module, id: TypeId) -> fmt::Result {
         let Some(ty) = ctx.get_type(id) else {
             return write!(self.output, "<invalid type {}>", id.value());
@@ -888,22 +902,15 @@ impl<'a> Writer<'a> {
             Type::Memref { elem, dims, attrs } => {
                 self.write_shaped(ctx, module, "memref", *elem, dims, *attrs)
             }
-            // a struct whose fields are named 0, 1, 2…: written as the tuple it is (the layout word first when it is not the language's: `tuple<c, i32, f32>`)
-            Type::Aggregate {
-                kind: crate::parser::ir::types::AggKind::Struct,
-                fields,
-                repr,
-            } if !fields.is_empty()
+            // a struct whose fields are named 0, 1, 2…: written as the tuple it is (the layout words first: `tuple<reorder, i32, i8>`)
+            Type::Struct { fields, layout } if !fields.is_empty()
                 && fields
                     .iter()
                     .enumerate()
                     .all(|(i, f)| module.get_string(f.name) == i.to_string()) =>
             {
                 self.output.write_str("tuple<")?;
-                if let Some(word) = repr.keyword() {
-                    self.output.write_str(word)?;
-                    self.output.write_str(", ")?;
-                }
+                self.write_layout_words(*layout, true)?;
                 for (i, f) in fields.iter().enumerate() {
                     if i > 0 {
                         self.output.write_str(", ")?;
@@ -912,14 +919,9 @@ impl<'a> Writer<'a> {
                 }
                 self.output.write_char('>')
             }
-            Type::Aggregate { kind, fields, repr } => {
-                write!(self.output, "{}<", kind.name())?;
-                if let Some(word) = repr.keyword() {
-                    self.output.write_str(word)?;
-                    if !fields.is_empty() {
-                        self.output.write_str(", ")?;
-                    }
-                }
+            Type::Struct { fields, layout } => {
+                self.output.write_str("struct<")?;
+                self.write_layout_words(*layout, !fields.is_empty())?;
                 for (i, f) in fields.iter().enumerate() {
                     if i > 0 {
                         self.output.write_str(", ")?;

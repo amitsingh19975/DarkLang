@@ -1134,7 +1134,7 @@ mod tests {
         assert!(!text.contains("memref"), "{text}");
         assert!(
             text.contains(
-                "%m: struct<c, alloc: !llvm.ptr, aligned: !llvm.ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>>"
+                "%m: struct<alloc: !llvm.ptr, aligned: !llvm.ptr, offset: index, sizes: array<1xindex>, strides: array<1xindex>>"
             ),
             "{text}"
         );
@@ -1244,7 +1244,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("struct<c, rank: index, descriptor: !llvm.ptr>"),
+            text.contains("struct<rank: index, descriptor: !llvm.ptr>"),
             "{text}"
         );
     }
@@ -1286,7 +1286,7 @@ mod tests {
         assert!(!text.contains("array."), "{text}");
     }
 
-    const PAIR: &str = "struct<c, a: i8, b: i32, c: f64>";
+    const PAIR: &str = "struct<a: i8, b: i32, c: f64>";
 
     #[test]
     fn a_field_of_a_struct_in_memory_is_a_view_at_its_byte_offset() {
@@ -1297,7 +1297,7 @@ mod tests {
         let text = crate::testing::convert::round_trip(&src);
         assert!(
             text.contains(
-                "memref.field %s, b : memref<struct<c, a: i8, b: i32, c: f64>> to memref<i32>"
+                "memref.field %s, b : memref<struct<a: i8, b: i32, c: f64>> to memref<i32>"
             ),
             "{text}"
         );
@@ -1312,13 +1312,7 @@ mod tests {
     }
 
     #[test]
-    fn a_union_field_is_at_zero_and_a_missing_field_or_wrong_type_is_an_error() {
-        let src = format!(
-            "{RUNTIME}func.func @f(%u: memref<union<i: i32, f: f64>>) {{\n %f = memref.field %u, f : memref<union<i: i32, f: f64>> to memref<f64>\n func.return\n}}"
-        );
-        let (text, report, ok) = lowered(&src, FULL);
-        assert!(ok, "{report}\n{text}");
-        assert!(!text.contains("llvm.getelementptr"), "{text}");
+    fn a_missing_field_or_wrong_type_is_an_error() {
         for bad in [
             "%f = memref.field %s, nope : memref<struct<a: i32>> to memref<i32>",
             "%f = memref.field %s, a : memref<struct<a: i32>> to memref<i64>",

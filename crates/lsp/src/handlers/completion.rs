@@ -164,7 +164,6 @@ const BUILTIN_SCALAR_TYPES: &[(&str, &str)] = &[
     ("complex", "complex<elem>"),
     ("tuple", "tuple<t0, t1, ...>"),
     ("struct", "struct<field: ty, ...>"),
-    ("union", "union<field: ty, ...>"),
     ("opaque", "opaque<\"dialect\", \"text\">"),
 ];
 

@@ -65,7 +65,7 @@ pub enum Action {
     Cast,
     /// `memref.leak`: its lifetime was given up.
     Leak,
-    /// `struct.make`, `union.make` or `struct.insert` (or `struct.unpack`, which splits it): the
+    /// `struct.make` or `struct.insert` (or `struct.unpack`, which splits it): the
     /// aggregate owns it now.
     Pack(String),
     /// `struct.extract {own}` moved the field out of its struct.
@@ -95,7 +95,7 @@ pub enum Origin {
     BlockArg { from: ValueId, mode: &'static str },
     /// The result of `memref.leak`: a view of a buffer that is never freed.
     Leaked { from: ValueId },
-    /// `memref.field`: a view of one field of a struct or union held in memory.
+    /// `memref.field`: a view of one field of a struct held in memory.
     Field {
         from: ValueId,
         field: String,
@@ -162,7 +162,7 @@ pub enum Kind {
         value: ValueId,
         regions: String,
     },
-    /// One buffer put into a struct (or union) twice, with a way to change it among them.
+    /// One buffer put into a struct twice, with a way to change it among them.
     AliasInAggregate {
         value: ValueId,
         op: String,

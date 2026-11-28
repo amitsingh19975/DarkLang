@@ -24,7 +24,7 @@ use crate::{
             flags::OpFlags,
             module::Module,
             op::Op,
-            types::{AggKind, Field, Repr, Type},
+            types::{Field, Type},
         },
     },
 };
@@ -187,7 +187,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> ConvertResult {
         .enumerate()
         .map(|(i, ty)| Field { name: cx.string_id(&i.to_string()), ty })
         .collect();
-    let pair = cx.intern_type(Type::Aggregate { kind: AggKind::Struct, fields, repr: Repr::C });
+    let pair = cx.intern_type(Type::Struct { fields, layout: crate::parser::ir::types::StructLayout::empty() });
     cx.results(&[pair]);
     ConvertResult::Success
 }
@@ -203,7 +203,7 @@ pub(super) fn dump(w: &mut Writer<'_>, ctx: &Context, module: &Module, op: &Op) 
     if op.operands.len() != 2 || module.value(b.value).ty != ty || op.results.len() != 1 {
         return None;
     }
-    let Type::Aggregate { fields, .. } = ctx.get_type(module.value(op.results[0].0).ty.base())? else { return None };
+    let Type::Struct { fields, .. } = ctx.get_type(module.value(op.results[0].0).ty.base())? else { return None };
     if fields.len() != 2 || fields[0].ty != ty || !matches!(ctx.get_type(fields[1].ty.base()), Some(Type::Integer(1))) {
         return None;
     }

@@ -59,7 +59,7 @@ pub(super) fn gep_offset(
     let mut current = elem;
     for &i in rest {
         match ctx.get_type(current.base()).cloned() {
-            Some(Type::Aggregate { fields, .. }) => {
+            Some(Type::Struct { fields, .. }) => {
                 let field = fields.get(i as usize).ok_or("a field out of range")?;
                 let offsets =
                     field_offsets(module, ctx, current).ok_or("an aggregate with no layout")?;

@@ -385,7 +385,7 @@ impl<'a> Machine<'a> {
 
     fn field_names(&self, ty: TypeId) -> Vec<String> {
         match self.ctx.get_type(ty.base()) {
-            Some(Type::Aggregate { fields, .. }) => fields
+            Some(Type::Struct { fields, .. }) => fields
                 .iter()
                 .map(|f| self.module.get_string(f.name).to_owned())
                 .collect(),

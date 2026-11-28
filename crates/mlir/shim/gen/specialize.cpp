@@ -80,11 +80,9 @@ bool unify(Type pattern, Type actual, SmallVectorImpl<Type> &bound, SmallVectorI
   if (pattern == actual)
     return true;
   // a struct with a parameter in it: what its fields are is the call's `gen.types`, and the actual one is laid out already
-  // (a packed one is an integer; a union a register's integer, or a slot's address)
+  // (a packed one is an integer)
   if (llvm::isa<StructType>(pattern))
     return llvm::isa<LLVM::LLVMStructType, IntegerType>(actual);
-  if (llvm::isa<UnionType>(pattern))
-    return llvm::isa<IntegerType, LLVM::LLVMPointerType>(actual);
   if (auto pa = llvm::dyn_cast<ArrayType>(pattern)) {
     auto aa = llvm::dyn_cast<LLVM::LLVMArrayType>(actual);
     if (!aa)
@@ -219,17 +217,21 @@ void applySizes(func::FuncOp instance, ArrayRef<DimSite> sites, ArrayRef<std::op
 
 // MARK: The rules, from DIL
 //
-// What DIL decides is asked, never copied: the order a struct's fields are laid out in, what a union is held as, where a packed struct's
-// fields are, and what a `gen` op or `gen.cast` is for concrete types. `gen_dialect.rs` answers with DIL's own code (`physical_order_for`,
-// `union_storage_for`, `bit_offsets_for`, `meaning`, `cast_meaning`), so an instance takes exactly the form concrete code has. This file
-// only emits the ops.
+// What DIL decides is asked, never copied: the order a struct's fields are laid out in, where a packed struct's fields are, and what a
+// `gen` op or `gen.cast` is for concrete types. `gen_dialect.rs` answers with DIL's own code (`physical_order_for`, `bit_offsets_for`,
+// `meaning`, `cast_meaning`), so an instance takes exactly the form concrete code has. This file only emits the ops.
 
 struct DarkGenRules {
   void *cx;
   int64_t (*ask)(void *, int32_t, const MlirType *, size_t, int64_t, const char *, int64_t *, size_t);
 };
 
-enum Question : int32_t { kOrder = 2, kUnion = 3, kPacked = 4, kMeaning = 5, kCast = 6 };
+enum Question : int32_t { kOrder = 2, kPacked = 4, kMeaning = 5, kCast = 6 };
+
+// The `arg` of a `kPacked` question: the struct's layout flags, and which field (-1 for the bits of the whole), as `field * 4 + layout`.
+int64_t packedArg(StructType st, int64_t field) { return field * 4 + static_cast<int64_t>(st.getLayout()); }
+
+constexpr unsigned kPackedFlag = 2;
 
 class Rules {
 public:
@@ -264,8 +266,8 @@ private:
   const DarkGenRules *rules;
 };
 
-// A type's bits as an integer, and their width: an integer as it is, a float bitcast, an `index` or a pointer its 64 bits (as `lower-unions`
-// and `lower-packed` take them).
+// A type's bits as an integer, and their width: an integer as it is, a float bitcast, an `index` or a pointer its 64 bits (as
+// `lower-packed` takes them).
 std::pair<Value, unsigned> toBits(OpBuilder &b, Location loc, Value v) {
   Type t = v.getType();
   auto i64 = IntegerType::get(b.getContext(), 64);
@@ -372,7 +374,7 @@ LogicalResult lower(Operation *root, std::string &error, const Rules &rules) {
   // (a `gen.call` is answered by the specialization itself, and the ops of an aggregate and a size by their own lowering)
   root->walk([&](Operation *op) {
     if (op->getDialect() && op->getDialect()->getNamespace() == "gen" &&
-        !llvm::isa<CallOp, ValueOp, UndefOp, InsertValueOp, ExtractValueOp, UnionMakeOp, UnionExtractOp, DeferredOp>(op))
+        !llvm::isa<CallOp, ValueOp, UndefOp, InsertValueOp, ExtractValueOp, DeferredOp>(op))
       ops.push_back(op);
   });
   for (Operation *op : ops) {
@@ -393,8 +395,8 @@ LogicalResult lower(Operation *root, std::string &error, const Rules &rules) {
 }
 
 // The types an instance has: a type parameter is what it was bound to, a placeholder size of a vector or a parameter length of an array the
-// size it was bound to, and a `!gen.struct`/`!gen.array`/`!gen.union` the form DIL gives it (asked: see `Rules`): a struct an `!llvm.struct`
-// in DIL's order (an `index` field held as an `i64`), a packed struct the integer of its bits, a union its storage.
+// size it was bound to, and a `!gen.struct`/`!gen.array` the form DIL gives it (asked: see `Rules`): a struct an `!llvm.struct` in DIL's
+// order (an `index` field held as an `i64`), a packed struct the integer of its bits.
 struct Concrete {
   ArrayRef<Type> bound;
   ArrayRef<std::optional<int64_t>> values;
@@ -422,9 +424,9 @@ struct Concrete {
     SmallVector<unsigned> order;
     for (unsigned i = 0; i < st.getFields().size(); ++i)
       order.push_back(i);
-    if (st.getReorder() == 2)
+    if (st.getLayout() & kPackedFlag)
       return order;
-    if (auto asked = rules.ask(kOrder, fields(st.getFields()), st.getReorder() == 1 ? 1 : 0)) {
+    if (auto asked = rules.ask(kOrder, fields(st.getFields()), st.getLayout())) {
       order.clear();
       for (int64_t i : *asked)
         order.push_back(static_cast<unsigned>(i));
@@ -450,8 +452,8 @@ struct Concrete {
       return VectorType::get(shape, (*this)(v.getElementType()), v.getScalableDims());
     }
     if (auto st = llvm::dyn_cast<StructType>(t)) {
-      if (st.getReorder() == 2) {
-        auto bits = rules.ask(kPacked, fields(st.getFields()));
+      if (st.getLayout() & kPackedFlag) {
+        auto bits = rules.ask(kPacked, fields(st.getFields()), packedArg(st, -1));
         if (!bits || bits->empty() || (*bits)[0] <= 0)
           return t;
         return IntegerType::get(t.getContext(), static_cast<unsigned>((*bits)[0]));
@@ -460,17 +462,6 @@ struct Concrete {
       for (unsigned i : order(st))
         laid.push_back(stored((*this)(st.getFields()[i])));
       return LLVM::LLVMStructType::getLiteral(t.getContext(), laid);
-    }
-    // a union is its storage, as DIL holds it: an integer, or that many integers of its alignment
-    if (auto u = llvm::dyn_cast<UnionType>(t)) {
-      auto a = rules.ask(kUnion, fields(u.getFields()));
-      if (!a || a->empty())
-        return t;
-      if ((*a)[0] == 0 && a->size() == 2)
-        return IntegerType::get(t.getContext(), static_cast<unsigned>((*a)[1]));
-      if (a->size() == 3)
-        return LLVM::LLVMArrayType::get(IntegerType::get(t.getContext(), static_cast<unsigned>((*a)[2])), static_cast<unsigned>((*a)[1]));
-      return t;
     }
     if (auto a = llvm::dyn_cast<ArrayType>(t)) {
       int64_t length = a.getLength();
@@ -534,46 +525,6 @@ void lowerAggregates(func::FuncOp instance) {
       }
     }
     op->getResult(0).replaceAllUsesWith(made);
-    op->erase();
-  }
-}
-
-// The union ops of an instance, as `lower-unions` makes them: the union is its storage, and a field is read and written through memory, a
-// slot of the storage made at the entry (so a loop does not grow the stack). `gen.union_make` stores the field and loads the storage;
-// `gen.union_extract` stores the storage and loads the field (an `index` as the `i64` it is held as).
-void lowerUnions(func::FuncOp instance) {
-  if (instance.isExternal())
-    return;
-  SmallVector<Operation *> ops;
-  instance.walk([&](Operation *op) {
-    if (llvm::isa<UnionMakeOp, UnionExtractOp>(op))
-      ops.push_back(op);
-  });
-  if (ops.empty())
-    return;
-  MLIRContext *ctx = instance.getContext();
-  auto i64 = IntegerType::get(ctx, 64);
-  auto ptr = LLVM::LLVMPointerType::get(ctx);
-  Block &entry = instance.getBody().front();
-  OpBuilder top(&entry, entry.begin());
-  Value one = LLVM::ConstantOp::create(top, instance.getLoc(), i64, top.getI64IntegerAttr(1)).getResult();
-  auto held = [&](Type t) { return llvm::isa<IndexType>(t) ? Type(i64) : t; };
-  for (Operation *op : ops) {
-    OpBuilder b(op);
-    Location loc = op->getLoc();
-    Value from = op->getOperand(0);
-    Type storage = llvm::isa<UnionMakeOp>(op) ? op->getResult(0).getType() : from.getType();
-    Type wanted = op->getResult(0).getType();
-    // (right after the constant each time: the op that was first in the block may be one erased below)
-    top.setInsertionPointAfter(one.getDefiningOp());
-    Value slot = LLVM::AllocaOp::create(top, loc, ptr, storage, one).getResult();
-    if (llvm::isa<IndexType>(from.getType()))
-      from = arith::IndexCastOp::create(b, loc, i64, from).getResult();
-    LLVM::StoreOp::create(b, loc, from, slot);
-    Value loaded = LLVM::LoadOp::create(b, loc, held(wanted), slot).getResult();
-    if (held(wanted) != wanted)
-      loaded = arith::IndexCastOp::create(b, loc, wanted, loaded).getResult();
-    op->getResult(0).replaceAllUsesWith(loaded);
     op->erase();
   }
 }
@@ -750,8 +701,8 @@ int dark_mlir_gen_specialize(MlirOperation module, const DarkGenRules *asked, ch
           return;
         int64_t declared = op->getAttrOfType<IntegerAttr>("position").getInt();
         auto st = llvm::dyn_cast<StructType>(op->getOperand(0).getType());
-        if (st && st.getReorder() == 2) {
-          auto bits = rules.ask(kPacked, concrete.fields(st.getFields()), declared);
+        if (st && (st.getLayout() & kPackedFlag)) {
+          auto bits = rules.ask(kPacked, concrete.fields(st.getFields()), packedArg(st, declared));
           if (!bits || bits->size() < 2) {
             unanswered = true;
             return;
@@ -763,7 +714,7 @@ int dark_mlir_gen_specialize(MlirOperation module, const DarkGenRules *asked, ch
         op->setAttr("physical", number(st ? concrete.place(st, declared) : declared));
       });
       if (unanswered)
-        return fail("@" + callee.getName().str() + ": DIL has no layout for a struct or union of the types its call gives");
+        return fail("@" + callee.getName().str() + ": DIL has no layout for a struct of the types its call gives");
       AttrTypeReplacer replacer;
       replacer.addReplacement([&](ParamType p) -> std::optional<Type> {
         if (p.getIndex() < bound.size())
@@ -773,10 +724,8 @@ int dark_mlir_gen_specialize(MlirOperation module, const DarkGenRules *asked, ch
       replacer.addReplacement([&](VectorType v) -> std::optional<Type> { return concrete(v); });
       replacer.addReplacement([&](StructType st) -> std::optional<Type> { return concrete(st); });
       replacer.addReplacement([&](ArrayType a) -> std::optional<Type> { return concrete(a); });
-      replacer.addReplacement([&](UnionType u) -> std::optional<Type> { return concrete(u); });
       replacer.recursivelyReplaceElementsIn(instance, /*replaceAttrs=*/true, /*replaceLocs=*/false, /*replaceTypes=*/true);
       lowerAggregates(instance);
-      lowerUnions(instance);
       restoreDeferred(instance);
       top.push_back(instance);
       // the symbol table makes the copy's name unique; it then takes its readable one (`@poly$f64`) when that is free

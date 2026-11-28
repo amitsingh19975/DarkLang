@@ -253,7 +253,6 @@ fn a_mode_on_a_scalar_or_two_modes_are_reported() {
 const VIEWS: &str = "func.func private @two(memref<i32> {mut}, memref<i32> {mut})\nfunc.func private @mix(memref<i32> {mut}, memref<i32> {borrow})\n\
     func.func private @whole(memref<struct<a: i32, b: i32>> {mut}, memref<i32> {mut})\n";
 const S: &str = "memref<struct<a: i32, b: i32>>";
-const U: &str = "memref<union<a: i32, b: i32>>";
 
 #[test]
 fn two_fields_of_one_struct_are_lent_at_once_without_a_conflict() {
@@ -281,17 +280,6 @@ fn the_same_field_twice_or_a_field_and_its_whole_conflict() {
         &format!(
             "{VIEWS}func.func @f(%s: {S} {{mut}}) {{\n %x = memref.field %s, a : {S} to memref<i32>\n \
         func.call @whole(%s, %x) : ({S}, memref<i32>) -> ()\n func.return\n}}"
-        ),
-        "E166",
-    );
-}
-
-#[test]
-fn the_fields_of_a_union_share_storage_so_they_conflict() {
-    fails(
-        &format!(
-            "{VIEWS}func.func @f(%u: {U} {{mut}}) {{\n %x = memref.field %u, a : {U} to memref<i32>\n %y = memref.field %u, b : {U} to memref<i32>\n \
-        func.call @two(%x, %y) : (memref<i32>, memref<i32>) -> ()\n func.return\n}}"
         ),
         "E166",
     );
@@ -483,20 +471,6 @@ fn a_struct_cannot_carry_a_stack_slot_out_of_its_frame() {
             "func.func @f(%n: index) -> {P} {{\n %x = memref.alloca(%n) : memref<?xi32>\n %y = memref.alloca(%n) : memref<?xi32>\n %s = struct.make %x, %y : {P}\n func.return %s : {P}\n}}"
         ),
         "E173",
-    );
-}
-
-#[test]
-fn a_union_owns_what_it_holds_as_a_whole() {
-    let u = "union<a: memref<?xi32>, b: i32>";
-    ok(&format!(
-        "func.func @f(%n: index) {{\n %x = memref.alloc(%n) : memref<?xi32>\n %u = union.make %x, a : {u}\n %v = union.extract %u, a {{own}} : {u}\n memref.dealloc %v : memref<?xi32>\n func.return\n}}"
-    ));
-    fails(
-        &format!(
-            "func.func @f(%n: index) {{\n %x = memref.alloc(%n) : memref<?xi32>\n %u = union.make %x, a : {u}\n func.return\n}}"
-        ),
-        "E169",
     );
 }
 

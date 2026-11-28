@@ -1,12 +1,10 @@
-//! The `struct` and `union` dialects: ops on the aggregate types `struct<x: f32, y: f32>` and
-//! `union<i: i32, f: f32>`.
+//! The `struct` and `array` dialects: ops on the aggregate types `struct<x: f32, y: f32>` and
+//! `array<4xf32>`.
 //!
 //! ```text
 //! %p = struct.make %a, %b : struct<x: f32, y: f32>        one operand per field, in order
 //! %x = struct.extract %p, x : struct<x: f32, y: f32>      the field's type
 //! %q = struct.insert %v into %p, x : struct<x: f32, y: f32>
-//! %u = union.make %v, f : union<i: i32, f: f32>           a union holding that field
-//! %w = union.extract %u, i : union<i: i32, f: f32>        reads the storage as that field
 //! %a = array.make %x, %y : array<2xi32>                   %e = array.extract %a, 1 : array<2xi32>
 //! %b = array.insert %v into %a, 0 : array<2xi32>
 //! ```
@@ -40,8 +38,6 @@ pub(crate) const OPS: &[&str] = &[
     "struct.make",
     "struct.extract",
     "struct.insert",
-    "union.make",
-    "union.extract",
     "struct.unpack",
     "array.make",
     "array.extract",
@@ -92,7 +88,6 @@ impl IrDialect for AggregateDialect {
     fn match_rules(&self) -> &'static [MatchRule] {
         &[
             MatchRule::Prefix("struct."),
-            MatchRule::Prefix("union."),
             MatchRule::Prefix("array."),
             MatchRule::Prefix("layout."),
         ]
@@ -145,8 +140,6 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for AggregateDialect {
             "struct.extract" => "Extracts a named field from a `struct<...>` value.",
             "struct.insert" => "Returns a copy of a `struct<...>` with one named field replaced.",
             "struct.unpack" => "Unpacks all fields of a `struct<...>` into separate SSA results.",
-            "union.make" => "Constructs a `union<...>` holding the specified field.",
-            "union.extract" => "Reads a `union<...>`'s storage interpreted as the specified field.",
             "array.make" => "Constructs an `array<NxT>` value from element operands.",
             "array.extract" => "Extracts an element at constant index from an `array<NxT>`.",
             "array.insert" => "Returns a copy of an `array<NxT>` with the element at constant index replaced.",
@@ -201,8 +194,6 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for AggregateDialect {
             "struct.make" => ("struct.make %f0, %f1, ... : struct<...>", &["%fields..."]),
             "struct.extract" => ("struct.extract %s, field : struct<...>", &["%s", "field"]),
             "struct.insert" => ("struct.insert %val into %s, field : struct<...>", &["%val into %s", "field"]),
-            "union.make" => ("union.make %val, field : union<...>", &["%val", "field"]),
-            "union.extract" => ("union.extract %u, field : union<...>", &["%u", "field"]),
             "array.make" => ("array.make %e0, %e1, ... : array<NxT>", &["%elements..."]),
             "array.extract" => ("array.extract %a, idx : array<NxT>", &["%a", "idx"]),
             "array.insert" => ("array.insert %val into %a, idx : array<NxT>", &["%val into %a", "idx"]),

@@ -86,7 +86,7 @@ pub(super) fn report(kind: rep::Kind, primary: PassLoc) -> rep::Report {
     }
 }
 
-/// What the first pass over a function finds: the kind of each value and, for the structs and unions
+/// What the first pass over a function finds: the kind of each value and, for the structs
 /// that hold buffers, the kind of each buffer in them.
 pub(super) struct Flow {
     pub(super) kinds: AHashMap<ValueId, Kind>,

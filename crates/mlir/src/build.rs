@@ -1175,7 +1175,7 @@ impl<'c, 'm> Builder<'c, 'm> {
             DilType::Generic(var) => crate::gen_dialect::param(self.ctx, var.index),
             // a struct or an array with a parameter in it: the `gen` dialect's, which `gen-specialize` lays out once the parameters are known
             // (the `struct` dialect writes the others as `!llvm.struct`/`!llvm.array`)
-            DilType::Aggregate { kind: dark_lang_dil::parser::ir::types::AggKind::Struct, fields, repr } => {
+            DilType::Struct { fields, layout } => {
                 let ptr = self.dil.intern_type(DilType::Ptr);
                 let fields = fields
                     .iter()
@@ -1185,11 +1185,7 @@ impl<'c, 'm> Builder<'c, 'm> {
                         _ => self.ty(f.ty),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                crate::gen_dialect::structure(self.ctx, &fields, repr)
-            }
-            DilType::Aggregate { kind: dark_lang_dil::parser::ir::types::AggKind::Union, fields, .. } => {
-                let fields = fields.iter().map(|f| self.ty(f.ty)).collect::<Result<Vec<_>, _>>()?;
-                crate::gen_dialect::union(self.ctx, &fields)
+                crate::gen_dialect::structure(self.ctx, &fields, layout)
             }
             DilType::Array { elem, len } => {
                 let length = match len {

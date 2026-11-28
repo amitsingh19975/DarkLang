@@ -109,7 +109,7 @@ fn has_memref(ctx: &Context, ty: TypeId) -> bool {
             .iter()
             .chain(&sig.outputs)
             .any(|t| has_memref(ctx, *t)),
-        Some(Type::Aggregate { fields, .. }) => fields.iter().any(|f| has_memref(ctx, f.ty)),
+        Some(Type::Struct { fields, .. }) => fields.iter().any(|f| has_memref(ctx, f.ty)),
         _ => false,
     }
 }
@@ -142,9 +142,8 @@ impl Converter {
                         .collect(),
                 }))
             }
-            Some(Type::Aggregate { kind, fields, repr }) if has_memref(ctx, base) => ctx
-                .intern_type(Type::Aggregate {
-                    kind,
+            Some(Type::Struct { fields, layout }) if has_memref(ctx, base) => ctx
+                .intern_type(Type::Struct {
                     fields: fields
                         .iter()
                         .map(|f| Field {
@@ -152,7 +151,7 @@ impl Converter {
                             ty: self.convert(ctx, module, f.ty),
                         })
                         .collect(),
-                    repr,
+                    layout,
                 }),
             _ => base,
         };

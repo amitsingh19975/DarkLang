@@ -1,30 +1,17 @@
-//! `struct` and `union`: values with named fields.
+//! `struct`: values with named fields.
 
 use std::panic::Location;
 
 use super::super::{Attr, Builder, OpBuilder, Ty, TyKind, Value};
 
 impl Builder {
-    /// The fields of a struct (or union) type, or an error.
-    fn fields_of(
-        &mut self,
-        op: &str,
-        ty: Ty,
-        union: bool,
-        at: &'static Location<'static>,
-    ) -> Option<Vec<(String, Ty)>> {
-        match (self.kind(ty), union) {
-            (TyKind::Struct(fields), false) | (TyKind::Union(fields), true) => Some(fields),
+    /// The fields of a struct type, or an error.
+    fn fields_of(&mut self, op: &str, ty: Ty, at: &'static Location<'static>) -> Option<Vec<(String, Ty)>> {
+        match self.kind(ty) {
+            TyKind::Struct(fields) => Some(fields),
             _ => {
                 let found = self.type_string(ty);
-                self.fail(
-                    Some(op),
-                    format!(
-                        "expected a {} type, found {found}",
-                        if union { "union" } else { "struct" }
-                    ),
-                    at,
-                );
+                self.fail(Some(op), format!("expected a struct type, found {found}"), at);
                 None
             }
         }
@@ -48,8 +35,7 @@ impl Builder {
     }
 }
 
-/// The `struct` and `union` dialects. The types are made with
-/// [`Builder::struct_type`] and [`Builder::union_type`].
+/// The `struct` dialect. The types are made with [`Builder::struct_type`].
 ///
 /// ```
 /// # use dark_lang_dil::builder::prelude::*;
@@ -68,10 +54,6 @@ pub trait AggregateOps {
     fn struct_extract(&mut self, s: Value, field: &str) -> Value;
     /// `struct.insert %v into %s, name`: the struct with that field replaced.
     fn struct_insert(&mut self, v: Value, s: Value, field: &str) -> Value;
-    /// `union.make %v, name : T`: a union holding that field.
-    fn union_make(&mut self, ty: Ty, field: &str, v: Value) -> Value;
-    /// `union.extract %u, name`: reads the storage as that field.
-    fn union_extract(&mut self, u: Value, field: &str) -> Value;
 }
 
 impl AggregateOps for Builder {
@@ -81,7 +63,7 @@ impl AggregateOps for Builder {
         if fields.iter().any(|f| f.is_poison()) {
             return Value::POISON;
         }
-        let Some(declared) = self.fields_of("struct.make", ty, false, at) else {
+        let Some(declared) = self.fields_of("struct.make", ty, at) else {
             return Value::POISON;
         };
         if declared.len() != fields.len() {
@@ -120,7 +102,7 @@ impl AggregateOps for Builder {
         if s.is_poison() {
             return Value::POISON;
         }
-        let Some(declared) = self.fields_of("struct.extract", s.ty, false, at) else {
+        let Some(declared) = self.fields_of("struct.extract", s.ty, at) else {
             return Value::POISON;
         };
         let Some(ty) = self.field_type("struct.extract", s.ty, &declared, field, at) else {
@@ -140,7 +122,7 @@ impl AggregateOps for Builder {
         if v.is_poison() || s.is_poison() {
             return Value::POISON;
         }
-        let Some(declared) = self.fields_of("struct.insert", s.ty, false, at) else {
+        let Some(declared) = self.fields_of("struct.insert", s.ty, at) else {
             return Value::POISON;
         };
         let Some(want) = self.field_type("struct.insert", s.ty, &declared, field, at) else {
@@ -159,55 +141,6 @@ impl AggregateOps for Builder {
             .operand(v)
             .operand(s)
             .result(s.ty)
-            .attr("field", Attr::str(field))
-            .build()
-            .one()
-    }
-
-    #[track_caller]
-    fn union_make(&mut self, ty: Ty, field: &str, v: Value) -> Value {
-        let at = Location::caller();
-        if v.is_poison() {
-            return Value::POISON;
-        }
-        let Some(declared) = self.fields_of("union.make", ty, true, at) else {
-            return Value::POISON;
-        };
-        let Some(want) = self.field_type("union.make", ty, &declared, field, at) else {
-            return Value::POISON;
-        };
-        if v.ty != want {
-            let (have, want) = (self.type_string(v.ty), self.type_string(want));
-            self.fail(
-                Some("union.make"),
-                format!("field `{field}` is {want}, the value is {have}"),
-                at,
-            );
-            return Value::POISON;
-        }
-        OpBuilder::start(self, "union.make", at)
-            .operand(v)
-            .result(ty)
-            .attr("field", Attr::str(field))
-            .build()
-            .one()
-    }
-
-    #[track_caller]
-    fn union_extract(&mut self, u: Value, field: &str) -> Value {
-        let at = Location::caller();
-        if u.is_poison() {
-            return Value::POISON;
-        }
-        let Some(declared) = self.fields_of("union.extract", u.ty, true, at) else {
-            return Value::POISON;
-        };
-        let Some(ty) = self.field_type("union.extract", u.ty, &declared, field, at) else {
-            return Value::POISON;
-        };
-        OpBuilder::start(self, "union.extract", at)
-            .operand(u)
-            .result(ty)
             .attr("field", Attr::str(field))
             .build()
             .one()

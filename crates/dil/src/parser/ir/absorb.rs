@@ -270,10 +270,9 @@ impl Rewriter<'_> {
             Type::Unranked { memref, elem } => Type::Unranked { memref, elem: self.ty(elem) },
             Type::Complex(elem) => Type::Complex(self.ty(elem)),
             Type::Array { elem, len } => Type::Array { elem: self.ty(elem), len: self.dim(len) },
-            Type::Aggregate { kind, fields, repr } => Type::Aggregate {
-                kind,
+            Type::Struct { fields, layout } => Type::Struct {
                 fields: fields.into_iter().map(|f| Field { name: f.name, ty: self.ty(f.ty) }).collect(),
-                repr,
+                layout,
             },
             Type::Func(sig) => Type::Func(TypeSig {
                 inputs: sig.inputs.into_iter().map(|t| self.ty(t)).collect(),

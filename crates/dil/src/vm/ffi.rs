@@ -141,17 +141,13 @@ impl Kind {
         Ok(kind)
     }
 
-    /// The kind of a struct type passed to C by value: `struct<c, ...>` (the language's own layout is not C's, and the struct is not told which it is).
+    /// The kind of a struct type passed to C by value: one of C's layout (no `reorder`, no `packed`).
     fn of_struct(ctx: &Context, ty: TypeId) -> Result<Kind, String> {
-        use crate::parser::ir::types::{AggKind, Repr};
-        let Some(Type::Aggregate { kind, fields, repr }) = ctx.get_type(ty.base()) else {
+        let Some(Type::Struct { fields, layout }) = ctx.get_type(ty.base()) else {
             return Err("not a struct".into());
         };
-        if *kind != AggKind::Struct {
-            return Err("a union has no C form by value (pass a pointer)".into());
-        }
-        if *repr != Repr::C {
-            return Err("a struct passed to C is written `struct<c, ...>` (or `tuple<c, ...>`): the language's own layout is not C's (and `packed` is not a C struct)".into());
+        if !layout.is_empty() {
+            return Err("a struct passed to C is C's layout, `struct<...>` with no layout words (`reorder` and `packed` are not C's)".into());
         }
         let kinds = fields.iter().map(|f| Kind::of_field(ctx, f.ty)).collect::<Result<Vec<_>, _>>()?;
         Ok(Kind::Struct(StructId::of(&kinds)?))
@@ -162,8 +158,10 @@ impl Kind {
     pub fn of(ctx: &Context, ty: TypeId) -> Result<Kind, String> {
         // the descriptor a lowered memref is (as MLIR has it): two pointers, the offset, and the sizes and the strides as an array each
         // (a memref of rank 0 has neither array)
-        // (it is C's layout, which is what the lowering makes it: a struct of the language's own layout that has the same fields is not one)
-        if let Some(Type::Aggregate { fields, repr: crate::parser::ir::types::Repr::C, .. }) = ctx.get_type(ty.base()) {
+        // (it is C's layout, which is what the lowering makes it: a `reorder` struct that has the same fields is not one)
+        if let Some(Type::Struct { fields, layout }) = ctx.get_type(ty.base())
+            && layout.is_empty()
+        {
             let is = |t: TypeId, want: &Type| ctx.get_type(t.base()) == Some(want);
             let head = fields.len() >= 3
                 && is(fields[0].ty, &Type::Ptr)
@@ -184,7 +182,7 @@ impl Kind {
                 }
             }
         }
-        if matches!(ctx.get_type(ty.base()), Some(Type::Aggregate { .. })) {
+        if matches!(ctx.get_type(ty.base()), Some(Type::Struct { .. })) {
             return Kind::of_struct(ctx, ty);
         }
         if let Some(Type::Vector { elem, dims }) = ctx.get_type(ty.base()) {

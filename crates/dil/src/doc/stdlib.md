@@ -90,7 +90,7 @@ the program's `@malloc`, `@free` and `@memcpy`).
 ## Values that carry their type
 
 There is no `any` type or dialect. A value with its type kept beside it is something a front end
-builds from `struct`, `union`, `!llvm.ptr` and `memref` (a type identity and either the value or a `!llvm.ptr` to
+builds from `struct`, `!llvm.ptr` and `memref` (a type identity and either the value or a `!llvm.ptr` to
 it), as Rust builds `dyn Any`, and the IR does not choose where the payload lives or how a type is
 identified, as LLVM and MLIR do not.
 
@@ -188,31 +188,35 @@ vector.mask %m { op } : vector<4xi1> -> T            create_mask, constant_mask
 
 Same ops as MLIR, verified by `E202`. Not done: `warp_execute_on_lane_0`, scalable extract/insert.
 
-## `struct` and `union`
+## `struct`
 
 ```text
-%p = struct.make %a, %b : struct<x: f32, y: f32>          one operand per field, in order
+%p = struct.make %a, %b : struct<x: f32, y: f32>          one operand per field, in the order written
 %x = struct.extract %p, x : struct<x: f32, y: f32>
 %q = struct.insert %v into %p, x : struct<x: f32, y: f32>
-%u = union.make %v, f : union<i: i32, f: f32>
-%i = union.extract %u, i : union<i: i32, f: f32>          reads the storage as that field
+%a, %b = struct.unpack %p : struct<x: f32, y: f32>
 ```
 
 The field is a bare name kept in the `field` attribute. A wrong operand count is `E052`, a wrong
 operand or aggregate kind `E051`, and a field the type does not have `E071`, marked on the field.
+The ops take the fields in the order written whatever the layout (`reorder` and `packed` only move
+where they are in memory).
 
-A sum type needs no op of its own: it is a `struct` of a tag and a `union` of the payloads, and a
-`type.def` over type parameters makes it generic.
+A sum type needs no op of its own, and the IR has no union: a front end writes an enum as a `struct`
+of a tag and the payloads' storage (an integer or `array<N x iA>`, a field stored into a slot of it
+and loaded back), or, for a generic one, a field per payload; a `type.def` over type parameters
+makes it generic.
 
 ```text
-type.def @Option = struct<tag: i1, payload: union<some: !gen.t<0>>>
-type.def @Result = struct<tag: i1, payload: union<ok: !gen.t<0>, err: !gen.t<1>>>
+type.def @Option = struct<tag: i1, some: !gen.t<0>>
+type.def @Result = struct<tag: i1, ok: !gen.t<0>, err: !gen.t<1>>
 
 !T = !gen.t<0>
-%p = union.make %x, some : union<some: !T>            construct: the payload, then the tag
-%o = struct.make %t, %p : @Option<!T>
+%o = struct.make %t, %x : @Option<!T>                 construct: the tag and the payload
 %tag = struct.extract %o, tag : @Option<!T>           match: branch on the tag, then read that variant
 cf.cond_br %tag, ^yes, ^no
+^yes:
+  %v = struct.extract %o, some : @Option<!T>
 ```
 
 Reading a variant the tag does not name is not checked: that is the front end's job, as it is for

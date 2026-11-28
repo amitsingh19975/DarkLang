@@ -36,10 +36,8 @@ impl Pass for StripOwnershipPass {
             .run(strip_function);
         for name in [
             "struct.make",
-            "union.make",
             "struct.insert",
             "struct.extract",
-            "union.extract",
             "struct.unpack",
             "memref.load",
         ] {
@@ -136,10 +134,8 @@ pub(super) fn is_aggregate_op(name: &str) -> bool {
     matches!(
         name,
         "struct.make"
-            | "union.make"
             | "struct.insert"
             | "struct.extract"
-            | "union.extract"
             | "struct.unpack"
             | "memref.load"
     )

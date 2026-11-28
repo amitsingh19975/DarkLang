@@ -44,20 +44,12 @@ void dark_mlir_load_gen(MlirContext context) { unwrap(context)->getOrLoadDialect
 
 MlirType dark_mlir_gen_param(MlirContext context, unsigned index) { return wrap(ParamType::get(unwrap(context), index)); }
 
-// `!gen.struct<[fields], reorder>`: a struct with a type parameter in a field, its fields in declared order.
-MlirType dark_mlir_gen_struct(MlirContext context, const MlirType *fields, size_t count, unsigned reorder) {
+// `!gen.struct<[fields], layout>`: a struct with a type parameter in a field, its fields in declared order and DIL's layout flags.
+MlirType dark_mlir_gen_struct(MlirContext context, const MlirType *fields, size_t count, unsigned layout) {
   SmallVector<Type> types;
   for (size_t i = 0; i < count; ++i)
     types.push_back(unwrap(fields[i]));
-  return wrap(StructType::get(unwrap(context), types, reorder));
-}
-
-// `!gen.union<[fields]>`: a union with a type parameter in a field.
-MlirType dark_mlir_gen_union(MlirContext context, const MlirType *fields, size_t count) {
-  SmallVector<Type> types;
-  for (size_t i = 0; i < count; ++i)
-    types.push_back(unwrap(fields[i]));
-  return wrap(UnionType::get(unwrap(context), types));
+  return wrap(StructType::get(unwrap(context), types, layout));
 }
 
 // `!gen.array<length, elem>`: a length `-1 - i` is the value parameter at position i.

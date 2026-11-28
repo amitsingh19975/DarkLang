@@ -9,12 +9,12 @@
 //! `lib` is a library name (`"c"`, `"libm"`), a file name or a path; `"process"` is the running program itself. `symbol` is the name in the
 //! library when it differs from the function's.
 //!
-//! A parameter or a result may be a struct **by value**, `struct<c, ...>` or `tuple<c, ...>` (C's layout: the language's own is not, and the declaration is refused with
+//! A parameter or a result may be a struct **by value**, `struct<...>` or `tuple<...>` (C's layout: the language's own is not, and the declaration is refused with
 //! that said), whose fields are integers up to 64 bits, `f32`, `f64`, pointers, structs and arrays of them (a union has none by value):
 //!
 //! ```text
-//! func.func private @div(i32, i32) -> struct<c, quot: i32, rem: i32> attributes {lib = "c", cc = "c"}
-//! func.func private @ldiv(i64, i64) -> struct<c, quot: i64, rem: i64> attributes {lib = "c", cc = "c"}
+//! func.func private @div(i32, i32) -> struct<quot: i32, rem: i32> attributes {lib = "c", cc = "c"}
+//! func.func private @ldiv(i64, i64) -> struct<quot: i64, rem: i64> attributes {lib = "c", cc = "c"}
 //! ```
 //!
 //! libffi passes it as the target's C ABI does (in registers, in two, or in memory, a large result through a pointer the caller makes). Only the VM does

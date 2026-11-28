@@ -442,7 +442,7 @@ fn check_values_fit_registers(cx: &VerifyCx<'_>, block: OpId) {
             Some(Type::Memref { .. } | Type::Unranked { memref: true, .. }) => {
                 "take its address with memref.extract_aligned_pointer_as_index and bind that"
             }
-            Some(Type::Aggregate { .. } | Type::Array { .. }) => {
+            Some(Type::Struct { .. } | Type::Array { .. }) => {
                 "bind its fields one at a time (struct.extract, array.extract), or put it in memory and bind the address"
             }
             Some(Type::Tensor { .. } | Type::Unranked { .. } | Type::Complex(_) | Type::Func(_)) => {

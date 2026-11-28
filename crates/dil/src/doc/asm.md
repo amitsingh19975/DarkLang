@@ -326,12 +326,12 @@ it does not have is converted through hooks of `IrDialect` that the dialect owns
 
 `lower-to-mlir` runs the hooks of every dialect, and **what has no MLIR form is lowered the normal way** (`lowers_to`, only for those ops) and goes through the
 hooks again, until nothing is left or nothing changes, and each op that goes this way gets a warning (E190: MLIR may have optimized the original better): `memref.field` has no form of its own, its normal lowering is an address computed from the layout's byte offset (`llvm.getelementptr`), and that has
-one. The attributes each dialect asks for (`mlir_op_attrs`) are asked once in the pass, so a dialect that cannot make them is a diagnostic at the op (E189). What has neither form is reported (E161): a `union` too big for a register, and `layout`/`target`/`type` ops that did not fold. The `llvm` memory ops, the atomics and `llvm.mlir.global` are MLIR's own ops and cross as they are.
+one. The attributes each dialect asks for (`mlir_op_attrs`) are asked once in the pass, so a dialect that cannot make them is a diagnostic at the op (E189). What has neither form is reported (E161): `layout`/`target`/`type` ops that did not fold. The `llvm` memory ops, the atomics and `llvm.mlir.global` are MLIR's own ops and cross as they are.
 
 The details of the converted dialects: the `llvm` ops (`load`, `store`, `getelementptr`, `alloca`, `mlir.zero`, `ptrtoint`, `inttoptr`, `atomicrmw`, `cmpxchg`, `mlir.global`, `mlir.addressof`) are MLIR's own and cross as they are, with their `alignment` and `elem_type` attributes;
 an `index` used as a `getelementptr` index or an `alloca` count is cast to an integer of the address width first, as MLIR's GEP may not take an `index`, and a `getelementptr` of an aggregate with several indices is written as the byte offset the IR's layout gives, so that the JIT and the VM agree. `struct.make/extract/insert/unpack` are `llvm.mlir.undef`,
 `insertvalue` and `extractvalue`, a `reorder` struct listing its fields in layout order so LLVM's layout is the one the IR's is. The dumper writes for MLIR with
-`DumpOptions::mlir`: an affine map is `affine_map<…>` and the affine accesses are in the generic form. `strip-ownership`, `lower-packed` and `lower-unions` run first
+`DumpOptions::mlir`: an affine map is `affine_map<…>` and the affine accesses are in the generic form. `strip-ownership` and `lower-packed` run first
 (`dark-lang-mlir`'s `frontend::FOR_MLIR`).
 
 ## Modes, purity and attributes for MLIR
@@ -369,7 +369,7 @@ a memory space, a tensor with an encoding, sparse and resource attributes, and n
 
 ## One IR, two lowerings (no clone)
 
-The JIT's MLIR module is built from the IR **as it is**: each dialect's pure `mlir_convert` hook describes the ops, types are converted on the fly, and the IR is not changed. Ops with no MLIR form (`check-mlir` lists them) are lowered on a scratch copy of that one function (`fallback_copy` + `mlir-fallback`). Only afterwards is the same IR lowered in place for the VM (`LOWER`). The shared prefix (`export-facts, strip-ownership, lower-packed, lower-unions`) is idempotent, so running it before the build and again in `LOWER` is safe. `frontend::compile_both` does both steps.
+The JIT's MLIR module is built from the IR **as it is**: each dialect's pure `mlir_convert` hook describes the ops, types are converted on the fly, and the IR is not changed. Ops with no MLIR form (`check-mlir` lists them) are lowered on a scratch copy of that one function (`fallback_copy` + `mlir-fallback`). Only afterwards is the same IR lowered in place for the VM (`LOWER`). The shared prefix (`export-facts, strip-ownership, lower-packed`) is idempotent, so running it before the build and again in `LOWER` is safe. `frontend::compile_both` does both steps.
 
 ## Shared runtime context
 

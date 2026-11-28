@@ -27,14 +27,14 @@ def Gen_ParamType : TypeDef<Gen_Dialect, "Param", [MemRefElementTypeInterface, V
   let assemblyFormat = "`<` $index `>`";
 }
 
-// A struct with a type parameter in a field: `!gen.struct<[!gen.param<0>, i8], 1>` (the fields in the order they are declared; 0 for C's
-// order, 1 when the language may reorder them as DIL's `reorder` does, 2 for a packed struct). `gen-specialize` makes it what DIL makes it
-// for the instance's types: an `!llvm.struct` in DIL's order, or a packed struct's integer.
+// A struct with a type parameter in a field: `!gen.struct<[!gen.param<0>, i8], 1>` (the fields in the order they are declared, then DIL's
+// layout flags: 0 for C's order, 1 `reorder`, 2 `packed`, 3 both). `gen-specialize` makes it what DIL makes it for the instance's types: an
+// `!llvm.struct` in DIL's order, or a packed struct's integer.
 def Gen_StructType : TypeDef<Gen_Dialect, "Struct"> {
   let mnemonic = "struct";
   let summary = "a struct with a type parameter in a field";
-  let parameters = (ins ArrayRefParameter<"Type">:$fields, "unsigned":$reorder);
-  let assemblyFormat = "`<` `[` $fields `]` `,` $reorder `>`";
+  let parameters = (ins ArrayRefParameter<"Type">:$fields, "unsigned":$layout);
+  let assemblyFormat = "`<` `[` $fields `]` `,` $layout `>`";
 }
 
 // An array with a type parameter as its element or a value parameter as its length: `!gen.array<-2, !gen.param<0>>` (a length `-1 - i` is
@@ -44,15 +44,6 @@ def Gen_ArrayType : TypeDef<Gen_Dialect, "Array"> {
   let summary = "an array with a parameter in it";
   let parameters = (ins "int64_t":$length, "Type":$elementType);
   let assemblyFormat = "`<` $length `,` $elementType `>`";
-}
-
-// A union with a parameter in a field, used only inside the function (not in its signature, not passed on): `!gen.union<[!gen.param<0>,
-// i64]>`. `gen-specialize` makes it a pointer to a stack slot of the size and alignment of its largest field.
-def Gen_UnionType : TypeDef<Gen_Dialect, "Union"> {
-  let mnemonic = "union";
-  let summary = "a union with a type parameter in a field";
-  let parameters = (ins ArrayRefParameter<"Type">:$fields);
-  let assemblyFormat = "`<` `[` $fields `]` `>`";
 }
 
 class Gen_Op<string mnemonic, list<Trait> traits = []> : Op<Gen_Dialect, mnemonic, traits>;
@@ -75,20 +66,6 @@ def Gen_ExtractValueOp : Gen_Op<"extractvalue", [Pure]> {
   let arguments = (ins AnyType:$container, I64Attr:$position);
   let results = (outs AnyType:$result);
   let assemblyFormat = "$container `[` $position `]` attr-dict `:` type($container) `->` type($result)";
-}
-
-// `%u = gen.union_make %x [0] : T -> !gen.union<…>`, `%x = gen.union_extract %u [0] : !gen.union<…> -> T`: a union's field, by the place it is
-// declared at; `gen-specialize` makes them a store into the union's slot and a load from it.
-def Gen_UnionMakeOp : Gen_Op<"union_make"> {
-  let arguments = (ins AnyType:$value, I64Attr:$position);
-  let results = (outs AnyType:$result);
-  let assemblyFormat = "$value `[` $position `]` attr-dict `:` type($value) `->` type($result)";
-}
-
-def Gen_UnionExtractOp : Gen_Op<"union_extract"> {
-  let arguments = (ins AnyType:$union_, I64Attr:$position);
-  let results = (outs AnyType:$result);
-  let assemblyFormat = "$union_ `[` $position `]` attr-dict `:` type($union_) `->` type($result)";
 }
 
 // `%r = "gen.op"(%a, %b) {deferred = "llvm.load", …}`: an op MLIR does not take on a parameter's type as it is (DIL's `defer_for_mlir` says

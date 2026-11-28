@@ -56,19 +56,18 @@ mod mem2reg;
 mod mem_opt;
 mod memref_types;
 mod ownership;
-mod packed;
 mod promote;
 mod purity;
 mod simplify;
 mod simplify_cfg;
 mod specialize;
+mod packed;
 mod split_slots;
 mod sroa;
 mod symbol_dce;
 pub(crate) mod target_eval;
 pub mod to_mlir;
 pub mod trace;
-mod unions;
 
 pub use affine_opt::{
     distribution, fusion, permutation, scalar_replacement, skewing, tiling, unrolling,
@@ -91,19 +90,18 @@ pub use target_ops::VerifyTargetOpsPass;
 pub use mem2reg::Mem2RegPass;
 pub use memref_types::ConvertMemrefTypesPass;
 pub use ownership::{AuditOwnershipPass, OwnershipVerifyPass, StripOwnershipPass};
-pub use packed::LowerPackedPass;
 pub use promote::PromoteAllocsPass;
 pub use purity::{PurityPass, PurityVerifyPass};
 pub use simplify::{simplify, simplify_instances, simplify_patterns};
 pub use simplify_cfg::SimplifyCfgPass;
 pub use specialize::{SpecializePass, defer_for_mlir, kept_for_mlir};
+pub use packed::LowerPackedPass;
 pub use split_slots::split_slots;
 pub use sroa::SroaPass;
 pub use symbol_dce::SymbolDcePass;
 pub(crate) use symbol_dce::find_dead;
 pub use target_eval::target_eval;
 pub use to_mlir::{CheckMlirPass, MlirFallbackPass};
-pub use unions::LowerUnionsPass;
 
 use crate::parser::{
     pass::{PassRegistry, PassTarget, Pipeline},
@@ -132,7 +130,7 @@ pub const STANDARD: &str = "verify-structure, verify-types, verify-target-ops, b
 /// besides: what a backend that optimizes (MLIR, Cranelift) does better is left to it, and structs stay values (MLIR has
 /// them; a backend that has none runs `flatten-aggregates` itself), and it takes the IR from the
 /// standard pipeline as it is, without lowering.
-pub const LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower-vm, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
+pub const LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, simplify-cfg, promote-allocs, split-slots, mem2reg, lower-vm, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
@@ -140,7 +138,7 @@ pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, 
 
 /// What the VM runs to lower: only the lowerings it needs to run the IR (`LOWER` without its clean-up and its promotions), after dropping
 /// the generic functions nothing reaches.
-pub const VM_LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, lower-unions, check-ranges, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
+pub const VM_LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, check-ranges, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -172,7 +170,6 @@ pub fn lower_pipeline() -> Pipeline {
         .add(flatten_symbols::FlattenSymbolsPass)
         .add(LowerPass::control_for_vm())
         .add(LowerPackedPass)
-        .add(LowerUnionsPass)
         .add(SimplifyCfgPass)
         .add(PromoteAllocsPass::default())
         .add(split_slots())
@@ -250,7 +247,6 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("affine-loop-skew", skewing)
         .register("affine-loop-unroll-jam", unrolling_and_jamming)
         .register("lower-packed", LowerPackedPass::default)
-        .register("lower-unions", LowerUnionsPass::default)
         .register("split-slots", split_slots)
         .register("flatten-aggregates", FlattenAggregatesPass::default)
         .register("check-mlir", CheckMlirPass::default)
@@ -555,34 +551,33 @@ mod tests {
         );
     }
 
-    const OPTION: &str = "type.def @Option = struct<tag: i1, payload: union<some: !gen.t<0>>>\n\
-        type.def @Result = struct<tag: i1, payload: union<ok: !gen.t<0>, err: !gen.t<1>>>\n";
+    const OPTION: &str = "type.def @Option = struct<tag: i1, some: !gen.t<0>>\n\
+        type.def @Result = struct<tag: i1, ok: !gen.t<0>, err: !gen.t<1>>\n";
 
     #[test]
-    fn option_and_result_are_a_struct_of_a_tag_and_a_union() {
+    fn option_and_result_are_a_struct_of_a_tag_and_the_payloads() {
         // written with the alias everywhere, over a type parameter, and called with real types
         let src = format!(
             "{OPTION}\
             func.func @some(%x: !gen.t<0>) -> @Option<!gen.t<0>> {{\n\
-             %p = union.make %x, some : union<some: !gen.t<0>>\n %t = arith.constant true\n\
-             %o = struct.make %t, %p : @Option<!gen.t<0>>\n\
+             %t = arith.constant true\n\
+             %o = struct.make %t, %x : @Option<!gen.t<0>>\n\
              func.return %o : @Option<!gen.t<0>>\n}}\n\
             func.func @unwrap_or(%o: @Option<!gen.t<0>>, %d: !gen.t<0>) -> !gen.t<0> {{\n\
              %tag = struct.extract %o, tag : @Option<!gen.t<0>>\n\
              cf.cond_br %tag, ^yes, ^no\n\
             ^yes:\n\
-             %p = struct.extract %o, payload : @Option<!gen.t<0>>\n\
-             %v = union.extract %p, some : union<some: !gen.t<0>>\n\
+             %v = struct.extract %o, some : @Option<!gen.t<0>>\n\
              func.return %v : !gen.t<0>\n\
             ^no:\n func.return %d : !gen.t<0>\n}}\n\
-            func.func @ok(%x: !gen.t<0>) -> @Result<!gen.t<0>, !gen.t<1>> {{\n\
-             %p = union.make %x, ok : union<ok: !gen.t<0>, err: !gen.t<1>>\n %t = arith.constant true\n\
-             %r = struct.make %t, %p : @Result<!gen.t<0>, !gen.t<1>>\n\
+            func.func @ok(%x: !gen.t<0>, %e: !gen.t<1>) -> @Result<!gen.t<0>, !gen.t<1>> {{\n\
+             %t = arith.constant true\n\
+             %r = struct.make %t, %x, %e : @Result<!gen.t<0>, !gen.t<1>>\n\
              func.return %r : @Result<!gen.t<0>, !gen.t<1>>\n}}\n\
-            func.func @main(%x: i32, %d: i32) -> i32 {{\n\
+            func.func @main(%x: i32, %d: i32, %f: f32) -> i32 {{\n\
              %o = func.call @some<i32>(%x) : (i32) -> @Option<i32>\n\
              %v = func.call @unwrap_or<i32>(%o, %d) : (@Option<i32>, i32) -> i32\n\
-             %r = func.call @ok<i32, f32>(%x) : (i32) -> @Result<i32, f32>\n\
+             %r = func.call @ok<i32, f32>(%x, %f) : (i32, f32) -> @Result<i32, f32>\n\
              func.return %v : i32\n}}"
         );
         let (text, report, ok) = standard(&src, CpuArch::AArch64);
@@ -593,24 +588,13 @@ mod tests {
                 && text.contains("func.func @\"unwrap_or$i32\""),
             "{text}"
         );
-        assert!(text.contains("union<ok: i32, err: f32>"), "{text}");
     }
 
     #[test]
     fn a_wrong_field_of_an_option_is_caught() {
-        let said = |body: &str| {
-            let src =
-                format!("{OPTION}func.func @f(%o: @Option<i32>) {{\n{body}\n func.return\n}}");
-            let c = crate::testing::convert::run(&src);
-            assert!(c.has_error, "{body}");
-            c.diagnostics
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        // a field the struct does not have, and a variant the union does not have
-        assert!(said(" %t = struct.extract %o, kind : @Option<i32>").contains("kind"));
-        assert!(said(" %p = struct.extract %o, payload : @Option<i32>\n %v = union.extract %p, none : union<some: i32>").contains("none"));
+        let src = format!("{OPTION}func.func @f(%o: @Option<i32>) {{\n %t = struct.extract %o, kind : @Option<i32>\n func.return\n}}");
+        let c = crate::testing::convert::run(&src);
+        assert!(c.has_error && c.diagnostics.contains("kind"), "{}", c.diagnostics);
     }
 
     #[test]

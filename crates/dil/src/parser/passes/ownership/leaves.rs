@@ -4,7 +4,7 @@ use super::*;
 pub(super) fn mentions_generic(ctx: &Context, ty: TypeId, depth: u32) -> bool {
     match ctx.get_type(ty.base()) {
         Some(Type::Generic(_)) => true,
-        Some(Type::Aggregate { fields, .. }) if depth < 8 => fields
+        Some(Type::Struct { fields, .. }) if depth < 8 => fields
             .iter()
             .any(|f| mentions_generic(ctx, f.ty, depth + 1)),
         _ => false,
@@ -26,9 +26,6 @@ pub(super) fn is_resource(kind: &str) -> bool {
     kind.starts_with("res.")
 }
 
-/// The one leaf of a union: only the front end knows which member is live.
-pub(super) const UNION_LEAF: &str = "~";
-
 /// The buffers inside a value, each with the kind it has there: its *leaves*. A path is the fields to
 /// the buffer, joined by `.`; the empty path is a value that is a buffer itself.
 pub(super) type Leaves = Vec<(String, Kind)>;
@@ -41,17 +38,17 @@ pub(super) fn join(prefix: &str, name: &str) -> String {
     }
 }
 
-/// The fields of a struct or union type, in order.
+/// The fields of a struct type, in order.
 pub(super) fn fields_of(
     module: &Module,
     ctx: &Context,
     ty: TypeId,
-) -> Option<(AggKind, Vec<(String, TypeId)>)> {
-    let Some(Type::Aggregate { kind, fields, .. }) = ctx.get_type(ty.base()) else {
+) -> Option<((), Vec<(String, TypeId)>)> {
+    let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()) else {
         return None;
     };
     Some((
-        *kind,
+        (),
         fields
             .iter()
             .map(|f| (module.get_string(f.name).to_owned(), f.ty))
@@ -72,31 +69,18 @@ pub(super) fn leaf_paths(
         out.push(prefix.to_owned());
         return;
     }
-    let Some((kind, fields)) = fields_of(module, ctx, ty) else {
+    let Some((_, fields)) = fields_of(module, ctx, ty) else {
         return;
     };
     if depth > 16 {
         return;
     }
-    match kind {
-        AggKind::Struct => {
-            for (name, fty) in fields {
-                leaf_paths(module, ctx, fty, &join(prefix, &name), out, depth + 1);
-            }
-        }
-        AggKind::Union => {
-            let mut inner = Vec::new();
-            for (_, fty) in fields {
-                leaf_paths(module, ctx, fty, "", &mut inner, depth + 1);
-            }
-            if !inner.is_empty() {
-                out.push(join(prefix, UNION_LEAF));
-            }
-        }
+    for (name, fty) in fields {
+        leaf_paths(module, ctx, fty, &join(prefix, &name), out, depth + 1);
     }
 }
 
-/// A struct or union that holds a buffer.
+/// A struct that holds a buffer.
 pub(super) fn holds(module: &Module, ctx: &Context, ty: TypeId) -> bool {
     let mut paths = Vec::new();
     fields_of(module, ctx, ty).is_some() && {
@@ -130,7 +114,7 @@ pub(super) fn under(leaves: &[(String, Kind)], name: &str) -> Leaves {
         .collect()
 }
 
-/// One kind for the leaves of a union that holds all of them in the same storage: owned if any is.
+/// One kind for a set of leaves: owned if any is.
 pub(super) fn collapse(parts: &[(String, Kind)]) -> Option<Kind> {
     parts
         .iter()
@@ -167,21 +151,21 @@ impl Slot {
 
     /// An element of an array.
     pub(super) fn element(&self) -> bool {
-        self.path.last().is_some_and(|(n, _)| n.starts_with('['))
+        self.path.last().is_some_and(|n| n.starts_with('['))
     }
 
     /// An element whose index is only known at run time: any of them.
     pub(super) fn dynamic(&self) -> bool {
         self.path
             .last()
-            .is_some_and(|(n, _)| n.starts_with('[') && n.contains('*'))
+            .is_some_and(|n| n.starts_with('[') && n.contains('*'))
     }
 
     /// The key that stands for every element of the array this is one of.
     pub(super) fn summary(&self) -> String {
         let mut path = self.path.clone();
         if let Some(last) = path.last_mut() {
-            last.0 = "[*]".to_owned();
+            *last = "[*]".to_owned();
         }
         path_text(&path)
     }

@@ -3640,12 +3640,9 @@ mod aggregate_tests {
     const POINT: &str = "struct<x: f32, y: f32>";
 
     #[test]
-    fn struct_and_union_types_round_trip() {
-        let t = round_trip(&format!(
-            "func.func @f(%p: {POINT}, %u: union<i: i32, f: f32>) {{\n func.return\n}}"
-        ));
+    fn struct_types_round_trip() {
+        let t = round_trip(&format!("func.func @f(%p: {POINT}) {{\n func.return\n}}"));
         assert!(t.contains(POINT), "{t}");
-        assert!(t.contains("union<i: i32, f: f32>"), "{t}");
     }
 
     #[test]
@@ -3663,13 +3660,13 @@ mod aggregate_tests {
     }
 
     #[test]
-    fn field_order_and_kind_matter() {
+    fn field_order_and_layout_matter() {
         let c = run(&format!(
             "func.func @f(%p: {POINT}) -> struct<y: f32, x: f32> {{\n func.return %p : struct<y: f32, x: f32>\n}}"
         ));
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
         let c = run(&format!(
-            "func.func @f(%p: {POINT}) -> union<x: f32, y: f32> {{\n func.return %p : union<x: f32, y: f32>\n}}"
+            "func.func @f(%p: {POINT}) -> struct<reorder, x: f32, y: f32> {{\n func.return %p : struct<reorder, x: f32, y: f32>\n}}"
         ));
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
     }
@@ -3683,10 +3680,10 @@ mod aggregate_tests {
     #[test]
     fn a_field_type_may_be_a_parameter() {
         let t = round_trip(
-            "type.def @bits = union<i: i32, f: !gen.t<0>>\n\
+            "type.def @bits = struct<i: i32, f: !gen.t<0>>\n\
              func.func @f(%b: @bits<f32>) {\n func.return\n}",
         );
-        assert!(t.contains("union<i: i32, f: f32>"), "{t}");
+        assert!(t.contains("struct<i: i32, f: f32>"), "{t}");
     }
 
     #[test]
@@ -3713,16 +3710,6 @@ mod aggregate_tests {
     }
 
     #[test]
-    fn union_ops_round_trip() {
-        let t = round_trip(
-            "func.func @f(%v: f32) -> i32 {\n\
-             %u = union.make %v, f : union<i: i32, f: f32>\n\
-             %i = union.extract %u, i : union<i: i32, f: f32>\n func.return %i : i32\n}",
-        );
-        assert!(t.contains("union.extract %u, i"), "{t}");
-    }
-
-    #[test]
     fn make_checks_count_and_types() {
         let c = run(&format!(
             "func.func @f(%a: f32) {{\n %p = struct.make %a : {POINT}\n func.return\n}}"
@@ -3744,10 +3731,8 @@ mod aggregate_tests {
     }
 
     #[test]
-    fn the_wrong_aggregate_kind_is_rejected() {
-        let c = run(&format!(
-            "func.func @f(%a: f32) {{\n %w = union.make %a, x : {POINT}\n func.return\n}}"
-        ));
+    fn an_op_on_a_struct_needs_a_struct_type() {
+        let c = run("func.func @f(%a: f32) {\n %w = struct.make %a : f32\n func.return\n}");
         assert!(has_code(&c, "E051"), "{}", c.diagnostics);
     }
 }

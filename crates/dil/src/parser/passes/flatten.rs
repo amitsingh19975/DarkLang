@@ -10,9 +10,6 @@
 //!
 //! %r = func.call @f(%s, %n)      =>  %a, %b = struct.unpack %s   %x, %y = func.call @f(%a, %b, %n)   %r = struct.make %x, %y
 //! ```
-//!
-//! A union has no fields to pass (they share storage), so a union and everything holding one stays as it is, and
-//! `verify-lowered` says so.
 
 use ahash::{AHashMap, AHashSet};
 use dark_lang_common::{index::Index, value_store::IdentifierId};
@@ -25,7 +22,7 @@ use crate::parser::{
         loc::TokenSpanIndex,
         module::Module,
         op::Param,
-        types::{AggKind, Type, TypeSig},
+        types::{Type, TypeSig},
         walk::ops_under,
     },
     pass::{Editor, Effect, Pass, PassCx, PassResult},
@@ -34,41 +31,22 @@ use crate::parser::{
 #[derive(Clone, Copy, Default)]
 pub struct FlattenAggregatesPass;
 
-/// The scalars a value of type `ty` is passed as: the leaves of nested structs, in order. `None` when a union is in
-/// the way.
-fn leaves(ctx: &Context, ty: TypeId, out: &mut Vec<TypeId>) -> Option<()> {
+/// The scalars a value of type `ty` is passed as: the leaves of nested structs, in order.
+fn leaves(ctx: &Context, ty: TypeId, out: &mut Vec<TypeId>) {
     match ctx.get_type(ty.base()) {
-        Some(Type::Aggregate {
-            kind: AggKind::Struct,
-            fields,
-            ..
-        }) => {
+        Some(Type::Struct { fields, .. }) => {
             let fields = fields.clone();
             for f in &fields {
-                leaves(ctx, f.ty, out)?;
+                leaves(ctx, f.ty, out);
             }
-            Some(())
         }
-        Some(Type::Aggregate {
-            kind: AggKind::Union,
-            ..
-        }) => None,
-        _ => {
-            out.push(ty);
-            Some(())
-        }
+        _ => out.push(ty),
     }
 }
 
-/// Whether `ty` is a struct that is passed as its leaves.
+/// Whether `ty` is a struct, which is passed as its leaves.
 fn splits(ctx: &Context, ty: TypeId) -> bool {
-    matches!(
-        ctx.get_type(ty.base()),
-        Some(Type::Aggregate {
-            kind: AggKind::Struct,
-            ..
-        })
-    ) && leaves(ctx, ty, &mut Vec::new()).is_some()
+    matches!(ctx.get_type(ty.base()), Some(Type::Struct { .. }))
 }
 
 /// What each type of a list is passed as.
@@ -77,7 +55,8 @@ fn flat(ctx: &Context, types: &[TypeId]) -> Vec<Vec<TypeId>> {
         .iter()
         .map(|&t| {
             let mut out = Vec::new();
-            if splits(ctx, t) && leaves(ctx, t, &mut out).is_some() {
+            if splits(ctx, t) {
+                leaves(ctx, t, &mut out);
                 out
             } else {
                 vec![t]
@@ -99,7 +78,7 @@ fn explode(
         out.push(value);
         return;
     }
-    let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()).cloned() else {
+    let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()).cloned() else {
         return;
     };
     let tys: Vec<TypeId> = fields.iter().map(|f| f.ty).collect();
@@ -127,7 +106,7 @@ fn rebuild(
     if !splits(ctx, ty) {
         return from.next();
     }
-    let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()).cloned() else {
+    let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()).cloned() else {
         return None;
     };
     let mut parts = Vec::new();
@@ -488,9 +467,7 @@ fn flatten_block_args(ed: &mut Editor<'_>, ctx: &Context, b: BlockId) {
             continue;
         }
         let mut tys = Vec::new();
-        if leaves(ctx, ty, &mut tys).is_none() {
-            continue;
-        }
+        leaves(ctx, ty, &mut tys);
         let new_args: Vec<ValueId> = tys.iter().map(|&t| ed.add_block_arg(b, t)).collect();
         for &(branch, succ) in &branches {
             let incoming = ed.module().op(branch).successors[succ].args[index].value;
@@ -572,7 +549,7 @@ fn split_access(ed: &mut Editor<'_>, ctx: &Context, op: OpId) -> Option<Vec<OpId
             ed.module().value(ed.module().op(op).results.first()?.0).ty,
         )
     };
-    let Some(Type::Aggregate { fields, .. }) = ctx.get_type(ty.base()).cloned() else {
+    let Some(Type::Struct { fields, .. }) = ctx.get_type(ty.base()).cloned() else {
         return None;
     };
     let offsets = field_offsets(ed.module(), ctx, ty)?;
@@ -760,64 +737,10 @@ mod tests {
     #[test]
     fn what_cannot_be_split_is_named_by_verify_lowered() {
         let (text, ok) = after(
-            "func.func @f(%x: i32) -> i32 {\n %u = union.make %x, i : union<i: i32, f: f32>\n %r = union.extract %u, i : union<i: i32, f: f32>\n func.return %r : i32\n}",
-            "verify-lowered",
-        );
-        assert!(
-            !ok && text.contains("E161") && text.contains("union."),
-            "{text}"
-        );
-        let (text, ok) = after(
             "func.func @f(%x: i32) -> i32 {\n %c = scf.execute_region -> (i32) {\n scf.yield %x : i32\n }\n func.return %c : i32\n}",
             "verify-lowered",
         );
         assert!(!ok && text.contains("scf.execute_region"), "{text}");
-    }
-
-    const U: &str = "union<i: i32, f: f32>";
-    // 12 bytes and a struct field: no register holds it
-    const BIG: &str = "union<a: struct<x: i32, y: i32, z: i32>, b: i32>";
-
-    /// A union is its storage, as in Rust: an integer when it is as large as its alignment of 1 to 16 bytes, else that many integers of its
-    /// alignment; it crosses calls, results, blocks and fields as that, and a field is read and written through a slot.
-    #[test]
-    fn a_union_is_its_storage_wherever_it_goes() {
-        let st = format!("struct<n: i32, u: {U}>");
-        let (text, ok) = after(
-            &format!(
-                "func.func @make(%x: i32) -> {U} {{\n %u = union.make %x, i : {U}\n func.return %u : {U}\n}}\n\
-                 func.func @f(%c: i1, %y: f32, %s: {st}, %n: i32) -> f32 {{\n %a = func.call @make(%n) : (i32) -> {U}\n %b = union.make %y, f : {U}\n \
-                 cf.cond_br %c, ^t(%a), ^t(%b)\n^t(%u: {U}):\n %w = struct.extract %s, u : {st}\n %r = union.extract %u, f : {U}\n func.return %r : f32\n}}\n\
-                 func.func @big(%x: i32) -> {BIG} {{\n %u = union.make %x, b : {BIG}\n func.return %u : {BIG}\n}}"
-            ),
-            "lower-unions, verify-structure, verify-types",
-        );
-        assert!(ok, "{text}");
-        assert!(!text.contains("union"), "no union is left: {text}");
-        assert!(text.contains("@make(%x: i32) -> i32") && text.contains("struct<n: i32, u: i32>"), "{text}");
-        assert!(text.contains("@big(%x: i32) -> array<3xi32>"), "the storage of 12 bytes aligned to 4: {text}");
-        assert!(text.contains("llvm.alloca") && text.contains("llvm.store") && text.contains("llvm.load"), "{text}");
-    }
-
-    /// What a union holds read back through another field is its bytes, on the VM as natively (LLVM makes the slot bit operations).
-    #[test]
-    fn a_field_read_through_another_is_its_bytes() {
-        use crate::vm::{Value, Vm};
-        let pair = "union<p: struct<c, lo: i16, hi: i16>, w: i32>";
-        let src = format!(
-            "func.func @bits(%x: f32) -> i32 {{\n %u = union.make %x, f : {U}\n %r = union.extract %u, i : {U}\n func.return %r : i32\n}}\n\
-             func.func @halves(%a: i16, %b: i16) -> i32 {{\n %s = struct.make %a, %b : struct<c, lo: i16, hi: i16>\n %u = union.make %s, p : {pair}\n \
-             %r = union.extract %u, w : {pair}\n func.return %r : i32\n}}\n\
-             func.func @same(%x: i32) -> i32 {{\n %u = union.make %x, b : {BIG}\n %r = union.extract %u, b : {BIG}\n func.return %r : i32\n}}"
-        );
-        let vm = Vm::new();
-        vm.set_leak_report(false);
-        vm.add_source(&src).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(vm.call("bits", &[Value::Float(1.5)]), Ok(Value::Int(i64::from(1.5f32.to_bits() as i32))));
-        let little = i64::from(3i32 | (5 << 16));
-        assert_eq!(vm.call("halves", &[Value::Int(3), Value::Int(5)]), Ok(Value::Int(little)), "the low half first in memory");
-        // (the VM gives an `i32` it loads back as its 32 bits)
-        assert_eq!(vm.call("same", &[Value::Int(-9)]), Ok(Value::Int(i64::from(-9i32 as u32))));
     }
 
     #[test]
@@ -848,27 +771,6 @@ mod tests {
         );
         assert!(ok, "{text}");
         assert!(text.contains("memref.alloca() : memref<struct"), "{text}");
-    }
-
-    #[test]
-    fn a_union_slot_read_through_two_fields_is_left_but_through_one_is_split() {
-        let un = "union<i: i32, f: f32>";
-        let one = format!(
-            "func.func @f(%x: i32) -> i32 {{\n %s = memref.alloca() : memref<{un}>\n %a = memref.field %s, i : memref<{un}> to memref<i32>\n memref.store %x, %a[] : memref<i32>\n %r = memref.load %a[] : memref<i32>\n func.return %r : i32\n}}"
-        );
-        let (text, ok) = after(&one, "split-slots, mem2reg, verify-structure, verify-types");
-        assert!(
-            ok && !text.contains("memref.") && text.contains("func.return %x"),
-            "{text}"
-        );
-        let two = format!(
-            "func.func @f(%x: i32) -> f32 {{\n %s = memref.alloca() : memref<{un}>\n %a = memref.field %s, i : memref<{un}> to memref<i32>\n %b = memref.field %s, f : memref<{un}> to memref<f32>\n memref.store %x, %a[] : memref<i32>\n %r = memref.load %b[] : memref<f32>\n func.return %r : f32\n}}"
-        );
-        let (text, ok) = after(&two, "split-slots, verify-structure, verify-types");
-        assert!(
-            ok && text.contains("memref.alloca() : memref<union"),
-            "{text}"
-        );
     }
 
     const PK: &str = "struct<packed, a: i3, b: i5>";

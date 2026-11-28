@@ -48,7 +48,7 @@ use crate::parser::{
         ids::{OpId, TypeId, ValueId},
         loc::TokenSpanIndex,
         module::Module,
-        types::{AggKind, Dim, Field, FloatKind, Type},
+        types::{Dim, Field, FloatKind, Type},
     },
     rewrite::{OpSpec, Outcome, PatternSet, Rewriter},
 };
@@ -198,10 +198,9 @@ pub(crate) fn unranked_descriptor_type(ctx: &Context, module: &Module) -> TypeId
         name: module.intern_string(name),
         ty,
     };
-    ctx.intern_type(Type::Aggregate {
-        kind: AggKind::Struct,
+    ctx.intern_type(Type::Struct {
         fields: smallvec![field("rank", index), field("descriptor", ptr)],
-        repr: crate::parser::ir::types::Repr::C,
+        layout: crate::parser::ir::types::StructLayout::empty(),
     })
 }
 
@@ -225,11 +224,7 @@ pub(crate) fn descriptor_type(ctx: &Context, module: &Module, rank: usize) -> Ty
         fields.push(field(SIZES, array));
         fields.push(field(STRIDES, array));
     }
-    ctx.intern_type(Type::Aggregate {
-        kind: AggKind::Struct,
-        fields,
-        repr: crate::parser::ir::types::Repr::C,
-    })
+    ctx.intern_type(Type::Struct { fields, layout: crate::parser::ir::types::StructLayout::empty() })
 }
 
 /// A ranked memref: its element, dimensions and layout (none is the identity).
@@ -1530,7 +1525,7 @@ fn atomic_cas_loop(rw: &mut Rewriter<'_, '_>, op: OpId, kind: &str, value: Value
             .enumerate()
             .map(|(i, &t)| Field { name: rw.module().intern_string(&i.to_string()), ty: t })
             .collect();
-        rw.ctx().intern_type(Type::Aggregate { kind: AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C })
+        rw.ctx().intern_type(Type::Struct { fields, layout: crate::parser::ir::types::StructLayout::empty() })
     };
     let first = rw.create_before(op, OpSpec::new("llvm.load").operand(at).result(bits));
     let first = rw.results(first)[0];
@@ -1615,7 +1610,7 @@ fn lower_generic_atomic_rmw(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
                 .enumerate()
                 .map(|(i, &ty)| Field { name: rw.module().intern_string(&i.to_string()), ty })
                 .collect();
-            rw.ctx().intern_type(Type::Aggregate { kind: AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C })
+            rw.ctx().intern_type(Type::Struct { fields, layout: crate::parser::ir::types::StructLayout::empty() })
         };
         let seven = crate::parser::dialects::llvm::build::i64_attr(rw.ctx(), rw.module(), 7);
         let cas = rw.create_before(

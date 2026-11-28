@@ -505,7 +505,7 @@ pub(super) fn zero_of(rw: &mut Rw, op: OpId, ty: TypeId) -> Option<ValueId> {
             let typed = rw.ctx().intern_attr(AttrValue::Typed { value: inner, ty, span: TokenSpanIndex::INVALID });
             Some(rw.constant(op, typed, ty))
         }
-        Type::Aggregate { fields, .. } => {
+        Type::Struct { fields, .. } => {
             let parts: Vec<ValueId> = fields.iter().map(|f| zero_of(rw, op, f.ty)).collect::<Option<_>>()?;
             Some(made(rw, op, OpSpec::new("struct.make").operands(&parts).result(ty)))
         }
@@ -522,7 +522,7 @@ pub(super) fn zero_of(rw: &mut Rw, op: OpId, ty: TypeId) -> Option<ValueId> {
 fn part(rw: &Rw, ty: TypeId, i: usize) -> Option<(&'static str, TypeId)> {
     let name = |i: usize| -> &'static str { Box::leak(i.to_string().into_boxed_str()) };
     match rw.ctx().get_type(ty.base())? {
-        Type::Aggregate { fields, .. } => Some((name(i), fields.get(i)?.ty)),
+        Type::Struct { fields, .. } => Some((name(i), fields.get(i)?.ty)),
         Type::Array { elem, .. } => Some((name(i), *elem)),
         _ => None,
     }

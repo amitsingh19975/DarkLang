@@ -73,17 +73,12 @@ fn shape_of(
     ctx: &crate::parser::ir::context::Context,
     ty: crate::parser::ir::ids::TypeId,
 ) -> Option<Shape> {
-    use crate::parser::ir::types::{AggKind, Repr};
     Some(match ctx.get_type(ty.base())? {
         Type::Integer(1..=64) | Type::Index | Type::Ptr => Shape::Leaf(Ty::Int),
         Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64) => {
             Shape::Leaf(Ty::Float)
         }
-        Type::Aggregate {
-            kind: AggKind::Struct,
-            fields,
-            repr: Repr::C | Repr::Reorder,
-        } => Shape::Group(
+        Type::Struct { fields, layout } if !layout.contains(crate::parser::ir::types::StructLayout::PACKED) => Shape::Group(
             fields
                 .iter()
                 .map(|f| shape_of(ctx, f.ty))
@@ -310,16 +305,12 @@ impl Vm {
                 Type::Float(FloatKind::F16 | FloatKind::BF16 | FloatKind::F32 | FloatKind::F64) => {
                     Ty::Float
                 }
-                Type::Vector { .. }
-                | Type::Aggregate {
-                    kind: crate::parser::ir::types::AggKind::Union,
-                    ..
-                } => {
+                Type::Vector { .. } => {
                     hi[slot] = nboxed;
                     nboxed += 1;
                     Ty::Boxed
                 }
-                Type::Aggregate { .. } | Type::Array { .. } => {
+                Type::Struct { .. } | Type::Array { .. } => {
                     let shape = shape_of(ctx, module.value(v).ty)?;
                     hi[slot] = total as u32;
                     total += shape.leaves();
@@ -404,7 +395,7 @@ impl Vm {
                         let at = match ctx.get_type(module.value(data.operands[1].value).ty.base())?
                         {
                             Type::Array { .. } => module.get_string(name).parse().ok()?,
-                            Type::Aggregate { fields, .. } => {
+                            Type::Struct { fields, .. } => {
                                 fields.iter().position(|f| f.name == name)?
                             }
                             _ => return None,

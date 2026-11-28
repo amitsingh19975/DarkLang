@@ -318,7 +318,7 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for MemrefDialect {
             "memref.cast" => "Casts between compatible static/dynamic `memref` types.",
             "memref.copy" => "Copies all elements from `%src` to `%dst` memref.",
             "memref.subview" => "Creates a strided view `[offsets][sizes][strides]` over an existing `memref` without copying.",
-            "memref.field" => "Creates a `memref` view pointing to a single field of a rank-0 `memref<struct/union<...>>`.",
+            "memref.field" => "Creates a `memref` view pointing to a single field of a rank-0 `memref<struct<...>>`.",
             "memref.leak" => "Relinquishes ownership of a heap `memref` so it is never freed.",
             "memref.atomic_rmw" => "Atomic read-modify-write on a `memref` element, returning the previous value.",
             "memref.generic_atomic_rmw" => "Custom atomic read-modify-write loop with a body ending in `memref.atomic_yield`.",

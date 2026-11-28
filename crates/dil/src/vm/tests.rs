@@ -2305,13 +2305,13 @@ fn a_c_function_that_returns_a_struct_by_value() {
     // `div_t div(int, int)` is 8 bytes, in a register; `ldiv_t ldiv(long, long)` is 16, in two
     let vm = Vm::new();
     vm.add_source(
-        "func.func private @div(i32, i32) -> struct<c, quot: i32, rem: i32> attributes {lib = \"c\", cc = \"c\"}\n\
-         func.func private @ldiv(i64, i64) -> struct<c, quot: i64, rem: i64> attributes {lib = \"c\", cc = \"c\"}\n\
-         func.func @quot(%a: i32, %b: i32) -> i32 {\n %d = func.call @div(%a, %b) : (i32, i32) -> struct<c, quot: i32, rem: i32>\n \
-         %q = struct.extract %d, quot : struct<c, quot: i32, rem: i32>\n %r = struct.extract %d, rem : struct<c, quot: i32, rem: i32>\n \
+        "func.func private @div(i32, i32) -> struct<quot: i32, rem: i32> attributes {lib = \"c\", cc = \"c\"}\n\
+         func.func private @ldiv(i64, i64) -> struct<quot: i64, rem: i64> attributes {lib = \"c\", cc = \"c\"}\n\
+         func.func @quot(%a: i32, %b: i32) -> i32 {\n %d = func.call @div(%a, %b) : (i32, i32) -> struct<quot: i32, rem: i32>\n \
+         %q = struct.extract %d, quot : struct<quot: i32, rem: i32>\n %r = struct.extract %d, rem : struct<quot: i32, rem: i32>\n \
          %h = arith.constant 100 : i32\n %s = arith.muli %q, %h : i32\n %t = arith.addi %s, %r : i32\n func.return %t : i32\n}\n\
-         func.func @wide(%a: i64, %b: i64) -> i64 {\n %d = func.call @ldiv(%a, %b) : (i64, i64) -> struct<c, quot: i64, rem: i64>\n \
-         %q = struct.extract %d, quot : struct<c, quot: i64, rem: i64>\n func.return %q : i64\n}",
+         func.func @wide(%a: i64, %b: i64) -> i64 {\n %d = func.call @ldiv(%a, %b) : (i64, i64) -> struct<quot: i64, rem: i64>\n \
+         %q = struct.extract %d, quot : struct<quot: i64, rem: i64>\n func.return %q : i64\n}",
     )
     .unwrap();
     // 47 / 5: quotient 9, remainder 2
@@ -2324,22 +2324,20 @@ fn a_c_function_that_returns_a_struct_by_value() {
 
 #[test]
 fn a_struct_passed_to_c_must_be_the_c_layout() {
-    // the language's own layout is not C's: `struct<quot: i32, rem: i32>` is reordered, so it is refused where the function is declared
-    let vm = Vm::new();
-    let r = vm.add_source("func.func private @div(i32, i32) -> struct<quot: i32, rem: i32> attributes {lib = \"c\", cc = \"c\"}");
-    let message = r.expect_err("a struct that is not C's");
-    assert!(message.contains("struct<c, ...>"), "{message}");
-    // a union has none by value
-    let vm = Vm::new();
-    let message = vm.add_source("func.func private @f(union<a: i32, b: f32>) attributes {lib = \"c\", cc = \"c\"}").expect_err("a union");
-    assert!(message.contains("union"), "{message}");
+    // a `reorder` or `packed` struct is not C's, so it is refused where the function is declared
+    for ty in ["struct<reorder, quot: i32, rem: i32>", "struct<packed, quot: i32, rem: i32>"] {
+        let vm = Vm::new();
+        let r = vm.add_source(&format!("func.func private @div(i32, i32) -> {ty} attributes {{lib = \"c\", cc = \"c\"}}"));
+        let message = r.expect_err("a struct that is not C's");
+        assert!(message.contains("C's layout"), "{message}");
+    }
 }
 
 #[test]
 fn a_function_the_vm_exports_has_no_struct_by_value() {
     // a boxed entry, a callback and native code take scalars: a function of the program with a struct parameter is not given a C signature
     let vm = Vm::new();
-    vm.add_source("func.func @f(%s: struct<c, a: i32, b: i32>) -> i32 {\n %a = struct.extract %s, a : struct<c, a: i32, b: i32>\n func.return %a : i32\n}").unwrap();
+    vm.add_source("func.func @f(%s: struct<a: i32, b: i32>) -> i32 {\n %a = struct.extract %s, a : struct<a: i32, b: i32>\n func.return %a : i32\n}").unwrap();
     let arg = Value::Struct(std::sync::Arc::new(vec![Value::Int(5), Value::Int(6)]));
     assert_eq!(vm.call("f", &[arg]), Ok(Value::Int(5)));
 }
@@ -3874,35 +3872,17 @@ fn a_vector_of_one_lane_computes_like_a_scalar() {
 
 /// A union stored through a pointer is copied whole, and no further: the lowering used to copy the size of the slot's descriptor (24 bytes).
 #[test]
-fn a_union_stored_through_a_pointer_is_copied_by_its_own_size() {
-    // 40 bytes: the last word used to be lost
-    let big = "!B = struct<f0: i64, f1: i64, f2: i64, f3: i64, f4: i64>\n!S = struct<tag: i8>\n!U = union<a: !S, b: !B>\n\
-        func.func @f() -> i64 {\n %n = arith.constant 64 : index\n %p = llvm.alloca %n x i8 : (index) -> !llvm.ptr\n %c0 = arith.constant 100 : i64\n %c1 = arith.constant 101 : i64\n \
-        %c2 = arith.constant 102 : i64\n %c3 = arith.constant 103 : i64\n %c4 = arith.constant 104 : i64\n %s = struct.make %c0, %c1, %c2, %c3, %c4 : !B\n \
-        %u = union.make %s, b : !U\n llvm.store %u, %p : !U, !llvm.ptr\n %o = arith.constant 32 : i64\n %a = llvm.getelementptr %p[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8\n \
-        %r = llvm.load %a : !llvm.ptr -> i64\n func.return %r : i64\n}";
-    assert_eq!(run_int(big, "f"), Value::Int(104));
-    // 16 bytes: the 8 bytes behind it are not touched
-    let small = "!B = struct<f0: i64, f1: i64>\n!S = struct<tag: i8>\n!U = union<a: !S, b: !B>\n\
-        func.func @f() -> i64 {\n %n = arith.constant 64 : index\n %p = llvm.alloca %n x i8 : (index) -> !llvm.ptr\n %o = arith.constant 16 : i64\n \
-        %guard = llvm.getelementptr %p[%o] : (!llvm.ptr, i64) -> !llvm.ptr, i8\n %sentinel = arith.constant 777 : i64\n llvm.store %sentinel, %guard : i64, !llvm.ptr\n \
-        %c0 = arith.constant 1 : i64\n %c1 = arith.constant 2 : i64\n %s = struct.make %c0, %c1 : !B\n %u = union.make %s, b : !U\n llvm.store %u, %p : !U, !llvm.ptr\n \
-        %r = llvm.load %guard : !llvm.ptr -> i64\n func.return %r : i64\n}";
-    assert_eq!(run_int(small, "f"), Value::Int(777));
-}
-
-#[test]
 fn the_layout_of_a_type_is_a_constant_before_the_vm_runs_it() {
     // `layout.size_of`, `align_of` and `offset_of` are folded to constants by the checks the VM starts with
-    let src = "func.func @size() -> index {\n %n = layout.size_of : struct<c, a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
-        func.func @align() -> index {\n %n = layout.align_of : struct<c, a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
-        func.func @offset() -> index {\n %n = layout.offset_of c : struct<c, a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
+    let src = "func.func @size() -> index {\n %n = layout.size_of : struct<a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
+        func.func @align() -> index {\n %n = layout.align_of : struct<a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
+        func.func @offset() -> index {\n %n = layout.offset_of c : struct<a: i8, b: i64, c: i32>\n func.return %n : index\n}\n\
         func.func @wide() -> index {\n %n = layout.size_of : i256\n func.return %n : index\n}\n\
-        func.func @compact() -> index {\n %n = layout.size_of : struct<a: i8, b: i64, c: i32>\n func.return %n : index\n}";
+        func.func @compact() -> index {\n %n = layout.size_of : struct<b: i64, c: i32, a: i8>\n func.return %n : index\n}";
     assert_eq!(run_int(src, "size"), Value::Int(24));
     assert_eq!(run_int(src, "align"), Value::Int(8));
     assert_eq!(run_int(src, "offset"), Value::Int(16));
-    // with no word the layout is the language's: the fields by alignment, 16 bytes
+    // the fields in the order written: by alignment, 16 bytes
     assert_eq!(run_int(src, "compact"), Value::Int(16));
     assert_eq!(run_int(src, "wide"), Value::Int(32));
 }

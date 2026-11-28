@@ -32,7 +32,9 @@ symbol        ::= '@' (identifier | string) ('::' '@' (identifier | string))*
 type          ::= identifier                                    builtin scalar: i32, f32, index
                 | identifier '<' shape-or-type (',' attribute)* '>'   tensor, memref, vector
                 | ('complex' | 'tuple') '<' type % ',' '>'
-                | ('struct' | 'union') '<' (identifier ':' type) % ',' '>'   named fields
+                | 'tuple' '<' layout-words? type % ',' '>'
+                | 'struct' '<' layout-words? (identifier ':' type) % ',' '>'   named fields
+layout-words  ::= ('reorder' | 'packed') ','  |  '[' ('reorder' | 'packed') % ',' ']' ','
                 | '(' type % ',' ')' '->' (type | '(' type % ',' ')')   function type
                 | '@' name generic-args?                          application of a `type.def` symbol
                 | '!' name                                      dialect type or alias

@@ -81,7 +81,7 @@ A dialect is an extension trait on `Builder`; `use` it and call the op.
 | `AffineOps` | `affine_map`, `affine_set`, `affine_apply`, `affine_for`, `affine_yield` |
 | `AsmOps` | `asm_block` |
 | `MemrefOps`, `TensorOps` | allocation, load/store, dim, casts; empty, extract, insert, splat, from_elements |
-| `AggregateOps` | `struct_make`, `struct_extract`, `struct_insert`, `union_make`, `union_extract` |
+| `AggregateOps` | `struct_make`, `struct_extract`, `struct_insert` |
 
 Any other op is `b.op("d.name").operand(v).result(ty).attr("k", Attr::str("x")).build()`; a dialect
 of your own adds a trait the same way (see `dialects.md` for the parser side).
@@ -143,7 +143,7 @@ register. Register and mnemonic names are not checked; a pass that knows the arc
 ## Types
 
 `b.i(n)`, `i1`…`i128`, `index`, `f16`/`bf16`/`f32`/`f64`, `vector`, `tensor`, `memref`,
-`unranked_tensor`, `unranked_memref`, `complex`, `tuple`, `func_type`, `struct_type`, `union_type`;
+`unranked_tensor`, `unranked_memref`, `complex`, `tuple`, `func_type`, `struct_type`;
 `kind(ty)` takes one apart (`TyKind`). Dimensions are integers, `Dim::Dynamic` or a generic
 parameter (`Dim`, `VecDim`).
 

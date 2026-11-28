@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 use super::*;
 use crate::parser::ir::{
     dialect::{dialect::ParseContext, ids::DialectPayload, reg::DialectId},
-    types::{AggKind, Dim, Field, FloatKind, Type, TypeSig, VecDim},
+    types::{Dim, Field, StructLayout, FloatKind, Type, TypeSig, VecDim},
 };
 
 /// One dimension as written, before it is checked against the type it belongs to.
@@ -107,32 +107,18 @@ impl Converter<'_> {
                 }
             }
             // the unit type: a struct with no fields
-            "none" => self.intern(Type::Aggregate {
-                kind: AggKind::Struct,
-                fields: SmallVec::new(),
-                repr: crate::parser::ir::types::Repr::default(),
-            }),
+            "none" => self.intern(Type::Struct { fields: SmallVec::new(), layout: StructLayout::empty() }),
             "tuple" => {
-                // a tuple is a struct whose fields are named by position, and is laid out as any struct is (`tuple<A, B>` is `struct<0: A, 1: B>`);
-                // C's is the tuple of `!llvm.struct<(A, B)>`, which is `struct<c, 0: A, 1: B>` and is written `tuple<c, A, B>` (a layout word first, as a struct has it)
-                let mut repr = crate::parser::ir::types::Repr::default();
+                // a tuple is a struct whose fields are named by position: `tuple<reorder, A, B>` is `struct<reorder, 0: A, 1: B>`
+                let mut layout = StructLayout::empty();
                 let mut elements = Vec::new();
                 if let Some(params) = params {
-                    for (at, n) in self.child_nodes(params).into_iter().enumerate() {
-                        // a bare word first is the layout, as in a struct (so a type alias called `c`, `reorder` or `packed` cannot be the first element)
-                        if at == 0 && self.kind(n) == NodeKind::Name {
-                            let word = match self.name_text(n).as_str() {
-                                "c" => Some(crate::parser::ir::types::Repr::C),
-                                "reorder" => Some(crate::parser::ir::types::Repr::Reorder),
-                                "packed" => Some(crate::parser::ir::types::Repr::Packed),
-                                _ => None,
-                            };
-                            if let Some(word) = word {
-                                repr = word;
-                                continue;
-                            }
+                    for n in self.child_nodes(params) {
+                        if self.kind(n) == NodeKind::LayoutWords {
+                            layout = self.layout_words(n);
+                        } else {
+                            elements.push(self.type_node(n));
                         }
-                        elements.push(self.type_node(n));
                     }
                 }
                 let fields = elements
@@ -143,16 +129,9 @@ impl Converter<'_> {
                         ty,
                     })
                     .collect();
-                self.intern(Type::Aggregate { kind: AggKind::Struct, fields, repr })
+                self.intern(Type::Struct { fields, layout })
             }
-            "struct" | "union" => {
-                let kind = if name == "struct" {
-                    AggKind::Struct
-                } else {
-                    AggKind::Union
-                };
-                self.aggregate(kind, params)
-            }
+            "struct" => self.struct_type(params),
             _ if self.local_type(name).is_some() => self.local_type(name).unwrap_or(TypeId::POISON),
             _ => match scalar_type(name) {
                 Some(ty) => self.intern(ty),
@@ -164,33 +143,32 @@ impl Converter<'_> {
         }
     }
 
-    /// `struct<x: f32, y: T>`: the `Field` children of a `TypeParams` node. A bare word among them says how it is laid
-    /// out: `struct<packed, a: i8, b: i32>`, `struct<c, …>` for C's layout, or none (the language's, which is `reorder`).
-    fn aggregate(&mut self, kind: AggKind, params: Option<NodeId>) -> TypeId {
-        use crate::parser::ir::types::Repr;
+    /// `reorder`, `packed` or `[reorder, packed]`: the flags they name (an unknown word, or one written twice, is reported).
+    fn layout_words(&mut self, node: NodeId) -> StructLayout {
+        let mut layout = StructLayout::empty();
+        for n in self.child_nodes(node) {
+            let word = self.name_text(n);
+            match StructLayout::of_word(&word) {
+                Some(flag) if !layout.contains(flag) => layout |= flag,
+                _ => {
+                    let at = self.loc(n);
+                    self.unsupported(at, &format!("`{word}` as a struct layout: the words are `reorder` and `packed`, each once"));
+                }
+            }
+        }
+        layout
+    }
+
+    /// `struct<x: f32, y: T>`: the `Field` children of a `TypeParams` node, after the layout words if any.
+    fn struct_type(&mut self, params: Option<NodeId>) -> TypeId {
         let mut fields: SmallVec<[Field; 3]> = SmallVec::new();
-        let mut repr = Repr::default();
+        let mut layout = StructLayout::empty();
         let Some(params) = params else {
-            return self.intern(Type::Aggregate { kind, fields, repr });
+            return self.intern(Type::Struct { fields, layout });
         };
         for f in self.child_nodes(params) {
-            if self.kind(f) != NodeKind::Field {
-                // a word that is not a field: the layout
-                match self.name_text(f).as_str() {
-                    "c" => repr = Repr::C,
-                    "reorder" => repr = Repr::Reorder,
-                    "packed" => repr = Repr::Packed,
-                    other => {
-                        let at = self.loc(f);
-                        self.unsupported(
-                            at,
-                            &format!(
-                                "`{other}` in a {}: the layout is `c`, `reorder` or `packed`",
-                                kind.name()
-                            ),
-                        );
-                    }
-                }
+            if self.kind(f) == NodeKind::LayoutWords {
+                layout = self.layout_words(f);
                 continue;
             }
             let parts = self.child_nodes(f);
@@ -207,24 +185,17 @@ impl Converter<'_> {
             }
             fields.push(Field { name, ty });
         }
-        if repr == Repr::Packed {
-            for f in fields.iter().filter(|f| {
-                !crate::parser::ir::layout::packable(self.ctx, f.ty) && f.ty != TypeId::POISON
-            }) {
+        if layout.contains(StructLayout::PACKED) {
+            for f in fields.iter().filter(|f| !crate::parser::ir::layout::packable(self.ctx, f.ty) && f.ty != TypeId::POISON) {
                 let at = self.loc(params);
-                self.unsupported(at, &format!("field `{}` in a packed {}: it holds integers, floats, pointers and packed aggregates only", self.module.get_string(f.name), kind.name()));
+                let name = self.module.get_string(f.name).to_owned();
+                self.unsupported(at, &format!("field `{name}` in a packed struct: it holds integers, floats, pointers and packed structs only"));
             }
         }
-        let made = self.intern(Type::Aggregate { kind, fields, repr });
-        if repr == Repr::Packed
-            && crate::parser::ir::layout::bit_size(&self.module, self.ctx, made)
-                .is_some_and(|bits| bits > 128)
-        {
+        let made = self.intern(Type::Struct { fields, layout });
+        if layout.contains(StructLayout::PACKED) && crate::parser::ir::layout::bit_size(&self.module, self.ctx, made).is_some_and(|bits| bits > 128) {
             let at = self.loc(params);
-            self.unsupported(
-                at,
-                &format!("a packed {} of more than 128 bits", kind.name()),
-            );
+            self.unsupported(at, "a packed struct of more than 128 bits");
         }
         made
     }
@@ -534,7 +505,7 @@ impl Converter<'_> {
                         .enumerate()
                         .map(|(i, ty)| Field { name: self.module.intern_string(&i.to_string()), ty })
                         .collect();
-                    return self.intern(Type::Aggregate { kind: AggKind::Struct, fields, repr: crate::parser::ir::types::Repr::C });
+                    return self.intern(Type::Struct { fields, layout: crate::parser::ir::types::StructLayout::empty() });
                 }
                 Some(crate::parser::ir::dialect::dialect::Builtin::Array(elem, len)) => {
                     return self.intern(Type::Array { elem, len: Dim::Fixed(len) });

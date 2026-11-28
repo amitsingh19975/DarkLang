@@ -110,8 +110,10 @@ pub enum NodeKind {
     BuiltinType,
     /// `<...>` of a builtin type (`tensor<4x?xf32, #layout>`).
     TypeParams,
-    /// `name: type` inside `struct<…>` / `union<…>`.
+    /// `name: type` inside `struct<…>`.
     Field,
+    /// How a struct or tuple is laid out, first in its brackets: `reorder`, `packed`, or `[reorder, packed]` (each word a `Name`).
+    LayoutWords,
 
     /// `where M = tensor<4xT>, ...` after a function's results: names for types, in scope in the
     /// signature and the body.

@@ -137,8 +137,7 @@ pub fn arg_of(
             single: false,
         },
         (
-            Type::Aggregate {
-                kind: crate::parser::ir::types::AggKind::Struct,
+            Type::Struct {
                 fields,
                 ..
             },

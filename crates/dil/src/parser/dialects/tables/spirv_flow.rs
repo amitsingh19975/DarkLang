@@ -844,7 +844,7 @@ fn encode(rw: &Rw, value: &AttrValue, ty: TypeId, buf: &mut [u8]) -> Option<()> 
             }
             Some(())
         }
-        Type::Aggregate { fields, .. } => {
+        Type::Struct { fields, .. } => {
             let AttrValue::List(items, _) = value else { return None };
             let offsets = crate::parser::ir::layout::field_offsets(rw.module(), rw.ctx(), ty)?;
             for ((item, field), at) in items.iter().zip(&fields).zip(offsets) {
@@ -1106,7 +1106,7 @@ pub(super) fn patterns(set: &mut PatternSet) {
         let index_ty = rw.ctx().intern_type(Type::Index);
         for &i in &operands[1..] {
             match rw.ctx().get_type(ty.base())?.clone() {
-                Type::Aggregate { fields, .. } => {
+                Type::Struct { fields, .. } => {
                     let n = usize::try_from(rw.const_int(i)?).ok()?;
                     let field_ty = fields.get(n)?.ty;
                     let made = rw.create_before(op, crate::parser::dialects::llvm::build::gep_part(rw.ctx(), rw.module(), current, ty, &[i32::try_from(n).ok()?], ptr_ty));

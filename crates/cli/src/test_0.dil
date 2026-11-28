@@ -338,13 +338,6 @@ func.func @bump_fields(%s: memref<struct<a: i32, b: i32>> {mut}) {
 //     func.return
 // }
 
-// the fields of a union share storage, so two views of different ones conflict (E166 if both are
-// given to one call)
-func.func @union_view(%u: memref<union<i: i32, f: f32>> {mut}) {
-    %f = memref.field %u, f : memref<union<i: i32, f: f32>> to memref<f32>
-    func.return
-}
-
 // MARK: more aggregate ops
 
 // a tuple is a struct whose fields are named by position (`tuple<i32, f32>` is `struct<0: i32, 1: f32>`),

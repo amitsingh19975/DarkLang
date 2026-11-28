@@ -25,7 +25,7 @@ use crate::parser::{
         loc::TokenSpanIndex,
         module::Module,
         op::RegionKind,
-        types::{AggKind, Type},
+        types::{Type},
         walk::ops_under,
     },
     pass::{Effect, Pass, PassCx, PassResult, ShardFactory, UseIndex, UseSlot},
@@ -102,8 +102,7 @@ pub fn add_patterns(patterns: &mut PatternSet) {
 /// The op that reads a part of a value of this type: a struct's field or an array's element.
 fn extract_name(ty: &Type) -> Option<&'static str> {
     match ty {
-        Type::Aggregate {
-            kind: AggKind::Struct,
+        Type::Struct {
             ..
         } => Some("struct.extract"),
         Type::Array { .. } => Some("array.extract"),
@@ -119,7 +118,7 @@ fn field_type(module: &Module, ty: &Type, name: &str) -> Option<TypeId> {
             .ok()
             .filter(|i| len.value().is_none_or(|n| *i < n))
             .map(|_| *elem),
-        Type::Aggregate { fields, .. } => fields
+        Type::Struct { fields, .. } => fields
             .iter()
             .find(|f| module.get_string(f.name) == name)
             .map(|f| f.ty),
@@ -202,8 +201,7 @@ fn candidates(module: &Module, ctx: &Context, region: RegionId) -> Vec<(BlockId,
         for (i, &arg) in module.block(block).args.iter().enumerate() {
             if matches!(
                 ctx.get_type(module.value(arg).ty),
-                Some(Type::Aggregate {
-                    kind: AggKind::Struct,
+                Some(Type::Struct {
                     ..
                 } | Type::Array { .. })
             ) {
@@ -467,13 +465,5 @@ mod tests {
             text.contains("^next(%s: struct<a: i32, b: i32>)") || text.contains("struct.make"),
             "{text}"
         );
-    }
-
-    #[test]
-    fn a_union_is_never_split() {
-        let src = "func.func @f(%x: i32) -> i32 {\n %u0 = union.make %x, i : union<i: i32, f: f32>\n cf.br ^next(%u0 : union<i: i32, f: f32>)\n\
-            ^next(%u: union<i: i32, f: f32>):\n %v = union.extract %u, i : union<i: i32, f: f32>\n func.return %v : i32\n}";
-        let text = after(src, "sroa, simplify, verify-structure, verify-types");
-        assert!(text.contains("union."), "{text}");
     }
 }

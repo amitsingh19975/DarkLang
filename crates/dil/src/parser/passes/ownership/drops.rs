@@ -13,7 +13,7 @@
 //! * A type the front end wants to drop itself is marked `attributes {drop = "manual"}` on a function that takes
 //!   it as `{own}`: nothing is inserted for that type, and a missing drop is `E169`.
 //! * Several drops at one place go in the reverse of the order the values were made.
-//! * A struct, union or memory that holds owners is not dropped: the front end knows what its destructor
+//! * A struct or memory that holds owners is not dropped: the front end knows what its destructor
 //!   does, so it writes the drop, and the verifier reports it when it does not.
 
 use super::*;

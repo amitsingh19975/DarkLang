@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{Builder, Ty};
 use crate::parser::ir::{
     ids::AttrId,
-    types::{AggKind, Field, FloatKind, Type, TypeSig},
+    types::{Field, FloatKind, Type, TypeSig},
 };
 use crate::{lexer::lex::TokenizedBuffer, parser::ir::context::Context};
 
@@ -80,7 +80,6 @@ pub enum TyKind {
         outputs: Vec<Ty>,
     },
     Struct(Vec<(String, Ty)>),
-    Union(Vec<(String, Ty)>),
     /// A parameter of a generic function.
     Generic,
     /// Anything else (a dialect's own type, a named `type.def` that stays named).
@@ -225,11 +224,7 @@ impl Types {
                 ty: t.0,
             })
             .collect();
-        self.intern(Type::Aggregate {
-            kind: crate::parser::ir::types::AggKind::Struct,
-            fields,
-            repr: crate::parser::ir::types::Repr::default(),
-        })
+        self.intern(Type::Struct { fields, layout: crate::parser::ir::types::StructLayout::empty() })
     }
 
     /// `(i32, f32) -> i64`
@@ -273,7 +268,7 @@ impl Types {
                 inputs: sig.inputs.iter().map(|t| wrap(*t)).collect(),
                 outputs: sig.outputs.iter().map(|t| wrap(*t)).collect(),
             },
-            Type::Aggregate { kind, fields, .. } => {
+            Type::Struct { fields, .. } => {
                 let fields = fields
                     .iter()
                     .map(|f| {
@@ -287,10 +282,7 @@ impl Types {
                         )
                     })
                     .collect();
-                match kind {
-                    AggKind::Struct => TyKind::Struct(fields),
-                    AggKind::Union => TyKind::Union(fields),
-                }
+                TyKind::Struct(fields)
             }
             Type::Generic(_) => TyKind::Generic,
             _ => TyKind::Other,
@@ -347,21 +339,7 @@ impl Builder {
     /// `struct<x: f32, y: f32>`: every field present. Two with the same fields are the same type.
     #[track_caller]
     pub fn struct_type(&mut self, fields: &[(&str, Ty)]) -> Ty {
-        self.aggregate(AggKind::Struct, fields, std::panic::Location::caller())
-    }
-
-    /// `union<i: i32, f: f32>`: fields that share storage.
-    #[track_caller]
-    pub fn union_type(&mut self, fields: &[(&str, Ty)]) -> Ty {
-        self.aggregate(AggKind::Union, fields, std::panic::Location::caller())
-    }
-
-    fn aggregate(
-        &mut self,
-        kind: AggKind,
-        fields: &[(&str, Ty)],
-        at: &'static std::panic::Location<'static>,
-    ) -> Ty {
+        let at = std::panic::Location::caller();
         let mut out: smallvec::SmallVec<[Field; 3]> = smallvec::SmallVec::new();
         for &(name, ty) in fields {
             let name = self.module.intern_string(name);
@@ -375,10 +353,6 @@ impl Builder {
             }
             out.push(Field { name, ty: ty.0 });
         }
-        self.types.intern(Type::Aggregate {
-            kind,
-            fields: out,
-            repr: crate::parser::ir::types::Repr::default(),
-        })
+        self.types.intern(Type::Struct { fields: out, layout: crate::parser::ir::types::StructLayout::empty() })
     }
 }

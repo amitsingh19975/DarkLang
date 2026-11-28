@@ -140,7 +140,7 @@ non-generic code before it. A generic body's own check covers the values whose t
   carried tensor is written in place when the loop starts from a buffer made here and each round hands one on.
   `gather`, `scatter`, `bitcast`, `pack`, `unpack`, a slice that drops dimensions and a parallel loop that reduces
   tensors have no buffer form yet (`E184`).
-* **Custom types** made of `struct`, `union`, `memref` and `!llvm.ptr` are tracked field by field (leaves).
+* **Custom types** made of `struct`, `memref` and `!llvm.ptr` are tracked field by field (leaves).
 * **Resources** (`!res.name`: a file, a socket, a device buffer) are opaque handles with no `memref` inside.
   A type spelled `!res.…` is ownable: it is made by a call with an `{own}` result, lent with `{borrow}` /
   `{mut}`, and released by any function that takes it as `{own}` (the front end names the destructor, as
@@ -176,7 +176,7 @@ owner and is left as it is.
 * Explicit borrow scopes (Swift): more IR for the front end to emit, and the fuzz already holds the
   inferred form.
 * Runtime ownership flags (MLIR bufferization): the IR is static; what cannot be proven is rejected.
-* Drops of structs, unions and memory that holds owners: a struct has no identity, so no destructor can
+* Drops of structs and memory that holds owners: a struct has no identity, so no destructor can
   attach to it, and unpacking it would skip the front end's. The front end writes those; the verifier
   reports (`E169`) the ones it forgets.
 * Run-time drop flags for a drop that cannot be placed on one path (MLIR's ownership indicator). A drop is

@@ -26,7 +26,7 @@ A spec on a struct or a vector applies to each part, so every part must fit it (
 | `{(%p, %n):str}` | a string: a pointer and a length (read from memory; with memory checking on, only from a live block; at most 1 KiB) |
 | `{part:src}` | the source text under the part of the capture table called `part` |
 
-An unknown spec, a value of a type a message cannot write (a `memref`, a tensor, a union, `ppc_fp128`, a vector of more than one dimension), a name that is not in the table
+An unknown spec, a value of a type a message cannot write (a `memref`, a tensor, `ppc_fp128`, a vector of more than one dimension), a name that is not in the table
 and a `{` that is never closed are errors when the IR is checked (`E194`). Formatting itself never fails: what it cannot write it writes as `{?}`.
 
 There is one formatter, [`Template`](crate::parser::ir::template::Template), used by the VM, by native code and by the messages of the memory checks, so the same

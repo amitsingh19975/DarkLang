@@ -641,25 +641,18 @@ mod dialects {
     }
 
     #[test]
-    fn structs_and_unions() {
+    fn structs() {
         same_as(
-            "func.func @s(%p: struct<x: f32, y: f32>, %u: union<i: i32, f: f32>) -> f32 {\n %0 = struct.extract %p, x : struct<x: f32, y: f32>\n %1 = struct.make %0, %0 : struct<x: f32, y: f32>\n %2 = struct.insert %0 into %1, y : struct<x: f32, y: f32>\n %3 = union.extract %u, f : union<i: i32, f: f32>\n %4 = union.make %3, f : union<i: i32, f: f32>\n func.return %0 : f32\n}",
+            "func.func @s(%p: struct<x: f32, y: f32>) -> f32 {\n %0 = struct.extract %p, x : struct<x: f32, y: f32>\n %1 = struct.make %0, %0 : struct<x: f32, y: f32>\n %2 = struct.insert %0 into %1, y : struct<x: f32, y: f32>\n func.return %0 : f32\n}",
             |b| {
-                let (i32, f32) = (b.i32(), b.f32());
+                let f32 = b.f32();
                 let point = b.struct_type(&[("x", f32), ("y", f32)]);
-                let bits = b.union_type(&[("i", i32), ("f", f32)]);
-                b.func("s")
-                    .arg("p", point)
-                    .arg("u", bits)
-                    .returns(&[f32])
-                    .define(|b, a| {
-                        let x = b.struct_extract(a[0], "x");
-                        let m = b.struct_make(point, &[x, x]);
-                        b.struct_insert(x, m, "y");
-                        let f = b.union_extract(a[1], "f");
-                        b.union_make(bits, "f", f);
-                        x
-                    });
+                b.func("s").arg("p", point).returns(&[f32]).define(|b, a| {
+                    let x = b.struct_extract(a[0], "x");
+                    let m = b.struct_make(point, &[x, x]);
+                    b.struct_insert(x, m, "y");
+                    x
+                });
             },
         );
     }

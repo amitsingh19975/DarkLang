@@ -157,10 +157,11 @@ Language types lower to IR types one to one, and IR types (`i64`, `index`, `!llv
 language types. IR code can see layout, so the mapping is a contract.
 
 ```text
-struct { a: A }            struct<reorder, a: A>    the front end emits the IR layout word `reorder` by default; `struct(c)` emits `c`
-union { ... }              union<...>
-enum with payloads         union<variant structs, each starting with the tag>   tag = iN, the smallest width that fits (or `enum(u8)`)
-enum(c) with payloads      struct<tag: iN, payload: union<...>>      the C shape, only when asked
+struct { a: A }            struct<reorder, a: A>    the language's layout: the front end writes `reorder`; `struct(c)` writes no word (C's)
+struct(packed) { ... }     struct<packed, ...>      one integer of the fields' bits (Zig's packed struct)
+union { ... }              iN or array<k x iA>      its storage (the IR has no union): a field is stored into a slot of it and loaded back
+enum with payloads         struct<tag: iN, payload: storage>   a tag and the payloads' storage, plain fields (Zig's tagged union); no niche
+enum(packed)               iN                       the tag's bits and the widest payload's in one integer, a free pattern used for the tag
 enum with no payloads      iN
 tuple, function type       tuple<...>, function type
 struct(transparent)         exactly its single field's IR type
@@ -171,38 +172,33 @@ marked (host) types        no IR type: an error in any IR signature
 ```
 
 - Layout is declared, never guessed: a type's layout follows a fixed, documented rule, and `fn.ir` code that touches a
-  type uses `layout.offsetOf`. C layout is followed only when asked (`struct(c)`, `enum(c)`), as in other languages: C has no
-  standard for enums with payloads, so the default enum layout is the compact one. The IR says the same: a plain `struct<...>`
-  is the language's layout (fields by decreasing alignment), `struct<c, ...>` is C's, and `!llvm.struct` is C. A tuple is the struct of positional fields (`tuple<A, B>` is
-  `struct<0: A, 1: B>`, `tuple<c, A, B>` is `struct<c, 0: A, 1: B>`), so it is laid out and optimized as any struct is. A variant of an enum is
-  a `c` struct that starts with the tag, which the front end writes in the order it wants (so the tag stays first). A spare bit or a null in a payload is used
-  for the tag automatically (below); `struct(c)` and `enum(c)` opt out.
-- **Optional values.** The IR has no niche layout (no `Option`, no variant type): the front end builds an optional from what
-  the IR has, and the user writes nothing for it. `?T` is as small as `T` when `T` has a free bit pattern, and the rule is one
-  for every type: a type says which patterns it never holds (an integer by its range, section 24), so `?T` keeps `T`'s storage and
-  uses the first free pattern for none. "Is some" is a compare with that pattern, making one is a `select`, and the payload of a
-  none means nothing (two nones are equal whatever it holds).
-  - Pointers (`*T` is non-null, so `?*T` is the pointer with null for none), a `bool`, an enum with unused tags, an integer whose
-    width does not fill its storage (`u7`, `u31`) and a library `Range(T, lo, hi)` or `NonZero(T)` all have free patterns; `u32`,
-    `i64` and the like have none, so `?u32` is a separate tag and 8 bytes.
-  - **Choosing the sentinel.** A type with a range uses the first free pattern after `hi` (`Range(u32, 0, 100)` is none at 101). A type with no
-    range, an integer whose width is not a power of two (`u7`, `u24`, `u31`), uses the largest pattern of its storage, all ones: `?u31` is none at
-    `0xFFFFFFFF`. A full-width integer has no sentinel. Packing looks at the range first: a field of `Range(u32, 0, 100)` in a `packed` struct takes the 7 bits
-    the range needs (stored as `x - lo`), and `?` of it is none at 101 in the same 7 bits, with no tag bit.
-  - Nesting works: `nicheOf(?T)` is `nicheOf(T)` with its first pattern taken, so `??NonZero(u32)` is still 4 bytes.
+  type uses `layout.offsetOf`. The IR lays a struct out as C does unless its type says otherwise (`struct<reorder, …>`,
+  `struct<packed, …>`, `struct<[reorder, packed], …>`), so the language's choices are written into each type: a plain `struct`
+  is `reorder` (fields by decreasing alignment), `struct(c)` has no word, and `!llvm.struct` is C's. A generic struct keeps its
+  word, so each instance is placed by its own types. A tuple is the struct of positional fields (`tuple<A, B>` is
+  `struct<0: A, 1: B>`), laid out and optimized as any struct is.
+- **No niche by default.** An enum is plain fields, as Zig's tagged union is: a tag and the payloads' storage, nothing hidden in
+  a payload's spare bits. `?T` is an enum, so it is `T` and a tag. Packing is asked for: `enum(packed)` (and `?T` of a
+  `packed` payload) puts the tag in the payload's free patterns or spare bits, so `enum(packed) { a: i1, b: i31 }` is an
+  `i32`, and a packed struct's fields take only the bits their range needs.
+  - **The free patterns**, when packing is asked for: a type says which patterns it never holds (an integer by its range,
+    section 24). A type with a range uses the first free pattern after `hi` (`Range(u32, 0, 100)` is none at 101). A type with
+    no range whose width does not fill its storage (`u7`, `u24`, `u31`) uses the largest pattern of its storage, all ones. A
+    full-width integer has none, so its tag takes a bit. A field of `Range(u32, 0, 100)` in a `packed` struct takes the 7 bits the
+    range needs (stored as `x - lo`), and `?` of it is none at 101 in the same 7 bits.
+  - Nesting works: `nicheOf(?T)` is `nicheOf(T)` with its first pattern taken.
   - It is the front end's decision per type, from the type information (`nicheOf(T)`, a comptime query; a type generic over
-    `?T` is decided when it is instantiated), and `struct(c)` or `enum(c)` opts out. The IR needs no word for it: a none is a
-    plain integer or pointer value. (The IR cannot guess it from a plain `struct<i1, ptr>`, whose two fields are both live.)
-- **Enum layout.** The default is compact: the tag is the first byte of every variant, so a variant is
-  `struct<tag, its fields...>` and the enum is the union of them; the size is that of the largest variant, and reading
-  the tag is a one-byte cast. `enum(u8)` names the tag's type (the smallest that fits by default). A variant with a
-  payload of struct type (`int(IntInfo)`) is an ordinary payload field of that type, like `some(Point)`: nothing is
-  spliced. `enum(c)` selects the C shape `struct<tag, payload: union<...>>`: the tag, then the union at its alignment;
-  use it for interop and for tables that tools read (`TypeInfo`, section 25), where the member structs stay real,
-  addressable types. The front end writes each variant struct with the IR layout word `c`, never `reorder`, which sorts
-  by alignment and moves the tag off offset 0 (checked: the tag lands at 30). A `match` on a place binds by reference,
-  because fields such as self-relative pointers are defined by their own address. `using` on a struct field has Jai's
-  meaning everywhere: the field's names are promoted, the field stays nested, and a pointer converts to a pointer to its
+    `?T` is decided when it is instantiated). The IR needs no word for it: a packed value is a plain integer.
+- **Enum layout.** An enum with payloads is `struct<tag: iN, payload: S>` in C's order, so the tag is at offset 0; `S` is the
+  payloads' storage (an integer when the largest payload is as large as its alignment of 1 to 16 bytes, otherwise
+  `array<size/align x i(align*8)>`), and a payload is stored into a slot of it and loaded back, which LLVM turns into a
+  bitcast or an `extractvalue`. `enum(u8)` names the tag's type (the smallest that fits by default). A variant with a payload
+  of struct type (`int(IntInfo)`) is an ordinary payload field of that type, like `some(Point)`: nothing is spliced, and the
+  member structs stay real, addressable types (`TypeInfo`, section 25). `enum(c)` is the same shape, the payload at its
+  alignment, for interop. A generic enum whose payloads are parameters has no storage until it is instantiated: it is
+  written with a field per payload, or the compiler instantiates it before writing the IR. A `match` on a place binds by
+  reference, because fields such as self-relative pointers are defined by their own address. `using` on a struct field has
+  Jai's meaning everywhere: the field's names are promoted, the field stays nested, and a pointer converts to a pointer to its
   first `using` field.
 - Parameter modes (`in`, `inout`, `out`, `move`, section 26) map to the IR ownership attributes (`borrow`, `mut`, `out`,
   `own`), so the ownership verifier runs on language functions and `fn.ir` alike.
@@ -1970,7 +1966,8 @@ it through that one.
 
 Status: the block and function forms are decided; the rest is *proposed*.
 
-- **Raw pointers** `*T` (non-null) and `?*T` (nullable, with a null niche, so C-compatible) are library types over
+- **Raw pointers** `*T` (non-null) and `?*T` (nullable, so C-compatible: open, as niches are not taken by default, whether it is
+  `?` of a `packed` pointer or a nullable pointer type of its own) are library types over
   `!llvm.ptr`; `*T` in a type position is sugar for `Ptr(T)`. `ptrOf(x)` makes one from a place; `r as *T` converts. They
   carry no ownership. `*p` is a prefix operator whose result is an `inout` view, so `*p = v` works; pointer arithmetic is
   `fn.op` overloads on `Ptr`. `&x` is only the call-site marker for mutable arguments (section 26), never a reference or an address, and it stays the bitwise operator elsewhere.
@@ -2102,8 +2099,7 @@ without a visible declaration. Trust: a special case for the stdlib's syntax (th
 the user's own project.
 
 Spelling: the attributes `@transparent`, `@packed`, `@reorder` and `@repr(...)` (representation is written in parentheses
-after the keyword: `struct(transparent)`, `enum(c, u8)`); a niche word, whether `enum(niche)`, `@niche` or an IR `struct(niche)` (an optional uses a free
-bit pattern of its payload automatically, section 5), and an explicit set of excluded values (`{0}`, `Without`: ranges only); an implicit `builtin` (`builtin :: use @compiler(builtin)`).
+after the keyword: `struct(transparent)`, `enum(c, u8)`); a niche word, whether `enum(niche)`, `@niche` or an IR `struct(niche)` (`packed` asks for it, section 4), and an explicit set of excluded values (`{0}`, `Without`: ranges only); an implicit `builtin` (`builtin :: use @compiler(builtin)`).
 Ownership and pointers: the keywords `inout x` and `out x` as call-site markers (`&x`), and modes in front of the parameter name
 (`inout x: T`; they are in front of the type); first-class references (`&T`, `&inout T`) with lifetimes, elision and `from` clauses (replaced by modes,
 projections and contagious view types; the provenance `from(...)` of section 26 is a different thing and is kept); `own` as the mode word (`move`); `&x` as
@@ -2113,8 +2109,8 @@ Traits: nominal-only traits and structural-only traits (the hybrid: structural s
 declaration, `@explicit` where it must be declared); linking operators to traits (`trait:` on `@operator`); a trait record
 at run time and any trait question on an `Any` (skipped for now).
 
-Layout: `struct<tag, union>` as the default enum layout (compact is the default, `enum(c)` asks for C); bit-packing a
-record that holds self-relative pointers (a packed field has no address).
+Layout: a union of tag-first variants as the default enum layout, and a niche taken automatically (plain fields are the
+default, as in Zig; `packed` asks for the niche); bit-packing a record that holds self-relative pointers (a packed field has no address).
 
 Traits: separate declarative and predicate tiers (one builder body with Check and Collect modes instead); a chained
 builder with `.end()`; `impl` conformance. Dynamic dispatch: a vtable pointer inside the object (a fat pointer instead);
@@ -2787,8 +2783,9 @@ Optional :: enum($T: type) { none, some(T) }   // generic, like any type
       .empty                         => ...,
   }
   ```
-- **Layout** is section 4: compact by default (the tag first in every variant), `enum(u8)` names the tag type, `enum(c)` is C's
-  `struct<tag, union>`. A variant's payload is a real struct, so a `match` on a place binds by reference.
+- **Layout** is section 4: a tag and the payloads' storage by default (no niche), `enum(u8)` names the tag type, `enum(packed)`
+  packs the tag into the payload's free patterns or spare bits. A variant's payload is a real struct, so a `match` on a place binds
+  by reference.
 
 ### Explicit values: `name = X`
 
