@@ -201,6 +201,81 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         assert_eq!(answer(), 42);
     }
 
+    /// What the native path leaves to MLIR: a generic function MLIR can hold stays generic, one with a value parameter or a parameter in a
+    /// struct is specialized in DIL, and so is a generic function that calls one MLIR cannot hold.
+    const MIXED: &str = "!T = !gen.t<0: number>\n\
+                         func.func @poly(%x: !T, %a: !T) -> !T {\n %xx = gen.mul %x, %x : !T\n %r = gen.add %xx, %a : !T\n func.return %r : !T\n}\n\
+                         func.func @first(%m: memref<#gen.v<1>x!T>) -> !T {\n %z = arith.constant 0 : index\n %v = memref.load %m[%z] : memref<#gen.v<1>x!T>\n func.return %v : !T\n}\n\
+                         func.func @sum(%p: struct<a: !T, b: !T>) -> !T {\n %a = struct.extract %p, a : struct<a: !T, b: !T>\n %b = struct.extract %p, b : struct<a: !T, b: !T>\n %s = gen.add %a, %b : !T\n func.return %s : !T\n}\n\
+                         func.func @twice_sum(%x: !T) -> !T {\n %p = struct.make %x, %x : struct<a: !T, b: !T>\n %s = func.call @sum(%p) : (struct<a: !T, b: !T>) -> !T\n func.return %s : !T\n}\n\
+                         func.func @pi(%x: i64) -> i64 {\n %r = func.call @poly(%x, %x) : (i64, i64) -> i64\n func.return %r : i64\n}\n\
+                         func.func @pf(%x: f64) -> f64 {\n %r = func.call @poly(%x, %x) : (f64, f64) -> f64\n func.return %r : f64\n}\n\
+                         func.func @fi(%x: i64) -> i64 {\n %m = memref.alloca() : memref<4xi64>\n %z = arith.constant 0 : index\n memref.store %x, %m[%z] : memref<4xi64>\n \
+                         %r = func.call @first(%m) : (memref<4xi64>) -> i64\n func.return %r : i64\n}\n\
+                         func.func @ti(%x: i64) -> i64 {\n %r = func.call @twice_sum(%x) : (i64) -> i64\n func.return %r : i64\n}\n\
+                         func.func @sq(%x: i64) -> i64 {\n %r = gen.mul %x, %x : i64\n func.return %r : i64\n}";
+
+    #[test]
+    fn the_native_path_leaves_to_mlir_only_what_it_can_specialize() {
+        let context = jit::context();
+        let both = crate::frontend::compile_both(&context, MIXED).unwrap_or_else(|e| panic!("{e}"));
+        let printed = both.mlir.as_operation().to_string();
+        // `poly` reached MLIR generic, and its calls are `gen.call`s
+        assert!(printed.contains("gen.call @poly") && printed.contains("!gen.param<0>"), "{printed}");
+        assert!(!printed.contains("poly$"), "no DIL instance of poly:\n{printed}");
+        // a value parameter, a parameter in a struct, and a caller of such a function were specialized in DIL
+        for name in ["first$", "sum$", "twice_sum$"] {
+            assert!(printed.contains(name), "{name}:\n{printed}");
+        }
+        for generic in ["func.func @first(", "func.func @sum(", "func.func @twice_sum("] {
+            assert!(!printed.contains(generic), "{generic}:\n{printed}");
+        }
+        // the VM's copy of the IR has no generic function left
+        let mut vm_text = String::new();
+        dark_lang_dil::parser::ir::dumper::Writer::new(&mut vm_text)
+            .write_module(&both.vm.ctx, &both.vm.module)
+            .expect("prints");
+        assert!(!vm_text.contains("gen."), "{vm_text}");
+    }
+
+    /// The native path end to end on the mixed program: MLIR and DIL instances together, with the VM's answers.
+    #[test]
+    fn the_native_path_runs_generic_code_as_the_vm_does() {
+        use dark_lang_dil::vm::{Value, Vm};
+
+        use crate::orc::OrcJit;
+
+        let context = jit::context();
+        let compiled = crate::frontend::compile(MIXED).unwrap_or_else(|e| panic!("{e}"));
+        let mut built = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        jit::lower(&context, &mut built).unwrap_or_else(|e| panic!("{e}"));
+        let orc = OrcJit::new().expect("a JIT");
+        orc.add_module(&built, 2).expect("compiles");
+        // SAFETY: the functions of this module, with these signatures
+        type I = extern "C" fn(i64) -> i64;
+        let (pi, pf, fi, ti, sq): (I, extern "C" fn(f64) -> f64, I, I, I) = unsafe {
+            (
+                std::mem::transmute(orc.lookup("pi").expect("pi")),
+                std::mem::transmute(orc.lookup("pf").expect("pf")),
+                std::mem::transmute(orc.lookup("fi").expect("fi")),
+                std::mem::transmute(orc.lookup("ti").expect("ti")),
+                // a `gen` op on a concrete type, lowered by `gen-specialize` natively and by `lower-gen` for the VM
+                std::mem::transmute(orc.lookup("sq").expect("sq")),
+            )
+        };
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(MIXED).unwrap_or_else(|e| panic!("{e}"));
+        for x in [-3i64, 0, 5] {
+            assert_eq!(vm.call("pi", &[Value::Int(x)]), Ok(Value::Int(pi(x))), "pi({x})");
+            assert_eq!(vm.call("fi", &[Value::Int(x)]), Ok(Value::Int(fi(x))), "fi({x})");
+            assert_eq!(vm.call("ti", &[Value::Int(x)]), Ok(Value::Int(ti(x))), "ti({x})");
+            assert_eq!(vm.call("sq", &[Value::Int(x)]), Ok(Value::Int(sq(x))), "sq({x})");
+        }
+        assert_eq!(vm.call("pf", &[Value::Float(1.5)]), Ok(Value::Float(pf(1.5))));
+        assert_eq!((pi(3), fi(7), ti(4), sq(-6)), (12, 7, 8, 36));
+    }
+
     #[test]
     fn the_verifier_rejects_mismatched_operands() {
         let context = jit::context();

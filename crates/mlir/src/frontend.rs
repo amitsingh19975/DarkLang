@@ -15,13 +15,14 @@ use dark_lang_dil::{
             module::Module,
         },
         pass::{PassManager, PassRegistry, Pipeline},
-        passes::{LOWER, STANDARD, register_standard},
+        passes::{LOWER, OPTIMIZE, SPECIALIZE_FOR_MLIR, register_standard},
     },
 };
 
-/// The passes of the MLIR path, after the standard checks: what the modes and purity say becomes hints (`export-facts`), ownership is not MLIR's, packed structs and unions are integers or
+/// The passes of the MLIR path, after the checks: what the modes and purity say becomes hints (`export-facts`), ownership is not MLIR's, packed structs and unions are integers or
 /// slots, `asm.block` is `llvm.inline_asm`, and `ptr` and `struct` are the `llvm` dialect. Nothing else is lowered or optimized
-/// here: MLIR does that.
+/// here: MLIR does that. A generic function MLIR can hold generically stays generic (`specialize-for-mlir` made instances of the
+/// others), and MLIR's `gen-specialize` makes its instances once MLIR's passes have optimized it.
 pub const FOR_MLIR: &str = "flatten-symbols, flatten-modules, export-facts, strip-ownership, lower-packed, lower-unions, erase-generics, symbol-dce, check-mlir";
 
 /// A module that went through the passes.
@@ -52,9 +53,10 @@ fn run_passes(
 
 impl Compiled {
     /// Lowers the IR in place for the VM (the lowering the VM gets: `LOWER`). Do it after the MLIR module has been built from the IR
-    /// ([`crate::build::build`] does not change the IR, so the IR needs no copy for either path).
+    /// ([`crate::build::build`] does not change the IR, so the IR needs no copy for either path). The VM runs no generic code, so the
+    /// generic functions left to MLIR are specialized here first.
     pub fn lower_for_vm(&mut self) -> Result<(), String> {
-        run_passes(&self.ctx, &mut self.module, LOWER)
+        run_passes(&self.ctx, &mut self.module, &format!("specialize, simplify-instances, {LOWER}"))
     }
 
     /// The module as text, for looking at (the JIT builds its MLIR module directly: see [`crate::build`]).
@@ -213,10 +215,11 @@ fn run_pipeline(
     crate::costs::install();
     // what the runtime provides (the allocator, the memory checks) resolves in the checks and is declared where the code is built: nothing is added to the program
     module.export_symbols(dark_lang_dil::vm::runtime_symbols());
+    // the standard checks, with only the specialization MLIR cannot do itself
     let spec = if check {
-        format!("{STANDARD}, check-accesses, lower-asserts, assume-ranges, {FOR_MLIR}")
+        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, check-accesses, lower-asserts, assume-ranges, {FOR_MLIR}")
     } else {
-        format!("{STANDARD}, lower-asserts, assume-ranges, {FOR_MLIR}")
+        format!("{OPTIMIZE}, {SPECIALIZE_FOR_MLIR}, lower-asserts, assume-ranges, {FOR_MLIR}")
     };
     run_passes(&ctx, &mut module, &spec)?;
     Ok(Compiled { ctx, module })

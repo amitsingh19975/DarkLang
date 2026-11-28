@@ -15,6 +15,12 @@
 //! types, so a hundred calls with `i32` make one copy. Calls inside an instance are specialized in
 //! turn. The generic function itself stays, for other modules and for calls this pass cannot
 //! answer yet (a call made from another generic function that is not instantiated).
+//!
+//! `specialize-for-mlir` is the native path's: MLIR specializes too (`gen-specialize`, after its own passes have optimized the
+//! generic body once), so this makes instances only of the generic functions MLIR cannot hold generically ([`kept_for_mlir`]) and
+//! leaves the calls of the others to it.
+
+use ahash::AHashSet;
 
 use ahash::AHashMap;
 use dark_lang_common::{index::Index as _, value_store::IdentifierId};
@@ -37,11 +43,21 @@ use crate::parser::{
 
 /// Specializes the generic functions the module calls with real types.
 #[derive(Clone, Copy, Default)]
-pub struct SpecializePass;
+pub struct SpecializePass {
+    /// Leaves the generic functions MLIR can hold generically to MLIR (`specialize-for-mlir`).
+    for_mlir: bool,
+}
+
+impl SpecializePass {
+    /// The native path's specialization: only what MLIR cannot specialize itself.
+    pub fn for_mlir() -> Self {
+        Self { for_mlir: true }
+    }
+}
 
 impl Pass for SpecializePass {
     fn name(&self) -> &'static str {
-        "specialize"
+        if self.for_mlir { "specialize-for-mlir" } else { "specialize" }
     }
 
     fn effect(&self) -> Effect {
@@ -97,6 +113,15 @@ impl Pass for SpecializePass {
             })
         };
 
+        // the generic functions MLIR specializes itself: their calls are left as they are
+        let left: AHashSet<OpId> = if self.for_mlir {
+            let functions: Vec<OpId> = found.iter().filter(|&&(_, g)| g).map(|&(op, _)| op).collect();
+            kept_for_mlir(cx.module(), ctx, &functions)
+        } else {
+            AHashSet::new()
+        };
+        cx.stat("left-to-mlir", left.len() as u64);
+
         let (mut made, mut calls) = (0u64, 0u64);
         let mut instances: Vec<OpId> = Vec::new();
         {
@@ -118,6 +143,9 @@ impl Pass for SpecializePass {
                 let Some((callee, bindings)) = answerable(ed.module(), ctx, call, generics) else {
                     continue;
                 };
+                if left.contains(&callee) {
+                    continue;
+                }
                 let instance = match cache.get(&(callee, bindings.clone())) {
                     Some(&known) => known,
                     None => {
@@ -196,25 +224,7 @@ fn answerable(
     call: OpId,
     generics: dark_lang_common::value_store::StringLiteralId,
 ) -> Option<(OpId, Bindings)> {
-    let key = module.keys.callee;
-    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(call).attrs)? else {
-        return None;
-    };
-    let (_, value) = items.iter().find(|(k, _)| *k == key)?;
-    let AttrValue::SymbolRef(path, _) = ctx.get_attr(*value)? else {
-        return None;
-    };
-    let use_ = SymbolUse {
-        block: module.op(call).parent,
-        op: call,
-        path: path.iter().copied().collect(),
-        at: dark_lang_common::lexer::token_buffer::TokenIndex::INVALID,
-        ends: Default::default(),
-    };
-    let callee = module.symbols.resolve(module, &use_).ok()?;
-    if !is_function(module, callee) {
-        return None;
-    }
+    let callee = callee_of(module, ctx, call)?;
     let AttrValue::Dict(items, _) = ctx.get_attr(module.op(callee).attrs)? else {
         return None;
     };
@@ -231,6 +241,153 @@ fn answerable(
         }
     }
     Some((callee, bindings))
+}
+
+/// The function `call` names, when it names one.
+fn callee_of(module: &Module, ctx: &Context, call: OpId) -> Option<OpId> {
+    let key = module.keys.callee;
+    let AttrValue::Dict(items, _) = ctx.get_attr(module.op(call).attrs)? else {
+        return None;
+    };
+    let (_, value) = items.iter().find(|(k, _)| *k == key)?;
+    let AttrValue::SymbolRef(path, _) = ctx.get_attr(*value)? else {
+        return None;
+    };
+    let use_ = SymbolUse {
+        block: module.op(call).parent,
+        op: call,
+        path: path.iter().copied().collect(),
+        at: dark_lang_common::lexer::token_buffer::TokenIndex::INVALID,
+        ends: Default::default(),
+    };
+    let callee = module.symbols.resolve(module, &use_).ok()?;
+    is_function(module, callee).then_some(callee)
+}
+
+// MARK: What MLIR specializes
+
+/// The generic functions among `functions` that MLIR can hold generically, so `gen-specialize` makes their instances: every parameter is a
+/// type (MLIR has no value parameters), a parameter appears only as a value or the element of a vector, tensor or memref of known or
+/// dynamic size (MLIR's `!gen.param` is no field of a struct, union or array, and `lower-unions` needs a layout), every op on a value of a
+/// parameter's type is one MLIR takes on `!gen.param` (`gen`, `func`, `cf`, `scf`, `memref`, `affine`, `ub`, `arith.select`), and every
+/// generic function it calls is kept too.
+pub fn kept_for_mlir(module: &Module, ctx: &Context, functions: &[OpId]) -> AHashSet<OpId> {
+    let generics = module.keys.generics;
+    let call_name = module.intern_string("func.call");
+    let mut kept: AHashSet<OpId> = functions
+        .iter()
+        .copied()
+        .filter(|&f| holds_generically(module, ctx, f, generics))
+        .collect();
+    // a kept function's generic callees must be kept: drop the ones that call one that is not, until none does
+    loop {
+        let dropped: Vec<OpId> = kept
+            .iter()
+            .copied()
+            .filter(|&f| {
+                crate::parser::ir::walk::ops_under(module, f).into_iter().any(|op| {
+                    module.op(op).name == call_name
+                        && callee_of(module, ctx, op)
+                            .is_some_and(|c| has_attr(module, ctx, c, generics) && !kept.contains(&c))
+                })
+            })
+            .collect();
+        if dropped.is_empty() {
+            return kept;
+        }
+        for f in dropped {
+            kept.remove(&f);
+        }
+    }
+}
+
+/// Whether `f`, a generic function, is one MLIR can hold as it is (see [`kept_for_mlir`]), leaving out what it calls.
+fn holds_generically(
+    module: &Module,
+    ctx: &Context,
+    f: OpId,
+    generics: dark_lang_common::value_store::StringLiteralId,
+) -> bool {
+    use crate::parser::ir::types::Type;
+    // every parameter a type parameter
+    let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(f).attrs) else {
+        return false;
+    };
+    let constraint = module.keys.constraint;
+    let all_types = items
+        .iter()
+        .find(|(k, _)| *k == generics)
+        .and_then(|(_, list)| match ctx.get_attr(*list) {
+            Some(AttrValue::List(entries, _)) => Some(entries.iter().all(|e| {
+                matches!(e, AttrValue::Dict(fields, _) if fields.iter().any(|(k, v)| *k == constraint
+                    && matches!(ctx.get_attr(*v), Some(AttrValue::Str(..)))))
+            })),
+            _ => None,
+        })
+        .unwrap_or(false);
+    if !all_types {
+        return false;
+    }
+    // the signature
+    let function_type = module.attr_key("function_type");
+    let signature = items.iter().find(|(k, _)| *k == function_type).and_then(|(_, v)| match ctx.get_attr(*v) {
+        Some(AttrValue::Type(ty, _)) => Some(*ty),
+        _ => None,
+    });
+    match signature.and_then(|t| ctx.get_type(t.base())) {
+        Some(Type::Func(sig)) if sig.inputs.iter().chain(&sig.outputs).all(|&t| mlir_type(ctx, t)) => {}
+        _ => return false,
+    }
+    // the body: what each op makes and reads, and the arguments of its blocks
+    let allowed = |name: &str| {
+        ["gen.", "func.", "cf.", "scf.", "memref.", "affine.", "ub."].iter().any(|p| name.starts_with(p)) || name == "arith.select"
+    };
+    for op in crate::parser::ir::walk::ops_under(module, f) {
+        let data = module.op(op);
+        let types = data
+            .results
+            .iter()
+            .map(|(v, _)| module.value(*v).ty)
+            .chain(data.operands.iter().map(|u| module.value(u.value).ty));
+        let mut touches = false;
+        for ty in types {
+            if is_generic(ctx, ty) {
+                if !mlir_type(ctx, ty) {
+                    return false;
+                }
+                touches = true;
+            }
+        }
+        if touches && !allowed(module.get_string(data.name)) {
+            return false;
+        }
+        for region in data.regions.iter() {
+            for &block in &module.region(*region).blocks {
+                if !module.block(block).args.iter().all(|&a| mlir_type(ctx, module.value(a).ty)) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Whether MLIR can write `ty` with `!gen.param` in it: a parameter as a value, or the element of a vector, tensor or memref whose
+/// sizes are numbers or `?`. A type with no parameter always can.
+fn mlir_type(ctx: &Context, ty: TypeId) -> bool {
+    use crate::parser::ir::types::{Dim, Type, VecDim};
+    if !is_generic(ctx, ty) {
+        return true;
+    }
+    match ctx.get_type(ty.base()) {
+        Some(Type::Generic(var)) => !var.is_value(),
+        Some(Type::Vector { elem, dims }) => dims.iter().all(|d| !matches!(d, VecDim::Param(_))) && mlir_type(ctx, *elem),
+        Some(Type::Tensor { elem, dims, .. } | Type::Memref { elem, dims, .. }) => {
+            dims.iter().all(|d| !matches!(d, Dim::Param(_))) && mlir_type(ctx, *elem)
+        }
+        Some(Type::Unranked { elem, .. }) => mlir_type(ctx, *elem),
+        _ => false,
+    }
 }
 
 /// `mix$i32`: the function's name and the types, in characters a name may hold; a second instance

@@ -4,7 +4,8 @@ Status: **stages 1 to 5 built** (2026-11-28): positional parameters, the `gen` d
 specialization in DIL that lowers `gen` ops per instance, the MLIR `gen` dialect that a generic DIL function is built into,
 `gen-specialize` in MLIR, run by the JIT, and the old forms removed (`type.if`, universal parameters, concrete ops on a parameter,
 the instantiation checks), and the header replaced by parameters written where they are used (`!gen.t<0: number>`, `#gen.v<1>`).
-**Not switched yet**: the default native path still specializes in DIL first (see stage 5).
+The native path specializes in MLIR: DIL makes instances only of the generic functions MLIR cannot hold generically (see "The native
+path" below). A `.dilm` still keeps a generic function as DIL only.
 
 ## Goals
 
@@ -103,8 +104,10 @@ with only the blocks lowering touched is the next step, once a measurement shows
 
 `specialize` makes an instance for each call with concrete types and lowers its `gen` ops by the meaning table: `arith` ops, `cmpi`/`cmpf`
 with their predicate, `arith.constant` for `zero` and `one` (splatted with `vector.splat` for a vector), `subi` from zero for an integer
-`neg`, and the casts by kind and width. Generic functions nothing reaches are dropped (`erase-generics`). The VM's pipeline (`VM_CHECKS`)
-runs it, so the VM only ever runs concrete code: the `gen` tests run one generic body on the VM for `i32`, `i64`, `f32`, `f64` and a vector.
+`neg`, and the casts by kind and width. The VM's pipeline (`VM_CHECKS`) runs it, so the VM only ever runs concrete code: the `gen` tests
+run one generic body on the VM for `i32`, `i64`, `f32`, `f64` and a vector. The lowering pipelines (`LOWER`, `VM_LOWER`) start by dropping
+the generic functions nothing reaches (`erase-generics`: a template is not lowered) and by rewriting a `gen` op written on a concrete type
+(`gen.mul %a, %a : i64`) to the op it means (`lower-gen`).
 
 ### In MLIR (for the JIT and binaries)
 
@@ -116,8 +119,27 @@ A C++ dialect in `crates/mlir/shim`, defined with ODS and built by `build.rs` th
   loop passes) then run once on the generic body.
 - `gen-specialize`, a C++ pass, makes the instances (same key, same rewrite table) before `convert-to-llvm`. The LLVM dialect and LLVM never
   see a parameter.
-- A `.dilm` keeps a generic function as DIL (for the VM and for programs that specialize in DIL) **and** as MLIR `gen` bytecode (for native
-  code, already optimized generically).
+- `gen-specialize` also rewrites a `gen` op written on a concrete type in a function that is not generic, as `lower-gen` does in DIL.
+- Later: a `.dilm` keeps a generic function as DIL (for the VM and for programs that specialize in DIL) **and** as MLIR `gen` bytecode (for
+  native code, already optimized generically). Today it keeps it as DIL only.
+
+### The native path (built)
+
+`frontend::compile` runs `OPTIMIZE`, then `SPECIALIZE_FOR_MLIR` (`specialize-for-mlir, simplify-instances, ownership-instances,
+verify-dialects`), then `FOR_MLIR`. `specialize-for-mlir` makes instances only of the generic functions MLIR cannot hold generically
+(`specialize::kept_for_mlir`), and leaves the calls of the rest as they are, built as `gen.call`s for `gen-specialize`. MLIR keeps a function
+generic when:
+
+- every parameter is a type parameter (MLIR has no value parameters: a `#gen.v<i>` dimension is specialized in DIL);
+- a parameter appears only as a value or as the element of a vector, tensor or memref whose sizes are numbers or `?` (not in a struct,
+  union, tuple or array: `!llvm.struct` takes no `!gen.param`, and `lower-unions` needs a layout);
+- every op on a value of a parameter's type is one MLIR takes on `!gen.param` (`gen`, `func`, `cf`, `scf`, `memref`, `affine`, `ub`,
+  `arith.select`);
+- every generic function it calls is kept too, so a kept body never calls one DIL specialized.
+
+`compile_both` builds the MLIR module from that IR and then lowers the same IR for the VM, specializing what was left to MLIR first
+(`specialize, simplify-instances` before `LOWER`). Tests (`gen_dialect.rs`): a program mixing both kinds leaves only the first to MLIR, and
+run natively it gives the VM's answers, a concrete `gen` op included.
 
 ## What changes, by stage
 
@@ -144,10 +166,9 @@ A C++ dialect in `crates/mlir/shim`, defined with ODS and built by `build.rs` th
    (`E244`, replacing `E154`), the per-instance checks (`E155`, `E156`), and `specialize`'s `type.if` splicing. Then the header itself:
    `<T: number, N: index>` is gone, and a parameter is written where it is used (`!gen.t<0: number>`, `#gen.v<1>`), its bound on every
    use (`E245` for a malformed one, `E246` for two bounds of one position). The tests, examples and docs use these forms.
-   **Not switched yet**: the default native path (`frontend::compile`, `STANDARD`/`FOR_MLIR`) still runs `specialize` and
-   `erase-generics` in DIL before building MLIR, and a `.dilm` keeps a generic function as DIL only. Switching needs a generic value
-   parameter (`#gen.v<i>` as a dimension) built into MLIR, which is not done; until then MLIR specialization runs only for what reaches
-   the JIT generic.
+   Then the native path was switched to MLIR specialization (`specialize-for-mlir`, see "The native path"), and `LOWER`/`VM_LOWER`
+   drop unreached generic functions and lower concrete `gen` ops (`lower-gen`) first. Open: a value parameter in MLIR (specialized in DIL
+   until then), and MLIR `gen` payloads in a `.dilm`.
 
 Each stage is its own commit and leaves every existing test passing.
 

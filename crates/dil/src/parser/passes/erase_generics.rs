@@ -150,3 +150,53 @@ fn enclosing_function(
     }
     None
 }
+
+/// `lower-gen`: a `gen` op written on a concrete type (`gen.mul %a, %a : i64`) becomes the op it means there, as an instance's are
+/// when it is made. For what runs the IR itself, after the generic functions are specialized: a generic function's own `gen` ops stay.
+#[derive(Clone, Copy, Default)]
+pub struct LowerGenPass;
+
+impl Pass for LowerGenPass {
+    fn name(&self) -> &'static str {
+        "lower-gen"
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::Mutates
+    }
+
+    fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
+        let ctx = cx.ctx_shared();
+        let (generics, func_name) = (cx.module().keys.generics, cx.module().intern_string("func.func"));
+        // the concrete functions that hold a `gen` op
+        let functions: Vec<OpId> = {
+            let module = cx.module();
+            crate::parser::ir::walk::collect(module, target, false, |op, out| {
+                let data = module.op(op);
+                let generic = matches!(
+                    ctx.get_attr(data.attrs),
+                    Some(crate::parser::ir::attr::AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == generics)
+                );
+                if data.name == func_name
+                    && !generic
+                    && crate::parser::ir::walk::ops_under(module, op)
+                        .into_iter()
+                        .any(|o| module.get_string(module.op(o).name).starts_with("gen."))
+                {
+                    out.push(op);
+                }
+            })
+        };
+        if functions.is_empty() {
+            return Ok(());
+        }
+        let mut lowered = 0;
+        let mut ed = cx.edit()?;
+        for f in functions {
+            lowered += crate::parser::dialects::generic::lower(&mut ed, ctx, f);
+        }
+        drop(ed);
+        cx.stat("lowered", lowered);
+        Ok(())
+    }
+}

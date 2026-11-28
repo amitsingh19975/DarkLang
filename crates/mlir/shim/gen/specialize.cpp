@@ -241,6 +241,12 @@ int dark_mlir_gen_specialize(MlirOperation module, char *error, size_t capacity)
   for (auto f : top.getOps<func::FuncOp>())
     if (isGeneric(f))
       generics.push_back(f);
+  // a `gen` op written on a concrete type (`gen.mul : i64`) is the op it means there, as an instance's are
+  for (auto f : top.getOps<func::FuncOp>()) {
+    std::string why;
+    if (!isGeneric(f) && failed(lower(f, why)))
+      return fail(why);
+  }
   if (generics.empty())
     return 0;
 

@@ -78,7 +78,7 @@ pub use bufferize::BufferizePass;
 pub use const_fold::{ArithFolder, fold_constants};
 pub(crate) use const_fold::constant as int_constant;
 pub(crate) use const_fold::{exact_reciprocal, float_value, float_zero};
-pub use erase_generics::EraseGenericsPass;
+pub use erase_generics::{EraseGenericsPass, LowerGenPass};
 pub use facts::ExportFactsPass;
 pub use flatten::FlattenAggregatesPass;
 pub use gvn::GvnPass;
@@ -117,24 +117,30 @@ pub const OPTIMIZE: &str =
 /// The second pipeline: specialize, apply the optimizing round again to what that made, check.
 pub const SPECIALIZE: &str = "specialize, simplify-instances, ownership-instances, verify-dialects";
 
+/// The second pipeline of the native path: MLIR specializes what it can hold generically (`gen-specialize`), so this makes instances
+/// only of the rest (`specialize-for-mlir`).
+pub const SPECIALIZE_FOR_MLIR: &str = "specialize-for-mlir, simplify-instances, ownership-instances, verify-dialects";
+
 /// Both, one after the other: the pass names the standard pipeline is written with.
 pub const STANDARD: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, simplify, specialize, simplify-instances, ownership-instances, verify-dialects";
 
 /// The lowering pipeline, after the standard one (`dark --check --lower`), for what runs the IR itself (the VM, a
-/// debug build): every dialect but `memref` is lowered until none is left (structured control flow becomes blocks
+/// debug build): the generic functions nothing reaches go first (only concrete code runs, and a template is not lowered) and a `gen` op on a
+/// concrete type becomes the op it means (`lower-gen`), then every dialect but `memref` is lowered until none is left (structured control flow becomes blocks
 /// and branches), then the stack slots that are only loaded and stored become values, which they can only be once
 /// every access is in one CFG region, and last `memref` becomes `ptr` (what was not promoted). Only cheap clean-up
 /// besides: what a backend that optimizes (MLIR, Cranelift) does better is left to it, and structs stay values (MLIR has
 /// them; a backend that has none runs `flatten-aggregates` itself), and it takes the IR from the
 /// standard pipeline as it is, without lowering.
-pub const LOWER: &str = "flatten-symbols, lower-control-vm, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower-vm, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
+pub const LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, lower-unions, simplify-cfg, promote-allocs, split-slots, mem2reg, lower-vm, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
 pub const VM_CHECKS: &str = "verify-structure, verify-types, verify-target-ops, bufferize, ownership, verify-purity, target-eval, specialize, target-eval, ownership-instances, verify-dialects";
 
-/// What the VM runs to lower: only the lowerings it needs to run the IR (`LOWER` without its clean-up and its promotions).
-pub const VM_LOWER: &str = "flatten-symbols, lower-control-vm, lower-packed, lower-unions, check-ranges, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
+/// What the VM runs to lower: only the lowerings it needs to run the IR (`LOWER` without its clean-up and its promotions), after dropping
+/// the generic functions nothing reaches.
+pub const VM_LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, lower-unions, check-ranges, lower-vm, convert-memref-types, strip-ownership, symbol-dce, verify-structure, verify-types, verify-lowered";
 
 /// The first pipeline: the structure and the types are checked, then the code is optimized as far
 /// as it can be without knowing the types a generic function gets (the ops
@@ -161,6 +167,8 @@ pub fn optimize_pipeline() -> Pipeline {
 pub fn lower_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     pipeline
+        .add(EraseGenericsPass::default())
+        .add(LowerGenPass)
         .add(flatten_symbols::FlattenSymbolsPass)
         .add(LowerPass::control_for_vm())
         .add(LowerPackedPass)
@@ -188,7 +196,7 @@ pub fn lower_pipeline() -> Pipeline {
 pub fn specialize_pipeline() -> Pipeline {
     let mut pipeline = Pipeline::new(PassTarget::Module);
     pipeline
-        .add(SpecializePass)
+        .add(SpecializePass::default())
         .add(simplify_instances())
         .add(OwnershipVerifyPass {
             drops: true,
@@ -213,7 +221,9 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("verify-structure", || StructuralVerifyPass)
         .register("verify-types", || TypeVerifyPass)
         .register("specialize", SpecializePass::default)
+        .register("specialize-for-mlir", SpecializePass::for_mlir)
         .register("erase-generics", EraseGenericsPass::default)
+        .register("lower-gen", LowerGenPass::default)
         .register("simplify", simplify)
         .register("simplify-patterns", simplify_patterns)
         .register("simplify-instances", simplify_instances)
