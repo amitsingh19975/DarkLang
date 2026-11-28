@@ -176,6 +176,43 @@ pub(super) fn convert(
         emit.declare("memref.global", &[], attrs, 0);
         return Ok(true);
     }
+    // an allocation of a size that is a value parameter (`memref.alloca() : memref<#gen.v<1>xf32>`): MLIR writes the size `?`, so it is an
+    // operand, `gen.value 1`, which `gen-specialize` makes the number (or the size of the argument the parameter came from)
+    if matches!(module.get_string(module.op(op).name), "memref.alloc" | "memref.alloca") {
+        let data = module.op(op);
+        let result = data.results.first().map(|(v, _)| module.value(*v).ty);
+        if let Some(Type::Memref { dims, .. }) = result.and_then(|t| ctx.get_type(t.base())) {
+            if dims.iter().any(|d| matches!(d, crate::parser::ir::types::Dim::Param(_))) {
+                let index = ctx.intern_type(Type::Index);
+                let mut given = crate::parser::ir::mlir::operands_of(module, op).into_iter();
+                let mut sizes = Vec::new();
+                for d in dims.iter() {
+                    match d {
+                        crate::parser::ir::types::Dim::Dynamic => sizes.extend(given.next()),
+                        crate::parser::ir::types::Dim::Param(var) => {
+                            sizes.extend(emit.op("gen.value", &[], &[index], vec![("index", MlirAttr::Int(i64::from(var.index), None))]));
+                        }
+                        crate::parser::ir::types::Dim::Fixed(_) => {}
+                    }
+                }
+                let own = |key: &str| -> Option<&AttrValue> {
+                    let AttrValue::Dict(items, _) = ctx.get_attr(data.attrs)? else { return None };
+                    let key = module.attr_key(key);
+                    items.iter().find(|(k, _)| *k == key).and_then(|(_, v)| ctx.get_attr(*v))
+                };
+                let mut attrs = vec![("operandSegmentSizes", MlirAttr::DenseI32(vec![sizes.len() as i32, 0]))];
+                if let Some(AttrValue::Int(id, _)) = own("alignment") {
+                    if let Some(n) = module.integer(*id).and_then(|n| n.to_i64()) {
+                        attrs.push(("alignment", MlirAttr::Int(n, Some(ctx.intern_type(Type::Integer(64))))));
+                    }
+                }
+                let name = if module.get_string(data.name) == "memref.alloc" { "memref.alloc" } else { "memref.alloca" };
+                let made = emit.op(name, &sizes, &[result.unwrap_or(index)], attrs);
+                emit.replace_with(&made);
+                return Ok(true);
+            }
+        }
+    }
     if module.get_string(module.op(op).name) != "memref.leak" {
         return Ok(false);
     }

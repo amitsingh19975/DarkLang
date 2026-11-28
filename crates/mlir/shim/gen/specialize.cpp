@@ -44,8 +44,9 @@ namespace {
 
 bool isGeneric(func::FuncOp f) { return f->hasAttr("generics"); }
 
-// Matches `pattern` (which may mention parameters) against the concrete `actual`, recording what each parameter must be.
-bool unify(Type pattern, Type actual, SmallVectorImpl<Type> &bound) {
+// Matches `pattern` (which may mention parameters) against the concrete `actual`, recording what each type parameter must be (`bound`) and
+// each value parameter a `!gen.vector` has as a size (`values`).
+bool unify(Type pattern, Type actual, SmallVectorImpl<Type> &bound, SmallVectorImpl<std::optional<int64_t>> &values) {
   if (auto p = llvm::dyn_cast<ParamType>(pattern)) {
     unsigned i = p.getIndex();
     if (bound.size() <= i)
@@ -58,19 +59,38 @@ bool unify(Type pattern, Type actual, SmallVectorImpl<Type> &bound) {
   }
   if (pattern == actual)
     return true;
+  if (auto pl = llvm::dyn_cast<LanesType>(pattern)) {
+    auto av = llvm::dyn_cast<VectorType>(actual);
+    if (!av || av.isScalable() || av.getRank() != static_cast<int64_t>(pl.getShape().size()))
+      return false;
+    for (auto [size, actualSize] : llvm::zip(pl.getShape(), av.getShape())) {
+      if (size >= 0) {
+        if (size != actualSize)
+          return false;
+        continue;
+      }
+      unsigned i = static_cast<unsigned>(-1 - size);
+      if (values.size() <= i)
+        values.resize(i + 1);
+      if (values[i] && *values[i] != actualSize)
+        return false;
+      values[i] = actualSize;
+    }
+    return unify(pl.getElementType(), av.getElementType(), bound, values);
+  }
   if (auto pv = llvm::dyn_cast<VectorType>(pattern)) {
     auto av = llvm::dyn_cast<VectorType>(actual);
     return av && pv.getShape() == av.getShape() && pv.getScalableDims() == av.getScalableDims() &&
-           unify(pv.getElementType(), av.getElementType(), bound);
+           unify(pv.getElementType(), av.getElementType(), bound, values);
   }
   if (auto pm = llvm::dyn_cast<MemRefType>(pattern)) {
     auto am = llvm::dyn_cast<MemRefType>(actual);
     return am && pm.getShape() == am.getShape() && pm.getLayout() == am.getLayout() &&
-           pm.getMemorySpace() == am.getMemorySpace() && unify(pm.getElementType(), am.getElementType(), bound);
+           pm.getMemorySpace() == am.getMemorySpace() && unify(pm.getElementType(), am.getElementType(), bound, values);
   }
   if (auto pt = llvm::dyn_cast<RankedTensorType>(pattern)) {
     auto at = llvm::dyn_cast<RankedTensorType>(actual);
-    return at && pt.getShape() == at.getShape() && unify(pt.getElementType(), at.getElementType(), bound);
+    return at && pt.getShape() == at.getShape() && unify(pt.getElementType(), at.getElementType(), bound, values);
   }
   return false;
 }
@@ -280,7 +300,7 @@ LogicalResult lower(Operation *root, std::string &error) {
   SmallVector<Operation *> ops;
   // (a `gen.call` is answered by the specialization itself)
   root->walk([&](Operation *op) {
-    if (op->getDialect() && op->getDialect()->getNamespace() == "gen" && !llvm::isa<CallOp>(op))
+    if (op->getDialect() && op->getDialect()->getNamespace() == "gen" && !llvm::isa<CallOp, ValueOp>(op))
       ops.push_back(op);
   });
   for (Operation *op : ops) {
@@ -296,6 +316,36 @@ LogicalResult lower(Operation *root, std::string &error) {
     }
     op->getResult(0).replaceAllUsesWith(*value);
     op->erase();
+  }
+  return success();
+}
+
+// Each `gen.value i` of an instance: the size parameter i was bound to, or, when that is not known (`?`), the size of the argument it came
+// from.
+LogicalResult lowerValues(func::FuncOp instance, ArrayRef<DimSite> sites, ArrayRef<std::optional<int64_t>> values, std::string &error) {
+  SmallVector<ValueOp> ops;
+  instance.walk([&](ValueOp op) { ops.push_back(op); });
+  for (ValueOp op : ops) {
+    uint64_t i = op.getIndex();
+    OpBuilder b(op);
+    Value value;
+    if (i < values.size() && values[i] && !ShapedType::isDynamic(*values[i])) {
+      value = arith::ConstantIndexOp::create(b, op.getLoc(), *values[i]).getResult();
+    } else {
+      const DimSite *site = llvm::find_if(sites, [&](const DimSite &s) { return !s.result && s.param == i; });
+      if (site == sites.end() || instance.isExternal()) {
+        error = "the size of value parameter " + std::to_string(i) + " is known neither at the call nor from an argument";
+        return failure();
+      }
+      // (a size that is not known left the argument as the caller passed it: `applySizes` cast none)
+      BlockArgument arg = instance.getBody().front().getArgument(site->position);
+      if (llvm::isa<MemRefType>(arg.getType()))
+        value = memref::DimOp::create(b, op.getLoc(), arg, site->dim).getResult();
+      else
+        value = tensor::DimOp::create(b, op.getLoc(), arg, site->dim).getResult();
+    }
+    op.getResult().replaceAllUsesWith(value);
+    op.erase();
   }
   return success();
 }
@@ -372,9 +422,9 @@ int dark_mlir_gen_specialize(MlirOperation module, char *error, size_t capacity)
     }
     SmallVector<Type> bound;
     for (unsigned i = 0; ok && i < inputs.size(); ++i)
-      ok = unify(inputs[i], call.getArgs()[i].getType(), bound);
+      ok = unify(inputs[i], call.getArgs()[i].getType(), bound, values);
     for (unsigned i = 0; ok && i < results.size(); ++i)
-      ok = unify(results[i], call->getResult(i).getType(), bound);
+      ok = unify(results[i], call->getResult(i).getType(), bound, values);
     // every position is a type parameter that got a concrete type, or a value parameter that got a size
     for (size_t i = 0; ok && i < std::max(bound.size(), values.size()); ++i) {
       bool isValue = i < values.size() && values[i];
@@ -405,6 +455,27 @@ int dark_mlir_gen_specialize(MlirOperation module, char *error, size_t capacity)
           return bound[p.getIndex()];
         return std::nullopt;
       });
+      // a `!gen.vector` is a vector once its value parameters have sizes
+      replacer.addReplacement([&](LanesType lanes) -> std::optional<Type> {
+        SmallVector<int64_t> shape;
+        for (int64_t size : lanes.getShape()) {
+          if (size >= 0) {
+            shape.push_back(size);
+            continue;
+          }
+          size_t i = static_cast<size_t>(-1 - size);
+          if (i >= values.size() || !values[i] || ShapedType::isDynamic(*values[i]))
+            return std::nullopt;
+          shape.push_back(*values[i]);
+        }
+        Type elem = lanes.getElementType();
+        if (auto p = llvm::dyn_cast<ParamType>(elem)) {
+          if (p.getIndex() >= bound.size() || !bound[p.getIndex()])
+            return std::nullopt;
+          elem = bound[p.getIndex()];
+        }
+        return VectorType::get(shape, elem);
+      });
       replacer.recursivelyReplaceElementsIn(instance, /*replaceAttrs=*/true, /*replaceLocs=*/false, /*replaceTypes=*/true);
       top.push_back(instance);
       // the symbol table makes the copy's name unique; it then takes its readable one (`@poly$f64`) when that is free
@@ -416,6 +487,8 @@ int dark_mlir_gen_specialize(MlirOperation module, char *error, size_t capacity)
       if (failed(lower(instance, why)))
         return fail(why);
       applySizes(instance, sites, values);
+      if (failed(lowerValues(instance, sites, values, why)))
+        return fail(why);
       made[{callee.getOperation(), key}] = instance;
       ++instances;
       collect(instance);

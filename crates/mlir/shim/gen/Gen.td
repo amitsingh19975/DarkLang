@@ -27,7 +27,25 @@ def Gen_ParamType : TypeDef<Gen_Dialect, "Param", [MemRefElementTypeInterface, V
   let assemblyFormat = "`<` $index `>`";
 }
 
+// A vector some of whose sizes are value parameters: `!gen.vector<[-2, 4], !gen.param<0>>` is DIL's `vector<#gen.v<1>x4x!gen.t<0>>` (a size
+// `-1 - i` is the value parameter at position i). MLIR's vector has only numbers for sizes; `gen-specialize` makes this one (the class is
+// `LanesType`, not to be mistaken for MLIR's `VectorType`).
+def Gen_LanesType : TypeDef<Gen_Dialect, "Lanes"> {
+  let mnemonic = "vector";
+  let summary = "a vector whose sizes may be value parameters";
+  let parameters = (ins ArrayRefParameter<"int64_t">:$shape, "Type":$elementType);
+  let assemblyFormat = "`<` `[` $shape `]` `,` $elementType `>`";
+}
+
 class Gen_Op<string mnemonic, list<Trait> traits = []> : Op<Gen_Dialect, mnemonic, traits>;
+
+// `%n = gen.value 1 : index`: the value of the value parameter at a position (`#gen.v<1>`), as the size of a memref the body makes. An
+// instance has the number there, or the size of the argument the parameter came from when that size is not known.
+def Gen_ValueOp : Gen_Op<"value", [Pure]> {
+  let arguments = (ins I64Attr:$index);
+  let results = (outs Index:$result);
+  let assemblyFormat = "$index attr-dict `:` type($result)";
+}
 
 // `%r = gen.<op> %a, %b : T`
 class Gen_Binary<string mnemonic, list<Trait> traits = []>

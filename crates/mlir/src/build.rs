@@ -1123,13 +1123,25 @@ impl<'c, 'm> Builder<'c, 'm> {
             }
             DilType::Vector { elem, dims } => {
                 let elem = self.ty(elem)?;
+                // a value parameter as a size: MLIR's vector cannot have it, the `gen` dialect's can (`gen-specialize` makes it a vector)
+                if dims.iter().any(|d| matches!(d, VecDim::Param(_))) {
+                    let shape = dims
+                        .iter()
+                        .map(|d| match d {
+                            VecDim::Fixed(n) => Ok(i64::from(*n)),
+                            VecDim::Param(var) => Ok(crate::gen_dialect::value_size(var.index)),
+                            VecDim::Scalable(_) => Err("a scalable size next to a value parameter".to_owned()),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    return Ok(crate::gen_dialect::vector(self.ctx, &shape, elem));
+                }
                 let mut shape = Vec::new();
                 let mut scalable = Vec::new();
                 for d in &dims {
                     match d {
                         VecDim::Fixed(n) => (shape.push(i64::from(*n)), scalable.push(false)),
                         VecDim::Scalable(n) => (shape.push(i64::from(*n)), scalable.push(true)),
-                        VecDim::Param(_) => return Err("a generic vector dimension".into()),
+                        VecDim::Param(_) => unreachable!("handled above"),
                     };
                 }
                 // SAFETY: the arrays outlive the call, and the element type is a valid type of this context

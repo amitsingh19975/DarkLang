@@ -127,6 +127,13 @@ A C++ dialect in `crates/mlir/shim`, defined with ODS and built by `build.rs` th
   with those sizes, and the instance is named after both (`@first$i64$4`, as DIL names it). Its signature has the sizes; its body, written
   for `?`, gets each argument through a `memref.cast`/`tensor.cast` at the entry and gives each result through one before its return, and
   canonicalization folds the casts into what uses them. A generic function is no entry, so the bridge makes no `$boxed` wrapper for one.
+- **A vector's size** (built): MLIR's vector has only numbers for sizes, so a vector with a value parameter is `!gen.vector<[-2], elem>` (a
+  size `-1 - i` is parameter `i`; the C++ class is `LanesType`). A call binds the parameter to the size its vector has, and the instance has
+  `vector<4xi64>` there. Only `gen`, `func`, `cf` and `scf` ops touch one (they take any type); no scalable size sits beside a parameter.
+- **An allocation of a parameter's size** (built): `memref.alloca() : memref<#gen.v<1>x!T>` is built with its size as an operand,
+  `gen.value 1 : index` (the memref dialect's `mlir_convert`), and `gen-specialize` makes that the number the call gives, or, when the call's
+  size is `?`, `memref.dim` of the argument the parameter came from. DIL's `specialize` does the same for the VM (`size_allocations`).
+  `kept_for_mlir` keeps such a function when each parameter so used is sure to be known: it is a vector's size, or an input's dimension.
 - An instance is `linkonce_odr`: a program's module and an imported item's may each make `@lib::add$i64`, and the linker keeps one.
 - **`.dilm`** (built): a library written with MLIR items (`crates/mlir/src/dilm.rs`) is compiled with its generic functions kept
   (`frontend::compile_library`: no `erase-generics`). A generic function stays an IR item (for the VM and for programs that specialize in
@@ -145,8 +152,9 @@ generic when:
 
 - a type parameter appears only as a value or as the element of a vector, tensor or memref (not in a struct, union, tuple or array:
   `!llvm.struct` takes no `!gen.param`, and `lower-unions` needs a layout);
-- a value parameter appears only as a dimension of a tensor or memref (a vector's sizes are numbers), and no op but a call or a structured
-  op makes a value of such a type (`memref.alloca() : memref<#gen.v<1>x!T>` would need its size as an operand in MLIR);
+- a value parameter appears as a dimension of a tensor or memref, or as a vector's size (only `gen`, `func`, `cf` and `scf` ops touch such a
+  vector); a value of a type with one comes from the arguments, a call, a structured op, or `memref.alloc`/`alloca` when each such size is
+  sure to be known in an instance;
 - every op on a value of a parameter's type is one MLIR takes on `!gen.param` (`gen`, `func`, `cf`, `scf`, `memref`, `affine`, `ub`,
   `arith.select`);
 - every generic function it calls is kept too, so a kept body never calls one DIL specialized.
@@ -183,8 +191,10 @@ gives the VM's answers, a concrete `gen` op included.
    use (`E245` for a malformed one, `E246` for two bounds of one position). The tests, examples and docs use these forms.
    Then the native path was switched to MLIR specialization (`specialize-for-mlir`, see "The native path"), and `LOWER`/`VM_LOWER`
    drop unreached generic functions and lower concrete `gen` ops (`lower-gen`) first. Then value parameters in MLIR (`?` and `gen.dims`).
-   Then MLIR `gen` payloads in a `.dilm` (`gen` artifacts, `link_generics`). Open: a value parameter as a vector's size or as the size of
-   a memref the body makes (specialized in DIL).
+   Then MLIR `gen` payloads in a `.dilm` (`gen` artifacts, `link_generics`), and value parameters as a vector's size (`!gen.vector`) and as
+   the size of an allocation (`gen.value`). What stays specialized in DIL: a parameter in a struct, union, tuple or array; a vector with a
+   scalable size beside a parameter; an op other than `gen`/`func`/`cf`/`scf` on a parameter-sized vector; any other op that makes a value
+   of a parameter's size; and a caller of such a function.
 
 Each stage is its own commit and leaves every existing test passing.
 

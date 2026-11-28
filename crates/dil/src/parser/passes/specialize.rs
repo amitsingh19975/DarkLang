@@ -157,6 +157,7 @@ impl Pass for SpecializePass {
                         // what the body does to its parameters becomes the ops it means for these types, before the content is
                         // compared, so two types whose code comes out the same share one function
                         crate::parser::dialects::generic::lower(&mut ed, ctx, new);
+                        size_allocations(&mut ed, ctx, callee, new, &bindings);
                         let content = fingerprint(ed.module(), ctx, new);
                         let kept = match by_content.get(&content) {
                             // the same function under another set of types (a parameter the body does not use)
@@ -243,6 +244,105 @@ fn answerable(
     Some((callee, bindings))
 }
 
+/// An allocation whose size is a value parameter bound to `?` (the call's size is not known) has that size as no operand in the instance: it
+/// is the size of the argument the parameter came from (`memref.dim`), as MLIR's `gen.value` gives it. `generic` and `instance` have the same
+/// ops in the same order (one is a copy of the other).
+fn size_allocations(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, generic: OpId, instance: OpId, bindings: &Bindings) {
+    use crate::parser::ir::types::{Dim, Type};
+    let (allocations, sites, args) = {
+        let module = ed.module();
+        let (generic_ops, instance_ops) =
+            (crate::parser::ir::walk::ops_under(module, generic), crate::parser::ir::walk::ops_under(module, instance));
+        if generic_ops.len() != instance_ops.len() {
+            return;
+        }
+        let unknown = |var: crate::parser::ir::types::GenericVar| matches!(bindings.get(var), Some(Binding::Dynamic));
+        let allocations: Vec<(OpId, Vec<Dim>)> = generic_ops
+            .iter()
+            .zip(&instance_ops)
+            .filter(|&(&g, _)| matches!(module.get_string(module.op(g).name), "memref.alloc" | "memref.alloca"))
+            .filter_map(|(&g, &i)| {
+                let (v, _) = *module.op(g).results.first()?;
+                match ctx.get_type(module.value(v).ty.base()) {
+                    Some(Type::Memref { dims, .. }) if dims.iter().any(|d| matches!(d, Dim::Param(var) if unknown(*var))) => {
+                        Some((i, dims.to_vec()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        if allocations.is_empty() {
+            return;
+        }
+        // where each value parameter is a dimension of an input
+        let mut sites: AHashMap<u32, (usize, usize)> = AHashMap::new();
+        let function_type = module.attr_key("function_type");
+        if let Some(AttrValue::Dict(items, _)) = ctx.get_attr(module.op(generic).attrs) {
+            if let Some(AttrValue::Type(t, _)) = items.iter().find(|(k, _)| *k == function_type).and_then(|(_, v)| ctx.get_attr(*v)) {
+                if let Some(Type::Func(sig)) = ctx.get_type(t.base()) {
+                    for (position, input) in sig.inputs.iter().enumerate() {
+                        if let Some(Type::Tensor { dims, .. } | Type::Memref { dims, .. }) = ctx.get_type(input.base()) {
+                            for (d, dim) in dims.iter().enumerate() {
+                                if let Dim::Param(var) = dim {
+                                    sites.entry(var.index).or_insert((position, d));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let entry = module.op(instance).regions.first().and_then(|&r| module.region(r).blocks.first().copied());
+        let args: Vec<ValueId> = entry.map(|b| module.block(b).args.to_vec()).unwrap_or_default();
+        (allocations, sites, args)
+    };
+    let index = ctx.intern_type(Type::Index);
+    for (op, dims) in allocations {
+        let (name, given, result, result_ty, attrs) = {
+            let module = ed.module();
+            let data = module.op(op);
+            let attrs: Vec<(String, AttrId)> = match ctx.get_attr(data.attrs) {
+                Some(AttrValue::Dict(items, _)) => items.iter().map(|(k, v)| (module.get_string(*k).to_owned(), *v)).collect(),
+                _ => Vec::new(),
+            };
+            let (result, _) = data.results[0];
+            (
+                module.get_string(data.name).to_owned(),
+                data.operands.iter().map(|u| u.value).collect::<Vec<_>>(),
+                result,
+                module.value(result).ty,
+                attrs,
+            )
+        };
+        let mut given = given.into_iter();
+        let mut sizes = Vec::new();
+        for dim in &dims {
+            match dim {
+                Dim::Dynamic => sizes.extend(given.next()),
+                Dim::Param(var) if matches!(bindings.get(*var), Some(Binding::Dynamic)) => {
+                    let Some(&(position, d)) = sites.get(&var.index) else { return };
+                    let Some(&arg) = args.get(position) else { return };
+                    let value = {
+                        let store = &ed.module().buf.value_store;
+                        let n = ctx.intern_attr(AttrValue::Int(store.intern_int(rug::Integer::from(d)), TokenSpanIndex::INVALID));
+                        ctx.intern_attr(AttrValue::Typed { value: n, ty: index, span: TokenSpanIndex::INVALID })
+                    };
+                    let c = ed.create_op_before(ctx, op, "arith.constant", &[], &[index], &[("value", value)]);
+                    let c = ed.module().op(c).results[0].0;
+                    let size = ed.create_op_before(ctx, op, "memref.dim", &[arg, c], &[index], &[]);
+                    sizes.push(ed.module().op(size).results[0].0);
+                }
+                _ => {}
+            }
+        }
+        let attrs: Vec<(&str, AttrId)> = attrs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let new = ed.create_op_before(ctx, op, &name, &sizes, &[result_ty], &attrs);
+        let made = ed.module().op(new).results[0].0;
+        ed.replace_all_uses(result, made);
+        ed.erase_op(op);
+    }
+}
+
 /// The function `call` names, when it names one.
 fn callee_of(module: &Module, ctx: &Context, call: OpId) -> Option<OpId> {
     let key = module.keys.callee;
@@ -269,8 +369,9 @@ fn callee_of(module: &Module, ctx: &Context, call: OpId) -> Option<OpId> {
 /// The generic functions among `functions` that MLIR can hold generically, so `gen-specialize` makes their instances:
 /// - a type parameter appears only as a value or the element of a vector, tensor or memref (MLIR's `!gen.param` is no field of a struct,
 ///   union or array, and `lower-unions` needs a layout);
-/// - a value parameter appears only as a dimension of a tensor or memref, which MLIR writes `?` (a vector's sizes are numbers), and no op
-///   but a call or a structured op makes a value of such a type (`memref.alloc()` would need the size as an operand in MLIR);
+/// - a value parameter appears as a dimension of a tensor or memref, which MLIR writes `?`, or as a vector's size, which makes the vector a
+///   `!gen.vector` that only `gen`, `func`, `cf` and `scf` ops touch; a value of a type with one comes from the arguments, a call, a
+///   structured op, or `memref.alloc`/`alloca` when each such size is sure to be known in an instance (it is a vector's, or an input's);
 /// - every op on a value of a parameter's type is one MLIR takes on `!gen.param` (`gen`, `func`, `cf`, `scf`, `memref`, `affine`, `ub`,
 ///   `arith.select`);
 /// - every generic function it calls is kept too.
@@ -316,9 +417,26 @@ fn holds_generically(module: &Module, ctx: &Context, f: OpId) -> bool {
         Some(AttrValue::Type(ty, _)) => Some(*ty),
         _ => None,
     });
-    match signature.and_then(|t| ctx.get_type(t.base())) {
-        Some(Type::Func(sig)) if sig.inputs.iter().chain(&sig.outputs).all(|&t| mlir_type(ctx, t)) => {}
+    let sig = match signature.and_then(|t| ctx.get_type(t.base())) {
+        Some(Type::Func(sig)) if sig.inputs.iter().chain(&sig.outputs).all(|&t| mlir_type(ctx, t)) => sig.clone(),
         _ => return false,
+    };
+    // the value parameters whose size is sure to be known in an instance: a vector's is a number at every call, and an input's tensor or
+    // memref gives its own when the call's is `?` (`gen.value` reads it there)
+    let mut sized = std::collections::HashSet::new();
+    for (i, &t) in sig.inputs.iter().chain(&sig.outputs).enumerate() {
+        let input = i < sig.inputs.len();
+        match ctx.get_type(t.base()) {
+            Some(Type::Vector { dims, .. }) => sized.extend(dims.iter().filter_map(|d| match d {
+                crate::parser::ir::types::VecDim::Param(v) => Some(v.index),
+                _ => None,
+            })),
+            Some(Type::Tensor { dims, .. } | Type::Memref { dims, .. }) if input => sized.extend(dims.iter().filter_map(|d| match d {
+                crate::parser::ir::types::Dim::Param(v) => Some(v.index),
+                _ => None,
+            })),
+            _ => {}
+        }
     }
     // the body: what each op makes and reads, and the arguments of its blocks
     let allowed = |name: &str| {
@@ -344,12 +462,35 @@ fn holds_generically(module: &Module, ctx: &Context, f: OpId) -> bool {
         if touches && !allowed(name) {
             return false;
         }
-        // a value of a type with a value parameter in it comes from the arguments, a call or a structured op's results: an op that makes one
-        // (`memref.alloc() : memref<#gen.v<1>xf32>`) would need its size as an operand in MLIR
-        if !(name == "func.call" || name.starts_with("scf."))
-            && data.results.iter().any(|(v, _)| has_value_dim(ctx, module.value(*v).ty))
-        {
+        // a vector whose size is a value parameter is `!gen.vector` in MLIR, which only the ops that take any type take
+        let lanes = data
+            .results
+            .iter()
+            .map(|(v, _)| module.value(*v).ty)
+            .chain(data.operands.iter().map(|u| module.value(u.value).ty))
+            .any(|t| has_value_lanes(ctx, t));
+        if lanes && !["gen.", "func.", "cf.", "scf."].iter().any(|p| name.starts_with(p)) {
             return false;
+        }
+        // a value of a type with a value parameter in it comes from the arguments, a call or a structured op's results, or from an allocation
+        // whose sizes are sure to be known (MLIR gives it them as `gen.value` operands); another op that makes one would need its sizes as
+        // operands in MLIR
+        for (v, _) in data.results.iter() {
+            let ty = module.value(*v).ty;
+            if !has_value_dim(ctx, ty) || name == "func.call" || name.starts_with("scf.") {
+                continue;
+            }
+            let allocation = matches!(name, "memref.alloc" | "memref.alloca");
+            let known = match ctx.get_type(ty.base()) {
+                Some(Type::Memref { dims, .. }) => dims.iter().all(|d| match d {
+                    crate::parser::ir::types::Dim::Param(var) => sized.contains(&var.index),
+                    _ => true,
+                }),
+                _ => false,
+            };
+            if !(allocation && known) {
+                return false;
+            }
         }
         for region in data.regions.iter() {
             for &block in &module.region(*region).blocks {
@@ -371,12 +512,26 @@ fn mlir_type(ctx: &Context, ty: TypeId) -> bool {
     }
     match ctx.get_type(ty.base()) {
         Some(Type::Generic(var)) => !var.is_value(),
-        Some(Type::Vector { elem, dims }) => dims.iter().all(|d| !matches!(d, VecDim::Param(_))) && mlir_type(ctx, *elem),
-        // a value parameter as a dimension is `?` in MLIR (`gen.dims` says which parameter it is)
-        Some(Type::Tensor { elem, .. } | Type::Memref { elem, .. }) => mlir_type(ctx, *elem) && !has_value_dim(ctx, *elem),
+        // a value parameter as a size makes it `!gen.vector` (no scalable size beside one: that type has none)
+        Some(Type::Vector { elem, dims }) => {
+            let param = dims.iter().any(|d| matches!(d, VecDim::Param(_)));
+            let scalable = dims.iter().any(|d| matches!(d, VecDim::Scalable(_)));
+            !(param && scalable) && mlir_type(ctx, *elem)
+        }
+        // a value parameter as a dimension is `?` in MLIR (`gen.dims` says which parameter it is); an element that is a `!gen.vector` is not
+        // one MLIR's memref takes
+        Some(Type::Tensor { elem, .. } | Type::Memref { elem, .. }) => {
+            mlir_type(ctx, *elem) && !has_value_dim(ctx, *elem) && !has_value_lanes(ctx, *elem)
+        }
         Some(Type::Unranked { elem, .. }) => mlir_type(ctx, *elem),
         _ => false,
     }
+}
+
+/// Whether `ty` is a vector with a value parameter as one of its sizes (`!gen.vector` in MLIR).
+fn has_value_lanes(ctx: &Context, ty: TypeId) -> bool {
+    use crate::parser::ir::types::{Type, VecDim};
+    matches!(ctx.get_type(ty.base()), Some(Type::Vector { dims, .. }) if dims.iter().any(|d| matches!(d, VecDim::Param(_))))
 }
 
 /// Whether `ty` is a tensor or memref with a value parameter as one of its dimensions.

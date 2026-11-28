@@ -11,6 +11,7 @@ unsafe extern "C" {
     pub(crate) fn dark_mlir_load_gen(context: mlir_sys::MlirContext);
     fn dark_mlir_gen_param(context: mlir_sys::MlirContext, index: u32) -> mlir_sys::MlirType;
     fn dark_mlir_gen_param_index(ty: mlir_sys::MlirType) -> i32;
+    fn dark_mlir_gen_vector(context: mlir_sys::MlirContext, shape: *const i64, rank: usize, elem: mlir_sys::MlirType) -> mlir_sys::MlirType;
     // `shim/gen/specialize.cpp`
     fn dark_mlir_gen_specialize(module: mlir_sys::MlirOperation, error: *mut std::ffi::c_char, capacity: usize) -> i32;
 }
@@ -33,6 +34,17 @@ pub fn specialize(module: &mut melior::ir::Module<'_>) -> Result<u32, String> {
 pub fn param(context: &Context, index: u32) -> Type<'_> {
     // SAFETY: a type of this context, made by the dialect's own constructor (the dialect is loaded by `jit::context`)
     unsafe { Type::from_raw(dark_mlir_gen_param(context.to_raw(), index)) }
+}
+
+/// A size of a [`vector`] that is the value parameter at `index`.
+pub fn value_size(index: u32) -> i64 {
+    -1 - i64::from(index)
+}
+
+/// `!gen.vector<[shape], elem>`: a vector some of whose sizes are value parameters ([`value_size`]), which MLIR's own vector cannot have.
+pub fn vector<'c>(context: &'c Context, shape: &[i64], elem: Type<'c>) -> Type<'c> {
+    // SAFETY: a type of this context, made by the dialect's own constructor; the shape is read during the call
+    unsafe { Type::from_raw(dark_mlir_gen_vector(context.to_raw(), shape.as_ptr(), shape.len(), elem.to_raw())) }
 }
 
 /// The position of a `!gen.param<i>`, or `None` for another type.
@@ -201,8 +213,8 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         assert_eq!(answer(), 42);
     }
 
-    /// What the native path leaves to MLIR: a generic function MLIR can hold stays generic, a value parameter as a memref's size included;
-    /// one with a parameter in a struct or that allocates a memref of a parameter's size is specialized in DIL, and so is a generic function
+    /// What the native path leaves to MLIR: a generic function MLIR can hold stays generic, a value parameter as a memref's or a vector's size
+    /// and an allocation of a parameter's size included; one with a parameter in a struct is specialized in DIL, and so is a generic function
     /// that calls one MLIR cannot hold.
     const MIXED: &str = "!T = !gen.t<0: number>\n\
                          func.func @poly(%x: !T, %a: !T) -> !T {\n %xx = gen.mul %x, %x : !T\n %r = gen.add %xx, %a : !T\n func.return %r : !T\n}\n\
@@ -210,6 +222,7 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
                          func.func @same(%m: memref<#gen.v<1>x!T>) -> memref<#gen.v<1>x!T> {\n func.return %m : memref<#gen.v<1>x!T>\n}\n\
                          func.func @made(%x: !T, %like: memref<#gen.v<1>x!T>) -> !T {\n %m = memref.alloca() : memref<#gen.v<1>x!T>\n %z = arith.constant 0 : index\n \
                          memref.store %x, %m[%z] : memref<#gen.v<1>x!T>\n %v = memref.load %m[%z] : memref<#gen.v<1>x!T>\n func.return %v : !T\n}\n\
+                         func.func @lanes(%v: vector<#gen.v<1>x!T>) -> vector<#gen.v<1>x!T> {\n %s = gen.add %v, %v : vector<#gen.v<1>x!T>\n func.return %s : vector<#gen.v<1>x!T>\n}\n\
                          func.func @sum(%p: struct<a: !T, b: !T>) -> !T {\n %a = struct.extract %p, a : struct<a: !T, b: !T>\n %b = struct.extract %p, b : struct<a: !T, b: !T>\n %s = gen.add %a, %b : !T\n func.return %s : !T\n}\n\
                          func.func @twice_sum(%x: !T) -> !T {\n %p = struct.make %x, %x : struct<a: !T, b: !T>\n %s = func.call @sum(%p) : (struct<a: !T, b: !T>) -> !T\n func.return %s : !T\n}\n\
                          func.func @pi(%x: i64) -> i64 {\n %r = func.call @poly(%x, %x) : (i64, i64) -> i64\n func.return %r : i64\n}\n\
@@ -218,7 +231,9 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
                          %s = func.call @same(%m) : (memref<4xi64>) -> memref<4xi64>\n %r = func.call @first(%s) : (memref<4xi64>) -> i64\n func.return %r : i64\n}\n\
                          func.func @mi(%x: i64) -> i64 {\n %m = memref.alloca() : memref<3xi64>\n %r = func.call @made(%x, %m) : (i64, memref<3xi64>) -> i64\n func.return %r : i64\n}\n\
                          func.func @ti(%x: i64) -> i64 {\n %r = func.call @twice_sum(%x) : (i64) -> i64\n func.return %r : i64\n}\n\
-                         func.func @sq(%x: i64) -> i64 {\n %r = gen.mul %x, %x : i64\n func.return %r : i64\n}";
+                         func.func @sq(%x: i64) -> i64 {\n %r = gen.mul %x, %x : i64\n func.return %r : i64\n}\n\
+                         func.func @vi(%x: i64) -> i64 {\n %v = vector.splat %x : vector<4xi64>\n %d = func.call @lanes(%v) : (vector<4xi64>) -> vector<4xi64>\n \
+                         %e = vector.extract %d[2] : i64 from vector<4xi64>\n func.return %e : i64\n}";
 
     #[test]
     fn the_native_path_leaves_to_mlir_only_what_it_can_specialize() {
@@ -227,31 +242,37 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         let printed = both.mlir.as_operation().to_string();
         // `poly`, `first` and `same` reached MLIR generic, and their calls are `gen.call`s; a value parameter is `?`, and `gen.dims` says
         // which (input 0, dimension 0 is parameter 1; for `same`, result 0 too)
-        for call in ["gen.call @poly", "gen.call @first", "gen.call @same"] {
+        for call in ["gen.call @poly", "gen.call @first", "gen.call @same", "gen.call @made", "gen.call @lanes"] {
             assert!(printed.contains(call), "{call}:\n{printed}");
         }
         assert!(printed.contains("memref<?x!gen.param<0>>"), "{printed}");
         assert!(printed.contains("gen.dims = array<i64: 0, 0, 0, 1>"), "{printed}");
         assert!(printed.contains("gen.dims = array<i64: 0, 0, 0, 1, 1, 0, 0, 1>"), "{printed}");
-        for name in ["@poly$", "@first$", "@same$"] {
+        // a parameter-sized vector is `!gen.vector`, and an allocation of a parameter's size takes it from `gen.value`
+        assert!(printed.contains("!gen.vector<[-2], !gen.param<0>>"), "{printed}");
+        assert!(printed.contains("gen.value 1 : index"), "{printed}");
+        for name in ["@poly$", "@first$", "@same$", "@made$", "@lanes$"] {
             assert!(!printed.contains(name), "no DIL instance or entry of {name}:\n{printed}");
         }
-        // a parameter in a struct, a memref of a parameter's size made in the body, and a caller of such a function were specialized in DIL
-        for name in ["sum$", "twice_sum$", "made$"] {
+        // a parameter in a struct, and a caller of such a function, were specialized in DIL
+        for name in ["sum$", "twice_sum$"] {
             assert!(printed.contains(name), "{name}:\n{printed}");
         }
-        for generic in ["func.func @sum(", "func.func @twice_sum(", "func.func @made("] {
+        for generic in ["func.func @sum(", "func.func @twice_sum("] {
             assert!(!printed.contains(generic), "{generic}:\n{printed}");
         }
         // MLIR's instances have the sizes their calls give: `first$i64$4` takes a `memref<4xi64>`
         let mut module = both.mlir;
-        assert_eq!(specialize(&mut module), Ok(4));
+        assert_eq!(specialize(&mut module), Ok(6));
         let specialized = module.as_operation().to_string();
         assert!(module.as_operation().verify(), "verifies:\n{specialized}");
         assert!(specialized.contains("@first$i64$4(%arg0: memref<4xi64>)"), "{specialized}");
         assert!(specialized.contains("@same$i64$4(%arg0: memref<4xi64>) -> memref<4xi64>"), "{specialized}");
         // the body still sees `?`, through a cast that canonicalization folds
         assert!(specialized.contains("memref.cast %arg0 : memref<4xi64> to memref<?xi64>"), "{specialized}");
+        // the vector has its size, and the allocation's size is the number
+        assert!(specialized.contains("@lanes$i64$4(%arg0: vector<4xi64>) -> vector<4xi64>"), "{specialized}");
+        assert!(specialized.contains("@made$i64$3(") && specialized.contains("arith.constant 3 : index"), "{specialized}");
         assert!(!specialized.contains("gen."), "{specialized}");
         // the VM's copy of the IR has no generic function left
         let mut vm_text = String::new();
@@ -276,7 +297,7 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         orc.add_module(&built, 2).expect("compiles");
         // SAFETY: the functions of this module, with these signatures
         type I = extern "C" fn(i64) -> i64;
-        let (pi, pf, fi, ti, sq, mi): (I, extern "C" fn(f64) -> f64, I, I, I, I) = unsafe {
+        let (pi, pf, fi, ti, sq, mi, vi): (I, extern "C" fn(f64) -> f64, I, I, I, I, I) = unsafe {
             (
                 std::mem::transmute(orc.lookup("pi").expect("pi")),
                 std::mem::transmute(orc.lookup("pf").expect("pf")),
@@ -285,6 +306,7 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
                 // a `gen` op on a concrete type, lowered by `gen-specialize` natively and by `lower-gen` for the VM
                 std::mem::transmute(orc.lookup("sq").expect("sq")),
                 std::mem::transmute(orc.lookup("mi").expect("mi")),
+                std::mem::transmute(orc.lookup("vi").expect("vi")),
             )
         };
         let vm = Vm::new();
@@ -296,9 +318,42 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
             assert_eq!(vm.call("ti", &[Value::Int(x)]), Ok(Value::Int(ti(x))), "ti({x})");
             assert_eq!(vm.call("sq", &[Value::Int(x)]), Ok(Value::Int(sq(x))), "sq({x})");
             assert_eq!(vm.call("mi", &[Value::Int(x)]), Ok(Value::Int(mi(x))), "mi({x})");
+            assert_eq!(vm.call("vi", &[Value::Int(x)]), Ok(Value::Int(vi(x))), "vi({x})");
         }
         assert_eq!(vm.call("pf", &[Value::Float(1.5)]), Ok(Value::Float(pf(1.5))));
-        assert_eq!((pi(3), fi(7), ti(4), sq(-6), mi(9)), (12, 7, 8, 36, 9));
+        assert_eq!((pi(3), fi(7), ti(4), sq(-6), mi(9), vi(5)), (12, 7, 8, 36, 9, 10));
+    }
+
+    /// An allocation of a parameter's size when the call's size is not known (`?`): the instance takes it from the argument it came from.
+    #[test]
+    fn an_allocation_takes_a_size_that_is_not_known_from_the_argument() {
+        use crate::orc::OrcJit;
+        const SRC: &str = "!T = !gen.t<0: number>\n\
+            func.func @fill(%x: !T, %like: memref<#gen.v<1>x!T>) -> !T {\n %m = memref.alloca() : memref<#gen.v<1>x!T>\n %c = arith.constant 0 : index\n \
+            %n = memref.dim %m, %c : memref<#gen.v<1>x!T>\n %last = arith.subi %n, %c : index\n memref.store %x, %m[%c] : memref<#gen.v<1>x!T>\n \
+            %v = memref.load %m[%c] : memref<#gen.v<1>x!T>\n func.return %v : !T\n}\n\
+            func.func @size(%x: i64, %n: index) -> index {\n %m = memref.alloca(%n) : memref<?xi64>\n %r = func.call @fill(%x, %m) : (i64, memref<?xi64>) -> i64\n \
+            %c = arith.constant 0 : index\n %d = memref.dim %m, %c : memref<?xi64>\n func.return %d : index\n}";
+        let context = jit::context();
+        let compiled = crate::frontend::compile(SRC).unwrap_or_else(|e| panic!("{e}"));
+        let mut built = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        assert!(built.as_operation().to_string().contains("gen.call @fill"), "{}", built.as_operation());
+        let mut probe = Module::parse(&context, &built.as_operation().to_string()).expect("prints back");
+        specialize(&mut probe).unwrap_or_else(|e| panic!("{e}"));
+        let text = probe.as_operation().to_string();
+        assert!(text.contains("memref.dim %arg1"), "the size of the argument:\n{text}");
+        jit::lower(&context, &mut built).unwrap_or_else(|e| panic!("{e}"));
+        let orc = OrcJit::new().expect("a JIT");
+        orc.add_module(&built, 2).expect("compiles");
+        // SAFETY: a function of this module, with this signature
+        let size: extern "C" fn(i64, usize) -> usize = unsafe { std::mem::transmute(orc.lookup("size").expect("size")) };
+        assert_eq!(size(7, 5), 5);
+        // the VM's instance (specialized in DIL) takes it the same way
+        let vm = dark_lang_dil::vm::Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(SRC).unwrap_or_else(|e| panic!("{e}"));
+        let args = [dark_lang_dil::vm::Value::Int(7), dark_lang_dil::vm::Value::Int(5)];
+        assert_eq!(vm.call("size", &args), Ok(dark_lang_dil::vm::Value::Int(size(7, 5) as i64)));
     }
 
     #[test]
