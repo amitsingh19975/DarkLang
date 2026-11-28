@@ -170,8 +170,9 @@ fn a_global_is_an_item_with_its_initializer() {
     let file = data_file();
     let table = file.item("table").unwrap();
     assert_eq!(table.payload, Payload::Mlir);
-    // 10, 20, 30, 40 as i32
-    assert!(file.item_bytes(table).ends_with(&[10, 0, 0, 0, 20, 0, 0, 0, 30, 0, 0, 0, 40, 0, 0, 0]));
+    // 10, 20, 30, 40 as i32, in the byte order of the target (the host's)
+    let image: Vec<u8> = [10i32, 20, 30, 40].iter().flat_map(|v| v.to_ne_bytes()).collect();
+    assert!(file.item_bytes(table).ends_with(&image));
     // the functions that read it refer to it
     assert_eq!(file.item("pick").unwrap().deps, ["table"]);
     assert_eq!(file.item("second").unwrap().deps, ["table"]);
@@ -827,16 +828,16 @@ fn llvm_reads_constants_of_every_layout_that_hold_an_address() {
     let mut reordered = vec![0u8; 16];
     reordered[8] = 5;
     reordered[9] = 6;
-    // index, i128, f16, pointer
+    // index, i128, f16, pointer (an image is in the byte order of the target, the host's)
     let mut mixed = vec![0u8; 48];
-    mixed[0] = 3;
-    mixed[16] = 77;
-    mixed[32..34].copy_from_slice(&0x4400u16.to_le_bytes());
-    mixed[40..48].copy_from_slice(&0x1000u64.to_le_bytes());
+    mixed[0..8].copy_from_slice(&3u64.to_ne_bytes());
+    mixed[16..32].copy_from_slice(&77u128.to_ne_bytes());
+    mixed[32..34].copy_from_slice(&0x4400u16.to_ne_bytes());
+    mixed[40..48].copy_from_slice(&0x1000u64.to_ne_bytes());
     // a pointer and twelve numbers
     let mut table = vec![0u8; 8];
     for i in 0..12u64 {
-        table.extend_from_slice(&(i * i + 100).to_le_bytes());
+        table.extend_from_slice(&(i * i + 100).to_ne_bytes());
     }
     let load_byte = |name: &str, global: &str, at: i64, ty: &str, finish: &str| {
         format!(
@@ -861,14 +862,14 @@ fn llvm_reads_constants_of_every_layout_that_hold_an_address() {
         bytes_text(&mixed),
         bytes_text(&{
             let mut b = vec![0u8; 16];
-            b[8..].copy_from_slice(&0x1000u64.to_le_bytes());
+            b[8..].copy_from_slice(&0x1000u64.to_ne_bytes());
             b
         }),
         bytes_text(&table),
         bytes_text(&reordered),
         bytes_text(&{
             let mut b = vec![0u8; 16];
-            b[0] = 9;
+            b[0..8].copy_from_slice(&9u64.to_ne_bytes());
             b
         }),
         load_byte("reord_a", "reord", 8, "i8", "%r = arith.extui %v : i8 to i64"),

@@ -909,7 +909,7 @@ mod globals {
             Some(dark_lang_common::runtime::Symbol::Data(d)) => d,
             other => panic!("{other:?}"),
         };
-        assert_eq!(&rt.data_bytes(id).unwrap()[8..12], &30i32.to_le_bytes());
+        assert_eq!(&rt.data_bytes(id).unwrap()[8..12], &30i32.to_ne_bytes());
         let third: extern "C" fn() -> i32 = function(&orc, "third");
         assert_eq!(third(), 30);
     }

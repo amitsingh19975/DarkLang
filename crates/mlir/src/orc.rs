@@ -940,7 +940,7 @@ impl OrcJit {
             };
             let address = (target as i64).wrapping_add(*addend) as u64;
             // SAFETY: inside the data of the global (its relocations were checked against its size); only this thread has just made it
-            unsafe { std::ptr::copy_nonoverlapping(address.to_le_bytes().as_ptr(), (base + offset) as *mut u8, std::mem::size_of::<usize>()) };
+            unsafe { std::ptr::copy_nonoverlapping(address.to_ne_bytes().as_ptr(), (base + offset) as *mut u8, std::mem::size_of::<usize>()) };
         }
         Ok(())
     }

@@ -126,14 +126,16 @@ impl VmFrame<'_> {
         // once an iteration has failed the others that have not begun do not
         let stopped = std::sync::atomic::AtomicBool::new(false);
         let contribution = |k: i64| -> Result<Vec<Value>, String> {
-            if stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            if stopped.load(std::sync::atomic::Ordering::Acquire) {
                 return Err("the loop was stopped".into());
             }
             match run(&body, args(k)) {
                 Ok(Value::Struct(values)) => Ok(values.to_vec()),
                 Ok(other) => Ok(vec![other]),
                 Err(e) => {
-                    stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+                    // kept before the others stop, so the loop's error is this one and not an iteration that saw the flag
+                    let e = fail(e);
+                    stopped.store(true, std::sync::atomic::Ordering::Release);
                     Err(e)
                 }
             }

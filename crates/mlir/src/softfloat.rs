@@ -17,11 +17,11 @@ use rug::{Float, Integer, float::Special};
 type Quad = wide::u8x16;
 
 fn unpack(v: Quad) -> Float {
-    f128_from_bits(u128::from_le_bytes(v.to_array()))
+    f128_from_bits(u128::from_ne_bytes(v.to_array()))
 }
 
 fn pack(f: &Float) -> Quad {
-    Quad::new(f128_to_bits(f).to_le_bytes())
+    Quad::new(f128_to_bits(f).to_ne_bytes())
 }
 
 fn quad(f: Float) -> Quad {

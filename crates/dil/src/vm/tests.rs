@@ -1061,7 +1061,8 @@ fn a_block_the_program_returns_can_be_adopted_by_the_host() {
     );
     let mut block = vm.adopt(address).unwrap();
     assert_eq!(block.len(), 16);
-    assert_eq!(block.as_slice()[0], 42);
+    // the i64 the program stored, in the machine's byte order
+    assert_eq!(i64::from_ne_bytes(block.as_slice()[..8].try_into().unwrap()), 42);
     block.as_mut_slice()[1] = 7;
     assert!(
         vm.leak_report().is_clean(),
@@ -1086,7 +1087,7 @@ fn a_result_marked_own_is_handed_to_the_host() {
     let (value, owned) = vm.call_owned("make", &[Value::Int(24)]).unwrap();
     let block = owned.block().expect("an `own` result is the host's");
     assert_eq!(block.len(), 24);
-    assert_eq!(block.as_slice()[0], 9);
+    assert_eq!(i64::from_ne_bytes(block.as_slice()[..8].try_into().unwrap()), 9);
     assert_eq!(value, Value::Int(block.address() as i64));
     assert!(vm.leak_report().is_clean(), "handed over: not a leak");
     drop(block);
@@ -1126,7 +1127,7 @@ fn a_memref_result_marked_own_comes_with_its_descriptor() {
     let ints: Vec<i32> = memref
         .to_bytes()
         .chunks(4)
-        .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+        .map(|b| i32::from_ne_bytes(b.try_into().unwrap()))
         .collect();
     assert_eq!(ints[0..3], [5, 6, 7]);
     assert_eq!(ints[5], 15);
