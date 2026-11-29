@@ -555,7 +555,472 @@ so one build reports every independent error.
 A **chaos mode** defers every node at least once (on a fake key resolved at once) and checks the output is identical to
 a normal run: it is the test that the resumable machine is correct.
 
-## 12. A worked example
+## 12. Files and data types
+
+The crate's files and the data types not already given above. Stages, keys and `Gen` are in 3, the tasks in 4, the
+checker in 5, the worklist in 6 and the read log in 7; they are referenced here, not repeated.
+
+### 12.1 Files
+
+```text
+crates/frontend/src/
+  lib.rs              compile(): phase 1 (build.dk), then phase 2 (the workspaces)
+  session.rs          Session, Cx, need()/advance()
+  ids.rs              FileId, PackageId, EntityId, NodeId, TypeId, TaskId, TagId, HandleId, ScopeId
+  source/
+    file.rs           SourceFile, line table, generation
+    token.rs          Tokens (struct of arrays)
+    lex.rs            LexTask
+  syntax/
+    tree.rs           Tree (post-order), NodeKind
+    parse.rs          ParseTask (resumable frames)
+    forms.rs          fn.syntax forms: the grammar table, Signature/Kind matching
+    quote.rs          #{ } quotes, Code made by the compiler
+  ast/
+    side.rs           side tables per tree: type, state, resolution, mode
+    ctx.rs            AstCtx
+    views.rs          typed views (Call, Member, FnDecl, ...)
+  units/
+    entity.rs         Entities (struct of arrays), EntityKind, Flavour
+    package.rs        Packages
+    stages.rs         Stages, Gen, UnitRecord (3, 7)
+    readlog.rs        ReadLog, the update wave (7)
+  sched/
+    task.rs           AnyTask, Step (4)
+    worklist.rs       Worklist (6)
+    quiesce.rs        defaults, Idle, cycle reports (8)
+  names/
+    scope.rs          scopes, `use`, @private
+    resolve.rs        lookup, did-you-mean
+    overload.rs       overload sets, ranking
+  types/
+    ty.rs             Type, TypeTable (interned)
+    flags.rs          TypeFlags, compile-time-only inference and its chain
+    header.rs         FnHeader, Param, GenericParam
+    generic.rs        Instances, TypeFnMemo, the bake cache
+    opaque.rs         `some Tr` results
+    traits.rs         satisfaction, dyn, Display/Debug
+    layout.rs         SizeTask (DIL's layout rules)
+  check/
+    visit.rs          CheckTask, Visit (5)
+    expr.rs  stmt.rs  pattern.rs
+    literal.rs        soft literals, FromBlock, FromInterpolation
+    interp.rs         "{x:>8}" placeholders into an InterpPlan
+    modes.rs          in/inout/out/move, borrow rules
+    exec.rs           ExecSide: where code runs, the compile-time-only check
+  comptime/
+    value.rs          CtValue, handles
+    bindings.rs       the @compiler binding table, host functions
+    run.rs            RunTask (a VM coroutine)
+    bake.rs           $$, #known, bake()
+  meta/
+    tags.rs           TagIndex
+    event.rs          EventSpec, MetaStage
+    registry.rs       MetaRegistry, dispatch before publish
+    change.rs         Change, apply
+    select.rs         Select matching
+    intercept.rs      the intercept loop
+  build/
+    workspace.rs      Workspace, Options
+    program.rs        phase 1: compile and run build.dk
+    cache.rs          .dilm cache keys
+  lower/
+    to_dil.rs         LowerTask
+    types.rs          TypeId to a DIL type
+    interp.rs         InterpPlan to writer calls
+  diag/
+    codes.rs          front-end error codes
+    report.rs         chains ("through field X"), notes
+  emit.rs             EmitTask
+```
+
+### 12.2 Session and context
+
+```rust
+pub struct Session {
+    files: boxcar::Vec<SourceFile>,
+    trees: boxcar::Vec<Tree>,              // files, quotes, inserted code
+    sides: boxcar::Vec<Side>,              // one per tree
+    entities: Entities,
+    packages: Packages,
+    types: TypeTable,
+    stages: Stages,
+    log: ReadLog,
+    bindings: Bindings,
+    handles: Handles,
+    meta: MetaRegistry,
+    tags: TagIndex,
+    instances: Instances,
+    type_fns: TypeFnMemo,
+    workspaces: Vec<Workspace>,
+    values: Arc<SharedValueStores>,        // identifiers, strings (lock-free)
+    dil: dil::Module,
+    vm: VmHandle,
+    diags: DiagSink,
+}
+
+/// What a task sees: the session, its own scratch, and who is reading (so `need` logs the read).
+pub struct Cx<'a> {
+    s: &'a Session,
+    scratch: &'a mut WorkerScratch,        // bump arena, reset per task
+    task: TaskId,
+    reader: (UnitId, StageIdx),
+}
+
+pub enum Need { Ready, Wait(Key) }
+impl Cx<'_> {
+    pub fn need(&mut self, k: Key) -> Need;     // Ready also logs (reader, key, gen, interface hash)
+    pub fn advance(&mut self, k: Key);          // runs the stage's meta functions first (12.10)
+}
+```
+
+### 12.3 Source and tokens
+
+```rust
+pub struct SourceFile {
+    package: PackageId,
+    path: StrId,
+    text: Arc<str>,
+    lines: Vec<u32>,
+    generation: Gen,
+}
+
+pub struct Tokens {                        // struct of arrays, built by LexTask
+    kind: Vec<TokenKind>,                  // u8
+    start: Vec<u32>,
+    len: Vec<u16>,
+    value: Vec<u32>,                       // ident / string / number id, by kind
+}
+```
+
+### 12.4 Tree, side tables, AstCtx
+
+```rust
+/// Post-order: a node's children are the subtrees just before it, so a body is a contiguous range and its
+/// declaration node is last.
+pub struct Tree {
+    kind: Vec<NodeKind>,                   // u8
+    token: Vec<u32>,                       // main token (spans come from it)
+    size: Vec<u32>,                        // subtree size: skip back over a child
+    arity: Vec<u16>,
+    payload: Vec<u32>,                     // ident, literal, form id, flavour
+    extra: Vec<u32>,                       // variable-length lists
+    origin: TreeOrigin,                    // File(FileId) | Quote(HandleId) | Inserted { by: EntityId, change: u32 }
+}
+
+#[repr(u8)] pub enum NodeState { Unvisited, Soft, Deferred, Done, Poison }
+
+/// Sized once at the parse (the node count is known); a task writes only its own range.
+pub struct Side {
+    ty: Vec<TypeId>,
+    state: Vec<NodeState>,
+    res: Vec<Resolution>,
+    mode: Vec<ValueMode>,                  // place or value; in/inout/move
+    extra: HashMap<NodeId, NodeExtra>,     // rare: coercions, an InterpPlan, the matched form
+}
+
+pub enum Resolution {
+    None,
+    Local(u32),
+    Entity(EntityId),
+    Field { owner: TypeId, index: u16 },
+    Variant { owner: TypeId, index: u16 },
+    Overload(OverloadId),
+    Builtin(BindingId),
+}
+
+pub struct AstCtx<'a> {
+    tree: &'a Tree,
+    tokens: &'a Tokens,
+    side: &'a Side,
+    values: &'a SharedValueStores,
+    types: &'a TypeTable,
+}
+
+/// Typed views: a node id and the context, nothing copied.
+pub struct Call<'a>   { cx: &'a AstCtx<'a>, id: NodeId }
+pub struct FnDecl<'a> { cx: &'a AstCtx<'a>, id: NodeId }
+impl<'a> Call<'a> {
+    pub fn callee(&self) -> Expr<'a>;
+    pub fn args(&self) -> impl Iterator<Item = Arg<'a>>;
+}
+```
+
+One tree per origin (a file, a quote, inserted code), so inserted code is a new unit and nothing is parsed again (7).
+
+### 12.5 Entities and headers
+
+```rust
+pub struct Entities {                      // struct of arrays; boxcar, so instances are added while others read
+    kind: boxcar::Vec<EntityKind>,
+    name: boxcar::Vec<IdentId>,
+    tree: boxcar::Vec<TreeId>,
+    range: boxcar::Vec<NodeRange>,
+    scope: boxcar::Vec<ScopeId>,
+    flags: boxcar::Vec<EntityFlags>,
+    header: boxcar::Vec<OnceLock<HeaderId>>,
+}
+
+pub enum EntityKind {
+    Function(Flavour),
+    Struct, Enum, Union, Trait, Constant, TypeAlias, Form,
+    Instance { of: EntityId, args: ArgsId },
+}
+
+pub enum Flavour { Plain, Ir, Syntax, Op, Trait }
+
+bitflags! { pub struct EntityFlags: u16 {
+    const PUBLIC        = 1 << 0;
+    const PRIVATE_FILE  = 1 << 1;
+    const COMPTIME      = 1 << 2;         // struct.comptime / enum.comptime / union.comptime
+    const COMPILER      = 1 << 3;         // has an @compiler binding
+    const GENERIC       = 1 << 4;
+    const BAKES         = 1 << 5;         // has a $$ parameter
+    const META          = 1 << 6;         // its first parameter type is an event
+    const CODE_PARAMS   = 1 << 7;         // runs at each call (assert)
+}}
+
+pub struct FnHeader {
+    generics: Vec<GenericParam>,
+    params: Vec<Param>,
+    result: ResultTy,
+    error: Option<TypeId>,                // T ! E
+    ctx: CtxUse,                          // takes ctx, or @contextless
+}
+
+pub struct Param {
+    name: IdentId,
+    ty: TypeId,
+    mode: ParamMode,                      // in, inout, out, move
+    kind: ParamKind,
+    default: Option<NodeId>,
+}
+
+pub enum ParamKind {
+    Run,                                  // x
+    Const,                                // $x: known at compile time
+    Bake,                                 // $$x: baked if known, else run time
+    Code,                                 // Code: the argument is quoted
+    Pack,                                 // ...xs
+}
+
+pub enum ResultTy { Ty(TypeId), Some(OpaqueId) }
+
+pub enum GenericKind {
+    Type { bounds: SmallVec<[TraitRef; 2]> },   // $T, $T: Tr
+    Value(TypeId),                              // $N: usize
+    TypeFn { kind: TypeId },                    // $F: fn(type) -> type
+    Generic,                                    // $g: Generic (rank 2, compile time)
+}
+```
+
+### 12.6 Types
+
+```rust
+pub enum Type {
+    Int { bits: u16, signed: bool },
+    Float(FloatKind),
+    Bool, Never, Unit, Str, TypeType,
+    Ptr { to: TypeId, mutable: bool },
+    Slice(TypeId), DynArray(TypeId), Array { elem: TypeId, len: u64 },
+    Map { key: TypeId, value: TypeId },
+    Optional(TypeId),
+    Result { ok: TypeId, err: TypeId },                 // T ! E
+    Tuple(ListId),
+    Fn(FnTyId),
+    Nominal { entity: EntityId, args: ArgsId },         // struct, enum, union, opaque
+    Dyn(TraitSetId),
+    Some(OpaqueId),
+    Any,
+    Param(GenericParamId),
+    Range { base: TypeId, lo: ConstId, hi: ConstId },
+    Ir(dil::TypeId),                                    // IR types written in the language
+}
+
+pub struct TypeTable {
+    types: boxcar::Vec<Type>,
+    dedup: DashMap<Type, TypeId>,
+    flags: boxcar::Vec<AtomicU16>,                      // TypeFlags, set at Header
+    why: DashMap<TypeId, ComptimeWhy>,                  // only for compile-time-only types
+}
+
+bitflags! { pub struct TypeFlags: u16 {
+    const COMPTIME_ONLY = 1 << 0;         // inferred: holds a root
+    const ROOT          = 1 << 1;         // the compiler binding says so, or the .comptime variant
+    const COPY          = 1 << 2;
+    const HAS_DROP      = 1 << 3;
+    const DISPLAY       = 1 << 4;         // has Display (else `{x}` is an error)
+}}
+
+/// One link of the error chain: "Change holds Code through payload `add`".
+pub struct ComptimeWhy { root: TypeId, via: TypeId, at: Via }
+pub enum Via { Field(u16), Payload(u16), Element, Arg(u8) }
+```
+
+### 12.7 Where code runs
+
+```rust
+/// Decided per function at Header. Host code (#run, meta functions, build.dk, form builders, functions with Code
+/// parameters) uses compile-time-only types freely; Target code may not.
+pub enum ExecSide { Host, Target, Either }
+```
+
+A value or a call of a `COMPTIME_ONLY` type in `Target` code is an error whose chain comes from `TypeTable.why`
+(`frontend-syntax.md` section 4). The flags are set once, at Header; the chain is kept only for the types that need it.
+
+### 12.8 Generics, type functions, bake, `some`
+
+```rust
+pub enum ArgValue { Type(TypeId), Value(ConstId), Fn(EntityId) }
+
+pub struct Instances {
+    map: DashMap<(EntityId, ArgsId), EntityId>,         // one instance per argument list
+    baked: DashMap<EntityId, AtomicU8>,                 // $$ instances so far: cap 16, then the run-time version
+}
+
+/// A type function's result is interned per (function, args), so one application is one type.
+pub struct TypeFnMemo { map: DashMap<(EntityId, ArgsId), TypeId> }
+
+/// A `some Tr` result: the hidden type is filled at the function's Body; a caller that needs it sized waits on
+/// Key::Entity(func, Body).
+pub struct OpaqueResult { func: EntityId, bound: TraitSetId, hidden: OnceLock<TypeId> }
+```
+
+Instances, baked constants and type functions share one shape, a `(function, args)` key into a concurrent map, so
+they take no lock and give the same ids in deterministic and parallel mode.
+
+### 12.9 Compile-time values, handles, bindings
+
+```rust
+pub enum CtValue {
+    Int(ConstId), Float(ConstId), Bool(bool), Str(StrId), Type(TypeId),
+    Aggregate(ListId),
+    Handle(Handle),
+}
+
+/// The compiler's opaque types (Code, Decl, Token, Span, Workspace, ...). A handle names a generation, so a stale
+/// one is caught.
+pub struct Handle { kind: HandleKind, id: u32, gen: Gen }
+
+pub struct CodeData { tree: TreeId, range: NodeRange, scope: ScopeId }
+
+pub struct Bindings {
+    by_path: HashMap<&'static str, BindingId>,          // "Meta.Decl.name"
+    entries: Vec<Binding>,
+}
+
+pub enum BindingKind {
+    Type { comptime_root: bool },
+    Fn(HostFn),
+    Variant, Field, Literal(LiteralHook),
+}
+
+pub type HostFn = fn(&mut HostCx<'_>, &[CtValue]) -> Result<CtValue, HostError>;
+```
+
+### 12.10 Meta functions
+
+```rust
+pub struct TagIndex {
+    by_tag: DashMap<TagId, Vec<EntityId>>,
+    by_entity: DashMap<EntityId, SmallVec<[(TagId, ConstId); 2]>>,
+}
+
+pub struct MetaFn { entity: EntityId, event: EventSpec, from: Activation, args: ListId }
+
+pub struct EventSpec {
+    stage: MetaStage,
+    kinds: DeclKindSet,                   // .function | .record | ... | .any
+    tagged: Option<TagId>,
+    nodes: NodeKindSet,                   // Checked(K, nodes = [...])
+}
+
+pub enum MetaStage {
+    Declared, Header, Sized, Checked, Lowered,
+    Missing(MissingKind), All(EntityStage), Diagnostic, Output,
+}
+
+pub enum Activation { Attr(EntityId), OnTag(PackageId), Use(Select) }
+
+/// Dispatch is a table lookup by (stage, kind), then a tag-bit test; only `Select.filter` runs code.
+pub struct MetaRegistry {
+    by_stage: [Vec<MetaFnId>; META_STAGES],
+    fns: Vec<MetaFn>,
+}
+
+pub enum Change {
+    None,
+    Add(Handle), Replace(Handle), Rewrite(Handle),
+    RewriteEach(EntityId),
+    Provide(Handle),
+    Passes(StrId),
+    File { path: StrId, bytes: BytesId },
+    Note(StrId), Hint { text: StrId, fix: Option<StrId> }, Fold(StrId),
+    Section { name: StrId, bytes: BytesId },
+    Symbol { name: StrId, value: u64 },
+    Many(Vec<Change>),
+}
+```
+
+`advance(Entity(e, stage))` publishes in four steps:
+
+1. The task finishes the stage; the key is not resolved yet.
+2. The matching meta functions run as `RunTask`s; the waiters stay parked.
+3. Their `Change`s are applied: inserted code becomes new units, a rewrite resets `e` within the same generation.
+4. The key is resolved, so nothing ever read the old version.
+
+With no meta function for a stage, step 2 is one load of an empty `by_stage` slot.
+
+### 12.11 Build program and the intercept loop
+
+```rust
+pub struct Workspace {
+    name: StrId,
+    target: Target,
+    mode: BuildMode,
+    options: Options,                     // set by w.set(.{...})
+    packages: Vec<PackageId>,
+    uses: Vec<MetaFnId>,
+    grants: Vec<(PackageId, Capability)>,
+    parent: Option<WorkspaceId>,
+}
+
+pub struct Intercept { want: EventKindSet, select: Select, held: VecDeque<HeldEvent> }
+
+/// The held key stays unresolved until `e.reply(change)`.
+pub struct HeldEvent { event: EventData, holds: Key }
+```
+
+### 12.12 Printing
+
+```rust
+/// What check/interp.rs makes of "{n} items in {ms:.2} ms"; lower/interp.rs turns it into writer calls.
+pub struct InterpPlan {
+    pieces: Vec<StrId>,
+    holes: Vec<Hole>,
+    lands: Landing,                       // Str (all folded) | String | Text parameter
+}
+
+pub struct Hole {
+    value: NodeId,
+    style: FormatId,                      // the interned compile-time Format: style, fill, align, sign, ...
+    width: Option<NodeId>,
+    precision: Option<NodeId>,
+}
+```
+
+### 12.13 Lowering
+
+```rust
+pub struct LowerCx<'a> {
+    cx: Cx<'a>,
+    b: dil::Builder<'a>,
+    types: &'a DashMap<TypeId, dil::TypeId>,   // the struct word (none, reorder, packed) comes from the type
+    locals: Vec<dil::ValueId>,
+}
+```
+
+## 13. A worked example
 
 ```text
 main :: fn() {
@@ -577,7 +1042,7 @@ The deferral path: had another worker been running `make`'s header task in step 
 deferred on `Entity(make, Header)`, the walk would have gone on, `main` would have parked on that one key, and it would
 have revisited only that node and its parents when the key was resolved.
 
-## 13. Build order
+## 14. Build order
 
 1. Keys, stage tables, the task enum and slab, the keyed worklist, deterministic mode; a fake checker in which each node
    waits on a random earlier unit. The chaos test and the stuck-graph errors work here first.
@@ -592,7 +1057,7 @@ have revisited only that node and its parents when the key was resolved.
 
 Each step ships with its gate from 11.
 
-## 14. Open
+## 15. Open
 
 1. Whether a function's header and body should be two entities (simpler keys) or one entity with two tasks (as written).
 2. The exact soft types: is a closure with untyped parameters soft, or does it wait for the call's overload choice?
