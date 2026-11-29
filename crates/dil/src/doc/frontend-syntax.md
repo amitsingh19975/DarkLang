@@ -857,7 +857,8 @@ A CST is cached by the file content hash and the import-set hash. The file's own
 ## 17. Tasks and the scheduler
 
 One scheduler and one task protocol serve module parsing, entity resolution, lowering and metaprograms. A wait is a
-pause on a key, and a stage finishing signals that key.
+pause on a key, and a stage finishing signals that key. The checker built on it (entities, the resumable walk over the
+post-order tree, pending nodes, the stage gate, lowering) is in `frontend-arch.md`.
 
 ### Protocol
 
