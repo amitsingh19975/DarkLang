@@ -1042,6 +1042,17 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
   A parameter type may use only earlier parameters; the checker evaluates a type function as soon as its arguments
   are known. A free type function in a signature is opaque at definition, so a body relying on its result is checked at
   instantiation; an associated type (section 20) is checked at definition.
+- **One type per application.** A type function is pure, so its result is memoized and interned by (function, arguments): `A(i32)` written in
+  two places is one type, and a value of it made in one function is accepted by another that names `A(i32)`.
+- **Higher-kinded parameters, at compile time.** A type function is a compile-time value, so a generic can take one as a parameter, and its
+  type is its kind: `fn($F: fn(type) -> type, xs: F(i32)) -> F(str) where Mappable(F)`, called as `mapAll(Array, nums, f)` or
+  `mapAll(Optional, maybe, f)`. A type function can take and return type functions (`Twice :: fn($F: fn(type) -> type) -> fn(type) -> type`).
+  A body that uses `F(i32)` is checked once against its bound when it has one (`Mappable(F)`), and per instance otherwise.
+- **Generic functions as compile-time arguments.** `$g: Generic` takes a function that is still generic, instantiated inside at each use
+  (`mapBoth :: fn($g: Generic, a: i32, b: str) -> (i32, str) = (g(a), g(b))`, called with `id`): rank-2 polymorphism, statically, with direct
+  calls.
+- **Only at compile time.** Every instance is monomorphized, and there is no run-time dictionary or trait record (section 20), so all of this
+  is resolved while compiling: at run time the system is rank-1, and a type that varies at run time is a `dyn` view or an `Any`.
 - **IR mapping.** Binders become header parameters in order of first appearance, with their bounds; `fn.ir` bodies
   take the same binders in their parameter list.
 
