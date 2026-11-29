@@ -197,6 +197,7 @@ pub(crate) fn routines() -> Vec<(String, usize)> {
 use dark_lang_dil::vm::{
     boxed::{f80_from_bits, f80_to_bits},
     emu::{BINARY, PREDICATES, TAGS, UNARY},
+    memory::{wide_from_bytes, wide_to_bytes},
 };
 
 const F80: u8 = 0;
@@ -404,13 +405,9 @@ extern "C" fn h_to_u64<const E: u8>(a: u128) -> i64 {
 }
 extern "C" fn h_from_wide<const E: u8>(words: *const u64, bits: i64, signed: i64) -> u128 {
     let count = (bits as usize).div_ceil(64);
-    // SAFETY: the generated code stored an integer of `bits` bits there
-    let slice = unsafe { std::slice::from_raw_parts(words, count) };
-    let mut n = Integer::new();
-    for (i, w) in slice.iter().enumerate() {
-        n |= Integer::from(*w) << (64 * i as u32);
-    }
-    let n = n.keep_bits(bits as u32);
+    // SAFETY: the generated code stored an integer of `bits` bits there, laid out as LLVM lays it out (in the machine's byte order)
+    let bytes = unsafe { std::slice::from_raw_parts(words as *const u8, count * 8) };
+    let n = wide_from_bytes(bytes, bits as u32);
     let n = if signed != 0 && bits > 0 && n.get_bit(bits as u32 - 1) {
         n - (Integer::from(1) << bits as u32)
     } else {
@@ -429,15 +426,12 @@ extern "C" fn h_to_wide<const E: u8>(a: u128, words: *mut u64, bits: i64, signed
     };
     let n = to_integer_of(&decode::<E>(a), low, high);
     let count = (bits as usize).div_ceil(64);
-    let pattern = n.keep_bits(count as u32 * 64);
-    for i in 0..count {
-        // SAFETY: the generated code reserved `count` words there
-        unsafe {
-            words
-                .add(i)
-                .write((pattern.clone() >> (64 * i as u32)).to_u64_wrapping())
-        };
-    }
+    // laid out as LLVM lays out an integer of `bits` bits, which the generated code loads
+    let Ok(bytes) = wide_to_bytes(&n.keep_bits(bits as u32), bits as u32, count * 8) else {
+        return 1;
+    };
+    // SAFETY: the generated code reserved `count` words there
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), words as *mut u8, bytes.len()) };
     0
 }
 /// Between two emulated kinds: the value, rounded to the target's precision.
@@ -517,13 +511,9 @@ extern "C" fn print_i128(x: i128) {
 }
 extern "C" fn print_wide(words: *const u64, bits: i64) {
     let count = (bits as usize).div_ceil(64);
-    // SAFETY: the generated code stored an integer of `bits` bits there
-    let slice = unsafe { std::slice::from_raw_parts(words, count) };
-    let mut n = Integer::new();
-    for (i, w) in slice.iter().enumerate() {
-        n |= Integer::from(*w) << (64 * i as u32);
-    }
-    let n = n.keep_bits(bits as u32);
+    // SAFETY: the generated code stored an integer of `bits` bits there, laid out as LLVM lays it out (in the machine's byte order)
+    let bytes = unsafe { std::slice::from_raw_parts(words as *const u8, count * 8) };
+    let n = wide_from_bytes(bytes, bits as u32);
     let n = if bits > 0 && n.get_bit(bits as u32 - 1) {
         n - (Integer::from(1) << bits as u32)
     } else {
@@ -595,7 +585,55 @@ fn helpers() -> Vec<(String, usize)> {
         ("printNewline", print_newline as *const () as usize),
     ];
     all.extend(printers.into_iter().map(|(n, a)| (n.to_owned(), a)));
+    all.push(("memrefCopy".to_owned(), memref_copy as *const () as usize));
     all
+}
+
+/// An unranked memref as MLIR passes it: the rank and the address of the ranked descriptor (`allocated`, `aligned`, `offset`, `sizes[rank]`,
+/// `strides[rank]`, all words).
+#[repr(C)]
+struct Unranked {
+    rank: i64,
+    descriptor: *const i64,
+}
+
+/// MLIR's `memrefCopy`, which `memref.copy` calls when the two memrefs are not both contiguous (MLIR's runner library has it; the JIT does not
+/// load that library): the elements of `src` to the same places of `dst`, `elem` bytes each.
+extern "C" fn memref_copy(elem: i64, src: *const Unranked, dst: *const Unranked) {
+    // SAFETY: MLIR passes two valid unranked memrefs of the same rank and shape
+    let (src, dst) = unsafe { (&*src, &*dst) };
+    let rank = src.rank.max(0) as usize;
+    let parts = |d: *const i64| -> (*mut u8, i64, &[i64], &[i64]) {
+        // SAFETY: a ranked descriptor has 3 + 2 * rank words
+        unsafe {
+            let words = std::slice::from_raw_parts(d, 3 + 2 * rank);
+            (words[1] as usize as *mut u8, words[2], &words[3..3 + rank], &words[3 + rank..])
+        }
+    };
+    let (from, from_offset, sizes, from_strides) = parts(src.descriptor);
+    let (to, to_offset, _, to_strides) = parts(dst.descriptor);
+    if sizes.iter().any(|&n| n <= 0) {
+        return;
+    }
+    let mut index = vec![0i64; rank];
+    loop {
+        let at = |offset: i64, strides: &[i64]| (offset + index.iter().zip(strides).map(|(i, s)| i * s).sum::<i64>()) * elem;
+        // SAFETY: the index is inside the shape, so both places are elements of their buffers
+        unsafe { std::ptr::copy(from.offset(at(from_offset, from_strides) as isize), to.offset(at(to_offset, to_strides) as isize), elem as usize) };
+        // the next index, the last dimension fastest
+        let mut d = rank;
+        loop {
+            if d == 0 {
+                return;
+            }
+            d -= 1;
+            index[d] += 1;
+            if index[d] < sizes[d] {
+                break;
+            }
+            index[d] = 0;
+        }
+    }
 }
 
 #[cfg(test)]

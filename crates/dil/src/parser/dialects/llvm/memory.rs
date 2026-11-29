@@ -1029,7 +1029,7 @@ impl InitBuilder<'_> {
     fn order(&self, ty: crate::parser::ir::ids::TypeId) -> Option<Vec<usize>> {
         let Type::Struct { fields, layout } = self.ctx.get_type(ty.base())?.clone() else { return None };
         let types: Vec<_> = fields.iter().map(|f| f.ty).collect();
-        Some(crate::parser::ir::layout::physical_order_for(self.module.target.pointer_width(), self.ctx, &types, layout))
+        Some(crate::parser::ir::layout::physical_order_for(crate::parser::ir::layout::Rules::of(&self.module.target), self.ctx, &types, layout))
     }
 
     /// The type that LLVM has for `ty`, with the layout we give it, or `None` when there is none or it differs.

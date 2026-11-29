@@ -104,14 +104,14 @@ mod question {
 /// The DIL side of the rules: the types it is asked about, as DIL's, in a context of its own.
 struct Answerer {
     dil: dark_lang_dil::parser::ir::context::Context,
-    pointer_width: u32,
+    rules: dark_lang_dil::parser::ir::layout::Rules,
 }
 
 impl Answerer {
     /// For the machine this runs on: the JIT's.
     fn host() -> Answerer {
         let target = dark_lang_features::target::TargetSpec::host(true);
-        Answerer { dil: dark_lang_dil::parser::ir::context::Context::new(), pointer_width: target.pointer_width() }
+        Answerer { dil: dark_lang_dil::parser::ir::context::Context::new(), rules: dark_lang_dil::parser::ir::layout::Rules::of(&target) }
     }
 
     /// The DIL type an MLIR type of an instance is (a laid-out struct is a struct of C's order).
@@ -193,7 +193,7 @@ impl Answerer {
                 types::StructLayout,
             },
         };
-        let (ctx, width) = (&self.dil, self.pointer_width);
+        let (ctx, width) = (&self.dil, self.rules);
         let text = |s: &str| Some(s.bytes().map(i64::from).collect::<Vec<_>>());
         match question {
             question::ORDER => {

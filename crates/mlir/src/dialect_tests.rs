@@ -1562,7 +1562,8 @@ fn the_new_dialects_run_natively_as_in_the_vm() {
     for (_, id) in tiering.functions().to_vec() {
         tiering.request(id);
     }
-    tiering.wait_idle(std::time::Duration::from_secs(120));
+    // (it returns when the compiles are done: the limit is for a slow machine, such as one emulated by qemu)
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(900)), "the compiles did not finish");
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
     for f in &names {

@@ -18,30 +18,44 @@ pub struct TypeLayout {
     pub align: u64,
 }
 
+/// What of a target decides where values go in memory: the width of a pointer and the largest alignment a scalar (or a 16-byte vector)
+/// gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    pub pointer_width: u32,
+    pub max_align: u64,
+}
+
+impl Rules {
+    pub fn of(target: &dark_lang_features::target::TargetSpec) -> Rules {
+        Rules { pointer_width: target.pointer_width(), max_align: target.triple.arch.max_align() }
+    }
+}
+
 fn round_up(n: u64, align: u64) -> u64 {
     n.div_ceil(align) * align
 }
 
 /// The layout of `ty`, or none for a type with no size known here (a function type, a scalable vector or one
 /// whose size is not a power of two, a type that is unresolved, a generic parameter).
-pub fn layout_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<TypeLayout> {
-    let word = u64::from(pointer_width / 8);
-    let scalar = |n: u64| Some(TypeLayout { size: n, align: n });
+pub fn layout_for(rules: Rules, ctx: &Context, ty: TypeId) -> Option<TypeLayout> {
+    let word = u64::from(rules.pointer_width / 8);
+    let scalar = |n: u64| Some(TypeLayout { size: n, align: n.min(rules.max_align) });
     match ctx.get_type(ty.base())?.clone() {
         Type::Mxi8 => scalar(1),
         Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if (1..=128).contains(&n) => {
             scalar(u64::from(n.div_ceil(8).next_power_of_two()))
         }
-        // wider than any native integer: its bytes, padded to 16 and aligned as an `i128` (what LLVM does for an
-        // integer larger than the largest it has a rule for), the low byte first
+        // wider than any native integer: its bytes, padded to and aligned as an `i128` (what LLVM does for an integer larger than the
+        // largest it has a rule for)
         Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) if n > 128 => Some(TypeLayout {
-            size: round_up(u64::from(n).div_ceil(8), 16),
-            align: 16,
+            size: round_up(u64::from(n).div_ceil(8), 16.min(rules.max_align)),
+            align: 16.min(rules.max_align),
         }),
         // a fixed vector is its lanes one after the other, aligned to its whole size, which LLVM only does when that
         // size is a power of two (it pads any other to the next one, and a front end gets that wrong silently)
         Type::Vector { elem, dims } => {
-            let lane = layout_for(pointer_width, ctx, elem)?;
+            let lane = layout_for(rules, ctx, elem)?;
             let mut lanes = 1u64;
             for d in &dims {
                 match d {
@@ -50,7 +64,9 @@ pub fn layout_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<TypeL
                 }
             }
             let size = lane.size.checked_mul(lanes)?;
-            size.is_power_of_two().then_some(TypeLayout { size, align: size })
+            // (SystemZ aligns a 16-byte vector to 8, LLVM's `v128:64`; a larger one keeps its size)
+            let align = if size == 16 { size.min(rules.max_align) } else { size };
+            size.is_power_of_two().then_some(TypeLayout { size, align })
         }
         Type::Float(FloatKind::F16 | FloatKind::BF16) => scalar(2),
         Type::Float(FloatKind::F32) => scalar(4),
@@ -59,7 +75,7 @@ pub fn layout_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<TypeL
         Type::Float(k) if k.format().is_some() => scalar(u64::from(k.storage_bytes())),
         // a complex number: the real part and the imaginary part, one after the other
         Type::Complex(inner) => {
-            let l = layout_for(pointer_width, ctx, inner)?;
+            let l = layout_for(rules, ctx, inner)?;
             Some(TypeLayout { size: 2 * l.size, align: l.align })
         }
         Type::Index | Type::Ptr => scalar(word),
@@ -69,7 +85,7 @@ pub fn layout_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<TypeL
             align: word,
         }),
         Type::Array { elem, len } => {
-            let l = layout_for(pointer_width, ctx, elem)?;
+            let l = layout_for(rules, ctx, elem)?;
             Some(TypeLayout {
                 size: l.size.checked_mul(len.value()?)?,
                 align: l.align,
@@ -80,7 +96,7 @@ pub fn layout_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<TypeL
             align: word,
         }),
         // a packed struct is one integer of as many bits as it holds (see `bit_size_for`)
-        Type::Struct { layout, .. } if layout.contains(StructLayout::PACKED) => match bit_size_for(pointer_width, ctx, ty)? {
+        Type::Struct { layout, .. } if layout.contains(StructLayout::PACKED) => match bit_size_for(rules, ctx, ty)? {
             0 => Some(TypeLayout { size: 0, align: 1 }),
             bits @ 1..=128 => scalar(bits.div_ceil(8).next_power_of_two()),
             _ => None,
@@ -88,7 +104,7 @@ pub fn layout_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<TypeL
         Type::Struct { fields, layout } => {
             let layouts = fields
                 .iter()
-                .map(|f| layout_for(pointer_width, ctx, f.ty))
+                .map(|f| layout_for(rules, ctx, f.ty))
                 .collect::<Option<Vec<_>>>()?;
             Some(struct_layout(&layouts, &byte_order(&layouts, layout)).0)
         }
@@ -130,16 +146,16 @@ fn struct_layout(fields: &[TypeLayout], order: &[usize]) -> (TypeLayout, Vec<u64
 /// The order the fields of a struct are placed in, by position: as written; with `reorder`, the most aligned first (a packed struct's,
 /// the widest first). A stable sort, so fields that tie keep their order. The one rule the `struct` dialect's MLIR form, `lower-packed`
 /// and `gen-specialize` (asked, from `crates/mlir`) use. A field with no size keeps the order as written.
-pub fn physical_order_for(pointer_width: u32, ctx: &Context, fields: &[TypeId], layout: StructLayout) -> Vec<usize> {
+pub fn physical_order_for(rules: Rules, ctx: &Context, fields: &[TypeId], layout: StructLayout) -> Vec<usize> {
     let mut order: Vec<usize> = (0..fields.len()).collect();
     if !layout.contains(StructLayout::REORDER) {
         return order;
     }
     let key = |&f: &TypeId| {
         if layout.contains(StructLayout::PACKED) {
-            bit_size_for(pointer_width, ctx, f)
+            bit_size_for(rules, ctx, f)
         } else {
-            layout_for(pointer_width, ctx, f).map(|l| l.align)
+            layout_for(rules, ctx, f).map(|l| l.align)
         }
     };
     if let Some(keys) = fields.iter().map(key).collect::<Option<Vec<_>>>() {
@@ -150,8 +166,8 @@ pub fn physical_order_for(pointer_width: u32, ctx: &Context, fields: &[TypeId], 
 
 /// The bits a type takes in a packed struct, which has no padding: an integer or a float is as wide as it is, a pointer or an `index`
 /// a word, a packed struct the sum of its fields. Nothing else can be in one.
-pub fn bit_size_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<u64> {
-    let word = u64::from(pointer_width);
+pub fn bit_size_for(rules: Rules, ctx: &Context, ty: TypeId) -> Option<u64> {
+    let word = u64::from(rules.pointer_width);
     match ctx.get_type(ty.base())?.clone() {
         Type::Integer(n) | Type::Signed(n) | Type::Unsigned(n) => Some(u64::from(n)),
         Type::Mxi8 => Some(8),
@@ -161,7 +177,7 @@ pub fn bit_size_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<u64
         Type::Float(k) if k.format().is_some() => Some(u64::from(k.width())),
         Type::Index | Type::Ptr => Some(word),
         Type::Struct { fields, layout } if layout.contains(StructLayout::PACKED) => {
-            fields.iter().map(|f| bit_size_for(pointer_width, ctx, f.ty)).sum()
+            fields.iter().map(|f| bit_size_for(rules, ctx, f.ty)).sum()
         }
         _ => None,
     }
@@ -185,7 +201,7 @@ pub fn packable(ctx: &Context, ty: TypeId) -> bool {
 
 /// Where each field of a packed struct starts, in bits from the least significant bit of the integer it is, by the field's position (the
 /// fields fill it in their physical order). This is the same on every target: it is a position in an integer, not in memory.
-pub fn bit_offsets_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
+pub fn bit_offsets_for(rules: Rules, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
     let Type::Struct { fields, layout } = ctx.get_type(ty.base())?.clone() else {
         return None;
     };
@@ -195,9 +211,9 @@ pub fn bit_offsets_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<
     let types: Vec<TypeId> = fields.iter().map(|f| f.ty).collect();
     let mut at = 0;
     let mut out = vec![0; fields.len()];
-    for i in physical_order_for(pointer_width, ctx, &types, layout) {
+    for i in physical_order_for(rules, ctx, &types, layout) {
         out[i] = at;
-        at += bit_size_for(pointer_width, ctx, types[i])?;
+        at += bit_size_for(rules, ctx, types[i])?;
     }
     Some(out)
 }
@@ -205,34 +221,34 @@ pub fn bit_offsets_for(pointer_width: u32, ctx: &Context, ty: TypeId) -> Option<
 /// The byte offset of each field of the struct `ty`, by position, or none when the type is not a struct or a field has no known size. The
 /// fields of a packed struct are bits of one integer, at no byte offset (see [`bit_offsets_for`]).
 pub fn field_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
-    let pointer_width = module.target.pointer_width();
+    let rules = Rules::of(&module.target);
     let Type::Struct { fields, layout } = ctx.get_type(ty.base())?.clone() else {
         return None;
     };
     if layout.contains(StructLayout::PACKED) {
-        bit_size_for(pointer_width, ctx, ty)?;
+        bit_size_for(rules, ctx, ty)?;
         return Some(vec![0; fields.len()]);
     }
     let layouts = fields
         .iter()
-        .map(|f| layout_for(pointer_width, ctx, f.ty))
+        .map(|f| layout_for(rules, ctx, f.ty))
         .collect::<Option<Vec<_>>>()?;
     Some(struct_layout(&layouts, &byte_order(&layouts, layout)).1)
 }
 
 /// [`layout_for`] for the module's target.
 pub fn layout_of(module: &Module, ctx: &Context, ty: TypeId) -> Option<TypeLayout> {
-    layout_for(module.target.pointer_width(), ctx, ty)
+    layout_for(Rules::of(&module.target), ctx, ty)
 }
 
 /// [`bit_size_for`] for the module's target.
 pub fn bit_size(module: &Module, ctx: &Context, ty: TypeId) -> Option<u64> {
-    bit_size_for(module.target.pointer_width(), ctx, ty)
+    bit_size_for(Rules::of(&module.target), ctx, ty)
 }
 
 /// [`bit_offsets_for`] for the module's target.
 pub fn bit_offsets(module: &Module, ctx: &Context, ty: TypeId) -> Option<Vec<u64>> {
-    bit_offsets_for(module.target.pointer_width(), ctx, ty)
+    bit_offsets_for(Rules::of(&module.target), ctx, ty)
 }
 
 #[cfg(test)]
@@ -445,6 +461,16 @@ mod tests {
         // `reorder` moves the tag, which is why the variants of an enum are written without it
         let (_, offsets) = of(&format!("struct<reorder, {COMMON}, signed: i1, bits: i32, lanes: i32>"));
         assert_ne!(offsets.unwrap()[0], 0);
+    }
+
+    #[test]
+    fn systemz_aligns_a_wide_integer_to_8_bytes() {
+        let ctx = Context::new();
+        let (i128, i256) = (ctx.intern_type(Type::Integer(128)), ctx.intern_type(Type::Integer(256)));
+        let (most, systemz) = (Rules { pointer_width: 64, max_align: 16 }, Rules { pointer_width: 64, max_align: 8 });
+        assert_eq!(layout_for(most, &ctx, i128), Some(TypeLayout { size: 16, align: 16 }));
+        assert_eq!(layout_for(systemz, &ctx, i128), Some(TypeLayout { size: 16, align: 8 }));
+        assert_eq!(layout_for(systemz, &ctx, i256), Some(TypeLayout { size: 32, align: 8 }));
     }
 
     #[test]

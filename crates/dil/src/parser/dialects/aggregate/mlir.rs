@@ -25,7 +25,7 @@ use crate::parser::{
 /// The order a struct's fields are placed in, by position (`layout::physical_order_for`, which `gen-specialize` asks too).
 fn physical_order(module: &Module, ctx: &Context, fields: &[Field], layout: StructLayout) -> Vec<usize> {
     let types: Vec<_> = fields.iter().map(|f| f.ty).collect();
-    layout::physical_order_for(module.target.pointer_width(), ctx, &types, layout)
+    layout::physical_order_for(layout::Rules::of(&module.target), ctx, &types, layout)
 }
 
 /// Where the field called `name` is in the struct `ty`, as LLVM counts.

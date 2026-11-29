@@ -134,7 +134,7 @@ A C++ dialect in `crates/mlir/shim`, defined with ODS and built by `build.rs` th
 - **DIL's rules, asked** (built): what an instance's layout is depends on its types, and concrete code takes the form DIL gives it, so
   `gen-specialize` asks DIL instead of having rules of its own. `gen_dialect::specialize` passes a callback (`Rules`): the shim asks a
   question about concrete MLIR types (a struct's field order, a packed struct's bit offsets, what a `gen` op or `gen.cast` is), and
-  Rust maps the types to DIL's and answers with DIL's own code (`physical_order_for`, `bit_offsets_for`, `meaning`, `cast_meaning`; the `*_for` functions take the target's pointer width instead of a module). The shim only
+  Rust maps the types to DIL's and answers with DIL's own code (`physical_order_for`, `bit_offsets_for`, `meaning`, `cast_meaning`; the `*_for` functions take the target's layout `Rules` instead of a module). The shim only
   emits ops.
 - **Structs, tuples, arrays and packed structs** (built): one with a parameter in it is `!gen.struct<[fields in declared order], layout>`
   (its layout flags: 0 C's order, 1 `reorder`, 2 `packed`, 3 both) or `!gen.array<length, elem>` (a length `-1 - i` is parameter `i`); the `struct` dialect writes

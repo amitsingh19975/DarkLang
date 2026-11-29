@@ -1045,6 +1045,11 @@ impl<'c, 'm> Builder<'c, 'm> {
         Ok(match ty {
             DilType::Integer(n) => IntegerType::new(self.ctx, n).into(),
             DilType::Float(FloatKind::F16) => Type::float16(self.ctx),
+            // LLVM's SystemZ backend cannot select the rounding to bf16 (`fp_to_bf16`) and its failure ends the process, so there a function with
+            // bf16 stays in the VM
+            DilType::Float(FloatKind::BF16) if cfg!(target_arch = "s390x") => {
+                return Err("bf16 is not compiled for s390x: LLVM's backend cannot round to it".into());
+            }
             DilType::Float(FloatKind::BF16) => Type::bfloat16(self.ctx),
             DilType::Float(FloatKind::F32) => Type::float32(self.ctx),
             DilType::Float(FloatKind::F64) => Type::float64(self.ctx),
@@ -1445,6 +1450,14 @@ impl<'c, 'm> Builder<'c, 'm> {
                             .get_blob(*blob)
                             .ok_or("dense data that is not there")?;
                         let _ = (kind, count);
+                        // the IR's data is little endian and MLIR's raw buffer is in the host's order (a packed element is at most 64 bits)
+                        let swapped: Vec<u8>;
+                        let bytes = if cfg!(target_endian = "big") && *bits > 8 {
+                            swapped = bytes.chunks(*bits as usize / 8).flat_map(|e| e.iter().rev().copied()).collect();
+                            &swapped[..]
+                        } else {
+                            bytes
+                        };
                         // SAFETY: the buffer holds `count` packed elements of the element type, and outlives the call
                         unsafe {
                             Attribute::from_raw(mlir_sys::mlirDenseElementsAttrRawBufferGet(

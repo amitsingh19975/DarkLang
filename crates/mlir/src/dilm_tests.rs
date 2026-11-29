@@ -783,7 +783,7 @@ fn llvm_reads_constants_that_mix_numbers_and_addresses_and_big_tables() {
     let source = format!(
         "func.func @inc(%a: i64) -> i64 {{\n %one = arith.constant 1 : i64\n %r = arith.addi %a, %one : i64\n func.return %r : i64\n}}\n\
          llvm.mlir.global constant @numbers(dense<[10, 20, 30, 40]> : tensor<4xi64>) : !llvm.array<4 x i64>\n\
-         llvm.mlir.global constant @object(dense<[7, 0, 0, 0, 0, 0, 0, 0]> : tensor<8xi8>) {{relocs = [{{offset = 8 : i64, symbol = @inc}}, {{offset = 16 : i64, symbol = @numbers, addend = 16 : i64}}]}} : !llvm.struct<(i64, !llvm.ptr, !llvm.ptr)>\n\
+         llvm.mlir.global constant @object(dense<[{}]> : tensor<8xi8>) {{relocs = [{{offset = 8 : i64, symbol = @inc}}, {{offset = 16 : i64, symbol = @numbers, addend = 16 : i64}}]}} : !llvm.struct<(i64, !llvm.ptr, !llvm.ptr)>\n\
          llvm.mlir.global constant @big(dense<[{}]> : tensor<32768xi64>) : !llvm.array<32768 x i64>\n\
          func.func @tag() -> i64 {{\n %t = llvm.mlir.addressof @object : !llvm.ptr\n %v = llvm.load %t : !llvm.ptr -> i64\n func.return %v : i64\n}}\n\
          func.func @method(%x: i64) -> i64 {{\n %t = llvm.mlir.addressof @object : !llvm.ptr\n %eight = arith.constant 8 : i64\n %slot = llvm.getelementptr %t[%eight] : (!llvm.ptr, i64) -> !llvm.ptr, i8\n \
@@ -791,6 +791,8 @@ fn llvm_reads_constants_that_mix_numbers_and_addresses_and_big_tables() {
          func.func @inner() -> i64 {{\n %t = llvm.mlir.addressof @object : !llvm.ptr\n %sixteen = arith.constant 16 : i64\n %slot = llvm.getelementptr %t[%sixteen] : (!llvm.ptr, i64) -> !llvm.ptr, i8\n \
          %p = llvm.load %slot : !llvm.ptr -> !llvm.ptr\n %v = llvm.load %p : !llvm.ptr -> i64\n func.return %v : i64\n}}\n\
          func.func @far() -> i64 {{\n %t = llvm.mlir.addressof @big : !llvm.ptr\n %i = arith.constant 12345 : i64\n %at = llvm.getelementptr %t[%i] : (!llvm.ptr, i64) -> !llvm.ptr, i64\n %v = llvm.load %at : !llvm.ptr -> i64\n func.return %v : i64\n}}",
+        // the tag 7, in the byte order of the target (the host's)
+        7u64.to_ne_bytes().map(|b| b.to_string()).join(", "),
         big.join(", ")
     );
     let (text, orc, _runtime, _) = optimized_program(&source);
@@ -829,11 +831,14 @@ fn llvm_reads_constants_of_every_layout_that_hold_an_address() {
     reordered[8] = 5;
     reordered[9] = 6;
     // index, i128, f16, pointer (an image is in the byte order of the target, the host's)
-    let mut mixed = vec![0u8; 48];
+    // (an i128 is aligned to 16 bytes on x86-64 and aarch64 and to 8 on s390x: the fields after it move with it)
+    let wide_at = if cfg!(target_arch = "s390x") { 8 } else { 16 };
+    let (half_at, ptr_at) = (wide_at + 16, wide_at + 24);
+    let mut mixed = vec![0u8; wide_at + 32];
     mixed[0..8].copy_from_slice(&3u64.to_ne_bytes());
-    mixed[16..32].copy_from_slice(&77u128.to_ne_bytes());
-    mixed[32..34].copy_from_slice(&0x4400u16.to_ne_bytes());
-    mixed[40..48].copy_from_slice(&0x1000u64.to_ne_bytes());
+    mixed[wide_at..wide_at + 16].copy_from_slice(&77u128.to_ne_bytes());
+    mixed[half_at..half_at + 2].copy_from_slice(&0x4400u16.to_ne_bytes());
+    mixed[ptr_at..ptr_at + 8].copy_from_slice(&0x1000u64.to_ne_bytes());
     // a pointer and twelve numbers
     let mut table = vec![0u8; 8];
     for i in 0..12u64 {
@@ -848,7 +853,7 @@ fn llvm_reads_constants_of_every_layout_that_hold_an_address() {
     let source = format!(
         "{inc}\
          llvm.mlir.global constant @reordered({}) {{relocs = [{{offset = 0 : i64, symbol = @inc}}]}} : !llvm.struct<(i8, !llvm.ptr, i8)>\n\
-         llvm.mlir.global constant @mixed({}) {{relocs = [{{offset = 40 : i64, symbol = @inc}}]}} : !llvm.struct<(i64, i128, f16, !llvm.ptr)>\n\
+         llvm.mlir.global constant @mixed({}) {{relocs = [{{offset = {ptr_at} : i64, symbol = @inc}}]}} : !llvm.struct<(i64, i128, f16, !llvm.ptr)>\n\
          llvm.mlir.global constant @numbered({}) {{relocs = []}} : !llvm.struct<(i64, !llvm.ptr)>\n\
          llvm.mlir.global constant @run({}) {{relocs = [{{offset = 0 : i64, symbol = @inc}}]}} : !llvm.struct<(!llvm.ptr, !llvm.array<12 x i64>)>\n\
          llvm.mlir.global constant @reord({}) {{relocs = [{{offset = 0 : i64, symbol = @inc}}]}} : struct<reorder, a: i8, p: !llvm.ptr, b: i8>\n\
@@ -876,7 +881,7 @@ fn llvm_reads_constants_of_every_layout_that_hold_an_address() {
         load_byte("reord_b", "reord", 9, "i8", "%r = arith.extui %v : i8 to i64"),
         load_byte("idx_n", "idx", 0, "i64", "%r = arith.addi %v, %v : i64"),
         load_byte("tagged", "mixed", 0, "i64", "%r = llvm.mlir.constant(0 : i64) : i64").replace("%r = llvm.mlir.constant(0 : i64) : i64", "%r = arith.addi %v, %v : i64"),
-        load_byte("wide", "mixed", 16, "i128", "%r = arith.trunci %v : i128 to i64"),
+        load_byte("wide", "mixed", wide_at as i64, "i128", "%r = arith.trunci %v : i128 to i64"),
         load_byte("number", "numbered", 8, "!llvm.ptr", "%r = llvm.ptrtoint %v : !llvm.ptr to i64"),
         load_byte("run_at", "run", 8 + 8 * 7, "i64", "%r = arith.addi %v, %v : i64"),
     );

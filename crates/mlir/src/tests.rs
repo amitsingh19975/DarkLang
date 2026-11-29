@@ -2354,7 +2354,9 @@ fn the_stages_of_a_program_can_be_looked_at() {
         assert!(f.contains("twice"), "{}: {f}", s.name);
     }
     let asm = function_text("asm", &stages[5].text, "twice").unwrap();
-    assert!(asm.lines().count() >= 2 && asm.contains("ret"), "{asm}");
+    // (s390x returns with a branch to the return address in r14)
+    let returns = if cfg!(target_arch = "s390x") { "br\t%r14" } else { "ret" };
+    assert!(asm.lines().count() >= 2 && asm.contains(returns), "{asm}");
     assert!(
         !asm.contains("_main") || asm.contains("twice"),
         "only twice: {asm}"
@@ -2703,8 +2705,11 @@ fn the_code_a_jit_makes_is_registered_with_debuggers_with_its_line_table() {
     jit::lower(&context, &mut module).unwrap();
     jit::add_debug_info(&context, &mut module).unwrap();
     let orc = OrcJit::new().unwrap();
-    orc.enable_debugger_support(file)
-        .unwrap_or_else(|e| panic!("{e}"));
+    match orc.enable_debugger_support(file) {
+        // LLJIT links SystemZ code with RuntimeDyld, and the debugger plugin needs JITLink
+        Err(e) if cfg!(target_arch = "s390x") && e.contains("requires JITLink") => return,
+        result => result.unwrap_or_else(|e| panic!("{e}")),
+    }
     assert_eq!(orc.debug_file().as_deref(), Some(file));
     orc.add_module(&module, 0).unwrap();
     // a function is compiled (and its object registered) when it is first looked up
@@ -2998,7 +3003,10 @@ fn native_code_allocates_through_the_vm_heap() {
         text.contains("allocated by native code and never freed"),
         "{text}"
     );
-    // the native stack is named: `make`, called by `work`, called from the host
+    // the native stack is named: `make`, called by `work`, called from the host (frame pointers are walked on aarch64 and x86-64 only)
+    if !cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
+        return;
+    }
     for want in [
         "@make (native",
         "@work (native",
@@ -3432,8 +3440,9 @@ fn memref_alloc_and_dealloc_in_native_code_use_the_vm_heap() {
     let report = vm.leak_report();
     assert_eq!((report.leaks.len(), report.leaks[0].size), (1, 40));
     assert!(matches!(report.leaks[0].site, Site::Native(_)));
+    // (named from the frame pointers, which are walked on aarch64 and x86-64 only)
     assert!(
-        report.render().contains("@on_purpose (native"),
+        !cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) || report.render().contains("@on_purpose (native"),
         "{}",
         report.render()
     );
@@ -3813,6 +3822,10 @@ fn a_panic_deep_in_native_code_shows_the_native_functions_it_was_called_from() {
     }
     let error = vm.call_traced("a", &[Value::Int(1)]).unwrap_err();
     assert_eq!(error.message, "bad 2");
+    // the native frames are found by their frame pointers, which `vm::track` walks on aarch64 and x86-64 only
+    if !cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
+        return;
+    }
     let names: Vec<&str> = error
         .backtrace
         .frames
@@ -3978,10 +3991,13 @@ fn every_float_type_is_written_in_a_message_the_same_in_the_vm_and_natively() {
     tiering.wait_idle(std::time::Duration::from_secs(60));
     let hook = tiering.clone();
     vm.set_call_hook(move |id| hook.called(id));
+    // (on s390x a program with bf16 stays in the VM: see `build`)
+    let bf16_native = !cfg!(target_arch = "s390x");
     for f in ["floats", "big"] {
-        assert!(
+        assert_eq!(
             crate::tier::is_native(vm.runtime(), vm.function_id(f).unwrap()),
-            "{f} runs natively: {:?}",
+            bf16_native,
+            "{f}: {:?}",
             tiering.outcome(vm.function_id(f).unwrap())
         );
     }
@@ -4156,12 +4172,14 @@ fn a_parallel_loop_in_native_code_runs_on_several_threads() {
     // every iteration counted once, whatever thread had it
     assert_eq!(vm.call("spread", &[Value::Int(400)]), Ok(Value::Int(400)));
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // (without the OpenMP runtime, which some targets have no package of, a parallel loop is lowered to a serial one)
+    let spreads = cores > 1 && cfg!(dark_omp);
     let used = threads.lock().unwrap().len();
-    assert!(used > 1 || cores == 1, "{used} thread(s) on {cores} cores");
+    assert!(used > 1 || !spreads, "{used} thread(s) on {cores} cores");
     // a forall is made a parallel loop by MLIR's own pass, so it spreads too
     vm.call("each", &[Value::Int(400)]).unwrap();
     let used = forall_threads.lock().unwrap().len();
-    assert!(used > 1 || cores == 1, "forall: {used} thread(s) on {cores} cores");
+    assert!(used > 1 || !spreads, "forall: {used} thread(s) on {cores} cores");
     // sizes that do not divide among the threads, and none at all
     for n in [0i64, 1, 3, 7, 1000, 100_003] {
         assert_eq!(

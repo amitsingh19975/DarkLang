@@ -1033,7 +1033,7 @@ impl OrcJit {
         let need_quad = *NEED_QUAD.get_or_init(|| self.lookup("__addtf3").is_err());
         let exports: Vec<dark_lang_common::runtime::Export> = crate::softfloat::routines()
             .into_iter()
-            .filter(|(name, _)| need_quad || name.starts_with("__dark_") || name.starts_with("print"))
+            .filter(|(name, _)| need_quad || name.starts_with("__dark_") || name.starts_with("print") || name == "memrefCopy")
             .map(|(name, address)| dark_lang_common::runtime::Export {
                 name: name.to_owned(),
                 address,

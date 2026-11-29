@@ -224,6 +224,15 @@ impl CpuArch {
         }
     }
 
+    /// The largest alignment, in bytes, the C ABI gives a scalar or a 16-byte vector: SystemZ aligns `i128`, `f128` and 16-byte vectors to 8
+    /// (LLVM's `f128:64`, `v128:64`, and no rule for `i128`); the rest go up to 16.
+    pub const fn max_align(self) -> u64 {
+        match self {
+            CpuArch::SystemZ => 8,
+            _ => 16,
+        }
+    }
+
     /// Pointer size in bytes for this arch.
     pub const fn pointer_size(self) -> usize {
         (self.bits() / 8) as usize

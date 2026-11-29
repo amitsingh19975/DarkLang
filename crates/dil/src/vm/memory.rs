@@ -45,9 +45,9 @@ pub fn get_uint(bytes: &[u8], little: bool) -> u128 {
     }
 }
 
-/// The bytes an integer wider than 128 bits is held in: `pattern` (its `bits` bits, non-negative) in its `bits.div_ceil(8)` bytes in the machine's
+/// The bytes an integer wider than 64 bits is held in, the way LLVM lays it out: `pattern` (its `bits` bits, non-negative) in its `bits.div_ceil(8)` bytes in the machine's
 /// order, then zero up to `size` (LLVM keeps the value at the start of the room on either kind of machine).
-pub(crate) fn wide_to_bytes(pattern: &rug::Integer, bits: u32, size: usize) -> Result<Vec<u8>, String> {
+pub fn wide_to_bytes(pattern: &rug::Integer, bits: u32, size: usize) -> Result<Vec<u8>, String> {
     let store = bits.div_ceil(8) as usize;
     let mut digits = pattern.to_digits::<u8>(rug::integer::Order::Lsf);
     if digits.len() > store || store > size {
@@ -61,8 +61,8 @@ pub(crate) fn wide_to_bytes(pattern: &rug::Integer, bits: u32, size: usize) -> R
     Ok(digits)
 }
 
-/// The integer of `bits` (more than 128) whose bytes start `bytes` (the inverse of [`wide_to_bytes`]).
-pub(crate) fn wide_from_bytes(bytes: &[u8], bits: u32) -> rug::Integer {
+/// The integer of `bits` (more than 64) whose bytes start `bytes` (the inverse of [`wide_to_bytes`]).
+pub fn wide_from_bytes(bytes: &[u8], bits: u32) -> rug::Integer {
     let store = &bytes[..bits.div_ceil(8) as usize];
     let order = if NATIVE_LITTLE { rug::integer::Order::Lsf } else { rug::integer::Order::Msf };
     let mut n = rug::Integer::from_digits(store, order);
