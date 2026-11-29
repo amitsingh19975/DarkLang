@@ -257,10 +257,13 @@ mod tests {
     use crate::testing::convert::run;
     use dark_lang_common::index::Index;
 
-    /// The layout of the first function parameter's type in `src`.
+    /// The layout of the first function parameter's type in `src`, for x86-64 whatever the host (SystemZ's narrower alignments are
+    /// `systemz_aligns_a_wide_integer_to_8_bytes`).
     fn of(src: &str) -> (Option<TypeLayout>, Option<Vec<u64>>) {
-        let c = run(&format!("func.func private @f({src})"));
+        use dark_lang_features::{cpu::CpuArch, os::OperatingSystem, target::TargetSpec, triple::TargetTriple};
+        let mut c = run(&format!("func.func private @f({src})"));
         assert!(!c.has_error, "{}", c.diagnostics);
+        c.module.target = TargetSpec::new(TargetTriple::new(CpuArch::X86_64, OperatingSystem::Linux));
         let f = c
             .module
             .ops

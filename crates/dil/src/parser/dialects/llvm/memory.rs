@@ -983,15 +983,17 @@ impl InitBuilder<'_> {
     /// The size and the alignment LLVM gives a type of `lowered` (the types that come out of [`Self::lowered`]).
     fn llvm_layout(&self, ty: crate::parser::ir::ids::TypeId) -> Option<(usize, usize)> {
         use crate::parser::ir::types::{Dim, FloatKind};
+        // (a target may align its widest scalars below their size: SystemZ aligns `i128` and `f128` to 8)
+        let cap = self.module.target.triple.arch.max_align() as usize;
         match self.ctx.get_type(ty.base())?.clone() {
             Type::Integer(n) if (1..=128).contains(&n) => {
                 let size = (n as usize).div_ceil(8).next_power_of_two();
-                Some((size, size))
+                Some((size, size.min(cap)))
             }
             Type::Float(FloatKind::F16 | FloatKind::BF16) => Some((2, 2)),
             Type::Float(FloatKind::F32) => Some((4, 4)),
             Type::Float(FloatKind::F64) => Some((8, 8)),
-            Type::Float(FloatKind::F128) => Some((16, 16)),
+            Type::Float(FloatKind::F128) => Some((16, 16.min(cap))),
             Type::Ptr => Some((self.width, self.width)),
             Type::Array { elem, len: Dim::Fixed(n) } => {
                 let (size, align) = self.llvm_layout(elem)?;
