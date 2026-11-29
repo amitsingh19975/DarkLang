@@ -10,10 +10,6 @@
 #include "llvm/ExecutionEngine/Orc/IRCompileLayer.h"
 #include "llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h"
 #include "llvm/ExecutionEngine/Orc/Debugging/DebuggerSupport.h"
-#include "llvm/ExecutionEngine/Orc/EHFrameRegistrationPlugin.h"
-#include "llvm/ExecutionEngine/Orc/Shared/ExecutorAddress.h"
-#include "llvm/ExecutionEngine/Orc/Shared/WrapperFunctionUtils.h"
-#include "llvm/ExecutionEngine/Orc/TargetProcess/RegisterEHFrames.h"
 #include "llvm/ExecutionEngine/Orc/ExecutorProcessControl.h"
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/ExecutionEngine/Orc/MapperJITLinkMemoryManager.h"
@@ -74,44 +70,6 @@ private:
 };
 } // namespace
 
-#if defined(__s390x__)
-// Whether an `.eh_frame` section holds an FDE (a record whose id is not 0, the id of a CIE). libgcc keeps registered frames by the code their
-// FDEs cover: a section with none (the one of an object of data alone) covers nothing, so registering it records nothing, and deregistering it
-// later fails libgcc's assert, which aborts.
-static bool has_fde(const char *at, size_t size) {
-  const char *end = at + size;
-  while (at + 8 <= end) {
-    uint32_t length, id;
-    std::memcpy(&length, at, 4);
-    if (length == 0) return false;
-    // (the 64-bit form, which LLVM does not emit: taken as having one)
-    if (length == 0xffffffffu) return true;
-    std::memcpy(&id, at + 4, 4);
-    if (id != 0) return true;
-    at += 4 + size_t(length);
-  }
-  return false;
-}
-
-// ORC's actions that register and deregister an object's `.eh_frame` when its memory is finalized and freed, for a section with an FDE only.
-static shared::CWrapperFunctionBuffer register_frames(const char *data, size_t size) {
-  using namespace shared;
-  return WrapperFunction<SPSError(SPSExecutorAddrRange)>::handle(data, size, [](ExecutorAddrRange range) -> Error {
-           if (!has_fde(range.Start.toPtr<const char *>(), range.size())) return Error::success();
-           return registerEHFrameSection(range.Start.toPtr<const void *>(), range.size());
-         })
-      .release();
-}
-static shared::CWrapperFunctionBuffer deregister_frames(const char *data, size_t size) {
-  using namespace shared;
-  return WrapperFunction<SPSError(SPSExecutorAddrRange)>::handle(data, size, [](ExecutorAddrRange range) -> Error {
-           if (!has_fde(range.Start.toPtr<const char *>(), range.size())) return Error::success();
-           return deregisterEHFrameSection(range.Start.toPtr<const void *>(), range.size());
-         })
-      .release();
-}
-#endif
-
 extern "C" {
 
 // Marks an LLVM module so `TieredCompiler` compiles it with the `CodeGenOptLevel::None` fast backend.
@@ -139,15 +97,11 @@ char *dark_lljit_create(const char *orc_rt, void **out) {
         return std::make_unique<TieredCompiler>(std::move(*opt_tm), std::move(*fast_tm));
       });
 #if defined(__s390x__)
-  // LLJIT links SystemZ code with RuntimeDyld, and registering code with a debugger takes JITLink, which has SystemZ too: link with it, and
-  // register each object's unwind tables (what LLJIT does when it picks JITLink itself, but skipping a section with no FDE: see `has_fde`), so
-  // the unwinder walks JIT frames
+  // LLJIT links SystemZ code with RuntimeDyld, and registering code with a debugger takes JITLink, which has SystemZ too: link with it (LLJIT
+  // registers each object's unwind tables with the layer it is given, so the unwinder still walks JIT frames)
   if (orc_rt == nullptr) {
     builder.setObjectLinkingLayerCreator([](ExecutionSession &es) -> Expected<std::unique_ptr<ObjectLayer>> {
-      auto layer = std::make_unique<ObjectLinkingLayer>(es);
-      layer->addPlugin(std::make_unique<EHFrameRegistrationPlugin>(ExecutorAddr::fromPtr(&register_frames),
-                                                                   ExecutorAddr::fromPtr(&deregister_frames)));
-      return std::unique_ptr<ObjectLayer>(std::move(layer));
+      return std::make_unique<ObjectLinkingLayer>(es);
     });
   }
 #endif
