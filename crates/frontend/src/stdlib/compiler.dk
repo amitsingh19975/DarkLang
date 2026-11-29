@@ -1,1 +1,167 @@
+use .base
+use .meta
+use .string.{ str }
+use .syntax.{ Span }
+
+// The build program's view of the compiler (frontend-meta.md sections 7, 9, 11, 12): `build :: fn(w: Workspace)` in `build.dk`. The build
+// program is an ordinary program the compiler runs first; its own code is plain `match`, `for` and `if`. Everything here is compile time only.
+
+// how much type information the program keeps at run time (frontend-syntax.md section 25)
 InfoLevel :: enum(u8) { none, minimal, full }
+
+BuildMode :: enum { debug, release, profile, test }     // `dark build --mode=release`; the default is debug
+OptLevel  :: enum { none, size, speed }
+OutputKind :: enum { executable, staticLibrary, sharedLibrary }
+GpuBackend :: enum { spirv, metal, ptx, gcn, wgsl }
+
+// Options are a struct of optional fields: `w.set(.{ opt = .speed, lto = true })` changes what it names and nothing else.
+Options :: struct {
+    opt:              ?OptLevel     = .none,
+    lto:              ?bool         = .none,
+    targets:          ?[]str        = .none,     // target triples or names: "linux-x64"; none: the host
+    gpuBackends:      ?[]GpuBackend = .none,
+    info:             ?InfoLevel    = .none,
+    warningsAsErrors: ?bool         = .none,
+    hotReload:        ?bool         = .none,     // a shared library that can be loaded again while the program runs
+    testFilter:       ?str          = .none,     // `dark test --filter=parser`
+    testSkipSlow:     ?bool         = .none,
+}
+
+// Which declarations a meta function runs on: every field is optional, and the ones given must all match. The fields become index lookups and bit
+// tests; only `filter` runs code.
+Select :: struct {
+    package:  ?Package = .none,
+    path:     ?str     = .none,      // a glob inside the package: "audio/**"
+    kind:     ?DeclKind = .none,
+    name:     ?str     = .none,      // a glob: "test*"
+    isPublic: ?bool    = .none,
+    tagged:   ?AnyTag  = .none,
+    filter:   ?fn(d: Decl) -> bool = .none,
+}
+
+WorkspaceOptions :: struct {
+    name:   str,
+    target: ?str        = .none,     // none: the same as the workspace that made it; "host": the machine running the build
+    mode:   ?BuildMode  = .none,
+    kind:   OutputKind  = .executable,
+    deps:   []Package   = [],
+}
+
+@comptime @compiler(Build.Workspace)
+Workspace :: struct(opaque)
+
+extend Workspace {
+    // ---- what is built ----
+    @compiler(Build.package)   package   :: fn(self, name: str, entry: ?str = .none, path: ?str = .none, deps: []Package = []) -> Package
+    @compiler(Build.addRoot)   addRoot   :: fn(self, dir: str)                    // packages under `dir` are found from `use` paths
+    @compiler(Build.addSource) addSource :: fn(self, name: str, text: str)       // added again under the same name, it replaces the old one
+    @compiler(Build.workspace) workspace :: fn(self, o: WorkspaceOptions) -> Workspace
+
+    // ---- how ----
+    @compiler(Build.set)    set    :: fn(self, o: Options)
+    @compiler(Build.define) define :: fn(self, name: str, value: $T)            // read in code with `build.define(name)`
+    @compiler(Build.grant)  grant  :: fn(self, package: str, ...caps: Capability)
+
+    // run a meta function on a selection; the arguments after `in` fill the meta function's own parameters (`w.use(retry, times = 5, in = ...)`)
+    @compiler(Build.use) use :: fn(self, f: $F, in: Select = .{}, ...args: $A)
+
+    // ---- what the build was asked to do ----
+    @compiler(Build.mode)    mode    :: fn(self) -> BuildMode
+    @compiler(Build.args)    args    :: fn(self) -> Args
+    @compiler(Build.ci)      ci      :: fn(self) -> bool          // the CI environment variable is set
+    @compiler(Build.outDir)  outDir  :: fn(self) -> str
+    @compiler(Build.dirName) dirName :: fn(self) -> str           // the folder `dark build` ran in
+
+    // ---- building ----
+    // builds now and returns the result; without it, the build starts when `build` returns
+    @compiler(Build.build) build :: fn(self) -> BuildResult
+    @compiler(Build.stop)  stop  :: fn(self, reason: str) -> never   // ends every workspace cleanly
+    @compiler(Build.log)   log   :: fn(self, msg: str)
+
+    // the escape hatch: the chosen events, one at a time, each held until it gets a reply (frontend-meta.md section 9)
+    @compiler(Build.intercept) intercept :: fn(self, o: InterceptOptions) -> Intercept
+
+    // a copy of a lowered function with other DIL passes, runnable now (autotuning)
+    @compiler(Build.variant) variant :: fn(self, f: Lowered(.function), passes: str) -> Runnable
+}
+
+// the command line after `dark build`: `--name=value` and `--flag`
+@comptime @compiler(Build.Args)
+Args :: struct(opaque)
+
+extend Args {
+    @compiler(Build.Args.get)  get  :: fn(self, name: str) -> ?str
+    @compiler(Build.Args.has)  has  :: fn(self, name: str) -> bool
+    @compiler(Build.Args.list) list :: fn(self, name: str) -> ?[]str      // `--targets=a,b,c`
+}
+
+@comptime @compiler(Build.Result)
+BuildResult :: struct(opaque)
+
+extend BuildResult {
+    @compiler(Build.Result.ok)         ok         :: fn(self) -> bool
+    @compiler(Build.Result.decls)      decls      :: fn(self, s: Select = .{}) -> []Decl
+    @compiler(Build.Result.symbols)    symbols    :: fn(self) -> []Symbol
+    @compiler(Build.Result.executable) executable :: fn(self, name: str) -> Artifact
+    @compiler(Build.Result.artifacts)  artifacts  :: fn(self) -> []Artifact     // one per target and output
+    @compiler(Build.Result.errors)     errors     :: fn(self) -> []Diagnostic
+}
+
+@comptime @compiler(Build.Artifact)
+Artifact :: struct(opaque)
+
+extend Artifact {
+    @compiler(Build.Artifact.path)   path   :: fn(self) -> str
+    @compiler(Build.Artifact.target) target :: fn(self) -> str
+    @compiler(Build.Artifact.size)   size   :: fn(self) -> u64
+    @compiler(Build.Artifact.run)    run    :: fn(self, args: []str) -> str    // runs it and returns its output; needs the `process` grant for external code
+}
+
+// something compiled that compile-time code can call (a variant, a tool built by another workspace)
+@comptime @compiler(Build.Runnable)
+Runnable :: struct(opaque)
+
+// =====================================================================================================================
+// The intercept loop
+// =====================================================================================================================
+
+EventKind :: enum { package, declared, header, sized, checked, lowered, missing, diagnostic, idle, done }
+
+InterceptOptions :: struct {
+    events: []EventKind,
+    in:     Select = .{},
+}
+
+// what the loop receives: only the kinds it asked for, so a `match` over them needs no `_` arm
+Event :: enum {
+    package(Package),
+    declared(Declared(.any)),
+    header(Header(.any)),
+    sized(Sized(.any)),
+    checked(Checked(.any)),
+    lowered(Lowered(.any)),
+    missing(Missing(.any)),
+    diagnostic(Diagnostic),
+    idle(Idle),                 // nothing else can run
+    done(BuildResult),
+}
+
+extend Event {
+    // every event gets exactly one reply; until then that stage of that declaration is held, and everything else goes on
+    @compiler(Build.Event.reply) reply :: fn(self, c: Change)
+}
+
+@comptime @compiler(Build.Intercept)
+Intercept :: struct(opaque)
+
+extend Intercept {
+    // `for e in w.intercept(...)`: the events, in a deterministic order (stage, then source position)
+    @compiler(Build.Intercept.next) next :: fn(inout self) -> ?Event
+}
+
+@comptime @compiler(Build.Idle)
+Idle :: struct(opaque)
+
+extend Idle {
+    @compiler(Build.Idle.missing) missing :: fn(self) -> []Missing(.any)    // every unresolved name and member in the build
+}

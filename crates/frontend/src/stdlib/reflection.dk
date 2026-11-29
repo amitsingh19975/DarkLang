@@ -1,5 +1,5 @@
 use .base
-use .build
+use .compiler.{ InfoLevel }
 use .syntax.{ Ident }     // only the name type: syntax.dk has its own `Mode`
 
 RelPtr :: struct(transparent, $T: type) {
@@ -14,8 +14,9 @@ RelSlice :: struct(c, $T: type) {
 StrData :: struct(c) { len: u32 }
 RelStr :: RelPtr(StrData)
 
-// a record's number in the array; 31 bits, so `?TypeRef` (a reference that may be empty) is as small as a `TypeRef`: the spare bit holds the tag
-TypeRef :: struct(transparent) { index: u31 }
+// a record's number in the array. Packed into 31 bits, so `?TypeRef` (a reference that may be empty) keeps its tag in the spare bit and is as
+// small as a `TypeRef`: an optional takes a niche only when its payload is packed (section 4)
+TypeRef :: struct(packed) { index: u31 }
 
 // the small integers the packed words below are made of
 u2 :: UInt(2)
@@ -23,7 +24,8 @@ u31 :: UInt(31)
 
 Mode      :: enum(u2) { in, inout, out, move }
 ArrayForm :: enum(u2) { array, slice, vector }
-Layout    :: enum(u2) { reorder, c, packed }
+// a record's layout words, as the IR has them: neither is C's order (`struct(c)`); a plain `struct` is `reorder`
+LayoutFlags :: struct(packed) { reorder: bool, packed: bool }
 
 Flags :: struct(packed) {
     isPacked: bool,
@@ -38,7 +40,7 @@ Flags :: struct(packed) {
 
 IntExtra      :: struct(packed) { restricted: bool }     // the integer has a range narrower than its width: it is in `BlobHeader.ranges`
 ArrayExtra    :: struct(packed) { form: ArrayForm }
-RecordExtra   :: struct(packed) { layout: Layout, isUnion: bool, pinned: bool }
+RecordExtra   :: struct(packed) { layout: LayoutFlags, isUnion: bool, pinned: bool }
 FunctionExtra :: struct(packed) { resultMode: Mode, unsafe: bool, variadic: bool }
 VariantsExtra :: struct(packed) { hasPayload: bool, pinned: bool, open: bool }   // open: values other than the variants are valid (`enum(T, open)`)
 
@@ -196,7 +198,7 @@ Arg :: struct(c) {
 
 // the widths are fixed (not `usize`): a blob is read by the compiler on the host for a target that may be another size
 // the range of a `Range(T, lo, hi)` integer (`restricted`): the bit patterns of `lo` and `hi`; a range that wraps (`lo > hi` as `T` orders them) holds
-// `lo` up to the largest value and the smallest up to `hi`. The free patterns, where `?T` keeps its none, are the ones after `hi`
+// `lo` up to the largest value and the smallest up to `hi`. The free patterns, where a packed `?T` keeps its none, are the ones after `hi`
 RangeEntry :: struct(c) {
     lo: u128,
     hi: u128,

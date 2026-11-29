@@ -207,7 +207,7 @@ marked (host) types        no IR type: an error in any IR signature
 
 ### The marker
 
-An attribute on a type (name undecided, written *marked* here) for types that never exist at runtime. It means:
+`@comptime` on a type, for types that never exist at runtime (a *marked* type). It means:
 
 1. The type has no target layout: target `sizeOf`, runtime storage and FFI are errors. It does have a host layout in
    the VM, so comptime code constructs, matches and stores values normally.
@@ -215,8 +215,9 @@ An attribute on a type (name undecided, written *marked* here) for types that ne
 3. It propagates to containing types and to functions that take, return or build such values. Calling such a function
    from runtime code is an error.
 
-The marked roots are `Leaf`, `Mode`, `Category`, `ShapeId`, `Kind` and the types built from them, `Flavour`, and the
-compiler's opaque `Token`, `Ident`, `Code`, `Span`, `ShapeId`, `Builder`. The error names the chain: which type, through which field, reaches
+The marked roots are `Leaf`, `Mode`, `Category`, `ShapeId`, `Kind` and the types built from them, `Flavour`, the
+compiler's opaque `Token`, `Ident`, `Code`, `Span`, `ShapeId`, `Builder`, and the metaprogramming types of `meta.dk` and `compiler.dk`
+(`Decl`, `Tag`, the event payloads, `Workspace`; `frontend-meta.md`). The error names the chain: which type, through which field, reaches
 which runtime function. It is orthogonal to the compiler binding (section 10): `Leaf` has both, `Array` only the binding.
 
 ## 5. Library base
@@ -528,14 +529,14 @@ Flavour :: struct { ... }                                                 // att
 - `fn.syntax` is sugar for a `Syntax` value:
   ```text
   forIn :: Syntax(Code){
-      sig = { result = .stmt, items = [
-          { name = "for" },
-          { name = x,    kind = .binder },
-          { name = "in" },
-          { name = it,   kind = .expr },
-          { name = s,    kind = .opt(Step) },
-          { name = body, kind = .block } ] },
-      build = fn(x: Code, it: Code, s: ?Code, body: Code) -> Code { builtin.node.for(x, it, body, step: s) },
+      sig = .{ result = .stmt, items = [
+          .{ name = "for" },
+          .{ name = x,    kind = .binder },
+          .{ name = "in" },
+          .{ name = it,   kind = .expr },
+          .{ name = s,    kind = .opt(Step) },
+          .{ name = body, kind = .block } ] },
+      build = fn(x: Code, it: Code, s: ?Code, body: Code) -> Code { builtin.node.for(x, it, body, step = s) },
   }
   ```
 - Helper constructors (`Alt.oneOf`, `Rep.opt`, `Rep.many`, `Rep.some`) are static functions found by the leading dot.
@@ -575,19 +576,19 @@ name or position. It is accepted only in the compiler tree.
 @private ResultAnn :: fn.syntax(->, c: .iden) { variantNamed(Category, c) }
 
 fn.syntax :: @fn.flavour(
-    attrs:  allow(private, inline, shadow, since(int), deprecated(string)),   // placeholder spelling
-    items:  .many(ItemPat, ","),
-    result: .opt(ResultAnn),
-    body:   .callBlock,
+    attrs  = allow(private, inline, shadow, since(int), deprecated(string)),   // placeholder spelling
+    items  = .many(ItemPat, ","),
+    result = .opt(ResultAnn),
+    body   = .callBlock,
 )
 
 @private IrParam :: fn.syntax(name: .ssa, ":", m: .opt(Mode), t: .type) { builtin.syntax.irParam(name, m, t) }   // Mode: in, inout, out, move
 
 fn.ir :: @fn.flavour(
-    attrs:  allow(private, inline, since(int), deprecated(string)),
-    items:  .many(IrParam, ","),
-    result: .opt(ResultAnn),
-    body:   .irRegion,
+    attrs  = allow(private, inline, since(int), deprecated(string)),
+    items  = .many(IrParam, ","),
+    result = .opt(ResultAnn),
+    body   = .irRegion,
 )
 ```
 
@@ -606,7 +607,7 @@ fn.ir :: @fn.flavour(
 @private Step :: fn.syntax(step, n: .oneOf(.iden, .literal)) { builtin.node.step(n) }
 
 forIn :: fn.syntax(for, x: .binder, in, it: .expr, s: .opt(Step), body: .block) -> stmt {
-    builtin.node.for(x, it, body, step: s)
+    builtin.node.for(x, it, body, step = s)
 }
 
 unless :: fn.syntax(unless, c: .expr, body: .block) -> stmt {
@@ -1285,11 +1286,11 @@ ctx.allocator.alloc(size = n, align = Align.of(T))       // the receiver of `x.f
 ### Declaring an operator
 
 ```text
-+   :: @operator(.infix, group: .addition)
--   :: @operator(.infix, group: .addition)
++   :: @operator(.infix, group = .addition)
+-   :: @operator(.infix, group = .addition)
 -   :: @operator(.prefix)                                   // same token, another fixity
-&&  :: @operator(.infix, group: .logicalAnd, lazy: .rhs)
-<+> :: @operator(.infix, group: .addition)                  // a user token
+&&  :: @operator(.infix, group = .logicalAnd, lazy = .rhs)
+<+> :: @operator(.infix, group = .addition)                  // a user token
 ```
 
 - `@operator(...)` is a value directive that builds an `Operator` value and registers it into the grammar when its node
@@ -1313,9 +1314,9 @@ ctx.allocator.alloc(size = n, align = Align.of(T))       // the receiver of `x.f
   group. User-defined groups are later (they need partial-order merging across imports). The parser's binding powers
   are dense integers derived from the group order, in the same layered tables as forms.
 - `name:` is the word error messages use ("no addition (`+`) for (Vec2, i32)"), and `base:` names the operator a compound
-  assignment derives from (`+= :: @operator(.infix, group: .assignment, base: +)`: `a += b` is `a = a + b` unless
+  assignment derives from (`+= :: @operator(.infix, group = .assignment, base = +)`: `a += b` is `a = a + b` unless
   overloaded). There is no `trait:` field: operators are not linked to traits (section 20).
-- `lazy: .rhs` is a property of the operator, so every overload agrees. The overload's parameter is an ordinary
+- `lazy = .rhs` is a property of the operator, so every overload agrees. The overload's parameter is an ordinary
   `bool`; the right side is evaluated on first use inside the body (call-by-need), which is a branch once inlined.
 
 ### Overloads
@@ -1549,7 +1550,7 @@ A Jai-style record per type, used for introspection at compile time and at run t
 - **The rest of the layer** (accepted: the 16-bit `extra` slot for small per-variant values, and the `huge` escape for sizes
   and lengths of 4 GiB or 2^32 elements and more, which keep records at 32 bytes):
   ```text
-  TypeRef :: struct(transparent) { index: u31 }                  // resolves to base + index * 32; a reference that may be empty is `?TypeRef`: the free pattern, still 4 bytes
+  TypeRef :: struct(packed) { index: u31 }                       // resolves to base + index * 32; a reference that may be empty is `?TypeRef`: packed, so its tag is the spare bit, still 4 bytes
 
   Member  :: struct { name: RelStr, type: TypeRef, offset: u32, flags: u32 }
   Variant :: struct { name: RelStr, value: i64, payload: TypeRef }           // payload is null for a plain variant
@@ -2140,7 +2141,7 @@ lists, Swift's or C++'s (Rust's inference and `move`); a `[...]` list after `{` 
 
 Loop tuning: the split on the iterable (`(0..n).grain(4096)`, rayon's style: it would type-check where it means nothing); arguments on the
 variant (`for.parallel(grain = n) (i, j) in ...`, where `(` is also a tuple pattern); `@unroll` and `@vectorize` attributes (the `with` clause
-instead); a `@comptime` field attribute (`$` on the field).
+instead); a `@comptime` attribute on a field (a field known at compile time is written `$name`; `@comptime` marks a type, section 4).
 
 Errors: exceptions and unwinding; Swift's `throws`, `try` and `rethrows` as the surface (`T ! never` is `T` instead); `T | E` as the whole result
 (it collapses when `T` is `E`); `T ! E` and the other type sugar as replaceable stdlib forms (the compiler's, section 5); inferred error sets (Zig's: a signature says its errors); a user conversion hook at `?` (Rust's `From`).
@@ -2154,7 +2155,7 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
 
 ## 30. Open
 
-1. The name of the marker attribute (*marked* above): `meta`, `host`, `ephemeral` or other.
+1. ~~The name of the marker attribute~~: decided, `@comptime` (section 4).
 2. Imports (decided in sections 6 and 15; open parts): the spelling of the explicit syntax import (`use.syntax`) and
    of the build-script grant (`w.trustSyntax`); the entry file name (`module.dk`); whether forms are exported per
    package or per module (so what a stdlib `use std.control` activates); the root and lock APIs (`addRoot`,

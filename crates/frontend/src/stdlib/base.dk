@@ -647,7 +647,7 @@ extend Range($T, $Lo, $Hi) {
     }
 }
 
-// `lazy: .rhs` in the declaration makes the call site skip evaluating `b` when `a` already decides
+// `lazy = .rhs` in the declaration makes the call site skip evaluating `b` when `a` already decides
 @inline
 && :: fn.op(a: bool, b: bool) -> bool {
     return #ir(%f = false) {

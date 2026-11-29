@@ -3,19 +3,21 @@ builtin :: use @compiler(builtin)
 // The compiler's own ids. `opaque`: no fields the language can see. The binding gives each its layout (a plain integer across the boundary)
 // and copy, `==` and hash; nothing else (no arithmetic), and none is built here. An opaque type without a binding is an incomplete type, used
 // only behind a pointer (an FFI handle).
-@compiler(Token)   Token   :: struct(opaque)    // one lexed token
-@compiler(Ident)   Ident   :: struct(opaque)    // an interned name
-@compiler(Code)    Code    :: struct(opaque)    // a piece of parsed syntax of any kind (Jai's `Code`); made only by quotes, `Code.parse` and `builtin.node.*`
-@compiler(Span)    Span    :: struct(opaque)    // a source range
-@compiler(ShapeId) ShapeId :: struct(opaque)    // a declared sub-pattern, by name: a `Syntax` constant converts to it where an `Atom` is expected
-@compiler(Builder) Builder :: struct(opaque)    // what a form runs on its captures
+@comptime @compiler(Token)   Token   :: struct(opaque)    // one lexed token
+@comptime @compiler(Ident)   Ident   :: struct(opaque)    // an interned name
+@comptime @compiler(Code)    Code    :: struct(opaque)    // a piece of parsed syntax of any kind (Jai's `Code`); made only by quotes, `Code.parse` and `builtin.node.*`
+@comptime @compiler(Span)    Span    :: struct(opaque)    // a source range
+@comptime @compiler(ShapeId) ShapeId :: struct(opaque)    // a declared sub-pattern, by name: a `Syntax` constant converts to it where an `Atom` is expected
+@comptime @compiler(Builder) Builder :: struct(opaque)    // what a form runs on its captures
 
+@comptime
 Mode :: enum {
     @compiler(Mode.opt)  opt,
     @compiler(Mode.many) many,
     @compiler(Mode.some) some,
 }
 
+@comptime
 Category :: enum {
     @compiler(Category.stmt) stmt,
     @compiler(Category.expr) expr,
@@ -24,6 +26,7 @@ Category :: enum {
     @compiler(Category.pat)  pat,
 }
 
+@comptime
 Leaf :: enum {
     @compiler(Parser.token)      token,
     @compiler(Parser.iden)       iden,
@@ -65,6 +68,7 @@ Rep :: struct {
     @compiler(Kind.Rep.sep)  sep: ?Token,
 }
 
+@comptime
 Kind :: enum {
     @compiler(Kind.atom) atom(Atom),
     @compiler(Kind.alt)  alt(Alt),
@@ -140,18 +144,18 @@ extend Span {
 // `: k` after an item's name; `k` is evaluated at comptime as a Kind
 @private
 KindAnn :: Syntax(Kind){
-    sig = { result = .none, items = [
-        { name = ":" },
-        { name = k, kind = .expr } ] },
+    sig = .{ result = .none, items = [
+        .{ name = ":" },
+        .{ name = k, kind = .expr } ] },
     build = fn(k: Code) -> Kind { builtin.syntax.kindOf(k) },
 }
 
 // one item of a form's list: `name` or `name: kind`, where the name is an identifier or an exact token
 @private
 ItemPat :: Syntax(Item){
-    sig = { result = .none, items = [
-        { name = name, kind = .oneOf(.iden, .token) },
-        { name = ann,  kind = .opt(KindAnn) } ] },
+    sig = .{ result = .none, items = [
+        .{ name = name, kind = .oneOf(.iden, .token) },
+        .{ name = ann,  kind = .opt(KindAnn) } ] },
     build = fn(name: Name, ann: ?Kind) -> Item { builtin.syntax.item(name, ann) },
 }
 
@@ -159,9 +163,9 @@ ItemPat :: Syntax(Item){
 // second token is marked glued directly instead of through the flavour that this pattern helps to define.
 @private
 GluePat :: Syntax(Glue){
-    sig = { result = .none, items = [
-        { name = "." },
-        { name = "glued", glued = true } ] },
+    sig = .{ result = .none, items = [
+        .{ name = "." },
+        .{ name = "glued", glued = true } ] },
     build = fn() -> Glue { .glued },
 }
 
@@ -169,17 +173,17 @@ GluePat :: Syntax(Glue){
 // possible results (`stmt`, `expr`, `item`, `type`, `pat`) from the signature
 @private
 ResultAnn :: Syntax(Category){
-    sig = { result = .none, items = [
-        { name = "->" },
-        { name = c, kind = builtin.syntax.variants(Category) } ] },
+    sig = .{ result = .none, items = [
+        .{ name = "->" },
+        .{ name = c, kind = builtin.syntax.variants(Category) } ] },
     build = fn(c: Token) -> Category { builtin.syntax.variantOf(Category, c) },
 }
 
 fn.syntax :: @fn.flavour(
-    attrs:  allow(private, inline, shadow, since(int), deprecated(string)),
-    items:  .many(.oneOf(ItemPat, GluePat), ","),      // the compiler applies each `.glued` to the item after it
-    result: .opt(ResultAnn),
-    body:   .callBlock,
+    attrs  = allow(private, inline, shadow, since(int), deprecated(string)),
+    items  = .many(.oneOf(ItemPat, GluePat), ","),      // the compiler applies each `.glued` to the item after it
+    result = .opt(ResultAnn),
+    body   = .callBlock,
 )
 
 // MARK: If-else Syntax
