@@ -63,47 +63,58 @@ impl SourceFile {
             };
             let mut scan = Scan::default();
             let end = t.size().saturating_sub(1);
+            // by kind and interned id: no token's text is read until a `.syntax` variant is found
+            let ids = t.value_store.identifiers();
+            let (syntax, fn_, use_) = (ids.intern("syntax"), ids.intern("fn"), ids.intern("use"));
+            let kind = |i: usize| t.get_kind(TokenIndex::new(i as i32));
+            let word = |i: usize| {
+                (kind(i) == Tok::Identifier).then(|| t.get_identifier(TokenIndex::new(i as i32)))
+            };
             for i in 0..end.saturating_sub(2) {
-                let variant =
-                    text(i + 1) == "." && glued(i + 1) && text(i + 2) == "syntax" && glued(i + 2);
+                if kind(i + 1) != Tok::Dot {
+                    continue;
+                }
+                let variant = word(i + 2) == Some(syntax) && glued(i + 1) && glued(i + 2);
                 if !variant {
                     continue;
                 }
-                match &*text(i) {
-                    "fn" => scan.exports_syntax = true,
-                    "use" => {
-                        // `.a` (this package) or `p.a`: the segments up to the line's end
-                        let mut j = i + 3;
-                        let relative = j < end && text(j) == ".";
-                        if relative {
-                            j += 1;
-                        }
-                        let mut segments = Vec::new();
-                        while j < end && t.get_kind(TokenIndex::new(j as i32)) == Tok::Identifier {
-                            segments.push(text(j).into_owned());
-                            if !(j + 2 < end && text(j + 1) == "." && glued(j + 1)) {
-                                break;
-                            }
-                            j += 2;
-                        }
-                        let module = segments.pop().unwrap_or_default();
-                        let package = if relative {
-                            None
-                        } else {
-                            segments.first().cloned().or(Some(String::new()))
-                        };
-                        let namespaced = i >= 2
-                            && t.get_kind(TokenIndex::new(i as i32 - 1)) == Tok::ColonColon
-                            && t.get_kind(TokenIndex::new(i as i32 - 2)) == Tok::Identifier;
-                        scan.imports.push(SyntaxImport {
-                            at: i,
-                            package,
-                            module,
-                            namespaced,
-                        });
-                    }
-                    _ => {}
+                let head = word(i);
+                if head == Some(fn_) {
+                    scan.exports_syntax = true;
+                    continue;
                 }
+                if head != Some(use_) {
+                    continue;
+                }
+                // `.a` (this package) or `p.a`: the segments up to the line's end
+                let mut j = i + 3;
+                let relative = j < end && kind(j) == Tok::Dot;
+                if relative {
+                    j += 1;
+                }
+                let mut segments = Vec::new();
+                while j < end && kind(j) == Tok::Identifier {
+                    segments.push(text(j).into_owned());
+                    if !(j + 2 < end && kind(j + 1) == Tok::Dot && glued(j + 1)) {
+                        break;
+                    }
+                    j += 2;
+                }
+                let module = segments.pop().unwrap_or_default();
+                let package = if relative {
+                    None
+                } else {
+                    segments.first().cloned().or(Some(String::new()))
+                };
+                let namespaced = i >= 2
+                    && t.get_kind(TokenIndex::new(i as i32 - 1)) == Tok::ColonColon
+                    && t.get_kind(TokenIndex::new(i as i32 - 2)) == Tok::Identifier;
+                scan.imports.push(SyntaxImport {
+                    at: i,
+                    package,
+                    module,
+                    namespaced,
+                });
             }
             scan
         })

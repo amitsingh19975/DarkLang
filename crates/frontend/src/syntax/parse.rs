@@ -32,7 +32,7 @@ use dark_lang_diagnostics::errors::diganostic_error::{
     UnknownOperator, UnknownSyntaxModule,
 };
 
-use super::forms::{Builds, Category, Forms, Item, Kind, Leaf, TokPat};
+use super::forms::{Category, Form, Forms, Item, ItemRef, Kind, Leaf, Op, Start};
 use super::lex::Tokens;
 use super::ops::{Group, OpInfo, Operators};
 use super::token::Tok;
@@ -159,6 +159,9 @@ struct Parser<'t> {
     /// The namespaced syntax imports in scope (`tensor :: use.syntax ...`): a form of the group is written after the
     /// name and a glued `.` (`tensor.for ...`). Scoped as `active` is.
     namespaces: SmallVec<[(IdentifierId, u8); 2]>,
+    /// The expression form a statement chose at its first token (where it is, which form): the operand there takes it
+    /// instead of ranking the candidates again.
+    chosen: Option<(usize, usize)>,
     w: Words,
     b: CstBuilder<K>,
     pos: usize,
@@ -228,6 +231,7 @@ impl<'t> Parser<'t> {
             in_form_bracket: false,
             active: 1,
             namespaces: SmallVec::new(),
+            chosen: None,
             quiet: false,
             depth: 0,
             consumer: Arc::new(ErrorTrackingConsumer::new(consumer)),
@@ -693,12 +697,7 @@ impl<'t> Parser<'t> {
             }
         }
         // a statement or item form (`for.parallel`, `using #if`); an expression form comes through `expr`
-        let cats = if self.items {
-            [Category::Item, Category::Stmt]
-        } else {
-            [Category::Stmt, Category::Item]
-        };
-        if self.form(&cats).is_some() {
+        if self.statement_form() {
             return;
         }
         self.expr();
@@ -1517,18 +1516,118 @@ impl<'t> Parser<'t> {
     /// form starts here. The candidates are the forms whose first token is here (one indexed lookup); the one whose
     /// leading tokens all match and whose first capture can start here wins (section 9's specificity: more leading
     /// tokens, then a token, a block, any other capture), and a tie goes to the category listed first.
-    #[inline]
+    /// The form of one of `cats` at the cursor, matched; `None`, with nothing taken, when none starts here. An operand
+    /// first takes the expression form its statement already chose here, so a statement's forms are ranked once.
+    #[inline(always)]
     fn form(&mut self, cats: &[Category]) -> Option<NodeId> {
-        let kind = self.kind();
-        if !self.namespaces.is_empty() && kind == Tok::Identifier {
-            if let Some(form) = self.namespaced_form(cats) {
-                return Some(form);
-            }
+        if self.chosen.is_none() && self.no_form_here() {
+            return None;
         }
+        self.form_slow(cats)
+    }
+
+    /// Nothing can start a form here: no expression form was chosen, no namespaced import is in scope, and no form
+    /// starts with this token (two bit tests). The common case, so it is inline and makes no call.
+    #[inline(always)]
+    fn no_form_here(&self) -> bool {
+        if !self.namespaces.is_empty() {
+            return false;
+        }
+        let kind = self.kind();
+        if !self.forms.may_start(kind) {
+            return true;
+        }
+        matches!(kind, Tok::Identifier | Tok::Operator)
+            && !self
+                .forms
+                .may_start_word(self.t.get_identifier(self.tok(self.pos)))
+    }
+
+    #[inline(never)]
+    fn form_slow(&mut self, cats: &[Category]) -> Option<NodeId> {
+        if let Some((at, f)) = self.chosen.take()
+            && at == self.pos
+        {
+            return Some(self.match_form(
+                f,
+                FormCx {
+                    form: f,
+                    kw: self.pos,
+                },
+            ));
+        }
+        if let Some(n) = self.namespaced(cats) {
+            return Some(n);
+        }
+        let (f, _) = self.best_form(cats)?;
+        Some(self.match_form(
+            f,
+            FormCx {
+                form: f,
+                kw: self.pos,
+            },
+        ))
+    }
+
+    /// At a statement's start: a statement or item form is matched here; an expression form is chosen and left for the
+    /// operand that starts the statement's expression (so postfix and infix operators still apply to it).
+    #[inline(always)]
+    fn statement_form(&mut self) -> bool {
+        !self.no_form_here() && self.statement_form_slow()
+    }
+
+    #[inline(never)]
+    fn statement_form_slow(&mut self) -> bool {
+        let cats = if self.items {
+            [Category::Item, Category::Stmt, Category::Expr]
+        } else {
+            [Category::Stmt, Category::Item, Category::Expr]
+        };
+        if self.namespaced(&cats).is_some() {
+            return true;
+        }
+        match self.best_form(&cats) {
+            Some((f, Category::Expr)) => {
+                self.chosen = Some((self.pos, f));
+                false
+            }
+            Some((f, _)) => {
+                self.match_form(
+                    f,
+                    FormCx {
+                        form: f,
+                        kw: self.pos,
+                    },
+                );
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The best form of one of `cats` starting at the cursor, and its category. The common case, a token no form
+    /// starts with, is two bit tests and no call.
+    #[inline]
+    fn best_form(&mut self, cats: &[Category]) -> Option<(usize, Category)> {
+        let kind = self.kind();
         if !self.forms.may_start(kind) {
             return None;
         }
-        self.form_at(kind, cats)
+        let id = matches!(kind, Tok::Identifier | Tok::Operator)
+            .then(|| self.t.get_identifier(self.tok(self.pos)));
+        if id.is_some_and(|id| !self.forms.may_start_word(id)) {
+            return None;
+        }
+        self.form_at(kind, id, cats)
+    }
+
+    /// A namespaced form at the cursor, matched (`tensor.for ...`): only when a namespaced import is in scope.
+    #[inline]
+    fn namespaced(&mut self, cats: &[Category]) -> Option<NodeId> {
+        if self.namespaces.is_empty() || self.kind() != Tok::Identifier {
+            return None;
+        }
+        self.namespaced_form(cats)
     }
 
     /// `tensor.for x in ...`: a form of a namespaced import, after its name and a glued `.`. The name and the `.` are the
@@ -1553,7 +1652,7 @@ impl<'t> Parser<'t> {
             let Some(c) = cats.iter().position(|&c| Some(c) == form.category) else {
                 continue;
             };
-            let Some(rank) = self.start_rank(&form.items, at) else {
+            let Some(rank) = self.start_rank(form, at) else {
                 continue;
             };
             if best.is_none_or(|(_, r, bc)| rank > r || (rank == r && c < bc)) {
@@ -1568,13 +1667,16 @@ impl<'t> Parser<'t> {
         };
         self.bump(); // the namespace
         self.bump(); // `.`
-        Some(self.match_form_in(m, f, cx, true))
+        Some(self.run_form(m, f, cx))
     }
 
-    fn form_at(&mut self, kind: Tok, cats: &[Category]) -> Option<NodeId> {
+    fn form_at(
+        &mut self,
+        kind: Tok,
+        id: Option<IdentifierId>,
+        cats: &[Category],
+    ) -> Option<(usize, Category)> {
         let forms = self.forms;
-        let id = matches!(kind, Tok::Identifier | Tok::Operator)
-            .then(|| self.t.get_identifier(self.tok(self.pos)));
         let (list, in_list) = forms.starting(kind, id);
         let wanted = cats.iter().fold(0u8, |m, &c| m | 1 << c as u8);
         if in_list & wanted == 0 {
@@ -1589,44 +1691,68 @@ impl<'t> Parser<'t> {
             let Some(c) = cats.iter().position(|&c| Some(c) == form.category) else {
                 continue;
             };
-            let Some(rank) = self.start_rank(&form.items, self.pos) else {
+            let Some(rank) = self.start_rank_from(form, self.pos, 1) else {
                 continue;
             };
             if best.is_none_or(|(_, r, bc)| rank > r || (rank == r && c < bc)) {
                 best = Some((f, rank, c));
             }
         }
-        let (f, _, _) = best?;
-        Some(self.match_form(
-            f,
-            FormCx {
-                form: f,
-                kw: self.pos,
-            },
-            true,
-        ))
+        best.map(|(f, _, c)| (f, cats[c]))
     }
 
     /// Whether `items` start at `at`: how many leading tokens matched, and how specifically the first capture after
     /// them can start (0: it can't, but the tokens commit to the form). `None` when a leading token doesn't match.
     #[inline]
-    fn start_rank(&self, items: &[Item], at: usize) -> Option<(usize, u8)> {
-        let mut n = 0;
-        let mut glue = false;
-        for item in items {
-            match item {
-                Item::Glued => glue = true,
-                Item::Tok(p) => {
-                    if !self.tok_is(at + n, p) || (glue && !self.glued(at + n)) {
-                        return None;
-                    }
-                    n += 1;
-                    glue = false;
-                }
-                Item::Cap(_, k) => return Some((n, self.kind_rank(k, at + n).unwrap_or(0))),
-            }
+    fn start_rank(&self, form: &Form, at: usize) -> Option<(usize, u8)> {
+        self.start_rank_from(form, at, 0)
+    }
+
+    /// `start_rank`, with the leading tokens before the `from`-th known to match (a candidate found by its first).
+    #[inline]
+    fn start_rank_from(&self, form: &Form, at: usize, from: usize) -> Option<(usize, u8)> {
+        if !self.leads_match(form, at, from) {
+            return None;
         }
-        Some((n, 3))
+        let n = form.plan.lead.len();
+        let rank = match form.plan.first_cap {
+            Some(c) => self
+                .start_at(form.plan.cap_start, &form.items[c], at + n)
+                .unwrap_or(0),
+            None => 3,
+        };
+        Some((n, rank))
+    }
+
+    /// The form's leading tokens, from the `from`-th, are at `at`.
+    #[inline(always)]
+    fn leads_match(&self, form: &Form, at: usize, from: usize) -> bool {
+        form.plan
+            .lead
+            .iter()
+            .enumerate()
+            .skip(from)
+            .all(|(n, lead)| {
+                let i = at + n;
+                self.kind_at(i) == lead.kind
+                    && (lead.id.is_none() || Some(self.t.get_identifier(self.tok(i))) == lead.id)
+                    && (!lead.glued || self.glued(i))
+            })
+    }
+
+    /// How specifically something starting as `start` starts at `at` (`item` holds its kind, for the slow way).
+    #[inline]
+    fn start_at(&self, start: Start, item: &Item, at: usize) -> Option<u8> {
+        match start {
+            Start::Leaf(leaf) => self.leaf_rank(leaf, at),
+            Start::Lead(f) => self
+                .leads_match(self.forms.at(f as usize), at, 0)
+                .then_some(3),
+            Start::Slow => match item {
+                Item::Cap(_, k) => self.kind_rank(k, at),
+                _ => None,
+            },
+        }
     }
 
     /// How specifically `kind` can start at `at` (a token or a sub-form's leading tokens 3, a block 2, any other
@@ -1634,17 +1760,23 @@ impl<'t> Parser<'t> {
     fn kind_rank(&self, kind: &Kind, at: usize) -> Option<u8> {
         match kind {
             Kind::Leaf(leaf) => self.leaf_rank(*leaf, at),
-            Kind::Form(f) => match self.start_rank(&self.forms.at(*f).items, at)? {
-                (0, 0) => None,
-                (0, r) => Some(r),
-                _ => Some(3),
-            },
+            Kind::Form(f) => {
+                let form = self.forms.at(*f);
+                match form.plan.start {
+                    Start::Lead(_) => self.leads_match(form, at, 0).then_some(3),
+                    Start::Leaf(leaf) => self.leaf_rank(leaf, at),
+                    Start::Slow => match self.start_rank(form, at)? {
+                        (0, 0) => None,
+                        (0, r) => Some(r),
+                        _ => Some(3),
+                    },
+                }
+            }
             Kind::Opt(k) | Kind::Many(k, _) | Kind::AtLeastOne(k, _) => self.kind_rank(k, at),
             Kind::OneOf(ks) => ks.iter().filter_map(|k| self.kind_rank(k, at)).max(),
         }
     }
 
-    #[inline]
     fn leaf_rank(&self, leaf: Leaf, at: usize) -> Option<u8> {
         let k = self.kind_at(at);
         let ok = match leaf {
@@ -1672,234 +1804,236 @@ impl<'t> Parser<'t> {
         ok.then_some(1)
     }
 
-    /// The token at `i` is the one `p` names: its kind, and for a word or an operator its interned spelling.
-    #[inline(always)]
-    fn tok_is(&self, i: usize, p: &TokPat) -> bool {
-        self.kind_at(i) == p.kind
-            && (p.id.is_none() || Some(self.t.get_identifier(self.tok(i))) == p.id)
+    /// The form `f` at the cursor (ranked here by the caller): its node, its data the form.
+    fn match_form(&mut self, f: usize, cx: FormCx) -> NodeId {
+        let m = self.mark();
+        self.run_form(m, f, cx)
     }
 
-    /// The form `f` at the cursor: a `Form` node (its data is the form), or, for a sub-form whose body is one capture,
-    /// that capture's node with the form's tokens joining the enclosing node.
-    /// `known`: the caller ranked it here, so its first capture starts (not tested again).
-    fn match_form(&mut self, f: usize, cx: FormCx, known: bool) -> NodeId {
+    /// Runs the form's compiled program (`forms.rs`, `Op`) in one loop: the nodes it opens, the brackets it enters and
+    /// where each repeated element started are on explicit stacks, so matching never recurses. Its node is opened at
+    /// `m` (before a namespace's tokens, or at the form).
+    fn run_form(&mut self, m: Mark, f: usize, cx: FormCx) -> NodeId {
         let forms = self.forms;
         let form = forms.at(f);
-        if form.category.is_none()
-            && let Builds::Capture(name) = &form.builds
-        {
-            return match self.match_items(&form.items, cx, Some(name), known) {
-                Some(n) => n,
-                None => self.none(),
-            };
-        }
-        let m = self.mark();
-        self.match_form_in(m, f, cx, known)
-    }
-
-    /// The form `f` as a node opened at `m` (before a namespace's tokens, or at the form).
-    fn match_form_in(&mut self, m: Mark, f: usize, cx: FormCx, known: bool) -> NodeId {
-        let forms = self.forms;
-        self.match_items(&forms.at(f).items, cx, None, known);
-        let id = self.finish(m, K::Form);
-        self.b
-            .set_data(id, NonZeroU32::new(f as u32 + 1).expect("not zero"));
-        id
-    }
-
-    /// Matches `items`, one node per capture; returns the node of the capture called `want`. A token the form opens a
-    /// bracket with (`match`'s `"\{"`) bounds what follows until its closer, as `within` does.
-    fn match_items(
-        &mut self,
-        items: &[Item],
-        cx: FormCx,
-        want: Option<&str>,
-        known: bool,
-    ) -> Option<NodeId> {
-        // the first capture's start is known when the caller ranked the form here
-        let mut known = known;
-        let mut glue = false;
-        let mut open: SmallVec<[(usize, Saved); 2]> = SmallVec::new();
-        let mut found = None;
-        let mut failed = false;
-        for item in items {
-            match item {
-                Item::Glued => {
-                    glue = true;
-                    continue;
+        let (prog, choices, parts) = (&form.plan.prog, &form.plan.choices, &form.plan.parts);
+        let item = |at: ItemRef| &forms.at(at.form as usize).items[at.item as usize];
+        let mut first = Some(m);
+        let mut nodes: SmallVec<[Mark; 8]> = SmallVec::new();
+        let mut brackets: SmallVec<[(usize, Saved); 2]> = SmallVec::new();
+        let mut starts: SmallVec<[usize; 4]> = SmallVec::new();
+        let mut last = None;
+        let mut pc = 0;
+        while let Some(op) = prog.get(pc) {
+            pc += 1;
+            // by reference: an op is read field by field, never copied whole
+            match *op {
+                Op::Open(_) => {
+                    let m = first.take().unwrap_or_else(|| self.mark());
+                    nodes.push(m);
                 }
-                // after a missing bracket the rest can't be found: each capture is absent
-                Item::Tok(_) if failed => {}
-                Item::Cap(..) if failed => {
+                Op::Close(g) => {
+                    let m = nodes.pop().expect("an open node");
+                    let id = self.finish(m, K::Form);
+                    self.b
+                        .set_data(id, NonZeroU32::new(g + 1).expect("not zero"));
+                    last = Some(id);
+                }
+                Op::CloseList => {
+                    let m = nodes.pop().expect("an open list");
+                    self.finish(m, K::List);
+                }
+                Op::NoneNode => {
                     self.none();
                 }
-                Item::Tok(p) => {
-                    // leading tokens commit to a form whose first capture may still not start: it is tested
-                    known = false;
-                    failed = !self.form_token(p, item, glue, cx, &mut open);
-                }
-                Item::Cap(name, kind) => {
-                    let n = if known {
-                        self.capture_known(kind, item, cx)
+                Op::Tok {
+                    kind,
+                    id,
+                    glued,
+                    at,
+                } => {
+                    if self.token_is(kind, id, glued) {
+                        self.bump();
                     } else {
-                        self.capture(kind, item, cx)
-                    };
-                    known = false;
-                    if want == Some(name.as_str()) {
-                        found = Some(n);
+                        self.form_token_error(cx, item(at));
                     }
                 }
+                Op::Enter {
+                    kind,
+                    id,
+                    glued,
+                    at,
+                    fail,
+                } => {
+                    if !self.token_is(kind, id, glued) {
+                        self.form_token_error(cx, item(at));
+                        pc = fail as usize;
+                        continue;
+                    }
+                    let close = self.closer(self.pos);
+                    self.bump();
+                    let saved = (
+                        self.end,
+                        self.free_lines,
+                        self.no_brace,
+                        self.no_bar,
+                        self.in_form_bracket,
+                    );
+                    self.end = close;
+                    self.free_lines = kind != Tok::LBrace;
+                    self.no_brace = false;
+                    self.no_bar = false;
+                    self.in_form_bracket = true;
+                    brackets.push((close, saved));
+                }
+                Op::Leave { at } => {
+                    if let Some((close, saved)) = brackets.pop() {
+                        if self.pos < close {
+                            self.form_token_error(cx, item(at));
+                            self.skip_to(close);
+                        }
+                        (
+                            self.end,
+                            self.free_lines,
+                            self.no_brace,
+                            self.no_bar,
+                            self.in_form_bracket,
+                        ) = saved;
+                        self.bump();
+                    }
+                }
+                Op::Leaf { leaf, at, check } => {
+                    if check && self.leaf_rank(leaf, self.pos).is_none() {
+                        self.form_error(cx, item(at), leaf.what());
+                    }
+                    self.leaf_node(leaf);
+                }
+                Op::Opt { part, skip } => {
+                    let p = &parts[part as usize];
+                    if !self.part_starts(p.start, p.first, item(p.at)) {
+                        self.none();
+                        pc = skip as usize;
+                    }
+                }
+                Op::List { part, some, empty } => {
+                    let m = self.mark();
+                    let p = &parts[part as usize];
+                    if !some && !self.part_starts(p.start, p.first, item(p.at)) {
+                        // an empty `.many`: its node, and past the loop
+                        self.finish(m, K::List);
+                        pc = empty as usize;
+                    } else {
+                        nodes.push(m);
+                        starts.push(self.pos);
+                    }
+                }
+                Op::Next {
+                    sep,
+                    part,
+                    body,
+                    exit,
+                } => {
+                    let before = starts.pop().expect("an element's start");
+                    if self.in_form_bracket {
+                        // one report per element, as for the members of a block
+                        self.quiet = false;
+                    }
+                    let goes_on = self.pos != before
+                        && match sep {
+                            None => true,
+                            Some((kind, id)) if self.token_is(kind, id, false) => {
+                                self.bump();
+                                true
+                            }
+                            // the separator may be left out only after an element that ends in `}` (section 37)
+                            Some(_) => self.t.get_kind(self.tok(self.pos - 1)) == Tok::RBrace,
+                        };
+                    let p = &parts[part as usize];
+                    if goes_on && self.part_starts(p.start, p.first, item(p.at)) {
+                        starts.push(self.pos);
+                        pc = body as usize;
+                    } else {
+                        pc = exit as usize;
+                    }
+                }
+                Op::Jump(to) => pc = to as usize,
+                Op::End => break,
+                Op::Choose { first, count, at } => {
+                    let alternatives = &choices[first as usize..first as usize + count as usize];
+                    let mut best: Option<(u8, u32)> = None;
+                    for &(start, to) in alternatives {
+                        if let Some(r) = self.start_at(start, item(at), self.pos)
+                            && best.is_none_or(|(b, _)| r > b)
+                        {
+                            best = Some((r, to));
+                        }
+                    }
+                    pc = match best {
+                        Some((_, to)) => to,
+                        None => {
+                            let what = match alternatives.first().map(|a| a.0) {
+                                Some(Start::Leaf(l)) => l.what(),
+                                _ => "an expression",
+                            };
+                            self.form_error(cx, item(at), what);
+                            alternatives[0].1
+                        }
+                    } as usize;
+                }
             }
-            glue = false;
         }
-        // a bracket the form opened and never closes (its closer is missing from the items): closed here
-        while let Some((close, saved)) = open.pop() {
-            self.close_form_bracket(close, saved);
-        }
-        found
-    }
-
-    /// One of a form's tokens. An opener enters its brackets; a closer leaves the ones its opener entered. Returns false
-    /// when an opener is missing (the form can't go on).
-    fn form_token(
-        &mut self,
-        p: &TokPat,
-        item: &Item,
-        glue: bool,
-        cx: FormCx,
-        open: &mut SmallVec<[(usize, Saved); 2]>,
-    ) -> bool {
-        let here = self.tok_is(self.pos, p) && (!glue || self.glued(self.pos));
-        if is_opening(p.kind) {
-            if !here {
-                self.form_error(cx, item, &format!("`{}`", p.text));
-                return false;
+        // a bracket the form opened and never closes (its closer is missing from the items)
+        while let Some((close, saved)) = brackets.pop() {
+            if self.pos < close {
+                self.skip_to(close);
             }
-            let close = self.closer(self.pos);
-            self.bump();
-            let saved = (
+            (
                 self.end,
                 self.free_lines,
                 self.no_brace,
                 self.no_bar,
                 self.in_form_bracket,
-            );
-            self.end = close;
-            self.free_lines = p.kind != Tok::LBrace;
-            self.no_brace = false;
-            self.no_bar = false;
-            self.in_form_bracket = true;
-            open.push((close, saved));
-        } else if is_closing(p.kind)
-            && let Some((close, saved)) = open.pop()
-        {
-            if self.pos < close {
-                self.form_error(cx, item, &format!("`{}`", p.text));
-                self.skip_to(close);
-            }
-            self.close_form_bracket(close, saved);
-        } else if here {
+            ) = saved;
             self.bump();
-        } else {
-            self.form_error(cx, item, &format!("`{}`", p.text));
         }
-        true
+        last.expect("an entry form builds its node")
     }
 
-    #[inline]
-    fn close_form_bracket(&mut self, close: usize, saved: Saved) {
-        if self.pos < close {
-            self.skip_to(close);
+    /// An optional or repeated part starts at the cursor: its first token first (one compare, the common miss), then
+    /// how it starts.
+    #[inline(always)]
+    fn part_starts(
+        &self,
+        start: Start,
+        first: Option<(Tok, Option<IdentifierId>)>,
+        item: &Item,
+    ) -> bool {
+        if let Some((kind, id)) = first
+            && !self.token_is(kind, id, false)
+        {
+            return false;
         }
-        (
-            self.end,
-            self.free_lines,
-            self.no_brace,
-            self.no_bar,
-            self.in_form_bracket,
-        ) = saved;
-        self.bump();
+        !self.at_end() && self.start_at(start, item, self.pos).is_some()
     }
 
-    /// One capture: exactly one node (`None` for an absent `.opt`, a `List` for `.many` and `.some`).
-    fn capture(&mut self, kind: &Kind, item: &Item, cx: FormCx) -> NodeId {
-        match kind {
-            Kind::Leaf(leaf) => self.leaf_capture(*leaf, item, cx, false),
-            Kind::Form(f) => self.match_form(*f, cx, false),
-            Kind::Opt(k) => match self.kind_rank(k, self.pos) {
-                Some(_) => self.capture_known(k, item, cx),
-                None => self.none(),
-            },
-            Kind::Many(k, sep) | Kind::AtLeastOne(k, sep) => {
-                let m = self.mark();
-                let mut first = matches!(kind, Kind::AtLeastOne(..));
-                loop {
-                    if !first && (self.at_end() || self.kind_rank(k, self.pos).is_none()) {
-                        break;
-                    }
-                    let before = self.pos;
-                    if first {
-                        self.capture(k, item, cx);
-                    } else {
-                        self.capture_known(k, item, cx);
-                    }
-                    first = false;
-                    if self.in_form_bracket {
-                        // one report per element, as for the members of a block
-                        self.quiet = false;
-                    }
-                    if self.pos == before {
-                        break;
-                    }
-                    if let Some(sep) = sep {
-                        if self.tok_is(self.pos, sep) {
-                            self.bump();
-                        } else if self.t.get_kind(self.tok(self.pos - 1)) != Tok::RBrace {
-                            // the separator may be left out only after an element that ends in `}` (section 37)
-                            break;
-                        }
-                    }
-                }
-                self.finish(m, K::List)
-            }
-            Kind::OneOf(ks) => {
-                let mut best: Option<(u8, &Kind)> = None;
-                for k in ks {
-                    if let Some(r) = self.kind_rank(k, self.pos)
-                        && best.is_none_or(|(b, _)| r > b)
-                    {
-                        best = Some((r, k));
-                    }
-                }
-                match best {
-                    Some((_, k)) => self.capture_known(k, item, cx),
-                    None => {
-                        let what = match ks.first() {
-                            Some(Kind::Leaf(l)) => l.what(),
-                            _ => "an expression",
-                        };
-                        self.form_error(cx, item, what);
-                        self.capture(&ks[0], item, cx)
-                    }
-                }
-            }
-        }
+    /// The token at the cursor is `kind` (spelled `id`), glued to the one before when asked.
+    #[inline(always)]
+    fn token_is(&self, kind: Tok, id: Option<IdentifierId>, glued: bool) -> bool {
+        self.kind() == kind
+            && (id.is_none() || Some(self.t.get_identifier(self.tok(self.pos))) == id)
+            && (!glued || self.glued(self.pos))
     }
 
-    /// A capture the caller has ranked: it starts here, so a leaf is not tested again.
-    #[inline]
-    fn capture_known(&mut self, kind: &Kind, item: &Item, cx: FormCx) -> NodeId {
-        match kind {
-            Kind::Leaf(leaf) => self.leaf_capture(*leaf, item, cx, true),
-            Kind::Form(f) => self.match_form(*f, cx, true),
-            _ => self.capture(kind, item, cx),
-        }
+    fn form_token_error(&mut self, cx: FormCx, item: &Item) {
+        let text = match item {
+            Item::Tok(p) => format!("`{}`", p.text),
+            _ => "a token".to_string(),
+        };
+        self.form_error(cx, item, &text);
     }
 
-    fn leaf_capture(&mut self, leaf: Leaf, item: &Item, cx: FormCx, starts: bool) -> NodeId {
-        if !starts && self.leaf_rank(leaf, self.pos).is_none() {
-            self.form_error(cx, item, leaf.what());
-        }
+    /// A builtin leaf at the cursor: one node.
+    fn leaf_node(&mut self, leaf: Leaf) -> NodeId {
         match leaf {
             // inside the brackets a form opened, an expression is a whole one; elsewhere a `{` ends it (the body)
             Leaf::Expr | Leaf::Other if self.in_form_bracket => self.expr(),

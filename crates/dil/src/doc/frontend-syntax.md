@@ -603,6 +603,11 @@ if <c> { <then> } [else if <c> { <body> }...] [else { <body> }]
   and interned id. A form's own bracket token (`"\{"`) bounds what follows until its closer, and an expression capture outside such
   brackets is a head that a `{` ends. A `.many`/`.some` separator may be left out after an element ending in `}` (section 37). Errors come
   from the matcher: the item it was on is the one marked in the usage line. The table is read-only and shared, so files parse in parallel.
+- **Forms are compiled.** When a form is added, its items become a flat program of small ops (a token, a leaf, a test of
+  an optional part, a loop head, a choice of a `.oneOf`), with its sub-forms inlined and how each part starts flattened
+  in advance; the parser runs it in one loop with explicit stacks (open nodes, brackets, loop positions), never
+  recursing. A token or a word that no form starts with costs two bit tests and no call (a dense bit set by interned
+  id).
 
 ## 10. The syntax data model, and compiler bindings
 

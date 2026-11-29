@@ -83,10 +83,13 @@ impl<'a> Children<'a> {
         Children(children)
     }
 
-    pub fn iter(self) -> impl DoubleEndedIterator<Item = CstChild> + ExactSizeIterator + Clone + 'a {
+    pub fn iter(
+        self,
+    ) -> impl DoubleEndedIterator<Item = CstChild> + ExactSizeIterator + Clone + 'a {
         self.0.iter().map(|c| c.unpack())
     }
 
+    #[inline]
     pub fn len(&self) -> usize {
         self.0.len()
     }
@@ -138,16 +141,19 @@ impl TokenSpan {
         Self(t, len as u32)
     }
 
+    #[inline]
     pub fn from_toks(s: TokenIndex, e: TokenIndex) -> Self {
         let e = if e.is_valid() { e } else { s };
         let len = (e.value() - s.value()).max(0) as u32;
         Self(s, len)
     }
 
+    #[inline]
     pub fn start_index(&self) -> TokenIndex {
         self.0
     }
 
+    #[inline]
     pub fn end_index(&self) -> TokenIndex {
         TokenIndex::new(self.start_index().value() + self.len() as i32)
     }

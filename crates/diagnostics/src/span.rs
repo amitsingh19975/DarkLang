@@ -8,6 +8,7 @@ pub struct Span {
 }
 
 impl Span {
+    #[inline]
     pub fn new(start: usize, end: usize) -> Self {
         Self {
             start: start.min(end) as u32,
@@ -15,6 +16,7 @@ impl Span {
         }
     }
 
+    #[inline]
     pub fn new_u32(start: u32, end: u32) -> Self {
         Self {
             start: start.min(end),
@@ -22,34 +24,42 @@ impl Span {
         }
     }
 
+    #[inline]
     pub fn from_size(start: usize, size: usize) -> Self {
         Self::new(start, start + size)
     }
 
+    #[inline]
     pub fn from_size_u32(start: u32, size: u32) -> Self {
         Self::new_u32(start, start + size)
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.size() == 0
     }
 
+    #[inline]
     pub fn size(&self) -> usize {
         self.end() - self.start()
     }
 
+    #[inline]
     pub fn start(&self) -> usize {
         self.start as usize
     }
 
+    #[inline]
     pub fn start_u32(&self) -> u32 {
         self.start
     }
 
+    #[inline]
     pub fn end(&self) -> usize {
         self.end as usize
     }
 
+    #[inline]
     pub fn end_u32(&self) -> u32 {
         self.end
     }

@@ -10,6 +10,7 @@
 //! arguments say what the checker makes of it. A body that is one capture's name (`elseEnd :: fn.syntax(else, body:
 //! .block) { body }`) builds no node: the capture stands for the form, and the form's tokens join the enclosing node.
 
+use dark_lang_adt::bit_vec::BitVector;
 use dark_lang_adt::map::FastMap;
 use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
@@ -141,6 +142,343 @@ pub struct Form {
     pub namespaced: bool,
     /// `@shadow`: it replaces a form with the same pattern added before it (which would win otherwise).
     pub shadow: bool,
+    /// What matching reads, computed once when the form is added ([`Form::compile`]), so a match compares small
+    /// values and never walks the items or their strings to find them.
+    pub plan: Plan,
+}
+
+/// A form's leading tokens and where its captures start, for the matcher.
+#[derive(Clone, Debug, Default)]
+pub struct Plan {
+    /// The tokens before the first capture: what decides whether the form starts here.
+    pub lead: Vec<Lead>,
+    /// The index in `items` of the first capture.
+    pub first_cap: Option<usize>,
+    /// A token of it opens a bracket (`"\{"`): only then does matching keep bracket state.
+    pub brackets: bool,
+    /// For a body that is one capture: that capture's index in `items`.
+    pub pass: Option<usize>,
+    /// How the form starts, flattened through sub-forms that start with a capture: what ranking it tests.
+    pub start: Start,
+    /// How its first capture (after the leading tokens) starts.
+    pub cap_start: Start,
+    /// The form compiled to a flat program, its sub-forms inlined: what the parser runs in one loop with an explicit
+    /// stack, no recursion (`parse.rs`, `run_form`).
+    pub prog: Vec<Op>,
+    /// The alternatives of the program's `.oneOf`s: how each starts and where its ops begin.
+    pub choices: Vec<(Start, u32)>,
+    /// The program's optional and repeated parts: how each starts, for the ops that test them (`Opt`, `List`, `Next`
+    /// name one by index, so an op stays small).
+    pub parts: Vec<Part>,
+}
+
+/// An optional or repeated part: how it starts, the token it must start with (if it has one: the common miss is one
+/// compare), and its item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub start: Start,
+    pub first: Option<(Tok, Option<IdentifierId>)>,
+    pub at: ItemRef,
+}
+
+/// An item of a form, by the form's index and the item's: what an error marks in the usage line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemRef {
+    pub form: u32,
+    pub item: u16,
+}
+
+/// One step of a compiled form (`Plan::prog`). Jump targets are op indexes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// Opens the node of the form (a `Form` node whose data is the form).
+    Open(u32),
+    /// Finishes the node the matching `Open` opened.
+    Close(u32),
+    /// Finishes the `List` of a `.many` or `.some` (`List` opened it).
+    CloseList,
+    /// An absent `.opt`, or a capture after a missing bracket: a `None` node.
+    NoneNode,
+    /// An exact token.
+    Tok {
+        kind: Tok,
+        id: Option<IdentifierId>,
+        glued: bool,
+        at: ItemRef,
+    },
+    /// A bracket the form opens (`"\{"`): what follows is bounded by its closer. When it is missing, the rest of the
+    /// form's captures are `None` (`fail`).
+    Enter {
+        kind: Tok,
+        id: Option<IdentifierId>,
+        glued: bool,
+        at: ItemRef,
+        fail: u32,
+    },
+    /// Its closer.
+    Leave {
+        at: ItemRef,
+    },
+    /// A builtin leaf: an expression, a pattern, a block, ... `check`: test that it starts here first (false when what
+    /// ran before ranked it: the form's own ranking, a test or a loop head).
+    Leaf {
+        leaf: Leaf,
+        at: ItemRef,
+        check: bool,
+    },
+    /// `.opt`: what follows starts here; when it doesn't, a `None` node and go to `skip` (past its ops). `first` is the
+    /// token it must start with, if it has one: the common miss is one compare.
+    Opt {
+        part: u16,
+        skip: u32,
+    },
+    /// Opens the `List` of a `.many` (tested) or a `.some` (`some`: its first element is taken untested). An empty
+    /// `.many` is its `List` node at once and a jump to `empty`, past the loop; otherwise the element at the cursor
+    /// starts.
+    List {
+        part: u16,
+        some: bool,
+        empty: u32,
+    },
+    /// After an element: its separator (or a `}` before it, section 37), then whether another starts: back to `body`
+    /// if so, to `exit` (the `CloseList`) if not. One that took nothing ends the loop.
+    Next {
+        sep: Option<(Tok, Option<IdentifierId>)>,
+        part: u16,
+        body: u32,
+        exit: u32,
+    },
+    Jump(u32),
+    /// The end of the program (the fail tails follow it).
+    End,
+    /// `.oneOf`: the alternatives `choices[first..first + count]`; the most specific that starts wins.
+    Choose {
+        first: u32,
+        count: u16,
+        at: ItemRef,
+    },
+}
+
+/// Emits a form's program.
+struct Emit<'a> {
+    forms: &'a Forms,
+    prog: Vec<Op>,
+    choices: Vec<(Start, u32)>,
+    parts: Vec<Part>,
+    /// Fail tails to append: the `Enter` op, how many captures follow it, and where to go after.
+    tails: Vec<(usize, usize, usize)>,
+    /// The next leaf was ranked by what was emitted just before it.
+    ranked: bool,
+}
+
+impl Emit<'_> {
+    /// The token a part starting as `start` must start with, when it starts with one.
+    fn first_token(&self, start: Start) -> Option<(Tok, Option<IdentifierId>)> {
+        match start {
+            Start::Lead(f) => self.forms.forms[f as usize]
+                .plan
+                .lead
+                .first()
+                .map(|l| (l.kind, l.id)),
+            _ => None,
+        }
+    }
+
+    /// A part's entry in the side table.
+    fn part(&mut self, start: Start, at: ItemRef) -> u16 {
+        let first = self.first_token(start);
+        self.parts.push(Part { start, first, at });
+        (self.parts.len() - 1) as u16
+    }
+
+    fn pc(&self) -> u32 {
+        self.prog.len() as u32
+    }
+
+    fn push(&mut self, op: Op) -> usize {
+        self.prog.push(op);
+        self.prog.len() - 1
+    }
+
+    /// The items of the form `form` (its index) as ops; `node`: it builds a node of its own.
+    fn form(&mut self, form: u32, items: &[Item], node: bool) {
+        if node {
+            self.push(Op::Open(form));
+        }
+        let mut glue = false;
+        let mut entered = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let at = ItemRef {
+                form,
+                item: i as u16,
+            };
+            match item {
+                Item::Glued => {
+                    glue = true;
+                    continue;
+                }
+                Item::Tok(p) if matches!(p.kind, Tok::LParen | Tok::LBrace | Tok::LBracket) => {
+                    let op = self.push(Op::Enter {
+                        kind: p.kind,
+                        id: p.id,
+                        glued: glue,
+                        at,
+                        fail: 0,
+                    });
+                    let rest = items[i + 1..]
+                        .iter()
+                        .filter(|it| matches!(it, Item::Cap(..)))
+                        .count();
+                    entered.push((op, rest));
+                }
+                Item::Tok(p)
+                    if matches!(p.kind, Tok::RParen | Tok::RBrace | Tok::RBracket)
+                        && !entered.is_empty() =>
+                {
+                    self.push(Op::Leave { at });
+                }
+                Item::Tok(p) => {
+                    self.ranked = false;
+                    self.push(Op::Tok {
+                        kind: p.kind,
+                        id: p.id,
+                        glued: glue,
+                        at,
+                    });
+                }
+                Item::Cap(_, kind) => {
+                    self.kind(kind, at);
+                    self.ranked = false;
+                }
+            }
+            glue = false;
+        }
+        let end = self.prog.len();
+        if node {
+            self.push(Op::Close(form));
+        }
+        for (op, rest) in entered {
+            self.tails.push((op, rest, end));
+        }
+    }
+
+    fn kind(&mut self, kind: &Kind, at: ItemRef) {
+        match kind {
+            Kind::Leaf(leaf) => {
+                let check = !std::mem::take(&mut self.ranked);
+                self.push(Op::Leaf {
+                    leaf: *leaf,
+                    at,
+                    check,
+                });
+            }
+            Kind::Form(g) => {
+                let sub = &self.forms.forms[*g];
+                let node = sub.plan.pass.is_none();
+                let items = sub.items.clone();
+                self.form(*g as u32, &items, node);
+            }
+            Kind::Opt(k) => {
+                let start = Form::start_of(self.forms, k);
+                let part = self.part(start, at);
+                let test = self.push(Op::Opt { part, skip: 0 });
+                self.ranked = matches!(start, Start::Leaf(_));
+                self.kind(k, at);
+                let end = self.pc();
+                if let Op::Opt { skip, .. } = &mut self.prog[test] {
+                    *skip = end;
+                }
+            }
+            Kind::Many(k, sep) | Kind::AtLeastOne(k, sep) => {
+                let some = matches!(kind, Kind::AtLeastOne(..));
+                let start = Form::start_of(self.forms, k);
+                let part = self.part(start, at);
+                let open = self.push(Op::List {
+                    part,
+                    some,
+                    empty: 0,
+                });
+                let body = self.pc();
+                // a `.many`'s elements are tested before they run (by `List`, then `Next`); a `.some`'s first is not
+                self.ranked = !some && matches!(start, Start::Leaf(_));
+                self.kind(k, at);
+                let sep = sep.as_ref().map(|s| (s.kind, s.id));
+                let next = self.push(Op::Next {
+                    sep,
+                    part,
+                    body,
+                    exit: 0,
+                });
+                let exit = self.pc();
+                self.push(Op::CloseList);
+                let empty = self.pc();
+                if let Op::List { empty: e, .. } = &mut self.prog[open] {
+                    *e = empty;
+                }
+                if let Op::Next { exit: e, .. } = &mut self.prog[next] {
+                    *e = exit;
+                }
+            }
+            Kind::OneOf(ks) => {
+                let first = self.choices.len() as u32;
+                self.push(Op::Choose {
+                    first,
+                    count: ks.len() as u16,
+                    at,
+                });
+                let mut ends = Vec::new();
+                for k in ks {
+                    let start = Form::start_of(self.forms, k);
+                    let pc = self.pc();
+                    self.choices.push((start, pc));
+                    self.ranked = false;
+                    self.kind(k, at);
+                    ends.push(self.push(Op::Jump(0)));
+                }
+                let end = self.pc();
+                for j in ends {
+                    self.prog[j] = Op::Jump(end);
+                }
+            }
+        }
+    }
+
+    /// The fail tails, after the program: `None` for each capture after a missing bracket, then back.
+    fn finish(mut self) -> (Vec<Op>, Vec<(Start, u32)>, Vec<Part>) {
+        if !self.tails.is_empty() {
+            self.push(Op::End);
+        }
+        for (op, rest, back) in std::mem::take(&mut self.tails) {
+            let tail = self.pc();
+            if let Op::Enter { fail, .. } = &mut self.prog[op] {
+                *fail = tail;
+            }
+            for _ in 0..rest {
+                self.push(Op::NoneNode);
+            }
+            self.push(Op::Jump(back as u32));
+        }
+        (self.prog, self.choices, self.parts)
+    }
+}
+
+/// How a form or a capture can start, flattened when the table is built so ranking never recurses: by the leading
+/// tokens of a form (rank 3), by a builtin leaf (its own rank), or, for a `.oneOf` of forms, the slow way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Start {
+    Lead(u32),
+    Leaf(Leaf),
+    #[default]
+    Slow,
+}
+
+/// A leading token: its kind, its interned spelling for a word or an operator, and whether it is glued to the one
+/// before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lead {
+    pub kind: Tok,
+    pub id: Option<IdentifierId>,
+    pub glued: bool,
 }
 
 impl Form {
@@ -162,6 +500,69 @@ impl Form {
             }
         }
         out
+    }
+
+    /// How `kind` starts, through the forms already in `forms` (a sub-form is defined before it is used).
+    fn start_of(forms: &Forms, kind: &Kind) -> Start {
+        match kind {
+            Kind::Leaf(l) => Start::Leaf(*l),
+            Kind::Form(f) => forms.forms[*f].plan.start,
+            Kind::Opt(k) | Kind::Many(k, _) | Kind::AtLeastOne(k, _) => Form::start_of(forms, k),
+            Kind::OneOf(_) => Start::Slow,
+        }
+    }
+
+    /// Computes its [`Plan`]; it will be the form at `index` of `forms`.
+    fn compile(&mut self, forms: &Forms, index: usize) {
+        let mut plan = Plan::default();
+        let mut glue = false;
+        for (i, item) in self.items.iter().enumerate() {
+            match item {
+                Item::Glued => glue = true,
+                Item::Tok(p) => {
+                    if plan.first_cap.is_none() {
+                        plan.lead.push(Lead {
+                            kind: p.kind,
+                            id: p.id,
+                            glued: glue,
+                        });
+                    }
+                    plan.brackets |= matches!(p.kind, Tok::LParen | Tok::LBrace | Tok::LBracket);
+                    glue = false;
+                }
+                Item::Cap(name, _) => {
+                    plan.first_cap.get_or_insert(i);
+                    if matches!(&self.builds, Builds::Capture(c) if c == name) {
+                        plan.pass = Some(i);
+                    }
+                    glue = false;
+                }
+            }
+        }
+        plan.cap_start = match plan.first_cap.map(|c| &self.items[c]) {
+            Some(Item::Cap(_, k)) => Form::start_of(forms, k),
+            _ => Start::Slow,
+        };
+        plan.start = if !plan.lead.is_empty() {
+            Start::Lead(index as u32)
+        } else if plan.first_cap.is_some() {
+            plan.cap_start
+        } else {
+            Start::Slow
+        };
+        // an entry form always builds its node; a sub-form whose body is one capture doesn't
+        let node = self.category.is_some() || plan.pass.is_none();
+        let mut emit = Emit {
+            forms,
+            prog: Vec::new(),
+            choices: Vec::new(),
+            parts: Vec::new(),
+            tails: Vec::new(),
+            ranked: false,
+        };
+        emit.form(index as u32, &self.items, node);
+        (plan.prog, plan.choices, plan.parts) = emit.finish();
+        self.plan = plan;
     }
 
     /// Its first token.
@@ -204,6 +605,9 @@ pub struct Forms {
     list_cats: Vec<u8>,
     /// The token kinds a form can start with (bit `Tok as u8`): the parser's first test, before any lookup.
     first_kinds: u64,
+    /// The words and operators a form starts with, one bit per interned id: the second test, so an operand that is a
+    /// plain name costs a bit test and no lookup.
+    first_words: BitVector,
     /// The file's syntax imports by the token their `use` is at: the group they activate, or none when the module
     /// they name doesn't exist.
     imports: Vec<(usize, Option<u8>)>,
@@ -240,6 +644,7 @@ impl Forms {
                 form.group = group.min(MAX_GROUP);
                 form.namespaced = namespaced;
                 let index = self.forms.len();
+                form.compile(self, index);
                 // one pattern, one candidate: the first added, unless this one is `@shadow`
                 let mut hidden = false;
                 if let Some(with) = self.same_as(&form) {
@@ -253,6 +658,9 @@ impl Forms {
                     && form.category.is_some()
                     && let Some(first) = form.first()
                 {
+                    if let Some(id) = first.id {
+                        self.first_words.set_growing(id.index());
+                    }
                     let (table, slot) = match first.id {
                         Some(id) => (&mut self.by_word, id.index()),
                         None => (&mut self.by_kind, first.kind as usize),
@@ -333,6 +741,12 @@ impl Forms {
     #[inline(always)]
     pub fn may_start(&self, kind: Tok) -> bool {
         self.first_kinds & (1 << kind as u8) != 0
+    }
+
+    /// Whether a form can start with the word or operator spelled `id`: one bit test.
+    #[inline(always)]
+    pub fn may_start_word(&self, id: IdentifierId) -> bool {
+        self.first_words.test_or_false(id.index())
     }
 
     /// The entry forms whose first token is `kind` (spelled `id`, for a word or an operator), and the categories among
@@ -525,6 +939,7 @@ impl Reader<'_> {
             group: 0,
             namespaced: false,
             shadow,
+            plan: Plan::default(),
         })
     }
 
