@@ -1,20 +1,21 @@
-use .base
-use .reflection
+use core.base
+use core.reflection
 use .allocator.{ Align }
-use .loc.{ Loc }
-use .assert.{ panic }
+use core.loc.{ Loc }
+use core.assert.{ panic }
 
 // One type for the owner and the view, 16 bytes. The mode decides which: `in Any` is a view of a value that lives
 // somewhere else (no drop), and `Any` owns its value (dropped through the allocator of its provenance). No allocator is
 // stored: the compiler knows statically which context made an owner (section 26, provenance).
 Any :: struct {
-    type: *TypeInfo,
-    data: *u8,
+    type: Ptr(TypeInfo),
+    data: Ptr(u8),
 }
 
 // Pointer primitives (section 27; `write` and `read` are placeholders until they are designed). Making a pointer is safe; reading or
 // writing through one is not:
 //   ptrOf(x)          the address of a place (safe)
+//   p.cast(T)         the same address as a `Ptr(T)` (safe; reading or writing through it is not)
 //   write(p, move x)   move a value into the memory p points at
 //   read(p)            a view of the value at p
 
@@ -37,7 +38,7 @@ extend Any {
     box :: fn(ctx, x: move $T, at: Loc = #loc) -> Any
     where !T.Info.head.flags.comptimeOnly {
         if ctx.allocator.alloc(sizeOf(T), Align.of(T), at = at) is .some(p) {
-            unsafe { write(p as *T, move x) }
+            unsafe { write(p.cast(T), move x) }
             return Any { type = ptrOf(T.Info), data = p }
         }
         panic("out of memory", at = at)
@@ -57,8 +58,8 @@ extend Any {
     is :: fn(self, $T: type) -> bool = self.type == ptrOf(T.Info)
 
     // A view of the value as a `T`, if it is one.
-    get :: fn(self, $T: type) -> ?in T {
+    get :: fn(self, $T: type) -> Option(in T) {
         if !self.is(T) { return .none }
-        return .some(unsafe { read(self.data as *T) })
+        return .some(unsafe { read(self.data.cast(T)) })
     }
 }

@@ -650,7 +650,7 @@ mod tests {
         assert_eq!(render(Arg::Half(1.0)), "1.0");
         assert_eq!(render(Arg::Half(65504.0)), "65504.0");
         assert_eq!(render(Arg::BFloat(bf16_round(0.1))), "0.1");
-        assert_eq!(render(Arg::BFloat(bf16_round(3.14159))), "3.14");
+        assert_eq!(render(Arg::BFloat(bf16_round(std::f64::consts::PI))), "3.14");
         assert_eq!(render(Arg::Half(f64::NAN)), "NaN");
         assert_eq!(render(Arg::Extended(rug::Float::with_val(64, 1.5))), "1.5");
         assert_eq!(

@@ -1,0 +1,8 @@
+use .base
+
+// `Result(T, E)` (section 42). The compiler reads it: `?`, `else |e|`, `defer.err`, the must-use rule, and `Result(T, never)` being `T`.
+@compiler(Result)
+Result :: enum($T: type, $E: type) {
+    ok(T),
+    err(E),
+}

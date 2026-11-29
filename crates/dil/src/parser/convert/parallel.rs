@@ -252,7 +252,7 @@ pub(crate) fn convert_parallel(
     let deferred = &master.deferred;
     let containers = &containers;
 
-    let done: Option<Vec<Group>> = crate::parser::par::install(cfg.threads, || {
+    let done: Option<Vec<Group>> = dark_lang_common::par::install(cfg.threads, || {
         groups
             .par_iter()
             .map_init(
@@ -353,7 +353,7 @@ pub(crate) fn convert_parallel(
             spans: at.spans + n.spans,
         };
     }
-    crate::parser::par::install(cfg.threads, || {
+    dark_lang_common::par::install(cfg.threads, || {
         done.par_iter_mut()
             .zip(remaps.par_iter())
             .for_each(|(g, r)| {

@@ -310,6 +310,9 @@ impl SyncBump {
     }
 
     /// Moves `value` into the arena. It is never dropped.
+    // `&mut` from `&self` is sound here, as in any bump arena: every allocation is fresh memory no other reference
+    // reaches, and the memory is only reused through `reset` / `reset_to`, which take `&mut self`.
+    #[allow(clippy::mut_from_ref)]
     pub fn alloc<T>(&self, value: T) -> &mut T {
         let p = self.alloc_layout(Layout::new::<T>()).cast::<T>();
         // SAFETY: fresh, aligned, exclusively ours, and alive as long as `&self`.
@@ -320,6 +323,7 @@ impl SyncBump {
     }
 
     /// A copy of `src` in the arena.
+    #[allow(clippy::mut_from_ref)] // as in `alloc`
     pub fn alloc_slice_copy<T: Copy>(&self, src: &[T]) -> &mut [T] {
         let layout = Layout::for_value(src);
         let p = self.alloc_layout(layout).cast::<T>();
@@ -482,9 +486,9 @@ unsafe impl Allocator for SyncBumpAlloc<'_> {
         self.0.alloc_layout(layout).as_ptr()
     }
 
-    fn deallocate(&self, _ptr: *mut u8, _layout: Layout) {}
+    unsafe fn deallocate(&self, _ptr: *mut u8, _layout: Layout) {}
 
-    fn grow(&self, ptr: *mut u8, old: Layout, new: Layout) -> *mut u8 {
+    unsafe fn grow(&self, ptr: *mut u8, old: Layout, new: Layout) -> *mut u8 {
         if !ptr.is_null()
             && old.size() != 0
             && self.0.try_extend(ptr, old.size(), new.size(), new.align())

@@ -1,4 +1,5 @@
-//! Pratt expression parsing for dialect syntax.
+//! Pratt expression parsing for dialect syntax, on the shared driver (`dark_lang_common::pratt`, which the front end
+//! uses too).
 //!
 //! The core owns the loop, parentheses, the nesting limit and error recovery. A dialect
 //! describes its operators through [`ExprGrammar`], using precedence *levels* instead of raw
@@ -33,99 +34,32 @@
 //! as deep as the chain is long, so code that walks the tree recursively should keep that in
 //! mind.
 
+use dark_lang_common::{lexer::token_buffer::TokenIndex, pratt};
+
 use crate::lexer::tokens::IrTokenKind;
 
-use super::{marker::CompletedMarker, node::NodeKind, parser::Parser, recovery::TokenSet};
+use super::{
+    marker::{CompletedMarker, Marker},
+    node::NodeKind,
+    parser::Parser,
+    recovery::TokenSet,
+};
 
 /// How deeply expressions may nest; shared with the other recursive rules.
 pub use super::recovery::MAX_NESTING as MAX_EXPR_DEPTH;
 
-/// Highest precedence level accepted by the constructors (keeps binding powers in a `u8`).
-pub const MAX_PREC: u8 = 100;
+pub use dark_lang_common::pratt::MAX_PREC;
 
-/// An infix operator found at the cursor.
-///
-/// `l_bp` / `r_bp` are the binding powers on its left and right. Prefer [`Infix::left`] and
-/// [`Infix::right`], which derive them from a precedence level; set the fields directly only
-/// to express something unusual.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Infix {
-    pub l_bp: u8,
-    pub r_bp: u8,
-    /// Number of tokens the operator spells (`>=` is 1, `= =` is 2). At least 1.
-    pub tokens: u8,
-}
+/// An infix operator found at the cursor. Prefer [`Infix::left`] and [`Infix::right`], which derive the binding powers
+/// from a precedence level.
+pub type Infix = pratt::Infix<NodeKind>;
 
-impl Infix {
-    /// Left associative operator at precedence `level` (`a - b - c` is `(a - b) - c`).
-    pub const fn left(level: u8, tokens: u8) -> Self {
-        assert!(
-            level >= 1 && level <= MAX_PREC,
-            "precedence level out of range"
-        );
-        Self {
-            l_bp: level * 2,
-            r_bp: level * 2 + 1,
-            tokens,
-        }
-    }
-
-    /// Right associative operator at precedence `level` (`a ^ b ^ c` is `a ^ (b ^ c)`).
-    pub const fn right(level: u8, tokens: u8) -> Self {
-        assert!(
-            level >= 1 && level <= MAX_PREC,
-            "precedence level out of range"
-        );
-        Self {
-            l_bp: level * 2 + 1,
-            r_bp: level * 2,
-            tokens,
-        }
-    }
-}
-
-/// A prefix operator found at the cursor (always one token).
-///
-/// At level `p` it binds like a left associative infix operator of level `p`: tighter than any
-/// lower level, so with `*` at 2 and prefix `-` at 3, `-a * b` is `(-a) * b`; with `^` at 4,
-/// `-a ^ b` is `-(a ^ b)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Prefix {
-    pub r_bp: u8,
-}
-
-impl Prefix {
-    pub const fn new(level: u8) -> Self {
-        assert!(
-            level >= 1 && level <= MAX_PREC,
-            "precedence level out of range"
-        );
-        Self {
-            r_bp: level * 2 + 1,
-        }
-    }
-}
+/// A prefix operator found at the cursor (one token). At level `p` it binds like a left-associative infix operator of
+/// level `p`: with `*` at 2 and prefix `-` at 3, `-a * b` is `(-a) * b`; with `^` at 4, `-a ^ b` is `-(a ^ b)`.
+pub type Prefix = pratt::Prefix<NodeKind>;
 
 /// A postfix operator found at the cursor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Postfix {
-    pub l_bp: u8,
-    /// Number of operator tokens the driver consumes before `ExprGrammar::postfix_rest`.
-    pub tokens: u8,
-}
-
-impl Postfix {
-    pub const fn new(level: u8, tokens: u8) -> Self {
-        assert!(
-            level >= 1 && level <= MAX_PREC,
-            "precedence level out of range"
-        );
-        Self {
-            l_bp: level * 2,
-            tokens,
-        }
-    }
-}
+pub type Postfix = pratt::Postfix<NodeKind>;
 
 /// What a dialect supplies to parse its expressions. Only [`infix`](Self::infix) and
 /// [`atom`](Self::atom) are required.
@@ -195,77 +129,137 @@ impl Parser<'_, '_, '_> {
     /// (`0` accepts everything). Use it to parse a sub-expression above some operator the
     /// grammar handles itself, such as a comparison.
     pub fn expr_bp(&mut self, g: &dyn ExprGrammar, min_bp: u8) -> CompletedMarker {
-        self.nested(|p| p.expr_loop(g, min_bp))
+        pratt::expr_bp(self, &Dialect(g), min_bp)
+    }
+}
+
+/// The IR's parser as the shared driver's host: a finished operand is wrapped with `precede`, so nothing is opened
+/// before an operand that turns out to need no wrapping.
+impl<'a, 'b, 'c> pratt::Host for Parser<'a, 'b, 'c> {
+    type Node = NodeKind;
+    type Before = ();
+    type Open = Marker;
+    type Done = CompletedMarker;
+
+    #[inline(always)]
+    fn before(&mut self) {}
+
+    #[inline(always)]
+    fn wrap(&mut self, _: (), lhs: CompletedMarker) -> Marker {
+        lhs.precede(self)
     }
 
-    fn expr_loop(&mut self, g: &dyn ExprGrammar, min_bp: u8) -> CompletedMarker {
-        let mut lhs = self.expr_lhs(g);
-
-        loop {
-            if self.at_eof() || g.stops().contains(self.peek()) {
-                break;
-            }
-
-            if let Some(op) = g.postfix(self) {
-                if op.l_bp < min_bp {
-                    break;
-                }
-                let m = lhs.precede(self);
-                let first = self.peek();
-                for _ in 0..op.tokens.max(1) {
-                    self.bump_any();
-                }
-                g.postfix_rest(self, first);
-                lhs = m.complete(self, g.postfix_node());
-                continue;
-            }
-
-            let Some(op) = g.infix(self) else { break };
-            if op.l_bp < min_bp {
-                break;
-            }
-            let m = lhs.precede(self);
-            for _ in 0..op.tokens.max(1) {
-                self.bump_any();
-            }
-            self.expr_bp(g, op.r_bp);
-            lhs = m.complete(self, g.infix_node());
-        }
-
-        lhs
+    #[inline(always)]
+    fn open(&mut self) -> Marker {
+        self.start()
     }
 
-    /// A prefix operator with its operand, a parenthesised expression, or an atom.
-    fn expr_lhs(&mut self, g: &dyn ExprGrammar) -> CompletedMarker {
-        if let Some(op) = g.prefix(self) {
-            let m = self.start();
-            self.bump_any();
-            self.expr_bp(g, op.r_bp);
-            return m.complete(self, g.prefix_node());
-        }
+    #[inline(always)]
+    fn close(&mut self, open: Marker, node: NodeKind) -> CompletedMarker {
+        open.complete(self, node)
+    }
 
-        if let Some((open, close)) = g.paren()
-            && self.at(open)
-        {
-            let m = self.start();
-            self.bump(open);
-            self.scope(TokenSet::EMPTY.with(close), |p| {
-                p.expr(g);
-            });
-            self.expect(close);
-            return m.complete(self, NodeKind::Paren);
-        }
+    #[inline(always)]
+    fn bump(&mut self) {
+        self.bump_any();
+    }
 
-        if let Some(atom) = g.atom(self) {
-            return atom;
-        }
+    #[inline(always)]
+    fn cursor(&self) -> TokenIndex {
+        self.pos
+    }
 
-        // no operand: leave tokens an enclosing construct (or this grammar) is waiting for
+    #[inline(always)]
+    fn nested(&mut self, f: impl FnOnce(&mut Self) -> CompletedMarker) -> CompletedMarker {
+        Parser::nested(self, f)
+    }
+
+    // no operand: leave tokens an enclosing construct (or this grammar) is waiting for
+    fn missing_operand(&mut self, what: &str, at_stop: bool) -> CompletedMarker {
         let m = self.start();
-        self.err_expected(g.what());
-        if !self.at_recovery() && !g.stops().contains(self.peek()) {
+        self.err_expected(what);
+        if !self.at_recovery() && !at_stop {
             self.skip_token(); // one stray token, owned by this single `Error` node
         }
         m.complete(self, NodeKind::Error)
+    }
+
+    fn infix_node(&self) -> NodeKind {
+        NodeKind::InfixOp
+    }
+
+    fn prefix_node(&self) -> NodeKind {
+        NodeKind::PrefixOp
+    }
+
+    fn postfix_node(&self) -> NodeKind {
+        NodeKind::PostfixOp
+    }
+}
+
+/// A dialect's [`ExprGrammar`] as the shared driver's grammar: its node kinds go on its operators, and its parentheses
+/// are an atom.
+struct Dialect<'g>(&'g dyn ExprGrammar);
+
+impl<'a, 'b, 'c> pratt::Grammar<Parser<'a, 'b, 'c>> for Dialect<'_> {
+    #[inline(always)]
+    fn infix(&self, p: &Parser<'a, 'b, 'c>) -> Option<Infix> {
+        self.0.infix(p)
+    }
+
+    #[inline(always)]
+    fn prefix(&self, p: &Parser<'a, 'b, 'c>) -> Option<Prefix> {
+        self.0.prefix(p)
+    }
+
+    #[inline(always)]
+    fn postfix(&self, p: &Parser<'a, 'b, 'c>, _: CompletedMarker) -> Option<Postfix> {
+        self.0.postfix(p).map(|op| Postfix { tokens: op.tokens.max(1), ..op })
+    }
+
+    // the dialect's node kinds, asked only for an operator taken (as before the driver was shared)
+    #[inline(always)]
+    fn infix_node(&self, _: &Parser<'a, 'b, 'c>, _: &Infix) -> NodeKind {
+        self.0.infix_node()
+    }
+
+    #[inline(always)]
+    fn prefix_node(&self, _: &Parser<'a, 'b, 'c>, _: &Prefix) -> NodeKind {
+        self.0.prefix_node()
+    }
+
+    #[inline(always)]
+    fn postfix_node(&self, _: &Parser<'a, 'b, 'c>, _: &Postfix) -> NodeKind {
+        self.0.postfix_node()
+    }
+
+    fn postfix_rest(&self, p: &mut Parser<'a, 'b, 'c>, op: TokenIndex) {
+        let kind = p.buf.get_kind(op);
+        self.0.postfix_rest(p, kind);
+    }
+
+    #[inline(always)]
+    fn atom(&self, p: &mut Parser<'a, 'b, 'c>) -> Option<CompletedMarker> {
+        if let Some((open, close)) = self.0.paren()
+            && p.at(open)
+        {
+            let m = p.start();
+            p.bump(open);
+            p.scope(TokenSet::EMPTY.with(close), |p| {
+                p.expr(self.0);
+            });
+            p.expect(close);
+            return Some(m.complete(p, NodeKind::Paren));
+        }
+        self.0.atom(p)
+    }
+
+    #[inline(always)]
+    fn stop(&self, p: &Parser<'a, 'b, 'c>) -> bool {
+        p.at_eof() || self.0.stops().contains(p.peek())
+    }
+
+    fn what(&self) -> &'static str {
+        self.0.what()
     }
 }

@@ -46,7 +46,7 @@ route  :: tag(Route)                                // with data: #[route(.get, 
 Route  :: struct { method: Method, path: str }
 
 d.has(test)          -> bool
-d.tag(route)         -> ?Route                      // the data written at the declaration
+d.tag(route)         -> Option(Route)                      // the data written at the declaration
 ```
 
 - A tag is a declaration like any other: imported, named, documented, private or public. `#[x]` above a declaration is a tag when `x` is a
@@ -92,7 +92,7 @@ Change :: enum.comptime {
     add(Code),              // new declarations, placed after the subject (same module, a generated file)
     replace(Code),          // the subject's new value; its later stages are computed from it
     rewrite(Code),          // the subject's new body, same signature (Checked only); `body().map(...)` makes one
-    rewriteEach(fn(f: Checked(.any)) -> ?Code),   // a new body per matched function (All over .checked only, 8)
+    rewriteEach(fn(f: Checked(.any)) -> Option(Code)),   // a new body per matched function (All over .checked only, 8)
     provide(Code),          // the missing declaration (Missing only)
     passes(str),            // a DIL pipeline run on this function (Lowered only)
     file(FileOut),          // an output file under the build directory: .{ path, bytes }
@@ -100,7 +100,7 @@ Change :: enum.comptime {
     hint(Hint),             // a suggestion, with a replacement for the marked span: .{ text, fix } (Diagnostic only)
     fold(str),              // show the diagnostic once and count the rest (intercept loop only)
     section(SectionOut), symbol(SymbolOut),      // Output only
-    many([]Change),
+    many(Slice(Change)),
 }
 ```
 
@@ -171,7 +171,7 @@ build :: fn(w: Workspace) {
 running (the closing rule of `frontend-arch.md`: everything left is waiting on an `All`). Its list is complete and in source order.
 
 - `.add` and `.file` don't hold anything: other declarations go on being checked and lowered meanwhile.
-- `.rewriteEach(fn(f) -> ?Code)` changes the bodies of the matched functions from one view of all of them (Jai's "collect everything, then modify"). Its
+- `.rewriteEach(fn(f) -> Option(Code))` changes the bodies of the matched functions from one view of all of them (Jai's "collect everything, then modify"). Its
   matched functions are held at `Checked` until it runs, so it is a barrier, and it says so in `--trace=meta`. Functions it does not match are
   never held.
 - If code made afterwards adds a match, the `All` gets a new generation and runs again; its earlier output is replaced. The generation limit
@@ -237,7 +237,7 @@ json :: fn(t: Header(.record)) -> Change {
                 #for f in #(fields) { w.key(#(f.tag(rename) ?? f.name())); self.#(f.ident()).toJson(w) }
                 w.end()
             }
-            fromJson :: fn(r: inout Reader) -> Self ! JsonError {
+            fromJson :: fn(r: inout Reader) -> Result(Self, JsonError) {
                 #for f in #(fields) { #(f.ident()): ?#(f.type()) = #(f.tag(default) ?? #{ .none }) }
                 while r.nextKey()? is .some(k) {
                     match k {
@@ -260,7 +260,7 @@ json :: fn(t: Header(.record)) -> Change {
 Options :: struct {
     #[cli.short('v')]                 verbose: bool,
     #[cli.short('o'), cli.required]   output: str,
-    #[cli.help("files to copy")]      files: [..]str,
+    #[cli.help("files to copy")]      files: Array(str),
     retries: u32 = 3,
 }
 main :: fn() { opts := Options.parseArgs() ?? exit(2) ... }
@@ -272,7 +272,7 @@ cli :: fn(t: Header(.record), name: str, about: str = "") -> Change {
     }
     return .add(#{
         extend #(t.type()) {
-            parseArgs :: fn() -> ?Self { ... #for f in #(t.members()) { /* one arm per flag, typed by f.type() */ } ... }
+            parseArgs :: fn() -> Option(Self) { ... #for f in #(t.members()) { /* one arm per flag, typed by f.type() */ } ... }
             help :: fn() -> str = #(helpText(name, about, t.members()))      // a constant, made while compiling
         }
     })
@@ -284,7 +284,7 @@ cli :: fn(t: Header(.record), name: str, about: str = "") -> Change {
 ```text
 // user
 #[get("/users/{id}/posts/{page}")]
-userPosts :: fn(id: u64, page: u32, db: inout Db) -> []Post { ... }
+userPosts :: fn(id: u64, page: u32, db: inout Db) -> Slice(Post) { ... }
 
 #[get("/users/{name}")]
 byName :: fn(id: u64) -> User { ... }        // error: `{name}` has no parameter called `name`; parameters: id
@@ -295,7 +295,7 @@ get :: tag(str)
 checkRoute :: fn(f: Header(.function, tagged = get)) -> Change {
     path := f.decl().tag(get) ?? return .none
     for p in pathParams(path) {
-        if f.sig().param(p) is .none { error("`\{{p}\}` has no parameter called `{p}`; parameters: {f.sig().paramNames()}") }
+        if f.sig().param(p) is .none { error(#"`{#{p}}` has no parameter called `#{p}`; parameters: #{f.sig().paramNames()}"#) }
     }
     return .none
 }
@@ -310,10 +310,10 @@ makeRouter :: fn(hs: All(.header, .function, tagged = get)) -> Change {
 ```text
 // user: a declaration with no body; the query gives it one
 #[query("SELECT id, name, email FROM users WHERE id = ?")]
-findUser :: fn(id: u64) -> ?User
+findUser :: fn(id: u64) -> Option(User)
 
 #[query("SELECT id, nmae FROM users")]       // error: no column `nmae` in `users`; did you mean `name`?
-allUsers :: fn() -> []User
+allUsers :: fn() -> Slice(User)
 
 // sql
 query :: tag(str)
@@ -339,7 +339,7 @@ implement :: fn(f: Header(.function, tagged = query)) -> Change {
 #[test(.slow), fixture(tmpDir)] writesFile :: fn(dir: Dir) { ... }
 
 // std.testing
-test    :: tag(?Speed)
+test    :: tag(Option(Speed))
 fixture :: tag(Code)
 #on runner
 runner :: fn(ts: All(.header, .function, tagged = test)) -> Change {
@@ -390,7 +390,7 @@ compileKernel :: fn(f: Lowered(.function, tagged = kernel)) -> Change {
 
 ```text
 // user
-#[realtime] mix :: fn(a: []f32, b: []f32, out: inout []f32) {
+#[realtime] mix :: fn(a: Slice(f32), b: Slice(f32), out: inout Slice(f32)) {
     tmp := Array(f32).withCapacity(a.len)           // error: `mix` must not allocate
     ...
 }
@@ -459,7 +459,7 @@ trace :: fn(f: Header(.function)) -> Change {
 
 // overflow checks in debug builds: typed nodes in every function of a package (enabled in build.dk)
 overflowChecks :: fn(f: Checked(.function, nodes = [.binary])) -> Change {
-    return .rewrite(f.body().map(fn(n: Node) -> ?Code {
+    return .rewrite(f.body().map(fn(n: Node) -> Option(Code) {
         match n {
             .binary(e) if (e.op() == .add || e.op() == .mul) && Integer(e.type()) => #{ builtin.checked(#(e.code())) },
             _ => .none,
@@ -470,7 +470,7 @@ overflowChecks :: fn(f: Checked(.function, nodes = [.binary])) -> Change {
 // observable state: a tag on the type, a rewrite of the functions that assign to it (ui library + one build.dk line)
 observable :: tag()
 notify :: fn(f: Checked(.function, nodes = [.assign])) -> Change {
-    return .rewrite(f.body().map(fn(n: Node) -> ?Code {
+    return .rewrite(f.body().map(fn(n: Node) -> Option(Code) {
         match n {
             .assign(a) if a.target() is .field(x) && declOf(x.owner()) is .some(o) && o.has(observable) =>
                 #{ #(a.code()); #(x.base()).changed(#(x.name())) },
@@ -659,7 +659,7 @@ build :: fn(w: Workspace) {
 // dark build --tool=migrate-http3
 build :: fn(w: Workspace) {
     app := w.package("app", entry = "src/main.dk")
-    edits := [..]Edit.new()
+    edits := Array(Edit).new()
     for e in w.intercept(.{ events = [.checked], in = .{ package = app } }) {
         match e {
             .checked(f) => {
@@ -753,7 +753,7 @@ build :: fn(w: Workspace) {
 build :: fn(w: Workspace) {
     app := w.package("app", entry = "src/main.dk")
     next: u32 = 0
-    entries := [..]CoverEntry.new()
+    entries := Array(CoverEntry).new()
     for e in w.intercept(.{ events = [.checked], in = .{ package = app, kind = .function } }) {
         match e {
             .checked(f) => {

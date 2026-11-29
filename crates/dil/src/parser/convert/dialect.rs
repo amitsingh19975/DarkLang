@@ -25,6 +25,7 @@ use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 use dark_lang_diagnostics::errors::IntoDiag;
 
 use super::*;
+use crate::parser::cst::CstOps;
 use crate::parser::{
     cst::node::OpKind,
     ir::{

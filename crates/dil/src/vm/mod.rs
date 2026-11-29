@@ -2377,7 +2377,8 @@ impl Vm {
             HeapFn::Malloc => ptr(heap.malloc(arg(0)?)),
             HeapFn::Calloc => ptr(heap.calloc(arg(0)?, arg(1)?)),
             HeapFn::AlignedAlloc => ptr(heap.aligned_alloc(arg(0)?, arg(1)?)),
-            HeapFn::Realloc => ptr(heap.realloc(arg(0)? as *mut std::ffi::c_void, arg(1)?)),
+            // SAFETY: the program's word, as `realloc` says
+            HeapFn::Realloc => ptr(unsafe { heap.realloc(arg(0)? as *mut std::ffi::c_void, arg(1)?) }),
             // SAFETY: the program's pointer for the result, as `posix_memalign` says
             HeapFn::PosixMemalign => Value::Int(
                 (unsafe {
@@ -2385,7 +2386,8 @@ impl Vm {
                 }) as u32 as i64,
             ),
             HeapFn::Free => {
-                heap.free(arg(0)? as *mut std::ffi::c_void);
+                // SAFETY: the program's word, as `free` says
+                unsafe { heap.free(arg(0)? as *mut std::ffi::c_void) };
                 Value::Int(0)
             }
             // the test of a `memref` index in the code (`check-indices`) found it out of bounds: the error of the access, at the call that says so

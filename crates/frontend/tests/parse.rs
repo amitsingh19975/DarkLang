@@ -1,0 +1,647 @@
+//! The parser: trees of each construct, forms matched from the trusted packages and `use.syntax` imports (the tests give
+//! their own library, `tests/lib`), errors and their usage lines, and a library parsed losslessly.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use dark_lang_common::cst::CstChild;
+use dark_lang_common::index::Index;
+use dark_lang_diagnostics::consumer::StringConsumer;
+use dark_lang_frontend::ids::{FileId, PackageId};
+use dark_lang_frontend::sched::Outcome;
+use dark_lang_frontend::session::Frontend;
+use dark_lang_frontend::syntax::Tree;
+use dark_lang_frontend::units::{FileStage, UnitId};
+use dark_lang_frontend::workspace::Workspace;
+
+/// The tests' own library (the compiler has none built in): `forms.dk` declares its forms, `uses.dk` imports them.
+const LIB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lib");
+
+/// A front end with the tests' library as its core (no std), trusted: its forms are active in every other package.
+fn with_lib(consumer: Arc<StringConsumer>) -> (Frontend, PackageId) {
+    let mut fe = Frontend::new(consumer);
+    let lib = fe.add_package("lib");
+    fe.set_workspace(Workspace::core(lib));
+    fe.add_dir(lib, Path::new(LIB)).expect("the tests' library");
+    (fe, lib)
+}
+
+/// Parses the library's files.
+fn parse_lib(fe: &mut Frontend, lib: PackageId) {
+    let keys: Vec<_> = fe
+        .session
+        .sources
+        .files_of(lib)
+        .map(|f| fe.key(UnitId::File(f), FileStage::Parsed))
+        .collect();
+    fe.run(&keys);
+}
+
+/// `src` parsed as a file of its own package, with the tests' library as the core: its tree's dump and what was
+/// reported about it (the library is parsed first and its own reports dropped).
+fn parsed(src: &str) -> (String, String) {
+    let consumer = StringConsumer::new();
+    let (mut fe, lib) = with_lib(consumer.clone());
+    parse_lib(&mut fe, lib);
+    consumer.take();
+    let pk = fe.add_package("app");
+    let f = fe.add_file(pk, "x.dk", src);
+    fe.run(&[fe.key(UnitId::File(f), FileStage::Parsed)]);
+    let dump = fe.session.sources.tree(f).dump(fe.session.sources.lexed(f));
+    (dump, consumer.take())
+}
+
+/// The error codes reported about `x.dk`, in order.
+fn codes(src: &str) -> Vec<String> {
+    let (_, report) = parsed(src);
+    report
+        .lines()
+        .filter_map(|l| l.strip_prefix("error[").and_then(|x| x.split(']').next()))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The dump of `src`'s only statement (the `File` node's single child).
+fn tree(src: &str) -> String {
+    let (dump, report) = parsed(src);
+    assert!(report.is_empty(), "{src:?}:\n{report}");
+    dump.strip_prefix("(File ")
+        .and_then(|d| d.strip_suffix(')'))
+        .unwrap_or(&dump)
+        .to_string()
+}
+
+// MARK: Forms from the table
+
+#[test]
+fn an_if_chain_is_the_if_form() {
+    assert_eq!(
+        tree("if a { x() }"),
+        "(if Name:a (Block (Call Name:x)) (List) None)"
+    );
+    assert_eq!(
+        tree("if a { } else if b { } else { }"),
+        "(if Name:a (Block) (List (elseIf Name:b (Block))) (Block))"
+    );
+    // `else` on the next line goes on with the chain
+    assert_eq!(
+        tree("if a { }\nelse { }"),
+        "(if Name:a (Block) (List) (Block))"
+    );
+    // as a value
+    assert_eq!(
+        tree("x := if a { 1 } else { 2 }"),
+        "(Var None Name:x None (if Name:a (Block Int:1) (List) (Block Int:2)))"
+    );
+}
+
+#[test]
+fn compile_time_forms_are_their_own() {
+    assert_eq!(
+        tree("#if a { } else #if b { } else { }"),
+        "(ctIf Name:a (Block) (List (ctElseIf Name:b (Block))) (Block))"
+    );
+    assert_eq!(
+        tree("#for f in fs { }"),
+        "(ctFor (List (loopClause (PatBind None Name:f) Name:fs)) (Block))"
+    );
+    assert_eq!(
+        tree("#match k { .a => 1, }"),
+        "(ctMatch Name:k (List (matchArm (PatVariant ImplicitMember:a) None Int:1)))"
+    );
+}
+
+#[test]
+fn using_if_is_a_statement_in_a_block_and_an_item_in_a_file() {
+    assert_eq!(
+        tree("using #if c { x :: 1 }"),
+        "(usingCtIfItem Name:c (Block (Const None Name:x None Int:1)) (List) None)"
+    );
+    let (dump, report) = parsed("f :: fn() { using #if c { x := 1 } }");
+    assert!(report.is_empty(), "{report}");
+    assert!(dump.contains("(usingCtIfStmt Name:c"), "{dump}");
+}
+
+#[test]
+fn loops() {
+    assert_eq!(tree("while c { }"), "(while Name:c None (Block))");
+    assert_eq!(tree("while c with o { }"), "(while Name:c Name:o (Block))");
+    assert_eq!(tree("for { }"), "(forEver (Block))");
+    assert_eq!(
+        tree("for x in xs, y in ys { }"),
+        "(for (List (loopClause (PatBind None Name:x) Name:xs) (loopClause (PatBind None Name:y) Name:ys)) None (Block))"
+    );
+    assert_eq!(
+        tree("for i in 0..n with .{ unroll = 4 } { }"),
+        "(for (List (loopClause (PatBind None Name:i) (Binary .. Int:0 Name:n))) (ImplicitStruct (FieldInit Name:unroll Int:4)) (Block))"
+    );
+    assert_eq!(
+        tree("for.parallel (i, j) in xs with fast { for.reduce s += 1 }"),
+        "(forParallel (List (loopClause (PatTuple (PatBind None Name:i) (PatBind None Name:j)) Name:xs)) Name:fast (Block (forReduce (Binary += Name:s Int:1))))"
+    );
+    assert_eq!(
+        tree("outer@ for { break@outer }"),
+        "(Labeled Name:outer (forEver (Block (Break Name:outer None))))"
+    );
+}
+
+#[test]
+fn match_arms() {
+    assert_eq!(
+        tree("match x { .a => 1, .b(v) if v > 0 => { v } .c => 3 }"),
+        "(match Name:x (List (matchArm (PatVariant ImplicitMember:a) None Int:1) \
+         (matchArm (PatVariant ImplicitMember:b (PatBind None Name:v)) (Binary > Name:v Int:0) (Block Name:v)) \
+         (matchArm (PatVariant ImplicitMember:c) None Int:3)))"
+    );
+    // a struct literal in an arm's value: the arms are inside the form's braces
+    assert_eq!(
+        tree("match x { _ => Point { x = 1 }, }"),
+        "(match Name:x (List (matchArm Wildcard None (StructLit Name:Point (FieldInit Name:x Int:1)))))"
+    );
+}
+
+#[test]
+fn a_head_takes_no_struct_literal_or_trailing_closure() {
+    assert_eq!(tree("if p { }"), "(if Name:p (Block) (List) None)");
+    assert_eq!(
+        tree("while xs.ok() { }"),
+        "(while (Call (Member Name:xs Name:ok)) None (Block))"
+    );
+}
+
+#[test]
+fn without_forms_nothing_is_a_form() {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let pk = fe.add_package("app");
+    let f = fe.add_file(pk, "x.dk", "x := if");
+    fe.run(&[fe.key(UnitId::File(f), FileStage::Parsed)]);
+    assert_eq!(
+        fe.session.sources.tree(f).dump(fe.session.sources.lexed(f)),
+        "(File (Var None Name:x None Name:if))"
+    );
+}
+
+#[test]
+fn every_entry_form_has_a_usage_line() {
+    let (mut fe, lib) = with_lib(StringConsumer::new());
+    parse_lib(&mut fe, lib);
+    let pk = fe.add_package("app");
+    let f = fe.add_file(pk, "x.dk", "x");
+    fe.run(&[fe.key(UnitId::File(f), FileStage::Parsed)]);
+    let forms = fe.session.forms.clone().expect("the library's forms");
+    let lines: Vec<String> = forms
+        .iter()
+        .filter(|f| f.category.is_some())
+        .map(|f| format!("{}: {}", f.name, forms.plain(&f.name).unwrap()))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "if: if <c> { <then> } [else if <c> { <body> }...] [else { <body> }]",
+            "ctIf: #if <c> { <then> } [<arms>...] [<last>]",
+            "usingCtIfStmt: using #if <c> { <then> } [<arms>...] [<last>]",
+            "usingCtIfItem: using #if <c> { <then> } [<arms>...] [<last>]",
+            "match: match <s> { [<p> [if <g>] => <body>, ...] }",
+            "ctMatch: #match <s> { [<p> [if <g>] => <body>, ...] }",
+            "for: for <p> in <it>, ... [with <opts>] { <body> }",
+            "while: while <c> [with <opts>] { <body> }",
+            "forEver: for { <body> }",
+            "ctFor: #for <p> in <it>, ... { <body> }",
+            "forParallel: for.parallel <p> in <it>, ... [with <opts>] { <body> }",
+            "forReduce: for.reduce <body>",
+        ]
+    );
+}
+
+// MARK: Syntax imports
+
+/// Files of the package `app` (no trusted list: only `use.syntax` brings forms), parsed with the tests' library as the
+/// package `lib`: each file's dump, and what was reported.
+fn app(files: &[(&str, &str)]) -> (Vec<String>, String) {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let lib = fe.add_package("lib");
+    fe.add_dir(lib, Path::new(LIB)).expect("the tests' library");
+    let app = fe.add_package("app");
+    let ids: Vec<FileId> = files
+        .iter()
+        .map(|(name, text)| fe.add_file(app, name, *text))
+        .collect();
+    let keys: Vec<_> = ids
+        .iter()
+        .map(|&f| fe.key(UnitId::File(f), FileStage::Parsed))
+        .collect();
+    fe.run(&keys);
+    let dumps = ids
+        .iter()
+        .map(|&f| match fe.session.sources.get(f).tree.get() {
+            Some(t) => t.dump(fe.session.sources.lexed(f)),
+            None => "(not parsed)".to_string(),
+        })
+        .collect();
+    (dumps, consumer.take())
+}
+
+#[test]
+fn a_syntax_import_activates_a_modules_forms_from_its_line() {
+    let (dumps, report) = app(&[("a.dk", "x := if\nuse.syntax lib.forms\nif c { }")]);
+    assert!(report.is_empty(), "{report}");
+    assert_eq!(
+        dumps[0],
+        "(File (Var None Name:x None Name:if) (UseSyntax (Member Name:lib Name:forms)) (if Name:c (Block) (List) None))"
+    );
+}
+
+#[test]
+fn a_syntax_import_is_scoped_to_its_block() {
+    let (dumps, report) = app(&[(
+        "a.dk",
+        "f :: fn() {\n    use.syntax lib.forms\n    if c { }\n}\ny := if",
+    )]);
+    assert!(report.is_empty(), "{report}");
+    assert!(
+        dumps[0].contains("(if Name:c") && dumps[0].ends_with("(Var None Name:y None Name:if))"),
+        "{}",
+        dumps[0]
+    );
+}
+
+#[test]
+fn a_relative_import_names_a_module_of_the_same_package() {
+    let forms = "elseEnd :: fn.syntax(else, body: .block) { body }\n\
+                 r#if :: fn.syntax(if, c: .expr, then: .block, last: .opt(elseEnd)) -> expr { builtin.node.if(c, then, last) }";
+    let (dumps, report) = app(&[
+        ("forms.dk", forms),
+        ("a.dk", "use.syntax .forms\nif c { } else { }"),
+    ]);
+    assert!(report.is_empty(), "{report}");
+    assert_eq!(
+        dumps[1],
+        "(File (UseSyntax ImplicitMember:forms) (if Name:c (Block) (Block)))"
+    );
+}
+
+#[test]
+fn an_import_of_no_module_is_reported() {
+    let (_, report) = app(&[("a.dk", "use.syntax lib.nothing")]);
+    assert!(
+        report.contains("error[E254]: no module lib.nothing to import syntax from"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_namespaced_import_writes_its_forms_after_its_name() {
+    let src = "t :: use.syntax lib.forms\nt.for x in xs { }\ny := for";
+    let (dumps, report) = app(&[("a.dk", src)]);
+    assert!(report.is_empty(), "{report}");
+    assert_eq!(
+        dumps[0],
+        "(File (Const None Name:t None (UseSyntax (Member Name:lib Name:forms))) \
+         (for (List (loopClause (PatBind None Name:x) Name:xs)) None (Block)) (Var None Name:y None Name:for))"
+    );
+    // scoped to its block, as any import
+    let (dumps, report) = app(&[(
+        "a.dk",
+        "f :: fn() {\n    t :: use.syntax lib.forms\n}\nt.for",
+    )]);
+    assert!(report.is_empty(), "{report}");
+    assert!(
+        dumps[0].ends_with("(Member Name:t Name:for))"),
+        "{}",
+        dumps[0]
+    );
+}
+
+#[test]
+fn a_plain_use_is_not_a_syntax_import() {
+    let (dumps, report) = app(&[("a.dk", "use lib.forms\nx := if")]);
+    assert!(report.is_empty(), "{report}");
+    assert!(
+        dumps[0].ends_with("(Var None Name:x None Name:if))"),
+        "{}",
+        dumps[0]
+    );
+}
+
+#[test]
+fn files_that_import_each_others_syntax_are_a_cycle() {
+    let mut fe = Frontend::new(StringConsumer::new());
+    let app = fe.add_package("app");
+    let a = fe.add_file(app, "a.dk", "use.syntax .b");
+    let b = fe.add_file(app, "b.dk", "use.syntax .a");
+    let keys = [
+        fe.key(UnitId::File(a), FileStage::Parsed),
+        fe.key(UnitId::File(b), FileStage::Parsed),
+    ];
+    assert!(matches!(fe.run(&keys), Outcome::Stuck(_)));
+}
+
+#[test]
+fn a_trusted_package_does_not_see_its_own_forms() {
+    let consumer = StringConsumer::new();
+    let (mut fe, lib) = with_lib(consumer.clone());
+    let f = fe.add_file(lib, "plain.dk", "x := if");
+    parse_lib(&mut fe, lib);
+    assert!(consumer.take().is_empty());
+    assert_eq!(
+        fe.session.sources.tree(f).dump(fe.session.sources.lexed(f)),
+        "(File (Var None Name:x None Name:if))"
+    );
+}
+
+// MARK: Forms of one pattern
+
+/// A module of forms with an `if` of the given pattern, named `name`.
+fn if_form(name: &str, attrs: &str, pattern: &str) -> String {
+    format!("{attrs}\n{name} :: fn.syntax({pattern}) -> expr {{ builtin.node.if(c, then) }}\n")
+}
+
+/// The library's `if` pattern, which its sub-forms `elseIf` and `elseEnd` complete.
+const IF: &str = "if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)";
+
+#[test]
+fn of_two_forms_of_one_pattern_in_a_file_the_first_wins() {
+    let forms = if_form("a", "", "if, c: .expr, then: .block")
+        + &if_form("b", "", "if, cond: .expr, body: .block");
+    let (dumps, report) = app(&[("f.dk", &forms), ("a.dk", "use.syntax .f\nif c { }")]);
+    assert!(report.is_empty(), "{report}");
+    assert_eq!(
+        dumps[1],
+        "(File (UseSyntax ImplicitMember:f) (a Name:c (Block)))"
+    );
+}
+
+#[test]
+fn forms_differing_only_in_gluing_are_one_pattern() {
+    let forms = if_form("a", "", "#, if, c: .expr, then: .block")
+        + &if_form("b", "", "#, .glued, if, c: .expr, then: .block");
+    let (dumps, report) = app(&[("f.dk", &forms), ("a.dk", "use.syntax .f\n#if c { }")]);
+    assert!(report.is_empty(), "{report}");
+    assert!(dumps[1].ends_with("(a Name:c (Block)))"), "{}", dumps[1]);
+}
+
+#[test]
+fn of_two_imports_bringing_one_pattern_the_first_wins() {
+    let mine = "use.syntax lib.forms\n".to_string() + &if_form("myIf", "", IF);
+    let (dumps, report) = app(&[
+        ("mine.dk", &mine),
+        ("a.dk", "use.syntax lib.forms\nuse.syntax .mine\nif c { }"),
+    ]);
+    assert!(report.is_empty(), "{report}");
+    assert!(
+        dumps[1].ends_with("(if Name:c (Block) (List) None))"),
+        "{}",
+        dumps[1]
+    );
+}
+
+#[test]
+fn a_trusted_form_wins_over_an_imported_one() {
+    let consumer = StringConsumer::new();
+    let (mut fe, lib) = with_lib(consumer.clone());
+    parse_lib(&mut fe, lib);
+    let pk = fe.add_package("app");
+    fe.add_file(pk, "mine.dk", if_form("myIf", "", IF));
+    let a = fe.add_file(pk, "a.dk", "use.syntax .mine\nif c { }");
+    fe.run(&[fe.key(UnitId::File(a), FileStage::Parsed)]);
+    assert!(consumer.take().is_empty());
+    let dump = fe.session.sources.tree(a).dump(fe.session.sources.lexed(a));
+    assert!(dump.ends_with("(if Name:c (Block) (List) None))"), "{dump}");
+}
+
+#[test]
+fn a_shadow_form_wins_over_the_ones_before_it() {
+    let mine = "use.syntax lib.forms\n".to_string() + &if_form("myIf", "@shadow", IF);
+    let (dumps, report) = app(&[
+        ("mine.dk", &mine),
+        ("a.dk", "use.syntax lib.forms\nuse.syntax .mine\nif c { }"),
+    ]);
+    assert!(report.is_empty(), "{report}");
+    assert!(
+        dumps[1].ends_with("(myIf Name:c (Block) (List) None))"),
+        "{}",
+        dumps[1]
+    );
+}
+
+#[test]
+fn a_namespaced_import_reaches_a_form_another_one_hides() {
+    let other = "use.syntax lib.forms\n".to_string() + &if_form("myIf", "", IF);
+    let (dumps, report) = app(&[
+        ("other.dk", &other),
+        (
+            "a.dk",
+            "use.syntax lib.forms\no :: use.syntax .other\nif c { }\no.if c { }",
+        ),
+    ]);
+    assert!(report.is_empty(), "{report}");
+    assert!(
+        dumps[1].contains("(if Name:c") && dumps[1].contains("(myIf Name:c"),
+        "{}",
+        dumps[1]
+    );
+}
+
+// MARK: Library modes
+
+#[test]
+fn std_sees_cores_forms_and_every_package_sees_both() {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    let std = fe.add_package("std");
+    fe.set_workspace(Workspace::std(core, std));
+    fe.add_dir(core, Path::new(LIB))
+        .expect("the tests' library");
+    // std uses core's `if` with no import, and adds a form of its own
+    let s = fe.add_file(std, "more.dk", "unless :: fn.syntax(unless, c: .expr, then: .block) -> expr { builtin.node.unless(c, then) }\nf :: fn() { if a { } }");
+    let pk = fe.add_package("app");
+    let a = fe.add_file(pk, "a.dk", "if a { }\nunless b { }");
+    fe.run(&[
+        fe.key(UnitId::File(s), FileStage::Parsed),
+        fe.key(UnitId::File(a), FileStage::Parsed),
+    ]);
+    assert!(consumer.take().is_empty());
+    let dump = |f| fe.session.sources.tree(f).dump(fe.session.sources.lexed(f));
+    assert!(dump(s).contains("(if Name:a"), "{}", dump(s));
+    assert_eq!(
+        dump(a),
+        "(File (if Name:a (Block) (List) None) (unless Name:b (Block)))"
+    );
+}
+
+#[test]
+fn only_trusted_packages_make_syntax_global() {
+    // an untrusted file's syntax import stays in that file: the next file of its package has no forms
+    let (dumps, report) = app(&[("a.dk", "use.syntax lib.forms\nif c { }"), ("b.dk", "x := if")]);
+    assert!(report.is_empty(), "{report}");
+    assert!(dumps[0].contains("(if Name:c"), "{}", dumps[0]);
+    assert_eq!(dumps[1], "(File (Var None Name:x None Name:if))");
+}
+
+#[test]
+fn a_bare_build_has_no_forms_but_its_imports() {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let lib = fe.add_package("lib");
+    fe.set_workspace(Workspace::bare());
+    fe.add_dir(lib, Path::new(LIB)).expect("the tests' library");
+    let pk = fe.add_package("app");
+    let a = fe.add_file(pk, "a.dk", "x := if\nuse.syntax lib.forms\nif c { }");
+    fe.run(&[fe.key(UnitId::File(a), FileStage::Parsed)]);
+    assert!(consumer.take().is_empty());
+    let dump = fe.session.sources.tree(a).dump(fe.session.sources.lexed(a));
+    assert!(
+        dump.starts_with("(File (Var None Name:x None Name:if)") && dump.contains("(if Name:c"),
+        "{dump}"
+    );
+}
+
+// MARK: Errors inside a form
+
+#[test]
+fn a_form_error_labels_the_form_and_marks_the_item() {
+    let (_, report) = parsed("for x xs { }");
+    assert!(
+        report.contains("error[E253]: for expects `in` here, found `xs`"),
+        "{report}"
+    );
+    assert!(report.contains("in this for"), "{report}");
+    assert!(
+        report.contains("syntax: for <p> in <it>, ... [with <opts>] { <body> }"),
+        "{report}"
+    );
+    assert!(report.contains("or: for { <body> }"), "{report}");
+    let (_, report) = parsed("if a { } else x");
+    assert!(
+        report.contains("if expects a block here, found `x`"),
+        "{report}"
+    );
+    let (_, report) = parsed("match x { .a 1, }");
+    assert!(
+        report.contains("match expects `=>` here, found `1`"),
+        "{report}"
+    );
+    assert!(
+        report.contains("syntax: match <s> { [<p> [if <g>] => <body>, ...] }"),
+        "{report}"
+    );
+}
+
+#[test]
+fn one_report_per_form_error() {
+    assert_eq!(codes("if { }"), ["E253"]);
+    assert_eq!(codes("while x\n  y()"), ["E253"]);
+    assert_eq!(codes("#for x xs { }"), ["E253"]);
+    assert_eq!(codes("match x\nfoo"), ["E253"]);
+}
+
+// MARK: Expressions
+
+#[test]
+fn named_tuples() {
+    assert_eq!(
+        tree("p := (x = 1, y = 2.0)"),
+        "(Var None Name:p None (Tuple (NamedArg Name:x Int:1) (NamedArg Name:y Real:2.0)))"
+    );
+    assert_eq!(
+        tree("t := (x: i32)"),
+        "(Var None Name:t None (Tuple (TupleField Name:x Name:i32)))"
+    );
+    assert_eq!(tree("e := (a)"), "(Var None Name:e None (Paren Name:a))");
+    assert_eq!(codes("q := (1, y = 2)"), ["E252"]);
+}
+
+#[test]
+fn partial_application_and_operators_as_values() {
+    assert_eq!(
+        tree("f(a = _, .., _)"),
+        "(Call Name:f (NamedArg Name:a Hole) Rest Hole)"
+    );
+    assert_eq!(tree("f(...xs)"), "(Call Name:f (Spread Name:xs))");
+    assert_eq!(
+        tree("r := fold(xs, 0, +)"),
+        "(Var None Name:r None (Call Name:fold Name:xs Int:0 Name:+))"
+    );
+    assert_eq!(
+        tree("v := f((..))"),
+        "(Var None Name:v None (Call Name:f (Paren (Prefix ..))))"
+    );
+}
+
+#[test]
+fn dereference_is_postfix() {
+    assert_eq!(
+        tree("p.*.x = 1"),
+        "(Assign (Member (Postfix .* Name:p) Name:x) Int:1)"
+    );
+}
+
+#[test]
+fn a_function_type_takes_unnamed_parameters() {
+    assert_eq!(
+        tree("g: fn(i32, Ptr(u8)) -> i32"),
+        "(Var None Name:g (FnType (Params (Param None None None Name:i32 None) (Param None None None (Call Name:Ptr Name:u8) None)) Name:i32) None)"
+    );
+}
+
+#[test]
+fn errors() {
+    assert_eq!(codes("x := a < b < c"), ["E248"]);
+    assert_eq!(codes("x := a <+> b"), ["E250"]);
+    assert_eq!(codes("x := a+ b"), ["E249"]);
+}
+
+// MARK: The library
+
+/// Every token of the tree exactly once, in order, and every node after its children.
+fn assert_lossless(tree: &Tree, tokens: usize, name: &str) {
+    let mut seen = Vec::new();
+    for n in 0..tree.len() {
+        let id = dark_lang_frontend::syntax::NodeId::new(n as i32);
+        for c in tree.cst.children_of(id).iter() {
+            match c {
+                CstChild::Token(t) => seen.push(t.index()),
+                CstChild::Node(c) => assert!(
+                    c.index() < n,
+                    "{name}: node {n} before its child {}",
+                    c.index()
+                ),
+            }
+        }
+    }
+    seen.sort_unstable();
+    assert_eq!(
+        seen,
+        (0..tokens).collect::<Vec<_>>(),
+        "{name}: every token once"
+    );
+}
+
+#[test]
+fn the_library_parses_losslessly_and_uses_its_own_forms() {
+    let consumer = StringConsumer::new();
+    let (mut fe, lib) = with_lib(consumer.clone());
+    parse_lib(&mut fe, lib);
+    let report = consumer.take();
+    assert!(report.is_empty(), "{report}");
+    for f in fe.session.sources.files_of(lib).collect::<Vec<FileId>>() {
+        let tokens = fe.session.sources.lexed(f);
+        assert_lossless(fe.session.sources.tree(f), tokens.size(), &format!("{f}"));
+    }
+    // uses.dk imported its package's forms
+    let uses = fe.session.sources.files_of(lib).last().expect("uses.dk");
+    let dump = fe
+        .session
+        .sources
+        .tree(uses)
+        .dump(fe.session.sources.lexed(uses));
+    assert!(
+        dump.contains("(if Name:a")
+            && dump.contains("(for (List")
+            && dump.contains("(match Name:b"),
+        "{dump}"
+    );
+}

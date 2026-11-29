@@ -36,6 +36,9 @@ pub struct StringLiteral<'a> {
     hash_level: i32,
     content_needs_validation: bool,
     has_interpolation: bool,
+    /// Where (from the start of the literal) a `{` opens a placeholder that never closes on its line: it is text, and an
+    /// error (the writer meant `\{`, or forgot the `}`).
+    unclosed_placeholder: Option<u32>,
     is_terminated: bool,
 }
 
@@ -45,6 +48,8 @@ impl<'a> StringLiteral<'a> {
     /// In a string written with N `#`, the escapes and the interpolation take N `#` too: `\#n` and `#{x}` in `#"..."#`, `\n` and `{x}` in
     /// `"..."`. A literal `{` in a plain string is `\{`. A placeholder `{...}` is skipped as a whole, with the braces and strings nested in it,
     /// so a `"` or a `}` inside one does not end anything; `has_interpolation` says whether there is one. A character literal has none.
+    /// A placeholder ends on its own line, and so does a string inside one: a `{` that doesn't is text, kept in
+    /// `unclosed_placeholder` to be reported.
     pub fn lex(input: &'a str) -> Option<Self> {
         let size = input.len();
         let bytes = input.as_bytes();
@@ -57,6 +62,7 @@ impl<'a> StringLiteral<'a> {
 
         let mut content_needs_validation = is_char;
         let mut has_interpolation = false;
+        let mut unclosed_placeholder = None;
         let mut cursor = prefix_len;
 
         while cursor < size {
@@ -70,26 +76,34 @@ impl<'a> StringLiteral<'a> {
                     hash_level: hash_level as i32,
                     multi_line_kind: Self::kind_of(introducer.kind, content),
                     has_interpolation,
+                    unclosed_placeholder,
                     is_terminated: true,
                 });
             }
             if byte == b'\\' && Self::hashes_follow(bytes, cursor + 1, hash_level) {
-                // the escape and the character it escapes, so `\"` and `\\` neither end the string nor start another escape
+                // the escape and the character it escapes, so `\"` and `\\` neither end the string nor start another escape;
+                // `\u{...}` as a whole, so its braces are not a placeholder; `\{` with its group up to the matching `}`
                 content_needs_validation = true;
-                cursor += 1 + hash_level;
-                if let Some(c) = input.get(cursor..).and_then(|rest| rest.chars().next()) {
-                    cursor += c.len_utf8();
+                let brace = bytes.get(cursor + 1 + hash_level) == Some(&b'{');
+                cursor = Self::skip_escape(input, cursor, hash_level);
+                if brace {
+                    cursor = Self::escaped_group(input, cursor, hash_level, quote);
                 }
                 continue;
             }
             if !is_char && Self::placeholder_at(bytes, cursor, hash_level) {
-                has_interpolation = true;
                 match Self::skip_placeholder(input, cursor + hash_level + 1) {
                     Some(end) => {
+                        has_interpolation = true;
                         cursor = end;
                         continue;
                     }
-                    None => break,
+                    // a `{` that never closes on its line: text, and reported
+                    None => {
+                        unclosed_placeholder.get_or_insert(cursor as u32);
+                        cursor += hash_level + 1;
+                        continue;
+                    }
                 }
             }
             cursor += 1;
@@ -104,6 +118,7 @@ impl<'a> StringLiteral<'a> {
             hash_level: hash_level as i32,
             multi_line_kind: Self::kind_of(introducer.kind, content),
             has_interpolation,
+            unclosed_placeholder,
             is_terminated: false,
         })
     }
@@ -115,6 +130,50 @@ impl<'a> StringLiteral<'a> {
             _ if content.contains('\n') => MultiLineKind::MultiLine,
             _ => MultiLineKind::NotMultiLine,
         }
+    }
+
+    /// After the escape at `at` (`\`, the string's `#`, a character): `\u{...}` as a whole.
+    fn skip_escape(input: &str, at: usize, hash_level: usize) -> usize {
+        let bytes = input.as_bytes();
+        let mut cursor = at + 1 + hash_level;
+        if let Some(c) = input.get(cursor..).and_then(|rest| rest.chars().next()) {
+            cursor += c.len_utf8();
+            if c == 'u'
+                && bytes.get(cursor) == Some(&b'{')
+                && let Some(close) = bytes[cursor..].iter().take(10).position(|&b| b == b'}')
+            {
+                cursor += close + 1;
+            }
+        }
+        cursor
+    }
+
+    /// After an escaped `{` (`\{`), where its group ends: after the `}` that matches it, braces nesting, so the group is
+    /// text and its `}` needs no escape (`"\{x}"`, `"\{ {a} }"`). An escape inside is taken whole (an escaped `{` doesn't
+    /// nest). The group stops at the string's end or its line's, as a placeholder does.
+    pub(crate) fn escaped_group(input: &str, mut at: usize, hash_level: usize, quote: u8) -> usize {
+        let bytes = input.as_bytes();
+        let mut depth = 1usize;
+        while let Some(&b) = bytes.get(at) {
+            match b {
+                b'\n' | b'\r' => break,
+                _ if b == quote && Self::hashes_follow(bytes, at + 1, hash_level) => break,
+                b'\\' if Self::hashes_follow(bytes, at + 1, hash_level) => {
+                    at = Self::skip_escape(input, at, hash_level);
+                    continue;
+                }
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return at + 1;
+                    }
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+        at
     }
 
     /// `n` `#` at `at`.
@@ -129,14 +188,15 @@ impl<'a> StringLiteral<'a> {
         Self::hashes_follow(bytes, at, hash_level) && bytes.get(at + hash_level) == Some(&b'{')
     }
 
-    /// Where the placeholder that starts just after its `{` at `start` ends (after its `}`), or `None` when the input ends first. Braces
-    /// nest, and a string or character literal inside it is skipped as a whole.
+    /// Where the placeholder that starts just after its `{` at `start` ends (after its `}`), or `None` when its line ends first.
+    /// Braces nest, and a string or character literal inside it is skipped as a whole (and must end on the line too).
     fn skip_placeholder(input: &'a str, start: usize) -> Option<usize> {
         let bytes = input.as_bytes();
         let mut depth = 1usize;
         let mut at = start;
         while at < bytes.len() {
             match bytes[at] {
+                b'\n' | b'\r' => return None,
                 b'{' => depth += 1,
                 b'}' => {
                     depth -= 1;
@@ -148,7 +208,7 @@ impl<'a> StringLiteral<'a> {
                     let hashes = bytes[at..].iter().take_while(|&&b| b == b'#').count();
                     if matches!(bytes.get(at + hashes), Some(b'"' | b'\'')) {
                         let inner = Self::lex(&input[at..])?;
-                        if !inner.is_terminated() {
+                        if !inner.is_terminated() || inner.text().contains('\n') {
                             return None;
                         }
                         at += inner.text().len();
@@ -191,6 +251,11 @@ impl<'a> StringLiteral<'a> {
     /// The string has a placeholder (`{x}`, or `#{x}` in `#"..."#`): its value is not its text, so `compute_value` is not for it.
     pub fn has_interpolation(&self) -> bool {
         self.has_interpolation
+    }
+
+    /// Where (from the start of the literal) a `{` opens a placeholder that never closes on its line.
+    pub fn unclosed_placeholder(&self) -> Option<usize> {
+        self.unclosed_placeholder.map(|o| o as usize)
     }
 
     /// The number of `#` around a raw string (0 for a plain one).
@@ -528,9 +593,6 @@ impl<'a> StringLiteral<'a> {
             '{' => {
                 buffer.push('{');
             }
-            '}' => {
-                buffer.push('}');
-            }
 
             '0' => {
                 buffer.push('\0');
@@ -640,7 +702,7 @@ impl<'a> StringLiteral<'a> {
                     .error((base_ptr, 1), UnknownEscapeSequence::diag(ch))
                     .annotations(|labels| {
                         labels
-                    .help("Valid escape sequences are: \\t, \\n, \\r, \\\", \\', \\\\, \\{, \\}, \\0, \\x, \\u",
+                    .help("Valid escape sequences are: \\t, \\n, \\r, \\\", \\', \\\\, \\{, \\0, \\x, \\u",
                     )
                     })
                     .emit()
@@ -951,6 +1013,13 @@ mod tests {
     }
 
     #[test]
+    fn a_unicode_escapes_braces_are_not_a_placeholder() {
+        assert_eq!(lexed(r#""\u{1F600} {x}" rest"#), (r#""\u{1F600} {x}""#.into(), true, true));
+        assert_eq!(lexed(r#""\u{41}" rest"#), (r#""\u{41}""#.into(), true, false));
+        assert_eq!(lexed(r##"#"\#u{41}"# rest"##), (r##"#"\#u{41}"#"##.into(), true, false));
+    }
+
+    #[test]
     fn an_escaped_brace_is_not_a_placeholder() {
         assert_eq!(lexed(r#""a \{x} b" rest"#), (r#""a \{x} b""#.into(), true, false));
     }
@@ -974,9 +1043,16 @@ mod tests {
     }
 
     #[test]
-    fn an_unclosed_placeholder_leaves_the_string_unterminated() {
-        let (_, terminated, interpolated) = lexed(r#""a {x b""#);
-        assert!(!terminated && interpolated);
+    fn a_placeholder_that_never_closes_on_its_line_is_text() {
+        let (text, terminated, interpolated) = lexed(r#""a {x b" rest"#);
+        assert_eq!((text.as_str(), terminated, interpolated), (r#""a {x b""#, true, false));
+        assert_eq!(StringLiteral::lex(r#""a {x b""#).unwrap().unclosed_placeholder(), Some(3));
+        // a string nested in a placeholder must end on the line too
+        assert_eq!(StringLiteral::lex("\"{f(\"x\n\")}\"").unwrap().unclosed_placeholder(), Some(1));
+        // one that closes is a placeholder, and other text braces stay reported
+        let l = StringLiteral::lex(r#""{a} {b" rest"#).unwrap();
+        assert!(l.has_interpolation());
+        assert_eq!(l.unclosed_placeholder(), Some(5));
     }
 
     #[test]

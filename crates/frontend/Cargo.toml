@@ -6,3 +6,5 @@ edition = "2024"
 [dependencies]
 dark-lang-diagnostics = { path = "../diagnostics/" }
 dark-lang-adt = { path = "../adt/" }
+dark-lang-common = { path = "../common/" }
+smallvec.workspace = true

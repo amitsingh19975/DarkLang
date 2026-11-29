@@ -1,5 +1,6 @@
 //! Per-document semantic index mapping byte offsets to IR/CST entities for `O(log N)` LSP queries.
 
+use dark_lang_dil::parser::cst::CstOps;
 use dark_lang_adt::{arena::ArenaKey, map::FastMap};
 use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 use dark_lang_diagnostics::span::Span;

@@ -15,3 +15,5 @@ dark-lang-diagnostics = { path = "../diagnostics/" }
 dark-lang-adt = { path = "../adt/" }
 boxcar.workspace = true
 dashmap.workspace = true
+memchr.workspace = true
+rayon.workspace = true

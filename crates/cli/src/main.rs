@@ -3,6 +3,7 @@
 //! The previous pipeline (old parser + passes) is preserved in `old_main.rs`
 //! (an orphan reference file, not built).
 
+use dark_lang_dil::parser::cst::CstOps;
 use std::{path::Path, sync::Arc};
 
 use clap::{Parser, ValueEnum};

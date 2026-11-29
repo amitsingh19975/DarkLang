@@ -15,6 +15,7 @@ use dark_lang_diagnostics::errors::diganostic_error::{
 use smallvec::{SmallVec, smallvec};
 
 use super::*;
+use crate::parser::cst::CstOps;
 use crate::parser::ir::{
     attr::{AttrKey, AttrValue},
     dialect::{dialect::ParseContext, ids::DialectPayload},

@@ -2678,10 +2678,15 @@ fn split_marker_pass<'a>(
     for tok in line.tokens.drain(..) {
         let span = tok.span();
 
-        // Find split points that fall strictly inside this token
+        // Find split points that fall strictly inside this token, on a character boundary: a marker that starts or
+        // ends inside a multi-byte character covers the whole character
         let mut splits: Vec<usize> = split_points
             .iter()
-            .filter(|&&p| p > span.start() && p < span.end())
+            .filter(|&&p| {
+                p > span.start()
+                    && p < span.end()
+                    && tok.text.as_str().is_char_boundary(p - span.start())
+            })
             .copied()
             .collect();
 
@@ -4121,6 +4126,20 @@ mod tests {
         let mut buf = termcolor::Buffer::no_color();
         term.flush(&mut buf).unwrap();
         String::from_utf8(buf.into_inner()).unwrap()
+    }
+
+    /// A marker that starts or ends inside a multi-byte character covers the whole character instead of splitting it.
+    #[test]
+    fn a_marker_inside_a_multi_byte_character_covers_the_character() {
+        // `a → b`: the arrow is bytes 2..5; the marker covers only its first byte
+        let line = Location::builder("t.dl", 1, 0)
+            .with_token("a \u{2192} b", 0, TokenKind::Plain)
+            .build();
+        let mut d = Diagnostic::default();
+        d.lines.push(line);
+        d.labels.push(Label::primary(Some(Span::from_size(2, 1)), "here", Level::Error));
+        let out = render_to_string(d);
+        assert!(out.contains("a \u{2192} b"), "{out}");
     }
 
     /// The primary (error) line must render before an earlier-line secondary

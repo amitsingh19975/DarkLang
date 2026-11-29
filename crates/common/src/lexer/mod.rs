@@ -1,4 +1,7 @@
 pub mod char_utils;
+pub mod chunks;
+pub mod engine;
+pub mod language;
 pub mod number_literal;
 pub mod source_manager;
 pub mod string_literal;

@@ -1,5 +1,6 @@
 //! Event log → tree, independent of the parser.
 
+use crate::parser::cst::CstOps;
 use std::num::NonZeroU32;
 
 use super::*;

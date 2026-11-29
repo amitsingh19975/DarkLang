@@ -7,8 +7,8 @@
 // (`grain` on a plain `for`). A `$` field is known at compile time: its value is a literal or a constant, and it is not stored at run time.
 
 LoopOptions :: struct {
-    $unroll:    ?u32 = .none,       // none: the optimizer decides
-    $vectorize: ?u32 = .none,       // lanes; none: the optimizer decides; 1 forbids it
+    $unroll:    Option(u32) = .none,       // none: the optimizer decides
+    $vectorize: Option(u32) = .none,       // lanes; none: the optimizer decides; 1 forbids it
 }
 
 // how the iterations are split between workers
@@ -26,9 +26,9 @@ Device :: enum(u8) {
 
 ParallelOptions :: struct {
     using loop: LoopOptions,                // unroll and vectorize apply to each worker's piece
-    grain:          ?usize   = .none,       // the fewest iterations a task takes; none: adaptive splitting
+    grain:          Option(usize)   = .none,       // the fewest iterations a task takes; none: adaptive splitting
     schedule:       Schedule = .adaptive,
-    workers:        ?u32     = .none,       // the most workers this loop uses; none: the whole pool
+    workers:        Option(u32)     = .none,       // the most workers this loop uses; none: the whole pool
     $deterministic: bool     = false,       // reductions combine in a tree whose shape depends only on the iteration count: the same bits every run
     $device:        Device   = .cpu,
 }

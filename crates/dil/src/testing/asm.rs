@@ -1,6 +1,7 @@
 //! Assembly blocks: the block syntax, the shared instruction grammar over real arch tables
 //! (aarch64, x86_64, riscv64, ptx), clobbers, errors and recovery.
 
+use crate::parser::cst::CstOps;
 use std::sync::Arc;
 
 use super::*;

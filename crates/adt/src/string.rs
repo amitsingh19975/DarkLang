@@ -1,14 +1,28 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr::NonNull;
 
+/// # Safety
+///
+/// `allocate` returns null or a block of at least `layout.size()` bytes aligned to `layout.align()`, which stays
+/// valid until it is given to `deallocate` or `grow`.
 pub unsafe trait Allocator {
     fn allocate(&self, layout: Layout) -> *mut u8;
-    fn deallocate(&self, ptr: *mut u8, layout: Layout);
+
+    /// # Safety
+    ///
+    /// `ptr` was returned by this allocator for `layout` and has not been freed or grown since.
+    unsafe fn deallocate(&self, ptr: *mut u8, layout: Layout);
 
     /// Grow the allocation in-place if possible, otherwise alloc+copy+dealloc.
-    fn grow(&self, ptr: *mut u8, old_layout: Layout, new_layout: Layout) -> *mut u8 {
+    ///
+    /// # Safety
+    ///
+    /// `ptr` is null, or was returned by this allocator for `old_layout` and has not been freed or grown since;
+    /// `new_layout` is at least as large.
+    unsafe fn grow(&self, ptr: *mut u8, old_layout: Layout, new_layout: Layout) -> *mut u8 {
         let new_ptr = self.allocate(new_layout);
         if !new_ptr.is_null() && !ptr.is_null() {
+            // SAFETY: the caller's contract; the new block is fresh, so the two do not overlap
             unsafe {
                 std::ptr::copy_nonoverlapping(ptr, new_ptr, old_layout.size());
                 self.deallocate(ptr, old_layout);
@@ -24,7 +38,8 @@ unsafe impl Allocator for SystemAlloc {
     fn allocate(&self, layout: Layout) -> *mut u8 {
         unsafe { System.alloc(layout) }
     }
-    fn deallocate(&self, ptr: *mut u8, layout: Layout) {
+    unsafe fn deallocate(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller's contract: `ptr` came from `System.alloc` with `layout`
         unsafe { System.dealloc(ptr, layout) }
     }
 }
@@ -72,7 +87,8 @@ impl<A: Allocator> AString<A> {
             self.alloc.allocate(new_layout)
         } else {
             let old_layout = Layout::array::<u8>(self.cap).unwrap();
-            self.alloc.grow(self.ptr.as_ptr(), old_layout, new_layout)
+            // SAFETY: the buffer came from this allocator with `old_layout`, and `new_cap` > `self.cap`
+            unsafe { self.alloc.grow(self.ptr.as_ptr(), old_layout, new_layout) }
         };
 
         assert!(!new_ptr.is_null(), "allocation failed");
@@ -251,7 +267,8 @@ impl<A: Allocator> Drop for AString<A> {
     fn drop(&mut self) {
         if self.cap > 0 {
             let layout = Layout::array::<u8>(self.cap).unwrap();
-            self.alloc.deallocate(self.ptr.as_ptr(), layout);
+            // SAFETY: the buffer came from this allocator with `layout` and is freed once, here
+            unsafe { self.alloc.deallocate(self.ptr.as_ptr(), layout) };
         }
     }
 }

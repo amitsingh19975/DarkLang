@@ -1,6 +1,7 @@
 use .syntax.{ Code }
-use .string.{ str }
+use .str.{ str }
 use .loc.{ Loc, Label }
+use.syntax .syntax      // the forms: `if`, `for`, `match`
 builtin :: use @compiler(builtin)
 
 // `assert(cond)` or `assert(cond, "why")`: stops the program when `cond` is false, in every build.
@@ -16,7 +17,7 @@ builtin :: use @compiler(builtin)
 // can name it:
 //
 //   assert(price#p * count#c <= budget, "over budget", labels = [.{ at = p, text = "the price" }, .{ at = c, text = "the count" }])
-assert :: fn(cond: Code, message: str = "", labels: []Label = []) -> Code {
+assert :: fn(cond: Code, message: str = "", labels: Slice(Label) = []) -> Code {
     msg := if message.len() == 0 { "assertion failed" } else { "assertion failed: {message}" }
 
     // `cond` is spliced once, so it is evaluated once; it must be a `bool`, checked where it lands (an error names the call and this line).
@@ -31,7 +32,7 @@ assert :: fn(cond: Code, message: str = "", labels: []Label = []) -> Code {
 //
 //   total := price#p * count#c
 //   if total > budget { panic("over budget", labels = [.{ at = p, text = "price is {price}" }, .{ at = c, text = "count is {count}" }]) }
-panic :: fn(msg: str, at: Loc = #loc, labels: []Label = []) -> never {
+panic :: fn(msg: str, at: Loc = #loc, labels: Slice(Label) = []) -> never {
     // `cf.panic "..." label p "..." label c "..." ~t`, with `~t = [whole = ..., p = ..., c = ...]`: the report draws the source once, marks
     // each label, then the stack
     builtin.panic(msg, loc = at, labels = labels)

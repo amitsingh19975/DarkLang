@@ -4018,8 +4018,15 @@ mod panics {
     #[test]
     fn braces_and_quotes_in_the_text_survive() {
         let text =
-            round_trip("func.func @f(%i: index) {\n cf.panic \"\\{%i\\} is \\\"{%i}\\\"\"\n}");
-        assert!(text.contains("\"\\{%i\\} is \\\"{%i}\\\"\""), "{text}");
+            round_trip("func.func @f(%i: index) {\n cf.panic \"\\{%i} is \\\"{%i}\\\"\"\n}");
+        assert!(text.contains("\"\\{%i} is \\\"{%i}\\\"\""), "{text}");
+    }
+
+    #[test]
+    fn a_brace_with_no_close_before_a_placeholder_survives() {
+        // `\{` would make its group run on into `{%i}`: the printer writes that `{` as `\u{7B}`
+        let text = round_trip("func.func @f(%i: index) {\n cf.panic \"a \\u{7B} {%i}\"\n}");
+        assert!(text.contains("\"a \\u{7B} {%i}\""), "{text}");
     }
 
     #[test]

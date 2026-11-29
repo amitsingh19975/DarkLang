@@ -149,20 +149,22 @@ fn template(
         return write!(
             w,
             "\"{}\"",
-            text.replace('\\', "\\\\").replace('"', "\\\"").replace('{', "\\{").replace('}', "\\}")
+            text.replace('\\', "\\\\").replace('"', "\\\"").replace('{', "\\{")
         );
     };
-    // a `{` in the text is escaped, plain string or not: it would start a placeholder
+    // a `{` in the text is escaped, plain string or not: it would start a placeholder. `\{` makes its group text up to
+    // the next `}` (each `{` in it is escaped too, so none nests); with no `}` left in this text the group would run on
+    // into the next placeholder, so that `{` is written `\u{7B}`
     let escape = |text: &str| {
         let mut out = String::new();
-        for c in text.chars() {
+        for (i, c) in text.char_indices() {
             match c {
                 '"' => out.push_str("\\\""),
                 '\\' => out.push_str("\\\\"),
                 '\n' => out.push_str("\\n"),
                 '\t' => out.push_str("\\t"),
-                '{' => out.push_str("\\{"),
-                '}' => out.push_str("\\}"),
+                '{' if text[i..].contains('}') => out.push_str("\\{"),
+                '{' => out.push_str("\\u{7B}"),
                 c => out.push(c),
             }
         }

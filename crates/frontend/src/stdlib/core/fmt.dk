@@ -1,23 +1,25 @@
 use .base
-use .string.{ str, String }
+use .str.{ str }
 use .reflection
+use.syntax .syntax      // the forms: `if`, `for`, `match`
 
 // Printing (frontend-syntax.md section 46). `{x}` writes `x` with its `Display`, `{x:?}` and `{x=}` with its `Debug`, through a `Writer`. An
 // interpolated string is a `Text` until it lands: written straight to a writer, made into a `String` through the context, or folded to a `str`
-// when every value is known at compile time.
+// when every value is known at compile time. Writers, formats and the traits are core; a `String` from text, `stdout` and `print` are std's
+// (std/string.dk, std/io.dk), so a build without std writes to a writer of its own.
 
 // =====================================================================================================================
 // Writers
 // =====================================================================================================================
 
 // Where text goes: a buffer, a `String`, standard output, a file, the build log. One function, so a writer is a value that holds its sink,
-// as an allocator holds its own (allocator.dk): `MySink :: struct { using base: Writer = .{ ... }, ... }`.
+// as an allocator holds its own (std/allocator.dk): `MySink :: struct { using base: Writer = .{ ... }, ... }`.
 Writer :: struct {
-    writeFn: fn(self: inout Writer, bytes: []u8),
+    writeFn: fn(self: inout Writer, bytes: Slice(u8)),
 }
 
 extend Writer {
-    write :: fn(inout self, bytes: []u8) { self.writeFn(self, bytes) }
+    write :: fn(inout self, bytes: Slice(u8)) { self.writeFn(self, bytes) }
 
     // an interpolated string, written piece by piece: `w.print("{n} items in {ms} ms")` allocates nothing
     print :: fn(inout self, t: Text) { t.writeTo(&self) }
@@ -39,11 +41,11 @@ Format :: struct {
     $alternate: bool       = false,       // `#`: `0x` before hex, `0b` before binary
     $sign:      Sign       = .minus,
     $fill:      u8         = ' ',
-    $align:     ?TextAlign = .none,       // none: numbers right, text left
+    $align:     Option(TextAlign) = .none,       // none: numbers right, text left
     $zeroPad:   bool       = false,       // `0`: zeros after the sign, up to the width
     $thousands: bool       = false,       // `,`
-    width:      ?usize     = .none,
-    precision:  ?usize     = .none,
+    width:      Option(usize)     = .none,
+    precision:  Option(usize)     = .none,
 }
 
 // =====================================================================================================================
@@ -97,25 +99,6 @@ FromInterpolation :: trait {
     fromText :: fn(t: Text) -> Self
 }
 
-// a new `String` through the context: the one case that allocates
-extend String: FromInterpolation {
-    fromText :: fn(t: Text) -> Self {
-        s := String.new()
-        t.writeTo(&s.writer())
-        return s
-    }
-}
-
-// the type of `"... {x} ..."` with run-time values when nothing else is expected (`s := "{n} items"`); with no placeholder it is a `str`
-@compiler(Literal.default.interp)
-InterpolationType :: String
-
-// standard output; at compile time, the build log
-@compiler(Runtime.stdout)
-stdout :: fn() -> inout Writer
-
-print :: fn(t: Text) { stdout().print(t) }
-
 // =====================================================================================================================
 // Leaves
 // =====================================================================================================================
@@ -138,14 +121,6 @@ extend bool {
 extend str {
     show  :: fn(self, w: inout Writer, f: Format) { builtin.fmt.pad(&w, self.bytes, f) }
     @compiler(Fmt.quoted) debug :: fn(self, w: inout Writer, f: Format)     // `"a\n\"b\""`: quoted and escaped
-}
-
-extend String {
-    show  :: fn(self, w: inout Writer, f: Format) = self.view().show(&w, f)
-    debug :: fn(self, w: inout Writer, f: Format) = self.view().debug(&w, f)
-
-    // a writer that appends to this string, growing it through its own context (`self.ctx`)
-    @compiler(Fmt.stringWriter) writer :: fn(inout self) -> inout Writer
 }
 
 // a `type` value prints its name: `{T}` is `Array(i32)`

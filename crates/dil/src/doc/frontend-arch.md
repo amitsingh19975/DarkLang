@@ -55,7 +55,7 @@ used with types that need their own copy makes an **instance** entity (9).
 | Package `Checked` | a counter | every reached entity at `Body` | the build program |
 | Package `Emitted` | `EmitTask` | its `.dilm` or object written | the build |
 
-A reference asks for the **lowest** stage it needs, which is what makes out-of-order code work: `next: *B` needs only
+A reference asks for the **lowest** stage it needs, which is what makes out-of-order code work: `next: Ptr(B)` needs only
 `B: Declared`, so two types can point to each other; `b: B` by value needs `B: Sized`, and a struct that contains itself
 by value is a wait cycle, reported as such (8).
 
@@ -697,14 +697,10 @@ pub struct Tokens {                        // struct of arrays, built by LexTask
 
 ```rust
 /// Post-order: a node's children are the subtrees just before it, so a body is a contiguous range and its
-/// declaration node is last.
+/// declaration node is last. The shared CST (`dark_lang_common::cst`, the IR's parser uses it too): a node's children
+/// are its tokens and sub-nodes in source order, packed 4 bytes each, so the tree is lossless.
 pub struct Tree {
-    kind: Vec<NodeKind>,                   // u8
-    token: Vec<u32>,                       // main token (spans come from it)
-    size: Vec<u32>,                        // subtree size: skip back over a child
-    arity: Vec<u16>,
-    payload: Vec<u32>,                     // ident, literal, form id, flavour
-    extra: Vec<u32>,                       // variable-length lists
+    pub cst: Cst<NodeKind>,                // CstNode { kind, children, token: TokenSpan, data }; NodeKind is u8
     origin: TreeOrigin,                    // File(FileId) | Quote(HandleId) | Inserted { by: EntityId, change: u32 }
 }
 
@@ -784,7 +780,7 @@ pub struct FnHeader {
     generics: Vec<GenericParam>,
     params: Vec<Param>,
     result: ResultTy,
-    error: Option<TypeId>,                // T ! E
+    error: Option<TypeId>,                // the E of Result(T, E)
     ctx: CtxUse,                          // takes ctx, or @contextless
 }
 
@@ -822,13 +818,10 @@ pub enum Type {
     Float(FloatKind),
     Bool, Never, Unit, Str, TypeType,
     Ptr { to: TypeId, mutable: bool },
-    Slice(TypeId), DynArray(TypeId), Array { elem: TypeId, len: u64 },
-    Map { key: TypeId, value: TypeId },
-    Optional(TypeId),
-    Result { ok: TypeId, err: TypeId },                 // T ! E
-    Tuple(ListId),
-    Fn(FnTyId),
-    Nominal { entity: EntityId, args: ArgsId },         // struct, enum, union, opaque
+    Array { elem: TypeId, len: u64 },                   // a fixed array's storage; Slice, Array, Map are library types
+    Tuple { elems: ListId, names: Option<ListId> },     // (A, B), or a named tuple (x: A, y: B): the names are fields
+    Fn(FnTyId),                                         // a partial (`f(_, 1)`) is a closure of this type
+    Nominal { entity: EntityId, args: ArgsId },         // struct, enum, union, opaque; Option(T), Result(T, E) are enums
     Dyn(TraitSetId),
     Some(OpaqueId),
     Any,
@@ -980,6 +973,9 @@ pub struct Workspace {
     mode: BuildMode,
     options: Options,                     // set by w.set(.{...})
     packages: Vec<PackageId>,
+    core: Option<PackageId>,              // the language's minimum (forms, types, operators); none in a bare build
+    std: Option<PackageId>,               // the standard library on core; none without a stdlib
+    trusted: Vec<PackageId>,              // the trusted syntax list (core, std by default): forms active in every later package
     uses: Vec<MetaFnId>,
     grants: Vec<(PackageId, Capability)>,
     parent: Option<WorkspaceId>,
@@ -1028,14 +1024,14 @@ main :: fn() {
     print(p.next.x)           // a field of `Node`, declared below
 }
 make :: fn(x: i32) -> Node = .{ x = x, next = null }
-Node :: struct { x: i32, next: *Node }
+Node :: struct { x: i32, next: Ptr(Node) }
 ```
 
 1. `EmitTask` needs `File(main.dark, Declared)`: `DeclareTask` is made and run inline; it needs `Parsed`, so `ParseTask`
    is made and run inline; that needs `Lexed`, so `LexTask` runs. Entities `main`, `make`, `Node` are at `Declared`.
 2. `EmitTask` needs `Entity(main, Lowered)`, which pulls `main`'s `Body`. At `make(3)` the checker needs
    `Entity(make, Header)`: not started, so its header task runs inline, needing only `Node: Declared`. Done, typed `Node`.
-3. At `p.next.x` it needs `Entity(Node, Header)`: run inline, its fields need `i32` and `*Node` (only `Declared`). Done.
+3. At `p.next.x` it needs `Entity(Node, Header)`: run inline, its fields need `i32` and `Ptr(Node)` (only `Declared`). Done.
 4. `main` finishes with nothing deferred; nothing parked. `make`'s body and `Node`'s layout run when lowering asks.
 
 The deferral path: had another worker been running `make`'s header task in step 2, the call node would have been

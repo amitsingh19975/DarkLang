@@ -12,8 +12,9 @@ use the same capture tables for their own reports.
 
 There is no prefix: a string with a placeholder is a format string, lexed into tokens: `FormatBegin`, then `FormatText` and placeholders, then
 `FormatEnd`. A placeholder is `{`, ordinary tokens, `}`. Nothing else in a placeholder is special, so `%i` is a real use of a value, and an editor sees
-it as one. A format string is on one line. A literal brace is `\{` (or `\}`), and `\"`, `\\`, `\n`, `\t`, `\r`, `\0`, `\'` are the other escapes; a
-string with no placeholder is a plain literal. The printer writes every brace in a string as `\{` or `\}`, so printed text reads back the same.
+it as one. A format string is on one line. A literal `{` is `\{`, which makes its group text up to the matching `}` (a `}` alone is text; there is no `\}`), and
+`\"`, `\\`, `\n`, `\t`, `\r`, `\0`, `\'`, `\u{N}` are the other escapes; a string with no placeholder is a plain literal. The printer writes
+a `{` as `\{`, or as `\u{7B}` when no `}` follows it before the next placeholder, so printed text reads back the same.
 
 | Placeholder | Writes |
 |---|---|

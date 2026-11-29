@@ -1,6 +1,7 @@
 //! Operations: the generic form, custom ops through the test dialect (`testing/dialect.rs`),
 //! regions and blocks, locations, and recovery.
 
+use crate::parser::cst::CstOps;
 use super::*;
 use crate::parser::cst::node::{NodeKind as K, OpKind};
 

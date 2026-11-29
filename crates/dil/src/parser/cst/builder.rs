@@ -72,7 +72,7 @@ pub fn build_with(stream: EventStream, chunks: Vec<Cst>) -> Cst {
         next_id: 0,
         child_len: 0,
         spliced: Vec::new(),
-        root: NodeId::ROOT,
+        root: super::ROOT,
     };
 
     let mut stack: Vec<Open> = Vec::new();
@@ -120,7 +120,7 @@ pub fn build_with(stream: EventStream, chunks: Vec<Cst>) -> Cst {
                         kind,
                         children: Span::default(),
                         token: TokenSpan::default(),
-                        op,
+                        data: op,
                     });
                     stack.push(Open {
                         node: id,
@@ -173,7 +173,7 @@ pub fn build_with(stream: EventStream, chunks: Vec<Cst>) -> Cst {
                     child_off,
                     op_off: op_total,
                 });
-                op_total += chunk.ops.len() as u32;
+                op_total += chunk.extra.len() as u32;
                 b.next_id += chunk.nodes.len() - 1;
                 b.child_len += root_children.start;
             }
@@ -245,7 +245,7 @@ fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
         return Cst {
             nodes: b.own_nodes,
             children: b.own_children,
-            ops,
+            extra: ops,
             root: b.root,
         };
     }
@@ -270,7 +270,7 @@ fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
     for s in &spliced {
         let chunk = chunks[s.chunk].take().expect("a chunk is spliced once");
         let root_children = chunk.node(chunk.root).children.as_range().start;
-        ops.extend_from_slice(&chunk.ops);
+        ops.extend_from_slice(&chunk.extra);
         // the chunk's root (its first node) stands for the node it is spliced into
         let Cst {
             nodes,
@@ -307,8 +307,8 @@ fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
                 let mut n = n;
                 let r = n.children.as_range();
                 n.children = Span::new(r.start + s.child_off, r.end + s.child_off);
-                n.op =
-                    n.op.and_then(|o| std::num::NonZeroU32::new(o.get() + s.op_off));
+                n.data =
+                    n.data.and_then(|o| std::num::NonZeroU32::new(o.get() + s.op_off));
                 dst.write(n);
             }
         }
@@ -355,7 +355,7 @@ fn assemble(b: Builder, chunks: Vec<Cst>, mut ops: Vec<OpInfo>) -> Cst {
     Cst {
         nodes,
         children,
-        ops,
+        extra: ops,
         root,
     }
 }

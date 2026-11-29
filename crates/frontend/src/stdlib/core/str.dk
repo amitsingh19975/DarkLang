@@ -1,0 +1,22 @@
+use .base
+use .literal.{ FromStringLiteral }
+
+// `str` is core: a view needs no allocator. The owned, growable `String` is std's (std/string.dk).
+
+// A view of text: UTF-8 by convention. Lowercase like the compiler's own types, since it is written everywhere.
+str :: struct {
+    bytes: Slice(u8)
+}
+
+extend str {
+    len :: fn(self) -> usize = self.bytes.len
+}
+
+// A string literal is a `str` over immortal read-only bytes: no copy.
+extend str: FromStringLiteral {
+    fromString :: fn(bytes: Slice(u8)) -> Self = Self { bytes = bytes }
+}
+
+// The type of a string literal when nothing else is expected (`s := "abc"`).
+@compiler(Literal.default.string)
+StringLiteralType :: str

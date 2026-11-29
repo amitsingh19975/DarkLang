@@ -81,7 +81,7 @@ RepOf :: enum.comptime {
 Rep :: struct.comptime {
     @compiler(Kind.Rep.of)   of: RepOf,
     @compiler(Kind.Rep.mode) mode: Mode,
-    @compiler(Kind.Rep.sep)  sep: ?Token,
+    @compiler(Kind.Rep.sep)  sep: Option(Token),
 }
 
 Kind :: enum.comptime {
@@ -97,7 +97,7 @@ Name :: enum.comptime {
 
 Item :: struct.comptime {
     @compiler(Item.name)   name: Name,
-    @compiler(Item.kind)   kind: ?Kind = .none,    // none: the name is the exact token to match (`else`, `"{"`)
+    @compiler(Item.kind)   kind: Option(Kind) = .none,    // none: the name is the exact token to match (`else`, `"\{"`)
     @compiler(Item.glued)  glued: bool = false,    // no whitespace between the previous item's token and this one's; whitespace is ignored when false
 }
 
@@ -108,7 +108,7 @@ Glue :: enum.comptime {
 
 Signature :: struct.comptime {
     @compiler(Signature.items)  items: Array(Item),
-    @compiler(Signature.result) result: ?Category,    // none: a sub-pattern, usable only as a kind
+    @compiler(Signature.result) result: Option(Category),    // none: a sub-pattern, usable only as a kind
 }
 
 Syntax :: struct.comptime($R: type) {
@@ -134,7 +134,7 @@ extend Code {
 
     // the source as it was written, for messages (`i < self.len`)
     @compiler(Code.text)
-    text :: fn(self) -> []u8
+    text :: fn(self) -> Slice(u8)
 
     // where it was written; for code made by a quote, the quote's span
     @compiler(Code.span)
@@ -143,12 +143,12 @@ extend Code {
     // code from text built at compile time, with a quote's grammar; a parse error is reported at the call and at the line in the generated
     // text (section 40)
     @compiler(Code.parse)
-    parse :: fn(s: []u8) -> Code
+    parse :: fn(s: Slice(u8)) -> Code
 
     // The structure of code before it is checked, for code that transforms code (a block hook, a meta function reading what was written):
     // the statements of a block, and what one statement or expression is (section 40)
     @compiler(Code.statements)
-    statements :: fn(self) -> []Code
+    statements :: fn(self) -> Slice(Code)
 
     @compiler(Code.form)
     form :: fn(self) -> Form
@@ -159,11 +159,11 @@ extend Code {
 Form :: enum.comptime {
     expr(Code),                     // an expression used as a statement
     decl(Code),                     // `x := ...`, `x :: ...`
-    ifElse(Code, Code, ?Code),      // condition, then, else
+    ifElse(Code, Code, Option(Code)),      // condition, then, else
     forIn(Code, Code, Code),        // pattern, iterable, body
     whileLoop(Code, Code),          // condition, body
-    matchOn(Code, []Code),          // scrutinee, arms
-    call(Code, []Code),             // callee, arguments
+    matchOn(Code, Slice(Code)),          // scrutinee, arms
+    call(Code, Slice(Code)),             // callee, arguments
     other,
 }
 
@@ -172,7 +172,7 @@ extend Span {
     @compiler(Span.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Span.debug) debug :: fn(self, w: inout Writer, f: Format)
 
-    @compiler(Span.file) file :: fn(self) -> []u8
+    @compiler(Span.file) file :: fn(self) -> Slice(u8)
     @compiler(Span.line) line :: fn(self) -> u32
     @compiler(Span.col)  col  :: fn(self) -> u32
 }
@@ -198,7 +198,7 @@ ItemPat :: Syntax(Item){
     sig = .{ result = .none, items = [
         .{ name = name, kind = .oneOf(.iden, .token) },
         .{ name = ann,  kind = .opt(KindAnn) } ] },
-    build = fn(name: Name, ann: ?Kind) -> Item { builtin.syntax.item(name, ann) },
+    build = fn(name: Name, ann: Option(Kind)) -> Item { builtin.syntax.item(name, ann) },
 }
 
 // `.glued` between two items: the next token follows the previous one with no whitespace (`"#", .glued, "if"`). It is data here, so its own
@@ -303,12 +303,12 @@ matchArm :: fn.syntax(p: .pat, g: .opt(matchGuard), =>, body: .oneOf(.block, .ex
 
 // arms are separated by commas; after an arm whose body is a block the comma may be left out (the same rule as the `;` after a
 // block-like statement), and a trailing comma is allowed
-r#match :: fn.syntax(match, s: .expr, "{", arms: .many(matchArm, ","), "}") -> expr {
+r#match :: fn.syntax(match, s: .expr, "\{", arms: .many(matchArm, ","), "}") -> expr {
     builtin.node.match(s, arms)
 }
 
 // the scrutinee is a compile-time value: only the chosen arm is checked and compiled, so the arms may have different types
-ctMatch :: fn.syntax(#, .glued, match, s: .expr, "{", arms: .many(matchArm, ","), "}") -> expr {
+ctMatch :: fn.syntax(#, .glued, match, s: .expr, "\{", arms: .many(matchArm, ","), "}") -> expr {
     builtin.node.ctMatch(s, arms)
 }
 
@@ -330,7 +330,7 @@ loopWith :: fn.syntax(with, opts: .expr) {
     opts
 }
 
-// as a value, a `for` or a `while` is `?T`: `break v` gives `.some(v)`, running out gives `.none`
+// as a value, a `for` or a `while` is `Option(T)`: `break v` gives `.some(v)`, running out gives `.none`
 r#for :: fn.syntax(for, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> expr {
     builtin.node.for(clauses, opts, body)
 }
@@ -339,7 +339,7 @@ r#while :: fn.syntax(while, c: .expr, opts: .opt(loopWith), body: .block) -> exp
     builtin.node.while(c, opts, body)
 }
 
-// `for { }`: no header, so it ends only through `break`. Its type is the type of its `break` values (`never` when it has none), not `?T`.
+// `for { }`: no header, so it ends only through `break`. Its type is the type of its `break` values (`never` when it has none), not `Option(T)`.
 // After `for`, a block can't start a pattern, so this and the header form are told apart at the first token.
 forEver :: fn.syntax(for, body: .block) -> expr {
     builtin.node.loop(body)

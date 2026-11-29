@@ -811,6 +811,45 @@ pub mod diganostic_error {
                      "\nname it once with an alias, and write the alias everywhere: " code("!T = !gen.t<0: number>")]
             , class: User
         };
+        StatementNotEnded("E247") {
+            msg: ["the statement goes on after its end"]
+            , help: ["a statement ends at a line end or a " code(";") ": put what follows on its own line, or join the two with an operator"]
+            , class: User
+        };
+        NonAssociative("E248", op: &str, group: &str) {
+            msg: [code(op) " can't follow another " val(group) " operator"]
+            , help: [val(group) " operators don't chain: write " code("a < b && b < c") ", or parenthesize to say which comes first"]
+            , class: User
+        };
+        NoSuchFixity("E249", op: &str, fixity: &str, written: &str) {
+            msg: [code(op) " has no " val(fixity) " form"]
+            , help: ["the spaces around an operator decide its form: write " code(written)]
+            , class: User
+        };
+        UnknownOperator("E250", op: &str) {
+            msg: [code(op) " is not a declared operator"]
+            , help: ["an operator is declared with " code("@operator") " before it is used; check the spelling, or split the run with a space"]
+            , class: User
+        };
+        UnclosedPlaceholder("E251") {
+            msg: ["this " code("{") " starts a value in the string that never ends"]
+            , help: ["write " code("\\{") " for a brace in the text (" code("\\#{") " in a raw string), or close the value with " code("}") " on the same line"]
+            , class: User
+        };
+        MixedTupleNames("E252") {
+            msg: ["a tuple's elements are all named or none"]
+            , help: ["name every element (" code("(x = 1, y = 2)") ") or none (" code("(1, 2)") ")"]
+            , class: User
+        };
+        UnknownSyntaxModule("E254", path: &str) {
+            msg: ["no module " code(path) " to import syntax from"]
+            , help: [code("use.syntax") " names a module: " code(".name") " in this package, or " code("package.name")]
+            , class: User
+        };
+        FormMismatch("E253", form: &str, expected: &str, found: &str) {
+            msg: [code(form) " expects " expected(expected) " here, found " found(found)]
+            , class: User
+        };
         GenNoMeaning("E243", op: &str, ty: &str) {
             msg: [code(op) " has no meaning for " code(ty)]
             , help: ["a " code("gen") " op means one op per kind of type: integers have every operation, floats all but the bit ones, and other types none"]

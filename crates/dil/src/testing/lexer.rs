@@ -160,14 +160,28 @@ mod format_strings {
 
     #[test]
     fn escaped_braces_and_quotes_are_text() {
-        let t = tokens("\"\\{x\\} \\\"q\\\" \\\\ {%v}\"");
+        let t = tokens("\"\\{x} \\\"q\\\" \\\\ {%v}\"");
         assert_eq!(t[0].0, FormatBegin);
         assert_eq!((t[1].0, t[1].1.as_str()), (FormatText, "{x} \"q\" \\ "));
     }
 
     #[test]
     fn a_string_with_only_escaped_braces_is_a_plain_string() {
-        assert_eq!(kinds("\"a \\{b\\} c\""), [StringLiteral]);
+        assert_eq!(kinds("\"a \\{b} c\""), [StringLiteral]);
+    }
+
+    #[test]
+    fn an_escaped_brace_makes_its_group_text() {
+        // the group runs to the matching `}`: `{%v}` inside it is text, the one after it a placeholder
+        let t = tokens("\"\\{a {%v} \\\"q\\\"} {%v}\"");
+        assert_eq!(t[0].0, FormatBegin);
+        assert_eq!((t[1].0, t[1].1.as_str()), (FormatText, "{a {%v} \"q\"} "));
+        assert_eq!(kinds("\"\\{a {b} c}\""), [StringLiteral]);
+    }
+
+    #[test]
+    fn an_escaped_group_ends_with_the_string() {
+        assert_eq!(kinds("\"\\{a\" x"), [StringLiteral, Identifier]);
     }
 
     #[test]
@@ -200,9 +214,9 @@ mod format_strings {
 
     #[test]
     fn a_raw_string_escape_takes_its_hashes() {
-        let t = tokens("#\"a\\#nb \\n {x} \\#{ #{%v}\"#");
+        let t = tokens("#\"a\\#nb \\n {x} \\#{y} #{%v}\"#");
         assert_eq!(t[0].0, FormatBegin);
-        assert_eq!(t[1].1, "a\nb \\n {x} { ");
+        assert_eq!(t[1].1, "a\nb \\n {x} {y} ");
     }
 
     #[test]

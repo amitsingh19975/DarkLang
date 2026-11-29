@@ -107,7 +107,9 @@ pub(super) fn exec(frame: &mut VmFrame<'_>, op: OpId) -> Result<Option<Flow>, St
             return Ok(Some(Flow::Next));
         }
         "gpu.dealloc" => {
-            frame.vm.heap().free(frame.operand(op, 0)?.int()? as usize as *mut std::ffi::c_void);
+            let block = frame.operand(op, 0)?.int()? as usize as *mut std::ffi::c_void;
+            // SAFETY: the program's word, as `free` says: the block came from `gpu.alloc`
+            unsafe { frame.vm.heap().free(block) };
             return Ok(Some(Flow::Next));
         }
         "gpu.memcpy" => {

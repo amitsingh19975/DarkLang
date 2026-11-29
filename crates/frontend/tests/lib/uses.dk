@@ -1,0 +1,10 @@
+// A library file that uses its own package's forms: a trusted package doesn't see its own forms, so it imports them,
+// and its parse waits for forms.dk to reach `Grammar`.
+
+use.syntax .forms
+
+pick :: fn(a: bool, b: i32) -> i32 {
+    if a { return b }
+    for i in 0..b with .{ unroll = 2 } { }
+    return match b { 0 => 1, _ => b }
+}

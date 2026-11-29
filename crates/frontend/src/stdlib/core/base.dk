@@ -77,7 +77,7 @@ MaskType :: fn(T: type) -> bool = builtin.mask.is(T)
 // ---- ranges: an integer type may hold fewer values than its width allows ----
 //
 // The range is part of the type, so it follows a value through variables, parameters, fields and generics, and the bit patterns it leaves
-// free are what `?T` uses for none. A restricted type converts to its base type for free; the other way is checked. Integers of the same
+// free are what `Option(T)` uses for none. A restricted type converts to its base type for free; the other way is checked. Integers of the same
 // bits and lanes with different ranges are different types.
 
 // T within `Lo <= N <= Hi`, and within what T already holds (two restrictions that do not leave one run are an error). When `Lo > Hi` the range wraps:
@@ -97,7 +97,7 @@ Base :: fn(T: type) -> type = builtin.integer.base(T)
 
 // making a value of a restricted type, and getting the number back
 extend Range($T, $Lo, $Hi) {
-    // These two wait for `Optional` (`?T`, not in the stdlib yet), which `new` returns; `if` and `else` are in syntax.dk.
+    // These two wait for `Option(T)` (not in the stdlib yet), which `new` returns; `if` and `else` are in syntax.dk.
     //
     // // is x one of the values (a range that wraps holds what is on either side of the gap)
     // holds :: fn(x: Base(T)) -> bool {
@@ -105,7 +105,7 @@ extend Range($T, $Lo, $Hi) {
     // }
     //
     // // checked: none when x is outside the range
-    // new :: fn(x: Base(T)) -> ?Range(T, Lo, Hi) {
+    // new :: fn(x: Base(T)) -> Option(Range(T, Lo, Hi)) {
     //     return if holds(x) { .some(newUnchecked(x)) } else { .none }
     // }
 

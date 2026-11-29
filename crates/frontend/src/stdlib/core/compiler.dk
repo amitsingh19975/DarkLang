@@ -1,7 +1,7 @@
 use .base
 use .fmt.{ Writer, Format }
 use .meta
-use .string.{ str }
+use .str.{ str }
 use .syntax.{ Span }
 
 // The build program's view of the compiler (frontend-meta.md sections 7, 9, 11, 12): `build :: fn(w: Workspace)` in `build.dk`. The build
@@ -17,35 +17,35 @@ GpuBackend :: enum { spirv, metal, ptx, gcn, wgsl }
 
 // Options are a struct of optional fields: `w.set(.{ opt = .speed, lto = true })` changes what it names and nothing else.
 Options :: struct.comptime {
-    opt:              ?OptLevel     = .none,
-    lto:              ?bool         = .none,
-    targets:          ?[]str        = .none,     // target triples or names: "linux-x64"; none: the host
-    gpuBackends:      ?[]GpuBackend = .none,
-    info:             ?InfoLevel    = .none,
-    warningsAsErrors: ?bool         = .none,
-    hotReload:        ?bool         = .none,     // a shared library that can be loaded again while the program runs
-    testFilter:       ?str          = .none,     // `dark test --filter=parser`
-    testSkipSlow:     ?bool         = .none,
+    opt:              Option(OptLevel)     = .none,
+    lto:              Option(bool)         = .none,
+    targets:          Option(Slice(str))        = .none,     // target triples or names: "linux-x64"; none: the host
+    gpuBackends:      Option(Slice(GpuBackend)) = .none,
+    info:             Option(InfoLevel)    = .none,
+    warningsAsErrors: Option(bool)         = .none,
+    hotReload:        Option(bool)         = .none,     // a shared library that can be loaded again while the program runs
+    testFilter:       Option(str)          = .none,     // `dark test --filter=parser`
+    testSkipSlow:     Option(bool)         = .none,
 }
 
 // Which declarations a meta function runs on: every field is optional, and the ones given must all match. The fields become index lookups and bit
 // tests; only `filter` runs code.
 Select :: struct.comptime {
-    package:  ?Package = .none,
-    path:     ?str     = .none,      // a glob inside the package: "audio/**"
-    kind:     ?DeclKind = .none,
-    name:     ?str     = .none,      // a glob: "test*"
-    isPublic: ?bool    = .none,
-    tagged:   ?AnyTag  = .none,
-    filter:   ?fn(d: Decl) -> bool = .none,
+    package:  Option(Package) = .none,
+    path:     Option(str)     = .none,      // a glob inside the package: "audio/**"
+    kind:     Option(DeclKind) = .none,
+    name:     Option(str)     = .none,      // a glob: "test*"
+    isPublic: Option(bool)    = .none,
+    tagged:   Option(AnyTag)  = .none,
+    filter:   Option(fn(d: Decl) -> bool) = .none,
 }
 
 WorkspaceOptions :: struct.comptime {
     name:   str,
-    target: ?str        = .none,     // none: the same as the workspace that made it; "host": the machine running the build
-    mode:   ?BuildMode  = .none,
+    target: Option(str)        = .none,     // none: the same as the workspace that made it; "host": the machine running the build
+    mode:   Option(BuildMode)  = .none,
     kind:   OutputKind  = .executable,
-    deps:   []Package   = [],
+    deps:   Slice(Package)   = [],
 }
 
 @compiler(Build.Workspace)
@@ -56,7 +56,7 @@ extend Workspace {
     @compiler(Build.Workspace.debug) debug :: fn(self, w: inout Writer, f: Format)
 
     // ---- what is built ----
-    @compiler(Build.package)   package   :: fn(self, name: str, entry: ?str = .none, path: ?str = .none, deps: []Package = []) -> Package
+    @compiler(Build.package)   package   :: fn(self, name: str, entry: Option(str) = .none, path: Option(str) = .none, deps: Slice(Package) = []) -> Package
     @compiler(Build.addRoot)   addRoot   :: fn(self, dir: str)                    // packages under `dir` are found from `use` paths
     @compiler(Build.addSource) addSource :: fn(self, name: str, text: str)       // added again under the same name, it replaces the old one
     @compiler(Build.workspace) workspace :: fn(self, o: WorkspaceOptions) -> Workspace
@@ -97,9 +97,9 @@ extend Args {
     @compiler(Build.Args.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Build.Args.debug) debug :: fn(self, w: inout Writer, f: Format)
 
-    @compiler(Build.Args.get)  get  :: fn(self, name: str) -> ?str
+    @compiler(Build.Args.get)  get  :: fn(self, name: str) -> Option(str)
     @compiler(Build.Args.has)  has  :: fn(self, name: str) -> bool
-    @compiler(Build.Args.list) list :: fn(self, name: str) -> ?[]str      // `--targets=a,b,c`
+    @compiler(Build.Args.list) list :: fn(self, name: str) -> Option(Slice(str))      // `--targets=a,b,c`
 }
 
 @compiler(Build.Result)
@@ -110,11 +110,11 @@ extend BuildResult {
     @compiler(Build.Result.debug) debug :: fn(self, w: inout Writer, f: Format)
 
     @compiler(Build.Result.ok)         ok         :: fn(self) -> bool
-    @compiler(Build.Result.decls)      decls      :: fn(self, s: Select = .{}) -> []Decl
-    @compiler(Build.Result.symbols)    symbols    :: fn(self) -> []Symbol
+    @compiler(Build.Result.decls)      decls      :: fn(self, s: Select = .{}) -> Slice(Decl)
+    @compiler(Build.Result.symbols)    symbols    :: fn(self) -> Slice(Symbol)
     @compiler(Build.Result.executable) executable :: fn(self, name: str) -> Artifact
-    @compiler(Build.Result.artifacts)  artifacts  :: fn(self) -> []Artifact     // one per target and output
-    @compiler(Build.Result.errors)     errors     :: fn(self) -> []Diagnostic
+    @compiler(Build.Result.artifacts)  artifacts  :: fn(self) -> Slice(Artifact)     // one per target and output
+    @compiler(Build.Result.errors)     errors     :: fn(self) -> Slice(Diagnostic)
 }
 
 @compiler(Build.Artifact)
@@ -127,7 +127,7 @@ extend Artifact {
     @compiler(Build.Artifact.path)   path   :: fn(self) -> str
     @compiler(Build.Artifact.target) target :: fn(self) -> str
     @compiler(Build.Artifact.size)   size   :: fn(self) -> u64
-    @compiler(Build.Artifact.run)    run    :: fn(self, args: []str) -> str    // runs it and returns its output; needs the `process` grant for external code
+    @compiler(Build.Artifact.run)    run    :: fn(self, args: Slice(str)) -> str    // runs it and returns its output; needs the `process` grant for external code
 }
 
 // something compiled that compile-time code can call (a variant, a tool built by another workspace)
@@ -145,7 +145,7 @@ extend Runnable {
 EventKind :: enum { package, declared, header, sized, checked, lowered, missing, diagnostic, idle, done }
 
 InterceptOptions :: struct.comptime {
-    events: []EventKind,
+    events: Slice(EventKind),
     in:     Select = .{},
 }
 
@@ -176,7 +176,7 @@ extend Intercept {
     @compiler(Build.Intercept.debug) debug :: fn(self, w: inout Writer, f: Format)
 
     // `for e in w.intercept(...)`: the events, in a deterministic order (stage, then source position)
-    @compiler(Build.Intercept.next) next :: fn(inout self) -> ?Event
+    @compiler(Build.Intercept.next) next :: fn(inout self) -> Option(Event)
 }
 
 @compiler(Build.Idle)
@@ -186,5 +186,5 @@ extend Idle {
     @compiler(Build.Idle.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Build.Idle.debug) debug :: fn(self, w: inout Writer, f: Format)
 
-    @compiler(Build.Idle.missing) missing :: fn(self) -> []Missing(.any)    // every unresolved name and member in the build
+    @compiler(Build.Idle.missing) missing :: fn(self) -> Slice(Missing(.any))    // every unresolved name and member in the build
 }

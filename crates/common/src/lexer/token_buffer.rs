@@ -327,6 +327,10 @@ impl<K> TokenizedBuffer<K> {
         self.get_token_info(index).has_leading_space
     }
 
+    pub fn has_newline_before(&self, index: TokenIndex) -> bool {
+        self.get_token_info(index).has_newline_before
+    }
+
     pub fn has_trailing_space(&self, index: TokenIndex) -> bool {
         if index.value() as usize + 1 >= self.token_infos.len() {
             return false;

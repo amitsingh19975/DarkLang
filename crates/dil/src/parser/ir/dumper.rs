@@ -1490,9 +1490,8 @@ impl<'a> Writer<'a> {
                 '\n' => self.output.write_str("\\n")?,
                 '\r' => self.output.write_str("\\r")?,
                 '\t' => self.output.write_str("\\t")?,
-                // a `{` would start a placeholder
+                // a `{` would start a placeholder; escaped, it makes its group text, so a `}` needs nothing
                 '{' => self.output.write_str("\\{")?,
-                '}' => self.output.write_str("\\}")?,
                 other => self.output.write_char(other)?,
             }
         }

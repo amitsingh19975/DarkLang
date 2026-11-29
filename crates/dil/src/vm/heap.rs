@@ -418,7 +418,12 @@ impl Heap {
         0
     }
 
-    pub fn free(&self, p: *mut c_void) {
+    /// `free`. With full accounting any pointer is checked (a bad free is recorded, not done).
+    ///
+    /// # Safety
+    /// Below full accounting the pointer is trusted: `p` must be null, a live block of this heap, or a live block of the
+    /// system's allocator. That is the program's word, as in C, given only where its ownership was verified.
+    pub unsafe fn free(&self, p: *mut c_void) {
         if p.is_null() {
             return;
         }
@@ -455,7 +460,12 @@ impl Heap {
         }
     }
 
-    pub fn realloc(&self, p: *mut c_void, size: usize) -> *mut c_void {
+    /// `realloc`. With full accounting any pointer is checked (an unknown one is recorded, and gives null).
+    ///
+    /// # Safety
+    /// As for [`Heap::free`]: below full accounting, `p` must be null or a live block of this heap or of the system's
+    /// allocator.
+    pub unsafe fn realloc(&self, p: *mut c_void, size: usize) -> *mut c_void {
         if p.is_null() {
             return self.malloc(size);
         }
@@ -824,11 +834,13 @@ pub unsafe extern "C" fn native_aligned_alloc(align: usize, size: usize) -> usiz
 }
 
 pub unsafe extern "C" fn native_realloc(old: usize, size: usize) -> usize {
-    with_heap(|h| h.realloc(old as *mut c_void, size) as usize)
+    // SAFETY: the program's word, as `realloc` says
+    with_heap(|h| unsafe { h.realloc(old as *mut c_void, size) } as usize)
 }
 
 pub unsafe extern "C" fn native_free(address: usize) {
-    with_heap(|h| h.free(address as *mut c_void));
+    // SAFETY: the program's word, as `free` says
+    with_heap(|h| unsafe { h.free(address as *mut c_void) });
 }
 
 pub unsafe extern "C" fn native_posix_memalign(out: usize, align: usize, size: usize) -> i32 {

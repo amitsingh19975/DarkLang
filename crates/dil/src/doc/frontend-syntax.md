@@ -4,7 +4,7 @@ Status: design only, nothing here is built. First written 2026-11-23 from the de
 (one annotation syntax, explicit compiler bindings, table-based matching), and extended with the single-pass grammar,
 the task scheduler and the parser machine (sections 16 to 18), then generics, traits, calls, operators and trust
 (sections 19 to 27), then control flow, ranges, arrays, variadics, constraints, vectors, `match` and loops (sections 31 to 38), and on
-2026-11-27 enums, compile-time code, closures, errors as values (`T ! E`), inferred function facts instead of an effect system, and line ends
+2026-11-27 enums, compile-time code, closures, errors as values (`Result(T, E)`), inferred function facts instead of an effect system, and line ends
 with the jumps (sections 39 to 44), and on 2026-11-28 source locations at run time (section 45). This file is not wired into `mod.rs`: it describes the
 front-end language that lowers to DIL, not DIL itself. Names marked *(placeholder)* are not decided; section 30 lists
 every open point.
@@ -85,8 +85,11 @@ Code.parse(#"extend #{T} { get :: fn(self) -> i32 { return self.x } }"#)
 ##"a literal #{x} and ##{y} put in"##                          // one more `#` when the text holds `#{`
 ```
 
-- **The escapes** are `\n`, `\t`, `\r`, `\0`, `\"`, `\'`, `\\`, `\{`, `\}`, `\xNN` and `\u{N}`, with the string's `#` after the `\`. A `}` alone is
-  text. A string is a raw string exactly when it starts with `#`; `#"` is never `#` and a string (the IR has the same rule, and so no quoted
+- **The escapes** are `\n`, `\t`, `\r`, `\0`, `\"`, `\'`, `\\`, `\{`, `\xNN` and `\u{N}`, with the string's `#` after the `\`. A `}` alone is
+  text, so there is no `\}`. **`\{` makes its group text**, up to the `}` that matches it (braces nest; an escaped `{` inside doesn't), so
+  its `}` needs nothing and what it holds is not a placeholder: `"\{x}"` is `{x}`, `"\{ {a} }"` is `{ {a} }`. The group stops at the
+  string's end or its line's, as a placeholder does. A brace followed by a value is a raw string, `#"{#{x}}"#`, or `\u{7B}`. `{{` is not
+  an escape: it starts a value that is a block. A string is a raw string exactly when it starts with `#`; `#"` is never `#` and a string (the IR has the same rule, and so no quoted
   attribute alias names).
 - **A placeholder** holds an expression, with braces and strings nested in it; a `"` or `}` inside it does not end the string. After the
   expression, as in Python and Rust: `=` writes the expression's text first (`{x=}` is `x=` and the value), and `:` starts a format spec
@@ -113,7 +116,7 @@ Code.parse(#"extend #{T} { get :: fn(self) -> i32 { return self.x } }"#)
 name :: value                  constant, public by default
 name := expr                   variable
 name: Type = expr              typed variable
-T :: A | B                     union type
+T :: A | B                     union type (`|` on type values, section 19)
 
 @private @inline
 f :: fn(x: i32) -> i32 { ... }
@@ -174,6 +177,7 @@ enum with payloads         struct<tag: iN, payload: storage>   a tag and the pay
 enum(packed)               iN                       the tag's bits and the widest payload's in one integer, a free pattern used for the tag
 enum with no payloads      iN
 tuple, function type       tuple<...>, function type
+named tuple                struct<reorder, x: A, y: B>   a struct with no declaration: the names are its fields
 struct(transparent)         exactly its single field's IR type
 struct(opaque)              no fields the language sees: with `@compiler(X)`, the compiler's type (an id: an integer, copy, `==`, hash);
                             without one, an incomplete type, used only behind a pointer (an FFI handle: no size, never a local or a field)
@@ -187,8 +191,16 @@ compile-time-only types    no IR type: an error in any IR signature (below)
   is `reorder` (fields by decreasing alignment), `struct(c)` has no word, and `!llvm.struct` is C's. A generic struct keeps its
   word, so each instance is placed by its own types. A tuple is the struct of positional fields (`tuple<A, B>` is
   `struct<0: A, 1: B>`), laid out and optimized as any struct is.
+- **Tuples, named or not.** `(1, 2.0)` is a tuple, `(i32, f32)` its type; `(x = 1, y = 2.0)` is a named tuple, `(x: i32, y: f32)`
+  its type. A name is the element's field: `p.x`, and `p.0` still reads it by position. Elements are all named or none (E252). A
+  name makes one element a tuple (`(x = 1)`, `(x: i32)`), where `(e)` is only `e`; `(x = 1)` is never an assignment, as a call's
+  `f(x = 1)` isn't. The names are part of the type: `(x: i32, y: i32)` is not `(y: i32, x: i32)`, nor `(a: i32, b: i32)`. An
+  unnamed tuple converts to a named type of the same element types (`p: (x: i32, y: i32) = (1, 2)`), and a named one to the
+  unnamed type; between two sets of names there is no conversion. A pattern binds by name in any order: `(y = b, x = a)`, or
+  `(x, y)` by position. A named tuple is a struct with no declaration, so a function returns several named results
+  (`-> (quot: i32, rem: i32)`) with no type to declare.
 - **No niche by default.** An enum is plain fields, as Zig's tagged union is: a tag and the payloads' storage, nothing hidden in
-  a payload's spare bits. `?T` is an enum, so it is `T` and a tag. Packing is asked for: `enum(packed)` (and `?T` of a
+  a payload's spare bits. `Option(T)` is an enum, so it is `T` and a tag. Packing is asked for: `enum(packed)` (and `Option(T)` of a
   `packed` payload) puts the tag in the payload's free patterns or spare bits, so `enum(packed) { a: i1, b: i31 }` is an
   `i32`, and a packed struct's fields take only the bits their range needs.
   - **The free patterns**, when packing is asked for: a type says which patterns it never holds (an integer by its range,
@@ -196,9 +208,9 @@ compile-time-only types    no IR type: an error in any IR signature (below)
     no range whose width does not fill its storage (`u7`, `u24`, `u31`) uses the largest pattern of its storage, all ones. A
     full-width integer has none, so its tag takes a bit. A field of `Range(u32, 0, 100)` in a `packed` struct takes the 7 bits the
     range needs (stored as `x - lo`), and `?` of it is none at 101 in the same 7 bits.
-  - Nesting works: `nicheOf(?T)` is `nicheOf(T)` with its first pattern taken.
+  - Nesting works: `nicheOf(Option(T))` is `nicheOf(T)` with its first pattern taken.
   - It is the front end's decision per type, from the type information (`nicheOf(T)`, a comptime query; a type generic over
-    `?T` is decided when it is instantiated). The IR needs no word for it: a packed value is a plain integer.
+    `Option(T)` is decided when it is instantiated). The IR needs no word for it: a packed value is a plain integer.
 - **Enum layout.** An enum with payloads is `struct<tag: iN, payload: S>` in C's order, so the tag is at offset 0; `S` is the
   payloads' storage (an integer when the largest payload is as large as its alignment of 1 to 16 bytes, otherwise
   `array<size/align x i(align*8)>`), and a payload is stored into a slot of it and loaded back, which LLVM turns into a
@@ -231,7 +243,7 @@ Some types never exist at run time. The compiler infers which; a declaration may
   ```text
   MacroState :: struct.comptime {      // plain fields, still never at run time
       depth: u32,
-      seen:  [..]str,
+      seen:  Array(str),
   }
   ```
 - **It spreads** to every type that holds one (a field, a payload, an element, a generic argument) and to every function
@@ -291,16 +303,16 @@ extend SInt($N, $K): FromIntLiteral {
 }
 
 @compiler(Literal.string)
-FromStringLiteral :: trait { fromString :: fn(bytes: []u8) -> Self }         // the bytes are an immortal view of read-only data
-extend str: FromStringLiteral { fromString :: fn(bytes: []u8) -> Self = Self { bytes = bytes } }
+FromStringLiteral :: trait { fromString :: fn(bytes: Slice(u8)) -> Self }         // the bytes are an immortal view of read-only data
+extend str: FromStringLiteral { fromString :: fn(bytes: Slice(u8)) -> Self = Self { bytes = bytes } }
 
 @compiler(Literal.array)
-FromArrayLiteral :: trait(Elem: type) { fromArray :: fn(elems: move [$N]Elem) -> Self }
-extend [..]$T: FromArrayLiteral(T) { fromArray :: fn(elems: move [$N]T) -> Self { ... } }
+FromArrayLiteral :: trait(Elem: type) { fromArray :: fn(elems: move FixedArray(Elem, $N)) -> Self }
+extend Array($T): FromArrayLiteral(T) { fromArray :: fn(elems: move FixedArray(T, $N)) -> Self { ... } }
 
 @compiler(Literal.none)
 FromNoneLiteral :: trait { fromNone :: fn() -> Self }
-extend ?$T: FromNoneLiteral { fromNone :: fn() -> Self { return none } }
+extend Option($T): FromNoneLiteral { fromNone :: fn() -> Self { return none } }
 
 @compiler(Literal.block)
 FromBlock :: trait { fromBlock :: fn(block: Code) -> Code }                  // compile time: the block as written -> what it means
@@ -315,8 +327,8 @@ place. This is Swift's result builders as a library protocol, chosen by the expe
 Content :: struct($V: type) { view: V }
 extend Content($V): FromBlock {
     fromBlock :: fn(block: Code) -> Code {
-        locals := [..]Code.new()
-        views := [..]Code.new()
+        locals := Array(Code).new()
+        views := Array(Code).new()
         for st in block.statements() {
             match st.form() {
                 .expr(e)                => views.push(e),
@@ -352,11 +364,13 @@ VStack(spacing = gap) {
   can change a default before the first file (frozen afterwards, like other grammar-affecting settings). A literal passed to
   a generic `$T` takes the default; two candidate types are an error asking for an annotation.
 - Other sugar expands to library protocols the same way: `x[i]` to the `index` projection, `for x in c` to an iterator
-  protocol (`iter` gives a view-type iterator whose `next` returns `?in T`), `a..b` to range operators, `"a {x}"` to an
-  interpolation protocol, and the type sugar to the library types it names.
-- **Type sugar is the compiler's**, not stdlib forms: `?T`, `[]T`, `[..]T`, `[N]T`, `[2, 3]T`, `[K: V]`, `dyn T`, `T ! E`, and `A | B`
-  between types, and `some T` in a result type (section 20). Each library type is reached through that type's binding (`@compiler(Optional)`,
-  `@compiler(Slice)`, `@compiler(Result)`, ...), so the type itself stays ordinary library code. The sugar can't be replaced; the types can be extended like any other.
+  protocol (`iter` gives a view-type iterator whose `next` returns `Option(in T)`), `a..b` to range operators, `"a {x}"` to an
+  interpolation protocol.
+- **No type sugar.** A type is written by its name: `Option(T)`, `Result(T, E)`, `Slice(T)`, `Array(T)` (growable), `FixedArray(T, N)`,
+  `Tensor(T, [2, 3])`, `Map(K, V)`, `Ptr(T)`, `Dyn(Tr)`. A type is an expression, so the parser has no type grammar of its own and no sugar
+  node. The one written form left is `some Tr` in a result type (section 20). `A | B` and `A & B` between types or traits are ordinary
+  operators on type values (section 19). The types the compiler must know are reached through their bindings (`@compiler(Option)`,
+  `@compiler(Slice)`, `@compiler(Result)`, ...), so each stays ordinary library code that can be extended like any other.
 
 ## 6. Imports and directives
 
@@ -364,7 +378,9 @@ VStack(spacing = gap) {
 use geom                                       by name: its public names unqualified (a glob); no syntax
 c :: use geom                                  by name, qualified: c.Vec2; no syntax
 Vec2 :: use geom.Vec2                          one item, unqualified; no syntax
-use.syntax app.ctl                             (placeholder spelling) activates a package's forms; binds no names
+use.syntax app.ctl                             activates a module's forms from this line to the end of the block; binds no names
+use.syntax .syntax                             the same for a module of this package
+tensor :: use.syntax lib.tensor                namespaced: its forms are written `tensor.for x in ...`, never unqualified
                                                a package on the trusted list (section 23) needs no import for its forms
 
 @paste("conn.dark", as: .module)               by path: the file joins this module (own grammar, shared names)
@@ -383,10 +399,21 @@ fn.syntax :: @fn.flavour(...)                  compiler tree only: declares a de
 - **Syntax is opt-in, for security.** A form runs code at parse time, so it can change what the code around it means.
   A plain `use` brings names only. A package's forms are active in a file only if the package is on the build
   script's trusted list (section 23; the stdlib is on it by default, and it can be removed), or the file writes an
-  explicit syntax import (`use.syntax app.ctl`, placeholder spelling). An item import (`Vec2 :: use geom.Vec2`) never
-  activates forms.
+  explicit syntax import, `use.syntax app.ctl` (the variant `.syntax` of `use`, glued; `use .syntax` with a space is a
+  plain import of the module `syntax`). An item import (`Vec2 :: use geom.Vec2`) never activates forms.
+- **A syntax import blocks the parse.** The file's syntax imports are found by a scan of its tokens before it is parsed,
+  and its parse waits until each imported module has reached `Grammar`; a plain `use` never waits. Two modules that
+  import each other's syntax are a cycle, reported as one. The path names a module: `.name` in this package, or
+  `package.name`; a module that doesn't exist is E254.
+- **Namespaced syntax.** `tensor :: use.syntax lib.tensor` binds the module's forms to the name: they are written after
+  it and a glued `.` (`tensor.for x in xs { }`), with the name and the `.` the form's first tokens, and are never active
+  unqualified, so two libraries' `for` forms can be used side by side. Scoped as any import.
 - Syntax activates a whole package's (or module's, see section 30) exported forms; there is no per-form selection (so a
-  table cache key is a set of syntax imports). A conflict between two imports is an error unless one is `@shadow`.
+  table cache key is a set of syntax imports).
+- **Forms of one pattern are allowed** (the same category and items, capture names and `.glued` aside): a namespaced
+  import reaches any of them. Where several are in force unqualified, the trusted libraries' win over an import's, and
+  otherwise the first defined wins (the earlier import, or the earlier declaration of a file). A `@shadow` form wins
+  over the ones before it.
 - Everything an import brings is scoped to the file or block that wrote it. There is no re-export of any kind: an
   import is visible only inside its own file or block. A name is handed on with an ordinary public alias
   (`Array :: core.Array`); forms are never handed on, so each file imports the syntax it uses.
@@ -444,9 +471,9 @@ step :: fn(n: Code) -> Code                                    // a builtin: no 
   the lowering adds it (a body that uses it names it `ctx`, section 26). Generic binders (`$T`) are written in the parameter list like any function's (section 19).
 - **Modes are the IR's ownership.** A mode on an `fn.ir` parameter or result, or on any function's, becomes the attribute
   `verify-ownership` checks: `move` is `{own}`, `in` `{borrow}`, `inout` `{mut}`, `out` `{out}`. On a raw pointer a mode is what makes it
-  tracked: `move *u8` is an owned block (freed exactly once, never used after), and a bare `*u8` stays untracked (section 27). A bodiless
-  `@compiler` declaration carries its modes the same way: the system allocator's `sysAlloc(size: usize, align: usize) -> move *u8` and
-  `sysFree(p: move *u8, ...)` are implemented by the runtime and declared as plain functions with modes, so the IR enforces the ownership of every
+  tracked: `move Ptr(u8)` is an owned block (freed exactly once, never used after), and a bare `Ptr(u8)` stays untracked (section 27). A bodiless
+  `@compiler` declaration carries its modes the same way: the system allocator's `sysAlloc(size: usize, align: usize) -> move Ptr(u8)` and
+  `sysFree(p: move Ptr(u8), ...)` are implemented by the runtime and declared as plain functions with modes, so the IR enforces the ownership of every
   heap block wherever they are called.
 - A language function is callable from IR (`func.call @withCapacity(%ctx, %cap)`) and an `fn.ir` function is callable
   from the language with a typed signature.
@@ -513,11 +540,12 @@ Category := stmt expr item type pat
 - `.glued` between two items means no whitespace between the previous token and the next one: `"#", .glued, "if"` matches `#if` and not
   `# if`. It sets `glued` on the item after it, and is not an item itself. Whitespace is otherwise ignored. It is a check on the next token's
   "space before" flag (the one section 22 reads for fixity), after that token matches, so it adds no step to the matcher. It is allowed in item
-  position only. Two forms that differ only in this constraint have equal specificity, which is an error that names both.
+  position only. Two forms that differ only in this constraint have the same pattern: the first defined wins (section 6).
 - In an item position, a word or an operator with no `: kind` after it is an exact token, and keeps the kind the lexer gave it (a keyword-like
   word, an operator), which is what highlighting and hover show: `fn.syntax(else, if, c: .expr, body: .block)`, `fn.syntax(->, t: .type)`.
   A token that would be read as part of the list itself is written as a string, which must lex as exactly one token: `,` `:` `.` and the
-  brackets `( ) [ ] { }` (`"("`, `"{"`). In a kind position (inside `.oneOf`, `.opt`, `.many`) a bare name is an expression, so a token there is
+  brackets `( ) [ ] { }` (`"("`, `"["`). A `{` is escaped, as in any string (section 2: a `{` starts a value): `"\{"`; a `}` is text,
+  `"}"`. `{{` is not an escape: in a string it starts a value that is a block. In a kind position (inside `.oneOf`, `.opt`, `.many`) a bare name is an expression, so a token there is
   always a string: `.oneOf("while", "until")`. A char literal (`'x'`) is never a token.
 - A token item may be named: `how: .oneOf("while", "until")` captures which token matched.
 - Captures reach the body as named parameters, in order, typed by their kind. Literal tokens carry no value and are
@@ -528,15 +556,53 @@ Category := stmt expr item type pat
 | `.iden` / `.token` / `"tok"` | `Ident` / `Token` / `Token` |
 | `.literal`, `.string` | the literal value |
 | other leaves, a sub-pattern | `Code` / that pattern's result |
-| `.opt(k)` | `?T` |
+| `.opt(k)` | `Option(T)` |
 | `.many(k, sep)`, `.some(k, sep)` | `Array(T)`, non-empty for `.some` |
 | `.oneOf(a, b)` | a union of the members' types |
 
 - The v1 body of a `fn.syntax` is `builtin` calls, calls to other forms, literals and capture names. Anything that
   calls another function is a general comptime body (section 13, tiers 2 and 3). A v1 body must be pure.
 - Overload sets are formed by the matcher from shared leading literals and resolved by specificity (literal token,
-  then `.iden` or `.literal`, then `.expr`). Equal specificity on the same input is an error that names both forms.
+  then `.iden` or `.literal`, then `.expr`). Forms of the same pattern are resolved by section 6's order: trusted
+  first, then the first defined, unless one is `@shadow`.
   Calling a form from another form (`forIn(x, it, body)`) resolves by argument kinds, with literals skipped.
+
+### Usage, generated from the items
+
+A form's items are its documentation: a usage line is generated from them, so it can't say anything the grammar doesn't.
+
+```text
+for <p> in <it>, ... [with <opts>] { <body> }          for :: fn.syntax(for, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block)
+if <c> { <then> } [else if <c> { <body> }...] [else { <body> }]
+```
+
+| item | in the line |
+|---|---|
+| a token (`for`, `"\{"`) | itself, styled by its role (a word as a keyword, a bracket as punctuation) |
+| `.glued` | no space before the next token: `#if`, `for.parallel` |
+| `name: .expr` (any leaf) | `<name>`: the capture's name, so a form names its captures for readers |
+| `name: .block` | `{ <name> }` |
+| `.opt(k)` / `.many(k, sep)` / `.some(k, sep)` | `[k]` / `[k sep ...]` / `k sep ...` |
+| `.oneOf(...)` | `<name>` for leaves; `(a \| b)` for forms |
+| a sub-pattern (`elseIf`) | its items inline (four levels deep at most) |
+
+- **In a syntax error.** A form that fails after its leading tokens reports E253, "`for` expects `in` here, found `xs`", with its first
+  token labelled ("in this `for`") and its usage as the `syntax:` help: the item that failed marked (and a `^` row under it, so it shows
+  without color), then a row for each entry form that starts with the same tokens (`for`, `for { }`, `for.parallel`; three at most, then
+  "and N more"). A line wider than the help box collapses the optional parts the error is not in to their names (`[<arms>...]`).
+- **Hover, signature help, completion and docs** use the same line: hover on a form's word shows it, signature help marks the item being
+  typed, a completion snippet has the `<name>`s as tab stops, and the docs generator prints it with each item's `///` comment.
+- **Where the forms come from.** The trusted packages' (section 23: the stdlib by default), active in every other package with no
+  import, and those of the modules a file imports with `use.syntax` (section 6), active from that line to the end of its block. The
+  driver or the build program gives the packages and the trusted list; nothing is built into the compiler. A trusted package sees only
+  the trusted packages before it, so the stdlib's own files import their forms: `use.syntax .syntax`. Each source of forms is a group
+  the parser keeps active as a bit, so a candidate is skipped with one test.
+- **The parser matches forms from the table** (not by hand): at a statement's or an operand's start the candidates are the entry forms
+  whose first token is there (one index by the token's interned id, no hash); the one whose leading tokens all match and whose first
+  capture can start wins (more leading tokens, then a token, a block, any other capture), with no backtracking. A token is matched by kind
+  and interned id. A form's own bracket token (`"\{"`) bounds what follows until its closer, and an expression capture outside such
+  brackets is a head that a `{` ends. A `.many`/`.some` separator may be left out after an element ending in `}` (section 37). Errors come
+  from the matcher: the item it was on is the one marked in the usage line. The table is read-only and shared, so files parse in parallel.
 
 ## 10. The syntax data model, and compiler bindings
 
@@ -576,15 +642,15 @@ RepOf :: enum.comptime { @compiler(Kind.RepOf.atom) atom(Atom),   @compiler(Kind
 Rep  :: struct.comptime {                                                          // .opt / .many / .some
     @compiler(Kind.Rep.of)   of: RepOf,
     @compiler(Kind.Rep.mode) mode: Mode,
-    @compiler(Kind.Rep.sep)  sep: ?Token,
+    @compiler(Kind.Rep.sep)  sep: Option(Token),
 }
 Kind :: enum.comptime { @compiler(Kind.atom) atom(Atom),   @compiler(Kind.alt) alt(Alt),   @compiler(Kind.rep) rep(Rep) }
 
 Name :: enum.comptime { @compiler(Name.ident) ident(Ident),   @compiler(Name.token) token(Token) }
-Item :: struct.comptime { @compiler(Item.name) name: Name, @compiler(Item.kind) kind: ?Kind = .none, @compiler(Item.glued) glued: bool = false }   // none: the name is the exact token
+Item :: struct.comptime { @compiler(Item.name) name: Name, @compiler(Item.kind) kind: Option(Kind) = .none, @compiler(Item.glued) glued: bool = false }   // none: the name is the exact token
 Glue :: enum.comptime { @compiler(Glue.glued) glued }                               // `.glued` in an item list, see section 9
 
-Signature :: struct.comptime { @compiler(Signature.items) items: Array(Item), @compiler(Signature.result) result: ?Category }
+Signature :: struct.comptime { @compiler(Signature.items) items: Array(Item), @compiler(Signature.result) result: Option(Category) }
 Syntax :: struct.comptime($R: type) {                                              // entry forms are Syntax(Code)
     @compiler(Syntax.sig) sig: Signature, @compiler(Syntax.build) build: Builder,
 }
@@ -607,7 +673,7 @@ Flavour :: struct { ... }                                                 // att
           .{ name = it,   kind = .expr },
           .{ name = s,    kind = .opt(Step) },
           .{ name = body, kind = .block } ] },
-      build = fn(x: Code, it: Code, s: ?Code, body: Code) -> Code { builtin.node.for(x, it, body, step = s) },
+      build = fn(x: Code, it: Code, s: Option(Code), body: Code) -> Code { builtin.node.for(x, it, body, step = s) },
   }
   ```
 - Helper constructors (`Alt.oneOf`, `Rep.opt`, `Rep.many`, `Rep.some`) are static functions found by the leading dot.
@@ -686,7 +752,7 @@ unless :: fn.syntax(unless, c: .expr, body: .block) -> stmt {
 }
 
 @private Arm :: fn.syntax(p: .pat, =>, e: .expr) { builtin.node.arm(p, e) }
-r#match :: fn.syntax(match, s: .expr, "{", arms: .many(Arm, ","), "}") -> expr { builtin.node.match(s, arms) }
+r#match :: fn.syntax(match, s: .expr, "\{", arms: .many(Arm, ","), "}") -> expr { builtin.node.match(s, arms) }
 
 loopKw :: fn.syntax(loop, how: .oneOf("while", "until"), c: .expr, body: .block) -> stmt { ... }  // how = the matched Token
 ```
@@ -798,10 +864,25 @@ entries into scratch memory; ids cross as integers.
 
 ## 14. Privilege and `builtin`
 
-- The stdlib package is selected by the driver or the build program; opting out means supplying another stdlib package.
-  Its `compiler` module tree is the only place `builtin` exists and the only place `@compiler`, `@fn.flavour` and
-  `@intrinsicsApi` are accepted. A user module named `compiler.dark` is an ordinary module: identity is the stdlib
-  package's canonical path, never a file name or a search order.
+- **Two libraries, three builds** (Rust's `std`, `no_std` and `no_core`). `core` is the language's minimum: its forms
+  (`if`, `for`, `match`), its types and their operators, and the compiler tree. `std` is the standard library on top
+  (allocators, strings, printing, ...). The driver or the build program chooses: both (the default), `core` only (no
+  stdlib, for kernels, firmware, a runtime of one's own), or neither (a bare build: no forms and no types but the IR's,
+  which is how a `core` is written; everything comes from `use.syntax` and `use`). Both libraries are on the trusted
+  list, `core` first, so `std` sees `core`'s forms and every other package sees both. Opting out of the bundled ones
+  means supplying others in their place.
+- **What is where** (`crates/frontend/src/stdlib/core`, `.../std`; core never imports std, std imports core by name:
+  `use core.base`):
+
+  | `core` | `std` |
+  |---|---|
+  | `syntax` (the forms and the syntax data model), `base` (type builders), `ops`, `literal`, `str` (the text view), `result`, `loop`, `loc`, `assert`, `reflection`, `fmt` (`Writer`, `Format`, `Display`, `Debug`, `Text`), the compiler tree (`compiler`, `meta`) | `allocator`, `context`, `any`, `string` (the owned `String`, a `String` from interpolated text, `InterpolationType`), `io` (`stdout`, `print`) |
+
+  Without `std` there is no allocator, so nothing allocates implicitly: an interpolated string with run-time values
+  lands in a `Text` parameter or a writer of the program's own, and a string literal is still a `str`.
+- The `core` package's `compiler` module tree is the only place `builtin` exists and the only place `@compiler`,
+  `@fn.flavour` and `@intrinsicsApi` are accepted. A user module named `compiler.dark` is an ordinary module: identity is
+  the core package's canonical path, never a file name or a search order. A bare build has no `builtin`.
 - `builtin` is the namespace of the bodiless `@compiler` functions (parsers, node constructors, syntax helpers, the
   number-type builders, `check`, registration). A file of that tree names it explicitly with
   `builtin :: use @compiler(builtin)`; it appears only as `builtin.X(...)` or in a kind reference, never as a value.
@@ -841,7 +922,8 @@ entries into scratch memory; ids cross as integers.
 - `build.dark` with `build :: fn(w: Workspace)`; without it the toolchain's default build program runs. The default
   is written in the language, ships with the toolchain, and is callable as `std.build.default(w)` for composition.
 - Two phases. Phase 1 compiles and runs the build program with the bundled stdlib. Phase 2 compiles the project with
-  the resulting configuration. Settings that change the grammar (the stdlib package, the edition) must be set before
+  the resulting configuration (`w.libs(.std)`, `.core` or `.none` picks the libraries of section 14; the driver's flag does
+  the same without a build program). Settings that change the grammar (the libraries, the edition) must be set before
   the first `addFile`; later they are frozen and setting one is an error.
 - Only the root build program runs; dependencies don't run build code and can export helpers as library functions.
   There is no manifest: packages and dependencies are declared in the build program, in the language
@@ -895,8 +977,10 @@ its own body.
 ### Imports that bring syntax
 
 - An explicit syntax import (`use.syntax`) can appear anywhere. When the parser reaches it, the grammar of the target
-  must exist, so only these imports can block the parse. A plain `use` brings names only and never waits. Trusted
-  packages (section 23) are parsed before any file, so their forms never block.
+  must exist, so only these imports can block the parse: a scan of the file's tokens finds them before its parse, which
+  waits for each target's `Grammar` (phase 3 waits before the parse; with resumable parsing it waits at the import). A
+  plain `use` brings names only and never waits. The trusted packages' syntax files (found by the scan below) are
+  parsed before any other file.
 - At file registration, a lexer-level scan sets a per-file flag "exports syntax": the file has a top-level `fn.syntax`
   (there is no re-export, so nothing else counts). A false positive costs an unneeded wait and never a wrong parse.
 - The stdlib grammar is prebuilt, so nothing waits on it. Each module's exported delta is cached by its content hash
@@ -982,7 +1066,9 @@ target already waits on it.
 ### Machine
 
 The parser is an explicit state machine, so a task can pause and resume without a Rust stack and without allocation on
-the hot path.
+the hot path. *(The target design. Phase 3 builds a recursive-descent parser for the core grammar, with forms matched
+from the syntax files' table and expressions on the shared Pratt driver, and a nesting limit of 256; the machine comes
+with syntax imports that pause a parse, phase 8.)*
 
 ```text
 Frame { kind: u8, state: u8, aux: u16, node_mark: u32, a: u32, b: u32 }       // 16 B, 4 per cache line
@@ -995,7 +1081,9 @@ Frame { kind: u8, state: u8, aux: u16, node_mark: u32, a: u32, b: u32 }       //
 - The running task uses a per-worker scratch (frame stack, capture stack, overlay marks), preallocated and reused. On
   `Pause`, the live frames (a few hundred bytes) are copied to a pooled slab owned by the task, and copied back on
   resume. Pauses are rare, so the copy is free in practice and the common path never allocates.
-- Expressions use precedence climbing with `Expr` frames as the operator stack.
+- Expressions use the Pratt driver the IR's parser shares (`dark_lang_common::pratt`): the language is its `Grammar`
+  (operators, atoms, the line-end rule as its stop), the parser its `Host`. Operator tokens carry their spelling's
+  interned id, and the operator table is keyed by it, so no operator is compared as a string.
 - Depth limit: a frame-capacity check reports one error and never overflows the stack (replaces the DIL parser's
   nesting counter).
 - Speculation: a checkpoint is `(frame depth, node len, capture len, token pos)`; rollback truncates all four.
@@ -1005,18 +1093,21 @@ Frame { kind: u8, state: u8, aux: u16, node_mark: u32, a: u32, b: u32 }       //
 
 ### Tree
 
-- Nodes are built in post-order directly (no event log, no second pass): children are emitted before their parent. A node
-  id is its emission order; a subtree is the contiguous id range ending at the node, and a subtree size is one `u32` per
-  node. Wrapping (a binary operator, recovery) uses `checkpoint()` and `wrap_since(checkpoint, kind)`.
+- The tree is the CST the IR's parser uses too (`dark_lang_common::cst`): `Cst<NodeKind>`, built by `CstBuilder` in
+  post-order directly (no event log, no second pass). A node id is its emission order, so a subtree is the contiguous id
+  range ending at the node. Wrapping (a binary operator, a postfix chain) takes a mark before the operand and finishes
+  the node around it.
   ```text
-  Node { kind: u16, arity: u16, tok_start: u32, subtree: u32, children: u32 }    // about 16 B, to be measured
+  CstNode { kind, children: Span, token: TokenSpan, data: Option<NonZeroU32> }
   ```
-- Children are a side array of 4-byte entries in slot order (token flag in the top bit, as in the DIL CST). A form that
-  permutes its captures still has fixed slots. An absent optional capture is a one-node `None`; a repeated capture is a
-  `List` node whose children are the elements. Leaves are `kind + token`.
-- One lossless tree: the token buffer stays the source of truth and a node stores a token range, so the printer and the
-  language server walk ranges and descend into children for the gaps. There is no separate AST. A node with trailing
-  tokens (a closing `}`) gets an end in a small side array.
+- A node's children are its tokens and its sub-nodes in source order, 4 bytes each (`PackedChild`: a token flag and an
+  index). Every token is in the tree exactly once, so the printer and the language server walk the source through it;
+  there is no separate AST. A construct keeps fixed slots: an absent part is a one-node `None`, and a repeated part
+  (arguments, fields, arms) is the node's trailing sub-nodes, or a list node (`Params`) where something follows it.
+  Leaves are a kind and a token.
+- A form is one `Form` node whose data is its form (the dump prints the form's name: `if`, `ctIf`, `forParallel`): its tokens and one
+  node per capture in source order, an absent `.opt` a `None`, a `.many`/`.some` a `List`. What it builds is its body's `builtin.node.X`
+  call, read from the table; a sub-form whose body is one capture (`elseEnd`) is that capture, its tokens joining the enclosing node.
 - `NodeKind` is closed, from the `@compiler(Node.*)` registry, so plan steps and tree constructors share one list.
 - Side tables (types, symbols, scopes) are dense vectors indexed by node id. Bottom-up analyses are a straight loop over
   the array; a function is a contiguous slice, so passes shard by function without copying; lowering to DIL is a linear
@@ -1039,7 +1130,7 @@ A generic function names its type parameters with `$T` binders in the parameter 
 parameter where it is used, by position and bound (`!gen.t<0: number>`, `#gen.v<1>`; section 4).
 
 ```text
-first :: fn(xs: Slice($T)) -> ?T { ... }                  // $T introduces T; later uses are plain T
+first :: fn(xs: Slice($T)) -> Option(T) { ... }                  // $T introduces T; later uses are plain T
 zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
 ```
 
@@ -1054,7 +1145,7 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
   (`opts.unroll`). It needs no storage at run time, since its value is part of what is known about the value at compile time (Zig's `comptime`
   fields). Fields without `$` beside it are ordinary. `LoopOptions` (section 38) is the first user.
   ```text
-  LoopOptions :: struct { $unroll: ?u32 = .none, $vectorize: ?u32 = .none }
+  LoopOptions :: struct { $unroll: Option(u32) = .none, $vectorize: Option(u32) = .none }
   for i in 0..n with .{ unroll = 4 } { ... }
   ```
 - **Generic types.** `$` binders in a type's own parentheses make it generic. It is sugar for a type function, which stays the general form
@@ -1077,7 +1168,7 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
 - **Solving a call.** (1) Named binders are fixed first. (2) Arguments, left to right, unify with their parameter
   types. (3) If the result type still mentions an unbound binder, the expected type unifies with it: a typed
   variable (`a: i32 = make()`), a typed parameter, a function's declared result, a typed field. Unification is exact
-  and structural (`?T` against `?i32` gives `T = i32`); no search for conversions. Literals default late (the existing
+  and structural (`Option(T)` against `Option(i32)` gives `T = i32`); no search for conversions. Literals default late (the existing
   rule). (4) A binder still unbound is an error naming it and the three fixes. A conflict between sources is an error
   at the mismatch. The checker's pending nodes already carry an expected type.
 - **Bounds.** A trailing `where` clause holds comptime boolean expressions over the binders:
@@ -1260,9 +1351,9 @@ The recursive case (a type holding a box of itself) treats a cycle as satisfied 
 ### Dynamic dispatch
 
 ```text
-Dyn :: struct($Tr: Trait) { data: Ptr(u8), table: Ptr(VTable(Tr)) }    // a fat pointer: two words; `dyn Shape` is the compiler's sugar (section 5)
+Dyn :: struct($Tr: Trait) { data: Ptr(u8), table: Ptr(VTable(Tr)) }    // a fat pointer: two words
 
-total :: fn(shapes: Slice(dyn Shape)) -> f64 { ... }     // static dispatch is `a: Shape`, dynamic is `a: dyn Shape`
+total :: fn(shapes: Slice(Dyn(Shape))) -> f64 { ... }     // static dispatch is `a: Shape`, dynamic is `a: Dyn(Shape)`
 d := p.asDyn(Shape)                                      // explicit, with the satisfaction check `Shape(T)`
 d.area()                                                  // UFCS: a load of the slot and an indirect call
 ```
@@ -1272,7 +1363,7 @@ d.area()                                                  // UFCS: a load of the
 - **Object safety.** Included: methods with a receiver, without `$` binders, not returning `Self`, with no `Self` in
   other parameters. Not included: static members, generic methods, and `Self`-taking or `Self`-returning methods.
   `Dyn(Tr)` is an error naming the offending member unless it is marked `static: true`. Associated types must be fixed to
-  form the type (`dyn Iterator(Item = i32)`).
+  form the type (`Dyn(Iterator(Item = i32))`).
 - `VTable(Tr)` has a header (size, align, drop, a type-info pointer) and one slot per member with `Self` erased to a byte
   pointer. One constant table exists per (concrete type, trait), emitted on demand where a coercion is reachable and
   deduplicated by that pair. Members of the trait value are the methods of `Dyn(Tr)`: UFCS finds them by the member-first
@@ -1293,7 +1384,7 @@ card :: fn(title: String) -> some View = Text(title).padding().background(.surfa
 row  :: fn(x: $T) -> some View where Display(T) = HStack { Text("{x}") }               // one hidden type per instance
 ```
 
-| | `some Tr` | `dyn Tr` | `Any` |
+| | `some Tr` | `Dyn(Tr)` | `Any` |
 |---|---|---|---|
 | the type is known to | the compiler (only its name is hidden) | the program at run time | the program at run time |
 | what can be called | everything `Tr` offers, directly | everything `Tr` offers, through the vtable | nothing until downcast (`a.get(T)`) |
@@ -1357,14 +1448,14 @@ d := a.add(4).add(2)   // chains left to right
 - It is ordinary member access followed by a call, so the CST is unchanged and stays lossless. The checker resolves it
   and records the callee; it lowers to a plain call with no runtime cost.
 - It works on bound parameters: given `twice :: fn(a: Numeric) -> a.Type`, `a.twice()` finds it.
-- `a.add` without a call is an error: a bound method is written `{ a.add($0) }` (section 41).
+- `a.add` without a call is an error: a bound method is written `a.add(..)` (partial application, below).
 - `4.add(1)` must lex as `4`, `.`, `add`: a fractional part needs a digit after the dot (section 2; a lexer test is
   pending).
 
 ### Arguments by name (Jai's)
 
 ```text
-buffer :: fn(size: usize, align: Align = Align(3), zeroed: bool = false) -> move ?*u8
+buffer :: fn(size: usize, align: Align = Align(3), zeroed: bool = false) -> move Option(Ptr(u8))
 
 buffer(64)                                  // positional
 buffer(64, zeroed = true)                   // align keeps its default
@@ -1390,13 +1481,57 @@ ctx.allocator.alloc(size = n, align = Align.of(T))       // the receiver of `x.f
 - **Function types carry names** (`fn(size: usize, align: Align)`). They are part of how a call through the pointer is written, not of the
   type's identity: `fn(n: usize)` and `fn(size: usize)` are the same type, and a call uses the names of the type it is made through.
 
+### Partial application
+
+A call whose arguments leave parameters open is not made: it is a function of the open parameters.
+
+```text
+add   :: fn(a: i32, b: i32) -> i32 { a + b }
+clamp :: fn(x: i32, lo: i32, hi: i32) -> i32 { ... }
+draw  :: fn(shape: Shape, color: Color = .black, width: f32 = 1.0, dashed: bool = false) { ... }
+
+inc   := add(_, 1)                   // fn(a: i32) -> i32
+inc2  := add(b = _, a = 1)           // fn(b: i32) -> i32: a hole by name
+c     := clamp(lo = 0, ..)           // fn(x: i32, hi: i32) -> i32: the rest stay open
+edge  := clamp(_, .., 255)           // fn(x: i32, lo: i32) -> i32: after `..`, positions count from the end
+red   := draw(color = .red, ..)      // fn(shape: Shape, width: f32 = 1.0, dashed: bool = false)
+push  := xs.push(..)                 // a bound method: fn(x: T)
+ys    := xs.map(clamp(_, 0, 255))    // the hole is clamp's: map gets a fn(x: i32) -> i32
+zs    := xs.map(_ * 2)               // an operator section: { $0 * 2 }
+r     := f(t.view((..)))             // a full range as an argument is parenthesized
+```
+
+- **Holes.** `_` as a whole argument, or as a named one's value (`b = _`), leaves that parameter open. `..` as a whole argument leaves open
+  every parameter not given; positional arguments after it bind from the last parameter backwards (`clamp(_, .., 255)` binds `hi`). One `..`
+  per call. A call with no hole and no `..` is an ordinary call, so a missing argument is still an error, never a partial.
+- **The result** takes the open parameters in their declaration order, with their names, types and modes, so it is called like the
+  original: `c(5, hi = 9)`. A parameter left open by `..` keeps its default (`red(circle)` is a call); one left out without `..` takes its
+  default and is gone. A variadic parameter left open stays variadic; it can't be a `_` (it is many arguments).
+- **Evaluated once.** The given arguments are evaluated where the partial is written, left to right, and kept: `scale(_, k())` calls `k`
+  once, where `{ scale($0, k()) }` calls it each time. Each is kept as its parameter's mode passes it, by closure rules (section 41): a `move`
+  parameter moves the value in, an `in` one borrows it for as long as the partial lives. The result is a closure, or a plain function
+  pointer when nothing is kept (`add(_, _)` is `add`). Compile-time known values are not baked: `bake` does that (section 19).
+- **Whose hole.** A hole belongs to the call whose argument list holds it, so `xs.map(clamp(_, 0, 255))` makes a partial of `clamp`. One
+  more place takes a hole: the operand of an operator that is itself a whole argument (an operator section): `xs.map(_ * 2)`,
+  `xs.filter(_ > 0)`, `xs.map(!_)`. Anything deeper (`f(g(_) + 1)`, `_ * 2 + 1`) is an error: write a closure.
+- **The receiver** of `x.f(...)` is the first positional argument (above), so it is given: `xs.push(..)` binds `xs`. A hole for it is
+  written as a plain call: `push(_, 1)`.
+- **Resolution.** Overloads are chosen by the given arguments and the expected function type together; a `$T` parameter left open needs the
+  expected type to fix `T` (a run-time function is not generic, section 19). An ambiguous partial is an error naming the candidates.
+- **`..` and ranges.** A lone `..` as a whole argument is the rest marker; the full range as an argument is written `(..)`. `..` keeps its
+  range meaning everywhere else (`t[.., 0..4]`, `f(0..n)`, `f(..n)`).
+- **No currying.** `f(a)` with arguments missing is an error, never a function: named arguments, defaults, overloads and variadics all
+  assume one call takes its whole list. Write `f(a, ..)`. A curried form is a library function at compile time (`curry(f)`, section 19's
+  type functions), not syntax.
+
 ## 22. Operators
 
 ### Lexing and fixity
 
 - An operator token is a maximal run of operator characters (the set in `char_utils.rs`: ASCII `/ = - + * % < > ! & | ^ ~ . ?`
   plus the Swift-style Unicode ranges). A `.` is part of the run only if the run starts with one (`..`, `...`, `..<`,
-  `.+`); `+.+` lexes as `+` then `.+`, and a lone `.` is member access. The lexer never consults the grammar.
+  `.+`); `+.+` lexes as `+` then `.+`, and a lone `.` is member access. `.*` (the dereference, section 27) is a token of its own
+  and never starts a longer run, so `p.*.x` is `p`, `.*`, `.x`. The lexer never consults the grammar.
 - Fixity is chosen from whitespace (Swift's rule): a token's left side is *bound* if it has no leading space, its right
   side is bound if the next token has none. Unbound left and bound right is prefix, bound left and unbound right is
   postfix, otherwise infix. Delimiters count as whitespace: the left side is unbound if the
@@ -1438,7 +1573,7 @@ ctx.allocator.alloc(size = n, align = Align.of(T))       // the receiver of `x.f
   Fixity   :: enum { infix, prefix, postfix }
   Group    :: enum { shift, multiplication, addition, range, comparison, logicalAnd, logicalOr, assignment }
   Laziness :: enum { none, rhs }
-  Operator :: struct { token: Token, fixity: Fixity, group: ?Group, lazy: Laziness = .none, name: str = "", base: ?Token = none }
+  Operator :: struct { token: Token, fixity: Fixity, group: Option(Group), lazy: Laziness = .none, name: str = "", base: Option(Token) = none }
   ```
 - Groups are a fixed stdlib enum in v1, tightest to loosest after postfix and prefix: `shift`, `multiplication`,
   `addition`, `range`, `comparison` (non-associative: `a < b < c` is an error), `logicalAnd`, `logicalOr`,
@@ -1472,6 +1607,29 @@ ctx.allocator.alloc(size = n, align = Align.of(T))       // the receiver of `x.f
   `a += b` falls back to `a = a + b`; an explicit overload allows in-place updates. The mutable-parameter mode belongs
   to the ownership design (pending).
 
+### Operators as values
+
+An operator is a function named by its token, so it goes where a function is expected, like any function name (functional languages'
+`(+)`, with no parentheses):
+
+```text
+total := fold(xs, 0, +)
+ys    := zipWith(*, a, b)
+xs.sort(>)
+op    := +                           // needs a type: one overload, or `op: fn(i32, i32) -> i32 = +`
+neg   := xs.map(-_)                  // fixity by a section, when the arity doesn't decide
+```
+
+- A lone operator token as a whole argument or a whole value is the operator as a function value; the parser makes it a name.
+- **Which overload** comes from the expected function type, as for any overloaded name. Its arity picks the fixity: `-` is negation for
+  `fn(A) -> A` and subtraction for `fn(A, B) -> C`. Where the arity doesn't decide (`!` is both prefix and postfix), the bare token is an
+  error and a section says it: `!_` or `_!` (section 21).
+- **Lazy operators** (`&&`, `||`, `??`, `lazy = .rhs`) as values take both arguments evaluated: a function has no call-by-need parameter. The
+  operator form keeps the short circuit.
+- **Not values:** `?` (it returns from the enclosing function) and `=` (a statement). A compound assignment (`+=`) is a value taking its
+  place as `inout`: `fn(inout a: A, b: B)`.
+- When a lone operator would be read as something else, parentheses make it a value: `(..)` is the full range, `(-)` the operator.
+
 ### Operators and forms
 
 - **Follow-set stops.** When a form captures `.expr` and a literal token follows it in the pattern, that literal ends the
@@ -1488,14 +1646,15 @@ ctx.allocator.alloc(size = n, align = Align.of(T))       // the receiver of `x.f
 
 ### Trusted syntax list
 
-- The build script holds a list of trusted packages (`w.trustSyntax(pkg)`, `w.untrustSyntax(pkg)`). The stdlib is on
-  it by default and can be removed, so syntax has no stdlib exception. Only the root script edits it, it is frozen
+- The build script holds a list of trusted packages (`w.trustSyntax(pkg)`, `w.untrustSyntax(pkg)`). `core` and `std` are
+  on it by default (in that order, section 14) and can be removed, so syntax has no library exception. Only the root script edits it, it is frozen
   before the first file is registered, and it is ordered: a trusted package sees only the trusted packages listed
   before it. A dependency can't promote itself.
 - **(Pending confirmation of the meaning of "global")** The forms of trusted packages are layer 0 of every file's
   grammar: active with no `use`, never blocking the parse, with one base table cached by the hash of the list. Names
   are never implicit: a trusted package's functions and types still need a `use`. Trusted packages are parsed first,
-  in list order. Any other package's forms need an explicit syntax import (`use.syntax`, placeholder).
+  in list order. Any other package's forms need an explicit syntax import (`use.syntax`). A trusted package's own files
+  don't see its forms implicitly (it is not listed before itself): they write `use.syntax .syntax`.
 - The trust list controls grammar visibility only. The compiler-tree privileges of section 14 (`builtin`, `@compiler`,
   `@intrinsicsApi`) still belong to the stdlib package selected by the driver.
 
@@ -1546,7 +1705,7 @@ bool :: Mask()
 i32 :: SInt(32)     u8 :: UInt(8)     i32x4 :: SInt(32, 4)     f32 :: Float(.f32)     f32x8 :: Float(.f32, 8)
 ```
 
-The code is `crates/frontend/src/stdlib/base.dk` (`ops.dk` declares the operator tokens; the operators are `fn.op` over inline IR, all `@inline`).
+The code is `crates/frontend/src/stdlib/core/base.dk` (`ops.dk` declares the operator tokens; the operators are `fn.op` over inline IR, all `@inline`).
 
 - A comptime value parameter may have a default; an omitted argument takes it, and `SInt(32)` and `SInt(32, 1)` are one
   instantiation. `Float` takes a format and not a bit count (`bf16` and `f16` are both 16 bits); `Mask` has no width.
@@ -1566,9 +1725,11 @@ The code is `crates/frontend/src/stdlib/base.dk` (`ops.dk` declares the operator
   width, else trap; `<<%` masks it. `>>` is arithmetic for `SInt` and logical for `UInt`. Rotates, `popcount`,
   `leadingZeros`, `trailingZeros`, `byteSwap` and `reverseBits` are functions over the IR's intrinsics.
 - **Conversions (proposed).** None implicit, and no mixed-signedness operators. `x.to(T)` (lossless only), `x.tryTo(T)`
-  (`?T`), `x.wrapTo(T)`, `x.satTo(T)`, and `x.bitsAs(T)` for a same-width reinterpretation. Float conversions follow.
-  `as` is not a number conversion: it is a pointer cast (`p as *T`, `self as inout MyAlloc`) or an enum's tag (`e as i32`, section 39), neither
-  of which can lose a value. A width that may not fit is a method that says what happens: `(bits - 1).wrapTo(T)` keeps the low bits.
+  (`Option(T)`), `x.wrapTo(T)`, `x.satTo(T)`, and `x.bitsAs(T)` for a same-width reinterpretation. Float conversions follow.
+  There is no cast operator. The two conversions that can't lose a value are methods of their types, so they chain with no
+  parentheses: a pointer's `p.cast(T)` (a `Ptr(U)` as a `Ptr(T)`, the same address; making it is safe, using it is not, section 27) and an
+  enum's `e.tag()` (section 39). `p.cast(T).write(x)` reads left to right where an infix `as` needed `(p as *T).write(x)`.
+  A width that may not fit is a method that says what happens: `(bits - 1).wrapTo(T)` keeps the low bits.
 - **Literals (proposed).** An integer literal is an arbitrary-precision comptime value that takes the type its context
   asks for if it fits (an error otherwise); with no context it defaults to `i32`, late. Suffixes (`5u8`) fix the type. A
   prefix `-` on a literal folds into it (`-128i8` is valid). `v + 1` broadcasts through a mixed-operand overload.
@@ -1582,16 +1743,16 @@ The code is `crates/frontend/src/stdlib/base.dk` (`ops.dk` declares the operator
     "everything but 0" with two numbers (`~0` is `-1`, so `Range(i32, 1, -1)`), and an unsigned `~0` is its largest.
   - Restricting a restricted type intersects the ranges; if the result is not one run, it is an error.
   - A restricted type converts to its base type for free (same storage). The other way is checked: `NonZero(u32).new(x)` gives
-    `?NonZero(u32)`, and `unsafe` skips the check (the VM asserts the range in a debug build, as it checks other unsafe code).
+    `Option(NonZero(u32))`, and `unsafe` skips the check (the VM asserts the range in a debug build, as it checks other unsafe code).
   - **Operators give back the base type**: `a + b` of two `NonZero(u32)` can be 0, so the integer operators take the base of
     their operands (`(a: Integer, b: Base(a.Type)) -> Base(a.Type)`) and the range is lost unless a library overload keeps it
     (a checked `*` of non-zero unsigned integers is non-zero).
   - **The free patterns.** The patterns of the width that the range does not hold are one run after `hi`, so `nicheOf(T)` is
-    that run's first pattern and its length. `bool` is `Range(u8, 0, 1)`, a pointer is `Range(address, 1, ~0)` (`*T` is
+    that run's first pattern and its length. `bool` is `Range(u8, 0, 1)`, a pointer is `Range(address, 1, ~0)` (`Ptr(T)` is
     non-null), an `iN` that does not fill its storage is `Range(storage, 0, 2^N - 1)`, an enum's tags are `Range(u8, 0, n - 1)`.
-    `?T` keeps `T`'s storage and uses the sentinel the free patterns give (see section 5, optional values).
+    `Option(T)` keeps `T`'s storage and uses the sentinel the free patterns give (see section 5, optional values).
   - **The algorithms** are plain functions in `crates/dil/src/parser/ir/range.rs`, which the compiler's builders call: `IntRange::intersect` is `within`
-    (the result must be one run), `IntRange::free` is `nicheOf`, `optional_sentinel` picks where `?T` keeps none (a range: the first free pattern after `hi`; no range
+    (the result must be one run), `IntRange::free` is `nicheOf`, `optional_sentinel` picks where `Option(T)` keeps none (a range: the first free pattern after `hi`; no range
     and a width that does not fill its storage: all ones of the storage; a full-width integer: none), and `packed_field` and `optional_packed_field` give the bits a packed
     field takes and what it stores (`x - lo`). They are tested against brute force for every range of the small widths, and the VM's check against them.
   - **In the IR** a restricted integer is a plain `iN`; where a value is made the front end writes `arith.assume_range %x {lo, hi}`, and on the
@@ -1683,7 +1844,7 @@ A Jai-style record per type, used for introspection at compile time and at run t
 - **The rest of the layer** (accepted: the 16-bit `extra` slot for small per-variant values, and the `huge` escape for sizes
   and lengths of 4 GiB or 2^32 elements and more, which keep records at 32 bytes):
   ```text
-  TypeRef :: struct(packed) { index: u31 }                       // resolves to base + index * 32; a reference that may be empty is `?TypeRef`: packed, so its tag is the spare bit, still 4 bytes
+  TypeRef :: struct(packed) { index: u31 }                       // resolves to base + index * 32; a reference that may be empty is `Option(TypeRef)`: packed, so its tag is the spare bit, still 4 bytes
 
   Member  :: struct { name: RelStr, type: TypeRef, offset: u32, flags: u32 }
   Variant :: struct { name: RelStr, value: i64, payload: TypeRef }           // payload is null for a plain variant
@@ -1709,12 +1870,12 @@ A Jai-style record per type, used for introspection at compile time and at run t
       huge:    RelSlice(HugeEntry),       // cold
   }
 
-  Any :: struct { type: *TypeInfo, data: *u8 }                  // `in Any` is a view, `Any` an owner (section 26); stdlib any.dk
+  Any :: struct { type: Ptr(TypeInfo), data: Ptr(u8) }                  // `in Any` is a view, `Any` an owner (section 26); stdlib any.dk
   extend Any {
       view :: fn(x: in $T) -> in Any { ... }                     // a view of x, no allocation
       box  :: fn(ctx, x: move $T) -> Any { ... }                    // an owner, allocated through the context (`from(ctx)`)
       is   :: fn(self, $T: type) -> bool = self.type == ptrOf(T.Info)
-      get  :: fn(self, $T: type) -> ?in T { ... }
+      get  :: fn(self, $T: type) -> Option(in T) { ... }
   }
 
   // readers: comptime functions, folded when T is concrete
@@ -1722,7 +1883,7 @@ A Jai-style record per type, used for introspection at compile time and at run t
   alignOf  :: fn(T: type) -> usize = Align.of(T).bytes()
   Signed    :: fn(T: type) -> bool { return match T.Info { .int(i) => i.head.flags.signed, _ => false } }
   fieldsOf :: fn(T: type) -> Slice(Member) { return match T.Info { .record(r) => r.members.items(), _ => panic("not a record") } }
-  originOf :: fn(T: type) -> ?Ptr(Origin) { ... }               // a lookup in the cold table
+  originOf :: fn(T: type) -> Option(Ptr(Origin)) { ... }               // a lookup in the cold table
   ```
   Open: the exact encoding of `extra` (array form; record layout and isUnion), the `match` pattern syntax that binds a
   variant's struct as a reference (`.int(i)`), and the `if` expression used in `sizeOf`.
@@ -1797,10 +1958,10 @@ argument where it changes meaning, in Hylo's and Swift's spelling: `&x` for a mu
 | `move` | the callee takes ownership | `f(move x)` | `{own}` | |
 
 ```text
-push    :: fn(self: inout [..]$T, x: move T)
-consume :: fn(a: move [..]$T) { ... }
+push    :: fn(self: inout Array($T), x: move T)
+consume :: fn(a: move Array($T)) { ... }
 swap    :: fn(a: inout $T, b: inout T) { ... }
-make    :: fn(dst: out [..]$T, cap: usize) { ... }         // `dst` is uninitialized on entry
+make    :: fn(dst: out Array($T), cap: usize) { ... }         // `dst` is uninitialized on entry
 a.push(1)                              // the receiver is implicit: `a` is borrowed `inout` for the call
 swap(&x, &y)                           // `&` marks the arguments the callee may change (`inout` and `out`)
 make(&buf, 16)
@@ -1829,13 +1990,13 @@ consume(move a)                        // `a` is dead from here
 
 ### Projections and view types
 
-- A **projection** is a function whose result mode is `in` or `inout`: `first :: fn(xs: []$T) -> in T`. The caller gets a
+- A **projection** is a function whose result mode is `in` or `inout`: `first :: fn(xs: Slice($T)) -> in T`. The caller gets a
   place that is valid while the source is not changed. The checker needs no annotation because of one rule: the result
   borrows from `self`, or from the only borrowed parameter. If that is ambiguous it is an error, and the function returns
   an index or an owned copy instead. It lowers to a result with one `holds`.
-- A **view type** (`[]T`, an iterator over one) is an ordinary struct that holds a view, and is *contagiously borrowed*
+- A **view type** (`Slice(T)`, an iterator over one) is an ordinary struct that holds a view, and is *contagiously borrowed*
   (the same propagation as the comptime-only marker): it can live in locals and be passed down but not stored in owned data
-  and not returned except as a projection. `?in T` is an optional view.
+  and not returned except as a projection. `Option(in T)` is an optional view.
 - Long-lived links are handles or owned boxes, not references (below).
 - Immortal data (type records, constants, string literals) is a projection from a static region: a function with no
   borrowed parameter may return `-> in T` only when the compiler knows the data is static. `T.Info` is such a view, so
@@ -1848,40 +2009,39 @@ consume(move a)                        // `a` is dead from here
 
 | you write | what it is |
 |---|---|
-| `[N]T` | a fixed array, `N` a comptime value (`fn(xs: [$N]T)`): an owned value stored inline; copies if `T` is copy |
-| `[]T` | a slice, a pointer and a length: a view, contagiously borrowed |
-| `[..]T` | a growable array (`Array(T)`): owns heap memory, moves, `clone()` is explicit |
+| `FixedArray(T, N)` | a fixed array, `N` a comptime value (`fn(xs: FixedArray(T, $N))`): an owned value stored inline; copies if `T` is copy |
+| `Slice(T)` | a slice, a pointer and a length: a view, contagiously borrowed |
+| `Array(T)` | a growable array: owns heap memory, moves, `clone()` is explicit |
 
-- The bracket forms are the compiler's type sugar, as `?T` is (section 5).
-- Element access comes from the mode of the place holding the view: `xs: []T` (in) reads, `xs: inout []T` writes. There is no
+- Element access comes from the mode of the place holding the view: `xs: Slice(T)` (in) reads, `xs: inout Slice(T)` writes. There is no
   separate mutable slice type. `xs[i]` is bounds-checked and returns a place (a projection); `getUnchecked` is `@unsafe`.
 - An array or growable array converts to a slice at a call argument (a borrow for the call; `a[..]` is the explicit form).
   `a[1..3]`, `a[2..]` and `a[..]` are sub-slices, projections of `a`. The range forms are in section 32.
 - A live slice keeps its owner borrowed, so `a.push(x)` while a slice of `a` is used later is an error, which gives what a
-  lifetime checker gives from one rule. `splitAt(xs: inout []T, i: usize) -> (inout []T, inout []T)` returns two disjoint views and
+  lifetime checker gives from one rule. `splitAt(xs: inout Slice(T), i: usize) -> (inout Slice(T), inout Slice(T))` returns two disjoint views and
   is a safe stdlib function with a small `unsafe` block inside.
-- IR: `[N]T` is the `array` type, `[]T` is the library struct `{ptr, len}` with a `{borrow}` or `{mut}` view, and `[..]T`
+- IR: `FixedArray(T, N)` is the `array` type, `Slice(T)` is the library struct `{ptr, len}` with a `{borrow}` or `{mut}` view, and `Array(T)`
   an owning struct whose buffer is `{own}`.
-- **Slice literals.** Where a `[]T` is expected, an array literal is a `[N]T` and converts as any array does; no trait is involved. Where the
+- **Slice literals.** Where a `Slice(T)` is expected, an array literal is a `FixedArray(T, N)` and converts as any array does; no trait is involved. Where the
   array lives decides what the slice may do:
 
   | written | the array lives in | so the slice is |
   |---|---|---|
   | every element constant (`labels = [.{ at = p, text = "a" }]`, `= []`) | immortal read-only data | `from(.static)`: it may go anywhere, a global too |
   | an element computed (`f([a, b + 1])`) | a temporary in the caller's frame, for the call | a borrow for the call, as for any array argument |
-  | bound to a name (`xs: []i32 = [a, b]`) | a hidden local of the enclosing block | a view of that local: it can't outlive the block |
+  | bound to a name (`xs: Slice(i32) = [a, b]`) | a hidden local of the enclosing block | a view of that local: it can't outlive the block |
 
-  `= []` as a default is the empty slice (a dangling pointer, length 0). A slice literal never allocates: only `[..]T` has the allocating
-  `FromArrayLiteral` conformance (section 5), so writing `[..]T` is what asks for the heap. Returning `[a, b]` as a `[]T` is the ordinary error
-  for a view of a temporary, and it suggests `[..]T` or `[N]T`. (These are C++'s `initializer_list` and Rust's temporary rules, said through
+  `= []` as a default is the empty slice (a dangling pointer, length 0). A slice literal never allocates: only `Array(T)` has the allocating
+  `FromArrayLiteral` conformance (section 5), so writing `Array(T)` is what asks for the heap. Returning `[a, b]` as a `Slice(T)` is the ordinary error
+  for a view of a temporary, and it suggests `Array(T)` or `FixedArray(T, N)`. (These are C++'s `initializer_list` and Rust's temporary rules, said through
   views.)
 
 ### Text: `str` and `String`
 
 | you write | what it is |
 |---|---|
-| `str` | a view of text, `{bytes: []u8}`: borrowed like a slice; a string literal is one, over immortal read-only bytes |
-| `String` | owned, growable text, `{ptr, len, cap}` in `[..]T`'s order: grows and frees through `self.ctx`, moves, `clone()` is explicit |
+| `str` | a view of text, `{bytes: Slice(u8)}`: borrowed like a slice; a string literal is one, over immortal read-only bytes |
+| `String` | owned, growable text, `{ptr, len, cap}` in `Array(T)`'s order: grows and frees through `self.ctx`, moves, `clone()` is explicit |
 
 - UTF-8 by convention: not checked when made, so a file's bytes are text with no conversion (section 2, "Strings"). `s.len` is the length in
   bytes; iterating gives `char`s, and a bad byte reads as U+FFFD.
@@ -1890,12 +2050,12 @@ consume(move a)                        // `a` is dead from here
 - `String` is not made from a literal: that would allocate and copy at run time, which a literal hook can't (it is a pure comptime
   function). `String.from("abc")` says it. There is no `+`: `"{a}{b}"` with a `String` expected is the explicit form.
 - An empty `String.new()` allocates nothing and takes no context: its pointer is dangling but non-null, so its view is valid with no branch.
-- The stdlib is `string.dk`; small-string storage is a later change of layout, not of the API.
+- `str` is core's (`core/str.dk`), `String` std's (`std/string.dk`); small-string storage is a later change of layout, not of the API.
 
 ### Containers written in the language (a sketch)
 
 ```text
-Array :: struct($T: type) { ptr: *T, len: usize, cap: usize }    // owns its buffer: not @copy
+Array :: struct($T: type) { ptr: Ptr(T), len: usize, cap: usize }    // owns its buffer: not @copy
 
 extend Array($T) {
     push :: fn(inout self, x: move T, at: Loc = #loc) {
@@ -1905,31 +2065,31 @@ extend Array($T) {
     }
     index :: fn(self, i: usize, at: Loc = #loc) -> in T {
         if i >= self.len { panic("index {i} out of bounds", at = at) }
-        return unsafe { *self.ptr.add(i) }
+        return unsafe { self.ptr.add(i).* }
     }
-    asSlice :: fn(self) -> in []T = unsafe { Slice { ptr = self.ptr, len = self.len } }   // a view whose source is `self`
+    asSlice :: fn(self) -> in Slice(T) = unsafe { Slice { ptr = self.ptr, len = self.len } }   // a view whose source is `self`
 }
 extend Array($T) {
     @drop
     drop :: fn(move self) {
         for i in 0..self.len { _ = unsafe { self.ptr.add(i).read() } }        // moving out then letting go drops the element
-        if self.cap > 0 { self.ctx.allocator.free(self.ptr as *u8, self.cap * sizeOf(T), Align.of(T)) }
+        if self.cap > 0 { self.ctx.allocator.free(self.ptr.cast(u8), self.cap * sizeOf(T), Align.of(T)) }
     }
 }
 
-@pinned Box :: struct($T: type) { ptr: *T }                                    // one owned heap value
+@pinned Box :: struct($T: type) { ptr: Ptr(T) }                                    // one owned heap value
 extend Box($T) {
     new :: fn(ctx, x: move T, at: Loc = #loc) -> Self {
         if ctx.allocator.alloc(sizeOf(T), Align.of(T), at = at) is .some(p) {
-            unsafe { (p as *T).write(move x) }
-            return Self { ptr = p as *T }
+            unsafe { p.cast(T).write(move x) }
+            return Self { ptr = p.cast(T) }
         }
         panic("out of memory", at = at)
     }
-    @deref deref :: fn(inout self) -> inout T = unsafe { *self.ptr }           // auto-deref is opt-in
+    @deref deref :: fn(inout self) -> inout T = unsafe { self.ptr.* }           // auto-deref is opt-in
     intoInner :: fn(move self) -> T {
         v := unsafe { self.ptr.read() }
-        self.ctx.allocator.free(self.ptr as *u8, sizeOf(T), Align.of(T))
+        self.ctx.allocator.free(self.ptr.cast(u8), sizeOf(T), Align.of(T))
         forget(self)
         return v
     }
@@ -1938,17 +2098,17 @@ extend Box($T) {
     @drop
     drop :: fn(move self) {
         _ = unsafe { self.ptr.read() }
-        self.ctx.allocator.free(self.ptr as *u8, sizeOf(T), Align.of(T))
+        self.ctx.allocator.free(self.ptr.cast(u8), sizeOf(T), Align.of(T))
     }
 }
 
 @copy Handle :: struct($T: type) { index: u32, gen: u32 }   // plain data: no pointer
-Slot   :: struct($T: type) { gen: u32, value: ?T }
-Pool   :: struct($T: type) { slots: [..]Slot(T), free: [..]u32 }
+Slot   :: struct($T: type) { gen: u32, value: Option(T) }
+Pool   :: struct($T: type) { slots: Array(Slot(T)), free: Array(u32) }
 extend Pool($T) {
     insert :: fn(inout self, x: move T) -> Handle(T) { ... }
-    get    :: fn(self, h: Handle(T)) -> ?in T { ... }         // a stale handle is `none`, never undefined behavior
-    remove :: fn(inout self, h: Handle(T)) -> ?T { ... }
+    get    :: fn(self, h: Handle(T)) -> Option(in T) { ... }         // a stale handle is `none`, never undefined behavior
+    remove :: fn(inout self, h: Handle(T)) -> Option(T) { ... }
 }
 ```
 - Unsafe is confined to a handful of one-line blocks, each tied to an invariant (`len <= cap`, slots below `len` are
@@ -1980,7 +2140,7 @@ extend Pool($T) {
 No owning value stores its allocator. The compiler knows, statically, which context allocator made each owner (its *provenance*) and drops
 it through that one.
 
-- **Provenance.** When an owning value (`Any`, `[..]T`, `Map`, any type that allocates) is created, its provenance is the `ctx` it was made
+- **Provenance.** When an owning value (`Any`, `Array(T)`, `Map`, any type that allocates) is created, its provenance is the `ctx` it was made
   through: the copy of the innermost scope that changed the context at that point (any field), or the function's incoming context when nothing
   in the function changed it. It is inferred
   and never written (as in Hylo). The compiler never looks at which field changed: a scope that changes the context gets its own copy in its
@@ -2010,9 +2170,9 @@ it through that one.
   The defaults make it rare: an owning result is `from(ctx)` and a view is from its single source (section 26, returned views).
   ```text
   box   :: fn(ctx, x: move $T) -> Any                           // from(ctx): not written
-  first :: fn(xs: in [..]$T) -> in T                            // from(xs): a view, not written
+  first :: fn(xs: in Array($T)) -> in T                            // from(xs): a view, not written
   make  :: fn() -> Config from(.static)                          // immortal: can be stored in a global
-  fill  :: fn(list: inout [..]i32 from(list.ctx)) { ... }        // the caller passes `list`'s context as a hidden argument
+  fill  :: fn(list: inout Array(i32) from(list.ctx)) { ... }        // the caller passes `list`'s context as a hidden argument
   ```
   `from(list.ctx)` is what makes `{ ctx.allocator = temp; fill(&list) }` legal: the caller passes a pointer to the context of `list`'s provenance as
   a hidden extra argument, `list.ctx` names it in the body (as `self.ctx` does, below), and `fill` grows `list` through it. A provenance annotation
@@ -2025,13 +2185,13 @@ it through that one.
   `clear`) runs with the context of the owner's provenance, wherever it is called, so a container always grows through the allocator that made it
   and never mixes two:
   ```text
-  v := [..]i32.new()                 // provenance: the incoming context (the heap here); `push` is `fn(inout self, x: move T)`
+  v := Array(i32).new()                 // provenance: the incoming context (the heap here); `push` is `fn(inout self, x: move T)`
   {
       ctx.allocator = arena          // this scope gets its own copy of the context (the function declares `ctx`)
       v.push(1)                      // grows through the heap, `v`'s provenance; the arena is not involved
       v.push(makeThing())            // error if what is pushed owns memory from the arena: an element shares its container's provenance
                                      // (the fix offered is `.clone()`, which allocates through `v`'s context)
-      w := [..]i32.new()             // provenance: this scope (the arena)
+      w := Array(i32).new()             // provenance: this scope (the arena)
   }                                  // `w` can't be used after here: an owner can't outlive its provenance
   ```
   The caller passes the owner's context as the hidden argument (section 26, `from`), so it costs one pointer and nothing is stored in the
@@ -2065,14 +2225,14 @@ it through that one.
   provenance: the hidden argument `inout self` already receives (its default `from(self.ctx)`, above), given a name. It is never stored. Growing
   and freeing `self` go through it; `ctx` stays the caller's context, for new owners:
   ```text
-  extend [..]$T {
+  extend Array($T) {
       grow :: fn(inout self) {                               // the allocator that made the buffer, not the caller's
           (p, _) := self.ctx.allocator.resize(self.ptr, self.cap * sizeOf(T), 2 * self.cap * sizeOf(T), Align.of(T))
           ...
       }
       join :: fn(self, ctx, sep: str) -> String { ... }       // the result is made through `ctx`, the caller's context
   }
-  v := [..]i32.new()                                        // made by the heap
+  v := Array(i32).new()                                        // made by the heap
   { ctx.allocator = arena; v.grow(); s := v.join(", ") }    // `grow` resizes through the heap; `s` is made in the arena
   ```
   A drop (`fn(move self)`, no other parameter) frees through `self.ctx.allocator`. Any other parameter declared `from(p.ctx)` has `p.ctx` the
@@ -2101,10 +2261,11 @@ it through that one.
 
 Status: the block and function forms are decided; the rest is *proposed*.
 
-- **Raw pointers** `*T` (non-null) and `?*T` (nullable, so C-compatible: open, as niches are not taken by default, whether it is
+- **Raw pointers** `Ptr(T)` (non-null) and `Option(Ptr(T))` (nullable, so C-compatible: open, as niches are not taken by default, whether it is
   `?` of a `packed` pointer or a nullable pointer type of its own) are library types over
-  `!llvm.ptr`; `*T` in a type position is sugar for `Ptr(T)`. `ptrOf(x)` makes one from a place; `r as *T` converts. They
-  carry no ownership. `*p` is a prefix operator whose result is an `inout` view, so `*p = v` works; pointer arithmetic is
+  `!llvm.ptr`. `ptrOf(x)` makes one from a place; `p.cast(T)` is the same address as a `Ptr(T)`. They
+  carry no ownership. `p.*` is the dereference (Zig's): a postfix operator whose result is an `inout` view, so `p.* = v` works and it
+  chains left to right (`p.*.field`, `p.add(1).*`); pointer arithmetic is
   `fn.op` overloads on `Ptr`. `&x` is only the call-site marker for mutable arguments (section 26), never a reference or an address, and it stays the bitwise operator elsewhere.
 - **What needs `unsafe`**: dereference (also `p.x` through a pointer, `p[i]`, `load`, `store`), arithmetic that can leave the
   object (`p + n`, `fromAddr`; the wrapping forms and `addr()` are safe), calling an `@unsafe` function or an `extern`
@@ -2117,8 +2278,8 @@ Status: the block and function forms are decided; the rest is *proposed*.
   vouches for the interface.
 - **Auto-deref.** Member access and calls look through pointers: for `x.f` the walk is the type of `x`, then the pointee,
   up to 8 steps; at each step own members first, then functions whose first parameter accepts that step. Only inside
-  `unsafe` for a raw pointer (outside it, a deref is an error). Not for `?*T` (unwrap first), operators, assignment to the
-  pointer, or ordinary arguments. A pointer's own methods come first (`p.add(n)`); `(*p).add` reaches the pointee's.
+  `unsafe` for a raw pointer (outside it, a deref is an error). Not for `Option(Ptr(T))` (unwrap first), operators, assignment to the
+  pointer, or ordinary arguments. A pointer's own methods come first (`p.add(n)`); `p.*.add` reaches the pointee's.
   Smart pointers opt in with `@deref` on a function whose result takes the receiver's mode.
 - **Checked while it runs in the VM.** Unsafe code run at compile time or in a debug run goes through the VM's memory
   checks (bounds, use after free, uninitialized reads, leak reports with stacks); unsafe means "not proved", not "never
@@ -2235,10 +2396,13 @@ the user's own project.
 
 Spelling: the attributes `@transparent`, `@packed`, `@reorder` and `@repr(...)` (representation is written in parentheses
 after the keyword: `struct(transparent)`, `enum(c, u8)`); a niche word, whether `enum(niche)`, `@niche` or an IR `struct(niche)` (`packed` asks for it, section 4), and an explicit set of excluded values (`{0}`, `Without`: ranges only); an implicit `builtin` (`builtin :: use @compiler(builtin)`).
+Calls: automatic currying (`f(a)` with arguments missing as a function; a partial is written `f(a, ..)`, section 21); Scala's unbounded
+`_` (`f(g(_) + 1)`; a hole is a whole argument or an operator section's operand); `...` as the partial's rest marker (`..`, with `(..)` for
+the full range); a bound method without a call (`a.add`; `a.add(..)`).
 Ownership and pointers: the keywords `inout x` and `out x` as call-site markers (`&x`), and modes in front of the parameter name
 (`inout x: T`; they are in front of the type); first-class references (`&T`, `&inout T`) with lifetimes, elision and `from` clauses (replaced by modes,
 projections and contagious view types; the provenance `from(...)` of section 26 is a different thing and is kept); `own` as the mode word (`move`); `&x` as
-raw address-of (`ptrOf`); `.*` and postfix `^` as the deref (`*p`); auto-deref of raw pointers outside `unsafe`; a
+raw address-of (`ptrOf`); C's prefix `*p` and Pascal's postfix `^` as the deref (`p.*`, Zig's, chains without parentheses); auto-deref of raw pointers outside `unsafe`; a
 separate mutable slice type; the permission capability named `unsafe` (`native`).
 Traits: nominal-only traits and structural-only traits (the hybrid: structural satisfaction, the optional `extend T: Trait`
 declaration, `@explicit` where it must be declared); linking operators to traits (`trait:` on `@operator`); a trait record
@@ -2274,10 +2438,12 @@ lists, Swift's or C++'s (Rust's inference and `move`); a `[...]` list after `{` 
 
 Loop tuning: the split on the iterable (`(0..n).grain(4096)`, rayon's style: it would type-check where it means nothing); arguments on the
 variant (`for.parallel(grain = n) (i, j) in ...`, where `(` is also a tuple pattern); `@unroll` and `@vectorize` attributes (the `with` clause
-instead); a `@comptime` attribute, on a field or a type (a field known at compile time is written `$name`; a type is `struct.comptime`, section 4); `$Name` for a compile-time-only type (`$T` already introduces a generic in a type position).
+instead); a `@comptime` attribute, on a field or a type (a field known at compile time is written `$name`; a type is `struct.comptime`, section 4); `$Name` for a compile-time-only type (`$T` already introduces a generic in a type position); an `as` cast operator (`p as *T` needed
+parentheses to go on: `(p as *T).write(x)`), replaced by the types' own methods `p.cast(T)` and `e.tag()` (section 24).
 
-Errors: exceptions and unwinding; Swift's `throws`, `try` and `rethrows` as the surface (`T ! never` is `T` instead); `T | E` as the whole result
-(it collapses when `T` is `E`); `T ! E` and the other type sugar as replaceable stdlib forms (the compiler's, section 5); inferred error sets (Zig's: a signature says its errors); a user conversion hook at `?` (Rust's `From`).
+Errors: exceptions and unwinding; Swift's `throws`, `try` and `rethrows` as the surface (`Result(T, never)` is `T` instead); `T | E` as the whole result
+(it collapses when `T` is `E`); type sugar (`?T`, `T ! E`, `[]T`, `[..]T`, `[N]T`, `[2, 3]T`, `[K: V]`, `*T`, `dyn T`): a type is written
+by its name (`Option(T)`, `Result(T, E)`, ...), so the parser has no type grammar (section 5); inferred error sets (Zig's: a signature says its errors); a user conversion hook at `?` (Rust's `From`).
 
 Effects: a language effect system, effect rows and handlers (Koka, OCaml 5, Unison); the facts are inferred into IR attributes instead
 (section 43). Compile time: `#{ }` as a run form (it is the quote; `#run` instead).
@@ -2289,9 +2455,9 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
 ## 30. Open
 
 1. ~~The name of the marker attribute~~: decided, no attribute: compile-time-only types are inferred from the compiler's opaque roots, and the optional `comptime` variant (`struct.comptime`) makes a root (section 4).
-2. Imports (decided in sections 6 and 15; open parts): the spelling of the explicit syntax import (`use.syntax`) and
-   of the build-script grant (`w.trustSyntax`); the entry file name (`module.dk`); whether forms are exported per
-   package or per module (so what a stdlib `use std.control` activates); the root and lock APIs (`addRoot`,
+2. Imports (decided in sections 6 and 15; open parts): the spelling of the build-script grant (`w.trustSyntax`); the
+   entry file name (`module.dk`); (decided 2026-11-30: `use.syntax path` imports one module's forms, `name :: use.syntax
+   path` namespaces them, and it blocks the parse;) the root and lock APIs (`addRoot`,
    `lock`); `Source :: struct { name: String, text: String }` in the stdlib. The `@paste` name and its modes
    (`.module`, `.code`, `.string`, `.bytes`) are kept.
 3. The home of `int(N)` and the `allow(...)` spelling in flavours (generics spelling is decided in section 19; the
@@ -2309,8 +2475,8 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
     precedence groups are later.
 12. Section 16 to 18 numbers to measure: node size, frame size, overlay compaction threshold, the early grammar publish.
 13. Self-referencing forms (recursive user shapes) after v1, if builtin kinds prove too limiting.
-14. Trust (section 23): whether "global" means forms active in every file with no `use` (written that way, pending
-    confirmation); the spelling of the explicit syntax import and the grant API; the contained-boundary attribute for
+14. Trust (section 23): (decided 2026-11-30: a trusted package's forms are active in every later package with no `use`,
+    and its own files import them with `use.syntax`;) the grant API; the contained-boundary attribute for
     `.all` packages; the stdlib's default grant.
 15. Receiver modes (own, borrow, mut) for `self` and for UFCS calls, with the ownership design; a lexer test for
     `4.add(1)`.
@@ -2338,14 +2504,13 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
     overloads that keep a range through an operator; the comptime `nicheOf(T)` and where it lives (the type information, a bit in
     `IntExtra`, and `RangeEntry` for an integer).
 24. Closures (section 41): the spelling of `Fn`, `FnMut` and `FnOnce`; an owned erased closure (a `move` closure stored in a field: a box
-    over `dyn FnOnce`?); a closure that calls itself.
-25. `if` (section 31): the exact-match wrapping rule for an expected `?T`, and the spelling of the builtin node names.
+    over `Dyn(FnOnce)`?); a closure that calls itself.
+25. `if` (section 31): the exact-match wrapping rule for an expected `Option(T)`, and the spelling of the builtin node names.
 26. Ranges (section 32): whether `step` is signed (a negative step reverses) or `rev()` is the only way back; the names of the iterator
     methods (`step`, `rev`, `take`).
-27. Arrays and tensors (section 33): the dynamic-dimension marker (`-1` in `[]isize`, or `none` in `[]?usize`); whether the sugar splits by the
-    number of dimensions (one is an array, two or more a tensor); the type sugar only in a type position; the empty literals (`[]`, `[:]`);
-    `m[k]` on a missing key and the default hasher of `Map` (decided in section 33: `[K: V]` for `Map(K, V)`, insertion order); the rank of a
-    view (`[,]T`); `[3][4]T` against `[3, 4]T`.
+27. Arrays and tensors (section 33): the dynamic-dimension marker (`-1` in `Slice(isize)`, or `none` in `Slice(Option(usize))`); the empty
+    literals (`[]`, `[:]`); `m[k]` on a missing key and the default hasher of `Map` (decided in section 33: insertion order); the type of a
+    tensor view and its rank; `FixedArray(FixedArray(T, 4), 3)` against `Tensor(T, [3, 4])`.
 28. Variadics (section 34): the spread (`...xs`) written always, the shape of `Any`, the static pack (`...args: $Ts`) and its limits (one pack, parameters after it by name only),
     `for` over a pack unrolling, `Tuple(...Ts)`.
 29. Constraints (section 35): `require(cond, msg)` and what a message may be (an interpolated string folded at compile time), the tie-break between
@@ -2364,8 +2529,8 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
     positions that accept an insertion (items, statements, expressions, types, patterns, members); where expansion sits in the scheduler
     (section 17) and the single-pass rule (section 16), what it may depend on, and caching; file access, determinism and fuel (section 23); the
     generated-file layout.
-36. Modes on raw pointers (section 7): an owned optional (`move ?*u8`, an allocator's `alloc`) needs `verify-ownership` to take the none path
-    of a null check as owning nothing; a `move` result that is a tuple (`resize`'s `move (*u8, bool)`) is `{own}` on its pointer fields
+36. Modes on raw pointers (section 7): an owned optional (`move Option(Ptr(u8))`, an allocator's `alloc`) needs `verify-ownership` to take the none path
+    of a null check as owning nothing; a `move` result that is a tuple (`resize`'s `move (Ptr(u8), bool)`) is `{own}` on its pointer fields
     (the IR's per-field modes).
 37. Errors (section 42): a block handler (`{ ... } catch |e| { ... }`, every `?` in it jumping to the handler); error return traces; the owned
     `Dyn(Error)`; the members of `Error` (`message`, `source`); the `okOr` and `mapErr` names; the spelling and rules of `defer` itself.
@@ -2409,8 +2574,8 @@ using #if c { ... } else { ... }                       // declarations of the ch
 - As a value, both branches have the same type, and an `else` is required.
 - With no `else`, the type is `()`, and the block must be `()` too (`if c { 5 }` is an error; `if c { 5; }` is fine). This is Rust's rule for
   a statement, and Swift's for a value.
-- Where the expected type is `?T` (a declaration, a parameter or a return type), a missing `else` means `none`, and a block of type exactly
-  `T` is wrapped in `some`. A block already of type `?T` is not wrapped, and a `never` block stays `never`.
+- Where the expected type is `Option(T)` (a declaration, a parameter or a return type), a missing `else` means `none`, and a block of type exactly
+  `T` is wrapped in `some`. A block already of type `Option(T)` is not wrapped, and a `never` block stays `never`.
 - A block that ends in `return`, `break`, `continue` or a call that returns `never` has type `never`, which converts to any type. In the type
   of an `if`, a `never` branch is ignored; if both are `never`, the `if` is `never` (code after it is unreachable: a warning).
 
@@ -2528,35 +2693,32 @@ a..b     a..=b     a..     ..b     ..=b     ..
 
 ## 33. Arrays, dictionaries and tensors
 
-All of it is sugar that desugars to library structs and functions (the forms are written with `fn.syntax`, section 9). The compiler knows none of
-these types except the storage of a fixed array (section 26).
+All of it is library structs and functions (literals go through hooks, section 30 item 5). The compiler knows none of these types except the
+storage of a fixed array (section 26).
 
 ### Types
 
 ```text
-[N]T       fixed array (N a comptime value)       [3]i32
-[]T        slice: a borrowed view                  (section 26)
-[..]T      growable array: owns heap memory
-[2, 3]T    tensor of those dimensions              [10, 10, 10, 10]i32
-[K: V]     dictionary, `Map(K, V)`                 [string: i32]
-Tensor :: struct($T: type, $Dims: []isize) { ... }
+FixedArray(T, N)      fixed array (N a comptime value)       FixedArray(i32, 3)
+Slice(T)              slice: a borrowed view                  (section 26)
+Array(T)              growable array: owns heap memory
+Tensor(T, [2, 3])     tensor of those dimensions              Tensor(i32, [10, 10, 10, 10])
+Map(K, V)             dictionary                              Map(str, i32)
+Tensor :: struct($T: type, $Dims: Slice(isize)) { ... }
 ```
 
 - Array and tensor are separate types. `Tensor($T, $Dims)` takes the shape as a comptime array, so a function over any rank is an ordinary
-  generic and needs no variadic pack: `fn(t: Tensor($T, $S)) -> UInt { return S.len() }`. The bracket sugar `[2, 3]T` is `Tensor(T, [2, 3])`.
-  A dimension is a number, or the dynamic marker (open, section 30 item 27). A bad shape is rejected where the type is built, by a
-  `where` on the struct (section 35).
-- `[3][4]T` is an array of arrays, a different type from `[3, 4]T` (the same row-major storage, explicit conversions).
-- The compiler's type sugar is decided by its second token: `]` (a slice), `..` (growable), then an expression. They apply in a type position
-  only; elsewhere a type is a call (`Tensor(f32, [2, 3])`), because `[2, 3]` followed by a name would otherwise be read as a literal.
-  *(Proposed.)*
+  generic and needs no variadic pack: `fn(t: Tensor($T, $S)) -> UInt { return S.len() }`. A dimension is a number, or the dynamic marker
+  (open, section 30 item 27). A bad shape is rejected where the type is built, by a `where` on the struct (section 35).
+- `FixedArray(FixedArray(T, 4), 3)` is an array of arrays, a different type from `Tensor(T, [3, 4])` (the same row-major storage, explicit
+  conversions).
 
 ### Literals
 
 ```text
-a := [1, 2, 3]                    // [3]i32 by default
-t: [2, 3]f32 = [[1, 2, 3], [4, 5, 6]]   // a nested list: the expected type decides
-z: [4, 4]f32 = [0; _]             // repeat, the dimensions taken from the type
+a := [1, 2, 3]                    // FixedArray(i32, 3) by default
+t: Tensor(f32, [2, 3]) = [[1, 2, 3], [4, 5, 6]]   // a nested list: the expected type decides
+z: Tensor(f32, [4, 4]) = [0; _]             // repeat, the dimensions taken from the type
 o := [1.0; 3, 3]                  // no annotation: the dimensions are given
 m := ["a": 1, "b": 2]             // entries with `key: value`; `[:]` is the empty map
 ```
@@ -2570,16 +2732,13 @@ m := ["a": 1, "b": 2]             // entries with `key: value`; `[:]` is the emp
 
 ### Dictionaries
 
-- The type is `[K: V]`, the sugar for the library type `Map(K, V)` (Swift's spelling; it mirrors the literal, `[string: i32]` and `["a": 1]`).
-  Its literal is the list literal above, so `m: [string: i32] = ["a": 1]` and `e: [string: i32] = [:]`. The array and tensor types keep the
-  prefix form (`[N]T`, `[]T`, `[..]T`, `[2, 3]T`).
-- `[K: V]` and `[N]T` both begin `"[", .expr`, and the next token decides: `:` for a dictionary, `]` for an array. The compiler's type parser
-  reads the expression once and then decides. Like the other type sugar it applies in a type position only. Without an annotation the key and value types come from
-  unifying the entries. A duplicate constant key in a literal is a compile-time error.
+- The type is the library's `Map(K, V)`. Its literal is the list literal above, so `m: Map(str, i32) = ["a": 1]` and
+  `e: Map(str, i32) = [:]`. Without an annotation the key and value types come from unifying the entries. A duplicate constant key in a
+  literal is a compile-time error.
 - `Map` iterates in insertion order, so a result never depends on the run (builds are cached and the compiler runs maps at compile time).
   `HashMap` is the unordered one with no promise about order, and `SortedMap` iterates by key. A key type must be hashable and equal-comparable,
   stated as a `where` on the type (section 35).
-- Open: reading a missing key (`m[k]` stopping or giving `?V`) and the default hasher, to be settled after the syntax (section 30 item 27).
+- Open: reading a missing key (`m[k]` stopping or giving `Option(V)`) and the default hasher, to be settled after the syntax (section 30 item 27).
 
 ### Indexing
 
@@ -2589,11 +2748,11 @@ m := ["a": 1, "b": 2]             // entries with `key: value`; `[:]` is the emp
 - A trailing comma is allowed and means nothing. An empty slot (`t[, 0..4]`) is an error: write `..`.
 
 ```text
-img: [480, 640, 3]u8 = load(path)
-img[100..200, 50..150, 0]          // a [100, 100]u8 crop of the red channel
+img: Tensor(u8, [480, 640, 3]) = load(path)
+img[100..200, 50..150, 0]          // a Tensor(u8, [100, 100]) crop of the red channel
 img[(..).rev(), .., ..]            // flipped vertically
 n := readCount()
-buf: [?, 3]f32 = [0; n, 3]         // the first dimension chosen at run time
+buf: Tensor(f32, [?, 3]) = [0; n, 3]         // the first dimension chosen at run time
 ```
 
 ## 34. Variadics
@@ -2602,12 +2761,12 @@ One marker, `...`, in a parameter list, and a call site spread.
 
 ```text
 print  :: fn(fmt: str, ...args: $Ts) { #for a in args { ... } }   // static pack: a tuple, one type per argument
-printf :: fn(fmt: str, ...args: Any) { for a in args { ... } }   // `args` is `[]Any`: one function
-sum    :: fn(...xs: i32) -> i32 { total := 0; for x in xs { total += x }; return total }   // `xs` is `[]i32`
+printf :: fn(fmt: str, ...args: Any) { for a in args { ... } }   // `args` is `Slice(Any)`: one function
+sum    :: fn(...xs: i32) -> i32 { total := 0; for x in xs { total += x }; return total }   // `xs` is `Slice(i32)`
 ```
 
-- `...args: T` with a concrete `T` is `args: []T` and nothing else; at the call each extra argument converts to `T`. `...args: Any` is
-  `args: []Any`: each argument becomes a view, `Any { type, data }` (a pointer to its record and to the value, section 25), the views are put in a
+- `...args: T` with a concrete `T` is `args: Slice(T)` and nothing else; at the call each extra argument converts to `T`. `...args: Any` is
+  `args: Slice(Any)`: each argument becomes a view, `Any { type, data }` (a pointer to its record and to the value, section 25), the views are put in a
   temporary array for the call, and the arguments are borrowed (`in`); nothing is allocated. The function is compiled once, however it is called. A call with no extra arguments passes an empty slice.
 - `...args: $Ts` is a static pack: `Ts` is a comptime array of types, `args` is the tuple of those types, and the function is
   instantiated per call shape. Use it where each element must be checked or its type kept (forwarding, tuples), not for formatting.
@@ -2631,12 +2790,12 @@ sum    :: fn(...xs: i32) -> i32 { total := 0; for x in xs { total += x }; return
 ```text
 transpose :: fn(t: Tensor($T, $S)) -> Tensor(T, S.reversed()) where S.len() == 2 { ... }       // an expression
 transpose :: fn(t: Tensor($T, $S)) -> Tensor(T, S.reversed()) where S.len() == 2, Numeric(T) { ... }   // a list: all must hold
-reshape :: fn(t: Tensor($T, $A), $B: []isize) -> Tensor(T, B)
+reshape :: fn(t: Tensor($T, $A), $B: Slice(isize)) -> Tensor(T, B)
 where {
     n := product(A)
     require(n == product(B), "cannot reshape {A} ({n} elements) to {B}")
 } { ... }                                                                                        // a block
-Tensor :: struct($T: type, $Dims: []isize) where { ... } { ... }                                   // on a type too
+Tensor :: struct($T: type, $Dims: Slice(isize)) where { ... } { ... }                                   // on a type too
 ```
 
 - A `where` block runs at compile time with the binders and comptime values only. It succeeds if it reaches the end (or its last expression is
@@ -2653,7 +2812,7 @@ Tensor :: struct($T: type, $Dims: []isize) where { ... } { ... }                
 ## 36. Vectors (`Simd`)
 
 A SIMD vector is a library type over the IR's `vector<NxT>` (fixed) and `vector<[N]xT>` (scalable: N times the hardware's `vscale`, SVE and
-SME). It has no bracket sugar, because brackets belong to arrays and tensors. Nothing is reserved: the scalable case is a parameter.
+SME). Nothing is reserved: the scalable case is a parameter.
 
 ```text
 Simd :: struct($T: type, $Lanes: Lanes = getTargetSimdLen(T), $Scalable = false) where {
@@ -2705,7 +2864,7 @@ match value {
 - An arm is `pattern [if guard] => expression-or-block`, and arms are separated by commas. After an arm that ends in `}` the comma is optional (the
   same inference as the `;` after a block-like statement). A trailing comma is allowed.
 - The value of the `match` is the value of the chosen arm, so all arms have one type. A `never` arm (`return`, `break`) is ignored in the join, and
-  the expected-type rule for `?T` of section 31 applies. A scrutinee that is a place is matched by reference (section 4). `match x {` follows the
+  the expected-type rule for `Option(T)` of section 31 applies. A scrutinee that is a place is matched by reference (section 4). `match x {` follows the
   `if` condition rule: `x` is not a bare struct literal and does not take a trailing closure.
 - Patterns: `_`, a binder, a literal or a constant, a range (`1..=9`), a variant (`.some(v)`), a struct (`Point{ x = 0, y }`), a tuple, an
   or-pattern `a | b` (each alternative binds the same names with the same types), nested. The binding rules are those of `is` (section 31). Binding
@@ -2746,7 +2905,7 @@ Wide :: fn($T: type) -> type { return #match T.Info { .int(_) => i64, .float(_) 
   if the optimizer could fold it. The patterns are checked for exhaustiveness in every arm, but only the chosen arm's body is checked and compiled;
   an unchosen arm must parse and its names are not resolved. The type of the `#match` is the type of the chosen arm.
 - A guard in a `#match` must be comptime too (`.int(i) if i.bits > 32`).
-- It is a form, `fn.syntax(#, .glued, match, s: .expr, "{", arms: .many(Arm, ","), "}") -> expr`, sharing the arm patterns with `match`.
+- It is a form, `fn.syntax(#, .glued, match, s: .expr, "\{", arms: .many(Arm, ","), "}") -> expr`, sharing the arm patterns with `match`.
 - Tools mark the arms that were not chosen (greyed, "not selected at compile time").
 
 ## 38. Loops
@@ -2781,11 +2940,11 @@ for.parallel i in 0..n, j in 0..m { }        // independent iterations
   its condition) and no `#while` (compile-time code runs in the VM, so an ordinary `while` there works; `#for` exists only for unrolling).
 - **Loops are values.** `break v` gives the loop a value. A `for { }` ends only through a `break`, so its type is the type of its `break` values,
   and `never` when it has none (`serve :: fn() -> never { for { handle(next()) } }`; code after it is unreachable, a warning). Either every
-  `break` of a loop gives a value or none does. A `for` with a header or a `while` can also run out, so as a value it is `?T`: `break v` gives `.some(v)` and running out gives `.none`, the rule that `if` without
-  `else` follows for an expected `?T` (section 31). There is no loop `else` (Python's `for ... else` reads as "if empty"); a fallback is a method on
+  `break` of a loop gives a value or none does. A `for` with a header or a `while` can also run out, so as a value it is `Option(T)`: `break v` gives `.some(v)` and running out gives `.none`, the rule that `if` without
+  `else` follows for an expected `Option(T)` (section 31). There is no loop `else` (Python's `for ... else` reads as "if empty"); a fallback is a method on
   the optional or a `match`:
   ```text
-  firstNeg: ?i32 = for x in xs { if x < 0 { break x } }
+  firstNeg: Option(i32) = for x in xs { if x < 0 { break x } }
   n := (for x in xs { if x < 0 { break x } }).or(0)
   ```
 - **Labels**, as decided in section 31: `outer@ for ... { break@outer }`, `continue@outer`, `break@outer v`.
@@ -2796,7 +2955,7 @@ for.parallel i in 0..n, j in 0..m { }        // independent iterations
   it := xs.iter()                                   // `inout x`: iterMut(); `move x`: intoIter()
   for { match it.next() { .some(x) => body, .none => break } }
   ```
-  `next` returns `?in T`, `?inout T` or `?T`, so the binder's mode picks the method. A product nests the loops.
+  `next` returns `Option(in T)`, `Option(inout T)` or `Option(T)`, so the binder's mode picks the method. A product nests the loops.
 
 ### Tensors
 
@@ -2869,14 +3028,14 @@ for.parallel row in t.rows() with fast { ... }               // a named options 
   `grain` in `LoopOptions`". The split is set here and not on the iterable, so it can't be written where it means nothing.
   ```text
   LoopOptions :: struct {
-      $unroll:    ?u32 = .none,              // none: the optimizer decides
-      $vectorize: ?u32 = .none,              // lanes; none: the optimizer decides; 1 forbids it
+      $unroll:    Option(u32) = .none,              // none: the optimizer decides
+      $vectorize: Option(u32) = .none,              // lanes; none: the optimizer decides; 1 forbids it
   }
   ParallelOptions :: struct {
       using loop: LoopOptions,
-      grain:          ?usize   = .none,      // the fewest iterations a task takes; none: adaptive splitting
+      grain:          Option(usize)   = .none,      // the fewest iterations a task takes; none: adaptive splitting
       schedule:       Schedule = .adaptive,  // .adaptive (work stealing), .static (even blocks), .dynamic (chunks as workers free up)
-      workers:        ?u32     = .none,      // the most workers this loop uses; none: the whole pool
+      workers:        Option(u32)     = .none,      // the most workers this loop uses; none: the whole pool
       $deterministic: bool     = false,      // reductions combine in a tree whose shape depends only on the iteration count
       $device:        Device   = .cpu,       // .gpu: lower to a kernel for the build's device
   }
@@ -2897,14 +3056,14 @@ Color :: enum { red, green, blue }                 // unit variants; tags 0, 1, 
 Shape :: enum {
     circle(f32),                                   // a tuple payload: one or more types
     rect(f32, f32),
-    poly { points: [..]Point, closed: bool },      // a struct payload: named fields
+    poly { points: Array(Point), closed: bool },      // a struct payload: named fields
     empty,
 }
 
 Optional :: enum($T: type) { none, some(T) }   // generic, like any type
 ```
 
-- **Variants.** A unit variant (`red`), a tuple payload (`circle(f32)`) or a struct payload (`poly { points: [..]Point, closed: bool }`).
+- **Variants.** A unit variant (`red`), a tuple payload (`circle(f32)`) or a struct payload (`poly { points: Array(Point), closed: bool }`).
   They are separated by commas, and a trailing comma is allowed. A variant may carry attributes (`@compiler(...)`, `@deprecated`).
 - **Values and patterns** have the shape of the declaration, with `=` for fields as in struct literals and struct patterns (section 37):
   ```text
@@ -2944,18 +3103,19 @@ Errno :: enum(i32) {
   value. A second name is an alias: `wouldBlock = .again` inside the enum is sugar for a constant in an `extend`
   (`extend Errno { wouldBlock :: Errno.again }`). It compares equal to `.again`, can be used as a pattern, prints as `again`, and a `match` that
   covers `.again` covers it. A `match` with an arm for both is a warning (the second is unreachable).
-- Explicit values leave gaps, and `?E` uses the first unused value as its none (section 4), so `?Errno` is still 4 bytes.
+- Explicit values leave gaps, and `Option(E)` uses the first unused value as its none (section 4), so `Option(Errno)` is still 4 bytes.
 
 ### Conversions
 
 ```text
-n := e as i32                            // the tag; for every enum, payload enums too
-xs[Color.green as usize]                 // an enum as an array index
-e := Errno.from(n)                       // ?Errno: none for a value that is no variant
+n := e.tag()                             // the tag, of the enum's tag type; for every enum, payload enums too
+xs[Color.green.tag().to(usize)]          // an enum as an array index
+e := Errno.from(n)                       // Option(Errno): none for a value that is no variant
 e := unsafe { Errno.fromUnchecked(n) }   // a value that is no variant is undefined behaviour
 ```
 
-- `as` goes from an enum to an integer only. An integer to an enum can fail, so it is `E.from(n) -> ?E`, never `as`.
+- `e.tag()` goes from an enum to its tag, an integer of the enum's tag type (`enum(u8)`: a `u8`); every enum has it. An integer to an
+  enum can fail, so it is `E.from(n) -> Option(E)`.
 - Reflection gives the rest (section 25): `Color.Info.variants`, the count, each variant's name and value.
 
 ### Open enums: `enum(T, open)`
@@ -2971,13 +3131,13 @@ match s {
     .hup  => ...,
     .int  => ...,
     .kill => ...,
-    _     => print("signal {s as i32}"),   // required: 15 lands here
+    _     => print("signal {s.tag()}"),   // required: 15 lands here
 }
-x := Signal.from(15)                        // Signal, not ?Signal: every i32 is a Signal
+x := Signal.from(15)                        // Signal, not Option(Signal): every i32 is a Signal
 ```
 
 - A `match` on an open enum needs `_`, even when every listed variant has an arm.
-- `from` can't fail. `?Signal` has no free value, so it takes a separate tag.
+- `from` can't fail. `Option(Signal)` has no free value, so it takes a separate tag.
 - It is a representation word (section 3): it changes which bit patterns are valid. It needs a named tag type, since an open enum's values
   are those of its tag.
 - A closed enum can't be the type of a C function's result or of a field of a `struct(c)` read from C, since C could hold any value there. Take
@@ -3011,7 +3171,7 @@ Perm.empty, Perm.all               // no flags; every declared flag
 - In the input, a variant's value is its bit position, never a mask: a combination is an alias. The tag type must be unsigned with a bit for
   every flag; when not named it is the smallest that fits.
 - The result is open, so bits that no flag names are kept (C sets bits a header may not list). `~` keeps them; `& Perm.all` drops them.
-- A `match` compares whole values and always needs `_` (it is open). To test one flag, use `contains`. `?Perm` takes a separate tag.
+- A `match` compares whole values and always needs `_` (it is open). To test one flag, use `contains`. `Option(Perm)` takes a separate tag.
 
 ## 40. Compile-time code: quotes, insertion and `#[...]`
 
@@ -3058,16 +3218,16 @@ Code that transforms code (a block hook, section 5; a meta function that reads w
 syntax view, before anything is checked:
 
 ```text
-c.statements() -> []Code                  // the statements of a block, in order
+c.statements() -> Slice(Code)                  // the statements of a block, in order
 c.form()       -> Form                    // what one statement or expression is
 Form :: enum.comptime {
     expr(Code),                           // an expression used as a statement
     decl(Code),                           // `x := ...`, `x :: ...`
-    ifElse(Code, Code, ?Code),            // condition, then, else
+    ifElse(Code, Code, Option(Code)),            // condition, then, else
     forIn(Code, Code, Code),              // pattern, iterable, body
     whileLoop(Code, Code),
-    matchOn(Code, []Code),                // scrutinee, arms
-    call(Code, []Code),                   // callee, arguments
+    matchOn(Code, Slice(Code)),                // scrutinee, arms
+    call(Code, Slice(Code)),                   // callee, arguments
     other,
 }
 ```
@@ -3079,7 +3239,7 @@ A parameter of type `Code` receives its argument as code: quoted, not evaluated.
 
 ```text
 // std: assert.dk
-assert :: fn(cond: Code, message: str = "", labels: []Label = []) -> Code {
+assert :: fn(cond: Code, message: str = "", labels: Slice(Label) = []) -> Code {
     msg := if message.len() == 0 { "assertion failed" } else { "assertion failed: {message}" }
     return #{ builtin.assert(#(cond), #(msg), loc = #(Loc.of(cond.span())), labels = #(labels)) }
 }
@@ -3114,7 +3274,7 @@ answer :: #run fib(30)                    // = #(fib(30))
 size   :: #run sizeOf(Header) * 4         // the whole expression: = #(sizeOf(Header) * 4)
 
 table :: #run {                           // = #({ ... }): a block's value is its last expression
-    t: [256]u8 = ---
+    t: FixedArray(u8, 256) = ---
     for i in 0..256 { t[i] = crc(i) }
     t
 }
@@ -3296,8 +3456,9 @@ task := move { send(buf, count) }         // owns its captures
   `while` or `match` head, or a loop clause (sections 31, 37, 38).
 - **`.name` where a one-parameter function is expected** is that parameter's member (`users.map(.name)` is `{ $0.name }`). The expected type
   is a function, so it can't be an enum variant there (section 2's `.x`).
-- **Function references.** A function or method goes where a function is expected (`lines.map(parseLine)`, `points.map(Point.norm)`).
-  A bound method (`a.add` without a call) is written `{ a.add($0) }`.
+- **Function references.** A function or method goes where a function is expected (`lines.map(parseLine)`, `points.map(Point.norm)`),
+  and so does an operator (`fold(xs, 0, +)`, section 22). A bound method is `a.add(..)`, and a partial call `clamp(_, 0, 255)`
+  (section 21).
 
 ### Captures (Rust's rules)
 
@@ -3325,7 +3486,7 @@ task := move { send(buf, count) }         // owns its captures
 | moves a capture out | `FnOnce` | once, by `move` |
 
 - The trait is inferred. A parameter asks for the weakest it needs (`f: $F where F: FnMut(T) -> bool`, specialized, so a call is direct) or
-  takes an erased view (`f: in dyn Fn(T) -> bool`: environment and function, 16 bytes).
+  takes an erased view (`f: in Dyn(Fn(T)) -> bool`: environment and function, 16 bytes).
 - **`fn(...)` stays a thin function pointer.** Only a closure that captures nothing converts to it, so `heap`'s closures fit the allocator's
   fields.
 - **The context** is taken as by any function (section 26): a closure whose body reads it names `ctx` among its parameters (`{ ctx, e in ... }`),
@@ -3336,16 +3497,16 @@ task := move { send(buf, count) }         // owns its captures
 - `return` leaves the closure: it is a function boundary. `break` and `continue` can't leave it, and a label outside it can't be named from
   inside (section 40's rule for spliced code is the same).
 
-## 42. Errors: `T ! E`
+## 42. Errors: `Result(T, E)`
 
 An error is a value. A function that can fail says so in its result type, and the caller sees every call that can fail. There are no
 exceptions, no unwinding and no hidden control flow: a failure is returned like any result.
 
 ```text
-parse :: fn(src: str) -> Ast ! ParseError
-load  :: fn(path: str) -> Config ! IoError | ParseError
+parse :: fn(src: str) -> Result(Ast, ParseError)
+load  :: fn(path: str) -> Result(Config, IoError | ParseError)
 
-load :: fn(path: str) -> Config ! IoError | ParseError {
+load :: fn(path: str) -> Result(Config, IoError | ParseError) {
     text := readFile(path)?                      // an IoError returns from load, widened into the union
     ast := parse(text)?
     return .ok(Config.from(ast))
@@ -3364,29 +3525,28 @@ match load("app.cfg") {
 
 ### The type
 
-- **`T ! E` is `Result(T, E)`**, a library enum, so it is matched, stored and passed like any enum (sections 37, 39):
+- **`Result(T, E)`** is a library enum, so it is matched, stored and passed like any enum (sections 37, 39):
   ```text
   @compiler(Result)
   Result :: enum($T: type, $E: type) { ok(T), err(E) }
   ```
-  The `!` in a type is the compiler's, as `|` between types is (section 19), not a stdlib form: it reaches `Result` through the binding.
-- **It is not the union `T | E`.** The tag keeps the sides apart whatever the types are: `i32 ! i32` has `.ok(3)` and `.err(3)`, where
+  It is written by its name: there is no `T ! E` (section 5). The binding is how `?` and `??` find it.
+- **It is not the union `T | E`.** The tag keeps the sides apart whatever the types are: `Result(i32, i32)` has `.ok(3)` and `.err(3)`, where
   `i32 | i32` collapses to `i32`. In generic code `T` may equal `E`, and `?` must still know which side is the failure.
-- **A union on the error side** groups several error types: `Config ! IoError | ParseError` is `Result(Config, IoError | ParseError)`. `!` binds
-  looser than `|` in a type, and `?T ! E` is `(?T) ! E`. Every member must be an `Error` (below). Matching the union needs the type pattern of
+- **A union on the error side** groups several error types: `Result(Config, IoError | ParseError)`. Every member must be an `Error` (below). Matching the union needs the type pattern of
   section 37 (open item 31).
 - **The error types are written, never inferred.** A signature says exactly what can come back, so a change in a body never changes what its
   callers must handle.
-- **`T ! never` is `T`.** An error type with no values means the failure can't happen: there is no `.err`, the layout is `T`'s, and no `?` is
+- **`Result(T, never)` is `T`.** An error type with no values means the failure can't happen: there is no `.err`, the layout is `T`'s, and no `?` is
   needed. This is what Swift's `rethrows` does, with no keyword: a higher-order function carries its argument's error type, and an argument
   that can't fail makes the whole call unable to fail.
   ```text
-  map :: fn(xs: []$T, f: $F) -> [..]F.Ok ! F.Err where F: Fn(T) -> F.Ok ! F.Err { ... }
+  map :: fn(xs: Slice($T), f: $F) -> Result(Array(F.Ok), F.Err) where F: Fn(T) -> Result(F.Ok, F.Err) { ... }
 
-  ys := xs.map { $0 * 2 }          // the closure gives i32 (= i32 ! never): ys is [..]i32
-  zs := xs.map { parse($0) }?      // the closure gives Ast ! ParseError: so does map
+  ys := xs.map { $0 * 2 }          // the closure gives i32 (= Result(i32, never)): ys is Array(i32)
+  zs := xs.map { parse($0) }?      // the closure gives Result(Ast, ParseError): so does map
   ```
-- **A result must be used.** Dropping a `T ! E` on the floor is an error; `_ = f()` discards it on purpose.
+- **A result must be used.** Dropping a `Result(T, E)` on the floor is an error; `_ = f()` discards it on purpose.
 
 ### The operators
 
@@ -3394,7 +3554,7 @@ match load("app.cfg") {
   error type must accept it: the same type, a union that has it as a member (widening is free: it is the union's tag), or `Dyn(Error)`.
   Anything else is an error at the `?` that suggests `.mapErr`. There is no user conversion hook (Rust's `From`): a conversion is a call
   written at the site.
-- On a `?T`, postfix `?` returns `none` from a function that returns an optional. Turning a none into an error is written:
+- On an `Option(T)`, postfix `?` returns `none` from a function that returns an optional. Turning a none into an error is written:
   `x.okOr(NotFound{ key })?`.
 - **`a ?? b`** gives the `ok` (or `some`) value of `a`, else `b`. `b` is evaluated only when needed, and may be `never` (`?? return`).
 - **`e else |err| { ... }`** after an expression handles its failure in place. The block either diverges (`return`, `break`, a call that returns
@@ -3406,19 +3566,19 @@ match load("app.cfg") {
 ### `Error`
 
 - `Error` is a trait: a type that describes a failure. It requires `message(self, w: inout Writer)` and provides `source(self) ->
-  ?in Dyn(Error)` for a cause chain (default none), and `show`, so `{e}` prints the message (section 46). An enum of failure cases is the usual error type:
+  Option(in Dyn(Error))` for a cause chain (default none), and `show`, so `{e}` prints the message (section 46). An enum of failure cases is the usual error type:
   ```text
   IoError :: enum { notFound(String), denied, interrupted, other(i32) }
   extend IoError: Error { message :: fn(self, w: inout Writer) { ... } }
   ```
-- **`Dyn(Error)`** is the erased error (section 20) for code that only reports: `main :: fn() -> () ! Dyn(Error)`. Any `Error` converts to it at a
+- **`Dyn(Error)`** is the erased error (section 20) for code that only reports: `main :: fn() -> Result((), Dyn(Error))`. Any `Error` converts to it at a
   `?`. An owned one needs the owning box (open item 17).
 - A `main` that returns an error prints its message and cause chain and exits with a failure status.
 
 ### Lowering
 
 - A result is a plain enum value in the IR: `?` is a `match` that returns on `.err`, and the error branch is marked cold. No unwinding tables,
-  no landing pads, and the VM and the JIT need nothing new. With `T ! never` the match is gone, since the type is `T`.
+  no landing pads, and the VM and the JIT need nothing new. With `Result(T, never)` the match is gone, since the type is `T`.
 - **Error return traces** (proposed, debug builds only): each `?` that passes an error on records its site in a per-thread ring, so a report
   shows the path the error took without a stack capture at the failure. Release builds record nothing.
 
@@ -3427,14 +3587,14 @@ match load("app.cfg") {
 There is no effect syntax. What a function does besides returning (fail, allocate, do I/O, suspend, read the context, write globals) is a
 fact the compiler infers from its body and writes into the IR, where the optimizer and the checks read it.
 
-- **Failure is the one effect in the type**, as `T ! E` (section 42), because the caller matches on it: it is a value, not a fact.
+- **Failure is the one effect in the type**, as `Result(T, E)` (section 42), because the caller matches on it: it is a value, not a fact.
 - **Inferred bottom-up** over the call graph, per function and per instance of a generic one: pure, reads memory only, allocates, does I/O
   (the capabilities of section 23, whose static effects are these facts), suspends, uses the context (section 26), may not return. The names
   of the attributes are open. A cycle in the call graph is solved together.
 - **Stored in the IR** as function attributes, so a `.dilm` carries them and a caller in another unit sees them without the body.
 - **Written only where there is no body to read**: a bodiless `@compiler` declaration, an extern, a bodiless `fn.ir`. They state their facts
   as attributes, as they already state their modes and whether they take `ctx` (section 26).
-- **Written on a function type** where a call is indirect and the body can't be seen: a pointer or an erased closure (`in dyn Fn`) is assumed
+- **Written on a function type** where a call is indirect and the body can't be seen: a pointer or an erased closure (`in Dyn(Fn)`) is assumed
   to do anything, unless its type states the fact, as `fn(ctx, ...)` states the context. A generic `$F` is specialized, so it sees the real closure and needs
   nothing.
 - **Stated on a library item** (optional): an attribute that promises a fact. The body is checked against it, and a change that breaks it is an
@@ -3457,7 +3617,7 @@ only records where lines break.
   1. **Inside `( )` and `[ ]` a line end means nothing**: an argument list or an array literal spans lines freely. Inside `{ }` it counts.
   2. **An incomplete expression continues.** After a binary operator, `,`, `=`, `(` or `:`, the next line is the rest of it.
   3. **An operator continues by its fixity** (section 22's whitespace rule, where a line end is whitespace): infix (`+ b`, `?? x`, `&& y`)
-     and a leading `.` (a method chain) continue the line; prefix (`-b`, `*p`) starts a new statement. Any other token that can start a
+     and a leading `.` (a method chain) continue the line; prefix (`-b`, `!ok`) starts a new statement. Any other token that can start a
      statement ends it: an identifier, a literal, a keyword, `(`, `[`, `{`.
   4. **The open form decides the rest.** A token on a new line that the enclosing form expects next (`else` after an `if`'s block, `=>` after
      an arm's pattern) continues that form, so there is no list of continuation words. The matcher already has the expected tokens at each
@@ -3502,7 +3662,7 @@ would still be valid code:
                   //   help: to continue the line above, write the operator at its end: `x := a -` (or `- b`, with a space)
   ```
 - The rest are errors already: `(x)` and `[1, 2]` on their own are unused values, and the line before them is a bare function value (section 21)
-  or a call missing its closure. A new line that starts with `*p = 3` or `(a, b) = pair()` is an assignment, which is what it means.
+  or a call missing its closure. A new line that starts with `(a, b) = pair()` is an assignment, which is what it means.
 
 ### Jumps: `return`, `break`, `continue`
 
@@ -3638,7 +3798,7 @@ Debug   :: trait { debug :: fn(self, w: inout Writer, f: Format) { debugFields(s
   the event payloads, nodes; `frontend-meta.md`) and the build program's (`Workspace`, `BuildResult`, ...) declare `show` and `debug` as
   `@compiler` functions, so `{d}` is a declaration's name and `{d:?}` its kind, name and place (`fn parse at src/parse.dk:12:1`); `{c}` is a
   piece of code as written; `{span}` is `file:line:col`. A `type` value prints its name (`{T}` is `Array(i32)`).
-- **Leaves** are bound in `fmt.dk`: integers, floats, `bool`, `str` and `String` (`debug` quotes and escapes), `?T`, `T ! E`, slices.
+- **Leaves** are bound in `fmt.dk`: integers, floats, `bool`, `str` and `String` (`debug` quotes and escapes), `Option(T)`, `Result(T, E)`, slices.
 - An `Error` (section 42) shows its `message`: `{e}` is the message, `{e:?}` the value.
 - At compile time the same functions run on the VM; what compile-time code prints goes to the build log, and `error(...)` messages are
   interpolated strings like any other.

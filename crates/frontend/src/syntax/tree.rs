@@ -1,0 +1,377 @@
+//! The syntax tree (frontend-syntax.md section 18): the shared concrete syntax tree (`dark_lang_common::cst`, the IR's
+//! parser builds the same one) with the language's node kinds. It is lossless: a node's children are its tokens and
+//! its sub-nodes in source order, so every token is in the tree exactly once. Nodes are in post-order, built directly
+//! by the parser: a subtree is the contiguous id range ending at its root, and a function body is one slice.
+
+use std::fmt::Write;
+use std::sync::Arc;
+
+use dark_lang_common::cst::{Cst, CstChild, TokenSpan};
+use dark_lang_common::index::Index;
+use dark_lang_common::lexer::token_buffer::TokenIndex;
+
+pub use dark_lang_common::cst::NodeId;
+
+use super::forms::{Form, Forms};
+use super::lex::Tokens;
+
+macro_rules! node_kinds {
+    ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {
+        #[repr(u8)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum NodeKind { $($(#[$doc])* $name),+ }
+
+        impl NodeKind {
+            pub const fn name(self) -> &'static str {
+                match self { $(NodeKind::$name => stringify!($name)),+ }
+            }
+        }
+    };
+}
+
+node_kinds! {
+    // MARK: Leaves
+    /// A name: one token, the identifier (or raw identifier, or the operator of `+ :: ...`).
+    Name,
+    Int,
+    Real,
+    Str,
+    Char,
+    Bool,
+    /// An absent optional part, so a construct's children keep fixed slots.
+    None,
+    /// Tokens that are not what the grammar expected; reported once.
+    Error,
+    /// `_`
+    Wildcard,
+    /// `.x`: a member of the expected type.
+    ImplicitMember,
+    /// `$0`, `$1`: a closure's parameter by position.
+    PositionalParam,
+    /// `#loc`, `#known`: a compile-time name; called like a function when arguments follow.
+    HashName,
+    /// A mode word: `in`, `inout`, `out`, `move`.
+    Mode,
+    /// The text of an interpolated string between its placeholders.
+    InterpText,
+    /// The text of a format spec between its holes.
+    SpecText,
+
+    // MARK: Expressions
+    /// `"a {x} b"`: `InterpText` and `Placeholder` children in order.
+    Interp,
+    /// `{x}`, `{x=}`, `{x:spec}`: (expr, `FormatSpec` | None); `{x=}` has a `=` token.
+    Placeholder,
+    /// The spec after `:`: `SpecText` and hole expressions in order.
+    FormatSpec,
+    /// `(e)`
+    Paren,
+    /// `(a, b)`, `(x = 1, y = 2)` (`NamedArg` elements), `(x: i32, y: f32)` (`TupleField` elements): the elements.
+    Tuple,
+    /// `x: T` in a named tuple type: (`Name`, type).
+    TupleField,
+    /// `()`
+    Unit,
+    /// `[a, b]`
+    Array,
+    /// `[k: v, ...]`, `[:]`: `Entry` children.
+    Dict,
+    /// `k: v` in a dictionary literal.
+    Entry,
+    /// `T { a = 1, b }`: (type, `FieldInit`...).
+    StructLit,
+    /// `.{ a = 1 }`: `FieldInit` children.
+    ImplicitStruct,
+    /// `a = 1`, or `a` alone: (name, value | None).
+    FieldInit,
+    /// `{ statements }`: a block; a closure where a function type is expected.
+    Block,
+    /// `{ |a, b| body }`: (`ClosureParams`, result | None, `Block`).
+    Closure,
+    /// `move { ... }` or `move { |a| ... }`: as `Closure`, owning its captures.
+    MoveClosure,
+    ClosureParams,
+    /// `a`, `a: T`, `name = local`, `_`, `(pattern)`: (pattern, type | None, local | None).
+    ClosureParam,
+    /// `f(a, b = 1) { trailing }`: (callee, args...).
+    Call,
+    /// `name = value` in an argument list.
+    NamedArg,
+    /// `_` as an argument (or `name = _`): the parameter stays open, and the call is a partial application (section 21).
+    Hole,
+    /// `..` as an argument: every parameter not given stays open (section 21).
+    Rest,
+    /// `...xs` as an argument: an array, a slice or a tuple passed as separate arguments (section 34).
+    Spread,
+    /// `a.b`: (base, `Name`).
+    Member,
+    /// `a[i, j]`: (base, indices...).
+    Index,
+    /// `-x`, `!x`, `&x`, `..b`: the operator token, then the operand.
+    Prefix,
+    /// `x?`, `a..`, `p.*` (the dereference): the operand, then the operator token.
+    Postfix,
+    /// `a + b`: lhs, the operator token, rhs.
+    Binary,
+    /// `a = b`
+    Assign,
+    /// `x is p`: (value, pattern).
+    Is,
+    /// `x !is p`
+    NotIs,
+    /// `e#name`: the place of `e` as a `Loc` (section 45): (expr, `Name`).
+    Capture,
+    /// `unsafe { }`: (`Block`).
+    Unsafe,
+    /// `e else |err| { ... }`: (expr, `ClosureParams` | None, `Block`).
+    Else,
+    /// `move b`, `inout x` at a value, `in Allocator` as a type: the mode's token, then (expr).
+    WithMode,
+    /// `@name(args)` as a value: (`Attr`).
+    Directive,
+    /// `@attr struct { ... }`: (`Attrs`, expr).
+    Attributed,
+    /// `#run e`
+    Run,
+    /// `#(e)`
+    Eval,
+    /// `#{ statements }`
+    Quote,
+    /// `return`, `return v`: (value | None).
+    Return,
+    /// `break`, `break@l v`: (label | None, value | None).
+    Break,
+    /// `continue`, `continue@l`: (label | None).
+    Continue,
+
+    // MARK: Forms
+    /// A form of the syntax files' table (`forms.rs`) matched here: its node data is the form's index + 1. Children: its
+    /// tokens and one node per capture, in source order (an absent `.opt` is `None`, a `.many` or `.some` a `List`).
+    Form,
+    /// The elements of a `.many` or `.some` capture, with their separators.
+    List,
+    /// `defer e`, `defer { }`
+    Defer,
+    /// `name@ for ...`, `name@ { }`: (`Name`, statement).
+    Labeled,
+    /// A statement ended by `;` (its value is dropped).
+    Discard,
+
+    // MARK: Patterns
+    /// `x`, `inout x`: (`Mode` | None, `Name`).
+    PatBind,
+    /// `.some(p)`, `.none`, `Shape.circle(r)`: (path, sub-patterns...).
+    PatVariant,
+    /// `Point{ x = 0, y }`: (type, `PatField`...).
+    PatStruct,
+    /// `x = p`, `x`: (`Name`, pattern | None).
+    PatField,
+    /// `(a, b)`, `(x = a, y = b)` (`PatField` elements): the elements.
+    PatTuple,
+    /// `a | b`
+    PatOr,
+    /// A literal or a range of literals: (expr).
+    PatValue,
+
+    // MARK: Types (any other type is an expression: section 5 has no type sugar)
+    /// `fn(a: A) -> R`: (`Params`, result | None).
+    FnType,
+    /// `some Tr` in a result (section 20): (trait).
+    SomeType,
+    /// `$T`: (`Name`). Its bound is the parameter's type (`$T: Integer`) or a `where`.
+    Binder,
+    /// `$$n`: a parameter baked when its argument is known (section 19).
+    BakeBinder,
+
+    // MARK: Declarations
+    /// The source file: its items.
+    File,
+    /// `name :: value`: (`Attrs` | None, name (a `Name`, or a `Member` path for `fn.syntax :: ...`), type | None, value).
+    Const,
+    /// `name := value`, `name: T = value`, `name: T`: (`Attrs` | None, name, type | None, value | None).
+    Var,
+    /// `@a @b(x) #[f]`: `Attr` and `MetaAttrs` children.
+    Attrs,
+    /// `@name(args)`, `@fn.flavour(...)`: (path, args...).
+    Attr,
+    /// `#[f, g(x)]`: the functions applied to the declaration after it (section 40).
+    MetaAttrs,
+    /// `use a.b`, `use .x.{ y, z }`, `use @compiler(x)`: (path, `UseList` | None). A relative path starts with `.`.
+    Use,
+    UseList,
+    /// `use.syntax .syntax`, `use.syntax pkg.module`: (path). Activates the module's forms; binds no names.
+    UseSyntax,
+    /// `fn(...) -> R where c { body }`: (variant | None, `Params`, result | None, where | None, body | None).
+    Fn,
+    Params,
+    /// `[mode] name: T = default`: (`Attrs` | None, `Mode` | None, name | None, type | None, default | None); the name is None
+    /// only in a function type (`fn(i32) -> i32`).
+    Param,
+    /// `...name: T`
+    VariadicParam,
+    /// `fn.syntax`'s items in place of parameters (section 9): `SyntaxItem` children.
+    SyntaxItems,
+    /// `name: kind`, `.glued`, or an exact token: (`Name` | `Str` | `ImplicitMember`, kind | None).
+    SyntaxItem,
+    /// `= expr` after a signature.
+    ExprBody,
+    /// `fn.ir`'s parameters and body, `#ir`'s aliases and body: IR text, kept as tokens for the DIL parser.
+    IrBody,
+    /// `#ir(!T = ...) { IR }`: (`IrBody` aliases | None, `IrBody`).
+    InlineIr,
+    /// `struct(c) { ... }`, `struct.comptime($R: type) { ... }`: (variant `Member` | None, `Repr` | None, fields...).
+    Struct,
+    Enum,
+    Union,
+    /// `trait { items }`: (variant | None, `Repr` | None, items...).
+    Trait,
+    /// `(c, u8)`, `($T: type)`: the words and parameters inside `X(...)`.
+    Repr,
+    /// `[attrs] [$]name: T = default`: (`Attrs` | None, name, type, default | None).
+    Field,
+    /// `$name: T`: a field known at compile time.
+    CtField,
+    /// `using name: T`
+    UsingField,
+    /// `name`, `name(A, B)`, `name = v`: (`Attrs` | None, name, payload `Tuple` | None, value | None).
+    Variant,
+    /// `extend T: Trait where c { items }`: (target, trait | None, where | None, items...).
+    Extend,
+    /// `where c`
+    Where,
+}
+
+/// The tree of one file (or one quote, or one piece of inserted code).
+pub struct Tree {
+    pub cst: Cst<NodeKind>,
+    /// The forms its `Form` nodes are of.
+    pub forms: Arc<Forms>,
+}
+
+impl Tree {
+    pub fn len(&self) -> usize {
+        self.cst.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cst.is_empty()
+    }
+
+    /// The form a `Form` node is of.
+    pub fn form(&self, n: NodeId) -> Option<&Form> {
+        let node = self.cst.node(n);
+        match (node.kind, node.data) {
+            (NodeKind::Form, Some(d)) => Some(self.forms.at(d.get() as usize - 1)),
+            _ => Option::None,
+        }
+    }
+
+    /// The `File` node: the last one.
+    pub fn root(&self) -> NodeId {
+        self.cst.root
+    }
+
+    pub fn kind(&self, n: NodeId) -> NodeKind {
+        self.cst.node(n).kind
+    }
+
+    /// The tokens the node covers.
+    pub fn span(&self, n: NodeId) -> TokenSpan {
+        self.cst.node(n).token
+    }
+
+    /// The node's sub-nodes in order (its tokens left out).
+    pub fn nodes(&self, n: NodeId) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
+        self.cst.children_of(n).iter().filter_map(|c| match c {
+            CstChild::Node(id) => Some(id),
+            CstChild::Token(_) => None,
+        })
+    }
+
+    /// The node's own tokens in order (its sub-nodes left out).
+    pub fn tokens(&self, n: NodeId) -> impl DoubleEndedIterator<Item = TokenIndex> + '_ {
+        self.cst.children_of(n).iter().filter_map(|c| match c {
+            CstChild::Token(t) => Some(t),
+            CstChild::Node(_) => None,
+        })
+    }
+
+    /// The `i`th sub-node: a construct's slot.
+    pub fn child(&self, n: NodeId, i: usize) -> NodeId {
+        self.nodes(n).nth(i).expect("a child at this slot")
+    }
+
+    pub fn arity(&self, n: NodeId) -> usize {
+        self.nodes(n).count()
+    }
+
+    /// The node's first own token: a leaf's token, a `Binary`'s operator, a form's keyword.
+    pub fn token(&self, n: NodeId) -> Option<TokenIndex> {
+        self.tokens(n).next()
+    }
+
+    // MARK: Printing
+
+    /// The tree as nested parentheses, for tests and `--dump=tree`. A leaf prints its token; a node prints its
+    /// sub-nodes, and an operator node its operator.
+    pub fn dump(&self, tokens: &Tokens) -> String {
+        let mut out = String::new();
+        if !self.is_empty() {
+            self.dump_node(self.root(), tokens, &mut out);
+        }
+        out
+    }
+
+    fn dump_node(&self, n: NodeId, tokens: &Tokens, out: &mut String) {
+        use NodeKind::*;
+        let kind = self.kind(n);
+        let text = |t: TokenIndex| tokens.get_token_text(t).replace('\n', "\\n");
+        match kind {
+            // a leaf of a sigil and a name (`.some`, `$0`, `#loc`) prints its name
+            Name | Int | Real | Str | Char | Bool | ImplicitMember | PositionalParam | HashName
+            | Mode | InterpText | SpecText => {
+                let _ = write!(
+                    out,
+                    "{}:{}",
+                    kind.name(),
+                    self.tokens(n).next_back().map(text).unwrap_or_default()
+                );
+                return;
+            }
+            None | Unit | Wildcard | Hole | Rest => {
+                out.push_str(kind.name());
+                return;
+            }
+            Error => {
+                let span = self.span(n);
+                let _ = write!(
+                    out,
+                    "Error[{}..{}]",
+                    span.start_index().value(),
+                    span.end_index().value()
+                );
+                return;
+            }
+            _ => {}
+        }
+        out.push('(');
+        // a form prints its name (`if`, `forParallel`)
+        match self.form(n) {
+            Some(form) => out.push_str(&form.name),
+            Option::None => out.push_str(kind.name()),
+        }
+        let spelled = match kind {
+            Binary | Prefix | Postfix => self.token(n),
+            Placeholder => self.tokens(n).find(|&t| tokens.get_token_text(t) == "="),
+            _ => Option::None,
+        };
+        if let Some(t) = spelled {
+            let _ = write!(out, " {}", text(t));
+        }
+        for c in self.nodes(n) {
+            out.push(' ');
+            self.dump_node(c, tokens, out);
+        }
+        out.push(')');
+    }
+}

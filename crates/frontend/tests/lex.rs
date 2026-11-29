@@ -1,0 +1,366 @@
+//! The language's lexer: tokens, values, flags, format strings, errors, and lexing through the scheduler.
+
+use std::sync::Arc;
+
+use dark_lang_common::lexer::chunks::{ChunkConfig, lex_parallel};
+use dark_lang_common::lexer::engine;
+use dark_lang_common::lexer::source_manager::SourceManager;
+use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_common::value_store::SharedValueStores;
+use dark_lang_diagnostics::consumer::StringConsumer;
+use dark_lang_frontend::sched::Outcome;
+use dark_lang_frontend::session::Frontend;
+use dark_lang_frontend::syntax::lex::Dark;
+use dark_lang_frontend::syntax::{Tok, Tokens, lex};
+use dark_lang_frontend::units::{FileStage, UnitId};
+
+/// The tokens of `src` and what was reported.
+fn lexed(src: &str) -> (Tokens, String) {
+    let consumer = StringConsumer::new();
+    let tokens = lex(
+        Arc::new(SharedValueStores::new()),
+        &Arc::new(SourceManager::from_string("t.dk", src.to_owned())),
+        consumer.clone(),
+        dark_lang_diagnostics::code_registry(),
+    );
+    (tokens, consumer.take())
+}
+
+/// The token at `i` of a buffer (taken so a call reads as `token(&t, i)`).
+fn token(_: &Tokens, i: usize) -> TokenIndex {
+    TokenIndex::new(i as i32)
+}
+
+/// Every token but the file's start and end, as `Kind:text`.
+fn show(t: &Tokens) -> Vec<String> {
+    (1..t.size() - 1)
+        .map(|i| format!("{:?}:{}", t.get_kind(token(t, i)), t.get_token_text(token(t, i))))
+        .collect()
+}
+
+/// The tokens of `src`, which must lex without a report.
+fn ok(src: &str) -> Vec<String> {
+    let (t, report) = lexed(src);
+    assert!(report.is_empty(), "{src}: {report}");
+    assert!(!t.has_errors);
+    show(&t)
+}
+
+fn codes(report: &str) -> Vec<&str> {
+    report
+        .lines()
+        .filter_map(|l| l.strip_prefix("error[").and_then(|r| r.split(']').next()))
+        .collect()
+}
+
+#[test]
+fn names_are_identifiers_and_there_are_no_keywords() {
+    assert_eq!(
+        ok("fn struct if x_1 _tmp naïve a$b"),
+        [
+            "Identifier:fn",
+            "Identifier:struct",
+            "Identifier:if",
+            "Identifier:x_1",
+            "Identifier:_tmp",
+            "Identifier:naïve",
+            "Identifier:a$b"
+        ]
+    );
+    assert_eq!(ok("true false"), ["TrueLiteral:true", "FalseLiteral:false"]);
+}
+
+#[test]
+fn a_raw_identifier_names_its_word() {
+    assert_eq!(ok("r#if r#Info r"), ["RawIdentifier:if", "RawIdentifier:Info", "Identifier:r"]);
+}
+
+#[test]
+fn sigils_are_tokens_of_their_own() {
+    assert_eq!(ok("$T"), ["Dollar:$", "Identifier:T"]);
+    assert_eq!(ok("$$n"), ["Dollar:$", "Dollar:$", "Identifier:n"]);
+    assert_eq!(ok("x#loc"), ["Identifier:x", "Hash:#", "Identifier:loc"]);
+    assert_eq!(ok("@inline"), ["At:@", "Identifier:inline"]);
+    assert_eq!(ok(".{ }"), ["Dot:.", "LBrace:{", "RBrace:}"]);
+    assert_eq!(ok("a :: b; c, d"), [
+        "Identifier:a",
+        "ColonColon:::",
+        "Identifier:b",
+        "Semi:;",
+        "Identifier:c",
+        "Comma:,",
+        "Identifier:d"
+    ]);
+}
+
+#[test]
+fn operators_are_maximal_runs() {
+    assert_eq!(ok("x := 1"), ["Identifier:x", "Colon::", "Eq:=", "IntLiteral:1"]);
+    assert_eq!(ok("a == -1"), ["Identifier:a", "Operator:==", "Operator:-", "IntLiteral:1"]);
+    assert_eq!(ok("a =-1"), ["Identifier:a", "Operator:=-", "IntLiteral:1"]);
+    assert_eq!(ok("a => b -> c"), ["Identifier:a", "FatArrow:=>", "Identifier:b", "Arrow:->", "Identifier:c"]);
+    // a `.` is in a run only if the run starts with one
+    assert_eq!(ok("a+.b"), ["Identifier:a", "Operator:+", "Operator:.", "Identifier:b"].map(|s| s.replace("Operator:.", "Dot:.")));
+    assert_eq!(ok("0..<10"), ["IntLiteral:0", "Operator:..<", "IntLiteral:10"]);
+    assert_eq!(ok("a?.b"), ["Identifier:a", "Operator:?", "Dot:.", "Identifier:b"]);
+    assert_eq!(ok("x ≤ y"), ["Identifier:x", "Operator:≤", "Identifier:y"]);
+}
+
+#[test]
+fn an_operators_payload_is_its_spelling() {
+    let (t, _) = lexed("a + b");
+    let plus = token(&t, 2);
+    assert_eq!(t.get_kind(plus), Tok::Operator);
+    assert_eq!(t.value_store.identifiers().get(t.get_identifier(plus)), "+");
+}
+
+#[test]
+fn a_comment_inside_an_operator_run_ends_it() {
+    assert_eq!(ok("a +// note\nb"), ["Identifier:a", "Operator:+", "Identifier:b"]);
+    assert_eq!(ok("a +/* note */b"), ["Identifier:a", "Operator:+", "Identifier:b"]);
+}
+
+#[test]
+fn numbers_and_their_values() {
+    assert_eq!(ok("4.add(1)"), [
+        "IntLiteral:4",
+        "Dot:.",
+        "Identifier:add",
+        "LParen:(",
+        "IntLiteral:1",
+        "RParen:)"
+    ]);
+    assert_eq!(ok("0..10"), ["IntLiteral:0", "Operator:..", "IntLiteral:10"]);
+    assert_eq!(ok("1.5 2.0e3"), ["RealLiteral:1.5", "RealLiteral:2.0e3"]);
+
+    let (t, report) = lexed("42 0x1F 1_000 123456789012345678901234567890");
+    assert!(report.is_empty(), "{report}");
+    let values: Vec<String> = (1..t.size() - 1)
+        .map(|i| t.value_store.get_int(&t.get_int_literal(token(&t, i))).to_string())
+        .collect();
+    assert_eq!(values, ["42", "31", "1000", "123456789012345678901234567890"]);
+}
+
+#[test]
+fn strings_resolve_their_escapes() {
+    let (t, report) = lexed(r#""a\tb\n" "\{x}" 'c' "\x41\u{1F600}""#);
+    assert!(report.is_empty(), "{report}");
+    let values: Vec<String> = (1..t.size() - 1)
+        .filter(|&i| t.get_kind(token(&t, i)) == Tok::StringLiteral)
+        .map(|i| t.value_store.string_literals().get(t.get_string_literal(token(&t, i))).to_owned())
+        .collect();
+    assert_eq!(values, ["a\tb\n", "{x}", "A\u{1F600}"]);
+    assert_eq!(t.get_kind(token(&t, 3)), Tok::CharLiteral);
+}
+
+#[test]
+fn an_escaped_brace_makes_its_group_text() {
+    // `\{` runs to its matching `}`: `{a}` inside is text, not a placeholder, and `\}` is no escape
+    let (t, report) = lexed(r#""\{ {a} }" "\{x" "#);
+    assert!(report.is_empty(), "{report}");
+    let values: Vec<String> = (1..t.size() - 1)
+        .filter(|&i| t.get_kind(token(&t, i)) == Tok::StringLiteral)
+        .map(|i| t.value_store.string_literals().get(t.get_string_literal(token(&t, i))).to_owned())
+        .collect();
+    assert_eq!(values, ["{ {a} }", "{x"]);
+    let (_, report) = lexed(r#""\}""#);
+    assert!(report.contains("E019"), "{report}");
+}
+
+#[test]
+fn a_raw_string_takes_its_text_as_written() {
+    let (t, report) = lexed(r###"#"a "quoted" \n {x}"# ##"one # and #{x}"##"###);
+    assert!(report.is_empty(), "{report}");
+    let values: Vec<String> = (1..t.size() - 1)
+        .map(|i| t.value_store.string_literals().get(t.get_string_literal(token(&t, i))).to_owned())
+        .collect();
+    assert_eq!(values, [r#"a "quoted" \n {x}"#, "one # and #{x}"]);
+}
+
+#[test]
+fn placeholders_lex_as_tokens() {
+    assert_eq!(ok(r#""n = {n}""#), [
+        "FormatBegin:\"",
+        "FormatText:n = ",
+        "LBrace:{",
+        "Identifier:n",
+        "RBrace:}",
+        "FormatEnd:\""
+    ]);
+    assert_eq!(ok(r#""{x=}""#), ["FormatBegin:\"", "LBrace:{", "Identifier:x", "Eq:=", "RBrace:}", "FormatEnd:\""]);
+    // a string and braces inside a placeholder
+    assert_eq!(ok(r#""{f("}")}""#), [
+        "FormatBegin:\"",
+        "LBrace:{",
+        "Identifier:f",
+        "LParen:(",
+        "StringLiteral:\"}\"",
+        "RParen:)",
+        "RBrace:}",
+        "FormatEnd:\""
+    ]);
+    // a raw string's placeholder takes its `#`
+    assert_eq!(ok(r##"#"{a} #{b}"#"##), [
+        "FormatBegin:\"",
+        "FormatText:{a} ",
+        "LBrace:{",
+        "Identifier:b",
+        "RBrace:}",
+        "FormatEnd:\""
+    ]);
+}
+
+#[test]
+fn a_format_spec_is_text_with_holes() {
+    assert_eq!(ok(r#""{ms:.2}""#), [
+        "FormatBegin:\"",
+        "LBrace:{",
+        "Identifier:ms",
+        "Colon::",
+        "FormatSpec:.2",
+        "RBrace:}",
+        "FormatEnd:\""
+    ]);
+    assert_eq!(ok(r#""{x:>{w}.{p}}""#), [
+        "FormatBegin:\"",
+        "LBrace:{",
+        "Identifier:x",
+        "Colon::",
+        "FormatSpec:>",
+        "LBrace:{",
+        "Identifier:w",
+        "RBrace:}",
+        "FormatSpec:.",
+        "LBrace:{",
+        "Identifier:p",
+        "RBrace:}",
+        "RBrace:}",
+        "FormatEnd:\""
+    ]);
+    // a `:` inside the expression's own brackets is not the spec's
+    assert_eq!(ok(r#""{f(a: 1):?}""#)[6..], ["IntLiteral:1", "RParen:)", "Colon::", "FormatSpec:?", "RBrace:}", "FormatEnd:\""]);
+    // `::` is a path, not a spec
+    assert!(ok(r#""{a::b}""#).contains(&"ColonColon:::".to_owned()));
+}
+
+#[test]
+fn a_brace_that_never_closes_on_its_line_is_one_error_and_text() {
+    let (t, report) = lexed(r#""{x:>8" y"#);
+    assert_eq!(codes(&report), ["E251"]);
+    assert_eq!(show(&t), ["Error:\"{x:>8\"", "Identifier:y"].map(|s| s.replace("Error", "StringLiteral")));
+    // with real placeholders too, the stray `{` is text in the string's pieces
+    let (t, report) = lexed(r#""{a} {b""#);
+    assert_eq!(codes(&report), ["E251"]);
+    assert_eq!(show(&t)[4..], ["FormatText: {b", "FormatEnd:\""]);
+}
+
+#[test]
+fn the_newline_flag_is_on_the_first_token_of_a_line() {
+    let (t, _) = lexed("a b // c\n  d /* e\n f */ g\nh \"x\ny\" i");
+    let flagged: Vec<String> = (1..t.size() - 1)
+        .map(|i| token(&t, i))
+        .filter(|&i| t.has_newline_before(i))
+        .map(|i| t.get_token_text(i).into_owned())
+        .collect();
+    // `g` follows a comment that ends a line; the line inside the string is not between tokens
+    assert_eq!(flagged, ["d", "g", "h"]);
+    assert!(!t.has_newline_before(token(&t, 1)), "the first token follows the file start");
+}
+
+#[test]
+fn comments_are_kept_and_are_no_tokens() {
+    let (t, _) = lexed("a // one\n// two\nb /* three /* nested */ */ c");
+    assert_eq!(show(&t), ["Identifier:a", "Identifier:b", "Identifier:c"]);
+    // a comment that starts where the last one ended (the next line) joins it
+    assert_eq!(t.comments.len(), 2);
+}
+
+#[test]
+fn errors_are_reported_and_kept_as_tokens() {
+    // a string may span lines, so one never closed runs to the end of the file
+    let (t, report) = lexed("x \"open\ny");
+    assert_eq!(codes(&report), ["E030"]);
+    assert_eq!(show(&t), ["Identifier:x", "Error:\"open\ny"]);
+
+    let (_, report) = lexed("a /* open");
+    assert_eq!(codes(&report), ["E027"]);
+
+    let (t, report) = lexed("a ` b");
+    assert_eq!(codes(&report), ["E040"]);
+    assert_eq!(show(&t), ["Identifier:a", "Error:`", "Identifier:b"]);
+}
+
+#[test]
+fn a_mismatched_bracket_is_balanced_by_a_recovery_token() {
+    let (t, report) = lexed("f(a, [b)");
+    assert_eq!(codes(&report), ["E038"]);
+    let close_bracket = (0..t.size()).map(|i| token(&t, i)).find(|&i| t.get_kind(i) == Tok::RBracket).unwrap();
+    assert!(t.is_recovery_token(close_bracket));
+    // every pair links
+    let open_paren = token(&t, 2);
+    assert_eq!(t.get_kind(open_paren), Tok::LParen);
+    assert_eq!(t.get_kind(t.get_matched_closing_token(open_paren)), Tok::RParen);
+
+    let (t, report) = lexed("a )");
+    assert_eq!(codes(&report), ["E039"]);
+    assert_eq!(show(&t), ["Identifier:a", "Error:)"]);
+}
+
+#[test]
+fn a_large_file_lexed_in_chunks_is_the_file_lexed_whole() {
+    let mut src = String::new();
+    for i in 0..2000 {
+        src += &format!(
+            "// f{i}\nf{i} :: fn(a: i32) -> i32 {{\n    x := a + {i} * 2.5 // tail\n    log(\"{{x:>8}} {{a=}}\")\n    return x /* c */\n}}\n"
+        );
+    }
+    let codes = dark_lang_diagnostics::code_registry();
+    let store = Arc::new(SharedValueStores::new());
+    let source = Arc::new(SourceManager::from_string("t.dk", src.clone()));
+    let chunked = lex_parallel::<Dark>(
+        &store,
+        &source,
+        &codes,
+        &ChunkConfig { threads: 4, min_bytes: 0, min_chunk_bytes: 4096 },
+    )
+    .expect("the file is cut into chunks");
+    let whole = engine::lex::<Dark>(
+        Arc::new(SharedValueStores::new()),
+        Arc::new(SourceManager::from_string("t.dk", src)),
+        StringConsumer::new(),
+        codes,
+    );
+    assert!(!whole.has_errors);
+    assert_eq!(chunked.token_infos, whole.token_infos);
+    assert_eq!(chunked.line_infos, whole.line_infos);
+    assert_eq!(chunked.comments, whole.comments);
+}
+
+#[test]
+fn a_file_is_lexed_once_through_the_scheduler() {
+    let mut fe = Frontend::new(StringConsumer::new());
+    let package = fe.add_package("app");
+    let a = fe.add_file(package, "a.dk", "x := 1");
+    let b = fe.add_file(package, "b.dk", "y := 2");
+    let keys = [
+        fe.key(UnitId::File(a), FileStage::Lexed),
+        fe.key(UnitId::File(b), FileStage::Lexed),
+        // asked twice, made once
+        fe.key(UnitId::File(a), FileStage::Lexed),
+    ];
+    assert!(matches!(fe.run(&keys), Outcome::Done));
+    assert_eq!(fe.sched.task_count(), 2);
+    assert_eq!(show(fe.session.sources.lexed(a)), ["Identifier:x", "Colon::", "Eq:=", "IntLiteral:1"]);
+    assert!(fe.sched.stages().reached(keys[1]));
+}
+
+#[test]
+fn a_stage_past_parsing_has_no_producer_yet() {
+    let mut fe = Frontend::new(StringConsumer::new());
+    let package = fe.add_package("app");
+    let a = fe.add_file(package, "a.dk", "x");
+    match fe.run(&[fe.key(UnitId::File(a), FileStage::Declared)]) {
+        Outcome::Stuck(r) => assert_eq!(r.no_producer.len(), 1),
+        Outcome::Done => panic!("nothing declares yet"),
+    }
+}

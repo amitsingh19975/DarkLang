@@ -11,6 +11,9 @@ use super::token_buffer::{TokenIndex, TokenKind};
 pub struct TokenInfo<K> {
     pub kind: K,
     pub has_leading_space: bool,
+    /// A line ended between the previous token and this one. A line end is also a space, so `has_leading_space` is
+    /// set too.
+    pub has_newline_before: bool,
     pub offset: u32,
     pub payload: i32,
 }
@@ -18,6 +21,10 @@ pub struct TokenInfo<K> {
 impl<K> TokenInfo<K> {
     pub fn has_leading_space(&self) -> bool {
         self.has_leading_space
+    }
+
+    pub fn has_newline_before(&self) -> bool {
+        self.has_newline_before
     }
 
     pub fn identifier_id(&self) -> IdentifierId {

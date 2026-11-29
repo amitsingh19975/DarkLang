@@ -2,7 +2,7 @@ use .syntax.{ Code }
 
 @compiler(Literal.string)
 FromStringLiteral :: trait {
-    fromString :: fn(bytes: []u8) -> Self
+    fromString :: fn(bytes: Slice(u8)) -> Self
 }
 
 // A block `{ ... }` written where the expected type has this hook (usually a trailing block) is not checked as a block: the hook gets it as

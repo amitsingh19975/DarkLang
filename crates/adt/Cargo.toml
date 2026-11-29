@@ -8,15 +8,6 @@ compact_str.workspace = true
 ahash.workspace = true
 boxcar.workspace = true
 dashmap.workspace = true
-memmap2.workspace = true
-region.workspace = true
-libc.workspace = true
 wide.workspace = true
 smallvec.workspace = true
 rayon.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = [
-    "Win32_System_Memory",
-    "Win32_Foundation",
-] }

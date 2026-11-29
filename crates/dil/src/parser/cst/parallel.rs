@@ -82,8 +82,17 @@ impl ParallelConfig {
         }
     }
 
+    /// When to lex in chunks.
+    pub fn lex_chunks(&self) -> dark_lang_common::lexer::chunks::ChunkConfig {
+        dark_lang_common::lexer::chunks::ChunkConfig {
+            threads: self.threads,
+            min_bytes: self.min_bytes,
+            min_chunk_bytes: self.min_chunk_bytes,
+        }
+    }
+
     pub(crate) fn thread_count(&self) -> usize {
-        crate::parser::par::threads(self.threads)
+        dark_lang_common::par::threads(self.threads)
     }
 }
 
@@ -498,7 +507,7 @@ pub fn parse_cst_parallel(
 
     // each worker parses with its own copy of the dialects (same ids, but no reference counts
     // shared with the other workers)
-    let parsed: Option<Vec<ChunkOut>> = crate::parser::par::install(cfg.threads, || {
+    let parsed: Option<Vec<ChunkOut>> = dark_lang_common::par::install(cfg.threads, || {
         plan.chunks
             .par_iter()
             .zip(depths.par_iter())
@@ -535,7 +544,7 @@ pub fn parse_cst_parallel(
     }
 
     let chunks = parts.into_iter().map(|p| p.cst).collect();
-    let cst = crate::parser::par::install(cfg.threads, || builder::build_with(events, chunks));
+    let cst = dark_lang_common::par::install(cfg.threads, || builder::build_with(events, chunks));
     Some(CstOutput {
         cst,
         registry,

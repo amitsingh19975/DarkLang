@@ -1,4 +1,4 @@
-//! Lexing a file's top-level items in parallel.
+//! Lexing a file in chunks, in parallel, for any [`Language`].
 //!
 //! The source is cut at line starts into chunks, each chunk is lexed on its own thread into a
 //! buffer of its own, and the buffers are joined into the buffer one thread would have made,
@@ -20,11 +20,6 @@
 
 use std::sync::Arc;
 
-use dark_lang_common::{
-    index::Index,
-    lexer::{source_manager::SourceManager, token_buffer::TokenKind},
-    value_store::SharedValueStores,
-};
 use dark_lang_diagnostics::{
     basic::Diagnostic, code_registry::DiagnosticCodeRegistry, consumer::Consumer, span::Span,
 };
@@ -32,10 +27,38 @@ use memchr::memchr;
 use rayon::prelude::*;
 
 use super::{
-    lex::{ChunkLex, Lexer, TokenInfo, TokenizedBuffer},
-    tokens::IrTokenKind,
+    engine::{ChunkLex, lex_chunk},
+    language::Language,
+    source_manager::SourceManager,
+    token_buffer::{TokenIndex, TokenKind, TokenizedBuffer},
+    token_info::TokenInfo,
 };
-use crate::parser::cst::parallel::ParallelConfig;
+use crate::{
+    index::Index,
+    value_store::{IdMap, SharedValueStores},
+};
+
+/// When a file is lexed in chunks.
+#[derive(Debug, Clone, Copy)]
+pub struct ChunkConfig {
+    /// Worker threads; `0` asks the pool.
+    pub threads: usize,
+    /// Sources with fewer bytes are lexed on one thread.
+    pub min_bytes: usize,
+    /// No chunk is smaller than this many bytes.
+    pub min_chunk_bytes: usize,
+}
+
+impl Default for ChunkConfig {
+    /// Files of 1 MiB and more, in chunks of at least 256 KiB, on the pool's threads.
+    fn default() -> Self {
+        ChunkConfig {
+            threads: 0,
+            min_bytes: 1 << 20,
+            min_chunk_bytes: 256 << 10,
+        }
+    }
+}
 
 /// Counts what a chunk reports instead of printing it: any report sends the file to the
 /// sequential lexer.
@@ -48,6 +71,9 @@ impl Consumer for Reports {
         Ok(())
     }
 }
+
+/// A chunk's tokens, its own store of values, and what it reported.
+type Lexed<K> = (ChunkLex<K>, Arc<SharedValueStores>, Arc<Reports>);
 
 /// How far past a wanted cut to look for a line that can start a chunk.
 const SEARCH: usize = 64 * 1024;
@@ -99,14 +125,14 @@ fn plan(source: &[u8], target: usize) -> Vec<(usize, usize)> {
 
 /// Lexes `source` in chunks, or `None` if it is too small, has no usable cut, or any check in
 /// the module docs fails. Nothing is reported on the way.
-pub(crate) fn lex_parallel(
+pub fn lex_parallel<L: Language>(
     store: &Arc<SharedValueStores>,
     source: &Arc<SourceManager>,
     codes: &Arc<DiagnosticCodeRegistry>,
-    cfg: &ParallelConfig,
-) -> Option<TokenizedBuffer> {
+    cfg: &ChunkConfig,
+) -> Option<TokenizedBuffer<L::Kind>> {
     let text = source.as_str().as_bytes();
-    let threads = cfg.thread_count();
+    let threads = crate::par::threads(cfg.threads);
     if text.len() < cfg.min_bytes || threads < 2 || text.len() >= (i32::MAX / 2) as usize {
         return None;
     }
@@ -117,8 +143,8 @@ pub(crate) fn lex_parallel(
     }
     let count = chunks.len();
 
-    let lexed: Vec<(ChunkLex, Arc<SharedValueStores>, Arc<Reports>)> =
-        crate::parser::par::install(cfg.threads, || {
+    let lexed: Vec<Lexed<L::Kind>> =
+        crate::par::install(cfg.threads, || {
             chunks
                 .par_iter()
                 .enumerate()
@@ -126,7 +152,7 @@ pub(crate) fn lex_parallel(
                     let local = Arc::new(SharedValueStores::new());
                     let reports = Arc::new(Reports::default());
                     let consumer: Arc<dyn Consumer> = reports.clone();
-                    let chunk = Lexer::lex_chunk(
+                    let chunk = lex_chunk::<L>(
                         local.clone(),
                         source.clone(),
                         consumer,
@@ -147,7 +173,7 @@ pub(crate) fn lex_parallel(
         return None;
     }
     let total: usize = lexed.iter().map(|(c, ..)| c.buffer.token_infos.len()).sum();
-    if total >= dark_lang_common::lexer::token_buffer::TokenIndex::MAX.value() as usize {
+    if total >= TokenIndex::MAX.value() as usize {
         return None;
     }
     let mut bases = Vec::with_capacity(count);
@@ -160,10 +186,10 @@ pub(crate) fn lex_parallel(
     // brackets that were open at the end of a chunk are closed by a later one: link them as one
     // thread reading the file in order would have (a closer with nothing open, a pair of
     // different kinds, or an opener never closed is for the sequential lexer to report)
-    let mut open: Vec<(i32, IrTokenKind)> = Vec::new();
+    let mut open: Vec<(i32, L::Kind)> = Vec::new();
     let mut links: Vec<(usize, usize)> = Vec::new();
     for (i, (c, ..)) in lexed.iter().enumerate() {
-        let kind_of = |t: dark_lang_common::lexer::token_buffer::TokenIndex| {
+        let kind_of = |t: TokenIndex| {
             c.buffer.token_infos[t.value() as usize].kind
         };
         for &closer in &c.orphan_closers {
@@ -226,7 +252,7 @@ pub(crate) fn lex_parallel(
         .sum();
 
     // tokens: copied into place, renumbered on the way, each chunk by its own thread
-    let mut tokens: Vec<TokenInfo> = Vec::with_capacity(total);
+    let mut tokens: Vec<TokenInfo<L::Kind>> = Vec::with_capacity(total);
     {
         let mut room = tokens.spare_capacity_mut();
         let mut parts = Vec::with_capacity(count);
@@ -235,7 +261,7 @@ pub(crate) fn lex_parallel(
             parts.push(mine);
             room = rest;
         }
-        crate::parser::par::install(cfg.threads, || {
+        crate::par::install(cfg.threads, || {
             // each chunk's tokens are freed as soon as they are copied, so the two copies of the
             // tokens are never all alive at once
             parts
@@ -265,8 +291,8 @@ pub(crate) fn lex_parallel(
 
 /// A chunk's token, as it reads in the whole file: ids of values from the real store, matching
 /// brackets by file-wide token index.
-fn renumber(mut t: TokenInfo, map: &dark_lang_common::value_store::IdMap, base: i32) -> TokenInfo {
-    let kind: IrTokenKind = t.kind;
+fn renumber<K: TokenKind + Copy>(mut t: TokenInfo<K>, map: &IdMap, base: i32) -> TokenInfo<K> {
+    let kind = t.kind;
     if kind.is_identifier() || kind.is_string_literal() || kind.is_format_text() {
         t.payload = map.strings[t.payload as usize];
     } else if kind.is_integer_literal() {

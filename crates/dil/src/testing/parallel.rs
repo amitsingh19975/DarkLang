@@ -1,6 +1,7 @@
 //! Parsing in parallel must build the tree the sequential parse builds, and fall back (not
 //! guess) when it cannot be sure.
 
+use crate::parser::cst::CstOps;
 use std::sync::Arc;
 
 use dark_lang_common::{lexer::source_manager::SourceManager, value_store::SharedValueStores};
@@ -119,6 +120,14 @@ fn comments_and_blank_lines() {
         functions(3),
         functions(3)
     ));
+}
+
+#[test]
+fn newline_flag_is_on_the_first_token_of_a_line() {
+    let (buf, ..) = lexed("%a %b\n  %c // note\n%d");
+    let flags: Vec<bool> = buf.token_infos.iter().map(|t| t.has_newline_before).collect();
+    // file start, `%` `a`, `%` `b`, `%` `c`, `%` `d`, file end: the `%` that starts a line has it
+    assert_eq!(flags, [false, false, false, false, false, true, false, true, false, false]);
 }
 
 /// The parallel parse declines `src`.
@@ -838,7 +847,8 @@ mod convert {
 
 mod lexer {
     use super::*;
-    use crate::lexer::{lex::lex_with, parallel::lex_parallel};
+    use crate::lexer::lex::{Ir, lex_with};
+    use dark_lang_common::lexer::chunks::lex_parallel;
     use dark_lang_common::value_store::{IdentifierId, IntId, RealId};
 
     fn fresh(src: &str) -> (Arc<SharedValueStores>, Arc<SourceManager>) {
@@ -860,7 +870,7 @@ mod lexer {
     fn same(src: &str, cfg: &ParallelConfig) {
         let codes = dark_lang_diagnostics::code_registry();
         let (pstore, psource) = fresh(src);
-        let par = lex_parallel(&pstore, &psource, &codes, cfg)
+        let par = lex_parallel::<Ir>(&pstore, &psource, &codes, &cfg.lex_chunks())
             .unwrap_or_else(|| panic!("the parallel lexer declined:\n{src}"));
 
         let (sstore, ssource) = fresh(src);
@@ -899,7 +909,7 @@ mod lexer {
         let codes = dark_lang_diagnostics::code_registry();
         let (store, source) = fresh(src);
         assert!(
-            lex_parallel(&store, &source, &codes, &cfg()).is_none(),
+            lex_parallel::<Ir>(&store, &source, &codes, &cfg().lex_chunks()).is_none(),
             "the parallel lexer took:\n{src}"
         );
     }
@@ -971,13 +981,13 @@ mod lexer {
         let reference = {
             let codes = dark_lang_diagnostics::code_registry();
             let (store, source) = fresh(&src);
-            lex_parallel(&store, &source, &codes, &ParallelConfig::always(2, 1)).unwrap()
+            lex_parallel::<Ir>(&store, &source, &codes, &ParallelConfig::always(2, 1).lex_chunks()).unwrap()
         };
         for threads in [3, 5, 8] {
             let codes = dark_lang_diagnostics::code_registry();
             let (store, source) = fresh(&src);
             let b =
-                lex_parallel(&store, &source, &codes, &ParallelConfig::always(threads, 1)).unwrap();
+                lex_parallel::<Ir>(&store, &source, &codes, &ParallelConfig::always(threads, 1).lex_chunks()).unwrap();
             assert_eq!(b.token_infos.as_slice(), reference.token_infos.as_slice());
         }
     }
@@ -1084,7 +1094,7 @@ mod lexer {
         let codes = dark_lang_diagnostics::code_registry();
         let src = functions(3);
         let (store, source) = fresh(&src);
-        assert!(lex_parallel(&store, &source, &codes, &ParallelConfig::default()).is_none());
+        assert!(lex_parallel::<Ir>(&store, &source, &codes, &ParallelConfig::default().lex_chunks()).is_none());
     }
 }
 

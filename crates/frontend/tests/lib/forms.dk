@@ -1,0 +1,133 @@
+// The forms the parser tests are matched against: a library the tests give the driver, standing for the stdlib.
+// Its forms are written as the stdlib writes them (src/stdlib/core/syntax.dk).
+
+
+@private
+elseIf :: fn.syntax(else, if, c: .expr, body: .block) {
+    builtin.node.elseIf(c, body)
+}
+
+@private
+elseEnd :: fn.syntax(else, body: .block) {
+    body
+}
+
+r#if :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
+    builtin.node.if(c, then, arms, last)
+}
+
+@private
+ctElseIf :: fn.syntax(else, #, .glued, if, c: .expr, body: .block) {
+    builtin.node.elseIf(c, body)
+}
+
+// the last `else { }` of a compile-time chain is the same pattern as the runtime one
+
+ctIf :: fn.syntax(#, .glued, if, c: .expr, then: .block, arms: .many(ctElseIf), last: .opt(elseEnd)) -> expr {
+    builtin.node.ctIf(c, then, arms, last, expose = false)
+}
+
+// the declarations of the chosen branch join the enclosing scope; it has no value, so it is a statement
+usingCtIfStmt :: fn.syntax(
+    using, #, .glued, if,
+    c: .expr,
+    then: .block,
+    arms: .many(ctElseIf),
+    last: .opt(elseEnd)
+) -> stmt {
+    builtin.node.ctIf(c, then, arms, last, expose = true)
+}
+
+// the same at item level: the branches hold declarations
+@private
+ctElseIfItems :: fn.syntax(else, #, .glued, if, c: .expr, body: .itemBlock) {
+    builtin.node.elseIf(c, body)
+}
+
+@private
+elseEndItems :: fn.syntax(else, body: .itemBlock) {
+    body
+}
+
+usingCtIfItem :: fn.syntax(
+    using, #, .glued, if,
+    c: .expr,
+    then: .itemBlock,
+    arms: .many(ctElseIfItems),
+    last: .opt(elseEndItems)
+) -> item {
+    builtin.node.ctIf(c, then, arms, last, expose = true)
+}
+
+// MARK: Match Syntax
+
+// `if g` after an arm's pattern; it sees the pattern's bindings and does not count for exhaustiveness
+@private
+matchGuard :: fn.syntax(if, g: .expr) {
+    g
+}
+
+// `pattern [if guard] => value`; the pattern is the compiler's `.pat` (deep, with `|` at any depth)
+@private
+matchArm :: fn.syntax(p: .pat, g: .opt(matchGuard), =>, body: .oneOf(.block, .expr)) {
+    builtin.node.arm(p, g, body)
+}
+
+// arms are separated by commas; after an arm whose body is a block the comma may be left out (the same rule as the `;` after a
+// block-like statement), and a trailing comma is allowed
+r#match :: fn.syntax(match, s: .expr, "\{", arms: .many(matchArm, ","), "}") -> expr {
+    builtin.node.match(s, arms)
+}
+
+// the scrutinee is a compile-time value: only the chosen arm is checked and compiled, so the arms may have different types
+ctMatch :: fn.syntax(#, .glued, match, s: .expr, "\{", arms: .many(matchArm, ","), "}") -> expr {
+    builtin.node.ctMatch(s, arms)
+}
+
+// MARK: Loop Syntax
+
+// `return`, `break@l`, `continue@l` and `defer` are the compiler's, not forms here: whether their value continues on the next line is a
+// line-end decision the parser makes (section 44). Labels (`name@ for ...`) are the compiler's too.
+
+// one clause of a loop header: `pattern in iterable`. A comma between clauses is a product (nested loops); a zip is a tuple of iterables
+// matched by a tuple pattern, `(x, y) in (xs, ys)`. The pattern carries the element's mode (`inout x`, `move x`).
+@private
+loopClause :: fn.syntax(p: .pat, in, it: .expr) {
+    builtin.node.loopClause(p, it)
+}
+
+// `with opts` at the end of a loop's header: how it is tuned (`LoopOptions` or `ParallelOptions`, loop.dk); the loop gives `opts` its type
+@private
+loopWith :: fn.syntax(with, opts: .expr) {
+    opts
+}
+
+// as a value, a `for` or a `while` is `Option(T)`: `break v` gives `.some(v)`, running out gives `.none`
+r#for :: fn.syntax(for, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> expr {
+    builtin.node.for(clauses, opts, body)
+}
+
+r#while :: fn.syntax(while, c: .expr, opts: .opt(loopWith), body: .block) -> expr {
+    builtin.node.while(c, opts, body)
+}
+
+// `for { }`: no header, so it ends only through `break`. Its type is the type of its `break` values (`never` when it has none), not `Option(T)`.
+// After `for`, a block can't start a pattern, so this and the header form are told apart at the first token.
+forEver :: fn.syntax(for, body: .block) -> expr {
+    builtin.node.loop(body)
+}
+
+// compile time: unrolled over a tuple, a pack or a comptime array; each copy of the body is checked with its own element type
+ctFor :: fn.syntax(#, .glued, for, clauses: .some(loopClause, ","), body: .block) -> expr {
+    builtin.node.ctFor(clauses, body)
+}
+
+// a variant of `for`: iterations are independent and may run in any order, at the same time
+forParallel :: fn.syntax(for, .glued, ".", .glued, parallel, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> stmt {
+    builtin.node.forParallel(clauses, opts, body)
+}
+
+// a part of `for.parallel`, valid only inside its body: writes to outer variables in it are reductions (per-worker copies, combined at the end)
+forReduce :: fn.syntax(for, .glued, ".", .glued, reduce, body: .oneOf(.block, .stmt)) -> stmt {
+    builtin.node.forReduce(body)
+}

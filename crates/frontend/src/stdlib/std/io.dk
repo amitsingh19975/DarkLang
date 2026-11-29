@@ -1,0 +1,7 @@
+use core.fmt.{ Writer, Text }
+
+// standard output; at compile time, the build log
+@compiler(Runtime.stdout)
+stdout :: fn() -> inout Writer
+
+print :: fn(t: Text) { stdout().print(t) }

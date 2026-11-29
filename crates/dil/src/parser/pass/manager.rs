@@ -126,7 +126,7 @@ impl PassManager {
             passes_changed: &changed,
             keep_going: self.keep_going,
             stop: AtomicBool::new(false),
-            shard_threads: crate::parser::par::threads(self.threads.unwrap_or(0)),
+            shard_threads: dark_lang_common::par::threads(self.threads.unwrap_or(0)),
             shard_min_ops: self.shard_min_ops,
         };
         let mut local = Local {
@@ -138,7 +138,7 @@ impl PassManager {
         let root = module.root;
         let threads = self.threads.unwrap_or(0);
 
-        let result = crate::parser::par::install(threads, || {
+        let result = dark_lang_common::par::install(threads, || {
             run_pipeline(&mut self.root, module, &shared, &mut local, root, 0)
         });
         // also after a failure: a hook has a report to print

@@ -4,6 +4,7 @@
 //! Uses standard LSP token types and modifiers so modern colorschemes (TokyoNight, Catppuccin,
 //! Kanagawa, Gruvbox, RosePine, etc.) highlight `.dil` with the same visual hierarchy as Rust.
 
+use dark_lang_dil::parser::cst::CstOps;
 use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 use dark_lang_diagnostics::span::Span;
 use dark_lang_dil::{

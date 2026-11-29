@@ -1,0 +1,125 @@
+use std::sync::Arc;
+
+use dark_lang_common::index::Index;
+use dark_lang_common::lexer::{
+    char_utils::{is_op_char, scan_operator_prefix},
+    chunks::{ChunkConfig, lex_parallel},
+    engine::{self, Lexer},
+    language::Language,
+    source_manager::SourceManager,
+    token_buffer::TokenizedBuffer,
+};
+use dark_lang_common::value_store::SharedValueStores;
+use dark_lang_diagnostics::{code_registry::DiagnosticCodeRegistry, consumer::Consumer};
+
+use super::token::Tok;
+
+pub type Tokens = TokenizedBuffer<Tok>;
+
+pub fn lex(
+    stores: Arc<SharedValueStores>,
+    source: &Arc<SourceManager>,
+    consumer: Arc<dyn Consumer>,
+    codes: Arc<DiagnosticCodeRegistry>,
+) -> Tokens {
+    if let Some(tokens) = lex_parallel::<Dark>(&stores, source, &codes, &ChunkConfig::default()) {
+        return tokens;
+    }
+
+    engine::lex::<Dark>(stores, source.clone(), consumer, codes)
+}
+
+pub struct Dark;
+
+impl Language for Dark {
+    type Kind = Tok;
+
+    const IDENTIFIER: Tok = Tok::Identifier;
+    const INT_LITERAL: Tok = Tok::IntLiteral;
+    const REAL_LITERAL: Tok = Tok::RealLiteral;
+    const STRING_LITERAL: Tok = Tok::StringLiteral;
+    const CHAR_LITERAL: Tok = Tok::CharLiteral;
+    const FORMAT_BEGIN: Tok = Tok::FormatBegin;
+    const FORMAT_TEXT: Tok = Tok::FormatText;
+    const FORMAT_END: Tok = Tok::FormatEnd;
+    const L_PAREN: Tok = Tok::LParen;
+    const R_PAREN: Tok = Tok::RParen;
+    const L_BRACE: Tok = Tok::LBrace;
+    const R_BRACE: Tok = Tok::RBrace;
+    const L_BRACKET: Tok = Tok::LBracket;
+    const R_BRACKET: Tok = Tok::RBracket;
+    const FILE_START: Tok = Tok::FileStart;
+    const FILE_END: Tok = Tok::FileEnd;
+    const ERROR: Tok = Tok::Error;
+    // `{x:>8}`, `{x:>{w}.{p}}` (section 46)
+    const FORMAT_SPEC: Option<Tok> = Some(Tok::FormatSpec);
+    const RAW_IDENTIFIER: Option<Tok> = Some(Tok::RawIdentifier);
+
+    fn word(text: &str) -> Option<Tok> {
+        match text {
+            "true" => Some(Tok::TrueLiteral),
+            "false" => Some(Tok::FalseLiteral),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn punctuation(lx: &mut Lexer<'_, Self>, pos: usize) -> usize {
+        let text = lx.text();
+        let bytes = text.as_bytes();
+        let single = match bytes[pos] {
+            b'_' => return lx.identifier(pos),
+            b',' => Tok::Comma,
+            b';' => Tok::Semi,
+            b'@' => Tok::At,
+            b'#' => Tok::Hash,
+            b'$' => Tok::Dollar,
+            b':' if bytes.get(pos + 1) == Some(&b':') => {
+                lx.token(Tok::ColonColon, pos);
+                return pos + 2;
+            }
+            b':' => Tok::Colon,
+            b if b < 0x80 && is_op_char(b as char) => return operator(lx, pos),
+            b if b >= 0x80 && text[pos..].chars().next().is_some_and(is_op_char) => {
+                return operator(lx, pos);
+            }
+            _ => return lx.error(pos),
+        };
+        lx.token(single, pos);
+        pos + 1
+    }
+
+    fn can_form_real(lx: &Lexer<'_, Self>, _: usize, end: usize) -> bool {
+        let bytes = lx.text().as_bytes();
+        bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit)
+    }
+
+    fn starts_token(b: u8) -> bool {
+        matches!(b, b',' | b';' | b':' | b'@' | b'#' | b'$') || is_op_char(b as char)
+    }
+}
+
+fn operator(lx: &mut Lexer<'_, Dark>, pos: usize) -> usize {
+    let text = lx.text();
+    let run = scan_operator_prefix(&text.as_bytes()[pos..]);
+    // `.*` (the dereference) is a token of its own, so `p.*.x` is `p`, `.*`, `.x` (section 22)
+    let len = if run.starts_with(b".*") {
+        2
+    } else {
+        run.windows(2)
+            .position(|w| w == b"//" || w == b"/*")
+            .unwrap_or(run.len())
+            .max(1)
+    };
+    let spelling = &text[pos..pos + len];
+    match Tok::of_operator(spelling) {
+        Tok::Operator => {
+            let id = lx.intern(spelling);
+            lx.token_with(Tok::Operator, pos, id.value());
+        }
+        kind => {
+            lx.token(kind, pos);
+        }
+    }
+    pos + len
+}

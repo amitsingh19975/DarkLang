@@ -1,9 +1,10 @@
 use .base
 use .fmt.{ Writer, Format }
 use .syntax.{ Code, Span, Ident }
-use .string.{ str }
+use .str.{ str }
 use .loc.{ Loc }
 use .reflection.{ TypeInfo }
+use.syntax .syntax      // the forms: `if`, `for`, `match`
 
 // Compile-time metaprogramming (frontend-meta.md). A tag marks a declaration; a meta function runs on a declaration at an event and returns a
 // `Change`. The parameter type is the event: `json :: fn(t: Header(.record)) -> Change` runs for structs once their fields are known.
@@ -40,12 +41,12 @@ extend Decl {
     @compiler(Meta.Decl.isPublic) isPublic :: fn(self) -> bool
 
     @compiler(Meta.Decl.has)      has      :: fn(self, t: Tag($T)) -> bool
-    @compiler(Meta.Decl.tag)      tag      :: fn(self, t: Tag($T)) -> ?T     // the data written at the declaration: #[route(.get, "/users")]
+    @compiler(Meta.Decl.tag)      tag      :: fn(self, t: Tag($T)) -> Option(T)     // the data written at the declaration: #[route(.get, "/users")]
 }
 
 // the declaration of a type or a function value: `declOf(http.get)`, `declOf(x.owner())`; none for one that has no declaration
 @compiler(Meta.declOf)
-declOf :: fn(x: $T) -> ?Decl
+declOf :: fn(x: $T) -> Option(Decl)
 
 @compiler(Meta.Package)
 Package :: struct(opaque)
@@ -57,8 +58,8 @@ extend Package {
     @compiler(Meta.Package.name)    name    :: fn(self) -> str
     @compiler(Meta.Package.path)    path    :: fn(self) -> str
     @compiler(Meta.Package.license) license :: fn(self) -> str
-    @compiler(Meta.Package.grants)  grants  :: fn(self) -> []Capability
-    @compiler(Meta.Package.usedAt)  usedAt  :: fn(self) -> ?Span     // the `use` that reached it; none for a package the build program added
+    @compiler(Meta.Package.grants)  grants  :: fn(self) -> Slice(Capability)
+    @compiler(Meta.Package.usedAt)  usedAt  :: fn(self) -> Option(Span)     // the `use` that reached it; none for a package the build program added
 }
 
 // what compile-time code of an external package may do (frontend-syntax.md section 23)
@@ -104,33 +105,33 @@ tag :: fn($T: type = ()) -> Tag(T)
 
 // when the declaration exists: its name, kind, tags and the syntax as written
 @compiler(Meta.Declared)
-Declared :: struct(opaque, $K: DeclKind, $tagged: ?AnyTag = .none)
+Declared :: struct(opaque, $K: DeclKind, $tagged: Option(AnyTag) = .none)
 
 // when its signature or fields are known
 @compiler(Meta.Header)
-Header :: struct(opaque, $K: DeclKind, $tagged: ?AnyTag = .none)
+Header :: struct(opaque, $K: DeclKind, $tagged: Option(AnyTag) = .none)
 
 // when its layout is known (types)
 @compiler(Meta.Sized)
-Sized :: struct(opaque, $K: DeclKind, $tagged: ?AnyTag = .none)
+Sized :: struct(opaque, $K: DeclKind, $tagged: Option(AnyTag) = .none)
 
 // after its body is checked, before the body is published; `nodes` limits it to bodies that have one of these kinds (a bitset test, no code runs)
 @compiler(Meta.Checked)
-Checked :: struct(opaque, $K: DeclKind, $tagged: ?AnyTag = .none, $nodes: []NodeKind = [])
+Checked :: struct(opaque, $K: DeclKind, $tagged: Option(AnyTag) = .none, $nodes: Slice(NodeKind) = [])
 
 // after it is lowered to DIL, before it is published
 @compiler(Meta.Lowered)
-Lowered :: struct(opaque, $K: DeclKind, $tagged: ?AnyTag = .none)
+Lowered :: struct(opaque, $K: DeclKind, $tagged: Option(AnyTag) = .none)
 
 // when a lookup finds nothing: a member of a type, or a name in a scope
 MissingKind :: enum { member, name, any }
 
 @compiler(Meta.Missing)
-Missing :: struct(opaque, $M: MissingKind, $name: ?str = .none)
+Missing :: struct(opaque, $M: MissingKind, $name: Option(str) = .none)
 
 // once, when every matching declaration has reached the stage; the list is in source order
 @compiler(Meta.All)
-All :: struct(opaque, $S: Stage, $K: DeclKind, $tagged: ?AnyTag = .none)
+All :: struct(opaque, $S: Stage, $K: DeclKind, $tagged: Option(AnyTag) = .none)
 
 // when an error or a warning is reported
 @compiler(Meta.Diagnostic)
@@ -174,7 +175,7 @@ extend Header($K, $G) where K == .function {
 extend Header($K, $G) where K != .function && K != .constant {
     @compiler(Meta.type)    type    :: fn(self) -> type
     @compiler(Meta.info)    info    :: fn(self) -> in TypeInfo
-    @compiler(Meta.members) members :: fn(self) -> []MemberDecl    // fields of a struct, variants of an enum, in declared order
+    @compiler(Meta.members) members :: fn(self) -> Slice(MemberDecl)    // fields of a struct, variants of an enum, in declared order
 }
 
 extend Sized($K, $G) {
@@ -188,7 +189,7 @@ extend Sized($K, $G) where K != .function && K != .constant {
     @compiler(Meta.type)    type    :: fn(self) -> type
     @compiler(Meta.size)    size    :: fn(self) -> u64
     @compiler(Meta.align)   align   :: fn(self) -> u64
-    @compiler(Meta.members) members :: fn(self) -> []MemberDecl    // with offsets
+    @compiler(Meta.members) members :: fn(self) -> Slice(MemberDecl)    // with offsets
 }
 
 extend Sized($K, $G) where K == .function {
@@ -201,7 +202,7 @@ extend Checked($K, $G, $N) {
 
     @compiler(Meta.decl)   decl   :: fn(self) -> Decl
     @compiler(Meta.body)   body   :: fn(self) -> Body
-    @compiler(Meta.locals) locals :: fn(self) -> []Local
+    @compiler(Meta.locals) locals :: fn(self) -> Slice(Local)
     @compiler(Meta.facts)  facts  :: fn(self) -> Facts             // inferred (frontend-syntax.md section 43)
 }
 
@@ -222,7 +223,7 @@ extend Missing($M, $N) {
     @compiler(Meta.Missing.debug) debug :: fn(self, w: inout Writer, f: Format)
 
     @compiler(Meta.Missing.name)    name    :: fn(self) -> str
-    @compiler(Meta.Missing.owner)   owner   :: fn(self) -> ?type    // the type a member was looked for in
+    @compiler(Meta.Missing.owner)   owner   :: fn(self) -> Option(type)    // the type a member was looked for in
     @compiler(Meta.Missing.span)    span    :: fn(self) -> Span     // where it was looked for
     @compiler(Meta.Missing.package) package :: fn(self) -> Package
 }
@@ -231,7 +232,7 @@ extend All($S, $K, $G) {
     @compiler(Meta.All.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.All.debug) debug :: fn(self, w: inout Writer, f: Format)
 
-    @compiler(Meta.All.items) items :: fn(self) -> []EventAt(S, K)
+    @compiler(Meta.All.items) items :: fn(self) -> Slice(EventAt(S, K))
     len :: fn(self) -> usize = self.items().len
 }
 
@@ -246,8 +247,8 @@ extend Diagnostic {
     @compiler(Meta.Diagnostic.level)   level   :: fn(self) -> Level
     @compiler(Meta.Diagnostic.message) message :: fn(self) -> str
     @compiler(Meta.Diagnostic.span)    span    :: fn(self) -> Span
-    @compiler(Meta.Diagnostic.name)    name    :: fn(self) -> ?str     // the name it is about, if any
-    @compiler(Meta.Diagnostic.owner)   owner   :: fn(self) -> ?type    // for an unknown member: the type
+    @compiler(Meta.Diagnostic.name)    name    :: fn(self) -> Option(str)     // the name it is about, if any
+    @compiler(Meta.Diagnostic.owner)   owner   :: fn(self) -> Option(type)    // for an unknown member: the type
     @compiler(Meta.Diagnostic.package) package :: fn(self) -> Package
 }
 
@@ -256,7 +257,7 @@ extend Output {
     @compiler(Meta.Output.debug) debug :: fn(self, w: inout Writer, f: Format)
 
     @compiler(Meta.Output.target)  target  :: fn(self) -> str
-    @compiler(Meta.Output.symbols) symbols :: fn(self) -> []Symbol
+    @compiler(Meta.Output.symbols) symbols :: fn(self) -> Slice(Symbol)
 }
 
 // =====================================================================================================================
@@ -270,11 +271,11 @@ extend Signature {
     @compiler(Meta.Signature.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.Signature.debug) debug :: fn(self, w: inout Writer, f: Format)
 
-    @compiler(Meta.Signature.params)     params     :: fn(self) -> []ParamDecl
-    @compiler(Meta.Signature.param)      param      :: fn(self, name: str) -> ?ParamDecl
+    @compiler(Meta.Signature.params)     params     :: fn(self) -> Slice(ParamDecl)
+    @compiler(Meta.Signature.param)      param      :: fn(self, name: str) -> Option(ParamDecl)
     @compiler(Meta.Signature.paramsType) paramsType :: fn(self) -> type    // the tuple of the parameter types: `...args: #(f.sig().paramsType())`
     @compiler(Meta.Signature.resultType) resultType :: fn(self) -> type    // `()` when it returns nothing
-    paramNames :: fn(self) -> []str = self.params().map(fn(p) = p.name())
+    paramNames :: fn(self) -> Slice(str) = self.params().map(fn(p) = p.name())
 }
 
 @compiler(Meta.ParamDecl)
@@ -304,9 +305,9 @@ extend MemberDecl {
     @compiler(Meta.MemberDecl.ident)  ident  :: fn(self) -> Ident
     @compiler(Meta.MemberDecl.type)   type   :: fn(self) -> type      // a variant without a payload: `()`
     @compiler(Meta.MemberDecl.span)   span   :: fn(self) -> Span
-    @compiler(Meta.MemberDecl.offset) offset :: fn(self) -> ?u64      // known from `Sized` on
+    @compiler(Meta.MemberDecl.offset) offset :: fn(self) -> Option(u64)      // known from `Sized` on
     @compiler(Meta.MemberDecl.has)    has    :: fn(self, t: Tag($T)) -> bool
-    @compiler(Meta.MemberDecl.tag)    tag    :: fn(self, t: Tag($T)) -> ?T
+    @compiler(Meta.MemberDecl.tag)    tag    :: fn(self, t: Tag($T)) -> Option(T)
 }
 
 @compiler(Meta.Local)
@@ -331,10 +332,10 @@ extend Body {
     @compiler(Meta.Body.debug) debug :: fn(self, w: inout Writer, f: Format)
 
     // the body as new code: each node the function returns code for is replaced (its children are not visited again); `.none` keeps the node
-    @compiler(Meta.Body.map)       map       :: fn(self, f: fn(n: Node) -> ?Code) -> Code
+    @compiler(Meta.Body.map)       map       :: fn(self, f: fn(n: Node) -> Option(Code)) -> Code
     @compiler(Meta.Body.mapBlocks) mapBlocks :: fn(self, f: fn(b: BlockNode) -> Code) -> Code
-    @compiler(Meta.Body.calls)     calls     :: fn(self) -> []CallNode
-    @compiler(Meta.Body.members)   members   :: fn(self) -> []MemberNode
+    @compiler(Meta.Body.calls)     calls     :: fn(self) -> Slice(CallNode)
+    @compiler(Meta.Body.members)   members   :: fn(self) -> Slice(MemberNode)
     @compiler(Meta.Body.nodeCount) nodeCount :: fn(self) -> u32
     @compiler(Meta.Body.tree)      typedTree :: fn(self) -> str          // for printing
     @compiler(Meta.Body.code)      code      :: fn(self) -> Code
@@ -364,8 +365,8 @@ extend CallNode {
     @compiler(Meta.CallNode.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.CallNode.debug) debug :: fn(self, w: inout Writer, f: Format)
 
-    @compiler(Meta.CallNode.target) target :: fn(self) -> ?Decl          // none for a call through a value
-    @compiler(Meta.CallNode.args)   args   :: fn(self) -> []Code
+    @compiler(Meta.CallNode.target) target :: fn(self) -> Option(Decl)          // none for a call through a value
+    @compiler(Meta.CallNode.args)   args   :: fn(self) -> Slice(Code)
     @compiler(Meta.CallNode.type)   type   :: fn(self) -> type
     @compiler(Meta.CallNode.span)   span   :: fn(self) -> Span
     @compiler(Meta.CallNode.code)   code   :: fn(self) -> Code
@@ -442,8 +443,8 @@ extend NameNode {
     @compiler(Meta.NameNode.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.NameNode.debug) debug :: fn(self, w: inout Writer, f: Format)
 
-    @compiler(Meta.NameNode.target) target :: fn(self) -> ?Decl          // none for a local
-    @compiler(Meta.NameNode.local)  local  :: fn(self) -> ?Local
+    @compiler(Meta.NameNode.target) target :: fn(self) -> Option(Decl)          // none for a local
+    @compiler(Meta.NameNode.local)  local  :: fn(self) -> Option(Local)
     @compiler(Meta.NameNode.type)   type   :: fn(self) -> type
     @compiler(Meta.NameNode.code)   code   :: fn(self) -> Code
 }
@@ -477,7 +478,7 @@ extend Facts {
     @compiler(Meta.Facts.debug) debug :: fn(self, w: inout Writer, f: Format)
 
     @compiler(Meta.Facts.has) has  :: fn(self, f: Fact) -> bool
-    @compiler(Meta.Facts.why) why  :: fn(self, f: Fact) -> ?Chain      // the call path to where it happens
+    @compiler(Meta.Facts.why) why  :: fn(self, f: Fact) -> Option(Chain)      // the call path to where it happens
     allocates :: fn(self) -> bool = self.has(.allocates)
     pure      :: fn(self) -> bool = !self.has(.allocates) && !self.has(.io)
 }
@@ -514,7 +515,7 @@ Change :: enum.comptime {
     add(Code),          // new declarations after the subject (same module; written to a generated file)
     replace(Code),      // the subject's new value (Declared, Header, Checked)
     rewrite(Code),      // the subject's new body, same signature (Checked)
-    rewriteEach(fn(f: Checked(.any)) -> ?Code),   // a new body for each matched function, from one view of all (All over .checked; a barrier)
+    rewriteEach(fn(f: Checked(.any)) -> Option(Code)),   // a new body for each matched function, from one view of all (All over .checked; a barrier)
     provide(Code),      // the missing declaration (Missing)
     passes(str),        // a DIL pipeline run on this function (Lowered)
     file(FileOut),      // an output file under the build directory
@@ -523,12 +524,12 @@ Change :: enum.comptime {
     fold(str),          // show the diagnostic once and count the rest (the intercept loop)
     section(SectionOut),
     symbol(SymbolOut),  // (Output)
-    many([]Change),
+    many(Slice(Change)),
 }
 
-Hint       :: struct.comptime { text: str, fix: ?str = .none }
-FileOut    :: struct.comptime { path: str, bytes: []u8 }
-SectionOut :: struct.comptime { name: str, bytes: []u8 }
+Hint       :: struct.comptime { text: str, fix: Option(str) = .none }
+FileOut    :: struct.comptime { path: str, bytes: Slice(u8) }
+SectionOut :: struct.comptime { name: str, bytes: Slice(u8) }
 SymbolOut  :: struct.comptime { name: str, value: u64 }
 
 // =====================================================================================================================
@@ -539,8 +540,8 @@ Level :: enum { error, warning, note }
 
 // With no `at`, the place is the declaration the running meta function is for. `because` draws a call path under the message.
 @compiler(Meta.report)
-report :: fn(level: Level, msg: str, at: ?Span = .none, because: ?Chain = .none)
+report :: fn(level: Level, msg: str, at: Option(Span) = .none, because: Option(Chain) = .none)
 
-error :: fn(msg: str, at: ?Span = .none, because: ?Chain = .none) = report(.error, msg, at = at, because = because)
-warn  :: fn(msg: str, at: ?Span = .none, because: ?Chain = .none) = report(.warning, msg, at = at, because = because)
-note  :: fn(msg: str, at: ?Span = .none) = report(.note, msg, at = at)
+error :: fn(msg: str, at: Option(Span) = .none, because: Option(Chain) = .none) = report(.error, msg, at = at, because = because)
+warn  :: fn(msg: str, at: Option(Span) = .none, because: Option(Chain) = .none) = report(.warning, msg, at = at, because = because)
+note  :: fn(msg: str, at: Option(Span) = .none) = report(.note, msg, at = at)

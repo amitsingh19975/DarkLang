@@ -1,0 +1,210 @@
+use std::sync::{Arc, OnceLock};
+
+use dark_lang_adt::map::AppendVec;
+use dark_lang_common::index::Index;
+use dark_lang_common::lexer::source_manager::SourceManager;
+
+use dark_lang_common::lexer::token_buffer::TokenIndex;
+
+use crate::ids::{FileId, PackageId};
+use crate::syntax::{Tok, Tokens, Tree};
+
+pub struct SourceFile {
+    pub package: PackageId,
+    /// Its module's name: the file's name without `.dk` (`syntax` for `syntax.dk`).
+    pub module: String,
+    pub text: Arc<SourceManager>,
+    pub lexed: OnceLock<Tokens>,
+    /// Set once by the file's `ParseTask` (the file's `Parsed` stage says it is there).
+    pub tree: OnceLock<Tree>,
+    /// What a scan of its tokens found, once they are lexed: whether it exports syntax, and its syntax imports.
+    scan: OnceLock<Scan>,
+}
+
+/// A `use.syntax` line (frontend-syntax.md section 6): the module whose forms it imports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntaxImport {
+    /// The token `use` is at: the parser finds the import again by it.
+    pub at: usize,
+    /// The package, by name; none for a relative path (`.syntax`: this package).
+    pub package: Option<String>,
+    pub module: String,
+    /// `ns :: use.syntax ...`: its forms are written after `ns.`.
+    pub namespaced: bool,
+}
+
+#[derive(Default)]
+struct Scan {
+    exports_syntax: bool,
+    imports: Vec<SyntaxImport>,
+}
+
+impl SourceFile {
+    /// Whether the file exports syntax: it has a `fn.syntax` (section 16's registration scan; a false positive costs an
+    /// unneeded wait, never a wrong parse).
+    pub fn exports_syntax(&self) -> bool {
+        self.scan().exports_syntax
+    }
+
+    /// Its `use.syntax` imports, in order: what its parse waits for.
+    pub fn syntax_imports(&self) -> &[SyntaxImport] {
+        &self.scan().imports
+    }
+
+    fn scan(&self) -> &Scan {
+        self.scan.get_or_init(|| {
+            let t = self.lexed.get().expect("the file is lexed");
+            let text = |i: usize| t.get_token_text(TokenIndex::new(i as i32));
+            let glued = |i: usize| {
+                i < t.size()
+                    && !t
+                        .get_token_info(TokenIndex::new(i as i32))
+                        .has_leading_space
+            };
+            let mut scan = Scan::default();
+            let end = t.size().saturating_sub(1);
+            for i in 0..end.saturating_sub(2) {
+                let variant =
+                    text(i + 1) == "." && glued(i + 1) && text(i + 2) == "syntax" && glued(i + 2);
+                if !variant {
+                    continue;
+                }
+                match &*text(i) {
+                    "fn" => scan.exports_syntax = true,
+                    "use" => {
+                        // `.a` (this package) or `p.a`: the segments up to the line's end
+                        let mut j = i + 3;
+                        let relative = j < end && text(j) == ".";
+                        if relative {
+                            j += 1;
+                        }
+                        let mut segments = Vec::new();
+                        while j < end && t.get_kind(TokenIndex::new(j as i32)) == Tok::Identifier {
+                            segments.push(text(j).into_owned());
+                            if !(j + 2 < end && text(j + 1) == "." && glued(j + 1)) {
+                                break;
+                            }
+                            j += 2;
+                        }
+                        let module = segments.pop().unwrap_or_default();
+                        let package = if relative {
+                            None
+                        } else {
+                            segments.first().cloned().or(Some(String::new()))
+                        };
+                        let namespaced = i >= 2
+                            && t.get_kind(TokenIndex::new(i as i32 - 1)) == Tok::ColonColon
+                            && t.get_kind(TokenIndex::new(i as i32 - 2)) == Tok::Identifier;
+                        scan.imports.push(SyntaxImport {
+                            at: i,
+                            package,
+                            module,
+                            namespaced,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            scan
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct Sources {
+    files: AppendVec<SourceFile>,
+    /// Each package's name, by its id.
+    packages: AppendVec<String>,
+}
+
+impl Sources {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn add_package(&self, id: PackageId, name: &str) {
+        let index = self.packages.push(name.to_string());
+        assert_eq!(
+            index,
+            id.index(),
+            "packages and their units are added together"
+        );
+    }
+
+    pub(crate) fn insert(
+        &self,
+        id: FileId,
+        package: PackageId,
+        name: &str,
+        text: Arc<SourceManager>,
+    ) {
+        let module = name.strip_suffix(".dk").unwrap_or(name).to_string();
+        let index = self.files.push(SourceFile {
+            package,
+            module,
+            text,
+            lexed: OnceLock::new(),
+            tree: OnceLock::new(),
+            scan: OnceLock::new(),
+        });
+
+        assert_eq!(
+            index,
+            id.index(),
+            "files and their units are added together"
+        );
+    }
+
+    pub fn get(&self, id: FileId) -> &SourceFile {
+        self.files
+            .get(id.index())
+            .unwrap_or_else(|| panic!("{id} was never added"))
+    }
+
+    /// The files of `package`, in the order they were added.
+    pub fn files_of(&self, package: PackageId) -> impl Iterator<Item = FileId> + '_ {
+        (0..self.len())
+            .map(|i| FileId::new(i as i32))
+            .filter(move |&f| self.get(f).package == package)
+    }
+
+    /// The package called `name`.
+    pub fn package_named(&self, name: &str) -> Option<PackageId> {
+        (0..self.packages.count())
+            .find(|&i| self.packages.get(i).is_some_and(|n| n == name))
+            .map(|i| PackageId::new(i as i32))
+    }
+
+    /// The file a syntax import of `from` names: the module in its package, or in this file's for a relative path.
+    pub fn resolve(&self, from: FileId, import: &SyntaxImport) -> Option<FileId> {
+        let package = match &import.package {
+            None => self.get(from).package,
+            Some(name) => self.package_named(name)?,
+        };
+        self.files_of(package)
+            .find(|&f| self.get(f).module == import.module)
+    }
+
+    pub fn len(&self) -> usize {
+        self.files.count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn lexed(&self, id: FileId) -> &Tokens {
+        self.get(id)
+            .lexed
+            .get()
+            .unwrap_or_else(|| panic!("{id} is not lexed"))
+    }
+
+    /// The file's tree; it must have reached `Parsed`.
+    pub fn tree(&self, id: FileId) -> &Tree {
+        self.get(id)
+            .tree
+            .get()
+            .unwrap_or_else(|| panic!("{id} is not parsed"))
+    }
+}
