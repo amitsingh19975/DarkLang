@@ -538,6 +538,77 @@ fn one_report_per_form_error() {
     assert_eq!(codes("match x\nfoo"), ["E253"]);
 }
 
+// MARK: Line ends
+
+#[test]
+fn a_method_chain_goes_on_at_a_leading_dot() {
+    assert_eq!(
+        tree("x := xs\n    .filter(f)\n    .len()"),
+        "(Var None Name:x None (Call (Member (Call (Member Name:xs Name:filter) Name:f) Name:len)))"
+    );
+}
+
+#[test]
+fn an_infix_operator_goes_on_and_a_prefix_one_starts_a_statement() {
+    // `+ b` is infix by its spaces: the line goes on
+    assert_eq!(tree("x := a\n    + b"), "(Var None Name:x None (Binary + Name:a Name:b))");
+    // `-b` is prefix by its spaces: a statement of its own
+    let (dump, report) = parsed("x := a\n-b");
+    assert!(report.is_empty(), "{report}");
+    assert_eq!(dump, "(File (Var None Name:x None Name:a) (Prefix - Name:b))");
+}
+
+#[test]
+fn a_paren_on_a_new_line_is_not_a_call() {
+    let (dump, report) = parsed("f()\n(a, b) = pair()");
+    assert!(report.is_empty(), "{report}");
+    assert_eq!(dump, "(File (Call Name:f) (Assign (Tuple Name:a Name:b) (Call Name:pair)))");
+}
+
+#[test]
+fn return_takes_a_value_only_from_its_own_line() {
+    let (dump, report) = parsed("f :: fn() {\n    return\n    x\n}");
+    assert!(report.is_empty(), "{report}");
+    assert!(dump.contains("(Block (Return None) Name:x)"), "{dump}");
+    assert!(tree("f :: fn() { return x }").contains("(Return Name:x)"));
+}
+
+#[test]
+fn inside_brackets_a_line_end_means_nothing() {
+    assert_eq!(tree("f(a,\n  b)"), "(Call Name:f Name:a Name:b)");
+    assert_eq!(tree("x := [1,\n 2]"), "(Var None Name:x None (Array Int:1 Int:2))");
+}
+
+#[test]
+fn a_semicolon_drops_a_value_and_two_on_a_line_are_an_error() {
+    assert_eq!(tree("f();"), "(Discard (Call Name:f))");
+    assert_eq!(codes("x := 1 y := 2"), ["E247"]);
+}
+
+#[test]
+fn an_operator_declaration_starts_its_line() {
+    let (dump, report) = parsed("x := 1\n- :: fn.op.prefix(a: V) -> V { a }");
+    assert!(report.is_empty(), "{report}");
+    assert!(dump.contains("(Const None Name:- None (Fn"), "{dump}");
+}
+
+// MARK: Recovery
+
+#[test]
+fn an_error_inside_brackets_stays_inside() {
+    // the bad argument is skipped inside the call; the statement after it parses
+    let (dump, report) = parsed("f(a b)\ng()");
+    assert_eq!(report.matches("error[").count(), 1, "{report}");
+    assert!(dump.ends_with("(Call Name:g))"), "{dump}");
+}
+
+#[test]
+fn one_report_per_statement_and_recovery_at_the_next_line() {
+    let (dump, report) = parsed("x := a b c d\ny := 2");
+    assert_eq!(report.matches("error[").count(), 1, "{report}");
+    assert!(dump.ends_with("(Var None Name:y None Int:2))"), "{dump}");
+}
+
 // MARK: Expressions
 
 #[test]

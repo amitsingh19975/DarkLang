@@ -927,8 +927,8 @@ entries into scratch memory; ids cross as integers.
 - `build.dark` with `build :: fn(w: Workspace)`; without it the toolchain's default build program runs. The default
   is written in the language, ships with the toolchain, and is callable as `std.build.default(w)` for composition.
 - Two phases. Phase 1 compiles and runs the build program with the bundled stdlib. Phase 2 compiles the project with
-  the resulting configuration (`w.libs(.std)`, `.core` or `.none` picks the libraries of section 14; the driver's flag does
-  the same without a build program). Settings that change the grammar (the libraries, the edition) must be set before
+  the resulting configuration (`w.libs(.std)`, `.core` or `.none` picks the libraries of section 14, `Libs` in
+  `core/compiler.dk`; the driver's `--lib std|core|none` does the same without a build program). Settings that change the grammar (the libraries, the edition) must be set before
   the first `addFile`; later they are frozen and setting one is an error.
 - Only the root build program runs; dependencies don't run build code and can export helpers as library functions.
   There is no manifest: packages and dependencies are declared in the build program, in the language

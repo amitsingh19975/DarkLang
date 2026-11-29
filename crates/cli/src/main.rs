@@ -116,11 +116,30 @@ impl From<AccountingArg> for dark_lang_dil::vm::heap::Accounting {
     }
 }
 
+/// The libraries a `.dk` program gets without importing them (frontend-syntax.md section 14).
+#[derive(Clone, Copy, ValueEnum)]
+enum LibArg {
+    /// `core` and `std`.
+    Std,
+    /// `core` only: no stdlib.
+    Core,
+    /// Neither: no forms and no types but the IR's.
+    None,
+}
+
 #[derive(Parser)]
 #[command(name = "dark", about = "Dark IR compiler")]
 struct Args {
-    /// Path to a `.dil` source file.
+    /// Path to a `.dil` source file, or a `.dk` program for the front end.
     input: String,
+
+    /// For a `.dk` program: the libraries every file gets without importing them.
+    #[arg(long, value_enum, default_value_t = LibArg::Std)]
+    lib: LibArg,
+
+    /// For a `.dk` program: the folder holding the libraries (`core/`, `std/`). Without it, `DARK_LIB_DIR`.
+    #[arg(long, value_name = "DIR")]
+    lib_dir: Option<String>,
 
     /// Print the CST.
     #[arg(long, default_value_t = false)]
@@ -413,6 +432,10 @@ fn run_function(args: &Args, function: &str) -> ! {
 
 fn main() {
     let args = Args::parse();
+    if args.input.ends_with(".dk") {
+        run_frontend(&args);
+        return;
+    }
     if let Some(gpu) = &args.gpu {
         // SAFETY: before anything else runs, so no other thread reads the environment
         unsafe { std::env::set_var("DIL_GPU", gpu) };
@@ -610,4 +633,67 @@ fn main() {
     }
     instr.report();
     std::process::exit(has_error as i32);
+}
+
+/// A `.dk` program through the front end: the libraries the workspace asks for (loaded from `--lib-dir` or
+/// `DARK_LIB_DIR`; nothing is built in), then the program, parsed. `--dump-cst` prints its tree.
+fn run_frontend(args: &Args) {
+    use dark_lang_diagnostics::consumer::ErrorTrackingConsumer;
+    use dark_lang_frontend::sched::Outcome;
+    use dark_lang_frontend::session::Frontend;
+    use dark_lang_frontend::units::{FileStage, UnitId};
+    use dark_lang_frontend::workspace::Workspace;
+
+    let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
+    let mut fe = Frontend::new(consumer.clone());
+    let mut files = Vec::new();
+    let lib_dir = args.lib_dir.clone().or_else(|| std::env::var("DARK_LIB_DIR").ok());
+    let mut load = |fe: &mut Frontend, name: &str| {
+        let Some(dir) = &lib_dir else {
+            eprintln!("error: no library folder: pass `--lib-dir DIR` or set `DARK_LIB_DIR` (or `--lib none`)");
+            std::process::exit(1);
+        };
+        let package = fe.add_package(name);
+        match fe.add_dir(package, &Path::new(dir).join(name)) {
+            Ok(added) => files.extend(added),
+            Err(e) => {
+                eprintln!("error: can't read the library `{name}` in {dir}: {e}");
+                std::process::exit(1);
+            }
+        }
+        package
+    };
+    let workspace = match args.lib {
+        LibArg::Std => {
+            let core = load(&mut fe, "core");
+            let std = load(&mut fe, "std");
+            Workspace::std(core, std)
+        }
+        LibArg::Core => Workspace::core(load(&mut fe, "core")),
+        LibArg::None => Workspace::bare(),
+    };
+    fe.set_workspace(workspace);
+
+    let path = Path::new(&args.input);
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+        eprintln!("error: can't read {}: {e}", args.input);
+        std::process::exit(1);
+    });
+    let app = fe.add_package("app");
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(&args.input);
+    let program = fe.add_file(app, name, text);
+    files.push(program);
+
+    let keys: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Parsed)).collect();
+    if let Outcome::Stuck(report) = fe.run(&keys) {
+        eprintln!("error: the build is stuck: {report:?}");
+        std::process::exit(1);
+    }
+    if args.dump_cst {
+        let sources = &fe.session.sources;
+        println!("{}", sources.tree(program).dump(sources.lexed(program)));
+    }
+    if consumer.seen_error() {
+        std::process::exit(1);
+    }
 }

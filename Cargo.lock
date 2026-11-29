@@ -480,6 +480,7 @@ dependencies = [
  "dark-lang-dil",
  "dark-lang-driver",
  "dark-lang-features",
+ "dark-lang-frontend",
  "mimalloc",
 ]
 

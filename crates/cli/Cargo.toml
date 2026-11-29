@@ -14,6 +14,7 @@ dark-lang-common = { path = "../common/" }
 dark-lang-adt = { path = "../adt/" }
 dark-lang-features = { path = "../features/" }
 dark-lang-dil = { path = "../dil/" }
+dark-lang-frontend = { path = "../frontend/" }
 clap.workspace = true
 dark-lang-debugger = { path = "../debugger/", optional = true }
 mimalloc = "0.1.52"

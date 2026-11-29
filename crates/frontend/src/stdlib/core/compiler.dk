@@ -10,6 +10,9 @@ use .syntax.{ Span }
 // how much type information the program keeps at run time (frontend-syntax.md section 25)
 InfoLevel :: enum(u8) { none, minimal, full }
 
+// the libraries every file gets without importing them (frontend-syntax.md section 14): `core` and `std`, `core` only, or neither
+Libs :: enum { std, core, none }
+
 BuildMode :: enum { debug, release, profile, test }     // `dark build --mode=release`; the default is debug
 OptLevel  :: enum { none, size, speed }
 OutputKind :: enum { executable, staticLibrary, sharedLibrary }
@@ -62,6 +65,7 @@ extend Workspace {
     @compiler(Build.workspace) workspace :: fn(self, o: WorkspaceOptions) -> Workspace
 
     // ---- how ----
+    @compiler(Build.libs)   libs   :: fn(self, l: Libs)                          // before the first file: it changes the grammar
     @compiler(Build.set)    set    :: fn(self, o: Options)
     @compiler(Build.define) define :: fn(self, name: str, value: $T)            // read in code with `build.define(name)`
     @compiler(Build.grant)  grant  :: fn(self, package: str, ...caps: Capability)
