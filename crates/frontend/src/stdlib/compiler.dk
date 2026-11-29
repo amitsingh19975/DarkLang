@@ -1,4 +1,5 @@
 use .base
+use .fmt.{ Writer, Format }
 use .meta
 use .string.{ str }
 use .syntax.{ Span }
@@ -51,6 +52,9 @@ WorkspaceOptions :: struct {
 Workspace :: struct(opaque)
 
 extend Workspace {
+    @compiler(Build.Workspace.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Workspace.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     // ---- what is built ----
     @compiler(Build.package)   package   :: fn(self, name: str, entry: ?str = .none, path: ?str = .none, deps: []Package = []) -> Package
     @compiler(Build.addRoot)   addRoot   :: fn(self, dir: str)                    // packages under `dir` are found from `use` paths
@@ -90,6 +94,9 @@ extend Workspace {
 Args :: struct(opaque)
 
 extend Args {
+    @compiler(Build.Args.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Args.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Build.Args.get)  get  :: fn(self, name: str) -> ?str
     @compiler(Build.Args.has)  has  :: fn(self, name: str) -> bool
     @compiler(Build.Args.list) list :: fn(self, name: str) -> ?[]str      // `--targets=a,b,c`
@@ -99,6 +106,9 @@ extend Args {
 BuildResult :: struct(opaque)
 
 extend BuildResult {
+    @compiler(Build.Result.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Result.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Build.Result.ok)         ok         :: fn(self) -> bool
     @compiler(Build.Result.decls)      decls      :: fn(self, s: Select = .{}) -> []Decl
     @compiler(Build.Result.symbols)    symbols    :: fn(self) -> []Symbol
@@ -111,6 +121,9 @@ extend BuildResult {
 Artifact :: struct(opaque)
 
 extend Artifact {
+    @compiler(Build.Artifact.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Artifact.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Build.Artifact.path)   path   :: fn(self) -> str
     @compiler(Build.Artifact.target) target :: fn(self) -> str
     @compiler(Build.Artifact.size)   size   :: fn(self) -> u64
@@ -120,6 +133,10 @@ extend Artifact {
 // something compiled that compile-time code can call (a variant, a tool built by another workspace)
 @comptime @compiler(Build.Runnable)
 Runnable :: struct(opaque)
+extend Runnable {
+    @compiler(Build.Runnable.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Runnable.debug) debug :: fn(self, w: inout Writer, f: Format)
+}
 
 // =====================================================================================================================
 // The intercept loop
@@ -155,6 +172,9 @@ extend Event {
 Intercept :: struct(opaque)
 
 extend Intercept {
+    @compiler(Build.Intercept.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Intercept.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     // `for e in w.intercept(...)`: the events, in a deterministic order (stage, then source position)
     @compiler(Build.Intercept.next) next :: fn(inout self) -> ?Event
 }
@@ -163,5 +183,8 @@ extend Intercept {
 Idle :: struct(opaque)
 
 extend Idle {
+    @compiler(Build.Idle.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Idle.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Build.Idle.missing) missing :: fn(self) -> []Missing(.any)    // every unresolved name and member in the build
 }

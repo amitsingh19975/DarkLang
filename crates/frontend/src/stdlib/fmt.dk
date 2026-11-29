@@ -1,0 +1,155 @@
+use .base
+use .string.{ str, String }
+use .reflection
+
+// Printing (frontend-syntax.md section 46). `{x}` writes `x` with its `Display`, `{x:?}` and `{x=}` with its `Debug`, through a `Writer`. An
+// interpolated string is a `Text` until it lands: written straight to a writer, made into a `String` through the context, or folded to a `str`
+// when every value is known at compile time.
+
+// =====================================================================================================================
+// Writers
+// =====================================================================================================================
+
+// Where text goes: a buffer, a `String`, standard output, a file, the build log. One function, so a writer is a value that holds its sink,
+// as an allocator holds its own (allocator.dk): `MySink :: struct { using base: Writer = .{ ... }, ... }`.
+Writer :: struct {
+    writeFn: fn(self: inout Writer, bytes: []u8),
+}
+
+extend Writer {
+    write :: fn(inout self, bytes: []u8) { self.writeFn(self, bytes) }
+
+    // an interpolated string, written piece by piece: `w.print("{n} items in {ms} ms")` allocates nothing
+    print :: fn(inout self, t: Text) { t.writeTo(&self) }
+}
+
+// =====================================================================================================================
+// The format spec: `[fill][align][sign][#][0][width][,][.precision][type]`
+// =====================================================================================================================
+
+TextAlign :: enum(u8) { left, right, center }
+Sign      :: enum(u8) { minus, plus, space }        // a sign on negatives only (the default), on every number, or a space for positives
+Style     :: enum(u8) { display, debug, hex, upperHex, binary, octal, exp, upperExp }
+
+// What a placeholder asked for. The shape is compile time (`$`), so a `show` is specialized per spec; only a width or precision written as
+// `{...}` is a run-time value.
+Format :: struct {
+    $style:     Style      = .display,
+    $pretty:    bool       = false,       // `#?`: one field per line
+    $alternate: bool       = false,       // `#`: `0x` before hex, `0b` before binary
+    $sign:      Sign       = .minus,
+    $fill:      u8         = ' ',
+    $align:     ?TextAlign = .none,       // none: numbers right, text left
+    $zeroPad:   bool       = false,       // `0`: zeros after the sign, up to the width
+    $thousands: bool       = false,       // `,`
+    width:      ?usize     = .none,
+    precision:  ?usize     = .none,
+}
+
+// =====================================================================================================================
+// The traits
+// =====================================================================================================================
+
+// `{x}`: for people. Written on purpose: a type without it can't be put in `{x}` (the error suggests `{x:?}`).
+Display :: trait {
+    show :: fn(self, w: inout Writer, f: Format)
+}
+
+// `{x:?}`, `{x:#?}`, `{x=}`: for programmers. Every type has one: the provided `debug` walks the type record, unrolled per type at compile time.
+Debug :: trait {
+    debug :: fn(self, w: inout Writer, f: Format) { debugFields(self, w, f) }
+}
+
+// `Point { x: 1, y: 2 }`, `.some(3)`, `[1, 2, 3]`, `(1, "a")`; with `#?`, one field per line. A pointer prints its address and is not followed.
+debugFields :: fn(x: $T, w: inout Writer, f: Format) {
+    #match T.Info {
+        .record(r) => {
+            w.write(T.Info.name)
+            w.write(if f.pretty { " {\n" } else { " { " })
+            #for m in #(r.members) {
+                w.write(#(m.name)); w.write(": "); x.#(m.ident()).debug(&w, f)
+                w.write(if f.pretty { ",\n" } else { ", " })
+            }
+            w.write("}")
+        }
+        .variants(_) => builtin.fmt.debugVariant(x, &w, f)
+        .pointer(_)  => builtin.fmt.address(x, &w, f)
+        _            => builtin.fmt.debugAny(x, &w, f)        // arrays, tuples, functions: by their record
+    }
+}
+
+// =====================================================================================================================
+// Interpolated strings
+// =====================================================================================================================
+
+// An interpolated string before it lands: the literal pieces and a writer of each value with its `Format`. Nothing is allocated or formatted
+// until `writeTo`. A parameter of this type takes an interpolated string as it is (`print`, `log`, `panic`).
+@compiler(Interp.Text)
+Text :: struct(opaque)
+
+extend Text {
+    @compiler(Interp.writeTo) writeTo :: fn(self, w: inout Writer)
+}
+
+// Where a run-time interpolated string lands in a value: the expected type picks the hook, as for the other literals (literal.dk).
+@compiler(Literal.interp)
+FromInterpolation :: trait {
+    fromText :: fn(t: Text) -> Self
+}
+
+// a new `String` through the context: the one case that allocates
+extend String: FromInterpolation {
+    fromText :: fn(t: Text) -> Self {
+        s := String.new()
+        t.writeTo(&s.writer())
+        return s
+    }
+}
+
+// the type of `"... {x} ..."` with run-time values when nothing else is expected (`s := "{n} items"`); with no placeholder it is a `str`
+@compiler(Literal.default.interp)
+InterpolationType :: String
+
+// standard output; at compile time, the build log
+@compiler(Runtime.stdout)
+stdout :: fn() -> inout Writer
+
+print :: fn(t: Text) { stdout().print(t) }
+
+// =====================================================================================================================
+// Leaves
+// =====================================================================================================================
+
+extend $T where Integer(T) {
+    @compiler(Fmt.int)    show  :: fn(self, w: inout Writer, f: Format)     // the spec's style, sign, padding, separators
+    debug :: fn(self, w: inout Writer, f: Format) = self.show(&w, f)
+}
+
+extend $T where Floating(T) {
+    @compiler(Fmt.float)  show  :: fn(self, w: inout Writer, f: Format)     // shortest round-trip digits unless `.precision`
+    debug :: fn(self, w: inout Writer, f: Format) = self.show(&w, f)
+}
+
+extend bool {
+    show  :: fn(self, w: inout Writer, f: Format) { builtin.fmt.pad(&w, if self { "true" } else { "false" }, f) }
+    debug :: fn(self, w: inout Writer, f: Format) = self.show(&w, f)
+}
+
+extend str {
+    show  :: fn(self, w: inout Writer, f: Format) { builtin.fmt.pad(&w, self.bytes, f) }
+    @compiler(Fmt.quoted) debug :: fn(self, w: inout Writer, f: Format)     // `"a\n\"b\""`: quoted and escaped
+}
+
+extend String {
+    show  :: fn(self, w: inout Writer, f: Format) = self.view().show(&w, f)
+    debug :: fn(self, w: inout Writer, f: Format) = self.view().debug(&w, f)
+
+    // a writer that appends to this string, growing it through its own context (`self.ctx`)
+    @compiler(Fmt.stringWriter) writer :: fn(inout self) -> inout Writer
+}
+
+// a `type` value prints its name: `{T}` is `Array(i32)`
+extend type {
+    @compiler(Fmt.typeName) show  :: fn(self, w: inout Writer, f: Format)
+    debug :: fn(self, w: inout Writer, f: Format) = self.show(&w, f)
+}

@@ -88,13 +88,23 @@ Code.parse(#"extend #{T} { get :: fn(self) -> i32 { return self.x } }"#)
 - **The escapes** are `\n`, `\t`, `\r`, `\0`, `\"`, `\'`, `\\`, `\{`, `\}`, `\xNN` and `\u{N}`, with the string's `#` after the `\`. A `}` alone is
   text. A string is a raw string exactly when it starts with `#`; `#"` is never `#` and a string (the IR has the same rule, and so no quoted
   attribute alias names).
-- **A placeholder** holds an expression, with braces and strings nested in it; a `"` or `}` inside it does not end the string. Formatting options
-  are named arguments after it, as in a call: `{x, hex = true}`, `{ratio, digits = 2}` (the option set is open, section 30). A `{` with no `}`
-  and an empty `{}` are errors at the string.
-- **What it is:** a string with no placeholder is a literal (the bytes `FromStringLiteral` receives). A string with placeholders whose values
-  are all known at compile time folds to one literal (`assert`'s message, section 40). Otherwise it lowers to the IR's format string, whose
-  placeholders hold the values (`cf.assert %ok, "{%x} of {%n:u}"`, as `base.dk` writes its overflow checks); how a run-time string is built for
-  other uses (an allocating `String`, a writer) is open.
+- **A placeholder** holds an expression, with braces and strings nested in it; a `"` or `}` inside it does not end the string. After the
+  expression, as in Python and Rust: `=` writes the expression's text first (`{x=}` is `x=` and the value), and `:` starts a format spec
+  (`{x:?}`, `{x:>8}`, `{x:08.3}`, `{x:x}`). Section 46 has the spec and what writes the value. A `{` with no `}` and an empty `{}` are
+  errors at the string.
+- **What it is, by where it goes:**
+
+  | The string | Where it is expected | It is |
+  |---|---|---|
+  | no placeholder | anything, or nothing (`s := "abc"`) | a literal: a `str` over immortal bytes (`FromStringLiteral`) |
+  | placeholders whose values are all known at compile time | anything | folded to one literal (`assert`'s message, section 40) |
+  | run-time values | `String`, or nothing (`s := "{n} items"`) | a new `String`, allocated through the context (`FromInterpolation`) |
+  | run-time values | `Text` (`print`, `log`, `w.print`, `panic`, `assert`'s message) | nothing allocated: the pieces are written where they go |
+  | run-time values | `str` | an error: a `str` is a view of bytes that exist; write `String`, or pass it where a `Text` goes |
+
+  So `s: str = "abc"` and `s: String = "abc"` are both fine, `s: String = "{a}"` allocates, and `s: str = "{a}"` is an error naming the two
+  fixes. A message to `panic` or `cf.assert` lowers to the IR's format string, whose placeholders hold the values (`cf.assert %ok, "{%x} of
+  {%n:u}"`, as `base.dk` writes its overflow checks).
 - A raw string replaces Rust's `r"..."` and `r#"..."#`: the `#` count is the only knob, as in Swift.
 
 ## 3. Declarations and attributes
@@ -1120,21 +1130,21 @@ Drop :: fn.trait(r: Requires($T)) {                            // satisfied by a
 
 Worked example, `Debug` (a provided default plus a generated requirement gives a "derive" with no extra feature):
 ```text
-Debug :: trait { fmt :: fn(self, f: inout Formatter) { debugWalk(self, f) } }          // the default walks the fields
+Debug :: trait { debug :: fn(self, w: inout Writer, f: Format) { debugFields(self, w, f) } }   // the default walks the fields
 
 Debug :: fn.trait(r: Requires($T)) {                                                  // the generator form: a loop over fields
-    for field in fieldsOf(T) { r.require(Debug(field.type), "field `" + field.name + "` must be Debug") }
-    fmt :: fn(self: T, f: inout Formatter) { debugWalk(self, f) }
-    r.provide("fmt", fmt)
+    for field in fieldsOf(T) { r.require(Debug(field.type), "field `{field.name}` must be Debug") }
+    debug :: fn(self: T, w: inout Writer, f: Format) { debugFields(self, w, f) }
+    r.provide("debug", debug)
 }
-debugWalk :: fn(x: $T, f: inout Formatter) where Struct(T) {
-    f.write(nameOf(T)); f.write(" { ")
-    #for field in fieldsOf(T) { f.write(field.name); f.write(": "); x.(field).fmt(&f); f.write(", ") }   // unrolled per type
-    f.write("}")
+debugFields :: fn(x: $T, w: inout Writer, f: Format) where Struct(T) {
+    w.write(nameOf(T)); w.write(" { ")
+    #for field in fieldsOf(T) { w.write(field.name); w.write(": "); x.(field).debug(&w, f); w.write(", ") }   // unrolled per type
+    w.write("}")
 }
-extend i32: Debug { fmt :: fn(self, f: inout Formatter) { f.write(intToText(self)) } }         // leaves are written by hand
-extend Point: Debug { fmt :: fn(self, f: inout Formatter) { ... } }                                 // an explicit one overrides the default
-// a struct with a `*u8` field: error: field `handle` must be Debug: `*u8` has no `fmt`
+extend i32: Debug { debug :: fn(self, w: inout Writer, f: Format) { ... } }                 // leaves are bound in fmt.dk (section 46)
+extend Point: Debug { debug :: fn(self, w: inout Writer, f: Format) { ... } }               // an explicit one overrides the default
+// every field has a `debug` (a pointer prints its address), so the default always applies; section 46 has the rest of printing
 ```
 The recursive case (a type holding a box of itself) treats a cycle as satisfied while the check is in progress. At run time an
 `Any` is printed by a separate walker over its type record (section 25).
@@ -3252,7 +3262,7 @@ match load("app.cfg") {
 ### `Error`
 
 - `Error` is a trait: a type that describes a failure. It requires `message(self, w: inout Writer)` and provides `source(self) ->
-  ?in Dyn(Error)` for a cause chain (default none). An enum of failure cases is the usual error type:
+  ?in Dyn(Error)` for a cause chain (default none), and `show`, so `{e}` prints the message (section 46). An enum of failure cases is the usual error type:
   ```text
   IoError :: enum { notFound(String), denied, interrupted, other(i32) }
   extend IoError: Error { message :: fn(self, w: inout Writer) { ... } }
@@ -3462,3 +3472,52 @@ error: over budget
 - **Later: `#loc(param)`,** the automatic capture of an argument: the place of what the caller wrote for a parameter
   (`index :: fn(self, i: usize, at: Loc = #loc, iAt: Loc = #loc(i))`, so `xs[k + 1]` gives `iAt` = `k + 1`), for library functions whose callers
   shouldn't have to mark anything. It is the same part of the caller's capture table.
+
+## 46. Printing: `Display`, `Debug` and the format spec
+
+Status: decided 2026-11-29; the stdlib file is `fmt.dk`.
+
+A value is printed by one of two traits, through one `Writer`:
+
+```text
+Display :: trait { show  :: fn(self, w: inout Writer, f: Format) }                          // `{x}`: for people
+Debug   :: trait { debug :: fn(self, w: inout Writer, f: Format) { debugFields(self, w, f) } }   // `{x:?}`, `{x=}`: for programmers
+```
+
+- **`Display` is written on purpose**, as in Rust: `{p}` on a type without it is an error ("`Point` has no Display; write `{p:?}`, or
+  `extend Point: Display`"), so user-facing text never shows a field dump by accident. A meta function can make one from a template:
+  `#[display("({x}, {y})")] Point :: struct { x: f32, y: f32 }`.
+- **`Debug` is automatic.** Its provided `debug` walks the type record (section 25), unrolled per type at compile time, so every struct, enum,
+  tuple and array prints as `Point { x: 1, y: 2 }` with no annotation; a pointer prints its address and is not followed. A type writes its own
+  `debug` to override it.
+- **The compiler's opaque types print through their bindings.** `Code`, `Span`, `Ident`, `Token`, the metaprogramming types (`Decl`, `Package`,
+  the event payloads, nodes; `frontend-meta.md`) and the build program's (`Workspace`, `BuildResult`, ...) declare `show` and `debug` as
+  `@compiler` functions, so `{d}` is a declaration's name and `{d:?}` its kind, name and place (`fn parse at src/parse.dk:12:1`); `{c}` is a
+  piece of code as written; `{span}` is `file:line:col`. A `type` value prints its name (`{T}` is `Array(i32)`).
+- **Leaves** are bound in `fmt.dk`: integers, floats, `bool`, `str` and `String` (`debug` quotes and escapes), `?T`, `T ! E`, slices.
+- An `Error` (section 42) shows its `message`: `{e}` is the message, `{e:?}` the value.
+- At compile time the same functions run on the VM; what compile-time code prints goes to the build log, and `error(...)` messages are
+  interpolated strings like any other.
+
+### The format spec
+
+```text
+{x}           Display                     {x:?}        Debug              {x:#?}       Debug, one field per line
+{x=}          `x=` then Debug             {x=:.2}      `x=` then Display with the spec (Python's rule)
+{n:x} {n:X}   hex                         {n:#x}       hex with 0x        {n:b} {n:o}  binary, octal
+{f:.3}        3 digits after the point    {f:e}        exponent           {n:,}        thousands separators
+{s:>10}       right in 10                 {s:<10} {s:^10}  left, centre   {s:*^10}     centre, filled with `*`
+{n:+}         always a sign               {n:08}       zero-padded to 8   {x:>{w}.{p}} width and precision from values
+```
+
+The spec is `[fill][align][sign][#][0][width][,][.precision][type]`, with `type` one of `?` (Debug), `x X b o e E`, or none (Display). It is
+read at compile time into a `Format`, whose shape fields are compile-time (`$`), so a `show` is specialized for its spec and costs what
+hand-written code would; only a width or precision from `{...}` is a run-time value. A spec a type can't use is an error at the string
+(`{s:x}` on a `str`).
+
+### How it reaches the IR
+
+An interpolated string is a `Text` until it lands: the literal pieces and a writer of each value with its `Format`. Where a `Text` is
+expected it is written straight to the destination; where a `String` is expected, `FromInterpolation` makes one through the context; where
+the IR takes a format string (`panic`, `cf.assert`) the values go into its placeholders. Nothing is formatted twice, and nothing allocates
+unless the destination is a `String`.

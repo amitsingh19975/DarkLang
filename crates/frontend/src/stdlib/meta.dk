@@ -1,4 +1,5 @@
 use .base
+use .fmt.{ Writer, Format }
 use .syntax.{ Code, Span, Ident }
 use .string.{ str }
 use .loc.{ Loc }
@@ -25,6 +26,9 @@ Stage :: enum { declared, header, sized, checked, lowered }
 Decl :: struct(opaque)
 
 extend Decl {
+    @compiler(Meta.Decl.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Decl.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.Decl.name)     name     :: fn(self) -> str
     @compiler(Meta.Decl.ident)    ident    :: fn(self) -> Ident       // for splicing: `#(d.ident())`
     @compiler(Meta.Decl.kind)     kind     :: fn(self) -> DeclKind
@@ -46,6 +50,9 @@ declOf :: fn(x: $T) -> ?Decl
 Package :: struct(opaque)
 
 extend Package {
+    @compiler(Meta.Package.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Package.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.Package.name)    name    :: fn(self) -> str
     @compiler(Meta.Package.path)    path    :: fn(self) -> str
     @compiler(Meta.Package.license) license :: fn(self) -> str
@@ -74,10 +81,18 @@ Capability :: enum {
 // arguments and attaches it; no code runs. The compiler keeps an index of declarations per tag, so `tagged = route` is a lookup.
 @comptime @compiler(Meta.Tag)
 Tag :: struct(opaque, $T: type = ())
+extend Tag($T) {
+    @compiler(Meta.Tag.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Tag.debug) debug :: fn(self, w: inout Writer, f: Format)
+}
 
 // any tag, whatever its data: what `tagged = ...` takes. A `Tag(T)` converts to it.
 @comptime @compiler(Meta.AnyTag)
 AnyTag :: struct(opaque)
+extend AnyTag {
+    @compiler(Meta.AnyTag.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.AnyTag.debug) debug :: fn(self, w: inout Writer, f: Format)
+}
 
 @compiler(Meta.tag)
 tag :: fn($T: type = ()) -> Tag(T)
@@ -136,11 +151,17 @@ EventAt :: fn($S: Stage, $K: DeclKind) -> type {
 }
 
 extend Declared($K, $G) {
+    @compiler(Meta.Declared.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Declared.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.decl) decl :: fn(self) -> Decl
     @compiler(Meta.code) code :: fn(self) -> Code             // the declaration as written
 }
 
 extend Header($K, $G) {
+    @compiler(Meta.Header.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Header.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.decl)  decl  :: fn(self) -> Decl
     @compiler(Meta.value) value :: fn(self) -> Code           // its value, for splicing; in a `.replace`, the value before the replacement
 }
@@ -156,6 +177,9 @@ extend Header($K, $G) where K != .function && K != .constant {
 }
 
 extend Sized($K, $G) {
+    @compiler(Meta.Sized.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Sized.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.decl) decl :: fn(self) -> Decl
 }
 
@@ -171,6 +195,9 @@ extend Sized($K, $G) where K == .function {
 }
 
 extend Checked($K, $G, $N) {
+    @compiler(Meta.Checked.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Checked.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.decl)   decl   :: fn(self) -> Decl
     @compiler(Meta.body)   body   :: fn(self) -> Body
     @compiler(Meta.locals) locals :: fn(self) -> []Local
@@ -182,11 +209,17 @@ extend Checked($K, $G, $N) where K == .function {
 }
 
 extend Lowered($K, $G) {
+    @compiler(Meta.Lowered.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Lowered.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.decl) decl :: fn(self) -> Decl
     @compiler(Meta.ir)   ir   :: fn(self) -> Ir
 }
 
 extend Missing($M, $N) {
+    @compiler(Meta.Missing.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Missing.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.Missing.name)    name    :: fn(self) -> str
     @compiler(Meta.Missing.owner)   owner   :: fn(self) -> ?type    // the type a member was looked for in
     @compiler(Meta.Missing.span)    span    :: fn(self) -> Span     // where it was looked for
@@ -194,6 +227,9 @@ extend Missing($M, $N) {
 }
 
 extend All($S, $K, $G) {
+    @compiler(Meta.All.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.All.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.All.items) items :: fn(self) -> []EventAt(S, K)
     len :: fn(self) -> usize = self.items().len
 }
@@ -201,6 +237,9 @@ extend All($S, $K, $G) {
 DiagKind :: enum { unresolved, unknownMember, typeMismatch, other }
 
 extend Diagnostic {
+    @compiler(Meta.Diagnostic.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Diagnostic.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.Diagnostic.kind)    kind    :: fn(self) -> DiagKind
     @compiler(Meta.Diagnostic.code)    code    :: fn(self) -> str       // "E063"
     @compiler(Meta.Diagnostic.level)   level   :: fn(self) -> Level
@@ -212,6 +251,9 @@ extend Diagnostic {
 }
 
 extend Output {
+    @compiler(Meta.Output.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Output.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.Output.target)  target  :: fn(self) -> str
     @compiler(Meta.Output.symbols) symbols :: fn(self) -> []Symbol
 }
@@ -224,6 +266,9 @@ extend Output {
 Signature :: struct(opaque)
 
 extend Signature {
+    @compiler(Meta.Signature.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Signature.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.Signature.params)     params     :: fn(self) -> []ParamDecl
     @compiler(Meta.Signature.param)      param      :: fn(self, name: str) -> ?ParamDecl
     @compiler(Meta.Signature.paramsType) paramsType :: fn(self) -> type    // the tuple of the parameter types: `...args: #(f.sig().paramsType())`
@@ -235,6 +280,9 @@ extend Signature {
 ParamDecl :: struct(opaque)
 
 extend ParamDecl {
+    @compiler(Meta.ParamDecl.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.ParamDecl.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.ParamDecl.name)  name  :: fn(self) -> str
     @compiler(Meta.ParamDecl.ident) ident :: fn(self) -> Ident
     @compiler(Meta.ParamDecl.type)  type  :: fn(self) -> type
@@ -248,6 +296,9 @@ ParamMode :: enum { in, inout, out, move }
 MemberDecl :: struct(opaque)
 
 extend MemberDecl {
+    @compiler(Meta.MemberDecl.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.MemberDecl.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.MemberDecl.name)   name   :: fn(self) -> str
     @compiler(Meta.MemberDecl.ident)  ident  :: fn(self) -> Ident
     @compiler(Meta.MemberDecl.type)   type   :: fn(self) -> type      // a variant without a payload: `()`
@@ -261,6 +312,9 @@ extend MemberDecl {
 Local :: struct(opaque)
 
 extend Local {
+    @compiler(Meta.Local.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Local.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.Local.name)  name  :: fn(self) -> str
     @compiler(Meta.Local.ident) ident :: fn(self) -> Ident
     @compiler(Meta.Local.type)  type  :: fn(self) -> type
@@ -272,6 +326,9 @@ extend Local {
 Body :: struct(opaque)
 
 extend Body {
+    @compiler(Meta.Body.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Body.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     // the body as new code: each node the function returns code for is replaced (its children are not visited again); `.none` keeps the node
     @compiler(Meta.Body.map)       map       :: fn(self, f: fn(n: Node) -> ?Code) -> Code
     @compiler(Meta.Body.mapBlocks) mapBlocks :: fn(self, f: fn(b: BlockNode) -> Code) -> Code
@@ -303,6 +360,9 @@ UnaryOp  :: enum { neg, logicalNot, bitNot, deref, other }
 
 @comptime @compiler(Meta.CallNode) CallNode :: struct(opaque)
 extend CallNode {
+    @compiler(Meta.CallNode.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.CallNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.CallNode.target) target :: fn(self) -> ?Decl          // none for a call through a value
     @compiler(Meta.CallNode.args)   args   :: fn(self) -> []Code
     @compiler(Meta.CallNode.type)   type   :: fn(self) -> type
@@ -312,6 +372,9 @@ extend CallNode {
 
 @comptime @compiler(Meta.MemberNode) MemberNode :: struct(opaque)
 extend MemberNode {
+    @compiler(Meta.MemberNode.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.MemberNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.MemberNode.owner)    owner    :: fn(self) -> type
     @compiler(Meta.MemberNode.name)     name     :: fn(self) -> str
     @compiler(Meta.MemberNode.base)     base     :: fn(self) -> Code
@@ -330,6 +393,9 @@ Place :: enum {
 
 @comptime @compiler(Meta.AssignNode) AssignNode :: struct(opaque)
 extend AssignNode {
+    @compiler(Meta.AssignNode.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.AssignNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.AssignNode.target) target :: fn(self) -> Place
     @compiler(Meta.AssignNode.value)  value  :: fn(self) -> Code
     @compiler(Meta.AssignNode.span)   span   :: fn(self) -> Span
@@ -338,6 +404,9 @@ extend AssignNode {
 
 @comptime @compiler(Meta.BinaryNode) BinaryNode :: struct(opaque)
 extend BinaryNode {
+    @compiler(Meta.BinaryNode.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.BinaryNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.BinaryNode.op)   op   :: fn(self) -> BinaryOp
     @compiler(Meta.BinaryNode.lhs)  lhs  :: fn(self) -> Code
     @compiler(Meta.BinaryNode.rhs)  rhs  :: fn(self) -> Code
@@ -348,6 +417,9 @@ extend BinaryNode {
 
 @comptime @compiler(Meta.UnaryNode) UnaryNode :: struct(opaque)
 extend UnaryNode {
+    @compiler(Meta.UnaryNode.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.UnaryNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.UnaryNode.op)      op      :: fn(self) -> UnaryOp
     @compiler(Meta.UnaryNode.operand) operand :: fn(self) -> Code
     @compiler(Meta.UnaryNode.type)    type    :: fn(self) -> type
@@ -356,6 +428,9 @@ extend UnaryNode {
 
 @comptime @compiler(Meta.LiteralNode) LiteralNode :: struct(opaque)
 extend LiteralNode {
+    @compiler(Meta.LiteralNode.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.LiteralNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.LiteralNode.type) type :: fn(self) -> type
     @compiler(Meta.LiteralNode.text) text :: fn(self) -> str
     @compiler(Meta.LiteralNode.code) code :: fn(self) -> Code
@@ -363,6 +438,9 @@ extend LiteralNode {
 
 @comptime @compiler(Meta.NameNode) NameNode :: struct(opaque)
 extend NameNode {
+    @compiler(Meta.NameNode.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.NameNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.NameNode.target) target :: fn(self) -> ?Decl          // none for a local
     @compiler(Meta.NameNode.local)  local  :: fn(self) -> ?Local
     @compiler(Meta.NameNode.type)   type   :: fn(self) -> type
@@ -371,12 +449,18 @@ extend NameNode {
 
 @comptime @compiler(Meta.BlockNode) BlockNode :: struct(opaque)
 extend BlockNode {
+    @compiler(Meta.BlockNode.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.BlockNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.BlockNode.span) span :: fn(self) -> Span
     @compiler(Meta.BlockNode.code) code :: fn(self) -> Code
 }
 
 @comptime @compiler(Meta.OtherNode) OtherNode :: struct(opaque)
 extend OtherNode {
+    @compiler(Meta.OtherNode.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.OtherNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.OtherNode.type) type :: fn(self) -> type
     @compiler(Meta.OtherNode.code) code :: fn(self) -> Code
 }
@@ -388,6 +472,9 @@ Fact :: enum { allocates, io, suspends, usesContext, mayNotReturn }
 Facts :: struct(opaque)
 
 extend Facts {
+    @compiler(Meta.Facts.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Facts.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.Facts.has) has  :: fn(self, f: Fact) -> bool
     @compiler(Meta.Facts.why) why  :: fn(self, f: Fact) -> ?Chain      // the call path to where it happens
     allocates :: fn(self) -> bool = self.has(.allocates)
@@ -397,12 +484,19 @@ extend Facts {
 // a call path, drawn under a diagnostic (`because = ...`)
 @comptime @compiler(Meta.Chain)
 Chain :: struct(opaque)
+extend Chain {
+    @compiler(Meta.Chain.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Chain.debug) debug :: fn(self, w: inout Writer, f: Format)
+}
 
 // a function's DIL, after lowering
 @comptime @compiler(Meta.Ir)
 Ir :: struct(opaque)
 
 extend Ir {
+    @compiler(Meta.Ir.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Ir.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Meta.Ir.text) text :: fn(self) -> str
 }
 

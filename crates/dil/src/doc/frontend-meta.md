@@ -80,7 +80,9 @@ event (`retry :: fn(f: Header(.function), times: u32 = 3)`), filled from `#[retr
 
 Every payload has `decl()`: a `Decl` with `name()`, `ident()`, `span()` (compile time), `loc()` (the run-time `Loc` of it), `package()`,
 `doc()`, `isPublic()`, `has(tag)` and `tag(t)`. Then the getters its stage allows, as the table says; `declOf(x)` gives the `Decl` of a type
-or a function value. In a `.replace`, `value()` is the value as it was before the replacement, so a wrapper calls it.
+or a function value. In a `.replace`, `value()` is the value as it was before the replacement, so a wrapper calls it. Every handle prints
+(`frontend-syntax.md` section 46): `{d}` is a declaration's name, `{d:?}` its kind, name and place, `{f.body()}` the code, `{span}` the
+place; so `error("`{d}` must not allocate")` and `w.log("{f:?}")` need nothing more.
 
 ### Changes: what the result means
 

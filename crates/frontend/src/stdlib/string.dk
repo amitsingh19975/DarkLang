@@ -24,6 +24,10 @@ extend String {
     }
     // the length in bytes is the field: `s.len` (a method of the same name would clash with it)
 
+    // the text as a `str`: the `{ptr, len}` prefix, no copy
+    @compiler(String.view)
+    view :: fn(self) -> in str
+
     // Frees the buffer through the allocator that made it (`self.ctx`, the owner's provenance), whatever the context is where the string goes
     // out of scope. An empty string never allocated: its pointer is the dangling one, which is never freed.
     @drop

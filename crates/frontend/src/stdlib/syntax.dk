@@ -1,3 +1,4 @@
+use .fmt.{ Writer, Format }
 builtin :: use @compiler(builtin)
 
 // The compiler's own ids. `opaque`: no fields the language can see. The binding gives each its layout (a plain integer across the boundary)
@@ -9,6 +10,24 @@ builtin :: use @compiler(builtin)
 @comptime @compiler(Span)    Span    :: struct(opaque)    // a source range
 @comptime @compiler(ShapeId) ShapeId :: struct(opaque)    // a declared sub-pattern, by name: a `Syntax` constant converts to it where an `Atom` is expected
 @comptime @compiler(Builder) Builder :: struct(opaque)    // what a form runs on its captures
+
+// each prints through its binding (fmt.dk, frontend-syntax.md section 46): a token or a name as written, a shape by its name
+extend Token {
+    @compiler(Token.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Token.debug) debug :: fn(self, w: inout Writer, f: Format)
+}
+extend Ident {
+    @compiler(Ident.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Ident.debug) debug :: fn(self, w: inout Writer, f: Format)
+}
+extend ShapeId {
+    @compiler(ShapeId.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(ShapeId.debug) debug :: fn(self, w: inout Writer, f: Format)
+}
+extend Builder {
+    @compiler(Builder.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Builder.debug) debug :: fn(self, w: inout Writer, f: Format)
+}
 
 @comptime
 Mode :: enum {
@@ -110,6 +129,9 @@ Syntax :: struct($R: type) {
 // compile-time values, and the call is replaced by the code it returns, before anything else sees it. `#run assert(c)` is therefore
 // `#run { if !(c) { panic(...) } }`: the same `assert` checks at compile time.
 extend Code {
+    @compiler(Code.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Code.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     // what the code is; a splice checks that it fits its position
     @compiler(Code.kind)
     kind :: fn(self) -> Category
@@ -130,6 +152,9 @@ extend Code {
 
 // Where a span starts, for messages (`file:line:col`); lines and columns count from 1.
 extend Span {
+    @compiler(Span.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Span.debug) debug :: fn(self, w: inout Writer, f: Format)
+
     @compiler(Span.file) file :: fn(self) -> []u8
     @compiler(Span.line) line :: fn(self) -> u32
     @compiler(Span.col)  col  :: fn(self) -> u32
