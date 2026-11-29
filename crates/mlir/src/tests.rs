@@ -2705,11 +2705,8 @@ fn the_code_a_jit_makes_is_registered_with_debuggers_with_its_line_table() {
     jit::lower(&context, &mut module).unwrap();
     jit::add_debug_info(&context, &mut module).unwrap();
     let orc = OrcJit::new().unwrap();
-    match orc.enable_debugger_support(file) {
-        // LLJIT links SystemZ code with RuntimeDyld, and the debugger plugin needs JITLink
-        Err(e) if cfg!(target_arch = "s390x") && e.contains("requires JITLink") => return,
-        result => result.unwrap_or_else(|e| panic!("{e}")),
-    }
+    orc.enable_debugger_support(file)
+        .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(orc.debug_file().as_deref(), Some(file));
     orc.add_module(&module, 0).unwrap();
     // a function is compiled (and its object registered) when it is first looked up
@@ -3003,10 +3000,7 @@ fn native_code_allocates_through_the_vm_heap() {
         text.contains("allocated by native code and never freed"),
         "{text}"
     );
-    // the native stack is named: `make`, called by `work`, called from the host (frame pointers are walked on aarch64 and x86-64 only)
-    if !cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
-        return;
-    }
+    // the native stack is named: `make`, called by `work`, called from the host
     for want in [
         "@make (native",
         "@work (native",
@@ -3440,9 +3434,8 @@ fn memref_alloc_and_dealloc_in_native_code_use_the_vm_heap() {
     let report = vm.leak_report();
     assert_eq!((report.leaks.len(), report.leaks[0].size), (1, 40));
     assert!(matches!(report.leaks[0].site, Site::Native(_)));
-    // (named from the frame pointers, which are walked on aarch64 and x86-64 only)
     assert!(
-        !cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) || report.render().contains("@on_purpose (native"),
+        report.render().contains("@on_purpose (native"),
         "{}",
         report.render()
     );
@@ -3822,10 +3815,6 @@ fn a_panic_deep_in_native_code_shows_the_native_functions_it_was_called_from() {
     }
     let error = vm.call_traced("a", &[Value::Int(1)]).unwrap_err();
     assert_eq!(error.message, "bad 2");
-    // the native frames are found by their frame pointers, which `vm::track` walks on aarch64 and x86-64 only
-    if !cfg!(any(target_arch = "aarch64", target_arch = "x86_64")) {
-        return;
-    }
     let names: Vec<&str> = error
         .backtrace
         .frames

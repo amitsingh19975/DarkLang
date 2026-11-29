@@ -154,6 +154,7 @@ pub(super) fn clear_site() {
 }
 
 /// The bounds of this thread's stack, `(lowest address, one past the highest)`; `None` when the platform cannot say.
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn stack_bounds() -> Option<(usize, usize)> {
     thread_local! {
         static BOUNDS: Option<(usize, usize)> = {
@@ -184,9 +185,10 @@ fn stack_bounds() -> Option<(usize, usize)> {
     BOUNDS.with(|b| *b)
 }
 
-/// The machine addresses of the calling stack: the return addresses along the chain of frame pointers (JIT code has no unwind tables registered, so
-/// the system's unwinder skips it; the frame pointer chain, which the platforms' ABIs keep, does not). The chain is followed only inside this
-/// thread's own stack, so reading it needs no care.
+/// The machine addresses of the calling stack: the return addresses along the chain of frame pointers on aarch64 and x86-64 (where JIT code may
+/// have no unwind tables registered, as on macOS, so the system's unwinder skips it; the frame pointer chain, which the ABIs keep, does not). The
+/// chain is followed only inside this thread's own stack, so reading it needs no care. Elsewhere (s390x, which keeps no chain unless all code is
+/// built with its backchain) it is the system's unwinder, which on Linux finds JIT code too: ORC registers its unwind tables.
 #[inline(never)]
 pub fn native_stack() -> Vec<usize> {
     native_stack_of(MAX_FRAMES)
@@ -199,6 +201,60 @@ const MAX_FRAMES: usize = 40;
 const DEEP_FRAMES: usize = 128;
 
 /// [`native_stack`], to at most `limit` frames (at most `DEEP_FRAMES`).
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[inline(never)]
+pub fn native_stack_of(limit: usize) -> Vec<usize> {
+    unwound(limit)
+}
+
+/// The return addresses the unwinder finds above this call (each frame's place in its caller, as the frame pointer walk gives).
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[inline(never)]
+fn unwound(limit: usize) -> Vec<usize> {
+    use std::ffi::c_int;
+    // the reasons `_Unwind_Backtrace`'s callback gives: go on, or stop
+    const NO_REASON: c_int = 0;
+    const END_OF_STACK: c_int = 5;
+    #[repr(C)]
+    struct Context {
+        _opaque: [u8; 0],
+    }
+    unsafe extern "C" {
+        fn _Unwind_Backtrace(trace: extern "C" fn(*mut Context, *mut c_void) -> c_int, data: *mut c_void) -> c_int;
+        fn _Unwind_GetIP(context: *mut Context) -> usize;
+    }
+    struct Walk {
+        found: [usize; DEEP_FRAMES],
+        count: usize,
+        limit: usize,
+        // the frames of this function and of `native_stack_of`, which the frame pointer walk does not give either
+        skip: usize,
+    }
+    extern "C" fn step(context: *mut Context, data: *mut c_void) -> c_int {
+        // SAFETY: `data` is the `Walk` below, alive through `_Unwind_Backtrace`; the context is the unwinder's
+        let (walk, ip) = unsafe { (&mut *(data as *mut Walk), _Unwind_GetIP(context)) };
+        if ip == 0 {
+            return END_OF_STACK;
+        }
+        if walk.skip > 0 {
+            walk.skip -= 1;
+            return NO_REASON;
+        }
+        walk.found[walk.count] = ip;
+        walk.count += 1;
+        if walk.count >= walk.limit { END_OF_STACK } else { NO_REASON }
+    }
+    let mut walk = Walk { found: [0; DEEP_FRAMES], count: 0, limit: limit.min(DEEP_FRAMES), skip: 2 };
+    if walk.limit == 0 {
+        return Vec::new();
+    }
+    // SAFETY: the callback only writes `walk`, within its bounds
+    unsafe { _Unwind_Backtrace(step, &mut walk as *mut Walk as *mut c_void) };
+    walk.found[..walk.count].to_vec()
+}
+
+/// [`native_stack`], to at most `limit` frames (at most `DEEP_FRAMES`).
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[inline(never)]
 pub fn native_stack_of(limit: usize) -> Vec<usize> {
     let mut frame: usize;
@@ -210,10 +266,6 @@ pub fn native_stack_of(limit: usize) -> Vec<usize> {
     #[cfg(target_arch = "x86_64")]
     unsafe {
         std::arch::asm!("mov {}, rbp", out(reg) frame);
-    }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-    {
-        frame = 0;
     }
     let Some((low, high)) = stack_bounds() else {
         return Vec::new();
