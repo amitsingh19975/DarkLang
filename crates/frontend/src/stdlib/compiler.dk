@@ -16,7 +16,7 @@ OutputKind :: enum { executable, staticLibrary, sharedLibrary }
 GpuBackend :: enum { spirv, metal, ptx, gcn, wgsl }
 
 // Options are a struct of optional fields: `w.set(.{ opt = .speed, lto = true })` changes what it names and nothing else.
-Options :: struct {
+Options :: struct.comptime {
     opt:              ?OptLevel     = .none,
     lto:              ?bool         = .none,
     targets:          ?[]str        = .none,     // target triples or names: "linux-x64"; none: the host
@@ -30,7 +30,7 @@ Options :: struct {
 
 // Which declarations a meta function runs on: every field is optional, and the ones given must all match. The fields become index lookups and bit
 // tests; only `filter` runs code.
-Select :: struct {
+Select :: struct.comptime {
     package:  ?Package = .none,
     path:     ?str     = .none,      // a glob inside the package: "audio/**"
     kind:     ?DeclKind = .none,
@@ -40,7 +40,7 @@ Select :: struct {
     filter:   ?fn(d: Decl) -> bool = .none,
 }
 
-WorkspaceOptions :: struct {
+WorkspaceOptions :: struct.comptime {
     name:   str,
     target: ?str        = .none,     // none: the same as the workspace that made it; "host": the machine running the build
     mode:   ?BuildMode  = .none,
@@ -48,7 +48,7 @@ WorkspaceOptions :: struct {
     deps:   []Package   = [],
 }
 
-@comptime @compiler(Build.Workspace)
+@compiler(Build.Workspace)
 Workspace :: struct(opaque)
 
 extend Workspace {
@@ -90,7 +90,7 @@ extend Workspace {
 }
 
 // the command line after `dark build`: `--name=value` and `--flag`
-@comptime @compiler(Build.Args)
+@compiler(Build.Args)
 Args :: struct(opaque)
 
 extend Args {
@@ -102,7 +102,7 @@ extend Args {
     @compiler(Build.Args.list) list :: fn(self, name: str) -> ?[]str      // `--targets=a,b,c`
 }
 
-@comptime @compiler(Build.Result)
+@compiler(Build.Result)
 BuildResult :: struct(opaque)
 
 extend BuildResult {
@@ -117,7 +117,7 @@ extend BuildResult {
     @compiler(Build.Result.errors)     errors     :: fn(self) -> []Diagnostic
 }
 
-@comptime @compiler(Build.Artifact)
+@compiler(Build.Artifact)
 Artifact :: struct(opaque)
 
 extend Artifact {
@@ -131,7 +131,7 @@ extend Artifact {
 }
 
 // something compiled that compile-time code can call (a variant, a tool built by another workspace)
-@comptime @compiler(Build.Runnable)
+@compiler(Build.Runnable)
 Runnable :: struct(opaque)
 extend Runnable {
     @compiler(Build.Runnable.show)  show  :: fn(self, w: inout Writer, f: Format)
@@ -144,13 +144,13 @@ extend Runnable {
 
 EventKind :: enum { package, declared, header, sized, checked, lowered, missing, diagnostic, idle, done }
 
-InterceptOptions :: struct {
+InterceptOptions :: struct.comptime {
     events: []EventKind,
     in:     Select = .{},
 }
 
 // what the loop receives: only the kinds it asked for, so a `match` over them needs no `_` arm
-Event :: enum {
+Event :: enum.comptime {
     package(Package),
     declared(Declared(.any)),
     header(Header(.any)),
@@ -168,7 +168,7 @@ extend Event {
     @compiler(Build.Event.reply) reply :: fn(self, c: Change)
 }
 
-@comptime @compiler(Build.Intercept)
+@compiler(Build.Intercept)
 Intercept :: struct(opaque)
 
 extend Intercept {
@@ -179,7 +179,7 @@ extend Intercept {
     @compiler(Build.Intercept.next) next :: fn(inout self) -> ?Event
 }
 
-@comptime @compiler(Build.Idle)
+@compiler(Build.Idle)
 Idle :: struct(opaque)
 
 extend Idle {

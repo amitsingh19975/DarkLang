@@ -8,7 +8,8 @@ use .reflection.{ TypeInfo }
 // Compile-time metaprogramming (frontend-meta.md). A tag marks a declaration; a meta function runs on a declaration at an event and returns a
 // `Change`. The parameter type is the event: `json :: fn(t: Header(.record)) -> Change` runs for structs once their fields are known.
 //
-// Everything here is compile time only (`@comptime`): a run-time value can't hold one, and a function that takes one is a compile-time function.
+// Everything here is compile time only, inferred from the compiler's opaque roots (frontend-syntax.md section 4): a run-time value can't hold
+// one, and a function that takes one is a compile-time function.
 // The compiler's own data is reached through opaque handles and `@compiler` getters, so nothing is copied and nothing is computed until asked.
 
 // =====================================================================================================================
@@ -22,7 +23,7 @@ DeclKind :: enum { function, record, variants, type, constant, any }
 // how much is known about a declaration, in the order it becomes known
 Stage :: enum { declared, header, sized, checked, lowered }
 
-@comptime @compiler(Meta.Decl)
+@compiler(Meta.Decl)
 Decl :: struct(opaque)
 
 extend Decl {
@@ -46,7 +47,7 @@ extend Decl {
 @compiler(Meta.declOf)
 declOf :: fn(x: $T) -> ?Decl
 
-@comptime @compiler(Meta.Package)
+@compiler(Meta.Package)
 Package :: struct(opaque)
 
 extend Package {
@@ -79,7 +80,7 @@ Capability :: enum {
 
 // A typed mark on a declaration: `test :: tag()`, `route :: tag(Route)`. `#[route(.get, "/users")]` above a declaration builds a `Route` from the
 // arguments and attaches it; no code runs. The compiler keeps an index of declarations per tag, so `tagged = route` is a lookup.
-@comptime @compiler(Meta.Tag)
+@compiler(Meta.Tag)
 Tag :: struct(opaque, $T: type = ())
 extend Tag($T) {
     @compiler(Meta.Tag.show)  show  :: fn(self, w: inout Writer, f: Format)
@@ -87,7 +88,7 @@ extend Tag($T) {
 }
 
 // any tag, whatever its data: what `tagged = ...` takes. A `Tag(T)` converts to it.
-@comptime @compiler(Meta.AnyTag)
+@compiler(Meta.AnyTag)
 AnyTag :: struct(opaque)
 extend AnyTag {
     @compiler(Meta.AnyTag.show)  show  :: fn(self, w: inout Writer, f: Format)
@@ -102,41 +103,41 @@ tag :: fn($T: type = ()) -> Tag(T)
 // =====================================================================================================================
 
 // when the declaration exists: its name, kind, tags and the syntax as written
-@comptime @compiler(Meta.Declared)
+@compiler(Meta.Declared)
 Declared :: struct(opaque, $K: DeclKind, $tagged: ?AnyTag = .none)
 
 // when its signature or fields are known
-@comptime @compiler(Meta.Header)
+@compiler(Meta.Header)
 Header :: struct(opaque, $K: DeclKind, $tagged: ?AnyTag = .none)
 
 // when its layout is known (types)
-@comptime @compiler(Meta.Sized)
+@compiler(Meta.Sized)
 Sized :: struct(opaque, $K: DeclKind, $tagged: ?AnyTag = .none)
 
 // after its body is checked, before the body is published; `nodes` limits it to bodies that have one of these kinds (a bitset test, no code runs)
-@comptime @compiler(Meta.Checked)
+@compiler(Meta.Checked)
 Checked :: struct(opaque, $K: DeclKind, $tagged: ?AnyTag = .none, $nodes: []NodeKind = [])
 
 // after it is lowered to DIL, before it is published
-@comptime @compiler(Meta.Lowered)
+@compiler(Meta.Lowered)
 Lowered :: struct(opaque, $K: DeclKind, $tagged: ?AnyTag = .none)
 
 // when a lookup finds nothing: a member of a type, or a name in a scope
 MissingKind :: enum { member, name, any }
 
-@comptime @compiler(Meta.Missing)
+@compiler(Meta.Missing)
 Missing :: struct(opaque, $M: MissingKind, $name: ?str = .none)
 
 // once, when every matching declaration has reached the stage; the list is in source order
-@comptime @compiler(Meta.All)
+@compiler(Meta.All)
 All :: struct(opaque, $S: Stage, $K: DeclKind, $tagged: ?AnyTag = .none)
 
 // when an error or a warning is reported
-@comptime @compiler(Meta.Diagnostic)
+@compiler(Meta.Diagnostic)
 Diagnostic :: struct(opaque)
 
 // before the executable or library is written
-@comptime @compiler(Meta.Output)
+@compiler(Meta.Output)
 Output :: struct(opaque)
 
 // the payload type of each stage, for `All`
@@ -262,7 +263,7 @@ extend Output {
 // What the payloads hold
 // =====================================================================================================================
 
-@comptime @compiler(Meta.Signature)
+@compiler(Meta.Signature)
 Signature :: struct(opaque)
 
 extend Signature {
@@ -276,7 +277,7 @@ extend Signature {
     paramNames :: fn(self) -> []str = self.params().map(fn(p) = p.name())
 }
 
-@comptime @compiler(Meta.ParamDecl)
+@compiler(Meta.ParamDecl)
 ParamDecl :: struct(opaque)
 
 extend ParamDecl {
@@ -292,7 +293,7 @@ extend ParamDecl {
 ParamMode :: enum { in, inout, out, move }
 
 // a field of a struct or a variant of an enum
-@comptime @compiler(Meta.MemberDecl)
+@compiler(Meta.MemberDecl)
 MemberDecl :: struct(opaque)
 
 extend MemberDecl {
@@ -308,7 +309,7 @@ extend MemberDecl {
     @compiler(Meta.MemberDecl.tag)    tag    :: fn(self, t: Tag($T)) -> ?T
 }
 
-@comptime @compiler(Meta.Local)
+@compiler(Meta.Local)
 Local :: struct(opaque)
 
 extend Local {
@@ -322,7 +323,7 @@ extend Local {
 }
 
 // a checked function body: typed nodes to read; `map` and `mapBlocks` make the new body as code, and the body splices into a quote (`#(f.body())`)
-@comptime @compiler(Meta.Body)
+@compiler(Meta.Body)
 Body :: struct(opaque)
 
 extend Body {
@@ -343,7 +344,7 @@ extend Body {
 NodeKind :: enum { call, member, assign, binary, unary, literal, name, block, other }
 
 // a node of a checked body. A curated set: the compiler's own nodes map onto these, so meta functions don't break when the compiler's change
-Node :: enum {
+Node :: enum.comptime {
     call(CallNode),
     member(MemberNode),
     assign(AssignNode),
@@ -358,7 +359,7 @@ Node :: enum {
 BinaryOp :: enum { add, sub, mul, div, rem, bitAnd, bitOr, bitXor, shl, shr, eq, ne, lt, le, gt, ge, logicalAnd, logicalOr, other }
 UnaryOp  :: enum { neg, logicalNot, bitNot, deref, other }
 
-@comptime @compiler(Meta.CallNode) CallNode :: struct(opaque)
+@compiler(Meta.CallNode) CallNode :: struct(opaque)
 extend CallNode {
     @compiler(Meta.CallNode.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.CallNode.debug) debug :: fn(self, w: inout Writer, f: Format)
@@ -370,7 +371,7 @@ extend CallNode {
     @compiler(Meta.CallNode.code)   code   :: fn(self) -> Code
 }
 
-@comptime @compiler(Meta.MemberNode) MemberNode :: struct(opaque)
+@compiler(Meta.MemberNode) MemberNode :: struct(opaque)
 extend MemberNode {
     @compiler(Meta.MemberNode.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.MemberNode.debug) debug :: fn(self, w: inout Writer, f: Format)
@@ -384,14 +385,14 @@ extend MemberNode {
 }
 
 // what an assignment writes to
-Place :: enum {
+Place :: enum.comptime {
     local(Local),
     field(MemberNode),
     index(Code),
     deref(Code),
 }
 
-@comptime @compiler(Meta.AssignNode) AssignNode :: struct(opaque)
+@compiler(Meta.AssignNode) AssignNode :: struct(opaque)
 extend AssignNode {
     @compiler(Meta.AssignNode.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.AssignNode.debug) debug :: fn(self, w: inout Writer, f: Format)
@@ -402,7 +403,7 @@ extend AssignNode {
     @compiler(Meta.AssignNode.code)   code   :: fn(self) -> Code
 }
 
-@comptime @compiler(Meta.BinaryNode) BinaryNode :: struct(opaque)
+@compiler(Meta.BinaryNode) BinaryNode :: struct(opaque)
 extend BinaryNode {
     @compiler(Meta.BinaryNode.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.BinaryNode.debug) debug :: fn(self, w: inout Writer, f: Format)
@@ -415,7 +416,7 @@ extend BinaryNode {
     @compiler(Meta.BinaryNode.code) code :: fn(self) -> Code
 }
 
-@comptime @compiler(Meta.UnaryNode) UnaryNode :: struct(opaque)
+@compiler(Meta.UnaryNode) UnaryNode :: struct(opaque)
 extend UnaryNode {
     @compiler(Meta.UnaryNode.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.UnaryNode.debug) debug :: fn(self, w: inout Writer, f: Format)
@@ -426,7 +427,7 @@ extend UnaryNode {
     @compiler(Meta.UnaryNode.code)    code    :: fn(self) -> Code
 }
 
-@comptime @compiler(Meta.LiteralNode) LiteralNode :: struct(opaque)
+@compiler(Meta.LiteralNode) LiteralNode :: struct(opaque)
 extend LiteralNode {
     @compiler(Meta.LiteralNode.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.LiteralNode.debug) debug :: fn(self, w: inout Writer, f: Format)
@@ -436,7 +437,7 @@ extend LiteralNode {
     @compiler(Meta.LiteralNode.code) code :: fn(self) -> Code
 }
 
-@comptime @compiler(Meta.NameNode) NameNode :: struct(opaque)
+@compiler(Meta.NameNode) NameNode :: struct(opaque)
 extend NameNode {
     @compiler(Meta.NameNode.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.NameNode.debug) debug :: fn(self, w: inout Writer, f: Format)
@@ -447,7 +448,7 @@ extend NameNode {
     @compiler(Meta.NameNode.code)   code   :: fn(self) -> Code
 }
 
-@comptime @compiler(Meta.BlockNode) BlockNode :: struct(opaque)
+@compiler(Meta.BlockNode) BlockNode :: struct(opaque)
 extend BlockNode {
     @compiler(Meta.BlockNode.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.BlockNode.debug) debug :: fn(self, w: inout Writer, f: Format)
@@ -456,7 +457,7 @@ extend BlockNode {
     @compiler(Meta.BlockNode.code) code :: fn(self) -> Code
 }
 
-@comptime @compiler(Meta.OtherNode) OtherNode :: struct(opaque)
+@compiler(Meta.OtherNode) OtherNode :: struct(opaque)
 extend OtherNode {
     @compiler(Meta.OtherNode.show)  show  :: fn(self, w: inout Writer, f: Format)
     @compiler(Meta.OtherNode.debug) debug :: fn(self, w: inout Writer, f: Format)
@@ -468,7 +469,7 @@ extend OtherNode {
 // facts the compiler inferred about a function (frontend-syntax.md section 43)
 Fact :: enum { allocates, io, suspends, usesContext, mayNotReturn }
 
-@comptime @compiler(Meta.Facts)
+@compiler(Meta.Facts)
 Facts :: struct(opaque)
 
 extend Facts {
@@ -482,7 +483,7 @@ extend Facts {
 }
 
 // a call path, drawn under a diagnostic (`because = ...`)
-@comptime @compiler(Meta.Chain)
+@compiler(Meta.Chain)
 Chain :: struct(opaque)
 extend Chain {
     @compiler(Meta.Chain.show)  show  :: fn(self, w: inout Writer, f: Format)
@@ -490,7 +491,7 @@ extend Chain {
 }
 
 // a function's DIL, after lowering
-@comptime @compiler(Meta.Ir)
+@compiler(Meta.Ir)
 Ir :: struct(opaque)
 
 extend Ir {
@@ -500,7 +501,7 @@ extend Ir {
     @compiler(Meta.Ir.text) text :: fn(self) -> str
 }
 
-Symbol :: struct { name: str, size: u64 }
+Symbol :: struct.comptime { name: str, size: u64 }
 
 // =====================================================================================================================
 // Changes: the result of a meta function
@@ -508,7 +509,7 @@ Symbol :: struct { name: str, size: u64 }
 
 // A change is applied before the stage it belongs to is published, so nothing ever read the old version. A change an event doesn't allow is an
 // error at the `return` ("`.rewrite` needs a `Checked` event; this one runs at `Header`").
-Change :: enum {
+Change :: enum.comptime {
     none,
     add(Code),          // new declarations after the subject (same module; written to a generated file)
     replace(Code),      // the subject's new value (Declared, Header, Checked)
@@ -525,10 +526,10 @@ Change :: enum {
     many([]Change),
 }
 
-Hint       :: struct { text: str, fix: ?str = .none }
-FileOut    :: struct { path: str, bytes: []u8 }
-SectionOut :: struct { name: str, bytes: []u8 }
-SymbolOut  :: struct { name: str, value: u64 }
+Hint       :: struct.comptime { text: str, fix: ?str = .none }
+FileOut    :: struct.comptime { path: str, bytes: []u8 }
+SectionOut :: struct.comptime { name: str, bytes: []u8 }
+SymbolOut  :: struct.comptime { name: str, value: u64 }
 
 // =====================================================================================================================
 // Reporting

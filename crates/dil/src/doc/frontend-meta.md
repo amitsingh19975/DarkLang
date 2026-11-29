@@ -30,8 +30,8 @@ over ordinary values (an event, a node, a diagnostic). The `#` forms (`#match`, 
 level of the program being compiled, where they choose what code exists (`#for f in #(fields) { ... }` writes one line per field).
 
 The types are declared in the stdlib: `meta.dk` holds what meta functions use (tags, the events, `Change`, `Decl`, the typed nodes) and
-`compiler.dk` what the build program uses (`Workspace`, `Select`, options, the intercept loop). They are `@comptime` types
-(`frontend-syntax.md` section 4) and the compiler's data is reached through opaque handles and `@compiler` getters, so payloads are read with
+`compiler.dk` what the build program uses (`Workspace`, `Select`, options, the intercept loop). They are compile time only
+(inferred from the compiler's roots, `frontend-syntax.md` section 4) and the compiler's data is reached through opaque handles and `@compiler` getters, so payloads are read with
 calls: `f.decl().name()`, `t.members()`. Nothing is copied, and nothing is computed until it is asked for.
 
 A meta function's **parameter type** is the event it runs on (which kind of declaration, how much is known about it); its **result** is what it
@@ -87,7 +87,7 @@ place; so `error("`{d}` must not allocate")` and `w.log("{f:?}")` need nothing m
 ### Changes: what the result means
 
 ```text
-Change :: enum {
+Change :: enum.comptime {
     none,
     add(Code),              // new declarations, placed after the subject (same module, a generated file)
     replace(Code),          // the subject's new value; its later stages are computed from it

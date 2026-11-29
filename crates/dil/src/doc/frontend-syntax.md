@@ -138,9 +138,9 @@ S :: struct(packed) { a: i3, b: i5 }
   | Marker | Means | Examples |
   |---|---|---|
   | `X(...)` | what a type is made from: its representation (layout or storage) and its parameters, told apart by `$` | `struct(c)`, `struct(packed)`, `struct(transparent)`, `struct(opaque)`, `enum(u8)`, `enum(c, u8)`; `enum($T: type, $E: type)`, `struct(c, $T: type)` |
-  | `X.name` | a variant of the construct (its grammar or lowering differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `for.parallel`; a part: `for.reduce` |
+  | `X.name` | a variant of the construct (its grammar or lowering differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `for.parallel`, `struct.comptime`; a part: `for.reduce` |
   | `@attr` | a property or a hint: the grammar is unchanged | `@private`, `@inline`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@pinned`, `@explicit`, `@unsafe`, `@deref`, `@drop`, `@typeInfo(...)` |
-  | `#X`, `#( )`, `#{ }`, `#[ ]` | compile time: a construct, an evaluation, a quote, functions applied to a declaration | `#if`, `#match`, `#for`, `#ir`; `#(fib(30))`, `#run fib(30)`, `#loc`, `price#p` (a capture); `#{ x + 1 }`; `#[flags]` (section 40) |
+  | `#X`, `#( )`, `#{ }`, `#[ ]` | compile time: a construct, an evaluation, a quote, functions applied to a declaration | `#if`, `#match`, `#for`, `#ir`; `#(fib(30))`, `#run fib(30)`, `#loc`, `#known(p)`, `price#p` (a capture); `#{ x + 1 }`; `#[flags]` (section 40) |
 
   Inside `X(...)` each item is decided by its first token: `$` starts a parameter (section 19), anything else is a representation word, so the
   two may be mixed in one list and the parser never looks further.
@@ -153,7 +153,7 @@ S :: struct(packed) { a: i3, b: i5 }
   (`else`, `=>`, `in`) are its own grammar and stay plain. `#` is
   separate because compile-time evaluation applies to every construct the same way. One exception: `using #if` keeps the keyword `using` (the
   same word as `using` on a field), section 31.
-  The marker attribute (section 4) is a placeholder. `@private` also covers plain constants (`@private limit :: 10`); `@private(file)` limits a name
+  `@private` also covers plain constants (`@private limit :: 10`); `@private(file)` limits a name
   to its file, and plain `@private` to its package (section 6).
 - One paren group after `fn` is always the parameters.
 - A dotted part is a variant (the table above). After `fn` it is a flavour (`fn.ir`, `fn.syntax`): it decides how the declaration is read and
@@ -178,7 +178,7 @@ struct(transparent)         exactly its single field's IR type
 struct(opaque)              no fields the language sees: with `@compiler(X)`, the compiler's type (an id: an integer, copy, `==`, hash);
                             without one, an incomplete type, used only behind a pointer (an FFI handle: no size, never a local or a field)
 Foo<T> generic             type.def @Foo = ... (its parameters, `!gen.t<0>`, written where they are used)
-marked (host) types        no IR type: an error in any IR signature
+compile-time-only types    no IR type: an error in any IR signature (below)
 ```
 
 - Layout is declared, never guessed: a type's layout follows a fixed, documented rule, and `fn.ir` code that touches a
@@ -215,20 +215,39 @@ marked (host) types        no IR type: an error in any IR signature
 - A language function is an IR `func.func`. Its symbol is its path (`std.array.withCapacity`); an overload gets a
   mangled suffix from its signature.
 
-### The marker
+### Compile-time-only types
 
-`@comptime` on a type, for types that never exist at runtime (a *marked* type). It means:
+Some types never exist at run time. The compiler infers which; a declaration may also say so.
 
-1. The type has no target layout: target `sizeOf`, runtime storage and FFI are errors. It does have a host layout in
-   the VM, so comptime code constructs, matches and stores values normally.
-2. A value of the type can't reach runtime code or an IR signature.
-3. It propagates to containing types and to functions that take, return or build such values. Calling such a function
-   from runtime code is an error.
+- **The roots** are the compiler's opaque types whose binding (section 10) is compile time only: `Token`, `Ident`, `Code`,
+  `Span`, `ShapeId`, `Builder` (`syntax.dk`) and the handles of `meta.dk` and `compiler.dk` (`Decl`, `Tag`, the event payloads,
+  `Workspace`; `frontend-meta.md`). The binding table says which.
+- **The `comptime` variant** makes a root of the type it declares: `struct.comptime`, `enum.comptime`, `union.comptime`.
+  It is optional. Written on a type that holds no root, it keeps a type made only for compile-time code (a macro's state,
+  a table a meta function builds) out of run-time code, even after a refactor; written on one that already holds a root,
+  it states what the compiler infers anyway. It takes parameters (`struct.comptime($T: type)`) but no representation word:
+  `struct.comptime(packed)` is an error, since the type has no target layout to describe.
 
-The marked roots are `Leaf`, `Mode`, `Category`, `ShapeId`, `Kind` and the types built from them, `Flavour`, the
-compiler's opaque `Token`, `Ident`, `Code`, `Span`, `ShapeId`, `Builder`, and the metaprogramming types of `meta.dk` and `compiler.dk`
-(`Decl`, `Tag`, the event payloads, `Workspace`; `frontend-meta.md`). The error names the chain: which type, through which field, reaches
-which runtime function. It is orthogonal to the compiler binding (section 10): `Leaf` has both, `Array` only the binding.
+  ```text
+  MacroState :: struct.comptime {      // plain fields, still never at run time
+      depth: u32,
+      seen:  [..]str,
+  }
+  ```
+- **It spreads** to every type that holds one (a field, a payload, an element, a generic argument) and to every function
+  that takes, returns or builds a value of such a type. A plain enum such as `Category` or `Mode` holds none, so it is an
+  ordinary type and can be used at run time; `Kind` holds shapes, so it is compile time only.
+
+A compile-time-only type:
+
+1. Has no target layout: target `sizeOf`, runtime storage and FFI are errors. It does have a host layout in the VM, so
+   comptime code constructs, matches and stores values normally.
+2. Can't reach runtime code or an IR signature. Calling a function that takes, returns or builds one from runtime code
+   is an error.
+
+The error names the chain: which root, through which field or call, reaches which runtime function. It is orthogonal to the
+binding itself: `Leaf` has a binding and is an ordinary type, `Code` has one and is a root, `Array` has one and holds a root
+only when its element does.
 
 ## 5. Library base
 
@@ -282,7 +301,49 @@ extend [..]$T: FromArrayLiteral(T) { fromArray :: fn(elems: move [$N]T) -> Self 
 @compiler(Literal.none)
 FromNoneLiteral :: trait { fromNone :: fn() -> Self }
 extend ?$T: FromNoneLiteral { fromNone :: fn() -> Self { return none } }
+
+@compiler(Literal.block)
+FromBlock :: trait { fromBlock :: fn(block: Code) -> Code }                  // compile time: the block as written -> what it means
 ```
+
+**Block literals.** A block `{ ... }` written where the expected type has a `fromBlock` hook (most often a trailing block, section 41) is not
+checked as a block: the hook receives it as `Code` at compile time, before anything checks it, and the code it returns is checked in its
+place. This is Swift's result builders as a library protocol, chosen by the expected type like every other literal:
+
+```text
+// a UI library: a block of views is a tuple of views; `if` and `for` become views too
+Content :: struct($V: type) { view: V }
+extend Content($V): FromBlock {
+    fromBlock :: fn(block: Code) -> Code {
+        locals := [..]Code.new()
+        views := [..]Code.new()
+        for st in block.statements() {
+            match st.form() {
+                .expr(e)                => views.push(e),
+                .decl(d)                => locals.push(d),             // `x := ...` stays a statement before the views
+                .ifElse(c, then, other) => views.push(#{ Either.of(#(c), #(Self.fromBlock(then)), #(Self.fromBlock(other ?? #{}))) }),
+                .forIn(p, it, body)     => views.push(#{ ForEach(#(it)) { #(p) in #(Self.fromBlock(body)) } }),
+                _                       => error("a view block holds views, `if`, `for` and local constants", at = st.span()),
+            }
+        }
+        return #{ { #for l in #(locals) { #(l) } Content(view = TupleView((#for v in #(views) { #(v), }))) } }
+    }
+}
+VStack :: fn(spacing: f32 = 8, content: Content($V)) -> Stack(V) = .{ spacing = spacing, content = content.view }
+
+// use: the trailing block's expected type is `Content($V)`, so it is transformed; `spacing` is an ordinary run-time argument
+VStack(spacing = gap) {
+    Text("Count: {count}")
+    if count > 10 { Text("That's a lot") }
+}
+```
+
+- The hook is pure compile-time code (section 43), so its result is cached by the block's text and scopes, and an error it reports points at
+  the statement it names.
+- Hygiene is that of quotes (section 40): the user's statements keep their scopes, the hook's own names are fresh.
+- A generic binder in the expected type (`Content($V)`) is solved from the checked result, after the transform (section 19, step 3).
+- A block where the expected type has no hook is an ordinary block (or closure); with several candidate overloads the arguments decide
+  first, and the block is transformed for the one chosen.
 - There are protocols for floats, booleans, characters, and later dictionaries and string interpolation. The hooks are pure
   comptime functions, so they fold to constants and cost nothing at run time; a hook's `check` message is the error.
 - The expected type picks the hook (`x: u8 = 300` calls `u8`'s). With no context, a default literal type declared in the
@@ -294,8 +355,8 @@ extend ?$T: FromNoneLiteral { fromNone :: fn() -> Self { return none } }
   protocol (`iter` gives a view-type iterator whose `next` returns `?in T`), `a..b` to range operators, `"a {x}"` to an
   interpolation protocol, and the type sugar to the library types it names.
 - **Type sugar is the compiler's**, not stdlib forms: `?T`, `[]T`, `[..]T`, `[N]T`, `[2, 3]T`, `[K: V]`, `dyn T`, `T ! E`, and `A | B`
-  between types. Each reaches its library type through that type's binding (`@compiler(Optional)`, `@compiler(Slice)`, `@compiler(Result)`,
-  ...), so the type itself stays ordinary library code. The sugar can't be replaced; the types can be extended like any other.
+  between types, and `some T` in a result type (section 20). Each library type is reached through that type's binding (`@compiler(Optional)`,
+  `@compiler(Slice)`, `@compiler(Result)`, ...), so the type itself stays ordinary library code. The sugar can't be replaced; the types can be extended like any other.
 
 ## 6. Imports and directives
 
@@ -507,24 +568,24 @@ Leaf :: enum {
 @compiler(ShapeId) ShapeId :: struct(opaque)    // a declared sub-pattern, by name
 @compiler(Builder) Builder :: struct(opaque)    // what a form runs on its captures
 
-Atom :: enum {
+Atom :: enum.comptime {
     @compiler(Kind.Atom.leaf) leaf(Leaf),   @compiler(Kind.Atom.shape) shape(ShapeId),   @compiler(Kind.Atom.token) exact(Token),
 }
-Alt  :: struct { @compiler(Kind.Alt.of) of: Array(Atom) }                 // .oneOf(...)
-RepOf :: enum { @compiler(Kind.RepOf.atom) atom(Atom),   @compiler(Kind.RepOf.alt) alt(Alt) }
-Rep  :: struct {                                                          // .opt / .many / .some
+Alt  :: struct.comptime { @compiler(Kind.Alt.of) of: Array(Atom) }                 // .oneOf(...)
+RepOf :: enum.comptime { @compiler(Kind.RepOf.atom) atom(Atom),   @compiler(Kind.RepOf.alt) alt(Alt) }
+Rep  :: struct.comptime {                                                          // .opt / .many / .some
     @compiler(Kind.Rep.of)   of: RepOf,
     @compiler(Kind.Rep.mode) mode: Mode,
     @compiler(Kind.Rep.sep)  sep: ?Token,
 }
-Kind :: enum { @compiler(Kind.atom) atom(Atom),   @compiler(Kind.alt) alt(Alt),   @compiler(Kind.rep) rep(Rep) }
+Kind :: enum.comptime { @compiler(Kind.atom) atom(Atom),   @compiler(Kind.alt) alt(Alt),   @compiler(Kind.rep) rep(Rep) }
 
-Name :: enum { @compiler(Name.ident) ident(Ident),   @compiler(Name.token) token(Token) }
-Item :: struct { @compiler(Item.name) name: Name, @compiler(Item.kind) kind: ?Kind = .none, @compiler(Item.glued) glued: bool = false }   // none: the name is the exact token
-Glue :: enum { @compiler(Glue.glued) glued }                               // `.glued` in an item list, see section 9
+Name :: enum.comptime { @compiler(Name.ident) ident(Ident),   @compiler(Name.token) token(Token) }
+Item :: struct.comptime { @compiler(Item.name) name: Name, @compiler(Item.kind) kind: ?Kind = .none, @compiler(Item.glued) glued: bool = false }   // none: the name is the exact token
+Glue :: enum.comptime { @compiler(Glue.glued) glued }                               // `.glued` in an item list, see section 9
 
-Signature :: struct { @compiler(Signature.items) items: Array(Item), @compiler(Signature.result) result: ?Category }
-Syntax :: struct($R: type) {                                              // entry forms are Syntax(Code)
+Signature :: struct.comptime { @compiler(Signature.items) items: Array(Item), @compiler(Signature.result) result: ?Category }
+Syntax :: struct.comptime($R: type) {                                              // entry forms are Syntax(Code)
     @compiler(Syntax.sig) sig: Signature, @compiler(Syntax.build) build: Builder,
 }
 Flavour :: struct { ... }                                                 // attrs, items, result, body (section 11)
@@ -534,7 +595,7 @@ Flavour :: struct { ... }                                                 // att
 
 - A public `Syntax` constant with a result category registers when its module is imported. A comptime script can also
   build and register `Syntax` values; the registering module is fully evaluated before any importer is parsed.
-- `build` receives the captures and returns a `Code` (a sub-pattern may return any marked value, which is why `Syntax`
+- `build` receives the captures and returns a `Code` (a sub-pattern may return any compile-time-only value, which is why `Syntax`
   is generic in its result).
 - `fn.syntax` is sugar for a `Syntax` value:
   ```text
@@ -747,7 +808,7 @@ entries into scratch memory; ids cross as integers.
   `use @compiler(builtin)` anywhere else is an error.
 - Target primitives are IR types and ops (`fn.ir`), not `builtin`.
 - Compiler primitives, the complete list: the IR types and ops; the type builders `builtin.integer(N, lanes)`, `builtin.float(format, lanes)` and
-  `builtin.mask(lanes)` (a lane count of 1 is the scalar IR type, never `vector<1xT>`); the marked host types; every `@compiler`
+  `builtin.mask(lanes)` (a lane count of 1 is the scalar IR type, never `vector<1xT>`); the compile-time-only types; every `@compiler`
   binding (types, variants, fields, builtin functions) and the registry behind them; enum reflection (`variantCount`,
   `variantIndex`, `variantNamed`); `shapeNamed` (identifier to `ShapeId`); `check(cond, message)` (one generic
   definition-time error code, with the text written in the language); registration; the matcher and table builder; the
@@ -1053,6 +1114,29 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
   calls.
 - **Only at compile time.** Every instance is monomorphized, and there is no run-time dictionary or trait record (section 20), so all of this
   is resolved while compiling: at run time the system is rank-1, and a type that varies at run time is a `dyn` view or an `Any`.
+- **Baked if constant: `$$`.** A parameter written `$$n: u32` is baked when the caller passes a value known at compile time, and passed at run
+  time otherwise: one declaration behaves as a compile-time parameter or an ordinary one, chosen per call by what is passed. It is C++'s
+  `constexpr` behaviour per argument instead of per call: the constant arguments are folded in, the rest arrive at run time, and a call whose
+  `$$` arguments are all constant folds completely.
+  ```text
+  pow :: fn(x: f64, $$n: u32) -> f64 { r := 1.0; for _ in 0..n { r *= x }; return r }
+  pow(y, 3)        // an instance with n = 3: unrolled to y * y * y
+  pow(y, k)        // the one run-time version
+  ```
+  Each distinct constant has one instance, cached by (function, value), and in the IR a baked call is a call of a value-parameter instance
+  (`func.call @pow<3>`, `#gen.v`), so DIL or MLIR specializes it. Baking never changes meaning, so past a limit of instances per function
+  (16, settable by the build program) further constants use the run-time version, and `--trace=meta` says so.
+- **`#known(p)`** is a compile-time `bool` inside a function with a `$$p` parameter: `true` in a baked instance (where `p` is a constant),
+  `false` in the run-time version. It lets the body differ, not only fold:
+  ```text
+  matches :: fn($$pattern: str, s: str) -> bool {
+      #if #known(pattern) { m :: #run Regex.compile(pattern); return m.run(s) }      // compiled and checked while compiling
+      else { return (Regex.compile(pattern) ?? return false).run(s) }               // parsed when it runs
+  }
+  ```
+- **`bake`: arguments fixed once, a new function.** Jai's `#bake_arguments` is a library function here, since a still-generic function can be
+  a compile-time argument: `bake :: fn($f: Generic, ...$fixed: Named) -> Function` returns `f` with the named parameters removed and their
+  values baked. `square :: bake(pow, n = 2)` is a plain `fn(f64) -> f64` that captures nothing, so it is a function pointer, not a closure.
 - **IR mapping.** Binders become header parameters in order of first appearance, with their bounds; `fn.ir` bodies
   take the same binders in their parameter list.
 
@@ -1198,6 +1282,34 @@ d.area()                                                  // UFCS: a load of the
   which avoids the key-type mixing of static generics. `Dyn(A & B)` is one table with both member lists; upcasting is not
   in v1. `Dyn` is a borrowed view; an owning box would call the `drop` slot (with the ownership design).
 - Needs a compiler-tree primitive that builds a struct type from a list of fields (for `VTable(Tr)`).
+
+### Opaque results: `some Tr`
+
+`some Tr` as a function's result type is one concrete type, chosen by the function's body, that callers can't name: they see only that it
+satisfies `Tr`. It is the mirror of a generic parameter (the caller picks a `$T`; the body picks a `some`) and costs nothing at run time.
+
+```text
+card :: fn(title: String) -> some View = Text(title).padding().background(.surface)     // the type is Background(Padded(Text))
+row  :: fn(x: $T) -> some View where Display(T) = HStack { Text("{x}") }               // one hidden type per instance
+```
+
+| | `some Tr` | `dyn Tr` | `Any` |
+|---|---|---|---|
+| the type is known to | the compiler (only its name is hidden) | the program at run time | the program at run time |
+| what can be called | everything `Tr` offers, directly | everything `Tr` offers, through the vtable | nothing until downcast (`a.get(T)`) |
+| types behind it | one per function, or per generic instance | any, per value | any, per value |
+| size | known: stored by value | behind a pointer | 16 bytes: a type record and a pointer |
+
+- **One type per function.** Every return path must have the same type; two branches with different views are an error that suggests a
+  wrapper (`Either`) or a builder block (section 5). A generic function has one hidden type per instance, which may mention its binders.
+- **Opaque to the caller.** Two `some View` results are different types even when they hide the same one, and the caller can't name the
+  hidden type, only its bound. The same function with the same generic arguments always gives the same type, so identity is stable (what a
+  UI library's diffing keys on).
+- **Stages.** The function's `Header` publishes the bound and a name for the hidden type (`card.Result`), so callers are checked against
+  `Tr` and never wait for the body; the `Body` stage publishes the concrete type, and only what needs it waits: a size, a layout, an instance
+  that inlines it (`frontend-arch.md`). The result type is still written: `some Tr` is a written type whose identity the body supplies.
+- Only in a function's result (and so in a function type's): not as a parameter type (that is `a: Tr`, a generic), a field or a local's type.
+- At run time it is the concrete type: rank-1 (section 19), no boxing.
 
 ### `extend`
 
@@ -1497,7 +1609,7 @@ A Jai-style record per type, used for introspection at compile time and at run t
 
 - **Comptime and runtime from one layout.** At compile time `typeInfo(T)` is answered from the type interner (the `type`
   value is the id). At run time it is a pointer to a static record in a blob. One layout function produces both. A type
-  that is comptime-only (marked) has no runtime record.
+  that is compile-time-only (section 4) has no runtime record.
 - **The record.** A 16-byte header (tag, flags, align, size, name as a self-relative offset) and a payload that depends on
   the tag; strings and pointers are self-relative offsets, so the blob is position-independent. Records are emitted on
   demand, only for types reachable from a `typeInfo(T)` call (the transitive closure over members), deduplicated by the
@@ -1621,7 +1733,7 @@ A Jai-style record per type, used for introspection at compile time and at run t
   dispatch inside a body from `gen` ops. A small extension is proposed: shape queries (`"vector"`, `"scalar"`) so `any`,
   `all` and `select` can be one generic IR body.
 - **Traits at run time: only vtables, and nothing for `Any`.** A trait is a comptime function; its requirement list, `complete`
-  flag and satisfaction answers live in the compiler's cache, and its types are comptime-only (marked), so a trait has no
+  flag and satisfaction answers live in the compiler's cache, and its types are compile-time only (section 4), so a trait has no
   runtime record. Static dispatch is resolved by monomorphization. A `dyn` value (section 20) needs the vtable only: a
   constant global with a small header (size, align, drop, a pointer to the type's record) and the slots in the trait's
   registration order, built where the coercion happens for that concrete type, on demand and deduplicated by
@@ -1637,7 +1749,7 @@ A Jai-style record per type, used for introspection at compile time and at run t
   is a type the member gives the record of the type it denotes, on any other expression the record of its static type.
   A record is a safe read-only view of immortal data (a projection from a static region, no `unsafe`), so a run-time variable of kind
   `type` holds a pointer to its record, and `a.Info == T.Info` is the identity test a downcast uses (one pointer comparison, records being
-  unique). `typeInfo(T)` stays as the one `@compiler` built-in underneath: `T.Info` desugars to it. A comptime-only (marked) type has no
+  unique). `typeInfo(T)` stays as the one `@compiler` built-in underneath: `T.Info` desugars to it. A compile-time-only (section 4) type has no
   run-time record, so `.Info` on it is usable at compile time only. `.Type` is the type itself and never the record.
 - **Storage (decided).**
   1. One whole-program blob, built at program assembly: units contribute facts (names, member names and types,
@@ -2061,7 +2173,7 @@ Status: the block and function forms are decided; the rest is *proposed*.
 - Left recursion in a sub-pattern, or recursion among forms.
 - A capture is unused (use `_` to drop it).
 - Leading dot with an ambiguous or missing expected type.
-- A marked type reaches runtime code or an IR signature (names the chain).
+- A compile-time-only type reaches runtime code or an IR signature (names the chain).
 - An inline-IR snippet defines a name that clashes with a visible variable.
 - Generics: a second `$T` for a bound name; a binder with the same name as a parameter; a binder that can't be
   inferred (names the three fixes); a conflict between named, argument and expected-type sources; a trait used as a
@@ -2162,7 +2274,7 @@ lists, Swift's or C++'s (Rust's inference and `move`); a `[...]` list after `{` 
 
 Loop tuning: the split on the iterable (`(0..n).grain(4096)`, rayon's style: it would type-check where it means nothing); arguments on the
 variant (`for.parallel(grain = n) (i, j) in ...`, where `(` is also a tuple pattern); `@unroll` and `@vectorize` attributes (the `with` clause
-instead); a `@comptime` attribute on a field (a field known at compile time is written `$name`; `@comptime` marks a type, section 4).
+instead); a `@comptime` attribute, on a field or a type (a field known at compile time is written `$name`; a type is `struct.comptime`, section 4); `$Name` for a compile-time-only type (`$T` already introduces a generic in a type position).
 
 Errors: exceptions and unwinding; Swift's `throws`, `try` and `rethrows` as the surface (`T ! never` is `T` instead); `T | E` as the whole result
 (it collapses when `T` is `E`); `T ! E` and the other type sugar as replaceable stdlib forms (the compiler's, section 5); inferred error sets (Zig's: a signature says its errors); a user conversion hook at `?` (Rust's `From`).
@@ -2176,7 +2288,7 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
 
 ## 30. Open
 
-1. ~~The name of the marker attribute~~: decided, `@comptime` (section 4).
+1. ~~The name of the marker attribute~~: decided, no attribute: compile-time-only types are inferred from the compiler's opaque roots, and the optional `comptime` variant (`struct.comptime`) makes a root (section 4).
 2. Imports (decided in sections 6 and 15; open parts): the spelling of the explicit syntax import (`use.syntax`) and
    of the build-script grant (`w.trustSyntax`); the entry file name (`module.dk`); whether forms are exported per
    package or per module (so what a stdlib `use std.control` activates); the root and lock APIs (`addRoot`,
@@ -2570,7 +2682,7 @@ f32x4 :: Simd(f32, 4)                 // aliases for the usual shapes are ordina
 ### Scalable vectors have no size
 
 - A scalable vector's size is not a compile-time constant, so it can be a local, a parameter, a result, and it can be loaded from and stored to memory through a
-  pointer. It can't be a struct field or an array element. The error names the chain, as for the marked types (section 4). *(Proposed; the strict rule can be relaxed.)*
+  pointer. It can't be a struct field or an array element. The error names the chain, as for the compile-time-only types (section 4). *(Proposed; the strict rule can be relaxed.)*
 - The VM and the JIT run it at the machine's `vscale` (`DARK_VSCALE` overrides it). On a target where scalable vectors are SME's streaming mode, the JIT
   marks each function that has one so it switches mode itself. The front end infers that from the types in the function.
 - Type information (section 25): `IntInfo`, `FloatInfo` and `MaskInfo` carry `lanes`, and need one more bit, "scalable".
@@ -2941,6 +3053,27 @@ getter :: fn(name: Ident, T: type) -> Code {
 `Code` is an opaque compiler id (`@compiler(Code) Code :: struct(opaque)`, in `syntax.dk`): it holds parsed syntax of any kind, and the same type
 is a quote, a `fn.syntax` capture and what a form's builder returns. Its members are `kind()` (a `Category`), `text()` (the source as written),
 `span()` and `Code.parse(s)`; a `Span` has `file()`, `line()` and `col()` for messages. Only compile-time code has one (section 4).
+
+Code that transforms code (a block hook, section 5; a meta function that reads what was written) reads its structure through a small
+syntax view, before anything is checked:
+
+```text
+c.statements() -> []Code                  // the statements of a block, in order
+c.form()       -> Form                    // what one statement or expression is
+Form :: enum.comptime {
+    expr(Code),                           // an expression used as a statement
+    decl(Code),                           // `x := ...`, `x :: ...`
+    ifElse(Code, Code, ?Code),            // condition, then, else
+    forIn(Code, Code, Code),              // pattern, iterable, body
+    whileLoop(Code, Code),
+    matchOn(Code, []Code),                // scrutinee, arms
+    call(Code, []Code),                   // callee, arguments
+    other,
+}
+```
+
+It is a curated set, like the typed `Node` of `frontend-meta.md`: the compiler's own syntax maps onto it, so code that uses it survives
+changes to the compiler's tree.
 
 A parameter of type `Code` receives its argument as code: quoted, not evaluated.
 

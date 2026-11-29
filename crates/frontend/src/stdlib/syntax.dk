@@ -4,12 +4,12 @@ builtin :: use @compiler(builtin)
 // The compiler's own ids. `opaque`: no fields the language can see. The binding gives each its layout (a plain integer across the boundary)
 // and copy, `==` and hash; nothing else (no arithmetic), and none is built here. An opaque type without a binding is an incomplete type, used
 // only behind a pointer (an FFI handle).
-@comptime @compiler(Token)   Token   :: struct(opaque)    // one lexed token
-@comptime @compiler(Ident)   Ident   :: struct(opaque)    // an interned name
-@comptime @compiler(Code)    Code    :: struct(opaque)    // a piece of parsed syntax of any kind (Jai's `Code`); made only by quotes, `Code.parse` and `builtin.node.*`
-@comptime @compiler(Span)    Span    :: struct(opaque)    // a source range
-@comptime @compiler(ShapeId) ShapeId :: struct(opaque)    // a declared sub-pattern, by name: a `Syntax` constant converts to it where an `Atom` is expected
-@comptime @compiler(Builder) Builder :: struct(opaque)    // what a form runs on its captures
+@compiler(Token)   Token   :: struct(opaque)    // one lexed token
+@compiler(Ident)   Ident   :: struct(opaque)    // an interned name
+@compiler(Code)    Code    :: struct(opaque)    // a piece of parsed syntax of any kind (Jai's `Code`); made only by quotes, `Code.parse` and `builtin.node.*`
+@compiler(Span)    Span    :: struct(opaque)    // a source range
+@compiler(ShapeId) ShapeId :: struct(opaque)    // a declared sub-pattern, by name: a `Syntax` constant converts to it where an `Atom` is expected
+@compiler(Builder) Builder :: struct(opaque)    // what a form runs on its captures
 
 // each prints through its binding (fmt.dk, frontend-syntax.md section 46): a token or a name as written, a shape by its name
 extend Token {
@@ -29,14 +29,12 @@ extend Builder {
     @compiler(Builder.debug) debug :: fn(self, w: inout Writer, f: Format)
 }
 
-@comptime
 Mode :: enum {
     @compiler(Mode.opt)  opt,
     @compiler(Mode.many) many,
     @compiler(Mode.some) some,
 }
 
-@comptime
 Category :: enum {
     @compiler(Category.stmt) stmt,
     @compiler(Category.expr) expr,
@@ -45,7 +43,6 @@ Category :: enum {
     @compiler(Category.pat)  pat,
 }
 
-@comptime
 Leaf :: enum {
     @compiler(Parser.token)      token,
     @compiler(Parser.iden)       iden,
@@ -64,58 +61,57 @@ Leaf :: enum {
     @compiler(Parser.ir_region)  irRegion,
 }
 
-Atom :: enum {
+Atom :: enum.comptime {
     @compiler(Kind.Atom.leaf)  leaf(Leaf),
     @compiler(Kind.Atom.shape) shape(ShapeId),
     @compiler(Kind.Atom.token) exact(Token),    // one exact token; not `token`, which would make `.token` (the leaf: any token) ambiguous
 }
 
 // `.oneOf(...)`
-Alt :: struct {
+Alt :: struct.comptime {
     @compiler(Kind.Alt.of) of: Array(Atom)
 }
 
-RepOf :: enum {
+RepOf :: enum.comptime {
     @compiler(Kind.RepOf.atom) atom(Atom),
     @compiler(Kind.RepOf.alt)  alt(Alt),
 }
 
 // `.opt(k)`, `.many(k, sep)`, `.some(k, sep)`
-Rep :: struct {
+Rep :: struct.comptime {
     @compiler(Kind.Rep.of)   of: RepOf,
     @compiler(Kind.Rep.mode) mode: Mode,
     @compiler(Kind.Rep.sep)  sep: ?Token,
 }
 
-@comptime
-Kind :: enum {
+Kind :: enum.comptime {
     @compiler(Kind.atom) atom(Atom),
     @compiler(Kind.alt)  alt(Alt),
     @compiler(Kind.rep)  rep(Rep),
 }
 
-Name :: enum {
+Name :: enum.comptime {
     @compiler(Name.ident) ident(Ident),
     @compiler(Name.token) token(Token),
 }
 
-Item :: struct {
+Item :: struct.comptime {
     @compiler(Item.name)   name: Name,
     @compiler(Item.kind)   kind: ?Kind = .none,    // none: the name is the exact token to match (`else`, `"{"`)
     @compiler(Item.glued)  glued: bool = false,    // no whitespace between the previous item's token and this one's; whitespace is ignored when false
 }
 
 // `.glued` in a form's item list: it sets `glued` on the item after it. It is not an item itself.
-Glue :: enum {
+Glue :: enum.comptime {
     @compiler(Glue.glued) glued,
 }
 
-Signature :: struct {
+Signature :: struct.comptime {
     @compiler(Signature.items)  items: Array(Item),
     @compiler(Signature.result) result: ?Category,    // none: a sub-pattern, usable only as a kind
 }
 
-Syntax :: struct($R: type) {
+Syntax :: struct.comptime($R: type) {
     @compiler(Syntax.sig)   sig: Signature,
     @compiler(Syntax.build) build: Builder,
 }
@@ -148,6 +144,27 @@ extend Code {
     // text (section 40)
     @compiler(Code.parse)
     parse :: fn(s: []u8) -> Code
+
+    // The structure of code before it is checked, for code that transforms code (a block hook, a meta function reading what was written):
+    // the statements of a block, and what one statement or expression is (section 40)
+    @compiler(Code.statements)
+    statements :: fn(self) -> []Code
+
+    @compiler(Code.form)
+    form :: fn(self) -> Form
+}
+
+// What a statement or an expression is, as written. A curated set, like `Node` in meta.dk: the compiler's own syntax maps onto it, so code that
+// reads it survives changes to the compiler's tree.
+Form :: enum.comptime {
+    expr(Code),                     // an expression used as a statement
+    decl(Code),                     // `x := ...`, `x :: ...`
+    ifElse(Code, Code, ?Code),      // condition, then, else
+    forIn(Code, Code, Code),        // pattern, iterable, body
+    whileLoop(Code, Code),          // condition, body
+    matchOn(Code, []Code),          // scrutinee, arms
+    call(Code, []Code),             // callee, arguments
+    other,
 }
 
 // Where a span starts, for messages (`file:line:col`); lines and columns count from 1.

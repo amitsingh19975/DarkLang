@@ -1,5 +1,14 @@
+use .syntax.{ Code }
+
 @compiler(Literal.string)
 FromStringLiteral :: trait {
     fromString :: fn(bytes: []u8) -> Self
 }
 
+// A block `{ ... }` written where the expected type has this hook (usually a trailing block) is not checked as a block: the hook gets it as
+// `Code` at compile time and the code it returns is checked in its place (frontend-syntax.md section 5, "Block literals"). Swift's result
+// builders, as a literal protocol: a UI library's `Content($V)` turns a block of views into one view.
+@compiler(Literal.block)
+FromBlock :: trait {
+    fromBlock :: fn(block: Code) -> Code
+}
