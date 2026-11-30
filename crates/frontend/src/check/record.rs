@@ -57,7 +57,12 @@ impl<'a> Checker<'a> {
         }
         let mut failed = false;
         for ((&a, &val), &p) in given.iter().zip(&vals).zip(&v.payload) {
-            failed |= self.fit(a, val, self.subst(p, entity, args)).is_err();
+            match self.fit(a, val, self.subst(p, entity, args)) {
+                Ok(()) => {}
+                // a wait (a header not made yet) or a node not checked yet: resumed, not failed
+                Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
+                Err(_) => failed = true,
+            }
         }
         if failed { Err(Visit::Error) } else { Ok(()) }
     }
@@ -338,7 +343,12 @@ impl<'a> Checker<'a> {
         let mut failed = false;
         for &(name, name_node, value, v) in &given {
             match h.fields.iter().find(|f| f.name == name) {
-                Some(f) => failed |= self.fit(value, v, self.subst(f.ty, owner, args)).is_err(),
+                Some(f) => match self.fit(value, v, self.subst(f.ty, owner, args)) {
+                    Ok(()) => {}
+                    // a wait (a header not made yet) or a node not checked yet: resumed, not failed
+                    Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
+                    Err(_) => failed = true,
+                },
                 None => {
                     let p = self.no_field_problem(ty, name);
                     self.report(name_node, p);
@@ -347,7 +357,12 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some((value, v)) = base {
-            failed |= self.fit(value, v, ty).is_err();
+            match self.fit(value, v, ty) {
+                Ok(()) => {}
+                // a wait (a header not made yet) or a node not checked yet: resumed, not failed
+                Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
+                Err(_) => failed = true,
+            }
         }
         if base.is_none() {
             for f in &h.fields {

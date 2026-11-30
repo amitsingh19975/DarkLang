@@ -159,7 +159,7 @@ fn read(s: &Session, ty: TypeId, v: &Value) -> Result<CtValue, String> {
         }
         (Type::Ptr { .. }, _) => Err(cant("an address in compile-time memory, which doesn't outlive the run")),
         (Type::Nominal { entity, args }, _) => {
-            let (entity, args) = (*entity, args.clone());
+            let entity = *entity;
             // a `str` is its bytes
             if Some(ty) == default_string(s) {
                 let (ptr, len) = pointer_and_length(v).ok_or_else(|| cant("not a pointer and a length"))?;
@@ -175,17 +175,17 @@ fn read(s: &Session, ty: TypeId, v: &Value) -> Result<CtValue, String> {
             }
             match (s.entities.get(entity).kind, s.entities.header(entity)) {
                 (EntityKind::Struct, Some(Header::Record(h))) => {
-                    let fields: Vec<_> = h.fields.iter().filter(|f| !f.compile_time).collect();
+                    let fields: smallvec::SmallVec<[_; 4]> = h.fields.iter().filter(|f| !f.compile_time).collect();
                     // `transparent`: the VM's value is its one field's
                     if h.repr.contains(&s.common.transparent) {
                         let [only] = fields.as_slice() else { return Err(cant("transparent with other than one field")) };
-                        let fty = crate::types::subst::subst(s, only.ty, entity, &args);
+                        let fty = crate::types::subst::subst(s, only.ty, entity, args);
                         return Ok(CtValue::Record(Box::new([(only.name, read(s, fty, v)?)])));
                     }
                     let Value::Struct(values) = v else { return Err(cant("not a struct in the VM")) };
                     let mut out = Vec::with_capacity(fields.len());
                     for (f, fv) in fields.iter().zip(values.iter()) {
-                        let fty = crate::types::subst::subst(s, f.ty, entity, &args);
+                        let fty = crate::types::subst::subst(s, f.ty, entity, args);
                         out.push((f.name, read(s, fty, fv)?));
                     }
                     Ok(CtValue::Record(out.into()))

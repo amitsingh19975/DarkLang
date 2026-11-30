@@ -352,7 +352,12 @@ impl Parser<'_> {
             Tok::LParen => {
                 let (old, new, fix) = if self.quotes > 0 { ("#(", "#insert(e)", "insert") } else { ("#(", "#run e", "run ") };
                 self.old_hash(old, new, fix);
-                let kind = if self.quotes > 0 { K::Insert } else { K::Run };
+                let kind = if self.quotes > 0 {
+                    K::Insert
+                } else {
+                    self.has_run = true;
+                    K::Run
+                };
                 self.within(true, |p| {
                     p.expr();
                 });
@@ -366,6 +371,9 @@ impl Parser<'_> {
             Tok::Identifier => {
                 let w = self.word_at(self.pos).expect("a word");
                 if w == self.w.run {
+                    if self.quotes == 0 {
+                        self.has_run = true;
+                    }
                     self.bump();
                     self.expr();
                     return self.finish(m, K::Run);

@@ -14,7 +14,7 @@ use crate::types::header::Header;
 use crate::types::ty::Type;
 use crate::units::entity::EntityKind;
 
-impl FnCx<'_> {
+impl<'a> FnCx<'a> {
     /// The compile-time value `v` of type `ty`, as IR constants; none for a type of no run-time value (`()`).
     pub(super) fn constant(&mut self, lw: &mut Lowerer, b: &mut Builder, n: NodeId, ty: TypeId, v: &CtValue) -> Result<Option<Value>, String> {
         let Some(ir) = self.ir(lw, n, ty)? else { return Ok(None) };
@@ -24,7 +24,7 @@ impl FnCx<'_> {
             (Type::Mask { lanes: 1 }, CtValue::Bool(x)) => Ok(Some(b.const_bool(*x))),
             (Type::Float { lanes: 1, .. }, CtValue::Float(bits)) => Ok(Some(b.const_float(ir, f64::from_bits(*bits)))),
             (Type::Tuple { elems, .. }, CtValue::Tuple(values)) if elems.len() == values.len() => {
-                let elems = elems.clone();
+                let elems: &'a [TypeId] = elems;
                 let mut fields = SmallVec::<[Value; 4]>::new();
                 for (&t, v) in elems.iter().zip(values.iter()) {
                     fields.push(self.field(lw, b, n, t, v)?);
@@ -32,7 +32,7 @@ impl FnCx<'_> {
                 Ok(Some(b.struct_make(ir, &fields)))
             }
             (Type::Nominal { entity, args }, _) => {
-                let (entity, args) = (*entity, args.clone());
+                let (entity, args): (_, &'a [CtValue]) = (*entity, args);
                 // bytes: a `Slice(u8)`, or a struct of one such field (`str`)
                 if let CtValue::Bytes(bytes) = v {
                     if Some(entity) == self.s.well_known.slice {
@@ -41,7 +41,7 @@ impl FnCx<'_> {
                     let Some((_, h, _)) = self.record(ty) else { return Err(cant(self)) };
                     let fields: SmallVec<[_; 2]> = h.fields.iter().filter(|f| !f.compile_time).collect();
                     let [only] = fields.as_slice() else { return Err(cant(self)) };
-                    let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
+                    let fty = crate::types::subst::subst(self.s, only.ty, entity, args);
                     let inner = self.field(lw, b, n, fty, v)?;
                     return Ok(Some(if self.transparent(h) { inner } else { b.struct_make(ir, &[inner]) }));
                 }
@@ -50,7 +50,7 @@ impl FnCx<'_> {
                         let mut fields = SmallVec::<[Value; 4]>::new();
                         for f in h.fields.iter().filter(|f| !f.compile_time) {
                             let Some((_, fv)) = values.iter().find(|(name, _)| *name == f.name) else { return Err(cant(self)) };
-                            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+                            let fty = crate::types::subst::subst(self.s, f.ty, entity, args);
                             fields.push(self.field(lw, b, n, fty, fv)?);
                         }
                         if self.transparent(h) {
@@ -81,7 +81,7 @@ impl FnCx<'_> {
     fn field(&mut self, lw: &mut Lowerer, b: &mut Builder, n: NodeId, ty: TypeId, v: &CtValue) -> Result<Value, String> {
         match self.constant(lw, b, n, ty, v)? {
             Some(value) => Ok(value),
-            None => Ok(b.struct_make(self.empty(n)?, &[])),
+            None => Ok(b.struct_make(self.empty(lw, n)?, &[])),
         }
     }
 }

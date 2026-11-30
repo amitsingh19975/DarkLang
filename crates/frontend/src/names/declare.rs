@@ -237,24 +237,34 @@ impl Declarer<'_> {
     /// time, an entity of its own as a computed argument is (section 40).
     fn runs(&mut self, make: &mut impl FnMut(Entity) -> EntityId) {
         let t = self.tree;
+        if !t.has_run || t.is_empty() {
+            return;
+        }
         let first = |mut n: NodeId| {
             while let Some(c) = t.nodes(n).next() {
                 n = c;
             }
             n.index()
         };
-        let quotes: SmallVec<[(usize, usize); 4]> =
-            (0..t.len()).map(|i| NodeId::new(i as i32)).filter(|&n| t.kind(n) == K::Quote).map(|q| (first(q), q.index())).collect();
-        for i in 0..t.len() {
+        // Walk backwards in post-order: a `Quote` precedes its descendants so we skip whole quoted subtrees in one pass,
+        // then emit `Comptime` entities in source (ascending) order.
+        let mut found: SmallVec<[NodeId; 4]> = SmallVec::new();
+        let mut i = t.len();
+        while i > 0 {
+            i -= 1;
             let n = NodeId::new(i as i32);
-            if t.kind(n) != K::Run || quotes.iter().any(|&(a, b)| (a..=b).contains(&i)) {
-                continue;
+            match t.kind(n) {
+                K::Quote => i = first(n),
+                K::Run => found.push(t.child(n, 0)),
+                _ => {}
             }
+        }
+        for node in found.into_iter().rev() {
             make(Entity {
                 kind: EntityKind::Comptime,
                 name: None,
                 file: self.file,
-                node: t.child(n, 0),
+                node,
                 visibility: Visibility::File,
                 owner: None,
             });

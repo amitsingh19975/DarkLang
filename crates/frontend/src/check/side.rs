@@ -80,11 +80,24 @@ impl PackedRes {
     }
 }
 
+/// How a `for` iterates its iterable (the checker found it): what desugaring calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Iteration {
+    /// `next(inout self) -> Option(E)` until `.none`, on `iter(self)`'s iterator or the value itself.
+    Next { iter: Option<EntityId>, next: EntityId },
+    /// `len(self)` and `at(self, i)`: counted, `0..len`.
+    Indexed { iter: Option<EntityId>, len: EntityId, at: EntityId },
+}
+
 pub struct Side {
     pub state: Vec<NodeState>,
     /// `TypeId::INVALID` when unset (4 bytes per node instead of `Option<TypeId>`'s 8).
     pub ty: Vec<TypeId>,
     pub res: Vec<PackedRes>,
+    /// Each `for` clause's iterable -> how it iterates (few per file).
+    pub iterations: dark_lang_adt::map::FastMap<NodeId, Iteration>,
+    /// An `if` arm's condition known at compile time in an instance (`if T == i32`): only the arm it picks is checked.
+    pub known: dark_lang_adt::map::FastMap<NodeId, bool>,
 }
 
 const _: () = {
@@ -99,6 +112,8 @@ impl Side {
             state: vec![NodeState::Unvisited; nodes],
             ty: vec![TypeId::INVALID; nodes],
             res: vec![PackedRes::default(); nodes],
+            iterations: Default::default(),
+            known: Default::default(),
         }
     }
 
@@ -123,6 +138,16 @@ impl Side {
         let i = n.index();
         self.state[i] = state;
         self.ty[i] = ty.unwrap_or(TypeId::INVALID);
+    }
+
+    /// Whether the `if` arm condition `c` is known at compile time to hold (or not).
+    pub fn known(&self, c: NodeId) -> Option<bool> {
+        self.known.get(&c).copied()
+    }
+
+    /// How the `for` clause over `iterable` iterates.
+    pub fn iteration(&self, iterable: NodeId) -> Option<Iteration> {
+        self.iterations.get(&iterable).copied()
     }
 
     #[inline(always)]

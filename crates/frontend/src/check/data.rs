@@ -67,7 +67,12 @@ impl<'a> Checker<'a> {
         let mut failed = false;
         for (&(_, e), &ty) in self.tuple_elems(n).iter().zip(want) {
             let v = self.value(e)?;
-            failed |= self.fit(e, v, ty).is_err();
+            match self.fit(e, v, ty) {
+                Ok(()) => {}
+                // a wait (a header not made yet) or a node not checked yet: resumed, not failed
+                Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
+                Err(_) => failed = true,
+            }
         }
         if failed {
             return Err(Visit::Error);
@@ -183,7 +188,12 @@ impl<'a> Checker<'a> {
         let mut failed = false;
         for &e in &elems {
             let v = self.value(e)?;
-            failed |= self.fit(e, v, elem).is_err();
+            match self.fit(e, v, elem) {
+                Ok(()) => {}
+                // a wait (a header not made yet) or a node not checked yet: resumed, not failed
+                Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
+                Err(_) => failed = true,
+            }
         }
         if failed {
             return Err(Visit::Error);

@@ -8,8 +8,10 @@
 //! calls, `return`, `unsafe { }` and `#ir`. The rest says it isn't lowered yet, where it is.
 
 mod constant;
+mod control;
 mod expr;
 mod types;
+mod variant;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -76,13 +78,13 @@ pub fn lower(fe: &mut Frontend, roots: &[EntityId]) -> Result<Program, String> {
     }
 }
 
-/// Whether `key` is reached: none when it is, the keys to run when it isn't yet, a failure when it failed (`what` says what
-/// failed, at `e`).
-fn reached(s: &Session, stages: &Stages, key: Key, e: EntityId, what: &str) -> Result<(), LowerStop> {
-    match stages.status(key) {
-        (true, _) => Ok(()),
-        (false, false) => Err(LowerStop::Need(vec![key])),
-        (false, true) => {
+/// Whether `stage` of `unit` is reached: none when it is, the keys to run when it isn't yet, a failure when it failed
+/// (`what` says what failed, at `e`). Uses a single atomic load via `Stages::check_stage`.
+fn reached(s: &Session, stages: &Stages, e: EntityId, stage: EntityStage, what: &str) -> Result<(), LowerStop> {
+    match stages.check_stage(UnitId::Entity(e), stage) {
+        Ok(()) => Ok(()),
+        Err(Some(key)) => Err(LowerStop::Need(vec![key])),
+        Err(None) => {
             let (at, name) = s.name_of(e);
             Err(LowerStop::Fail(format!("`{name}` can't be lowered: {what} ({})", place(s, s.entities.get(e).file, at))))
         }
@@ -113,13 +115,14 @@ pub fn lower_in(s: &Session, stages: &Stages, roots: &[EntityId], into_session_v
         queue: VecDeque::new(),
         sources: FastMap::default(),
         ir_types: FastMap::default(),
+        empty_ty: None,
         need: Vec::new(),
         unchecked: Vec::new(),
     };
     // the roots' headers first: an `@export` there names them
     let mut need = Vec::new();
     for &r in roots {
-        match reached(s, stages, stages.key(UnitId::Entity(r), EntityStage::Header), r, "its signature didn't check") {
+        match reached(s, stages, r, EntityStage::Header, "its signature didn't check") {
             Err(LowerStop::Need(k)) => need.extend(k),
             other => other?,
         }
@@ -141,14 +144,15 @@ pub fn lower_in(s: &Session, stages: &Stages, roots: &[EntityId], into_session_v
         named_roots.push((r, name));
     }
     while let Some(inst) = lw.queue.pop_front() {
-        // its body checked: every node typed and resolved
-        reached(s, stages, stages.key(UnitId::Entity(inst.f), EntityStage::Desugared), inst.f, "its body didn't check")?;
+        // its body checked (an instance's with its arguments) and desugared: every node typed and resolved
+        let body = body_of(s, stages, &inst);
+        reached(s, stages, body, EntityStage::Desugared, "its body didn't check")?;
         // a function of another library: its library's name too
         if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(inst.f) {
-            reached(s, stages, stages.key(UnitId::Entity(ext.library), EntityStage::Header), ext.library, "its library didn't check")?;
+            reached(s, stages, ext.library, EntityStage::Header, "its library didn't check")?;
         }
         let name = lw.names[&inst].clone();
-        if let Err(e) = lw.function(s, stages, &mut b, &inst, &name) {
+        if let Err(e) = lw.function(s, stages, &mut b, &inst, body, &name) {
             // what it was waiting on is not a mistake
             if !lw.need.is_empty() {
                 return Err(LowerStop::Need(std::mem::take(&mut lw.need)));
@@ -159,7 +163,7 @@ pub fn lower_in(s: &Session, stages: &Stages, roots: &[EntityId], into_session_v
     // the library symbols named before their library was known: what they say of the symbol, now that it is
     for e in std::mem::take(&mut lw.unchecked) {
         if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(e) {
-            reached(s, stages, stages.key(UnitId::Entity(ext.library), EntityStage::Header), ext.library, "its library didn't check")?;
+            reached(s, stages, ext.library, EntityStage::Header, "its library didn't check")?;
         }
         lw.agrees(s, e)?;
     }
@@ -231,6 +235,32 @@ fn agree(s: &Session, symbol: &str, a: EntityId, b: EntityId) -> Result<(), Stri
     Ok(())
 }
 
+/// The entity whose core is lowered for `inst`: the instance of a generic function made for its arguments (its body
+/// checked with them, nothing left open), made the first time; or the function itself (a plain one, a computed one).
+fn body_of(s: &Session, stages: &Stages, inst: &Instance) -> EntityId {
+    if inst.binders.is_empty() && inst.ext.is_empty() {
+        return inst.f;
+    }
+    let entity = *s.entities.get(inst.f);
+    if !matches!(entity.kind, EntityKind::Function(_)) {
+        return inst.f;
+    }
+    let tree = s.sources.tree(entity.file);
+    let body = tree.child(tree.child(entity.node, 3), 4);
+    if !matches!(tree.kind(body), K::Block | K::ExprBody) {
+        return inst.f;
+    }
+    let of = crate::units::entity::InstanceOf { f: inst.f, binders: inst.binders.clone(), ext: inst.ext.clone() };
+    if let Some(e) = s.entities.instance(&of) {
+        return e;
+    }
+    let id = stages.add_entity();
+    s.entities.push(id, crate::units::entity::Entity { kind: EntityKind::Instance, ..entity });
+    s.entities.add_instance(id, of);
+    stages.advance(stages.key(UnitId::Entity(id), EntityStage::Declared));
+    id
+}
+
 /// `file:line:col` of a token.
 pub(super) fn place(s: &Session, file: FileId, at: TokenIndex) -> String {
     let tokens = s.sources.lexed(file);
@@ -263,6 +293,8 @@ pub(super) struct Lowerer {
     pub(super) sources: FastMap<FileId, u32>,
     /// Cached concrete frontend `TypeId` -> DIL `Option<Ty>` (`None` for `()` / `never`), avoiding repeated eager sizing.
     pub(super) ir_types: FastMap<TypeId, Option<Ty>>,
+    /// Cached empty-struct IR type for `()` fields/elements.
+    pub(super) empty_ty: Option<Ty>,
     /// Stages lowering found unreached on the way (a type's header): it stops, they are run, and it starts over.
     pub(super) need: Vec<Key>,
 }
@@ -339,14 +371,14 @@ impl Lowerer {
     }
 
     /// Defines the function `inst` is, called `name`.
-    fn function(&mut self, s: &Session, stages: &Stages, b: &mut Builder, inst: &Instance, name: &str) -> Result<(), String> {
+    fn function(&mut self, s: &Session, stages: &Stages, b: &mut Builder, inst: &Instance, body_entity: EntityId, name: &str) -> Result<(), String> {
         let entity = s.entities.get(inst.f);
         let file = entity.file;
         let tree = s.sources.tree(file);
         let Some(Header::Function(h)) = s.entities.header(inst.f) else {
             return Err(format!("`{name}` is not a function"));
         };
-        let core = match s.cores.get(&inst.f) {
+        let core = match s.cores.get(&body_entity) {
             Some(Ok(core)) => &**core,
             // what isn't desugared yet, unless it needs no body (a declaration from a library, the VM's)
             Some(Err(e)) if h.extern_.is_none() && !(self.reuse && s.vm.made().is_some_and(|vm| vm.has_function(name))) => {
@@ -370,9 +402,9 @@ impl Lowerer {
             loops: FastMap::default(),
             single_block: false,
             top: true,
-            symbols: Default::default(),
             ivs: FastMap::default(),
             affine_ivs: Default::default(),
+            scratch: FastMap::default(),
             affine_depth: 0,
         };
         // a computed argument (section 3) is a function of no parameters whose body is its expression
@@ -391,16 +423,16 @@ impl Lowerer {
         // the session's VM holds it already (an earlier run loaded it): declared, called by name
         if self.reuse && s.vm.made().is_some_and(|vm| vm.has_function(name)) {
             let ids = s.stores.identifiers();
-            let args: Vec<(&str, Ty)> =
+            let args: smallvec::SmallVec<[(&str, Ty); 8]> =
                 h.params.iter().zip(&params).filter_map(|(p, &t)| Some((ids.get(p.name), t?))).collect();
-            let returns: Vec<Ty> = result.into_iter().collect();
+            let returns: smallvec::SmallVec<[Ty; 1]> = result.into_iter().collect();
             b.func(name).args(&args).returns(&returns).declare();
             return Ok(());
         }
         // `@extern`: a declaration the VM (or the linker) finds in the library, called by the convention it says
         if let Some(ext) = &h.extern_ {
             let ids = s.stores.identifiers();
-            let args: Vec<(&str, Ty)> = h
+            let args: smallvec::SmallVec<[(&str, Ty); 8]> = h
                 .params
                 .iter()
                 .zip(&params)
@@ -413,7 +445,7 @@ impl Lowerer {
             };
             let source = self.source(s, file);
             fx.locate(b, source, func);
-            let returns: Vec<Ty> = result.into_iter().collect();
+            let returns: smallvec::SmallVec<[Ty; 1]> = result.into_iter().collect();
             let mut f = b.func(name);
             f.args(&args)
                 .returns(&returns)
@@ -431,7 +463,7 @@ impl Lowerer {
             return Err(fx.not_yet(func, "a function with no body (a compiler binding or `fn.ir`)"));
         }
         let ids = s.stores.identifiers();
-        let args: Vec<(&str, Ty)> = h
+        let args: smallvec::SmallVec<[(&str, Ty); 8]> = h
             .params
             .iter()
             .zip(&params)
@@ -439,7 +471,7 @@ impl Lowerer {
             .collect();
         let source = self.source(s, file);
         let mut failed = None;
-        let returns: Vec<Ty> = result.into_iter().collect();
+        let returns: smallvec::SmallVec<[Ty; 1]> = result.into_iter().collect();
         // the function op points at its declaration
         fx.locate(b, source, func);
         let mut f = b.func(name);
@@ -494,19 +526,19 @@ pub(super) struct FnCx<'a> {
     /// Each local's value or slot, by its number.
     pub(super) slots: Vec<Slot>,
     /// The `cf` loops' targets, for their `break`s and `continue`s.
-    pub(super) loops: FastMap<crate::desugar::core::LoopId, expr::Targets>,
+    pub(super) loops: FastMap<crate::desugar::core::LoopId, control::Targets>,
     /// Building in a region that must stay one block (a structured loop's body): an `if` goes in `scf.execute_region`.
     pub(super) single_block: bool,
     /// Building in the function's own region: a value made here is a valid affine symbol.
     pub(super) top: bool,
-    /// The locals bound at the function's top level (valid affine symbols when not assigned).
-    pub(super) symbols: dark_lang_adt::map::FastSet<crate::desugar::core::LocalId>,
     /// The counters of the loops around, as `index` (an affine loop's are valid dimensions).
     pub(super) ivs: FastMap<crate::desugar::core::LocalId, Value>,
     /// Which of those are `affine.for` counters: valid affine dimensions (an `scf.for`'s isn't).
     pub(super) affine_ivs: dark_lang_adt::map::FastSet<crate::desugar::core::LocalId>,
     /// How many `affine.for`s are around.
     pub(super) affine_depth: u32,
+    /// A slot per enum payload storage type, made at the function's start: where a payload is put in and read out of it.
+    pub(super) scratch: FastMap<Ty, Value>,
 }
 
 /// Where a local lives.

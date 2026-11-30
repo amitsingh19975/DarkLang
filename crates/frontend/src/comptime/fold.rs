@@ -307,7 +307,7 @@ impl<'a> Folder<'a> {
                     args: Box::new([]),
                 })))
             }
-            EntityKind::Function(_) => Ok(CtValue::Function(e)),
+            EntityKind::Function(_) | EntityKind::Instance => Ok(CtValue::Function(e)),
             EntityKind::Import(Import::Compiler) => Ok(CtValue::Builtin(Box::new([]))),
             EntityKind::Import(Import::Module(f)) => Ok(CtValue::Module(f)),
             EntityKind::Import(_) => Err(Stop::Failed),

@@ -26,6 +26,8 @@ impl<'a> Checker<'a> {
             K::Tuple if self.side.state(n) == NodeState::Soft => Ok(Val::Tuple(n)),
             K::Array if self.side.state(n) == NodeState::Soft => Ok(Val::Array(n)),
             K::Interp if self.side.state(n) == NodeState::Soft => Ok(Val::Interp(n)),
+            // `.some(x)`: a variant, its payload checked against the variant's (before any other soft call)
+            K::Call if self.tree.kind(self.tree.child(n, 0)) == K::ImplicitMember => Ok(Val::Variant(n)),
             K::Call | K::Form if self.side.state(n) == NodeState::Soft => Ok(Val::Opaque(n)),
             K::Prefix => {
                 if let Some(v) = self.negative_literal(n) {
@@ -43,7 +45,6 @@ impl<'a> Checker<'a> {
             },
             K::ImplicitStruct => Ok(Val::Struct(n)),
             K::Closure if self.side.state(n) == NodeState::Soft => Ok(Val::Closure(n)),
-            K::Call if self.tree.kind(self.tree.child(n, 0)) == K::ImplicitMember => Ok(Val::Variant(n)),
             _ => match self.side.state(n) {
                 NodeState::Done => Ok(Val::Typed(self.side.ty(n).expect("a done node's type"))),
                 // not reached yet: a loop's pattern reads its iterable, which comes after it
@@ -497,6 +498,16 @@ impl<'a> Checker<'a> {
         {
             let folder = Folder::new(self.s, self.stages);
             crate::types::header::extension_env(&folder, &mut env, ext, *target, binders);
+            // an instance's: the extension's arguments, and `Self` the type they make
+            if let Some(of) = self.instance.as_ref().filter(|of| !of.ext.is_empty()) {
+                for (i, &b) in binders.iter().enumerate() {
+                    if let Some(v) = of.ext.get(i) {
+                        env.bind(b, v.clone());
+                    }
+                }
+                let target = crate::types::subst::subst(self.s, *target, ext, &of.ext);
+                env.bind(self.s.common.self_type, CtValue::Type(target));
+            }
         }
         for (i, p) in self.header.params.iter().enumerate() {
             if let Some(b) = p.binder {
@@ -506,7 +517,11 @@ impl<'a> Checker<'a> {
                 ParamKind::Run | ParamKind::Pack => env.bind(p.name, CtValue::Typed(p.ty)),
                 // `$U: type` is a type the call gives, `$N: usize` a value
                 _ if p.ty == self.s.types.type_type() => {
-                    env.bind(p.name, CtValue::Type(self.s.types.intern(Type::Param { owner: self.me, index: i as u16 })))
+                    let t = match self.instance.as_ref().and_then(|of| of.binders.get(i).copied().flatten()) {
+                        Some(t) => t,
+                        None => self.s.types.intern(Type::Param { owner: self.me, index: i as u16 }),
+                    };
+                    env.bind(p.name, CtValue::Type(t))
                 }
                 _ => env.bind(p.name, CtValue::Param { owner: self.me, index: i as u16 }),
             }

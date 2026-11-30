@@ -401,7 +401,7 @@ impl CheckTask {
         let body = if comptime {
             Some(entity.node)
         } else {
-            matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Pure))
+            matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Pure) | EntityKind::Instance)
                 .then(|| tree.child(func, 4))
                 .filter(|&b| matches!(tree.kind(b), NodeKind::Block | NodeKind::ExprBody))
         };
@@ -427,12 +427,20 @@ impl CheckTask {
         }
 
         let file = entity.file;
-        let mut side = s.sides.remove(&file).unwrap_or_else(|| Side::new(tree.len()));
+        // an instance's body is checked apart from its file's (its generic function's check stays as it is)
+        let instance = s.entities.instance_of(e);
+        let mut side = match instance {
+            Some(_) => s.instance_sides.remove(&e).unwrap_or_else(|| Side::new(tree.len())),
+            None => s.sides.remove(&file).unwrap_or_else(|| Side::new(tree.len())),
+        };
         let mut caches = std::mem::take(&mut s.check_caches);
-        let walk = self.walk.get_or_insert_with(|| Walk::new(file, tree, &mut side, body));
+        let walk = self.walk.get_or_insert_with(|| Walk::new(file, tree, &mut side, body, instance.is_some()));
         let Some(Header::Function(h)) = s.entities.header(e) else {
             s.check_caches = caches;
-            s.sides.insert(file, side);
+            match instance {
+                Some(_) => s.instance_sides.insert(e, side),
+                None => s.sides.insert(file, side),
+            };
             return Step::Fail;
         };
         let has_builtin = s.sources.get(file).scope.get().is_some_and(|sc| sc.has_builtin());
@@ -445,11 +453,13 @@ impl CheckTask {
                 tree,
                 tokens: s.sources.lexed(file),
                 header: h,
-                me: e,
+                // an instance's binders are its generic function's
+                me: instance.as_ref().map_or(e, |of| of.f),
                 params: if comptime { crate::syntax::NodeId::INVALID } else { tree.child(func, 1) },
                 extension: entity.owner,
                 instances: SmallVec::new(),
                 has_builtin,
+                instance: instance.clone(),
                 walk,
             };
             let keys = Walk::resume(&mut c);
@@ -460,7 +470,10 @@ impl CheckTask {
             keys
         };
         s.check_caches = caches;
-        s.sides.insert(file, side);
+        match instance {
+            Some(_) => s.instance_sides.insert(e, side),
+            None => s.sides.insert(file, side),
+        };
         if !walk.is_done() {
             debug_assert!(!keys.is_empty(), "a deferred node waits on a key");
             return Step::Wait(keys);
@@ -494,7 +507,20 @@ impl DesugarTask {
             Need::Wait => return Step::wait(body),
             Need::Failed => return Step::Fail,
         }
-        let core = crate::desugar::desugar(s, e).map(std::sync::Arc::new);
+        let entity = *s.entities.get(e);
+        let side = match entity.kind {
+            EntityKind::Instance => s.instance_sides.get(&e),
+            _ => s.sides.get(&entity.file),
+        };
+        let core = match (side, s.entities.header(e)) {
+            (Some(side), Some(crate::types::header::Header::Function(h))) => match crate::desugar::desugar(s, cx.stages(), e, side, h) {
+                Ok(core) => Ok(std::sync::Arc::new(core)),
+                // the headers it reads first
+                Err(crate::desugar::Stop::Need(keys)) => return Step::Wait(keys.into_iter().collect()),
+                Err(crate::desugar::Stop::Fail(why)) => Err(why),
+            },
+            _ => Err("not a checked function".to_owned()),
+        };
         s.cores.insert(e, core);
         cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Desugared));
         Step::Done

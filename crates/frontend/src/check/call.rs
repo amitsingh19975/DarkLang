@@ -4,7 +4,7 @@ use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
 use super::side::Resolution;
-use super::{CalleeDesc, Checker, Method, Problem, Val, Visit};
+use super::{CalleeDesc, Checker, DefaultType, Method, Problem, Val, Visit};
 use crate::comptime::fold::{Env, Folder, Problem as FoldProblem, Stop};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
@@ -105,7 +105,12 @@ impl<'a> Checker<'a> {
                     .map(|&(_, v, val)| (v, val))
             });
             match arg {
-                Some((node, val)) => failed |= self.fit(node, val, p.ty).is_err(),
+                Some((node, val)) => match self.fit(node, val, p.ty) {
+                    Ok(()) => {}
+                    // a wait (a header not made yet) or a node not checked yet: resumed, not failed
+                    Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return v,
+                    Err(_) => failed = true,
+                },
                 None if p.default.is_some() => {}
                 None => {
                     let what = format!("an argument for `{}`", self.s.stores.identifiers().get(p.name));
@@ -375,11 +380,34 @@ impl<'a> Checker<'a> {
             c.iter
         };
         let iters = self.methods(ty, iter_id)?;
-        let iterator = if iters.is_empty() {
-            ty
+        let before = self.side.res(root);
+        let (iterator, iter_fn) = if iters.is_empty() {
+            (ty, None)
         } else {
-            self.resolve_methods(root, CalleeDesc::Method(iter_id), &iters, &[(subject, Val::Typed(ty))])?
+            let it = self.resolve_methods(root, CalleeDesc::Method(iter_id), &iters, &[(subject, Val::Typed(ty))])?;
+            let f = match self.side.res(root) {
+                crate::check::side::Resolution::Entity(f) => Some(f),
+                _ => None,
+            };
+            (it, f)
         };
+        // `len` and `at`: counted (a slice, an adapter over one); the element is what `at` gives
+        let (lens, ats) = (self.methods(iterator, c.len_field)?, self.methods(iterator, c.at)?);
+        if let ([len], [_, ..]) = (lens.as_slice(), ats.as_slice()) {
+            let index = match self.header(ats[0].f)? {
+                Header::Function(h) if h.params.len() == 2 && !self.is_open(h.params[1].ty) => Some(h.params[1].ty),
+                _ => None,
+            };
+            if let Some(index) = index {
+                let elem = self.resolve_methods(root, CalleeDesc::Method(c.at), &ats, &[(subject, Val::Typed(iterator)), (subject, Val::Typed(index))])?;
+                if let crate::check::side::Resolution::Entity(at) = self.side.res(root) {
+                    let iteration = crate::check::side::Iteration::Indexed { iter: iter_fn, len: len.f, at };
+                    self.side.iterations.insert(subject, iteration);
+                    self.side.resolve(root, before);
+                    return Ok(elem);
+                }
+            }
+        }
         let nexts = self.methods(iterator, c.next)?;
         if nexts.is_empty() {
             let iter_name = self.s.stores.identifiers().get(iter_id);
@@ -390,6 +418,10 @@ impl<'a> Checker<'a> {
             return self.problem(subject, Problem::NotIterable(ty).help(help));
         }
         let next = self.resolve_methods(root, CalleeDesc::Literal("`.next`"), &nexts, &[(subject, Val::Typed(iterator))])?;
+        if let crate::check::side::Resolution::Entity(f) = self.side.res(root) {
+            self.side.iterations.insert(subject, crate::check::side::Iteration::Next { iter: iter_fn, next: f });
+        }
+        self.side.resolve(root, before);
         let option = self.s.well_known.option;
         match self.s.types.get(next) {
             Type::Nominal { entity, args } if Some(*entity) == option && args.len() == 1 => match &args[0] {
@@ -430,6 +462,17 @@ impl<'a> Checker<'a> {
                 }
                 Err(v) => return v,
             }
+        }
+        // `T == i32`: types compared, a `bool` known at compile time (section 19; an instance's `if T == i32` picks its arm)
+        let type_ty = self.s.types.type_type();
+        if (raw_id == self.s.common.eq_eq || raw_id == self.s.common.not_eq)
+            && vals.len() == 2
+            && vals.iter().all(|(_, v)| matches!(v, Val::Typed(t) if *t == type_ty))
+        {
+            return match self.default_type(DefaultType::Bool) {
+                Ok(b) => Visit::Done(b),
+                Err(v) => v,
+            };
         }
         let own = match self.overloads_of(raw_id, &types) {
             Ok(c) => c,

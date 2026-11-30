@@ -192,6 +192,11 @@ fn bench_corpus(num_files: usize, funcs_per_file: usize) {
     assert!(matches!(fe.run(&body_keys), Outcome::Done));
     let t_check = t4.elapsed();
 
+    let t5 = Instant::now();
+    let desugar_keys: Vec<_> = app_fns.iter().map(|&e| fe.key(UnitId::Entity(e), EntityStage::Desugared)).collect();
+    assert!(matches!(fe.run(&desugar_keys), Outcome::Done));
+    let t_desugar = t5.elapsed();
+
     let total_nodes: usize = files.iter().map(|&f| fe.session.sources.tree(f).len()).sum();
     let s = Side::new(1000);
     let side_bytes_per_node = (s.state.capacity() * std::mem::size_of_val(&s.state[0])
@@ -201,38 +206,43 @@ fn bench_corpus(num_files: usize, funcs_per_file: usize) {
     let errors = consumer.take();
     assert!(errors.is_empty(), "unexpected errors:\n{errors}");
 
-    let total = t_lex + t_parse + t_decl + t_hdr + t_check;
+    let total = t_lex + t_parse + t_decl + t_hdr + t_check + t_desugar;
     println!(
         "Corpus: {num_files} files, {total_lines} LOC, {total_nodes} nodes, {} fns",
         app_fns.len()
     );
     println!(
-        "  lex:    {:7.2} ms  ({:7.1} kLOC/s)",
+        "  lex:     {:7.2} ms  ({:7.1} kLOC/s)",
         t_lex.as_secs_f64() * 1e3,
         total_lines as f64 / t_lex.as_secs_f64() / 1e3
     );
     println!(
-        "  parse:  {:7.2} ms  ({:7.1} kLOC/s)",
+        "  parse:   {:7.2} ms  ({:7.1} kLOC/s)",
         t_parse.as_secs_f64() * 1e3,
         total_lines as f64 / t_parse.as_secs_f64() / 1e3
     );
     println!(
-        "  decl:   {:7.2} ms  ({:7.1} kLOC/s)",
+        "  decl:    {:7.2} ms  ({:7.1} kLOC/s)",
         t_decl.as_secs_f64() * 1e3,
         total_lines as f64 / t_decl.as_secs_f64() / 1e3
     );
     println!(
-        "  header: {:7.2} ms  ({:7.1} kLOC/s)",
+        "  header:  {:7.2} ms  ({:7.1} kLOC/s)",
         t_hdr.as_secs_f64() * 1e3,
         total_lines as f64 / t_hdr.as_secs_f64() / 1e3
     );
     println!(
-        "  check:  {:7.2} ms  ({:7.1} kLOC/s)",
+        "  check:   {:7.2} ms  ({:7.1} kLOC/s)",
         t_check.as_secs_f64() * 1e3,
         total_lines as f64 / t_check.as_secs_f64() / 1e3
     );
     println!(
-        "  total:  {:7.2} ms  ({:7.1} kLOC/s) | side: ~{} B/node | steps: {}",
+        "  desugar: {:7.2} ms  ({:7.1} kLOC/s)",
+        t_desugar.as_secs_f64() * 1e3,
+        total_lines as f64 / t_desugar.as_secs_f64() / 1e3
+    );
+    println!(
+        "  total:   {:7.2} ms  ({:7.1} kLOC/s) | side: ~{} B/node | steps: {}",
         total.as_secs_f64() * 1e3,
         total_lines as f64 / total.as_secs_f64() / 1e3,
         side_bytes_per_node,
@@ -308,9 +318,81 @@ fn bench_scheduler(n: usize) {
     );
 }
 
+fn bench_lower(funcs: usize) {
+    use std::fmt::Write;
+    let mut src = String::with_capacity(funcs * 420);
+    writeln!(src, "use core.base").unwrap();
+    writeln!(src, "use core.range").unwrap();
+    writeln!(src, "Point :: struct {{ x: i32, y: i32 }}").unwrap();
+    writeln!(src, "Shape :: enum {{ circle(i32), rect(i32, i32), dot }}").unwrap();
+    for i in 0..funcs {
+        let next = if i + 1 < funcs {
+            format!("f_{}(n, p, s)", i + 1)
+        } else {
+            "p.x + p.y".to_string()
+        };
+        writeln!(
+            src,
+            "f_{i} :: fn(n: i32, p: Point, s: Shape) -> i32 {{\n\
+             \x20   acc := 0\n\
+             \x20   for j in 0..n {{\n\
+             \x20       if j > 1 && j < 10 {{ acc += j }}\n\
+             \x20   }}\n\
+             \x20   m := match s {{\n\
+             \x20       .circle(r) => r + acc,\n\
+             \x20       .rect(w, h) => w + h,\n\
+             \x20       .dot => 0,\n\
+             \x20   }}\n\
+             \x20   q := Point {{ x = m, y = p.y }}\n\
+             \x20   return q.x + {next}\n\
+             }}"
+        )
+        .unwrap();
+    }
+    writeln!(src, "main :: fn(n: i32) -> i32 = f_0(n, Point {{ x = 1, y = 2 }}, .circle(3))").unwrap();
+    let lines = src.lines().count();
+
+    let stdlib = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib");
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_dir(core, &stdlib.join("core")).unwrap();
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", src);
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let ent = fe.session.entities.get(e);
+            ent.file == file
+                && matches!(ent.kind, EntityKind::Function(_))
+                && ent.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("main");
+    let all_fns: Vec<EntityId> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| fe.session.entities.get(e).file == file && matches!(fe.session.entities.get(e).kind, EntityKind::Function(_)))
+        .collect();
+    let desugared: Vec<_> = all_fns.iter().map(|&e| fe.key(UnitId::Entity(e), EntityStage::Desugared)).collect();
+    assert!(matches!(fe.run(&desugared), Outcome::Done));
+
+    let t0 = Instant::now();
+    let _prog = dark_lang_frontend::lower::lower(&mut fe, &[main]).expect("lowers");
+    let t_lower = t0.elapsed();
+    let errors = consumer.take();
+    assert!(errors.is_empty(), "unexpected errors:\n{errors}");
+    println!(
+        "Lower ({funcs} fns, {lines} LOC): {:7.2} ms  ({:7.1} kLOC/s)",
+        t_lower.as_secs_f64() * 1e3,
+        lines as f64 / t_lower.as_secs_f64() / 1e3
+    );
+}
+
 fn main() {
     bench_stdlib();
     bench_scheduler(20_000);
     bench_corpus(4, 200);
     bench_corpus(1, 500);
+    bench_lower(100);
 }

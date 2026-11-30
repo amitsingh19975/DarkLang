@@ -1,8 +1,9 @@
 //! The core (frontend-arch.md section 10): a function's checked body with the sugar taken out, what lowering reads. Every
 //! node has its type (maybe open in a generic body: lowering makes it concrete per instance) and the source node it came
 //! from (for locations); every call names its function. What is gone: names (locals are numbered), operators (calls),
-//! `if`/`else if` chains (nested `If`), `for` over a range (a `Counted` loop with its bounds), string literals (a call of the
-//! type's `fromString` with the bytes), `#run` and constants (their values), compound assignment (`x = x + v`).
+//! `if`/`else if` chains (nested `If`), `&&`/`||` (`If`s), `match` and `is` (tests of tags and payloads in a `Scope`),
+//! `for` over a range (a `Counted` loop with its bounds), string literals (a call of the type's `fromString` with the
+//! bytes), `#run` and constants (their values), compound assignment (`x = x + v`), `defer` (its statements at each exit).
 
 use std::sync::Arc;
 
@@ -20,7 +21,7 @@ pub struct CoreId(pub u32);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LocalId(pub u32);
 
-/// A loop of a function's core: what a `break` or `continue` leaves.
+/// A loop or a labeled block of a function's core: what a `break` or `continue` leaves.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LoopId(pub u32);
 
@@ -47,7 +48,8 @@ impl Body {
 
 pub struct Local {
     pub ty: TypeId,
-    /// Assigned after it is declared (`x = v`, `x += v`, a loop's counter): it lives in a slot, not one SSA value.
+    /// Assigned after it is declared (`x = v`, `x += v`, a pattern's binding, passed `inout`): it lives in a slot, not one
+    /// SSA value.
     pub assigned: bool,
     /// Where it is declared.
     pub at: NodeId,
@@ -65,8 +67,34 @@ pub struct Node {
 #[derive(Clone, Debug)]
 pub enum Arg {
     Value(CoreId),
+    /// An `inout` argument: the place itself (the callee reads and writes it).
+    Place(Place),
     /// `$U: type`: the type written there, folded per instance.
     Type(NodeId),
+}
+
+/// A place assigned to: a local or a parameter, then fields (`p.x.y`).
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub root: Root,
+    pub fields: Box<[IdentifierId]>,
+    /// The root's type.
+    pub ty: TypeId,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Root {
+    Local(LocalId),
+    /// An `inout` parameter (a slot the caller passed).
+    Param(u16),
+}
+
+/// What a `Compare` tests (integers by their signedness, `bool`s as integers).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmp {
+    Eq,
+    Le,
+    Ge,
 }
 
 #[derive(Clone, Debug)]
@@ -91,19 +119,34 @@ pub enum Kind {
     Struct(Box<[CoreId]>),
     Tuple(Box<[CoreId]>),
     Field { base: CoreId, name: IdentifierId },
+    /// A tuple's element by its place.
+    Element { base: CoreId, index: u32 },
+    /// The enum's variant `index` with its payload's values (the node's type is the enum).
+    Variant { index: u32, payload: Box<[CoreId]> },
+    /// Whether `value` (an enum) is its variant `index`.
+    Is { value: CoreId, index: u32 },
+    /// The payload's value `field` of `value`, which is its variant `index` (tested first).
+    Payload { value: CoreId, index: u32, field: u32 },
+    /// `a == b`, `a <= b`, `a >= b` of integers or `bool`s (a pattern's literal or range).
+    Compare { op: Cmp, a: CoreId, b: CoreId },
+    Not(CoreId),
     /// `#ir(%x = v, !T = type) -> R { IR }` (the form node): the values and the types it binds.
     Ir { form: NodeId, values: Box<[(IdentifierId, CoreId)]>, types: Box<[(IdentifierId, NodeId)]> },
     /// Statements in order, then the value (none: `()`).
     Block { stmts: Box<[CoreId]>, value: Option<CoreId> },
+    /// A block `break` can leave with a value (`l@ { }`, a `match`): its value is the `break`s'.
+    Scope { id: LoopId, body: CoreId },
     Let { local: LocalId, value: CoreId },
-    Assign { local: LocalId, value: CoreId },
+    Assign { place: Place, value: CoreId },
     /// `if c { } else { }`: an `else if` is an `If` in the `else`.
     If { cond: CoreId, then: CoreId, otherwise: Option<CoreId> },
     /// `while c { }`, `for { }` (no condition).
     While { id: LoopId, cond: Option<CoreId>, body: CoreId, exits: bool },
     /// `for v in start..end` (`..=`: `inclusive`), counting by `step`: the bounds are read once, before the loop.
     Counted { id: LoopId, var: LocalId, start: CoreId, end: CoreId, step: i128, inclusive: bool, body: CoreId, exits: bool },
-    Break(LoopId),
+    Break { to: LoopId, value: Option<CoreId> },
     Continue(LoopId),
     Return(Option<CoreId>),
+    /// Not reached (after an exhaustive `match`'s arms).
+    Unreachable,
 }

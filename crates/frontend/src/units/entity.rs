@@ -8,7 +8,8 @@ use dark_lang_adt::map::AppendVec;
 use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
 
-use crate::ids::{EntityId, FileId};
+use crate::comptime::value::CtValue;
+use crate::ids::{EntityId, FileId, TypeId};
 use crate::syntax::NodeId;
 use crate::types::header::Header;
 use crate::types::layout::Layout;
@@ -31,6 +32,9 @@ pub enum EntityKind {
     /// node is the expression; checked (`Body`), then run at compile time (`Runnable`), its value kept
     /// (`Session::comptime`).
     Comptime,
+    /// A generic function made for some arguments (section 19): its body checked again with them (`Entities::instance_of`),
+    /// so nothing in it is left open. Made by lowering when it reaches the function with them.
+    Instance,
     /// `name :: value` of any other value.
     Constant,
     /// `name := value`, `name: T = value`: a global.
@@ -114,6 +118,18 @@ pub struct Entities {
     headers: AppendVec<OnceLock<Header>>,
     /// Each type's layout, set once by its `SizeTask` (its `Sized` stage).
     layouts: AppendVec<OnceLock<Layout>>,
+    /// Each instance's generic function and arguments, and each made instance by them.
+    instances: dark_lang_adt::map::ConcurrentMap<EntityId, std::sync::Arc<InstanceOf>>,
+    instance_by: dark_lang_adt::map::ConcurrentMap<InstanceOf, EntityId>,
+}
+
+/// What an instance is: its generic function, the binders' types (one per parameter, none for one no binder takes) and its
+/// extension's arguments.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct InstanceOf {
+    pub f: EntityId,
+    pub binders: Box<[Option<TypeId>]>,
+    pub ext: Box<[CtValue]>,
 }
 
 impl Entities {
@@ -129,6 +145,21 @@ impl Entities {
             id.index(),
             "entities and their units are added together"
         );
+    }
+
+    /// The instance made for `of`, if it was made.
+    pub fn instance(&self, of: &InstanceOf) -> Option<EntityId> {
+        self.instance_by.get(of).map(|e| *e)
+    }
+
+    /// What the instance `e` is.
+    pub fn instance_of(&self, e: EntityId) -> Option<std::sync::Arc<InstanceOf>> {
+        self.instances.get(&e).map(|i| i.clone())
+    }
+
+    pub(crate) fn add_instance(&self, e: EntityId, of: InstanceOf) {
+        self.instance_by.insert(of.clone(), e);
+        self.instances.insert(e, std::sync::Arc::new(of));
     }
 
     /// The computed argument written at `node` of `file` (an attribute's `findLib("ssl")`), if it is one.

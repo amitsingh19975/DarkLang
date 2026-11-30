@@ -13,4 +13,8 @@ Slice :: struct($T: type) {
 extend Slice($T) {
     // `s[i]`: the `i`-th value (out of range stops the program: the VM's memory checks, and the bounds check that comes with lowering)
     [] :: fn.op.subscript(self, i: usize) -> T = unsafe { self.ptr.add(i).read() }
+
+    // how a `for` counts over it (section 38): `0..len`, the element at each place, no `next` to call
+    len :: fn(self) -> usize = self.len
+    at :: fn(self, i: usize) -> T = unsafe { self.ptr.add(i).read() }
 }

@@ -26,7 +26,7 @@ use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
 use self::side::{NodeState, Side};
-use crate::comptime::fold::{Problem as FoldProblem};
+use crate::comptime::fold::{Folder, Problem as FoldProblem};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::session::Session;
@@ -148,6 +148,8 @@ pub enum Problem {
     NotIndexable(String),
     InterpIntoStr,
     IsMatchesAll(String),
+    /// `#if c` with `c` not known at compile time.
+    CtIfUnknown,
     ClosureNeedsTypes,
     NotIterable(String),
     /// A problem with syntax help: how to write it right.
@@ -220,6 +222,11 @@ pub struct Walk {
     /// The first node of each `#run`'s expression -> the `#run`: the walk goes on from there (that expression is checked
     /// as its own entity).
     pub(super) jumps: FastMap<usize, usize>,
+    /// Each `if` arm's condition -> the arm's body and what comes after the arm (later arms, the `else`): in an instance,
+    /// a condition known at compile time skips what it rules out.
+    pub(super) arms: FastMap<NodeId, (NodeId, SmallVec<[NodeId; 4]>)>,
+    /// The conditions of `#if` arms: decided in every check (an `if`'s only in an instance's).
+    pub(super) ct_conds: dark_lang_adt::map::FastSet<NodeId>,
 }
 
 /// What a visit reads: the session, the stages, this body's file and its side tables, the function's header.
@@ -242,6 +249,8 @@ pub struct Checker<'a> {
     pub instances: SmallVec<[(EntityId, EntityId, SmallVec<[CtValue; 2]>); 4]>,
     /// True if this file has a `use @compiler(builtin)` import (fast path to skip `is_builtin_path` in normal files).
     pub has_builtin: bool,
+    /// Checking an instance's body (section 19): its binders' types and its extension's arguments.
+    pub instance: Option<std::sync::Arc<crate::units::entity::InstanceOf>>,
     pub walk: &'a mut Walk,
 }
 
@@ -249,26 +258,27 @@ impl Walk {
     /// The walk of `body` (a `Block` or an `ExprBody`): its subtree's ids, from its first descendant to itself. A
     /// type written in it (a local's `x: T`, a struct literal's `P { }`) is not a value: its nodes are skipped (the node
     /// that writes it folds it).
-    pub fn new(file: FileId, tree: &Tree, side: &mut Side, body: NodeId) -> Self {
-        let start = first(tree, body);
+    pub fn new(file: FileId, tree: &Tree, side: &mut Side, body: NodeId, is_instance: bool) -> Self {
+        let start = first(tree, body).index();
+        let end = body.index();
         let mut subjects = FastMap::default();
         // `#run e`: `e` is checked as an entity of its own (section 40), so this walk goes from `e`'s first node to the
-        // `#run` and leaves `e`'s nodes alone
+        // `#run` and leaves `e`'s nodes alone.
         let mut jumps = FastMap::default();
-        for i in start.index()..body.index() {
+        let mut arms = FastMap::default();
+        let mut ct_conds = dark_lang_adt::map::FastSet::default();
+        // Single backwards pass over post-order nodes: a parent precedes its descendants, so `#run` jumps straight over
+        // its child subtree and `Quote` skips its descendants in one pass.
+        let mut i = end + 1;
+        while i > start {
+            i -= 1;
             let n = NodeId::new(i as i32);
-            if tree.kind(n) == K::Run {
-                jumps.insert(first(tree, tree.child(n, 0)).index(), i);
-            }
-        }
-        let mut i = start.index();
-        while i <= body.index() {
-            if let Some(&to) = jumps.get(&i) {
-                i = to;
-            }
-            let n = NodeId::new(i as i32);
-            i += 1;
             match tree.kind(n) {
+                K::Run if i < end => {
+                    let lo = first(tree, tree.child(n, 0)).index();
+                    jumps.insert(lo, i);
+                    i = lo;
+                }
                 // a local's written type, a struct literal's type: folded by their node, not read as values
                 K::Var => {
                     let ty = tree.child(n, 2);
@@ -312,7 +322,13 @@ impl Walk {
                 // a label is no value
                 K::Labeled => side.set(tree.child(n, 0), NodeState::Skipped, None),
                 // a quote is code, not values: what it holds is checked where it is inserted
-                K::Quote => skip_descendants(tree, side, n),
+                K::Quote => {
+                    let lo = first(tree, n).index();
+                    for j in lo..i {
+                        side.set(NodeId::new(j as i32), NodeState::Skipped, None);
+                    }
+                    i = lo;
+                }
                 K::Break | K::Continue => {
                     let label = tree.child(n, 0);
                     if tree.kind(label) != K::None {
@@ -320,14 +336,36 @@ impl Walk {
                     }
                 }
                 K::Form => match tree.builtin_form(n) {
+                    // `if c { } else if d { } else { }`, `#if`: only register arm-deciding metadata when needed
+                    // (`#if` always; plain `if` only when checking a generic instance).
+                    Some(b @ (BuiltinForm::If | BuiltinForm::CtIf)) if b == BuiltinForm::CtIf || is_instance => {
+                        let ct = b == BuiltinForm::CtIf;
+                        let captures: SmallVec<[NodeId; 4]> = tree.nodes(n).collect();
+                        let elifs: SmallVec<[NodeId; 4]> = tree.nodes(captures[2]).collect();
+                        let last = (tree.kind(captures[3]) != K::None).then_some(captures[3]);
+                        let mut after: SmallVec<[NodeId; 4]> = elifs.clone();
+                        after.extend(last);
+                        arms.insert(captures[0], (captures[1], after));
+                        if ct {
+                            ct_conds.insert(captures[0]);
+                        }
+                        for (k, &e) in elifs.iter().enumerate() {
+                            let parts: SmallVec<[NodeId; 2]> = tree.nodes(e).collect();
+                            let mut after: SmallVec<[NodeId; 4]> = elifs[k + 1..].iter().copied().collect();
+                            after.extend(last);
+                            arms.insert(parts[0], (parts[1], after));
+                            if ct {
+                                ct_conds.insert(parts[0]);
+                            }
+                        }
+                    }
                     // `#ir(!T = Base(a.Type)) -> T { IR }`: the types are folded by their nodes; the IR is DIL's
                     Some(BuiltinForm::IrTypeBind) => {
                         if let Some(ty) = tree.nodes(n).nth(1) {
                             skip_subtree(tree, side, ty);
                         }
                     }
-                    // `#if`, `#match`, `#for`: a branch is chosen (a body unrolled) per instance at compile time, and
-                    // checked there
+                    // `#match`, `#for`: a branch is chosen (a body unrolled) per instance at compile time
                     Some(BuiltinForm::CompileTime) => skip_descendants(tree, side, n),
                     Some(BuiltinForm::IrSnippet) => {
                         for c in tree.nodes(n).skip(1) {
@@ -347,8 +385,8 @@ impl Walk {
                     // a `match` arm's pattern is checked whole at its root, against the scrutinee: its other nodes wait for it
                     Some(BuiltinForm::Match) => {
                         let mut captures = tree.nodes(n);
-                        if let (Some(subject), Some(arms)) = (captures.next(), captures.next()) {
-                            for arm in tree.nodes(arms) {
+                        if let (Some(subject), Some(arm_list)) = (captures.next(), captures.next()) {
+                            for arm in tree.nodes(arm_list) {
                                 if let Some(root) = tree.nodes(arm).next() {
                                     subjects.insert(root, (subject, false));
                                     skip_descendants(tree, side, root);
@@ -363,9 +401,9 @@ impl Walk {
         }
         Walk {
             file,
-            start: start.index(),
-            cursor: start.index(),
-            end: body.index(),
+            start,
+            cursor: start,
+            end,
             deferred: SmallVec::new(),
             problems: Vec::new(),
             foreign: Vec::new(),
@@ -377,6 +415,8 @@ impl Walk {
             is_scopes: FastMap::default(),
             facts: None,
             jumps,
+            arms,
+            ct_conds,
         }
     }
 
@@ -404,6 +444,15 @@ impl Walk {
                 progressed = true;
                 if c.side.state(n) == NodeState::Unvisited {
                     c.one(n, &mut keys);
+                }
+                // an instance's `if` arm whose condition isn't decided yet: its arms wait for it (one it rules out isn't
+                // checked)
+                if !c.walk.arms.is_empty()
+                    && !keys.is_empty()
+                    && c.side.state(n) == NodeState::Deferred
+                    && c.walk.arms.contains_key(&n)
+                {
+                    return keys;
                 }
             }
             // a node waits on another of this body (a closure's body on the type its reader gives its parameters):
@@ -450,7 +499,21 @@ impl<'a> Checker<'a> {
     #[inline]
     fn one(&mut self, n: NodeId, keys: &mut SmallVec<[Key; 4]>) {
         match self.visit(n) {
-            Visit::Done(t) => self.side.set(n, NodeState::Done, Some(t)),
+            Visit::Done(t) => {
+                self.side.set(n, NodeState::Done, Some(t));
+                if !self.walk.arms.is_empty()
+                    && (self.instance.is_some() || self.walk.ct_conds.contains(&n))
+                    && self.walk.arms.contains_key(&n)
+                    && let Some(k) = self.decide_arm(n)
+                {
+                    // what the condition names isn't made yet: it waits, and its arms with it
+                    self.side.set(n, NodeState::Deferred, None);
+                    self.walk.deferred.push(n);
+                    if !keys.contains(&k) {
+                        keys.push(k);
+                    }
+                }
+            }
             Visit::Soft => self.side.set(n, NodeState::Soft, None),
             Visit::Error => self.side.set(n, NodeState::Poison, None),
             Visit::Wait(k) => {
@@ -681,6 +744,50 @@ impl<'a> Checker<'a> {
             Some(t) => Visit::Done(t),
             None => Visit::Error,
         }
+    }
+
+    /// An `if` arm's condition in an instance, known at compile time (`if T == i32`): what it rules out is skipped, so
+    /// it is not checked for this instance (Zig's rule: only the branch taken is analyzed).
+    fn decide_arm(&mut self, cond: NodeId) -> Option<Key> {
+        let mut folder = Folder::new(self.s, self.stages);
+        folder.generic = self.instance.is_none();
+        let (body, after) = self.walk.arms[&cond].clone();
+        // a generic body's own check: what it can't fold is its instances' to decide
+        let generic = self.instance.is_none() && (self.header.has_generic_params || self.extension.is_some_and(|x| {
+            matches!(self.s.entities.header(x), Some(Header::Extension { binders, .. }) if !binders.is_empty())
+        }));
+        let holds = match folder.fold(&self.env(), cond) {
+            Ok(CtValue::Bool(holds)) => holds,
+            Err(crate::comptime::fold::Stop::Wait(k)) => return Some(k),
+            // a generic body's `#if` on its binders: each instance decides; until then no arm is checked
+            Err(crate::comptime::fold::Stop::Generic | crate::comptime::fold::Stop::Failed) if generic && self.walk.ct_conds.contains(&cond) => {
+                for r in std::iter::once(body).chain(after) {
+                    for j in first(self.tree, r).index()..=r.index() {
+                        let m = NodeId::new(j as i32);
+                        if self.side.state(m) == NodeState::Unvisited {
+                            self.side.set(m, NodeState::Skipped, None);
+                        }
+                    }
+                }
+                return None;
+            }
+            _ if self.walk.ct_conds.contains(&cond) => {
+                self.report(cond, Problem::CtIfUnknown.help("`#if` picks its arm while compiling: its condition is made of constants, types and the instance's binders"));
+                return None;
+            }
+            _ => return None,
+        };
+        self.side.known.insert(cond, holds);
+        let ruled_out: SmallVec<[NodeId; 4]> = if holds { after } else { [body].into_iter().collect() };
+        for r in ruled_out {
+            for j in first(self.tree, r).index()..=r.index() {
+                let m = NodeId::new(j as i32);
+                if self.side.state(m) == NodeState::Unvisited {
+                    self.side.set(m, NodeState::Skipped, None);
+                }
+            }
+        }
+        None
     }
 
     /// The value of `n`, the root of a computed argument (section 3), given its type: a literal its default.

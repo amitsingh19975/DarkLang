@@ -1074,6 +1074,10 @@ pub mod diganostic_error {
             msg: [code(name) " is a run-time local: code run at compile time can't read it"]
             , class: User
         };
+        CtIfUnknown("E308") {
+            msg: [code("#if") "'s condition isn't known at compile time"]
+            , class: User
+        };
         ComptimeFailed("E305", why: &str) {
             msg: ["computing this at compile time failed: " val(why)]
             , class: User

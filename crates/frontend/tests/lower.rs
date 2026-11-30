@@ -28,6 +28,14 @@ fn lowered(src: &str) -> Result<(dark_lang_dil::builder::Built, String), String>
 
 /// `lowered`, with the front end it ran in (what it ran at compile time).
 fn lowered_in(src: &str) -> Result<(dark_lang_dil::builder::Built, String, Frontend), String> {
+    let (lowered, report) = lowered_reporting(src);
+    let (built, main, fe) = lowered?;
+    assert!(report.is_empty(), "{report}");
+    Ok((built, main, fe))
+}
+
+/// `src` lowered from its `main`, and what was reported on the way (a lowering that failed says why, with the report).
+fn lowered_reporting(src: &str) -> (Result<(dark_lang_dil::builder::Built, String, Frontend), String>, String) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
     let core = fe.add_package("core");
@@ -50,11 +58,10 @@ fn lowered_in(src: &str) -> Result<(dark_lang_dil::builder::Built, String, Front
     let report = consumer.take();
     let lowered = match lowered {
         Ok(p) => p,
-        Err(e) => return Err(format!("{e}\n{report}")),
+        Err(e) => return (Err(format!("{e}\n{report}")), report),
     };
-    assert!(report.is_empty(), "{report}");
     let main = lowered.roots[0].1.clone();
-    Ok((lowered.built, main, fe))
+    (Ok((lowered.built, main, fe)), report)
 }
 
 #[test]
@@ -112,17 +119,30 @@ fn an_overflow_stops_the_program() {
     assert!(error.contains("integer overflow: 2147483647 + 1"), "{error}");
 }
 
-/// `-n` is the library's `0 - a`, a generic body whose calls its instance decides: instance checking comes with generics.
+/// A generic body is checked again for each instance it is lowered for, with its binders' types (section 19): `-n` is the
+/// library's `0 - a`, `%` binds `intSpec(a.Type).bits` (computed per instance), `..` builds a `Range` of the argument's
+/// type. In an instance, an `if` whose condition is known at compile time (`T == i32`) checks only the arm it takes: the
+/// other may hold code that is wrong for this `T` (Zig's rule).
 #[test]
-fn a_generic_body_beyond_ir_waits_for_instance_checking() {
-    let got = run("main :: fn(n: i32) -> i32 = -n\n", &[Value::Int(1)]);
-    let error = got.expect_err("not lowered yet");
-    assert!(error.contains("deferred to its instance"), "{error}");
+fn generic_bodies_are_checked_per_instance() {
+    // -1 as the VM gives an `i32`: its bits
+    assert_eq!(run("main :: fn(n: i32) -> i32 = -n\n", &[Value::Int(1)]), Ok(Value::Int(0xFFFF_FFFF)));
+    assert_eq!(run("main :: fn() -> i32 = 17 % 5\n", &[]), Ok(Value::Int(2)));
+    let range = "use core.range\nmain :: fn() -> i32 {\n r := 2..5\n total := 0\n for i in r { total += i }\n return total\n}\n";
+    assert_eq!(run(range, &[]), Ok(Value::Int(9)));
+    let twice = "twice :: fn(x: $T) -> T = x + x\nmain :: fn() -> i64 {\n one: i64 = 1\n return twice(20).to(i64) + twice(one)\n}\n";
+    assert_eq!(run(twice, &[]), Ok(Value::Int(42)));
+    let pick = "pick :: fn(x: $T) -> i32 {\n if T == i32 { return 1 } else { return x.nothing() }\n}\nmain :: fn() -> i32 = pick(5)\n";
+    assert_eq!(run(pick, &[]), Ok(Value::Int(1)));
 }
 
 #[test]
 fn what_isnt_lowered_yet_says_where() {
+    // an `if` with a value, its literals typed by the join of its branches
     let got = run("main :: fn(n: i32) -> i32 {\n    return if n > 0 { 1 } else { 2 }\n}\n", &[Value::Int(1)]);
+    assert_eq!(got, Ok(Value::Int(1)));
+    // a closure isn't lowered yet: said where it is
+    let got = run("main :: fn(n: i32) -> i32 {\n    f := { |x: i32| x + n }\n    return f(1)\n}\n", &[Value::Int(1)]);
     let error = got.expect_err("not lowered yet");
     assert!(error.contains("isn't lowered yet (main.dk:3:"), "{error}");
 }
@@ -592,4 +612,98 @@ main :: fn() -> i32 = sum(10) + tri() + upto(4) + nested(3) + first(100) + skip(
         let b = body(name);
         assert!(!b.contains("affine.for") && !b.contains("scf.for") && b.contains("cf.cond_br"), "{name}: {b}");
     }
+}
+
+/// Enums with payloads (built, tested and taken apart by `match` with guards, by `is`), `Option`, a labeled block and a
+/// loop that `break` with a value, field assignment (`p.x = v`, `p.y += 1`), `defer` at each exit, a `for` of two clauses,
+/// and an iterator of the program's own through `next(inout self)`.
+#[test]
+fn enums_patterns_and_the_rest_of_control_lower() {
+    let src = "use core.range
+use core.option
+Shape :: enum { dot, circle(i32), rect(i32, i32) }
+area :: fn(s: Shape) -> i32 {
+    return match s {
+        .dot => 0,
+        .circle(r) => 3 * r * r,
+        .rect(w, h) if w == h => 100,
+        .rect(w, h) => w * h,
+    }
+}
+P :: struct { x: i32, y: i32 }
+Counter :: struct { at: i32, end: i32 }
+extend Counter {
+    next :: fn(inout self) -> Option(i32) {
+        if self.at >= self.end { return .none }
+        v := self.at
+        self.at += 1
+        return .some(v)
+    }
+}
+fields :: fn() -> i32 {
+    p := P { x = 1, y = 2 }
+    p.x = 40
+    p.y += 1
+    return p.x + p.y
+}
+labeled :: fn(n: i32) -> i32 {
+    v := found@ {
+        for i in 0..n {
+            if i * i > 20 { break@found i }
+        }
+        break@found -1
+    }
+    return v
+}
+loopval :: fn() -> i32 {
+    k := 0
+    r := for {
+        k += 1
+        if k == 7 { break k * 2 }
+    }
+    return r
+}
+deferred :: fn() -> i32 {
+    total := 0
+    for i in 0..3 {
+        defer total += 10
+        if i == 1 { continue }
+        total += 1
+    }
+    return total
+}
+pairs :: fn() -> i32 {
+    count := 0
+    for i in 0..4, j in i..4 { count += 1 }
+    return count
+}
+iterate :: fn() -> i32 {
+    total := 0
+    c := Counter { at = 2, end = 6 }
+    for v in c { total += v }
+    return total
+}
+maybe :: fn(o: Option(i32)) -> i32 {
+    if o is .some(v) { return v }
+    return -1
+}
+main :: fn() -> i32 {
+    a := area(.dot) + area(.circle(2)) + area(.rect(3, 3)) + area(.rect(2, 5))
+    return a + fields() + labeled(10) + loopval() + deferred() + pairs() + iterate() + maybe(.some(5)) + maybe(.none)
+}
+";
+    assert_eq!(run(src, &[]), Ok(Value::Int(244)));
+}
+
+/// `#if` picks its arm while compiling: only that arm is checked and lowered (the others may be wrong for this program or
+/// this instance); in a generic body each instance decides. A condition known only at run time is E308.
+#[test]
+fn ct_if_picks_its_arm_while_compiling() {
+    let plain = "big :: false\nmain :: fn() -> i32 {\n    #if big { return nothing() } else { return 7 }\n}\n";
+    assert_eq!(run(plain, &[]), Ok(Value::Int(7)));
+    let generic = "size :: fn(x: $T) -> i32 {\n    #if T == i32 { return 4 } else #if T == i64 { return 8 } else { return x.nothing() }\n}\nmain :: fn() -> i32 {\n    w: i64 = 1\n    return size(1) + size(w)\n}\n";
+    assert_eq!(run(generic, &[]), Ok(Value::Int(12)));
+    let unknown = "main :: fn(n: i32) -> i32 {\n    #if n > 0 { return 1 } else { return 2 }\n}\n";
+    let (_, report) = lowered_reporting(unknown);
+    assert!(report.contains("E308"), "{report}");
 }

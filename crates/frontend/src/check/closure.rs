@@ -215,7 +215,12 @@ impl<'a> Checker<'a> {
         }
         let mut failed = false;
         for (&(a, v), &p) in vals.iter().zip(params.iter()) {
-            failed |= self.fit(a, v, p).is_err();
+            match self.fit(a, v, p) {
+                Ok(()) => {}
+                // a wait (a header not made yet) or a node not checked yet: resumed, not failed
+                Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return v,
+                Err(_) => failed = true,
+            }
         }
         if failed { Visit::Error } else { Visit::Done(result) }
     }

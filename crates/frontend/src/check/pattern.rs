@@ -382,7 +382,9 @@ impl<'a> Checker<'a> {
         for &(n, v) in &live {
             let v = v.expect("a value");
             if !matches!(v, Val::Typed(_)) {
-                self.fit(n, v, ty)?;
+                // a block's value is its last expression: that is what takes the type
+                let at = if self.tree.kind(n) == K::Block { self.tree.nodes(n).last().unwrap_or(n) } else { n };
+                self.fit(at, v, ty)?;
             }
         }
         Ok(ty)
@@ -399,7 +401,9 @@ impl<'a> Checker<'a> {
         let captures: SmallVec<[NodeId; 4]> = self.tree.nodes(n).collect();
         match builtin {
             // (condition, ...): the condition is a boolean
-            BuiltinForm::If | BuiltinForm::ElseIf | BuiltinForm::While => {
+            // `#if` waiting for its instance: no arm checked yet
+            BuiltinForm::CtIf if self.side.known(captures[0]).is_none() => Visit::Soft,
+            BuiltinForm::If | BuiltinForm::CtIf | BuiltinForm::ElseIf | BuiltinForm::While => {
                 let bool_ty = match self.default_type(DefaultType::Bool) {
                     Ok(b) => b,
                     Err(v) => return v,
@@ -408,13 +412,31 @@ impl<'a> Checker<'a> {
                     return v;
                 }
                 // `if` with an `else`: its value is its branches' (frontend-syntax.md section 31)
-                if builtin == BuiltinForm::If && self.tree.kind(captures[3]) != K::None {
+                if matches!(builtin, BuiltinForm::If | BuiltinForm::CtIf) && self.tree.kind(captures[3]) != K::None {
+                    // the arms a known condition rules out are not checked (an instance's `if T == i32`)
                     let mut branches = SmallVec::<[NodeId; 4]>::new();
-                    branches.push(captures[1]);
+                    let mut arms: SmallVec<[(NodeId, NodeId); 4]> = SmallVec::new();
+                    arms.push((captures[0], captures[1]));
                     for arm in self.tree.nodes(captures[2]) {
-                        branches.push(self.tree.nodes(arm).nth(1).expect("an else-if's body"));
+                        let mut parts = self.tree.nodes(arm);
+                        let (c, body) = (parts.next().expect("a condition"), parts.next().expect("an else-if's body"));
+                        arms.push((c, body));
                     }
-                    branches.push(captures[3]);
+                    let mut decided = false;
+                    for (c, body) in arms {
+                        match self.side.known(c) {
+                            Some(false) => continue,
+                            Some(true) => {
+                                branches.push(body);
+                                decided = true;
+                                break;
+                            }
+                            None => branches.push(body),
+                        }
+                    }
+                    if !decided {
+                        branches.push(captures[3]);
+                    }
                     let mut values = SmallVec::<[(NodeId, Option<Val>); 4]>::new();
                     for b in branches {
                         match self.branch_value(b) {

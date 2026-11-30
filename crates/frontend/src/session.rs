@@ -77,6 +77,8 @@ pub struct Session {
     pub reported: FastSet<(FileId, TokenIndex)>,
     /// Each file's side tables (what the checker found of each node), made when a body of it is first checked.
     pub sides: FastMap<FileId, Side>,
+    /// Each instance's side table (its body checked with its arguments), apart from its file's.
+    pub instance_sides: FastMap<EntityId, Side>,
     /// Each function's core (its `Desugared` stage), or what in it isn't desugared yet.
     pub cores: FastMap<EntityId, Result<std::sync::Arc<crate::desugar::core::Body>, String>>,
     /// Each computed argument's value, once run (its `Runnable` stage).
@@ -123,6 +125,7 @@ impl Session {
             trusted_declared: false,
             sides: FastMap::default(),
             cores: FastMap::default(),
+            instance_sides: FastMap::default(),
             comptime: FastMap::default(),
             comptime_cache: FastMap::default(),
             comptime_runs: 0,

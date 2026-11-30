@@ -265,6 +265,8 @@ pub struct Tree {
     /// Each `IrBody` (an `#ir` snippet, an `fn.ir` body) with its IR, parsed by DIL's parser where the file was parsed
     /// (in node order): lowering converts it into the function it builds.
     pub ir: Vec<(NodeId, dark_lang_dil::parser::cst::Cst)>,
+    /// True if the file contains any non-quoted `#run` expression (lets `DeclareTask` skip scanning the tree in O(1)).
+    pub has_run: bool,
 }
 
 /// A scope of a body: the one around it, if any, plus its per-scope local chain and 64-bit Bloom filter (16 bytes).

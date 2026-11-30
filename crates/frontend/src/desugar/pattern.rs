@@ -1,0 +1,250 @@
+//! Pattern, `is` / `!is`, and `match` desugaring for [`Desugarer`].
+
+use smallvec::SmallVec;
+
+use super::core::{Cmp, CoreId, Kind, Place, Root};
+use super::{Desugarer, Tests, strip_parens};
+use crate::ids::TypeId;
+use crate::syntax::{NodeId, NodeKind as K, Tok};
+use crate::types::ty::Type;
+
+impl<'a> Desugarer<'a> {
+    /// What matching `p` against `value` (a value of `ty`, read again for each test: a local or a part of one) tests and
+    /// binds.
+    pub(super) fn pattern(&mut self, p: NodeId, value: CoreId, ty: TypeId, out: &mut Tests) -> Result<(), String> {
+        let t = self.tree;
+        let bool_ty = self.bool_ty();
+        match t.kind(p) {
+            K::Wildcard => Ok(()),
+            K::PatBind => {
+                if t.kind(t.child(p, 0)) != K::None {
+                    return Err(self.not_yet(p, "a binding with a mode (`inout x`)"));
+                }
+                let bty = self.side.ty(p).unwrap_or(ty);
+                let local = self.local(p, bty);
+                out.binds.push((local, value));
+                Ok(())
+            }
+            K::PatVariant => {
+                let parts: SmallVec<[NodeId; 4]> = t.nodes(p).collect();
+                let path = parts[0];
+                let name = match t.kind(path) {
+                    K::ImplicitMember => t.tokens(path).find(|&at| self.tokens.get_kind(at) == Tok::Identifier).map(|at| self.tokens.get_identifier(at)),
+                    K::Member => self.ident(t.child(path, 1)),
+                    _ => self.ident(path),
+                };
+                let index = name.and_then(|n| self.variant_index(ty, n)).ok_or_else(|| self.not_yet(p, "a variant pattern of no variant"))?;
+                out.conds.push(self.node(Kind::Is { value, index }, bool_ty, p));
+                for (field, &sub) in parts[1..].iter().enumerate() {
+                    let pty = self.payload_type(ty, index, field as u32).ok_or_else(|| self.not_yet(sub, "a payload pattern beyond the payload"))?;
+                    let v = self.node(Kind::Payload { value, index, field: field as u32 }, pty, sub);
+                    self.pattern(sub, v, pty, out)?;
+                }
+                Ok(())
+            }
+            K::PatTuple => {
+                let elems: SmallVec<[NodeId; 4]> = t.nodes(p).collect();
+                let Type::Tuple { elems: tys, .. } = self.s.types.get(ty) else {
+                    return Err(self.not_yet(p, "a tuple pattern of a value that is no tuple"));
+                };
+                let tys: &'a [TypeId] = tys;
+                for (i, &e) in elems.iter().enumerate() {
+                    let (sub, ety) = (if t.kind(e) == K::PatField { t.child(e, 1) } else { e }, tys[i]);
+                    let sub = if t.kind(e) == K::PatField && t.kind(sub) == K::None { e } else { sub };
+                    let v = self.node(Kind::Element { base: value, index: i as u32 }, ety, e);
+                    if t.kind(sub) == K::PatField {
+                        // `(x)` in a named tuple: binds the element
+                        let local = self.local(sub, ety);
+                        out.binds.push((local, v));
+                    } else {
+                        self.pattern(sub, v, ety, out)?;
+                    }
+                }
+                Ok(())
+            }
+            K::PatStruct => {
+                for f in t.nodes(p).skip(1).collect::<SmallVec<[NodeId; 4]>>() {
+                    let name = self.ident(t.child(f, 0)).ok_or_else(|| self.not_yet(f, "a field pattern with no name"))?;
+                    let fty = self.field_type(ty, name).ok_or_else(|| self.not_yet(f, "a field pattern of no field"))?;
+                    let v = self.node(Kind::Field { base: value, name }, fty, f);
+                    let sub = t.child(f, 1);
+                    if t.kind(sub) == K::None {
+                        let local = self.local(f, fty);
+                        out.binds.push((local, v));
+                    } else {
+                        self.pattern(sub, v, fty, out)?;
+                    }
+                }
+                Ok(())
+            }
+            K::PatOr => {
+                let mut alts: SmallVec<[CoreId; 4]> = SmallVec::new();
+                for alt in t.nodes(p).collect::<SmallVec<[NodeId; 4]>>() {
+                    let mut tests = Tests::default();
+                    self.pattern(alt, value, ty, &mut tests)?;
+                    if !tests.binds.is_empty() {
+                        return Err(self.not_yet(alt, "an or-pattern that binds"));
+                    }
+                    alts.push(self.all(&tests.conds, alt));
+                }
+                // `a | b`: any of them
+                let mut any: Option<CoreId> = None;
+                for c in alts.into_iter().rev() {
+                    any = Some(match any {
+                        None => c,
+                        Some(rest) => {
+                            let yes = self.node(Kind::Bool(true), bool_ty, p);
+                            self.node(Kind::If { cond: c, then: yes, otherwise: Some(rest) }, bool_ty, p)
+                        }
+                    });
+                }
+                if let Some(c) = any {
+                    out.conds.push(c);
+                }
+                Ok(())
+            }
+            K::PatValue => {
+                let e = strip_parens(t, t.child(p, 0));
+                // `lo..=hi`, `lo..hi`: within the range
+                if t.kind(e) == K::Binary
+                    && let Some(op) = self.ident(e)
+                    && (op == self.s.common.dot_dot || op == self.s.common.dot_dot_eq)
+                {
+                    let operands: SmallVec<[NodeId; 2]> = t.nodes(e).collect();
+                    let (lo, hi) = (self.literal(operands[0], ty)?, self.literal(operands[1], ty)?);
+                    out.conds.push(self.node(Kind::Compare { op: Cmp::Ge, a: value, b: lo }, bool_ty, p));
+                    if op == self.s.common.dot_dot_eq {
+                        out.conds.push(self.node(Kind::Compare { op: Cmp::Le, a: value, b: hi }, bool_ty, p));
+                    } else {
+                        let le = self.node(Kind::Compare { op: Cmp::Ge, a: value, b: hi }, bool_ty, p);
+                        out.conds.push(self.node(Kind::Not(le), bool_ty, p));
+                    }
+                    return Ok(());
+                }
+                let lit = self.literal(e, ty)?;
+                out.conds.push(self.node(Kind::Compare { op: Cmp::Eq, a: value, b: lit }, bool_ty, p));
+                Ok(())
+            }
+            kind => Err(self.not_yet(p, &format!("a `{}` pattern", kind.name()))),
+        }
+    }
+
+    /// A literal in a pattern, of the matched type.
+    fn literal(&mut self, n: NodeId, ty: TypeId) -> Result<CoreId, String> {
+        let t = self.tree;
+        let n = strip_parens(t, n);
+        match t.kind(n) {
+            K::Int => {
+                let at = t.token(n).expect("a literal's token");
+                let v = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128().unwrap_or(0);
+                Ok(self.node(Kind::Int(v), ty, n))
+            }
+            K::Prefix => match self.negative(n) {
+                Some(v) => Ok(self.node(Kind::Int(v), ty, n)),
+                None => Err(self.not_yet(n, "a pattern value that is no integer or `bool` literal")),
+            },
+            K::Bool => {
+                let at = t.token(n).expect("a literal's token");
+                Ok(self.node(Kind::Bool(self.tokens.get_kind(at) == Tok::TrueLiteral), ty, n))
+            }
+            _ => Err(self.not_yet(n, "a pattern value that is no integer or `bool` literal")),
+        }
+    }
+
+    /// The local a subject is read from: a local or a parameter as it is, anything else bound once.
+    fn subject(&mut self, n: NodeId, stmts: &mut Vec<CoreId>) -> Result<(CoreId, TypeId), String> {
+        let ty = self.ty(n)?;
+        let v = self.expr(n)?;
+        if matches!(self.nodes[v.0 as usize].kind, Kind::Local(_) | Kind::Param(_)) {
+            return Ok((v, ty));
+        }
+        let local = self.hidden(n, ty, false);
+        stmts.push(self.node(Kind::Let { local, value: v }, self.unit(), n));
+        Ok((self.node(Kind::Local(local), ty, n), ty))
+    }
+
+    /// `x is p`, `x !is p`: whether it matches; the bindings are set where it does.
+    pub(super) fn is(&mut self, n: NodeId) -> Result<CoreId, String> {
+        let t = self.tree;
+        let bool_ty = self.ty(n)?;
+        let mut stmts = Vec::new();
+        let (subject, ty) = self.subject(t.child(n, 0), &mut stmts)?;
+        let mut tests = Tests::default();
+        self.pattern(t.child(n, 1), subject, ty, &mut tests)?;
+        // the bindings are set when it matches: they live in slots read where the test holds
+        let mut then = Vec::with_capacity(tests.binds.len());
+        for &(local, v) in &tests.binds {
+            self.locals[local.0 as usize].assigned = true;
+            let ty = self.locals[local.0 as usize].ty;
+            then.push(self.node(
+                Kind::Assign { place: Place { root: Root::Local(local), fields: Box::new([]), ty }, value: v },
+                self.unit(),
+                n,
+            ));
+        }
+        let matched = self.node(Kind::Bool(t.kind(n) == K::Is), bool_ty, n);
+        let then = self.node(Kind::Block { stmts: then.into(), value: Some(matched) }, bool_ty, n);
+        let missed = self.node(Kind::Bool(t.kind(n) != K::Is), bool_ty, n);
+        let cond = self.all(&tests.conds, n);
+        let test = self.node(Kind::If { cond, then, otherwise: Some(missed) }, bool_ty, n);
+        if stmts.is_empty() {
+            return Ok(test);
+        }
+        Ok(self.node(Kind::Block { stmts: stmts.into(), value: Some(test) }, bool_ty, n))
+    }
+
+    /// `match x { p if g => e, ... }`: a scope each arm leaves with its value when its pattern and guard hold.
+    pub(super) fn match_(&mut self, n: NodeId) -> Result<CoreId, String> {
+        let t = self.tree;
+        let captures: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
+        let ty = self.side.ty(n).unwrap_or(self.unit());
+        let mut stmts = Vec::new();
+        let (subject, subject_ty) = self.subject(captures[0], &mut stmts)?;
+        let id = self.enter(false, false);
+        let result = (|| {
+            let mut arms = Vec::new();
+            for arm in t.nodes(captures[1]).collect::<SmallVec<[NodeId; 4]>>() {
+                let parts: SmallVec<[NodeId; 3]> = t.nodes(arm).collect();
+                let (p, guard, body) = (parts[0], parts[1], parts[2]);
+                let mut tests = Tests::default();
+                self.pattern(p, subject, subject_ty, &mut tests)?;
+                let mut inner = Vec::with_capacity(tests.binds.len() + 1);
+                for (local, v) in tests.binds {
+                    inner.push(self.node(Kind::Let { local, value: v }, self.unit(), arm));
+                }
+                let value = self.expr(body)?;
+                let leave = if ty != self.unit() && self.ty_of(value) != self.s.types.never() {
+                    self.node(Kind::Break { to: id, value: Some(value) }, self.unit(), arm)
+                } else {
+                    let done = self.node(Kind::Break { to: id, value: None }, self.unit(), arm);
+                    self.node(Kind::Block { stmts: Box::new([value, done]), value: None }, self.unit(), arm)
+                };
+                let leave = if t.kind(guard) != K::None {
+                    let g = self.expr(guard)?;
+                    self.node(Kind::If { cond: g, then: leave, otherwise: None }, self.unit(), arm)
+                } else {
+                    leave
+                };
+                inner.push(leave);
+                let inner = self.node(Kind::Block { stmts: inner.into(), value: None }, self.unit(), arm);
+                let arm_node = if tests.conds.is_empty() {
+                    inner
+                } else {
+                    let cond = self.all(&tests.conds, arm);
+                    self.node(Kind::If { cond, then: inner, otherwise: None }, self.unit(), arm)
+                };
+                arms.push(arm_node);
+            }
+            // every case is an arm's (the checker said it is exhaustive)
+            arms.push(self.node(Kind::Unreachable, self.unit(), n));
+            Ok::<_, String>(self.node(Kind::Block { stmts: arms.into(), value: None }, self.unit(), n))
+        })();
+        self.leave();
+        let body = result?;
+        let scope = self.node(Kind::Scope { id, body }, ty, n);
+        if stmts.is_empty() {
+            return Ok(scope);
+        }
+        Ok(self.node(Kind::Block { stmts: stmts.into(), value: Some(scope) }, ty, n))
+    }
+}

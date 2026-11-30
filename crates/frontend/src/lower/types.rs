@@ -81,7 +81,20 @@ impl<'a> FnCx<'a> {
                 continue;
             }
             // none for `()`: no run-time value, so no IR parameter (its argument has none either)
-            out.push(self.param_type(lw, i)?);
+            let t = self.param_type(lw, i)?;
+            // `inout`: the caller's slot, read and written through
+            let t = match t {
+                Some(t) if p.mode == crate::types::header::Mode::Inout => {
+                    let ctx = self.s.vm.context();
+                    Some(Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Memref {
+                        elem: t.ir(),
+                        dims: Default::default(),
+                        attrs: dark_lang_dil::parser::ir::ids::AttrId::INVALID,
+                    })))
+                }
+                t => t,
+            };
+            out.push(t);
         }
         Ok(out)
     }

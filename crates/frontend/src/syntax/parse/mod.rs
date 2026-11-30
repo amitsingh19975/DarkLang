@@ -154,6 +154,7 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
             decls: p.decls,
             prev_in_scope: p.prev_in_scope,
             ir: p.ir,
+            has_run: p.has_run,
         },
         had_errors,
     )
@@ -219,6 +220,8 @@ pub(super) struct Parser<'t> {
     /// The IR sections parsed so far (`Tree::ir`), and the arena DIL's parser works in (allocated lazily on first IR region).
     pub(super) ir: Vec<(NodeId, dark_lang_dil::parser::cst::Cst)>,
     pub(super) ir_alloc: Option<dark_lang_adt::sync_bump::SyncBump>,
+    /// True if any non-quoted `#run` node was emitted.
+    pub(super) has_run: bool,
 }
 
 /// Precedence levels on the shared driver (`dark_lang_common::pratt`): the groups' levels (section 22), then prefix
@@ -287,6 +290,7 @@ impl<'t> Parser<'t> {
             prev_in_scope: Vec::new(),
             ir: Vec::new(),
             ir_alloc: None,
+            has_run: false,
         }
     }
 

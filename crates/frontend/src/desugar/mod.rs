@@ -2,54 +2,84 @@
 //! and lowering (`Desugared`). It reads the tree and the checker's side table once; lowering then reads only the core.
 //!
 //! What it decides that lowering shouldn't: which function a call or an operator is (the checker's resolution, arguments in
-//! the parameters' order), what a `for` iterates. A `for` over a range (`a..b`, `a..=b`, or a `Range`/`RangeInclusive`
-//! value) is a `Counted` loop with its bounds, which lowering makes `affine.for` or `scf.for`; other iterators go through
-//! `next` (not lowered yet: it needs enum payloads). Each loop says whether control leaves it other than by its condition
-//! (`exits`): only a loop that doesn't can be a structured one.
+//! the parameters' order), what a `for` iterates, what a pattern tests. A `for` over a range (`a..b`, `a..=b`, a
+//! `Range`/`RangeInclusive` value) or a slice is a `Counted` loop with its bounds, which lowering makes `affine.for` or
+//! `scf.for`; an iterator with `len` and `at` counts too; any other iterator goes through `next` (a loop that leaves when it
+//! gives `.none`). A pattern is tests of tags, payloads and values with its bindings; `match` is a `Scope` its arms leave
+//! with their value. Each loop says whether control leaves it other than by its condition (`exits`): only a loop that
+//! doesn't can be a structured one. `defer`'s statements are written at each exit of their block.
 
+mod control;
 pub mod core;
-
-use std::sync::Arc;
+mod expr;
+mod pattern;
 
 use dark_lang_adt::map::FastMap;
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use self::core::{Arg, Body, CoreId, Kind, Local, LocalId, LoopId, Node};
-use crate::check::side::{NodeState, Resolution, Side};
+use self::core::{Body, CoreId, Kind, Local, LocalId, LoopId, Node, Place, Root};
+use crate::check::side::{Resolution, Side};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::session::Session;
 use crate::syntax::forms::BuiltinForm;
-use crate::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
-use crate::types::header::{FnHeader, Header, ParamKind};
+use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
+use crate::types::header::{FnHeader, Header, Mode};
 use crate::types::ty::Type;
 use crate::units::entity::EntityKind;
 
-/// The core of the function (or computed expression) `e`, whose body is checked. An error says what isn't desugared yet,
-/// and where.
-pub fn desugar(s: &Session, e: EntityId) -> Result<Body, String> {
+/// Why desugaring stopped: the headers it needs and that aren't made yet (the task waits on them and starts over), or
+/// what isn't desugared yet, and where.
+pub enum Stop {
+    Need(Vec<crate::units::Key>),
+    Fail(String),
+}
+
+/// The core of the function (or computed expression) `e`, whose body is checked, read through `side` and `h` (its own, or
+/// an instance's).
+pub fn desugar(s: &Session, stages: &crate::units::Stages, e: EntityId, side: &Side, h: &FnHeader) -> Result<Body, Stop> {
+    let need = std::cell::RefCell::new(Vec::new());
+    let out = run(s, stages, e, side, h, &need);
+    let need = need.into_inner();
+    match out {
+        _ if !need.is_empty() => Err(Stop::Need(need)),
+        Ok(b) => Ok(b),
+        Err(e) => Err(Stop::Fail(e)),
+    }
+}
+
+fn run(
+    s: &Session,
+    stages: &crate::units::Stages,
+    e: EntityId,
+    side: &Side,
+    h: &FnHeader,
+    need: &std::cell::RefCell<Vec<crate::units::Key>>,
+) -> Result<Body, String> {
     let entity = s.entities.get(e);
     let file = entity.file;
     let tree = s.sources.tree(file);
-    let Some(Header::Function(h)) = s.entities.header(e) else {
-        return Err("not a function".to_owned());
-    };
-    let side = s.sides.get(&file).ok_or("no side table")?;
     let comptime = entity.kind == EntityKind::Comptime;
     let mut d = Desugarer {
         s,
+        me: e,
         file,
         tree,
         tokens: s.sources.lexed(file),
         side,
         h,
-        nodes: Vec::new(),
+        nodes: Vec::with_capacity(16),
         locals: Vec::new(),
         local_of: FastMap::default(),
-        loops: Vec::new(),
+        loops: SmallVec::new(),
         next_loop: 0,
         label: None,
+        block_depth: 0,
+        defers: SmallVec::new(),
+        bool_ty: None,
+        stages,
+        need,
     };
     let root = if comptime {
         let v = d.expr(entity.node)?;
@@ -68,54 +98,116 @@ pub fn desugar(s: &Session, e: EntityId) -> Result<Body, String> {
     Ok(Body { file, nodes: d.nodes, locals: d.locals, root })
 }
 
-/// A loop being desugared: what `break` and `continue` find.
-struct Frame {
-    id: LoopId,
-    label: Option<IdentifierId>,
-    exits: bool,
+/// A loop or a labeled block being desugared: what `break` and `continue` find.
+pub(super) struct Frame {
+    pub(super) id: LoopId,
+    pub(super) label: Option<IdentifierId>,
+    pub(super) exits: bool,
+    /// What an unlabeled `break` leaves: a loop, or the first of a `for`'s clauses (not a labeled block, not a later clause).
+    pub(super) head: bool,
+    /// What `continue` goes on: a loop (not a block).
+    pub(super) looping: bool,
+    /// Block nesting depth when this frame began (a `break` runs `defer`s with depth > this).
+    pub(super) defers: usize,
 }
 
-struct Desugarer<'a> {
-    s: &'a Session,
-    file: FileId,
-    tree: &'a Tree,
-    tokens: &'a Tokens,
-    side: &'a Side,
-    h: &'a FnHeader,
-    nodes: Vec<Node>,
-    locals: Vec<Local>,
+pub(super) struct Desugarer<'a> {
+    pub(super) s: &'a Session,
+    /// The function (or computed expression) desugared.
+    pub(super) me: EntityId,
+    pub(super) file: FileId,
+    pub(super) tree: &'a Tree,
+    pub(super) tokens: &'a Tokens,
+    pub(super) side: &'a Side,
+    pub(super) h: &'a FnHeader,
+    pub(super) nodes: Vec<Node>,
+    pub(super) locals: Vec<Local>,
     /// Each declaration (`Var`, a pattern's `PatBind`) -> its local.
-    local_of: FastMap<NodeId, LocalId>,
-    loops: Vec<Frame>,
-    next_loop: u32,
-    /// The label of the loop desugared next (`outer@ for ...`).
-    label: Option<IdentifierId>,
+    pub(super) local_of: FastMap<NodeId, LocalId>,
+    pub(super) loops: SmallVec<[Frame; 4]>,
+    pub(super) next_loop: u32,
+    /// The label of the loop or block desugared next (`outer@ for ...`).
+    pub(super) label: Option<IdentifierId>,
+    /// Current open block nesting depth (0 outside blocks, 1 in the outermost block, ...).
+    block_depth: usize,
+    /// Flat stack of `(block_depth, deferred_stmt)` in source order (zero allocations per block without `defer`).
+    defers: SmallVec<[(usize, NodeId); 4]>,
+    /// Cached `bool` `TypeId` for this function.
+    bool_ty: Option<TypeId>,
+    stages: &'a crate::units::Stages,
+    /// The headers read and not made yet.
+    need: &'a std::cell::RefCell<Vec<crate::units::Key>>,
+}
+
+/// A pattern's tests (all must hold, in order: a later one may read what an earlier one checked) and its bindings.
+#[derive(Default)]
+pub(super) struct Tests {
+    pub(super) conds: SmallVec<[CoreId; 4]>,
+    pub(super) binds: SmallVec<[(LocalId, CoreId); 4]>,
 }
 
 impl<'a> Desugarer<'a> {
-    fn not_yet(&self, n: NodeId, what: &str) -> String {
+    pub(super) fn not_yet(&self, n: NodeId, what: &str) -> String {
         let at = self.tree.span(n).start_index();
         format!("{what} isn't lowered yet ({})", crate::lower::place(self.s, self.file, at))
     }
 
-    fn node(&mut self, kind: Kind, ty: TypeId, at: NodeId) -> CoreId {
+    /// The header of `e`; when it isn't made yet, its key is noted (the task waits on it) and there is none.
+    #[inline]
+    pub(super) fn header(&self, e: EntityId) -> Option<&'a Header> {
+        let s: &'a Session = self.s;
+        let h = s.entities.header(e);
+        if h.is_none()
+            && let Err(Some(key)) = self.stages.check_stage(crate::units::UnitId::Entity(e), crate::units::EntityStage::Header)
+        {
+            self.need.borrow_mut().push(key);
+        }
+        h
+    }
+
+    #[inline]
+    pub(super) fn node(&mut self, kind: Kind, ty: TypeId, at: NodeId) -> CoreId {
         self.nodes.push(Node { kind, ty, at });
         CoreId(self.nodes.len() as u32 - 1)
     }
 
-    fn local(&mut self, decl: NodeId, ty: TypeId) -> LocalId {
+    pub(super) fn local(&mut self, decl: NodeId, ty: TypeId) -> LocalId {
         self.locals.push(Local { ty, assigned: false, at: decl });
         let id = LocalId(self.locals.len() as u32 - 1);
         self.local_of.insert(decl, id);
         id
     }
 
-    fn unit(&self) -> TypeId {
+    /// A local nothing names (a `match`'s subject, an iterator).
+    pub(super) fn hidden(&mut self, at: NodeId, ty: TypeId, assigned: bool) -> LocalId {
+        self.locals.push(Local { ty, assigned, at });
+        LocalId(self.locals.len() as u32 - 1)
+    }
+
+    #[inline(always)]
+    pub(super) fn unit(&self) -> TypeId {
         self.s.types.unit()
     }
 
+    pub(super) fn bool_ty(&mut self) -> TypeId {
+        if let Some(t) = self.bool_ty {
+            return t;
+        }
+        let t = match self.s.well_known.default_bool.and_then(|e| self.header(e)) {
+            Some(Header::Constant(CtValue::Type(t))) => *t,
+            _ => self.s.types.intern(Type::Mask { lanes: 1 }),
+        };
+        self.bool_ty = Some(t);
+        t
+    }
+
+    #[inline(always)]
+    pub(super) fn ty_of(&self, id: CoreId) -> TypeId {
+        self.nodes[id.0 as usize].ty
+    }
+
     /// The type of the value `n` is: a name's is its declaration's.
-    fn ty(&self, n: NodeId) -> Result<TypeId, String> {
+    pub(super) fn ty(&self, n: NodeId) -> Result<TypeId, String> {
         let t = match self.tree.kind(n) {
             K::Paren => return self.ty(self.tree.child(n, 0)),
             K::Name => match self.side.res(n) {
@@ -128,32 +220,119 @@ impl<'a> Desugarer<'a> {
         t.ok_or_else(|| self.not_yet(n, "a value with no type"))
     }
 
-    fn ident(&self, n: NodeId) -> Option<IdentifierId> {
+    /// The place of the declaration `decl` among the function's parameters, when it is one (`self`).
+    pub(super) fn param_of(&self, decl: NodeId) -> Option<u16> {
+        let entity = self.s.entities.get(self.me);
+        if entity.kind == EntityKind::Comptime {
+            return None;
+        }
+        let params = self.tree.child(self.tree.child(entity.node, 3), 1);
+        self.tree.nodes(params).position(|p| p == decl).map(|i| i as u16)
+    }
+
+    #[inline]
+    pub(super) fn ident(&self, n: NodeId) -> Option<IdentifierId> {
         self.tree.token(n).map(|at| self.tokens.get_identifier(at))
+    }
+
+    /// `a && b` of two conditions (`b` read only when `a` holds).
+    pub(super) fn and(&mut self, a: CoreId, b: CoreId, at: NodeId) -> CoreId {
+        let ty = self.bool_ty();
+        let no = self.node(Kind::Bool(false), ty, at);
+        self.node(Kind::If { cond: a, then: b, otherwise: Some(no) }, ty, at)
+    }
+
+    pub(super) fn all(&mut self, conds: &[CoreId], at: NodeId) -> CoreId {
+        let ty = self.bool_ty();
+        let mut out: Option<CoreId> = None;
+        for &c in conds.iter().rev() {
+            out = Some(match out {
+                None => c,
+                Some(rest) => self.and(c, rest, at),
+            });
+        }
+        out.unwrap_or_else(|| self.node(Kind::Bool(true), ty, at))
+    }
+
+    pub(super) fn enter(&mut self, head: bool, looping: bool) -> LoopId {
+        let id = LoopId(self.next_loop);
+        self.next_loop += 1;
+        let label = self.label.take();
+        let defers = self.block_depth;
+        self.loops.push(Frame { id, label, exits: false, head, looping, defers });
+        id
+    }
+
+    pub(super) fn leave(&mut self) -> bool {
+        self.loops.pop().is_some_and(|f| f.exits)
     }
 
     // MARK: Statements
 
-    /// A block: its statements, and its last expression as its value.
-    fn block(&mut self, n: NodeId) -> Result<CoreId, String> {
+    /// A block: its statements, and its last expression as its value; its `defer`s run at its end.
+    pub(super) fn block(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let stmts: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
         let mut out = Vec::with_capacity(stmts.len());
         let mut value = None;
-        for (i, &st) in stmts.iter().enumerate() {
-            let c = self.stmt(st)?;
-            let last = i + 1 == stmts.len();
-            if last && is_expression(t.kind(st)) && self.ty(st).is_ok_and(|ty| ty != self.unit()) {
-                value = Some(c);
-            } else {
-                out.push(c);
+        self.block_depth += 1;
+        let depth = self.block_depth;
+        let result = (|| {
+            for (i, &st) in stmts.iter().enumerate() {
+                if t.kind(st) == K::Defer {
+                    self.defers.push((depth, t.child(st, 0)));
+                    continue;
+                }
+                let c = self.stmt(st)?;
+                let last = i + 1 == stmts.len();
+                if last && is_expression(t.kind(st)) && self.ty(st).is_ok_and(|ty| ty != self.unit()) {
+                    value = Some(c);
+                } else {
+                    out.push(c);
+                }
+            }
+            Ok::<(), String>(())
+        })();
+        // Pop this block's deferred statements in LIFO (reverse) order, with zero heap allocation when none exist.
+        let mut deferred: SmallVec<[NodeId; 4]> = SmallVec::new();
+        while self.defers.last().is_some_and(|&(d, _)| d == depth) {
+            deferred.push(self.defers.pop().expect("checked").1);
+        }
+        self.block_depth -= 1;
+        result?;
+        if !deferred.is_empty() {
+            // the value first, then what was deferred, last first
+            if let Some(v) = value.take() {
+                let ty = self.ty_of(v);
+                let local = self.hidden(n, ty, false);
+                out.push(self.node(Kind::Let { local, value: v }, self.unit(), n));
+                value = Some(self.node(Kind::Local(local), ty, n));
+            }
+            for d in deferred {
+                out.push(self.stmt(d)?);
             }
         }
-        let ty = value.map_or(self.unit(), |v| self.nodes[v.0 as usize].ty);
+        let ty = value.map_or(self.unit(), |v| self.ty_of(v));
         Ok(self.node(Kind::Block { stmts: out.into(), value }, ty, n))
     }
 
-    fn stmt(&mut self, n: NodeId) -> Result<CoreId, String> {
+    /// Whether any block opened strictly after `depth` has deferred statements.
+    #[inline]
+    fn has_defers_after(&self, depth: usize) -> bool {
+        self.defers.last().is_some_and(|&(d, _)| d > depth)
+    }
+
+    /// The deferred statements of the blocks opened since `depth`, innermost first: what leaving them runs.
+    fn run_defers(&mut self, depth: usize, out: &mut Vec<CoreId>) -> Result<(), String> {
+        let pending: SmallVec<[NodeId; 4]> =
+            self.defers.iter().rev().take_while(|&&(d, _)| d > depth).map(|&(_, n)| n).collect();
+        for d in pending {
+            out.push(self.stmt(d)?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn stmt(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let unit = self.unit();
         match t.kind(n) {
@@ -175,534 +354,143 @@ impl<'a> Desugarer<'a> {
                 for f in &mut self.loops {
                     f.exits = true;
                 }
+                if !self.defers.is_empty() {
+                    // the value first, then every open block's `defer`s
+                    let mut stmts = Vec::new();
+                    let v = match v {
+                        Some(v) => {
+                            let ty = self.ty_of(v);
+                            let local = self.hidden(n, ty, false);
+                            stmts.push(self.node(Kind::Let { local, value: v }, unit, n));
+                            Some(self.node(Kind::Local(local), ty, n))
+                        }
+                        None => None,
+                    };
+                    self.run_defers(0, &mut stmts)?;
+                    stmts.push(self.node(Kind::Return(v), unit, n));
+                    return Ok(self.node(Kind::Block { stmts: stmts.into(), value: None }, unit, n));
+                }
                 Ok(self.node(Kind::Return(v), unit, n))
             }
             K::Break | K::Continue => {
+                let is_break = t.kind(n) == K::Break;
                 let label = t.child(n, 0);
                 let label = (t.kind(label) != K::None).then(|| self.ident(label)).flatten();
-                if t.kind(n) == K::Break && t.kind(t.child(n, 1)) != K::None {
-                    return Err(self.not_yet(n, "a `break` with a value"));
-                }
-                let at = match label {
-                    Some(l) => self.loops.iter().rposition(|f| f.label == Some(l)),
-                    None => self.loops.len().checked_sub(1),
+                let at = match (label, is_break) {
+                    (Some(l), _) => self.loops.iter().rposition(|f| f.label == Some(l)),
+                    (None, true) => self.loops.iter().rposition(|f| f.head),
+                    (None, false) => self.loops.iter().rposition(|f| f.looping),
                 };
-                let at = at.ok_or_else(|| self.not_yet(n, "a `break` or `continue` out of a block"))?;
+                let at = at.ok_or_else(|| self.not_yet(n, "a `break` or `continue` with nothing to leave"))?;
                 // it leaves its loop, and every loop inside that one
                 for f in &mut self.loops[at..] {
                     f.exits = true;
                 }
-                let id = self.loops[at].id;
-                let kind = if t.kind(n) == K::Break { Kind::Break(id) } else { Kind::Continue(id) };
+                let (id, depth) = (self.loops[at].id, self.loops[at].defers);
+                let value = if is_break && t.kind(t.child(n, 1)) != K::None { Some(self.expr(t.child(n, 1))?) } else { None };
+                let kind = if is_break { Kind::Break { to: id, value } } else { Kind::Continue(id) };
+                if self.has_defers_after(depth) {
+                    let mut stmts = Vec::new();
+                    self.run_defers(depth, &mut stmts)?;
+                    stmts.push(self.node(kind, unit, n));
+                    return Ok(self.node(Kind::Block { stmts: stmts.into(), value: None }, unit, n));
+                }
                 Ok(self.node(kind, unit, n))
             }
             K::Labeled => {
                 let inner = t.child(n, 1);
-                if !matches!(t.builtin_form(inner), Some(BuiltinForm::While | BuiltinForm::For | BuiltinForm::Loop)) {
-                    return Err(self.not_yet(n, "a labeled block"));
-                }
                 self.label = self.ident(t.child(n, 0));
-                self.expr(inner)
+                if matches!(t.builtin_form(inner), Some(BuiltinForm::While | BuiltinForm::For | BuiltinForm::Loop)) {
+                    return self.expr(inner);
+                }
+                // a labeled block: a scope `break@l v` leaves with `v`
+                let ty = self.side.ty(n).or_else(|| self.side.ty(inner)).unwrap_or(unit);
+                let id = self.enter(true, false);
+                let body = self.block(inner);
+                self.leave();
+                let body = body?;
+                Ok(self.node(Kind::Scope { id, body }, ty, n))
             }
             K::Assign => {
                 let (lhs, rhs) = (t.child(n, 0), t.child(n, 1));
-                let local = self.place(lhs)?;
+                let place = self.place(lhs)?;
                 let v = self.expr(rhs)?;
-                Ok(self.node(Kind::Assign { local, value: v }, unit, n))
+                Ok(self.node(Kind::Assign { place, value: v }, unit, n))
             }
             _ => self.expr(n),
         }
     }
 
-    /// The local `n` names, as a place assigned to.
-    fn place(&mut self, n: NodeId) -> Result<LocalId, String> {
-        if self.tree.kind(n) == K::Name
-            && let Resolution::Local(decl) = self.side.res(n)
-            && let Some(&local) = self.local_of.get(&decl)
-        {
-            self.locals[local.0 as usize].assigned = true;
-            return Ok(local);
-        }
-        Err(self.not_yet(n, "an assignment to a place that is no local (a field, a parameter, through a pointer)"))
-    }
-
-    // MARK: Expressions
-
-    fn expr(&mut self, n: NodeId) -> Result<CoreId, String> {
+    /// The place `n` names: a local or an `inout` parameter, then fields.
+    pub(super) fn place(&mut self, n: NodeId) -> Result<Place, String> {
         let t = self.tree;
         match t.kind(n) {
-            K::Paren => self.expr(t.child(n, 0)),
-            K::Int => {
-                let at = t.token(n).expect("a literal's token");
-                let value = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128().unwrap_or(0);
-                let ty = self.ty(n)?;
-                Ok(self.node(Kind::Int(value), ty, n))
-            }
-            K::Prefix => {
-                if let Some(value) = self.negative(n) {
-                    let ty = self.ty(n)?;
-                    return Ok(self.node(Kind::Int(value), ty, n));
-                }
-                let operands: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
-                self.call_resolved(n, n, &operands)
-            }
-            K::Real => {
-                let ty = self.ty(n)?;
-                Ok(self.node(Kind::Real(n), ty, n))
-            }
-            K::Bool => {
-                let at = t.token(n).expect("a literal's token");
-                let ty = self.ty(n)?;
-                Ok(self.node(Kind::Bool(self.tokens.get_kind(at) == Tok::TrueLiteral), ty, n))
-            }
-            K::Unit => Ok(self.node(Kind::Unit, self.unit(), n)),
-            K::Name => self.name(n),
-            K::Run => {
-                let inner = t.child(n, 0);
-                let e = self.s.entities.computed(self.file, inner).ok_or_else(|| self.not_yet(n, "`#run` in a quote"))?;
-                let v = self.s.comptime.get(&e).ok_or_else(|| self.not_yet(n, "a `#run` that didn't run"))?.clone();
-                let ty = self.ty(n)?;
-                Ok(self.node(Kind::Const(v), ty, n))
-            }
-            K::Tuple => {
-                let mut elems = Vec::new();
-                for e in t.nodes(n).collect::<SmallVec<[NodeId; 4]>>() {
-                    let e = if t.kind(e) == K::NamedArg { t.child(e, 1) } else { e };
-                    elems.push(self.expr(e)?);
-                }
-                let ty = self.ty(n)?;
-                Ok(self.node(Kind::Tuple(elems.into()), ty, n))
-            }
-            // `.blue`: a variant with no payload, of the enum it was given
-            K::ImplicitMember => {
-                let ty = self.ty(n)?;
-                let name = t.tokens(n).find(|&at| self.tokens.get_kind(at) == Tok::Identifier).map(|at| self.tokens.get_identifier(at));
-                let variant = match (self.s.types.get(ty), name) {
-                    (Type::Nominal { entity, .. }, Some(name)) => match self.s.entities.header(*entity) {
-                        Some(Header::Enum(h)) => h
-                            .variants
-                            .iter()
-                            .position(|v| v.name == name && v.payload.is_empty())
-                            .map(|index| CtValue::Variant { ty: *entity, index: index as u32 }),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let variant = variant.ok_or_else(|| self.not_yet(n, "a `.name` that is no variant without a payload"))?;
-                Ok(self.node(Kind::Const(variant), ty, n))
-            }
-            K::Block => self.block(n),
-            K::Unsafe => self.block(t.child(n, 0)),
-            K::Binary => self.binary(n),
-            K::Call => self.call(n),
-            K::Str => self.string(n),
-            K::StructLit | K::ImplicitStruct => self.struct_value(n),
-            K::Member => self.member(n),
-            K::Form => match t.builtin_form(n) {
-                Some(BuiltinForm::IrSnippet) => self.ir_snippet(n),
-                Some(BuiltinForm::If) => self.if_chain(n),
-                Some(BuiltinForm::While) => {
-                    let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
-                    self.while_loop(n, Some(captures[0]), captures[2])
-                }
-                Some(BuiltinForm::Loop) => {
-                    let body = t.nodes(n).last().expect("a loop's body");
-                    self.while_loop(n, None, body)
-                }
-                Some(BuiltinForm::For) => self.for_loop(n),
-                _ => Err(self.not_yet(n, "this form")),
-            },
-            K::Var | K::Discard | K::Return | K::Break | K::Continue | K::Labeled | K::Assign => self.stmt(n),
-            kind => Err(self.not_yet(n, &format!("`{}`", kind.name()))),
-        }
-    }
-
-    /// `-1`: the literal's value.
-    fn negative(&self, n: NodeId) -> Option<i128> {
-        let t = self.tree;
-        let operand = t.nodes(n).next()?;
-        if t.kind(operand) != K::Int || self.tokens.get_identifier(t.token(n)?) != self.s.common.minus {
-            return None;
-        }
-        let at = t.token(operand)?;
-        Some(-self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128()?)
-    }
-
-    /// A name read: a local, a parameter, or a constant's value.
-    fn name(&mut self, n: NodeId) -> Result<CoreId, String> {
-        let ty = self.ty(n)?;
-        match self.side.res(n) {
-            Resolution::Local(decl) => match self.local_of.get(&decl) {
-                Some(&l) => Ok(self.node(Kind::Local(l), ty, n)),
-                None if ty == self.unit() => Ok(self.node(Kind::Unit, ty, n)),
-                None => Err(self.not_yet(n, "a local a pattern binds")),
-            },
-            Resolution::Param(i) => Ok(self.node(Kind::Param(i), ty, n)),
-            Resolution::Entity(e) => match self.s.entities.header(e) {
-                Some(Header::Constant(v)) if !matches!(v, CtValue::Type(_) | CtValue::Function(_) | CtValue::Module(_)) => {
-                    Ok(self.node(Kind::Const(v.clone()), ty, n))
-                }
-                _ => Err(self.not_yet(n, "a global, or a constant that isn't a value, read as a value")),
-            },
-            Resolution::None => Err(self.not_yet(n, "a name the checker left unresolved")),
-        }
-    }
-
-    /// `a + b`; `a += b` is `a = a + b`, with `+` the function the checker chose.
-    fn binary(&mut self, n: NodeId) -> Result<CoreId, String> {
-        let t = self.tree;
-        let operands: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
-        let spelled = self.ident(n).map(|id| self.s.stores.identifiers().get(id).to_string()).unwrap_or_default();
-        let compound = match self.side.res(n) {
-            Resolution::Entity(f) => {
-                let name = self.s.entities.get(f).name.map(|id| self.s.stores.identifiers().get(id).to_string());
-                spelled.ends_with('=') && name.as_deref() != Some(spelled.as_str())
-            }
-            _ => false,
-        };
-        // `a && b`, `a || b`: the right side only when it decides (`lazy = .rhs`)
-        let id = self.ident(n);
-        let c = &self.s.common;
-        if (id == Some(c.and_and) || id == Some(c.or_or)) && operands.len() == 2 {
-            let ty = self.ty(n)?;
-            let (a, b) = (self.expr(operands[0])?, self.expr(operands[1])?);
-            let and = id == Some(c.and_and);
-            let fixed = self.node(Kind::Bool(!and), ty, n);
-            let (then, otherwise) = if and { (b, fixed) } else { (fixed, b) };
-            return Ok(self.node(Kind::If { cond: a, then, otherwise: Some(otherwise) }, ty, n));
-        }
-        if !compound {
-            return self.call_resolved(n, n, &operands);
-        }
-        let local = self.place(operands[0])?;
-        let local_ty = self.locals[local.0 as usize].ty;
-        let read = self.node(Kind::Local(local), local_ty, operands[0]);
-        let Resolution::Entity(f) = self.side.res(n) else { unreachable!("a compound operator resolves") };
-        let rhs = self.expr(operands[1])?;
-        let value = self.node(Kind::Call { f, args: Box::new([Arg::Value(read), Arg::Value(rhs)]) }, local_ty, n);
-        Ok(self.node(Kind::Assign { local, value }, self.unit(), n))
-    }
-
-    /// `f(a, b)`, `a.f(b)`: the function the checker chose, with the receiver first for a method.
-    fn call(&mut self, n: NodeId) -> Result<CoreId, String> {
-        let t = self.tree;
-        let callee = t.child(n, 0);
-        let mut args: SmallVec<[NodeId; 4]> = SmallVec::new();
-        if t.kind(callee) == K::Member {
-            let base = t.child(callee, 0);
-            // a method: the receiver first (a static member `T.f()` has none)
-            if matches!(self.side.state(base), NodeState::Done) && self.side.ty(base) != Some(self.s.types.type_type()) {
-                args.push(base);
-            }
-        }
-        args.extend(t.nodes(n).skip(1));
-        let res_at = if matches!(self.side.res(n), Resolution::Entity(_)) { n } else { callee };
-        self.call_resolved(n, res_at, &args)
-    }
-
-    /// A call of the function the checker resolved at `res_at`, with `args` (by position, then by name).
-    fn call_resolved(&mut self, n: NodeId, res_at: NodeId, args: &[NodeId]) -> Result<CoreId, String> {
-        let t = self.tree;
-        let Resolution::Entity(f) = self.side.res(res_at) else {
-            return Err(self.not_yet(n, "a call the checker deferred to its instance, or of a function value"));
-        };
-        let Some(Header::Function(h)) = self.s.entities.header(f) else {
-            return Err(self.not_yet(n, "a call of something that is no function"));
-        };
-        if !matches!(self.s.entities.get(f).kind, EntityKind::Function(_)) {
-            return Err(self.not_yet(n, "a call of a type"));
-        }
-        let positional: SmallVec<[NodeId; 4]> = args.iter().copied().filter(|&a| t.kind(a) != K::NamedArg).collect();
-        let mut out = Vec::with_capacity(h.params.len());
-        for (i, p) in h.params.iter().enumerate() {
-            let a = match positional.get(i) {
-                Some(&a) => a,
-                None => {
-                    let named = args
-                        .iter()
-                        .copied()
-                        .find(|&a| t.kind(a) == K::NamedArg && self.ident(t.child(a, 0)) == Some(p.name));
-                    match named {
-                        Some(a) => t.child(a, 1),
-                        None => return Err(self.not_yet(n, "a call that leaves a parameter to its default")),
+            K::Paren => self.place(t.child(n, 0)),
+            K::Name => match self.side.res(n) {
+                Resolution::Local(decl) => {
+                    if let Some(&local) = self.local_of.get(&decl) {
+                        self.locals[local.0 as usize].assigned = true;
+                        Ok(Place { root: Root::Local(local), fields: Box::new([]), ty: self.locals[local.0 as usize].ty })
+                    } else if let Some(i) = self.param_of(decl)
+                        && self.h.params[i as usize].mode == Mode::Inout
+                    {
+                        Ok(Place { root: Root::Param(i), fields: Box::new([]), ty: self.h.params[i as usize].ty })
+                    } else {
+                        Err(self.not_yet(n, "an assignment to a place that is no local or `inout` parameter"))
                     }
                 }
-            };
-            if p.kind != ParamKind::Run {
-                if p.ty != self.s.types.type_type() {
-                    return Err(self.not_yet(a, &format!("a compile-time value argument (parameter {i})")));
+                Resolution::Param(i) if self.h.params.get(i as usize).is_some_and(|p| p.mode == Mode::Inout) => {
+                    Ok(Place { root: Root::Param(i), fields: Box::new([]), ty: self.h.params[i as usize].ty })
                 }
-                out.push(Arg::Type(a));
-            } else {
-                out.push(Arg::Value(self.expr(a)?));
-            }
-        }
-        let ty = self.ty(n)?;
-        Ok(self.node(Kind::Call { f, args: out.into() }, ty, n))
-    }
-
-    /// `"abc"`: the type's `fromString` hook (the checker found it) given the bytes as a `Slice(u8)`.
-    fn string(&mut self, n: NodeId) -> Result<CoreId, String> {
-        let Resolution::Entity(hook) = self.side.res(n) else {
-            return Err(self.not_yet(n, "a string of a type with no `fromString`"));
-        };
-        let at = self.tree.token(n).expect("a literal's token");
-        let text = self.s.stores.string_literals().get(self.tokens.get_string_literal(at));
-        let slice = self.s.well_known.slice.ok_or_else(|| self.not_yet(n, "a string without the library's `Slice`"))?;
-        let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
-        let slice_ty = self.s.types.intern(Type::Nominal { entity: slice, args: Box::new([CtValue::Type(u8_ty)]) });
-        let bytes = self.node(Kind::Bytes(Arc::from(text.as_bytes())), slice_ty, n);
-        let ty = self.ty(n)?;
-        Ok(self.node(Kind::Call { f: hook, args: Box::new([Arg::Value(bytes)]) }, ty, n))
-    }
-
-    /// `T { a = 1, b }`, `.{ a = 1 }`, `T { a = 1, ..base }`: its fields in declaration order; the base is read once.
-    fn struct_value(&mut self, n: NodeId) -> Result<CoreId, String> {
-        let t = self.tree;
-        let ty = self.ty(n)?;
-        let h = match self.s.types.get(ty) {
-            Type::Nominal { entity, .. } => match self.s.entities.header(*entity) {
-                Some(Header::Record(h)) if self.s.entities.get(*entity).kind == EntityKind::Struct => h,
-                _ => return Err(self.not_yet(n, "a value of a type that is no struct")),
+                _ => Err(self.not_yet(n, "an assignment to a place that is no local or `inout` parameter")),
             },
-            _ => return Err(self.not_yet(n, "a value of a type that is no struct")),
-        };
-        let inits: SmallVec<[NodeId; 4]> = t.nodes(n).filter(|&c| matches!(t.kind(c), K::FieldInit | K::StructBase)).collect();
-        let mut stmts = Vec::new();
-        let mut base = None;
-        if let Some(&b) = inits.iter().find(|&&i| t.kind(i) == K::StructBase) {
-            let v = self.expr(t.child(b, 0))?;
-            let local = self.local(b, ty);
-            stmts.push(self.node(Kind::Let { local, value: v }, self.unit(), b));
-            base = Some((local, b));
-        }
-        let mut fields = Vec::new();
-        for f in h.fields.iter().filter(|f| !f.compile_time) {
-            let init = inits.iter().copied().find(|&i| t.kind(i) == K::FieldInit && self.ident(t.child(i, 0)) == Some(f.name));
-            let v = match (init, base) {
-                (Some(i), _) => {
-                    let value = t.child(i, 1);
-                    // `b` alone: the local `b`
-                    self.expr(if t.kind(value) == K::None { t.child(i, 0) } else { value })?
-                }
-                (None, Some((local, at))) => {
-                    let read = self.node(Kind::Local(local), ty, at);
-                    let fty = crate::types::subst::subst(self.s, f.ty, self.record_entity(ty), self.record_args(ty));
-                    self.node(Kind::Field { base: read, name: f.name }, fty, at)
-                }
-                (None, None) => {
-                    let name = self.s.stores.identifiers().get(f.name);
-                    return Err(self.not_yet(n, &format!("a field left to its default (`{name}`)")));
-                }
-            };
-            fields.push(v);
-        }
-        let value = self.node(Kind::Struct(fields.into()), ty, n);
-        if stmts.is_empty() {
-            return Ok(value);
-        }
-        Ok(self.node(Kind::Block { stmts: stmts.into(), value: Some(value) }, ty, n))
-    }
-
-    fn record_entity(&self, ty: TypeId) -> EntityId {
-        match self.s.types.get(ty) {
-            Type::Nominal { entity, .. } => *entity,
-            _ => EntityId::INVALID,
-        }
-    }
-
-    fn record_args(&self, ty: TypeId) -> &'a [CtValue] {
-        let s: &'a Session = self.s;
-        match s.types.get(ty) {
-            Type::Nominal { args, .. } => args,
-            _ => &[],
-        }
-    }
-
-    /// `s.field`: a run-time field of a struct.
-    fn member(&mut self, n: NodeId) -> Result<CoreId, String> {
-        let t = self.tree;
-        let (base, field) = (t.child(n, 0), t.child(n, 1));
-        let bty = self.ty(base)?;
-        let h = match self.s.types.get(bty) {
-            Type::Nominal { entity, .. } => match self.s.entities.header(*entity) {
-                Some(Header::Record(h)) if self.s.entities.get(*entity).kind == EntityKind::Struct => Some(h),
-                _ => None,
-            },
-            _ => None,
-        };
-        // a member of a compile-time value (`intSpec(a.Type).bits`): folded per instance
-        let Some(h) = h else {
-            let ty = self.ty(n)?;
-            return Ok(self.node(Kind::Fold(n), ty, n));
-        };
-        let name = self.ident(field).ok_or_else(|| self.not_yet(n, "a member with no name"))?;
-        if !h.fields.iter().any(|f| f.name == name && !f.compile_time) {
-            return Err(self.not_yet(n, "a member that is no run-time field (a `using` field's, `.Type`)"));
-        }
-        let b = self.expr(base)?;
-        let ty = self.ty(n)?;
-        Ok(self.node(Kind::Field { base: b, name }, ty, n))
-    }
-
-    /// `#ir(%x = v, !T = type) -> R { IR }`.
-    fn ir_snippet(&mut self, n: NodeId) -> Result<CoreId, String> {
-        let t = self.tree;
-        let binds = t.child(n, 0);
-        let mut values = Vec::new();
-        let mut types = Vec::new();
-        if t.kind(binds) != K::None {
-            for bind in t.nodes(binds).collect::<SmallVec<[NodeId; 4]>>() {
-                let parts: SmallVec<[NodeId; 2]> = t.nodes(bind).collect();
-                match t.builtin_form(bind) {
-                    Some(BuiltinForm::IrBind) => {
-                        let Some(name) = t.tokens(parts[0]).find(|&at| self.tokens.get_kind(at) == Tok::Identifier) else { continue };
-                        let v = self.expr(parts[1])?;
-                        values.push((self.tokens.get_identifier(name), v));
-                    }
-                    Some(BuiltinForm::IrTypeBind) => {
-                        let name = self.ident(parts[0]).ok_or_else(|| self.not_yet(bind, "a type binding with no name"))?;
-                        types.push((name, parts[1]));
-                    }
-                    _ => {}
-                }
+            K::Member => {
+                let mut place = self.place(t.child(n, 0))?;
+                let name = self.ident(t.child(n, 1)).ok_or_else(|| self.not_yet(n, "a member with no name"))?;
+                let mut fields = place.fields.to_vec();
+                fields.push(name);
+                place.fields = fields.into();
+                Ok(place)
             }
+            _ => Err(self.not_yet(n, "an assignment to a place that is no local, parameter or field of one")),
         }
-        let ty = self.ty(n)?;
-        Ok(self.node(Kind::Ir { form: n, values: values.into(), types: types.into() }, ty, n))
     }
 
-    // MARK: Control
-
-    /// `if c { } else if d { } else { }`: nested `If`s, each `else if` the `else` of the one before.
-    fn if_chain(&mut self, n: NodeId) -> Result<CoreId, String> {
-        let t = self.tree;
-        let captures: SmallVec<[NodeId; 4]> = t.nodes(n).collect();
-        let ty = self.side.ty(n).unwrap_or(self.unit());
-        let mut arms: SmallVec<[(NodeId, NodeId, NodeId); 4]> = SmallVec::new();
-        arms.push((n, captures[0], captures[1]));
-        for arm in t.nodes(captures[2]) {
-            let parts: SmallVec<[NodeId; 2]> = t.nodes(arm).collect();
-            arms.push((arm, parts[0], parts[1]));
+    /// The value at `place` (a read).
+    pub(super) fn read_place(&mut self, place: &Place, at: NodeId) -> CoreId {
+        let mut v = match place.root {
+            Root::Local(l) => self.node(Kind::Local(l), place.ty, at),
+            Root::Param(i) => self.node(Kind::Param(i), place.ty, at),
+        };
+        let mut ty = place.ty;
+        for &name in place.fields.iter() {
+            ty = self.field_type(ty, name).unwrap_or(ty);
+            v = self.node(Kind::Field { base: v, name }, ty, at);
         }
-        let mut otherwise = if t.kind(captures[3]) == K::None { None } else { Some(self.expr(captures[3])?) };
-        // built from the last arm out, so each `else if` is the `else` of the arm before it
-        let mut built = Vec::with_capacity(arms.len());
-        for &(at, c, body) in &arms {
-            built.push((at, self.expr(c)?, self.expr(body)?));
-        }
-        for (at, cond, then) in built.into_iter().rev() {
-            otherwise = Some(self.node(Kind::If { cond, then, otherwise }, ty, at));
-        }
-        Ok(otherwise.expect("an `if` has an arm"))
-    }
-
-    fn enter(&mut self) -> LoopId {
-        let id = LoopId(self.next_loop);
-        self.next_loop += 1;
-        let label = self.label.take();
-        self.loops.push(Frame { id, label, exits: false });
-        id
-    }
-
-    fn leave(&mut self) -> bool {
-        self.loops.pop().is_some_and(|f| f.exits)
-    }
-
-    /// `while c { }`, `for { }`.
-    fn while_loop(&mut self, n: NodeId, cond: Option<NodeId>, body: NodeId) -> Result<CoreId, String> {
-        let cond = match cond {
-            Some(c) => Some(self.expr(c)?),
-            None => None,
-        };
-        let id = self.enter();
-        let body = self.block(body);
-        let exits = self.leave();
-        let body = body?;
-        Ok(self.node(Kind::While { id, cond, body, exits }, self.unit(), n))
-    }
-
-    /// `for p in it { }`: a range counts (`Counted`); other iterators go through `next`.
-    fn for_loop(&mut self, n: NodeId) -> Result<CoreId, String> {
-        let t = self.tree;
-        let captures: SmallVec<[NodeId; 3]> = t.nodes(n).collect();
-        let (clauses, body) = (captures[0], captures[2]);
-        let clauses: SmallVec<[NodeId; 2]> = t.nodes(clauses).collect();
-        let [clause] = clauses.as_slice() else {
-            return Err(self.not_yet(n, "a `for` of several clauses"));
-        };
-        let parts: SmallVec<[NodeId; 2]> = t.nodes(*clause).collect();
-        let (pattern, iterable) = (parts[0], parts[1]);
-        let range = self.range(iterable)?;
-        let Some((inclusive, start, end, stmts)) = range else {
-            return Err(self.not_yet(iterable, "a `for` over an iterator that is no range (through `next`, which needs enum payloads)"));
-        };
-        // the counter: the pattern's binding, or a hidden one for `_`
-        let elem = self.side.ty(pattern).ok_or_else(|| self.not_yet(pattern, "a loop pattern of no type"))?;
-        let var = match t.kind(pattern) {
-            K::PatBind if t.kind(t.child(pattern, 0)) == K::None => self.local(pattern, elem),
-            K::Wildcard => self.local(pattern, elem),
-            _ => return Err(self.not_yet(pattern, "a `for` pattern other than a name")),
-        };
-        let id = self.enter();
-        let body = self.block(body);
-        let exits = self.leave();
-        let body = body?;
-        let counted = self.node(Kind::Counted { id, var, start, end, step: 1, inclusive, body, exits }, self.unit(), n);
-        if stmts.is_empty() {
-            return Ok(counted);
-        }
-        let mut stmts = stmts;
-        stmts.push(counted);
-        Ok(self.node(Kind::Block { stmts: stmts.into(), value: None }, self.unit(), n))
-    }
-
-    /// What iterating `it` counts, when it is a range: `a..b` (`..=`) by its operands, or a `Range`/`RangeInclusive` value
-    /// by its fields (read once). The flag is `inclusive`; the statements bind the value first.
-    #[allow(clippy::type_complexity)]
-    fn range(&mut self, it: NodeId) -> Result<Option<(bool, CoreId, CoreId, Vec<CoreId>)>, String> {
-        let t = self.tree;
-        let ty = self.ty(it)?;
-        let (entity, args) = match self.s.types.get(ty) {
-            Type::Nominal { entity, args } => (*entity, args.clone()),
-            _ => return Ok(None),
-        };
-        let inclusive = if Some(entity) == self.s.well_known.range {
-            false
-        } else if Some(entity) == self.s.well_known.range_inclusive {
-            true
-        } else {
-            return Ok(None);
-        };
-        let Some(CtValue::Type(elem)) = args.first().cloned() else { return Ok(None) };
-        let it = strip_parens(t, it);
-        // `a..b` written here: its operands are the bounds
-        if t.kind(it) == K::Binary {
-            let operands: SmallVec<[NodeId; 2]> = t.nodes(it).collect();
-            let (start, end) = (self.expr(operands[0])?, self.expr(operands[1])?);
-            return Ok(Some((inclusive, start, end, Vec::new())));
-        }
-        let v = self.expr(it)?;
-        let local = self.local(it, ty);
-        let bind = self.node(Kind::Let { local, value: v }, self.unit(), it);
-        let c = &self.s.common;
-        let (start_name, end_name) = (c.start, c.end);
-        let read = self.node(Kind::Local(local), ty, it);
-        let start = self.node(Kind::Field { base: read, name: start_name }, elem, it);
-        let read = self.node(Kind::Local(local), ty, it);
-        let end = self.node(Kind::Field { base: read, name: end_name }, elem, it);
-        Ok(Some((inclusive, start, end, vec![bind])))
+        v
     }
 }
 
 /// Whether a statement of this kind is an expression (its value may be its block's).
+#[inline]
 fn is_expression(kind: K) -> bool {
-    !matches!(kind, K::Var | K::Discard | K::Return | K::Break | K::Continue | K::Assign | K::Labeled)
+    !matches!(kind, K::Var | K::Discard | K::Return | K::Break | K::Continue | K::Assign | K::Labeled | K::Defer)
 }
 
-fn strip_parens(t: &Tree, mut n: NodeId) -> NodeId {
+#[inline]
+pub(super) fn strip_parens(t: &Tree, mut n: NodeId) -> NodeId {
     while t.kind(n) == K::Paren {
         n = t.child(n, 0);
+    }
+    n
+}
+
+/// `&x` passed to an `inout` parameter: the place `x`.
+#[inline]
+pub(super) fn strip_ref(t: &Tree, tokens: &Tokens, amp: IdentifierId, n: NodeId) -> NodeId {
+    let n = strip_parens(t, n);
+    if t.kind(n) == K::Prefix && t.token(n).is_some_and(|at| tokens.get_identifier(at) == amp) {
+        return t.child(n, 0);
     }
     n
 }

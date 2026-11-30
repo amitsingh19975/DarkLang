@@ -5,7 +5,7 @@ use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousOverload, BadArguments, BreakValues, ClosureNeedsTypes, ContinueBlock, InterpIntoStr, IsBindingHere, RunReadsLocal,
-    IsMatchesAll, NeedsUnsafe, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
+    CtIfUnknown, IsMatchesAll, NeedsUnsafe, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
     MissingField, NoDefaultType, NoOverload, NoSuchField, NoVariant, NotAValue, NotAssignable,
     NotCallable, NotCheckedYet, NotExhaustive, NotIterable, PatternMismatch, PayloadCount,
     ValueTypeMismatch,
@@ -85,5 +85,6 @@ fn checked_report<'e>(
         Problem::NotIndexable(ty) => emitter.error(at, NotIndexable::diag(ty)),
         Problem::InterpIntoStr => emitter.error(at, InterpIntoStr::diag()),
         Problem::IsMatchesAll(name) => emitter.error(at, IsMatchesAll::diag(name)),
+        Problem::CtIfUnknown => emitter.error(at, CtIfUnknown::diag()),
     }
 }

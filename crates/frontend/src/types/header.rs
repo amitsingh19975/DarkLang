@@ -154,6 +154,9 @@ pub struct EnumHeader {
 /// problems) and becomes the error type, so the header is still made; a part that waits stops it.
 pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
     let entity = *f.s.entities.get(e);
+    if entity.kind == EntityKind::Instance {
+        return instance(f, e);
+    }
     let tree = f.tree(entity.file);
     let n = entity.node;
     let mut env = Env::new(entity.file);
@@ -181,6 +184,8 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             Ok(Header::Variable(ty))
         }
         EntityKind::Function(_) => function(f, e, env, tree.child(n, 3)),
+        // made above
+        EntityKind::Instance => Err(Stop::Failed),
         EntityKind::Struct | EntityKind::Union => record(f, e, env, tree.child(n, 3)),
         EntityKind::Enum => enumeration(f, e, env, tree.child(n, 3)),
         EntityKind::Extension => {
@@ -733,6 +738,87 @@ fn repr(f: &mut Folder<'_>, e: EntityId, env: &mut Env, decl: NodeId) -> Result<
 }
 
 /// Where an extension's members are read: `Self` is its target, and its binders name its parameters.
+/// An instance's header (section 19): its generic function's, with the binders' types and the extension's arguments put
+/// in. A parameter whose type depends on others (`b: Base(a.Type)`) is folded with them, as is the result. Nothing in it
+/// is open, so its body is checked as a plain function's.
+fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
+    let of = f.s.entities.instance_of(e).ok_or(Stop::Failed)?;
+    let Header::Function(g) = f.header(of.f)? else { return Err(Stop::Failed) };
+    let generic = *f.s.entities.get(of.f);
+    let s = f.s;
+    let args: Vec<CtValue> = of
+        .binders
+        .iter()
+        .enumerate()
+        .map(|(i, b)| CtValue::Type(b.unwrap_or_else(|| s.types.intern(Type::Param { owner: of.f, index: i as u16 }))))
+        .collect();
+    let concrete = |ty: TypeId| {
+        let t = crate::types::subst::subst(s, ty, of.f, &args);
+        match generic.owner {
+            Some(x) if !of.ext.is_empty() => crate::types::subst::subst(s, t, x, &of.ext),
+            _ => t,
+        }
+    };
+    let mut env = Env::new(generic.file);
+    if let Some(x) = generic.owner {
+        match f.header(x)? {
+            Header::Extension { target, binders, .. } => {
+                extension_env(f, &mut env, x, *target, binders);
+                for (i, &b) in binders.iter().enumerate() {
+                    if let Some(v) = of.ext.get(i) {
+                        env.bind(b, v.clone());
+                    }
+                }
+                env.bind(s.common.self_type, CtValue::Type(concrete(*target)));
+            }
+            _ => return Err(Stop::Failed),
+        }
+    }
+    let mut params = Vec::with_capacity(g.params.len());
+    for (i, p) in g.params.iter().enumerate() {
+        let ty = match s.types.get(p.ty) {
+            Type::Dependent { node, .. } => {
+                let node = *node;
+                f.ty(&env, node)?
+            }
+            _ => concrete(p.ty),
+        };
+        match p.kind {
+            ParamKind::Run | ParamKind::Pack => env.bind(p.name, CtValue::Typed(ty)),
+            _ => {
+                if let Some(Some(t)) = of.binders.get(i) {
+                    env.bind(p.name, CtValue::Type(*t));
+                }
+            }
+        }
+        if let Some(b) = p.binder {
+            env.bind(b, CtValue::Type(ty));
+        }
+        params.push(Param { name: p.name, kind: p.kind, mode: p.mode, ty, default: p.default, bound: None, binder: p.binder });
+    }
+    let result = match g.result {
+        Some(r) => Some(match s.types.get(r) {
+            Type::Dependent { node, .. } => {
+                let node = *node;
+                f.ty(&env, node)?
+            }
+            _ => concrete(r),
+        }),
+        None => None,
+    };
+    Ok(Header::Function(FnHeader {
+        params,
+        result,
+        result_mode: g.result_mode,
+        body: g.body,
+        where_: None,
+        export: None,
+        extern_: None,
+        has_generic_params: false,
+        is_plain: true,
+    }))
+}
+
 pub fn extension_env(f: &Folder<'_>, env: &mut Env, ext: EntityId, target: TypeId, binders: &[IdentifierId]) {
     env.bind(f.s.common.self_type, CtValue::Type(target));
     for (i, &b) in binders.iter().enumerate() {
