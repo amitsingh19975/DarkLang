@@ -1006,6 +1006,46 @@ pub mod diganostic_error {
             msg: [code(ty) " doesn't iterate"]
             , class: User
         };
+        OutsideLoop("E289", what: &str) {
+            msg: [code(what) " is outside a loop"]
+            , class: User
+        };
+        UnknownLabel("E290", name: &str) {
+            msg: ["no label " code(name) " here"]
+            , class: User
+        };
+        ContinueBlock("E291", name: &str) {
+            msg: [code(name) " labels a block: " code("continue") " needs a loop"]
+            , class: User
+        };
+        BreakValues("E292") {
+            msg: ["some " code("break") "s of this loop give a value and some don't"]
+            , class: User
+        };
+        IsBindingHere("E293", name: &str, where_: &str) {
+            msg: [code(name) " is bound only " val(where_)]
+            , class: User
+        };
+        NeedsUnsafe("E294", what: &str) {
+            msg: [val(what) " needs an " code("unsafe") " block"]
+            , class: User
+        };
+        NotAPointer("E295", ty: &str) {
+            msg: [code(ty) " is no pointer"]
+            , class: User
+        };
+        NotIndexable("E296", ty: &str) {
+            msg: [code(ty) " can't be indexed"]
+            , class: User
+        };
+        InterpIntoStr("E297") {
+            msg: ["a " code("str") " can't hold a string with run-time values"]
+            , class: User
+        };
+        IsMatchesAll("E298", name: &str) {
+            msg: [code(name) " matches everything: a new name in a test always binds"]
+            , class: User
+        };
         FormMismatch("E253", form: &str, expected: &str, found: &str) {
             msg: [code(form) " expects " expected(expected) " here, found " found(found)]
             , class: User

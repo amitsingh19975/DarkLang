@@ -1,0 +1,336 @@
+//! Control: `break` and `continue` (with labels), what a loop or a labeled block gives, `defer`, `unsafe`, and the
+//! `is` test with where its bindings live (frontend-syntax.md sections 31 and 38).
+
+use dark_lang_common::index::Index;
+use smallvec::SmallVec;
+
+use super::side::NodeState;
+use super::{Checker, DefaultType, Problem, Val, Visit, first};
+use crate::comptime::value::CtValue;
+use crate::ids::TypeId;
+use crate::names::scope::suggest;
+use crate::syntax::forms::BuiltinForm;
+use crate::syntax::{NodeId, NodeKind as K};
+use crate::types::ty::Type;
+
+/// Where a `break` or `continue` goes.
+enum Exit {
+    To(NodeId),
+    /// No loop (or no label of that name) around it; the labels that are, for a guess.
+    Nowhere(SmallVec<[String; 2]>),
+    /// A closure's body is between it and the loop.
+    Closure,
+    /// `continue@name` where `name` labels a block.
+    Block,
+}
+
+impl<'a> Checker<'a> {
+    /// `n`'s parent in this body (none for the body itself): the map is made on first use.
+    pub(super) fn parent(&mut self, n: NodeId) -> Option<NodeId> {
+        let (start, end) = (self.walk.start, self.walk.end);
+        let parents = self.walk.parents.get_or_insert_with(|| {
+            let t = self.tree;
+            let mut parents = vec![NodeId::INVALID; end - start + 1];
+            for i in start..=end {
+                let p = NodeId::new(i as i32);
+                for c in t.nodes(p) {
+                    if (start..=end).contains(&c.index()) {
+                        parents[c.index() - start] = p;
+                    }
+                }
+            }
+            parents
+        });
+        let p = *parents.get(n.index().checked_sub(start)?)?;
+        p.is_valid().then_some(p)
+    }
+
+    /// Whether `n` is inside an `unsafe { }` block.
+    pub(super) fn in_unsafe(&mut self, n: NodeId) -> bool {
+        let mut at = n;
+        while let Some(p) = self.parent(at) {
+            if self.tree.kind(p) == K::Unsafe {
+                return true;
+            }
+            at = p;
+        }
+        false
+    }
+
+    #[inline]
+    fn is_loop(&self, n: NodeId) -> bool {
+        matches!(self.tree.builtin_form(n), Some(BuiltinForm::Loop | BuiltinForm::For | BuiltinForm::While))
+    }
+
+    /// The loop or labeled block a `break`/`continue` at `n` leaves: the innermost loop, or the construct labeled
+    /// `label`; never across a closure.
+    fn exit(&mut self, n: NodeId, label: Option<String>) -> Exit {
+        let t = self.tree;
+        let mut seen = SmallVec::new();
+        let mut at = n;
+        while let Some(p) = self.parent(at) {
+            at = p;
+            match t.kind(p) {
+                K::Closure | K::MoveClosure => return Exit::Closure,
+                K::Labeled => {
+                    let name = self.text(t.child(p, 0));
+                    if label.as_deref() == Some(name.as_str()) {
+                        let stmt = t.child(p, 1);
+                        return Exit::To(if self.is_loop(stmt) { stmt } else { p });
+                    }
+                    seen.push(name);
+                }
+                _ if label.is_none() && self.is_loop(p) => return Exit::To(p),
+                _ => {}
+            }
+        }
+        Exit::Nowhere(seen)
+    }
+
+    /// The problem of an exit that goes nowhere.
+    fn bad_exit(&mut self, n: NodeId, what: &'static str, label: Option<String>, exit: Exit) -> Visit {
+        let label_node = self.tree.child(n, 0);
+        match (exit, label) {
+            (Exit::Closure, _) => {
+                let help = format!("a closure's body is not part of the loop around it: `{what}` can't leave it; return a value and test it after the call");
+                self.report(n, Problem::OutsideLoop(what).help(help))
+            }
+            (Exit::Block, Some(name)) => {
+                let help = format!("`continue` starts a loop's next turn; leave the block with `break@{name}`");
+                self.report(n, Problem::ContinueBlock(name).help(help))
+            }
+            (Exit::Nowhere(seen), Some(name)) => {
+                let suggestion = suggest(&name, seen.iter().map(|s| s.as_str()));
+                let help = "a label is written before a loop or a block (`outer@ for x in xs { }`) and is seen inside it";
+                self.report(label_node, Problem::UnknownLabel { name, suggestion }.help(help))
+            }
+            (_, None) => {
+                let help = format!("`{what}` is written inside `for` or `while`; a labeled block (`done@ {{ }}`) is left with `break@done`");
+                self.report(n, Problem::OutsideLoop(what).help(help))
+            }
+            (Exit::To(_), Some(_)) => Visit::Error,
+        }
+    }
+
+    /// `break`, `break v`, `break@l v`: it has type `never`; its value is the loop's (read by the loop).
+    pub(super) fn break_(&mut self, n: NodeId) -> Visit {
+        let label = self.tree.child(n, 0);
+        let label = (self.tree.kind(label) != K::None).then(|| self.text(label));
+        match self.exit(n, label.clone()) {
+            Exit::To(target) => {
+                self.walk.breaks.entry(target).or_default().push(n);
+                Visit::Done(self.never())
+            }
+            exit => self.bad_exit(n, "break", label, exit),
+        }
+    }
+
+    /// `continue`, `continue@l`: a loop's next turn.
+    pub(super) fn continue_(&mut self, n: NodeId) -> Visit {
+        let label = self.tree.child(n, 0);
+        let label = (self.tree.kind(label) != K::None).then(|| self.text(label));
+        match self.exit(n, label.clone()) {
+            Exit::To(target) if self.tree.kind(target) == K::Labeled => self.bad_exit(n, "continue", label, Exit::Block),
+            Exit::To(_) => Visit::Done(self.never()),
+            exit => self.bad_exit(n, "continue", label, exit),
+        }
+    }
+
+    /// The `break` values that leave `target`: `(break, value)`, the value none for a bare `break`. Their mix is an
+    /// error: every `break` of a loop gives a value or none does.
+    fn break_values(&mut self, target: NodeId) -> Result<SmallVec<[(NodeId, Option<Val>); 4]>, Visit> {
+        let breaks = self.walk.breaks.get(&target).cloned().unwrap_or_default();
+        let mut values: SmallVec<[(NodeId, Option<Val>); 4]> = SmallVec::new();
+        for b in breaks {
+            let v = self.tree.child(b, 1);
+            if self.tree.kind(v) == K::None {
+                values.push((b, None));
+            } else {
+                values.push((v, Some(self.value(v)?)));
+            }
+        }
+        let with = values.iter().filter(|(_, v): &&(NodeId, Option<Val>)| v.is_some()).count();
+        if with != 0 && with != values.len() {
+            let help = "a loop gives one kind of value: write `break v` everywhere, or `break` everywhere";
+            return Err(self.report(target, Problem::BreakValues.help(help)));
+        }
+        Ok(values)
+    }
+
+    /// What a loop gives (section 38): `for { }` the type of its `break` values (`never` with no `break`); `for` with a
+    /// header and `while` can also run out, so with `break v` they give `Option(T)`, else `()`.
+    pub(super) fn loop_value(&mut self, n: NodeId, form: BuiltinForm) -> Visit {
+        let values = match self.break_values(n) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        let valued = values.iter().any(|(_, v)| v.is_some());
+        if form == BuiltinForm::Loop {
+            if values.is_empty() {
+                return Visit::Done(self.never());
+            }
+            if !valued {
+                return Visit::Done(self.unit());
+            }
+            return match self.join(&values) {
+                Ok(t) => Visit::Done(t),
+                Err(v) => v,
+            };
+        }
+        if !valued {
+            return Visit::Done(self.unit());
+        }
+        let t = match self.join(&values) {
+            Ok(t) => t,
+            Err(v) => return v,
+        };
+        match self.option_of(n, t) {
+            Ok(t) => Visit::Done(t),
+            Err(v) => v,
+        }
+    }
+
+    /// `Option(t)`, through the library's `@compiler(Option)`.
+    fn option_of(&mut self, n: NodeId, t: TypeId) -> Result<TypeId, Visit> {
+        match self.s.well_known.option {
+            Some(e) => Ok(self.s.types.intern(Type::Nominal { entity: e, args: Box::new([CtValue::Type(t)]) })),
+            None => self.problem(n, Problem::NoDefault("Option")),
+        }
+    }
+
+    /// `name@ stmt`: a labeled loop gives what the loop gives; a labeled block its `break` values and its last
+    /// expression, together.
+    pub(super) fn labeled(&mut self, n: NodeId) -> Visit {
+        let stmt = self.tree.child(n, 1);
+        if self.tree.kind(stmt) != K::Block {
+            return match self.value(stmt) {
+                Ok(Val::Typed(t)) => Visit::Done(t),
+                Ok(_) => Visit::Done(self.unit()),
+                Err(v) => v,
+            };
+        }
+        let mut values = match self.break_values(n) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        match self.branch_value(stmt) {
+            Ok(v) => values.push((self.tree.nodes(stmt).last().unwrap_or(stmt), v)),
+            Err(v) => return v,
+        }
+        match self.join(&values) {
+            Ok(t) => Visit::Done(t),
+            Err(v) => v,
+        }
+    }
+
+    /// `unsafe { ... }`: its block's value.
+    pub(super) fn unsafe_(&mut self, n: NodeId) -> Visit {
+        let block = self.tree.child(n, 0);
+        let last = self.tree.nodes(block).last();
+        match self.branch_value(block) {
+            Ok(Some(v)) => match self.settle(last.unwrap_or(block), v) {
+                Ok(t) => Visit::Done(t),
+                Err(v) => v,
+            },
+            Ok(None) => Visit::Done(self.unit()),
+            Err(v) => v,
+        }
+    }
+
+    /// `x is p`, `x !is p`: a `bool`, once its pattern is checked against `x`. A bare new name matches everything.
+    pub(super) fn is(&mut self, n: NodeId) -> Visit {
+        let root = self.tree.child(n, 1);
+        match self.side.state(root) {
+            NodeState::Deferred | NodeState::Unvisited | NodeState::Skipped => return Visit::Blocked,
+            NodeState::Poison => return Visit::Error,
+            _ => {}
+        }
+        if self.tree.kind(root) == K::PatBind {
+            let name = self.text(self.tree.child(root, 1));
+            let help = format!("a test of a shape binds its parts: `x is .some({name})`");
+            let p = Problem::IsMatchesAll(name).help(help);
+            let p = match self.tree.token(n) {
+                Some(op) if self.tree.kind(n) == K::Is => {
+                    p.fixed(crate::report::replace(self.tokens, op, "==", "compare with `==`".into()))
+                }
+                _ => p,
+            };
+            return self.report(root, p);
+        }
+        match self.default_type(DefaultType::Bool) {
+            Ok(b) => Visit::Done(b),
+            Err(v) => v,
+        }
+    }
+
+    /// After an `is` test's pattern is checked: where each of its bindings may be read.
+    pub(super) fn is_scopes(&mut self, root: NodeId) {
+        let Some(test) = self.parent(root) else { return };
+        let negated = match self.tree.kind(test) {
+            K::Is => false,
+            K::NotIs => true,
+            _ => return,
+        };
+        let mut ranges = SmallVec::<[(u32, u32); 2]>::new();
+        self.held_in(test, !negated, &mut ranges);
+        for i in first(self.tree, root).index()..=root.index() {
+            let b = NodeId::new(i as i32);
+            if self.is_binding(b) {
+                self.walk.is_scopes.insert(b, (ranges.clone(), negated));
+            }
+        }
+    }
+
+    /// The code that runs only when `c` is `truth`: the right of `&&` (`||` for false), and the block of the `if` or
+    /// `while` it is the condition of (an `if`'s `else` branches for false). Not through `!`.
+    fn held_in(&mut self, c: NodeId, truth: bool, out: &mut SmallVec<[(u32, u32); 2]>) {
+        let t = self.tree;
+        let subtree = |n: NodeId| (first(t, n).index() as u32, n.index() as u32);
+        let op = self.s.stores.identifiers().intern(if truth { "&&" } else { "||" });
+        let mut c = c;
+        while let Some(p) = self.parent(c) {
+            match t.kind(p) {
+                K::Paren => {}
+                K::Binary if t.token(p).is_some_and(|at| self.tokens.get_identifier(at) == op) => {
+                    if t.child(p, 0) == c {
+                        out.push(subtree(t.child(p, 1)));
+                    }
+                }
+                K::Form => {
+                    let captures: SmallVec<[NodeId; 4]> = t.nodes(p).collect();
+                    if captures.first() != Some(&c) {
+                        return;
+                    }
+                    match (t.builtin_form(p), truth) {
+                        (Some(BuiltinForm::If | BuiltinForm::ElseIf | BuiltinForm::While), true) => {
+                            out.push(subtree(captures[1]));
+                        }
+                        (Some(BuiltinForm::If), false) => {
+                            for &rest in &captures[2..] {
+                                if t.kind(rest) != K::None {
+                                    out.push(subtree(rest));
+                                }
+                            }
+                        }
+                        // `else if x !is p { }`: the arms after it and the last `else`
+                        (Some(BuiltinForm::ElseIf), false) => {
+                            let Some(list) = self.parent(p) else { return };
+                            let Some(chain) = self.parent(list) else { return };
+                            for arm in t.nodes(list).filter(|&a| a.index() > p.index()) {
+                                out.push(subtree(arm));
+                            }
+                            let last = t.child(chain, 3);
+                            if t.kind(last) != K::None {
+                                out.push(subtree(last));
+                            }
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
+                _ => return,
+            }
+            c = p;
+        }
+    }
+}

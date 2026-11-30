@@ -37,6 +37,11 @@ pub struct WellKnownBindings {
     pub default_int: Option<EntityId>,
     pub default_bool: Option<EntityId>,
     pub default_string: Option<EntityId>,
+    pub default_float: Option<EntityId>,
+    pub default_interp: Option<EntityId>,
+    pub text: Option<EntityId>,
+    pub fixed_array: Option<EntityId>,
+    pub ptr: Option<EntityId>,
     pub option: Option<EntityId>,
 }
 
@@ -115,7 +120,12 @@ impl Session {
             "Literal.default.int" => self.well_known.default_int = Some(id),
             "Literal.default.bool" => self.well_known.default_bool = Some(id),
             "Literal.default.string" => self.well_known.default_string = Some(id),
+            "Literal.default.float" => self.well_known.default_float = Some(id),
+            "Literal.default.interp" => self.well_known.default_interp = Some(id),
+            "Interp.Text" => self.well_known.text = Some(id),
             "Option" => self.well_known.option = Some(id),
+            "FixedArray" => self.well_known.fixed_array = Some(id),
+            "Ptr" => self.well_known.ptr = Some(id),
             _ => {}
         }
         self.bindings.insert(path, id);

@@ -51,6 +51,35 @@ Base :: fn(T: type) -> type = builtin.integer.base(T)
 ! :: fn.op.prefix(a: bool) -> bool = a
 && :: fn.op(a: bool, b: bool) -> bool = a
 
+|| :: @operator(.infix, group = .logicalOr, lazy = .rhs, name = \"logical or\")
+|| :: fn.op(a: bool, b: bool) -> bool = a
+
+FloatFormat :: enum { @compiler(Float.f32) f32, @compiler(Float.f64) f64 }
+Float :: fn($F: FloatFormat, $Lanes: usize = 1) -> type = builtin.float.make(F, Lanes)
+f32 :: Float(.f32)
+f64 :: Float(.f64)
+@compiler(Literal.default.float)
+FloatLiteralType :: f64
+@compiler(FixedArray)
+FixedArray :: struct($T: type, $N: usize, transparent) { raw: builtin.array.make(T, N) }
+extend FixedArray($T, $N) {
+    index :: fn(self, i: usize) -> T = self.raw[i]
+}
+@compiler(Ptr)
+Ptr :: struct($T: type, transparent) { raw: builtin.ptr.make(T) }
+
+str :: struct { len: usize }
+@compiler(Literal.default.string)
+StringLiteralType :: str
+@compiler(Interp.Text)
+Text :: struct { len: usize }
+String :: struct { len: usize }
+extend String {
+    fromText :: fn(t: Text) -> Self = String { len = t.len }
+}
+@compiler(Literal.default.interp)
+InterpolationType :: String
+
 @compiler(Option)
 Option :: enum($T: type) { none, some(T) }
 Range :: struct($T: type) { start: T, end: T }
@@ -609,4 +638,183 @@ g :: fn(k: u8, c: Counter, bag: Bag) {
 fn a_for_loop_over_what_has_no_next() {
     let (_, _, report) = checked("g :: fn() {\n    for z in 5 { }\n}\n");
     assert_eq!(codes(&report), ["E288"], "{report}");
+}
+
+// MARK: Control, data and strings
+
+#[test]
+fn loops_and_labeled_blocks_give_values() {
+    let (fe, f, report) = checked(
+        "g :: fn(n: i32) -> i32 {
+    a := for { break 1 }
+    b := for i in 0..n { if i > 3 { break i } }
+    c := while n > 0 { break }
+    d := found@ {
+        if n > 0 { break@found 2 }
+        3
+    }
+    outer@ for i in 0..n {
+        for j in 0..n {
+            if j > i { continue@outer }
+            if j == i { break@outer }
+        }
+    }
+    defer g(0)
+    return a
+}
+",
+    );
+    assert!(report.is_empty(), "{report}");
+    let types: Vec<String> = (0..4).map(|i| local_type(&fe, f, i)).collect();
+    // `for { }` gives its `break`s' value; a loop that can run out gives an `Option`
+    assert_eq!(types, ["i32", "Option(i32)", "()", "i32"]);
+}
+
+#[test]
+fn breaks_that_go_nowhere() {
+    let (_, _, report) = checked(
+        "g :: fn(n: i32) {
+    break
+    outer@ for { continue@oter }
+    blk@ { continue@blk }
+    for { h := { |a: i32| break } }
+    for { if n > 0 { break 1 } else { break } }
+}
+",
+    );
+    assert_eq!(codes(&report), ["E289", "E290", "E291", "E289", "E292"], "{report}");
+    assert!(report.contains("did you mean `outer`?"), "{report}");
+    assert!(report.contains("a closure's body is not part of the loop"), "{report}");
+}
+
+#[test]
+fn an_is_test_binds_where_it_holds() {
+    let (_, _, report) = checked(
+        "g :: fn(o: Option(u8)) -> u8 {
+    if o is .some(v) && v > 1 { return v }
+    if o !is .some(w) { return 0 } else { return w }
+    while o is .some(x) { return x }
+    return 0
+}
+",
+    );
+    assert!(report.is_empty(), "{report}");
+}
+
+#[test]
+fn an_is_binding_read_where_the_test_failed() {
+    let (_, _, report) = checked(
+        "g :: fn(o: Option(u8)) -> u8 {
+    if o is .some(v) { } else { return v }
+    if o !is .some(w) { return w }
+    b := o is x
+    return 0
+}
+",
+    );
+    assert_eq!(codes(&report), ["E293", "E293", "E298"], "{report}");
+    assert!(report.contains("in the `else` branch of its test"), "{report}");
+}
+
+const DATA: &str = "Point :: struct { x: i32, y: i32 }
+";
+
+#[test]
+fn tuples_arrays_pointers_and_floats() {
+    let (fe, f, report) = checked(&format!(
+        "{DATA}g :: fn(p: Ptr(Point), q: Ptr(i32), xs: FixedArray(u8, 3), pt: Point) {{
+    t := (1, true)
+    u: (u8, bool) = (2, false)
+    a := t.0
+    nt := (x = 1, y = 2)
+    b := nt.y
+    arr := [1, 2, 3]
+    c := xs[1]
+    d := unsafe {{ q.* }}
+    e := unsafe {{ p.x }}
+    r := 1.5
+    h: f32 = 2.5
+    m := match u {{ (k, _) => k }}
+    z := match pt {{ Point{{ x, y = 0 }} => x, _ => 1 }}
+    arr[0] = 5
+    unsafe {{ p.y = 3 }}
+}}
+"
+    ));
+    assert!(report.is_empty(), "{report}");
+    let types: Vec<String> = (0..13).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(
+        types,
+        [
+            "(i32, bool)",
+            "(u8, bool)",
+            "i32",
+            "(x: i32, y: i32)",
+            "i32",
+            "FixedArray(i32, 3)",
+            "u8",
+            "i32",
+            "i32",
+            "f64",
+            "f32",
+            "u8",
+            "i32"
+        ]
+    );
+}
+
+#[test]
+fn pointers_need_unsafe_and_values_need_their_shape() {
+    let (_, _, report) = checked(&format!(
+        "{DATA}g :: fn(p: Ptr(Point), n: i32, t: (i32, i32)) {{
+    a := p.*
+    b := p.x
+    c := n.*
+    d := n[0]
+    e: (u8, u8) = (1, 2, 3)
+    f := t.2
+    h: u8 = 1.5
+}}
+"
+    ));
+    assert_eq!(codes(&report), ["E294", "E294", "E295", "E296", "E270", "E280", "E270"], "{report}");
+    assert!(report.contains("its elements are `.0` to `.1`"), "{report}");
+}
+
+#[test]
+fn an_interpolated_string_is_what_it_lands_in() {
+    let (fe, f, report) = checked(
+        "g :: fn(n: i32) {
+    s := \"{n} items\"
+    w: Text = \"{n + 1}\"
+    v: str = \"{n}\"
+}
+",
+    );
+    assert_eq!(codes(&report), ["E297"], "{report}");
+    assert!(report.contains("write `String`"), "{report}");
+    assert_eq!(local_type(&fe, f, 0), "String");
+    assert_eq!(local_type(&fe, f, 1), "Text");
+}
+
+#[test]
+fn a_method_call_looks_through_a_pointer() {
+    let (fe, f, report) = checked(&format!(
+        "{DATA}extend Point {{
+    sum :: fn(self) -> i32 = self.x + self.y
+}}
+extend Ptr($T) {{
+    isNull :: fn(self) -> bool = false
+}}
+g :: fn(p: Ptr(Point)) {{
+    a := p.isNull()
+    b := unsafe {{ p.sum() }}
+    c := p.sum()
+}}
+"
+    ));
+    // the pointer's own method is safe; the pointee's needs `unsafe`
+    assert_eq!(codes(&report), ["E294"], "{report}");
+    assert_eq!(local_type(&fe, f, 0), "bool");
+    assert_eq!(local_type(&fe, f, 1), "i32");
 }

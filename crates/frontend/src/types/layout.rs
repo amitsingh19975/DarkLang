@@ -11,6 +11,8 @@ use dark_lang_dil::parser::ir::layout::{Rules, bit_offsets_for, layout_for, phys
 use dark_lang_dil::parser::ir::types::{Dim, Field as IrField, FloatKind, StructLayout, Type as Ir, VecDim};
 use smallvec::{SmallVec, smallvec};
 
+use crate::comptime::value::CtValue;
+
 use crate::ids::{EntityId, TypeId};
 use crate::session::Session;
 use crate::types::header::Header;
@@ -216,8 +218,22 @@ impl<'a> Sizer<'a> {
                 self.lanes(ctx.intern_type(Ir::Float(kind)), *lanes)
             }
             Type::Unit | Type::Never => self.tuple(&[]),
-            // a function value is a function pointer
-            Type::Fn { .. } => ctx.intern_type(Ir::Ptr),
+            // a function value is a function pointer; a raw pointer is an address
+            Type::Fn { .. } | Type::Ptr { .. } => ctx.intern_type(Ir::Ptr),
+            Type::Tuple { elems, .. } => {
+                let mut tys = SmallVec::<[IrType; 4]>::new();
+                for &e in elems.iter() {
+                    tys.push(self.ir(e)?);
+                }
+                self.tuple(&tys)
+            }
+            Type::Array { elem, len } => {
+                let Some(len) = (match len { CtValue::Int(n) => u64::try_from(*n).ok(), _ => None }) else {
+                    return Err(SizeStop::Unsized(Unsized::Generic, None));
+                };
+                let elem = self.ir(*elem)?;
+                ctx.intern_type(Ir::Array { elem, len: Dim::Fixed(len) })
+            }
             Type::Nominal { entity, args } if args.is_empty() => {
                 let key = self.stages.key(UnitId::Entity(*entity), EntityStage::Sized);
                 match self.stages.status(key) {

@@ -897,7 +897,7 @@ entries into scratch memory; ids cross as integers.
 
   | `core` | `std` |
   |---|---|
-  | `syntax` (the forms and the syntax data model), `base` (type builders), `ops`, `literal`, `str` (the text view), `result`, `loop`, `loc`, `assert`, `reflection`, `fmt` (`Writer`, `Format`, `Display`, `Debug`, `Text`), the compiler tree (`compiler`, `meta`) | `allocator`, `context`, `any`, `string` (the owned `String`, a `String` from interpolated text, `InterpolationType`), `io` (`stdout`, `print`) |
+  | `syntax` (the forms and the syntax data model), `base` (type builders), `ops`, `literal`, `str` (the text view), `option`, `range`, `array` (`FixedArray`), `ptr` (`Ptr`), `result`, `loop`, `loc`, `assert`, `reflection`, `fmt` (`Writer`, `Format`, `Display`, `Debug`, `Text`), the compiler tree (`compiler`, `meta`) | `allocator`, `context`, `any`, `string` (the owned `String`, a `String` from interpolated text, `InterpolationType`), `io` (`stdout`, `print`) |
 
   Without `std` there is no allocator, so nothing allocates implicitly: an interpolated string with run-time values
   lands in a `Text` parameter or a writer of the program's own, and a string literal is still a `str`.
@@ -2046,6 +2046,17 @@ consume(move a)                        // `a` is dead from here
   is a safe stdlib function with a small `unsafe` block inside.
 - IR: `FixedArray(T, N)` is the `array` type, `Slice(T)` is the library struct `{ptr, len}` with a `{borrow}` or `{mut}` view, and `Array(T)`
   an owning struct whose buffer is `{own}`.
+- **The compiler knows only the storage.** `builtin.array.make(T, N)` is the IR's `array` and `builtin.ptr.make(T)` its `!llvm.ptr`; the
+  library wraps each in a `transparent` struct and gives it its methods with `extend` (`#ir` where it must):
+  ```text
+  @compiler(FixedArray)
+  FixedArray :: struct($T: type, $N: usize, transparent) { raw: builtin.array.make(T, N) }
+  extend FixedArray($T, $N) { index :: fn(self, i: usize) -> T = self.raw[i] }      // `a[i]` is its `index`
+
+  @compiler(Ptr)
+  Ptr :: struct($T: type, transparent) { raw: builtin.ptr.make(T) }               // `p.*` and auto-deref know it by its binding
+  ```
+  An array literal is a `FixedArray` (through its binding); indexing the storage itself (`self.raw[i]`) is the compiler's.
 - **Slice literals.** Where a `Slice(T)` is expected, an array literal is a `FixedArray(T, N)` and converts as any array does; no trait is involved. Where the
   array lives decides what the slice may do:
 

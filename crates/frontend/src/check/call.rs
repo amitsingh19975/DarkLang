@@ -186,11 +186,53 @@ impl<'a> Checker<'a> {
             Ok(_) => None,
             Err(v) => return v,
         };
-        let methods = match receiver.map(|t| self.methods(t, name)) {
+        let mut methods = match receiver.map(|t| self.methods(t, name)) {
             Some(Ok(m)) => m,
             Some(Err(v)) => return v,
             None => SmallVec::new(),
         };
+        // through a pointer (section 27): a pointer's own methods first, then the pointee's
+        if methods.is_empty()
+            && let Some(ptr) = receiver
+            && self.pointee(ptr).is_some()
+        {
+            let pointee = match self.auto_deref(n, ptr) {
+                Ok(t) => t,
+                Err(v) => return v,
+            };
+            methods = match self.methods(pointee, name) {
+                Ok(m) => m,
+                Err(v) => return v,
+            };
+            let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
+            vals.push((base, Val::Typed(pointee)));
+            for a in t.nodes(n).skip(1) {
+                if t.kind(a) == K::NamedArg {
+                    return self.unchecked(n, "a named argument to a method call");
+                }
+                match self.value(a) {
+                    Ok(v) => vals.push((a, v)),
+                    Err(v) => return v,
+                }
+            }
+            let r = if methods.is_empty() {
+                let candidates: SmallVec<[EntityId; 4]> = match self.lookup_module(name, false) {
+                    Lookup::Found(ids) => ids
+                        .into_iter()
+                        .filter(|&e| matches!(s.entities.get(e).kind, EntityKind::Function(_)))
+                        .collect(),
+                    Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
+                    _ => SmallVec::new(),
+                };
+                self.resolve_vals(n, CalleeDesc::Method(name), &candidates, &vals)
+            } else {
+                self.resolve_methods(n, CalleeDesc::Method(name), &methods, &vals)
+            };
+            return match r {
+                Ok(t) => Visit::Done(t),
+                Err(v) => v,
+            };
+        }
         let mut args: SmallVec<[NodeId; 4]> = SmallVec::new();
         args.push(base);
         for a in t.nodes(n).skip(1) {
@@ -246,11 +288,11 @@ impl<'a> Checker<'a> {
                 }
                 let Header::Extension { target, binders, where_ } = self.header(*ext)? else { continue };
                 // the target against the type: its binders get the type's parts (`Pair($T)` and `Pair(u8)`: `T = u8`)
-                let mut binds: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, binders.len());
+                let mut binds: SmallVec<[Option<CtValue>; 4]> = SmallVec::from_elem(None, binders.len());
                 if !self.unify(*target, ty, *ext, &mut binds) {
                     continue;
                 }
-                let Some(args) = binds.into_iter().map(|b| b.map(CtValue::Type)).collect::<Option<SmallVec<[CtValue; 2]>>>() else {
+                let Some(args) = binds.into_iter().collect::<Option<SmallVec<[CtValue; 2]>>>() else {
                     continue;
                 };
                 // its `where`, with them (`extend $T where Integer(T)`)
@@ -281,29 +323,53 @@ impl<'a> Checker<'a> {
 
     /// Whether the type `pattern` (an extension's target, with its parameters in it) is `ty`, binding the parameters
     /// of `owner` it holds to `ty`'s parts.
-    fn unify(&self, pattern: TypeId, ty: TypeId, owner: EntityId, binds: &mut [Option<TypeId>]) -> bool {
+    fn unify(&self, pattern: TypeId, ty: TypeId, owner: EntityId, binds: &mut [Option<CtValue>]) -> bool {
         if pattern == ty {
             return true;
         }
         let types = &self.s.types;
         match (types.get(pattern), types.get(ty)) {
-            (Type::Param { owner: o, index }, _) if *o == owner => match binds.get_mut(*index as usize) {
-                Some(Some(b)) => *b == ty,
-                Some(slot) => {
-                    *slot = Some(ty);
-                    true
-                }
-                None => false,
-            },
+            (Type::Param { owner: o, index }, _) if *o == owner => self.bind(*index, CtValue::Type(ty), binds),
             (Type::Nominal { entity: a, args: pa }, Type::Nominal { entity: b, args: ta })
                 if a == b && pa.len() == ta.len() =>
             {
                 pa.iter().zip(ta.iter()).all(|(p, t)| match (p, t) {
                     (CtValue::Type(p), CtValue::Type(t)) => self.unify(*p, *t, owner, binds),
+                    // a value parameter (`FixedArray($T, $N)` and `FixedArray(u8, 3)`: `N = 3`)
+                    (CtValue::Type(p), t) => match types.get(*p) {
+                        Type::Param { owner: o, index } if *o == owner => self.bind(*index, t.clone(), binds),
+                        _ => false,
+                    },
+                    (CtValue::Param { owner: o, index }, t) if *o == owner => self.bind(*index, t.clone(), binds),
                     (p, t) => p == t,
                 })
             }
+            (Type::Ptr { pointee: p }, Type::Ptr { pointee: t }) => self.unify(*p, *t, owner, binds),
+            (Type::Array { elem: p, len: a }, Type::Array { elem: t, len: b }) => {
+                let len = match a {
+                    CtValue::Param { owner: o, index } if *o == owner => self.bind(*index, b.clone(), binds),
+                    _ => a == b,
+                };
+                len && self.unify(*p, *t, owner, binds)
+            }
+            (Type::Tuple { elems: pe, names: pn }, Type::Tuple { elems: te, names: tn })
+                if pn == tn && pe.len() == te.len() =>
+            {
+                pe.iter().zip(te.iter()).all(|(&p, &t)| self.unify(p, t, owner, binds))
+            }
             _ => false,
+        }
+    }
+
+    /// A binder of the extension gets `v`, or has it already.
+    fn bind(&self, index: u16, v: CtValue, binds: &mut [Option<CtValue>]) -> bool {
+        match binds.get_mut(index as usize) {
+            Some(Some(b)) => *b == v,
+            Some(slot) => {
+                *slot = Some(v);
+                true
+            }
+            None => false,
         }
     }
 
@@ -367,7 +433,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Resolves extension methods for values already known (a receiver that is no node of its own: an iterator).
-    fn resolve_methods(&mut self, n: NodeId, what: CalleeDesc, methods: &[Method], vals: &[(NodeId, Val)]) -> Result<TypeId, Visit> {
+    pub(super) fn resolve_methods(&mut self, n: NodeId, what: CalleeDesc, methods: &[Method], vals: &[(NodeId, Val)]) -> Result<TypeId, Visit> {
         self.instances.clear();
         self.instances.extend(
             methods
@@ -388,28 +454,23 @@ impl<'a> Checker<'a> {
         let at = t.token(n).expect("an operator");
         let raw_id = self.tokens.get_identifier(at);
         let op_str = self.s.stores.identifiers().get(raw_id);
-        // `a += b`: `a = a + b`, with `+` resolved for the operands and its result the place's type
-        let compound = op_str.ends_with('=')
-            && !matches!(op_str, "==" | "!=" | "<=" | ">=" | ".==" | ".!=" | ".<=" | ".>=");
-        let id = if compound {
-            self.s.stores.identifiers().intern(&op_str[..op_str.len() - 1])
-        } else {
-            raw_id
+        let own = match self.op_functions(raw_id) {
+            Ok(c) => c,
+            Err(v) => return v,
         };
-        let candidates: SmallVec<[EntityId; 4]> = if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
-            hit.iter()
-                .copied()
-                .filter(|&e| matches!(self.s.entities.get(e).kind, EntityKind::Function(_)))
-                .collect()
-        } else {
-            match self.lookup_module(id, false) {
-                Lookup::Found(ids) => ids
-                    .into_iter()
-                    .filter(|&e| matches!(self.s.entities.get(e).kind, EntityKind::Function(_)))
-                    .collect(),
-                Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
-                _ => SmallVec::new(),
+        // `a += b`: `a = a + b`, with `+` resolved for the operands and its result the place's type; an operator spelled
+        // with a last `=` that has overloads of its own (`==`, `..=`) is itself
+        let compound = own.is_empty()
+            && op_str.ends_with('=')
+            && !matches!(op_str, "==" | "!=" | "<=" | ">=" | ".==" | ".!=" | ".<=" | ".>=");
+        let (id, candidates) = if compound {
+            let id = self.s.stores.identifiers().intern(&op_str[..op_str.len() - 1]);
+            match self.op_functions(id) {
+                Ok(c) => (id, c),
+                Err(v) => return v,
             }
+        } else {
+            (raw_id, own)
         };
         let operands: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
         if !compound {
@@ -426,6 +487,19 @@ impl<'a> Checker<'a> {
         match self.fit(n, Val::Typed(result), place) {
             Ok(()) => Visit::Done(self.unit()),
             Err(v) => v,
+        }
+    }
+
+    /// The module's functions spelled `id` (an operator's overloads).
+    fn op_functions(&mut self, id: IdentifierId) -> Result<SmallVec<[EntityId; 4]>, Visit> {
+        let is_fn = |c: &Self, e: EntityId| matches!(c.s.entities.get(e).kind, EntityKind::Function(_));
+        if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
+            return Ok(hit.iter().copied().filter(|&e| is_fn(self, e)).collect());
+        }
+        match self.lookup_module(id, false) {
+            Lookup::Found(ids) => Ok(ids.into_iter().filter(|&e| is_fn(self, e)).collect()),
+            Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
+            _ => Ok(SmallVec::new()),
         }
     }
 
@@ -489,6 +563,10 @@ impl<'a> Checker<'a> {
                         Val::Struct(_) => "a struct literal".into(),
                         Val::Variant(_) => "a variant".into(),
                         Val::Closure(_) => "a closure".into(),
+                        Val::Real(_) => "a float literal".into(),
+                        Val::Tuple(_) => "a tuple".into(),
+                        Val::Array(_) => "an array literal".into(),
+                        Val::Interp(_) => "an interpolated string".into(),
                     })
                     .collect();
                 let p = Problem::NoOverload { what: what_str.clone(), args: found.join(" and ") };

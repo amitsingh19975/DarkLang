@@ -3,7 +3,7 @@ use .base
 use.syntax .syntax
 
 @compiler(Option)
-Option :: enum($T: type) { none, some(T) }
+Option :: enum($T: type, packed) { none, some(T) }
 
 extend Option($T) {
     isSome :: fn(self) -> bool = match self { .some(_) => true, .none => false }

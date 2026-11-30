@@ -1,0 +1,443 @@
+//! Data: tuples (and `t.0`, `t.x`), fixed arrays and indexing, raw pointers (`p.*`, auto-deref), and interpolated
+//! strings (frontend-syntax.md sections 2, 21, 26, 27 and 33).
+
+use dark_lang_common::value_store::IdentifierId;
+use smallvec::SmallVec;
+
+use super::side::NodeState;
+use crate::comptime::value::CtValue;
+use super::{CalleeDesc, Checker, DefaultType, Problem, Val, Visit};
+use crate::ids::TypeId;
+use crate::syntax::{NodeId, NodeKind as K, Tok};
+use crate::types::header::Header;
+use crate::types::ty::Type;
+
+/// How many pointers auto-deref looks through (section 27).
+const DEREF_STEPS: usize = 8;
+
+impl<'a> Checker<'a> {
+    // MARK: Tuples
+
+    /// A tuple's elements: `(name, value node)`, the name set in a named tuple (`(x = 1)`).
+    fn tuple_elems(&self, n: NodeId) -> SmallVec<[(Option<IdentifierId>, NodeId); 4]> {
+        let t = self.tree;
+        t.nodes(n)
+            .map(|e| match t.kind(e) {
+                K::NamedArg => {
+                    let name = t.token(t.child(e, 0)).map(|at| self.tokens.get_identifier(at));
+                    (name, t.child(e, 1))
+                }
+                _ => (None, e),
+            })
+            .collect()
+    }
+
+    /// `(a, b)`, `(x = 1, y = 2)`: a tuple of its elements' types, or soft while one is a literal.
+    pub(super) fn tuple(&mut self, n: NodeId) -> Visit {
+        let elems = self.tuple_elems(n);
+        let mut tys = SmallVec::<[TypeId; 4]>::new();
+        for &(_, e) in &elems {
+            match self.value(e) {
+                Ok(Val::Typed(t)) => tys.push(t),
+                Ok(_) => return Visit::Soft,
+                Err(v) => return v,
+            }
+        }
+        let names: Box<[IdentifierId]> = elems.iter().filter_map(|(name, _)| *name).collect();
+        Visit::Done(self.s.types.intern(Type::Tuple { elems: tys.into_iter().collect(), names }))
+    }
+
+    /// Whether a tuple literal has the shape of `ty`: as many elements, with the same names.
+    pub(super) fn tuple_shape_fits(&self, n: NodeId, ty: TypeId) -> bool {
+        let Type::Tuple { elems, names } = self.s.types.get(ty) else { return false };
+        let written = self.tuple_elems(n);
+        written.len() == elems.len()
+            && (written.iter().all(|(name, _)| name.is_none())
+                || written.iter().zip(names.iter()).all(|((name, _), &want)| *name == Some(want)))
+    }
+
+    pub(super) fn fit_tuple(&mut self, at: NodeId, n: NodeId, expected: TypeId) -> Result<(), Visit> {
+        if !self.tuple_shape_fits(n, expected) {
+            let found = format!("a tuple of {}", self.tuple_elems(n).len());
+            let expected = self.ty_name(expected);
+            return self.problem(at, Problem::Mismatch { expected, found });
+        }
+        let Type::Tuple { elems: want, .. } = self.s.types.get(expected) else { return Err(Visit::Error) };
+        let want: &'a [TypeId] = want;
+        let mut failed = false;
+        for (&(_, e), &ty) in self.tuple_elems(n).iter().zip(want) {
+            let v = self.value(e)?;
+            failed |= self.fit(e, v, ty).is_err();
+        }
+        if failed {
+            return Err(Visit::Error);
+        }
+        self.side.set(n, NodeState::Done, Some(expected));
+        Ok(())
+    }
+
+    /// A tuple with nothing to say its types: each literal takes its default.
+    pub(super) fn settle_tuple(&mut self, n: NodeId) -> Result<TypeId, Visit> {
+        let elems = self.tuple_elems(n);
+        let mut tys = SmallVec::<[TypeId; 4]>::new();
+        for &(_, e) in &elems {
+            let v = self.value(e)?;
+            tys.push(self.settle(e, v)?);
+        }
+        let names: Box<[IdentifierId]> = elems.iter().filter_map(|(name, _)| *name).collect();
+        let ty = self.s.types.intern(Type::Tuple { elems: tys.into_iter().collect(), names });
+        self.side.set(n, NodeState::Done, Some(ty));
+        Ok(ty)
+    }
+
+    /// `t.0`, `t.x` on a tuple type: the element's type; none when `ty` is no tuple. A missing element is reported.
+    pub(super) fn tuple_field(&mut self, ty: TypeId, field: NodeId) -> Option<Result<TypeId, Visit>> {
+        let Type::Tuple { elems, names } = self.s.types.get(ty) else { return None };
+        let at = self.tree.token(field)?;
+        let index = if self.tokens.get_kind(at) == Tok::IntLiteral {
+            self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128().map(|i| i as usize)
+        } else {
+            let name = self.tokens.get_identifier(at);
+            names.iter().position(|&n| n == name)
+        };
+        Some(match index.and_then(|i| elems.get(i)) {
+            Some(&e) => Ok(e),
+            None => {
+                let help = if names.is_empty() {
+                    format!("its elements are `.0` to `.{}`", elems.len().saturating_sub(1))
+                } else {
+                    let ids = self.s.stores.identifiers();
+                    let names: Vec<String> = names.iter().map(|&n| format!("`.{}`", ids.get(n))).collect();
+                    format!("its elements are {}", names.join(", "))
+                };
+                let p = Problem::NoField { name: self.text(field), ty: self.ty_name(ty), suggestion: None };
+                self.problem(field, p.help(help))
+            }
+        })
+    }
+
+    // MARK: Arrays
+
+    /// A fixed array's element type and length: the library's `FixedArray(T, N)`, or the storage it holds.
+    pub(super) fn array_parts(&self, ty: TypeId) -> Option<(TypeId, u64)> {
+        match self.s.types.get(ty) {
+            Type::Array { elem, len: CtValue::Int(len) } => Some((*elem, u64::try_from(*len).ok()?)),
+            Type::Nominal { entity, args } if Some(*entity) == self.s.well_known.fixed_array => match &args[..] {
+                [CtValue::Type(elem), CtValue::Int(len)] => Some((*elem, u64::try_from(*len).ok()?)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `FixedArray(elem, len)`: the library's type (the bare storage when no library binds it).
+    fn array_type(&self, elem: TypeId, len: u64) -> TypeId {
+        let types = &self.s.types;
+        match self.s.well_known.fixed_array {
+            Some(e) => types.intern(Type::Nominal { entity: e, args: Box::new([CtValue::Type(elem), CtValue::Int(i128::from(len))]) }),
+            None => types.intern(Type::Array { elem, len: CtValue::Int(i128::from(len)) }),
+        }
+    }
+
+    /// `[a, b, c]`: a `FixedArray(T, 3)` of one element type, or soft while an element is a literal.
+    pub(super) fn array(&mut self, n: NodeId) -> Visit {
+        let elems: SmallVec<[NodeId; 8]> = self.tree.nodes(n).collect();
+        if elems.is_empty() {
+            return Visit::Soft;
+        }
+        let mut first: Option<TypeId> = None;
+        for &e in &elems {
+            match self.value(e) {
+                Ok(Val::Typed(t)) => match first {
+                    None => first = Some(t),
+                    Some(f) if f == t || t == self.never() => {}
+                    Some(f) => {
+                        let (expected, found) = (self.ty_name(f), self.ty_name(t));
+                        let help = "an array's elements are one type";
+                        return self.report(e, Problem::Mismatch { expected, found }.help(help));
+                    }
+                },
+                Ok(_) => return Visit::Soft,
+                Err(v) => return v,
+            }
+        }
+        let elem = first.expect("an element");
+        Visit::Done(self.array_type(elem, elems.len() as u64))
+    }
+
+    pub(super) fn fit_array(&mut self, at: NodeId, n: NodeId, expected: TypeId) -> Result<(), Visit> {
+        let elems: SmallVec<[NodeId; 8]> = self.tree.nodes(n).collect();
+        let (elem, len) = match self.array_parts(expected) {
+            Some(parts) => parts,
+            None if expected == self.s.types.error() => return Ok(()),
+            None => {
+                let expected = self.ty_name(expected);
+                return self.problem(at, Problem::Mismatch { expected, found: "an array literal".into() });
+            }
+        };
+        if elems.len() as u64 != len {
+            let expected = self.ty_name(expected);
+            let found = format!("{} element(s)", elems.len());
+            return self.problem(at, Problem::Mismatch { expected, found });
+        }
+        let mut failed = false;
+        for &e in &elems {
+            let v = self.value(e)?;
+            failed |= self.fit(e, v, elem).is_err();
+        }
+        if failed {
+            return Err(Visit::Error);
+        }
+        self.side.set(n, NodeState::Done, Some(expected));
+        Ok(())
+    }
+
+    /// An array literal with nothing to say its type: its typed elements' type, else the literals' default.
+    pub(super) fn settle_array(&mut self, at: NodeId, n: NodeId) -> Result<TypeId, Visit> {
+        let elems: SmallVec<[NodeId; 8]> = self.tree.nodes(n).collect();
+        if elems.is_empty() {
+            let help = "write its type: `xs: FixedArray(i32, 0) = []`";
+            return self.problem(at, Problem::NeedsType("[]".into()).help(help));
+        }
+        let mut values = SmallVec::<[(NodeId, Option<Val>); 8]>::new();
+        for &e in &elems {
+            values.push((e, Some(self.value(e)?)));
+        }
+        let elem = match values.iter().find_map(|(_, v)| match v {
+            Some(Val::Typed(t)) => Some(*t),
+            _ => None,
+        }) {
+            Some(t) => t,
+            None => {
+                let (e, v) = values[0];
+                self.settle(e, v.expect("a value"))?
+            }
+        };
+        let ty = self.array_type(elem, elems.len() as u64);
+        self.fit_array(at, n, ty)?;
+        Ok(ty)
+    }
+
+    /// `a[i]`: the storage of a fixed array by an integer, a pointer's pointee (in `unsafe`), or the type's `index`
+    /// method (the library's `FixedArray` indexes its storage).
+    pub(super) fn index(&mut self, n: NodeId) -> Visit {
+        match self.index_type(n) {
+            Ok(t) => Visit::Done(t),
+            Err(v) => v,
+        }
+    }
+
+    fn index_type(&mut self, n: NodeId) -> Result<TypeId, Visit> {
+        let t = self.tree;
+        let base = t.child(n, 0);
+        let indices: SmallVec<[NodeId; 2]> = t.nodes(n).skip(1).collect();
+        let ty = match self.value(base)? {
+            Val::Typed(ty) => ty,
+            _ => return self.unchecked_val(n, "indexing a literal"),
+        };
+        if ty == self.s.types.error() {
+            return Err(Visit::Error);
+        }
+        let elem = match (self.s.types.get(ty), self.pointee(ty)) {
+            (Type::Array { elem, .. }, _) => Some(*elem),
+            (_, Some(pointee)) => {
+                if !self.in_unsafe(n) {
+                    let help = "`p[i]` reads memory the compiler can't check";
+                    return self.needs_unsafe(n, "indexing a pointer", help);
+                }
+                Some(pointee)
+            }
+            _ => None,
+        };
+        if let Some(elem) = elem {
+            if indices.len() != 1 {
+                let help = "one index: `a[i]`";
+                return self.problem(n, Problem::Arguments(format!("1 index, not {}", indices.len())).help(help));
+            }
+            self.integer_index(indices[0])?;
+            return Ok(elem);
+        }
+        // the library's types: `index(self, i, ...)`
+        let methods = self.methods(ty, self.s.common.index)?;
+        if methods.is_empty() {
+            let name = self.ty_name(ty);
+            let help = "a type is indexed through its `index(self, i)` method";
+            return self.problem(base, Problem::NotIndexable(name).help(help));
+        }
+        let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
+        vals.push((base, Val::Typed(ty)));
+        for &i in &indices {
+            vals.push((i, self.value(i)?));
+        }
+        self.resolve_methods(n, CalleeDesc::Literal("`index`"), &methods, &vals)
+    }
+
+    /// An index into a fixed array or a pointer: an integer (a literal is a `usize`).
+    fn integer_index(&mut self, i: NodeId) -> Result<(), Visit> {
+        match self.value(i)? {
+            Val::Typed(t) if matches!(self.s.types.get(t), Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Error) => Ok(()),
+            Val::Typed(t) => {
+                let found = self.ty_name(t);
+                let help = "an index is an integer; a sub-slice (`a[1..3]`) comes with `Slice(T)`";
+                self.problem(i, Problem::Mismatch { expected: "an integer".into(), found }.help(help))
+            }
+            v => {
+                let usize = self.s.types.intern(Type::Index { signed: false });
+                self.fit(i, v, usize)
+            }
+        }
+    }
+
+    // MARK: Pointers
+
+    /// What a pointer points to: the library's `Ptr(T)`, or the storage it holds.
+    pub(super) fn pointee(&self, ty: TypeId) -> Option<TypeId> {
+        match self.s.types.get(ty) {
+            Type::Ptr { pointee } => Some(*pointee),
+            Type::Nominal { entity, args } if Some(*entity) == self.s.well_known.ptr => match &args[..] {
+                [CtValue::Type(t)] => Some(*t),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// An operation that needs `unsafe`, with the fix that wraps `n` in a block.
+    pub(super) fn needs_unsafe<T>(&mut self, n: NodeId, what: &'static str, help: &str) -> Result<T, Visit> {
+        let span = self.tree.span(n);
+        let fix = crate::report::wrap(
+            self.tokens,
+            span.start_index(),
+            span.end_index(),
+            "unsafe { ",
+            " }",
+            "wrap it in `unsafe { }`".into(),
+        );
+        self.problem(n, Problem::NeedsUnsafe(what).help(help).fixed(fix))
+    }
+
+    /// `p.*`: what the pointer points to, in `unsafe`. Another postfix operator isn't checked yet.
+    pub(super) fn postfix(&mut self, n: NodeId) -> Visit {
+        match self.postfix_type(n) {
+            Ok(t) => Visit::Done(t),
+            Err(v) => v,
+        }
+    }
+
+    fn postfix_type(&mut self, n: NodeId) -> Result<TypeId, Visit> {
+        let t = self.tree;
+        let op = t.token(n).map(|at| self.tokens.get_identifier(at));
+        if op != Some(self.s.common.dot_star) {
+            let what = format!("the postfix `{}`", self.text(n));
+            return self.unchecked_val(n, &what);
+        }
+        let operand = t.nodes(n).next().expect("an operand");
+        let ty = match self.value(operand)? {
+            Val::Typed(ty) => ty,
+            _ => {
+                let help = "`.*` reads what a `Ptr(T)` points to";
+                return self.problem(operand, Problem::NotAPointer("a literal".into()).help(help));
+            }
+        };
+        match self.pointee(ty) {
+            Some(pointee) => {
+                if !self.in_unsafe(n) {
+                    let help = "a dereference reads memory the compiler can't check";
+                    return self.needs_unsafe(n, "a dereference", help);
+                }
+                Ok(pointee)
+            }
+            None if ty == self.s.types.error() => Err(Visit::Error),
+            None => {
+                let name = self.ty_name(ty);
+                let help = "`.*` reads what a `Ptr(T)` points to; a value is read by its name";
+                self.problem(operand, Problem::NotAPointer(name).help(help))
+            }
+        }
+    }
+
+    /// What a member access or a method call reaches through pointers (section 27): the pointee, up to 8 steps, only
+    /// in `unsafe`. `ty` itself when it is no pointer.
+    pub(super) fn auto_deref(&mut self, n: NodeId, mut ty: TypeId) -> Result<TypeId, Visit> {
+        for _ in 0..DEREF_STEPS {
+            let Some(pointee) = self.pointee(ty) else { return Ok(ty) };
+            if !self.in_unsafe(n) {
+                let help = "`p.x` reads through the pointer, which the compiler can't check";
+                return self.needs_unsafe(n, "reading through a pointer", help);
+            }
+            ty = pointee;
+        }
+        Ok(ty)
+    }
+
+    // MARK: Strings
+
+    /// `"a {x} b"`: its placeholders are checked; where it goes decides its type (soft until then).
+    pub(super) fn interp(&mut self, n: NodeId) -> Visit {
+        for p in self.tree.nodes(n).filter(|&p| self.tree.kind(p) == K::Placeholder) {
+            match self.side.state(p) {
+                NodeState::Deferred | NodeState::Unvisited => return Visit::Blocked,
+                NodeState::Poison => return Visit::Error,
+                _ => {}
+            }
+        }
+        Visit::Soft
+    }
+
+    /// `{x}`, `{x:spec}`, a spec's `{w}` hole: each value settles to its type.
+    pub(super) fn placeholder(&mut self, n: NodeId) -> Visit {
+        let t = self.tree;
+        for e in t.nodes(n) {
+            match t.kind(e) {
+                K::None | K::SpecText => {}
+                K::FormatSpec => match self.side.state(e) {
+                    NodeState::Deferred | NodeState::Unvisited => return Visit::Blocked,
+                    NodeState::Poison => return Visit::Error,
+                    _ => {}
+                },
+                _ => {
+                    if let Err(v) = self.value(e).and_then(|v| self.settle(e, v)) {
+                        return v;
+                    }
+                }
+            }
+        }
+        Visit::Done(self.unit())
+    }
+
+    /// The library's `Text` (an interpolated string as it is), or the default `String`: what takes a string with
+    /// run-time values without a lookup.
+    pub(super) fn interp_target(&self, ty: TypeId) -> bool {
+        let wk = &self.s.well_known;
+        if let Type::Nominal { entity, .. } = self.s.types.get(ty)
+            && Some(*entity) == wk.text
+        {
+            return true;
+        }
+        matches!(
+            wk.default_interp.and_then(|e| self.s.entities.header(e)),
+            Some(Header::Constant(crate::comptime::value::CtValue::Type(t))) if *t == ty
+        )
+    }
+
+    pub(super) fn fit_interp(&mut self, at: NodeId, n: NodeId, expected: TypeId) -> Result<(), Visit> {
+        let done = |c: &mut Self| {
+            c.side.set(n, NodeState::Done, Some(expected));
+            Ok(())
+        };
+        if expected == self.s.types.error() || self.interp_target(expected) {
+            return done(self);
+        }
+        // `str` is a view of bytes that exist: an interpolated string makes new ones
+        if self.s.well_known.default_string.is_some() && self.default_type(DefaultType::String)? == expected {
+            let help = "write `String` (it allocates), or pass it where a `Text` goes (`print`, `log`, `panic`)";
+            return self.problem(at, Problem::InterpIntoStr.help(help));
+        }
+        // a type with the `FromInterpolation` hook
+        if !self.methods(expected, self.s.common.from_text)?.is_empty() {
+            return done(self);
+        }
+        let expected = self.ty_name(expected);
+        self.problem(at, Problem::Mismatch { expected, found: "an interpolated string".into() })
+    }
+}

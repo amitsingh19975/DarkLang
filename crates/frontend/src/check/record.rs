@@ -3,7 +3,7 @@
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use super::side::Resolution;
+use super::side::{NodeState, Resolution};
 use super::{Checker, Problem, Val, Visit};
 use crate::comptime::fold::Problem as FoldProblem;
 use crate::comptime::value::CtValue;
@@ -113,18 +113,45 @@ impl<'a> Checker<'a> {
                 let inner: Box<[CtValue]> = inner
                     .iter()
                     .map(|a| match a {
-                        CtValue::Type(t) => CtValue::Type(self.subst(*t, owner, args)),
+                        CtValue::Param { owner: o, index } if *o == owner => {
+                            args.get(*index as usize).cloned().unwrap_or_else(|| a.clone())
+                        }
+                        CtValue::Type(t) => match self.s.types.get(*t) {
+                            // `FixedArray(T, N)` with `N = 3`
+                            Type::Param { owner: o, index } if *o == owner => match args.get(*index as usize) {
+                                Some(v @ (CtValue::Int(_) | CtValue::Bool(_) | CtValue::Variant { .. })) => v.clone(),
+                                _ => CtValue::Type(self.subst(*t, owner, args)),
+                            },
+                            _ => CtValue::Type(self.subst(*t, owner, args)),
+                        },
                         other => other.clone(),
                     })
                     .collect();
                 types.intern(Type::Nominal { entity: *entity, args: inner })
+            }
+            Type::Ptr { pointee } => types.intern(Type::Ptr { pointee: self.subst(*pointee, owner, args) }),
+            Type::Array { elem, len } => {
+                // `array(T, N)` with `N = 3`
+                let len = match len {
+                    CtValue::Param { owner: o, index } if *o == owner => args.get(*index as usize).cloned().unwrap_or(len.clone()),
+                    other => other.clone(),
+                };
+                types.intern(Type::Array { elem: self.subst(*elem, owner, args), len })
+            }
+            Type::Tuple { elems, names } => {
+                let elems = elems.iter().map(|&e| self.subst(e, owner, args)).collect();
+                types.intern(Type::Tuple { elems, names: names.clone() })
+            }
+            Type::Fn { params, result } => {
+                let params = params.iter().map(|&p| self.subst(p, owner, args)).collect();
+                types.intern(Type::Fn { params, result: self.subst(*result, owner, args) })
             }
             _ => ty,
         }
     }
 
     /// The type of the field `name` of a value of type `t`: none when `t` has no such field.
-    fn field_type(&self, t: TypeId, name: IdentifierId) -> Result<Option<TypeId>, Visit> {
+    pub(super) fn field_type(&self, t: TypeId, name: IdentifierId) -> Result<Option<TypeId>, Visit> {
         let Some((owner, h, args)) = self.record_of(t)? else { return Ok(None) };
         if let Some(f) = h.fields.iter().find(|f| f.name == name) {
             return Ok(Some(self.subst(f.ty, owner, args)));
@@ -159,6 +186,28 @@ impl<'a> Checker<'a> {
         let t = self.tree;
         let (base, field) = (t.child(n, 0), t.child(n, 1));
         let Some(at) = t.token(field) else { return Visit::Error };
+        // `t.0`: a tuple's element
+        if self.tokens.get_kind(at) == Tok::IntLiteral {
+            let ty = match self.value(base) {
+                Ok(Val::Typed(ty)) => ty,
+                Ok(_) => return self.unchecked(n, "a member of a literal"),
+                Err(v) => return v,
+            };
+            let ty = match self.auto_deref(n, ty) {
+                Ok(t) => t,
+                Err(v) => return v,
+            };
+            return match self.tuple_field(ty, field) {
+                Some(Ok(t)) => Visit::Done(t),
+                Some(Err(v)) => v,
+                None if ty == self.s.types.error() => Visit::Error,
+                None => {
+                    let name = self.ty_name(ty);
+                    let p = Problem::NoField { name: self.text(field), ty: name, suggestion: None };
+                    self.report(field, p.help("a numbered member (`.0`) is a tuple's element"))
+                }
+            };
+        }
         let name = self.tokens.get_identifier(at);
         if t.kind(base) == K::Name {
             let base_id = self.tokens.get_identifier(t.token(base).expect("a name"));
@@ -185,6 +234,16 @@ impl<'a> Checker<'a> {
         };
         if ty == self.s.types.error() {
             return Visit::Error;
+        }
+        let ty = match self.auto_deref(n, ty) {
+            Ok(t) => t,
+            Err(v) => return v,
+        };
+        if let Some(r) = self.tuple_field(ty, field) {
+            return match r {
+                Ok(t) => Visit::Done(t),
+                Err(v) => v,
+            };
         }
         match self.field_type(ty, name) {
             Ok(Some(f)) => Visit::Done(f),
@@ -351,8 +410,15 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Member => {
-                let base = self.place(t.child(n, 0))?;
+                // through a pointer the pointee is written, whatever holds the pointer
+                let base = match self.value(t.child(n, 0))? {
+                    Val::Typed(ty) if self.pointee(ty).is_some() => self.auto_deref(n, ty)?,
+                    _ => self.place(t.child(n, 0))?,
+                };
                 let field = t.child(n, 1);
+                if let Some(r) = self.tuple_field(base, field) {
+                    return r;
+                }
                 let name = self.tokens.get_identifier(t.token(field).expect("a name"));
                 match self.field_type(base, name)? {
                     Some(ty) => Ok(ty),
@@ -362,6 +428,23 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+            // `a[i] = v` writes the array's element (the array is the place); `p[i]`, `p.* = v` the pointee
+            K::Index => {
+                let base = t.child(n, 0);
+                if let Val::Typed(ty) = self.value(base)?
+                    && self.pointee(ty).is_none()
+                {
+                    self.place(base)?;
+                }
+                match self.side.state(n) {
+                    NodeState::Done => Ok(self.side.ty(n).expect("a done node's type")),
+                    _ => Err(Visit::Error),
+                }
+            }
+            K::Postfix => match self.side.state(n) {
+                NodeState::Done => Ok(self.side.ty(n).expect("a done node's type")),
+                _ => Err(Visit::Error),
+            },
             _ => self.problem(n, Problem::NotAssignable("this".into())),
         }
     }

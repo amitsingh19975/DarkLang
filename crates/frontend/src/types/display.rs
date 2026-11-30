@@ -48,6 +48,31 @@ pub fn name(s: &Session, t: TypeId) -> String {
                 .collect();
             format!("{base}({})", args.join(", "))
         }
+        Type::Tuple { elems, names } => {
+            let elems: Vec<String> = elems
+                .iter()
+                .enumerate()
+                .map(|(i, &e)| match names.get(i) {
+                    Some(&n) => format!("{}: {}", s.stores.identifiers().get(n), name(s, e)),
+                    None => name(s, e),
+                })
+                .collect();
+            if elems.len() == 1 && names.is_empty() {
+                format!("({},)", elems[0])
+            } else {
+                format!("({})", elems.join(", "))
+            }
+        }
+        // the compiler's storage, which the library's `FixedArray` and `Ptr` hold
+        Type::Array { elem, len } => {
+            let len = match len {
+                CtValue::Int(n) => n.to_string(),
+                CtValue::Param { owner, index } => name(s, s.types.intern(Type::Param { owner: *owner, index: *index })),
+                _ => "?".into(),
+            };
+            format!("array({}, {len})", name(s, *elem))
+        }
+        Type::Ptr { pointee } => format!("ptr({})", name(s, *pointee)),
         Type::Fn { params, result } => {
             let params: Vec<String> = params.iter().map(|&p| name(s, p)).collect();
             match s.types.get(*result) {

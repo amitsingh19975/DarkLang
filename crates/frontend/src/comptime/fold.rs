@@ -206,6 +206,8 @@ impl<'a> Folder<'a> {
             K::Binary => self.binary(env, n),
             K::Prefix => self.prefix(env, n),
             K::Paren => self.fold(env, tree.child(n, 0)),
+            K::Unit => Ok(CtValue::Type(self.s.types.unit())),
+            K::Tuple => self.tuple_type(env, n),
             _ => self.fail(env, n, Problem::NeedsVm),
         }
     }
@@ -516,8 +518,34 @@ impl<'a> Folder<'a> {
     /// `builtin.mask.make(lanes)`, `builtin.float.make(format, lanes)`. A sign or a format is an enum variant whose
     /// `@compiler(...)` binding names it (`Integer.signed`, `Float.f32`), or a bare `.member`.
     fn builtin(&mut self, env: &Env, n: NodeId, path: &[IdentifierId], args: &[CtValue]) -> Result<CtValue, Stop> {
-        self.generic_stop(args)?;
         let c = &self.s.common;
+        // the compound builders hold their parts as they are: an extension's `Ptr($T)` is a pointer to its parameter
+        if let &[ns, op] = path
+            && op == c.make
+            && (ns == c.array || ns == c.ptr)
+        {
+            if self.binders.is_none() {
+                self.generic_stop(args)?;
+            }
+            return match (ns == c.ptr, args) {
+                (true, [CtValue::Type(t)]) => Ok(CtValue::Type(self.s.types.intern(Type::Ptr { pointee: *t }))),
+                (false, [CtValue::Type(t), len @ CtValue::Int(0..)]) => {
+                    Ok(CtValue::Type(self.s.types.intern(Type::Array { elem: *t, len: len.clone() })))
+                }
+                // a length that is a parameter, in a generic declaration's own types (`$N` of an extension's target too)
+                (false, [CtValue::Type(t), len @ CtValue::Param { .. }]) => {
+                    Ok(CtValue::Type(self.s.types.intern(Type::Array { elem: *t, len: len.clone() })))
+                }
+                (false, [CtValue::Type(t), CtValue::Type(p)]) if matches!(self.s.types.get(*p), Type::Param { .. }) => {
+                    let Type::Param { owner, index } = *self.s.types.get(*p) else { unreachable!() };
+                    let len = CtValue::Param { owner, index };
+                    Ok(CtValue::Type(self.s.types.intern(Type::Array { elem: *t, len })))
+                }
+                (true, _) => self.bad(env, n, "ptr.make(a type)"),
+                (false, _) => self.bad(env, n, "array.make(a type, a length of 0 or more)"),
+            };
+        }
+        self.generic_stop(args)?;
         let int = |v: &CtValue| match v {
             CtValue::Int(i) => Some(*i),
             _ => None,
@@ -689,6 +717,26 @@ impl<'a> Folder<'a> {
             _ => return self.fail(env, n, Problem::NeedsVm),
         };
         Ok(v)
+    }
+
+    /// `(A, B)`, `(x: A, y: B)` as a type: a tuple of types (a tuple of other values is computed in the VM).
+    fn tuple_type(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        let tree = self.tree(env.file);
+        let (mut elems, mut names) = (Vec::new(), Vec::new());
+        for e in tree.nodes(n) {
+            let ty = if tree.kind(e) == K::TupleField {
+                names.push(self.ident(env.file, tree.child(e, 0)).0);
+                tree.child(e, 1)
+            } else {
+                e
+            };
+            elems.push(self.ty(env, ty)?);
+        }
+        if !names.is_empty() && names.len() != elems.len() {
+            return self.bad(env, n, "names for every element of a tuple type, or for none");
+        }
+        let ty = Type::Tuple { elems: elems.into(), names: names.into() };
+        Ok(CtValue::Type(self.s.types.intern(ty)))
     }
 
     /// `fn(A, B) -> R`: (`Params`, result | None); a parameter is its type, named or not (`fn(x: i32)`, `fn(i32)`).

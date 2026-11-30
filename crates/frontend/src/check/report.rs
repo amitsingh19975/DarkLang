@@ -4,7 +4,8 @@ use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex
 use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousOverload, BadArguments, ClosureNeedsTypes, LiteralDoesntFit, MemberNeedsType,
+    AmbiguousOverload, BadArguments, BreakValues, ClosureNeedsTypes, ContinueBlock, InterpIntoStr, IsBindingHere,
+    IsMatchesAll, NeedsUnsafe, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
     MissingField, NoDefaultType, NoOverload, NoSuchField, NoVariant, NotAValue, NotAssignable,
     NotCallable, NotCheckedYet, NotExhaustive, NotIterable, PatternMismatch, PayloadCount,
     ValueTypeMismatch,
@@ -71,5 +72,17 @@ fn checked_report<'e>(
             did_you_mean(emitter.error(at, NoVariant::diag(name, ty)), tokens, at, suggestion.as_deref())
         }
         Problem::Ambiguous(what) => emitter.error(at, AmbiguousOverload::diag(what)),
+        Problem::OutsideLoop(what) => emitter.error(at, OutsideLoop::diag(what)),
+        Problem::UnknownLabel { name, suggestion } => {
+            did_you_mean(emitter.error(at, UnknownLabel::diag(name)), tokens, at, suggestion.as_deref())
+        }
+        Problem::ContinueBlock(name) => emitter.error(at, ContinueBlock::diag(name)),
+        Problem::BreakValues => emitter.error(at, BreakValues::diag()),
+        Problem::IsBindingHere { name, where_ } => emitter.error(at, IsBindingHere::diag(name, where_)),
+        Problem::NeedsUnsafe(what) => emitter.error(at, NeedsUnsafe::diag(what)),
+        Problem::NotAPointer(ty) => emitter.error(at, NotAPointer::diag(ty)),
+        Problem::NotIndexable(ty) => emitter.error(at, NotIndexable::diag(ty)),
+        Problem::InterpIntoStr => emitter.error(at, InterpIntoStr::diag()),
+        Problem::IsMatchesAll(name) => emitter.error(at, IsMatchesAll::diag(name)),
     }
 }

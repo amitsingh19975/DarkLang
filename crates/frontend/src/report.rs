@@ -25,6 +25,14 @@ pub fn replace(tokens: &Tokens, at: TokenIndex, text: &str, why: String) -> Fix 
     Fix::replace(token_span(tokens, at), text.to_owned(), Some(why))
 }
 
+/// A fix that writes `before` ahead of the tokens `first..=last` and `after` behind them (`unsafe { p.* }`).
+pub fn wrap(tokens: &Tokens, first: TokenIndex, last: TokenIndex, before: &str, after: &str, why: String) -> Fix {
+    let end = token_span(tokens, last).end() as u32;
+    Fix::insert(tokens.get_token_offset(first), before.to_owned(), Some(why)).with_edit(
+        dark_lang_diagnostics::basic::Edit::Insert { at: end, text: after.to_owned().into(), padding: (0, 0), relative: false },
+    )
+}
+
 /// A fix that writes `text` before the token `at`.
 pub fn insert_before(tokens: &Tokens, at: TokenIndex, text: &str, why: String) -> Fix {
     Fix::insert(tokens.get_token_offset(at), text.to_owned(), Some(why))

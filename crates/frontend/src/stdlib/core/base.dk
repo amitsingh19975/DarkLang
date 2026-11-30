@@ -58,6 +58,9 @@ IntLiteralType :: i32
 @compiler(Literal.default.bool)
 BoolLiteralType :: bool
 
+@compiler(Literal.default.float)
+FloatLiteralType :: f64
+
 IntSpec :: struct {
     @compiler(Spec.signed) signed: bool,
     @compiler(Spec.bits)   bits: usize,

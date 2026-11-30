@@ -636,12 +636,15 @@ fn main() {
 }
 
 /// A `.dk` program through the front end: the libraries the workspace asks for (loaded from `--lib-dir` or
-/// `DARK_LIB_DIR`; nothing is built in), then the program, parsed and declared. `--dump-cst` prints its tree.
+/// `DARK_LIB_DIR`; nothing is built in), then the program, parsed, declared, and its functions' bodies checked. `--dump-cst`
+/// prints its tree.
 fn run_frontend(args: &Args) {
     use dark_lang_diagnostics::consumer::ErrorTrackingConsumer;
     use dark_lang_frontend::sched::Outcome;
     use dark_lang_frontend::session::Frontend;
-    use dark_lang_frontend::units::{FileStage, UnitId};
+    use dark_lang_frontend::ids::EntityId;
+    use dark_lang_frontend::units::entity::EntityKind;
+    use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
     use dark_lang_frontend::workspace::Workspace;
 
     let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
@@ -692,6 +695,19 @@ fn run_frontend(args: &Args) {
     if args.dump_cst {
         let sources = &fe.session.sources;
         println!("{}", sources.tree(program).dump(sources.lexed(program)));
+    }
+    // the program's functions' bodies checked (the libraries' are checked as the checker grows to cover them)
+    let bodies: Vec<_> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == program && matches!(entity.kind, EntityKind::Function(_))
+        })
+        .map(|e| fe.key(UnitId::Entity(e), EntityStage::Body))
+        .collect();
+    if let Outcome::Stuck(report) = fe.run(&bodies) {
+        eprintln!("error: the build is stuck: {report:?}");
+        std::process::exit(1);
     }
     if consumer.seen_error() {
         std::process::exit(1);

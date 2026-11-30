@@ -1,5 +1,6 @@
 //! Expressions, values, soft-literal fitting, locals, `var`, `return`, and type folding in bodies.
 
+use dark_lang_common::index::Index;
 use smallvec::SmallVec;
 
 use super::side::{NodeState, Resolution};
@@ -19,7 +20,11 @@ impl<'a> Checker<'a> {
         match self.tree.kind(n) {
             K::Name => self.name(n),
             K::Int => self.int(n),
+            K::Real => Ok(Val::Real(n)),
             K::Paren => self.value(self.tree.child(n, 0)),
+            K::Tuple if self.side.state(n) == NodeState::Soft => Ok(Val::Tuple(n)),
+            K::Array if self.side.state(n) == NodeState::Soft => Ok(Val::Array(n)),
+            K::Interp if self.side.state(n) == NodeState::Soft => Ok(Val::Interp(n)),
             K::Prefix if self.negative_literal(n).is_some() => {
                 Ok(Val::Int(self.negative_literal(n).expect("a literal")))
             }
@@ -80,11 +85,26 @@ impl<'a> Checker<'a> {
             };
         }
         self.side.resolve(n, Resolution::Local(decl));
+        // a binding of `x is p` is read only where the test is known to hold (frontend-syntax.md section 31)
+        if let Some((ranges, negated)) = self.walk.is_scopes.get(&decl)
+            && !ranges.iter().any(|&(a, b)| a as usize <= n.index() && n.index() <= b as usize)
+        {
+            let negated = *negated;
+            let name = self.text(n);
+            let (where_, help) = if negated {
+                ("in the `else` branch of its test", "a binding of `x !is p` is read in its `if`'s `else` branch, and to the right of `||`")
+            } else {
+                ("where its test is true", "a binding of `x is p` is read in the block its test guards, and to the right of `&&`")
+            };
+            let at = self.tree.token(decl).unwrap_or(self.tokens_at(decl));
+            let p = Problem::IsBindingHere { name: name.clone(), where_ }.help(help).note(at, format!("`{name}` is bound here"));
+            return self.problem(n, p);
+        }
         match self.side.state(decl) {
             NodeState::Done => Ok(Val::Typed(self.side.ty(decl).expect("a local's type"))),
             NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
             // a pattern's binding: its pattern is checked at its root, which may still wait
-            NodeState::Skipped if t.kind(decl) == K::PatBind => Err(Visit::Blocked),
+            NodeState::Skipped if self.is_binding(decl) => Err(Visit::Blocked),
             _ => Err(Visit::Error),
         }
     }
@@ -126,7 +146,8 @@ impl<'a> Checker<'a> {
     pub(super) fn fit(&mut self, n: NodeId, v: Val, expected: TypeId) -> Result<(), Visit> {
         let err_ty = self.s.types.error();
         match v {
-            Val::Typed(t) if t == expected || t == err_ty || expected == err_ty => Ok(()),
+            // `never` (a `return`, a `break`) is any type
+            Val::Typed(t) if t == expected || t == err_ty || expected == err_ty || t == self.never() => Ok(()),
             Val::Typed(t) => {
                 let (expected, found) = (self.ty_name(expected), self.ty_name(t));
                 self.problem(n, Problem::Mismatch { expected, found })
@@ -154,6 +175,19 @@ impl<'a> Checker<'a> {
                 Ok(())
             }
             Val::Closure(c) => self.finish_closure(n, c, expected),
+            Val::Real(r) => match self.s.types.get(expected) {
+                Type::Float { .. } | Type::Error => {
+                    self.side.set(r, NodeState::Done, Some(expected));
+                    Ok(())
+                }
+                _ => {
+                    let expected = self.ty_name(expected);
+                    self.problem(n, Problem::Mismatch { expected, found: "a float literal".into() })
+                }
+            },
+            Val::Tuple(tuple) => self.fit_tuple(n, tuple, expected),
+            Val::Array(array) => self.fit_array(n, array, expected),
+            Val::Interp(s) => self.fit_interp(n, s, expected),
             Val::Variant(call) => {
                 let callee = self.tree.child(call, 0);
                 let Some(name) = self.implicit_name(callee) else { return Err(Visit::Error) };
@@ -212,7 +246,11 @@ impl<'a> Checker<'a> {
     pub(super) fn fits(&self, v: Val, ty: TypeId) -> bool {
         let err_ty = self.s.types.error();
         match v {
-            Val::Typed(t) => t == ty || t == err_ty || ty == err_ty,
+            Val::Typed(t) => t == ty || t == err_ty || ty == err_ty || t == self.never(),
+            Val::Real(_) => matches!(self.s.types.get(ty), Type::Float { .. }),
+            Val::Tuple(n) => self.tuple_shape_fits(n, ty),
+            Val::Array(n) => self.array_parts(ty).is_some_and(|(_, len)| len as usize == self.tree.nodes(n).count()),
+            Val::Interp(_) => self.interp_target(ty),
             Val::Int(i) => self.literal_fits(i, ty) == Some(true),
             Val::Member(name) => match self.s.types.get(ty) {
                 Type::Nominal { entity, .. } => matches!(
@@ -260,6 +298,18 @@ impl<'a> Checker<'a> {
             Val::Variant(call) => {
                 let name = self.text(self.tree.child(call, 0));
                 self.problem(n, Problem::NeedsType(format!(".{name}(...)")))
+            }
+            Val::Real(_) => {
+                let t = self.default_type(DefaultType::Float)?;
+                self.fit(n, v, t)?;
+                Ok(t)
+            }
+            Val::Tuple(tuple) => self.settle_tuple(tuple),
+            Val::Array(array) => self.settle_array(n, array),
+            Val::Interp(_) => {
+                let t = self.default_type(DefaultType::Interp)?;
+                self.fit(n, v, t)?;
+                Ok(t)
             }
             Val::Closure(c) => {
                 self.poison_closure(c);

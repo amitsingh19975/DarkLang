@@ -9,6 +9,8 @@
 
 mod call;
 mod closure;
+mod control;
+mod data;
 mod expr;
 mod pattern;
 mod record;
@@ -56,6 +58,14 @@ pub enum Val {
     Variant(NodeId),
     /// `{ |a, b| ... }` with a parameter of no written type: the function type it is given types them (the `Closure`).
     Closure(NodeId),
+    /// `1.5`: a value of the float type it is given (the `Real` node).
+    Real(NodeId),
+    /// `(1, x)` with a literal in it: a tuple its reader's type finishes (the `Tuple` node).
+    Tuple(NodeId),
+    /// `[1, 2]` with a literal in it: a fixed array its reader's type finishes (the `Array` node).
+    Array(NodeId),
+    /// `"{n} items"`: where it goes decides what it is (`Text`, a type with `fromText`, or the default `String`).
+    Interp(NodeId),
 }
 
 /// An extension method a lookup found, and its extension's arguments when it is generic.
@@ -98,6 +108,8 @@ pub(super) enum DefaultType {
     Int,
     Bool,
     String,
+    Float,
+    Interp,
 }
 
 impl DefaultType {
@@ -107,6 +119,8 @@ impl DefaultType {
             DefaultType::Int => "Literal.default.int",
             DefaultType::Bool => "Literal.default.bool",
             DefaultType::String => "Literal.default.string",
+            DefaultType::Float => "Literal.default.float",
+            DefaultType::Interp => "Literal.default.interp",
         }
     }
 }
@@ -114,6 +128,16 @@ impl DefaultType {
 /// What the checker reports, by node; emitted in source order once the body is done.
 #[derive(Debug)]
 pub enum Problem {
+    OutsideLoop(&'static str),
+    UnknownLabel { name: String, suggestion: Option<String> },
+    ContinueBlock(String),
+    BreakValues,
+    IsBindingHere { name: String, where_: &'static str },
+    NeedsUnsafe(&'static str),
+    NotAPointer(String),
+    NotIndexable(String),
+    InterpIntoStr,
+    IsMatchesAll(String),
     ClosureNeedsTypes,
     NotIterable(String),
     /// A problem with syntax help: how to write it right.
@@ -174,6 +198,13 @@ pub struct Walk {
     pub(super) subjects: FastMap<NodeId, (NodeId, bool)>,
     /// The closures whose reader gave them a function type: the closure, and the result its body must have.
     pub(super) finished: SmallVec<[(NodeId, TypeId); 2]>,
+    /// Each node's parent, made the first time a node asks for its enclosing constructs (`break`, `is`, `unsafe`).
+    pub(super) parents: Option<Vec<NodeId>>,
+    /// The `break`s that leave each loop or labeled block (its value is theirs).
+    pub(super) breaks: FastMap<NodeId, SmallVec<[NodeId; 2]>>,
+    /// An `is` test's bindings -> where they may be read: subtrees as `(first, last)` node ids.
+    /// The flag: the test is `!is` (its bindings live where it is false).
+    pub(super) is_scopes: FastMap<NodeId, (SmallVec<[(u32, u32); 2]>, bool)>,
 }
 
 /// What a visit reads: the session, the stages, this body's file and its side tables, the function's header.
@@ -239,6 +270,20 @@ impl Walk {
                         side.set(callee, NodeState::Skipped, None);
                     }
                 }
+                // `x is p`: its pattern is checked whole against `x`
+                K::Is | K::NotIs => {
+                    let root = tree.child(n, 1);
+                    subjects.insert(root, (tree.child(n, 0), false));
+                    skip_descendants(tree, side, root);
+                }
+                // a label is no value
+                K::Labeled => side.set(tree.child(n, 0), NodeState::Skipped, None),
+                K::Break | K::Continue => {
+                    let label = tree.child(n, 0);
+                    if tree.kind(label) != K::None {
+                        side.set(label, NodeState::Skipped, None);
+                    }
+                }
                 K::Form => match tree.builtin_form(n) {
                     // a loop clause's pattern is checked whole too, against what the iterable gives
                     Some(BuiltinForm::LoopClause) => {
@@ -276,6 +321,9 @@ impl Walk {
             reported_unchecked: false,
             subjects,
             finished: SmallVec::new(),
+            parents: None,
+            breaks: FastMap::default(),
+            is_scopes: FastMap::default(),
         }
     }
 
@@ -385,7 +433,7 @@ impl<'a> Checker<'a> {
             },
             K::Paren => match self.value(t.child(n, 0)) {
                 Ok(Val::Typed(ty)) => Visit::Done(ty),
-                Ok(Val::Int(_) | Val::Member(_) | Val::Struct(_) | Val::Variant(_) | Val::Closure(_)) => Visit::Soft,
+                Ok(_) => Visit::Soft,
                 Err(v) => v,
             },
             K::Var => self.var(n),
@@ -413,6 +461,21 @@ impl<'a> Checker<'a> {
             K::ClosureParams => Visit::Done(self.unit()),
             K::StructLit => self.struct_lit(n),
             K::Assign => self.assign(n),
+            K::Break => self.break_(n),
+            K::Continue => self.continue_(n),
+            K::Labeled => self.labeled(n),
+            K::Defer => Visit::Done(self.unit()),
+            K::Unsafe => self.unsafe_(n),
+            K::Is | K::NotIs => self.is(n),
+            K::Real => Visit::Soft,
+            K::Unit => Visit::Done(self.unit()),
+            K::Tuple => self.tuple(n),
+            K::Array => self.array(n),
+            K::Index => self.index(n),
+            K::Postfix => self.postfix(n),
+            K::Interp => self.interp(n),
+            K::InterpText | K::SpecText => Visit::Done(self.unit()),
+            K::Placeholder | K::FormatSpec => self.placeholder(n),
             kind => self.unchecked(n, kind.name()),
         }
     }
@@ -461,6 +524,8 @@ impl<'a> Checker<'a> {
             DefaultType::Int => self.s.well_known.default_int,
             DefaultType::Bool => self.s.well_known.default_bool,
             DefaultType::String => self.s.well_known.default_string,
+            DefaultType::Float => self.s.well_known.default_float,
+            DefaultType::Interp => self.s.well_known.default_interp,
         };
         let Some(e) = entity else {
             let at = self.tokens_at(NodeId::new(self.walk.cursor.saturating_sub(1) as i32));

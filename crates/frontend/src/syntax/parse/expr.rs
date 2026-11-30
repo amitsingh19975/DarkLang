@@ -202,6 +202,20 @@ impl Parser<'_> {
             return form;
         }
         match self.kind() {
+            // `found := search@ { ... }`, `n := outer@ for ... { }`: a labeled block or loop as a value
+            Tok::Identifier
+                if self.kind_at(i + 1) == Tok::At && self.glued(i + 1) && !self.glued(i + 2) =>
+            {
+                let m = self.mark();
+                self.leaf(K::Name);
+                self.bump(); // `@`
+                if self.at(Tok::LBrace) {
+                    self.block();
+                } else {
+                    self.expr();
+                }
+                self.finish(m, K::Labeled)
+            }
             Tok::Identifier => {
                 let w = self.word_at(i).expect("an identifier");
                 if w == self.w.fn_ {

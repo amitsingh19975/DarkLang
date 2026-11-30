@@ -4,6 +4,7 @@
 
 use dark_lang_adt::map::{AppendVec, ConcurrentMap};
 use dark_lang_common::index::{Index, checked_index};
+use dark_lang_common::value_store::IdentifierId;
 
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, TypeId};
@@ -34,6 +35,13 @@ pub enum Type {
     /// `builtin.mask.make(lanes)`: one bit per lane (`bool` is one lane).
     Mask { lanes: u32 },
     Float { format: FloatFormat, lanes: u32 },
+    /// `(A, B)`, `(x: A, y: B)`: the elements' types, and their names in a named tuple (none in a positional one).
+    Tuple { elems: Box<[TypeId]>, names: Box<[IdentifierId]> },
+    /// `builtin.array.make(T, N)`: `N` values of `T` stored inline (what the library's `FixedArray(T, N)` holds). The
+    /// length is a number, or a parameter inside a generic declaration (`FixedArray`'s own field is `array(T, N)`).
+    Array { elem: TypeId, len: CtValue },
+    /// `builtin.ptr.make(T)`: a raw, non-null address of a `T`, with no ownership (what the library's `Ptr(T)` holds).
+    Ptr { pointee: TypeId },
     /// `fn(A, B) -> R`: a function's type, by its parameters' types and its result's (unit when it gives none).
     Fn { params: Box<[TypeId]>, result: TypeId },
     /// A declared struct, enum, union or trait, with its parameters' arguments (none for one with no parameters).

@@ -432,6 +432,8 @@ impl<'t> Parser<'t> {
             }
             K::Var | K::Const | K::PatBind => 1,
             K::Param | K::VariadicParam => 2,
+            // `Point{ x }`: the field's name is bound
+            K::PatField => 0,
             _ => return,
         };
         let cst = self.b.cst();
@@ -440,6 +442,10 @@ impl<'t> Parser<'t> {
             CstChild::Token(_) => None,
         });
         let Some(mut n) = name.nth(name_slot) else { return };
+        // a field with a pattern of its own (`x = p`) binds nothing itself
+        if kind == K::PatField && name.next().is_some_and(|p| cst.node(p).kind != K::None) {
+            return;
+        }
         // `$T: type`: the binder's name
         if matches!(cst.node(n).kind, K::Binder | K::BakeBinder) {
             match cst.children_of(n).iter().find_map(|c| match c {
