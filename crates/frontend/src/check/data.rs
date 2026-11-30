@@ -6,7 +6,9 @@ use smallvec::SmallVec;
 
 use super::side::NodeState;
 use crate::comptime::value::CtValue;
-use super::{CalleeDesc, Checker, DefaultType, Problem, Val, Visit};
+use super::{CalleeDesc, Checker, DefaultType, Method, Problem, Val, Visit};
+use crate::names::scope::{Lookup, lookup};
+use crate::units::entity::EntityKind;
 use crate::ids::TypeId;
 use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::header::Header;
@@ -218,8 +220,8 @@ impl<'a> Checker<'a> {
         Ok(ty)
     }
 
-    /// `a[i]`: the storage of a fixed array by an integer, a pointer's pointee (in `unsafe`), or the type's `index`
-    /// method (the library's `FixedArray` indexes its storage).
+    /// `a[i, j]`: the storage of a fixed array by an integer, a pointer's pointee (in `unsafe`), or an overload of the
+    /// subscript operator `[]` with the receiver first (the library's `FixedArray` has one that indexes its storage).
     pub(super) fn index(&mut self, n: NodeId) -> Visit {
         match self.index_type(n) {
             Ok(t) => Visit::Done(t),
@@ -257,11 +259,24 @@ impl<'a> Checker<'a> {
             self.integer_index(indices[0])?;
             return Ok(elem);
         }
-        // the library's types: `index(self, i, ...)`
-        let methods = self.methods(ty, self.s.common.index)?;
-        if methods.is_empty() {
+        // `[]`'s overloads: the receiver type's extensions' members, the module's functions, and its type's module's
+        let sub = self.s.common.subscript;
+        let mut overloads = self.methods(ty, sub)?;
+        let mut functions = self.op_functions(sub)?;
+        if let Type::Nominal { entity, .. } = self.s.types.get(ty) {
+            let home = self.s.entities.get(*entity).file;
+            if let Lookup::Found(ids) = lookup(&self.s.sources, &self.s.entities, home, sub) {
+                functions.extend(ids.into_iter().filter(|e| matches!(self.s.entities.get(*e).kind, EntityKind::Function(_))));
+            }
+        }
+        for f in functions {
+            if !overloads.iter().any(|m| m.f == f) {
+                overloads.push(Method { f, inst: None });
+            }
+        }
+        if overloads.is_empty() {
             let name = self.ty_name(ty);
-            let help = "a type is indexed through its `index(self, i)` method";
+            let help = "a type is indexed by an overload of `[]`, in its `extend`:\n    [] :: fn.op.subscript(self, i: usize) -> T { ... }";
             return self.problem(base, Problem::NotIndexable(name).help(help));
         }
         let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
@@ -269,7 +284,7 @@ impl<'a> Checker<'a> {
         for &i in &indices {
             vals.push((i, self.value(i)?));
         }
-        self.resolve_methods(n, CalleeDesc::Literal("`index`"), &methods, &vals)
+        self.resolve_methods(n, CalleeDesc::Op(sub), &overloads, &vals)
     }
 
     /// An index into a fixed array or a pointer: an integer (a literal is a `usize`).

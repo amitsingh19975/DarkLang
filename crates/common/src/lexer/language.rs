@@ -62,6 +62,13 @@ pub trait Language: Sized + 'static {
     fn can_cut(_source: &[u8], _start: usize) -> bool {
         true
     }
+
+    /// A `[` at `pos` that starts a token of the language's own rather than a group (the front end's `[] ::`, the
+    /// subscript operator being declared): the position after it, or none for an ordinary `[`.
+    #[inline(always)]
+    fn bracket_token(_lx: &mut Lexer<'_, Self>, _pos: usize) -> Option<usize> {
+        None
+    }
 }
 
 /// A section of another language's text inside this one's: a header that ends in a marker word (`fn.ir`, `#ir`), then

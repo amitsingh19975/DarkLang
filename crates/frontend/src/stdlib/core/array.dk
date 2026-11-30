@@ -12,5 +12,5 @@ extend FixedArray($T, $N) {
     len :: fn(self) -> usize = N
 
     // `a[i]`: the storage's element, bounds-checked where it is read
-    index :: fn(self, i: usize) -> T = self.raw[i]
+    [] :: fn.op.subscript(self, i: usize) -> T = self.raw[i]
 }

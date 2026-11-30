@@ -12,6 +12,9 @@
 >>  :: @operator(.infix,  group = .shift,          name = "right shift")
 ..  :: @operator(.infix,  group = .range,          name = "range")
 ..= :: @operator(.infix,  group = .range,          name = "inclusive range")
+// `a[i, j]`: the subscript (section 33). Its overloads take the receiver first, then the indices:
+// `[] :: fn.op.subscript(self, i: usize) -> T` in a type's `extend`
+[]  :: @operator(.subscript,                      name = "index")
 +%  :: @operator(.infix,  group = .addition,       name = "wrapping addition")
 -%  :: @operator(.infix,  group = .addition,       name = "wrapping subtraction")
 *%  :: @operator(.infix,  group = .multiplication, name = "wrapping multiplication")

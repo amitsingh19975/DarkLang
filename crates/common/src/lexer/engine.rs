@@ -1328,7 +1328,10 @@ impl<'a, L: Language> Lexer<'a, L> {
             b')' => self.lex_closing_symbol_token(L::R_PAREN, position),
             b'{' => self.lex_brace(position),
             b'}' => self.lex_closing_symbol_token(L::R_BRACE, position),
-            b'[' => self.lex_opening_symbol_token(L::L_BRACKET, position),
+            b'[' => match L::bracket_token(self, *position) {
+                Some(next) => *position = next,
+                None => self.lex_opening_symbol_token(L::L_BRACKET, position),
+            },
             b']' => self.lex_closing_symbol_token(L::R_BRACKET, position),
             b'/' if matches!(bytes.get(*position + 1), Some(b'/' | b'*')) => self.lex_comment(position),
             b'"' | b'\'' => self.lex_string_literal(position),

@@ -414,3 +414,12 @@ fn a_file_is_lexed_once_through_the_scheduler() {
     assert!(fe.sched.stages().reached(keys[1]));
 }
 
+
+#[test]
+fn the_subscript_is_one_token_where_it_is_declared() {
+    // `[] ::` declares or overloads the operator; `[]` elsewhere is an empty array's brackets
+    assert_eq!(
+        ok("[] :: x\nx := []"),
+        ["Operator:[]", "ColonColon:::", "Identifier:x", "Identifier:x", "Colon::", "Eq:=", "LBracket:[", "RBracket:]"]
+    );
+}

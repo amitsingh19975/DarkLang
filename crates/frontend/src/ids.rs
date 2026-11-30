@@ -61,6 +61,7 @@ pub struct CommonIds {
     pub from_text: IdentifierId,
     pub minus: IdentifierId,
     pub dot_star: IdentifierId,
+    pub subscript: IdentifierId,
     // IR layout field names
     pub tag_str: StringLiteralId,
     pub payload_str: StringLiteralId,
@@ -120,6 +121,7 @@ impl CommonIds {
             from_text: w("fromText"),
             minus: w("-"),
             dot_star: w(".*"),
+            subscript: w("[]"),
             tag_str: strs.intern("tag"),
             payload_str: strs.intern("payload"),
         }

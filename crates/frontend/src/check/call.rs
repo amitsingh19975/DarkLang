@@ -491,7 +491,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The module's functions spelled `id` (an operator's overloads).
-    fn op_functions(&mut self, id: IdentifierId) -> Result<SmallVec<[EntityId; 4]>, Visit> {
+    pub(super) fn op_functions(&mut self, id: IdentifierId) -> Result<SmallVec<[EntityId; 4]>, Visit> {
         let is_fn = |c: &Self, e: EntityId| matches!(c.s.entities.get(e).kind, EntityKind::Function(_));
         if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
             return Ok(hit.iter().copied().filter(|&e| is_fn(self, e)).collect());

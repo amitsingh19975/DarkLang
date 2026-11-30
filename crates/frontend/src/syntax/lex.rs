@@ -107,6 +107,24 @@ impl Language for Dark {
 
     // a declaration's line: at column 0, and not the end of a body. IR sections are inside bodies, so a cut here is
     // never inside one (one that is sends the file to the sequential lexer, which stays right)
+    // `[] :: ...`: the subscript operator, declared or overloaded (section 33), is one operator token there; `[]`
+    // anywhere else is a pair of brackets (an empty array)
+    #[inline(always)]
+    fn bracket_token(lx: &mut Lexer<'_, Self>, pos: usize) -> Option<usize> {
+        let bytes = lx.text().as_bytes();
+        if bytes.get(pos + 1) != Some(&b']') {
+            return None;
+        }
+        let rest = &bytes[pos + 2..];
+        let gap = rest.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
+        if !rest[gap..].starts_with(b"::") {
+            return None;
+        }
+        let id = lx.intern("[]");
+        lx.token_with(Tok::Operator, pos, id.value());
+        Some(pos + 2)
+    }
+
     fn can_cut(source: &[u8], start: usize) -> bool {
         !matches!(source[start], b' ' | b'\t' | b'}' | b')' | b']')
     }

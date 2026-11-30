@@ -370,7 +370,7 @@ VStack(spacing = gap) {
   (also the type a condition has), likewise float and array); the build script
   can change a default before the first file (frozen afterwards, like other grammar-affecting settings). A literal passed to
   a generic `$T` takes the default; two candidate types are an error asking for an annotation.
-- Other sugar expands to library protocols the same way: `x[i]` to the `index` projection, `for x in c` to an iterator
+- Other sugar expands to library protocols the same way: `x[i]` to an overload of the subscript operator `[]` (section 33), `for x in c` to an iterator
   protocol (`iter` gives a view-type iterator whose `next` returns `Option(in T)`), `a..b` to range operators, `"a {x}"` to an
   interpolation protocol.
 - **No type sugar.** A type is written by its name: `Option(T)`, `Result(T, E)`, `Slice(T)`, `Array(T)` (growable), `FixedArray(T, N)`,
@@ -1604,6 +1604,9 @@ r     := f(t.view((..)))             // a full range as an argument is parenthes
   addition), so `a & b == c` means `(a & b) == c`. Prefix and postfix bind tighter than every infix group and need no
   group. User-defined groups are later (they need partial-order merging across imports). The parser's binding powers
   are dense integers derived from the group order, in the same layered tables as forms.
+- **The subscript** `[]` is declared the same way with its own fixity, `[] :: @operator(.subscript, name = "index")`, and overloaded
+  with `fn.op.subscript`: the receiver first, then one parameter per index (`a[i, j]`). `[]` directly before `::` is one token; anywhere
+  else the brackets are a group (`[]` is an empty array).
 - `name:` is the word error messages use ("no addition (`+`) for (Vec2, i32)"), and `base:` names the operator a compound
   assignment derives from (`+= :: @operator(.infix, group = .assignment, base = +)`: `a += b` is `a = a + b` unless
   overloaded). There is no `trait:` field: operators are not linked to traits (section 20).
@@ -2051,7 +2054,7 @@ consume(move a)                        // `a` is dead from here
   ```text
   @compiler(FixedArray)
   FixedArray :: struct($T: type, $N: usize, transparent) { raw: builtin.array.make(T, N) }
-  extend FixedArray($T, $N) { index :: fn(self, i: usize) -> T = self.raw[i] }      // `a[i]` is its `index`
+  extend FixedArray($T, $N) { [] :: fn.op.subscript(self, i: usize) -> T = self.raw[i] }      // `a[i]`
 
   @compiler(Ptr)
   Ptr :: struct($T: type, transparent) { raw: builtin.ptr.make(T) }               // `p.*` and auto-deref know it by its binding
@@ -2777,8 +2780,16 @@ m := ["a": 1, "b": 2]             // entries with `key: value`; `[:]` is the emp
 
 ### Indexing
 
-- One postfix form, a comma list of expressions: `a[i]`, `t[i, j]`, `t[.., 0..4]`. The library type of the receiver decides what each
-  entry means. An integer drops that dimension and a range keeps it; missing trailing dimensions are `..`. A slice is a view (a borrow of
+- One postfix form, a comma list of expressions: `a[i]`, `t[i, j]`, `t[.., 0..4]`. It is the subscript operator `[]` (section 22): the
+  overloads of `[]` for the receiver's type decide what each entry means, found as other operators' are (the module's functions, the
+  receiver type's extensions and its module). A type gets indexing by overloading it, usually in its `extend`:
+  ```text
+  extend Grid {
+      [] :: fn.op.subscript(self, x: usize, y: usize) -> u8 { ... }
+  }
+  g[1, 2]
+  ```
+  The compiler indexes only the storage (`builtin.array.make`, `self.raw[i]` inside `FixedArray`'s overload) and, in `unsafe`, a pointer. An integer drops that dimension and a range keeps it; missing trailing dimensions are `..`. A slice is a view (a borrow of
   the receiver), and `.copy()` makes an owned value. Out of range stops the program.
 - A trailing comma is allowed and means nothing. An empty slot (`t[, 0..4]`) is an error: write `..`.
 

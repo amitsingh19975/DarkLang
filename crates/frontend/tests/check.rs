@@ -52,6 +52,7 @@ Base :: fn(T: type) -> type = builtin.integer.base(T)
 && :: fn.op(a: bool, b: bool) -> bool = a
 
 || :: @operator(.infix, group = .logicalOr, lazy = .rhs, name = \"logical or\")
+[] :: @operator(.subscript, name = \"index\")
 || :: fn.op(a: bool, b: bool) -> bool = a
 
 FloatFormat :: enum { @compiler(Float.f32) f32, @compiler(Float.f64) f64 }
@@ -63,7 +64,7 @@ FloatLiteralType :: f64
 @compiler(FixedArray)
 FixedArray :: struct($T: type, $N: usize, transparent) { raw: builtin.array.make(T, N) }
 extend FixedArray($T, $N) {
-    index :: fn(self, i: usize) -> T = self.raw[i]
+    [] :: fn.op.subscript(self, i: usize) -> T = self.raw[i]
 }
 @compiler(Ptr)
 Ptr :: struct($T: type, transparent) { raw: builtin.ptr.make(T) }
@@ -817,4 +818,36 @@ g :: fn(p: Ptr(Point)) {{
     assert_eq!(codes(&report), ["E294"], "{report}");
     assert_eq!(local_type(&fe, f, 0), "bool");
     assert_eq!(local_type(&fe, f, 1), "i32");
+}
+
+#[test]
+fn a_struct_overloads_the_subscript() {
+    let (fe, f, report) = checked(
+        "Grid :: struct { w: usize }
+extend Grid {
+    [] :: fn.op.subscript(self, x: usize, y: usize) -> u8 = 0
+}
+Bag :: struct { n: i32 }
+[] :: fn.op.subscript(b: Bag, i: i32) -> i32 = b.n
+g :: fn(gr: Grid, b: Bag, xs: FixedArray(i32, 2), n: i32) {
+    a := gr[1, 2]
+    c := b[0]
+    d := xs[1]
+    e := n[0]
+    h := gr[true, 1]
+}
+",
+    );
+    // the module's `[]` is `Bag`'s, which an `i32` doesn't fit; `Grid`'s takes two `usize`s
+    assert_eq!(codes(&report), ["E276", "E276"], "{report}");
+    assert!(report.contains("no `[]` takes Grid"), "{report}");
+    let types: Vec<String> = (0..3).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(types, ["u8", "i32", "i32"]);
+}
+
+#[test]
+fn a_type_with_no_subscript() {
+    let (_, _, report) = checked("g :: fn(n: i32) {\n    e := n[0]\n}\n");
+    assert_eq!(codes(&report), ["E296"], "{report}");
+    assert!(report.contains("[] :: fn.op.subscript(self, i: usize)"), "{report}");
 }
