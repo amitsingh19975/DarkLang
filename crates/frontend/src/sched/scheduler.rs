@@ -39,8 +39,8 @@ pub trait Driver {
     type Task;
 
     /// The key of the task that brings `key` about, or none if nothing can.
-    /// Several keys share one task: every stage of a file up to `Declared`
-    /// is the file's, every stage an entity's header task reaches is that task's. The returned
+    /// Several keys share one task: a file's stages up to `Parsed` are its parse's, `Declared` and
+    /// `Imported` (and its entities' `Declared`) its declare task's. The returned
     /// key names the task, so asking for it twice makes one task.
     fn producer(&self, stages: &Stages, key: Key) -> Option<Key>;
 

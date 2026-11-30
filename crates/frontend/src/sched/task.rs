@@ -6,13 +6,21 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 
+use crate::names::declare::{self, ImportCheck};
+use crate::names::scope::{Offered, offered};
 use crate::sched::Need;
+use crate::units::entity::{EntityKind, Import, Visibility};
+use crate::units::{EntityStage, Key};
+use dark_lang_common::lexer::token_buffer::TokenDiagnosticConverter;
+use dark_lang_diagnostics::emitter::Emitter;
+use dark_lang_diagnostics::errors::diganostic_error::{PrivateImport, UnknownImport};
 use crate::syntax::forms::{Forms, MAX_GROUP};
 use crate::units::{FileStage, UnitId};
 
 pub enum AnyTask {
     Lex(LexTask),
     Parse(ParseTask),
+    Declare(DeclareTask),
 }
 
 impl AnyTask {
@@ -20,6 +28,7 @@ impl AnyTask {
         match self {
             AnyTask::Lex(t) => t.step(s, cx),
             AnyTask::Parse(t) => t.step(s, cx),
+            AnyTask::Declare(t) => t.step(s, cx),
         }
     }
 }
@@ -161,5 +170,100 @@ impl ParseTask {
         // a file with syntax errors still has a tree (errors are nodes), so declaring goes on and reports more
         cx.advance(cx.stages().key(unit, FileStage::Parsed));
         Step::Done
+    }
+}
+
+/// Declares one parsed file (frontend-arch.md section 9): an entity per top-level declaration, the file's scope, and its
+/// `use` paths resolved to modules. That needs nothing from other files, so the file and its entities reach `Declared`
+/// at once. Then each item import (`use m.{x}`, `x :: use m.y`) is checked against its module, which waits for that
+/// module's `Declared` (never its `Imported`, so modules that import from each other don't wait in a cycle), and the
+/// file reaches `Imported`.
+pub struct DeclareTask {
+    pub file: FileId,
+    /// The item imports to check, once declared.
+    checks: Option<Vec<ImportCheck>>,
+}
+
+impl DeclareTask {
+    pub fn new(file: FileId) -> Self {
+        DeclareTask { file, checks: None }
+    }
+
+    fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
+        let unit = UnitId::File(self.file);
+        if self.checks.is_none() {
+            let parsed = cx.stages().key(unit, FileStage::Parsed);
+            match cx.need(parsed) {
+                Need::Ready => {}
+                Need::Wait => return Step::wait(parsed),
+                Need::Failed => return Step::Fail,
+            }
+            let mut made = Vec::new();
+            let (scope, checks) = declare::declare(
+                &s.sources,
+                self.file,
+                s.consumer.clone(),
+                s.codes.clone(),
+                |entity| {
+                    let id = cx.stages().add_entity();
+                    s.entities.push(id, entity);
+                    made.push(id);
+                    id
+                },
+            );
+            if s.sources.get(self.file).scope.set(scope).is_err() {
+                unreachable!("{} declared twice", self.file);
+            }
+            for id in made {
+                cx.advance(cx.stages().key(UnitId::Entity(id), EntityStage::Declared));
+            }
+            cx.advance(cx.stages().key(unit, FileStage::Declared));
+            self.checks = Some(checks);
+        }
+
+        let checks = self.checks.as_ref().expect("declared");
+        let mut wait: SmallVec<[Key; 4]> = SmallVec::new();
+        for check in checks {
+            if let EntityKind::Import(Import::Item { from, .. }) = s.entities.get(check.entity).kind {
+                let key = cx.stages().key(UnitId::File(from), FileStage::Declared);
+                if cx.need(key) == Need::Wait && !wait.contains(&key) {
+                    wait.push(key);
+                }
+            }
+        }
+        if !wait.is_empty() {
+            return Step::Wait(wait);
+        }
+        self.check_imports(s);
+        cx.advance(cx.stages().key(unit, FileStage::Imported));
+        Step::Done
+    }
+
+    /// Each item import names a declaration its module offers this file; what doesn't is reported at the item.
+    fn check_imports(&self, s: &Session) {
+        let tokens = s.sources.lexed(self.file);
+        let converter = TokenDiagnosticConverter::new(tokens);
+        let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
+        for check in self.checks.as_deref().unwrap_or_default() {
+            let EntityKind::Import(Import::Item { from, item }) = s.entities.get(check.entity).kind else {
+                continue;
+            };
+            let name = tokens.get_token_text(check.at);
+            let report = match offered(&s.sources, &s.entities, from, item, self.file) {
+                Offered::Found(_) | Offered::Wait => continue,
+                Offered::Private(to) => {
+                    let to = if to == Visibility::File { "file" } else { "package" };
+                    emitter.error(check.at, PrivateImport::diag(&name, &check.module, to))
+                }
+                Offered::Missing { suggestion } => {
+                    let b = emitter.error(check.at, UnknownImport::diag(&name, &check.module));
+                    match suggestion {
+                        Some(n) => b.help(format!("did you mean `{n}`?")),
+                        None => b,
+                    }
+                }
+            };
+            report.emit().expect("emits");
+        }
     }
 }

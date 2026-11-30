@@ -7,6 +7,7 @@ use dark_lang_common::lexer::source_manager::SourceManager;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 
 use crate::ids::{FileId, PackageId};
+use crate::names::scope::Scope;
 use crate::syntax::{Tok, Tokens, Tree};
 
 pub struct SourceFile {
@@ -17,6 +18,8 @@ pub struct SourceFile {
     pub lexed: OnceLock<Tokens>,
     /// Set once by the file's `ParseTask` (the file's `Parsed` stage says it is there).
     pub tree: OnceLock<Tree>,
+    /// Its names, set once by its `DeclareTask` (its `Declared` stage says they are there).
+    pub scope: OnceLock<Scope>,
     /// What a scan of its tokens found, once they are lexed: whether it exports syntax, and its syntax imports.
     scan: OnceLock<Scan>,
 }
@@ -156,6 +159,7 @@ impl Sources {
             text,
             lexed: OnceLock::new(),
             tree: OnceLock::new(),
+            scope: OnceLock::new(),
             scan: OnceLock::new(),
         });
 
@@ -192,8 +196,12 @@ impl Sources {
             None => self.get(from).package,
             Some(name) => self.package_named(name)?,
         };
-        self.files_of(package)
-            .find(|&f| self.get(f).module == import.module)
+        self.module(package, &import.module)
+    }
+
+    /// The module `name` of `package`: its file.
+    pub fn module(&self, package: PackageId, name: &str) -> Option<FileId> {
+        self.files_of(package).find(|&f| self.get(f).module == name)
     }
 
     pub fn len(&self) -> usize {

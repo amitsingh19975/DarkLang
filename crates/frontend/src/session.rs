@@ -9,12 +9,13 @@ use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
 use dark_lang_diagnostics::consumer::Consumer;
 
 use crate::ids::{FileId, PackageId};
-use crate::sched::task::{AnyTask, LexTask, ParseTask};
+use crate::sched::task::{AnyTask, DeclareTask, LexTask, ParseTask};
 use crate::sched::{Cx, Driver, Outcome, Scheduler, Step};
 use crate::source::Sources;
 use crate::syntax::Operators;
 use crate::syntax::forms::Forms;
-use crate::units::{FileStage, Key, Stage, Stages, UnitId};
+use crate::units::entity::Entities;
+use crate::units::{EntityStage, FileStage, Key, Stage, Stages, UnitId};
 use crate::vm::CompileVm;
 use crate::workspace::Workspace;
 
@@ -31,6 +32,8 @@ pub struct Session {
     pub forms: Option<Arc<Forms>>,
     /// Where compile-time code runs: one VM for the session, made on first use.
     pub vm: CompileVm,
+    /// Every declaration's entity (made by the files' `DeclareTask`s).
+    pub entities: Entities,
 }
 
 impl Session {
@@ -46,6 +49,7 @@ impl Session {
             workspace: Workspace::default(),
             forms: None,
             vm,
+            entities: Entities::default(),
         }
     }
 }
@@ -62,6 +66,12 @@ impl Driver for Session {
             UnitId::File(f) if key.stage() <= FileStage::Parsed as u8 => {
                 Some(Key::file(f, FileStage::Parsed, generation))
             }
+            UnitId::File(f) => Some(Key::file(f, FileStage::Imported, generation)),
+            // an entity is made declared by its file's task
+            UnitId::Entity(e) if key.stage() <= EntityStage::Declared as u8 => {
+                let f = self.entities.get(e).file;
+                Some(Key::file(f, FileStage::Imported, stages.generation(UnitId::File(f))))
+            }
             _ => None,
         }
     }
@@ -71,7 +81,10 @@ impl Driver for Session {
             UnitId::File(file) if producer.stage() == FileStage::Lexed as u8 => {
                 AnyTask::Lex(LexTask { file })
             }
-            UnitId::File(file) => AnyTask::Parse(ParseTask { file }),
+            UnitId::File(file) if producer.stage() == FileStage::Parsed as u8 => {
+                AnyTask::Parse(ParseTask { file })
+            }
+            UnitId::File(file) => AnyTask::Declare(DeclareTask::new(file)),
             unit => unreachable!("no task makes {unit}"),
         }
     }

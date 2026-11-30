@@ -1,0 +1,178 @@
+//! A module's scope (frontend-arch.md section 9, frontend-syntax.md section 6): its own names, and the modules whose
+//! names it sees through `use m` (a glob). A module is a file. Lookup reads the file's own names first, then its globs;
+//! what a module imports is its own (there is no re-export), so a glob sees only the other module's declarations.
+
+use dark_lang_adt::map::FastMap;
+use dark_lang_common::value_store::IdentifierId;
+use dark_lang_dil::parser::utils::closest_match;
+use smallvec::SmallVec;
+
+use crate::ids::{EntityId, FileId};
+use crate::source::Sources;
+use crate::units::entity::{Entities, EntityKind, Import, Visibility};
+
+#[derive(Default, Debug)]
+pub struct Scope {
+    /// Each name's entities in declaration order: one, or an overload set (functions only).
+    names: FastMap<IdentifierId, SmallVec<[EntityId; 1]>>,
+    /// The modules of its `use m` lines, in order.
+    globs: Vec<FileId>,
+}
+
+impl Scope {
+    /// The entities the module itself declares (or imports) under `name`.
+    pub fn get(&self, name: IdentifierId) -> &[EntityId] {
+        self.names.get(&name).map_or(&[], |e| e.as_slice())
+    }
+
+    pub fn globs(&self) -> &[FileId] {
+        &self.globs
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = IdentifierId> + '_ {
+        self.names.keys().copied()
+    }
+
+    pub(crate) fn add(&mut self, name: IdentifierId, entity: EntityId) {
+        self.names.entry(name).or_default().push(entity);
+    }
+
+    pub(crate) fn add_glob(&mut self, module: FileId) {
+        if !self.globs.contains(&module) {
+            self.globs.push(module);
+        }
+    }
+}
+
+/// What a name means where it is looked up.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Lookup {
+    /// Its entities, from one module: one, or an overload set. An item import stands for what it names; a module
+    /// alias (`c :: use m`) or a compiler binding is the import itself.
+    Found(SmallVec<[EntityId; 1]>),
+    /// Several modules imported by `use m` declare it.
+    Ambiguous(SmallVec<[FileId; 2]>),
+    /// Nothing visible is called that; the closest name that is, if one is close.
+    Missing { suggestion: Option<String> },
+    /// A module it could come from isn't declared yet: wait for its `Declared` stage and look again.
+    Wait(FileId),
+}
+
+/// What a module offers under a name to another module: its declarations, never its imports.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Offered {
+    Found(SmallVec<[EntityId; 1]>),
+    /// It declares the name, but keeps it to its package or file.
+    Private(Visibility),
+    Missing { suggestion: Option<String> },
+    Wait,
+}
+
+/// The name `name` in the module `from` (its own names, then its globs).
+pub fn lookup(sources: &Sources, entities: &Entities, from: FileId, name: IdentifierId) -> Lookup {
+    let Some(scope) = sources.get(from).scope.get() else {
+        return Lookup::Wait(from);
+    };
+    let own = scope.get(name);
+    if !own.is_empty() {
+        let mut found = SmallVec::new();
+        for &e in own {
+            match entities.get(e).kind {
+                EntityKind::Import(Import::Item { from: module, item }) => {
+                    match offered(sources, entities, module, item, from) {
+                        Offered::Found(targets) => found.extend(targets),
+                        Offered::Wait => return Lookup::Wait(module),
+                        // reported where the import is
+                        Offered::Private(_) | Offered::Missing { .. } => {}
+                    }
+                }
+                _ => found.push(e),
+            }
+        }
+        return Lookup::Found(found);
+    }
+    let mut hit: Option<(FileId, SmallVec<[EntityId; 1]>)> = None;
+    let mut others: SmallVec<[FileId; 2]> = SmallVec::new();
+    for &module in scope.globs() {
+        match offered(sources, entities, module, name, from) {
+            Offered::Found(ids) => match &hit {
+                None => hit = Some((module, ids)),
+                Some(_) => others.push(module),
+            },
+            Offered::Wait => return Lookup::Wait(module),
+            Offered::Private(_) | Offered::Missing { .. } => {}
+        }
+    }
+    match hit {
+        Some((first, _)) if !others.is_empty() => {
+            others.insert(0, first);
+            Lookup::Ambiguous(others)
+        }
+        Some((_, ids)) => Lookup::Found(ids),
+        None => {
+            let ids = sources.lexed(from).value_store.identifiers();
+            let mut names: Vec<IdentifierId> = scope.names().collect();
+            for &module in scope.globs() {
+                if let Some(glob) = sources.get(module).scope.get() {
+                    names.extend(glob.names().filter(|&n| {
+                        let all = glob.get(n);
+                        all.iter().any(|&e| visible(sources, entities, e, from))
+                    }));
+                }
+            }
+            let suggestion = suggest(ids.get(name), names.iter().map(|&n| ids.get(n)));
+            Lookup::Missing { suggestion }
+        }
+    }
+}
+
+/// What `module` offers code in the file `to` under `name`.
+pub fn offered(
+    sources: &Sources,
+    entities: &Entities,
+    module: FileId,
+    name: IdentifierId,
+    to: FileId,
+) -> Offered {
+    let Some(scope) = sources.get(module).scope.get() else {
+        return Offered::Wait;
+    };
+    let all = scope.get(name);
+    let found: SmallVec<[EntityId; 1]> = all
+        .iter()
+        .copied()
+        .filter(|&e| visible(sources, entities, e, to))
+        .collect();
+    if !found.is_empty() {
+        return Offered::Found(found);
+    }
+    if let Some(&e) = all
+        .iter()
+        .find(|&&e| !matches!(entities.get(e).kind, EntityKind::Import(_)))
+    {
+        return Offered::Private(entities.get(e).visibility);
+    }
+    let ids = sources.lexed(module).value_store.identifiers();
+    let names = scope.names().filter(|&n| {
+        scope
+            .get(n)
+            .iter()
+            .any(|&e| visible(sources, entities, e, to))
+    });
+    let suggestion = suggest(ids.get(name), names.map(|n| ids.get(n)));
+    Offered::Missing { suggestion }
+}
+
+/// Whether code in `to` may name the entity `e` of another module.
+fn visible(sources: &Sources, entities: &Entities, e: EntityId, to: FileId) -> bool {
+    let entity = entities.get(e);
+    entity.visible_from(sources.get(entity.file).package == sources.get(to).package)
+}
+
+/// The closest of `names` to `name`, if one is a few edits away: a did-you-mean.
+pub fn suggest<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> Option<String> {
+    let names: Vec<&str> = names.collect();
+    // about a third of the name, rounded up: a swap of two letters in a short name is two edits
+    let threshold = name.chars().count().div_ceil(3).max(1);
+    closest_match(name, &names, threshold).map(|(n, _)| n.to_string())
+}

@@ -27,7 +27,7 @@ a list. What is still parked when nothing is ready is the dependency graph, and 
 ## 2. Units and stages
 
 ```text
-File      Found -> Lexed -> Grammar -> Parsed -> Declared
+File      Found -> Lexed -> Grammar -> Parsed -> Declared -> Imported
           (Grammar is published partway through the parse, when the file exports syntax)
 
 Entity    Parsed -> Declared -> Header -> Sized -> Body -> Lowered -> Runnable
@@ -46,6 +46,7 @@ used with types that need their own copy makes an **instance** entity (9).
 | File `Grammar` | `ParseTask`, partway | the file's exported forms are registered | a syntax import of it |
 | File `Parsed` | `ParseTask` | the post-order tree | declaring |
 | File `Declared` | `DeclareTask` | an entity per declaration, the scope table filled | a name looked up in it |
+| File `Imported` | `DeclareTask`, after waiting on each item import's module at `Declared` | every `use` checked (the module exists, the item exists and is visible) | the build, the checker |
 | Entity `Declared` | the file's `Declared` | the name is in scope, its kind known | a pointer to it, an import, an overload set |
 | Entity `Header` | `CheckTask` over the signature / fields | a function's signature, a type's fields and their types, a constant's type | a call, a field access, a struct literal, a trait check |
 | Entity `Sized` | `SizeTask` | size, alignment, field offsets (DIL's `layout` rules) | a field by value, `sizeOf`, an array of it, a stack slot |
@@ -498,6 +499,11 @@ so one build reports every independent error.
 - **Declaring.** A file's `DeclareTask` makes an entity at `Declared` per top-level declaration and puts its name in the
   file's scope table (open addressing by interned identifier). A name looked up in another file waits on
   `File(f, Declared)`, never on a body.
+- **Block scopes** (decided 2026-11-30): a module's scope is a table (shared, long-lived, read by other files' tasks);
+  a block's scope is a chain, `Scope<'a> { parent: Option<&'a Scope<'a>>, ... }`, each block borrowing the enclosing
+  one and the outermost link reaching the module's table: no allocation per block, lookups walk a short chain. A
+  deferred node (section 5) can't hold a borrow, so it keeps its place as an index into the checker's scope stack, or
+  rebuilds the chain from the tree when it resumes: settled with the checker.
 - **Imports** resolve as names: a `use` adds the target's table to the scope's import list. A miss in every reachable
   table defers on the `Declared` key of the files not declared yet (a lazy `.module` paste may add the name); it becomes
   "unresolved" only at quiescence.

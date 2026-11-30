@@ -59,7 +59,9 @@ pub(crate) fn humanize_list_truncated(
     humanize_list(parts.into_iter(), kind)
 }
 
-pub(crate) fn closest_match<'c>(
+/// The candidate closest to `input` within `threshold` edits (Levenshtein), if it isn't `input` itself: a
+/// did-you-mean.
+pub fn closest_match<'c>(
     input: &str,
     candidates: &[&'c str],
     threshold: usize,

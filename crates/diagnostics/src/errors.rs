@@ -846,6 +846,27 @@ pub mod diganostic_error {
             , help: [code("use.syntax") " names a module: " code(".name") " in this package, or " code("package.name")]
             , class: User
         };
+        DuplicateName("E255", name: &str) {
+            msg: [code(name) " is declared twice in this module"]
+            , help: ["only functions share a name (an overload set): rename one of them"]
+            , class: User
+        };
+        UnknownModule("E256", path: &str) {
+            msg: ["no module " code(path) " to import"]
+            , help: [code("use") " names a module: " code(".name") " in this package, or " code("package.name")
+                     "\n" code("use package") " alone names the package's entry module, " code("module.dk")]
+            , class: User
+        };
+        UnknownImport("E257", name: &str, module: &str) {
+            msg: ["module " code(module) " has no name " code(name) " to import"]
+            , help: ["an import names something the module declares (its imports are its own: there is no re-export)"]
+            , class: User
+        };
+        PrivateImport("E258", name: &str, module: &str, to: &str) {
+            msg: [code(name) " in module " code(module) " is private to its " val(to)]
+            , help: [code("@private") " keeps a name in its package, " code("@private(file)") " in its file: drop it to make the name public"]
+            , class: User
+        };
         FormMismatch("E253", form: &str, expected: &str, found: &str) {
             msg: [code(form) " expects " expected(expected) " here, found " found(found)]
             , class: User

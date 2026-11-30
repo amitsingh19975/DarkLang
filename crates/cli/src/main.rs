@@ -636,7 +636,7 @@ fn main() {
 }
 
 /// A `.dk` program through the front end: the libraries the workspace asks for (loaded from `--lib-dir` or
-/// `DARK_LIB_DIR`; nothing is built in), then the program, parsed. `--dump-cst` prints its tree.
+/// `DARK_LIB_DIR`; nothing is built in), then the program, parsed and declared. `--dump-cst` prints its tree.
 fn run_frontend(args: &Args) {
     use dark_lang_diagnostics::consumer::ErrorTrackingConsumer;
     use dark_lang_frontend::sched::Outcome;
@@ -684,7 +684,7 @@ fn run_frontend(args: &Args) {
     let program = fe.add_file(app, name, text);
     files.push(program);
 
-    let keys: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Parsed)).collect();
+    let keys: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Imported)).collect();
     if let Outcome::Stuck(report) = fe.run(&keys) {
         eprintln!("error: the build is stuck: {report:?}");
         std::process::exit(1);

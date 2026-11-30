@@ -1,3 +1,4 @@
+pub mod entity;
 pub mod stages;
 
 use std::fmt;
@@ -90,7 +91,7 @@ macro_rules! stages {
     };
 }
 
-stages!(FileStage: File { Found, Lexed, Grammar, Parsed, Declared });
+stages!(FileStage: File { Found, Lexed, Grammar, Parsed, Declared, Imported });
 stages!(EntityStage: Entity { Parsed, Declared, Header, Sized, Body, Lowered, Runnable });
 stages!(PackageStage: Package { Found, Declared, Checked, Lowered, Emitted });
 

@@ -414,13 +414,3 @@ fn a_file_is_lexed_once_through_the_scheduler() {
     assert!(fe.sched.stages().reached(keys[1]));
 }
 
-#[test]
-fn a_stage_past_parsing_has_no_producer_yet() {
-    let mut fe = Frontend::new(StringConsumer::new());
-    let package = fe.add_package("app");
-    let a = fe.add_file(package, "a.dk", "x");
-    match fe.run(&[fe.key(UnitId::File(a), FileStage::Declared)]) {
-        Outcome::Stuck(r) => assert_eq!(r.no_producer.len(), 1),
-        Outcome::Done => panic!("nothing declares yet"),
-    }
-}
