@@ -126,6 +126,36 @@ pub enum Category {
     Pat,
 }
 
+/// Built-in forms recognized by the checker without string comparisons or allocations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuiltinForm {
+    If,
+    ElseIf,
+    While,
+    Match,
+    Arm,
+    Loop,
+    For,
+    LoopClause,
+    Other,
+}
+
+impl BuiltinForm {
+    pub fn of(name: &str) -> Self {
+        match name {
+            "if" => BuiltinForm::If,
+            "elseIf" => BuiltinForm::ElseIf,
+            "while" => BuiltinForm::While,
+            "match" => BuiltinForm::Match,
+            "arm" => BuiltinForm::Arm,
+            "loop" => BuiltinForm::Loop,
+            "for" => BuiltinForm::For,
+            "loopClause" => BuiltinForm::LoopClause,
+            _ => BuiltinForm::Other,
+        }
+    }
+}
+
 /// What a form's body builds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Builds {
@@ -145,6 +175,8 @@ pub struct Form {
     pub category: Option<Category>,
     pub items: Vec<Item>,
     pub builds: Builds,
+    /// Pre-classified `Builds::Node` tag, for O(1) dispatch in the checker.
+    pub builtin: Option<BuiltinForm>,
     /// Where it came from: 0 the trusted packages (always active), `i + 1` the file's `i`-th syntax import (active from
     /// that import on). The parser keeps the active groups as bits.
     pub group: u8,
@@ -937,6 +969,10 @@ impl Reader<'_> {
         };
         let items = t.nodes(items).filter_map(|i| self.item(i)).collect();
         let builds = self.builds(t.child(value, 4));
+        let builtin = match &builds {
+            Builds::Node { name, .. } => Some(BuiltinForm::of(name)),
+            _ => None,
+        };
         let attrs = t.child(decl, 0);
         let shadow = t.kind(attrs) == K::Attrs
             && t.nodes(attrs)
@@ -946,6 +982,7 @@ impl Reader<'_> {
             category,
             items,
             builds,
+            builtin,
             group: 0,
             namespaced: false,
             shadow,

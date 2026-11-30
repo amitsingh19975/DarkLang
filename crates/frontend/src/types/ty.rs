@@ -46,15 +46,51 @@ pub enum Type {
     Dependent { owner: EntityId, node: NodeId },
 }
 
+const ERROR_ID: TypeId = TypeId::new(0);
+const TYPE_ID: TypeId = TypeId::new(1);
+const UNIT_ID: TypeId = TypeId::new(2);
+const NEVER_ID: TypeId = TypeId::new(3);
+
 /// Every type of the session, interned.
-#[derive(Default)]
 pub struct TypeTable {
     types: AppendVec<Type>,
     ids: ConcurrentMap<Type, TypeId>,
 }
 
+impl Default for TypeTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TypeTable {
+    pub fn new() -> Self {
+        let table = TypeTable {
+            types: AppendVec::new(),
+            ids: ConcurrentMap::default(),
+        };
+        // Pre-intern the four constant singleton types at fixed ids so hot paths never hash or touch the map.
+        for (ty, expected) in [
+            (Type::Error, ERROR_ID),
+            (Type::Type, TYPE_ID),
+            (Type::Unit, UNIT_ID),
+            (Type::Never, NEVER_ID),
+        ] {
+            let id = TypeId::new(checked_index(table.types.push(ty.clone())));
+            debug_assert_eq!(id, expected);
+            table.ids.insert(ty, id);
+        }
+        table
+    }
+
     pub fn intern(&self, ty: Type) -> TypeId {
+        match ty {
+            Type::Error => return ERROR_ID,
+            Type::Type => return TYPE_ID,
+            Type::Unit => return UNIT_ID,
+            Type::Never => return NEVER_ID,
+            _ => {}
+        }
         if let Some(id) = self.ids.get(&ty) {
             return *id;
         }
@@ -64,6 +100,7 @@ impl TypeTable {
             .or_insert_with(|| TypeId::new(checked_index(self.types.push(ty))))
     }
 
+    #[inline]
     pub fn get(&self, id: TypeId) -> &Type {
         self.types
             .get(id.index())
@@ -71,11 +108,23 @@ impl TypeTable {
     }
 
     /// The type of types (`type`).
-    pub fn type_type(&self) -> TypeId {
-        self.intern(Type::Type)
+    #[inline(always)]
+    pub const fn type_type(&self) -> TypeId {
+        TYPE_ID
     }
 
-    pub fn error(&self) -> TypeId {
-        self.intern(Type::Error)
+    #[inline(always)]
+    pub const fn error(&self) -> TypeId {
+        ERROR_ID
+    }
+
+    #[inline(always)]
+    pub const fn unit(&self) -> TypeId {
+        UNIT_ID
+    }
+
+    #[inline(always)]
+    pub const fn never(&self) -> TypeId {
+        NEVER_ID
     }
 }

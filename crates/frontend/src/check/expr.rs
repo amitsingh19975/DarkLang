@@ -1,0 +1,413 @@
+//! Expressions, values, soft-literal fitting, locals, `var`, `return`, and type folding in bodies.
+
+use smallvec::SmallVec;
+
+use super::side::{NodeState, Resolution};
+use super::{Checker, DefaultType, Problem, Val, Visit};
+use crate::comptime::fold::{Env, Folder, Problem as FoldProblem, Stop};
+use crate::comptime::value::CtValue;
+use crate::ids::{EntityId, TypeId};
+use crate::names::scope::Lookup;
+use crate::syntax::{NodeId, NodeKind as K, Tok};
+use crate::types::header::Header;
+use crate::types::ty::Type;
+use crate::units::entity::EntityKind;
+
+impl<'a> Checker<'a> {
+    /// `n` as a value: what a parent reads of a child.
+    pub(super) fn value(&mut self, n: NodeId) -> Result<Val, Visit> {
+        match self.tree.kind(n) {
+            K::Name => self.name(n),
+            K::Int => self.int(n),
+            K::Paren => self.value(self.tree.child(n, 0)),
+            K::Prefix if self.negative_literal(n).is_some() => {
+                Ok(Val::Int(self.negative_literal(n).expect("a literal")))
+            }
+            K::ImplicitMember => match self.implicit_name(n) {
+                Some(id) => Ok(Val::Member(id)),
+                None => Err(Visit::Error),
+            },
+            K::ImplicitStruct => Ok(Val::Struct(n)),
+            K::Closure if self.side.state(n) == NodeState::Soft => Ok(Val::Closure(n)),
+            K::Call if self.tree.kind(self.tree.child(n, 0)) == K::ImplicitMember => Ok(Val::Variant(n)),
+            _ => match self.side.state(n) {
+                NodeState::Done => Ok(Val::Typed(self.side.ty(n).expect("a done node's type"))),
+                // not reached yet: a loop's pattern reads its iterable, which comes after it
+                NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
+                _ => Err(Visit::Error),
+            },
+        }
+    }
+
+    /// A name read as a value: a local, a parameter, or a module's constant or global.
+    fn name(&mut self, n: NodeId) -> Result<Val, Visit> {
+        let at = self.tree.token(n).expect("a name's token");
+        let id = self.tokens.get_identifier(at);
+        if let Some(decl) = self.tree.local(id, n) {
+            return self.local(n, decl);
+        }
+        match self.lookup_module(id, true) {
+            Lookup::Found(ids) if ids.len() == 1 => {
+                let e = ids[0];
+                self.side.resolve(n, Resolution::Entity(e));
+                self.entity_value(n, e)
+            }
+            Lookup::Found(_) => self.problem(n, Problem::NotAValue(self.text(n))),
+            Lookup::Ambiguous(_) => {
+                let name = self.text(n);
+                self.problem(n, Problem::Fold(FoldProblem::AmbiguousName { name }))
+            }
+            Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
+            Lookup::Missing { suggestion } => {
+                let name = self.text(n);
+                self.problem(n, Problem::Fold(FoldProblem::UnknownName { name, suggestion }))
+            }
+        }
+    }
+
+    /// A local read: its declaration's type (a parameter's from the header).
+    fn local(&mut self, n: NodeId, decl: NodeId) -> Result<Val, Visit> {
+        let t = self.tree;
+        if matches!(t.kind(decl), K::Param | K::VariadicParam) {
+            // a parameter of this function; one of a function inside the body comes with local functions
+            let Some(index) = t.nodes(self.params).position(|p| p == decl) else {
+                return self.unchecked_val(n, "a parameter of a local function");
+            };
+            self.side.resolve(n, Resolution::Param(index as u16));
+            return match self.header.params.get(index) {
+                Some(p) => Ok(Val::Typed(p.ty)),
+                None => Err(Visit::Error),
+            };
+        }
+        self.side.resolve(n, Resolution::Local(decl));
+        match self.side.state(decl) {
+            NodeState::Done => Ok(Val::Typed(self.side.ty(decl).expect("a local's type"))),
+            NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
+            // a pattern's binding: its pattern is checked at its root, which may still wait
+            NodeState::Skipped if t.kind(decl) == K::PatBind => Err(Visit::Blocked),
+            _ => Err(Visit::Error),
+        }
+    }
+
+    /// What a module's entity is as a value: a constant's value, a global's type.
+    pub(super) fn entity_value(&mut self, n: NodeId, e: EntityId) -> Result<Val, Visit> {
+        let entity = self.s.entities.get(e);
+        match entity.kind {
+            EntityKind::Constant | EntityKind::Variable => match self.header(e)? {
+                Header::Constant(CtValue::Int(i)) => Ok(Val::Int(*i)),
+                Header::Constant(CtValue::Bool(_)) => self.default_type(DefaultType::Bool).map(Val::Typed),
+                Header::Variable(Some(t)) => Ok(Val::Typed(*t)),
+                Header::Variable(None) => self.unchecked_val(n, "a global whose type its value gives"),
+                _ => self.problem(n, Problem::NotAValue(self.text(n))),
+            },
+            // a function where a function is expected: its type
+            EntityKind::Function(_) => match self.fn_value_type(e)? {
+                Some(t) => Ok(Val::Typed(t)),
+                None => self.unchecked_val(n, "a generic function as a value"),
+            },
+            _ => self.problem(n, Problem::NotAValue(self.text(n))),
+        }
+    }
+
+    pub(super) fn int(&mut self, n: NodeId) -> Result<Val, Visit> {
+        let at = self.tree.token(n).expect("a literal's token");
+        match self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128() {
+            Some(i) => Ok(Val::Int(i)),
+            None => self.problem(n, Problem::DoesntFit { value: i128::MAX, ty: "128 bits".into() }),
+        }
+    }
+
+    /// Reads `n` and gives it the type `expected`: a literal takes it if it fits, a typed value must have it.
+    pub(super) fn expect(&mut self, n: NodeId, expected: TypeId) -> Result<(), Visit> {
+        let v = self.value(n)?;
+        self.fit(n, v, expected)
+    }
+
+    pub(super) fn fit(&mut self, n: NodeId, v: Val, expected: TypeId) -> Result<(), Visit> {
+        let err_ty = self.s.types.error();
+        match v {
+            Val::Typed(t) if t == expected || t == err_ty || expected == err_ty => Ok(()),
+            Val::Typed(t) => {
+                let (expected, found) = (self.ty_name(expected), self.ty_name(t));
+                self.problem(n, Problem::Mismatch { expected, found })
+            }
+            Val::Member(name) => match self.variant_of(expected, name)? {
+                Some(Ok(())) => {
+                    self.side.set(n, NodeState::Done, Some(expected));
+                    Ok(())
+                }
+                Some(Err(e)) => {
+                    let (name, suggestion) = self.no_variant(e, name);
+                    let ty = self.ty_name(expected);
+                    self.problem(n, Problem::NoVariant { name, ty, suggestion })
+                }
+                None => {
+                    let expected = self.ty_name(expected);
+                    let found = format!(".{}", self.s.stores.identifiers().get(name));
+                    self.problem(n, Problem::Mismatch { expected, found })
+                }
+            },
+            Val::Struct(lit) => {
+                let inits: SmallVec<[NodeId; 4]> = self.tree.nodes(lit).collect();
+                self.fields(lit, expected, &inits)?;
+                self.side.set(lit, NodeState::Done, Some(expected));
+                Ok(())
+            }
+            Val::Closure(c) => self.finish_closure(n, c, expected),
+            Val::Variant(call) => {
+                let callee = self.tree.child(call, 0);
+                let Some(name) = self.implicit_name(callee) else { return Err(Visit::Error) };
+                self.payload_call(call, expected, callee, name)?;
+                self.side.set(call, NodeState::Done, Some(expected));
+                Ok(())
+            }
+            Val::Int(i) => match self.literal_fits(i, expected) {
+                Some(true) => {
+                    self.side.set(n, NodeState::Done, Some(expected));
+                    Ok(())
+                }
+                Some(false) => {
+                    let ty = self.ty_name(expected);
+                    let p = Problem::DoesntFit { value: i, ty };
+                    let p = match self.range_help(expected) {
+                        Some(h) => p.help(h),
+                        None => p,
+                    };
+                    self.problem(n, p)
+                }
+                None => {
+                    let expected = self.ty_name(expected);
+                    self.problem(n, Problem::Mismatch { expected, found: "an integer literal".into() })
+                }
+            },
+        }
+    }
+
+    /// Whether the integer literal `i` fits `ty`: none when `ty` takes no integer literal.
+    pub(super) fn literal_fits(&self, i: i128, ty: TypeId) -> Option<bool> {
+        match self.s.types.get(ty) {
+            Type::Int { bits, lanes: 1, signed } => {
+                let bits = u32::from(*bits);
+                let (lo, hi) = if *signed {
+                    (-(1i128 << (bits - 1).min(127)), (1i128 << (bits - 1).min(127)) - 1)
+                } else {
+                    (0, if bits >= 127 { i128::MAX } else { (1i128 << bits) - 1 })
+                };
+                Some(lo <= i && i <= hi)
+            }
+            Type::Index { signed } => {
+                let bits = self.s.rules.pointer_width.min(127);
+                Some(if *signed {
+                    -(1i128 << (bits - 1)) <= i && i < 1i128 << (bits - 1)
+                } else {
+                    0 <= i && i < 1i128 << bits
+                })
+            }
+            Type::Error => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Whether `v` fits `ty`, with nothing recorded: how an overload is tried.
+    pub(super) fn fits(&self, v: Val, ty: TypeId) -> bool {
+        let err_ty = self.s.types.error();
+        match v {
+            Val::Typed(t) => t == ty || t == err_ty || ty == err_ty,
+            Val::Int(i) => self.literal_fits(i, ty) == Some(true),
+            Val::Member(name) => match self.s.types.get(ty) {
+                Type::Nominal { entity, .. } => matches!(
+                    self.s.entities.header(*entity),
+                    Some(Header::Enum(h)) if h.variants.iter().any(|v| v.name == name && v.payload.is_empty())
+                ),
+                _ => false,
+            },
+            Val::Struct(_) => matches!(
+                self.s.types.get(ty),
+                Type::Nominal { entity, .. } if self.s.entities.get(*entity).kind == EntityKind::Struct
+            ),
+            Val::Closure(c) => match self.s.types.get(ty) {
+                Type::Fn { params, .. } => params.len() == self.tree.nodes(self.tree.child(c, 0)).count(),
+                _ => false,
+            },
+            Val::Variant(call) => {
+                let Some(name) = self.implicit_name(self.tree.child(call, 0)) else { return false };
+                let args = self.tree.nodes(call).count() - 1;
+                match self.s.types.get(ty) {
+                    Type::Nominal { entity, .. } => matches!(
+                        self.s.entities.header(*entity),
+                        Some(Header::Enum(h)) if h.variants.iter().any(|v| v.name == name && v.payload.len() == args)
+                    ),
+                    _ => false,
+                }
+            }
+        }
+    }
+
+    /// A value with no type to take: a literal takes the library's default.
+    pub(super) fn settle(&mut self, n: NodeId, v: Val) -> Result<TypeId, Visit> {
+        match v {
+            Val::Typed(t) => Ok(t),
+            Val::Int(_) => {
+                let t = self.default_type(DefaultType::Int)?;
+                self.fit(n, v, t)?;
+                Ok(t)
+            }
+            Val::Member(name) => {
+                let name = format!(".{}", self.s.stores.identifiers().get(name));
+                self.problem(n, Problem::NeedsType(name))
+            }
+            Val::Struct(_) => self.problem(n, Problem::NeedsType(".{ }".into())),
+            Val::Variant(call) => {
+                let name = self.text(self.tree.child(call, 0));
+                self.problem(n, Problem::NeedsType(format!(".{name}(...)")))
+            }
+            Val::Closure(c) => {
+                self.poison_closure(c);
+                let help = "write their types: `{ |x: i32| x + 1 }`, or pass it where a function type is expected";
+                self.problem(n, Problem::ClosureNeedsTypes.help(help))
+            }
+        }
+    }
+
+    // MARK: Statements
+
+    /// `x := v`, `x: T = v`, `x: T`.
+    pub(super) fn var(&mut self, n: NodeId) -> Visit {
+        let t = self.tree;
+        let (ty_node, value) = (t.child(n, 2), t.child(n, 3));
+        let ty = if t.kind(ty_node) == K::None {
+            None
+        } else {
+            match self.fold_type(ty_node) {
+                Ok(ty) => Some(ty),
+                Err(Visit::Error) => Some(self.s.types.error()),
+                Err(v) => return v,
+            }
+        };
+        if t.kind(value) == K::None {
+            return Visit::Done(ty.unwrap_or_else(|| self.s.types.error()));
+        }
+        let v = match self.value(value) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        match ty {
+            Some(ty) => match self.fit(value, v, ty) {
+                Ok(()) => Visit::Done(ty),
+                Err(v) => v,
+            },
+            None => match self.settle(value, v) {
+                Ok(t) => Visit::Done(t),
+                Err(v) => v,
+            },
+        }
+    }
+
+    /// `return`, `return v`: the value has the function's result type.
+    pub(super) fn ret(&mut self, n: NodeId) -> Visit {
+        let value = self.tree.child(n, 0);
+        let result = self.result();
+        if self.tree.kind(value) == K::None {
+            if result == self.unit() {
+                return Visit::Done(self.never());
+            }
+            let expected = self.ty_name(result);
+            return self.report(n, Problem::Mismatch { expected, found: "no value".into() });
+        }
+        match self.expect(value, result) {
+            Ok(()) => Visit::Done(self.never()),
+            Err(v) => v,
+        }
+    }
+
+    /// `-1`: a negative integer literal.
+    #[inline]
+    pub(super) fn negative_literal(&self, n: NodeId) -> Option<i128> {
+        let t = self.tree;
+        let operand = t.nodes(n).next()?;
+        if t.kind(operand) != K::Int {
+            return None;
+        }
+        let op_tok = t.token(n)?;
+        if self.tokens.get_kind(op_tok) != Tok::Operator
+            || self.tokens.get_identifier(op_tok) != self.s.common.minus
+        {
+            return None;
+        }
+        let at = t.token(operand)?;
+        let v = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128()?;
+        Some(-v)
+    }
+
+    /// A type written in this body, folded.
+    pub(super) fn fold_type(&mut self, n: NodeId) -> Result<TypeId, Visit> {
+        let mut folder = Folder::new(self.s, self.stages);
+        let folded = folder.ty_or_error(&self.env(), n);
+        for p in folder.problems {
+            self.walk.problems.push((p.at, Problem::Fold(p.problem)));
+        }
+        match folded {
+            Ok(t) => Ok(t),
+            Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
+            Err(_) => Err(Visit::Error),
+        }
+    }
+
+    /// Where this body's types are folded: its file, and `Self` in an extension's member.
+    fn env(&self) -> Env {
+        let mut env = Env::new(self.walk.file);
+        if let Some(ext) = self.extension
+            && let Some(Header::Extension { target, binders, .. }) = self.s.entities.header(ext)
+        {
+            let folder = Folder::new(self.s, self.stages);
+            crate::types::header::extension_env(&folder, &mut env, ext, *target, binders);
+        }
+        env
+    }
+
+    // MARK: Formatting helpers (cold paths)
+
+    /// The declaration of `f` as written, up to its body: `add :: fn(a: i32, b: i32) -> i32`.
+    pub(super) fn signature(&self, f: EntityId) -> String {
+        let entity = self.s.entities.get(f);
+        let tree = self.s.sources.tree(entity.file);
+        let tokens = self.s.sources.lexed(entity.file);
+        let func = tree.child(entity.node, 3);
+        if tree.kind(func) != K::Fn {
+            return String::new();
+        }
+        let result = tree.child(func, 2);
+        let last = if tree.kind(result) == K::None { tree.child(func, 1) } else { result };
+        let first = tree.span(tree.child(entity.node, 1)).start_index();
+        let end = tree.span(last).end_index();
+        crate::report::source_text(tokens, first, end)
+    }
+
+    /// The help a call with the wrong arguments gets: the callee as it is declared.
+    pub(super) fn signature_help(&self, f: EntityId) -> String {
+        format!("it is declared `{}`", self.signature(f))
+    }
+
+    /// The values an integer type holds, for a literal that doesn't fit it.
+    fn range_help(&self, ty: TypeId) -> Option<String> {
+        let (lo, hi) = match self.s.types.get(ty) {
+            Type::Int { bits, lanes: 1, signed } => {
+                let bits = u32::from(*bits).min(127);
+                if *signed {
+                    (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                } else {
+                    (0, (1i128 << bits) - 1)
+                }
+            }
+            _ => return None,
+        };
+        Some(format!("`{}` holds {lo} to {hi}", self.ty_name(ty)))
+    }
+
+    /// A variant as it is written with its payload: `.circle(i32)`.
+    pub(super) fn variant_shape(&self, v: &crate::types::header::Variant, owner: EntityId, args: &[CtValue]) -> String {
+        let payload: Vec<String> = v.payload.iter().map(|&p| self.ty_name(self.subst(p, owner, args))).collect();
+        let name = self.s.stores.identifiers().get(v.name);
+        if payload.is_empty() { format!(".{name}") } else { format!(".{name}({})", payload.join(", ")) }
+    }
+}

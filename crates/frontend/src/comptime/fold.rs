@@ -17,7 +17,7 @@ use smallvec::SmallVec;
 
 use super::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
-use crate::names::scope::{Lookup, Offered, lookup, offered};
+use crate::names::scope::{Lookup, Offered, lookup, offered_fast};
 use crate::session::Session;
 use crate::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
 use crate::types::header::Header;
@@ -51,6 +51,8 @@ pub enum Problem {
     UnknownBuilder { path: String },
     BadArguments { what: String },
     TooDeep,
+    /// Written right, but what it makes isn't built yet.
+    NotBuiltYet(&'static str),
 }
 
 /// A problem and where it is.
@@ -70,6 +72,7 @@ pub struct Env {
 }
 
 impl Env {
+    #[inline]
     pub fn new(file: FileId) -> Self {
         Env {
             file,
@@ -77,19 +80,22 @@ impl Env {
         }
     }
 
+    #[inline]
     pub fn bind(&mut self, name: IdentifierId, value: CtValue) {
         self.vars.push((name, value));
     }
 
-    fn get(&self, name: IdentifierId) -> Option<&CtValue> {
+    #[inline]
+    pub(crate) fn get(&self, name: IdentifierId) -> Option<&CtValue> {
         self.vars.iter().rev().find(|(n, _)| *n == name).map(|(_, v)| v)
     }
 }
 
 /// A type function's results, by (function, arguments): one application is computed once (`TypeFnMemo`).
+/// Uses `SmallVec<[CtValue; 4]>` so lookups with <=4 arguments allocate nothing on the heap.
 #[derive(Default)]
 pub struct CallMemo {
-    results: ConcurrentMap<(EntityId, Box<[CtValue]>), CtValue>,
+    results: ConcurrentMap<(EntityId, SmallVec<[CtValue; 4]>), CtValue>,
 }
 
 pub struct Folder<'a> {
@@ -99,9 +105,12 @@ pub struct Folder<'a> {
     depth: u32,
     /// Folding a signature: what needs a binder's value stops with `Stop::Generic` rather than an error.
     pub generic: bool,
+    /// Folding an extension's target (`extend Pair($T)`): its binders, each a parameter of the extension, by name.
+    pub binders: Option<(EntityId, Vec<IdentifierId>)>,
 }
 
 impl<'a> Folder<'a> {
+    #[inline]
     pub fn new(s: &'a Session, stages: &'a Stages) -> Self {
         Folder {
             s,
@@ -109,6 +118,7 @@ impl<'a> Folder<'a> {
             problems: Vec::new(),
             depth: 0,
             generic: false,
+            binders: None,
         }
     }
 
@@ -129,6 +139,7 @@ impl<'a> Folder<'a> {
     }
 
     /// Whether a value is (or holds) a binder not known yet: what a signature can't compute.
+    #[inline]
     fn is_generic(&self, v: &CtValue) -> bool {
         match v {
             CtValue::Param { .. } => true,
@@ -140,6 +151,7 @@ impl<'a> Folder<'a> {
     }
 
     /// In a signature, a value that needs a binder stops the fold there: the expression is computed at each call.
+    #[inline]
     fn generic_stop(&self, values: &[CtValue]) -> Result<(), Stop> {
         if self.generic && values.iter().any(|v| self.is_generic(v)) {
             return Err(Stop::Generic);
@@ -175,6 +187,22 @@ impl<'a> Folder<'a> {
             }
             K::Call => self.call(env, n),
             K::FnType => self.fn_type(env, n),
+            // `$T` in an extension's target: the extension's parameter
+            K::Binder | K::BakeBinder if self.binders.is_some() => {
+                let name = self.ident(env.file, tree.child(n, 0)).0;
+                let (owner, names) = self.binders.as_mut().expect("binders");
+                let index = match names.iter().position(|&b| b == name) {
+                    Some(i) => i,
+                    None => {
+                        names.push(name);
+                        names.len() - 1
+                    }
+                };
+                let owner = *owner;
+                Ok(CtValue::Type(self.s.types.intern(Type::Param { owner, index: index as u16 })))
+            }
+            // restricted integer types are not in the type table yet
+            K::Within => self.fail(env, n, Problem::NotBuiltYet("a restricted integer type (`T within lo..=hi`)")),
             K::Binary => self.binary(env, n),
             K::Prefix => self.prefix(env, n),
             K::Paren => self.fold(env, tree.child(n, 0)),
@@ -189,21 +217,33 @@ impl<'a> Folder<'a> {
             return Ok(v.clone());
         }
         let s = self.s;
+        if let Some(hit) = s.check_caches.lookups.get(&(env.file, name)) {
+            return if hit.len() == 1 {
+                self.entity(env, n, hit[0])
+            } else {
+                self.fail(env, n, Problem::NeedsVm)
+            };
+        }
         match lookup(&s.sources, &s.entities, env.file, name) {
-            Lookup::Found(ids) if ids.len() == 1 => self.entity(env, n, ids[0]),
-            // an overload set is a call's to pick, which needs argument types
-            Lookup::Found(_) => self.fail(env, n, Problem::NeedsVm),
+            Lookup::Found(ids) => {
+                if ids.len() == 1 {
+                    self.entity(env, n, ids[0])
+                } else {
+                    // an overload set is a call's to pick, which needs argument types
+                    self.fail(env, n, Problem::NeedsVm)
+                }
+            }
             Lookup::Ambiguous(_) => {
-                let name = self.text(name);
+                let name = self.text(name).to_string();
                 self.fail(env, n, Problem::AmbiguousName { name })
             }
             Lookup::Wait(f) => Err(self.wait_declared(f)),
             Lookup::Missing { suggestion } => {
-                let text = self.text(name);
                 // the compiler's own word for the type of types
-                if text == "type" {
+                if name == s.common.type_kw {
                     return Ok(CtValue::Type(s.types.type_type()));
                 }
+                let text = self.text(name).to_string();
                 self.fail(env, n, Problem::UnknownName { name: text, suggestion })
             }
         }
@@ -228,7 +268,7 @@ impl<'a> Folder<'a> {
             EntityKind::Import(Import::Module(f)) => Ok(CtValue::Module(f)),
             EntityKind::Import(_) => Err(Stop::Failed),
             EntityKind::Variable | EntityKind::Operator | EntityKind::Extension => {
-                let name = entity.name.map(|n| self.text(n)).unwrap_or_default();
+                let name = entity.name.map(|n| self.text(n).to_string()).unwrap_or_default();
                 self.fail(env, n, Problem::NotCompileTime { name })
             }
         }
@@ -238,7 +278,7 @@ impl<'a> Folder<'a> {
     fn member(&mut self, env: &Env, n: NodeId, base: CtValue, name: IdentifierId) -> Result<CtValue, Stop> {
         // `.Type`: the compiler's member of every value, its type (frontend-syntax.md section 19)
         if let CtValue::Typed(t) = base {
-            if self.text(name) == "Type" {
+            if name == self.s.common.type_field {
                 return Ok(CtValue::Type(t));
             }
             return self.fail(env, n, Problem::NeedsVm);
@@ -260,12 +300,12 @@ impl<'a> Folder<'a> {
             }
             CtValue::Module(m) => {
                 let s = self.s;
-                match offered(&s.sources, &s.entities, m, name, env.file) {
+                match offered_fast(&s.sources, &s.entities, m, name, env.file) {
                     Offered::Found(ids) if ids.len() == 1 => self.entity(env, n, ids[0]),
                     Offered::Found(_) => self.fail(env, n, Problem::NeedsVm),
                     Offered::Wait => Err(self.wait_declared(m)),
                     Offered::Private(_) | Offered::Missing { .. } => {
-                        let name = self.text(name);
+                        let name = self.text(name).to_string();
                         self.fail(env, n, Problem::UnknownName { name, suggestion: None })
                     }
                 }
@@ -296,9 +336,8 @@ impl<'a> Folder<'a> {
             Some(i) => Ok(Some(CtValue::Variant { ty: e, index: i as u32 })),
             None => {
                 let text = self.text(name);
-                let names: Vec<String> = h.variants.iter().map(|v| self.text(v.name)).collect();
                 let suggestion =
-                    crate::names::scope::suggest(&text, names.iter().map(String::as_str));
+                    crate::names::scope::suggest(text, h.variants.iter().map(|v| self.text(v.name)));
                 self.fail(env, n, Problem::UnknownName { name: format!(".{text}"), suggestion })
             }
         }
@@ -319,9 +358,10 @@ impl<'a> Folder<'a> {
                 self.builtin(env, n, &path, &values)
             }
             CtValue::Function(f) => self.call_fn(env, n, f, &args),
-            CtValue::Type(t) => match self.s.types.get(t).clone() {
+            CtValue::Type(t) => match self.s.types.get(t) {
                 // a generic type applied to its arguments: `Pair(i32)`
                 Type::Nominal { entity, args: none } if none.is_empty() => {
+                    let entity = *entity;
                     let mut values = Vec::with_capacity(args.len());
                     for &a in &args {
                         values.push(self.fold(env, a)?);
@@ -370,7 +410,7 @@ impl<'a> Folder<'a> {
             let what = format!("no parameter `{}`", self.text(name));
             return self.fail(env, n, Problem::BadArguments { what });
         }
-        let mut given = Vec::with_capacity(h.params.len());
+        let mut given: SmallVec<[Option<CtValue>; 4]> = SmallVec::with_capacity(h.params.len());
         for (i, p) in h.params.iter().enumerate() {
             let node = positional
                 .get(i)
@@ -390,25 +430,52 @@ impl<'a> Folder<'a> {
             };
             given.push(value);
         }
-        self.run(env, n, f, given)
+        self.run(env, n, f, &given)
     }
 
     /// `f` applied to `args` by position (the rest take their defaults): how the checker tests a bound (`Integer(T)`).
-    pub fn apply(&mut self, env: &Env, n: NodeId, f: EntityId, args: Vec<CtValue>) -> Result<CtValue, Stop> {
+    pub fn apply(&mut self, env: &Env, n: NodeId, f: EntityId, args: &[CtValue]) -> Result<CtValue, Stop> {
         let Header::Function(h) = self.header(f)? else {
             return Err(Stop::Failed);
         };
         if args.len() > h.params.len() {
             return Err(Stop::Failed);
         }
-        let mut given: Vec<Option<CtValue>> = args.into_iter().map(Some).collect();
+        // Fast path: all parameters supplied, no defaults needed -> look up memo directly without building Env.
+        if args.len() == h.params.len() {
+            self.generic_stop(args)?;
+            let key: (EntityId, SmallVec<[CtValue; 4]>) = (f, args.iter().cloned().collect());
+            if let Some(v) = self.s.memo.results.get(&key) {
+                return Ok(v.clone());
+            }
+            let Some(body) = h.body else {
+                return self.fail(env, n, Problem::NeedsVm);
+            };
+            if self.depth >= MAX_DEPTH {
+                return self.fail(env, n, Problem::TooDeep);
+            }
+            let mut inner = Env::new(self.s.entities.get(f).file);
+            for (p, v) in h.params.iter().zip(args) {
+                inner.bind(p.name, v.clone());
+            }
+            self.depth += 1;
+            let result = self.fold(&inner, body);
+            self.depth -= 1;
+            let v = result?;
+            self.s.memo.results.insert(key, v.clone());
+            return Ok(v);
+        }
+        let mut given: SmallVec<[Option<CtValue>; 4]> = SmallVec::with_capacity(h.params.len());
+        for a in args {
+            given.push(Some(a.clone()));
+        }
         given.resize(h.params.len(), None);
-        self.run(env, n, f, given)
+        self.run(env, n, f, &given)
     }
 
     /// Runs `f`'s one-expression body with its parameters bound: the values given, the defaults for the rest.
     /// Memoized per function and arguments.
-    fn run(&mut self, env: &Env, n: NodeId, f: EntityId, given: Vec<Option<CtValue>>) -> Result<CtValue, Stop> {
+    fn run(&mut self, env: &Env, n: NodeId, f: EntityId, given: &[Option<CtValue>]) -> Result<CtValue, Stop> {
         let Header::Function(h) = self.header(f)? else {
             return Err(Stop::Failed);
         };
@@ -416,10 +483,10 @@ impl<'a> Folder<'a> {
             return self.fail(env, n, Problem::NeedsVm);
         };
         let mut inner = Env::new(self.s.entities.get(f).file);
-        let mut values = Vec::with_capacity(h.params.len());
+        let mut values: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(h.params.len());
         for (p, value) in h.params.iter().zip(given) {
             let value = match (value, p.default) {
-                (Some(v), _) => v,
+                (Some(v), _) => v.clone(),
                 (None, Some(d)) => self.fold(&inner, d)?,
                 (None, None) => {
                     let what = format!("an argument for `{}`", self.text(p.name));
@@ -430,7 +497,7 @@ impl<'a> Folder<'a> {
             values.push(value);
         }
         self.generic_stop(&values)?;
-        let key = (f, values.into_boxed_slice());
+        let key = (f, values);
         if let Some(v) = self.s.memo.results.get(&key) {
             return Ok(v.clone());
         }
@@ -449,108 +516,118 @@ impl<'a> Folder<'a> {
     /// `builtin.mask.make(lanes)`, `builtin.float.make(format, lanes)`. A sign or a format is an enum variant whose
     /// `@compiler(...)` binding names it (`Integer.signed`, `Float.f32`), or a bare `.member`.
     fn builtin(&mut self, env: &Env, n: NodeId, path: &[IdentifierId], args: &[CtValue]) -> Result<CtValue, Stop> {
-        let names: Vec<String> = path.iter().map(|&p| self.text(p)).collect();
-        let path: Vec<&str> = names.iter().map(String::as_str).collect();
         self.generic_stop(args)?;
+        let c = &self.s.common;
         let int = |v: &CtValue| match v {
             CtValue::Int(i) => Some(*i),
             _ => None,
         };
         let of = |v: &CtValue| match v {
-            CtValue::Type(t) => Some(self.s.types.get(*t).clone()),
+            CtValue::Type(t) => Some(self.s.types.get(*t)),
             _ => None,
         };
-        let field = |name: &str, v: CtValue| (self.s.stores.identifiers().intern(name), v);
-        // the queries: what a type is, and its description
-        match (path.as_slice(), args) {
-            (["integer", "is"], [t]) => {
-                return Ok(CtValue::Bool(matches!(of(t), Some(Type::Int { .. } | Type::Index { .. }))));
-            }
-            (["mask", "is"], [t]) => return Ok(CtValue::Bool(matches!(of(t), Some(Type::Mask { .. })))),
-            (["float", "is"], [t]) => return Ok(CtValue::Bool(matches!(of(t), Some(Type::Float { .. })))),
-            // with no ranges yet, an integer type is its own base
-            (["integer", "base"], [t]) => match of(t) {
-                Some(Type::Int { .. } | Type::Index { .. }) => return Ok(t.clone()),
-                _ => return self.bad(env, n, "integer.base(an integer type)"),
-            },
-            (["integer", "spec"], [t]) => {
-                let (signed, bits, lanes) = match of(t) {
-                    Some(Type::Int { bits, lanes, signed }) => (signed, u32::from(bits), lanes),
-                    Some(Type::Index { signed }) => (signed, self.s.rules.pointer_width, 1),
-                    _ => return self.bad(env, n, "integer.spec(an integer type)"),
+        // the queries: what a type is, and its description (integer-id match, zero allocation)
+        if let &[ns, op] = path {
+            if ns == c.integer {
+                if op == c.is && let [t] = args {
+                    return Ok(CtValue::Bool(matches!(of(t), Some(Type::Int { .. } | Type::Index { .. }))));
+                }
+                if op == c.base && let [t] = args {
+                    return match of(t) {
+                        Some(Type::Int { .. } | Type::Index { .. }) => Ok(t.clone()),
+                        _ => self.bad(env, n, "integer.base(an integer type)"),
+                    };
+                }
+                if op == c.spec && let [t] = args {
+                    let (signed, bits, lanes) = match of(t) {
+                        Some(Type::Int { bits, lanes, signed }) => (*signed, u32::from(*bits), *lanes),
+                        Some(Type::Index { signed }) => (*signed, self.s.rules.pointer_width, 1),
+                        _ => return self.bad(env, n, "integer.spec(an integer type)"),
+                    };
+                    return Ok(CtValue::Record(Box::new([
+                        (c.signed, CtValue::Bool(signed)),
+                        (c.bits, CtValue::Int(i128::from(bits))),
+                        (c.lanes, CtValue::Int(i128::from(lanes))),
+                    ])));
+                }
+                if op == c.make && let [bits, lanes, sign] = args {
+                    let (Some(bits), Some(lanes), Some(sign)) = (int(bits), int(lanes), self.word(sign)) else {
+                        return self.bad(env, n, "integer.make(bits, lanes, .signed or .unsigned)");
+                    };
+                    let signed = match sign {
+                        "signed" => true,
+                        "unsigned" => false,
+                        _ => return self.bad(env, n, "a sign: .signed or .unsigned"),
+                    };
+                    let ty = match (u16::try_from(bits), u32::try_from(lanes)) {
+                        (Ok(bits @ 1..), Ok(lanes @ 1..)) => Type::Int { bits, lanes, signed },
+                        _ => return self.bad(env, n, "at least 1 bit and 1 lane"),
+                    };
+                    return Ok(CtValue::Type(self.s.types.intern(ty)));
+                }
+            } else if ns == c.mask {
+                if op == c.is && let [t] = args {
+                    return Ok(CtValue::Bool(matches!(of(t), Some(Type::Mask { .. }))));
+                }
+                if op == c.make && let [lanes] = args {
+                    return match int(lanes).and_then(|l| u32::try_from(l).ok()) {
+                        Some(lanes @ 1..) => Ok(CtValue::Type(self.s.types.intern(Type::Mask { lanes }))),
+                        _ => self.bad(env, n, "mask.make(lanes), at least 1 lane"),
+                    };
+                }
+            } else if ns == c.float {
+                if op == c.is && let [t] = args {
+                    return Ok(CtValue::Bool(matches!(of(t), Some(Type::Float { .. }))));
+                }
+                if op == c.spec && let [t] = args {
+                    let Some(Type::Float { format, lanes }) = of(t) else {
+                        return self.bad(env, n, "float.spec(a float type)");
+                    };
+                    let format_id = match format {
+                        FloatFormat::F16 => c.f16,
+                        FloatFormat::BF16 => c.bf16,
+                        FloatFormat::F32 => c.f32,
+                        FloatFormat::F64 => c.f64,
+                        FloatFormat::F128 => c.f128,
+                    };
+                    return Ok(CtValue::Record(Box::new([
+                        (c.format, CtValue::Member(format_id)),
+                        (c.lanes, CtValue::Int(i128::from(*lanes))),
+                    ])));
+                }
+                if op == c.make && let [format, lanes] = args {
+                    let format = match self.word(format) {
+                        Some("f16") => FloatFormat::F16,
+                        Some("bf16") => FloatFormat::BF16,
+                        Some("f32") => FloatFormat::F32,
+                        Some("f64") => FloatFormat::F64,
+                        Some("f128") => FloatFormat::F128,
+                        _ => return self.bad(env, n, "float.make(a format, lanes)"),
+                    };
+                    return match int(lanes).and_then(|l| u32::try_from(l).ok()) {
+                        Some(lanes @ 1..) => Ok(CtValue::Type(self.s.types.intern(Type::Float { format, lanes }))),
+                        _ => self.bad(env, n, "at least 1 lane"),
+                    };
+                }
+            } else if ns == c.index && op == c.make && let [sign] = args {
+                let ty = match self.word(sign) {
+                    Some("signed") => Type::Index { signed: true },
+                    Some("unsigned") => Type::Index { signed: false },
+                    _ => return self.bad(env, n, "index.make(.signed or .unsigned)"),
                 };
-                return Ok(CtValue::Record(Box::new([
-                    field("signed", CtValue::Bool(signed)),
-                    field("bits", CtValue::Int(i128::from(bits))),
-                    field("lanes", CtValue::Int(i128::from(lanes))),
-                ])));
+                return Ok(CtValue::Type(self.s.types.intern(ty)));
             }
-            (["float", "spec"], [t]) => {
-                let Some(Type::Float { format, lanes }) = of(t) else {
-                    return self.bad(env, n, "float.spec(a float type)");
-                };
-                let format = match format {
-                    FloatFormat::F16 => "f16",
-                    FloatFormat::BF16 => "bf16",
-                    FloatFormat::F32 => "f32",
-                    FloatFormat::F64 => "f64",
-                    FloatFormat::F128 => "f128",
-                };
-                return Ok(CtValue::Record(Box::new([
-                    field("format", CtValue::Member(self.s.stores.identifiers().intern(format))),
-                    field("lanes", CtValue::Int(i128::from(lanes))),
-                ])));
-            }
-            _ => {}
         }
-        let ty = match (path.as_slice(), args) {
-            (["integer", "make"], [bits, lanes, sign]) => {
-                let (Some(bits), Some(lanes), Some(sign)) = (int(bits), int(lanes), self.word(sign)) else {
-                    return self.bad(env, n, "integer.make(bits, lanes, .signed or .unsigned)");
-                };
-                let signed = match sign.as_str() {
-                    "signed" => true,
-                    "unsigned" => false,
-                    _ => return self.bad(env, n, "a sign: .signed or .unsigned"),
-                };
-                match (u16::try_from(bits), u32::try_from(lanes)) {
-                    (Ok(bits @ 1..), Ok(lanes @ 1..)) => Type::Int { bits, lanes, signed },
-                    _ => return self.bad(env, n, "at least 1 bit and 1 lane"),
-                }
-            }
-            (["index", "make"], [sign]) => match self.word(sign).as_deref() {
-                Some("signed") => Type::Index { signed: true },
-                Some("unsigned") => Type::Index { signed: false },
-                _ => return self.bad(env, n, "index.make(.signed or .unsigned)"),
-            },
-            (["mask", "make"], [lanes]) => match int(lanes).and_then(|l| u32::try_from(l).ok()) {
-                Some(lanes @ 1..) => Type::Mask { lanes },
-                _ => return self.bad(env, n, "mask.make(lanes), at least 1 lane"),
-            },
-            (["float", "make"], [format, lanes]) => {
-                let format = match self.word(format).as_deref() {
-                    Some("f16") => FloatFormat::F16,
-                    Some("bf16") => FloatFormat::BF16,
-                    Some("f32") => FloatFormat::F32,
-                    Some("f64") => FloatFormat::F64,
-                    Some("f128") => FloatFormat::F128,
-                    _ => return self.bad(env, n, "float.make(a format, lanes)"),
-                };
-                match int(lanes).and_then(|l| u32::try_from(l).ok()) {
-                    Some(lanes @ 1..) => Type::Float { format, lanes },
-                    _ => return self.bad(env, n, "at least 1 lane"),
-                }
-            }
-            _ => {
-                let path = format!("builtin.{}", path.join("."));
-                return self.fail(env, n, Problem::UnknownBuilder { path });
-            }
-        };
-        Ok(CtValue::Type(self.s.types.intern(ty)))
+        let mut full = String::from("builtin");
+        for &p in path {
+            full.push('.');
+            full.push_str(self.text(p));
+        }
+        self.fail(env, n, Problem::UnknownBuilder { path: full })
     }
 
     /// The word a builder reads from a variant (the last segment of its binding, or its name) or a `.member`.
-    fn word(&self, v: &CtValue) -> Option<String> {
+    fn word(&self, v: &CtValue) -> Option<&'a str> {
         match v {
             CtValue::Member(name) => Some(self.text(*name)),
             CtValue::Variant { ty, index } => {
@@ -559,7 +636,7 @@ impl<'a> Folder<'a> {
                 };
                 let v = h.variants.get(*index as usize)?;
                 Some(match &v.binding {
-                    Some(b) => b.rsplit('.').next().unwrap_or(b).to_string(),
+                    Some(b) => b.rsplit('.').next().unwrap_or(b),
                     None => self.text(v.name),
                 })
             }
@@ -626,7 +703,11 @@ impl<'a> Folder<'a> {
             params.push(self.ty(env, ty)?);
         }
         let result = tree.child(n, 1);
-        let result = if tree.kind(result) == K::None { self.s.types.intern(Type::Unit) } else { self.ty(env, result)? };
+        let result = if tree.kind(result) == K::None {
+            self.s.types.unit()
+        } else {
+            self.ty(env, result)?
+        };
         Ok(CtValue::Type(self.s.types.intern(Type::Fn { params: params.into(), result })))
     }
 
@@ -655,17 +736,17 @@ impl<'a> Folder<'a> {
     // MARK: Units
 
     /// The header of `e`, or a stop: wait for it, or it failed.
+    #[inline]
     pub fn header(&self, e: EntityId) -> Result<&'a Header, Stop> {
         let key = self.stages.key(UnitId::Entity(e), EntityStage::Header);
-        if self.stages.reached(key) {
-            return self.s.entities.header(e).ok_or(Stop::Failed);
+        match self.stages.status(key) {
+            (true, _) => self.s.entities.header(e).ok_or(Stop::Failed),
+            (false, true) => Err(Stop::Failed),
+            (false, false) => Err(Stop::Wait(key)),
         }
-        if self.stages.failed(key) {
-            return Err(Stop::Failed);
-        }
-        Err(Stop::Wait(key))
     }
 
+    #[inline]
     fn wait_declared(&self, f: FileId) -> Stop {
         let key = self.stages.key(UnitId::File(f), FileStage::Declared);
         if self.stages.failed(key) {
@@ -685,21 +766,25 @@ impl<'a> Folder<'a> {
         Err(Stop::Failed)
     }
 
+    #[inline]
     pub fn tree(&self, f: FileId) -> &'a Tree {
         self.s.sources.tree(f)
     }
 
+    #[inline]
     pub fn tokens(&self, f: FileId) -> &'a Tokens {
         self.s.sources.lexed(f)
     }
 
     /// A name leaf's identifier and token.
+    #[inline]
     pub fn ident(&self, f: FileId, n: NodeId) -> (IdentifierId, TokenIndex) {
         let at = self.tree(f).token(n).expect("a name's token");
         (self.tokens(f).get_identifier(at), at)
     }
 
-    pub fn text(&self, name: IdentifierId) -> String {
-        self.s.stores.identifiers().get(name).to_string()
+    #[inline]
+    pub fn text(&self, name: IdentifierId) -> &'a str {
+        self.s.stores.identifiers().get(name)
     }
 }

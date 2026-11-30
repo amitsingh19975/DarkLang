@@ -1,0 +1,15 @@
+// `Option(T)`: a value, or none (spec section 5). What an iterator's `next` gives (section 38), and a loop's value.
+use .base
+use.syntax .syntax
+
+@compiler(Option)
+Option :: enum($T: type) { none, some(T) }
+
+extend Option($T) {
+    isSome :: fn(self) -> bool = match self { .some(_) => true, .none => false }
+
+    isNone :: fn(self) -> bool = match self { .some(_) => false, .none => true }
+
+    // its value, or `default` when it has none
+    unwrapOr :: fn(self, default: T) -> T = match self { .some(v) => v, .none => default }
+}

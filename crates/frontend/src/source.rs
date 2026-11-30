@@ -1,9 +1,8 @@
 use std::sync::{Arc, OnceLock};
 
-use dark_lang_adt::map::AppendVec;
+use dark_lang_adt::map::{AppendVec, ConcurrentMap};
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::source_manager::SourceManager;
-
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 
 use crate::ids::{FileId, PackageId};
@@ -124,11 +123,21 @@ impl SourceFile {
     }
 }
 
+struct PackageEntry {
+    name: String,
+    /// Files belonging to this package, in insertion order.
+    files: AppendVec<FileId>,
+    /// Module name -> first file with that module name in this package (O(1) lookup).
+    modules: ConcurrentMap<String, FileId>,
+}
+
 #[derive(Default)]
 pub struct Sources {
     files: AppendVec<SourceFile>,
-    /// Each package's name, by its id.
-    packages: AppendVec<String>,
+    /// Each package's metadata and per-package file/module indices, by its id.
+    packages: AppendVec<PackageEntry>,
+    /// Package name -> first package with that name (O(1) lookup).
+    package_by_name: ConcurrentMap<String, PackageId>,
 }
 
 impl Sources {
@@ -137,12 +146,17 @@ impl Sources {
     }
 
     pub(crate) fn add_package(&self, id: PackageId, name: &str) {
-        let index = self.packages.push(name.to_string());
+        let index = self.packages.push(PackageEntry {
+            name: name.to_string(),
+            files: AppendVec::new(),
+            modules: ConcurrentMap::default(),
+        });
         assert_eq!(
             index,
             id.index(),
             "packages and their units are added together"
         );
+        self.package_by_name.entry(name.to_string()).or_insert(id);
     }
 
     pub(crate) fn insert(
@@ -155,7 +169,7 @@ impl Sources {
         let module = name.strip_suffix(".dk").unwrap_or(name).to_string();
         let index = self.files.push(SourceFile {
             package,
-            module,
+            module: module.clone(),
             text,
             lexed: OnceLock::new(),
             tree: OnceLock::new(),
@@ -168,8 +182,15 @@ impl Sources {
             id.index(),
             "files and their units are added together"
         );
+        let pkg = self
+            .packages
+            .get(package.index())
+            .unwrap_or_else(|| panic!("{package} was never added"));
+        pkg.files.push(id);
+        pkg.modules.entry(module).or_insert(id);
     }
 
+    #[inline]
     pub fn get(&self, id: FileId) -> &SourceFile {
         self.files
             .get(id.index())
@@ -178,23 +199,24 @@ impl Sources {
 
     /// The files of `package`, in the order they were added.
     pub fn files_of(&self, package: PackageId) -> impl Iterator<Item = FileId> + '_ {
-        (0..self.len())
-            .map(|i| FileId::new(i as i32))
-            .filter(move |&f| self.get(f).package == package)
+        let pkg = self
+            .packages
+            .get(package.index())
+            .unwrap_or_else(|| panic!("{package} was never added"));
+        (0..pkg.files.count()).filter_map(move |i| pkg.files.get(i).copied())
     }
 
     /// Every package's name, in the order they were added.
     pub fn package_names(&self) -> Vec<String> {
         (0..self.packages.count())
-            .filter_map(|i| self.packages.get(i).cloned())
+            .filter_map(|i| self.packages.get(i).map(|p| p.name.clone()))
             .collect()
     }
 
     /// The package called `name`.
+    #[inline]
     pub fn package_named(&self, name: &str) -> Option<PackageId> {
-        (0..self.packages.count())
-            .find(|&i| self.packages.get(i).is_some_and(|n| n == name))
-            .map(|i| PackageId::new(i as i32))
+        self.package_by_name.get(name).map(|p| *p)
     }
 
     /// The file a syntax import of `from` names: the module in its package, or in this file's for a relative path.
@@ -207,18 +229,26 @@ impl Sources {
     }
 
     /// The module `name` of `package`: its file.
+    #[inline]
     pub fn module(&self, package: PackageId, name: &str) -> Option<FileId> {
-        self.files_of(package).find(|&f| self.get(f).module == name)
+        self.packages
+            .get(package.index())?
+            .modules
+            .get(name)
+            .map(|f| *f)
     }
 
+    #[inline]
     pub fn len(&self) -> usize {
         self.files.count()
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    #[inline]
     pub fn lexed(&self, id: FileId) -> &Tokens {
         self.get(id)
             .lexed
@@ -227,6 +257,7 @@ impl Sources {
     }
 
     /// The file's tree; it must have reached `Parsed`.
+    #[inline]
     pub fn tree(&self, id: FileId) -> &Tree {
         self.get(id)
             .tree

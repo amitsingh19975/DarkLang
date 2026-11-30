@@ -211,9 +211,9 @@ compile-time-only types    no IR type: an error in any IR signature (below)
   `packed` payload) puts the tag in the payload's free patterns or spare bits, so `enum(packed) { a: i1, b: i31 }` is an
   `i32`, and a packed struct's fields take only the bits their range needs.
   - **The free patterns**, when packing is asked for: a type says which patterns it never holds (an integer by its range,
-    section 24). A type with a range uses the first free pattern after `hi` (`Range(u32, 0, 100)` is none at 101). A type with
+    section 24). A type with a range uses the first free pattern after `hi` (`u32 within 0..=100` is none at 101). A type with
     no range whose width does not fill its storage (`u7`, `u24`, `u31`) uses the largest pattern of its storage, all ones. A
-    full-width integer has none, so its tag takes a bit. A field of `Range(u32, 0, 100)` in a `packed` struct takes the 7 bits the
+    full-width integer has none, so its tag takes a bit. A field of `u32 within 0..=100` in a `packed` struct takes the 7 bits the
     range needs (stored as `x - lo`), and `?` of it is none at 101 in the same 7 bits.
   - Nesting works: `nicheOf(Option(T))` is `nicheOf(T)` with its first pattern taken.
   - It is the front end's decision per type, from the type information (`nicheOf(T)`, a comptime query; a type generic over
@@ -1758,12 +1758,13 @@ The code is `crates/frontend/src/stdlib/core/base.dk` (`ops.dk` declares the ope
   prefix `-` on a literal folds into it (`-128i8` is valid). `v + 1` broadcasts through a mixed-operand overload.
 - **`usize` and `isize` (proposed)** are their own lane types over the IR `index` (memrefs index with it), with explicit
   conversions to fixed widths.
-- **Ranges (proposed).** An integer type may hold fewer values than its width allows: `Range(u32, 0, 100)` is `0 <= N <= 100`,
-  `NonZero(T)` is `Range(T, 1, ~0)`. The range is part of the integer type (`builtin.integer.within(T, lo, hi)`, with
+- **Ranges (proposed).** An integer type may hold fewer values than its width allows: `u32 within 0..=100` is `0 <= N <= 100`
+  (`within` is the compiler's construct word, as `is` is: an integer type on its left, a compile-time range on its right, `lo..hi` or `lo..=hi`;
+  ranges bind tighter, so no parentheses), and `NonZero(T)` is `T within 1 ..= ~0` (spaced: `..=~` would be one operator run). The range is part of the integer type (`builtin.integer.within(T, lo, hi)`, with
   `lowOf(T)`, `highOf(T)` and `Base(T)` beside it), so it follows a value through variables, parameters, fields and generics,
   and nothing is carried at run time: the IR sees a plain `iN`, and the bounds are a hint to the optimizer (LLVM's `range`).
   - A range with `lo > hi` wraps: `lo` up to the largest value, then the smallest up to `hi`. That is how `NonZero(i32)` says
-    "everything but 0" with two numbers (`~0` is `-1`, so `Range(i32, 1, -1)`), and an unsigned `~0` is its largest.
+    "everything but 0" with two numbers (`~0` is `-1`, so `i32 within 1..=-1`), and an unsigned `~0` is its largest.
   - Restricting a restricted type intersects the ranges; if the result is not one run, it is an error.
   - A restricted type converts to its base type for free (same storage). The other way is checked: `NonZero(u32).new(x)` gives
     `Option(NonZero(u32))`, and `unsafe` skips the check (the VM asserts the range in a debug build, as it checks other unsafe code).
@@ -1771,8 +1772,8 @@ The code is `crates/frontend/src/stdlib/core/base.dk` (`ops.dk` declares the ope
     their operands (`(a: Integer, b: Base(a.Type)) -> Base(a.Type)`) and the range is lost unless a library overload keeps it
     (a checked `*` of non-zero unsigned integers is non-zero).
   - **The free patterns.** The patterns of the width that the range does not hold are one run after `hi`, so `nicheOf(T)` is
-    that run's first pattern and its length. `bool` is `Range(u8, 0, 1)`, a pointer is `Range(address, 1, ~0)` (`Ptr(T)` is
-    non-null), an `iN` that does not fill its storage is `Range(storage, 0, 2^N - 1)`, an enum's tags are `Range(u8, 0, n - 1)`.
+    that run's first pattern and its length. `bool` is `u8 within 0..=1`, a pointer is `address within 1 ..= ~0` (`Ptr(T)` is
+    non-null), an `iN` that does not fill its storage is `storage within 0..=2^N - 1`, an enum's tags are `u8 within 0..=n - 1`.
     `Option(T)` keeps `T`'s storage and uses the sentinel the free patterns give (see section 5, optional values).
   - **The algorithms** are plain functions in `crates/dil/src/parser/ir/range.rs`, which the compiler's builders call: `IntRange::intersect` is `within`
     (the result must be one run), `IntRange::free` is `nicheOf`, `optional_sentinel` picks where `Option(T)` keeps none (a range: the first free pattern after `hi`; no range
@@ -2711,8 +2712,8 @@ a..b     a..=b     a..     ..b     ..=b     ..
 - There is no other range syntax. Steps, reversal and the length form are iterator methods, as in Rust: `(0..10).step(2)`, `(0..10).rev()`,
   `(a..).take(n)`. A method binds tighter than `..`, so the range is parenthesized, `(..).rev()`. Considered and left out: `a..b:s` and
   `step`/`by` as syntax, `a..#n`, `^n` for the end, `...` for the remaining dimensions, negative indexes.
-- Uses: `for i in 0..10`, indexing (`xs[1..4]`, `t[.., 0..4]`), and patterns (`x is 1..=9`, in `match`). `Range(T, lo, hi)` of section 24 (a
-  restricted integer) is a different thing with a similar name.
+- Uses: `for i in 0..10`, indexing (`xs[1..4]`, `t[.., 0..4]`), patterns (`x is 1..=9`, in `match`), and a restricted integer type's bounds
+  (`u32 within 0..=100`, section 24), where a start above the end wraps instead of being empty.
 
 ## 33. Arrays, dictionaries and tensors
 
@@ -2893,7 +2894,7 @@ match value {
   or-pattern `a | b` (each alternative binds the same names with the same types), nested. The binding rules are those of `is` (section 31). Binding
   modes (borrow, `move`, `inout`) are the parked pattern-matching question.
 - Exhaustive: a value not covered is a compile-time error that names it. The catch-all is `_`. An integer is covered by its range (a restricted
-  `Range(u8, 0, 99)` needs no `_` once `0..=99` is covered). An arm that can never match is a warning.
+  `u8 within 0..=99` needs no `_` once `0..=99` is covered). An arm that can never match is a warning.
 
 ```text
 area :: fn(s: in Shape) -> f32 {

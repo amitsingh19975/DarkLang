@@ -1,0 +1,44 @@
+// Ranges (spec section 32): `a..b` is a `Range(T)`, from `a` up to but not including `b`, and `a..=b` a `RangeInclusive(T)`, up to and
+// including `b`. They are values of the library, made by the operators below. A range is its own iterator (section 38): `for i in 0..n`
+// calls `next` until it gives none. (A range as an integer type's bounds is `within`'s, section 24.)
+use .base
+use .option
+use.syntax .syntax
+
+@compiler(Range)
+Range :: struct($T: type) { start: T, end: T }
+
+// `done` tells the last value from an empty range: `end` may be the type's largest, so `start` can't go past it
+@compiler(RangeInclusive)
+RangeInclusive :: struct($T: type) { start: T, end: T, done: bool = false }
+
+.. :: fn.op(a: Integer, b: Base(a.Type)) -> Range(Base(a.Type)) = Range(Base(a.Type)) { start = a, end = b }
+
+..= :: fn.op(a: Integer, b: Base(a.Type)) -> RangeInclusive(Base(a.Type)) = RangeInclusive(Base(a.Type)) { start = a, end = b }
+
+extend Range($T) where Integer(T) {
+    // the next value, until `end`: a start above the end is empty
+    next :: fn(inout self) -> Option(T) {
+        if self.start < self.end {
+            v := self.start
+            self.start = self.start + 1
+            return .some(v)
+        }
+        return .none
+    }
+}
+
+extend RangeInclusive($T) where Integer(T) {
+    next :: fn(inout self) -> Option(T) {
+        if self.done || self.start > self.end {
+            return .none
+        }
+        v := self.start
+        if self.start == self.end {
+            self.done = true
+        } else {
+            self.start = self.start + 1
+        }
+        return .some(v)
+    }
+}

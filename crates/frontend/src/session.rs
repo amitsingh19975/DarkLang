@@ -3,34 +3,48 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use dark_lang_common::lexer::source_manager::SourceManager;
-use dark_lang_common::value_store::SharedValueStores;
-use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
 use dark_lang_adt::map::{FastMap, FastSet};
+use dark_lang_common::lexer::source_manager::SourceManager;
 use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
+use dark_lang_common::value_store::SharedValueStores;
+use dark_lang_diagnostics::basic::DiagnosticBuilder;
+use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
 use dark_lang_diagnostics::consumer::Consumer;
 use dark_lang_diagnostics::emitter::Emitter;
-use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::errors::diganostic_error::{ContainsItself, DependsOnItself};
 use dark_lang_dil::parser::ir::layout::Rules;
 use dark_lang_features::target::TargetSpec;
 
-use crate::comptime::fold::CallMemo;
-use crate::ids::{EntityId, FileId, PackageId, TaskId};
 use crate::check::side::Side;
+use crate::check::CheckCaches;
+use crate::comptime::fold::CallMemo;
+use crate::ids::{CommonIds, EntityId, FileId, PackageId, TaskId};
 use crate::sched::task::{AnyTask, CheckTask, DeclareTask, HeaderTask, LexTask, ParseTask, SizeTask};
-use crate::types::ty::TypeTable;
 use crate::sched::{Cx, Driver, Outcome, Scheduler, Step};
 use crate::source::Sources;
-use crate::syntax::Operators;
 use crate::syntax::forms::Forms;
+use crate::syntax::parse::Words;
+use crate::syntax::Operators;
+use crate::types::ty::TypeTable;
 use crate::units::entity::Entities;
 use crate::units::{EntityStage, FileStage, Key, Stage, Stages, UnitId};
 use crate::vm::CompileVm;
 use crate::workspace::Workspace;
 
+/// Cached well-known `@compiler(...)` binding entities so hot paths never hash path strings.
+#[derive(Default)]
+pub struct WellKnownBindings {
+    pub default_int: Option<EntityId>,
+    pub default_bool: Option<EntityId>,
+    pub default_string: Option<EntityId>,
+    pub option: Option<EntityId>,
+}
+
 pub struct Session {
     pub stores: Arc<SharedValueStores>,
+    pub common: CommonIds,
+    /// Pre-interned parser keywords and operator spellings (built once per session).
+    pub words: Words,
     pub consumer: Arc<dyn Consumer>,
     pub codes: Arc<DiagnosticCodeRegistry>,
     pub sources: Sources,
@@ -47,12 +61,18 @@ pub struct Session {
     pub types: TypeTable,
     /// The type functions' results, by (function, arguments).
     pub memo: CallMemo,
+    /// Cached module lookups, extension methods, and solved generic signatures (arch section 9).
+    pub check_caches: CheckCaches,
     /// The places a compile-time problem was reported at: each is reported once.
     pub reported: FastSet<(FileId, TokenIndex)>,
     /// Each file's side tables (what the checker found of each node), made when a body of it is first checked.
     pub sides: FastMap<FileId, Side>,
     /// The trusted packages' compiler bindings (`@compiler(Literal.default.int)`), by path.
     pub bindings: FastMap<String, EntityId>,
+    /// Fast direct slots for the most-queried compiler bindings.
+    pub well_known: WellKnownBindings,
+    /// Set once every file of every trusted package has reached `Declared`.
+    pub(crate) trusted_declared: bool,
     /// How the target lays values out (sizes, alignments): the machine the compiler runs on, until targets are chosen.
     pub rules: Rules,
 }
@@ -60,9 +80,13 @@ pub struct Session {
 impl Session {
     pub fn new(consumer: Arc<dyn Consumer>) -> Self {
         let stores = Arc::new(SharedValueStores::new());
+        let common = CommonIds::new(&stores);
+        let words = Words::new(&stores);
         let vm = CompileVm::new(stores.clone());
         Session {
             ops: Operators::standard(&stores),
+            common,
+            words,
             stores,
             consumer,
             codes: dark_lang_diagnostics::code_registry(),
@@ -71,13 +95,30 @@ impl Session {
             forms: None,
             vm,
             entities: Entities::default(),
-            types: TypeTable::default(),
+            types: TypeTable::new(),
             memo: CallMemo::default(),
+            check_caches: CheckCaches::default(),
             reported: FastSet::default(),
             rules: Rules::of(&TargetSpec::host(false)),
             bindings: FastMap::default(),
+            well_known: WellKnownBindings::default(),
+            trusted_declared: false,
             sides: FastMap::default(),
         }
+    }
+
+    pub(crate) fn register_binding(&mut self, path: String, id: EntityId) {
+        if self.bindings.contains_key(&path) {
+            return;
+        }
+        match path.as_str() {
+            "Literal.default.int" => self.well_known.default_int = Some(id),
+            "Literal.default.bool" => self.well_known.default_bool = Some(id),
+            "Literal.default.string" => self.well_known.default_string = Some(id),
+            "Option" => self.well_known.option = Some(id),
+            _ => {}
+        }
+        self.bindings.insert(path, id);
     }
 }
 
@@ -210,6 +251,7 @@ impl Frontend {
     /// 15: what changes the grammar is frozen at the first file).
     pub fn set_workspace(&mut self, workspace: Workspace) {
         self.session.workspace = workspace;
+        self.session.trusted_declared = false;
     }
 
     /// Adds every `.dk` file of the folder `dir` to `package`, in name order: how a driver loads a library (the stdlib

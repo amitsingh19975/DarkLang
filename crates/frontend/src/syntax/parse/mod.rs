@@ -1,0 +1,697 @@
+//! The parser (frontend-syntax.md sections 3, 7, 18, 21, 22, 31-33, 37-44): recursive descent, expressions on the shared
+//! Pratt driver (`dark_lang_common::pratt`), building the lossless tree in post-order with the shared `CstBuilder` (no
+//! event log, no second pass). Every token the parser takes becomes a child of the node being built, and a token it skips
+//! goes into an `Error` node, so the tree holds the whole source in order.
+//!
+//! The lexer balanced every bracket, so a construct inside brackets is bounded by its closing token: an error inside
+//! never runs past it. Statement ends follow section 44: inside `( )` and `[ ]` a line end means nothing; elsewhere an
+//! expression goes on to the next line only after an operator that is infix by its spaces, or at a leading `.`.
+//!
+//! Forms (`if`, `for`, `match`, ...) are matched from the table of the forms in force (`forms.rs`, `form.rs`):
+//! the trusted libraries' and those of the `use.syntax` imports above. `defer`, `unsafe`, the jumps and labels are the
+//! compiler's (section 44).
+
+mod decl;
+mod expr;
+mod form;
+mod pat;
+mod stmt;
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use smallvec::SmallVec;
+
+use dark_lang_common::cst::{CstBuilder, CstChild, Mark};
+use dark_lang_common::index::Index;
+use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
+use dark_lang_common::value_store::{IdentifierId, SharedValueStores};
+use dark_lang_diagnostics::annotated_string::AnnotatedString;
+use dark_lang_diagnostics::basic::DiagnosticBuilder;
+use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
+use dark_lang_diagnostics::consumer::{Consumer, ErrorTrackingConsumer};
+use dark_lang_diagnostics::emitter::Emitter;
+use dark_lang_diagnostics::errors::Diag;
+use dark_lang_diagnostics::errors::diganostic_error::{
+    ExpectedToken, FormMismatch, StatementNotEnded,
+};
+
+use self::form::FormCx;
+use super::Tok;
+use super::forms::{Forms, Item};
+use super::lex::Tokens;
+use super::ops::{Group, OpInfo, Operators};
+use super::tree::{LocalDecl, NodeId, NodeKind as K, Scope, Tree, scope_bloom_bit};
+use crate::vm::CompileVm;
+
+/// The words the parser knows. They are names to the lexer; the parser compares interned ids.
+#[derive(Clone, Copy)]
+pub struct Words {
+    pub(super) fn_: IdentifierId,
+    pub(super) struct_: IdentifierId,
+    pub(super) enum_: IdentifierId,
+    pub(super) union_: IdentifierId,
+    pub(super) trait_: IdentifierId,
+    pub(super) extend: IdentifierId,
+    pub(super) use_: IdentifierId,
+    pub(super) else_: IdentifierId,
+    pub(super) in_: IdentifierId,
+    pub(super) return_: IdentifierId,
+    pub(super) break_: IdentifierId,
+    pub(super) continue_: IdentifierId,
+    pub(super) defer: IdentifierId,
+    pub(super) unsafe_: IdentifierId,
+    pub(super) where_: IdentifierId,
+    pub(super) is: IdentifierId,
+    pub(super) within: IdentifierId,
+    pub(super) inout: IdentifierId,
+    pub(super) out: IdentifierId,
+    pub(super) move_: IdentifierId,
+    pub(super) some: IdentifierId,
+    pub(super) using: IdentifierId,
+    pub(super) run: IdentifierId,
+    pub(super) ir: IdentifierId,
+    pub(super) syntax: IdentifierId,
+    pub(super) wildcard: IdentifierId,
+    // operator spellings the grammar checks itself (an operator token's payload is its spelling's id)
+    pub(super) bar: IdentifierId,
+    pub(super) bar_bar: IdentifierId,
+    pub(super) dot_dot: IdentifierId,
+    pub(super) dot_dot_eq: IdentifierId,
+    pub(super) bang: IdentifierId,
+    pub(super) percent: IdentifierId,
+    pub(super) minus: IdentifierId,
+    pub(super) ellipsis: IdentifierId,
+    pub(super) dot_star: IdentifierId,
+}
+
+impl Words {
+    pub fn new(stores: &SharedValueStores) -> Self {
+        let ids = stores.identifiers();
+        let w = |s: &str| ids.intern(s);
+        Words {
+            fn_: w("fn"),
+            struct_: w("struct"),
+            enum_: w("enum"),
+            union_: w("union"),
+            trait_: w("trait"),
+            extend: w("extend"),
+            use_: w("use"),
+            else_: w("else"),
+            in_: w("in"),
+            return_: w("return"),
+            break_: w("break"),
+            continue_: w("continue"),
+            defer: w("defer"),
+            unsafe_: w("unsafe"),
+            where_: w("where"),
+            is: w("is"),
+            within: w("within"),
+            inout: w("inout"),
+            out: w("out"),
+            move_: w("move"),
+            some: w("some"),
+            using: w("using"),
+            run: w("run"),
+            ir: w("ir"),
+            syntax: w("syntax"),
+            wildcard: w("_"),
+            bar: w("|"),
+            bar_bar: w("||"),
+            dot_dot: w(".."),
+            dot_dot_eq: w("..="),
+            bang: w("!"),
+            percent: w("%"),
+            minus: w("-"),
+            ellipsis: w("..."),
+            dot_star: w(".*"),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn is_mode(&self, w: IdentifierId) -> bool {
+        w == self.in_ || w == self.inout || w == self.out || w == self.move_
+    }
+}
+
+/// Parses a lexed file into its tree. Errors are reported to `consumer`; the tree always comes back, with `Error` nodes
+/// where the source didn't fit. The flag says whether anything was reported.
+pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
+    let forms = cx.forms.clone();
+    let mut p = Parser::new(tokens, cx);
+    p.file();
+    debug_assert!(p.open_scopes.is_empty(), "every scope opened closes");
+    let had_errors = p.consumer.seen_error();
+    (
+        Tree {
+            cst: p.b.finish_tree(),
+            forms,
+            scopes: p.scopes,
+            decls: p.decls,
+            prev_in_scope: p.prev_in_scope,
+        },
+        had_errors,
+    )
+}
+
+/// What the parser works with besides the file's tokens: the session's grammar, forms and VM, and where errors go.
+pub struct ParseCx<'t> {
+    pub ops: &'t Operators,
+    pub words: &'t Words,
+    /// The forms the statements and operands are matched against (`forms.rs`): the workspace's syntax files'.
+    pub forms: &'t Arc<Forms>,
+    /// The session's compile-time VM, for code that runs while parsing.
+    pub vm: &'t CompileVm,
+    pub consumer: Arc<dyn Consumer>,
+    pub codes: Arc<DiagnosticCodeRegistry>,
+}
+
+pub(super) struct Parser<'t> {
+    pub(super) t: &'t Tokens,
+    pub(super) cx: ParseCx<'t>,
+    /// `cx.forms`, without the `Arc`: the hot path reads it for every token.
+    pub(super) forms: &'t Forms,
+    /// Statements here are items (the file, an item block): a form of category `item` wins a tie with `stmt`.
+    pub(super) items: bool,
+    /// Inside the brackets a form's own tokens opened (`match`'s `{ }`): an expression capture there is a full
+    /// expression, not a head that a `{` ends.
+    pub(super) in_form_bracket: bool,
+    /// The form groups active here (bit `Form::group`): the trusted packages' from the start, and each syntax import's
+    /// from its line to the end of its block (an import is scoped to the file or block that wrote it, section 6).
+    pub(super) active: u64,
+    /// The namespaced syntax imports in scope (`tensor :: use.syntax ...`): a form of the group is written after the
+    /// name and a glued `.` (`tensor.for ...`). Scoped as `active` is.
+    pub(super) namespaces: SmallVec<[(IdentifierId, u8); 2]>,
+    /// The expression form a statement chose at its first token (where it is, which form): the operand there takes it
+    /// instead of ranking the candidates again.
+    pub(super) chosen: Option<(usize, usize)>,
+    pub(super) w: Words,
+    pub(super) b: CstBuilder<K>,
+    pub(super) pos: usize,
+    /// The closing token of the innermost bracketed construct (or the file's end): parsing never passes it.
+    pub(super) end: usize,
+    /// Inside `( )` or `[ ]`: a line end means nothing.
+    pub(super) free_lines: bool,
+    /// In an `if`, `while`, `match` or loop head: a `{` starts the body, never a struct literal or a closure.
+    pub(super) no_brace: bool,
+    /// In a closure's parameters: `|` ends them, so it is not a union type or an or-pattern.
+    pub(super) no_bar: bool,
+    /// A report was made since the last statement ended well: more would be noise from the same mistake.
+    pub(super) quiet: bool,
+    /// Expression nesting, bounded by `MAX_NESTING`.
+    pub(super) depth: u32,
+    /// The bodies' scopes so far, and the open ones (innermost last): `Tree::scopes`.
+    pub(super) scopes: Vec<Scope>,
+    pub(super) open_scopes: SmallVec<[u32; 8]>,
+    /// The local declarations so far: `Tree::decls`.
+    pub(super) decls: Vec<LocalDecl>,
+    /// Parallel to `decls`: previous declaration in the same scope (`u32::MAX` = none).
+    pub(super) prev_in_scope: Vec<u32>,
+    /// `cx.consumer`, tracking whether an error was reported.
+    pub(super) consumer: Arc<ErrorTrackingConsumer>,
+}
+
+/// Precedence levels on the shared driver (`dark_lang_common::pratt`): the groups' levels (section 22), then prefix
+/// and postfix operators above every infix group.
+pub(super) const PREFIX: u8 = Group::Shift.level() + 1;
+pub(super) const POSTFIX: u8 = PREFIX + 1;
+/// A minimum binding power above assignment (and `else`): an expression that `=` ends (a default, `{x=}`, a `where`
+/// before `= body`).
+pub(super) const NO_ASSIGN: u8 = Group::Assignment.level() * 2 + 2;
+/// A minimum binding power that takes ranges and everything tighter (a pattern's value: `1..=9`).
+pub(super) const RANGE: u8 = Group::Range.level() * 2;
+/// Deeper nesting than this is an error, not a stack overflow.
+pub(super) const MAX_NESTING: u32 = 256;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Fixity {
+    Prefix,
+    Postfix,
+    Infix,
+}
+
+// an IR section is a group too: skipped whole, never entered
+#[inline(always)]
+pub(super) fn is_opening(k: Tok) -> bool {
+    matches!(
+        k,
+        Tok::LParen | Tok::LBracket | Tok::LBrace | Tok::IrFnBegin | Tok::IrSnippetBegin
+    )
+}
+
+#[inline(always)]
+pub(super) fn is_closing(k: Tok) -> bool {
+    matches!(
+        k,
+        Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::IrFnEnd | Tok::IrSnippetEnd
+    )
+}
+
+impl<'t> Parser<'t> {
+    fn new(t: &'t Tokens, cx: ParseCx<'t>) -> Self {
+        let tok_count = t.size();
+        Parser {
+            t,
+            consumer: Arc::new(ErrorTrackingConsumer::new(cx.consumer.clone())),
+            forms: cx.forms,
+            w: *cx.words,
+            cx,
+            // Empirically ~0.9-1.1 nodes and ~2.0 children per token: pre-reserving avoids repeated Vec reallocs.
+            b: CstBuilder::with_capacity(tok_count, tok_count * 2),
+            pos: 0,
+            end: tok_count - 1,
+            free_lines: false,
+            no_brace: false,
+            no_bar: false,
+            items: true,
+            in_form_bracket: false,
+            active: 1,
+            namespaces: SmallVec::new(),
+            chosen: None,
+            quiet: false,
+            depth: 0,
+            scopes: Vec::new(),
+            open_scopes: SmallVec::new(),
+            decls: Vec::new(),
+            prev_in_scope: Vec::new(),
+        }
+    }
+
+    // MARK: Tokens
+
+    #[inline(always)]
+    pub(super) fn tok(&self, i: usize) -> TokenIndex {
+        TokenIndex::new(i as i32)
+    }
+
+    #[inline(always)]
+    pub(super) fn kind_at(&self, i: usize) -> Tok {
+        if i >= self.end {
+            Tok::FileEnd
+        } else {
+            self.t.get_kind(self.tok(i))
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn kind(&self) -> Tok {
+        self.kind_at(self.pos)
+    }
+
+    #[inline(always)]
+    pub(super) fn at(&self, k: Tok) -> bool {
+        self.kind() == k
+    }
+
+    #[inline(always)]
+    pub(super) fn at_end(&self) -> bool {
+        self.pos >= self.end
+    }
+
+    #[inline(always)]
+    pub(super) fn word_at(&self, i: usize) -> Option<IdentifierId> {
+        (self.kind_at(i) == Tok::Identifier).then(|| self.t.get_identifier(self.tok(i)))
+    }
+
+    #[inline(always)]
+    pub(super) fn at_word(&self, w: IdentifierId) -> bool {
+        self.word_at(self.pos) == Some(w)
+    }
+
+    /// The token's spelling, borrowed from the token buffer or the value store (no copy).
+    pub(super) fn text(&self, i: usize) -> std::borrow::Cow<'t, str> {
+        self.t.get_token_text(self.tok(i))
+    }
+
+    /// An operator token's spelling, as its interned id.
+    #[inline(always)]
+    pub(super) fn op(&self, i: usize) -> Option<IdentifierId> {
+        (self.kind_at(i) == Tok::Operator).then(|| self.t.get_identifier(self.tok(i)))
+    }
+
+    /// The operator at `i` is the one spelled `id`: an integer compare.
+    #[inline(always)]
+    pub(super) fn op_is(&self, i: usize, id: IdentifierId) -> bool {
+        self.op(i) == Some(id)
+    }
+
+    /// What the operator at `i` is (nothing for a token that is no operator, or an undeclared one).
+    #[inline(always)]
+    pub(super) fn info(&self, i: usize) -> OpInfo {
+        self.op(i)
+            .map_or_else(OpInfo::default, |id| self.cx.ops.get(id))
+    }
+
+    /// The operator at `i` is a range: `..` or `..=`.
+    #[inline(always)]
+    pub(super) fn is_range_op(&self, i: usize) -> bool {
+        self.op_is(i, self.w.dot_dot) || self.op_is(i, self.w.dot_dot_eq)
+    }
+
+    #[inline(always)]
+    pub(super) fn space_before(&self, i: usize) -> bool {
+        self.t.get_token_info(self.tok(i)).has_leading_space
+    }
+
+    #[inline(always)]
+    pub(super) fn newline_before(&self, i: usize) -> bool {
+        self.t.has_newline_before(self.tok(i))
+    }
+
+    /// The token at `i` is glued to the one before it.
+    #[inline(always)]
+    pub(super) fn glued(&self, i: usize) -> bool {
+        i < self.end && !self.space_before(i)
+    }
+
+    /// Takes the token: it becomes a child of the node being built.
+    #[inline(always)]
+    pub(super) fn bump(&mut self) -> TokenIndex {
+        let t = self.tok(self.pos);
+        if self.pos < self.t.size() {
+            self.b.token(t);
+            self.pos += 1;
+        }
+        t
+    }
+
+    #[inline(always)]
+    pub(super) fn last(&self) -> TokenIndex {
+        self.tok(self.pos.saturating_sub(1))
+    }
+
+    #[inline(always)]
+    pub(super) fn eat(&mut self, k: Tok) -> bool {
+        if self.at(k) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn expect(&mut self, k: Tok, what: &str) -> bool {
+        if self.eat(k) {
+            return true;
+        }
+        self.expected(what);
+        false
+    }
+
+    /// The token closing the bracket at `i`.
+    #[inline(always)]
+    pub(super) fn closer(&self, i: usize) -> usize {
+        self.t.get_matched_closing_token(self.tok(i)).index()
+    }
+
+    // MARK: Nodes
+
+    #[inline(always)]
+    pub(super) fn mark(&self) -> Mark {
+        self.b.start(self.tok(self.pos))
+    }
+
+    #[inline(always)]
+    pub(super) fn finish(&mut self, m: Mark, kind: K) -> NodeId {
+        let last = self.last();
+        let id = self.b.finish(m, kind, last);
+        if let Some(&scope) = self.open_scopes.last() {
+            self.in_scope(id, kind, scope);
+        }
+        id
+    }
+
+    // MARK: Scopes
+
+    /// A node finished inside a body: a name records its scope, a declaration its name (`Tree::local`).
+    fn in_scope(&mut self, id: NodeId, kind: K, scope: u32) {
+        let name_slot = match kind {
+            K::Name => {
+                self.b.set_data(id, NonZeroU32::new(scope + 1).expect("not zero"));
+                return;
+            }
+            K::Var | K::Const | K::PatBind => 1,
+            K::Param | K::VariadicParam => 2,
+            _ => return,
+        };
+        let cst = self.b.cst();
+        let mut name = cst.children_of(id).iter().filter_map(|c| match c {
+            CstChild::Node(n) => Some(n),
+            CstChild::Token(_) => None,
+        });
+        let Some(mut n) = name.nth(name_slot) else { return };
+        // `$T: type`: the binder's name
+        if matches!(cst.node(n).kind, K::Binder | K::BakeBinder) {
+            match cst.children_of(n).iter().find_map(|c| match c {
+                CstChild::Node(x) => Some(x),
+                CstChild::Token(_) => None,
+            }) {
+                Some(x) => n = x,
+                None => return,
+            }
+        }
+        if cst.node(n).kind != K::Name {
+            return;
+        }
+        let at = cst.node(n).token.start_index();
+        if !matches!(self.t.get_kind(at), Tok::Identifier | Tok::RawIdentifier) {
+            return;
+        }
+        let name = self.t.get_identifier(at);
+        let idx = self.decls.len() as u32;
+        let sc = &mut self.scopes[scope as usize];
+        let prev = sc.last_decl;
+        sc.last_decl = idx;
+        sc.bloom |= scope_bloom_bit(name);
+        self.decls.push(LocalDecl { name, node: id, scope });
+        self.prev_in_scope.push(prev);
+    }
+
+    /// Opens a scope inside the current one (a function opens the outermost).
+    pub(super) fn open_scope(&mut self) {
+        let parent = self.open_scopes.last().copied();
+        self.open_scopes.push(self.scopes.len() as u32);
+        self.scopes.push(Scope::new(parent));
+    }
+
+    pub(super) fn close_scope(&mut self) {
+        self.open_scopes.pop();
+    }
+
+    /// A node of one token.
+    #[inline]
+    pub(super) fn leaf(&mut self, kind: K) -> NodeId {
+        let m = self.mark();
+        self.bump();
+        self.finish(m, kind)
+    }
+
+    /// An absent part, so a construct's sub-nodes keep fixed slots.
+    #[inline]
+    pub(super) fn none(&mut self) -> NodeId {
+        let m = self.mark();
+        self.finish(m, K::None)
+    }
+
+    #[inline(always)]
+    pub(super) fn kind_of(&self, n: NodeId) -> K {
+        self.b.cst().node(n).kind
+    }
+
+    pub(super) fn sub_nodes(&self, n: NodeId) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
+        self.b.cst().children_of(n).iter().filter_map(|c| match c {
+            CstChild::Node(id) => Some(id),
+            CstChild::Token(_) => None,
+        })
+    }
+
+    /// A finished node's first own token.
+    pub(super) fn token_of(&self, n: NodeId) -> Option<TokenIndex> {
+        self.b.cst().children_of(n).iter().find_map(|c| match c {
+            CstChild::Token(t) => Some(t),
+            CstChild::Node(_) => None,
+        })
+    }
+
+    // MARK: Reports and recovery
+
+    pub(super) fn report(&mut self, at: usize, diag: Diag) {
+        self.report_with(at, diag, |b| b);
+    }
+
+    /// The one funnel for reports (one per statement); `enrich` adds labels and help, as the IR parser's `report`.
+    pub(super) fn report_with<F>(&mut self, at: usize, diag: Diag, enrich: F)
+    where
+        F: for<'d> FnOnce(DiagnosticBuilder<'d, TokenIndex>) -> DiagnosticBuilder<'d, TokenIndex>,
+    {
+        if self.quiet {
+            return;
+        }
+        self.quiet = true;
+        let at = self.tok(at.min(self.t.size() - 1));
+        let converter = TokenDiagnosticConverter::new(self.t);
+        let consumer = self.consumer.clone() as Arc<dyn Consumer>;
+        let emitter = Emitter::with_registry(&consumer, &converter, self.cx.codes.clone());
+        enrich(emitter.error(at, diag)).emit().expect("emits");
+    }
+
+    /// A form's item is not what it should be: E253, with the form's first token labelled and its usage, generated
+    /// from the form's items, as the `syntax:` help (the item marked, and the forms that start the same way).
+    fn form_error(&mut self, cx: FormCx, item: &Item, what: &str) {
+        let found = self.found();
+        let forms = self.forms;
+        let spelled = forms.at(cx.form).spelling();
+        let kw = self.tok(cx.kw);
+        let note = AnnotatedString::builder()
+            .plain("in this ")
+            .code(spelled.clone())
+            .build();
+        let help = forms.help(cx.form, Some(item));
+        self.report_with(self.pos, FormMismatch::diag(&spelled, what, &found), |b| {
+            b.note_at_loc(kw, note).help(help)
+        });
+    }
+
+    fn found(&self) -> String {
+        match self.kind() {
+            Tok::FileEnd => "the end of the file".into(),
+            _ if self.at_end() => "the closing bracket".into(),
+            _ => format!("`{}`", self.text(self.pos)),
+        }
+    }
+
+    pub(super) fn expected(&mut self, what: &str) {
+        let found = self.found();
+        self.report(self.pos, ExpectedToken::diag(what, &found));
+    }
+
+    /// Takes the tokens up to `to` into an `Error` node.
+    pub(super) fn skip_to(&mut self, to: usize) -> NodeId {
+        let m = self.mark();
+        while self.pos < to {
+            self.bump();
+        }
+        self.finish(m, K::Error)
+    }
+
+    /// An `Error` node over the tokens up to where a statement can start again: a line start, a `;`, or the end of the
+    /// enclosing brackets. Bracket groups are taken whole.
+    pub(super) fn recover(&mut self) -> NodeId {
+        let first = self.pos;
+        let mut to = self.pos;
+        while to < self.end
+            && self.kind_at(to) != Tok::Semi
+            && (to == first || !self.newline_before(to))
+        {
+            to = if is_opening(self.kind_at(to)) {
+                self.closer(to) + 1
+            } else {
+                to + 1
+            };
+        }
+        self.skip_to(to.min(self.end))
+    }
+
+    /// Something the grammar can't take here: reported, and taken as an `Error` node unless it ends the construct.
+    pub(super) fn unexpected(&mut self, what: &str) -> NodeId {
+        self.expected(what);
+        let m = self.mark();
+        if !self.at_end()
+            && !is_closing(self.kind())
+            && !self.at(Tok::Semi)
+            && !self.newline_before(self.pos)
+        {
+            let to = if is_opening(self.kind()) {
+                self.closer(self.pos) + 1
+            } else {
+                self.pos + 1
+            };
+            while self.pos < to {
+                self.bump();
+            }
+        }
+        self.finish(m, K::Error)
+    }
+
+    /// After a report where nothing was taken: takes one token, so a loop goes on.
+    pub(super) fn progress(&mut self, before: usize) {
+        if self.pos == before && !self.at_end() {
+            self.skip_to(before + 1);
+        }
+    }
+
+    /// Parses inside the brackets opening at the current token, then takes the closer. What the construct didn't take
+    /// becomes an `Error` node.
+    pub(super) fn within<R>(&mut self, free_lines: bool, f: impl FnOnce(&mut Self) -> R) -> R {
+        let close = self.closer(self.pos);
+        self.bump();
+        let saved = (
+            self.end,
+            self.free_lines,
+            self.no_brace,
+            self.no_bar,
+            self.in_form_bracket,
+        );
+        self.end = close;
+        self.free_lines = free_lines;
+        self.no_brace = false;
+        self.no_bar = false;
+        self.in_form_bracket = false;
+        let (active, namespaces) = (self.active, self.namespaces.len());
+        let r = f(self);
+        // what a syntax import inside activated ends with its block
+        self.active = active;
+        self.namespaces.truncate(namespaces);
+        if self.pos < close {
+            self.expected("the closing bracket");
+            self.skip_to(close);
+        }
+        (
+            self.end,
+            self.free_lines,
+            self.no_brace,
+            self.no_bar,
+            self.in_form_bracket,
+        ) = saved;
+        self.bump();
+        r
+    }
+
+    /// Items separated by `,`, a trailing one allowed.
+    pub(super) fn list(&mut self, mut item: impl FnMut(&mut Self)) {
+        while !self.at_end() {
+            let before = self.pos;
+            item(self);
+            if self.pos == before && !self.at_end() {
+                self.unexpected("a list item");
+                self.progress(before);
+            }
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+    }
+
+    /// Items separated by `,` or line ends (struct fields, enum variants, match arms).
+    pub(super) fn lines(&mut self, mut item: impl FnMut(&mut Self)) {
+        while !self.at_end() {
+            if self.eat(Tok::Comma) || self.eat(Tok::Semi) {
+                continue;
+            }
+            let before = self.pos;
+            item(self);
+            if self.pos == before {
+                self.unexpected("a member");
+                self.progress(before);
+            } else if !self.at_end()
+                && !self.at(Tok::Comma)
+                && !self.at(Tok::Semi)
+                && !self.newline_before(self.pos)
+            {
+                self.report(self.pos, StatementNotEnded::diag());
+                self.recover();
+            }
+            self.quiet = false;
+        }
+    }
+}

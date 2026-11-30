@@ -97,20 +97,25 @@ pub fn build(
     let sccs = strongly_connected(&edges);
 
     let mut in_cycle = vec![false; parked.len()];
+    let mut scc_mark = vec![0u32; parked.len()];
 
-    for scc in &sccs {
+    for (scc_idx, scc) in sccs.iter().enumerate() {
         let cycle = scc.len() > 1 || edges[scc[0]].iter().any(|&(j, _)| j == scc[0]);
         if !cycle {
             continue;
+        }
+        let mark = (scc_idx + 1) as u32;
+        for &i in scc {
+            scc_mark[i] = mark;
+            in_cycle[i] = true;
         }
 
         let mut members: Vec<(TaskId, Key)> = scc
             .iter()
             .map(|&i| {
-                in_cycle[i] = true;
                 let (_, k) = edges[i]
                     .iter()
-                    .find(|(j, _)| scc.contains(j))
+                    .find(|&&(j, _)| scc_mark[j] == mark)
                     .expect("a cycle member points inside it");
                 (parked[i].0, *k)
             })

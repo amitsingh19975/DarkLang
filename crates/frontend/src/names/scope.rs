@@ -23,10 +23,12 @@ pub struct Scope {
 
 impl Scope {
     /// The entities the module itself declares (or imports) under `name`.
+    #[inline]
     pub fn get(&self, name: IdentifierId) -> &[EntityId] {
         self.names.get(&name).map_or(&[], |e| e.as_slice())
     }
 
+    #[inline]
     pub fn globs(&self) -> &[FileId] {
         &self.globs
     }
@@ -39,6 +41,7 @@ impl Scope {
         self.names.entry(name).or_default().push(entity);
     }
 
+    #[inline]
     pub fn extensions(&self) -> &[(EntityId, SmallVec<[(IdentifierId, EntityId); 4]>)] {
         &self.extensions
     }
@@ -78,8 +81,24 @@ pub enum Offered {
     Wait,
 }
 
-/// The name `name` in the module `from` (its own names, then its globs).
+/// The name `name` in the module `from` (its own names, then its globs), computing a did-you-mean suggestion on miss.
 pub fn lookup(sources: &Sources, entities: &Entities, from: FileId, name: IdentifierId) -> Lookup {
+    lookup_inner(sources, entities, from, name, true)
+}
+
+/// Like [`lookup`], but skips Levenshtein did-you-mean search when the caller does not report missing-name suggestions
+/// (e.g. probing whether a name is a type, module, operator, or assignable variable).
+pub(crate) fn lookup_fast(sources: &Sources, entities: &Entities, from: FileId, name: IdentifierId) -> Lookup {
+    lookup_inner(sources, entities, from, name, false)
+}
+
+fn lookup_inner(
+    sources: &Sources,
+    entities: &Entities,
+    from: FileId,
+    name: IdentifierId,
+    want_suggestion: bool,
+) -> Lookup {
     let Some(scope) = sources.get(from).scope.get() else {
         return Lookup::Wait(from);
     };
@@ -89,7 +108,7 @@ pub fn lookup(sources: &Sources, entities: &Entities, from: FileId, name: Identi
         for &e in own {
             match entities.get(e).kind {
                 EntityKind::Import(Import::Item { from: module, item }) => {
-                    match offered(sources, entities, module, item, from) {
+                    match offered_inner(sources, entities, module, item, from, false) {
                         Offered::Found(targets) => found.extend(targets),
                         Offered::Wait => return Lookup::Wait(module),
                         // reported where the import is
@@ -104,7 +123,9 @@ pub fn lookup(sources: &Sources, entities: &Entities, from: FileId, name: Identi
     let mut hit: Option<(FileId, SmallVec<[EntityId; 1]>)> = None;
     let mut others: SmallVec<[FileId; 2]> = SmallVec::new();
     for &module in scope.globs() {
-        match offered(sources, entities, module, name, from) {
+        // Never compute per-glob edit-distance suggestions here: a miss in one glob is normal when
+        // another glob declares the name.
+        match offered_inner(sources, entities, module, name, from, false) {
             Offered::Found(ids) => match &hit {
                 None => hit = Some((module, ids)),
                 Some(_) => others.push(module),
@@ -120,23 +141,28 @@ pub fn lookup(sources: &Sources, entities: &Entities, from: FileId, name: Identi
         }
         Some((_, ids)) => Lookup::Found(ids),
         None => {
-            let ids = sources.lexed(from).value_store.identifiers();
-            let mut names: Vec<IdentifierId> = scope.names().collect();
-            for &module in scope.globs() {
-                if let Some(glob) = sources.get(module).scope.get() {
-                    names.extend(glob.names().filter(|&n| {
-                        let all = glob.get(n);
-                        all.iter().any(|&e| visible(sources, entities, e, from))
-                    }));
+            let suggestion = if want_suggestion {
+                let ids = sources.lexed(from).value_store.identifiers();
+                let mut names: Vec<IdentifierId> = scope.names().collect();
+                for &module in scope.globs() {
+                    if let Some(glob) = sources.get(module).scope.get() {
+                        names.extend(glob.names().filter(|&n| {
+                            glob.get(n)
+                                .iter()
+                                .any(|&e| visible(sources, entities, e, from))
+                        }));
+                    }
                 }
-            }
-            let suggestion = suggest(ids.get(name), names.iter().map(|&n| ids.get(n)));
+                suggest(ids.get(name), names.iter().map(|&n| ids.get(n)))
+            } else {
+                None
+            };
             Lookup::Missing { suggestion }
         }
     }
 }
 
-/// What `module` offers code in the file `to` under `name`.
+/// What `module` offers code in the file `to` under `name` (with a did-you-mean suggestion on miss).
 pub fn offered(
     sources: &Sources,
     entities: &Entities,
@@ -144,36 +170,66 @@ pub fn offered(
     name: IdentifierId,
     to: FileId,
 ) -> Offered {
+    offered_inner(sources, entities, module, name, to, true)
+}
+
+/// Like [`offered`], without computing did-you-mean suggestions on miss.
+pub(crate) fn offered_fast(
+    sources: &Sources,
+    entities: &Entities,
+    module: FileId,
+    name: IdentifierId,
+    to: FileId,
+) -> Offered {
+    offered_inner(sources, entities, module, name, to, false)
+}
+
+fn offered_inner(
+    sources: &Sources,
+    entities: &Entities,
+    module: FileId,
+    name: IdentifierId,
+    to: FileId,
+    want_suggestion: bool,
+) -> Offered {
     let Some(scope) = sources.get(module).scope.get() else {
         return Offered::Wait;
     };
     let all = scope.get(name);
-    let found: SmallVec<[EntityId; 1]> = all
-        .iter()
-        .copied()
-        .filter(|&e| visible(sources, entities, e, to))
-        .collect();
-    if !found.is_empty() {
-        return Offered::Found(found);
-    }
-    if let Some(&e) = all
-        .iter()
-        .find(|&&e| !matches!(entities.get(e).kind, EntityKind::Import(_)))
-    {
-        return Offered::Private(entities.get(e).visibility);
-    }
-    let ids = sources.lexed(module).value_store.identifiers();
-    let names = scope.names().filter(|&n| {
-        scope
-            .get(n)
+    if !all.is_empty() {
+        let same_pkg = sources.get(module).package == sources.get(to).package;
+        let found: SmallVec<[EntityId; 1]> = all
             .iter()
-            .any(|&e| visible(sources, entities, e, to))
-    });
-    let suggestion = suggest(ids.get(name), names.map(|n| ids.get(n)));
+            .copied()
+            .filter(|&e| entities.get(e).visible_from(same_pkg))
+            .collect();
+        if !found.is_empty() {
+            return Offered::Found(found);
+        }
+        if let Some(&e) = all
+            .iter()
+            .find(|&&e| !matches!(entities.get(e).kind, EntityKind::Import(_)))
+        {
+            return Offered::Private(entities.get(e).visibility);
+        }
+    }
+    let suggestion = if want_suggestion {
+        let ids = sources.lexed(module).value_store.identifiers();
+        let names = scope.names().filter(|&n| {
+            scope
+                .get(n)
+                .iter()
+                .any(|&e| visible(sources, entities, e, to))
+        });
+        suggest(ids.get(name), names.map(|n| ids.get(n)))
+    } else {
+        None
+    };
     Offered::Missing { suggestion }
 }
 
 /// Whether code in `to` may name the entity `e` of another module.
+#[inline]
 fn visible(sources: &Sources, entities: &Entities, e: EntityId, to: FileId) -> bool {
     let entity = entities.get(e);
     entity.visible_from(sources.get(entity.file).package == sources.get(to).package)

@@ -197,7 +197,7 @@ Arg :: struct(c) {
 }
 
 // the widths are fixed (not `usize`): a blob is read by the compiler on the host for a target that may be another size
-// the range of a `Range(T, lo, hi)` integer (`restricted`): the bit patterns of `lo` and `hi`; a range that wraps (`lo > hi` as `T` orders them) holds
+// the range of a `T within lo..=hi` integer (`restricted`): the bit patterns of `lo` and `hi`; a range that wraps (`lo > hi` as `T` orders them) holds
 // `lo` up to the largest value and the smallest up to `hi`. The free patterns, where a packed `Option(T)` keeps its none, are the ones after `hi`
 RangeEntry :: struct(c) {
     lo: u128,

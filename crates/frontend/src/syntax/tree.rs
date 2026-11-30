@@ -47,6 +47,8 @@ node_kinds! {
     Wildcard,
     /// `.x`: a member of the expected type.
     ImplicitMember,
+    /// `u32 within 0..=100`: an integer type restricted to a range (section 24): (type, range).
+    Within,
     /// `$0`, `$1`: a closure's parameter by position.
     PositionalParam,
     /// `#loc`, `#known`: a compile-time name; called like a function when arguments follow.
@@ -258,12 +260,50 @@ pub struct Tree {
     pub scopes: Vec<Scope>,
     /// The local declarations, in node order: a local (`x := ...`), a parameter, a pattern's binding, a local constant.
     pub decls: Vec<LocalDecl>,
+    /// Parallel to `decls`: index of the previous declaration in the same scope (`u32::MAX` = none).
+    pub(crate) prev_in_scope: Vec<u32>,
 }
 
-/// A scope of a body: the one around it, if any.
+/// A scope of a body: the one around it, if any, plus its per-scope local chain and 64-bit Bloom filter (16 bytes).
 #[derive(Clone, Copy, Debug)]
 pub struct Scope {
-    pub parent: Option<u32>,
+    /// 64-bit Bloom mask over declared identifier ids in this scope: skips scopes that cannot hold `name` in 1 op.
+    pub(crate) bloom: u64,
+    /// Enclosing scope index (`u32::MAX` = none).
+    pub(crate) parent_raw: u32,
+    /// Index into `Tree::decls` of the last declaration in this scope (`u32::MAX` = none).
+    pub(crate) last_decl: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<Scope>() == 16);
+
+impl Scope {
+    #[inline(always)]
+    pub(crate) const fn new(parent: Option<u32>) -> Self {
+        Scope {
+            bloom: 0,
+            parent_raw: match parent {
+                Some(p) => p,
+                Option::None => u32::MAX,
+            },
+            last_decl: u32::MAX,
+        }
+    }
+
+    #[inline(always)]
+    pub const fn parent(self) -> Option<u32> {
+        if self.parent_raw == u32::MAX {
+            Option::None
+        } else {
+            Some(self.parent_raw)
+        }
+    }
+}
+
+#[inline(always)]
+pub(crate) fn scope_bloom_bit(name: IdentifierId) -> u64 {
+    let x = (name.value() as u32).wrapping_mul(0x9E37_79B1);
+    1u64 << (x >> 26)
 }
 
 /// A name a body declares: its name, its declaration node (`Var`, `Param`, `PatBind`, `Const`), its scope.
@@ -284,6 +324,7 @@ impl Tree {
     }
 
     /// The scope a name inside a body is in.
+    #[inline]
     pub fn scope_of(&self, n: NodeId) -> Option<u32> {
         let node = self.cst.node(n);
         match (node.kind, node.data) {
@@ -295,36 +336,77 @@ impl Tree {
     /// The local `name` names at the use `at`: the last declaration before it (a smaller node id: post-order puts a
     /// declaration before the code after it, and after its own value, so `x := x + 1` reads the `x` before it) in its
     /// scope or one around it.
+    ///
+    /// Walks only the enclosing scopes (typically depth 1-4) and uses a per-scope Bloom filter + linked chain so
+    /// resolution is O(locals in enclosing scopes) rather than O(decls in file).
+    #[inline]
     pub fn local(&self, name: IdentifierId, at: NodeId) -> Option<NodeId> {
-        let scope = self.scope_of(at)?;
-        let end = self.decls.partition_point(|d| d.node < at);
-        self.decls[..end]
-            .iter()
-            .rev()
-            .find(|d| d.name == name && self.encloses(d.scope, scope))
-            .map(|d| d.node)
-    }
-
-    /// Whether `outer` is `inner` or a scope around it.
-    fn encloses(&self, outer: u32, mut inner: u32) -> bool {
+        let mut scope = self.scope_of(at)?;
+        let bit = scope_bloom_bit(name);
         loop {
-            if inner == outer {
-                return true;
+            let sc = self.scopes[scope as usize];
+            if sc.bloom & bit != 0 {
+                let mut idx = sc.last_decl;
+                while idx != u32::MAX {
+                    let d = self.decls[idx as usize];
+                    if d.node < at && d.name == name {
+                        return Some(d.node);
+                    }
+                    idx = self.prev_in_scope[idx as usize];
+                }
             }
-            match self.scopes[inner as usize].parent {
-                Some(p) => inner = p,
-                Option::None => return false,
+            match sc.parent() {
+                Some(p) => scope = p,
+                Option::None => return Option::None,
             }
         }
     }
 
     /// The form a `Form` node is of.
+    #[inline]
     pub fn form(&self, n: NodeId) -> Option<&Form> {
         let node = self.cst.node(n);
         match (node.kind, node.data) {
             (NodeKind::Form, Some(d)) => Some(self.forms.at(d.get() as usize - 1)),
             _ => Option::None,
         }
+    }
+
+    /// The built-in form tag of `n`, if `n` is a `Form` whose body builds `builtin.node.X(...)`.
+    #[inline]
+    pub fn builtin_form(&self, n: NodeId) -> Option<super::forms::BuiltinForm> {
+        self.form(n)?.builtin
+    }
+
+    /// The path of `@compiler(X.y)` among a declaration's `Attrs`, as written (shared by `declare` and `header`).
+    pub(crate) fn compiler_binding(
+        &self,
+        tokens: &Tokens,
+        attrs: NodeId,
+        compiler_id: IdentifierId,
+    ) -> Option<String> {
+        if self.kind(attrs) != NodeKind::Attrs {
+            return Option::None;
+        }
+        let attr = self
+            .nodes(attrs)
+            .filter(|&a| self.kind(a) == NodeKind::Attr)
+            .find(|&a| {
+                self.nodes(a).next().is_some_and(|p| {
+                    self.kind(p) == NodeKind::Name
+                        && self.token(p).is_some_and(|at| {
+                            tokens.get_kind(at) == super::Tok::Identifier
+                                && tokens.get_identifier(at) == compiler_id
+                        })
+                })
+            })?;
+        let arg = self.nodes(attr).nth(1)?;
+        let span = self.span(arg);
+        Some(
+            (span.start_index().value()..=span.end_index().value())
+                .map(|i| tokens.get_token_text(TokenIndex::new(i)))
+                .collect(),
+        )
     }
 
     /// The `File` node: the last one.

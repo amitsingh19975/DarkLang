@@ -50,6 +50,15 @@ Base :: fn(T: type) -> type = builtin.integer.base(T)
 > :: fn.op(a: Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 = true
 ! :: fn.op.prefix(a: bool) -> bool = a
 && :: fn.op(a: bool, b: bool) -> bool = a
+
+@compiler(Option)
+Option :: enum($T: type) { none, some(T) }
+Range :: struct($T: type) { start: T, end: T }
+.. :: @operator(.infix, group = .range, name = \"range\")
+.. :: fn.op(a: Integer, b: Base(a.Type)) -> Range(Base(a.Type)) = Range(Base(a.Type)) { start = a, end = b }
+extend Range($T) where Integer(T) {
+    next :: fn(inout self) -> Option(T) = .none
+}
 ";
 
 const FORMS: &str = "@private
@@ -217,8 +226,8 @@ f :: fn() -> i32 {
 fn what_isnt_checked_yet_is_reported_once_per_body() {
     let (_, _, report) = checked(
         "f :: fn(a: i32, b: i32) -> i32 {
-    for x in a { }
-    for y in b { }
+    x := $0
+    y := $1
     return a
 }
 ",
@@ -542,4 +551,62 @@ g :: fn(d: Derived) {
     assert!(report.is_empty(), "{report}");
     let types: Vec<String> = (0..3).map(|i| local_type(&fe, f, i)).collect();
     assert_eq!(types, ["i32", "i32", "u8"]);
+}
+
+// MARK: Generic extensions and the iteration protocol
+
+#[test]
+fn generic_extension_methods_bind_their_target() {
+    let (fe, f, report) = checked(
+        "Pair :: struct($T: type) { a: T, b: T }
+extend Pair($T) {
+    first :: fn(self) -> T = self.a
+    swap :: fn(self) -> Self = Pair(T) { a = self.b, b = self.a }
+}
+extend $T where Integer(T) {
+    twice :: fn(self) -> Self = self
+}
+g :: fn(q: Pair(u8), n: i32, c: bool) {
+    a := q.first()
+    b := q.swap()
+    d := n.twice()
+    e := c.twice()
+}
+",
+    );
+    // `bool` is no integer: the blanket extension leaves it out
+    assert_eq!(codes(&report), ["E276"], "{report}");
+    let types: Vec<String> = (0..3).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(types, ["u8", "Pair(u8)", "i32"]);
+}
+
+#[test]
+fn a_for_loop_takes_its_elements_from_next() {
+    let (fe, f, report) = checked(
+        "Counter :: struct { n: u8 }
+extend Counter {
+    next :: fn(inout self) -> Option(u8) = .none
+}
+Bag :: struct { n: u8 }
+extend Bag {
+    iter :: fn(self) -> Counter = Counter { n = self.n }
+}
+g :: fn(k: u8, c: Counter, bag: Bag) {
+    for i in 0..10 { a := i }
+    for j in 0..k { b := j }
+    for x in c { d := x }
+    for y in bag { e := y }
+}
+",
+    );
+    assert!(report.is_empty(), "{report}");
+    let types: Vec<String> = (0..4).map(|i| local_type(&fe, f, i)).collect();
+    // a literal start takes the end's type: `0..k` counts in `u8`
+    assert_eq!(types, ["i32", "u8", "u8", "u8"]);
+}
+
+#[test]
+fn a_for_loop_over_what_has_no_next() {
+    let (_, _, report) = checked("g :: fn() {\n    for z in 5 { }\n}\n");
+    assert_eq!(codes(&report), ["E288"], "{report}");
 }

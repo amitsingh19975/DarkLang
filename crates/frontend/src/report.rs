@@ -1,10 +1,17 @@
-//! What reports share: fix-its built from tokens, so a suggestion can be applied, not only read.
+//! What reports share: fix-its built from tokens, and folder diagnostic reporting.
 
 use dark_lang_common::index::Index;
-use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
 use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
+use dark_lang_diagnostics::emitter::Emitter;
+use dark_lang_diagnostics::errors::diganostic_error::{
+    AmbiguousName, BadArguments, NeedsVm, NotAType, NotCheckedYet, NotCompileTime, TooDeep,
+    UnknownBuilder, UnknownName,
+};
 use dark_lang_diagnostics::span::Span;
 
+use crate::comptime::fold::{Located, Problem as FoldProblem};
+use crate::session::Session;
 use crate::syntax::{Tok, Tokens};
 
 /// The bytes of the token `at`.
@@ -46,4 +53,39 @@ pub fn source_text(tokens: &Tokens, first: TokenIndex, last: TokenIndex) -> Stri
     let start = tokens.get_token_offset(first) as usize;
     let end = tokens.get_token_offset(last) as usize + tokens.get_token_text(last).len();
     tokens.source.as_str().get(start..end).unwrap_or_default().to_string()
+}
+
+/// Reports what the folder found, each place once: a problem in a type function's body is found by every call of it.
+pub fn report_fold_problems(s: &mut Session, problems: Vec<Located>) {
+    for p in problems {
+        if !s.reported.insert((p.file, p.at)) {
+            continue;
+        }
+        let tokens = s.sources.lexed(p.file);
+        let converter = TokenDiagnosticConverter::new(tokens);
+        let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
+        fold_report(&emitter, tokens, p.at, &p.problem).emit().expect("emits");
+    }
+}
+
+/// A folder's problem as a report.
+pub fn fold_report<'e>(
+    emitter: &'e Emitter<'e, TokenIndex>,
+    tokens: &Tokens,
+    at: TokenIndex,
+    problem: &FoldProblem,
+) -> DiagnosticBuilder<'e, TokenIndex> {
+    match problem {
+        FoldProblem::UnknownName { name, suggestion } => {
+            did_you_mean(emitter.error(at, UnknownName::diag(name)), tokens, at, suggestion.as_deref())
+        }
+        FoldProblem::AmbiguousName { name } => emitter.error(at, AmbiguousName::diag(name)),
+        FoldProblem::NotCompileTime { name } => emitter.error(at, NotCompileTime::diag(name)),
+        FoldProblem::NotAType => emitter.error(at, NotAType::diag()),
+        FoldProblem::NeedsVm => emitter.error(at, NeedsVm::diag()),
+        FoldProblem::UnknownBuilder { path } => emitter.error(at, UnknownBuilder::diag(path)),
+        FoldProblem::BadArguments { what } => emitter.error(at, BadArguments::diag(what)),
+        FoldProblem::TooDeep => emitter.error(at, TooDeep::diag()),
+        FoldProblem::NotBuiltYet(what) => emitter.error(at, NotCheckedYet::diag(what)),
+    }
 }

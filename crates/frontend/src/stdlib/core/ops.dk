@@ -10,6 +10,8 @@
 ~   :: @operator(.prefix,                         name = "bitwise not")
 <<  :: @operator(.infix,  group = .shift,          name = "left shift")
 >>  :: @operator(.infix,  group = .shift,          name = "right shift")
+..  :: @operator(.infix,  group = .range,          name = "range")
+..= :: @operator(.infix,  group = .range,          name = "inclusive range")
 +%  :: @operator(.infix,  group = .addition,       name = "wrapping addition")
 -%  :: @operator(.infix,  group = .addition,       name = "wrapping subtraction")
 *%  :: @operator(.infix,  group = .multiplication, name = "wrapping multiplication")

@@ -1002,6 +1002,10 @@ pub mod diganostic_error {
             msg: ["this closure's parameters have no types"]
             , class: User
         };
+        NotIterable("E288", ty: &str) {
+            msg: [code(ty) " doesn't iterate"]
+            , class: User
+        };
         FormMismatch("E253", form: &str, expected: &str, found: &str) {
             msg: [code(form) " expects " expected(expected) " here, found " found(found)]
             , class: User

@@ -1,11 +1,11 @@
-use dark_lang_adt::map::{FastMap, FastSet};
+use dark_lang_adt::map::FastMap;
 use dark_lang_common::index::{Index, checked_index};
 use smallvec::SmallVec;
 
 use super::report::{self, Report};
 use super::worklist::{Where, Worklist};
 use crate::ids::TaskId;
-use crate::units::{Key, Stages, stages::Advanced};
+use crate::units::{EntityStage, FileStage, Key, PackageStage, Stage, Stages, UnitId, UnitKind, stages::Advanced};
 
 #[derive(Debug)]
 pub enum Step {
@@ -21,6 +21,7 @@ pub enum Step {
 }
 
 impl Step {
+    #[inline]
     pub fn wait(key: Key) -> Self {
         Step::Wait(smallvec::smallvec![key])
     }
@@ -67,6 +68,7 @@ pub struct Cx<'a> {
 }
 
 impl Cx<'_> {
+    #[inline]
     pub fn stages(&self) -> &Stages {
         self.stages
     }
@@ -81,13 +83,12 @@ impl Cx<'_> {
         self.made_for
     }
 
+    #[inline]
     pub fn need(&self, key: Key) -> Need {
-        if self.stages.reached(key) {
-            Need::Ready
-        } else if self.stages.failed(key) {
-            Need::Failed
-        } else {
-            Need::Wait
+        match self.stages.status(key) {
+            (true, _) => Need::Ready,
+            (false, true) => Need::Failed,
+            (false, false) => Need::Wait,
         }
     }
 
@@ -96,6 +97,7 @@ impl Cx<'_> {
         fail(self.stages, self.work, key)
     }
 
+    #[inline]
     pub fn advance(&mut self, key: Key) -> bool {
         match self.stages.advance(key) {
             Advanced::Moved { from } => {
@@ -117,6 +119,73 @@ pub enum Outcome {
     Stuck(Report),
 }
 
+const FILE_STRIDE: usize = FileStage::LAST as usize + 1;
+const ENTITY_STRIDE: usize = EntityStage::LAST as usize + 1;
+const PKG_STRIDE: usize = PackageStage::LAST as usize + 1;
+const UNSEEN: i32 = -2;
+const NO_PRODUCER: i32 = -1;
+
+/// Dense producer table for `gen == 0` keys, with `FastMap` fallback for `gen > 0`.
+#[derive(Default)]
+struct ProducerMap {
+    file: Vec<i32>,
+    entity: Vec<i32>,
+    pkg: Vec<i32>,
+    gen_map: FastMap<Key, i32>,
+}
+
+impl ProducerMap {
+    #[inline]
+    fn dense_slot(key: Key) -> Option<(UnitKind, usize)> {
+        if key.generation().0 != 0 {
+            return None;
+        }
+        let stage = key.stage() as usize;
+        Some(match key.unit() {
+            UnitId::File(f) => (UnitKind::File, f.index() * FILE_STRIDE + stage),
+            UnitId::Entity(e) => (UnitKind::Entity, e.index() * ENTITY_STRIDE + stage),
+            UnitId::Package(p) => (UnitKind::Package, p.index() * PKG_STRIDE + stage),
+        })
+    }
+
+    #[inline]
+    fn get_raw(&self, key: Key) -> i32 {
+        if let Some((kind, slot)) = Self::dense_slot(key) {
+            let table = match kind {
+                UnitKind::File => &self.file,
+                UnitKind::Entity => &self.entity,
+                UnitKind::Package => &self.pkg,
+            };
+            table.get(slot).copied().unwrap_or(UNSEEN)
+        } else {
+            self.gen_map.get(&key).copied().unwrap_or(UNSEEN)
+        }
+    }
+
+    #[inline]
+    fn set_raw(&mut self, key: Key, val: i32) {
+        if let Some((kind, slot)) = Self::dense_slot(key) {
+            let table = match kind {
+                UnitKind::File => &mut self.file,
+                UnitKind::Entity => &mut self.entity,
+                UnitKind::Package => &mut self.pkg,
+            };
+            if slot >= table.len() {
+                table.resize(slot + 1, UNSEEN);
+            }
+            table[slot] = val;
+        } else {
+            self.gen_map.insert(key, val);
+        }
+    }
+
+    #[inline]
+    fn get_task(&self, key: Key) -> Option<TaskId> {
+        let raw = self.get_raw(key);
+        (raw >= 0).then(|| TaskId::new(raw))
+    }
+}
+
 pub struct Scheduler<T> {
     stages: Stages,
     work: Worklist,
@@ -124,12 +193,8 @@ pub struct Scheduler<T> {
     tasks: Vec<Option<T>>,
     /// Per task, the key it was made for.
     made_for: Vec<Key>,
-    /// The task named by each producer key.
-    makers: FastMap<Key, TaskId>,
-    /// For each key a task asked for, the task that produces it.
-    producer_of: FastMap<Key, TaskId>,
-    /// Keys asked for that nothing can produce.
-    no_producer: FastSet<Key>,
+    /// Key -> producing task (dense O(1) array for `gen == 0`, `FastMap` for `gen > 0`).
+    producers: ProducerMap,
     steps: u64,
 }
 
@@ -146,9 +211,7 @@ impl<T> Scheduler<T> {
             work: Worklist::new(),
             tasks: Vec::new(),
             made_for: Vec::new(),
-            makers: FastMap::default(),
-            producer_of: FastMap::default(),
-            no_producer: FastSet::default(),
+            producers: ProducerMap::default(),
             steps: 0,
         }
     }
@@ -175,38 +238,48 @@ impl<T> Scheduler<T> {
         self.made_for[t.index()]
     }
 
+    #[inline]
     fn settled(&self, key: Key) -> bool {
-        self.stages.reached(key) || self.stages.failed(key)
+        self.stages.settled(key)
     }
 
+    #[inline]
+    fn spawn<D: Driver<Task = T>>(&mut self, d: &mut D, producer: Key) -> TaskId {
+        let t = TaskId::new(checked_index(self.tasks.len()));
+        let task = d.make(&self.stages, producer);
+        self.tasks.push(Some(task));
+        self.made_for.push(producer);
+        self.work.add(t);
+        t
+    }
+
+    #[inline]
     fn ensure<D: Driver<Task = T>>(&mut self, d: &mut D, key: Key) {
-        if self.settled(key)
-            || self.producer_of.contains_key(&key)
-            || self.no_producer.contains(&key)
-        {
+        if self.settled(key) || self.producers.get_raw(key) != UNSEEN {
             return;
         }
 
         let Some(producer) = d.producer(&self.stages, key) else {
-            self.no_producer.insert(key);
+            self.producers.set_raw(key, NO_PRODUCER);
             return;
         };
 
-        let t = match self.makers.get(&producer) {
-            Some(&t) => t,
+        if producer == key {
+            let t = self.spawn(d, producer);
+            self.producers.set_raw(key, t.value());
+            return;
+        }
+
+        let t = match self.producers.get_task(producer) {
+            Some(t) => t,
             None => {
-                let t = TaskId::new(checked_index(self.tasks.len()));
-                let task = d.make(&self.stages, producer);
-                self.tasks.push(Some(task));
-                self.made_for.push(producer);
-                self.makers.insert(producer, t);
-                self.work.add(t);
+                let t = self.spawn(d, producer);
+                self.producers.set_raw(producer, t.value());
                 t
             }
         };
-        self.producer_of.insert(key, t);
+        self.producers.set_raw(key, t.value());
     }
-
 
     pub fn run<D: Driver<Task = T>>(&mut self, d: &mut D, roots: &[Key]) -> Outcome {
         for &k in roots {
@@ -248,8 +321,7 @@ impl<T> Scheduler<T> {
                             self.ensure(d, k);
                         }
                         let stages = &self.stages;
-                        self.work
-                            .park(t, &keys, |k| stages.reached(k) || stages.failed(k));
+                        self.work.park(t, &keys, |k| stages.settled(k));
                     }
                 }
             }
@@ -285,7 +357,7 @@ impl<T> Scheduler<T> {
         report::build(
             &parked,
             roots,
-            |k| self.producer_of.get(&k).copied(),
+            |k| self.producers.get_task(k),
             |t| self.work.place(t),
         )
     }

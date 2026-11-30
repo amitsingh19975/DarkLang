@@ -1,0 +1,914 @@
+//! Expressions, Pratt driver (`Host` / `Grammar`), literals, blocks, closures, calls, and struct literals.
+
+use dark_lang_common::cst::Mark;
+use dark_lang_common::index::Index;
+use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_common::pratt::{self, Grammar, Infix, Postfix, Prefix};
+use dark_lang_diagnostics::errors::diganostic_error::{
+    MixedTupleNames, NoSuchFixity, NonAssociative, StructBaseNotLast, UnknownOperator,
+};
+
+use super::{Fixity, MAX_NESTING, NO_ASSIGN, POSTFIX, PREFIX, Parser, is_closing, is_opening};
+use crate::syntax::Tok;
+use crate::syntax::forms::Category;
+use crate::syntax::ops::Group;
+use crate::syntax::tree::{NodeId, NodeKind as K};
+
+impl Parser<'_> {
+    pub(super) fn expr(&mut self) -> NodeId {
+        pratt::expr_bp(self, &Expr, 0)
+    }
+
+    /// The expression goes on at the token at `i` (section 44).
+    pub(super) fn continues(&self, i: usize) -> bool {
+        if i >= self.end {
+            return false;
+        }
+        if self.free_lines || !self.newline_before(i) {
+            return true;
+        }
+        match self.kind_at(i) {
+            // a method chain
+            Tok::Dot => true,
+            // an operator that is infix by its spaces, unless it names a declaration (`- :: @operator(...)`)
+            Tok::Operator => {
+                self.fixity(i) == Fixity::Infix && self.kind_at(i + 1) != Tok::ColonColon
+            }
+            _ => false,
+        }
+    }
+
+    /// Section 22: bound on the left if no space before it and the token before is not an opener or separator; bound on
+    /// the right likewise. Unbound left and bound right is prefix, the reverse postfix, otherwise infix.
+    pub(super) fn fixity(&self, i: usize) -> Fixity {
+        let separator = |k: Tok| matches!(k, Tok::Comma | Tok::Semi | Tok::Colon | Tok::ColonColon);
+        let prev = if i == 0 {
+            Tok::FileStart
+        } else {
+            self.kind_at(i - 1)
+        };
+        let left = !self.space_before(i)
+            && !is_opening(prev)
+            && !separator(prev)
+            && prev != Tok::FileStart;
+        let next = i + 1;
+        let right = next < self.end
+            && !self.space_before(next)
+            && !is_closing(self.kind_at(next))
+            && !separator(self.kind_at(next));
+        match (left, right) {
+            (false, true) => Fixity::Prefix,
+            (true, false) => Fixity::Postfix,
+            _ => Fixity::Infix,
+        }
+    }
+
+    /// Whether the token at `i` can start an expression.
+    pub(super) fn starts_expr(&self, i: usize) -> bool {
+        if i >= self.end {
+            return false;
+        }
+        match self.kind_at(i) {
+            Tok::Identifier => self.word_at(i) != Some(self.w.else_),
+            Tok::RawIdentifier
+            | Tok::IntLiteral
+            | Tok::RealLiteral
+            | Tok::StringLiteral
+            | Tok::CharLiteral
+            | Tok::TrueLiteral
+            | Tok::FalseLiteral
+            | Tok::FormatBegin
+            | Tok::LParen
+            | Tok::LBracket
+            | Tok::LBrace
+            | Tok::Dot
+            | Tok::Dollar
+            | Tok::At
+            | Tok::Hash => true,
+            Tok::Operator => self.info(i).prefix,
+            _ => false,
+        }
+    }
+
+    /// `{` after a call's `)`: its trailing closure, unless in a head where `{` is the body.
+    fn trailing_closure_here(&self) -> bool {
+        self.at(Tok::LBrace)
+            && !self.no_brace
+            && (self.free_lines || !self.newline_before(self.pos))
+    }
+
+    /// A trailing closure goes after a name or member (`xs.sort { ... }`).
+    fn takes_trailing_closure(&self, e: NodeId) -> bool {
+        matches!(self.kind_of(e), K::Name | K::Member)
+    }
+
+    /// `T { a = 1 }`: after a type-like name (PascalCase), a `{` whose first tokens read as fields. Otherwise the `{` is
+    /// a trailing closure.
+    fn looks_like_struct_literal(&self, e: NodeId) -> bool {
+        self.is_type_name(e) && self.fields_follow()
+    }
+
+    /// A name, path or call whose last name is PascalCase (section 2's naming: types are PascalCase).
+    fn is_type_name(&self, e: NodeId) -> bool {
+        let mut n = e;
+        // the callee of `T(args)`, then the last name of a path
+        if self.kind_of(n) == K::Call {
+            n = self.sub_nodes(n).next().expect("a callee");
+        }
+        if self.kind_of(n) == K::Member {
+            n = self.sub_nodes(n).next_back().expect("a member name");
+        }
+        self.kind_of(n) == K::Name
+            && self.token_of(n).is_some_and(|t| {
+                self.t
+                    .get_token_text(t)
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_uppercase)
+            })
+    }
+
+    /// At a `{` whose first tokens read as fields: `a =`, `a,`, `a }`, `..base`, or `}`.
+    fn fields_follow(&self) -> bool {
+        let i = self.pos + 1;
+        match self.kind_at(i) {
+            Tok::RBrace => true,
+            Tok::Operator => self.op_is(i, self.w.dot_dot),
+            Tok::Identifier | Tok::RawIdentifier => {
+                matches!(self.kind_at(i + 1), Tok::Eq | Tok::Comma | Tok::RBrace)
+            }
+            _ => false,
+        }
+    }
+
+    /// `a = 1`, `a`, or `..base` (Rust's struct update: the fields not written are the base's) in a struct literal.
+    fn field_init(&mut self) {
+        let m = self.mark();
+        if self.op_is(self.pos, self.w.dot_dot) {
+            self.bump();
+            self.expr();
+            self.finish(m, K::StructBase);
+            // the base comes last: a field after it would read as overriding it, which it doesn't
+            if self.at(Tok::Comma) && self.pos + 1 < self.end && self.kind_at(self.pos + 1) != Tok::RBrace {
+                self.report(self.pos + 1, StructBaseNotLast::diag());
+            }
+            return;
+        }
+        self.name("a field name");
+        if self.eat(Tok::Eq) {
+            self.expr();
+        } else {
+            self.none();
+        }
+        self.finish(m, K::FieldInit);
+    }
+
+    /// One argument: `value`, `name = value`, a hole (`_`, `name = _`), the rest left open (`..`) or a spread (`...xs`).
+    pub(super) fn arg(&mut self) {
+        // the argument ends after one token: at a `,` or the list's end
+        let alone = |p: &Self, i: usize| i >= p.end || p.kind_at(i) == Tok::Comma;
+        if self.op_is(self.pos, self.w.dot_dot) && alone(self, self.pos + 1) {
+            self.leaf(K::Rest);
+        } else if self.op_is(self.pos, self.w.ellipsis) && self.glued(self.pos + 1) {
+            let m = self.mark();
+            self.bump();
+            self.expr();
+            self.finish(m, K::Spread);
+        } else if matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier)
+            && self.kind_at(self.pos + 1) == Tok::Eq
+        {
+            let m = self.mark();
+            self.leaf(K::Name);
+            self.bump();
+            self.arg_value(alone);
+            self.finish(m, K::NamedArg);
+        } else {
+            self.arg_value(alone);
+        }
+    }
+
+    /// An argument's value: a hole when it is `_` alone.
+    fn arg_value(&mut self, alone: impl Fn(&Self, usize) -> bool) {
+        if self.at_word(self.w.wildcard) && alone(self, self.pos + 1) {
+            self.leaf(K::Hole);
+        } else {
+            self.expr();
+        }
+    }
+
+    pub(super) fn primary(&mut self) -> NodeId {
+        let i = self.pos;
+        if let Some(form) = self.form(&[Category::Expr]) {
+            return form;
+        }
+        match self.kind() {
+            Tok::Identifier => {
+                let w = self.word_at(i).expect("an identifier");
+                if w == self.w.fn_ {
+                    return self.fn_();
+                }
+                if w == self.w.struct_ {
+                    return self.record(K::Struct);
+                }
+                if w == self.w.union_ {
+                    return self.record(K::Union);
+                }
+                if w == self.w.enum_ {
+                    return self.enum_();
+                }
+                if w == self.w.trait_ {
+                    return self.trait_();
+                }
+                if w == self.w.use_ {
+                    return self.use_();
+                }
+                if w == self.w.unsafe_ && self.kind_at(i + 1) == Tok::LBrace {
+                    let m = self.mark();
+                    self.bump();
+                    self.block();
+                    return self.finish(m, K::Unsafe);
+                }
+                if w == self.w.return_ {
+                    let m = self.mark();
+                    self.bump();
+                    self.optional_value();
+                    return self.finish(m, K::Return);
+                }
+                if w == self.w.break_ || w == self.w.continue_ {
+                    let m = self.mark();
+                    self.bump();
+                    if self.at(Tok::At) && self.glued(self.pos) {
+                        self.bump();
+                        self.name("a label");
+                    } else {
+                        self.none();
+                    }
+                    if w == self.w.break_ {
+                        self.optional_value();
+                        return self.finish(m, K::Break);
+                    }
+                    return self.finish(m, K::Continue);
+                }
+                if w == self.w.move_ && self.kind_at(i + 1) == Tok::LBrace {
+                    // `move` makes the block or closure one that owns its captures
+                    let m = self.mark();
+                    self.bump();
+                    self.brace_expr();
+                    return self.finish(m, K::MoveClosure);
+                }
+                if w == self.w.some {
+                    return self.ty();
+                }
+                self.leaf(K::Name)
+            }
+            Tok::RawIdentifier => self.leaf(K::Name),
+            Tok::IntLiteral => self.leaf(K::Int),
+            Tok::RealLiteral => self.leaf(K::Real),
+            Tok::StringLiteral => self.leaf(K::Str),
+            Tok::CharLiteral => self.leaf(K::Char),
+            Tok::TrueLiteral | Tok::FalseLiteral => self.leaf(K::Bool),
+            Tok::FormatBegin => self.interp(),
+            Tok::LParen => self.paren(),
+            Tok::LBracket => self.bracket(),
+            Tok::LBrace => self.brace_expr(),
+            Tok::Dot => {
+                let m = self.mark();
+                self.bump();
+                if self.at(Tok::LBrace) && self.glued(self.pos) {
+                    self.within(true, |p| p.list(|p| p.field_init()));
+                    return self.finish(m, K::ImplicitStruct);
+                }
+                if matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier) {
+                    self.bump();
+                    return self.finish(m, K::ImplicitMember);
+                }
+                self.expected("a member name or `{` after `.`");
+                self.finish(m, K::Error)
+            }
+            Tok::Dollar => {
+                if self.kind_at(i + 1) == Tok::IntLiteral && self.glued(i + 1) {
+                    let m = self.mark();
+                    self.bump();
+                    self.bump();
+                    return self.finish(m, K::PositionalParam);
+                }
+                self.binder()
+            }
+            Tok::At => {
+                let m = self.mark();
+                let count = self.value_attrs();
+                if let Some(w) = self.word_at(self.pos)
+                    && [
+                        self.w.struct_,
+                        self.w.enum_,
+                        self.w.union_,
+                        self.w.trait_,
+                        self.w.fn_,
+                    ]
+                    .contains(&w)
+                {
+                    self.primary();
+                    return self.finish(m, K::Attributed);
+                }
+                if count != 1 {
+                    self.expected("one directive");
+                }
+                self.finish(m, K::Directive)
+            }
+            Tok::Hash if self.glued(i + 1) => self.hash(),
+            _ => self.unexpected("an expression"),
+        }
+    }
+
+    /// The value of `return` or `break`: only from the same line (section 44, rule 5).
+    fn optional_value(&mut self) {
+        if self.starts_expr(self.pos) && (self.free_lines || !self.newline_before(self.pos)) {
+            self.expr();
+        } else {
+            self.none();
+        }
+    }
+
+    /// `#if`, `#for`, `#match`, `#run e`, `#(e)`, `#{ }`, `#name`
+    fn hash(&mut self) -> NodeId {
+        let m = self.mark();
+        self.bump();
+        match self.kind() {
+            Tok::LParen => {
+                self.within(true, |p| {
+                    p.expr();
+                });
+                self.finish(m, K::Eval)
+            }
+            Tok::LBrace => {
+                self.block();
+                self.finish(m, K::Quote)
+            }
+            Tok::Identifier => {
+                let w = self.word_at(self.pos).expect("a word");
+                if w == self.w.run {
+                    self.bump();
+                    self.expr();
+                    return self.finish(m, K::Run);
+                }
+                self.bump();
+                self.finish(m, K::HashName)
+            }
+            _ => {
+                self.expected("a compile-time construct after `#`");
+                self.finish(m, K::Error)
+            }
+        }
+    }
+
+    /// `"text {x} more"`
+    fn interp(&mut self) -> NodeId {
+        let m = self.mark();
+        self.bump();
+        loop {
+            match self.kind() {
+                Tok::FormatText => {
+                    self.leaf(K::InterpText);
+                }
+                Tok::LBrace => self.placeholder(),
+                Tok::FormatEnd => {
+                    self.bump();
+                    break;
+                }
+                // the lexer reported a string that never ended
+                _ => break,
+            }
+        }
+        self.finish(m, K::Interp)
+    }
+
+    /// `{x}`, `{x=}`, `{x:spec}`
+    fn placeholder(&mut self) {
+        let m = self.mark();
+        self.within(true, |p| {
+            pratt::expr_bp(p, &Expr, NO_ASSIGN);
+            p.eat(Tok::Eq);
+            if p.eat(Tok::Colon) {
+                let sm = p.mark();
+                while !p.at_end() {
+                    match p.kind() {
+                        Tok::FormatSpec => {
+                            p.leaf(K::SpecText);
+                        }
+                        Tok::LBrace => {
+                            p.within(true, |p| {
+                                p.expr();
+                            });
+                        }
+                        _ => {
+                            p.unexpected("a format spec");
+                            break;
+                        }
+                    }
+                }
+                p.finish(sm, K::FormatSpec);
+            } else {
+                p.none();
+            }
+        });
+        self.finish(m, K::Placeholder);
+    }
+
+    /// `(e)`, `(a, b)`, `()`
+    fn paren(&mut self) -> NodeId {
+        let m = self.mark();
+        if self.closer(self.pos) == self.pos + 1 {
+            self.bump();
+            self.bump();
+            return self.finish(m, K::Unit);
+        }
+        let mut count = 0;
+        let mut trailing = false;
+        let mut names = TupleNames::default();
+        self.within(true, |p| {
+            while !p.at_end() {
+                let at = p.pos;
+                let named = p.tuple_element();
+                names.element(p, at, named);
+                count += 1;
+                trailing = p.eat(Tok::Comma);
+                if !trailing {
+                    break;
+                }
+            }
+        });
+        // a name makes one element a tuple: `(x = 1)`, `(x: i32)`
+        let tuple = count != 1 || trailing || names.named;
+        self.finish(m, if tuple { K::Tuple } else { K::Paren })
+    }
+
+    /// One element of `( )`: `x = e` (a named tuple), `x: T` (a named tuple type) or `e`. Says whether it was named.
+    fn tuple_element(&mut self) -> bool {
+        if !matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier) {
+            self.expr();
+            return false;
+        }
+        match self.kind_at(self.pos + 1) {
+            Tok::Eq => {
+                let m = self.mark();
+                self.leaf(K::Name);
+                self.bump();
+                self.expr();
+                self.finish(m, K::NamedArg);
+                true
+            }
+            Tok::Colon => {
+                let m = self.mark();
+                self.leaf(K::Name);
+                self.bump();
+                self.ty();
+                self.finish(m, K::TupleField);
+                true
+            }
+            _ => {
+                self.expr();
+                false
+            }
+        }
+    }
+
+    /// `[a, b]`, `[k: v]`, `[:]`
+    fn bracket(&mut self) -> NodeId {
+        let m = self.mark();
+        let mut dict = false;
+        self.within(true, |p| {
+            if p.at(Tok::Colon) {
+                p.bump();
+                dict = true;
+                return;
+            }
+            p.list(|p| {
+                let em = p.mark();
+                p.expr();
+                if p.eat(Tok::Colon) {
+                    p.expr();
+                    p.finish(em, K::Entry);
+                    dict = true;
+                }
+            })
+        });
+        self.finish(m, if dict { K::Dict } else { K::Array })
+    }
+
+    /// `{ statements }` or `{ |params| statements }`
+    fn brace_expr(&mut self) -> NodeId {
+        let next = self.pos + 1;
+        if self.op_is(next, self.w.bar) || self.op_is(next, self.w.bar_bar) {
+            return self.closure();
+        }
+        self.block()
+    }
+
+    pub(super) fn block(&mut self) -> NodeId {
+        self.block_of(false)
+    }
+
+    /// A block of items (`.itemBlock`: the branches of `using #if` at item level).
+    pub(super) fn item_block(&mut self) -> NodeId {
+        self.block_of(true)
+    }
+
+    fn block_of(&mut self, items: bool) -> NodeId {
+        if !self.at(Tok::LBrace) {
+            return self.unexpected("`{`");
+        }
+        let m = self.mark();
+        let saved = std::mem::replace(&mut self.items, items);
+        self.open_scope();
+        self.within(false, |p| p.statements());
+        self.close_scope();
+        self.items = saved;
+        self.finish(m, K::Block)
+    }
+
+    /// `{ |a, b: T, name = local| -> R  statements }`
+    fn closure(&mut self) -> NodeId {
+        let m = self.mark();
+        let saved = std::mem::replace(&mut self.items, false);
+        self.open_scope();
+        self.within(false, |p| {
+            p.closure_params();
+            if p.eat(Tok::Arrow) {
+                p.ty();
+            } else {
+                p.none();
+            }
+            let bm = p.mark();
+            p.statements();
+            p.finish(bm, K::Block);
+        });
+        self.close_scope();
+        self.items = saved;
+        self.finish(m, K::Closure)
+    }
+
+    /// `|a, b|` or `||`
+    pub(super) fn closure_params(&mut self) {
+        let m = self.mark();
+        if self.op_is(self.pos, self.w.bar_bar) {
+            self.bump();
+            self.finish(m, K::ClosureParams);
+            return;
+        }
+        self.bump();
+        let saved = (self.no_bar, self.free_lines);
+        self.no_bar = true;
+        self.free_lines = true;
+        while !self.at_end() && !self.op_is(self.pos, self.w.bar) {
+            let pm = self.mark();
+            if matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier)
+                && self.kind_at(self.pos + 1) == Tok::Eq
+            {
+                // `name = local`
+                self.name("a parameter name");
+                self.bump();
+                self.none();
+                self.name("a local name");
+            } else {
+                self.pattern_one();
+                if self.eat(Tok::Colon) {
+                    self.ty()
+                } else {
+                    self.none()
+                };
+                self.none();
+            }
+            self.finish(pm, K::ClosureParam);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        (self.no_bar, self.free_lines) = saved;
+        if self.op_is(self.pos, self.w.bar) {
+            self.bump();
+        } else {
+            self.expected("`|` after the closure's parameters");
+        }
+        self.finish(m, K::ClosureParams);
+    }
+}
+
+/// The front end's parser as the shared Pratt driver's host: nodes are built post-order, so a mark taken before an
+/// operand is the start of any node that wraps it.
+impl pratt::Host for Parser<'_> {
+    type Node = K;
+    type Before = Mark;
+    type Open = Mark;
+    type Done = NodeId;
+
+    #[inline(always)]
+    fn before(&mut self) -> Mark {
+        self.mark()
+    }
+
+    #[inline(always)]
+    fn wrap(&mut self, before: Mark, _: NodeId) -> Mark {
+        before
+    }
+
+    #[inline(always)]
+    fn open(&mut self) -> Mark {
+        self.mark()
+    }
+
+    #[inline(always)]
+    fn close(&mut self, open: Mark, node: K) -> NodeId {
+        self.finish(open, node)
+    }
+
+    #[inline(always)]
+    fn bump(&mut self) {
+        Parser::bump(self);
+    }
+
+    #[inline(always)]
+    fn cursor(&self) -> TokenIndex {
+        self.tok(self.pos)
+    }
+
+    fn nested(&mut self, f: impl FnOnce(&mut Self) -> NodeId) -> NodeId {
+        if self.depth >= MAX_NESTING {
+            self.expected("a shallower expression (nested too deeply)");
+            return self.recover();
+        }
+        self.depth += 1;
+        let out = f(self);
+        self.depth -= 1;
+        out
+    }
+
+    fn missing_operand(&mut self, what: &str, at_stop: bool) -> NodeId {
+        if at_stop {
+            self.expected(what);
+            let m = self.mark();
+            return self.finish(m, K::Error);
+        }
+        self.unexpected(what)
+    }
+
+    fn infix_node(&self) -> K {
+        K::Binary
+    }
+
+    fn prefix_node(&self) -> K {
+        K::Prefix
+    }
+
+    fn postfix_node(&self) -> K {
+        K::Postfix
+    }
+}
+
+/// The language's expressions (sections 21, 22, 44) for the shared driver: operators from the operator table with
+/// their fixity from spaces, the line-end rule as `stop`, and the postfix chain (members, calls, indexing, struct
+/// literals, trailing closures, `?`, `e#name`).
+pub(super) struct Expr;
+
+impl<'t> Grammar<Parser<'t>> for Expr {
+    /// The expression goes on only where section 44 says it does (`continues`).
+    #[inline(always)]
+    fn stop(&self, p: &Parser<'t>) -> bool {
+        !p.continues(p.pos)
+    }
+
+    fn infix(&self, p: &Parser<'t>) -> Option<Infix<K>> {
+        let i = p.pos;
+        match p.kind() {
+            Tok::Eq => Some(Group::Assignment.infix(1).node(K::Assign)),
+            Tok::Identifier => {
+                let w = p.word_at(i)?;
+                if w == p.w.is {
+                    Some(Group::Comparison.infix(1).node(K::Is))
+                } else if w == p.w.within {
+                    // `u32 within 0..=100`: a restricted integer type (section 24)
+                    Some(Group::Comparison.infix(1).node(K::Within))
+                } else if w == p.w.else_ {
+                    // `e else |err| { ... }`: as loose as assignment
+                    Some(Group::Assignment.infix(1).node(K::Else))
+                } else {
+                    None
+                }
+            }
+            Tok::Operator => {
+                // `!is`
+                if p.op_is(i, p.w.bang) && p.word_at(i + 1) == Some(p.w.is) && p.glued(i + 1) {
+                    return Some(Group::Comparison.infix(2).node(K::NotIs));
+                }
+                // a prefix operator starts a new operand: the expression ended here
+                if p.fixity(i) == Fixity::Prefix {
+                    return None;
+                }
+                // in a closure's parameters `|` ends them (`|x: i32|`)
+                if p.no_bar && p.op_is(i, p.w.bar) {
+                    return None;
+                }
+                match p.info(i).infix {
+                    Some(group) => Some(group.infix(1)),
+                    // reported by `infix_rest`, then parsed as the loosest operator, so the rest of the line is read
+                    None => Some(Infix::left(Group::LogicalOr.level(), 1)),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn infix_rest(&self, p: &mut Parser<'t>, op: TokenIndex, r_bp: u8) {
+        let i = op.index();
+        match p.kind_at(i) {
+            Tok::Identifier if p.word_at(i) == Some(p.w.is) => {
+                p.pattern();
+            }
+            Tok::Identifier if p.word_at(i) == Some(p.w.else_) => {
+                if p.op_is(p.pos, p.w.bar) || p.op_is(p.pos, p.w.bar_bar) {
+                    p.closure_params();
+                } else {
+                    p.none();
+                }
+                p.block();
+            }
+            // `!is`: its pattern
+            Tok::Operator if p.word_at(i + 1) == Some(p.w.is) && p.glued(i + 1) => {
+                p.pattern();
+            }
+            Tok::Operator => {
+                match p.info(i).infix {
+                    None => {
+                        let text = p.text(i);
+                        p.report(i, UnknownOperator::diag(&text));
+                    }
+                    Some(group) if group != Group::Range && p.fixity(i) == Fixity::Postfix => {
+                        let text = p.text(i);
+                        let written = format!("a {text} b");
+                        p.report(i, NoSuchFixity::diag(&text, "postfix", &written));
+                    }
+                    _ => {}
+                }
+                pratt::expr_bp(p, self, r_bp);
+            }
+            _ => {
+                pratt::expr_bp(p, self, r_bp);
+            }
+        }
+    }
+
+    fn chained(&self, p: &mut Parser<'t>, op: TokenIndex) {
+        let i = op.index();
+        let text = p.text(i);
+        let group = p.info(i).infix.unwrap_or(Group::Comparison);
+        let name = format!("{group:?}").to_lowercase();
+        p.report(i, NonAssociative::diag(&text, &name));
+    }
+
+    fn prefix(&self, p: &Parser<'t>) -> Option<Prefix<K>> {
+        let i = p.pos;
+        match p.kind() {
+            Tok::Operator => {
+                // `..` alone is the full range, and an operator alone is its own name: atoms
+                let alone = !p.starts_expr(i + 1);
+                (p.info(i).prefix && !alone).then(|| Prefix::new(PREFIX).node(K::Prefix))
+            }
+            // `move b`, `inout x` as a value (`f(buf = move b)`); `move {` is a closure
+            Tok::Identifier => {
+                let w = p.word_at(i)?;
+                let mode = p.w.is_mode(w);
+                (mode
+                    && p.starts_expr(i + 1)
+                    && !p.newline_before(i + 1)
+                    && !(w == p.w.move_ && p.kind_at(i + 1) == Tok::LBrace))
+                    .then(|| Prefix::new(PREFIX).node(K::WithMode))
+            }
+            _ => None,
+        }
+    }
+
+    fn postfix(&self, p: &Parser<'t>, lhs: NodeId) -> Option<Postfix<K>> {
+        let i = p.pos;
+        match p.kind() {
+            Tok::Dot => Some(Postfix::new(POSTFIX, 1).node(K::Member)),
+            Tok::LParen => Some(Postfix::new(POSTFIX, 0).node(K::Call)),
+            Tok::LBracket => Some(Postfix::new(POSTFIX, 0).node(K::Index)),
+            Tok::LBrace if !p.no_brace => {
+                if p.looks_like_struct_literal(lhs) {
+                    Some(Postfix::new(POSTFIX, 0).node(K::StructLit))
+                } else if p.takes_trailing_closure(lhs) {
+                    Some(Postfix::new(POSTFIX, 0).node(K::Call))
+                } else {
+                    None
+                }
+            }
+            Tok::Operator => {
+                // `p.*`: the dereference (Zig's), postfix whatever follows it (`p.*.field`, `p.* = v`)
+                if p.op_is(i, p.w.dot_star) {
+                    return Some(Postfix::new(POSTFIX, 1).node(K::Postfix));
+                }
+                // `a..`: a range with nothing after it, however it is spaced
+                if p.is_range_op(i) {
+                    return (!p.starts_expr(i + 1))
+                        .then(|| Postfix::new(POSTFIX, 1).node(K::Postfix));
+                }
+                (p.fixity(i) == Fixity::Postfix && p.info(i).postfix)
+                    .then(|| Postfix::new(POSTFIX, 1).node(K::Postfix))
+            }
+            // `e#name`: glued on both sides
+            Tok::Hash if p.glued(i) && p.glued(i + 1) && p.kind_at(i + 1) == Tok::Identifier => {
+                Some(Postfix::new(POSTFIX, 1).node(K::Capture))
+            }
+            _ => None,
+        }
+    }
+
+    fn postfix_rest(&self, p: &mut Parser<'t>, op: TokenIndex) {
+        match p.kind_at(op.index()) {
+            Tok::Dot => match p.kind() {
+                Tok::Identifier | Tok::RawIdentifier | Tok::IntLiteral => {
+                    p.leaf(K::Name);
+                }
+                // `x.#(name)`: a member named at compile time (section 40)
+                Tok::Hash if p.glued(p.pos + 1) && p.kind_at(p.pos + 1) == Tok::LParen => {
+                    p.hash();
+                }
+                _ => {
+                    p.unexpected("a member name after `.`");
+                }
+            },
+            Tok::LParen => {
+                // the operand the call is on: the last node finished
+                let typed = p.is_type_name(p.b.last_node());
+                p.within(true, |p| p.list(|p| p.arg()));
+                // `Syntax(Kind){ sig = ... }` is a struct literal of the type the call makes, not a trailing closure
+                if p.trailing_closure_here() && !(typed && p.fields_follow()) {
+                    p.brace_expr();
+                }
+            }
+            Tok::LBracket => {
+                p.within(true, |p| {
+                    p.list(|p| {
+                        p.expr();
+                    })
+                });
+            }
+            Tok::LBrace => {
+                if p.looks_like_struct_literal(p.b.last_node()) {
+                    p.within(true, |p| p.list(|p| p.field_init()));
+                } else {
+                    p.brace_expr();
+                }
+            }
+            Tok::Hash => {
+                p.name("a capture name");
+            }
+            _ => {}
+        }
+    }
+
+    fn atom(&self, p: &mut Parser<'t>) -> Option<NodeId> {
+        let i = p.pos;
+        if p.at(Tok::Operator) {
+            if !p.starts_expr(i + 1) {
+                // `..` alone: the full range; any other operator alone is its own name (`base = +` in `@operator`)
+                if p.is_range_op(i) {
+                    let m = p.mark();
+                    p.bump();
+                    return Some(p.finish(m, K::Prefix));
+                }
+                return Some(p.leaf(K::Name));
+            }
+            // an operator that is no prefix one, before an operand
+            let m = p.mark();
+            let text = p.text(i);
+            if p.info(i).is_declared() {
+                let written = format!("a {text} b");
+                p.report(i, NoSuchFixity::diag(&text, "prefix", &written));
+            } else {
+                p.report(i, UnknownOperator::diag(&text));
+            }
+            p.bump();
+            pratt::expr_bp(p, self, PREFIX * 2 + 1);
+            return Some(p.finish(m, K::Error));
+        }
+        p.starts_expr(i).then(|| p.primary())
+    }
+}
+
+/// Whether a tuple's elements are named: all or none (E252, reported at the first element that differs).
+#[derive(Default)]
+pub(super) struct TupleNames {
+    first: Option<bool>,
+    pub(super) named: bool,
+}
+
+impl TupleNames {
+    pub(super) fn element(&mut self, p: &mut Parser<'_>, at: usize, named: bool) {
+        match self.first {
+            None => self.first = Some(named),
+            Some(first) if first != named => p.report(at, MixedTupleNames::diag()),
+            Some(_) => {}
+        }
+        self.named |= named;
+    }
+}

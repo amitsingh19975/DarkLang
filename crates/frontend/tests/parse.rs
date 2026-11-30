@@ -235,6 +235,19 @@ fn a_struct_literal_may_end_with_a_base() {
     assert_eq!(codes("d := A { ..a, b = 1 }"), ["E283"]);
 }
 
+#[test]
+fn within_restricts_an_integer_type_to_a_range() {
+    // ranges bind tighter: no parentheses
+    assert_eq!(
+        tree("Percent :: u32 within 0..=100"),
+        "(Const None Name:Percent None (Within Name:u32 (Binary ..= Int:0 Int:100)))"
+    );
+    assert_eq!(
+        tree("Index :: usize within 0..n"),
+        "(Const None Name:Index None (Within Name:usize (Binary .. Int:0 Name:n)))"
+    );
+}
+
 // MARK: IR text
 
 #[test]

@@ -88,12 +88,12 @@ MaskType :: fn(T: type) -> bool = builtin.mask.is(T)
 // free are what `Option(T)` uses for none. A restricted type converts to its base type for free; the other way is checked. Integers of the same
 // bits and lanes with different ranges are different types.
 
-// T within `Lo <= N <= Hi`, and within what T already holds (two restrictions that do not leave one run are an error). When `Lo > Hi` the range wraps:
-// from `Lo` up to the largest value and on from the smallest up to `Hi`
-Range :: fn($T: Integer, $Lo: Base(T), $Hi: Base(T)) -> type = builtin.integer.within(T, Lo, Hi)
+// `T within lo..=hi` (or `lo..hi`) is `T` holding only those values, and only what `T` already holds (two restrictions that do not leave one run
+// are an error). It is the compiler's construct (spec section 24), made with `builtin.integer.within`. When `lo > hi` the range wraps: from `lo`
+// up to the largest value and on from the smallest up to `hi` (a range used as a type's bounds, not iterated)
 
 // every value but 0: for a signed `T` the range wraps (1 up, then from the smallest to -1), for an unsigned one `~0` is its largest
-NonZero :: fn($T: Integer) -> type = Range(T, 1, ~0)
+NonZero :: fn($T: Integer) -> type = T within 1 ..= ~0
 
 // the bounds of the values T holds (all of the width for `u32`); a range that wraps has `lowOf(T) > highOf(T)`
 lowOf :: fn($T: Integer) -> Base(T) = builtin.integer.low(T)
@@ -104,7 +104,7 @@ highOf :: fn($T: Integer) -> Base(T) = builtin.integer.high(T)
 Base :: fn(T: type) -> type = builtin.integer.base(T)
 
 // making a value of a restricted type, and getting the number back
-extend Range($T, $Lo, $Hi) {
+extend $T within $Lo..=$Hi {
     // These two wait for `Option(T)` (not in the stdlib yet), which `new` returns; `if` and `else` are in syntax.dk.
     //
     // // is x one of the values (a range that wraps holds what is on either side of the gap)
@@ -113,13 +113,13 @@ extend Range($T, $Lo, $Hi) {
     // }
     //
     // // checked: none when x is outside the range
-    // new :: fn(x: Base(T)) -> Option(Range(T, Lo, Hi)) {
+    // new :: fn(x: Base(T)) -> Option(Self) {
     //     return if holds(x) { .some(newUnchecked(x)) } else { .none }
     // }
 
     // the caller promises x is in the range: the VM stops here if it is not, and LLVM is told it is (`arith.assume_range`)
     @unsafe
-    newUnchecked :: fn(x: Base(T)) -> Range(T, Lo, Hi) = builtin.integer.assume(Range(T, Lo, Hi), x)
+    newUnchecked :: fn(x: Base(T)) -> Self = builtin.integer.assume(Self, x)
 
     // back to the plain integer: nothing happens at run time
     get :: fn(self) -> Base(T) = builtin.integer.baseValue(self)

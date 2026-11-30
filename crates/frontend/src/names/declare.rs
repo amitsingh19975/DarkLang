@@ -8,19 +8,18 @@
 
 use std::sync::Arc;
 
-use dark_lang_common::index::Index;
+use dark_lang_adt::map::FastMap;
 use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
 use dark_lang_common::value_store::IdentifierId;
 use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
 use dark_lang_diagnostics::consumer::Consumer;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{DuplicateName, UnknownModule};
-
 use smallvec::SmallVec;
 
 use super::scope::{Scope, suggest};
+use crate::ids::{CommonIds, EntityId, FileId, PackageId};
 use crate::report::did_you_mean;
-use crate::ids::{EntityId, FileId, PackageId};
 use crate::source::Sources;
 use crate::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
 use crate::units::entity::{Entity, EntityKind, Flavour, Import, Visibility};
@@ -44,6 +43,7 @@ pub struct Declared {
 /// Declares the file `file`; `make` adds an entity and gives its id.
 pub fn declare(
     sources: &Sources,
+    common: &CommonIds,
     file: FileId,
     consumer: Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
@@ -56,13 +56,14 @@ pub fn declare(
     let emitter = Emitter::with_registry(&consumer, &converter, codes);
     let mut d = Declarer {
         sources,
+        common,
         file,
         package: source.package,
         tokens,
         tree,
         emitter: &emitter,
         scope: Scope::default(),
-        first: Vec::new(),
+        first: FastMap::default(),
         checks: Vec::new(),
         bindings: Vec::new(),
     };
@@ -78,6 +79,7 @@ pub fn declare(
 
 struct Declarer<'a> {
     sources: &'a Sources,
+    common: &'a CommonIds,
     file: FileId,
     package: PackageId,
     tokens: &'a Tokens,
@@ -85,7 +87,7 @@ struct Declarer<'a> {
     emitter: &'a Emitter<'a, TokenIndex>,
     scope: Scope,
     /// Where each name was first declared, and its kind (functions and operators share a name with their own kind).
-    first: Vec<(IdentifierId, TokenIndex, EntityKind)>,
+    first: FastMap<IdentifierId, (TokenIndex, EntityKind)>,
     checks: Vec<ImportCheck>,
     bindings: Vec<(String, EntityId)>,
 }
@@ -93,7 +95,7 @@ struct Declarer<'a> {
 /// A `use` path: relative (`.m...`) or not, and its segments (name, token).
 struct Path {
     relative: bool,
-    segments: Vec<(IdentifierId, TokenIndex)>,
+    segments: SmallVec<[(IdentifierId, TokenIndex); 4]>,
 }
 
 /// What a `use` path names.
@@ -156,7 +158,7 @@ impl Declarer<'_> {
             K::Union => EntityKind::Union,
             K::Trait => EntityKind::Trait,
             K::Use => EntityKind::Import(self.alias_import(value)),
-            K::Directive if self.directive_is(value, "operator") => EntityKind::Operator,
+            K::Directive if self.directive_is(value, self.common.operator) => EntityKind::Operator,
             _ => EntityKind::Constant,
         }
     }
@@ -168,7 +170,8 @@ impl Declarer<'_> {
             K::Name => self.ident(name_node),
             _ => None,
         };
-        let visibility = self.visibility(self.tree.child(n, 0));
+        let attrs = self.tree.child(n, 0);
+        let visibility = self.visibility(attrs);
         let id = make(Entity {
             kind,
             name: name.map(|(id, _)| id),
@@ -180,7 +183,7 @@ impl Declarer<'_> {
         if let Some((name, at)) = name {
             self.bind(name, at, id, kind);
         }
-        if let Some(path) = self.binding(self.tree.child(n, 0)) {
+        if let Some(path) = self.tree.compiler_binding(self.tokens, attrs, self.common.compiler) {
             self.bindings.push((path, id));
         }
         if let EntityKind::Import(Import::Item { .. }) = kind
@@ -197,7 +200,7 @@ impl Declarer<'_> {
             matches!(a, EntityKind::Function(_) | EntityKind::Operator)
                 && matches!(b, EntityKind::Function(_) | EntityKind::Operator)
         };
-        if let Some(&(_, first_at, first)) = self.first.iter().find(|(n, ..)| *n == name) {
+        if let Some(&(first_at, first)) = self.first.get(&name) {
             if !shares(first, kind) {
                 let text = self.tokens.get_token_text(at);
                 self.emitter
@@ -208,7 +211,7 @@ impl Declarer<'_> {
                 return;
             }
         } else {
-            self.first.push((name, at, kind));
+            self.first.insert(name, (at, kind));
         }
         self.scope.add(name, id);
     }
@@ -289,19 +292,19 @@ impl Declarer<'_> {
         let ids = self.tokens.value_store.identifiers();
         // how many segments name the module: the rest, at most one, is an item
         let (package, module_name, used) = if path.relative {
-            (Some(self.package), segs.first().map(|&(n, _)| ids.get(n).to_string()), 1)
+            (Some(self.package), segs.first().map(|&(n, _)| ids.get(n)), 1)
         } else {
             let package = segs
                 .first()
                 .and_then(|&(n, _)| self.sources.package_named(ids.get(n)));
             match segs.get(1) {
-                Some(&(n, _)) => (package, Some(ids.get(n).to_string()), 2),
-                None => (package, Some("module".to_string()), 1),
+                Some(&(n, _)) => (package, Some(ids.get(n)), 2),
+                None => (package, Some("module"), 1),
             }
         };
         let found = package
             .zip(module_name)
-            .and_then(|(p, m)| self.sources.module(p, &m));
+            .and_then(|(p, m)| self.sources.module(p, m));
         let rest = segs.len().saturating_sub(used);
         let written = self.written(path, used.min(segs.len()));
         match found {
@@ -339,9 +342,17 @@ impl Declarer<'_> {
     /// The path's first `n` segments as written (`.str`, `core.base`).
     fn written(&self, path: &Path, n: usize) -> String {
         let ids = self.tokens.value_store.identifiers();
-        let joined: Vec<&str> = path.segments[..n].iter().map(|&(s, _)| ids.get(s)).collect();
-        let dot = if path.relative { "." } else { "" };
-        format!("{dot}{}", joined.join("."))
+        let mut out = String::new();
+        if path.relative {
+            out.push('.');
+        }
+        for (i, &(s, _)) in path.segments[..n].iter().enumerate() {
+            if i > 0 {
+                out.push('.');
+            }
+            out.push_str(ids.get(s));
+        }
+        out
     }
 
     /// A `use` path's segments: `Name`, `ImplicitMember` (`.m`), or `Member`s of them; None for `@compiler(...)`.
@@ -350,13 +361,13 @@ impl Declarer<'_> {
         match t.kind(n) {
             K::Name => Some(Path {
                 relative: false,
-                segments: vec![self.ident(n)?],
+                segments: smallvec::smallvec![self.ident(n)?],
             }),
             K::ImplicitMember => {
                 let at = t.tokens(n).find(|&tok| self.tokens.get_kind(tok) == Tok::Identifier)?;
                 Some(Path {
                     relative: true,
-                    segments: vec![(self.tokens.get_identifier(at), at)],
+                    segments: smallvec::smallvec![(self.tokens.get_identifier(at), at)],
                 })
             }
             K::Member => {
@@ -369,6 +380,7 @@ impl Declarer<'_> {
     }
 
     /// A `Name` leaf's identifier and token (a raw identifier's and an operator's too).
+    #[inline]
     fn ident(&self, n: NodeId) -> Option<(IdentifierId, TokenIndex)> {
         let at = self.tree.token(n)?;
         matches!(
@@ -376,25 +388,6 @@ impl Declarer<'_> {
             Tok::Identifier | Tok::RawIdentifier | Tok::Operator
         )
         .then(|| (self.tokens.get_identifier(at), at))
-    }
-
-    /// The path of the `@compiler(X.y)` among a declaration's attributes, as written.
-    fn binding(&self, attrs: NodeId) -> Option<String> {
-        let t = self.tree;
-        if t.kind(attrs) != K::Attrs {
-            return None;
-        }
-        let attr = t
-            .nodes(attrs)
-            .filter(|&a| t.kind(a) == K::Attr)
-            .find(|&a| t.nodes(a).next().is_some_and(|p| self.is_word(p, "compiler")))?;
-        let arg = t.nodes(attr).nth(1)?;
-        let span = t.span(arg);
-        Some(
-            (span.start_index().value()..=span.end_index().value())
-                .map(|i| self.tokens.get_token_text(TokenIndex::new(i)))
-                .collect(),
-        )
     }
 
     /// `@private` (its package) and `@private(file)` (its file) among a declaration's attributes.
@@ -406,11 +399,11 @@ impl Declarer<'_> {
         for attr in t.nodes(attrs).filter(|&a| t.kind(a) == K::Attr) {
             let mut parts = t.nodes(attr);
             let Some(path) = parts.next() else { continue };
-            if !self.is_word(path, "private") {
+            if !self.is_id(path, self.common.private) {
                 continue;
             }
             return match parts.next() {
-                Some(arg) if self.is_word(arg, "file") => Visibility::File,
+                Some(arg) if self.is_id(arg, self.common.file) => Visibility::File,
                 _ => Visibility::Package,
             };
         }
@@ -423,29 +416,36 @@ impl Declarer<'_> {
         if t.kind(variant) != K::Member {
             return Flavour::Plain;
         }
-        match t.nodes(variant).next().map(|n| self.tokens.get_token_text(t.token(n).expect("a name"))) {
-            Some(w) if w == "ir" => Flavour::Ir,
-            Some(w) if w == "syntax" => Flavour::Syntax,
-            Some(w) if w == "op" => Flavour::Op,
-            Some(w) if w == "trait" => Flavour::Trait,
-            _ => Flavour::Plain,
+        let Some(first) = t.nodes(variant).next() else {
+            return Flavour::Plain;
+        };
+        let Some((id, _)) = self.ident(first) else {
+            return Flavour::Plain;
+        };
+        if id == self.common.ir {
+            Flavour::Ir
+        } else if id == self.common.syntax {
+            Flavour::Syntax
+        } else if id == self.common.op {
+            Flavour::Op
+        } else if id == self.common.trait_ {
+            Flavour::Trait
+        } else {
+            Flavour::Plain
         }
     }
 
     /// A value directive (`@operator(...)`) whose attribute is `word`.
-    fn directive_is(&self, directive: NodeId, word: &str) -> bool {
+    fn directive_is(&self, directive: NodeId, word: IdentifierId) -> bool {
         let t = self.tree;
         t.nodes(directive)
             .flat_map(|attrs| t.nodes(attrs))
             .filter(|&a| t.kind(a) == K::Attr)
-            .any(|a| t.nodes(a).next().is_some_and(|path| self.is_word(path, word)))
+            .any(|a| t.nodes(a).next().is_some_and(|path| self.is_id(path, word)))
     }
 
-    fn is_word(&self, n: NodeId, word: &str) -> bool {
-        self.tree.kind(n) == K::Name
-            && self
-                .tree
-                .token(n)
-                .is_some_and(|at| self.tokens.get_token_text(at) == word)
+    #[inline]
+    fn is_id(&self, n: NodeId, id: IdentifierId) -> bool {
+        self.tree.kind(n) == K::Name && self.ident(n).is_some_and(|(found, _)| found == id)
     }
 }

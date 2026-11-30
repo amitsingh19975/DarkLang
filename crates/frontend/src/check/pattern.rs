@@ -1,0 +1,362 @@
+//! Patterns, `match` exhaustiveness, branch joining, and built-in form checking (`if`, `while`, `match`, `for`).
+
+use dark_lang_common::index::Index;
+use smallvec::SmallVec;
+
+use super::side::NodeState;
+use super::{Checker, DefaultType, Problem, Val, Visit, first};
+use crate::comptime::value::CtValue;
+use crate::ids::{EntityId, TypeId};
+use crate::syntax::forms::BuiltinForm;
+use crate::syntax::{NodeId, NodeKind as K, Tok};
+use crate::types::header::{Header, Variant};
+use crate::types::ty::Type;
+use crate::units::entity::EntityKind;
+
+impl<'a> Checker<'a> {
+    /// A `match` arm's or loop clause's pattern, at its root: the scrutinee's type, then the whole pattern against it,
+    /// top-down, so its bindings have types before the body reads them.
+    pub(super) fn pattern_root(&mut self, root: NodeId, subject: NodeId, elements: bool) -> Visit {
+        let ty = match self.value(subject).and_then(|v| self.settle(subject, v)) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        if ty == self.s.types.error() {
+            return Visit::Error;
+        }
+        // a loop clause matches what the iterable gives
+        let ty = if elements {
+            match self.element_type(root, subject, ty) {
+                Ok(e) => e,
+                Err(v) => return v,
+            }
+        } else {
+            ty
+        };
+        if ty == self.s.types.error() {
+            return Visit::Error;
+        }
+        match self.pattern(root, ty) {
+            Ok(()) => Visit::Done(ty),
+            Err(Visit::Error) => {
+                // its bindings have no type: what reads them is poisoned too, quietly
+                for i in first(self.tree, root).index()..root.index() {
+                    let n = NodeId::new(i as i32);
+                    if self.tree.kind(n) == K::PatBind {
+                        self.side.set(n, NodeState::Poison, None);
+                    }
+                }
+                Visit::Error
+            }
+            Err(v) => v,
+        }
+    }
+
+    /// The pattern `p` against a value of type `ty`: `_`, a binding, a literal, a variant with its payload's patterns,
+    /// an or-pattern.
+    fn pattern(&mut self, p: NodeId, ty: TypeId) -> Result<(), Visit> {
+        let t = self.tree;
+        match t.kind(p) {
+            K::Wildcard | K::PatBind => {}
+            K::PatValue => {
+                let lit = t.child(p, 0);
+                let fits = match t.kind(lit) {
+                    K::Int => match self.int(lit)? {
+                        Val::Int(i) => self.literal_fits(i, ty) == Some(true),
+                        _ => false,
+                    },
+                    K::Prefix => match self.negative_literal(lit) {
+                        Some(i) => self.literal_fits(i, ty) == Some(true),
+                        None => return Err(self.unchecked(p, "this pattern")),
+                    },
+                    K::Bool => self.default_type(DefaultType::Bool)? == ty,
+                    _ => return Err(self.unchecked(p, "this pattern")),
+                };
+                if !fits {
+                    let ty = self.ty_name(ty);
+                    return self.problem(p, Problem::PatternMismatch(ty));
+                }
+            }
+            K::PatVariant => {
+                let path = t.child(p, 0);
+                let name = match t.kind(path) {
+                    K::ImplicitMember => self.implicit_name(path),
+                    K::Member => t.token(t.child(path, 1)).map(|at| self.tokens.get_identifier(at)),
+                    _ => None,
+                };
+                let Some(name) = name else { return Err(Visit::Error) };
+                let Type::Nominal { entity, args } = self.s.types.get(ty) else {
+                    let ty = self.ty_name(ty);
+                    return self.problem(p, Problem::PatternMismatch(ty));
+                };
+                let (entity, args): (EntityId, &'a [CtValue]) = (*entity, args);
+                let Header::Enum(h) = self.header(entity)? else {
+                    let ty = self.ty_name(ty);
+                    return self.problem(p, Problem::PatternMismatch(ty));
+                };
+                let Some(v) = h.variants.iter().find(|v| v.name == name) else {
+                    let (name, suggestion) = self.no_variant(entity, name);
+                    let ty = self.ty_name(ty);
+                    return self.problem(path, Problem::NoVariant { name, ty, suggestion });
+                };
+                let subs: SmallVec<[NodeId; 4]> = t.nodes(p).skip(1).collect();
+                if subs.len() != v.payload.len() {
+                    let variant = format!(".{}", self.s.stores.identifiers().get(name));
+                    let shape = self.variant_shape(v, entity, args);
+                    let problem = Problem::PayloadCount { variant, expected: v.payload.len(), found: subs.len() };
+                    return self.problem(p, problem.help(format!("it is `{shape}`: a pattern for each value, `_` for one it ignores")));
+                }
+                for (&sub, &pt) in subs.iter().zip(&v.payload) {
+                    let pt = self.subst(pt, entity, args);
+                    self.pattern(sub, pt)?;
+                }
+            }
+            K::PatOr => {
+                for alt in t.nodes(p) {
+                    self.pattern(alt, ty)?;
+                }
+            }
+            _ => return Err(self.unchecked(p, "this pattern")),
+        }
+        self.side.set(p, NodeState::Done, Some(ty));
+        Ok(())
+    }
+
+    /// What a pattern covers of an enum's variants (by index), when it matches whatever its payload holds: all of them
+    /// for `_` or a binding.
+    fn covers(&self, p: NodeId, variants: &[Variant], out: &mut [bool]) {
+        let t = self.tree;
+        let irrefutable = |n: NodeId| matches!(t.kind(n), K::Wildcard | K::PatBind);
+        match t.kind(p) {
+            K::Wildcard | K::PatBind => out.fill(true),
+            K::PatVariant => {
+                let path = t.child(p, 0);
+                let name = match t.kind(path) {
+                    K::ImplicitMember => self.implicit_name(path),
+                    K::Member => t.token(t.child(path, 1)).map(|at| self.tokens.get_identifier(at)),
+                    _ => None,
+                };
+                if t.nodes(p).skip(1).all(irrefutable)
+                    && let Some(i) = variants.iter().position(|v| Some(v.name) == name)
+                {
+                    out[i] = true;
+                }
+            }
+            K::PatOr => t.nodes(p).for_each(|alt| self.covers(alt, variants, out)),
+            _ => {}
+        }
+    }
+
+    /// `match s { arms }`: every arm's guard a `bool`; the arms' values joined; every value of the scrutinee covered.
+    fn match_(&mut self, n: NodeId, subject: NodeId, arms: NodeId) -> Visit {
+        let t = self.tree;
+        let ty = match self.value(subject).and_then(|v| self.settle(subject, v)) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        let arms: SmallVec<[NodeId; 4]> = t.nodes(arms).collect();
+        let mut values = SmallVec::<[(NodeId, Option<Val>); 4]>::new();
+        for &arm in &arms {
+            match self.side.state(arm) {
+                NodeState::Deferred => return Visit::Blocked,
+                NodeState::Poison => return Visit::Error,
+                _ => {}
+            }
+            let body = t.nodes(arm).nth(2).expect("an arm's body");
+            match self.branch_value(body) {
+                Ok(v) => values.push((body, v)),
+                Err(v) => return v,
+            }
+        }
+        // exhaustive: an enum's variants, a `bool`'s two values, or a catch-all
+        let bool_ty = match self.default_type(DefaultType::Bool) {
+            Ok(b) => b,
+            Err(v) => return v,
+        };
+        let unguarded = |arm: NodeId| t.kind(t.nodes(arm).nth(1).expect("a guard slot")) == K::None;
+        let missing: Vec<String> = match *self.s.types.get(ty) {
+            Type::Nominal { entity, .. } if self.s.entities.get(entity).kind == EntityKind::Enum => {
+                let Some(Header::Enum(h)) = self.s.entities.header(entity) else { return Visit::Error };
+                let mut covered: SmallVec<[bool; 8]> = SmallVec::from_elem(false, h.variants.len());
+                for &arm in arms.iter().filter(|&&a| unguarded(a)) {
+                    self.covers(t.nodes(arm).next().expect("a pattern"), &h.variants, &mut covered);
+                }
+                if covered.iter().all(|&c| c) {
+                    Vec::new()
+                } else {
+                    let ids = self.s.stores.identifiers();
+                    h.variants
+                        .iter()
+                        .zip(&covered)
+                        .filter(|(_, c)| !**c)
+                        .map(|(v, _)| {
+                            let blanks = vec!["_"; v.payload.len()].join(", ");
+                            let name = ids.get(v.name);
+                            if v.payload.is_empty() { format!(".{name}") } else { format!(".{name}({blanks})") }
+                        })
+                        .collect()
+                }
+            }
+            _ => {
+                let catch_all = arms.iter().filter(|&&a| unguarded(a)).any(|&a| {
+                    matches!(t.kind(t.nodes(a).next().expect("a pattern")), K::Wildcard | K::PatBind)
+                });
+                let both = ty == bool_ty && {
+                    let (mut seen_true, mut seen_false) = (false, false);
+                    for &a in arms.iter().filter(|&&a| unguarded(a)) {
+                        if let Some(p) = t.nodes(a).next()
+                            && t.kind(p) == K::PatValue
+                        {
+                            let lit = t.child(p, 0);
+                            if t.kind(lit) == K::Bool
+                                && let Some(tok) = t.token(lit)
+                            {
+                                if self.tokens.get_kind(tok) == Tok::TrueLiteral {
+                                    seen_true = true;
+                                } else {
+                                    seen_false = true;
+                                }
+                            }
+                        }
+                    }
+                    seen_true && seen_false
+                };
+                if catch_all || both { Vec::new() } else { vec!["_".to_string()] }
+            }
+        };
+        if !missing.is_empty() {
+            let names: Vec<String> = missing.iter().map(|m| format!("`{}`", m.split('(').next().unwrap_or(m))).collect();
+            let arms: Vec<String> = missing.iter().map(|m| format!("    {m} => …,")).collect();
+            let help = format!("add an arm for each, or `_` for the rest:\n{}", arms.join("\n"));
+            return self.report(n, Problem::NotExhaustive(names.join(", ")).help(help));
+        }
+        match self.join(&values) {
+            Ok(t) => Visit::Done(t),
+            Err(v) => v,
+        }
+    }
+
+    /// A branch's value: a block's last expression (none when it ends in a statement or a `;`), or the expression.
+    pub(super) fn branch_value(&mut self, n: NodeId) -> Result<Option<Val>, Visit> {
+        let t = self.tree;
+        if t.kind(n) != K::Block {
+            return self.value(n).map(Some);
+        }
+        let Some(last) = t.nodes(n).last() else { return Ok(None) };
+        match t.kind(last) {
+            K::Discard | K::Var | K::Const | K::Assign | K::Use | K::UseSyntax | K::Extend => Ok(None),
+            _ => self.value(last).map(Some),
+        }
+    }
+
+    /// The type of branches' values together: a `never` branch (a `return`) is left out; the others are one type,
+    /// which a literal takes, or the default when all are literals. Branches that disagree give `()`: whoever reads
+    /// the value reports the mismatch, and a statement that doesn't read it is fine.
+    fn join(&mut self, values: &[(NodeId, Option<Val>)]) -> Result<TypeId, Visit> {
+        let never = self.never();
+        let live: SmallVec<[(NodeId, Option<Val>); 4]> = values
+            .iter()
+            .copied()
+            .filter(|(_, v)| !matches!(v, Some(Val::Typed(t)) if *t == never))
+            .collect();
+        if live.is_empty() {
+            return Ok(never);
+        }
+        if live.iter().any(|(_, v)| v.is_none()) {
+            return Ok(self.unit());
+        }
+        let typed = live.iter().find_map(|(_, v)| match v {
+            Some(Val::Typed(t)) => Some(*t),
+            _ => None,
+        });
+        let ty = match typed {
+            Some(t) => t,
+            None if live.iter().all(|(_, v)| matches!(v, Some(Val::Int(_)))) => self.default_type(DefaultType::Int)?,
+            None => return Ok(self.unit()),
+        };
+        if !live.iter().all(|&(_, v)| self.fits(v.expect("a value"), ty)) {
+            return Ok(self.unit());
+        }
+        for &(n, v) in &live {
+            let v = v.expect("a value");
+            if !matches!(v, Val::Typed(_)) {
+                self.fit(n, v, ty)?;
+            }
+        }
+        Ok(ty)
+    }
+
+    // MARK: Forms
+
+    /// A form, by the node its library body builds (`builtin.node.if`): `if`, `else if`, `while`, `for { }`, `match`.
+    pub(super) fn form(&mut self, n: NodeId) -> Visit {
+        let Some(form) = self.tree.form(n) else { return Visit::Error };
+        let Some(builtin) = form.builtin else {
+            return self.unchecked(n, "this form");
+        };
+        let captures: SmallVec<[NodeId; 4]> = self.tree.nodes(n).collect();
+        match builtin {
+            // (condition, ...): the condition is a boolean
+            BuiltinForm::If | BuiltinForm::ElseIf | BuiltinForm::While => {
+                let bool_ty = match self.default_type(DefaultType::Bool) {
+                    Ok(b) => b,
+                    Err(v) => return v,
+                };
+                if let Err(v) = self.expect(captures[0], bool_ty) {
+                    return v;
+                }
+                // `if` with an `else`: its value is its branches' (frontend-syntax.md section 31)
+                if builtin == BuiltinForm::If && self.tree.kind(captures[3]) != K::None {
+                    let mut branches = SmallVec::<[NodeId; 4]>::new();
+                    branches.push(captures[1]);
+                    for arm in self.tree.nodes(captures[2]) {
+                        branches.push(self.tree.nodes(arm).nth(1).expect("an else-if's body"));
+                    }
+                    branches.push(captures[3]);
+                    let mut values = SmallVec::<[(NodeId, Option<Val>); 4]>::new();
+                    for b in branches {
+                        match self.branch_value(b) {
+                            Ok(v) => values.push((b, v)),
+                            Err(v) => return v,
+                        }
+                    }
+                    return match self.join(&values) {
+                        Ok(t) => Visit::Done(t),
+                        Err(v) => v,
+                    };
+                }
+                Visit::Done(self.unit())
+            }
+            // an arm of a `match`: its guard is a `bool` (its value is the `match`'s to join)
+            BuiltinForm::Arm => {
+                // its pattern first: the `match` reads the arm once its bindings have types
+                match self.side.state(captures[0]) {
+                    NodeState::Deferred | NodeState::Unvisited | NodeState::Skipped => return Visit::Blocked,
+                    NodeState::Poison => return Visit::Error,
+                    _ => {}
+                }
+                let guard = captures[1];
+                if self.tree.kind(guard) != K::None {
+                    let bool_ty = match self.default_type(DefaultType::Bool) {
+                        Ok(b) => b,
+                        Err(v) => return v,
+                    };
+                    if let Err(v) = self.expect(guard, bool_ty) {
+                        return v;
+                    }
+                }
+                Visit::Done(self.unit())
+            }
+            BuiltinForm::Match => self.match_(n, captures[0], captures[1]),
+            // its clauses' patterns are checked at their roots; as a value a `for` is `Option(T)`, which comes with `break v`
+            BuiltinForm::Loop | BuiltinForm::For | BuiltinForm::LoopClause => Visit::Done(self.unit()),
+            BuiltinForm::Other => {
+                let name = match &form.builds {
+                    crate::syntax::forms::Builds::Node { name, .. } => name.as_str(),
+                    _ => "this form",
+                };
+                self.unchecked(n, &format!("`{name}`"))
+            }
+        }
+    }
+}

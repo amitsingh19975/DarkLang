@@ -1,0 +1,399 @@
+//! Types, binders, functions, syntax items, IR regions/parameters, records, enums, and traits.
+
+use dark_lang_common::pratt;
+
+use super::expr::Expr;
+use super::{NO_ASSIGN, Parser};
+use crate::syntax::Tok;
+use crate::syntax::tree::{NodeId, NodeKind as K};
+
+impl Parser<'_> {
+    // MARK: Types
+
+    /// A type. There is no type sugar (section 5): a type is an expression (`Option(T)`, `Map(K, V)`, `in Allocator`,
+    /// `A | B`), read where `=` ends it (a default follows), `{` ends it (a body follows), and in a closure's
+    /// parameters `|` ends it. Two forms are a type's own: `fn(params) -> R`, a function type with no body, and
+    /// `some Tr` in a result (section 20).
+    pub(super) fn ty(&mut self) -> NodeId {
+        if self.at_word(self.w.fn_) {
+            let m = self.mark();
+            self.bump();
+            self.params(true);
+            if self.eat(Tok::Arrow) {
+                self.ty()
+            } else {
+                self.none()
+            };
+            return self.finish(m, K::FnType);
+        }
+        if self.at_word(self.w.some) {
+            let m = self.mark();
+            self.bump();
+            self.ty();
+            return self.finish(m, K::SomeType);
+        }
+        let saved = std::mem::replace(&mut self.no_brace, true);
+        let t = pratt::expr_bp(self, &Expr, NO_ASSIGN);
+        self.no_brace = saved;
+        t
+    }
+
+    /// `$T`, `$$n`. A binder takes no bound here: in a parameter list the `:` is the parameter's type (`$T: Integer`),
+    /// and elsewhere a bound is a `where` (`extend $T where Integer(T)`).
+    pub(super) fn binder(&mut self) -> NodeId {
+        let m = self.mark();
+        self.bump();
+        let kind = if self.at(Tok::Dollar) && self.glued(self.pos) {
+            self.bump();
+            K::BakeBinder
+        } else {
+            K::Binder
+        };
+        self.name("a name after `$`");
+        self.finish(m, kind)
+    }
+
+    // MARK: Functions and records
+
+    /// `fn(params) -> R where c { }`, `fn.ir(...) { IR }`, `= e`, or no body.
+    pub(super) fn fn_(&mut self) -> NodeId {
+        let m = self.mark();
+        self.bump();
+        // the parameters and the body: one scope
+        self.open_scope();
+        let (mut ir, mut syntax) = (false, false);
+        if self.at(Tok::Dot) && self.glued(self.pos) {
+            let vm = self.mark();
+            let mut first = true;
+            while self.at(Tok::Dot) && self.glued(self.pos) {
+                self.bump();
+                ir |= first && self.at_word(self.w.ir);
+                syntax |= first && self.at_word(self.w.syntax);
+                first = false;
+                self.name("a flavour name");
+            }
+            self.finish(vm, K::Member);
+        } else {
+            self.none();
+        }
+        if ir {
+            self.ir_params();
+        } else if syntax {
+            self.syntax_items();
+        } else {
+            self.params(false);
+        }
+        if self.eat(Tok::Arrow) {
+            self.ty();
+        } else {
+            self.none();
+        }
+        self.where_();
+        if self.at(Tok::IrFnBegin) {
+            self.ir_region();
+        } else if self.at(Tok::LBrace) {
+            self.block();
+        } else if self.at(Tok::Eq) {
+            let bm = self.mark();
+            self.bump();
+            self.expr();
+            self.finish(bm, K::ExprBody);
+        } else {
+            self.none();
+        }
+        self.close_scope();
+        self.finish(m, K::Fn)
+    }
+
+    /// A form's items (section 9): `name: kind`, `.glued`, or one exact token (`else`, `#`, `->`, `"("`).
+    fn syntax_items(&mut self) {
+        let m = self.mark();
+        if !self.at(Tok::LParen) {
+            self.unexpected("`(` and the form's items");
+            self.finish(m, K::SyntaxItems);
+            return;
+        }
+        self.within(true, |p| {
+            p.list(|p| {
+                let im = p.mark();
+                if matches!(p.kind(), Tok::Identifier | Tok::RawIdentifier)
+                    && p.kind_at(p.pos + 1) == Tok::Colon
+                {
+                    // a capture: its kind is a compile-time expression
+                    p.leaf(K::Name);
+                    p.bump();
+                    p.expr();
+                } else if p.at(Tok::Dot) {
+                    // `.glued`
+                    p.primary();
+                    p.none();
+                } else if !p.at_end() && p.kind() != Tok::Comma {
+                    // an exact token, as the lexer gave it
+                    let kind = if p.at(Tok::StringLiteral) {
+                        K::Str
+                    } else {
+                        K::Name
+                    };
+                    p.leaf(kind);
+                    p.none();
+                }
+                p.finish(im, K::SyntaxItem);
+            })
+        });
+        self.finish(m, K::SyntaxItems);
+    }
+
+    // MARK: IR text
+
+    /// `%name`: a `%` and a name glued to it.
+    pub(super) fn at_ssa(&self, at: usize) -> bool {
+        self.op_is(at, self.w.percent)
+            && matches!(self.kind_at(at + 1), Tok::Identifier | Tok::RawIdentifier | Tok::IntLiteral)
+            && self.glued(at + 1)
+    }
+
+    /// `%name` (`.ssa`): an IR value's name.
+    pub(super) fn ssa(&mut self) -> NodeId {
+        let m = self.mark();
+        if !self.at_ssa(self.pos) {
+            self.expected("an IR value name (`%x`)");
+            return self.finish(m, K::Error);
+        }
+        self.bump();
+        self.bump();
+        self.finish(m, K::Ssa)
+    }
+
+    /// `fn.ir`'s parameters: `(%name: [mode] T, ...)` (section 7's `IrParam`).
+    fn ir_params(&mut self) {
+        let m = self.mark();
+        if !self.at(Tok::LParen) {
+            self.unexpected("`(` and the parameters");
+            self.finish(m, K::Params);
+            return;
+        }
+        self.within(true, |p| p.list(|p| p.ir_param()));
+        self.finish(m, K::Params);
+    }
+
+    fn ir_param(&mut self) {
+        let m = self.mark();
+        self.ssa();
+        if !self.eat(Tok::Colon) {
+            self.expected("`:` and the parameter's type");
+        }
+        if let Some(w) = self.word_at(self.pos)
+            && self.w.is_mode(w)
+            && self.starts_expr(self.pos + 1)
+        {
+            self.leaf(K::Mode);
+        } else {
+            self.none();
+        }
+        self.ty();
+        self.finish(m, K::IrParam);
+    }
+
+    /// `{ IR }` (`.irRegion`), an `fn.ir` body: the IR section the lexer made of it, kept as its tokens for lowering
+    /// to hand to DIL's parser.
+    pub(super) fn ir_region(&mut self) -> NodeId {
+        let m = self.mark();
+        if !matches!(self.kind(), Tok::IrFnBegin | Tok::IrSnippetBegin) {
+            self.expected("an IR body (`{ ... }`)");
+            return self.finish(m, K::Error);
+        }
+        let close = self.closer(self.pos);
+        while self.pos <= close {
+            self.bump();
+        }
+        self.finish(m, K::IrBody)
+    }
+
+    /// `(a: T, inout self, ...rest: T, $T: type, x: i32 = 1)`; in a function type (`in_type`) a parameter may be only
+    /// its type: `fn(i32, Ptr(u8)) -> R`.
+    fn params(&mut self, in_type: bool) {
+        let m = self.mark();
+        if !self.at(Tok::LParen) {
+            self.unexpected("`(` and the parameters");
+            self.finish(m, K::Params);
+            return;
+        }
+        self.within(true, |p| p.list(|p| p.param(in_type)));
+        self.finish(m, K::Params);
+    }
+
+    fn param(&mut self, in_type: bool) {
+        let m = self.mark();
+        if self.at(Tok::At) {
+            self.attrs();
+        } else {
+            self.none();
+        }
+        if let Some(w) = self.word_at(self.pos)
+            && self.w.is_mode(w)
+            && matches!(
+                self.kind_at(self.pos + 1),
+                Tok::Identifier | Tok::RawIdentifier | Tok::Operator
+            )
+        {
+            self.leaf(K::Mode);
+        } else {
+            self.none();
+        }
+        let mut kind = K::Param;
+        if self.op_is(self.pos, self.w.ellipsis) {
+            self.bump();
+            kind = K::VariadicParam;
+        }
+        let named = matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier)
+            && self.kind_at(self.pos + 1) == Tok::Colon;
+        if in_type && !named && !self.at(Tok::Dollar) {
+            // a function type's unnamed parameter: (.., None, type, None)
+            self.none();
+            self.ty();
+            self.none();
+            self.finish(m, kind);
+            return;
+        }
+        if self.at(Tok::Dollar) {
+            // `$T: type`, `$N: usize`, `$$n: i32`: the binder, then the parameter's type
+            self.binder();
+        } else {
+            self.name("a parameter name");
+        }
+        if self.eat(Tok::Colon) {
+            self.ty();
+        } else {
+            self.none();
+        }
+        if self.eat(Tok::Eq) {
+            self.expr();
+        } else {
+            self.none();
+        }
+        self.finish(m, kind);
+    }
+
+    /// `.variant` and `(c, u8, $T: type)` after `struct`, `enum`, `union`, `trait`: `struct(c)`, `struct.comptime { }`,
+    /// `struct.comptime($R: type)`. The slots are (variant `Member` | None, `Repr` | None).
+    fn repr_and_variant(&mut self) {
+        if self.at(Tok::Dot) && self.glued(self.pos) {
+            let vm = self.mark();
+            self.bump();
+            self.name("a variant name");
+            self.finish(vm, K::Member);
+        } else {
+            self.none();
+        }
+        self.repr();
+    }
+
+    /// `(c, u8, $T: type)`, or a `None`.
+    fn repr(&mut self) {
+        if self.at(Tok::LParen) && self.glued(self.pos) {
+            let m = self.mark();
+            self.within(true, |p| {
+                p.list(|p| {
+                    if p.at(Tok::Dollar) {
+                        p.param(false);
+                    } else {
+                        p.name("a representation word");
+                    }
+                })
+            });
+            self.finish(m, K::Repr);
+        } else {
+            self.none();
+        }
+    }
+
+    /// `struct(...) { fields }`, `union { fields }`; `struct(opaque)` has no body.
+    pub(super) fn record(&mut self, kind: K) -> NodeId {
+        let m = self.mark();
+        self.bump();
+        self.repr_and_variant();
+        if self.at(Tok::LBrace) && !self.no_brace {
+            self.within(false, |p| p.lines(|p| p.field()));
+        }
+        self.finish(m, kind)
+    }
+
+    /// `[attrs] name: T = default`, `$name: T`, `using name: T`
+    fn field(&mut self) {
+        let m = self.mark();
+        if self.at(Tok::At) {
+            self.attrs();
+        } else {
+            self.none();
+        }
+        let mut kind = K::Field;
+        if self.at_word(self.w.using) {
+            self.bump();
+            kind = K::UsingField;
+        } else if self.at(Tok::Dollar) {
+            self.bump();
+            kind = K::CtField;
+        }
+        self.name("a field name");
+        if self.expect(Tok::Colon, "`:` and the field's type") {
+            self.ty();
+        } else {
+            self.none();
+        }
+        if self.eat(Tok::Eq) {
+            self.expr();
+        } else {
+            self.none();
+        }
+        self.finish(m, kind);
+    }
+
+    /// `enum(u8) { a, b(T), c = 3 }`
+    pub(super) fn enum_(&mut self) -> NodeId {
+        let m = self.mark();
+        self.bump();
+        self.repr_and_variant();
+        if self.at(Tok::LBrace) {
+            self.within(false, |p| {
+                p.lines(|p| {
+                    let vm = p.mark();
+                    if p.at(Tok::At) {
+                        p.attrs();
+                    } else {
+                        p.none();
+                    }
+                    p.name("a variant name");
+                    if p.at(Tok::LParen) && p.glued(p.pos) {
+                        let pm = p.mark();
+                        p.within(true, |p| {
+                            p.list(|p| {
+                                p.ty();
+                            })
+                        });
+                        p.finish(pm, K::Tuple);
+                    } else {
+                        p.none();
+                    }
+                    if p.eat(Tok::Eq) {
+                        p.expr();
+                    } else {
+                        p.none();
+                    }
+                    p.finish(vm, K::Variant);
+                })
+            });
+        }
+        self.finish(m, K::Enum)
+    }
+
+    /// `trait(...) { items }`
+    pub(super) fn trait_(&mut self) -> NodeId {
+        let m = self.mark();
+        self.bump();
+        self.repr_and_variant();
+        if self.at(Tok::LBrace) {
+            self.within(false, |p| p.statements());
+        }
+        self.finish(m, K::Trait)
+    }
+}

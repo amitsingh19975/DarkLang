@@ -76,6 +76,7 @@ impl<'a> Sizer<'a> {
     pub fn entity(&self, e: EntityId) -> Result<Layout, SizeStop> {
         let entity = self.s.entities.get(e);
         let header = self.s.entities.header(e).ok_or(SizeStop::Unsized(Unsized::Error, None))?;
+        let c = &self.s.common;
         let ir = match (entity.kind, header) {
             (EntityKind::Constant, Header::Constant(crate::comptime::value::CtValue::Type(t))) => {
                 return self.of(self.ir(*t)?, None);
@@ -84,32 +85,33 @@ impl<'a> Sizer<'a> {
                 if !h.params.is_empty() {
                     return Err(SizeStop::Unsized(Unsized::Generic, None));
                 }
-                let words: Vec<String> = h.repr.iter().map(|&w| self.text(w)).collect();
-                let has = |w: &str| words.iter().any(|x| x == w);
-                if h.variant.is_some_and(|v| self.text(v) == "comptime") {
+                let has = |w: IdentifierId| h.repr.contains(&w);
+                if h.variant == Some(c.comptime) {
                     return Err(SizeStop::Unsized(Unsized::CompileTime, None));
                 }
-                if has("opaque") {
+                if has(c.opaque) {
                     return Err(SizeStop::Unsized(Unsized::Opaque, None));
                 }
-                let fields: Vec<_> = h.fields.iter().filter(|f| !f.compile_time).collect();
-                if has("transparent") {
+                let fields: SmallVec<[_; 8]> = h.fields.iter().filter(|f| !f.compile_time).collect();
+                if has(c.transparent) {
                     let [only] = fields.as_slice() else {
                         return Err(SizeStop::Unsized(Unsized::NotOneField, None));
                     };
                     return self.of(self.field(only.ty, only.name)?, None);
                 }
-                let layout = if has("packed") {
+                let layout = if has(c.packed) {
                     StructLayout::PACKED
-                } else if has("c") {
+                } else if has(c.c) {
                     StructLayout::empty()
                 } else {
                     StructLayout::REORDER
                 };
-                let mut ir_fields = SmallVec::new();
+                let ids = self.s.stores.identifiers();
+                let strs = self.s.stores.string_literals();
+                let mut ir_fields = SmallVec::with_capacity(fields.len());
                 for f in &fields {
                     ir_fields.push(IrField {
-                        name: self.s.stores.string_literals().intern(self.text(f.name)),
+                        name: strs.intern(ids.get(f.name)),
                         ty: self.field(f.ty, f.name)?,
                     });
                 }
@@ -128,7 +130,7 @@ impl<'a> Sizer<'a> {
                 if !h.params.is_empty() {
                     return Err(SizeStop::Unsized(Unsized::Generic, None));
                 }
-                let mut members = Vec::new();
+                let mut members = SmallVec::<[IrType; 4]>::new();
                 for f in h.fields.iter().filter(|f| !f.compile_time) {
                     members.push(self.field(f.ty, f.name)?);
                 }
@@ -157,7 +159,7 @@ impl<'a> Sizer<'a> {
                         self.ctx.intern_type(Ir::Integer(bits))
                     }
                 };
-                let mut payloads = Vec::new();
+                let mut payloads = SmallVec::<[IrType; 4]>::new();
                 for v in h.variants.iter().filter(|v| !v.payload.is_empty()) {
                     let mut tys = SmallVec::<[IrType; 3]>::new();
                     for &t in &v.payload {
@@ -172,11 +174,10 @@ impl<'a> Sizer<'a> {
                     tag
                 } else {
                     let storage = self.storage(&payloads)?;
-                    let name = |n: &str| self.s.stores.string_literals().intern(n);
                     let ir = self.ctx.intern_type(Ir::Struct {
                         fields: smallvec![
-                            IrField { name: name("tag"), ty: tag },
-                            IrField { name: name("payload"), ty: storage },
+                            IrField { name: c.tag_str, ty: tag },
+                            IrField { name: c.payload_str, ty: storage },
                         ],
                         layout: StructLayout::empty(),
                     });
@@ -219,17 +220,16 @@ impl<'a> Sizer<'a> {
             Type::Fn { .. } => ctx.intern_type(Ir::Ptr),
             Type::Nominal { entity, args } if args.is_empty() => {
                 let key = self.stages.key(UnitId::Entity(*entity), EntityStage::Sized);
-                if self.stages.failed(key) {
-                    return Err(SizeStop::Unsized(Unsized::Error, None));
+                match self.stages.status(key) {
+                    (true, _) => self
+                        .s
+                        .entities
+                        .layout(*entity)
+                        .ok_or(SizeStop::Unsized(Unsized::Error, None))?
+                        .ir,
+                    (false, true) => return Err(SizeStop::Unsized(Unsized::Error, None)),
+                    (false, false) => return Err(SizeStop::Wait(key)),
                 }
-                if !self.stages.reached(key) {
-                    return Err(SizeStop::Wait(key));
-                }
-                self.s
-                    .entities
-                    .layout(*entity)
-                    .ok_or(SizeStop::Unsized(Unsized::Error, None))?
-                    .ir
             }
             Type::Nominal { .. } => return Err(SizeStop::Unsized(Unsized::Instance, None)),
             Type::Param { .. } | Type::Dependent { .. } => return Err(SizeStop::Unsized(Unsized::Generic, None)),
@@ -248,10 +248,11 @@ impl<'a> Sizer<'a> {
 
     /// Positional fields, the language's layout (a tuple, a payload of several values).
     fn tuple(&self, elems: &[IrType]) -> IrType {
+        let strs = self.s.stores.string_literals();
         let fields = elems
             .iter()
             .enumerate()
-            .map(|(i, &ty)| IrField { name: self.s.stores.string_literals().intern(i.to_string()), ty })
+            .map(|(i, &ty)| IrField { name: strs.intern(i.to_string()), ty })
             .collect();
         self.ctx.intern_type(Ir::Struct { fields, layout: StructLayout::REORDER })
     }
@@ -285,7 +286,7 @@ impl<'a> Sizer<'a> {
         let offsets = match (layout, self.ctx.get_type(ir)) {
             (Some(_), _) if packed => bit_offsets_for(self.rules, self.ctx, ir).unwrap_or_default(),
             (Some(layout), Some(Ir::Struct { fields, .. })) => {
-                let tys: Vec<IrType> = fields.iter().map(|f| f.ty).collect();
+                let tys: SmallVec<[IrType; 8]> = fields.iter().map(|f| f.ty).collect();
                 let mut offsets = vec![0; tys.len()];
                 let mut at = 0u64;
                 for i in physical_order_for(self.rules, self.ctx, &tys, layout) {
@@ -299,9 +300,5 @@ impl<'a> Sizer<'a> {
             _ => Vec::new(),
         };
         Ok(Layout { size: l.size, align: l.align, ir, offsets, packed })
-    }
-
-    fn text(&self, name: IdentifierId) -> String {
-        self.s.stores.identifiers().get(name).to_string()
     }
 }

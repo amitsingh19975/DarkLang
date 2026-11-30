@@ -277,14 +277,19 @@ impl<K> Default for CstBuilder<K> {
 
 impl<K> CstBuilder<K> {
     pub fn new() -> Self {
+        Self::with_capacity(0, 0)
+    }
+
+    /// Pre-reserves node and child storage for a token buffer of known size, avoiding repeated reallocations.
+    pub fn with_capacity(nodes: usize, children: usize) -> Self {
         Self {
             cst: Cst {
-                nodes: Vec::new(),
-                children: Vec::new(),
+                nodes: Vec::with_capacity(nodes),
+                children: Vec::with_capacity(children),
                 root: NodeId::INVALID,
                 extra: (),
             },
-            stack: Vec::new(),
+            stack: Vec::with_capacity(64),
         }
     }
 

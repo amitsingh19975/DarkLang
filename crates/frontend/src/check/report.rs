@@ -1,0 +1,75 @@
+//! Emitting checker diagnostics in source order, once per location.
+
+use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
+use dark_lang_diagnostics::basic::DiagnosticBuilder;
+use dark_lang_diagnostics::emitter::Emitter;
+use dark_lang_diagnostics::errors::diganostic_error::{
+    AmbiguousOverload, BadArguments, ClosureNeedsTypes, LiteralDoesntFit, MemberNeedsType,
+    MissingField, NoDefaultType, NoOverload, NoSuchField, NoVariant, NotAValue, NotAssignable,
+    NotCallable, NotCheckedYet, NotExhaustive, NotIterable, PatternMismatch, PayloadCount,
+    ValueTypeMismatch,
+};
+
+use super::Problem;
+use crate::ids::FileId;
+use crate::report::{did_you_mean, fold_report};
+use crate::session::Session;
+use crate::syntax::Tokens;
+
+/// Reports what the checker found in `file`, in source order, each place once.
+pub fn report_checked(s: &mut Session, file: FileId, problems: Vec<(TokenIndex, Problem)>) {
+    if problems.is_empty() {
+        return;
+    }
+    let tokens = s.sources.lexed(file);
+    let converter = TokenDiagnosticConverter::new(tokens);
+    let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
+    for (at, p) in problems {
+        if !s.reported.insert((file, at)) {
+            continue;
+        }
+        checked_report(&emitter, tokens, at, &p).emit().expect("emits");
+    }
+}
+
+/// A checker's problem as a report, with its help and fix-it.
+fn checked_report<'e>(
+    emitter: &'e Emitter<'e, TokenIndex>,
+    tokens: &Tokens,
+    at: TokenIndex,
+    p: &Problem,
+) -> DiagnosticBuilder<'e, TokenIndex> {
+    match p {
+        Problem::Help(inner, help) => checked_report(emitter, tokens, at, inner).help(help.clone()),
+        Problem::Fixed(inner, fix) => checked_report(emitter, tokens, at, inner).fix(fix.clone()),
+        Problem::Note(inner, note_at, note) => {
+            checked_report(emitter, tokens, at, inner).note_at_loc(*note_at, note.clone())
+        }
+        Problem::Mismatch { expected, found } => emitter.error(at, ValueTypeMismatch::diag(expected, found)),
+        Problem::NotCallable(name) => emitter.error(at, NotCallable::diag(name)),
+        Problem::NotCheckedYet(what) => emitter.error(at, NotCheckedYet::diag(what)),
+        Problem::DoesntFit { value, ty } => emitter.error(at, LiteralDoesntFit::diag(&value.to_string(), ty)),
+        Problem::NoDefault(path) => emitter.error(at, NoDefaultType::diag(path)),
+        Problem::NotAValue(name) => emitter.error(at, NotAValue::diag(name)),
+        Problem::Arguments(what) => emitter.error(at, BadArguments::diag(what)),
+        Problem::Fold(p) => fold_report(emitter, tokens, at, p),
+        Problem::NoOverload { what, args } => emitter.error(at, NoOverload::diag(what, args)),
+        Problem::NeedsType(what) => emitter.error(at, MemberNeedsType::diag(what)),
+        Problem::ClosureNeedsTypes => emitter.error(at, ClosureNeedsTypes::diag()),
+        Problem::NotIterable(ty) => emitter.error(at, NotIterable::diag(ty)),
+        Problem::NotExhaustive(missing) => emitter.error(at, NotExhaustive::diag(missing)),
+        Problem::PatternMismatch(ty) => emitter.error(at, PatternMismatch::diag(ty)),
+        Problem::PayloadCount { variant, expected, found } => {
+            emitter.error(at, PayloadCount::diag(variant, *expected, *found))
+        }
+        Problem::MissingField { name, ty } => emitter.error(at, MissingField::diag(name, ty)),
+        Problem::NoField { name, ty, suggestion } => {
+            did_you_mean(emitter.error(at, NoSuchField::diag(name, ty)), tokens, at, suggestion.as_deref())
+        }
+        Problem::NotAssignable(what) => emitter.error(at, NotAssignable::diag(what)),
+        Problem::NoVariant { name, ty, suggestion } => {
+            did_you_mean(emitter.error(at, NoVariant::diag(name, ty)), tokens, at, suggestion.as_deref())
+        }
+        Problem::Ambiguous(what) => emitter.error(at, AmbiguousOverload::diag(what)),
+    }
+}

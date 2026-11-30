@@ -1,0 +1,385 @@
+//! Records, fields, struct literals, enum variants, places, and assignment.
+
+use dark_lang_common::value_store::IdentifierId;
+use smallvec::SmallVec;
+
+use super::side::Resolution;
+use super::{Checker, Problem, Val, Visit};
+use crate::comptime::fold::Problem as FoldProblem;
+use crate::comptime::value::CtValue;
+use crate::ids::{EntityId, FileId, TypeId};
+use crate::names::scope::{Lookup, Offered, offered_fast, suggest};
+use crate::syntax::{NodeId, NodeKind as K, Tok};
+use crate::types::header::{Header, Mode, RecordHeader};
+use crate::types::ty::Type;
+use crate::units::entity::{EntityKind, Import};
+
+impl<'a> Checker<'a> {
+    /// `.name` as written: its name.
+    #[inline]
+    pub(super) fn implicit_name(&self, n: NodeId) -> Option<IdentifierId> {
+        let at = self
+            .tree
+            .tokens(n)
+            .find(|&t| self.tokens.get_kind(t) == Tok::Identifier)?;
+        Some(self.tokens.get_identifier(at))
+    }
+
+    /// `Shape.circle(r)`, `.circle(r)` given a `Shape`: the variant `name` of the enum `ty` with a payload, the call's
+    /// arguments fitting it (a generic enum's with its arguments given: `Opt(i32)`).
+    pub(super) fn payload_call(&mut self, call: NodeId, ty: TypeId, name_node: NodeId, name: IdentifierId) -> Result<(), Visit> {
+        let Type::Nominal { entity, args } = self.s.types.get(ty) else {
+            let expected = self.ty_name(ty);
+            let found = format!(".{}(...)", self.s.stores.identifiers().get(name));
+            return self.problem(call, Problem::Mismatch { expected, found });
+        };
+        let (entity, args): (EntityId, &'a [CtValue]) = (*entity, args);
+        let Header::Enum(h) = self.header(entity)? else {
+            let expected = self.ty_name(ty);
+            return self.problem(call, Problem::Mismatch { expected, found: "a variant".into() });
+        };
+        let Some(v) = h.variants.iter().find(|v| v.name == name) else {
+            let (name, suggestion) = self.no_variant(entity, name);
+            let ty = self.ty_name(ty);
+            return self.problem(name_node, Problem::NoVariant { name, ty, suggestion });
+        };
+        let given: SmallVec<[NodeId; 4]> = self.tree.nodes(call).skip(1).collect();
+        // every value first: a wait comes before any report
+        let mut vals = SmallVec::<[Val; 4]>::new();
+        for &a in &given {
+            vals.push(self.value(a)?);
+        }
+        if given.len() != v.payload.len() {
+            let variant = format!(".{}", self.s.stores.identifiers().get(name));
+            let shape = self.variant_shape(v, entity, args);
+            let p = Problem::PayloadCount { variant, expected: v.payload.len(), found: given.len() };
+            return self.problem(call, p.help(format!("it is `{shape}`")));
+        }
+        let mut failed = false;
+        for ((&a, &val), &p) in given.iter().zip(&vals).zip(&v.payload) {
+            failed |= self.fit(a, val, self.subst(p, entity, args)).is_err();
+        }
+        if failed { Err(Visit::Error) } else { Ok(()) }
+    }
+
+    /// The struct or union `t` is: its entity, its fields and its borrowed arguments; none when it isn't one.
+    #[inline]
+    pub(super) fn record_of(&self, t: TypeId) -> Result<Option<(EntityId, &'a RecordHeader, &'a [CtValue])>, Visit> {
+        let Type::Nominal { entity, args } = self.s.types.get(t) else { return Ok(None) };
+        if !matches!(self.s.entities.get(*entity).kind, EntityKind::Struct | EntityKind::Union) {
+            return Ok(None);
+        }
+        match self.header(*entity)? {
+            Header::Record(h) => Ok(Some((*entity, h, args))),
+            _ => Ok(None),
+        }
+    }
+
+    /// Whether the enum `t` has a payload-less variant `name`: none when `t` isn't an enum, the enum when it hasn't.
+    pub(super) fn variant_of(&self, t: TypeId, name: IdentifierId) -> Result<Option<Result<(), EntityId>>, Visit> {
+        let Type::Nominal { entity, .. } = self.s.types.get(t) else { return Ok(None) };
+        if self.s.entities.get(*entity).kind != EntityKind::Enum {
+            return Ok(None);
+        }
+        let Header::Enum(h) = self.header(*entity)? else { return Ok(None) };
+        let has = h.variants.iter().any(|v| v.name == name && v.payload.is_empty());
+        Ok(Some(if has { Ok(()) } else { Err(*entity) }))
+    }
+
+    /// The name of a variant the enum `e` lacks, and the closest one it has.
+    pub(super) fn no_variant(&self, e: EntityId, name: IdentifierId) -> (String, Option<String>) {
+        let ids = self.s.stores.identifiers();
+        let text = ids.get(name);
+        let suggestion = match self.s.entities.header(e) {
+            Some(Header::Enum(h)) => suggest(text, h.variants.iter().map(|v| ids.get(v.name)))
+                .map(|n| format!(".{n}")),
+            _ => None,
+        };
+        (format!(".{text}"), suggestion)
+    }
+
+    /// `ty` with the generic declaration `owner`'s parameters given `args`: a field of `Pair(i32)` is an `i32`.
+    pub(super) fn subst(&self, ty: TypeId, owner: EntityId, args: &[CtValue]) -> TypeId {
+        if args.is_empty() {
+            return ty;
+        }
+        let types = &self.s.types;
+        match types.get(ty) {
+            Type::Param { owner: o, index } if *o == owner => match args.get(*index as usize) {
+                Some(CtValue::Type(t)) => *t,
+                _ => ty,
+            },
+            Type::Nominal { entity, args: inner } if !inner.is_empty() => {
+                let inner: Box<[CtValue]> = inner
+                    .iter()
+                    .map(|a| match a {
+                        CtValue::Type(t) => CtValue::Type(self.subst(*t, owner, args)),
+                        other => other.clone(),
+                    })
+                    .collect();
+                types.intern(Type::Nominal { entity: *entity, args: inner })
+            }
+            _ => ty,
+        }
+    }
+
+    /// The type of the field `name` of a value of type `t`: none when `t` has no such field.
+    fn field_type(&self, t: TypeId, name: IdentifierId) -> Result<Option<TypeId>, Visit> {
+        let Some((owner, h, args)) = self.record_of(t)? else { return Ok(None) };
+        if let Some(f) = h.fields.iter().find(|f| f.name == name) {
+            return Ok(Some(self.subst(f.ty, owner, args)));
+        }
+        // a `using` field's names are this struct's too (Jai's `using`): the field stays nested
+        for f in h.fields.iter().filter(|f| f.using) {
+            if let Some(ty) = self.field_type(self.subst(f.ty, owner, args), name)? {
+                return Ok(Some(ty));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The field of the struct `t` closest to `name`.
+    fn no_field(&self, t: TypeId, name: IdentifierId) -> Option<String> {
+        let ids = self.s.stores.identifiers();
+        match self.record_of(t) {
+            Ok(Some((_, h, _))) => suggest(ids.get(name), h.fields.iter().map(|f| ids.get(f.name))),
+            _ => None,
+        }
+    }
+
+    pub(super) fn no_field_problem(&self, t: TypeId, name: IdentifierId) -> Problem {
+        let suggestion = self.no_field(t, name);
+        let field = self.s.stores.identifiers().get(name).to_string();
+        Problem::NoField { name: field, ty: self.ty_name(t), suggestion }
+    }
+
+    /// `a.b`: a variant of an enum the base names (`Color.red`), a declaration of a module it names, or a field of
+    /// the value it is.
+    pub(super) fn member_read(&mut self, n: NodeId) -> Visit {
+        let t = self.tree;
+        let (base, field) = (t.child(n, 0), t.child(n, 1));
+        let Some(at) = t.token(field) else { return Visit::Error };
+        let name = self.tokens.get_identifier(at);
+        if t.kind(base) == K::Name {
+            let base_id = self.tokens.get_identifier(t.token(base).expect("a name"));
+            if t.local(base_id, base).is_none() {
+                let s = self.s;
+                match self.lookup_module(base_id, false) {
+                    Lookup::Found(ids) if ids.len() == 1 => match s.entities.get(ids[0]).kind {
+                        EntityKind::Enum => return self.enum_member(ids[0], field, name),
+                        EntityKind::Import(Import::Module(m)) => return self.module_member(n, field, m, name),
+                        EntityKind::Struct | EntityKind::Union | EntityKind::Trait => {
+                            return self.unchecked(n, "a member of a type");
+                        }
+                        _ => {}
+                    },
+                    Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
+                    _ => {}
+                }
+            }
+        }
+        let ty = match self.value(base) {
+            Ok(Val::Typed(ty)) => ty,
+            Ok(_) => return self.unchecked(n, "a member of a literal"),
+            Err(v) => return v,
+        };
+        if ty == self.s.types.error() {
+            return Visit::Error;
+        }
+        match self.field_type(ty, name) {
+            Ok(Some(f)) => Visit::Done(f),
+            Ok(None) => {
+                let p = self.no_field_problem(ty, name);
+                self.report(field, p)
+            }
+            Err(v) => v,
+        }
+    }
+
+    /// `Color.red`: a payload-less variant of the enum `e`.
+    fn enum_member(&mut self, e: EntityId, field: NodeId, name: IdentifierId) -> Visit {
+        let ty = self.s.types.intern(Type::Nominal { entity: e, args: Box::new([]) });
+        match self.variant_of(ty, name) {
+            Ok(Some(Ok(()))) => Visit::Done(ty),
+            Ok(Some(Err(e))) => {
+                let (name, suggestion) = self.no_variant(e, name);
+                let ty = self.ty_name(ty);
+                self.report(field, Problem::NoVariant { name, ty, suggestion })
+            }
+            Ok(None) => Visit::Error,
+            Err(v) => v,
+        }
+    }
+
+    /// `m.x` through a module alias (`m :: use .m`): the module's declaration, as a value.
+    fn module_member(&mut self, n: NodeId, field: NodeId, m: FileId, name: IdentifierId) -> Visit {
+        let s = self.s;
+        match offered_fast(&s.sources, &s.entities, m, name, self.walk.file) {
+            Offered::Found(ids) if ids.len() == 1 => match self.entity_value(n, ids[0]).and_then(|v| self.settle(n, v)) {
+                Ok(ty) => Visit::Done(ty),
+                Err(v) => v,
+            },
+            Offered::Wait => Visit::Wait(self.declared_key(m)),
+            _ => {
+                let name = s.stores.identifiers().get(name).to_string();
+                self.report(field, Problem::Fold(FoldProblem::UnknownName { name, suggestion: None }))
+            }
+        }
+    }
+
+    /// `P { x = 1, y }`: the type it names, and its fields.
+    pub(super) fn struct_lit(&mut self, n: NodeId) -> Visit {
+        let ty = match self.fold_type(self.tree.child(n, 0)) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        let inits: SmallVec<[NodeId; 4]> = self.tree.nodes(n).skip(1).collect();
+        match self.fields(n, ty, &inits) {
+            Ok(()) => Visit::Done(ty),
+            Err(v) => v,
+        }
+    }
+
+    /// A struct value's fields (`FieldInit`s: `x = 1`, or `y` for `y = y`): each one the struct has, of its type, and
+    /// every field with no default given, unless a base (`..base`, last) gives the rest: a value of the same type.
+    pub(super) fn fields(&mut self, n: NodeId, ty: TypeId, inits: &[NodeId]) -> Result<(), Visit> {
+        if ty == self.s.types.error() {
+            return Err(Visit::Error);
+        }
+        let Some((owner, h, args)) = self.record_of(ty)? else {
+            let found = self.ty_name(ty);
+            return self.problem(n, Problem::Mismatch { expected: "a struct".into(), found });
+        };
+        // every value first: a wait comes before any report
+        let t = self.tree;
+        let mut given = SmallVec::<[(IdentifierId, NodeId, NodeId, Val); 4]>::new();
+        let mut base = None;
+        for &init in inits {
+            if t.kind(init) == K::StructBase {
+                let value = t.child(init, 0);
+                base = Some((value, self.value(value)?));
+                continue;
+            }
+            let name_node = t.child(init, 0);
+            let Some(at) = t.token(name_node) else { continue };
+            let value = t.child(init, 1);
+            // `y` alone: the local `y`
+            let value = if t.kind(value) == K::None { name_node } else { value };
+            given.push((self.tokens.get_identifier(at), name_node, value, self.value(value)?));
+        }
+        let mut failed = false;
+        for &(name, name_node, value, v) in &given {
+            match h.fields.iter().find(|f| f.name == name) {
+                Some(f) => failed |= self.fit(value, v, self.subst(f.ty, owner, args)).is_err(),
+                None => {
+                    let p = self.no_field_problem(ty, name);
+                    self.report(name_node, p);
+                    failed = true;
+                }
+            }
+        }
+        if let Some((value, v)) = base {
+            failed |= self.fit(value, v, ty).is_err();
+        }
+        if base.is_none() {
+            for f in &h.fields {
+                if f.default.is_none() && !given.iter().any(|g| g.0 == f.name) {
+                    let field = self.s.stores.identifiers().get(f.name).to_string();
+                    let ty = self.ty_name(ty);
+                    let help = format!(
+                        "a field with no default is given a value: `{field} = …`, or the literal ends with `..base` to take the rest from a value"
+                    );
+                    self.report(n, Problem::MissingField { name: field, ty }.help(help));
+                    failed = true;
+                }
+            }
+        }
+        if failed { Err(Visit::Error) } else { Ok(()) }
+    }
+
+    /// What can be written: a local, a global, an `inout` or `out` parameter, or a field of one of them.
+    pub(super) fn place(&mut self, n: NodeId) -> Result<TypeId, Visit> {
+        let t = self.tree;
+        match t.kind(n) {
+            K::Paren => self.place(t.child(n, 0)),
+            K::Name => {
+                let id = self.tokens.get_identifier(t.token(n).expect("a name"));
+                if let Some(decl) = t.local(id, n) {
+                    return match t.kind(decl) {
+                        K::Var => match self.value(n)? {
+                            Val::Typed(ty) => Ok(ty),
+                            _ => Err(Visit::Error),
+                        },
+                        K::Param | K::VariadicParam => {
+                            let index = t.nodes(self.params).position(|p| p == decl);
+                            match index.and_then(|i| self.header.params.get(i)) {
+                                Some(p) if matches!(p.mode, Mode::Inout | Mode::Out) => {
+                                    self.side.resolve(n, Resolution::Local(decl));
+                                    Ok(p.ty)
+                                }
+                                // a parameter with no mode: `inout` lets the function write it, and the caller sees it
+                                Some(p) if p.mode == Mode::Default => {
+                                    let name = t.token(t.child(decl, 2)).expect("a parameter's name");
+                                    let text = self.text(n);
+                                    let fix = crate::report::insert_before(
+                                        self.tokens,
+                                        name,
+                                        "inout ",
+                                        format!("make `{text}` an `inout` parameter"),
+                                    );
+                                    let p = Problem::NotAssignable(text.clone())
+                                        .note(name, format!("`{text}` is a parameter with no mode: the function reads it"))
+                                        .fixed(fix);
+                                    self.problem(n, p)
+                                }
+                                _ => self.problem(n, Problem::NotAssignable(self.text(n))),
+                            }
+                        }
+                        _ => self.problem(n, Problem::NotAssignable(self.text(n))),
+                    };
+                }
+                let s = self.s;
+                match self.lookup_module(id, false) {
+                    Lookup::Found(ids) if ids.len() == 1 && s.entities.get(ids[0]).kind == EntityKind::Variable => {
+                        match self.header(ids[0])? {
+                            Header::Variable(Some(ty)) => Ok(*ty),
+                            _ => self.unchecked_val(n, "a global whose type its value gives"),
+                        }
+                    }
+                    Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
+                    _ => self.problem(n, Problem::NotAssignable(self.text(n))),
+                }
+            }
+            K::Member => {
+                let base = self.place(t.child(n, 0))?;
+                let field = t.child(n, 1);
+                let name = self.tokens.get_identifier(t.token(field).expect("a name"));
+                match self.field_type(base, name)? {
+                    Some(ty) => Ok(ty),
+                    None => {
+                        let p = self.no_field_problem(base, name);
+                        self.problem(field, p)
+                    }
+                }
+            }
+            _ => self.problem(n, Problem::NotAssignable("this".into())),
+        }
+    }
+
+    /// `a = b`: `b` has the type of the place `a`.
+    pub(super) fn assign(&mut self, n: NodeId) -> Visit {
+        let (lhs, rhs) = (self.tree.child(n, 0), self.tree.child(n, 1));
+        let v = match self.value(rhs) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        let ty = match self.place(lhs) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        match self.fit(rhs, v, ty) {
+            Ok(()) => Visit::Done(self.unit()),
+            Err(v) => v,
+        }
+    }
+}
