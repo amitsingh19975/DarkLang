@@ -24,7 +24,7 @@ use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex
 use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, BadArguments, LiteralDoesntFit, NeedsVm, NoDefaultType, NoSize, NotAType, NotAValue, NotCallable,
+    AmbiguousName, AmbiguousOverload, BadArguments, LiteralDoesntFit, NoOverload, NeedsVm, NoDefaultType, NoSize, NotAType, NotAValue, NotCallable,
     NotCheckedYet, NotCompileTime, PrivateImport, TooDeep, UnknownBuilder, UnknownImport, UnknownName,
     ValueTypeMismatch,
 };
@@ -316,7 +316,7 @@ impl HeaderTask {
                 Step::Done
             }
             Err(Stop::Wait(key)) => Step::wait(key),
-            Err(Stop::Failed) => Step::Fail,
+            Err(Stop::Failed | Stop::Generic) => Step::Fail,
         }
     }
 }
@@ -473,8 +473,10 @@ impl CheckTask {
             return Step::Wait(keys);
         }
         let mut problems = std::mem::take(&mut walk.problems);
+        let foreign = std::mem::take(&mut walk.foreign);
         problems.sort_by_key(|(at, _)| at.index());
         report_checked(s, file, problems);
+        report_problems(s, foreign);
         cx.advance(body_key);
         Step::Done
     }
@@ -498,6 +500,8 @@ fn report_checked(s: &mut Session, file: FileId, problems: Vec<(TokenIndex, chec
             check::Problem::NotAValue(name) => emitter.error(at, NotAValue::diag(name)),
             check::Problem::Arguments(what) => emitter.error(at, BadArguments::diag(what)),
             check::Problem::Fold(p) => fold_report(&emitter, at, p),
+            check::Problem::NoOverload { what, args } => emitter.error(at, NoOverload::diag(what, args)),
+            check::Problem::Ambiguous(what) => emitter.error(at, AmbiguousOverload::diag(what)),
         };
         b.emit().expect("emits");
     }

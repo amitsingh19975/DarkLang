@@ -23,10 +23,31 @@ Mask :: fn($Lanes: usize = 1) -> type = builtin.mask.make(Lanes)
 bool :: Mask()
 i32 :: SInt(32)
 u8 :: UInt(8)
+i8 :: SInt(8)
 @compiler(Literal.default.int)
 IntLiteralType :: i32
 @compiler(Literal.default.bool)
 BoolLiteralType :: bool
+
++  :: @operator(.infix, group = .addition, name = \"addition\")
+-  :: @operator(.prefix, name = \"negation\")
+== :: @operator(.infix, group = .comparison, name = \"equality\")
+!  :: @operator(.prefix, name = \"logical not\")
+&& :: @operator(.infix, group = .logicalAnd, lazy = .rhs, name = \"logical and\")
+
+IntSpec :: struct { @compiler(Spec.signed) signed: bool, @compiler(Spec.bits) bits: usize, @compiler(Spec.lanes) lanes: usize }
+intSpec :: fn(T: type) -> IntSpec = builtin.integer.spec(T)
+Integer :: fn(T: type) -> bool = builtin.integer.is(T)
+Signed :: fn(T: type) -> bool = Integer(T) && intSpec(T).signed
+Unsigned :: fn(T: type) -> bool = Integer(T) && !intSpec(T).signed
+Base :: fn(T: type) -> type = builtin.integer.base(T)
+
++ :: fn.op(a: Unsigned, b: Base(a.Type)) -> Base(a.Type) = a
++ :: fn.op(a: Signed, b: Base(a.Type)) -> Base(a.Type) = a
+- :: fn.op.prefix(a: Signed) -> Base(a.Type) = a
+== :: fn.op(a: Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 = true
+! :: fn.op.prefix(a: bool) -> bool = a
+&& :: fn.op(a: bool, b: bool) -> bool = a
 ";
 
 const FORMS: &str = "@private
@@ -183,8 +204,8 @@ f :: fn() -> i32 {
 fn what_isnt_checked_yet_is_reported_once_per_body() {
     let (_, _, report) = checked(
         "f :: fn(a: i32, b: i32) -> i32 {
-    x := a + b
-    return a * b
+    x := a.low
+    return P { x = 1 }
 }
 ",
     );
@@ -198,4 +219,65 @@ fn a_constant_reads_as_its_value() {
     assert!(report.is_empty(), "{report}");
     assert_eq!(local_type(&fe, f, 0), "u8");
     assert_eq!(local_type(&fe, f, 1), "i32");
+}
+
+// MARK: Operators and overloads
+
+#[test]
+fn operators_are_the_librarys_overloads() {
+    let (fe, f, report) = checked(
+        "g :: fn(a: i32, b: u8) -> i32 {
+    x := a + 1
+    y := 1 + a
+    z := b + 200
+    w := 2 + 3
+    c := a == 3
+    d := !c && true
+    n: i8 = -1
+    e := -a
+    return x + y
+}
+",
+    );
+    assert!(report.is_empty(), "{report}");
+    let types: Vec<String> = (0..8).map(|i| local_type(&fe, f, i)).collect();
+    // a literal takes the other operand's type, or the default when both are literals
+    assert_eq!(types, ["i32", "i32", "u8", "i32", "bool", "bool", "i8", "i32"]);
+}
+
+#[test]
+fn no_overload_fits() {
+    let (_, _, report) = checked(
+        "g :: fn(a: i32, b: u8, c: bool) {
+    x := a + b
+    y := b + 300
+    z := -b
+    w := c + 1
+}
+",
+    );
+    assert_eq!(codes(&report), ["E276"; 4], "{report}");
+    assert!(report.contains("no `+` takes i32 and u8"), "{report}");
+}
+
+#[test]
+fn generic_and_overloaded_functions() {
+    let (fe, f, report) = checked(
+        "id :: fn(x: $T) -> T = x
+twice :: fn(a: Integer) -> a.Type = a
+pick :: fn(a: i32) -> i32 = a
+pick :: fn(a: u8) -> u8 = a
+g :: fn(b: u8, c: bool) {
+    v := id(c)
+    w := twice(b)
+    p := pick(b)
+    bad := twice(c)
+    both := pick(1)
+}
+",
+    );
+    assert_eq!(codes(&report), ["E276", "E277"], "{report}");
+    assert_eq!(local_type(&fe, f, 0), "bool");
+    assert_eq!(local_type(&fe, f, 1), "u8");
+    assert_eq!(local_type(&fe, f, 2), "u8");
 }

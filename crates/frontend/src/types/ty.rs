@@ -7,6 +7,7 @@ use dark_lang_common::index::{Index, checked_index};
 
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, TypeId};
+use crate::syntax::NodeId;
 
 /// A float's format (the library's `FloatFormat`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -35,8 +36,12 @@ pub enum Type {
     Float { format: FloatFormat, lanes: u32 },
     /// A declared struct, enum, union or trait, with its parameters' arguments (none for one with no parameters).
     Nominal { entity: EntityId, args: Box<[CtValue]> },
-    /// The `index`-th parameter of the generic declaration `owner` (`$T`), inside its own declaration.
+    /// The `index`-th parameter of the generic declaration `owner` (`$T`), inside its own declaration: a function's
+    /// binder is the parameter whose type it is (`x: $T`, or `a: Integer`, an anonymous binder).
     Param { owner: EntityId, index: u16 },
+    /// A type of `owner`'s signature that its binders decide (`b: Base(a.Type)`): the expression `node`, folded at
+    /// each call once they are known.
+    Dependent { owner: EntityId, node: NodeId },
 }
 
 /// Every type of the session, interned.

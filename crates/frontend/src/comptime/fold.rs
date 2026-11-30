@@ -35,6 +35,8 @@ pub enum Stop {
     Wait(Key),
     /// It can't be computed: the reason is in the folder's problems, or a unit it needs failed (and reported).
     Failed,
+    /// In a signature (`Folder::generic`): it needs the binders' values, so it is computed at each call.
+    Generic,
 }
 
 /// What went wrong, for the task to report once its header is done (a fold that waits is run again, so nothing is
@@ -95,6 +97,8 @@ pub struct Folder<'a> {
     stages: &'a Stages,
     pub problems: Vec<Located>,
     depth: u32,
+    /// Folding a signature: what needs a binder's value stops with `Stop::Generic` rather than an error.
+    pub generic: bool,
 }
 
 impl<'a> Folder<'a> {
@@ -104,6 +108,7 @@ impl<'a> Folder<'a> {
             stages,
             problems: Vec::new(),
             depth: 0,
+            generic: false,
         }
     }
 
@@ -118,9 +123,28 @@ impl<'a> Folder<'a> {
     /// `n` as a type, or the error type when it can't be one (reported): what a header keeps going with.
     pub fn ty_or_error(&mut self, env: &Env, n: NodeId) -> Result<TypeId, Stop> {
         match self.ty(env, n) {
-            Err(Stop::Failed) => Ok(self.s.types.error()),
+            Err(Stop::Failed | Stop::Generic) => Ok(self.s.types.error()),
             other => other,
         }
+    }
+
+    /// Whether a value is (or holds) a binder not known yet: what a signature can't compute.
+    fn is_generic(&self, v: &CtValue) -> bool {
+        match v {
+            CtValue::Param { .. } => true,
+            CtValue::Type(t) | CtValue::Typed(t) => {
+                matches!(self.s.types.get(*t), Type::Param { .. } | Type::Dependent { .. })
+            }
+            _ => false,
+        }
+    }
+
+    /// In a signature, a value that needs a binder stops the fold there: the expression is computed at each call.
+    fn generic_stop(&self, values: &[CtValue]) -> Result<(), Stop> {
+        if self.generic && values.iter().any(|v| self.is_generic(v)) {
+            return Err(Stop::Generic);
+        }
+        Ok(())
     }
 
     pub fn fold(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
@@ -211,6 +235,22 @@ impl<'a> Folder<'a> {
 
     /// `base.name`: a path in `builtin`, a module's name, an enum's variant.
     fn member(&mut self, env: &Env, n: NodeId, base: CtValue, name: IdentifierId) -> Result<CtValue, Stop> {
+        // `.Type`: the compiler's member of every value, its type (frontend-syntax.md section 19)
+        if let CtValue::Typed(t) = base {
+            if self.text(name) == "Type" {
+                return Ok(CtValue::Type(t));
+            }
+            return self.fail(env, n, Problem::NeedsVm);
+        }
+        if let CtValue::Record(fields) = &base {
+            return match fields.iter().find(|(f, _)| *f == name) {
+                Some((_, v)) => Ok(v.clone()),
+                None => {
+                    let name = self.text(name);
+                    self.fail(env, n, Problem::UnknownName { name: format!(".{name}"), suggestion: None })
+                }
+            };
+        }
         match base {
             CtValue::Builtin(path) => {
                 let mut path = path.into_vec();
@@ -305,14 +345,11 @@ impl<'a> Folder<'a> {
         }
     }
 
-    /// A call of the function `f`: its arguments bound to its parameters (by position, then by name, then the
-    /// defaults), and its one-expression body folded with them.
+    /// A call of the function `f`: its arguments bound to its parameters by position, then by name (the rest take
+    /// their defaults), and its one-expression body folded with them.
     fn call_fn(&mut self, env: &Env, n: NodeId, f: EntityId, args: &[NodeId]) -> Result<CtValue, Stop> {
         let Header::Function(h) = self.header(f)? else {
             return Err(Stop::Failed);
-        };
-        let Some(body) = h.body else {
-            return self.fail(env, n, Problem::NeedsVm);
         };
         let tree = self.tree(env.file);
         let mut positional = SmallVec::<[NodeId; 4]>::new();
@@ -332,34 +369,66 @@ impl<'a> Folder<'a> {
             let what = format!("no parameter `{}`", self.text(name));
             return self.fail(env, n, Problem::BadArguments { what });
         }
-        let callee_file = self.s.entities.get(f).file;
-        let mut inner = Env::new(callee_file);
-        let mut values = Vec::with_capacity(h.params.len());
+        let mut given = Vec::with_capacity(h.params.len());
         for (i, p) in h.params.iter().enumerate() {
-            let value = if let Some(&a) = positional.get(i) {
-                self.fold(env, a)?
-            } else if let Some(&(_, a)) = named.iter().find(|(name, _)| *name == p.name) {
-                self.fold(env, a)?
-            } else if let Some(d) = p.default {
-                self.fold(&inner, d)?
-            } else {
-                let what = format!("an argument for `{}`", self.text(p.name));
-                return self.fail(env, n, Problem::BadArguments { what });
+            let node = positional
+                .get(i)
+                .copied()
+                .or_else(|| named.iter().find(|(name, _)| *name == p.name).map(|&(_, a)| a));
+            let value = match node {
+                Some(a) => Some(self.fold(env, a)?),
+                None => None,
             };
             // `.signed` for a parameter of an enum type is that enum's variant
             let value = match (value, self.s.types.get(p.ty)) {
-                (CtValue::Member(name), Type::Nominal { entity, .. }) => {
+                (Some(CtValue::Member(name)), Type::Nominal { entity, .. }) => {
                     let entity = *entity;
-                    match self.variant(env, n, entity, name)? {
-                        Some(v) => v,
-                        None => CtValue::Member(name),
-                    }
+                    Some(self.variant(env, n, entity, name)?.unwrap_or(CtValue::Member(name)))
                 }
                 (v, _) => v,
+            };
+            given.push(value);
+        }
+        self.run(env, n, f, given)
+    }
+
+    /// `f` applied to `args` by position (the rest take their defaults): how the checker tests a bound (`Integer(T)`).
+    pub fn apply(&mut self, env: &Env, n: NodeId, f: EntityId, args: Vec<CtValue>) -> Result<CtValue, Stop> {
+        let Header::Function(h) = self.header(f)? else {
+            return Err(Stop::Failed);
+        };
+        if args.len() > h.params.len() {
+            return Err(Stop::Failed);
+        }
+        let mut given: Vec<Option<CtValue>> = args.into_iter().map(Some).collect();
+        given.resize(h.params.len(), None);
+        self.run(env, n, f, given)
+    }
+
+    /// Runs `f`'s one-expression body with its parameters bound: the values given, the defaults for the rest.
+    /// Memoized per function and arguments.
+    fn run(&mut self, env: &Env, n: NodeId, f: EntityId, given: Vec<Option<CtValue>>) -> Result<CtValue, Stop> {
+        let Header::Function(h) = self.header(f)? else {
+            return Err(Stop::Failed);
+        };
+        let Some(body) = h.body else {
+            return self.fail(env, n, Problem::NeedsVm);
+        };
+        let mut inner = Env::new(self.s.entities.get(f).file);
+        let mut values = Vec::with_capacity(h.params.len());
+        for (p, value) in h.params.iter().zip(given) {
+            let value = match (value, p.default) {
+                (Some(v), _) => v,
+                (None, Some(d)) => self.fold(&inner, d)?,
+                (None, None) => {
+                    let what = format!("an argument for `{}`", self.text(p.name));
+                    return self.fail(env, n, Problem::BadArguments { what });
+                }
             };
             inner.bind(p.name, value.clone());
             values.push(value);
         }
+        self.generic_stop(&values)?;
         let key = (f, values.into_boxed_slice());
         if let Some(v) = self.s.memo.results.get(&key) {
             return Ok(v.clone());
@@ -381,10 +450,58 @@ impl<'a> Folder<'a> {
     fn builtin(&mut self, env: &Env, n: NodeId, path: &[IdentifierId], args: &[CtValue]) -> Result<CtValue, Stop> {
         let names: Vec<String> = path.iter().map(|&p| self.text(p)).collect();
         let path: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.generic_stop(args)?;
         let int = |v: &CtValue| match v {
             CtValue::Int(i) => Some(*i),
             _ => None,
         };
+        let of = |v: &CtValue| match v {
+            CtValue::Type(t) => Some(self.s.types.get(*t).clone()),
+            _ => None,
+        };
+        let field = |name: &str, v: CtValue| (self.s.stores.identifiers().intern(name), v);
+        // the queries: what a type is, and its description
+        match (path.as_slice(), args) {
+            (["integer", "is"], [t]) => {
+                return Ok(CtValue::Bool(matches!(of(t), Some(Type::Int { .. } | Type::Index { .. }))));
+            }
+            (["mask", "is"], [t]) => return Ok(CtValue::Bool(matches!(of(t), Some(Type::Mask { .. })))),
+            (["float", "is"], [t]) => return Ok(CtValue::Bool(matches!(of(t), Some(Type::Float { .. })))),
+            // with no ranges yet, an integer type is its own base
+            (["integer", "base"], [t]) => match of(t) {
+                Some(Type::Int { .. } | Type::Index { .. }) => return Ok(t.clone()),
+                _ => return self.bad(env, n, "integer.base(an integer type)"),
+            },
+            (["integer", "spec"], [t]) => {
+                let (signed, bits, lanes) = match of(t) {
+                    Some(Type::Int { bits, lanes, signed }) => (signed, u32::from(bits), lanes),
+                    Some(Type::Index { signed }) => (signed, self.s.rules.pointer_width, 1),
+                    _ => return self.bad(env, n, "integer.spec(an integer type)"),
+                };
+                return Ok(CtValue::Record(Box::new([
+                    field("signed", CtValue::Bool(signed)),
+                    field("bits", CtValue::Int(i128::from(bits))),
+                    field("lanes", CtValue::Int(i128::from(lanes))),
+                ])));
+            }
+            (["float", "spec"], [t]) => {
+                let Some(Type::Float { format, lanes }) = of(t) else {
+                    return self.bad(env, n, "float.spec(a float type)");
+                };
+                let format = match format {
+                    FloatFormat::F16 => "f16",
+                    FloatFormat::BF16 => "bf16",
+                    FloatFormat::F32 => "f32",
+                    FloatFormat::F64 => "f64",
+                    FloatFormat::F128 => "f128",
+                };
+                return Ok(CtValue::Record(Box::new([
+                    field("format", CtValue::Member(self.s.stores.identifiers().intern(format))),
+                    field("lanes", CtValue::Int(i128::from(lanes))),
+                ])));
+            }
+            _ => {}
+        }
         let ty = match (path.as_slice(), args) {
             (["integer", "make"], [bits, lanes, sign]) => {
                 let (Some(bits), Some(lanes), Some(sign)) = (int(bits), int(lanes), self.word(sign)) else {
@@ -459,6 +576,7 @@ impl<'a> Folder<'a> {
         let tree = self.tree(env.file);
         let op = self.tokens(env.file).get_token_text(tree.token(n).expect("an operator"));
         let a = self.fold(env, tree.child(n, 0))?;
+        self.generic_stop(std::slice::from_ref(&a))?;
         // `&&` and `||` look at their right side only when they must
         match (op.as_ref(), &a) {
             ("&&", CtValue::Bool(false)) => return Ok(a),
@@ -466,6 +584,7 @@ impl<'a> Folder<'a> {
             _ => {}
         }
         let b = self.fold(env, tree.child(n, 1))?;
+        self.generic_stop(std::slice::from_ref(&b))?;
         let v = match (op.as_ref(), a, b) {
             ("&&" | "||", _, CtValue::Bool(b)) => CtValue::Bool(b),
             ("==", a, b) => CtValue::Bool(a == b),
@@ -497,7 +616,9 @@ impl<'a> Folder<'a> {
     fn prefix(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
         let op = self.tokens(env.file).get_token_text(tree.token(n).expect("an operator"));
-        match (op.as_ref(), self.fold(env, tree.child(n, 0))?) {
+        let v = self.fold(env, tree.child(n, 0))?;
+        self.generic_stop(std::slice::from_ref(&v))?;
+        match (op.as_ref(), v) {
             ("!", CtValue::Bool(b)) => Ok(CtValue::Bool(!b)),
             ("-", CtValue::Int(i)) => Ok(CtValue::Int(-i)),
             _ => self.fail(env, n, Problem::NeedsVm),

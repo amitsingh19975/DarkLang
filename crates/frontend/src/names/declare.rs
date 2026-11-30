@@ -164,13 +164,11 @@ impl Declarer<'_> {
     }
 
     /// Puts `name` in the scope, unless it is there already and the two can't share it: functions do (an overload
-    /// set), and an operator's declarations (one per fixity).
+    /// set), and an operator's declarations (one per fixity) with the functions that overload it (`fn.op`).
     fn bind(&mut self, name: IdentifierId, at: TokenIndex, id: EntityId, kind: EntityKind) {
         let shares = |a: EntityKind, b: EntityKind| {
-            matches!(
-                (a, b),
-                (EntityKind::Function(_), EntityKind::Function(_)) | (EntityKind::Operator, EntityKind::Operator)
-            )
+            matches!(a, EntityKind::Function(_) | EntityKind::Operator)
+                && matches!(b, EntityKind::Function(_) | EntityKind::Operator)
         };
         if let Some(&(_, first_at, first)) = self.first.iter().find(|(n, ..)| *n == name) {
             if !shares(first, kind) {

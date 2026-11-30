@@ -950,6 +950,16 @@ pub mod diganostic_error {
             , help: ["a type, a module or a function names no value here: call the function, or use a value"]
             , class: User
         };
+        NoOverload("E276", what: &str, args: &str) {
+            msg: ["no " val(what) " takes " val(args)]
+            , help: ["each overload's parameters, their bounds and its " code("where") " are tried; none fits these arguments"]
+            , class: User
+        };
+        AmbiguousOverload("E277", what: &str) {
+            msg: ["more than one " val(what) " fits these arguments"]
+            , help: ["make one overload's parameters or " code("where") " narrower, or give an argument its type"]
+            , class: User
+        };
         FormMismatch("E253", form: &str, expected: &str, found: &str) {
             msg: [code(form) " expects " expected(expected) " here, found " found(found)]
             , class: User

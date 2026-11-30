@@ -21,6 +21,11 @@ pub enum CtValue {
     Module(FileId),
     /// The `index`-th value parameter of the generic declaration `owner` (`$N: usize`), inside its declaration.
     Param { owner: EntityId, index: u16 },
+    /// A run-time value of a known type, as a signature sees its parameter: what can be asked of it is its type
+    /// (`a.Type`).
+    Typed(TypeId),
+    /// A record a builder makes (`builtin.integer.spec(T)`): its fields by name.
+    Record(Box<[(IdentifierId, CtValue)]>),
     /// A path in the compiler's `builtin` module (`builtin.integer.make`), from an import of it.
     Builtin(Box<[IdentifierId]>),
 }

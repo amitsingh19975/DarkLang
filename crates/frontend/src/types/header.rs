@@ -61,8 +61,13 @@ pub struct Param {
     pub name: IdentifierId,
     pub kind: ParamKind,
     pub mode: Mode,
+    /// Its type: a binder's (`Type::Param`) when the call decides it, `Type::Dependent` when the binders compute it.
     pub ty: TypeId,
     pub default: Option<NodeId>,
+    /// `a: Integer`: the predicate its anonymous binder must satisfy (section 19).
+    pub bound: Option<EntityId>,
+    /// `x: $T`: the binder's name, which the rest of the signature uses.
+    pub binder: Option<IdentifierId>,
 }
 
 #[derive(Debug)]
@@ -72,6 +77,8 @@ pub struct FnHeader {
     pub result: Option<TypeId>,
     /// An expression body (`= expr`): what the folder can run.
     pub body: Option<NodeId>,
+    /// `where c`: folded at each call with its binders, it must be true.
+    pub where_: Option<NodeId>,
 }
 
 #[derive(Debug)]
@@ -171,14 +178,18 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                     }
                     let name = f.ident(env.file, name).0;
                     let ty_node = tree.child(p, 3);
-                    let ty = if tree.kind(ty_node) == K::None {
-                        f.s.types.error()
+                    let (ty, bound, binder) = if tree.kind(ty_node) == K::None {
+                        (f.s.types.error(), None, None)
                     } else {
-                        f.ty_or_error(&env, ty_node)?
+                        param_type(f, &mut env, e, index, ty_node)?
                     };
                     let default = Some(tree.child(p, 4)).filter(|&d| tree.kind(d) != K::None);
                     bind_param(f, &mut env, e, index, name, kind, ty);
-                    params.push(Param { name, kind, mode, ty, default });
+                    // a run-time parameter is a value of its type: the signature after it may ask `a.Type`
+                    if kind == ParamKind::Run {
+                        env.bind(name, CtValue::Typed(ty));
+                    }
+                    params.push(Param { name, kind, mode, ty, default, bound, binder });
                 }
                 // `%name: [mode] T`
                 K::IrParam => {
@@ -191,6 +202,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         mode: mode(f, env.file, tree.child(p, 1)),
                         ty,
                         default: None,
+                        bound: None,
+                        binder: None,
                     });
                 }
                 _ => {}
@@ -198,12 +211,64 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         }
     }
     let result = match Some(tree.child(func, 2)).filter(|&r| tree.kind(r) != K::None) {
-        Some(r) => Some(f.ty_or_error(&env, r)?),
+        Some(r) => Some(signature_type(f, &env, e, r)?),
         None => None,
     };
     let body = tree.child(func, 4);
     let body = (tree.kind(body) == K::ExprBody).then(|| tree.child(body, 0));
-    Ok(Header::Function(FnHeader { params, result, body }))
+    let where_ = tree.child(func, 3);
+    let where_ = (tree.kind(where_) == K::Where).then(|| tree.child(where_, 0));
+    Ok(Header::Function(FnHeader { params, result, body, where_ }))
+}
+
+/// A parameter's type, its bound and its binder's name: `x: $T` introduces the binder `T`; `a: Integer` (a predicate,
+/// not a type) is an anonymous binder bounded by it; the rest is folded, dependent when it needs a binder.
+fn param_type(
+    f: &mut Folder<'_>,
+    env: &mut Env,
+    e: EntityId,
+    index: usize,
+    node: NodeId,
+) -> Result<(TypeId, Option<EntityId>, Option<IdentifierId>), Stop> {
+    let tree = f.tree(env.file);
+    let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
+    if tree.kind(node) == K::Binder {
+        let name = f.ident(env.file, tree.child(node, 0)).0;
+        env.bind(name, CtValue::Type(binder));
+        return Ok((binder, None, Some(name)));
+    }
+    f.generic = true;
+    let folded = f.fold(env, node);
+    f.generic = false;
+    match folded {
+        Ok(CtValue::Type(t)) => Ok((t, None, None)),
+        Ok(CtValue::Function(p)) => Ok((binder, Some(p), None)),
+        Ok(_) => {
+            let at = tree.span(node).start_index();
+            f.problems.push(crate::comptime::fold::Located {
+                file: env.file,
+                at,
+                problem: crate::comptime::fold::Problem::NotAType,
+            });
+            Ok((f.s.types.error(), None, None))
+        }
+        Err(Stop::Generic) => Ok((f.s.types.intern(Type::Dependent { owner: e, node }), None, None)),
+        Err(Stop::Failed) => Ok((f.s.types.error(), None, None)),
+        Err(wait) => Err(wait),
+    }
+}
+
+/// A result type: folded, dependent when it needs a binder (`-> Base(a.Type)`).
+fn signature_type(f: &mut Folder<'_>, env: &Env, e: EntityId, node: NodeId) -> Result<TypeId, Stop> {
+    f.generic = true;
+    let folded = f.ty(env, node);
+    f.generic = false;
+    match folded {
+        Ok(t) => Ok(t),
+        Err(Stop::Generic) => Ok(f.s.types.intern(Type::Dependent { owner: e, node })),
+        Err(Stop::Failed) => Ok(f.s.types.error()),
+        Err(wait) => Err(wait),
+    }
 }
 
 /// A `$` parameter is a name in what follows it: `$T: type` a type parameter, `$N: usize` a value parameter.

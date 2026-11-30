@@ -47,9 +47,17 @@ pub enum Val {
     Int(i128),
 }
 
+/// What an overload makes of a call: its parameters' types and its result.
+pub struct Fit {
+    params: SmallVec<[TypeId; 4]>,
+    result: TypeId,
+}
+
 /// What the checker reports, by node; emitted in source order once the body is done.
 #[derive(Debug)]
 pub enum Problem {
+    NoOverload { what: String, args: String },
+    Ambiguous(String),
     Mismatch { expected: String, found: String },
     NotCallable(String),
     NotCheckedYet(String),
@@ -67,6 +75,8 @@ pub struct Walk {
     end: usize,
     deferred: Vec<NodeId>,
     pub problems: Vec<(TokenIndex, Problem)>,
+    /// What the folder found in other files' code (a library's signature): reported where it is.
+    pub foreign: Vec<crate::comptime::fold::Located>,
     /// Something not checked yet was reported: the rest of its kind in this body is poisoned quietly.
     reported_unchecked: bool,
 }
@@ -106,6 +116,7 @@ impl Walk {
             end: body.index(),
             deferred: Vec::new(),
             problems: Vec::new(),
+            foreign: Vec::new(),
             reported_unchecked: false,
         }
     }
@@ -185,6 +196,10 @@ impl<'a> Checker<'a> {
             },
             K::Var => self.var(n),
             K::Call => self.call(n),
+            K::Binary => self.operator(n),
+            // `-1` is a literal of its own: it takes the type it is given, as `1` does
+            K::Prefix if self.negative_literal(n).is_some() => Visit::Soft,
+            K::Prefix => self.operator(n),
             K::Return => self.ret(n),
             K::ExprBody => {
                 let result = self.result();
@@ -207,6 +222,9 @@ impl<'a> Checker<'a> {
             K::Name => self.name(n),
             K::Int => self.int(n),
             K::Paren => self.value(self.tree.child(n, 0)),
+            K::Prefix if self.negative_literal(n).is_some() => {
+                Ok(Val::Int(self.negative_literal(n).expect("a literal")))
+            }
             _ => match self.side.state(n) {
                 NodeState::Done => Ok(Val::Typed(self.side.ty(n).expect("a done node's type"))),
                 NodeState::Deferred => Err(Visit::Blocked),
@@ -302,28 +320,7 @@ impl<'a> Checker<'a> {
                 self.problem(n, Problem::Mismatch { expected, found })
             }
             Val::Int(i) => {
-                let fits = match types.get(expected) {
-                    Type::Int { bits, lanes: 1, signed } => {
-                        let bits = u32::from(*bits);
-                        let (lo, hi) = if *signed {
-                            (-(1i128 << (bits - 1).min(127)), (1i128 << (bits - 1).min(127)) - 1)
-                        } else {
-                            (0, if bits >= 127 { i128::MAX } else { (1i128 << bits) - 1 })
-                        };
-                        Some(lo <= i && i <= hi)
-                    }
-                    Type::Index { signed } => {
-                        let bits = self.s.rules.pointer_width.min(127);
-                        Some(if *signed {
-                            -(1i128 << (bits - 1)) <= i && i < 1i128 << (bits - 1)
-                        } else {
-                            0 <= i && i < 1i128 << bits
-                        })
-                    }
-                    Type::Error => Some(true),
-                    _ => None,
-                };
-                match fits {
+                match self.literal_fits(i, expected) {
                     Some(true) => {
                         self.side.set(n, NodeState::Done, Some(expected));
                         Ok(())
@@ -338,6 +335,39 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+        }
+    }
+
+    /// Whether the integer literal `i` fits `ty`: none when `ty` takes no integer literal.
+    fn literal_fits(&self, i: i128, ty: TypeId) -> Option<bool> {
+        match self.s.types.get(ty) {
+            Type::Int { bits, lanes: 1, signed } => {
+                let bits = u32::from(*bits);
+                let (lo, hi) = if *signed {
+                    (-(1i128 << (bits - 1).min(127)), (1i128 << (bits - 1).min(127)) - 1)
+                } else {
+                    (0, if bits >= 127 { i128::MAX } else { (1i128 << bits) - 1 })
+                };
+                Some(lo <= i && i <= hi)
+            }
+            Type::Index { signed } => {
+                let bits = self.s.rules.pointer_width.min(127);
+                Some(if *signed {
+                    -(1i128 << (bits - 1)) <= i && i < 1i128 << (bits - 1)
+                } else {
+                    0 <= i && i < 1i128 << bits
+                })
+            }
+            Type::Error => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Whether `v` fits `ty`, with nothing recorded: how an overload is tried.
+    fn fits(&self, v: Val, ty: TypeId) -> bool {
+        match v {
+            Val::Typed(t) => t == ty || *self.s.types.get(t) == Type::Error || *self.s.types.get(ty) == Type::Error,
+            Val::Int(i) => self.literal_fits(i, ty) == Some(true),
         }
     }
 
@@ -370,7 +400,7 @@ impl<'a> Checker<'a> {
             match folded {
                 Ok(ty) => Some(ty),
                 Err(Stop::Wait(k)) => return Visit::Wait(k),
-                Err(Stop::Failed) => Some(self.s.types.error()),
+                Err(Stop::Failed | Stop::Generic) => Some(self.s.types.error()),
             }
         };
         if t.kind(value) == K::None {
@@ -428,7 +458,13 @@ impl<'a> Checker<'a> {
         let s = self.s;
         let f = match lookup(&s.sources, &s.entities, self.walk.file, id) {
             Lookup::Found(ids) if ids.len() == 1 => ids[0],
-            Lookup::Found(_) => return self.unchecked(n, "an overloaded call"),
+            Lookup::Found(ids) => {
+                let candidates: SmallVec<[EntityId; 4]> = ids
+                    .into_iter()
+                    .filter(|&e| matches!(self.s.entities.get(e).kind, EntityKind::Function(_)))
+                    .collect();
+                return self.overloaded_call(n, &candidates);
+            }
             Lookup::Wait(file) => return Visit::Wait(self.stages.key(UnitId::File(file), crate::units::FileStage::Declared)),
             Lookup::Ambiguous(_) => {
                 let name = self.text(callee);
@@ -449,8 +485,11 @@ impl<'a> Checker<'a> {
             Ok(_) => return Visit::Error,
             Err(v) => return v,
         };
-        if h.params.iter().any(|p| p.kind != ParamKind::Run) {
-            return self.unchecked(n, "a call of a generic function");
+        // a generic function is solved as an overload set of one
+        if h.params.iter().any(|p| p.kind != ParamKind::Run || p.bound.is_some() || p.binder.is_some())
+            || h.params.iter().any(|p| matches!(self.s.types.get(p.ty), Type::Dependent { .. }))
+        {
+            return self.overloaded_call(n, &[f]);
         }
         // every argument's value first: a wait comes before any report, so a resume reports nothing twice
         let mut positional = SmallVec::<[(NodeId, Val); 4]>::new();
@@ -501,6 +540,190 @@ impl<'a> Checker<'a> {
             return Visit::Error;
         }
         Visit::Done(h.result.unwrap_or_else(|| self.unit()))
+    }
+
+    // MARK: Overloads
+
+    /// `a + b`, `-a`: the module's functions of the operator's spelling (`fn.op`) for its operands.
+    fn operator(&mut self, n: NodeId) -> Visit {
+        let t = self.tree;
+        let at = t.token(n).expect("an operator");
+        let op = self.tokens.get_token_text(at).into_owned();
+        // `a += b` writes through a place: it comes with assignment
+        if op.ends_with('=') && !matches!(op.as_str(), "==" | "!=" | "<=" | ">=" | ".==" | ".!=" | ".<=" | ".>=") {
+            return self.unchecked(n, "a compound assignment");
+        }
+        let id = self.tokens.get_identifier(at);
+        let s = self.s;
+        let candidates: SmallVec<[EntityId; 4]> = match lookup(&s.sources, &s.entities, self.walk.file, id) {
+            Lookup::Found(ids) => ids
+                .into_iter()
+                .filter(|&e| matches!(s.entities.get(e).kind, EntityKind::Function(_)))
+                .collect(),
+            Lookup::Wait(f) => return Visit::Wait(self.stages.key(UnitId::File(f), crate::units::FileStage::Declared)),
+            _ => SmallVec::new(),
+        };
+        let operands: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
+        self.overload(n, &format!("`{op}`"), &candidates, &operands)
+    }
+
+    /// A call whose callee is several functions, or a generic one: its arguments by position.
+    fn overloaded_call(&mut self, n: NodeId, candidates: &[EntityId]) -> Visit {
+        let t = self.tree;
+        let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
+        if args.iter().any(|&a| t.kind(a) == K::NamedArg) {
+            return self.unchecked(n, "a named argument to an overloaded or generic call");
+        }
+        let callee = self.text(t.child(n, 0));
+        self.overload(n, &format!("`{callee}`"), candidates, &args)
+    }
+
+    /// The one candidate whose parameters `args` fit: its binders bound by the arguments' types (and their bounds
+    /// hold), its dependent parameter types and `where` folded with them. A literal takes its parameter's type, or
+    /// the default when nothing else binds it (literals default late).
+    fn overload(&mut self, n: NodeId, what: &str, candidates: &[EntityId], args: &[NodeId]) -> Visit {
+        // every argument first: a wait comes before any report
+        let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
+        for &a in args {
+            match self.value(a) {
+                Ok(v) => vals.push((a, v)),
+                Err(visit) => return visit,
+            }
+        }
+        let mut fits = SmallVec::<[(EntityId, Fit); 2]>::new();
+        for &f in candidates {
+            match self.try_candidate(f, &vals) {
+                Ok(Some(fit)) => fits.push((f, fit)),
+                Ok(None) => {}
+                Err(visit) => return visit,
+            }
+        }
+        match fits.len() {
+            1 => {
+                let (f, fit) = fits.pop().expect("one");
+                self.side.resolve(n, Resolution::Entity(f));
+                for (&(node, v), &ty) in vals.iter().zip(&fit.params) {
+                    if let Val::Int(_) = v
+                        && self.fit(node, v, ty).is_err()
+                    {
+                        return Visit::Error;
+                    }
+                }
+                Visit::Done(fit.result)
+            }
+            0 => {
+                let found: Vec<String> = vals
+                    .iter()
+                    .map(|&(_, v)| match v {
+                        Val::Typed(t) => self.ty_name(t),
+                        Val::Int(_) => "an integer literal".into(),
+                    })
+                    .collect();
+                self.report(n, Problem::NoOverload { what: what.to_string(), args: found.join(" and ") })
+            }
+            _ => self.report(n, Problem::Ambiguous(what.to_string())),
+        }
+    }
+
+    /// Whether `f` takes `args`, and the types it gives them and its result.
+    fn try_candidate(&mut self, f: EntityId, args: &[(NodeId, Val)]) -> Result<Option<Fit>, Visit> {
+        let Header::Function(h) = self.header(f)? else {
+            return Ok(None);
+        };
+        if h.params.len() != args.len() || h.params.iter().any(|p| p.kind != ParamKind::Run) {
+            return Ok(None);
+        }
+        let entity = self.s.entities.get(f);
+        let mut env = Env::new(entity.file);
+        let mut folder = Folder::new(self.s, self.stages);
+        let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, args.len());
+        // the typed arguments bind first; a literal binds only what nothing else does, to the default
+        for literals in [false, true] {
+            for (p, &(_, v)) in h.params.iter().zip(args) {
+                let Type::Param { owner, index } = *self.s.types.get(p.ty) else { continue };
+                let index = index as usize;
+                if owner != f || index >= binders.len() {
+                    continue;
+                }
+                let t = match (v, literals) {
+                    (Val::Typed(t), false) => t,
+                    (Val::Int(_), true) if binders[index].is_none() => self.default_type("Literal.default.int")?,
+                    _ => continue,
+                };
+                match binders[index] {
+                    Some(b) if b != t => return Ok(None),
+                    Some(_) => {}
+                    None => {
+                        if let Some(pred) = p.bound {
+                            match folder.apply(&env, entity.node, pred, vec![CtValue::Type(t)]) {
+                                Ok(CtValue::Bool(true)) => {}
+                                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                                _ => return Ok(None),
+                            }
+                        }
+                        binders[index] = Some(t);
+                    }
+                }
+            }
+        }
+        // each parameter's type, in order: a dependent one folded with what is bound before it
+        let mut params = SmallVec::<[TypeId; 4]>::new();
+        for (p, &(_, v)) in h.params.iter().zip(args) {
+            let ty = match self.solve(&mut folder, &env, f, p.ty, &binders)? {
+                Some(t) => t,
+                None => return Ok(None),
+            };
+            env.bind(p.name, CtValue::Typed(ty));
+            if let Some(b) = p.binder {
+                env.bind(b, CtValue::Type(ty));
+            }
+            if !self.fits(v, ty) {
+                return Ok(None);
+            }
+            params.push(ty);
+        }
+        if let Some(w) = h.where_ {
+            match folder.fold(&env, w) {
+                Ok(CtValue::Bool(true)) => {}
+                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                _ => return Ok(None),
+            }
+        }
+        let result = match h.result {
+            Some(r) => match self.solve(&mut folder, &env, f, r, &binders)? {
+                Some(t) => t,
+                None => return Ok(None),
+            },
+            None => self.unit(),
+        };
+        // what went wrong in the library's own code is reported there
+        self.walk.foreign.append(&mut folder.problems);
+        Ok(Some(Fit { params, result }))
+    }
+
+    /// A signature's type for one call: a binder's value, a dependent type folded, or itself.
+    fn solve(&mut self, folder: &mut Folder<'_>, env: &Env, f: EntityId, ty: TypeId, binders: &[Option<TypeId>]) -> Result<Option<TypeId>, Visit> {
+        match self.s.types.get(ty).clone() {
+            Type::Param { owner, index } if owner == f => Ok(binders.get(index as usize).copied().flatten()),
+            Type::Dependent { node, .. } => match folder.ty(env, node) {
+                Ok(t) => Ok(Some(t)),
+                Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
+                Err(_) => Ok(None),
+            },
+            _ => Ok(Some(ty)),
+        }
+    }
+
+    /// `-1`: a negative integer literal.
+    fn negative_literal(&self, n: NodeId) -> Option<i128> {
+        let t = self.tree;
+        let operand = t.nodes(n).next()?;
+        if t.kind(operand) != K::Int || self.tokens.get_token_text(t.token(n)?) != "-" {
+            return None;
+        }
+        let at = t.token(operand)?;
+        let v = self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128()?;
+        Some(-v)
     }
 
     // MARK: Forms

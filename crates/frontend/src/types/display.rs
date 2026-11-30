@@ -48,6 +48,7 @@ pub fn name(s: &Session, t: TypeId) -> String {
                 .collect();
             format!("{base}({})", args.join(", "))
         }
+        Type::Dependent { .. } => "(a type of its arguments)".into(),
         Type::Param { owner, index } => {
             match s.entities.header(*owner) {
                 Some(crate::types::header::Header::Function(h)) => h
