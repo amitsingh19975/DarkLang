@@ -2,6 +2,7 @@
 //! `is` test with where its bindings live (frontend-syntax.md sections 31 and 38).
 
 use dark_lang_common::index::Index;
+use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
 use super::side::NodeState;
@@ -17,7 +18,7 @@ use crate::types::ty::Type;
 enum Exit {
     To(NodeId),
     /// No loop (or no label of that name) around it; the labels that are, for a guess.
-    Nowhere(SmallVec<[String; 2]>),
+    Nowhere(SmallVec<[IdentifierId; 2]>),
     /// A closure's body is between it and the loop.
     Closure,
     /// `continue@name` where `name` labels a block.
@@ -64,7 +65,7 @@ impl<'a> Checker<'a> {
 
     /// The loop or labeled block a `break`/`continue` at `n` leaves: the innermost loop, or the construct labeled
     /// `label`; never across a closure.
-    fn exit(&mut self, n: NodeId, label: Option<String>) -> Exit {
+    fn exit(&mut self, n: NodeId, label: Option<IdentifierId>) -> Exit {
         let t = self.tree;
         let mut seen = SmallVec::new();
         let mut at = n;
@@ -73,12 +74,14 @@ impl<'a> Checker<'a> {
             match t.kind(p) {
                 K::Closure | K::MoveClosure => return Exit::Closure,
                 K::Labeled => {
-                    let name = self.text(t.child(p, 0));
-                    if label.as_deref() == Some(name.as_str()) {
-                        let stmt = t.child(p, 1);
-                        return Exit::To(if self.is_loop(stmt) { stmt } else { p });
+                    if let Some(tok) = t.token(t.child(p, 0)) {
+                        let id = self.tokens.get_identifier(tok);
+                        if label == Some(id) {
+                            let stmt = t.child(p, 1);
+                            return Exit::To(if self.is_loop(stmt) { stmt } else { p });
+                        }
+                        seen.push(id);
                     }
-                    seen.push(name);
                 }
                 _ if label.is_none() && self.is_loop(p) => return Exit::To(p),
                 _ => {}
@@ -88,19 +91,22 @@ impl<'a> Checker<'a> {
     }
 
     /// The problem of an exit that goes nowhere.
-    fn bad_exit(&mut self, n: NodeId, what: &'static str, label: Option<String>, exit: Exit) -> Visit {
+    fn bad_exit(&mut self, n: NodeId, what: &'static str, label: Option<IdentifierId>, exit: Exit) -> Visit {
         let label_node = self.tree.child(n, 0);
+        let ids = self.s.stores.identifiers();
         match (exit, label) {
             (Exit::Closure, _) => {
                 let help = format!("a closure's body is not part of the loop around it: `{what}` can't leave it; return a value and test it after the call");
                 self.report(n, Problem::OutsideLoop(what).help(help))
             }
-            (Exit::Block, Some(name)) => {
+            (Exit::Block, Some(id)) => {
+                let name = ids.get(id).to_string();
                 let help = format!("`continue` starts a loop's next turn; leave the block with `break@{name}`");
                 self.report(n, Problem::ContinueBlock(name).help(help))
             }
-            (Exit::Nowhere(seen), Some(name)) => {
-                let suggestion = suggest(&name, seen.iter().map(|s| s.as_str()));
+            (Exit::Nowhere(seen), Some(id)) => {
+                let name = ids.get(id).to_string();
+                let suggestion = suggest(&name, seen.iter().map(|&s| ids.get(s)));
                 let help = "a label is written before a loop or a block (`outer@ for x in xs { }`) and is seen inside it";
                 self.report(label_node, Problem::UnknownLabel { name, suggestion }.help(help))
             }
@@ -115,8 +121,10 @@ impl<'a> Checker<'a> {
     /// `break`, `break v`, `break@l v`: it has type `never`; its value is the loop's (read by the loop).
     pub(super) fn break_(&mut self, n: NodeId) -> Visit {
         let label = self.tree.child(n, 0);
-        let label = (self.tree.kind(label) != K::None).then(|| self.text(label));
-        match self.exit(n, label.clone()) {
+        let label = (self.tree.kind(label) != K::None)
+            .then(|| self.tree.token(label).map(|at| self.tokens.get_identifier(at)))
+            .flatten();
+        match self.exit(n, label) {
             Exit::To(target) => {
                 self.walk.breaks.entry(target).or_default().push(n);
                 Visit::Done(self.never())
@@ -128,8 +136,10 @@ impl<'a> Checker<'a> {
     /// `continue`, `continue@l`: a loop's next turn.
     pub(super) fn continue_(&mut self, n: NodeId) -> Visit {
         let label = self.tree.child(n, 0);
-        let label = (self.tree.kind(label) != K::None).then(|| self.text(label));
-        match self.exit(n, label.clone()) {
+        let label = (self.tree.kind(label) != K::None)
+            .then(|| self.tree.token(label).map(|at| self.tokens.get_identifier(at)))
+            .flatten();
+        match self.exit(n, label) {
             Exit::To(target) if self.tree.kind(target) == K::Labeled => self.bad_exit(n, "continue", label, Exit::Block),
             Exit::To(_) => Visit::Done(self.never()),
             exit => self.bad_exit(n, "continue", label, exit),
@@ -286,7 +296,7 @@ impl<'a> Checker<'a> {
     fn held_in(&mut self, c: NodeId, truth: bool, out: &mut SmallVec<[(u32, u32); 2]>) {
         let t = self.tree;
         let subtree = |n: NodeId| (first(t, n).index() as u32, n.index() as u32);
-        let op = self.s.stores.identifiers().intern(if truth { "&&" } else { "||" });
+        let op = if truth { self.s.common.and_and } else { self.s.common.or_or };
         let mut c = c;
         while let Some(p) = self.parent(c) {
             match t.kind(p) {

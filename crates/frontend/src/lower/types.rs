@@ -1,0 +1,227 @@
+//! Type concretization, dependent signature solving, and cached DIL type lowering for [`FnCx`].
+
+use dark_lang_dil::builder::prelude::Ty;
+use smallvec::SmallVec;
+
+use super::{FnCx, Lowerer};
+use crate::check::side::Resolution;
+use crate::comptime::fold::{Env, Folder};
+use crate::comptime::value::CtValue;
+use crate::ids::{EntityId, TypeId};
+use crate::syntax::{NodeId, NodeKind as K};
+use crate::types::header::{Header, ParamKind, RecordHeader};
+use crate::types::layout::Sizer;
+use crate::types::ty::Type;
+use crate::units::entity::EntityKind;
+
+impl<'a> FnCx<'a> {
+    /// `ty` in this instance: its binders and its extension's put in.
+    #[inline]
+    pub(super) fn concrete(&self, ty: TypeId) -> TypeId {
+        if (self.inst.binders.is_empty() && self.inst.ext.is_empty()) || !self.s.types.has_param(ty) {
+            return ty;
+        }
+        let mut t = ty;
+        if !self.inst.binders.is_empty() {
+            let mut args: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(self.inst.binders.len());
+            for (i, b) in self.inst.binders.iter().enumerate() {
+                args.push(match b {
+                    Some(t) => CtValue::Type(*t),
+                    None => CtValue::Type(self.s.types.intern(Type::Param { owner: self.me, index: i as u16 })),
+                });
+            }
+            t = crate::types::subst::subst(self.s, t, self.me, &args);
+        }
+        match self.ext {
+            Some(ext) if !self.inst.ext.is_empty() => crate::types::subst::subst(self.s, t, ext, &self.inst.ext),
+            _ => t,
+        }
+    }
+
+    /// The IR type of `ty` in this instance; none for `()` and `never` (no value). Cached in `lw.ir_types`.
+    pub(super) fn ir(&self, lw: &mut Lowerer, n: NodeId, ty: TypeId) -> Result<Option<Ty>, String> {
+        let ty = match self.s.types.get(ty) {
+            Type::Dependent { owner, .. } if *owner == self.me => self.solve(ty, self.h.params.len())?,
+            _ => self.concrete(ty),
+        };
+        if let Some(&cached) = lw.ir_types.get(&ty) {
+            return Ok(cached);
+        }
+        match self.s.types.get(ty) {
+            Type::Unit | Type::Never => {
+                lw.ir_types.insert(ty, None);
+                return Ok(None);
+            }
+            Type::Deferred | Type::Param { .. } | Type::Dependent { .. } => {
+                return Err(self.not_yet(n, "a generic body that needs its instance checked"));
+            }
+            _ => {}
+        }
+        let sizer = Sizer::eager(self.s, self.stages);
+        match sizer.ir(ty) {
+            Ok(ir) => {
+                let res = Some(Ty::from_ir(ir));
+                lw.ir_types.insert(ty, res);
+                Ok(res)
+            }
+            // a declaration whose header isn't made yet: lowering stops for it and starts over (`LowerStop::Need`)
+            Err(crate::types::layout::SizeStop::Wait(key)) => {
+                lw.need.push(key);
+                Err(format!("waits on {key:?}"))
+            }
+            Err(_) => Err(self.not_yet(n, &format!("a value of `{}`", crate::types::display::name(self.s, ty)))),
+        }
+    }
+
+    /// The type of the value `n` is: a name's is its declaration's (a name's own node is the reader's to type).
+    pub(super) fn value_ty(&self, n: NodeId) -> Option<TypeId> {
+        match self.tree.kind(n) {
+            K::Paren => self.value_ty(self.tree.child(n, 0)),
+            K::Name => match self.side.res(n) {
+                Resolution::Local(decl) => self.side.ty(decl),
+                Resolution::Param(i) => self.h.params.get(i as usize).map(|p| p.ty),
+                _ => self.side.ty(n),
+            },
+            _ => self.side.ty(n),
+        }
+    }
+
+    /// The node's type (from the side table), as IR.
+    pub(super) fn node_ty(&self, lw: &mut Lowerer, n: NodeId) -> Result<Option<Ty>, String> {
+        match self.value_ty(n) {
+            Some(t) => self.ir(lw, n, t),
+            None => Err(self.not_yet(n, "a value with no type")),
+        }
+    }
+
+    /// Each parameter's IR type; none for a compile-time one (`$U: type`), which the instance holds instead.
+    pub(super) fn param_types(&self, lw: &mut Lowerer) -> Result<Vec<Option<Ty>>, String> {
+        let mut out = Vec::with_capacity(self.h.params.len());
+        for (i, p) in self.h.params.iter().enumerate() {
+            if p.kind != ParamKind::Run {
+                out.push(None);
+                continue;
+            }
+            let ty = self.param_type(lw, i)?;
+            match ty {
+                Some(t) => out.push(Some(t)),
+                None => {
+                    let at = self.tree.child(self.s.entities.get(self.me).node, 3);
+                    let name = self.s.stores.identifiers().get(p.name);
+                    let ty = crate::types::display::name(self.s, self.solve(p.ty, i).unwrap_or(p.ty));
+                    return Err(self.not_yet(at, &format!("a parameter of no run-time value (`{name}: {ty}`)")));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Parameter `i`'s type: a binder's, a dependent type folded with the parameters before it, or as written.
+    fn param_type(&self, lw: &mut Lowerer, i: usize) -> Result<Option<Ty>, String> {
+        let at = self.tree.child(self.s.entities.get(self.me).node, 3);
+        let ty = self.solve(self.h.params[i].ty, i)?;
+        self.ir(lw, at, ty)
+    }
+
+    /// A signature type in this instance: `Dependent` ones folded with the parameters (the first `upto` of them) bound.
+    pub(super) fn solve(&self, ty: TypeId, upto: usize) -> Result<TypeId, String> {
+        let Type::Dependent { owner, node } = *self.s.types.get(ty) else {
+            return Ok(self.concrete(ty));
+        };
+        let mut env = Env::new(self.s.entities.get(owner).file);
+        if let Some(ext) = self.ext
+            && let Some(Header::Extension { target, binders, .. }) = self.s.entities.header(ext)
+        {
+            let folder = Folder::new(self.s, self.stages);
+            crate::types::header::extension_env(&folder, &mut env, ext, *target, binders);
+            for (i, &b) in binders.iter().enumerate() {
+                if let Some(v) = self.inst.ext.get(i) {
+                    env.bind(b, v.clone());
+                }
+            }
+            env.bind(self.s.common.self_type, CtValue::Type(self.concrete(*target)));
+        }
+        for (i, p) in self.h.params.iter().enumerate().take(upto.max(self.h.params.len())) {
+            let pt = match self.s.types.get(p.ty) {
+                Type::Dependent { .. } if i >= upto => continue,
+                Type::Dependent { .. } => self.solve(p.ty, i)?,
+                _ => self.concrete(p.ty),
+            };
+            if p.kind == ParamKind::Run {
+                env.bind(p.name, CtValue::Typed(pt));
+            } else if let Some(Some(t)) = self.inst.binders.get(i) {
+                env.bind(p.name, CtValue::Type(*t));
+            }
+            if let Some(b) = p.binder {
+                env.bind(b, CtValue::Type(pt));
+            }
+        }
+        let mut folder = Folder::new(self.s, self.stages);
+        folder.ty(&env, node).map_err(|_| {
+            let at = self.tree.child(self.s.entities.get(self.me).node, 3);
+            self.not_yet(at, "a signature type its instance can't fold")
+        })
+    }
+
+    /// The result's IR type (none for `()`).
+    pub(super) fn result_type(&self, lw: &mut Lowerer) -> Result<Option<Ty>, String> {
+        let at = self.tree.child(self.s.entities.get(self.me).node, 3);
+        match self.h.result {
+            Some(r) => {
+                let ty = self.solve(r, self.h.params.len())?;
+                self.ir(lw, at, ty)
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// The record `ty` is (a struct, maybe an instance), with its declaration and arguments.
+    pub(super) fn record(&self, ty: TypeId) -> Option<(EntityId, &'a RecordHeader, &'a [CtValue])> {
+        match self.s.types.get(ty) {
+            Type::Nominal { entity, args } => match self.s.entities.header(*entity) {
+                Some(Header::Record(h)) if self.s.entities.get(*entity).kind == EntityKind::Struct => {
+                    Some((*entity, h, args))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether the struct `h` is `transparent`: its value is its one field's.
+    #[inline]
+    pub(super) fn transparent(&self, h: &RecordHeader) -> bool {
+        h.repr.contains(&self.s.common.transparent)
+    }
+
+    /// A type written in the body, folded in this instance (`Base(a.Type)` with `a` the instance's).
+    pub(super) fn fold_type(&self, n: NodeId) -> Result<TypeId, String> {
+        let mut env = Env::new(self.file);
+        for (i, p) in self.h.params.iter().enumerate() {
+            let pt = self.solve(p.ty, i).unwrap_or(p.ty);
+            match p.kind {
+                ParamKind::Run | ParamKind::Pack => env.bind(p.name, CtValue::Typed(pt)),
+                _ => {
+                    if let Some(Some(t)) = self.inst.binders.get(i) {
+                        env.bind(p.name, CtValue::Type(*t));
+                    }
+                }
+            }
+            if let Some(b) = p.binder {
+                env.bind(b, CtValue::Type(pt));
+            }
+        }
+        if let Some(ext) = self.ext
+            && let Some(Header::Extension { target, binders, .. }) = self.s.entities.header(ext)
+        {
+            env.bind(self.s.common.self_type, CtValue::Type(self.concrete(*target)));
+            for (i, &bname) in binders.iter().enumerate() {
+                if let Some(v) = self.inst.ext.get(i) {
+                    env.bind(bname, v.clone());
+                }
+            }
+        }
+        let mut folder = Folder::new(self.s, self.stages);
+        folder.ty(&env, n).map_err(|_| self.not_yet(n, "a type its instance can't fold"))
+    }
+}

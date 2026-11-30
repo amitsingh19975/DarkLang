@@ -3886,3 +3886,11 @@ fn the_layout_of_a_type_is_a_constant_before_the_vm_runs_it() {
     assert_eq!(run_int(src, "compact"), Value::Int(16));
     assert_eq!(run_int(src, "wide"), Value::Int(32));
 }
+
+#[test]
+fn a_later_module_calls_a_function_an_earlier_one_loaded() {
+    let vm = Vm::new();
+    vm.add_source_named("func.func @twice(%a: i64) -> i64 {\n %r = arith.addi %a, %a : i64\n func.return %r : i64\n}", "a").unwrap();
+    vm.add_source_named("func.func private @twice(i64) -> i64\nfunc.func @main() -> i64 {\n %c = arith.constant 21 : i64\n %r = func.call @twice(%c) : (i64) -> i64\n func.return %r : i64\n}", "b").unwrap();
+    assert_eq!(vm.call("main", &[]).unwrap().int().unwrap(), 42);
+}

@@ -17,7 +17,7 @@ use smallvec::SmallVec;
 
 use super::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
-use crate::names::scope::{Lookup, Offered, lookup, offered_fast};
+use crate::names::scope::{Lookup, Offered, lookup, lookup_fast, offered_fast};
 use crate::session::Session;
 use crate::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
 use crate::types::header::Header;
@@ -53,6 +53,18 @@ pub enum Problem {
     TooDeep,
     /// Written right, but what it makes isn't built yet.
     NotBuiltYet(&'static str),
+    /// `@export` on a generic function (named).
+    ExportGeneric(String),
+    /// `@export(x)` where `x` is no string.
+    ExportName,
+    /// `@extern` on a function with a body (named).
+    ExternBody(String),
+    /// `@extern(x)` where `x` names no `@library` (named).
+    ExternLibrary(String),
+    /// `@extern` with arguments that aren't a library, `name = "..."` and `cc = .c`: what it takes, and the help.
+    ExternArguments(&'static str, String),
+    /// `@library(x)` where `x` is no string.
+    LibraryName,
 }
 
 /// A problem and where it is.
@@ -164,7 +176,23 @@ impl<'a> Folder<'a> {
 
     pub fn fold(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
+        // a computed argument (section 3): what it came to when it ran at compile time
+        if let Some(e) = self.s.entities.computed(env.file, n) {
+            return match self.computed(e)? {
+                Some(v) => Ok(v.clone()),
+                None => Err(Stop::Failed),
+            };
+        }
         match tree.kind(n) {
+            K::Str => {
+                let tokens = self.tokens(env.file);
+                let at = tree.token(n).expect("a literal's token");
+                if tokens.get_kind(at) != Tok::StringLiteral {
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
+                let text = self.s.stores.string_literals().get(tokens.get_string_literal(at)).to_string();
+                Ok(CtValue::Bytes(text.into_bytes().into()))
+            }
             K::Int => self.int(env, n),
             K::Bool => {
                 let at = tree.token(n).expect("a literal's token");
@@ -232,7 +260,13 @@ impl<'a> Folder<'a> {
                 self.fail(env, n, Problem::NeedsVm)
             };
         }
-        match lookup(&s.sources, &s.entities, env.file, name) {
+        // Never run Levenshtein did-you-mean on `type`, which is the compiler's own keyword when unshadowed.
+        let res = if name == s.common.type_kw {
+            lookup_fast(&s.sources, &s.entities, env.file, name)
+        } else {
+            lookup(&s.sources, &s.entities, env.file, name)
+        };
+        match res {
             Lookup::Found(ids) => {
                 if ids.len() == 1 {
                     self.entity(env, n, ids[0])
@@ -275,7 +309,7 @@ impl<'a> Folder<'a> {
             EntityKind::Import(Import::Compiler) => Ok(CtValue::Builtin(Box::new([]))),
             EntityKind::Import(Import::Module(f)) => Ok(CtValue::Module(f)),
             EntityKind::Import(_) => Err(Stop::Failed),
-            EntityKind::Variable | EntityKind::Operator | EntityKind::Extension => {
+            EntityKind::Variable | EntityKind::Operator | EntityKind::Extension | EntityKind::Library | EntityKind::Comptime => {
                 let name = entity.name.map(|n| self.text(n).to_string()).unwrap_or_default();
                 self.fail(env, n, Problem::NotCompileTime { name })
             }
@@ -813,16 +847,26 @@ impl<'a> Folder<'a> {
     /// The header of `e`, or a stop: wait for it, or it failed.
     #[inline]
     pub fn header(&self, e: EntityId) -> Result<&'a Header, Stop> {
-        let key = self.stages.key(UnitId::Entity(e), EntityStage::Header);
+        match self.stages.check_stage(UnitId::Entity(e), EntityStage::Header) {
+            Ok(()) => self.s.entities.header(e).ok_or(Stop::Failed),
+            Err(None) => Err(Stop::Failed),
+            Err(Some(key)) => Err(Stop::Wait(key)),
+        }
+    }
+
+    #[inline]
+    /// A computed argument's value (section 3): once it has run at compile time; a wait for it before; `Failed` when it
+    /// failed (reported where it is).
+    pub fn computed(&self, e: EntityId) -> Result<Option<&'a CtValue>, Stop> {
+        let key = self.stages.key(UnitId::Entity(e), EntityStage::Runnable);
         match self.stages.status(key) {
-            (true, _) => self.s.entities.header(e).ok_or(Stop::Failed),
+            (true, _) => Ok(self.s.comptime.get(&e)),
             (false, true) => Err(Stop::Failed),
             (false, false) => Err(Stop::Wait(key)),
         }
     }
 
-    #[inline]
-    fn wait_declared(&self, f: FileId) -> Stop {
+    pub(crate) fn wait_declared(&self, f: FileId) -> Stop {
         let key = self.stages.key(UnitId::File(f), FileStage::Declared);
         if self.stages.failed(key) {
             Stop::Failed

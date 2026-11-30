@@ -32,6 +32,7 @@ pub enum AnyTask {
     Header(HeaderTask),
     Size(SizeTask),
     Check(CheckTask),
+    Run(RunTask),
 }
 
 impl AnyTask {
@@ -43,6 +44,7 @@ impl AnyTask {
             AnyTask::Header(t) => t.step(s, cx),
             AnyTask::Size(t) => t.step(s, cx),
             AnyTask::Check(t) => t.step(s, cx),
+            AnyTask::Run(t) => t.step(s, cx),
         }
     }
 }
@@ -391,10 +393,16 @@ impl CheckTask {
             Need::Failed => return Step::Fail,
         }
         let tree = s.sources.tree(entity.file);
-        let func = tree.child(entity.node, 3);
-        let body = (entity.kind == EntityKind::Function(Flavour::Plain) || entity.kind == EntityKind::Function(Flavour::Op))
-            .then(|| tree.child(func, 4))
-            .filter(|&b| matches!(tree.kind(b), NodeKind::Block | NodeKind::ExprBody));
+        // a computed argument is its own body: the expression (no parameters)
+        let comptime = entity.kind == EntityKind::Comptime;
+        let func = if comptime { entity.node } else { tree.child(entity.node, 3) };
+        let body = if comptime {
+            Some(entity.node)
+        } else {
+            (entity.kind == EntityKind::Function(Flavour::Plain) || entity.kind == EntityKind::Function(Flavour::Op))
+                .then(|| tree.child(func, 4))
+                .filter(|&b| matches!(tree.kind(b), NodeKind::Block | NodeKind::ExprBody))
+        };
         let Some(body) = body else {
             cx.advance(body_key);
             return Step::Done;
@@ -425,6 +433,7 @@ impl CheckTask {
             s.sides.insert(file, side);
             return Step::Fail;
         };
+        let has_builtin = s.sources.get(file).scope.get().is_some_and(|sc| sc.has_builtin());
         let keys = {
             let mut c = Checker {
                 s,
@@ -435,12 +444,18 @@ impl CheckTask {
                 tokens: s.sources.lexed(file),
                 header: h,
                 me: e,
-                params: tree.child(func, 1),
+                params: if comptime { crate::syntax::NodeId::INVALID } else { tree.child(func, 1) },
                 extension: entity.owner,
                 instances: SmallVec::new(),
+                has_builtin,
                 walk,
             };
-            Walk::resume(&mut c)
+            let keys = Walk::resume(&mut c);
+            // a computed argument's value, settled: a literal takes its default type
+            if comptime && keys.is_empty() && c.walk.is_done() {
+                c.settle_root(body);
+            }
+            keys
         };
         s.check_caches = caches;
         s.sides.insert(file, side);
@@ -459,5 +474,98 @@ impl CheckTask {
         }
         cx.advance(body_key);
         Step::Done
+    }
+}
+
+/// Runs a computed argument (`Comptime` entity, section 3) at compile time: once its expression is checked, it is lowered
+/// with what it calls (`lower_in`, which says what it still needs: this task waits on that and starts over), run on the
+/// session's VM,
+/// and its value kept (`Session::comptime`). A failure is reported at the expression.
+pub struct RunTask {
+    pub entity: EntityId,
+}
+
+impl RunTask {
+    fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
+        let e = self.entity;
+        let body = cx.stages().key(UnitId::Entity(e), EntityStage::Body);
+        match cx.need(body) {
+            Need::Ready => {}
+            Need::Wait => return Step::wait(body),
+            Need::Failed => return Step::Fail,
+        }
+        // a pure call already run, with these arguments: its value (section 3's cache)
+        let key = match self.call_key(s, cx) {
+            Ok(k) => k,
+            Err(Stop::Wait(k)) => return Step::wait(k),
+            Err(_) => None,
+        };
+        if let Some(v) = key.as_ref().and_then(|k| s.comptime_cache.get(k)) {
+            s.comptime.insert(e, v.clone());
+            cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Runnable));
+            return Step::Done;
+        }
+        let program = match crate::lower::lower_in(s, cx.stages(), &[e], true) {
+            Ok(p) => p,
+            Err(crate::lower::LowerStop::Need(keys)) => return Step::Wait(keys.into_iter().collect()),
+            Err(crate::lower::LowerStop::Fail(why)) => return self.fail(s, &why),
+        };
+        let name = program.roots[0].1.clone();
+        s.comptime_runs += 1;
+        match crate::comptime::run::run(s, e, &program.built, &name) {
+            Ok(ran) => {
+                if let Some(k) = key
+                    && ran.pure
+                {
+                    s.comptime_cache.insert(k, ran.value.clone());
+                }
+                s.comptime.insert(e, ran.value);
+                cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Runnable));
+                Step::Done
+            }
+            Err(why) => self.fail(s, &why),
+        }
+    }
+
+    /// What the computed argument calls and with what, when that is a call of a function whose arguments are known at
+    /// compile time (literals, constants, other computed arguments): the cache's key. None for anything else.
+    fn call_key(&self, s: &Session, cx: &Cx<'_>) -> Result<Option<crate::comptime::run::CallKey>, Stop> {
+        let entity = *s.entities.get(self.entity);
+        let tree = s.sources.tree(entity.file);
+        let Some(side) = s.sides.get(&entity.file) else { return Ok(None) };
+        let n = entity.node;
+        if tree.kind(n) != NodeKind::Call {
+            return Ok(None);
+        }
+        let callee = tree.child(n, 0);
+        let f = match (side.res(n), side.res(callee)) {
+            (crate::check::side::Resolution::Entity(f), _) | (_, crate::check::side::Resolution::Entity(f)) => f,
+            _ => return Ok(None),
+        };
+        let mut folder = Folder::new(s, cx.stages());
+        let env = crate::comptime::fold::Env::new(entity.file);
+        let (mut types, mut values) = (Vec::new(), Vec::new());
+        for a in tree.nodes(n).skip(1) {
+            let a = if tree.kind(a) == NodeKind::NamedArg { tree.child(a, 1) } else { a };
+            match folder.fold(&env, a) {
+                Ok(v) => values.push(v),
+                Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                Err(_) => return Ok(None),
+            }
+            match side.ty(a) {
+                Some(t) => types.push(t),
+                None => return Ok(None),
+            }
+        }
+        Ok(Some((f, types.into(), values.into())))
+    }
+
+    fn fail(&self, s: &mut Session, why: &str) -> Step {
+        let entity = *s.entities.get(self.entity);
+        let at = s.sources.tree(entity.file).span(entity.node).start_index();
+        s.emit(self.entity, |emitter| {
+            emitter.error(at, dark_lang_diagnostics::errors::diganostic_error::ComptimeFailed::diag(why))
+        });
+        Step::Fail
     }
 }

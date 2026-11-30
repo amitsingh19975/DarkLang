@@ -2,9 +2,10 @@
 //! constant's value, a function's parameters and result, a struct's or union's fields, an enum's variants. Built by
 //! the entity's `HeaderTask` with the folder (`comptime::fold`); the `Header` stage says it is there.
 
+use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_common::value_store::IdentifierId;
 
-use crate::comptime::fold::{Env, Folder, Stop};
+use crate::comptime::fold::{Env, Folder, Located, Problem, Stop};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::syntax::{NodeId, NodeKind as K, Tok};
@@ -24,6 +25,8 @@ pub enum Header {
     Extension { target: TypeId, binders: Vec<IdentifierId>, where_: Option<NodeId> },
     /// A global's written type (`x: T = v`); none when its value gives it (`x := v`), which the checker infers.
     Variable(Option<TypeId>),
+    /// `libc :: @library("c")`: the name the platform finds it by (`c`, `m`) or its path.
+    Library(String),
     /// Nothing to compute yet: an import, an operator's declaration; a trait and an extension until the checker.
     None,
 }
@@ -85,6 +88,23 @@ pub struct FnHeader {
     pub body: Option<NodeId>,
     /// `where c`: folded at each call with its binders, it must be true.
     pub where_: Option<NodeId>,
+    /// `@export`, `@export("name")`: the symbol its IR function has (its own name, or the one given), not a mangled one.
+    pub export: Option<String>,
+    /// `@extern(lib, name = "...", cc = .c)`: a function of another library, with no body here.
+    pub extern_: Option<Extern>,
+    /// True if any parameter is compile-time, bounded, a binder, dependent, or holds a binder of this function.
+    pub has_generic_params: bool,
+    /// True if the signature has no generic parameters, no `where` clause, and no open result type (fast path in `call` / `try_candidate`).
+    pub is_plain: bool,
+}
+
+/// A function of another library (`@extern`): which library, its symbol there, and how it is called.
+#[derive(Debug, Clone)]
+pub struct Extern {
+    pub library: EntityId,
+    pub symbol: String,
+    /// The calling convention's name as the IR writes it (`dark`, the language's own and the default; `c`; a platform's).
+    pub cc: String,
 }
 
 #[derive(Debug)]
@@ -182,6 +202,19 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             let where_ = (tree.kind(where_) == K::Where).then(|| tree.child(where_, 0));
             Ok(Header::Extension { target, binders, where_ })
         }
+        EntityKind::Library => library(f, &env, tree.child(n, 3)),
+        // a computed argument: checked as a function of no parameters whose body is the expression
+        EntityKind::Comptime => Ok(Header::Function(FnHeader {
+            params: Vec::new(),
+            result: None,
+            result_mode: Mode::Default,
+            body: Some(n),
+            where_: None,
+            export: None,
+            extern_: None,
+            has_generic_params: false,
+            is_plain: true,
+        })),
         EntityKind::Trait | EntityKind::Import(_) | EntityKind::Operator => Ok(Header::None),
     }
 }
@@ -290,7 +323,190 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let body = (tree.kind(body) == K::ExprBody).then(|| tree.child(body, 0));
     let where_ = tree.child(func, 3);
     let where_ = (tree.kind(where_) == K::Where).then(|| tree.child(where_, 0));
-    Ok(Header::Function(FnHeader { params, result, result_mode, body, where_ }))
+    let export = export(f, e, &env, &params, result)?;
+    let extern_ = extern_(f, e, &env, func, &params, result)?;
+    let has_generic_params = params.iter().any(|p| {
+        p.kind != ParamKind::Run
+            || p.bound.is_some()
+            || p.binder.is_some()
+            || matches!(f.s.types.get(p.ty), Type::Dependent { .. })
+            || crate::types::subst::holds_param_of(f.s, p.ty, e)
+    });
+    let is_plain = !has_generic_params
+        && where_.is_none()
+        && !params.iter().any(|p| matches!(f.s.types.get(p.ty), Type::Param { .. }))
+        && !result.is_some_and(|r| {
+            matches!(f.s.types.get(r), Type::Param { .. } | Type::Dependent { .. })
+                || crate::types::subst::holds_param_of(f.s, r, e)
+        });
+    Ok(Header::Function(FnHeader {
+        params,
+        result,
+        result_mode,
+        body,
+        where_,
+        export,
+        extern_,
+        has_generic_params,
+        is_plain,
+    }))
+}
+
+/// `@export`, `@export("name")` on the function `e`: its symbol. Only a function with one instance has one: not a generic one
+/// (E299), and the name is a string (E300).
+fn export(f: &mut Folder<'_>, e: EntityId, env: &Env, params: &[Param], result: Option<TypeId>) -> Result<Option<String>, Stop> {
+    let entity = f.s.entities.get(e);
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    let attrs = tree.child(entity.node, 0);
+    let Some(arg) = tree.attr(tokens, attrs, f.s.common.export) else { return Ok(None) };
+    let name = entity.name.map(|n| f.text(n).to_string()).unwrap_or_default();
+    let open = |t: TypeId| matches!(f.s.types.get(t), Type::Param { .. } | Type::Dependent { .. });
+    let in_generic_extension = entity
+        .owner
+        .is_some_and(|x| matches!(f.s.entities.header(x), Some(Header::Extension { binders, .. }) if !binders.is_empty()));
+    let generic = in_generic_extension
+        || params.iter().any(|p| p.kind != ParamKind::Run || p.bound.is_some() || p.binder.is_some() || open(p.ty))
+        || result.is_some_and(open);
+    let at = tree.span(attrs).start_index();
+    if generic {
+        f.problems.push(Located { file: env.file, at, problem: Problem::ExportGeneric(name) });
+        return Ok(None);
+    }
+    match arg {
+        None => Ok(Some(name)),
+        Some(a) => {
+            let text = string_of(f, env, a)?;
+            match text {
+                Some(s) if !s.is_empty() => Ok(Some(s)),
+                _ => {
+                    f.problems.push(Located { file: env.file, at: tree.span(a).start_index(), problem: Problem::ExportName });
+                    Ok(None)
+                }
+            }
+        }
+    }
+}
+
+/// `libc :: @library("c")`: the library's name.
+fn library(f: &mut Folder<'_>, env: &Env, directive: NodeId) -> Result<Header, Stop> {
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    let attr = tree.nodes(directive).flat_map(|a| tree.nodes(a)).find(|&a| tree.kind(a) == K::Attr);
+    let arg = attr.and_then(|a| tree.nodes(a).nth(1));
+    let name = match arg {
+        Some(a) => string_of(f, env, a)?,
+        None => None,
+    };
+    match name {
+        Some(name) if !name.is_empty() => Ok(Header::Library(name)),
+        _ => {
+            let at = tree.span(arg.or(attr).unwrap_or(directive)).start_index();
+            f.problems.push(Located { file: env.file, at, problem: Problem::LibraryName });
+            let _ = tokens;
+            Ok(Header::Library(String::new()))
+        }
+    }
+}
+
+/// A string literal's text.
+/// A string argument of an attribute: a literal as written, or a computed one's value once it has run at compile time
+/// (section 3: the header waits for it). None when it is neither (or what it computed is no string).
+fn string_of(f: &Folder<'_>, env: &Env, n: NodeId) -> Result<Option<String>, Stop> {
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    if let Some(e) = f.s.entities.computed(env.file, n) {
+        return Ok(f.computed(e)?.and_then(CtValue::text));
+    }
+    let Some(t) = (tree.kind(n) == K::Str).then(|| tree.token(n)).flatten() else { return Ok(None) };
+    Ok((tokens.get_kind(t) == Tok::StringLiteral)
+        .then(|| f.s.stores.string_literals().get(tokens.get_string_literal(t)).to_string()))
+}
+
+/// The calling conventions a function of another library may have: the language's own, C's, and the platform's named
+/// ones (DIL's `cc`; one the target doesn't have is an error where it is loaded).
+const CONVENTIONS: &[&str] = &[
+    "dark", "c", "sysv", "unix64", "win64", "gnuw64", "aapcs64", "cdecl", "stdcall", "fastcall", "thiscall", "pascal", "register", "vfp",
+];
+
+/// `@extern(lib, name = "...", cc = .c)` on the function `e`: its library (a `@library`), its symbol there (its own name by
+/// default) and its calling convention (the language's own, `dark`, by default). It has no body (E301), isn't generic
+/// (E299), and names a library (E302).
+fn extern_(
+    f: &mut Folder<'_>,
+    e: EntityId,
+    env: &Env,
+    func: NodeId,
+    params: &[Param],
+    result: Option<TypeId>,
+) -> Result<Option<Extern>, Stop> {
+    let entity = f.s.entities.get(e);
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    let attrs = tree.child(entity.node, 0);
+    let Some(first) = tree.attr(tokens, attrs, f.s.common.extern_) else { return Ok(None) };
+    let name = entity.name.map(|n| f.text(n).to_string()).unwrap_or_default();
+    let at = tree.span(attrs).start_index();
+    let fail = |f: &mut Folder<'_>, at: TokenIndex, p: Problem| {
+        f.problems.push(Located { file: env.file, at, problem: p });
+        Ok(None)
+    };
+    if tree.kind(tree.child(func, 4)) != K::None {
+        return fail(f, at, Problem::ExternBody(name));
+    }
+    let open = |t: TypeId| matches!(f.s.types.get(t), Type::Param { .. } | Type::Dependent { .. });
+    if params.iter().any(|p| p.kind != ParamKind::Run || p.bound.is_some() || p.binder.is_some() || open(p.ty)) || result.is_some_and(open) {
+        return fail(f, at, Problem::ExportGeneric(name));
+    }
+    let usage = "a library, then `name = \"...\"` and `cc = .c` as it needs them";
+    let help = |s: &str| format!("{s}: `@extern(libc, name = \"malloc\", cc = .c)`");
+    // the library: the first argument, a name
+    let Some(lib_node) = first.filter(|&a| tree.kind(a) == K::Name) else {
+        return fail(f, at, Problem::ExternArguments(usage, help("the library comes first")));
+    };
+    let lib_id = f.ident(env.file, lib_node).0;
+    let library = match crate::names::scope::lookup_fast(&f.s.sources, &f.s.entities, env.file, lib_id) {
+        crate::names::scope::Lookup::Found(ids) if ids.len() == 1 && f.s.entities.get(ids[0]).kind == EntityKind::Library => ids[0],
+        crate::names::scope::Lookup::Wait(file) => return Err(f.wait_declared(file)),
+        _ => return fail(f, tree.span(lib_node).start_index(), Problem::ExternLibrary(f.text(lib_id).to_string())),
+    };
+    let mut symbol = name.clone();
+    let mut cc = "dark".to_string();
+    let attr = tree.nodes(attrs).filter(|&a| tree.kind(a) == K::Attr).find(|&a| tree.nodes(a).next().is_some_and(|p| {
+        tree.kind(p) == K::Name && tree.token(p).is_some_and(|t| tokens.get_kind(t) == Tok::Identifier && tokens.get_identifier(t) == f.s.common.extern_)
+    }));
+    if let Some(attr) = attr {
+        for arg in tree.nodes(attr).skip(2) {
+            let arg_at = tree.span(arg).start_index();
+            if tree.kind(arg) != K::NamedArg {
+                return fail(f, arg_at, Problem::ExternArguments(usage, help("one library, then named arguments")));
+            }
+            let key = f.ident(env.file, tree.child(arg, 0)).0;
+            let value = tree.child(arg, 1);
+            if key == f.s.common.name {
+                match string_of(f, env, value)? {
+                    Some(s) if !s.is_empty() => symbol = s,
+                    _ => return fail(f, arg_at, Problem::ExternArguments(usage, help("the symbol is a string"))),
+                }
+            } else if key == f.s.common.cc {
+                let word = (tree.kind(value) == K::ImplicitMember)
+                    .then(|| tree.tokens(value).find(|&t| matches!(tokens.get_kind(t), Tok::Identifier | Tok::RawIdentifier)))
+                    .flatten()
+                    .map(|t| f.text(tokens.get_identifier(t)).to_string());
+                match word {
+                    Some(w) if CONVENTIONS.contains(&w.as_str()) => cc = w,
+                    _ => {
+                        let known: Vec<String> = CONVENTIONS.iter().map(|c| format!(".{c}")).collect();
+                        let help = format!("a calling convention: {} (`.dark`, the language's own, when none is written)", known.join(", "));
+                        return fail(f, arg_at, Problem::ExternArguments("a known calling convention", help));
+                    }
+                }
+            } else {
+                return fail(f, arg_at, Problem::ExternArguments(usage, help("its named arguments are `name` and `cc`")));
+            }
+        }
+    }
+    Ok(Some(Extern { library, symbol, cc }))
 }
 
 /// The first index of a function's binders nested in its parameters' types (`t: Tag($T)`): after any parameter list.

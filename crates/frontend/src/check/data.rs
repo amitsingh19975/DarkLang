@@ -376,6 +376,26 @@ impl<'a> Checker<'a> {
 
     // MARK: Strings
 
+    /// `"abc"`: the default string type, made by its `fromString` hook (section 5), which the literal records for
+    /// lowering. A type with no hook is the literal itself (the tests' small libraries).
+    pub(super) fn string_literal(&mut self, n: NodeId) -> Visit {
+        let ty = match self.default_type(DefaultType::String) {
+            Ok(t) => t,
+            Err(v) => return v,
+        };
+        let hooks = match self.methods(ty, self.s.common.from_string) {
+            Ok(m) => m,
+            Err(v) => return v,
+        };
+        if let [hook] = hooks.as_slice() {
+            if let Err(v) = self.header(hook.f) {
+                return v;
+            }
+            self.side.resolve(n, super::side::Resolution::Entity(hook.f));
+        }
+        Visit::Done(ty)
+    }
+
     /// `"a {x} b"`: its placeholders are checked; where it goes decides its type (soft until then).
     pub(super) fn interp(&mut self, n: NodeId) -> Visit {
         for p in self.tree.nodes(n).filter(|&p| self.tree.kind(p) == K::Placeholder) {

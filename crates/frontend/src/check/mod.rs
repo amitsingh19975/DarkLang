@@ -11,8 +11,9 @@ mod call;
 mod closure;
 mod control;
 mod data;
-mod generic;
 mod expr;
+mod generic;
+mod overload;
 mod pattern;
 mod record;
 pub mod report;
@@ -94,6 +95,7 @@ pub struct Fit {
 pub struct CheckCaches {
     pub(crate) lookups: FastMap<(FileId, IdentifierId), SmallVec<[EntityId; 4]>>,
     pub(crate) methods: FastMap<(FileId, TypeId, IdentifierId), SmallVec<[Method; 4]>>,
+    pub(crate) op_overloads: FastMap<(FileId, IdentifierId, TypeId, TypeId), SmallVec<[Method; 4]>>,
     pub(crate) candidates: FastMap<(EntityId, SmallVec<[Option<TypeId>; 4]>), Option<Fit>>,
 }
 
@@ -233,6 +235,8 @@ pub struct Checker<'a> {
     /// The extension methods an overload is resolving, with the arguments their extension's binders got from the
     /// receiver (`p.first()` on a `Pair(u8)`: `T = u8`).
     pub instances: SmallVec<[(EntityId, EntityId, SmallVec<[CtValue; 2]>); 4]>,
+    /// True if this file has a `use @compiler(builtin)` import (fast path to skip `is_builtin_path` in normal files).
+    pub has_builtin: bool,
     pub walk: &'a mut Walk,
 }
 
@@ -456,10 +460,7 @@ impl<'a> Checker<'a> {
                 Ok(b) => Visit::Done(b),
                 Err(v) => v,
             },
-            K::Str => match self.default_type(DefaultType::String) {
-                Ok(s) => Visit::Done(s),
-                Err(v) => v,
-            },
+            K::Str => self.string_literal(n),
             K::Paren => match self.value(t.child(n, 0)) {
                 Ok(Val::Typed(ty)) => Visit::Done(ty),
                 Ok(_) => Visit::Soft,
@@ -636,6 +637,15 @@ impl<'a> Checker<'a> {
             return self.report(n, Problem::NotCheckedYet(what.to_string()));
         }
         Visit::Error
+    }
+
+    /// The value of `n`, the root of a computed argument (section 3), given its type: a literal its default.
+    pub fn settle_root(&mut self, n: NodeId) {
+        if let Ok(v) = self.value(n)
+            && let Ok(t) = self.settle(n, v)
+        {
+            self.side.set(n, NodeState::Done, Some(t));
+        }
     }
 
     pub(super) fn unchecked_val<T>(&mut self, n: NodeId, what: &str) -> Result<T, Visit> {

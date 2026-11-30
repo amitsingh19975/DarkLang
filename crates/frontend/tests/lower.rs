@@ -23,6 +23,11 @@ fn run(src: &str, args: &[Value]) -> Result<Value, String> {
 
 /// `src` lowered from its `main`: the module, and `main`'s name in it.
 fn lowered(src: &str) -> Result<(dark_lang_dil::builder::Built, String), String> {
+    lowered_in(src).map(|(built, main, _)| (built, main))
+}
+
+/// `lowered`, with the front end it ran in (what it ran at compile time).
+fn lowered_in(src: &str) -> Result<(dark_lang_dil::builder::Built, String, Frontend), String> {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
     let core = fe.add_package("core");
@@ -49,7 +54,7 @@ fn lowered(src: &str) -> Result<(dark_lang_dil::builder::Built, String), String>
     };
     assert!(report.is_empty(), "{report}");
     let main = lowered.roots[0].1.clone();
-    Ok((lowered.built, main))
+    Ok((lowered.built, main, fe))
 }
 
 #[test]
@@ -130,4 +135,191 @@ fn a_function_of_only_ir_is_always_inlined() {
     let header = |name: &str| text.lines().find(|l| l.starts_with(&format!("func.func @\"{name}"))).unwrap_or_default().to_owned();
     assert!(header("_$").contains("attributes {inline}"), "{text}");
     assert!(!header("twice$").contains("inline"), "{text}");
+}
+
+/// `@export` gives a function the symbol it is called by from outside: its own name, or the one written.
+#[test]
+fn export_names_the_symbol() {
+    let (built, main) = lowered(
+        "@export add :: fn(a: i32, b: i32) -> i32 = a + b
+@export(\"entry\") main :: fn() -> i32 = add(40, 2)
+",
+    )
+    .expect("lowers");
+    assert_eq!(main, "entry");
+    let text = built.text();
+    assert!(text.contains("func.func @add(") && text.contains("func.call @add("), "{text}");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).expect("loads");
+    assert_eq!(vm.call("entry", &[]), Ok(Value::Int(42)));
+    assert_eq!(vm.call("add", &[Value::Int(1), Value::Int(2)]), Ok(Value::Int(3)));
+}
+
+#[test]
+fn two_functions_cant_export_one_symbol() {
+    let got = run("@export(\"same\") f :: fn() -> i32 = 1\n@export(\"same\") main :: fn() -> i32 = f()\n", &[]);
+    let error = got.expect_err("one symbol, two functions");
+    assert!(error.contains("two functions are exported as `@same` (main.dk:"), "{error}");
+}
+
+/// `@extern` calls a function of another library through the VM's loader: by the declaration's name, or the symbol it
+/// names; the library by a name the platform expands or by its path.
+#[test]
+fn extern_functions_are_called_in_their_library() {
+    let path = if cfg!(target_os = "macos") { "/usr/lib/libSystem.B.dylib" } else { "libc.so.6" };
+    let got = run(
+        &format!(
+            "libc :: @library(\"c\")
+system :: @library(\"{path}\")
+@extern(libc, cc = .c)
+abs :: fn(x: i32) -> i32
+@extern(system, name = \"labs\", cc = .c)
+absLong :: fn(x: i64) -> i64
+main :: fn() -> i64 {{
+    a := abs(-40)
+    return absLong(-2) + 40
+}}
+"
+        ),
+        &[],
+    );
+    assert_eq!(got, Ok(Value::Int(42)));
+    let (built, _) = lowered("libc :: @library(\"c\")\n@extern(libc, cc = .c)\nabs :: fn(x: i32) -> i32\nmain :: fn() -> i32 = abs(-1)\n")
+        .expect("lowers");
+    assert!(built.text().contains("func.func @abs(i32) -> i32 attributes {lib = \"c\", cc = \"c\", symbol = \"abs\"}"), "{}", built.text());
+}
+
+/// No `cc` is the language's own convention (`dark`).
+#[test]
+fn an_extern_calls_by_the_languages_convention_by_default() {
+    let (built, _) = lowered("lib :: @library(\"mine\")\n@extern(lib)\nf :: fn(x: i32) -> i32\nmain :: fn() -> i32 = f(1)\n").expect("lowers");
+    assert!(built.text().contains("cc = \"dark\""), "{}", built.text());
+}
+
+/// A library's name is read where something is lowered through it: one that isn't a string says so.
+#[test]
+fn a_library_is_named_by_a_string() {
+    let got = run("bad :: @library(1)\n@extern(bad)\nf :: fn() -> i32\nmain :: fn() -> i32 = f()\n", &[]);
+    let error = got.expect_err("no name");
+    assert!(error.contains("E304"), "{error}");
+}
+
+/// A string literal is the library's `str`, made by its `fromString` hook from a `Slice(u8)` over read-only bytes; structs
+/// are made field by field (the rest from a base), read by field, and a `transparent` one is its field.
+#[test]
+fn strings_and_structs() {
+    let got = run(
+        "use core.str
+Point :: struct { x: i32, y: i32 }
+sum :: fn(p: Point) -> i32 = p.x + p.y
+main :: fn() -> i64 {
+    s := \"hello\"
+    p := Point { x = 40, y = 2 }
+    q := Point { x = 1, ..p }
+    return s.len().to(i64) + sum(q).to(i64)
+}
+",
+        &[],
+    );
+    assert_eq!(got, Ok(Value::Int(8)));
+}
+
+/// `$U: type` is the instance's: `x.to(i64)` and `x.to(u8)` are two functions, and the type is no run-time argument.
+#[test]
+fn a_compile_time_type_argument_makes_an_instance() {
+    let (built, _) = lowered("main :: fn(x: i32) -> i64 = x.to(i64) + x.wrapTo(u8).to(i64)\n").expect("lowers");
+    let text = built.text();
+    let tos = text.lines().filter(|l| l.starts_with("func.func @\"to$")).count();
+    assert_eq!(tos, 2, "{text}");
+    assert!(text.contains("(%self: i32) -> i64"), "{text}");
+    assert_eq!(run("main :: fn(x: i32) -> i64 = x.to(i64) + x.wrapTo(u8).to(i64)\n", &[Value::Int(300)]), Ok(Value::Int(300 + 44)));
+}
+
+/// An attribute's argument can call any function (section 3): it is checked, lowered with what it calls and run on a VM
+/// at compile time, and the attribute takes what it computed.
+#[test]
+fn attribute_arguments_are_computed_at_compile_time() {
+    let src = "use core.str
+libName :: fn() -> str = \"c\"
+same :: fn(s: str) -> str = s
+libc :: @library(libName())
+@extern(libc, name = same(\"abs\"), cc = .c)
+magnitude :: fn(x: i32) -> i32
+@export(same(\"plus\"))
+add :: fn(a: i32, b: i32) -> i32 = a + b
+main :: fn() -> i32 = add(magnitude(-40), 2)
+";
+    assert_eq!(run(src, &[]), Ok(Value::Int(42)));
+    let (built, _) = lowered(src).expect("lowers");
+    let text = built.text();
+    assert!(text.contains("func.func @plus("), "{text}");
+    assert!(text.contains("attributes {lib = \"c\", cc = \"c\", symbol = \"abs\"}"), "{text}");
+    // what only runs at compile time isn't in the program
+    assert!(!text.contains("libName") && !text.contains("same") && !text.contains("comptime$"), "{text}");
+}
+
+/// A pure call (its value depends on its arguments alone) written twice with the same arguments runs once; what an
+/// earlier run loaded into the session's VM a later one calls (`same` runs twice, loaded once).
+#[test]
+fn a_pure_compile_time_call_runs_once_for_its_arguments() {
+    let src = "use core.str
+libName :: fn() -> str = \"c\"
+same :: fn(s: str) -> str = s
+one :: @library(libName())
+two :: @library(libName())
+@extern(one, name = same(\"abs\"), cc = .c)
+magnitude :: fn(x: i32) -> i32
+@extern(two, name = same(\"labs\"), cc = .c)
+wide :: fn(x: i64) -> i64
+main :: fn() -> i32 = magnitude(-40) + 2 + wide(0).to(i32)
+";
+    let (_, _, fe) = lowered_in(src).expect("lowers");
+    // `libName()` once, `same(\"abs\")` and `same(\"labs\")` once each
+    assert_eq!(fe.session.comptime_runs, 3);
+    assert_eq!(run(src, &[]), Ok(Value::Int(42)));
+}
+
+/// A call that reaches another library's function (here through a function it calls) isn't pure: each one runs.
+#[test]
+fn a_compile_time_call_that_reaches_a_library_runs_each_time() {
+    let src = "use core.str
+libc :: @library(\"c\")
+@extern(libc, name = \"abs\", cc = .c)
+magnitude :: fn(x: i32) -> i32
+probe :: fn() -> i32 = magnitude(-1)
+pick :: fn() -> str {
+    n := probe()
+    return \"c\"
+}
+one :: @library(pick())
+two :: @library(pick())
+@extern(one, name = \"abs\", cc = .c)
+first :: fn(x: i32) -> i32
+@extern(two, name = \"labs\", cc = .c)
+second :: fn(x: i64) -> i64
+main :: fn() -> i32 = first(-40) + 2 + second(0).to(i32)
+";
+    let (_, _, fe) = lowered_in(src).expect("lowers");
+    assert_eq!(fe.session.comptime_runs, 2);
+    assert_eq!(run(src, &[]), Ok(Value::Int(42)));
+}
+
+/// What fails while it runs at compile time is reported at the argument.
+#[test]
+fn a_compile_time_argument_that_fails_says_so_where_it_is() {
+    let got = run(
+        "use core.str
+name :: fn(n: i32) -> str {
+    m := n + 1
+    return \"f\"
+}
+@export(name(2147483647))
+f :: fn() -> i32 = 1
+main :: fn() -> i32 = f()
+",
+        &[],
+    );
+    let error = got.expect_err("it overflows at compile time");
+    assert!(error.contains("E305") && error.contains("integer overflow"), "{error}");
 }

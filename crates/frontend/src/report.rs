@@ -5,8 +5,8 @@ use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex
 use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, BadArguments, NeedsVm, NotAType, NotCheckedYet, NotCompileTime, TooDeep,
-    UnknownBuilder, UnknownName,
+    AmbiguousName, BadArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, LibraryName, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
+    TooDeep, UnknownBuilder, UnknownName,
 };
 use dark_lang_diagnostics::span::Span;
 
@@ -95,5 +95,21 @@ pub fn fold_report<'e>(
         FoldProblem::BadArguments { what } => emitter.error(at, BadArguments::diag(what)),
         FoldProblem::TooDeep => emitter.error(at, TooDeep::diag()),
         FoldProblem::NotBuiltYet(what) => emitter.error(at, NotCheckedYet::diag(what)),
+        FoldProblem::ExportGeneric(name) => emitter
+            .error(at, ExportGeneric::diag(name))
+            .help("export a function with the types written, which calls it: `@export addI32 :: fn(a: i32, b: i32) -> i32 = add(a, b)`"),
+        FoldProblem::ExternBody(name) => emitter
+            .error(at, ExternBody::diag(name))
+            .help(format!("declare it with no body: `@extern(libc, cc = .c) {name} :: fn(...) -> R`")),
+        FoldProblem::ExternLibrary(name) => emitter
+            .error(at, ExternLibrary::diag(name))
+            .help("a library is declared once and named by its functions: `libc :: @library(\"c\")`, then `@extern(libc)`"),
+        FoldProblem::ExternArguments(what, help) => emitter.error(at, ExternArguments::diag(what)).help(help.clone()),
+        FoldProblem::LibraryName => emitter
+            .error(at, LibraryName::diag())
+            .help("`libc :: @library(\"c\")`: a name the platform finds (`c`, `m`) or a path"),
+        FoldProblem::ExportName => emitter
+            .error(at, ExportName::diag())
+            .help("`@export add :: fn(...)` exports it as `@add`; `@export(\"my_add\")` as `@my_add`"),
     }
 }

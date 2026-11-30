@@ -1044,3 +1044,26 @@ fn info_is_a_types_record() {
     assert_eq!(codes(&report), ["E280"], "{report}");
     assert!(report.contains("x.Type.Info"), "{report}");
 }
+
+#[test]
+fn export_needs_one_instance_and_a_string() {
+    let (_, _, report) = checked("@export id :: fn(x: $T) -> T = x\n@export(1) f :: fn() { }\n");
+    assert_eq!(codes(&report), ["E299", "E300"], "{report}");
+    assert!(report.contains("with the types written"), "{report}");
+}
+
+#[test]
+fn extern_and_library_say_how_to_write_them() {
+    let (_, _, report) = checked(
+        "libc :: @library(\"c\")
+@extern(libc) a :: fn() -> i32 = 1
+@extern(nothing) b :: fn() -> i32
+notLib :: 3
+@extern(notLib) c :: fn() -> i32
+@extern(libc, cc = .fancy) d :: fn() -> i32
+@extern(libc, \"x\") e :: fn() -> i32
+",
+    );
+    assert_eq!(codes(&report), ["E301", "E302", "E302", "E303", "E303"], "{report}");
+    assert!(report.contains(".c, .sysv"), "{report}");
+}

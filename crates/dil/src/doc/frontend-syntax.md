@@ -130,6 +130,18 @@ S :: struct(packed) { a: i3, b: i5 }
   a union member, or a type-constructor expression (`return @typeInfo(...) struct(transparent) { ... }`). Zero or more may precede
   it, on one line or stacked on lines above. The arguments are ordinary expressions; a compiler path is written
   unquoted: `@compiler(Parser.token)`.
+- **Arguments are compile-time expressions, any of them.** Every argument of an `@` attribute, a value or statement directive
+  and a `#` construct (`#if c`, `#match x`, `#for … in xs`, `#run f()`, `#(e)`) is evaluated at compile time, and may call any
+  function: a literal, a constant, or `findLib("ssl")` that searches paths, reads the environment and picks by target. What the
+  folder can compute it computes (literals, constants, one-expression type functions); the rest runs on the compile-time VM,
+  lowered as any code is, and its result is read back as a compile-time value of the type the argument wants (`str` for
+  `@library`, `@export`'s and `@extern`'s `name`, `@deprecated`). A call that doesn't finish within its budget, or that recurses
+  into what is being computed, is an error at the argument.
+  ```text
+  findLib :: fn(name: str) -> str { ... }
+  ssl :: @library(findLib("ssl"))
+  @export(symbolFor("add")) add :: fn(a: i32, b: i32) -> i32 = a + b
+  ```
 - A **value directive** is the same `@name(args)` on the right side of `::`; it produces a compile-time value.
   `@fn.flavour` and `@intrinsicsApi` are available in the compiler tree only; `@paste` (section 6) and `@operator`
   (section 22) are open to everyone.
@@ -149,7 +161,8 @@ S :: struct(packed) { a: i3, b: i5 }
 
   Inside `X(...)` each item is decided by its first token: `$` starts a parameter (section 19), anything else is a representation word, so the
   two may be mixed in one list and the parser never looks further.
-  An `@attr` is read by the compiler and runs no user code; `#[f]` runs the compile-time function `f` on the declaration (section 40).
+  An `@attr` is read by the compiler (what it means is the compiler's; its arguments may call any function, at compile time, as above);
+  `#[f]` runs the compile-time function `f` on the declaration (section 40).
   The test between a variant and an attribute is whether it changes what you may write: `for.parallel` takes a `reduce` clause that `for`
   doesn't, `fn.ir` has an IR body; `@inline` and `@private` change nothing that is written. A construct has at most one variant and any
   number of attributes (`@inline @private f :: fn ...`); two variants that would combine are a new variant with its own name. A *part* is a
@@ -233,6 +246,27 @@ compile-time-only types    no IR type: an error in any IR signature (below)
   `own`), so the ownership verifier runs on language functions and `fn.ir` alike.
 - A language function is an IR `func.func`. Its symbol is its path (`std.array.withCapacity`); an overload gets a
   mangled suffix from its signature.
+- **`@export`** gives it the symbol it is called by from outside (C, a linker, the host): `@export add :: fn(a: i32, b: i32) -> i32`
+  is `@add`, and `@export("my_add") add :: ...` is `@my_add`. A generic function has a symbol per instance, so it can't be
+  exported (E299: export a function with the types written that calls it); the argument is a string (E300); two functions
+  exported as one symbol are an error. It works for `fn.ir` the same way (`@export add :: fn.ir(%a: i32, %b: i32) -> i32 { ... }`).
+- **`@library` and `@extern`**: a function of another library is declared with no body and its library named once:
+  ```text
+  libc :: @library("c")                         // a name the platform expands (`c` is libc / libSystem, `foo` libfoo.so / .dylib)
+  ssl  :: @library("/opt/ssl/lib/libssl.so.3")  // or a path: anything with `/` or `.` is used as written (`.a`, `.o` are linked by the JIT)
+
+  @extern(libc, cc = .c)
+  malloc :: fn(size: usize) -> Option(Ptr(u8))
+
+  @extern(libc, name = "free", cc = .c)         // `name`: its symbol there, when it differs from the declaration's
+  release :: fn(p: Ptr(u8))
+  ```
+  `cc` is the calling convention, the language's own (`.dark`) when none is written; `.c` and a platform's named ones (`.sysv`,
+  `.win64`, `.aapcs64`, `.stdcall`, ...) are the others. It lowers to a bodiless `func.func @malloc(...) attributes {lib = "c",
+  cc = "c", symbol = "malloc"}`, which the VM resolves through `dlopen` and a native build links. Errors: a body (E301), a first
+  argument that names no `@library` (E302), other arguments than `name = "..."` and `cc = .x` (E303), a library that isn't a
+  string (E304), a generic function (E299). Two declarations of one symbol from one library are one function; from two
+  libraries, an error. A relative path is relative to the working directory.
 
 ### Compile-time-only types
 

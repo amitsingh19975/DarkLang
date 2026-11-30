@@ -138,6 +138,7 @@ impl Declarer<'_> {
                         visibility: self.visibility(self.tree.child(m, 0)),
                         owner: Some(ext),
                     });
+                    self.computed_arguments(m, id, make);
                     members.push((name, id));
                 }
                 self.scope.add_extension(ext, members);
@@ -159,6 +160,7 @@ impl Declarer<'_> {
             K::Trait => EntityKind::Trait,
             K::Use => EntityKind::Import(self.alias_import(value)),
             K::Directive if self.directive_is(value, self.common.operator) => EntityKind::Operator,
+            K::Directive if self.directive_is(value, self.common.library) => EntityKind::Library,
             _ => EntityKind::Constant,
         }
     }
@@ -180,6 +182,7 @@ impl Declarer<'_> {
             visibility,
             owner: None,
         });
+        self.computed_arguments(n, id, make);
         if let Some((name, at)) = name {
             self.bind(name, at, id, kind);
         }
@@ -190,6 +193,41 @@ impl Declarer<'_> {
             && let Some((at, module)) = self.item_of(self.tree.child(n, 3))
         {
             self.checks.push(ImportCheck { entity: id, at, module });
+        }
+    }
+
+    /// The arguments of the declaration `n`'s attributes (and of its value when that is a directive, `@library(...)`) that
+    /// are computed: an entity each, run at compile time when what reads it needs it (section 3).
+    fn computed_arguments(&mut self, n: NodeId, owner: EntityId, make: &mut impl FnMut(Entity) -> EntityId) {
+        let t = self.tree;
+        let mut attrs: SmallVec<[NodeId; 4]> = SmallVec::new();
+        let decl_attrs = t.child(n, 0);
+        if t.kind(decl_attrs) == K::Attrs {
+            attrs.extend(t.nodes(decl_attrs).filter(|&a| t.kind(a) == K::Attr));
+        }
+        if t.kind(n) == K::Const {
+            let value = t.child(n, 3);
+            if t.kind(value) == K::Directive {
+                attrs.extend(t.nodes(value).flat_map(|a| t.nodes(a)).filter(|&a| t.kind(a) == K::Attr));
+            }
+        }
+        for attr in attrs {
+            for arg in t.nodes(attr).skip(1).collect::<SmallVec<[NodeId; 4]>>() {
+                let value = if t.kind(arg) == K::NamedArg { t.child(arg, 1) } else { arg };
+                if computed(t, value) {
+                    // no owner: `owner` is an extension's (its header and its `Self`), and the declaration it is written on
+                    // waits on this value
+                    let _ = owner;
+                    make(Entity {
+                        kind: EntityKind::Comptime,
+                        name: None,
+                        file: self.file,
+                        node: value,
+                        visibility: Visibility::File,
+                        owner: None,
+                    });
+                }
+            }
         }
     }
 
@@ -214,6 +252,13 @@ impl Declarer<'_> {
             self.first.insert(name, (at, kind));
         }
         self.scope.add(name, id);
+        match kind {
+            EntityKind::Import(Import::Compiler) => self.scope.mark_has_builtin(),
+            EntityKind::Import(Import::Item { from, .. } | Import::Module(from)) => {
+                self.scope.add_imported_module(from);
+            }
+            _ => {}
+        }
     }
 
     /// `use m` (a glob), `use m.x` and `use m.{x, y}` (items).
@@ -447,5 +492,15 @@ impl Declarer<'_> {
     #[inline]
     fn is_id(&self, n: NodeId, id: IdentifierId) -> bool {
         self.tree.kind(n) == K::Name && self.ident(n).is_some_and(|(found, _)| found == id)
+    }
+}
+
+/// Whether an attribute's argument is computed: it holds a call or an operator (a literal, a name, `.member` or a path is
+/// read as it is written).
+fn computed(t: &crate::syntax::Tree, n: NodeId) -> bool {
+    match t.kind(n) {
+        K::Call | K::Binary | K::Prefix | K::Interp | K::Form | K::Block | K::Index => true,
+        K::Paren => computed(t, t.child(n, 0)),
+        _ => false,
     }
 }

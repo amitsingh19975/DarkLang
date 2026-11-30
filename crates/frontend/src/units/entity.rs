@@ -25,6 +25,12 @@ pub enum EntityKind {
     /// `- :: @operator(.prefix, ...)`: an operator's declaration (section 22). An operator has one per fixity, so
     /// several share its name.
     Operator,
+    /// `libc :: @library("c")`: a library whose functions `@extern` declares (section 7).
+    Library,
+    /// An argument of an attribute or a directive that is computed (`findLib("ssl")` in `@library(...)`, section 3): its
+    /// node is the expression; checked (`Body`), then run at compile time (`Runnable`), its value kept
+    /// (`Session::comptime`).
+    Comptime,
     /// `name :: value` of any other value.
     Constant,
     /// `name := value`, `name: T = value`: a global.
@@ -100,6 +106,8 @@ impl Entity {
 #[derive(Default)]
 pub struct Entities {
     all: AppendVec<Entity>,
+    /// Each computed argument's entity, by where it is written.
+    computed: dark_lang_adt::map::ConcurrentMap<(FileId, NodeId), EntityId>,
     /// Each one's header, set once by its `HeaderTask` (its `Header` stage says it is there).
     headers: AppendVec<OnceLock<Header>>,
     /// Each type's layout, set once by its `SizeTask` (its `Sized` stage).
@@ -108,6 +116,9 @@ pub struct Entities {
 
 impl Entities {
     pub(crate) fn push(&self, id: EntityId, entity: Entity) {
+        if entity.kind == EntityKind::Comptime {
+            self.computed.insert((entity.file, entity.node), id);
+        }
         let index = self.all.push(entity);
         self.headers.push(OnceLock::new());
         self.layouts.push(OnceLock::new());
@@ -116,6 +127,11 @@ impl Entities {
             id.index(),
             "entities and their units are added together"
         );
+    }
+
+    /// The computed argument written at `node` of `file` (an attribute's `findLib("ssl")`), if it is one.
+    pub fn computed(&self, file: FileId, node: NodeId) -> Option<EntityId> {
+        self.computed.get(&(file, node)).map(|e| *e)
     }
 
     pub fn get(&self, id: EntityId) -> &Entity {

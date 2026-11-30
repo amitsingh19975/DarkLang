@@ -539,6 +539,30 @@ so one build reports every independent error.
   `Loc::Source` of the `.dk` tokens (the file's buffer is in the IR context's `SourceRegistry`). A function whose body is only
   an `#ir` snippet is marked `inline` (always inlined). A generic body other than `#ir` waits for instance checking.
 
+### Compile-time arguments (built)
+
+An argument of an attribute or directive that is computed (it holds a call or an operator: `@library(findLib("ssl"))`,
+`@export(symbolFor("add"))`, `@extern(lib, name = f("x"))`) is declared as an entity of its own, kind `Comptime`, whose node is
+the expression. Its `Header` is a function of no parameters; its `Body` is the checker's walk over the expression (the root
+settled to its default type); its `Runnable` is a `RunTask`: `lower_in` lowers it (as `comptime$<id>`) with everything it
+calls, stopping with the keys it still needs (a body, a header: the task waits on them and lowers again, which makes the same
+module), runs it on the session's VM, and keeps the value (`Session::comptime`). What reads the argument (a header) waits on its
+`Runnable` through the folder (`Folder::computed`). A failure is E305 at the argument. A literal argument is read as written,
+with no entity. Each argument runs once, when something reads it.
+
+- **One VM.** The session's (`CompileVm`): what a run loaded stays, and a later run's module declares it and calls it by name
+  (`lower_in(.., into_session_vm = true)` checks `Vm::has_function`). Names are the same in every module: a generic
+  instance's number is the session's (`Loaded::instances`), a module's string globals are `str$<module>$<n>`.
+- **Values back.** Read by the expression's type while the VM's memory is still the run's: integers (extended by width and
+  sign), `bool`, floats, `()`, tuples, arrays (of bytes: `Bytes`), `str` and `Slice(u8)` as bytes, slices of integers and
+  floats, structs (transparent ones too, generic instances by substitution), enums without payloads. A pointer, or an enum
+  with a payload, is an error (E305).
+- **Pure calls are cached.** Pure = the value depends on the arguments alone: no other library's function (`@extern`) and no
+  mutable global is reached, through anything called. Constants (globals marked `constant`, string bytes) may be read. Each
+  loaded function's purity is kept (`Loaded::impure`: impure symbols, to a fixed point over calls), so a declared callee
+  still counts. A pure call whose arguments fold (`Folder`) is cached by (function, argument types, argument values)
+  (`Session::comptime_cache`); `Session::comptime_runs` counts real runs.
+
 ## 11. Data layout, speed and caching
 
 - **Struct of arrays.** Units: kind, stage (atomic byte), file, range, name, flags, each its own array. Side tables per

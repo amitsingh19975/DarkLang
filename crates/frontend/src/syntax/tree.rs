@@ -388,6 +388,23 @@ impl Tree {
     }
 
     /// The path of `@compiler(X.y)` among a declaration's `Attrs`, as written (shared by `declare` and `header`).
+    /// The attribute `@name` or `@name(arg)` among a declaration's `Attrs`: `Some(None)` written without an argument,
+    /// `Some(Some(arg))` with one.
+    pub(crate) fn attr(&self, tokens: &Tokens, attrs: NodeId, name: IdentifierId) -> Option<Option<NodeId>> {
+        if self.kind(attrs) != NodeKind::Attrs {
+            return Option::None;
+        }
+        let attr = self.nodes(attrs).filter(|&a| self.kind(a) == NodeKind::Attr).find(|&a| {
+            self.nodes(a).next().is_some_and(|p| {
+                self.kind(p) == NodeKind::Name
+                    && self.token(p).is_some_and(|at| {
+                        tokens.get_kind(at) == super::Tok::Identifier && tokens.get_identifier(at) == name
+                    })
+            })
+        })?;
+        Some(self.nodes(attr).nth(1))
+    }
+
     pub(crate) fn compiler_binding(
         &self,
         tokens: &Tokens,

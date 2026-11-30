@@ -212,13 +212,14 @@ impl Parser<'_> {
         }
         let id = self.finish(m, K::IrBody);
         let consumer: Arc<dyn Consumer> = self.consumer.clone();
+        let ir_alloc = self.ir_alloc.get_or_insert_with(dark_lang_adt::sync_bump::SyncBump::new);
         let out = dark_lang_dil::parser::cst::parse_region_cst(
             self.cx.vm.context().clone(),
             self.t,
             open,
             &consumer,
             self.cx.codes.clone(),
-            &self.ir_alloc,
+            ir_alloc,
         );
         if !out.has_error {
             self.ir.push((id, out.cst));

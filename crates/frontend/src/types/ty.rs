@@ -63,9 +63,16 @@ const UNIT_ID: TypeId = TypeId::new(2);
 const NEVER_ID: TypeId = TypeId::new(3);
 const DEFERRED_ID: TypeId = TypeId::new(4);
 
+/// Bitflags stored per interned `TypeId` so `is_open` and `has_param` are O(1) without recursion.
+const FLAG_HAS_PARAM: u8 = 1 << 0;
+const FLAG_IS_OPEN: u8 = 1 << 1;
+
 /// Every type of the session, interned.
 pub struct TypeTable {
     types: AppendVec<Type>,
+    /// Parallel to `types`: `FLAG_HAS_PARAM` (holds a `Type::Param` or `CtValue::Param`), `FLAG_IS_OPEN` (holds any
+    /// `Param`, `Dependent`, or `Deferred`).
+    flags: AppendVec<u8>,
     ids: ConcurrentMap<Type, TypeId>,
 }
 
@@ -79,21 +86,44 @@ impl TypeTable {
     pub fn new() -> Self {
         let table = TypeTable {
             types: AppendVec::new(),
+            flags: AppendVec::new(),
             ids: ConcurrentMap::default(),
         };
-        // Pre-intern the four constant singleton types at fixed ids so hot paths never hash or touch the map.
-        for (ty, expected) in [
-            (Type::Error, ERROR_ID),
-            (Type::Type, TYPE_ID),
-            (Type::Unit, UNIT_ID),
-            (Type::Never, NEVER_ID),
-            (Type::Deferred, DEFERRED_ID),
+        // Pre-intern the five constant singleton types at fixed ids so hot paths never hash or touch the map.
+        for (ty, expected, flags) in [
+            (Type::Error, ERROR_ID, 0),
+            (Type::Type, TYPE_ID, 0),
+            (Type::Unit, UNIT_ID, 0),
+            (Type::Never, NEVER_ID, 0),
+            (Type::Deferred, DEFERRED_ID, FLAG_IS_OPEN),
         ] {
             let id = TypeId::new(checked_index(table.types.push(ty.clone())));
+            let f_idx = table.flags.push(flags);
             debug_assert_eq!(id, expected);
+            debug_assert_eq!(id.index(), f_idx);
             table.ids.insert(ty, id);
         }
         table
+    }
+
+    fn compute_flags(&self, ty: &Type) -> u8 {
+        let ct_flags = |a: &CtValue| match a {
+            CtValue::Type(t) => self.flags_of(*t),
+            CtValue::Param { .. } => FLAG_HAS_PARAM | FLAG_IS_OPEN,
+            _ => 0,
+        };
+        match ty {
+            Type::Param { .. } => FLAG_HAS_PARAM | FLAG_IS_OPEN,
+            Type::Dependent { .. } | Type::Deferred => FLAG_IS_OPEN,
+            Type::Nominal { args, .. } => args.iter().fold(0u8, |acc, a| acc | ct_flags(a)),
+            Type::Ptr { pointee } => self.flags_of(*pointee),
+            Type::Array { elem, len } => self.flags_of(*elem) | ct_flags(len),
+            Type::Tuple { elems, .. } => elems.iter().fold(0u8, |acc, &e| acc | self.flags_of(e)),
+            Type::Fn { params, result } => {
+                params.iter().fold(self.flags_of(*result), |acc, &p| acc | self.flags_of(p))
+            }
+            _ => 0,
+        }
     }
 
     pub fn intern(&self, ty: Type) -> TypeId {
@@ -108,10 +138,30 @@ impl TypeTable {
         if let Some(id) = self.ids.get(&ty) {
             return *id;
         }
-        *self
-            .ids
-            .entry(ty.clone())
-            .or_insert_with(|| TypeId::new(checked_index(self.types.push(ty))))
+        let flags = self.compute_flags(&ty);
+        *self.ids.entry(ty.clone()).or_insert_with(|| {
+            let idx = self.types.push(ty);
+            let f_idx = self.flags.push(flags);
+            debug_assert_eq!(idx, f_idx);
+            TypeId::new(checked_index(idx))
+        })
+    }
+
+    #[inline]
+    fn flags_of(&self, id: TypeId) -> u8 {
+        self.flags.get(id.index()).copied().unwrap_or(0)
+    }
+
+    /// Whether `id` holds any generic parameter (`Type::Param` or `CtValue::Param`). O(1).
+    #[inline]
+    pub fn has_param(&self, id: TypeId) -> bool {
+        self.flags_of(id) & FLAG_HAS_PARAM != 0
+    }
+
+    /// Whether `id` holds anything a generic body doesn't know yet (`Param`, `Dependent`, or `Deferred`). O(1).
+    #[inline]
+    pub fn is_open(&self, id: TypeId) -> bool {
+        self.flags_of(id) & FLAG_IS_OPEN != 0
     }
 
     #[inline]

@@ -7,8 +7,15 @@
 //! over the session's value store: the lexer already lexed `fn.ir` bodies and `#ir` snippets as IR tokens in it, so
 //! lowering parses them here as they are. Each is made on first use, so a build that lowers no IR text and runs no
 //! compile-time code pays for neither.
+//!
+//! What is loaded is kept (`Loaded`): a later run declares what an earlier one loaded and calls it, rather than loading it
+//! again (the VM refuses a name twice). Each loaded function's purity is kept too: one that reaches another library's
+//! function or a mutable global (directly or through what it calls) reads or writes the world outside its arguments, and
+//! its value can't be cached by them.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use dark_lang_adt::map::{FastMap, FastSet};
 
 use dark_lang_common::value_store::SharedValueStores;
 use dark_lang_dil::parser::ir::context::Context;
@@ -20,6 +27,19 @@ pub struct CompileVm {
     stores: Arc<SharedValueStores>,
     vm: Arc<OnceLock<Vm>>,
     ir: Arc<OnceLock<Arc<Context>>>,
+    loaded: Arc<Mutex<Loaded>>,
+}
+
+/// What the session's VM holds, and what lowering numbered.
+#[derive(Default)]
+pub struct Loaded {
+    /// Each generic instance's number (`f$<entity>$<n>`), session-wide: one name is one instance in every module.
+    pub instances: FastMap<crate::lower::InstanceKey, u32>,
+    /// The loaded symbols a pure function doesn't reach: other libraries' functions, mutable globals, and the
+    /// functions that reach one of those.
+    pub impure: FastSet<String>,
+    /// How many modules were lowered (their string globals' prefix).
+    pub modules: u32,
 }
 
 impl CompileVm {
@@ -29,12 +49,23 @@ impl CompileVm {
             stores,
             vm: Arc::default(),
             ir: Arc::default(),
+            loaded: Arc::default(),
         }
     }
 
     /// The VM, made on the first call.
     pub fn vm(&self) -> &Vm {
         self.vm.get_or_init(Vm::new)
+    }
+
+    /// The VM when it was made: none before the first compile-time run.
+    pub fn made(&self) -> Option<&Vm> {
+        self.vm.get()
+    }
+
+    /// What is loaded and numbered.
+    pub fn loaded(&self) -> MutexGuard<'_, Loaded> {
+        self.loaded.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The IR context, made on the first call: its dialects parse IR text, and its value store is the session's.

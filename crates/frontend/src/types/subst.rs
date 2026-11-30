@@ -1,0 +1,179 @@
+//! Putting a generic declaration's arguments into a type that holds its parameters, checking for parameters, and
+//! unifying an extension's target pattern against a concrete type.
+
+use crate::comptime::value::CtValue;
+use crate::ids::{EntityId, TypeId};
+use crate::session::Session;
+use crate::types::ty::Type;
+
+/// Whether `t` holds a generic parameter (`Type::Param` or `CtValue::Param`) belonging to `owner`.
+#[inline]
+pub fn holds_param_of(s: &Session, t: TypeId, owner: EntityId) -> bool {
+    if !s.types.has_param(t) {
+        return false;
+    }
+    holds_param_of_slow(s, t, owner)
+}
+
+fn holds_param_of_slow(s: &Session, t: TypeId, owner: EntityId) -> bool {
+    match s.types.get(t) {
+        Type::Param { owner: o, .. } => *o == owner,
+        Type::Nominal { args, .. } => args.iter().any(|a| match a {
+            CtValue::Type(t) => holds_param_of(s, *t, owner),
+            CtValue::Param { owner: o, .. } => *o == owner,
+            _ => false,
+        }),
+        Type::Ptr { pointee } => holds_param_of(s, *pointee, owner),
+        Type::Array { elem, len } => {
+            holds_param_of(s, *elem, owner) || matches!(len, CtValue::Param { owner: o, .. } if *o == owner)
+        }
+        Type::Tuple { elems, .. } => elems.iter().any(|&e| holds_param_of(s, e, owner)),
+        Type::Fn { params, result } => {
+            params.iter().any(|&p| holds_param_of(s, p, owner)) || holds_param_of(s, *result, owner)
+        }
+        _ => false,
+    }
+}
+
+/// `ty` with `owner`'s parameters given `args`: a field of `Pair(i32)` is an `i32`, a lowered instance's types concrete.
+#[inline]
+pub fn subst(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> TypeId {
+    if args.is_empty() || !s.types.has_param(ty) {
+        return ty;
+    }
+    subst_slow(s, ty, owner, args)
+}
+
+fn subst_slow(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> TypeId {
+    let types = &s.types;
+    let arg = |c: &CtValue| match c {
+        CtValue::Type(t) => CtValue::Type(subst(s, *t, owner, args)),
+        CtValue::Param { owner: o, index } if *o == owner => {
+            args.get(*index as usize).cloned().unwrap_or_else(|| c.clone())
+        }
+        other => other.clone(),
+    };
+    match types.get(ty) {
+        Type::Param { owner: o, index } if *o == owner => match args.get(*index as usize) {
+            Some(CtValue::Type(t)) => *t,
+            _ => ty,
+        },
+        Type::Nominal { entity, args: inner } if !inner.is_empty() => {
+            let mut changed = false;
+            let mut out = Vec::with_capacity(inner.len());
+            for a in inner.iter() {
+                let next = match a {
+                    CtValue::Type(t) => match types.get(*t) {
+                        Type::Param { owner: o, index } if *o == owner => match args.get(*index as usize) {
+                            Some(v @ (CtValue::Int(_) | CtValue::Bool(_) | CtValue::Variant { .. })) => v.clone(),
+                            _ => arg(a),
+                        },
+                        _ => arg(a),
+                    },
+                    other => arg(other),
+                };
+                if next != *a {
+                    changed = true;
+                }
+                out.push(next);
+            }
+            if !changed {
+                return ty;
+            }
+            types.intern(Type::Nominal { entity: *entity, args: out.into_boxed_slice() })
+        }
+        Type::Ptr { pointee } => {
+            let next = subst(s, *pointee, owner, args);
+            if next == *pointee { ty } else { types.intern(Type::Ptr { pointee: next }) }
+        }
+        Type::Array { elem, len } => {
+            let next_elem = subst(s, *elem, owner, args);
+            let next_len = arg(len);
+            if next_elem == *elem && next_len == *len {
+                ty
+            } else {
+                types.intern(Type::Array { elem: next_elem, len: next_len })
+            }
+        }
+        Type::Tuple { elems, names } => {
+            let mut changed = false;
+            let mut out = Vec::with_capacity(elems.len());
+            for &e in elems.iter() {
+                let next = subst(s, e, owner, args);
+                if next != e {
+                    changed = true;
+                }
+                out.push(next);
+            }
+            if !changed {
+                return ty;
+            }
+            types.intern(Type::Tuple { elems: out.into_boxed_slice(), names: names.clone() })
+        }
+        Type::Fn { params, result } => {
+            let mut changed = false;
+            let mut out = Vec::with_capacity(params.len());
+            for &p in params.iter() {
+                let next = subst(s, p, owner, args);
+                if next != p {
+                    changed = true;
+                }
+                out.push(next);
+            }
+            let next_res = subst(s, *result, owner, args);
+            if !changed && next_res == *result {
+                return ty;
+            }
+            types.intern(Type::Fn { params: out.into_boxed_slice(), result: next_res })
+        }
+        _ => ty,
+    }
+}
+
+/// Whether the type `pattern` (an extension's target, with its parameters in it) matches `ty`, binding the parameters
+/// of `owner` it holds to `ty`'s parts.
+pub fn unify(s: &Session, pattern: TypeId, ty: TypeId, owner: EntityId, binds: &mut [Option<CtValue>]) -> bool {
+    if pattern == ty {
+        return true;
+    }
+    let types = &s.types;
+    let bind = |index: u16, v: CtValue, binds: &mut [Option<CtValue>]| match binds.get_mut(index as usize) {
+        Some(Some(b)) => *b == v,
+        Some(slot) => {
+            *slot = Some(v);
+            true
+        }
+        None => false,
+    };
+    match (types.get(pattern), types.get(ty)) {
+        (Type::Param { owner: o, index }, _) if *o == owner => bind(*index, CtValue::Type(ty), binds),
+        (Type::Nominal { entity: a, args: pa }, Type::Nominal { entity: b, args: ta })
+            if a == b && pa.len() == ta.len() =>
+        {
+            pa.iter().zip(ta.iter()).all(|(p, t)| match (p, t) {
+                (CtValue::Type(p), CtValue::Type(t)) => unify(s, *p, *t, owner, binds),
+                // a value parameter (`FixedArray($T, $N)` and `FixedArray(u8, 3)`: `N = 3`)
+                (CtValue::Type(p), t) => match types.get(*p) {
+                    Type::Param { owner: o, index } if *o == owner => bind(*index, t.clone(), binds),
+                    _ => false,
+                },
+                (CtValue::Param { owner: o, index }, t) if *o == owner => bind(*index, t.clone(), binds),
+                (p, t) => p == t,
+            })
+        }
+        (Type::Ptr { pointee: p }, Type::Ptr { pointee: t }) => unify(s, *p, *t, owner, binds),
+        (Type::Array { elem: p, len: a }, Type::Array { elem: t, len: b }) => {
+            let len = match a {
+                CtValue::Param { owner: o, index } if *o == owner => bind(*index, b.clone(), binds),
+                _ => a == b,
+            };
+            len && unify(s, *p, *t, owner, binds)
+        }
+        (Type::Tuple { elems: pe, names: pn }, Type::Tuple { elems: te, names: tn })
+            if pn == tn && pe.len() == te.len() =>
+        {
+            pe.iter().zip(te.iter()).all(|(&p, &t)| unify(s, p, t, owner, binds))
+        }
+        _ => false,
+    }
+}

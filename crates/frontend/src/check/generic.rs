@@ -14,21 +14,10 @@ use crate::types::ty::Type;
 use crate::units::entity::EntityKind;
 
 impl<'a> Checker<'a> {
-    /// Whether `t` holds something a generic body doesn't know yet: a binder, a dependent type, a deferred one.
+    /// Whether `t` holds something a generic body doesn't know yet: a binder, a dependent type, a deferred one. O(1).
+    #[inline(always)]
     pub(super) fn is_open(&self, t: TypeId) -> bool {
-        match self.s.types.get(t) {
-            Type::Param { .. } | Type::Dependent { .. } | Type::Deferred => true,
-            Type::Nominal { args, .. } => args.iter().any(|a| match a {
-                CtValue::Type(t) => self.is_open(*t),
-                CtValue::Param { .. } => true,
-                _ => false,
-            }),
-            Type::Ptr { pointee } => self.is_open(*pointee),
-            Type::Array { elem, len } => self.is_open(*elem) || matches!(len, CtValue::Param { .. }),
-            Type::Tuple { elems, .. } => elems.iter().any(|&e| self.is_open(e)),
-            Type::Fn { params, result } => params.iter().any(|&p| self.is_open(p)) || self.is_open(*result),
-            _ => false,
-        }
+        self.s.types.is_open(t)
     }
 
     /// `pattern` (a candidate's parameter type with its binders in it, `Tag(T)`) against an argument's type, binding
@@ -79,23 +68,10 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether `t` holds a binder of `owner`.
+    /// Whether `t` holds a binder of `owner`. O(1) when `t` contains no generic parameters.
+    #[inline]
     pub(super) fn holds_param_of(&self, t: TypeId, owner: EntityId) -> bool {
-        match self.s.types.get(t) {
-            Type::Param { owner: o, .. } => *o == owner,
-            Type::Nominal { args, .. } => args.iter().any(|a| match a {
-                CtValue::Type(t) => self.holds_param_of(*t, owner),
-                CtValue::Param { owner: o, .. } => *o == owner,
-                _ => false,
-            }),
-            Type::Ptr { pointee } => self.holds_param_of(*pointee, owner),
-            Type::Array { elem, .. } => self.holds_param_of(*elem, owner),
-            Type::Tuple { elems, .. } => elems.iter().any(|&e| self.holds_param_of(e, owner)),
-            Type::Fn { params, result } => {
-                params.iter().any(|&p| self.holds_param_of(p, owner)) || self.holds_param_of(*result, owner)
-            }
-            _ => false,
-        }
+        crate::types::subst::holds_param_of(self.s, t, owner)
     }
 
     /// A type written at `n`, folded with nothing reported: none when it can't be one (an overload's argument).
@@ -137,7 +113,7 @@ impl<'a> Checker<'a> {
         let t = self.tree;
         match t.kind(n) {
             K::Paren => self.facts_in(t.child(n, 0), out),
-            K::Binary if self.text(n) == "&&" => {
+            K::Binary if t.token(n).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.and_and) => {
                 self.facts_in(t.child(n, 0), out)?;
                 self.facts_in(t.child(n, 1), out)
             }

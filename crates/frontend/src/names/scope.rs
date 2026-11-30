@@ -17,8 +17,13 @@ pub struct Scope {
     names: FastMap<IdentifierId, SmallVec<[EntityId; 1]>>,
     /// The modules of its `use m` lines, in order.
     globs: Vec<FileId>,
+    /// Modules referenced via item imports (`use m.{x}`) or module aliases (`c :: use m`), precomputed for O(|imports|)
+    /// extension lookup without scanning all `names`.
+    imported_modules: Vec<FileId>,
     /// Its extensions, each with its members by name: found through the type they extend, not by the module's names.
     extensions: Vec<(EntityId, SmallVec<[(IdentifierId, EntityId); 4]>)>,
+    /// True if this file has a `use @compiler(builtin)` import (so `is_builtin_path` is O(1) false in normal files).
+    has_builtin: bool,
 }
 
 impl Scope {
@@ -31,6 +36,16 @@ impl Scope {
     #[inline]
     pub fn globs(&self) -> &[FileId] {
         &self.globs
+    }
+
+    #[inline]
+    pub fn imported_modules(&self) -> &[FileId] {
+        &self.imported_modules
+    }
+
+    #[inline]
+    pub fn has_builtin(&self) -> bool {
+        self.has_builtin
     }
 
     pub fn names(&self) -> impl Iterator<Item = IdentifierId> + '_ {
@@ -54,6 +69,16 @@ impl Scope {
         if !self.globs.contains(&module) {
             self.globs.push(module);
         }
+    }
+
+    pub(crate) fn add_imported_module(&mut self, module: FileId) {
+        if !self.imported_modules.contains(&module) {
+            self.imported_modules.push(module);
+        }
+    }
+
+    pub(crate) fn mark_has_builtin(&mut self) {
+        self.has_builtin = true;
     }
 }
 

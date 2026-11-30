@@ -11,6 +11,11 @@ define_index!(TypeId {});
 pub struct CommonIds {
     // Attributes, flavours, visibility
     pub compiler: IdentifierId,
+    pub export: IdentifierId,
+    pub extern_: IdentifierId,
+    pub library: IdentifierId,
+    pub name: IdentifierId,
+    pub cc: IdentifierId,
     pub private: IdentifierId,
     pub file: IdentifierId,
     pub operator: IdentifierId,
@@ -54,15 +59,21 @@ pub struct CommonIds {
     pub f32: IdentifierId,
     pub f64: IdentifierId,
     pub f128: IdentifierId,
-    // Iteration & operators
+    // Iteration, operators, and well-known member names
     pub iter: IdentifierId,
     pub iter_mut: IdentifierId,
     pub into_iter: IdentifierId,
     pub next: IdentifierId,
     pub from_text: IdentifierId,
+    pub from_string: IdentifierId,
     pub minus: IdentifierId,
+    pub amp: IdentifierId,
+    pub and_and: IdentifierId,
+    pub or_or: IdentifierId,
     pub dot_star: IdentifierId,
     pub subscript: IdentifierId,
+    pub info: IdentifierId,
+    pub len_field: IdentifierId,
     // IR layout field names
     pub tag_str: StringLiteralId,
     pub payload_str: StringLiteralId,
@@ -75,6 +86,11 @@ impl CommonIds {
         let w = |s: &str| ids.intern(s);
         CommonIds {
             compiler: w("compiler"),
+            export: w("export"),
+            extern_: w("extern"),
+            library: w("library"),
+            name: w("name"),
+            cc: w("cc"),
             private: w("private"),
             file: w("file"),
             operator: w("operator"),
@@ -121,9 +137,15 @@ impl CommonIds {
             into_iter: w("intoIter"),
             next: w("next"),
             from_text: w("fromText"),
+            from_string: w("fromString"),
             minus: w("-"),
+            amp: w("&"),
+            and_and: w("&&"),
+            or_or: w("||"),
             dot_star: w(".*"),
             subscript: w("[]"),
+            info: w("Info"),
+            len_field: w("len"),
             tag_str: strs.intern("tag"),
             payload_str: strs.intern("payload"),
         }

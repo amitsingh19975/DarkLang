@@ -1042,6 +1042,34 @@ pub mod diganostic_error {
             msg: ["a " code("str") " can't hold a string with run-time values"]
             , class: User
         };
+        ExportGeneric("E299", name: &str) {
+            msg: [code(name) " is generic: it has a symbol per instance, so it can't be exported"]
+            , class: User
+        };
+        ExportName("E300") {
+            msg: [code("@export") " takes the symbol as a string, or nothing for the function's own name"]
+            , class: User
+        };
+        ExternBody("E301", name: &str) {
+            msg: [code(name) " is " code("@extern") ": its body is in the library, so it has none here"]
+            , class: User
+        };
+        ExternLibrary("E302", name: &str) {
+            msg: [code(name) " is no library"]
+            , class: User
+        };
+        ExternArguments("E303", what: &str) {
+            msg: [code("@extern") " takes " val(what)]
+            , class: User
+        };
+        LibraryName("E304") {
+            msg: [code("@library") " takes the library's name as a string"]
+            , class: User
+        };
+        ComptimeFailed("E305", why: &str) {
+            msg: ["computing this at compile time failed: " val(why)]
+            , class: User
+        };
         IsMatchesAll("E298", name: &str) {
             msg: [code(name) " matches everything: a new name in a test always binds"]
             , class: User

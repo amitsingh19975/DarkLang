@@ -27,8 +27,15 @@ impl<'a> Checker<'a> {
             K::Array if self.side.state(n) == NodeState::Soft => Ok(Val::Array(n)),
             K::Interp if self.side.state(n) == NodeState::Soft => Ok(Val::Interp(n)),
             K::Call | K::Form if self.side.state(n) == NodeState::Soft => Ok(Val::Opaque(n)),
-            K::Prefix if self.negative_literal(n).is_some() => {
-                Ok(Val::Int(self.negative_literal(n).expect("a literal")))
+            K::Prefix => {
+                if let Some(v) = self.negative_literal(n) {
+                    return Ok(Val::Int(v));
+                }
+                match self.side.state(n) {
+                    NodeState::Done => Ok(Val::Typed(self.side.ty(n).expect("a done node's type"))),
+                    NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
+                    _ => Err(Visit::Error),
+                }
             }
             K::ImplicitMember => match self.implicit_name(n) {
                 Some(id) => Ok(Val::Member(id)),

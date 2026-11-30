@@ -267,6 +267,12 @@ pub fn meaning(op: &str, kind: Kind) -> Option<Meaning> {
 /// or not both numbers. `unsigned` (the op's `{unsigned}`) says the integer side is unsigned, since the IR's integers are signless: a
 /// wider integer is zero-extended (`extui`), and an integer and a float convert as unsigned (`uitofp`, `fptoui`).
 pub fn cast_meaning(ctx: &Context, from: TypeId, to: TypeId, unsigned: bool) -> Option<Meaning> {
+    // `index` has no width of its own: to or from an integer it is `index_cast` (`index_castui` for an unsigned one)
+    let is_index = |ty: TypeId| matches!(ctx.get_type(element(ctx, ty).base()), Some(Type::Index));
+    let is_int = |ty: TypeId| matches!(ctx.get_type(element(ctx, ty).base()), Some(Type::Integer(_)));
+    if (is_index(from) && is_int(to)) || (is_int(from) && is_index(to)) {
+        return m(if unsigned { "arith.index_castui" } else { "arith.index_cast" });
+    }
     let width = |ty: TypeId| match ctx.get_type(element(ctx, ty).base()) {
         Some(Type::Integer(w)) => Some(*w),
         Some(Type::Float(f)) => Some(f.width()),

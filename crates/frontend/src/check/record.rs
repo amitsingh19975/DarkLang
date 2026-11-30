@@ -99,55 +99,9 @@ impl<'a> Checker<'a> {
     }
 
     /// `ty` with the generic declaration `owner`'s parameters given `args`: a field of `Pair(i32)` is an `i32`.
+    #[inline]
     pub(super) fn subst(&self, ty: TypeId, owner: EntityId, args: &[CtValue]) -> TypeId {
-        if args.is_empty() {
-            return ty;
-        }
-        let types = &self.s.types;
-        match types.get(ty) {
-            Type::Param { owner: o, index } if *o == owner => match args.get(*index as usize) {
-                Some(CtValue::Type(t)) => *t,
-                _ => ty,
-            },
-            Type::Nominal { entity, args: inner } if !inner.is_empty() => {
-                let inner: Box<[CtValue]> = inner
-                    .iter()
-                    .map(|a| match a {
-                        CtValue::Param { owner: o, index } if *o == owner => {
-                            args.get(*index as usize).cloned().unwrap_or_else(|| a.clone())
-                        }
-                        CtValue::Type(t) => match self.s.types.get(*t) {
-                            // `FixedArray(T, N)` with `N = 3`
-                            Type::Param { owner: o, index } if *o == owner => match args.get(*index as usize) {
-                                Some(v @ (CtValue::Int(_) | CtValue::Bool(_) | CtValue::Variant { .. })) => v.clone(),
-                                _ => CtValue::Type(self.subst(*t, owner, args)),
-                            },
-                            _ => CtValue::Type(self.subst(*t, owner, args)),
-                        },
-                        other => other.clone(),
-                    })
-                    .collect();
-                types.intern(Type::Nominal { entity: *entity, args: inner })
-            }
-            Type::Ptr { pointee } => types.intern(Type::Ptr { pointee: self.subst(*pointee, owner, args) }),
-            Type::Array { elem, len } => {
-                // `array(T, N)` with `N = 3`
-                let len = match len {
-                    CtValue::Param { owner: o, index } if *o == owner => args.get(*index as usize).cloned().unwrap_or(len.clone()),
-                    other => other.clone(),
-                };
-                types.intern(Type::Array { elem: self.subst(*elem, owner, args), len })
-            }
-            Type::Tuple { elems, names } => {
-                let elems = elems.iter().map(|&e| self.subst(e, owner, args)).collect();
-                types.intern(Type::Tuple { elems, names: names.clone() })
-            }
-            Type::Fn { params, result } => {
-                let params = params.iter().map(|&p| self.subst(p, owner, args)).collect();
-                types.intern(Type::Fn { params, result: self.subst(*result, owner, args) })
-            }
-            _ => ty,
-        }
+        crate::types::subst::subst(self.s, ty, owner, args)
     }
 
     /// The type of the field `name` of a value of type `t`: none when `t` has no such field.
@@ -213,11 +167,13 @@ impl<'a> Checker<'a> {
             return self.unchecked(n, &what);
         }
         let name = self.tokens.get_identifier(at);
-        // `builtin.integer`: a step of a path the call reads
-        match self.is_builtin_path(n) {
-            Ok(true) => return Visit::Done(self.unit()),
-            Ok(false) => {}
-            Err(v) => return v,
+        // `builtin.integer`: a step of a path the call reads (skipped in O(1) when the file has no builtin import)
+        if self.has_builtin {
+            match self.is_builtin_path(n) {
+                Ok(true) => return Visit::Done(self.unit()),
+                Ok(false) => {}
+                Err(v) => return v,
+            }
         }
         if t.kind(base) == K::Name {
             let base_id = self.tokens.get_identifier(t.token(base).expect("a name"));
@@ -245,62 +201,63 @@ impl<'a> Checker<'a> {
         if ty == self.s.types.error() {
             return Visit::Error;
         }
-        // a pointer's own fields come first (`self.raw` in `Ptr`'s methods), then the pointee's
-        let own = match self.field_type(ty, name) {
-            Ok(f) => f.is_some(),
+        // Own fields come first (`p.x`, or `self.raw` in `Ptr`'s methods): return immediately on hit (one lookup, no auto_deref).
+        match self.field_type(ty, name) {
+            Ok(Some(f)) => return Visit::Done(f),
+            Ok(None) => {}
+            Err(v) => return v,
+        }
+        let derefed = match self.auto_deref(n, ty) {
+            Ok(t) => t,
             Err(v) => return v,
         };
-        let ty = if own {
-            ty
-        } else {
-            match self.auto_deref(n, ty) {
-                Ok(t) => t,
-                Err(v) => return v,
-            }
-        };
-        if let Some(r) = self.tuple_field(ty, field) {
+        if let Some(r) = self.tuple_field(derefed, field) {
             return match r {
                 Ok(t) => Visit::Done(t),
                 Err(v) => v,
             };
         }
         // a member of what a generic body doesn't know yet is the instance's
-        if (ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }))
+        if (derefed == self.s.types.deferred() || matches!(self.s.types.get(derefed), Type::Param { .. }))
             && name != self.s.common.type_field
         {
             return Visit::Done(self.s.types.deferred());
         }
-        match self.field_type(ty, name) {
-            Ok(Some(f)) => Visit::Done(f),
-            // `a.Type`: the value's type, as a value of `type`
-            Ok(None) if name == self.s.common.type_field => Visit::Done(self.s.types.type_type()),
-            // `T.Info`: a type's record (`@compiler(Type.info)`)
-            Ok(None) if ty == self.s.types.type_type() && self.s.stores.identifiers().get(name) == "Info" => {
-                match self.type_info() {
+        // Only re-check `field_type` if `auto_deref` actually stepped through a pointer.
+        if derefed != ty {
+            match self.field_type(derefed, name) {
+                Ok(Some(f)) => return Visit::Done(f),
+                Ok(None) => {}
+                Err(v) => return v,
+            }
+        }
+        // `a.Type`: the value's type, as a value of `type`
+        if name == self.s.common.type_field {
+            return Visit::Done(self.s.types.type_type());
+        }
+        // `T.Info`: a type's record (`@compiler(Type.info)`)
+        if name == self.s.common.info {
+            if derefed == self.s.types.type_type() {
+                return match self.type_info() {
                     Ok(Some(t)) => Visit::Done(t),
                     Ok(None) => self.report(field, Problem::NoDefault("Type.info")),
                     Err(v) => v,
-                }
+                };
             }
             // `a.Info` of a value: the record is a type's, so the type is named first
-            Ok(None) if self.s.stores.identifiers().get(name) == "Info" => {
-                let base = crate::report::source_text(self.tokens, t.span(base).start_index(), t.span(base).end_index());
-                let why = format!("`.Info` is a type's record: name the type first, `{base}.Type.Info`");
-                let fix = crate::report::insert_before(self.tokens, at, "Type.", why);
-                let p = self.no_field_problem(ty, name);
-                self.report(field, p.fixed(fix))
-            }
-            Ok(None) => {
-                let p = self.no_field_problem(ty, name);
-                self.report(field, p)
-            }
-            Err(v) => v,
+            let base = crate::report::source_text(self.tokens, t.span(base).start_index(), t.span(base).end_index());
+            let why = format!("`.Info` is a type's record: name the type first, `{base}.Type.Info`");
+            let fix = crate::report::insert_before(self.tokens, at, "Type.", why);
+            let p = self.no_field_problem(derefed, name);
+            return self.report(field, p.fixed(fix));
         }
+        let p = self.no_field_problem(derefed, name);
+        self.report(field, p)
     }
 
     /// The type `T.Info` gives: the result of the library's `@compiler(Type.info)` function.
     fn type_info(&self) -> Result<Option<TypeId>, Visit> {
-        let Some(&e) = self.s.bindings.get("Type.info") else { return Ok(None) };
+        let Some(e) = self.s.well_known.type_info else { return Ok(None) };
         match self.header(e)? {
             Header::Function(h) => Ok(h.result),
             _ => Ok(None),

@@ -43,7 +43,9 @@ pub struct WellKnownBindings {
     pub fixed_array: Option<EntityId>,
     pub ptr: Option<EntityId>,
     pub code: Option<EntityId>,
+    pub slice: Option<EntityId>,
     pub option: Option<EntityId>,
+    pub type_info: Option<EntityId>,
 }
 
 pub struct Session {
@@ -73,6 +75,12 @@ pub struct Session {
     pub reported: FastSet<(FileId, TokenIndex)>,
     /// Each file's side tables (what the checker found of each node), made when a body of it is first checked.
     pub sides: FastMap<FileId, Side>,
+    /// Each computed argument's value, once run (its `Runnable` stage).
+    pub comptime: FastMap<EntityId, crate::comptime::value::CtValue>,
+    /// Pure compile-time calls already run, by what they call and with what (section 3): one run each.
+    pub comptime_cache: FastMap<crate::comptime::run::CallKey, crate::comptime::value::CtValue>,
+    /// How many compile-time runs the VM made (a cached call makes none).
+    pub comptime_runs: u64,
     /// The trusted packages' compiler bindings (`@compiler(Literal.default.int)`), by path.
     pub bindings: FastMap<String, EntityId>,
     /// Fast direct slots for the most-queried compiler bindings.
@@ -110,6 +118,9 @@ impl Session {
             well_known: WellKnownBindings::default(),
             trusted_declared: false,
             sides: FastMap::default(),
+            comptime: FastMap::default(),
+            comptime_cache: FastMap::default(),
+            comptime_runs: 0,
         }
     }
 
@@ -128,6 +139,8 @@ impl Session {
             "FixedArray" => self.well_known.fixed_array = Some(id),
             "Ptr" => self.well_known.ptr = Some(id),
             "Code" => self.well_known.code = Some(id),
+            "Slice" => self.well_known.slice = Some(id),
+            "Type.info" => self.well_known.type_info = Some(id),
             _ => {}
         }
         self.bindings.insert(path, id);
@@ -161,6 +174,10 @@ impl Driver for Session {
             UnitId::Entity(e) if key.stage() == EntityStage::Body as u8 => {
                 Some(Key::entity(e, EntityStage::Body, generation))
             }
+            // a computed argument run (section 3): lowered and run by one task
+            UnitId::Entity(e) if self.entities.get(e).kind == crate::units::entity::EntityKind::Comptime => {
+                Some(Key::entity(e, EntityStage::Runnable, generation))
+            }
             _ => None,
         }
     }
@@ -182,6 +199,9 @@ impl Driver for Session {
             }
             UnitId::Entity(entity) if producer.stage() == EntityStage::Body as u8 => {
                 AnyTask::Check(CheckTask::new(entity))
+            }
+            UnitId::Entity(entity) if producer.stage() == EntityStage::Runnable as u8 => {
+                AnyTask::Run(crate::sched::task::RunTask { entity })
             }
             unit => unreachable!("no task makes {unit}"),
         }

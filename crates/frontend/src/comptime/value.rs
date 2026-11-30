@@ -28,4 +28,29 @@ pub enum CtValue {
     Record(Box<[(IdentifierId, CtValue)]>),
     /// A path in the compiler's `builtin` module (`builtin.integer.make`), from an import of it.
     Builtin(Box<[IdentifierId]>),
+    /// A float, by its `f64` bits (so a value can be a key: section 3's cache).
+    Float(u64),
+    /// Bytes: a `str` (its UTF-8), a `Slice(u8)`, a `FixedArray(u8, N)`.
+    Bytes(std::sync::Arc<[u8]>),
+    /// A tuple's elements, in order.
+    Tuple(Box<[CtValue]>),
+    /// A fixed array's or a slice's elements, in order (bytes are `Bytes`).
+    Array(Box<[CtValue]>),
+    /// A variant of an enum with its payload (`.some(3)`): the enum, the variant's place, the payload's values.
+    VariantOf { ty: EntityId, index: u32, payload: Box<[CtValue]> },
+}
+
+impl CtValue {
+    /// A float's value.
+    pub fn float(f: f64) -> CtValue {
+        CtValue::Float(f.to_bits())
+    }
+
+    /// The text of `Bytes` (a `str`), lossily.
+    pub fn text(&self) -> Option<String> {
+        match self {
+            CtValue::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()),
+            _ => None,
+        }
+    }
 }

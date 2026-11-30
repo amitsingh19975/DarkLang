@@ -119,6 +119,11 @@ fn casts_by_kind_and_width() {
     assert_eq!(u(f64_, i32_), Some("arith.fptoui"));
     assert_eq!(u(f32_, f64_), Some("arith.extf"));
     assert_eq!(u(i32_, i32_), None);
+    // `index` to or from an integer, whatever the widths
+    let index = t(Type::Index);
+    assert_eq!(c(index, i8_), Some("arith.index_cast"));
+    assert_eq!(c(i32_, index), Some("arith.index_cast"));
+    assert_eq!(u(index, i32_), Some("arith.index_castui"));
 }
 
 /// `{unsigned}` round-trips, and an instance widens and converts the same bits as unsigned: an `i8` of 200 (-56 signed).

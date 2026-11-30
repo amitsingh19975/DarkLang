@@ -4,4 +4,5 @@
 pub mod display;
 pub mod header;
 pub mod layout;
+pub mod subst;
 pub mod ty;

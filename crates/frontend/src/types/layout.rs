@@ -62,6 +62,10 @@ pub struct Sizer<'a> {
     stages: &'a Stages,
     ctx: &'a Context,
     rules: Rules,
+    /// Lowering's: a declaration not `Sized` yet is laid out from its header here instead of waited for (every type
+    /// lowering meets is checked), as deep as `depth` allows (a struct that holds itself never ends).
+    eager: bool,
+    depth: std::cell::Cell<u32>,
 }
 
 impl<'a> Sizer<'a> {
@@ -71,20 +75,53 @@ impl<'a> Sizer<'a> {
             stages,
             ctx: s.vm.context(),
             rules: s.rules,
+            eager: false,
+            depth: std::cell::Cell::new(0),
         }
+    }
+
+    /// A sizer that lays out what isn't `Sized` yet from its header (lowering's, see `eager`).
+    pub fn eager(s: &'a Session, stages: &'a Stages) -> Self {
+        Sizer { eager: true, ..Sizer::new(s, stages) }
+    }
+
+    /// `instance`, counting how deep it is (eager sizing has no stage to catch a type that holds itself).
+    fn nested(&self, e: EntityId, args: &[CtValue]) -> Result<Layout, SizeStop> {
+        if self.depth.get() > 64 {
+            return Err(SizeStop::Unsized(Unsized::Error, None));
+        }
+        self.depth.set(self.depth.get() + 1);
+        let out = self.instance(e, args);
+        self.depth.set(self.depth.get() - 1);
+        out
     }
 
     /// The layout of the type declaration `e` (or of the type a constant names).
     pub fn entity(&self, e: EntityId) -> Result<Layout, SizeStop> {
+        self.instance(e, &[])
+    }
+
+    /// The layout of the generic declaration `e` given `args` (`Slice(u8)`), or of `e` itself with none: its fields' and
+    /// payloads' types with the arguments put in.
+    pub fn instance(&self, e: EntityId, args: &[CtValue]) -> Result<Layout, SizeStop> {
         let entity = self.s.entities.get(e);
-        let header = self.s.entities.header(e).ok_or(SizeStop::Unsized(Unsized::Error, None))?;
+        let header = match self.s.entities.header(e) {
+            Some(h) => h,
+            // eager sizing (lowering's) asks for the header it needs
+            None if self.eager => {
+                let key = self.stages.key(UnitId::Entity(e), EntityStage::Header);
+                return Err(if self.stages.failed(key) { SizeStop::Unsized(Unsized::Error, None) } else { SizeStop::Wait(key) });
+            }
+            None => return Err(SizeStop::Unsized(Unsized::Error, None)),
+        };
+        let sub = |t: TypeId| crate::types::subst::subst(self.s, t, e, args);
         let c = &self.s.common;
         let ir = match (entity.kind, header) {
             (EntityKind::Constant, Header::Constant(crate::comptime::value::CtValue::Type(t))) => {
                 return self.of(self.ir(*t)?, None);
             }
             (EntityKind::Struct, Header::Record(h)) => {
-                if !h.params.is_empty() {
+                if !h.params.is_empty() && args.is_empty() {
                     return Err(SizeStop::Unsized(Unsized::Generic, None));
                 }
                 let has = |w: IdentifierId| h.repr.contains(&w);
@@ -99,7 +136,7 @@ impl<'a> Sizer<'a> {
                     let [only] = fields.as_slice() else {
                         return Err(SizeStop::Unsized(Unsized::NotOneField, None));
                     };
-                    return self.of(self.field(only.ty, only.name)?, None);
+                    return self.of(self.field(sub(only.ty), only.name)?, None);
                 }
                 let layout = if has(c.packed) {
                     StructLayout::PACKED
@@ -114,7 +151,7 @@ impl<'a> Sizer<'a> {
                 for f in &fields {
                     ir_fields.push(IrField {
                         name: strs.intern(ids.get(f.name)),
-                        ty: self.field(f.ty, f.name)?,
+                        ty: self.field(sub(f.ty), f.name)?,
                     });
                 }
                 let ir = self.ctx.intern_type(Ir::Struct { fields: ir_fields, layout });
@@ -129,17 +166,17 @@ impl<'a> Sizer<'a> {
                 return Ok(layout_out);
             }
             (EntityKind::Union, Header::Record(h)) => {
-                if !h.params.is_empty() {
+                if !h.params.is_empty() && args.is_empty() {
                     return Err(SizeStop::Unsized(Unsized::Generic, None));
                 }
                 let mut members = SmallVec::<[IrType; 4]>::new();
                 for f in h.fields.iter().filter(|f| !f.compile_time) {
-                    members.push(self.field(f.ty, f.name)?);
+                    members.push(self.field(sub(f.ty), f.name)?);
                 }
                 self.storage(&members)?
             }
             (EntityKind::Enum, Header::Enum(h)) => {
-                if !h.params.is_empty() {
+                if !h.params.is_empty() && args.is_empty() {
                     return Err(SizeStop::Unsized(Unsized::Generic, None));
                 }
                 let tag = match h.tag {
@@ -165,7 +202,7 @@ impl<'a> Sizer<'a> {
                 for v in h.variants.iter().filter(|v| !v.payload.is_empty()) {
                     let mut tys = SmallVec::<[IrType; 3]>::new();
                     for &t in &v.payload {
-                        tys.push(self.field(t, v.name)?);
+                        tys.push(self.field(sub(t), v.name)?);
                     }
                     payloads.push(match tys.as_slice() {
                         [one] => *one,
@@ -244,10 +281,19 @@ impl<'a> Sizer<'a> {
                         .ok_or(SizeStop::Unsized(Unsized::Error, None))?
                         .ir,
                     (false, true) => return Err(SizeStop::Unsized(Unsized::Error, None)),
+                    (false, false) if self.eager => self.nested(*entity, &[])?.ir,
                     (false, false) => return Err(SizeStop::Wait(key)),
                 }
             }
-            Type::Nominal { .. } => return Err(SizeStop::Unsized(Unsized::Instance, None)),
+            // an instance (`Slice(u8)`): its declaration's layout with the arguments put in
+            Type::Nominal { entity, args } => {
+                let key = self.stages.key(UnitId::Entity(*entity), EntityStage::Header);
+                match self.stages.status(key) {
+                    (true, _) => self.nested(*entity, args)?.ir,
+                    (false, true) => return Err(SizeStop::Unsized(Unsized::Error, None)),
+                    (false, false) => return Err(SizeStop::Wait(key)),
+                }
+            }
             Type::Param { .. } | Type::Dependent { .. } | Type::Deferred => {
                 return Err(SizeStop::Unsized(Unsized::Generic, None));
             }
