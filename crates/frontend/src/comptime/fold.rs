@@ -174,6 +174,7 @@ impl<'a> Folder<'a> {
                 self.member(env, n, base, name)
             }
             K::Call => self.call(env, n),
+            K::FnType => self.fn_type(env, n),
             K::Binary => self.binary(env, n),
             K::Prefix => self.prefix(env, n),
             K::Paren => self.fold(env, tree.child(n, 0)),
@@ -611,6 +612,22 @@ impl<'a> Folder<'a> {
             _ => return self.fail(env, n, Problem::NeedsVm),
         };
         Ok(v)
+    }
+
+    /// `fn(A, B) -> R`: (`Params`, result | None); a parameter is its type, named or not (`fn(x: i32)`, `fn(i32)`).
+    fn fn_type(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        let tree = self.tree(env.file);
+        let mut params = Vec::new();
+        for p in tree.nodes(tree.child(n, 0)) {
+            let ty = tree.child(p, 3);
+            if tree.kind(ty) == K::None {
+                return self.fail(env, p, Problem::NotAType);
+            }
+            params.push(self.ty(env, ty)?);
+        }
+        let result = tree.child(n, 1);
+        let result = if tree.kind(result) == K::None { self.s.types.intern(Type::Unit) } else { self.ty(env, result)? };
+        Ok(CtValue::Type(self.s.types.intern(Type::Fn { params: params.into(), result })))
     }
 
     fn prefix(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {

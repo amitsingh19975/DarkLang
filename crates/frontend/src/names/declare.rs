@@ -16,6 +16,8 @@ use dark_lang_diagnostics::consumer::Consumer;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{DuplicateName, UnknownModule};
 
+use smallvec::SmallVec;
+
 use super::scope::{Scope, suggest};
 use crate::report::did_you_mean;
 use crate::ids::{EntityId, FileId, PackageId};
@@ -108,31 +110,54 @@ impl Declarer<'_> {
         match t.kind(n) {
             // (attrs | None, name, type | None, value)
             K::Const => {
-                let value = t.child(n, 3);
-                let kind = match t.kind(value) {
-                    K::Fn => EntityKind::Function(self.flavour(t.child(value, 0))),
-                    K::Struct => EntityKind::Struct,
-                    K::Enum => EntityKind::Enum,
-                    K::Union => EntityKind::Union,
-                    K::Trait => EntityKind::Trait,
-                    K::Use => EntityKind::Import(self.alias_import(value)),
-                    K::Directive if self.directive_is(value, "operator") => EntityKind::Operator,
-                    _ => EntityKind::Constant,
-                };
+                let kind = self.const_kind(n);
                 self.named(n, kind, make);
             }
             K::Var => self.named(n, EntityKind::Variable, make),
             K::Extend => {
-                make(Entity {
+                let ext = make(Entity {
                     kind: EntityKind::Extension,
                     name: None,
                     file: self.file,
                     node: n,
                     visibility: Visibility::Public,
+                    owner: None,
                 });
+                // (target, trait | None, where | None, members...): each member an entity of its own, its type's
+                let mut members = SmallVec::new();
+                for m in self.tree.nodes(n).skip(3).filter(|&m| self.tree.kind(m) == K::Const) {
+                    let Some((name, _)) = self.ident(self.tree.child(m, 1)) else { continue };
+                    let kind = self.const_kind(m);
+                    let id = make(Entity {
+                        kind,
+                        name: Some(name),
+                        file: self.file,
+                        node: m,
+                        visibility: self.visibility(self.tree.child(m, 0)),
+                        owner: Some(ext),
+                    });
+                    members.push((name, id));
+                }
+                self.scope.add_extension(ext, members);
             }
             K::Use => self.use_line(n, make),
             _ => {}
+        }
+    }
+
+    /// What `name :: value` declares, by its value.
+    fn const_kind(&mut self, n: NodeId) -> EntityKind {
+        let t = self.tree;
+        let value = t.child(n, 3);
+        match t.kind(value) {
+            K::Fn => EntityKind::Function(self.flavour(t.child(value, 0))),
+            K::Struct => EntityKind::Struct,
+            K::Enum => EntityKind::Enum,
+            K::Union => EntityKind::Union,
+            K::Trait => EntityKind::Trait,
+            K::Use => EntityKind::Import(self.alias_import(value)),
+            K::Directive if self.directive_is(value, "operator") => EntityKind::Operator,
+            _ => EntityKind::Constant,
         }
     }
 
@@ -150,6 +175,7 @@ impl Declarer<'_> {
             file: self.file,
             node: n,
             visibility,
+            owner: None,
         });
         if let Some((name, at)) = name {
             self.bind(name, at, id, kind);
@@ -227,6 +253,7 @@ impl Declarer<'_> {
             file: self.file,
             node,
             visibility: Visibility::File,
+            owner: None,
         });
         self.bind(item, at, id, kind);
         self.checks.push(ImportCheck {

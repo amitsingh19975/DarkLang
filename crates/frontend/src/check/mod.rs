@@ -52,6 +52,8 @@ pub enum Val {
     Struct(NodeId),
     /// `.circle(r)`: a variant with its payload, of the enum it is given (the `Call` node).
     Variant(NodeId),
+    /// `{ |a, b| ... }` with a parameter of no written type: the function type it is given types them (the `Closure`).
+    Closure(NodeId),
 }
 
 /// What an overload makes of a call: its parameters' types and its result.
@@ -63,6 +65,7 @@ pub struct Fit {
 /// What the checker reports, by node; emitted in source order once the body is done.
 #[derive(Debug)]
 pub enum Problem {
+    ClosureNeedsTypes,
     /// A problem with syntax help: how to write it right.
     Help(Box<Problem>, String),
     /// A problem with a fix-it that writes the change in.
@@ -106,6 +109,8 @@ impl Problem {
 /// The walk of one body: where the cursor is, what waits, what was found.
 pub struct Walk {
     pub file: FileId,
+    /// The body's first node.
+    start: usize,
     cursor: usize,
     end: usize,
     deferred: Vec<NodeId>,
@@ -116,6 +121,8 @@ pub struct Walk {
     reported_unchecked: bool,
     /// Each `match` arm's pattern root, and the scrutinee it matches.
     subjects: Vec<(NodeId, NodeId)>,
+    /// The closures whose reader gave them a function type: the closure, and the result its body must have.
+    finished: Vec<(NodeId, TypeId)>,
 }
 
 /// What a visit reads: the session, the stages, this body's file and its side tables, the function's header.
@@ -128,6 +135,8 @@ pub struct Checker<'a> {
     pub header: &'a FnHeader,
     /// The function's `Params` node: a parameter's place in it is its place in the header.
     pub params: NodeId,
+    /// In an extension's member: the type it extends (`Self`).
+    pub self_type: Option<TypeId>,
     pub walk: &'a mut Walk,
 }
 
@@ -153,6 +162,26 @@ impl Walk {
                     side.set(NodeId::new(j as i32), NodeState::Skipped, None);
                 }
             }
+            // a closure's parameter: its written type is folded, its binding typed by it or by the closure's reader
+            if tree.kind(n) == K::ClosureParam {
+                let (pat, ty) = (tree.child(n, 0), tree.child(n, 1));
+                for j in first(tree, pat).index()..=pat.index() {
+                    side.set(NodeId::new(j as i32), NodeState::Skipped, None);
+                }
+                if tree.kind(ty) != K::None {
+                    for j in first(tree, ty).index()..=ty.index() {
+                        side.set(NodeId::new(j as i32), NodeState::Skipped, None);
+                    }
+                }
+            }
+            if tree.kind(n) == K::Closure {
+                let result = tree.child(n, 1);
+                if tree.kind(result) != K::None {
+                    for j in first(tree, result).index()..=result.index() {
+                        side.set(NodeId::new(j as i32), NodeState::Skipped, None);
+                    }
+                }
+            }
             // a call's member callee (`Shape.circle(r)`, `a.f(x)`) is read by the call, not as a value (its base is one)
             if tree.kind(n) == K::Call {
                 let callee = tree.child(n, 0);
@@ -175,6 +204,7 @@ impl Walk {
         }
         Walk {
             file,
+            start: start.index(),
             cursor: start.index(),
             end: body.index(),
             deferred: Vec::new(),
@@ -182,25 +212,38 @@ impl Walk {
             foreign: Vec::new(),
             reported_unchecked: false,
             subjects,
+            finished: Vec::new(),
         }
     }
 
     /// Visits the deferred nodes (in id order), then goes on from the cursor. The keys still waited on; none when the
     /// body is done.
     pub fn resume(c: &mut Checker<'_>) -> SmallVec<[Key; 4]> {
-        let mut keys = SmallVec::new();
-        let deferred = std::mem::take(&mut c.walk.deferred);
-        for n in deferred {
-            c.one(n, &mut keys);
-        }
-        while c.walk.cursor <= c.walk.end {
-            let n = NodeId::new(c.walk.cursor as i32);
-            c.walk.cursor += 1;
-            if c.side.state(n) == NodeState::Unvisited {
+        loop {
+            let mut keys = SmallVec::new();
+            let before = c.walk.deferred.len();
+            let deferred = std::mem::take(&mut c.walk.deferred);
+            for n in deferred {
                 c.one(n, &mut keys);
             }
+            let mut progressed = c.walk.deferred.len() < before;
+            while c.walk.cursor <= c.walk.end {
+                let n = NodeId::new(c.walk.cursor as i32);
+                c.walk.cursor += 1;
+                progressed = true;
+                if c.side.state(n) == NodeState::Unvisited {
+                    c.one(n, &mut keys);
+                }
+            }
+            // a node waits on another of this body (a closure's body on the type its reader gives its parameters):
+            // what moved may let it go on now
+            if c.walk.deferred.is_empty() || (!progressed && !keys.is_empty()) {
+                return keys;
+            }
+            if !progressed && !c.unstick() {
+                return keys;
+            }
         }
-        keys
     }
 
     pub fn is_done(&self) -> bool {
@@ -266,7 +309,7 @@ impl<'a> Checker<'a> {
             },
             K::Paren => match self.value(t.child(n, 0)) {
                 Ok(Val::Typed(ty)) => Visit::Done(ty),
-                Ok(Val::Int(_) | Val::Member(_) | Val::Struct(_) | Val::Variant(_)) => Visit::Soft,
+                Ok(Val::Int(_) | Val::Member(_) | Val::Struct(_) | Val::Variant(_) | Val::Closure(_)) => Visit::Soft,
                 Err(v) => v,
             },
             K::Var => self.var(n),
@@ -289,6 +332,9 @@ impl<'a> Checker<'a> {
             K::Block | K::List | K::NamedArg | K::FieldInit | K::StructBase | K::Discard => Visit::Done(self.unit()),
             K::ImplicitMember | K::ImplicitStruct => Visit::Soft,
             K::Member => self.member_read(n),
+            K::ClosureParam => self.closure_param(n),
+            K::Closure => self.closure(n),
+            K::ClosureParams => Visit::Done(self.unit()),
             K::StructLit => self.struct_lit(n),
             K::Assign => self.assign(n),
             kind => self.unchecked(n, kind.name()),
@@ -317,6 +363,7 @@ impl<'a> Checker<'a> {
                 }
             }
             K::ImplicitStruct => Ok(Val::Struct(n)),
+            K::Closure if self.side.state(n) == NodeState::Soft => Ok(Val::Closure(n)),
             K::Call if self.tree.kind(self.tree.child(n, 0)) == K::ImplicitMember => Ok(Val::Variant(n)),
             _ => match self.side.state(n) {
                 NodeState::Done => Ok(Val::Typed(self.side.ty(n).expect("a done node's type"))),
@@ -388,6 +435,11 @@ impl<'a> Checker<'a> {
                 Header::Variable(None) => self.unchecked_val(n, "a global whose type its value gives"),
                 _ => self.problem(n, Problem::NotAValue(self.text(n))),
             },
+            // a function where a function is expected: its type
+            EntityKind::Function(_) => match self.fn_value_type(e)? {
+                Some(t) => Ok(Val::Typed(t)),
+                None => self.unchecked_val(n, "a generic function as a value"),
+            },
             _ => self.problem(n, Problem::NotAValue(self.text(n))),
         }
     }
@@ -436,6 +488,7 @@ impl<'a> Checker<'a> {
                 self.side.set(lit, NodeState::Done, Some(expected));
                 Ok(())
             }
+            Val::Closure(c) => self.finish_closure(n, c, expected),
             Val::Variant(call) => {
                 let callee = self.tree.child(call, 0);
                 let Some(name) = self.implicit_name(callee) else { return Err(Visit::Error) };
@@ -508,6 +561,10 @@ impl<'a> Checker<'a> {
                 self.s.types.get(ty),
                 Type::Nominal { entity, .. } if self.s.entities.get(*entity).kind == EntityKind::Struct
             ),
+            Val::Closure(c) => match self.s.types.get(ty) {
+                Type::Fn { params, .. } => params.len() == self.tree.nodes(self.tree.child(c, 0)).count(),
+                _ => false,
+            },
             Val::Variant(call) => {
                 let Some(name) = self.implicit_name(self.tree.child(call, 0)) else { return false };
                 let args = self.tree.nodes(call).count() - 1;
@@ -540,7 +597,236 @@ impl<'a> Checker<'a> {
                 let name = self.text(self.tree.child(call, 0));
                 self.problem(n, Problem::NeedsType(format!(".{name}(...)")))
             }
+            Val::Closure(c) => {
+                self.poison_closure(c);
+                let help = "write their types: `{ |x: i32| x + 1 }`, or pass it where a function type is expected";
+                self.problem(n, Problem::ClosureNeedsTypes.help(help))
+            }
         }
+    }
+
+    // MARK: Closures and function values
+
+    /// A closure's parameter: typed by its written type, or (when it has none) by the closure's reader.
+    fn closure_param(&mut self, n: NodeId) -> Visit {
+        let (pat, ty_node) = (self.tree.child(n, 0), self.tree.child(n, 1));
+        if self.tree.kind(ty_node) == K::None {
+            return Visit::Soft;
+        }
+        let ty = match self.fold_type(ty_node) {
+            Ok(t) => t,
+            Err(v) => return v,
+        };
+        self.bind_pattern(pat, ty);
+        Visit::Done(ty)
+    }
+
+    /// A closure's parameter's pattern gets its type: its binding (or `_`) is done.
+    fn bind_pattern(&mut self, pat: NodeId, ty: TypeId) {
+        for i in first(self.tree, pat).index()..=pat.index() {
+            self.side.set(NodeId::new(i as i32), NodeState::Done, Some(ty));
+        }
+    }
+
+    /// `{ |a: A| -> R body }`: a function of its parameters' types giving its body's value (its result's type when
+    /// written). A parameter with no type makes it soft: its reader's function type gives them, and the body is
+    /// checked once they have them.
+    fn closure(&mut self, n: NodeId) -> Visit {
+        let t = self.tree;
+        let (params, result_node, body) = (t.child(n, 0), t.child(n, 1), t.child(n, 2));
+        let given = self.walk.finished.iter().find(|(c, _)| *c == n).map(|&(_, r)| r);
+        let mut tys = SmallVec::<[TypeId; 4]>::new();
+        for p in t.nodes(params) {
+            match self.side.state(p) {
+                NodeState::Done => tys.push(self.side.ty(p).expect("a parameter's type")),
+                NodeState::Soft if given.is_none() => return Visit::Soft,
+                NodeState::Soft | NodeState::Deferred | NodeState::Unvisited => return Visit::Blocked,
+                _ => return Visit::Error,
+            }
+        }
+        let written = if t.kind(result_node) == K::None {
+            None
+        } else {
+            match self.fold_type(result_node) {
+                Ok(r) => Some(r),
+                Err(v) => return v,
+            }
+        };
+        let value = match self.branch_value(body) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        // the result: written, or what its reader gives, or its body's value
+        let result = match (written.or(given), value) {
+            (Some(r), Some(v)) => match self.fit(body, v, r) {
+                Ok(()) => r,
+                Err(v) => return v,
+            },
+            (Some(r), None) => {
+                if r != self.unit() {
+                    let expected = self.ty_name(r);
+                    return self.report(body, Problem::Mismatch { expected, found: "no value".into() });
+                }
+                r
+            }
+            (None, Some(v)) => match self.settle(body, v) {
+                Ok(r) => r,
+                Err(v) => return v,
+            },
+            (None, None) => self.unit(),
+        };
+        Visit::Done(self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result }))
+    }
+
+    /// A soft closure given the function type `expected`: its parameters take their types, and it is checked again
+    /// (its body, then itself) once they have them.
+    fn finish_closure(&mut self, at: NodeId, c: NodeId, expected: TypeId) -> Result<(), Visit> {
+        let Type::Fn { params, result } = self.s.types.get(expected).clone() else {
+            self.poison_closure(c);
+            let expected = self.ty_name(expected);
+            return self.problem(at, Problem::Mismatch { expected, found: "a closure".into() });
+        };
+        let mine: SmallVec<[NodeId; 4]> = self.tree.nodes(self.tree.child(c, 0)).collect();
+        if mine.len() != params.len() {
+            self.poison_closure(c);
+            let expected = self.ty_name(expected);
+            let found = format!("a closure of {} parameter(s)", mine.len());
+            return self.problem(at, Problem::Mismatch { expected, found });
+        }
+        for (&p, &ty) in mine.iter().zip(params.iter()) {
+            match self.side.state(p) {
+                NodeState::Done if self.side.ty(p) != Some(ty) => {
+                    let (expected, found) = (self.ty_name(ty), self.ty_name(self.side.ty(p).expect("a type")));
+                    return self.problem(p, Problem::Mismatch { expected, found });
+                }
+                NodeState::Done => {}
+                _ => {
+                    self.bind_pattern(self.tree.child(p, 0), ty);
+                    self.side.set(p, NodeState::Done, Some(ty));
+                }
+            }
+        }
+        self.walk.finished.push((c, result));
+        // checked again once its body has run with its parameters' types
+        self.side.set(c, NodeState::Deferred, None);
+        self.walk.deferred.push(c);
+        Ok(())
+    }
+
+    /// A closure that will get no types: its parameters' bindings are poisoned, so its body stops waiting on them.
+    fn poison_closure(&mut self, c: NodeId) {
+        for p in self.tree.nodes(self.tree.child(c, 0)) {
+            let pat = self.tree.child(p, 0);
+            for i in first(self.tree, pat).index()..=pat.index() {
+                if self.side.state(NodeId::new(i as i32)) != NodeState::Done {
+                    self.side.set(NodeId::new(i as i32), NodeState::Poison, None);
+                }
+            }
+            if self.side.state(p) != NodeState::Done {
+                self.side.set(p, NodeState::Poison, None);
+            }
+        }
+    }
+
+    /// The body waits on itself with nothing left to come: what can't get a type is reported (a closure nothing
+    /// gives a function type), so what waits on it goes on. False when there is nothing to do.
+    fn unstick(&mut self) -> bool {
+        let soft: Vec<NodeId> = (self.walk.start..=self.walk.end)
+            .map(|i| NodeId::new(i as i32))
+            .filter(|&n| self.tree.kind(n) == K::Closure && self.side.state(n) == NodeState::Soft)
+            .collect();
+        if soft.is_empty() {
+            // nothing of this body can move: what waits is poisoned quietly (its cause was reported)
+            for n in std::mem::take(&mut self.walk.deferred) {
+                self.side.set(n, NodeState::Poison, None);
+            }
+            return true;
+        }
+        for c in soft {
+            self.poison_closure(c);
+            self.side.set(c, NodeState::Poison, None);
+            let help = "write their types: `{ |x: i32| x + 1 }`, or pass it where a function type is expected";
+            let at = self.tokens_at(c);
+            self.walk.problems.push((at, Problem::ClosureNeedsTypes.help(help)));
+        }
+        true
+    }
+
+    /// A type written in this body, folded.
+    fn fold_type(&mut self, n: NodeId) -> Result<TypeId, Visit> {
+        let mut folder = Folder::new(self.s, self.stages);
+        let folded = folder.ty_or_error(&self.env(), n);
+        for p in folder.problems {
+            self.walk.problems.push((p.at, Problem::Fold(p.problem)));
+        }
+        match folded {
+            Ok(t) => Ok(t),
+            Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
+            Err(_) => Err(Visit::Error),
+        }
+    }
+
+    /// Where this body's types are folded: its file, and `Self` in an extension's member.
+    fn env(&self) -> Env {
+        let mut env = Env::new(self.walk.file);
+        if let Some(target) = self.self_type {
+            env.bind(self.s.stores.identifiers().intern("Self"), CtValue::Type(target));
+        }
+        env
+    }
+
+    /// A function's type as a value: its parameters' and its result's (a generic one has none).
+    fn fn_value_type(&self, f: EntityId) -> Result<Option<TypeId>, Visit> {
+        let Header::Function(h) = self.header(f)? else { return Ok(None) };
+        let generic = h.params.iter().any(|p| {
+            p.kind != ParamKind::Run
+                || p.bound.is_some()
+                || p.binder.is_some()
+                || matches!(self.s.types.get(p.ty), Type::Dependent { .. } | Type::Param { .. })
+        });
+        if generic {
+            return Ok(None);
+        }
+        let params: Box<[TypeId]> = h.params.iter().map(|p| p.ty).collect();
+        let result = h.result.unwrap_or_else(|| self.unit());
+        Ok(Some(self.s.types.intern(Type::Fn { params, result })))
+    }
+
+    /// A call of a value of function type (a local, a parameter, a call's result): its arguments by position.
+    fn value_call(&mut self, n: NodeId, callee: NodeId) -> Visit {
+        let ty = match self.value(callee) {
+            Ok(Val::Typed(t)) => t,
+            Ok(_) => return self.unchecked(n, "a call of a literal"),
+            Err(v) => return v,
+        };
+        let Type::Fn { params, result } = self.s.types.get(ty).clone() else {
+            if *self.s.types.get(ty) == Type::Error {
+                return Visit::Error;
+            }
+            let found = self.ty_name(ty);
+            return self.report(callee, Problem::NotCallable(found));
+        };
+        let t = self.tree;
+        let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
+        for a in t.nodes(n).skip(1) {
+            if t.kind(a) == K::NamedArg {
+                return self.unchecked(n, "a named argument to a function value");
+            }
+            match self.value(a) {
+                Ok(v) => vals.push((a, v)),
+                Err(v) => return v,
+            }
+        }
+        if vals.len() != params.len() {
+            let what = format!("{} argument(s), not {}", params.len(), vals.len());
+            let help = format!("it is `{}`", self.ty_name(ty));
+            return self.report(n, Problem::Arguments(what).help(help));
+        }
+        let mut failed = false;
+        for (&(a, v), &p) in vals.iter().zip(params.iter()) {
+            failed |= self.fit(a, v, p).is_err();
+        }
+        if failed { Visit::Error } else { Visit::Done(result) }
     }
 
     /// `.name` as written: its name.
@@ -694,7 +980,16 @@ impl<'a> Checker<'a> {
     /// The type of the field `name` of a value of type `t`: none when `t` has no such field.
     fn field_type(&self, t: TypeId, name: IdentifierId) -> Result<Option<TypeId>, Visit> {
         let Some((owner, h, args)) = self.record_of(t)? else { return Ok(None) };
-        Ok(h.fields.iter().find(|f| f.name == name).map(|f| self.subst(f.ty, owner, &args)))
+        if let Some(f) = h.fields.iter().find(|f| f.name == name) {
+            return Ok(Some(self.subst(f.ty, owner, &args)));
+        }
+        // a `using` field's names are this struct's too (Jai's `using`): the field stays nested
+        for f in h.fields.iter().filter(|f| f.using) {
+            if let Some(ty) = self.field_type(self.subst(f.ty, owner, &args), name)? {
+                return Ok(Some(ty));
+            }
+        }
+        Ok(None)
     }
 
     /// The field of the struct `t` closest to `name`.
@@ -793,16 +1088,9 @@ impl<'a> Checker<'a> {
 
     /// `P { x = 1, y }`: the type it names, and its fields.
     fn struct_lit(&mut self, n: NodeId) -> Visit {
-        let ty_node = self.tree.child(n, 0);
-        let mut folder = Folder::new(self.s, self.stages);
-        let folded = folder.ty_or_error(&Env::new(self.walk.file), ty_node);
-        for p in folder.problems {
-            self.walk.problems.push((p.at, Problem::Fold(p.problem)));
-        }
-        let ty = match folded {
+        let ty = match self.fold_type(self.tree.child(n, 0)) {
             Ok(ty) => ty,
-            Err(Stop::Wait(k)) => return Visit::Wait(k),
-            Err(_) => return Visit::Error,
+            Err(v) => return v,
         };
         let inits: SmallVec<[NodeId; 4]> = self.tree.nodes(n).skip(1).collect();
         match self.fields(n, ty, &inits) {
@@ -959,15 +1247,10 @@ impl<'a> Checker<'a> {
         let ty = if t.kind(ty_node) == K::None {
             None
         } else {
-            let mut folder = Folder::new(self.s, self.stages);
-            let folded = folder.ty_or_error(&Env::new(self.walk.file), ty_node);
-            for p in folder.problems {
-                self.walk.problems.push((p.at, Problem::Fold(p.problem)));
-            }
-            match folded {
+            match self.fold_type(ty_node) {
                 Ok(ty) => Some(ty),
-                Err(Stop::Wait(k)) => return Visit::Wait(k),
-                Err(Stop::Failed | Stop::Generic) => Some(self.s.types.error()),
+                Err(Visit::Error) => Some(self.s.types.error()),
+                Err(v) => return v,
             }
         };
         if t.kind(value) == K::None {
@@ -1018,12 +1301,12 @@ impl<'a> Checker<'a> {
             return self.member_call(n, callee);
         }
         if t.kind(callee) != K::Name {
-            return self.unchecked(n, "a call of this callee");
+            return self.value_call(n, callee);
         }
         let at = t.token(callee).expect("a name's token");
         let id = self.tokens.get_identifier(at);
         if t.local(id, callee).is_some() {
-            return self.unchecked(n, "a call of a local");
+            return self.value_call(n, callee);
         }
         let s = self.s;
         let f = match lookup(&s.sources, &s.entities, self.walk.file, id) {
@@ -1133,20 +1416,37 @@ impl<'a> Checker<'a> {
             if t.local(base_id, base).is_none() {
                 let s = self.s;
                 match lookup(&s.sources, &s.entities, self.walk.file, base_id) {
-                    Lookup::Found(ids) if ids.len() == 1 && s.entities.get(ids[0]).kind == EntityKind::Enum => {
+                    Lookup::Found(ids)
+                        if ids.len() == 1
+                            && matches!(s.entities.get(ids[0]).kind, EntityKind::Enum | EntityKind::Struct | EntityKind::Union) =>
+                    {
                         let e = ids[0];
+                        let ty = s.types.intern(Type::Nominal { entity: e, args: Box::new([]) });
+                        // a static member: `Point.origin()`
+                        let statics = match self.methods(ty, name) {
+                            Ok(m) => m,
+                            Err(v) => return v,
+                        };
+                        if !statics.is_empty() {
+                            let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
+                            let what = format!("`{}.{}`", self.text(base), s.stores.identifiers().get(name));
+                            return self.overload(n, &what, &statics, &args);
+                        }
+                        if s.entities.get(e).kind != EntityKind::Enum {
+                            let p = self.no_field_problem(ty, name);
+                            return self.report(field, p);
+                        }
                         if matches!(self.header(e), Ok(Header::Enum(h)) if !h.params.is_empty()) {
                             return self.unchecked(n, "a variant of a generic enum named without its arguments");
                         }
-                        let ty = s.types.intern(Type::Nominal { entity: e, args: Box::new([]) });
                         return match self.payload_call(n, ty, field, name) {
                             Ok(()) => Visit::Done(ty),
                             Err(v) => v,
                         };
                     }
                     Lookup::Found(ids) if ids.len() == 1 => match s.entities.get(ids[0]).kind {
-                        EntityKind::Import(Import::Module(_)) | EntityKind::Struct | EntityKind::Union | EntityKind::Trait => {
-                            return self.unchecked(n, "a call of a module's or a type's member");
+                        EntityKind::Import(Import::Module(_)) | EntityKind::Trait => {
+                            return self.unchecked(n, "a call of a module's or a trait's member");
                         }
                         _ => {}
                     },
@@ -1155,15 +1455,30 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // a method: the functions of that name in scope, the receiver first
+        // a method: its type's extensions' members of that name, else the functions of that name in scope; the receiver
+        // first
         let s = self.s;
-        let candidates: SmallVec<[EntityId; 4]> = match lookup(&s.sources, &s.entities, self.walk.file, name) {
+        let receiver = match self.value(base) {
+            Ok(Val::Typed(t)) => Some(t),
+            Ok(_) => None,
+            Err(v) => return v,
+        };
+        let methods = match receiver.map(|t| self.methods(t, name)) {
+            Some(Ok(m)) => m,
+            Some(Err(v)) => return v,
+            None => SmallVec::new(),
+        };
+        let candidates: SmallVec<[EntityId; 4]> = if !methods.is_empty() {
+            methods
+        } else {
+            match lookup(&s.sources, &s.entities, self.walk.file, name) {
             Lookup::Found(ids) => ids
                 .into_iter()
                 .filter(|&e| matches!(s.entities.get(e).kind, EntityKind::Function(_)))
                 .collect(),
-            Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
-            _ => SmallVec::new(),
+                Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
+                _ => SmallVec::new(),
+            }
         };
         let mut args: SmallVec<[NodeId; 4]> = SmallVec::new();
         args.push(base);
@@ -1175,6 +1490,43 @@ impl<'a> Checker<'a> {
         }
         let what = format!("`.{}`", s.stores.identifiers().get(name));
         self.overload(n, &what, &candidates, &args)
+    }
+
+    /// The members named `name` of the extensions of `ty` this module sees: its own, its globs', and the type's own
+    /// module's (an extension's members are visible where its module is, frontend-syntax.md section 20).
+    fn methods(&self, ty: TypeId, name: IdentifierId) -> Result<SmallVec<[EntityId; 4]>, Visit> {
+        let s = self.s;
+        let mut files: SmallVec<[FileId; 4]> = SmallVec::new();
+        files.push(self.walk.file);
+        if let Some(scope) = s.sources.get(self.walk.file).scope.get() {
+            files.extend(scope.globs().iter().copied());
+        }
+        if let Type::Nominal { entity, .. } = s.types.get(ty) {
+            files.push(s.entities.get(*entity).file);
+        }
+        let mut found = SmallVec::new();
+        let mut seen: SmallVec<[FileId; 4]> = SmallVec::new();
+        for f in files {
+            if seen.contains(&f) {
+                continue;
+            }
+            seen.push(f);
+            let Some(scope) = s.sources.get(f).scope.get() else {
+                return Err(Visit::Wait(self.declared_key(f)));
+            };
+            for (ext, members) in scope.extensions() {
+                if !members.iter().any(|&(n, _)| n == name) {
+                    continue;
+                }
+                match self.header(*ext)? {
+                    Header::Extension(target) if *target == ty => {
+                        found.extend(members.iter().filter(|&&(n, _)| n == name).map(|&(_, e)| e));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(found)
     }
 
     // MARK: Patterns and match
@@ -1527,6 +1879,7 @@ impl<'a> Checker<'a> {
                         Val::Member(m) => format!(".{}", self.s.stores.identifiers().get(m)),
                         Val::Struct(_) => "a struct literal".into(),
                         Val::Variant(_) => "a variant".into(),
+                        Val::Closure(_) => "a closure".into(),
                     })
                     .collect();
                 let p = Problem::NoOverload { what: what.to_string(), args: found.join(" and ") };

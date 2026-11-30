@@ -17,6 +17,8 @@ pub struct Scope {
     names: FastMap<IdentifierId, SmallVec<[EntityId; 1]>>,
     /// The modules of its `use m` lines, in order.
     globs: Vec<FileId>,
+    /// Its extensions, each with its members by name: found through the type they extend, not by the module's names.
+    extensions: Vec<(EntityId, SmallVec<[(IdentifierId, EntityId); 4]>)>,
 }
 
 impl Scope {
@@ -35,6 +37,14 @@ impl Scope {
 
     pub(crate) fn add(&mut self, name: IdentifierId, entity: EntityId) {
         self.names.entry(name).or_default().push(entity);
+    }
+
+    pub fn extensions(&self) -> &[(EntityId, SmallVec<[(IdentifierId, EntityId); 4]>)] {
+        &self.extensions
+    }
+
+    pub(crate) fn add_extension(&mut self, ext: EntityId, members: SmallVec<[(IdentifierId, EntityId); 4]>) {
+        self.extensions.push((ext, members));
     }
 
     pub(crate) fn add_glob(&mut self, module: FileId) {

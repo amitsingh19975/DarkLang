@@ -25,7 +25,7 @@ use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex
 use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, AmbiguousOverload, BadArguments, LiteralDoesntFit, MemberNeedsType, MissingField, NoOverload,
+    AmbiguousName, AmbiguousOverload, BadArguments, ClosureNeedsTypes, LiteralDoesntFit, MemberNeedsType, MissingField, NoOverload,
     NoSuchField, NoVariant, NotAssignable, NotExhaustive, PatternMismatch, PayloadCount, NeedsVm, NoDefaultType, NoSize, NotAType, NotAValue, NotCallable,
     NotCheckedYet, NotCompileTime, PrivateImport, TooDeep, UnknownBuilder, UnknownImport, UnknownName,
     ValueTypeMismatch,
@@ -463,6 +463,10 @@ impl CheckTask {
                 tokens: s.sources.lexed(file),
                 header: h,
                 params: tree.child(func, 1),
+                self_type: entity.owner.and_then(|x| match s.entities.header(x) {
+                    Some(Header::Extension(t)) => Some(*t),
+                    _ => None,
+                }),
                 walk,
             };
             Walk::resume(&mut c)
@@ -520,6 +524,7 @@ fn checked_report<'e>(
             check::Problem::Fold(p) => fold_report(&emitter, tokens, at, p),
             check::Problem::NoOverload { what, args } => emitter.error(at, NoOverload::diag(what, args)),
             check::Problem::NeedsType(what) => emitter.error(at, MemberNeedsType::diag(what)),
+            check::Problem::ClosureNeedsTypes => emitter.error(at, ClosureNeedsTypes::diag()),
             check::Problem::NotExhaustive(missing) => emitter.error(at, NotExhaustive::diag(missing)),
             check::Problem::PatternMismatch(ty) => emitter.error(at, PatternMismatch::diag(ty)),
             check::Problem::PayloadCount { variant, expected, found } => {

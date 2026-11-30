@@ -215,6 +215,8 @@ impl<'a> Sizer<'a> {
                 self.lanes(ctx.intern_type(Ir::Float(kind)), *lanes)
             }
             Type::Unit | Type::Never => self.tuple(&[]),
+            // a function value is a function pointer
+            Type::Fn { .. } => ctx.intern_type(Ir::Ptr),
             Type::Nominal { entity, args } if args.is_empty() => {
                 let key = self.stages.key(UnitId::Entity(*entity), EntityStage::Sized);
                 if self.stages.failed(key) {

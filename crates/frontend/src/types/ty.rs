@@ -34,6 +34,8 @@ pub enum Type {
     /// `builtin.mask.make(lanes)`: one bit per lane (`bool` is one lane).
     Mask { lanes: u32 },
     Float { format: FloatFormat, lanes: u32 },
+    /// `fn(A, B) -> R`: a function's type, by its parameters' types and its result's (unit when it gives none).
+    Fn { params: Box<[TypeId]>, result: TypeId },
     /// A declared struct, enum, union or trait, with its parameters' arguments (none for one with no parameters).
     Nominal { entity: EntityId, args: Box<[CtValue]> },
     /// The `index`-th parameter of the generic declaration `owner` (`$T`), inside its own declaration: a function's

@@ -217,8 +217,8 @@ f :: fn() -> i32 {
 fn what_isnt_checked_yet_is_reported_once_per_body() {
     let (_, _, report) = checked(
         "f :: fn(a: i32, b: i32) -> i32 {
-    c := { |x| x }
-    d := { |y| y }
+    for x in a { }
+    for y in b { }
     return a
 }
 ",
@@ -479,4 +479,67 @@ h :: fn(s: Shape, p: Point, n: i32) {{
     assert!(report.contains("none of these fits") && report.contains("+ :: fn.op(a: Signed"), "{report}");
     // one suggestion: a fix-it that replaces the name
     assert!(report.contains("gren → green"), "{report}");
+}
+
+// MARK: Closures, function values, extensions
+
+#[test]
+fn closures_and_function_values() {
+    let (fe, f, report) = checked(
+        "apply :: fn(f: fn(i32) -> i32, x: i32) -> i32 = f(x)
+inc :: fn(x: i32) -> i32 = x + 1
+g :: fn(n: i32) {
+    a := apply({ |x| x + n }, 2)
+    b := { |x: i32| x + 1 }
+    c := b(3)
+    d := apply(inc, 4)
+    h: fn(i32) -> bool = { |v| v == 0 }
+    e := { |v| v }
+    k := apply({ |p, q| p }, 1)
+}
+",
+    );
+    // a closure's parameters take the expected function type's; one with none to take is reported
+    assert_eq!(codes(&report), ["E287", "E270"], "{report}");
+    assert!(report.contains("found a closure of 2 parameter(s)"), "{report}");
+    let types: Vec<String> = (0..5).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(types, ["i32", "fn(i32) -> i32", "i32", "i32", "fn(i32) -> bool"]);
+}
+
+#[test]
+fn extension_methods_and_static_members() {
+    let (fe, f, report) = checked(&format!(
+        "{SHAPES}extend Point {{
+    sum :: fn(self) -> i32 = self.x + self.y
+    origin :: fn() -> Self = Self {{ x = 0, y = 0 }}
+    scaled :: fn(self, k: i32) -> Self = Point {{ x = self.x, y = self.y }}
+}}
+g :: fn(p: Point) {{
+    a := p.sum()
+    b := Point.origin()
+    c := p.scaled(2).sum()
+    d := Point.nothing()
+}}
+"
+    ));
+    assert_eq!(codes(&report), ["E280"], "{report}");
+    let types: Vec<String> = (0..3).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(types, ["i32", "Point", "i32"]);
+}
+
+#[test]
+fn a_using_field_lends_its_names() {
+    let (fe, f, report) = checked(
+        "Base :: struct { id: i32 }
+Derived :: struct { using base: Base, name: u8 }
+g :: fn(d: Derived) {
+    a := d.id
+    b := d.base.id
+    c := d.name
+}
+",
+    );
+    assert!(report.is_empty(), "{report}");
+    let types: Vec<String> = (0..3).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(types, ["i32", "i32", "u8"]);
 }

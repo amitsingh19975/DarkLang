@@ -998,6 +998,10 @@ pub mod diganostic_error {
             msg: [code(variant) " holds " expected(expected) " value(s), not " found(found)]
             , class: User
         };
+        ClosureNeedsTypes("E287") {
+            msg: ["this closure's parameters have no types"]
+            , class: User
+        };
         FormMismatch("E253", form: &str, expected: &str, found: &str) {
             msg: [code(form) " expects " expected(expected) " here, found " found(found)]
             , class: User

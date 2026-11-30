@@ -48,6 +48,13 @@ pub fn name(s: &Session, t: TypeId) -> String {
                 .collect();
             format!("{base}({})", args.join(", "))
         }
+        Type::Fn { params, result } => {
+            let params: Vec<String> = params.iter().map(|&p| name(s, p)).collect();
+            match s.types.get(*result) {
+                Type::Unit => format!("fn({})", params.join(", ")),
+                _ => format!("fn({}) -> {}", params.join(", "), name(s, *result)),
+            }
+        }
         Type::Dependent { .. } => "(a type of its arguments)".into(),
         Type::Param { owner, index } => {
             match s.entities.header(*owner) {

@@ -20,6 +20,8 @@ pub enum Header {
     /// A struct's or a union's fields.
     Record(RecordHeader),
     Enum(EnumHeader),
+    /// An extension's target: the type it extends (`Self` in its members).
+    Extension(TypeId),
     /// A global's written type (`x: T = v`); none when its value gives it (`x := v`), which the checker infers.
     Variable(Option<TypeId>),
     /// Nothing to compute yet: an import, an operator's declaration; a trait and an extension until the checker.
@@ -128,7 +130,14 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
     let entity = *f.s.entities.get(e);
     let tree = f.tree(entity.file);
     let n = entity.node;
-    let env = Env::new(entity.file);
+    let mut env = Env::new(entity.file);
+    // an extension's member: `Self` is the type it extends
+    if let Some(ext) = entity.owner {
+        match f.header(ext)? {
+            Header::Extension(target) => env.bind(f.s.stores.identifiers().intern("Self"), CtValue::Type(*target)),
+            _ => return Err(Stop::Failed),
+        }
+    }
     let slot = |i: usize| Some(tree.child(n, i)).filter(|&c| tree.kind(c) != K::None);
     match entity.kind {
         EntityKind::Constant => {
@@ -148,7 +157,24 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         EntityKind::Function(_) => function(f, e, env, tree.child(n, 3)),
         EntityKind::Struct | EntityKind::Union => record(f, e, env, tree.child(n, 3)),
         EntityKind::Enum => enumeration(f, e, env, tree.child(n, 3)),
-        EntityKind::Trait | EntityKind::Extension | EntityKind::Import(_) | EntityKind::Operator => Ok(Header::None),
+        EntityKind::Extension => {
+            // a generic extension (`extend Array($T)`) applies to each instance: it comes with generics
+            let target = tree.child(n, 0);
+            let first = {
+                let mut x = target;
+                while let Some(c) = tree.nodes(x).next() {
+                    x = c;
+                }
+                x
+            };
+            let generic = (first.index()..=target.index())
+                .any(|i| matches!(tree.kind(NodeId::new(i as i32)), K::Binder | K::BakeBinder));
+            if generic {
+                return Ok(Header::Extension(f.s.types.error()));
+            }
+            Ok(Header::Extension(f.ty_or_error(&env, target)?))
+        }
+        EntityKind::Trait | EntityKind::Import(_) | EntityKind::Operator => Ok(Header::None),
     }
 }
 
@@ -178,7 +204,15 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                     }
                     let name = f.ident(env.file, name).0;
                     let ty_node = tree.child(p, 3);
-                    let (ty, bound, binder) = if tree.kind(ty_node) == K::None {
+                    let self_name = f.s.stores.identifiers().intern("self");
+                    let (ty, bound, binder) = if tree.kind(ty_node) == K::None && name == self_name {
+                        // `self`: a value of the extended type
+                        let me = f.s.stores.identifiers().intern("Self");
+                        match env.vars.iter().rev().find(|(n, _)| *n == me) {
+                            Some((_, CtValue::Type(t))) => (*t, None, None),
+                            _ => (f.s.types.error(), None, None),
+                        }
+                    } else if tree.kind(ty_node) == K::None {
                         (f.s.types.error(), None, None)
                     } else {
                         param_type(f, &mut env, e, index, ty_node)?

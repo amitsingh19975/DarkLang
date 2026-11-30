@@ -79,6 +79,8 @@ pub struct Entity {
     /// Its declaration: a `Const`, `Var`, `Extend` node, or for an import of a `use` list, the item's name.
     pub node: NodeId,
     pub visibility: Visibility,
+    /// A member of an extension (`extend T { f :: fn(self) ... }`): the extension. Its type's member, not the module's.
+    pub owner: Option<EntityId>,
 }
 
 impl Entity {
