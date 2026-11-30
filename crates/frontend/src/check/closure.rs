@@ -37,7 +37,7 @@ impl<'a> Checker<'a> {
     /// checked once they have them.
     pub(super) fn closure(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
-        let (params, result_node, body) = (t.child(n, 0), t.child(n, 1), t.child(n, 2));
+        let (params, result_node, body) = t.children3(n);
         let given = self.walk.finished.iter().find(|(c, _)| *c == n).map(|&(_, r)| r);
         let mut tys = SmallVec::<[TypeId; 4]>::new();
         for p in t.nodes(params) {
@@ -79,7 +79,17 @@ impl<'a> Checker<'a> {
             },
             (None, None) => self.unit(),
         };
-        Visit::Done(self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result }))
+        // Fast cache for 0- and 1-parameter closure function types (avoids `Box<[TypeId]>` + `DashMap` lock).
+        let fn_ty = match tys.as_slice() {
+            [] => *self.caches.fn1_types.entry((TypeId::INVALID, result)).or_insert_with(|| {
+                self.s.types.intern(Type::Fn { params: Box::new([]), result })
+            }),
+            [p0] => *self.caches.fn1_types.entry((*p0, result)).or_insert_with(|| {
+                self.s.types.intern(Type::Fn { params: Box::new([*p0]), result })
+            }),
+            _ => self.s.types.intern(Type::Fn { params: tys.into_iter().collect(), result }),
+        };
+        Visit::Done(fn_ty)
     }
 
     /// A soft closure given the function type `expected`: its parameters take their types, and it is checked again

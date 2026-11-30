@@ -264,14 +264,9 @@ impl Builder {
             );
             return poison(outs.len());
         };
-        let callee = self.attr_id(
-            &Attr::Symbol(
-                path.iter()
-                    .map(|&p| self.module.get_ident(p).to_owned())
-                    .collect(),
-            ),
-            at,
-        );
+        let callee = self
+            .ctx
+            .intern_attr(AttrValue::SymbolRef(path.iter().copied().collect(), NO_SPAN));
         let mut call = super::OpBuilder::start(self, name, at)
             .operands(args)
             .results(&outs);
@@ -327,29 +322,34 @@ impl Builder {
         if values.iter().any(|v| v.is_poison()) {
             return;
         }
-        if let Some(expected) = self.enclosing_signature() {
-            if values.len() != expected.outputs.len() {
+        if let Some(expected_outputs) = self.enclosing_outputs() {
+            if values.len() != expected_outputs.len() {
+                let want_len = expected_outputs.len();
                 self.fail(
                     Some("func.return"),
                     format!(
                         "the function returns {} value(s), {} given",
-                        expected.outputs.len(),
+                        want_len,
                         values.len()
                     ),
                     at,
                 );
                 return;
             }
-            for (i, (v, want)) in values.iter().zip(&expected.outputs).enumerate() {
-                if v.ty != *want {
-                    let (found, want) = (self.type_string(v.ty), self.type_string(*want));
-                    self.fail(
-                        Some("func.return"),
-                        format!("value {} is {found}, the function returns {want}", i + 1),
-                        at,
-                    );
-                    return;
-                }
+            let mismatch = values
+                .iter()
+                .zip(expected_outputs.iter())
+                .enumerate()
+                .find(|(_, (v, want))| v.ty.0 != **want)
+                .map(|(i, (v, want))| (i, v.ty, Ty(*want)));
+            if let Some((i, found_ty, want_ty)) = mismatch {
+                let (found, want) = (self.type_string(found_ty), self.type_string(want_ty));
+                self.fail(
+                    Some("func.return"),
+                    format!("value {} is {found}, the function returns {want}", i + 1),
+                    at,
+                );
+                return;
             }
         }
         super::OpBuilder::start(self, "func.return", at)
@@ -357,40 +357,32 @@ impl Builder {
             .build();
     }
 
-    /// The signature of the function the current block is in.
-    fn enclosing_signature(&self) -> Option<FuncSig> {
+    /// Borrowed output types of the enclosing `func.func` (zero heap allocation).
+    fn enclosing_outputs(&self) -> Option<&[TypeId]> {
         let mut block = self.block;
         loop {
             let region = self.module.block(block).parent;
             let owner = self.module.region(region).parent;
             let op = self.module.op(owner);
             if self.module.get_string(op.name) == "func.func" {
-                return self.function_sig(owner);
+                let key = self.module.keys.function_type;
+                let AttrValue::Dict(items, _) = self.ctx.get_attr(op.attrs)? else {
+                    return None;
+                };
+                let (_, v) = items.iter().find(|(k, _)| *k == key)?;
+                let AttrValue::Type(ty, _) = self.ctx.get_attr(*v)? else {
+                    return None;
+                };
+                let Type::Func(sig) = self.ctx.get_type(ty.base())? else {
+                    return None;
+                };
+                return Some(&sig.outputs);
             }
             if !op.parent.is_valid() {
                 return None;
             }
             block = op.parent;
         }
-    }
-
-    /// The `function_type` of a `func.func` op.
-    pub(crate) fn function_sig(&self, op: OpId) -> Option<FuncSig> {
-        let key = self.module.keys.function_type;
-        let AttrValue::Dict(items, _) = self.ctx.get_attr(self.module.op(op).attrs)? else {
-            return None;
-        };
-        let (_, v) = items.iter().find(|(k, _)| *k == key)?;
-        let AttrValue::Type(ty, _) = self.ctx.get_attr(*v)? else {
-            return None;
-        };
-        let Type::Func(sig) = self.ctx.get_type(ty.base())? else {
-            return None;
-        };
-        Some(FuncSig {
-            inputs: sig.inputs.iter().map(|t| Ty(*t)).collect(),
-            outputs: sig.outputs.iter().map(|t| Ty(*t)).collect(),
-        })
     }
 }
 
@@ -501,25 +493,31 @@ impl<'b> FuncBuilder<'b> {
         }
     }
 
-    /// The attributes every function has: its signature, generics, visibility, and the ones given.
+    /// The attributes every function has: its signature, generics, visibility, and the ones given (batched into one Dict intern).
     fn set_attributes(&mut self) {
         let sig = self.signature();
         let ty = self.b.func_type(&sig.inputs, &sig.outputs);
+        let mut batch = SmallVec::<[(dark_lang_common::value_store::StringLiteralId, crate::parser::ir::ids::AttrId); 6]>::new();
         let type_attr = self.b.attr_id(&Attr::Type(ty), self.at);
-        self.b.set_attr_id(self.op, "function_type", type_attr);
+        let ft_key = self.b.module.keys.function_type;
+        batch.push((ft_key, type_attr));
 
         if !self.generics.is_empty() {
             let list = self.b.generics_attr(&self.generics, self.at);
-            self.b.set_attr_id(self.op, "generics", list);
+            let k = self.b.attr_key_id("generics");
+            batch.push((k, list));
         }
         if let Some(v) = self.visibility {
             let a = self.b.attr_id(&Attr::Str(v.to_owned()), self.at);
-            self.b.set_attr_id(self.op, "sym_visibility", a);
+            let k = self.b.attr_key_id("sym_visibility");
+            batch.push((k, a));
         }
         for (k, v) in std::mem::take(&mut self.attrs) {
             let a = self.b.attr_id(&v, self.at);
-            self.b.set_attr_id(self.op, &k, a);
+            let key = self.b.attr_key_id(&k);
+            batch.push((key, a));
         }
+        self.b.set_attrs_batch(self.op, &batch);
     }
 
     fn reference(&self) -> FuncRef {
@@ -546,7 +544,7 @@ impl<'b> FuncBuilder<'b> {
         body: impl FnOnce(&mut Builder, &Values) -> R,
     ) -> FuncRef {
         self.set_attributes();
-        let args: Vec<(Option<&str>, Ty)> = self
+        let args: SmallVec<[(Option<&str>, Ty); 8]> = self
             .params
             .iter()
             .map(|(n, t)| (Some(n.as_str()), *t))

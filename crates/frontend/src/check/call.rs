@@ -3,8 +3,8 @@
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use super::side::Resolution;
-use super::{CalleeDesc, Checker, DefaultType, Method, Problem, Val, Visit};
+use super::side::{NodeState, Resolution};
+use super::{CalleeDesc, Checker, DefaultType, Method, OpKey, Problem, ResolvedOp, Val, Visit};
 use crate::comptime::fold::{Env, Folder, Problem as FoldProblem, Stop};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
@@ -38,23 +38,36 @@ impl<'a> Checker<'a> {
         if t.local(id, callee).is_some() {
             return self.value_call(n, callee);
         }
-        let f = match self.lookup_module(id, true) {
-            Lookup::Found(ids) if ids.len() == 1 => ids[0],
-            Lookup::Found(ids) => {
-                let candidates: SmallVec<[EntityId; 4]> = ids
-                    .into_iter()
+        let f = if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
+            if hit.len() == 1 {
+                hit[0]
+            } else {
+                let candidates: SmallVec<[EntityId; 4]> = hit
+                    .iter()
+                    .copied()
                     .filter(|&e| matches!(self.s.entities.get(e).kind, EntityKind::Function(_)))
                     .collect();
                 return self.overloaded_call(n, &candidates);
             }
-            Lookup::Wait(file) => return Visit::Wait(self.declared_key(file)),
-            Lookup::Ambiguous(_) => {
-                let name = self.text(callee);
-                return self.report(callee, Problem::Fold(FoldProblem::AmbiguousName { name }));
-            }
-            Lookup::Missing { suggestion } => {
-                let name = self.text(callee);
-                return self.report(callee, Problem::Fold(FoldProblem::UnknownName { name, suggestion }));
+        } else {
+            match self.lookup_module(id, true) {
+                Lookup::Found(ids) if ids.len() == 1 => ids[0],
+                Lookup::Found(ids) => {
+                    let candidates: SmallVec<[EntityId; 4]> = ids
+                        .into_iter()
+                        .filter(|&e| matches!(self.s.entities.get(e).kind, EntityKind::Function(_)))
+                        .collect();
+                    return self.overloaded_call(n, &candidates);
+                }
+                Lookup::Wait(file) => return Visit::Wait(self.declared_key(file)),
+                Lookup::Ambiguous(_) => {
+                    let name = self.text(callee);
+                    return self.report(callee, Problem::Fold(FoldProblem::AmbiguousName { name }));
+                }
+                Lookup::Missing { suggestion } => {
+                    let name = self.text(callee);
+                    return self.report(callee, Problem::Fold(FoldProblem::UnknownName { name, suggestion }));
+                }
             }
         };
         self.side.resolve(callee, Resolution::Entity(f));
@@ -144,7 +157,7 @@ impl<'a> Checker<'a> {
     /// `Shape.circle(r)`: a variant with its payload. `a.f(x)`: a method call, the module's `f` with `a` first.
     fn member_call(&mut self, n: NodeId, callee: NodeId) -> Visit {
         let t = self.tree;
-        let (base, field) = (t.child(callee, 0), t.child(callee, 1));
+        let (base, field) = t.children2(callee);
         let Some(at) = t.token(field) else { return Visit::Error };
         let name = self.tokens.get_identifier(at);
         if t.kind(base) == K::Name {
@@ -157,7 +170,7 @@ impl<'a> Checker<'a> {
                             && matches!(s.entities.get(ids[0]).kind, EntityKind::Enum | EntityKind::Struct | EntityKind::Union) =>
                     {
                         let e = ids[0];
-                        let ty = s.types.intern(Type::Nominal { entity: e, args: Box::new([]) });
+                        let ty = s.entities.nominal_type(e, &s.types);
                         // a static member: `Point.origin()`
                         let statics = match self.methods(ty, name) {
                             Ok(m) => m,
@@ -204,6 +217,47 @@ impl<'a> Checker<'a> {
                 Ok(Some(fty)) if matches!(self.s.types.get(fty), Type::Fn { .. }) => return self.call_of_type(n, field, fty),
                 Err(v) => return v,
                 _ => {}
+            }
+            // Fast path: cached single non-generic plain method call with positional args (e.g. `q.sum()`),
+            // skipping `SmallVec<Method>` clone and full overload/Fit resolution.
+            if let Some(hit) = self.caches.methods.get(&(self.walk.file, recv, name))
+                && hit.len() == 1
+                && hit[0].inst.is_none()
+            {
+                let f = hit[0].f;
+                if let Ok(Header::Function(h)) = self.header(f)
+                    && h.is_plain
+                    && !h.params.is_empty()
+                {
+                    let mut arg_vals = SmallVec::<[(NodeId, Val); 4]>::new();
+                    let mut fast_ok = self.fits(Val::Typed(recv), h.params[0].ty);
+                    if fast_ok {
+                        for a in t.nodes(n).skip(1) {
+                            if t.kind(a) == K::NamedArg {
+                                fast_ok = false;
+                                break;
+                            }
+                            match self.value(a) {
+                                Ok(v) => arg_vals.push((a, v)),
+                                Err(v) => return v,
+                            }
+                        }
+                    }
+                    if fast_ok
+                        && arg_vals.len() + 1 == h.params.len()
+                        && arg_vals.iter().zip(&h.params[1..]).all(|(&(_, v), p)| self.fits(v, p.ty))
+                    {
+                        self.side.resolve(n, Resolution::Entity(f));
+                        for (&(node, v), p) in arg_vals.iter().zip(&h.params[1..]) {
+                            if !matches!(v, Val::Typed(_))
+                                && let Err(v) = self.fit(node, v, p.ty)
+                            {
+                                return v;
+                            }
+                        }
+                        return Visit::Done(h.result.unwrap_or_else(|| self.unit()));
+                    }
+                }
             }
         }
         let mut methods = match receiver.map(|t| self.methods(t, name)) {
@@ -474,6 +528,79 @@ impl<'a> Checker<'a> {
                 Err(v) => v,
             };
         }
+        // Direct monomorphic operator cache: skips overload set cloning, candidate iteration, and Fit construction
+        // for concrete scalar/nominal operands (including `x + 1`, `w > 0`, `a += b`).
+        let is_concrete = |t: TypeId| {
+            !self.is_open(t) && t != type_ty && t != self.s.types.error() && t != self.s.types.never()
+        };
+        let op_key = match vals.as_slice() {
+            [(_, Val::Typed(t0)), (_, Val::Typed(t1))] if is_concrete(*t0) && is_concrete(*t1) => Some(OpKey {
+                file: self.walk.file,
+                op: raw_id,
+                t0: *t0,
+                t1: *t1,
+                shape: 0,
+            }),
+            [(_, Val::Typed(t0)), (_, Val::Int(_))] if is_concrete(*t0) => Some(OpKey {
+                file: self.walk.file,
+                op: raw_id,
+                t0: *t0,
+                t1: TypeId::INVALID,
+                shape: 1,
+            }),
+            [(_, Val::Int(_)), (_, Val::Typed(t1))] if is_concrete(*t1) => Some(OpKey {
+                file: self.walk.file,
+                op: raw_id,
+                t0: TypeId::INVALID,
+                t1: *t1,
+                shape: 2,
+            }),
+            [(_, Val::Typed(t0))] if is_concrete(*t0) => Some(OpKey {
+                file: self.walk.file,
+                op: raw_id,
+                t0: *t0,
+                t1: TypeId::INVALID,
+                shape: 3,
+            }),
+            _ => None,
+        };
+        if let Some(key) = op_key
+            && let Some(&hit) = self.caches.resolved_ops.get(&key)
+        {
+            let int_ok = match (key.shape, vals.as_slice()) {
+                (1, [_, (rhs_node, Val::Int(v))]) => {
+                    if self.literal_fits(*v, hit.param_ty) == Some(true) {
+                        self.side.set(*rhs_node, NodeState::Done, Some(hit.param_ty));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                (2, [(lhs_node, Val::Int(v)), _]) => {
+                    if self.literal_fits(*v, hit.param_ty) == Some(true) {
+                        self.side.set(*lhs_node, NodeState::Done, Some(hit.param_ty));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => true,
+            };
+            if int_ok {
+                self.side.resolve(n, Resolution::Entity(hit.f));
+                if !hit.compound {
+                    return Visit::Done(hit.result);
+                }
+                let place = match self.place(vals[0].0) {
+                    Ok(p) => p,
+                    Err(v) => return v,
+                };
+                return match self.fit(n, Val::Typed(hit.result), place) {
+                    Ok(()) => Visit::Done(self.unit()),
+                    Err(v) => v,
+                };
+            }
+        }
         let own = match self.overloads_of(raw_id, &types) {
             Ok(c) => c,
             Err(v) => return v,
@@ -484,9 +611,20 @@ impl<'a> Checker<'a> {
             let op_str = self.s.stores.identifiers().get(raw_id);
             op_str.ends_with('=') && !matches!(op_str, "==" | "!=" | "<=" | ">=" | ".==" | ".!=" | ".<=" | ".>=")
         };
+        let track_int_sig = op_key.is_some_and(|k| k.shape == 1 || k.shape == 2);
         if !compound {
-            return match self.resolve_methods(n, CalleeDesc::Op(raw_id), &own, &vals) {
-                Ok(t) => Visit::Done(t),
+            return match self.resolve_methods_detailed(n, CalleeDesc::Op(raw_id), &own, &vals, track_int_sig) {
+                Ok((t, resolved)) => {
+                    if let (Some(key), Some((f, params, true))) = (op_key, resolved) {
+                        let param_ty = match key.shape {
+                            1 => params.get(1).copied().unwrap_or(TypeId::INVALID),
+                            2 => params.first().copied().unwrap_or(TypeId::INVALID),
+                            _ => TypeId::INVALID,
+                        };
+                        self.caches.resolved_ops.insert(key, ResolvedOp { f, param_ty, result: t, compound: false });
+                    }
+                    Visit::Done(t)
+                }
                 Err(v) => v,
             };
         }
@@ -496,10 +634,18 @@ impl<'a> Checker<'a> {
             Ok(c) => c,
             Err(v) => return v,
         };
-        let result = match self.resolve_methods(n, CalleeDesc::Op(id), &candidates, &vals) {
+        let (result, resolved) = match self.resolve_methods_detailed(n, CalleeDesc::Op(id), &candidates, &vals, track_int_sig) {
             Ok(r) => r,
             Err(v) => return v,
         };
+        if let (Some(key), Some((f, params, true))) = (op_key, resolved) {
+            let param_ty = match key.shape {
+                1 => params.get(1).copied().unwrap_or(TypeId::INVALID),
+                2 => params.first().copied().unwrap_or(TypeId::INVALID),
+                _ => TypeId::INVALID,
+            };
+            self.caches.resolved_ops.insert(key, ResolvedOp { f, param_ty, result, compound: true });
+        }
         let place = match self.place(vals[0].0) {
             Ok(p) => p,
             Err(v) => return v,

@@ -39,7 +39,11 @@ impl<'a> FnCx<'a> {
 
     /// The ops made from here on point at `n` in the source.
     #[inline]
-    pub(super) fn locate(&self, b: &mut Builder, source: u32, n: NodeId) {
+    pub(super) fn locate(&mut self, b: &mut Builder, source: u32, n: NodeId) {
+        if self.last_loc == n {
+            return;
+        }
+        self.last_loc = n;
         let span = self.tree.span(n);
         let loc = b.loc_tokens(source, span.start_index().value() as u32, span.end_index().value() as u32);
         b.set_loc(Some(loc));

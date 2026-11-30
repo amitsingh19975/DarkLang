@@ -113,6 +113,9 @@ pub struct CallMemo {
 pub struct Folder<'a> {
     pub s: &'a Session,
     stages: &'a Stages,
+    /// Optional mutable handle to `Session::check_caches` (supplied by `HeaderTask`), so repeated lookups and plain
+    /// type names (`i32`, `Point`, `Shape`) are cached and shared with `CheckTask`.
+    caches: Option<&'a mut crate::check::CheckCaches>,
     pub problems: Vec<Located>,
     depth: u32,
     /// Folding a signature: what needs a binder's value stops with `Stop::Generic` rather than an error.
@@ -129,6 +132,7 @@ impl<'a> Folder<'a> {
         Folder {
             s,
             stages,
+            caches: None,
             problems: Vec::new(),
             depth: 0,
             generic: false,
@@ -137,8 +141,83 @@ impl<'a> Folder<'a> {
         }
     }
 
+    #[inline]
+    pub fn with_caches(s: &'a Session, stages: &'a Stages, caches: &'a mut crate::check::CheckCaches) -> Self {
+        Folder {
+            s,
+            stages,
+            caches: Some(caches),
+            problems: Vec::new(),
+            depth: 0,
+            generic: false,
+            binders: None,
+            binder_base: 0,
+        }
+    }
+
+    /// Fast-path lookup for a plain file-level type name (`K::Name`) not shadowed by `env`.
+    #[inline]
+    pub fn cached_type_name(&self, env: &Env, n: NodeId) -> Option<TypeId> {
+        let tree = self.tree(env.file);
+        if tree.kind(n) != K::Name {
+            return None;
+        }
+        let at = tree.token(n)?;
+        let id = self.tokens(env.file).get_identifier(at);
+        if env.get(id).is_some() {
+            return None;
+        }
+        match self.caches.as_deref() {
+            Some(c) => c.type_names.get(&(env.file, id)).copied(),
+            None => self.s.check_caches.type_names.get(&(env.file, id)).copied(),
+        }
+    }
+
+    /// Caches a file-level plain type name (`K::Name`) resolved outside `env`.
+    #[inline]
+    pub fn cache_type_name(&mut self, env: &Env, n: NodeId, ty: TypeId) {
+        if self.caches.is_none() {
+            return;
+        }
+        let tree = self.tree(env.file);
+        if tree.kind(n) != K::Name {
+            return;
+        }
+        if let Some(at) = tree.token(n) {
+            let id = self.tokens(env.file).get_identifier(at);
+            if env.get(id).is_none()
+                && let Some(c) = self.caches.as_deref_mut()
+            {
+                c.type_names.insert((env.file, id), ty);
+            }
+        }
+    }
+
     /// `n` as a type: a value that isn't one is a problem.
     pub fn ty(&mut self, env: &Env, n: NodeId) -> Result<TypeId, Stop> {
+        let tree = self.tree(env.file);
+        if tree.kind(n) == K::Name
+            && let Some(at) = tree.token(n)
+        {
+            let id = self.tokens(env.file).get_identifier(at);
+            if env.get(id).is_none() {
+                if let Some(caches) = self.caches.as_deref() {
+                    if let Some(&ty) = caches.type_names.get(&(env.file, id)) {
+                        return Ok(ty);
+                    }
+                } else if let Some(&ty) = self.s.check_caches.type_names.get(&(env.file, id)) {
+                    return Ok(ty);
+                }
+                let ty = match self.name(env, n, id)? {
+                    CtValue::Type(t) => t,
+                    _ => return self.fail(env, n, Problem::NotAType),
+                };
+                if let Some(caches) = self.caches.as_deref_mut() {
+                    caches.type_names.insert((env.file, id), ty);
+                }
+                return Ok(ty);
+            }
+        }
         match self.fold(env, n)? {
             CtValue::Type(t) => Ok(t),
             _ => self.fail(env, n, Problem::NotAType),
@@ -255,9 +334,13 @@ impl<'a> Folder<'a> {
             return Ok(v.clone());
         }
         let s = self.s;
-        if let Some(hit) = s.check_caches.lookups.get(&(env.file, name)) {
-            return if hit.len() == 1 {
-                self.entity(env, n, hit[0])
+        let cached = match self.caches.as_deref() {
+            Some(c) => c.lookups.get(&(env.file, name)).map(|v| (v.len(), v.first().copied())),
+            None => s.check_caches.lookups.get(&(env.file, name)).map(|v| (v.len(), v.first().copied())),
+        };
+        if let Some((len, first)) = cached {
+            return if len == 1 {
+                self.entity(env, n, first.expect("one"))
             } else {
                 self.fail(env, n, Problem::NeedsVm)
             };
@@ -270,8 +353,13 @@ impl<'a> Folder<'a> {
         };
         match res {
             Lookup::Found(ids) => {
-                if ids.len() == 1 {
-                    self.entity(env, n, ids[0])
+                let len = ids.len();
+                let first = ids.first().copied();
+                if let Some(caches) = self.caches.as_deref_mut() {
+                    caches.lookups.insert((env.file, name), SmallVec::from_slice(&ids));
+                }
+                if len == 1 {
+                    self.entity(env, n, first.expect("one"))
                 } else {
                     // an overload set is a call's to pick, which needs argument types
                     self.fail(env, n, Problem::NeedsVm)
@@ -302,10 +390,7 @@ impl<'a> Folder<'a> {
                 _ => Err(Stop::Failed),
             },
             EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait => {
-                Ok(CtValue::Type(self.s.types.intern(Type::Nominal {
-                    entity: e,
-                    args: Box::new([]),
-                })))
+                Ok(CtValue::Type(self.s.entities.nominal_type(e, &self.s.types)))
             }
             EntityKind::Function(_) | EntityKind::Instance => Ok(CtValue::Function(e)),
             EntityKind::Import(Import::Compiler) => Ok(CtValue::Builtin(Box::new([]))),

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dark_lang_adt::map::{FastMap, FastSet};
+use dark_lang_common::index::Index;
 use dark_lang_common::lexer::source_manager::SourceManager;
 use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
 use dark_lang_common::value_store::SharedValueStores;
@@ -16,7 +17,7 @@ use dark_lang_dil::parser::ir::layout::Rules;
 use dark_lang_features::target::TargetSpec;
 
 use crate::check::side::Side;
-use crate::check::CheckCaches;
+use crate::check::{CheckCaches, Walk};
 use crate::comptime::fold::CallMemo;
 use crate::ids::{CommonIds, EntityId, FileId, PackageId, TaskId};
 use crate::sched::task::{AnyTask, CheckTask, DeclareTask, HeaderTask, LexTask, ParseTask, SizeTask};
@@ -50,6 +51,40 @@ pub struct WellKnownBindings {
     pub type_info: Option<EntityId>,
 }
 
+/// Dense per-file side-table storage indexed directly by [`FileId`] (O(1) array indexing, zero hashing).
+#[derive(Default)]
+pub struct FileSides(Vec<Option<Side>>);
+
+impl FileSides {
+    #[inline]
+    pub fn get(&self, file: &FileId) -> Option<&Side> {
+        self.0.get(file.index())?.as_ref()
+    }
+
+    #[inline]
+    pub fn remove(&mut self, file: &FileId) -> Option<Side> {
+        self.0.get_mut(file.index())?.take()
+    }
+
+    #[inline]
+    pub fn insert(&mut self, file: FileId, side: Side) -> Option<Side> {
+        let i = file.index();
+        if i >= self.0.len() {
+            self.0.resize_with(i + 1, || None);
+        }
+        self.0[i].replace(side)
+    }
+}
+
+impl std::ops::Index<&FileId> for FileSides {
+    type Output = Side;
+
+    #[inline]
+    fn index(&self, file: &FileId) -> &Side {
+        self.get(file).expect("no side table for file")
+    }
+}
+
 pub struct Session {
     pub stores: Arc<SharedValueStores>,
     pub common: CommonIds,
@@ -76,7 +111,9 @@ pub struct Session {
     /// The places a compile-time problem was reported at: each is reported once.
     pub reported: FastSet<(FileId, TokenIndex)>,
     /// Each file's side tables (what the checker found of each node), made when a body of it is first checked.
-    pub sides: FastMap<FileId, Side>,
+    pub sides: FileSides,
+    /// Pooled `Walk` buffers recycled across completed `CheckTask`s to preserve map/vector capacities.
+    pub(crate) walk_pool: Vec<Walk>,
     /// Each instance's side table (its body checked with its arguments), apart from its file's.
     pub instance_sides: FastMap<EntityId, Side>,
     /// Each function's core (its `Desugared` stage), or what in it isn't desugared yet.
@@ -123,7 +160,8 @@ impl Session {
             bindings: FastMap::default(),
             well_known: WellKnownBindings::default(),
             trusted_declared: false,
-            sides: FastMap::default(),
+            sides: FileSides::default(),
+            walk_pool: Vec::new(),
             cores: FastMap::default(),
             instance_sides: FastMap::default(),
             comptime: FastMap::default(),
@@ -218,7 +256,7 @@ impl Driver for Session {
                 AnyTask::Desugar(crate::sched::task::DesugarTask { entity })
             }
             UnitId::Entity(entity) if producer.stage() == EntityStage::Runnable as u8 => {
-                AnyTask::Run(crate::sched::task::RunTask { entity })
+                AnyTask::Run(crate::sched::task::RunTask::new(entity))
             }
             unit => unreachable!("no task makes {unit}"),
         }

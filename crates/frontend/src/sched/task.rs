@@ -306,9 +306,14 @@ pub struct HeaderTask {
 impl HeaderTask {
     fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
         let e = self.entity;
-        let mut folder = Folder::new(s, cx.stages());
-        let built = header::build(&mut folder, e);
-        let problems = std::mem::take(&mut folder.problems);
+        let mut caches = std::mem::take(&mut s.check_caches);
+        let (built, problems) = {
+            let mut folder = Folder::with_caches(s, cx.stages(), &mut caches);
+            let built = header::build(&mut folder, e);
+            let problems = std::mem::take(&mut folder.problems);
+            (built, problems)
+        };
+        s.check_caches = caches;
         match built {
             Ok(h) => {
                 if !problems.is_empty() {
@@ -434,16 +439,30 @@ impl CheckTask {
             None => s.sides.remove(&file).unwrap_or_else(|| Side::new(tree.len())),
         };
         let mut caches = std::mem::take(&mut s.check_caches);
-        let walk = self.walk.get_or_insert_with(|| Walk::new(file, tree, &mut side, body, instance.is_some()));
+        let walk = self.walk.get_or_insert_with(|| {
+            let mut w = s.walk_pool.pop().unwrap_or_else(Walk::empty);
+            w.reset(file, tree, &mut side, body, instance.is_some());
+            w
+        });
         let Some(Header::Function(h)) = s.entities.header(e) else {
             s.check_caches = caches;
             match instance {
-                Some(_) => s.instance_sides.insert(e, side),
-                None => s.sides.insert(file, side),
-            };
+                Some(_) => {
+                    s.instance_sides.insert(e, side);
+                }
+                None => {
+                    s.sides.insert(file, side);
+                }
+            }
             return Step::Fail;
         };
         let has_builtin = s.sources.get(file).scope.get().is_some_and(|sc| sc.has_builtin());
+        let params_node = if comptime { crate::syntax::NodeId::INVALID } else { tree.child(func, 1) };
+        let param_nodes: SmallVec<[crate::syntax::NodeId; 8]> = if params_node.is_valid() {
+            tree.nodes(params_node).collect()
+        } else {
+            SmallVec::new()
+        };
         let keys = {
             let mut c = Checker {
                 s,
@@ -455,7 +474,8 @@ impl CheckTask {
                 header: h,
                 // an instance's binders are its generic function's
                 me: instance.as_ref().map_or(e, |of| of.f),
-                params: if comptime { crate::syntax::NodeId::INVALID } else { tree.child(func, 1) },
+                params: params_node,
+                param_nodes,
                 extension: entity.owner,
                 instances: SmallVec::new(),
                 has_builtin,
@@ -471,15 +491,24 @@ impl CheckTask {
         };
         s.check_caches = caches;
         match instance {
-            Some(_) => s.instance_sides.insert(e, side),
-            None => s.sides.insert(file, side),
-        };
+            Some(_) => {
+                s.instance_sides.insert(e, side);
+            }
+            None => {
+                s.sides.insert(file, side);
+            }
+        }
         if !walk.is_done() {
             debug_assert!(!keys.is_empty(), "a deferred node waits on a key");
             return Step::Wait(keys);
         }
         let mut problems = std::mem::take(&mut walk.problems);
         let foreign = std::mem::take(&mut walk.foreign);
+        if let Some(done_walk) = self.walk.take()
+            && s.walk_pool.len() < 16
+        {
+            s.walk_pool.push(done_walk);
+        }
         if !problems.is_empty() {
             problems.sort_by_key(|(at, _)| at.index());
             report_checked(s, file, problems);
@@ -528,14 +557,18 @@ impl DesugarTask {
 }
 
 /// Runs a computed argument (`Comptime` entity, section 3) at compile time: once its expression is checked, it is lowered
-/// with what it calls (`lower_in`, which says what it still needs: this task waits on that and starts over), run on the
-/// session's VM,
-/// and its value kept (`Session::comptime`). A failure is reported at the expression.
+/// with what it calls (using a resumable [`LowerSession`], preserving lowered functions across `Step::Wait` pauses), run
+/// on the session's VM, and its value kept (`Session::comptime`). A failure is reported at the expression.
 pub struct RunTask {
     pub entity: EntityId,
+    lower: Option<Box<crate::lower::LowerSession>>,
 }
 
 impl RunTask {
+    pub fn new(entity: EntityId) -> Self {
+        RunTask { entity, lower: None }
+    }
+
     fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
         let e = self.entity;
         let body = cx.stages().key(UnitId::Entity(e), EntityStage::Body);
@@ -560,11 +593,13 @@ impl RunTask {
             cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Runnable));
             return Step::Done;
         }
-        let program = match crate::lower::lower_in(s, cx.stages(), &[e], true) {
+        let lower = self.lower.get_or_insert_with(|| Box::new(crate::lower::LowerSession::new(&[e], true)));
+        let program = match lower.step(s, cx.stages()) {
             Ok(p) => p,
             Err(crate::lower::LowerStop::Need(keys)) => return Step::Wait(keys.into_iter().collect()),
             Err(crate::lower::LowerStop::Fail(why)) => return self.fail(s, &why),
         };
+        self.lower = None;
         let name = program.roots[0].1.clone();
         s.comptime_runs += 1;
         match crate::comptime::run::run(s, e, &program.built, &name) {

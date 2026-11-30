@@ -89,13 +89,40 @@ pub struct Fit {
     pub(super) sure: bool,
 }
 
-/// Session-scoped checker caches (frontend-arch.md section 9), moved mutably into `Checker` so lookups use plain
-/// `FastMap`s with zero atomic lock overhead and inline `SmallVec`s (no heap spills for operator overload sets).
+/// Key for the direct monomorphic operator resolution cache: `(file, op, t0, t1, shape)`.
+/// `shape`: `0` = binary `(Typed, Typed)`, `1` = binary `(Typed, Int)`, `2` = binary `(Int, Typed)`, `3` = unary `(Typed)`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct OpKey {
+    pub(crate) file: FileId,
+    pub(crate) op: IdentifierId,
+    pub(crate) t0: TypeId,
+    pub(crate) t1: TypeId,
+    pub(crate) shape: u8,
+}
+
+/// Cached monomorphic operator resolution, bypassing full overload/candidate machinery on concrete types.
+#[derive(Clone, Copy)]
+pub(crate) struct ResolvedOp {
+    pub(crate) f: EntityId,
+    /// Expected type for the `Int` literal operand when `shape` is `1` or `2` (`TypeId::INVALID` otherwise).
+    pub(crate) param_ty: TypeId,
+    pub(crate) result: TypeId,
+    /// True for compound assignment (`a += b` lowered via `+`).
+    pub(crate) compound: bool,
+}
+
+/// Session-scoped checker caches (frontend-arch.md section 9), moved mutably into `Checker` and `HeaderTask` so
+/// lookups use plain `FastMap`s with zero atomic lock overhead and inline `SmallVec`s.
 #[derive(Default)]
 pub struct CheckCaches {
     pub(crate) lookups: FastMap<(FileId, IdentifierId), SmallVec<[EntityId; 4]>>,
+    /// Cached file-level plain type names (`Point`, `i32`, `Shape`, `type`) -> `TypeId`, shared by `HeaderTask` and `Checker`.
+    pub(crate) type_names: FastMap<(FileId, IdentifierId), TypeId>,
+    /// Cached 0- or 1-parameter `Type::Fn` types keyed by `(param_or_invalid, result)` for fast closure typing.
+    pub(crate) fn1_types: FastMap<(TypeId, TypeId), TypeId>,
     pub(crate) methods: FastMap<(FileId, TypeId, IdentifierId), SmallVec<[Method; 4]>>,
     pub(crate) op_overloads: FastMap<(FileId, IdentifierId, TypeId, TypeId), SmallVec<[Method; 4]>>,
+    pub(crate) resolved_ops: FastMap<OpKey, ResolvedOp>,
     pub(crate) candidates: FastMap<(EntityId, SmallVec<[Option<TypeId>; 4]>), Option<Fit>>,
 }
 
@@ -192,6 +219,14 @@ impl Problem {
     }
 }
 
+/// What kind of construct owns a pattern root (`match` arm, `for` loop clause, or `is` / `!is` test).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SubjectKind {
+    Match,
+    Loop,
+    Is,
+}
+
 /// The walk of one body: where the cursor is, what waits, what was found.
 pub struct Walk {
     pub file: FileId,
@@ -206,8 +241,8 @@ pub struct Walk {
     pub foreign: Vec<crate::comptime::fold::Located>,
     /// Something not checked yet was reported: the rest of its kind in this body is poisoned quietly.
     pub(super) reported_unchecked: bool,
-    /// Each `match` arm's and loop clause's pattern root -> `(subject, elements)` (O(1) lookup, empty in most bodies).
-    pub(super) subjects: FastMap<NodeId, (NodeId, bool)>,
+    /// Each `match` arm's, loop clause's, and `is` test's pattern root -> `(subject, kind)`.
+    pub(super) subjects: FastMap<NodeId, (NodeId, SubjectKind)>,
     /// The closures whose reader gave them a function type: the closure, and the result its body must have.
     pub(super) finished: SmallVec<[(NodeId, TypeId); 2]>,
     /// Each node's parent, made the first time a node asks for its enclosing constructs (`break`, `is`, `unsafe`).
@@ -242,6 +277,8 @@ pub struct Checker<'a> {
     pub me: EntityId,
     /// The function's `Params` node: a parameter's place in it is its place in the header.
     pub params: NodeId,
+    /// Pre-extracted parameter declaration nodes of `params` for O(k) slice lookup without CST token filtering.
+    pub param_nodes: SmallVec<[NodeId; 8]>,
     /// In an extension's member: the extension (its target is `Self`, its binders name its parameters).
     pub extension: Option<EntityId>,
     /// The extension methods an overload is resolving, with the arguments their extension's binders got from the
@@ -255,18 +292,59 @@ pub struct Checker<'a> {
 }
 
 impl Walk {
+    /// Creates a blank `Walk` ready to be initialized via [`Walk::reset`].
+    pub fn empty() -> Self {
+        Walk {
+            file: FileId::INVALID,
+            start: 0,
+            cursor: 0,
+            end: 0,
+            deferred: SmallVec::new(),
+            problems: Vec::new(),
+            foreign: Vec::new(),
+            reported_unchecked: false,
+            subjects: FastMap::default(),
+            finished: SmallVec::new(),
+            parents: None,
+            breaks: FastMap::default(),
+            is_scopes: FastMap::default(),
+            facts: None,
+            jumps: FastMap::default(),
+            arms: FastMap::default(),
+            ct_conds: dark_lang_adt::map::FastSet::default(),
+        }
+    }
+
     /// The walk of `body` (a `Block` or an `ExprBody`): its subtree's ids, from its first descendant to itself. A
     /// type written in it (a local's `x: T`, a struct literal's `P { }`) is not a value: its nodes are skipped (the node
     /// that writes it folds it).
     pub fn new(file: FileId, tree: &Tree, side: &mut Side, body: NodeId, is_instance: bool) -> Self {
+        let mut w = Self::empty();
+        w.reset(file, tree, side, body, is_instance);
+        w
+    }
+
+    /// Re-initializes a pooled `Walk` for `body`, preserving allocated map/vector capacities across functions.
+    pub fn reset(&mut self, file: FileId, tree: &Tree, side: &mut Side, body: NodeId, is_instance: bool) {
         let start = first(tree, body).index();
         let end = body.index();
-        let mut subjects = FastMap::default();
-        // `#run e`: `e` is checked as an entity of its own (section 40), so this walk goes from `e`'s first node to the
-        // `#run` and leaves `e`'s nodes alone.
-        let mut jumps = FastMap::default();
-        let mut arms = FastMap::default();
-        let mut ct_conds = dark_lang_adt::map::FastSet::default();
+        self.file = file;
+        self.start = start;
+        self.cursor = start;
+        self.end = end;
+        self.deferred.clear();
+        self.problems.clear();
+        self.foreign.clear();
+        self.reported_unchecked = false;
+        self.subjects.clear();
+        self.finished.clear();
+        self.parents = None;
+        self.breaks.clear();
+        self.is_scopes.clear();
+        self.facts = None;
+        self.jumps.clear();
+        self.arms.clear();
+        self.ct_conds.clear();
         // Single backwards pass over post-order nodes: a parent precedes its descendants, so `#run` jumps straight over
         // its child subtree and `Quote` skips its descendants in one pass.
         let mut i = end + 1;
@@ -276,7 +354,7 @@ impl Walk {
             match tree.kind(n) {
                 K::Run if i < end => {
                     let lo = first(tree, tree.child(n, 0)).index();
-                    jumps.insert(lo, i);
+                    self.jumps.insert(lo, i);
                     i = lo;
                 }
                 // a local's written type, a struct literal's type: folded by their node, not read as values
@@ -316,7 +394,7 @@ impl Walk {
                 // `x is p`: its pattern is checked whole against `x`
                 K::Is | K::NotIs => {
                     let root = tree.child(n, 1);
-                    subjects.insert(root, (tree.child(n, 0), false));
+                    self.subjects.insert(root, (tree.child(n, 0), SubjectKind::Is));
                     skip_descendants(tree, side, root);
                 }
                 // a label is no value
@@ -345,17 +423,17 @@ impl Walk {
                         let last = (tree.kind(captures[3]) != K::None).then_some(captures[3]);
                         let mut after: SmallVec<[NodeId; 4]> = elifs.clone();
                         after.extend(last);
-                        arms.insert(captures[0], (captures[1], after));
+                        self.arms.insert(captures[0], (captures[1], after));
                         if ct {
-                            ct_conds.insert(captures[0]);
+                            self.ct_conds.insert(captures[0]);
                         }
                         for (k, &e) in elifs.iter().enumerate() {
                             let parts: SmallVec<[NodeId; 2]> = tree.nodes(e).collect();
                             let mut after: SmallVec<[NodeId; 4]> = elifs[k + 1..].iter().copied().collect();
                             after.extend(last);
-                            arms.insert(parts[0], (parts[1], after));
+                            self.arms.insert(parts[0], (parts[1], after));
                             if ct {
-                                ct_conds.insert(parts[0]);
+                                self.ct_conds.insert(parts[0]);
                             }
                         }
                     }
@@ -378,7 +456,7 @@ impl Walk {
                     Some(BuiltinForm::LoopClause) => {
                         let mut captures = tree.nodes(n);
                         if let (Some(root), Some(iterable)) = (captures.next(), captures.next()) {
-                            subjects.insert(root, (iterable, true));
+                            self.subjects.insert(root, (iterable, SubjectKind::Loop));
                             skip_descendants(tree, side, root);
                         }
                     }
@@ -388,7 +466,7 @@ impl Walk {
                         if let (Some(subject), Some(arm_list)) = (captures.next(), captures.next()) {
                             for arm in tree.nodes(arm_list) {
                                 if let Some(root) = tree.nodes(arm).next() {
-                                    subjects.insert(root, (subject, false));
+                                    self.subjects.insert(root, (subject, SubjectKind::Match));
                                     skip_descendants(tree, side, root);
                                 }
                             }
@@ -398,25 +476,6 @@ impl Walk {
                 },
                 _ => {}
             }
-        }
-        Walk {
-            file,
-            start,
-            cursor: start,
-            end,
-            deferred: SmallVec::new(),
-            problems: Vec::new(),
-            foreign: Vec::new(),
-            reported_unchecked: false,
-            subjects,
-            finished: SmallVec::new(),
-            parents: None,
-            breaks: FastMap::default(),
-            is_scopes: FastMap::default(),
-            facts: None,
-            jumps,
-            arms,
-            ct_conds,
         }
     }
 
@@ -433,26 +492,57 @@ impl Walk {
                 }
             }
             let mut progressed = c.walk.deferred.len() < before;
-            while c.walk.cursor <= c.walk.end {
-                if !c.walk.jumps.is_empty()
-                    && let Some(&to) = c.walk.jumps.get(&c.walk.cursor)
-                {
-                    c.walk.cursor = to;
+            if c.walk.jumps.is_empty() && c.walk.arms.is_empty() {
+                let unit = c.unit();
+                while c.walk.cursor <= c.walk.end {
+                    let n = NodeId::new(c.walk.cursor as i32);
+                    c.walk.cursor += 1;
+                    progressed = true;
+                    if c.side.state(n) == NodeState::Unvisited {
+                        match c.tree.kind(n) {
+                            K::Name
+                            | K::None
+                            | K::Block
+                            | K::List
+                            | K::NamedArg
+                            | K::FieldInit
+                            | K::StructBase
+                            | K::Discard
+                            | K::ClosureParams
+                            | K::Unit
+                            | K::Defer
+                            | K::InterpText
+                            | K::SpecText
+                            | K::Ssa => c.side.set(n, NodeState::Done, Some(unit)),
+                            K::Int | K::Real | K::ImplicitMember | K::ImplicitStruct => {
+                                c.side.set(n, NodeState::Soft, None);
+                            }
+                            _ => c.one(n, &mut keys),
+                        }
+                    }
                 }
-                let n = NodeId::new(c.walk.cursor as i32);
-                c.walk.cursor += 1;
-                progressed = true;
-                if c.side.state(n) == NodeState::Unvisited {
-                    c.one(n, &mut keys);
-                }
-                // an instance's `if` arm whose condition isn't decided yet: its arms wait for it (one it rules out isn't
-                // checked)
-                if !c.walk.arms.is_empty()
-                    && !keys.is_empty()
-                    && c.side.state(n) == NodeState::Deferred
-                    && c.walk.arms.contains_key(&n)
-                {
-                    return keys;
+            } else {
+                while c.walk.cursor <= c.walk.end {
+                    if !c.walk.jumps.is_empty()
+                        && let Some(&to) = c.walk.jumps.get(&c.walk.cursor)
+                    {
+                        c.walk.cursor = to;
+                    }
+                    let n = NodeId::new(c.walk.cursor as i32);
+                    c.walk.cursor += 1;
+                    progressed = true;
+                    if c.side.state(n) == NodeState::Unvisited {
+                        c.one(n, &mut keys);
+                    }
+                    // an instance's `if` arm whose condition isn't decided yet: its arms wait for it (one it rules out isn't
+                    // checked)
+                    if !c.walk.arms.is_empty()
+                        && !keys.is_empty()
+                        && c.side.state(n) == NodeState::Deferred
+                        && c.walk.arms.contains_key(&n)
+                    {
+                        return keys;
+                    }
                 }
             }
             // a node waits on another of this body (a closure's body on the type its reader gives its parameters):
@@ -532,9 +622,9 @@ impl<'a> Checker<'a> {
 
     fn visit(&mut self, n: NodeId) -> Visit {
         if !self.walk.subjects.is_empty()
-            && let Some(&(subject, elements)) = self.walk.subjects.get(&n)
+            && let Some(&(subject, kind)) = self.walk.subjects.get(&n)
         {
-            return self.pattern_root(n, subject, elements);
+            return self.pattern_root(n, subject, kind);
         }
         let t = self.tree;
         match t.kind(n) {

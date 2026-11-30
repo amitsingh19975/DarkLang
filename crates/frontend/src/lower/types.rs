@@ -1,5 +1,6 @@
 //! Type concretization, dependent signature solving, and cached DIL type lowering for [`FnCx`].
 
+use dark_lang_common::index::Index;
 use dark_lang_dil::builder::prelude::Ty;
 use smallvec::SmallVec;
 
@@ -69,6 +70,49 @@ impl<'a> FnCx<'a> {
                 Err(format!("waits on {key:?}"))
             }
             Err(_) => Err(self.not_yet(n, &format!("a value of `{}`", crate::types::display::name(self.s, ty)))),
+        }
+    }
+
+    /// Pre-warms `lw.ir_types` for all locals and nodes in `self.core` before touching the DIL builder, recording any
+    /// unreached type headers in `lw.need` so the function can be deferred without emitting partial IR.
+    pub(super) fn prewarm_core_types(&self, lw: &mut Lowerer) {
+        let mut check_ty = |raw: TypeId| {
+            if !raw.is_valid() {
+                return;
+            }
+            let ty = match self.s.types.get(raw) {
+                Type::Dependent { owner, .. } if *owner == self.me => match self.solve(raw, self.h.params.len()) {
+                    Ok(t) => t,
+                    Err(_) => return,
+                },
+                _ => self.concrete(raw),
+            };
+            if lw.ir_types.contains_key(&ty) {
+                return;
+            }
+            match self.s.types.get(ty) {
+                Type::Unit | Type::Never => {
+                    lw.ir_types.insert(ty, None);
+                }
+                Type::Deferred | Type::Param { .. } | Type::Dependent { .. } => {}
+                _ => match Sizer::eager(self.s, self.stages).ir(ty) {
+                    Ok(ir) => {
+                        lw.ir_types.insert(ty, Some(Ty::from_ir(ir)));
+                    }
+                    Err(crate::types::layout::SizeStop::Wait(key)) => {
+                        if !lw.need.contains(&key) {
+                            lw.need.push(key);
+                        }
+                    }
+                    Err(_) => {}
+                },
+            }
+        };
+        for local in &self.core.locals {
+            check_ty(local.ty);
+        }
+        for node in &self.core.nodes {
+            check_ty(node.ty);
         }
     }
 

@@ -2,12 +2,13 @@
 
 use std::panic::Location;
 
+use dark_lang_common::value_store::StringLiteralId;
 use smallvec::SmallVec;
 
 use super::{Attr, Block, Builder, NameScope, Op, Ty, Value, Values};
 use crate::parser::ir::{
     flags::OpFlags,
-    ids::OpId,
+    ids::{AttrId, OpId},
     loc::TokenSpanIndex,
     op::{RegionKind, Use},
     value::ValueDef,
@@ -22,11 +23,12 @@ use crate::parser::ir::{
 pub struct OpBuilder<'b> {
     b: &'b mut Builder,
     op: OpId,
-    name: String,
     at: &'static Location<'static>,
     poisoned: bool,
     result_tys: SmallVec<[Ty; 2]>,
     results: Option<Values>,
+    /// Buffered attributes flushed in a single `AttrValue::Dict` intern on region entry / `build()`.
+    pending_attrs: SmallVec<[(StringLiteralId, AttrId); 4]>,
 }
 
 impl<'b> OpBuilder<'b> {
@@ -35,23 +37,33 @@ impl<'b> OpBuilder<'b> {
         OpBuilder {
             b,
             op,
-            name: name.to_owned(),
             at,
             poisoned: false,
             result_tys: SmallVec::new(),
             results: None,
+            pending_attrs: SmallVec::new(),
         }
     }
 
     /// Records a mistake in this op and makes it not be built.
     pub(crate) fn error(&mut self, message: impl Into<String>) {
         self.poisoned = true;
-        self.b.fail(Some(&self.name), message, self.at);
+        let name = self.b.module.get_string(self.b.module.op(self.op).name).to_owned();
+        self.b.fail(Some(&name), message, self.at);
+    }
+
+    #[inline]
+    fn flush_attrs(&mut self) {
+        if !self.pending_attrs.is_empty() {
+            self.b.set_attrs_batch(self.op, &self.pending_attrs);
+            self.pending_attrs.clear();
+        }
     }
 
     /// Sets an attribute that is already an attribute of the context.
-    pub(crate) fn attr_by_id(self, key: &str, id: crate::parser::ir::ids::AttrId) -> Self {
-        self.b.set_attr_id(self.op, key, id);
+    pub(crate) fn attr_by_id(mut self, key: &str, id: AttrId) -> Self {
+        let key_id = self.b.attr_key_id(key);
+        self.pending_attrs.push((key_id, id));
         self
     }
 
@@ -130,7 +142,8 @@ impl<'b> OpBuilder<'b> {
     pub fn attr(mut self, key: &str, value: impl Into<Attr>) -> Self {
         let id = self.b.attr_id(&value.into(), self.at);
         if dark_lang_common::index::Index::is_valid(&id) {
-            self.b.set_attr_id(self.op, key, id);
+            let key_id = self.b.attr_key_id(key);
+            self.pending_attrs.push((key_id, id));
         } else {
             self.poisoned = true;
         }
@@ -178,7 +191,7 @@ impl<'b> OpBuilder<'b> {
         args: &[Ty],
         body: impl FnOnce(&mut Builder, &Values) -> R,
     ) -> Self {
-        let named: Vec<_> = args.iter().map(|&t| (None, t)).collect();
+        let named: SmallVec<[(Option<&str>, Ty); 4]> = args.iter().map(|&t| (None, t)).collect();
         self.with_region(kind, &named, body);
         self
     }
@@ -191,7 +204,8 @@ impl<'b> OpBuilder<'b> {
         args: &[(Option<&str>, Ty)],
         body: impl FnOnce(&mut Builder, &Values) -> R,
     ) -> R {
-        self.make_results();
+        self.flush_attrs();
+        self.ensure_results();
         let region = self.b.new_region(self.op, kind);
         let block = self.b.new_block(region, None, args);
         let isolated = self
@@ -213,13 +227,14 @@ impl<'b> OpBuilder<'b> {
 
     // MARK: Finishing
 
-    /// Makes the results (once).
-    fn make_results(&mut self) -> Values {
-        if let Some(r) = &self.results {
-            return r.clone();
+    /// Makes the results once, storing them in `self.results`.
+    fn ensure_results(&mut self) {
+        if self.results.is_some() {
+            return;
         }
         let mut out = Values::new();
-        for &ty in &self.result_tys.clone() {
+        for i in 0..self.result_tys.len() {
+            let ty = self.result_tys[i];
             let v = self.b.new_value(ty, ValueDef::OpResult { op: self.op });
             self.b
                 .module
@@ -228,8 +243,7 @@ impl<'b> OpBuilder<'b> {
                 .push((v.id, TokenSpanIndex::INVALID));
             out.0.push(v);
         }
-        self.results = Some(out.clone());
-        out
+        self.results = Some(out);
     }
 
     /// Finishes the op and returns its results. If something was wrong with the op, it is not
@@ -239,6 +253,8 @@ impl<'b> OpBuilder<'b> {
             self.b.module.remove_op(self.op);
             return self.result_tys.iter().map(|_| Value::POISON).collect();
         }
-        self.make_results()
+        self.flush_attrs();
+        self.ensure_results();
+        self.results.unwrap_or_else(Values::new)
     }
 }

@@ -65,6 +65,14 @@ impl<'a> Checker<'a> {
         if let Some(t) = self.binder_value(id)? {
             return Ok(Val::Typed(t));
         }
+        if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
+            if hit.len() == 1 {
+                let e = hit[0];
+                self.side.resolve(n, Resolution::Entity(e));
+                return self.entity_value(n, e);
+            }
+            return self.problem(n, Problem::NotAValue(self.text(n)));
+        }
         match self.lookup_module(id, true) {
             Lookup::Found(ids) if ids.len() == 1 => {
                 let e = ids[0];
@@ -126,7 +134,7 @@ impl<'a> Checker<'a> {
         }
         if matches!(t.kind(decl), K::Param | K::VariadicParam) {
             // a parameter of this function; one of a function inside the body comes with local functions
-            let Some(index) = t.nodes(self.params).position(|p| p == decl) else {
+            let Some(index) = self.param_nodes.iter().position(|&p| p == decl) else {
                 return self.unchecked_val(n, "a parameter of a local function");
             };
             self.side.resolve(n, Resolution::Param(index as u16));
@@ -360,6 +368,20 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether `v` fits `ty` if any `Val::Int` were replaced by an arbitrary in-range integer (used to verify
+    /// monomorphic int-literal operator cache soundness).
+    #[inline]
+    pub(super) fn fits_ignoring_int_range(&self, v: Val, ty: TypeId) -> bool {
+        match v {
+            Val::Int(_) => {
+                ty == self.s.types.deferred()
+                    || matches!(self.s.types.get(ty), Type::Param { .. })
+                    || self.literal_fits(0, ty).is_some()
+            }
+            _ => self.fits(v, ty),
+        }
+    }
+
     /// A value with no type to take: a literal takes the library's default.
     pub(super) fn settle(&mut self, n: NodeId, v: Val) -> Result<TypeId, Visit> {
         match v {
@@ -407,7 +429,7 @@ impl<'a> Checker<'a> {
     /// `x := v`, `x: T = v`, `x: T`.
     pub(super) fn var(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
-        let (ty_node, value) = (t.child(n, 2), t.child(n, 3));
+        let (_, _, ty_node, value) = t.children4(n);
         let ty = if t.kind(ty_node) == K::None {
             None
         } else {
@@ -474,6 +496,52 @@ impl<'a> Checker<'a> {
 
     /// A type written in this body, folded.
     pub(super) fn fold_type(&mut self, n: NodeId) -> Result<TypeId, Visit> {
+        // Fast path for plain file-level type names (`Point`, `i32`, `Shape`, `type`) when not shadowed by a binder or `Self`:
+        // avoids allocating `Env`, constructing `Folder`, uncached lookup, and `TypeTable::intern`.
+        if self.tree.kind(n) == K::Name
+            && let Some(at) = self.tree.token(n)
+        {
+            let id = self.tokens.get_identifier(at);
+            let shadowed = (self.extension.is_some() && id == self.s.common.self_type)
+                || self.header.has_generic_params && self.header.params.iter().any(|p| p.binder == Some(id) || p.name == id)
+                || self.extension.is_some_and(|ext| {
+                    matches!(self.s.entities.header(ext), Some(Header::Extension { binders, .. }) if binders.contains(&id))
+                });
+            if !shadowed {
+                if let Some(&ty) = self.caches.type_names.get(&(self.walk.file, id)) {
+                    return Ok(ty);
+                }
+                let found_entity = if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
+                    (hit.len() == 1).then_some(hit[0])
+                } else {
+                    match self.lookup_module(id, false) {
+                        Lookup::Found(ids) if ids.len() == 1 => Some(ids[0]),
+                        Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
+                        _ => None,
+                    }
+                };
+                if let Some(e) = found_entity {
+                    match self.s.entities.get(e).kind {
+                        EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait => {
+                            let ty = self.s.entities.nominal_type(e, &self.s.types);
+                            self.caches.type_names.insert((self.walk.file, id), ty);
+                            return Ok(ty);
+                        }
+                        EntityKind::Constant => {
+                            if let Header::Constant(CtValue::Type(ty)) = self.header(e)? {
+                                self.caches.type_names.insert((self.walk.file, id), *ty);
+                                return Ok(*ty);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if id == self.s.common.type_kw {
+                    let ty = self.s.types.type_type();
+                    self.caches.type_names.insert((self.walk.file, id), ty);
+                    return Ok(ty);
+                }
+            }
+        }
         let mut folder = Folder::new(self.s, self.stages);
         // a generic function's types hold its parameters (`Base(a.Type)` with `a: Integer`): what needs them waits for
         // an instance, quietly

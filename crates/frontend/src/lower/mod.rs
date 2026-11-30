@@ -64,9 +64,13 @@ impl From<String> for LowerStop {
 /// Lowers the functions `roots` (none of them generic) and everything they call, running the stages it needs. An error is a
 /// sentence with the place it is about (`file:line:col`): checking errors are reported as they always are, and lowering
 /// stops at them.
+///
+/// Uses a resumable [`LowerSession`] so already-lowered functions in the DIL [`Builder`] are preserved across
+/// `LowerStop::Need` pauses rather than discarded and re-lowered.
 pub fn lower(fe: &mut Frontend, roots: &[EntityId]) -> Result<Program, String> {
+    let mut session = LowerSession::new(roots, false);
     loop {
-        match lower_in(&fe.session, fe.sched.stages(), roots, false) {
+        match session.step(&fe.session, fe.sched.stages()) {
             Ok(p) => return Ok(p),
             Err(LowerStop::Fail(e)) => return Err(e),
             Err(LowerStop::Need(keys)) => {
@@ -91,105 +95,217 @@ fn reached(s: &Session, stages: &Stages, e: EntityId, stage: EntityStage, what: 
     }
 }
 
-/// `lower` without running anything: what it needs and isn't reached comes back as `LowerStop::Need` (a task waits on
-/// those keys and lowers again; lowering is deterministic, so starting over makes the same module). The roots are
-/// functions, or computed arguments (`Comptime` entities: a function of no parameters, named `comptime$<id>`).
-///
-/// `into_session_vm`: the module is for the session's VM (`Session::vm`), which may hold some of what it calls already: those
-/// are declared, not defined again.
-pub fn lower_in(s: &Session, stages: &Stages, roots: &[EntityId], into_session_vm: bool) -> Result<Program, LowerStop> {
-    let ctx = s.vm.context().clone();
-    let mut b = Builder::with_context(ctx);
-    let module = {
-        let mut loaded = s.vm.loaded();
-        loaded.modules += 1;
-        loaded.modules
-    };
-    let mut lw = Lowerer {
-        reuse: into_session_vm,
-        module,
-        names: FastMap::default(),
-        exported: FastMap::default(),
-        externs: FastMap::default(),
-        strings: FastMap::default(),
-        queue: VecDeque::new(),
-        sources: FastMap::default(),
-        ir_types: FastMap::default(),
-        empty_ty: None,
-        need: Vec::new(),
-        unchecked: Vec::new(),
-    };
-    // the roots' headers first: an `@export` there names them
-    let mut need = Vec::new();
-    for &r in roots {
-        match reached(s, stages, r, EntityStage::Header, "its signature didn't check") {
-            Err(LowerStop::Need(k)) => need.extend(k),
-            other => other?,
+#[inline]
+fn push_unique(dst: &mut Vec<Key>, keys: impl IntoIterator<Item = Key>) {
+    for k in keys {
+        if !dst.contains(&k) {
+            dst.push(k);
         }
     }
-    if !need.is_empty() {
-        return Err(LowerStop::Need(need));
-    }
-    let mut named_roots = Vec::with_capacity(roots.len());
-    for &r in roots {
-        let inst = Instance { f: r, binders: Box::new([]), ext: Box::new([]) };
-        let name = if s.entities.get(r).kind == EntityKind::Comptime {
-            let name = format!("comptime${}", r.index());
-            lw.names.insert(inst.clone(), name.clone());
-            lw.queue.push_back(inst);
-            name
-        } else {
-            lw.name(s, inst)?
-        };
-        named_roots.push((r, name));
-    }
-    while let Some(inst) = lw.queue.pop_front() {
-        // its body checked (an instance's with its arguments) and desugared: every node typed and resolved
-        let body = body_of(s, stages, &inst);
-        reached(s, stages, body, EntityStage::Desugared, "its body didn't check")?;
-        // a function of another library: its library's name too
-        if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(inst.f) {
-            reached(s, stages, ext.library, EntityStage::Header, "its library didn't check")?;
+}
+
+/// Resumable lowering session: preserves the DIL [`Builder`] and [`Lowerer`] across `LowerStop::Need` waits so
+/// functions already lowered are never discarded, and batches all missing callee/type keys per wave.
+pub struct LowerSession {
+    roots: Vec<EntityId>,
+    reuse: bool,
+    started: bool,
+    /// Snapshot of `s.comptime_runs` when `reuse` is true; if another `RunTask` loads into `s.vm` while parked,
+    /// reset so newly-loaded functions are declared rather than re-defined.
+    vm_epoch: u64,
+    named_roots: Vec<(EntityId, String)>,
+    builder: Option<Builder>,
+    lw: Option<Lowerer>,
+    deferred: VecDeque<Instance>,
+}
+
+impl LowerSession {
+    pub fn new(roots: &[EntityId], into_session_vm: bool) -> Self {
+        LowerSession {
+            roots: roots.to_vec(),
+            reuse: into_session_vm,
+            started: false,
+            vm_epoch: 0,
+            named_roots: Vec::new(),
+            builder: None,
+            lw: None,
+            deferred: VecDeque::new(),
         }
-        let name = lw.names[&inst].clone();
-        if let Err(e) = lw.function(s, stages, &mut b, &inst, body, &name) {
-            // what it was waiting on is not a mistake
-            if !lw.need.is_empty() {
-                return Err(LowerStop::Need(std::mem::take(&mut lw.need)));
+    }
+
+    fn reset(&mut self) {
+        self.started = false;
+        self.named_roots.clear();
+        self.builder = None;
+        self.lw = None;
+        self.deferred.clear();
+    }
+
+    /// Advances lowering until complete, failed, or waiting on a batch of unreached stages.
+    pub fn step(&mut self, s: &Session, stages: &Stages) -> Result<Program, LowerStop> {
+        if self.started && self.reuse && self.vm_epoch != s.comptime_runs {
+            self.reset();
+        }
+        if !self.started {
+            // the roots' headers first: an `@export` there names them
+            let mut need = Vec::new();
+            for &r in &self.roots {
+                match reached(s, stages, r, EntityStage::Header, "its signature didn't check") {
+                    Err(LowerStop::Need(k)) => push_unique(&mut need, k),
+                    other => other?,
+                }
             }
-            return Err(LowerStop::Fail(e));
+            if !need.is_empty() {
+                return Err(LowerStop::Need(need));
+            }
+            let ctx = s.vm.context().clone();
+            let b = Builder::with_context(ctx);
+            let module = {
+                let mut loaded = s.vm.loaded();
+                loaded.modules += 1;
+                loaded.modules
+            };
+            let mut lw = Lowerer {
+                reuse: self.reuse,
+                module,
+                names: FastMap::default(),
+                exported: FastMap::default(),
+                externs: FastMap::default(),
+                strings: FastMap::default(),
+                queue: VecDeque::new(),
+                sources: FastMap::default(),
+                ir_types: FastMap::default(),
+                empty_ty: None,
+                need: Vec::new(),
+                unchecked: Vec::new(),
+            };
+            let mut named_roots = Vec::with_capacity(self.roots.len());
+            for &r in &self.roots {
+                let inst = Instance { f: r, binders: Box::new([]), ext: Box::new([]) };
+                let name = if s.entities.get(r).kind == EntityKind::Comptime {
+                    let name = format!("comptime${}", r.index());
+                    lw.names.insert(inst.clone(), name.clone());
+                    lw.queue.push_back(inst);
+                    name
+                } else {
+                    lw.name(s, inst)?
+                };
+                named_roots.push((r, name));
+            }
+            self.named_roots = named_roots;
+            self.builder = Some(b);
+            self.lw = Some(lw);
+            self.vm_epoch = s.comptime_runs;
+            self.started = true;
         }
-    }
-    // the library symbols named before their library was known: what they say of the symbol, now that it is
-    for e in std::mem::take(&mut lw.unchecked) {
-        if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(e) {
-            reached(s, stages, ext.library, EntityStage::Header, "its library didn't check")?;
+
+        let b = self.builder.as_mut().expect("started builder");
+        let lw = self.lw.as_mut().expect("started lowerer");
+        // Re-enqueue instances deferred from an earlier wave.
+        while let Some(inst) = self.deferred.pop_front() {
+            lw.queue.push_back(inst);
         }
-        lw.agrees(s, e)?;
+        let mut missing = Vec::new();
+        while let Some(inst) = lw.queue.pop_front() {
+            // its body checked (an instance's with its arguments) and desugared: every node typed and resolved
+            let body = body_of(s, stages, &inst);
+            match reached(s, stages, body, EntityStage::Desugared, "its body didn't check") {
+                Ok(()) => {}
+                Err(LowerStop::Need(k)) => {
+                    push_unique(&mut missing, k);
+                    self.deferred.push_back(inst);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+            // a function of another library: its library's name too
+            if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(inst.f) {
+                match reached(s, stages, ext.library, EntityStage::Header, "its library didn't check") {
+                    Ok(()) => {}
+                    Err(LowerStop::Need(k)) => {
+                        push_unique(&mut missing, k);
+                        self.deferred.push_back(inst);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            let name = lw.names[&inst].clone();
+            match lw.function(s, stages, b, &inst, body, &name) {
+                Ok(()) => {}
+                Err(FnFail::NeedBeforeEmit) => {
+                    push_unique(&mut missing, lw.need.drain(..));
+                    self.deferred.push_back(inst);
+                }
+                Err(FnFail::NeedDuringEmit) => {
+                    // Rare fallback (e.g. an `#ir` type binding waiting on a header): discard partial IR cleanly.
+                    push_unique(&mut missing, lw.need.drain(..));
+                    self.reset();
+                    return Err(LowerStop::Need(missing));
+                }
+                Err(FnFail::Fail(e)) => return Err(LowerStop::Fail(e)),
+            }
+        }
+        if !missing.is_empty() {
+            return Err(LowerStop::Need(missing));
+        }
+        // the library symbols named before their library was known: check all headers before mutating `unchecked`
+        for &e in &lw.unchecked {
+            if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(e) {
+                match reached(s, stages, ext.library, EntityStage::Header, "its library didn't check") {
+                    Ok(()) => {}
+                    Err(LowerStop::Need(k)) => push_unique(&mut missing, k),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        if !missing.is_empty() {
+            return Err(LowerStop::Need(missing));
+        }
+        for e in std::mem::take(&mut lw.unchecked) {
+            lw.agrees(s, e)?;
+        }
+        let mut b = self.builder.take().expect("builder");
+        let lw = self.lw.take().expect("lowerer");
+        let named_roots = std::mem::take(&mut self.named_roots);
+        self.started = false;
+        // the string literals' bytes: read-only globals at the module's level
+        let mut strings: Vec<(Vec<u8>, String)> = lw.strings.into_iter().collect();
+        strings.sort_by(|a, b| a.1.cmp(&b.1));
+        let i8 = b.i8();
+        for (bytes, name) in strings {
+            let n = bytes.len().max(1);
+            let ctx = s.vm.context();
+            let array = Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Array {
+                elem: i8.ir(),
+                len: dark_lang_dil::parser::ir::types::Dim::Fixed(n as u64),
+            }));
+            let tensor = b.tensor(&[n as i64], i8);
+            let mut data: Vec<i64> = bytes.iter().map(|&c| i64::from(c as i8)).collect();
+            data.resize(n, 0);
+            b.op("llvm.mlir.global")
+                .symbol(&name)
+                .attr("global_type", Attr::ty(array))
+                .attr("constant", Attr::unit())
+                .attr("value", Attr::DenseInts(tensor, data))
+                .build();
+        }
+        let built = b.finish().map_err(|e| LowerStop::Fail(format!("the lowered IR is wrong (a lowering bug):\n{e}")))?;
+        Ok(Program { built, roots: named_roots })
     }
-    // the string literals' bytes: read-only globals at the module's level
-    let mut strings: Vec<(Vec<u8>, String)> = lw.strings.into_iter().collect();
-    strings.sort_by(|a, b| a.1.cmp(&b.1));
-    let i8 = b.i8();
-    for (bytes, name) in strings {
-        let n = bytes.len().max(1);
-        let ctx = s.vm.context();
-        let array = Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Array {
-            elem: i8.ir(),
-            len: dark_lang_dil::parser::ir::types::Dim::Fixed(n as u64),
-        }));
-        let tensor = b.tensor(&[n as i64], i8);
-        let mut data: Vec<i64> = bytes.iter().map(|&c| i64::from(c as i8)).collect();
-        data.resize(n, 0);
-        b.op("llvm.mlir.global")
-            .symbol(&name)
-            .attr("global_type", Attr::ty(array))
-            .attr("constant", Attr::unit())
-            .attr("value", Attr::DenseInts(tensor, data))
-            .build();
-    }
-    let built = b.finish().map_err(|e| LowerStop::Fail(format!("the lowered IR is wrong (a lowering bug):\n{e}")))?;
-    Ok(Program { built, roots: named_roots })
+}
+
+/// One-shot lowering without running the scheduler; prefer [`LowerSession`] when resuming across `Need` waits.
+pub fn lower_in(s: &Session, stages: &Stages, roots: &[EntityId], into_session_vm: bool) -> Result<Program, LowerStop> {
+    LowerSession::new(roots, into_session_vm).step(s, stages)
+}
+
+enum FnFail {
+    /// A type header was unreached before emitting any DIL ops into the builder; safe to defer without restarting.
+    NeedBeforeEmit,
+    /// A type header was unreached mid-body after ops were emitted; caller must restart cleanly.
+    NeedDuringEmit,
+    Fail(String),
 }
 
 impl Lowerer {
@@ -371,18 +487,26 @@ impl Lowerer {
     }
 
     /// Defines the function `inst` is, called `name`.
-    fn function(&mut self, s: &Session, stages: &Stages, b: &mut Builder, inst: &Instance, body_entity: EntityId, name: &str) -> Result<(), String> {
+    fn function(
+        &mut self,
+        s: &Session,
+        stages: &Stages,
+        b: &mut Builder,
+        inst: &Instance,
+        body_entity: EntityId,
+        name: &str,
+    ) -> Result<(), FnFail> {
         let entity = s.entities.get(inst.f);
         let file = entity.file;
         let tree = s.sources.tree(file);
         let Some(Header::Function(h)) = s.entities.header(inst.f) else {
-            return Err(format!("`{name}` is not a function"));
+            return Err(FnFail::Fail(format!("`{name}` is not a function")));
         };
         let core = match s.cores.get(&body_entity) {
             Some(Ok(core)) => &**core,
             // what isn't desugared yet, unless it needs no body (a declaration from a library, the VM's)
             Some(Err(e)) if h.extern_.is_none() && !(self.reuse && s.vm.made().is_some_and(|vm| vm.has_function(name))) => {
-                return Err(e.clone());
+                return Err(FnFail::Fail(e.clone()));
             }
             _ => &EMPTY,
         };
@@ -406,17 +530,23 @@ impl Lowerer {
             affine_ivs: Default::default(),
             scratch: FastMap::default(),
             affine_depth: 0,
+            last_loc: NodeId::INVALID,
         };
         // a computed argument (section 3) is a function of no parameters whose body is its expression
         let comptime = entity.kind == EntityKind::Comptime;
-        let params = fx.param_types(self)?;
+        let map_pre = |lw: &Self, e: String| {
+            if !lw.need.is_empty() { FnFail::NeedBeforeEmit } else { FnFail::Fail(e) }
+        };
+        let params = fx.param_types(self).map_err(|e| map_pre(self, e))?;
         let result = if comptime {
             match &core.node(core.root).kind {
-                crate::desugar::core::Kind::Return(Some(v)) => fx.ir(self, entity.node, core.node(*v).ty)?,
+                crate::desugar::core::Kind::Return(Some(v)) => {
+                    fx.ir(self, entity.node, core.node(*v).ty).map_err(|e| map_pre(self, e))?
+                }
                 _ => None,
             }
         } else {
-            fx.result_type(self)?
+            fx.result_type(self).map_err(|e| map_pre(self, e))?
         };
         let func = if comptime { entity.node } else { tree.child(entity.node, 3) };
         let body = if comptime { entity.node } else { tree.child(func, 4) };
@@ -441,7 +571,7 @@ impl Lowerer {
             let lib = match s.entities.header(ext.library) {
                 Some(Header::Library(l)) if !l.is_empty() => l.as_str(),
                 // reported where the library is declared
-                _ => return Err(format!("`{name}`'s library has no name")),
+                _ => return Err(FnFail::Fail(format!("`{name}`'s library has no name"))),
             };
             let source = self.source(s, file);
             fx.locate(b, source, func);
@@ -460,7 +590,13 @@ impl Lowerer {
         }
         if !comptime && !matches!(tree.kind(body), K::Block | K::ExprBody) {
             // a declaration (a compiler binding, `fn.ir`): called, not lowered here
-            return Err(fx.not_yet(func, "a function with no body (a compiler binding or `fn.ir`)"));
+            return Err(FnFail::Fail(fx.not_yet(func, "a function with no body (a compiler binding or `fn.ir`)")));
+        }
+        // Pre-warm IR types for all locals and nodes in the body BEFORE touching `Builder`, so any unreached type
+        // header cleanly defers this function without emitting partial IR.
+        fx.prewarm_core_types(self);
+        if !self.need.is_empty() {
+            return Err(FnFail::NeedBeforeEmit);
         }
         let ids = s.stores.identifiers();
         let args: smallvec::SmallVec<[(&str, Ty); 8]> = h
@@ -491,7 +627,8 @@ impl Lowerer {
             Values::new()
         });
         match failed {
-            Some(e) => Err(e),
+            Some(_) if !self.need.is_empty() => Err(FnFail::NeedDuringEmit),
+            Some(e) => Err(FnFail::Fail(e)),
             None => Ok(()),
         }
     }
@@ -539,6 +676,8 @@ pub(super) struct FnCx<'a> {
     pub(super) affine_depth: u32,
     /// A slot per enum payload storage type, made at the function's start: where a payload is put in and read out of it.
     pub(super) scratch: FastMap<Ty, Value>,
+    /// Last AST node passed to `locate()`, avoiding duplicate `b.loc_tokens` calls for adjacent core nodes.
+    pub(super) last_loc: NodeId,
 }
 
 /// Where a local lives.

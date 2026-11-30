@@ -4,7 +4,7 @@ use dark_lang_common::index::Index;
 use smallvec::SmallVec;
 
 use super::side::NodeState;
-use super::{Checker, DefaultType, Problem, Val, Visit, first};
+use super::{Checker, DefaultType, Problem, SubjectKind, Val, Visit, first};
 use crate::comptime::value::CtValue;
 use dark_lang_common::value_store::IdentifierId;
 use crate::ids::{EntityId, TypeId};
@@ -15,9 +15,9 @@ use crate::types::ty::Type;
 use crate::units::entity::EntityKind;
 
 impl<'a> Checker<'a> {
-    /// A `match` arm's or loop clause's pattern, at its root: the scrutinee's type, then the whole pattern against it,
-    /// top-down, so its bindings have types before the body reads them.
-    pub(super) fn pattern_root(&mut self, root: NodeId, subject: NodeId, elements: bool) -> Visit {
+    /// A `match` arm's, loop clause's, or `is` test's pattern, at its root: the scrutinee's type, then the whole pattern
+    /// against it, top-down, so its bindings have types before the body reads them.
+    pub(super) fn pattern_root(&mut self, root: NodeId, subject: NodeId, kind: SubjectKind) -> Visit {
         let ty = match self.value(subject).and_then(|v| self.settle(subject, v)) {
             Ok(ty) => ty,
             Err(v) => return v,
@@ -26,7 +26,7 @@ impl<'a> Checker<'a> {
             return Visit::Error;
         }
         // a loop clause matches what the iterable gives
-        let ty = if elements {
+        let ty = if kind == SubjectKind::Loop {
             match self.element_type(root, subject, ty) {
                 Ok(e) => e,
                 Err(v) => return v,
@@ -39,7 +39,9 @@ impl<'a> Checker<'a> {
         }
         match self.pattern(root, ty) {
             Ok(()) => {
-                self.is_scopes(root);
+                if kind == SubjectKind::Is {
+                    self.is_scopes(root);
+                }
                 Visit::Done(ty)
             }
             Err(Visit::Error) => {
@@ -250,6 +252,33 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Fast bitmask variant of `covers` for enums with `<= 64` variants.
+    fn covers_mask(&self, p: NodeId, variants: &[Variant], mask: &mut u64) {
+        let t = self.tree;
+        if self.irrefutable(p) {
+            *mask = if variants.len() == 64 { u64::MAX } else { (1u64 << variants.len()) - 1 };
+            return;
+        }
+        match t.kind(p) {
+            K::PatVariant => {
+                let mut nodes = t.nodes(p);
+                let Some(path) = nodes.next() else { return };
+                let name = match t.kind(path) {
+                    K::ImplicitMember => self.implicit_name(path),
+                    K::Member => t.token(t.child(path, 1)).map(|at| self.tokens.get_identifier(at)),
+                    _ => None,
+                };
+                if nodes.all(|n| self.irrefutable(n))
+                    && let Some(i) = variants.iter().position(|v| Some(v.name) == name)
+                {
+                    *mask |= 1u64 << i;
+                }
+            }
+            K::PatOr => t.nodes(p).for_each(|alt| self.covers_mask(alt, variants, mask)),
+            _ => {}
+        }
+    }
+
     /// `match s { arms }`: every arm's guard a `bool`; the arms' values joined; every value of the scrutinee covered.
     fn match_(&mut self, n: NodeId, subject: NodeId, arms: NodeId) -> Visit {
         let t = self.tree;
@@ -257,73 +286,105 @@ impl<'a> Checker<'a> {
             Ok(ty) => ty,
             Err(v) => return v,
         };
-        let arms: SmallVec<[NodeId; 4]> = t.nodes(arms).collect();
+        // Single pass over each arm extracting `(pat, unguarded, body)` in one CST scan instead of three.
+        let mut arm_parts = SmallVec::<[(NodeId, bool, NodeId); 4]>::new();
         let mut values = SmallVec::<[(NodeId, Option<Val>); 4]>::new();
-        for &arm in &arms {
+        for arm in t.nodes(arms) {
             match self.side.state(arm) {
                 NodeState::Deferred => return Visit::Blocked,
                 NodeState::Poison => return Visit::Error,
                 _ => {}
             }
-            let body = t.nodes(arm).nth(2).expect("an arm's body");
+            let (pat, guard, body) = t.children3(arm);
+            arm_parts.push((pat, t.kind(guard) == K::None, body));
             match self.branch_value(body) {
                 Ok(v) => values.push((body, v)),
                 Err(v) => return v,
             }
         }
         // exhaustive: an enum's variants, a `bool`'s two values, or a catch-all
-        let bool_ty = match self.default_type(DefaultType::Bool) {
-            Ok(b) => b,
-            Err(v) => return v,
-        };
-        let unguarded = |arm: NodeId| t.kind(t.nodes(arm).nth(1).expect("a guard slot")) == K::None;
         let missing: Vec<String> = match *self.s.types.get(ty) {
             Type::Nominal { entity, .. } if self.s.entities.get(entity).kind == EntityKind::Enum => {
                 let Some(Header::Enum(h)) = self.s.entities.header(entity) else { return Visit::Error };
-                let mut covered: SmallVec<[bool; 8]> = SmallVec::from_elem(false, h.variants.len());
-                for &arm in arms.iter().filter(|&&a| unguarded(a)) {
-                    self.covers(t.nodes(arm).next().expect("a pattern"), &h.variants, &mut covered);
-                }
-                if covered.iter().all(|&c| c) {
-                    Vec::new()
-                } else {
-                    let ids = self.s.stores.identifiers();
-                    h.variants
-                        .iter()
-                        .zip(&covered)
-                        .filter(|(_, c)| !**c)
-                        .map(|(v, _)| {
-                            let blanks = vec!["_"; v.payload.len()].join(", ");
-                            let name = ids.get(v.name);
-                            if v.payload.is_empty() { format!(".{name}") } else { format!(".{name}({blanks})") }
-                        })
-                        .collect()
-                }
-            }
-            _ => {
-                let catch_all =
-                    arms.iter().filter(|&&a| unguarded(a)).any(|&a| self.irrefutable(t.nodes(a).next().expect("a pattern")));
-                let both = ty == bool_ty && {
-                    let (mut seen_true, mut seen_false) = (false, false);
-                    for &a in arms.iter().filter(|&&a| unguarded(a)) {
-                        if let Some(p) = t.nodes(a).next()
-                            && t.kind(p) == K::PatValue
-                        {
-                            let lit = t.child(p, 0);
-                            if t.kind(lit) == K::Bool
-                                && let Some(tok) = t.token(lit)
-                            {
-                                if self.tokens.get_kind(tok) == Tok::TrueLiteral {
-                                    seen_true = true;
-                                } else {
-                                    seen_false = true;
-                                }
+                if h.variants.len() <= 64 {
+                    let all = if h.variants.len() == 64 { u64::MAX } else { (1u64 << h.variants.len()) - 1 };
+                    let mut mask = 0u64;
+                    for &(pat, unguarded, _) in &arm_parts {
+                        if unguarded {
+                            self.covers_mask(pat, &h.variants, &mut mask);
+                            if mask == all {
+                                break;
                             }
                         }
                     }
-                    seen_true && seen_false
-                };
-                if catch_all || both { Vec::new() } else { vec!["_".to_string()] }
+                    if mask == all {
+                        Vec::new()
+                    } else {
+                        let ids = self.s.stores.identifiers();
+                        h.variants
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| mask & (1u64 << i) == 0)
+                            .map(|(_, v)| {
+                                let blanks = vec!["_"; v.payload.len()].join(", ");
+                                let name = ids.get(v.name);
+                                if v.payload.is_empty() { format!(".{name}") } else { format!(".{name}({blanks})") }
+                            })
+                            .collect()
+                    }
+                } else {
+                    let mut covered: SmallVec<[bool; 8]> = SmallVec::from_elem(false, h.variants.len());
+                    for &(pat, unguarded, _) in &arm_parts {
+                        if unguarded {
+                            self.covers(pat, &h.variants, &mut covered);
+                        }
+                    }
+                    if covered.iter().all(|&c| c) {
+                        Vec::new()
+                    } else {
+                        let ids = self.s.stores.identifiers();
+                        h.variants
+                            .iter()
+                            .zip(&covered)
+                            .filter(|(_, c)| !**c)
+                            .map(|(v, _)| {
+                                let blanks = vec!["_"; v.payload.len()].join(", ");
+                                let name = ids.get(v.name);
+                                if v.payload.is_empty() { format!(".{name}") } else { format!(".{name}({blanks})") }
+                            })
+                            .collect()
+                    }
+                }
+            }
+            _ => {
+                let catch_all = arm_parts.iter().any(|&(pat, unguarded, _)| unguarded && self.irrefutable(pat));
+                if catch_all {
+                    Vec::new()
+                } else {
+                    let bool_ty = match self.default_type(DefaultType::Bool) {
+                        Ok(b) => b,
+                        Err(v) => return v,
+                    };
+                    let both = ty == bool_ty && {
+                        let (mut seen_true, mut seen_false) = (false, false);
+                        for &(p, unguarded, _) in &arm_parts {
+                            if unguarded && t.kind(p) == K::PatValue {
+                                let lit = t.child(p, 0);
+                                if t.kind(lit) == K::Bool
+                                    && let Some(tok) = t.token(lit)
+                                {
+                                    if self.tokens.get_kind(tok) == Tok::TrueLiteral {
+                                        seen_true = true;
+                                    } else {
+                                        seen_false = true;
+                                    }
+                                }
+                            }
+                        }
+                        seen_true && seen_false
+                    };
+                    if both { Vec::new() } else { vec!["_".to_string()] }
+                }
             }
         };
         if !missing.is_empty() {

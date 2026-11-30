@@ -2,6 +2,7 @@
 //! one per top-level declaration and puts its name in the file's scope (`names::scope`). Each is a unit with its own
 //! stages (`EntityStage`), from `Declared` (its name and kind known) to `Runnable`.
 
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::OnceLock;
 
 use dark_lang_adt::map::AppendVec;
@@ -118,6 +119,9 @@ pub struct Entities {
     headers: AppendVec<OnceLock<Header>>,
     /// Each type's layout, set once by its `SizeTask` (its `Sized` stage).
     layouts: AppendVec<OnceLock<Layout>>,
+    /// Cached parameterless `Type::Nominal { entity, args: [] }` per `EntityId` (`-1` until first interned),
+    /// eliminating repeated `TypeTable::intern` / `DashMap` locks across header folding and body checking.
+    nominal_types: AppendVec<AtomicI32>,
     /// Each instance's generic function and arguments, and each made instance by them.
     instances: dark_lang_adt::map::ConcurrentMap<EntityId, std::sync::Arc<InstanceOf>>,
     instance_by: dark_lang_adt::map::ConcurrentMap<InstanceOf, EntityId>,
@@ -140,11 +144,28 @@ impl Entities {
         let index = self.all.push(entity);
         self.headers.push(OnceLock::new());
         self.layouts.push(OnceLock::new());
+        self.nominal_types.push(AtomicI32::new(-1));
         assert_eq!(
             index,
             id.index(),
             "entities and their units are added together"
         );
+    }
+
+    /// Returns the cached parameterless `Type::Nominal { entity: id, args: [] }`, interning once on first call.
+    #[inline]
+    pub fn nominal_type(&self, id: EntityId, types: &crate::types::ty::TypeTable) -> TypeId {
+        let slot = &self.nominal_types[id.index()];
+        let raw = slot.load(Ordering::Relaxed);
+        if raw >= 0 {
+            return TypeId::new(raw);
+        }
+        let ty = types.intern(crate::types::ty::Type::Nominal {
+            entity: id,
+            args: Box::new([]),
+        });
+        slot.store(ty.value(), Ordering::Relaxed);
+        ty
     }
 
     /// The instance made for `of`, if it was made.

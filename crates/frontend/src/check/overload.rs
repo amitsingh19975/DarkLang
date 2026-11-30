@@ -55,6 +55,20 @@ impl<'a> Checker<'a> {
         methods: &[Method],
         vals: &[(NodeId, Val)],
     ) -> Result<TypeId, Visit> {
+        self.resolve_methods_detailed(n, what, methods, vals, false).map(|(t, _)| t)
+    }
+
+    /// Like `resolve_methods`, also returning `(winner, params, unique_sig)` when resolved cleanly so `operator()`
+    /// can populate `CheckCaches::resolved_ops`. When `track_int_sig` is true, `unique_sig` verifies that no other
+    /// candidate could match for any integer literal value.
+    pub(super) fn resolve_methods_detailed(
+        &mut self,
+        n: NodeId,
+        what: CalleeDesc,
+        methods: &[Method],
+        vals: &[(NodeId, Val)],
+        track_int_sig: bool,
+    ) -> Result<(TypeId, Option<(EntityId, SmallVec<[TypeId; 4]>, bool)>), Visit> {
         let has_inst = methods.iter().any(|m| m.inst.is_some());
         if has_inst {
             self.instances.clear();
@@ -65,7 +79,7 @@ impl<'a> Checker<'a> {
             );
         }
         let candidates: SmallVec<[EntityId; 4]> = methods.iter().map(|m| m.f).collect();
-        let r = self.resolve_vals(n, what, &candidates, vals);
+        let r = self.resolve_vals_inner(n, what, &candidates, vals, track_int_sig);
         if has_inst {
             self.instances.clear();
         }
@@ -168,26 +182,44 @@ impl<'a> Checker<'a> {
         candidates: &[EntityId],
         vals: &[(NodeId, Val)],
     ) -> Result<TypeId, Visit> {
+        self.resolve_vals_inner(n, what, candidates, vals, false).map(|(t, _)| t)
+    }
+
+    fn resolve_vals_inner(
+        &mut self,
+        n: NodeId,
+        what: CalleeDesc,
+        candidates: &[EntityId],
+        vals: &[(NodeId, Val)],
+        track_int_sig: bool,
+    ) -> Result<(TypeId, Option<(EntityId, SmallVec<[TypeId; 4]>, bool)>), Visit> {
         let has_named = vals.iter().any(|&(a, _)| self.tree.kind(a) == K::NamedArg);
         let open = vals.iter().any(|&(_, v)| matches!(v, Val::Typed(t) if self.is_open(t)));
         let mut fits = SmallVec::<[(EntityId, Fit, Arranged<'_>); 2]>::new();
+        let mut sig_matches = 0usize;
         for &f in candidates {
             let Some((arranged, h)) = self.arrange(f, n, vals, has_named)? else { continue };
             let args_open = match &arranged {
                 Arranged::Borrowed(_) => open,
                 Arranged::Owned(v) => open || v.iter().any(|&(_, val)| matches!(val, Val::Typed(t) if self.is_open(t))),
             };
-            if let Some(fit) = self.try_candidate(f, h, arranged.as_slice(), args_open)? {
+            let mut matched_sig = false;
+            let res = self.try_candidate(f, h, arranged.as_slice(), args_open, track_int_sig.then_some(&mut matched_sig))?;
+            if matched_sig {
+                sig_matches += 1;
+            }
+            if let Some(fit) = res {
                 fits.push((f, fit, arranged));
             }
         }
         // in a generic body, what its binders decide and its bounds don't is the instance's (section 19)
         if fits.is_empty() && open {
-            return Ok(self.s.types.deferred());
+            return Ok((self.s.types.deferred(), None));
         }
         if fits.len() > 1 && fits.iter().any(|(_, fit, _)| !fit.sure) {
             let first = fits[0].1.result;
-            return Ok(if fits.iter().all(|(_, fit, _)| fit.result == first) { first } else { self.s.types.deferred() });
+            let ty = if fits.iter().all(|(_, fit, _)| fit.result == first) { first } else { self.s.types.deferred() };
+            return Ok((ty, None));
         }
         match fits.len() {
             1 => {
@@ -198,7 +230,8 @@ impl<'a> Checker<'a> {
                         self.fit(node, v, ty)?;
                     }
                 }
-                Ok(fit.result)
+                let unique_sig = fit.sure && (!track_int_sig || sig_matches == 1);
+                Ok((fit.result, Some((f, fit.params, unique_sig))))
             }
             0 => {
                 let what_str = self.format_callee(what);
@@ -246,6 +279,7 @@ impl<'a> Checker<'a> {
         h: &'a FnHeader,
         args: &[(NodeId, Val)],
         any_open: bool,
+        mut sig_match: Option<&mut bool>,
     ) -> Result<Option<Fit>, Visit> {
         if h.params.len() != args.len() || h.params.iter().any(|p| p.kind == ParamKind::Pack) {
             return Ok(None);
@@ -266,6 +300,11 @@ impl<'a> Checker<'a> {
 
         // Fast path: plain non-generic, non-dependent, no-`where` candidate (e.g. `pick(i32)`, `p.sum()`).
         if inst_idx.is_none() && h.is_plain {
+            if let Some(flag) = sig_match.as_deref_mut()
+                && h.params.iter().zip(args).all(|(p, &(_, v))| self.fits_ignoring_int_range(v, p.ty))
+            {
+                *flag = true;
+            }
             if !h.params.iter().zip(args).all(|(p, &(_, v))| self.fits(v, p.ty)) {
                 return Ok(None);
             }
@@ -323,7 +362,7 @@ impl<'a> Checker<'a> {
             }
         }
         if literal_only.is_empty() {
-            return self.fit_with(f, h, args, binders, inst_idx, any_open);
+            return self.fit_with(f, h, args, binders, inst_idx, any_open, sig_match);
         }
 
         // Phase 2: a literal's binder takes the type of another typed argument that fits (`0..k` with `k: u8` counts
@@ -345,7 +384,7 @@ impl<'a> Checker<'a> {
             for &i in &literal_only {
                 b[i] = Some(t);
             }
-            if let Some(fit) = self.fit_with(f, h, args, b, inst_idx, any_open)? {
+            if let Some(fit) = self.fit_with(f, h, args, b, inst_idx, any_open, sig_match.as_deref_mut())? {
                 return Ok(Some(fit));
             }
         }
@@ -354,6 +393,7 @@ impl<'a> Checker<'a> {
 
     /// Phases 3 and 4 of a candidate: its signature for `binders` (cached when not a generic extension method), then
     /// every argument value (literal ranges too) against it.
+    #[allow(clippy::too_many_arguments)]
     fn fit_with(
         &mut self,
         f: EntityId,
@@ -362,12 +402,18 @@ impl<'a> Checker<'a> {
         binders: SmallVec<[Option<TypeId>; 4]>,
         inst_idx: Option<usize>,
         any_open: bool,
+        mut sig_match: Option<&mut bool>,
     ) -> Result<Option<Fit>, Visit> {
         let fit = if inst_idx.is_none() {
             let key = (f, binders);
             if let Some(cached) = self.caches.candidates.get(&key) {
                 match cached {
                     Some(fit) => {
+                        if let Some(flag) = sig_match.as_deref_mut()
+                            && args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits_ignoring_int_range(v, ty))
+                        {
+                            *flag = true;
+                        }
                         if !args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty)) {
                             return Ok(None);
                         }
@@ -396,6 +442,11 @@ impl<'a> Checker<'a> {
             }
         };
 
+        if let Some(flag) = sig_match.as_deref_mut()
+            && args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits_ignoring_int_range(v, ty))
+        {
+            *flag = true;
+        }
         if !args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty)) {
             return Ok(None);
         }

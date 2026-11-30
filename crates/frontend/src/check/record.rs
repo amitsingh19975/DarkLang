@@ -143,7 +143,7 @@ impl<'a> Checker<'a> {
     /// the value it is.
     pub(super) fn member_read(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
-        let (base, field) = (t.child(n, 0), t.child(n, 1));
+        let (base, field) = t.children2(n);
         let Some(at) = t.token(field) else { return Visit::Error };
         // `t.0`: a tuple's element
         if self.tokens.get_kind(at) == Tok::IntLiteral {
@@ -271,7 +271,7 @@ impl<'a> Checker<'a> {
 
     /// `Color.red`: a payload-less variant of the enum `e`.
     fn enum_member(&mut self, e: EntityId, field: NodeId, name: IdentifierId) -> Visit {
-        let ty = self.s.types.intern(Type::Nominal { entity: e, args: Box::new([]) });
+        let ty = self.s.entities.nominal_type(e, &self.s.types);
         match self.variant_of(ty, name) {
             Ok(Some(Ok(()))) => Visit::Done(ty),
             Ok(Some(Err(e))) => {

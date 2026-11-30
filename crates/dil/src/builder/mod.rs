@@ -58,23 +58,24 @@
 //!   [`prelude`]; an op without a trait is [`Builder::op`], and a dialect of your own adds its
 //!   own trait the same way.
 
-use std::{collections::HashSet, panic::Location, sync::Arc};
+use std::{panic::Location, sync::{Arc, OnceLock}};
 
+use dark_lang_adt::map::{FastMap, FastSet};
 use dark_lang_common::{
     index::Index,
     lexer::source_manager::SourceManager,
-    value_store::IdentifierId,
+    value_store::{IdentifierId, StringLiteralId},
 };
 use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 use dark_lang_features::triple::TargetTriple;
 use smallvec::{SmallVec, smallvec};
 
 use crate::{
-    lexer::lex::lex,
+    lexer::lex::{TokenizedBuffer, lex},
     parser::ir::{
         attr::AttrValue,
         context::Context,
-        dialect::{dialect::ParseContext, reg::DialectRegistry, register_builtins},
+        dialect::{dialect::ParseContext, reg::{DialectId, DialectRegistry}, register_builtins},
         dumper::Writer,
         flags::OpFlags,
         ids::{AttrId, BlockId, OpId, RegionId, ValueId},
@@ -284,12 +285,69 @@ impl<const N: usize> IntoValues for [Value; N] {
     }
 }
 
+/// Cached per-`Context` builder defaults: empty `<builder>` token buffer, built-in `DialectRegistry`, and pre-interned
+/// numbered SSA / block label identifiers (`"0".."256"`, `"bb0".."64"`). Built once per `Context`.
+#[derive(Default)]
+struct BuilderDefaults {
+    init: OnceLock<BuilderDefaultsData>,
+}
+
+struct BuilderDefaultsData {
+    buf: Arc<TokenizedBuffer>,
+    registry: Arc<DialectRegistry>,
+    num_idents: Vec<IdentifierId>,
+    bb_idents: Vec<IdentifierId>,
+}
+
+impl BuilderDefaults {
+    fn get(&self, ctx: &Arc<Context>) -> &BuilderDefaultsData {
+        self.init.get_or_init(|| {
+            let store = ctx.value_store().clone();
+            let source = Arc::new(SourceManager::from_string("<builder>", String::new()));
+            let consumer: Arc<dyn Consumer> = StringConsumer::new();
+            let buf = Arc::new(lex(
+                store.clone(),
+                source,
+                consumer,
+                dark_lang_diagnostics::code_registry(),
+            ));
+            let mut registry = DialectRegistry::default();
+            register_builtins(&mut registry, ctx);
+            let ids = store.identifiers();
+            let num_idents: Vec<IdentifierId> = (0..256u32)
+                .map(|n| ids.intern(&n.to_string()))
+                .collect();
+            let bb_idents: Vec<IdentifierId> = (0..64u32)
+                .map(|n| ids.intern(&format!("bb{n}")))
+                .collect();
+            BuilderDefaultsData {
+                buf,
+                registry: Arc::new(registry),
+                num_idents,
+                bb_idents,
+            }
+        })
+    }
+}
+
 /// The names used so far in one function (or in the module outside any): values must be unique
 /// there for the printed form to parse back.
 #[derive(Default)]
 struct NameScope {
-    used: HashSet<IdentifierId>,
+    used: FastSet<IdentifierId>,
     next: u32,
+    /// True once an explicit hint of pure ASCII digits (e.g. `"0"`, `"42"`) was inserted into `used`, so numbered
+    /// allocation must check `used` for collisions. False in the common case, making numbered SSA names O(1) with
+    /// zero hash-table ops.
+    digit_hints: bool,
+}
+
+#[derive(Default)]
+struct BlockLabels {
+    used: FastSet<IdentifierId>,
+    next: u32,
+    /// True once an explicit `bb<digits>` label was inserted into `used`.
+    bb_hints: bool,
 }
 
 /// Builds a module. See the [module docs](self).
@@ -298,6 +356,14 @@ pub struct Builder {
     types: Types,
     module: Module,
     registry: Arc<DialectRegistry>,
+    /// Pre-interned `"0"`, `"1"`, … identifiers (seeded from `BuilderDefaults`, grown lazily if a function exceeds 256 values).
+    num_idents: Vec<IdentifierId>,
+    /// Pre-interned `"bb0"`, `"bb1"`, … identifiers (seeded from `BuilderDefaults`, grown lazily if a region exceeds 64 blocks).
+    bb_idents: Vec<IdentifierId>,
+    /// Cached `(StringLiteralId, DialectId, OpFlags)` per op name so `create_op` skips string interning and dialect registry lookup.
+    op_meta: FastMap<String, (StringLiteralId, DialectId, OpFlags)>,
+    /// Cached attribute key `StringLiteralId`s so repeated keys (`"value"`, `"predicate"`, `"callee"`, …) skip `SharedValueStores`.
+    attr_keys: FastMap<String, StringLiteralId>,
     /// Where the next op goes: the end of this block, or before `before`.
     block: BlockId,
     before: Option<OpId>,
@@ -309,11 +375,11 @@ pub struct Builder {
     /// Given to every op made.
     cur_loc: crate::parser::ir::loc::LocId,
     /// The `type.def`s made, to apply.
-    type_defs: std::collections::HashMap<OpId, typedef::TypeDefInfo>,
+    type_defs: FastMap<OpId, typedef::TypeDefInfo>,
     defs: Vec<SymbolDef>,
     uses: Vec<SymbolUse>,
     /// Region labels already used (`bb0`…), per region.
-    labels: std::collections::HashMap<RegionId, HashSet<IdentifierId>>,
+    labels: FastMap<RegionId, BlockLabels>,
     /// The `type.def`s whose body is being built, innermost last: their headers name the parameters a type uses there (a function's body is
     /// found from the block ops go into).
     generic_scope: Vec<OpId>,
@@ -336,20 +402,12 @@ impl Builder {
     /// A builder whose types and attributes live in `ctx` (to share them with other modules, or
     /// to use dialects registered in it).
     pub fn with_context(ctx: Arc<Context>) -> Self {
-        // the store of the context, so the module can join one parsed with it (`Module::absorb_module`)
-        let store = ctx.value_store().clone();
-        let source = Arc::new(SourceManager::from_string("<builder>", String::new()));
-        let consumer: Arc<dyn Consumer> = StringConsumer::new();
-        let buf = Arc::new(lex(
-            store,
-            source,
-            consumer,
-            dark_lang_diagnostics::code_registry(),
-        ));
-
-        let mut registry = DialectRegistry::default();
-        register_builtins(&mut registry, &ctx);
-        let registry = Arc::new(registry);
+        let defaults_ext = ctx.extension::<BuilderDefaults>();
+        let defaults = defaults_ext.get(&ctx);
+        let buf = defaults.buf.clone();
+        let registry = defaults.registry.clone();
+        let num_idents = defaults.num_idents.clone();
+        let bb_idents = defaults.bb_idents.clone();
         let module = Module::new(buf, registry.clone(), TargetTriple::default());
         let block = module.module_block();
         Builder {
@@ -360,6 +418,10 @@ impl Builder {
             ctx,
             module,
             registry,
+            num_idents,
+            bb_idents,
+            op_meta: FastMap::default(),
+            attr_keys: FastMap::default(),
             block,
             before: None,
             scopes: vec![NameScope::default()],
@@ -367,10 +429,10 @@ impl Builder {
             strict: false,
             pending_name: None,
             cur_loc: crate::parser::ir::loc::LocId::INVALID,
-            type_defs: Default::default(),
+            type_defs: FastMap::default(),
             defs: Vec::new(),
             uses: Vec::new(),
-            labels: Default::default(),
+            labels: FastMap::default(),
             generic_scope: Vec::new(),
         }
     }
@@ -518,29 +580,83 @@ impl Builder {
         if v.is_poison() {
             return;
         }
-        let ident = self.unique_name(Some(name.to_owned()));
+        let ident = self.unique_name(Some(name));
         self.module.value_mut(v.id).name = ident;
     }
 
+    #[inline]
+    fn num_ident(&mut self, n: u32) -> IdentifierId {
+        let idx = n as usize;
+        if idx < self.num_idents.len() {
+            return self.num_idents[idx];
+        }
+        while self.num_idents.len() <= idx {
+            let next = self.num_idents.len() as u32;
+            let mut buf = [0u8; 16];
+            let s = format_u32(next, &mut buf);
+            self.num_idents.push(self.module.intern_ident(s));
+        }
+        self.num_idents[idx]
+    }
+
+    #[inline]
+    fn bb_ident(&mut self, n: u32) -> IdentifierId {
+        let idx = n as usize;
+        if idx < self.bb_idents.len() {
+            return self.bb_idents[idx];
+        }
+        while self.bb_idents.len() <= idx {
+            let next = self.bb_idents.len() as u32;
+            let mut buf = [0u8; 18];
+            buf[0] = b'b';
+            buf[1] = b'b';
+            let digits = format_u32(next, &mut buf[2..]).len();
+            let s = std::str::from_utf8(&buf[..2 + digits]).expect("ascii");
+            self.bb_idents.push(self.module.intern_ident(s));
+        }
+        self.bb_idents[idx]
+    }
+
     /// A name no value in the function has, from `hint` or numbered.
-    pub(crate) fn unique_name(&mut self, hint: Option<String>) -> IdentifierId {
-        let module = &self.module;
-        let scope = self.scopes.last_mut().expect("there is always a scope");
+    pub(crate) fn unique_name(&mut self, hint: Option<&str>) -> IdentifierId {
         if let Some(hint) = hint {
-            let first = module.intern_ident(&hint);
-            if scope.used.insert(first) {
+            let parsed_num = if !hint.is_empty() && hint.bytes().all(|b| b.is_ascii_digit()) {
+                hint.parse::<u32>().ok()
+            } else {
+                None
+            };
+            let first = self.module.intern_ident(hint);
+            let scope = self.scopes.last_mut().expect("there is always a scope");
+            let taken_by_counter = parsed_num.is_some_and(|n| n < scope.next);
+            if parsed_num.is_some() {
+                scope.digit_hints = true;
+            }
+            if !taken_by_counter && scope.used.insert(first) {
                 return first;
             }
             for n in 1u32.. {
-                let id = module.intern_ident(&format!("{hint}_{n}"));
+                let id = self.module.intern_ident(&format!("{hint}_{n}"));
                 if scope.used.insert(id) {
                     return id;
                 }
             }
         }
-        loop {
-            let id = module.intern_ident(&scope.next.to_string());
+        let digit_hints = self.scopes.last().expect("there is always a scope").digit_hints;
+        if !digit_hints {
+            let scope = self.scopes.last_mut().expect("there is always a scope");
+            let n = scope.next;
             scope.next += 1;
+            return self.num_ident(n);
+        }
+        loop {
+            let n = {
+                let scope = self.scopes.last_mut().expect("there is always a scope");
+                let n = scope.next;
+                scope.next += 1;
+                n
+            };
+            let id = self.num_ident(n);
+            let scope = self.scopes.last_mut().expect("there is always a scope");
             if scope.used.insert(id) {
                 return id;
             }
@@ -550,8 +666,14 @@ impl Builder {
     // MARK: Values, blocks, regions
 
     /// A new value, named from the pending name or numbered.
+    #[inline]
     pub(crate) fn new_value(&mut self, ty: Ty, def: ValueDef) -> Value {
         let hint = self.pending_name.take();
+        self.new_value_named(ty, def, hint.as_deref())
+    }
+
+    /// A new value with an optional borrowed name hint (avoids `String` allocation for block args / function params).
+    pub(crate) fn new_value_named(&mut self, ty: Ty, def: ValueDef, hint: Option<&str>) -> Value {
         let name = self.unique_name(hint);
         let id = self.module.add_value(IrValue {
             ty: ty.0,
@@ -585,22 +707,57 @@ impl Builder {
         label: Option<&str>,
         args: &[(Option<&str>, Ty)],
     ) -> Block {
-        let used = self.labels.entry(region).or_default();
-        let label = match label {
-            Some(l) => l.to_owned(),
-            None => (used.len()..)
-                .map(|n| format!("bb{n}"))
-                .find(|l| !used.contains(&self.module.intern_ident(l)))
-                .expect("a free label"),
+        let label_id = match label {
+            Some(l) => {
+                let bb_num = l
+                    .strip_prefix("bb")
+                    .filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|rest| rest.parse::<u32>().ok());
+                let first = self.module.intern_ident(l);
+                let used = self.labels.entry(region).or_default();
+                let taken_by_counter = bb_num.is_some_and(|n| n < used.next);
+                if bb_num.is_some() {
+                    used.bb_hints = true;
+                }
+                if !taken_by_counter && used.used.insert(first) {
+                    first
+                } else {
+                    let mut n = 1u32;
+                    loop {
+                        let cand = self.module.intern_ident(&format!("{l}_{n}"));
+                        if used.used.insert(cand) {
+                            break cand;
+                        }
+                        n += 1;
+                    }
+                }
+            }
+            None => {
+                let bb_hints = self.labels.get(&region).is_some_and(|b| b.bb_hints);
+                if !bb_hints {
+                    let used = self.labels.entry(region).or_default();
+                    let n = used.next;
+                    used.next += 1;
+                    self.bb_ident(n)
+                } else {
+                    loop {
+                        let n = {
+                            let used = self.labels.entry(region).or_default();
+                            let n = used.next;
+                            used.next += 1;
+                            n
+                        };
+                        let cand = self.bb_ident(n);
+                        let used = self.labels.entry(region).or_default();
+                        if used.used.insert(cand) {
+                            break cand;
+                        }
+                    }
+                }
+            }
         };
-        let mut text = label.clone();
-        let mut n = 0;
-        while !used.insert(self.module.intern_ident(&text)) {
-            n += 1;
-            text = format!("{label}_{n}");
-        }
         let id = self.module.add_block(IrBlock {
-            label: self.module.intern_ident(&text),
+            label: label_id,
             label_span: TokenSpanIndex::INVALID,
             args: smallvec![],
             head: OpId::INVALID,
@@ -611,13 +768,13 @@ impl Builder {
         });
         self.module.region_mut(region).blocks.push(id);
         for (i, (name, ty)) in args.iter().enumerate() {
-            self.pending_name = name.map(str::to_owned);
-            let v = self.new_value(
+            let v = self.new_value_named(
                 *ty,
                 ValueDef::BlockArg {
                     block: id,
                     index: i as u32,
                 },
+                *name,
             );
             self.module.block_mut(id).args.push(v.id);
         }
@@ -628,14 +785,14 @@ impl Builder {
     /// types. Make blocks before the branches that name them; build in one with [`at`](Self::at).
     #[track_caller]
     pub fn block(&mut self, arg_types: &[Ty]) -> Block {
-        let args: Vec<_> = arg_types.iter().map(|&t| (None, t)).collect();
+        let args: SmallVec<[(Option<&str>, Ty); 4]> = arg_types.iter().map(|&t| (None, t)).collect();
         self.block_with(None, &args)
     }
 
     /// Like [`block`](Self::block), with a label and names for the arguments.
     #[track_caller]
     pub fn block_named(&mut self, label: &str, args: &[(&str, Ty)]) -> Block {
-        let args: Vec<_> = args.iter().map(|&(n, t)| (Some(n), t)).collect();
+        let args: SmallVec<[(Option<&str>, Ty); 4]> = args.iter().map(|&(n, t)| (Some(n), t)).collect();
         self.block_with(Some(label), &args)
     }
 
@@ -685,22 +842,48 @@ impl Builder {
 
     // MARK: Attributes
 
-    /// Sets attribute `key` of an op (replacing one with the same key).
-    pub(crate) fn set_attr_id(&mut self, op: OpId, key: &str, value: AttrId) {
-        let key = self.module.intern_string(key);
+    /// Interns an attribute key string with a builder-local cache.
+    #[inline]
+    pub(crate) fn attr_key_id(&mut self, key: &str) -> StringLiteralId {
+        if let Some(&id) = self.attr_keys.get(key) {
+            return id;
+        }
+        let id = self.module.intern_string(key);
+        self.attr_keys.insert(key.to_owned(), id);
+        id
+    }
+
+    /// Sets multiple attributes on `op` in a single `AttrValue::Dict` intern (avoiding per-attribute `Vec` clones and
+    /// `Context` lock hits).
+    pub(crate) fn set_attrs_batch(&mut self, op: OpId, pairs: &[(StringLiteralId, AttrId)]) {
+        if pairs.is_empty() {
+            return;
+        }
         let current = self.module.op(op).attrs;
         let mut items = match self.ctx.get_attr(current) {
-            Some(AttrValue::Dict(items, _)) => items.clone(),
-            _ => Vec::new(),
+            Some(AttrValue::Dict(items, _)) => {
+                let mut v = Vec::with_capacity(items.len() + pairs.len());
+                v.extend_from_slice(items);
+                v
+            }
+            _ => Vec::with_capacity(pairs.len()),
         };
-        match items.iter_mut().find(|(k, _)| *k == key) {
-            Some(slot) => slot.1 = value,
-            None => items.push((key, value)),
+        for &(key, value) in pairs {
+            match items.iter_mut().find(|(k, _)| *k == key) {
+                Some(slot) => slot.1 = value,
+                None => items.push((key, value)),
+            }
         }
         let dict = self
             .ctx
             .intern_attr(AttrValue::Dict(items, TokenSpanIndex::INVALID));
         self.module.op_mut(op).attrs = dict;
+    }
+
+    /// Sets attribute `key` of an op (replacing one with the same key).
+    pub(crate) fn set_attr_id(&mut self, op: OpId, key: &str, value: AttrId) {
+        let key = self.attr_key_id(key);
+        self.set_attrs_batch(op, &[(key, value)]);
     }
 
     /// Sets an attribute on an op that was built.
@@ -759,11 +942,22 @@ impl Builder {
 
     /// Makes the (empty) op node in the current block and returns it.
     pub(crate) fn create_op(&mut self, name: &str, at: &'static Location<'static>) -> OpId {
-        let mut op = IrOp::new(self.module.intern_string(name));
-        op.dialect = self.registry.lookup(name, ParseContext::OpBody);
-        if let Some(dialect) = self.module.resolve_dialect(&self.ctx, op.dialect) {
-            op.flags |= dialect.op_flags(name);
-        }
+        let (name_id, dialect_id, flags) = if let Some(&cached) = self.op_meta.get(name) {
+            cached
+        } else {
+            let name_id = self.module.intern_string(name);
+            let dialect_id = self.registry.lookup(name, ParseContext::OpBody);
+            let flags = self
+                .module
+                .resolve_dialect(&self.ctx, dialect_id)
+                .map_or(OpFlags::empty(), |d| d.op_flags(name));
+            let entry = (name_id, dialect_id, flags);
+            self.op_meta.insert(name.to_owned(), entry);
+            entry
+        };
+        let mut op = IrOp::new(name_id);
+        op.dialect = dialect_id;
+        op.flags |= flags;
         op.loc = self.cur_loc;
         let id = self.module.add_op(op);
         if self.block_terminated(self.block) && self.before.is_none() {
@@ -892,6 +1086,23 @@ impl Builder {
         tables.resolve_all(&self.module, uses, false);
         self.module.symbols = tables;
     }
+}
+
+/// Formats `n` into ASCII decimal digits in `buf` without heap allocation.
+#[inline]
+fn format_u32(mut n: u32, buf: &mut [u8]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let len = buf.len() - i;
+    buf.copy_within(i.., 0);
+    std::str::from_utf8(&buf[..len]).expect("ascii")
 }
 
 /// A finished module and the context its types and attributes live in.

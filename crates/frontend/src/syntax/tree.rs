@@ -468,8 +468,35 @@ impl Tree {
     }
 
     /// The `i`th sub-node: a construct's slot.
+    #[inline]
     pub fn child(&self, n: NodeId, i: usize) -> NodeId {
         self.nodes(n).nth(i).expect("a child at this slot")
+    }
+
+    /// The first two sub-nodes in a single pass over CST children.
+    #[inline]
+    pub fn children2(&self, n: NodeId) -> (NodeId, NodeId) {
+        let mut it = self.nodes(n);
+        (it.next().expect("child 0"), it.next().expect("child 1"))
+    }
+
+    /// The first three sub-nodes in a single pass over CST children.
+    #[inline]
+    pub fn children3(&self, n: NodeId) -> (NodeId, NodeId, NodeId) {
+        let mut it = self.nodes(n);
+        (it.next().expect("child 0"), it.next().expect("child 1"), it.next().expect("child 2"))
+    }
+
+    /// The first four sub-nodes in a single pass over CST children.
+    #[inline]
+    pub fn children4(&self, n: NodeId) -> (NodeId, NodeId, NodeId, NodeId) {
+        let mut it = self.nodes(n);
+        (
+            it.next().expect("child 0"),
+            it.next().expect("child 1"),
+            it.next().expect("child 2"),
+            it.next().expect("child 3"),
+        )
     }
 
     pub fn arity(&self, n: NodeId) -> usize {

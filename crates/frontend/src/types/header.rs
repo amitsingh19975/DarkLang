@@ -243,8 +243,8 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
             match tree.kind(p) {
                 // (attrs | None, mode | None, name, type | None, default | None)
                 K::Param | K::VariadicParam => {
-                    let mut mode = mode(f, env.file, tree.child(p, 1));
-                    let name_node = tree.child(p, 2);
+                    let (_, mode_node, name_node, mut ty_node) = tree.children4(p);
+                    let mut mode = mode(f, env.file, mode_node);
                     let (kind, name) = match tree.kind(name_node) {
                         K::Binder => (ParamKind::Const, tree.child(name_node, 0)),
                         K::BakeBinder => (ParamKind::Bake, tree.child(name_node, 0)),
@@ -255,7 +255,6 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         continue;
                     }
                     let name = f.ident(env.file, name).0;
-                    let mut ty_node = tree.child(p, 3);
                     // `w: inout Writer`: the mode written with the type
                     if tree.kind(ty_node) == K::WithMode {
                         if mode == Mode::Default {
@@ -271,7 +270,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         }
                     } else if tree.kind(ty_node) == K::None {
                         (f.s.types.error(), None, None)
-                    } else if tree.kind(ty_node) != K::Binder && holds_binder(tree, ty_node) {
+                    } else if tree.kind(ty_node) != K::Name && tree.kind(ty_node) != K::Binder && holds_binder(tree, ty_node) {
                         f.binders = Some((e, std::mem::take(&mut nested)));
                         f.binder_base = NESTED_BINDERS;
                         let folded = f.ty(&env, ty_node);
@@ -330,8 +329,9 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let body = (tree.kind(body) == K::ExprBody).then(|| tree.child(body, 0));
     let where_ = tree.child(func, 3);
     let where_ = (tree.kind(where_) == K::Where).then(|| tree.child(where_, 0));
-    let export = export(f, e, &env, &params, result)?;
-    let extern_ = extern_(f, e, &env, func, &params, result)?;
+    let has_attrs = tree.kind(tree.child(f.s.entities.get(e).node, 0)) != K::None;
+    let export = if has_attrs { export(f, e, &env, &params, result)? } else { None };
+    let extern_ = if has_attrs { extern_(f, e, &env, func, &params, result)? } else { None };
     let has_generic_params = params.iter().any(|p| {
         p.kind != ParamKind::Run
             || p.bound.is_some()
@@ -536,18 +536,27 @@ fn param_type(
     node: NodeId,
 ) -> Result<(TypeId, Option<EntityId>, Option<IdentifierId>), Stop> {
     let tree = f.tree(env.file);
-    let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
     if tree.kind(node) == K::Binder {
+        let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
         let name = f.ident(env.file, tree.child(node, 0)).0;
         env.bind(name, CtValue::Type(binder));
         return Ok((binder, None, Some(name)));
+    }
+    if let Some(t) = f.cached_type_name(env, node) {
+        return Ok((t, None, None));
     }
     f.generic = true;
     let folded = f.fold(env, node);
     f.generic = false;
     match folded {
-        Ok(CtValue::Type(t)) => Ok((t, None, None)),
-        Ok(CtValue::Function(p)) => Ok((binder, Some(p), None)),
+        Ok(CtValue::Type(t)) => {
+            f.cache_type_name(env, node, t);
+            Ok((t, None, None))
+        }
+        Ok(CtValue::Function(p)) => {
+            let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
+            Ok((binder, Some(p), None))
+        }
         Ok(_) => {
             let at = tree.span(node).start_index();
             f.problems.push(crate::comptime::fold::Located {
