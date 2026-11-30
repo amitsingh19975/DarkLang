@@ -960,6 +960,34 @@ pub mod diganostic_error {
             , help: ["make one overload's parameters or " code("where") " narrower, or give an argument its type"]
             , class: User
         };
+        MemberNeedsType("E278", what: &str) {
+            msg: [code(what) " has no type to belong to"]
+            , help: ["it takes the type it is given: give the value a type, or name it (" code("Color.red") ", " code("P { x = 1 }") ")"]
+            , class: User
+        };
+        MissingField("E279", name: &str, ty: &str) {
+            msg: ["this " code(ty) " leaves out the field " code(name)]
+            , help: ["a field with no default is given a value"]
+            , class: User
+        };
+        NoSuchField("E280", name: &str, ty: &str) {
+            msg: [code(ty) " has no field " code(name)]
+            , class: User
+        };
+        NotAssignable("E281", what: &str) {
+            msg: [code(what) " can't be assigned"]
+            , help: ["a local, a global, an " code("inout") " or " code("out") " parameter, or a field of one of them can be"]
+            , class: User
+        };
+        NoVariant("E282", name: &str, ty: &str) {
+            msg: [code(ty) " has no variant " code(name)]
+            , class: User
+        };
+        StructBaseNotLast("E283") {
+            msg: [code("..base") " comes last in a struct literal"]
+            , help: ["the fields written before it replace the base's: move this field before it"]
+            , class: User
+        };
         FormMismatch("E253", form: &str, expected: &str, found: &str) {
             msg: [code(form) " expects " expected(expected) " here, found " found(found)]
             , class: User

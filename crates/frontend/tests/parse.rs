@@ -221,6 +221,20 @@ fn every_entry_form_has_a_usage_line() {
     );
 }
 
+#[test]
+fn a_struct_literal_may_end_with_a_base() {
+    assert_eq!(
+        tree("b := A { a = 2, ..a }"),
+        "(Var None Name:b None (StructLit Name:A (FieldInit Name:a Int:2) (StructBase Name:a)))"
+    );
+    assert_eq!(
+        tree("c: A = .{ ..base(), }"),
+        "(Var None Name:c Name:A (ImplicitStruct (StructBase (Call Name:base))))"
+    );
+    // the base comes last
+    assert_eq!(codes("d := A { ..a, b = 1 }"), ["E283"]);
+}
+
 // MARK: IR text
 
 #[test]

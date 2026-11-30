@@ -204,8 +204,9 @@ f :: fn() -> i32 {
 fn what_isnt_checked_yet_is_reported_once_per_body() {
     let (_, _, report) = checked(
         "f :: fn(a: i32, b: i32) -> i32 {
-    x := a.low
-    return P { x = 1 }
+    c := { |x| x }
+    d := { |y| y }
+    return a
 }
 ",
     );
@@ -280,4 +281,90 @@ g :: fn(b: u8, c: bool) {
     assert_eq!(local_type(&fe, f, 0), "bool");
     assert_eq!(local_type(&fe, f, 1), "u8");
     assert_eq!(local_type(&fe, f, 2), "u8");
+}
+
+// MARK: Records and places
+
+const SHAPES: &str = "Point :: struct { x: i32, y: i32 }
+Pair :: struct($T: type) { a: T, b: T }
+Opts :: struct { size: u8 = 4, on: bool }
+Color :: enum { red, green, blue }
+paint :: fn(c: Color, at: Point) { }
+";
+
+#[test]
+fn fields_struct_literals_and_variants() {
+    let (fe, f, report) = checked(&format!(
+        "{SHAPES}g :: fn(p: Point, q: Pair(u8)) {{
+    x := p.x
+    b := q.b
+    r := Point {{ x = 1, y = x }}
+    o: Opts = .{{ on = true }}
+    c := Color.green
+    d: Color = .blue
+    paint(.red, .{{ x = 2, y = 3 }})
+    s := r.y
+}}
+"
+    ));
+    assert!(report.is_empty(), "{report}");
+    let types: Vec<String> = (0..7).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(types, ["i32", "u8", "Point", "Opts", "Color", "Color", "i32"]);
+}
+
+#[test]
+fn record_and_variant_errors() {
+    let (_, _, report) = checked(&format!(
+        "{SHAPES}g :: fn(p: Point) {{
+    a := p.z
+    b := Point {{ x = 1 }}
+    c := Point {{ x = 1, y = 2, w = 3 }}
+    d := Color.gren
+    e := .red
+    f: Color = .pink
+}}
+"
+    ));
+    assert_eq!(codes(&report), ["E280", "E279", "E280", "E282", "E278", "E282"], "{report}");
+    assert!(report.contains("did you mean `.green`?"), "{report}");
+}
+
+#[test]
+fn assignment_writes_places() {
+    let (_, _, report) = checked(&format!(
+        "{SHAPES}total: i32 = 0
+g :: fn(p: Point, inout q: Point, n: i32) {{
+    x := 1
+    x = 2
+    x += 3
+    q.x = 4
+    total = x
+    r := p
+    r.y = 5
+    n = 1
+    p.x = 2
+    x = Color.red
+}}
+"
+    ));
+    assert_eq!(codes(&report), ["E281", "E281", "E270"], "{report}");
+}
+
+#[test]
+fn a_struct_literal_takes_the_rest_from_a_base() {
+    let (fe, f, report) = checked(&format!(
+        "{SHAPES}g :: fn(p: Point) {{
+    a := Point {{ x = 1, y = 2 }}
+    b := Point {{ x = 2, ..a }}
+    c: Point = .{{ y = 3, ..p }}
+    d := Point {{ ..p }}
+    e := Point {{ x = 1, ..Color.red }}
+}}
+"
+    ));
+    // the base is a value of the literal's type: no field is missing, and the others come from it
+    assert_eq!(codes(&report), ["E270"], "{report}");
+    assert!(report.contains("expected Point, found Color"), "{report}");
+    let types: Vec<String> = (0..4).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(types, ["Point", "Point", "Point", "Point"]);
 }

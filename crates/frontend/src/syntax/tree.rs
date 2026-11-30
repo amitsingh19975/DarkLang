@@ -87,6 +87,8 @@ node_kinds! {
     ImplicitStruct,
     /// `a = 1`, or `a` alone: (name, value | None).
     FieldInit,
+    /// `..base` in a struct literal, last: (base). The fields not written are the base's.
+    StructBase,
     /// `{ statements }`: a block; a closure where a function type is expected.
     Block,
     /// `{ |a, b| body }`: (`ClosureParams`, result | None, `Block`).

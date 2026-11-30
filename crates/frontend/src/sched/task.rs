@@ -24,7 +24,8 @@ use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex
 use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, AmbiguousOverload, BadArguments, LiteralDoesntFit, NoOverload, NeedsVm, NoDefaultType, NoSize, NotAType, NotAValue, NotCallable,
+    AmbiguousName, AmbiguousOverload, BadArguments, LiteralDoesntFit, MemberNeedsType, MissingField, NoOverload,
+    NoSuchField, NoVariant, NotAssignable, NeedsVm, NoDefaultType, NoSize, NotAType, NotAValue, NotCallable,
     NotCheckedYet, NotCompileTime, PrivateImport, TooDeep, UnknownBuilder, UnknownImport, UnknownName,
     ValueTypeMismatch,
 };
@@ -501,6 +502,23 @@ fn report_checked(s: &mut Session, file: FileId, problems: Vec<(TokenIndex, chec
             check::Problem::Arguments(what) => emitter.error(at, BadArguments::diag(what)),
             check::Problem::Fold(p) => fold_report(&emitter, at, p),
             check::Problem::NoOverload { what, args } => emitter.error(at, NoOverload::diag(what, args)),
+            check::Problem::NeedsType(what) => emitter.error(at, MemberNeedsType::diag(what)),
+            check::Problem::MissingField { name, ty } => emitter.error(at, MissingField::diag(name, ty)),
+            check::Problem::NoField { name, ty, suggestion } => {
+                let b = emitter.error(at, NoSuchField::diag(name, ty));
+                match suggestion {
+                    Some(n) => b.help(format!("did you mean `{n}`?")),
+                    None => b,
+                }
+            }
+            check::Problem::NotAssignable(what) => emitter.error(at, NotAssignable::diag(what)),
+            check::Problem::NoVariant { name, ty, suggestion } => {
+                let b = emitter.error(at, NoVariant::diag(name, ty));
+                match suggestion {
+                    Some(n) => b.help(format!("did you mean `{n}`?")),
+                    None => b,
+                }
+            }
             check::Problem::Ambiguous(what) => emitter.error(at, AmbiguousOverload::diag(what)),
         };
         b.emit().expect("emits");

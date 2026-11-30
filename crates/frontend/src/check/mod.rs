@@ -14,19 +14,20 @@ pub mod side;
 
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
 use self::side::{NodeState, Resolution, Side};
 use crate::comptime::fold::{Env, Folder, Problem as FoldProblem, Stop};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
-use crate::names::scope::{Lookup, lookup};
+use crate::names::scope::{Lookup, Offered, lookup, offered, suggest};
 use crate::session::Session;
 use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
-use crate::types::header::{FnHeader, Header, ParamKind};
+use crate::types::header::{FnHeader, Header, Mode, ParamKind, RecordHeader};
 use crate::types::ty::Type;
-use crate::units::entity::EntityKind;
-use crate::units::{EntityStage, Key, Stages, UnitId};
+use crate::units::entity::{EntityKind, Import};
+use crate::units::{EntityStage, FileStage, Key, Stages, UnitId};
 
 /// What visiting a node gives.
 #[derive(Debug)]
@@ -40,11 +41,15 @@ pub enum Visit {
     Error,
 }
 
-/// A value as its reader sees it: a type, or a literal to finish.
+/// A value as its reader sees it: a type, or a literal to finish (the type it is given decides it).
 #[derive(Clone, Copy, Debug)]
 pub enum Val {
     Typed(TypeId),
     Int(i128),
+    /// `.red`: a variant of the enum it is given.
+    Member(IdentifierId),
+    /// `.{ x = 1 }`: a value of the struct it is given (the `ImplicitStruct` node).
+    Struct(NodeId),
 }
 
 /// What an overload makes of a call: its parameters' types and its result.
@@ -56,6 +61,11 @@ pub struct Fit {
 /// What the checker reports, by node; emitted in source order once the body is done.
 #[derive(Debug)]
 pub enum Problem {
+    NeedsType(String),
+    MissingField { name: String, ty: String },
+    NoField { name: String, ty: String, suggestion: Option<String> },
+    NotAssignable(String),
+    NoVariant { name: String, ty: String, suggestion: Option<String> },
     NoOverload { what: String, args: String },
     Ambiguous(String),
     Mismatch { expected: String, found: String },
@@ -96,17 +106,23 @@ pub struct Checker<'a> {
 
 impl Walk {
     /// The walk of `body` (a `Block` or an `ExprBody`): its subtree's ids, from its first descendant to itself. A
-    /// type written in it (a local's `x: T`) is not a value: its nodes are skipped (the declaration folds it).
+    /// type written in it (a local's `x: T`, a struct literal's `P { }`) is not a value: its nodes are skipped (the node
+    /// that writes it folds it).
     pub fn new(file: FileId, tree: &Tree, side: &mut Side, body: NodeId) -> Self {
         let start = first(tree, body);
         for i in start.index()..=body.index() {
             let n = NodeId::new(i as i32);
-            if tree.kind(n) == K::Var {
-                let ty = tree.child(n, 2);
-                if tree.kind(ty) != K::None {
-                    for j in first(tree, ty).index()..=ty.index() {
-                        side.set(NodeId::new(j as i32), NodeState::Skipped, None);
-                    }
+            // a local's written type, a struct literal's type: folded by their node, not read as values
+            let ty = match tree.kind(n) {
+                K::Var => Some(tree.child(n, 2)),
+                K::StructLit => Some(tree.child(n, 0)),
+                _ => None,
+            };
+            if let Some(ty) = ty
+                && tree.kind(ty) != K::None
+            {
+                for j in first(tree, ty).index()..=ty.index() {
+                    side.set(NodeId::new(j as i32), NodeState::Skipped, None);
                 }
             }
         }
@@ -191,7 +207,7 @@ impl<'a> Checker<'a> {
             },
             K::Paren => match self.value(t.child(n, 0)) {
                 Ok(Val::Typed(ty)) => Visit::Done(ty),
-                Ok(Val::Int(_)) => Visit::Soft,
+                Ok(Val::Int(_) | Val::Member(_) | Val::Struct(_)) => Visit::Soft,
                 Err(v) => v,
             },
             K::Var => self.var(n),
@@ -209,7 +225,11 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Form => self.form(n),
-            K::Block | K::List | K::NamedArg => Visit::Done(self.unit()),
+            K::Block | K::List | K::NamedArg | K::FieldInit | K::StructBase => Visit::Done(self.unit()),
+            K::ImplicitMember | K::ImplicitStruct => Visit::Soft,
+            K::Member => self.member_read(n),
+            K::StructLit => self.struct_lit(n),
+            K::Assign => self.assign(n),
             kind => self.unchecked(n, kind.name()),
         }
     }
@@ -225,6 +245,17 @@ impl<'a> Checker<'a> {
             K::Prefix if self.negative_literal(n).is_some() => {
                 Ok(Val::Int(self.negative_literal(n).expect("a literal")))
             }
+            K::ImplicitMember => {
+                let at = self
+                    .tree
+                    .tokens(n)
+                    .find(|&t| self.tokens.get_kind(t) == crate::syntax::Tok::Identifier);
+                match at {
+                    Some(at) => Ok(Val::Member(self.tokens.get_identifier(at))),
+                    None => Err(Visit::Error),
+                }
+            }
+            K::ImplicitStruct => Ok(Val::Struct(n)),
             _ => match self.side.state(n) {
                 NodeState::Done => Ok(Val::Typed(self.side.ty(n).expect("a done node's type"))),
                 NodeState::Deferred => Err(Visit::Blocked),
@@ -319,6 +350,28 @@ impl<'a> Checker<'a> {
                 let (expected, found) = (self.ty_name(expected), self.ty_name(t));
                 self.problem(n, Problem::Mismatch { expected, found })
             }
+            Val::Member(name) => match self.variant_of(expected, name)? {
+                Some(Ok(())) => {
+                    self.side.set(n, NodeState::Done, Some(expected));
+                    Ok(())
+                }
+                Some(Err(e)) => {
+                    let (name, suggestion) = self.no_variant(e, name);
+                    let ty = self.ty_name(expected);
+                    self.problem(n, Problem::NoVariant { name, ty, suggestion })
+                }
+                None => {
+                    let expected = self.ty_name(expected);
+                    let found = format!(".{}", self.s.stores.identifiers().get(name));
+                    self.problem(n, Problem::Mismatch { expected, found })
+                }
+            },
+            Val::Struct(lit) => {
+                let inits: SmallVec<[NodeId; 4]> = self.tree.nodes(lit).collect();
+                self.fields(lit, expected, &inits)?;
+                self.side.set(lit, NodeState::Done, Some(expected));
+                Ok(())
+            }
             Val::Int(i) => {
                 match self.literal_fits(i, expected) {
                     Some(true) => {
@@ -368,6 +421,17 @@ impl<'a> Checker<'a> {
         match v {
             Val::Typed(t) => t == ty || *self.s.types.get(t) == Type::Error || *self.s.types.get(ty) == Type::Error,
             Val::Int(i) => self.literal_fits(i, ty) == Some(true),
+            Val::Member(name) => match self.s.types.get(ty) {
+                Type::Nominal { entity, .. } => matches!(
+                    self.s.entities.header(*entity),
+                    Some(Header::Enum(h)) if h.variants.iter().any(|v| v.name == name && v.payload.is_empty())
+                ),
+                _ => false,
+            },
+            Val::Struct(_) => matches!(
+                self.s.types.get(ty),
+                Type::Nominal { entity, .. } if self.s.entities.get(*entity).kind == EntityKind::Struct
+            ),
         }
     }
 
@@ -380,6 +444,313 @@ impl<'a> Checker<'a> {
                 self.fit(n, v, t)?;
                 Ok(t)
             }
+            Val::Member(name) => {
+                let name = format!(".{}", self.s.stores.identifiers().get(name));
+                self.problem(n, Problem::NeedsType(name))
+            }
+            Val::Struct(_) => self.problem(n, Problem::NeedsType(".{ }".into())),
+        }
+    }
+
+    // MARK: Records and places
+
+    /// The struct or union `t` is: its entity, its fields and its arguments; none when it isn't one.
+    fn record_of(&self, t: TypeId) -> Result<Option<(EntityId, &'a RecordHeader, Box<[CtValue]>)>, Visit> {
+        let Type::Nominal { entity, args } = self.s.types.get(t) else { return Ok(None) };
+        if !matches!(self.s.entities.get(*entity).kind, EntityKind::Struct | EntityKind::Union) {
+            return Ok(None);
+        }
+        match self.header(*entity)? {
+            Header::Record(h) => Ok(Some((*entity, h, args.clone()))),
+            _ => Ok(None),
+        }
+    }
+
+    /// Whether the enum `t` has a payload-less variant `name`: none when `t` isn't an enum, the enum when it hasn't.
+    fn variant_of(&self, t: TypeId, name: IdentifierId) -> Result<Option<Result<(), EntityId>>, Visit> {
+        let Type::Nominal { entity, .. } = self.s.types.get(t) else { return Ok(None) };
+        if self.s.entities.get(*entity).kind != EntityKind::Enum {
+            return Ok(None);
+        }
+        let Header::Enum(h) = self.header(*entity)? else { return Ok(None) };
+        let has = h.variants.iter().any(|v| v.name == name && v.payload.is_empty());
+        Ok(Some(if has { Ok(()) } else { Err(*entity) }))
+    }
+
+    /// The name of a variant the enum `e` lacks, and the closest one it has.
+    fn no_variant(&self, e: EntityId, name: IdentifierId) -> (String, Option<String>) {
+        let ids = self.s.stores.identifiers();
+        let names: Vec<String> = match self.s.entities.header(e) {
+            Some(Header::Enum(h)) => h.variants.iter().map(|v| ids.get(v.name).to_string()).collect(),
+            _ => Vec::new(),
+        };
+        let text = ids.get(name).to_string();
+        let suggestion = suggest(&text, names.iter().map(String::as_str)).map(|n| format!(".{n}"));
+        (format!(".{text}"), suggestion)
+    }
+
+    /// `ty` with the generic declaration `owner`'s parameters given `args`: a field of `Pair(i32)` is an `i32`.
+    fn subst(&self, ty: TypeId, owner: EntityId, args: &[CtValue]) -> TypeId {
+        let types = &self.s.types;
+        match types.get(ty) {
+            Type::Param { owner: o, index } if *o == owner => match args.get(*index as usize) {
+                Some(CtValue::Type(t)) => *t,
+                _ => ty,
+            },
+            Type::Nominal { entity, args: inner } if !inner.is_empty() => {
+                let inner: Box<[CtValue]> = inner
+                    .iter()
+                    .map(|a| match a {
+                        CtValue::Type(t) => CtValue::Type(self.subst(*t, owner, args)),
+                        other => other.clone(),
+                    })
+                    .collect();
+                types.intern(Type::Nominal { entity: *entity, args: inner })
+            }
+            _ => ty,
+        }
+    }
+
+    /// The type of the field `name` of a value of type `t`: none when `t` has no such field.
+    fn field_type(&self, t: TypeId, name: IdentifierId) -> Result<Option<TypeId>, Visit> {
+        let Some((owner, h, args)) = self.record_of(t)? else { return Ok(None) };
+        Ok(h.fields.iter().find(|f| f.name == name).map(|f| self.subst(f.ty, owner, &args)))
+    }
+
+    /// The field of the struct `t` closest to `name`.
+    fn no_field(&self, t: TypeId, name: IdentifierId) -> Option<String> {
+        let ids = self.s.stores.identifiers();
+        let names: Vec<String> = match self.record_of(t) {
+            Ok(Some((_, h, _))) => h.fields.iter().map(|f| ids.get(f.name).to_string()).collect(),
+            _ => Vec::new(),
+        };
+        suggest(ids.get(name), names.iter().map(String::as_str))
+    }
+
+    fn no_field_problem(&self, t: TypeId, name: IdentifierId) -> Problem {
+        let suggestion = self.no_field(t, name);
+        let field = self.s.stores.identifiers().get(name).to_string();
+        Problem::NoField { name: field, ty: self.ty_name(t), suggestion }
+    }
+
+    fn declared_key(&self, f: FileId) -> Key {
+        self.stages.key(UnitId::File(f), FileStage::Declared)
+    }
+
+    /// `a.b`: a variant of an enum the base names (`Color.red`), a declaration of a module it names, or a field of
+    /// the value it is.
+    fn member_read(&mut self, n: NodeId) -> Visit {
+        let t = self.tree;
+        let (base, field) = (t.child(n, 0), t.child(n, 1));
+        let Some(at) = t.token(field) else { return Visit::Error };
+        let name = self.tokens.get_identifier(at);
+        if t.kind(base) == K::Name {
+            let base_id = self.tokens.get_identifier(t.token(base).expect("a name"));
+            if t.local(base_id, base).is_none() {
+                let s = self.s;
+                match lookup(&s.sources, &s.entities, self.walk.file, base_id) {
+                    Lookup::Found(ids) if ids.len() == 1 => match s.entities.get(ids[0]).kind {
+                        EntityKind::Enum => return self.enum_member(ids[0], field, name),
+                        EntityKind::Import(Import::Module(m)) => return self.module_member(n, field, m, name),
+                        EntityKind::Struct | EntityKind::Union | EntityKind::Trait => {
+                            return self.unchecked(n, "a member of a type");
+                        }
+                        _ => {}
+                    },
+                    Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
+                    _ => {}
+                }
+            }
+        }
+        let ty = match self.value(base) {
+            Ok(Val::Typed(ty)) => ty,
+            Ok(_) => return self.unchecked(n, "a member of a literal"),
+            Err(v) => return v,
+        };
+        if *self.s.types.get(ty) == Type::Error {
+            return Visit::Error;
+        }
+        match self.field_type(ty, name) {
+            Ok(Some(f)) => Visit::Done(f),
+            Ok(None) => {
+                let p = self.no_field_problem(ty, name);
+                self.report(field, p)
+            }
+            Err(v) => v,
+        }
+    }
+
+    /// `Color.red`: a payload-less variant of the enum `e`.
+    fn enum_member(&mut self, e: EntityId, field: NodeId, name: IdentifierId) -> Visit {
+        let ty = self.s.types.intern(Type::Nominal { entity: e, args: Box::new([]) });
+        match self.variant_of(ty, name) {
+            Ok(Some(Ok(()))) => Visit::Done(ty),
+            Ok(Some(Err(e))) => {
+                let (name, suggestion) = self.no_variant(e, name);
+                let ty = self.ty_name(ty);
+                self.report(field, Problem::NoVariant { name, ty, suggestion })
+            }
+            Ok(None) => Visit::Error,
+            Err(v) => v,
+        }
+    }
+
+    /// `m.x` through a module alias (`m :: use .m`): the module's declaration, as a value.
+    fn module_member(&mut self, n: NodeId, field: NodeId, m: FileId, name: IdentifierId) -> Visit {
+        let s = self.s;
+        match offered(&s.sources, &s.entities, m, name, self.walk.file) {
+            Offered::Found(ids) if ids.len() == 1 => match self.entity_value(n, ids[0]).and_then(|v| self.settle(n, v)) {
+                Ok(ty) => Visit::Done(ty),
+                Err(v) => v,
+            },
+            Offered::Wait => Visit::Wait(self.declared_key(m)),
+            _ => {
+                let name = s.stores.identifiers().get(name).to_string();
+                self.report(field, Problem::Fold(FoldProblem::UnknownName { name, suggestion: None }))
+            }
+        }
+    }
+
+    /// `P { x = 1, y }`: the type it names, and its fields.
+    fn struct_lit(&mut self, n: NodeId) -> Visit {
+        let ty_node = self.tree.child(n, 0);
+        let mut folder = Folder::new(self.s, self.stages);
+        let folded = folder.ty_or_error(&Env::new(self.walk.file), ty_node);
+        for p in folder.problems {
+            self.walk.problems.push((p.at, Problem::Fold(p.problem)));
+        }
+        let ty = match folded {
+            Ok(ty) => ty,
+            Err(Stop::Wait(k)) => return Visit::Wait(k),
+            Err(_) => return Visit::Error,
+        };
+        let inits: SmallVec<[NodeId; 4]> = self.tree.nodes(n).skip(1).collect();
+        match self.fields(n, ty, &inits) {
+            Ok(()) => Visit::Done(ty),
+            Err(v) => v,
+        }
+    }
+
+    /// A struct value's fields (`FieldInit`s: `x = 1`, or `y` for `y = y`): each one the struct has, of its type, and
+    /// every field with no default given, unless a base (`..base`, last) gives the rest: a value of the same type.
+    fn fields(&mut self, n: NodeId, ty: TypeId, inits: &[NodeId]) -> Result<(), Visit> {
+        if *self.s.types.get(ty) == Type::Error {
+            return Err(Visit::Error);
+        }
+        let Some((owner, h, args)) = self.record_of(ty)? else {
+            let found = self.ty_name(ty);
+            return self.problem(n, Problem::Mismatch { expected: "a struct".into(), found });
+        };
+        // every value first: a wait comes before any report
+        let t = self.tree;
+        let mut given = SmallVec::<[(IdentifierId, NodeId, NodeId, Val); 4]>::new();
+        let mut base = None;
+        for &init in inits {
+            if t.kind(init) == K::StructBase {
+                let value = t.child(init, 0);
+                base = Some((value, self.value(value)?));
+                continue;
+            }
+            let name_node = t.child(init, 0);
+            let Some(at) = t.token(name_node) else { continue };
+            let value = t.child(init, 1);
+            // `y` alone: the local `y`
+            let value = if t.kind(value) == K::None { name_node } else { value };
+            given.push((self.tokens.get_identifier(at), name_node, value, self.value(value)?));
+        }
+        let mut failed = false;
+        for &(name, name_node, value, v) in &given {
+            match h.fields.iter().find(|f| f.name == name) {
+                Some(f) => failed |= self.fit(value, v, self.subst(f.ty, owner, &args)).is_err(),
+                None => {
+                    let p = self.no_field_problem(ty, name);
+                    self.report(name_node, p);
+                    failed = true;
+                }
+            }
+        }
+        if let Some((value, v)) = base {
+            failed |= self.fit(value, v, ty).is_err();
+        }
+        for f in h.fields.iter().filter(|_| base.is_none()) {
+            if f.default.is_none() && !given.iter().any(|g| g.0 == f.name) {
+                let field = self.s.stores.identifiers().get(f.name).to_string();
+                let ty = self.ty_name(ty);
+                self.report(n, Problem::MissingField { name: field, ty });
+                failed = true;
+            }
+        }
+        if failed { Err(Visit::Error) } else { Ok(()) }
+    }
+
+    /// What can be written: a local, a global, an `inout` or `out` parameter, or a field of one of them.
+    fn place(&mut self, n: NodeId) -> Result<TypeId, Visit> {
+        let t = self.tree;
+        match t.kind(n) {
+            K::Paren => self.place(t.child(n, 0)),
+            K::Name => {
+                let id = self.tokens.get_identifier(t.token(n).expect("a name"));
+                if let Some(decl) = t.local(id, n) {
+                    return match t.kind(decl) {
+                        K::Var => match self.value(n)? {
+                            Val::Typed(ty) => Ok(ty),
+                            _ => Err(Visit::Error),
+                        },
+                        K::Param | K::VariadicParam => {
+                            let index = t.nodes(self.params).position(|p| p == decl);
+                            match index.and_then(|i| self.header.params.get(i)) {
+                                Some(p) if matches!(p.mode, Mode::Inout | Mode::Out) => {
+                                    self.side.resolve(n, Resolution::Local(decl));
+                                    Ok(p.ty)
+                                }
+                                _ => self.problem(n, Problem::NotAssignable(self.text(n))),
+                            }
+                        }
+                        _ => self.problem(n, Problem::NotAssignable(self.text(n))),
+                    };
+                }
+                let s = self.s;
+                match lookup(&s.sources, &s.entities, self.walk.file, id) {
+                    Lookup::Found(ids) if ids.len() == 1 && s.entities.get(ids[0]).kind == EntityKind::Variable => {
+                        match self.header(ids[0])? {
+                            Header::Variable(Some(ty)) => Ok(*ty),
+                            _ => self.unchecked_val(n, "a global whose type its value gives"),
+                        }
+                    }
+                    Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
+                    _ => self.problem(n, Problem::NotAssignable(self.text(n))),
+                }
+            }
+            K::Member => {
+                let base = self.place(t.child(n, 0))?;
+                let field = t.child(n, 1);
+                let name = self.tokens.get_identifier(t.token(field).expect("a name"));
+                match self.field_type(base, name)? {
+                    Some(ty) => Ok(ty),
+                    None => {
+                        let p = self.no_field_problem(base, name);
+                        self.problem(field, p)
+                    }
+                }
+            }
+            _ => self.problem(n, Problem::NotAssignable("this".into())),
+        }
+    }
+
+    /// `a = b`: `b` has the type of the place `a`.
+    fn assign(&mut self, n: NodeId) -> Visit {
+        let (lhs, rhs) = (self.tree.child(n, 0), self.tree.child(n, 1));
+        let v = match self.value(rhs) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        let ty = match self.place(lhs) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        match self.fit(rhs, v, ty) {
+            Ok(()) => Visit::Done(self.unit()),
+            Err(v) => v,
         }
     }
 
@@ -549,11 +920,13 @@ impl<'a> Checker<'a> {
         let t = self.tree;
         let at = t.token(n).expect("an operator");
         let op = self.tokens.get_token_text(at).into_owned();
-        // `a += b` writes through a place: it comes with assignment
-        if op.ends_with('=') && !matches!(op.as_str(), "==" | "!=" | "<=" | ">=" | ".==" | ".!=" | ".<=" | ".>=") {
-            return self.unchecked(n, "a compound assignment");
-        }
-        let id = self.tokens.get_identifier(at);
+        // `a += b`: `a = a + b`, with `+` resolved for the operands and its result the place's type
+        let compound = op.ends_with('=') && !matches!(op.as_str(), "==" | "!=" | "<=" | ">=" | ".==" | ".!=" | ".<=" | ".>=");
+        let id = if compound {
+            self.s.stores.identifiers().intern(&op[..op.len() - 1])
+        } else {
+            self.tokens.get_identifier(at)
+        };
         let s = self.s;
         let candidates: SmallVec<[EntityId; 4]> = match lookup(&s.sources, &s.entities, self.walk.file, id) {
             Lookup::Found(ids) => ids
@@ -564,7 +937,22 @@ impl<'a> Checker<'a> {
             _ => SmallVec::new(),
         };
         let operands: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
-        self.overload(n, &format!("`{op}`"), &candidates, &operands)
+        if !compound {
+            return self.overload(n, &format!("`{op}`"), &candidates, &operands);
+        }
+        let base_op = format!("`{}`", &op[..op.len() - 1]);
+        let result = match self.resolve(n, &base_op, &candidates, &operands) {
+            Ok(r) => r,
+            Err(v) => return v,
+        };
+        let place = match self.place(operands[0]) {
+            Ok(p) => p,
+            Err(v) => return v,
+        };
+        match self.fit(n, Val::Typed(result), place) {
+            Ok(()) => Visit::Done(self.unit()),
+            Err(v) => v,
+        }
     }
 
     /// A call whose callee is several functions, or a generic one: its arguments by position.
@@ -582,20 +970,23 @@ impl<'a> Checker<'a> {
     /// hold), its dependent parameter types and `where` folded with them. A literal takes its parameter's type, or
     /// the default when nothing else binds it (literals default late).
     fn overload(&mut self, n: NodeId, what: &str, candidates: &[EntityId], args: &[NodeId]) -> Visit {
+        match self.resolve(n, what, candidates, args) {
+            Ok(t) => Visit::Done(t),
+            Err(v) => v,
+        }
+    }
+
+    /// `overload`'s work: the result type of the one candidate that fits.
+    fn resolve(&mut self, n: NodeId, what: &str, candidates: &[EntityId], args: &[NodeId]) -> Result<TypeId, Visit> {
         // every argument first: a wait comes before any report
         let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
         for &a in args {
-            match self.value(a) {
-                Ok(v) => vals.push((a, v)),
-                Err(visit) => return visit,
-            }
+            vals.push((a, self.value(a)?));
         }
         let mut fits = SmallVec::<[(EntityId, Fit); 2]>::new();
         for &f in candidates {
-            match self.try_candidate(f, &vals) {
-                Ok(Some(fit)) => fits.push((f, fit)),
-                Ok(None) => {}
-                Err(visit) => return visit,
+            if let Some(fit) = self.try_candidate(f, &vals)? {
+                fits.push((f, fit));
             }
         }
         match fits.len() {
@@ -603,13 +994,11 @@ impl<'a> Checker<'a> {
                 let (f, fit) = fits.pop().expect("one");
                 self.side.resolve(n, Resolution::Entity(f));
                 for (&(node, v), &ty) in vals.iter().zip(&fit.params) {
-                    if let Val::Int(_) = v
-                        && self.fit(node, v, ty).is_err()
-                    {
-                        return Visit::Error;
+                    if !matches!(v, Val::Typed(_)) {
+                        self.fit(node, v, ty)?;
                     }
                 }
-                Visit::Done(fit.result)
+                Ok(fit.result)
             }
             0 => {
                 let found: Vec<String> = vals
@@ -617,11 +1006,13 @@ impl<'a> Checker<'a> {
                     .map(|&(_, v)| match v {
                         Val::Typed(t) => self.ty_name(t),
                         Val::Int(_) => "an integer literal".into(),
+                        Val::Member(m) => format!(".{}", self.s.stores.identifiers().get(m)),
+                        Val::Struct(_) => "a struct literal".into(),
                     })
                     .collect();
-                self.report(n, Problem::NoOverload { what: what.to_string(), args: found.join(" and ") })
+                self.problem(n, Problem::NoOverload { what: what.to_string(), args: found.join(" and ") })
             }
-            _ => self.report(n, Problem::Ambiguous(what.to_string())),
+            _ => self.problem(n, Problem::Ambiguous(what.to_string())),
         }
     }
 

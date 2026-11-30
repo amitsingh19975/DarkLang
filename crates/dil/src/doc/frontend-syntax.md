@@ -48,6 +48,8 @@ one payload, at any depth, and requires exactly one match: where a `Kind` is exp
 `.{ ... }` is the same for a struct literal: `.{ at = p, text = "the price" }` is a `Label` where a `Label` is expected, as `Label { ... }` is.
 - Named fields only, with `=` (as in `T { }` and struct patterns, section 39); a field left out takes its default, so `.{}` is every default.
 - A nested literal takes its type from the field: `.{ loop = .{ unroll = 4 }, grain = 64 }`.
+- **A base gives the rest** (Rust's struct update): `A { a = 2, ..a }`, `.{ b = 3, ..defaults() }`. `..base` comes last (E283) and is a
+  value of the literal's own type; the fields written replace its fields, the others are its, and no field is left out.
 - With no expected type it is an error at the `{` that asks for the type (`x := .{ a = 1 }`): there is no anonymous struct type.
 - Like `T { }`, a bare one can't head an `if` or `for` clause, where `{` would begin the body.
 Outside IR bodies `@name` starts an attribute or directive; inside an IR region `@name` is a symbol reference.

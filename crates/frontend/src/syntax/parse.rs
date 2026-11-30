@@ -28,6 +28,7 @@ use dark_lang_diagnostics::consumer::{Consumer, ErrorTrackingConsumer};
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::Diag;
 use dark_lang_diagnostics::errors::diganostic_error::{
+    StructBaseNotLast,
     ExpectedToken, FormMismatch, MixedTupleNames, NoSuchFixity, NonAssociative, StatementNotEnded,
     UnknownOperator, UnknownSyntaxModule,
 };
@@ -1125,11 +1126,12 @@ impl<'t> Parser<'t> {
             })
     }
 
-    /// At a `{` whose first tokens read as fields: `a =`, `a,`, `a }`, or `}`.
+    /// At a `{` whose first tokens read as fields: `a =`, `a,`, `a }`, `..base`, or `}`.
     fn fields_follow(&self) -> bool {
         let i = self.pos + 1;
         match self.kind_at(i) {
             Tok::RBrace => true,
+            Tok::Operator => self.op_is(i, self.w.dot_dot),
             Tok::Identifier | Tok::RawIdentifier => {
                 matches!(self.kind_at(i + 1), Tok::Eq | Tok::Comma | Tok::RBrace)
             }
@@ -1137,9 +1139,19 @@ impl<'t> Parser<'t> {
         }
     }
 
-    /// `a = 1` or `a` in a struct literal.
+    /// `a = 1`, `a`, or `..base` (Rust's struct update: the fields not written are the base's) in a struct literal.
     fn field_init(&mut self) {
         let m = self.mark();
+        if self.op_is(self.pos, self.w.dot_dot) {
+            self.bump();
+            self.expr();
+            self.finish(m, K::StructBase);
+            // the base comes last: a field after it would read as overriding it, which it doesn't
+            if self.at(Tok::Comma) && self.pos + 1 < self.end && self.kind_at(self.pos + 1) != Tok::RBrace {
+                self.report(self.pos + 1, StructBaseNotLast::diag());
+            }
+            return;
+        }
         self.name("a field name");
         if self.eat(Tok::Eq) {
             self.expr();
