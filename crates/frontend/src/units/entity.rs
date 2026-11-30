@@ -2,12 +2,16 @@
 //! one per top-level declaration and puts its name in the file's scope (`names::scope`). Each is a unit with its own
 //! stages (`EntityStage`), from `Declared` (its name and kind known) to `Runnable`.
 
+use std::sync::OnceLock;
+
 use dark_lang_adt::map::AppendVec;
 use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
 
 use crate::ids::{EntityId, FileId};
 use crate::syntax::NodeId;
+use crate::types::header::Header;
+use crate::types::layout::Layout;
 
 /// What a declaration is, known from its syntax alone: the value after `::` for a constant, `fn` and its flavour for a
 /// function. A constant that is a type (`T :: A | B`) is still a `Constant` here; its header says it is a type.
@@ -94,11 +98,17 @@ impl Entity {
 #[derive(Default)]
 pub struct Entities {
     all: AppendVec<Entity>,
+    /// Each one's header, set once by its `HeaderTask` (its `Header` stage says it is there).
+    headers: AppendVec<OnceLock<Header>>,
+    /// Each type's layout, set once by its `SizeTask` (its `Sized` stage).
+    layouts: AppendVec<OnceLock<Layout>>,
 }
 
 impl Entities {
     pub(crate) fn push(&self, id: EntityId, entity: Entity) {
         let index = self.all.push(entity);
+        self.headers.push(OnceLock::new());
+        self.layouts.push(OnceLock::new());
         assert_eq!(
             index,
             id.index(),
@@ -110,6 +120,30 @@ impl Entities {
         self.all
             .get(id.index())
             .unwrap_or_else(|| panic!("{id} was never added"))
+    }
+
+    /// Its header, once made.
+    pub fn header(&self, id: EntityId) -> Option<&Header> {
+        self.headers.get(id.index()).and_then(OnceLock::get)
+    }
+
+    pub(crate) fn set_header(&self, id: EntityId, header: Header) {
+        let slot = self.headers.get(id.index()).expect("an entity");
+        if slot.set(header).is_err() {
+            unreachable!("{id}'s header made twice");
+        }
+    }
+
+    /// Its layout, once sized.
+    pub fn layout(&self, id: EntityId) -> Option<&Layout> {
+        self.layouts.get(id.index()).and_then(OnceLock::get)
+    }
+
+    pub(crate) fn set_layout(&self, id: EntityId, layout: Layout) {
+        let slot = self.layouts.get(id.index()).expect("an entity");
+        if slot.set(layout).is_err() {
+            unreachable!("{id} sized twice");
+        }
     }
 
     pub fn len(&self) -> usize {

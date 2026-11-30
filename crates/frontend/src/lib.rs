@@ -1,9 +1,11 @@
+pub mod comptime;
 pub mod ids;
 pub mod names;
 pub mod sched;
 pub mod session;
 pub mod source;
 pub mod syntax;
+pub mod types;
 pub mod units;
 pub mod vm;
 pub mod workspace;

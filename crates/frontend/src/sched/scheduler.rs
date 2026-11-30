@@ -50,11 +50,11 @@ pub trait Driver {
     /// Runs the task until it is done, fails, yields, or needs a key that is not reached.
     fn step(&mut self, task: &mut Self::Task, cx: &mut Cx<'_>) -> Step;
 
-    /// Nothing can run, and tasks wait on `waited`.
-    /// Settle what has a default (a literal's type, an `All` barrier, arch
-    /// 8) by advancing it through `cx`, and return true to go on; false
+    /// Nothing can run, and tasks wait on `waited`; `cycles` are the waits that go round (each member with the key it
+    /// waits on inside the cycle). Settle what has a default (a literal's type, an `All` barrier, arch 8) by advancing
+    /// it through `cx`, or break a cycle by failing a key of it (after reporting it), and return true to go on; false
     /// ends the run with the stuck report.
-    fn quiesce(&mut self, _cx: &mut Cx<'_>, _waited: &[Key]) -> bool {
+    fn quiesce(&mut self, _cx: &mut Cx<'_>, _waited: &[Key], _cycles: &[Vec<(TaskId, Key)>]) -> bool {
         false
     }
 }
@@ -89,6 +89,11 @@ impl Cx<'_> {
         } else {
             Need::Wait
         }
+    }
+
+    /// Fails `key` (from `quiesce`): its waiters wake and see `Need::Failed`. False if it already had.
+    pub fn fail(&mut self, key: Key) -> bool {
+        fail(self.stages, self.work, key)
     }
 
     pub fn advance(&mut self, key: Key) -> bool {
@@ -202,16 +207,6 @@ impl<T> Scheduler<T> {
         self.producer_of.insert(key, t);
     }
 
-    fn fail(&mut self, key: Key) {
-        if !self.stages.fail(key) {
-            return;
-        }
-        let unit = key.unit();
-        let reached = self.stages.stage(unit);
-        for s in reached + 1..=unit.kind().last_stage() {
-            self.work.resolve(key.with_stage(s));
-        }
-    }
 
     pub fn run<D: Driver<Task = T>>(&mut self, d: &mut D, roots: &[Key]) -> Outcome {
         for &k in roots {
@@ -241,7 +236,7 @@ impl<T> Scheduler<T> {
                     Step::Done => self.work.finish(t, false),
                     Step::Fail => {
                         self.work.finish(t, true);
-                        self.fail(made_for);
+                        fail(&self.stages, &mut self.work, made_for);
                     }
                     Step::Yield => {
                         self.tasks[t.index()] = Some(task);
@@ -261,13 +256,14 @@ impl<T> Scheduler<T> {
 
             if self.work.has_parked() {
                 let waited = self.work.waited_keys();
+                let cycles = self.report(&[]).cycles;
                 let mut cx = Cx {
                     stages: &self.stages,
                     work: &mut self.work,
                     task: TaskId::INVALID,
                     made_for: None,
                 };
-                if d.quiesce(&mut cx, &waited) && self.work.has_ready() {
+                if d.quiesce(&mut cx, &waited, &cycles) && self.work.has_ready() {
                     continue;
                 }
             }
@@ -293,4 +289,17 @@ impl<T> Scheduler<T> {
             |t| self.work.place(t),
         )
     }
+}
+
+/// `key` can't be reached: its stage and every later one of its unit resolve as failed, waking their waiters.
+fn fail(stages: &Stages, work: &mut Worklist, key: Key) -> bool {
+    if !stages.fail(key) {
+        return false;
+    }
+    let unit = key.unit();
+    let reached = stages.stage(unit);
+    for s in reached + 1..=unit.kind().last_stage() {
+        work.resolve(key.with_stage(s));
+    }
+    true
 }

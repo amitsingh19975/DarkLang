@@ -6,10 +6,19 @@ use std::sync::Arc;
 use dark_lang_common::lexer::source_manager::SourceManager;
 use dark_lang_common::value_store::SharedValueStores;
 use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
+use dark_lang_adt::map::FastSet;
+use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
 use dark_lang_diagnostics::consumer::Consumer;
+use dark_lang_diagnostics::emitter::Emitter;
+use dark_lang_diagnostics::basic::DiagnosticBuilder;
+use dark_lang_diagnostics::errors::diganostic_error::{ContainsItself, DependsOnItself};
+use dark_lang_dil::parser::ir::layout::Rules;
+use dark_lang_features::target::TargetSpec;
 
-use crate::ids::{FileId, PackageId};
-use crate::sched::task::{AnyTask, DeclareTask, LexTask, ParseTask};
+use crate::comptime::fold::CallMemo;
+use crate::ids::{EntityId, FileId, PackageId, TaskId};
+use crate::sched::task::{AnyTask, DeclareTask, HeaderTask, LexTask, ParseTask, SizeTask};
+use crate::types::ty::TypeTable;
 use crate::sched::{Cx, Driver, Outcome, Scheduler, Step};
 use crate::source::Sources;
 use crate::syntax::Operators;
@@ -34,6 +43,13 @@ pub struct Session {
     pub vm: CompileVm,
     /// Every declaration's entity (made by the files' `DeclareTask`s).
     pub entities: Entities,
+    pub types: TypeTable,
+    /// The type functions' results, by (function, arguments).
+    pub memo: CallMemo,
+    /// The places a compile-time problem was reported at: each is reported once.
+    pub reported: FastSet<(FileId, TokenIndex)>,
+    /// How the target lays values out (sizes, alignments): the machine the compiler runs on, until targets are chosen.
+    pub rules: Rules,
 }
 
 impl Session {
@@ -50,6 +66,10 @@ impl Session {
             forms: None,
             vm,
             entities: Entities::default(),
+            types: TypeTable::default(),
+            memo: CallMemo::default(),
+            reported: FastSet::default(),
+            rules: Rules::of(&TargetSpec::host(false)),
         }
     }
 }
@@ -72,6 +92,12 @@ impl Driver for Session {
                 let f = self.entities.get(e).file;
                 Some(Key::file(f, FileStage::Imported, stages.generation(UnitId::File(f))))
             }
+            UnitId::Entity(e) if key.stage() <= EntityStage::Header as u8 => {
+                Some(Key::entity(e, EntityStage::Header, generation))
+            }
+            UnitId::Entity(e) if key.stage() == EntityStage::Sized as u8 => {
+                Some(Key::entity(e, EntityStage::Sized, generation))
+            }
             _ => None,
         }
     }
@@ -85,12 +111,65 @@ impl Driver for Session {
                 AnyTask::Parse(ParseTask { file })
             }
             UnitId::File(file) => AnyTask::Declare(DeclareTask::new(file)),
+            UnitId::Entity(entity) if producer.stage() == EntityStage::Header as u8 => {
+                AnyTask::Header(HeaderTask { entity })
+            }
+            UnitId::Entity(entity) if producer.stage() == EntityStage::Sized as u8 => {
+                AnyTask::Size(SizeTask { entity })
+            }
             unit => unreachable!("no task makes {unit}"),
         }
     }
 
     fn step(&mut self, task: &mut AnyTask, cx: &mut Cx<'_>) -> Step {
         task.step(self, cx)
+    }
+
+    /// A cycle can't finish: its first member's wait is reported and failed, so the rest finish (with the error type,
+    /// or no layout). Headers that need each other (`a :: b`, `b :: a`) depend on themselves; layouts that need each
+    /// other are types that contain themselves by value.
+    fn quiesce(&mut self, cx: &mut Cx<'_>, _waited: &[Key], cycles: &[Vec<(TaskId, Key)>]) -> bool {
+        let mut broke = false;
+        for cycle in cycles {
+            let Some(&(_, key)) = cycle.first() else { continue };
+            let UnitId::Entity(e) = key.unit() else { continue };
+            let header = key.stage() == EntityStage::Header as u8;
+            if !(header || key.stage() == EntityStage::Sized as u8) || !cx.fail(key) {
+                continue;
+            }
+            let (at, name) = self.name_of(e);
+            if header {
+                self.emit(e, |emitter| emitter.error(at, DependsOnItself::diag(&name)));
+            } else {
+                self.emit(e, |emitter| emitter.error(at, ContainsItself::diag(&name)));
+            }
+            broke = true;
+        }
+        broke
+    }
+}
+
+impl Session {
+    /// Where `e`'s name is written, and the name: what a report about the declaration points at.
+    pub fn name_of(&self, e: EntityId) -> (TokenIndex, String) {
+        let entity = self.entities.get(e);
+        let tree = self.sources.tree(entity.file);
+        let at = tree
+            .token(tree.child(entity.node, 1))
+            .unwrap_or_else(|| tree.span(entity.node).start_index());
+        (at, self.sources.lexed(entity.file).get_token_text(at).into_owned())
+    }
+
+    /// Emits a report about `e`, built against its file's tokens.
+    pub fn emit<'a>(
+        &'a self,
+        e: EntityId,
+        build: impl for<'e> FnOnce(&'e Emitter<'e, TokenIndex>) -> DiagnosticBuilder<'e, TokenIndex>,
+    ) {
+        let tokens = self.sources.lexed(self.entities.get(e).file);
+        let converter = TokenDiagnosticConverter::new(tokens);
+        let emitter = Emitter::with_registry(&self.consumer, &converter, self.codes.clone());
+        build(&emitter).emit().expect("emits");
     }
 }
 

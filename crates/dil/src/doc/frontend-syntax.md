@@ -191,6 +191,11 @@ compile-time-only types    no IR type: an error in any IR signature (below)
   is `reorder` (fields by decreasing alignment), `struct(c)` has no word, and `!llvm.struct` is C's. A generic struct keeps its
   word, so each instance is placed by its own types. A tuple is the struct of positional fields (`tuple<A, B>` is
   `struct<0: A, 1: B>`), laid out and optimized as any struct is.
+- **Empty types take no room**, as Rust's: `struct { }`, `()` and a one-variant enum of no payload have size 0 and
+  alignment 1, a field of one adds nothing to its struct, and an array of them is size 0. They have no unique address:
+  two values of one may be at the same address, so code doesn't compare their addresses; a pointer to one is any
+  non-null address of its alignment, and allocating one allocates nothing. (C++ gives an empty class size 1 so each
+  has its own address; that is the cost Rust and this language don't pay.)
 - **Tuples, named or not.** `(1, 2.0)` is a tuple, `(i32, f32)` its type; `(x = 1, y = 2.0)` is a named tuple, `(x: i32, y: f32)`
   its type. A name is the element's field: `p.x`, and `p.0` still reads it by position. Elements are all named or none (E252). A
   name makes one element a tuple (`(x = 1)`, `(x: i32)`), where `(e)` is only `e`; `(x = 1)` is never an assignment, as a call's

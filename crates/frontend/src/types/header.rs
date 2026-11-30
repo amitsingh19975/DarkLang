@@ -1,0 +1,380 @@
+//! An entity's header (frontend-arch.md section 12.5): what others need of a declaration without its body. A
+//! constant's value, a function's parameters and result, a struct's or union's fields, an enum's variants. Built by
+//! the entity's `HeaderTask` with the folder (`comptime::fold`); the `Header` stage says it is there.
+
+use dark_lang_common::index::Index;
+use dark_lang_common::value_store::IdentifierId;
+
+use crate::comptime::fold::{Env, Folder, Stop};
+use crate::comptime::value::CtValue;
+use crate::ids::{EntityId, TypeId};
+use crate::syntax::{NodeId, NodeKind as K, Tok};
+use crate::types::ty::Type;
+use crate::units::entity::EntityKind;
+
+#[derive(Debug)]
+pub enum Header {
+    /// A constant's value: a type alias when it is a type (`i32 :: SInt(32)`).
+    Constant(CtValue),
+    Function(FnHeader),
+    /// A struct's or a union's fields.
+    Record(RecordHeader),
+    Enum(EnumHeader),
+    /// A global's written type (`x: T = v`); none when its value gives it (`x := v`), which the checker infers.
+    Variable(Option<TypeId>),
+    /// Nothing to compute yet: an import, an operator's declaration; a trait and an extension until the checker.
+    None,
+}
+
+/// A generic declaration's `$` parameter: `$T: type`, `$N: usize`.
+#[derive(Debug)]
+pub struct Generic {
+    pub name: IdentifierId,
+    pub ty: TypeId,
+}
+
+/// How an argument reaches a parameter (section 19).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ParamKind {
+    /// `x`: at run time.
+    Run,
+    /// `$x`: known at compile time.
+    Const,
+    /// `$$x`: baked when the argument is known, else at run time.
+    Bake,
+    /// `...xs`
+    Pack,
+}
+
+/// A parameter's mode (section 26); none written is the default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Default,
+    In,
+    Inout,
+    Out,
+    Move,
+}
+
+#[derive(Debug)]
+pub struct Param {
+    pub name: IdentifierId,
+    pub kind: ParamKind,
+    pub mode: Mode,
+    pub ty: TypeId,
+    pub default: Option<NodeId>,
+}
+
+#[derive(Debug)]
+pub struct FnHeader {
+    pub params: Vec<Param>,
+    /// None when none is written (the unit type).
+    pub result: Option<TypeId>,
+    /// An expression body (`= expr`): what the folder can run.
+    pub body: Option<NodeId>,
+}
+
+#[derive(Debug)]
+pub struct Field {
+    pub name: IdentifierId,
+    pub ty: TypeId,
+    pub default: Option<NodeId>,
+    /// `$name: T`: known at compile time.
+    pub compile_time: bool,
+    /// `using name: T`: its names are promoted.
+    pub using: bool,
+    /// `@compiler(X)`: the compiler's meaning of it.
+    pub binding: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct RecordHeader {
+    pub params: Vec<Generic>,
+    /// Its representation words (`c`, `packed`, `opaque`, ...), and its variant (`comptime`).
+    pub repr: Vec<IdentifierId>,
+    pub variant: Option<IdentifierId>,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Debug)]
+pub struct Variant {
+    pub name: IdentifierId,
+    pub payload: Vec<TypeId>,
+    /// `a = 1`: its tag, written.
+    pub value: Option<i128>,
+    pub binding: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct EnumHeader {
+    pub params: Vec<Generic>,
+    pub repr: Vec<IdentifierId>,
+    /// `enum(u8)`: the tag's type, written as a representation word.
+    pub tag: Option<TypeId>,
+    pub variant: Option<IdentifierId>,
+    pub variants: Vec<Variant>,
+}
+
+/// The header of `e`, folded from its declaration. A part that can't be folded is reported (in the folder's
+/// problems) and becomes the error type, so the header is still made; a part that waits stops it.
+pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
+    let entity = *f.s.entities.get(e);
+    let tree = f.tree(entity.file);
+    let n = entity.node;
+    let env = Env::new(entity.file);
+    let slot = |i: usize| Some(tree.child(n, i)).filter(|&c| tree.kind(c) != K::None);
+    match entity.kind {
+        EntityKind::Constant => {
+            let value = match f.fold(&env, tree.child(n, 3)) {
+                Err(Stop::Failed) => CtValue::Type(f.s.types.error()),
+                other => other?,
+            };
+            Ok(Header::Constant(value))
+        }
+        EntityKind::Variable => {
+            let ty = match slot(2) {
+                Some(t) => Some(f.ty_or_error(&env, t)?),
+                None => None,
+            };
+            Ok(Header::Variable(ty))
+        }
+        EntityKind::Function(_) => function(f, e, env, tree.child(n, 3)),
+        EntityKind::Struct | EntityKind::Union => record(f, e, env, tree.child(n, 3)),
+        EntityKind::Enum => enumeration(f, e, env, tree.child(n, 3)),
+        EntityKind::Trait | EntityKind::Extension | EntityKind::Import(_) | EntityKind::Operator => Ok(Header::None),
+    }
+}
+
+/// `fn(params) -> R = body`: the parameters' kinds, modes and types (a `$T: type` binds `T` for the ones after it),
+/// the result, and the body when it is one expression.
+fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Result<Header, Stop> {
+    let tree = f.tree(env.file);
+    let tokens = f.tokens(env.file);
+    let list = tree.child(func, 1);
+    let mut params = Vec::new();
+    // `fn.syntax`'s items are the forms table's, not parameters
+    if tree.kind(list) == K::Params {
+        for (index, p) in tree.nodes(list).enumerate() {
+            match tree.kind(p) {
+                // (attrs | None, mode | None, name, type | None, default | None)
+                K::Param | K::VariadicParam => {
+                    let mode = mode(f, env.file, tree.child(p, 1));
+                    let name_node = tree.child(p, 2);
+                    let (kind, name) = match tree.kind(name_node) {
+                        K::Binder => (ParamKind::Const, tree.child(name_node, 0)),
+                        K::BakeBinder => (ParamKind::Bake, tree.child(name_node, 0)),
+                        _ if tree.kind(p) == K::VariadicParam => (ParamKind::Pack, name_node),
+                        _ => (ParamKind::Run, name_node),
+                    };
+                    if tree.kind(name) != K::Name {
+                        continue;
+                    }
+                    let name = f.ident(env.file, name).0;
+                    let ty_node = tree.child(p, 3);
+                    let ty = if tree.kind(ty_node) == K::None {
+                        f.s.types.error()
+                    } else {
+                        f.ty_or_error(&env, ty_node)?
+                    };
+                    let default = Some(tree.child(p, 4)).filter(|&d| tree.kind(d) != K::None);
+                    bind_param(f, &mut env, e, index, name, kind, ty);
+                    params.push(Param { name, kind, mode, ty, default });
+                }
+                // `%name: [mode] T`
+                K::IrParam => {
+                    let at = tree.tokens(tree.child(p, 0)).find(|&t| tokens.get_kind(t) == Tok::Identifier);
+                    let Some(at) = at else { continue };
+                    let ty = f.ty_or_error(&env, tree.child(p, 2))?;
+                    params.push(Param {
+                        name: tokens.get_identifier(at),
+                        kind: ParamKind::Run,
+                        mode: mode(f, env.file, tree.child(p, 1)),
+                        ty,
+                        default: None,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    let result = match Some(tree.child(func, 2)).filter(|&r| tree.kind(r) != K::None) {
+        Some(r) => Some(f.ty_or_error(&env, r)?),
+        None => None,
+    };
+    let body = tree.child(func, 4);
+    let body = (tree.kind(body) == K::ExprBody).then(|| tree.child(body, 0));
+    Ok(Header::Function(FnHeader { params, result, body }))
+}
+
+/// A `$` parameter is a name in what follows it: `$T: type` a type parameter, `$N: usize` a value parameter.
+fn bind_param(f: &Folder<'_>, env: &mut Env, owner: EntityId, index: usize, name: IdentifierId, kind: ParamKind, ty: TypeId) {
+    if !matches!(kind, ParamKind::Const | ParamKind::Bake) {
+        return;
+    }
+    let index = index as u16;
+    let value = if *f.s.types.get(ty) == Type::Type {
+        CtValue::Type(f.s.types.intern(Type::Param { owner, index }))
+    } else {
+        CtValue::Param { owner, index }
+    };
+    env.bind(name, value);
+}
+
+/// A mode word, or the default.
+fn mode(f: &Folder<'_>, file: crate::ids::FileId, n: NodeId) -> Mode {
+    let tree = f.tree(file);
+    if tree.kind(n) != K::Mode {
+        return Mode::Default;
+    }
+    match f.tokens(file).get_token_text(tree.token(n).expect("a mode word")).as_ref() {
+        "in" => Mode::In,
+        "inout" => Mode::Inout,
+        "out" => Mode::Out,
+        "move" => Mode::Move,
+        _ => Mode::Default,
+    }
+}
+
+/// `struct(words, $T: type) { fields }`, `union { ... }`: its parameters, words and fields.
+fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, rec: NodeId) -> Result<Header, Stop> {
+    let (params, words, variant) = repr(f, e, &mut env, rec)?;
+    let repr = words.into_iter().map(|(w, _)| w).collect();
+    let tree = f.tree(env.file);
+    let mut fields = Vec::new();
+    for field in tree.nodes(rec).skip(2) {
+        // (attrs | None, name, type, default | None)
+        let (compile_time, using) = match tree.kind(field) {
+            K::Field => (false, false),
+            K::CtField => (true, false),
+            K::UsingField => (false, true),
+            _ => continue,
+        };
+        let name = tree.child(field, 1);
+        let name = match tree.kind(name) {
+            K::Binder => tree.child(name, 0),
+            _ => name,
+        };
+        if tree.kind(name) != K::Name {
+            continue;
+        }
+        let ty = f.ty_or_error(&env, tree.child(field, 2))?;
+        fields.push(Field {
+            name: f.ident(env.file, name).0,
+            ty,
+            default: Some(tree.child(field, 3)).filter(|&d| tree.kind(d) != K::None),
+            compile_time,
+            using,
+            binding: binding(f, env.file, tree.child(field, 0)),
+        });
+    }
+    Ok(Header::Record(RecordHeader { params, repr, variant, fields }))
+}
+
+/// `enum(words, $T: type) { variants }`: its parameters, words and variants with their payload types.
+fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, en: NodeId) -> Result<Header, Stop> {
+    let (params, words, variant) = repr(f, e, &mut env, en)?;
+    // a word that isn't a layout word names the tag's type (`enum(u8)`)
+    let mut repr = Vec::new();
+    let mut tag = None;
+    for (w, node) in words {
+        if matches!(f.text(w).as_str(), "c" | "packed") {
+            repr.push(w);
+        } else {
+            tag = Some(f.ty_or_error(&env, node)?);
+        }
+    }
+    let tree = f.tree(env.file);
+    let mut variants = Vec::new();
+    for v in tree.nodes(en).skip(2).filter(|&v| tree.kind(v) == K::Variant) {
+        // (attrs | None, name, payload `Tuple` | None, value | None)
+        let name = tree.child(v, 1);
+        if tree.kind(name) != K::Name {
+            continue;
+        }
+        let mut payload = Vec::new();
+        let tuple = tree.child(v, 2);
+        if tree.kind(tuple) == K::Tuple {
+            for elem in tree.nodes(tuple) {
+                let ty = if tree.kind(elem) == K::TupleField { tree.child(elem, 1) } else { elem };
+                payload.push(f.ty_or_error(&env, ty)?);
+            }
+        }
+        let value = match Some(tree.child(v, 3)).filter(|&d| tree.kind(d) != K::None) {
+            Some(d) => match f.fold(&env, d) {
+                Ok(CtValue::Int(i)) => Some(i),
+                Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                _ => None,
+            },
+            None => None,
+        };
+        variants.push(Variant {
+            name: f.ident(env.file, name).0,
+            payload,
+            value,
+            binding: binding(f, env.file, tree.child(v, 0)),
+        });
+    }
+    Ok(Header::Enum(EnumHeader { params, repr, tag, variant, variants }))
+}
+
+type Repr = (Vec<Generic>, Vec<(IdentifierId, NodeId)>, Option<IdentifierId>);
+
+/// A type's variant (`.comptime`), and inside `X(...)` its words and `$` parameters (bound in `env` for its body).
+fn repr(f: &mut Folder<'_>, e: EntityId, env: &mut Env, decl: NodeId) -> Result<Repr, Stop> {
+    let tree = f.tree(env.file);
+    let mut params = Vec::new();
+    let mut words = Vec::new();
+    let variant = tree.child(decl, 0);
+    let variant = (tree.kind(variant) == K::Member)
+        .then(|| tree.nodes(variant).last())
+        .flatten()
+        .map(|n| f.ident(env.file, n).0);
+    let list = tree.child(decl, 1);
+    if tree.kind(list) == K::Repr {
+        for item in tree.nodes(list) {
+            match tree.kind(item) {
+                K::Name => words.push((f.ident(env.file, item).0, item)),
+                K::Param => {
+                    let binder = tree.child(item, 2);
+                    if !matches!(tree.kind(binder), K::Binder | K::BakeBinder) {
+                        continue;
+                    }
+                    let name = f.ident(env.file, tree.child(binder, 0)).0;
+                    let ty_node = tree.child(item, 3);
+                    let ty = if tree.kind(ty_node) == K::None {
+                        f.s.types.type_type()
+                    } else {
+                        f.ty_or_error(env, ty_node)?
+                    };
+                    bind_param(f, env, e, params.len(), name, ParamKind::Const, ty);
+                    params.push(Generic { name, ty });
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok((params, words, variant))
+}
+
+/// The `@compiler(X.y)` among a declaration's attributes, as written.
+fn binding(f: &Folder<'_>, file: crate::ids::FileId, attrs: NodeId) -> Option<String> {
+    let tree = f.tree(file);
+    if tree.kind(attrs) != K::Attrs {
+        return None;
+    }
+    let tokens = f.tokens(file);
+    tree.nodes(attrs)
+        .filter(|&a| tree.kind(a) == K::Attr)
+        .find(|&a| {
+            tree.nodes(a)
+                .next()
+                .is_some_and(|p| tree.kind(p) == K::Name && tokens.get_token_text(tree.token(p).expect("a name")) == "compiler")
+        })
+        .and_then(|a| tree.nodes(a).nth(1))
+        .map(|arg| {
+            let span = tree.span(arg);
+            (span.start_index().value()..=span.end_index().value())
+                .map(|i| tokens.get_token_text(dark_lang_common::lexer::token_buffer::TokenIndex::new(i)))
+                .collect()
+        })
+}

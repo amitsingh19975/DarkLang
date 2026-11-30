@@ -867,6 +867,60 @@ pub mod diganostic_error {
             , help: [code("@private") " keeps a name in its package, " code("@private(file)") " in its file: drop it to make the name public"]
             , class: User
         };
+        UnknownName("E259", name: &str) {
+            msg: ["no " code(name) " here"]
+            , help: ["a name is declared in this module, imported with " code("use") ", or a parameter of the declaration"]
+            , class: User
+        };
+        NotAType("E260") {
+            msg: ["a type is expected here"]
+            , help: ["a type is a struct, enum or union, a type alias, or a type function applied to its arguments (" code("SInt(32)") ")"]
+            , class: User
+        };
+        NeedsVm("E261") {
+            msg: ["this can't be computed at compile time yet"]
+            , help: ["for now a header's compile-time values are names, literals, operators, the compiler's builders and calls of "
+                     "functions whose body is one expression; the rest runs on the VM, which compile-time code doesn't use yet"]
+            , class: User
+        };
+        UnknownBuilder("E262", path: &str) {
+            msg: [code(path) " is no builder the compiler has"]
+            , help: ["the builders are " code("builtin.integer.make") ", " code("builtin.index.make") ", " code("builtin.mask.make") " and " code("builtin.float.make")]
+            , class: User
+        };
+        BadArguments("E263", what: &str) {
+            msg: ["the call expects " val(what)]
+            , class: User
+        };
+        DependsOnItself("E264", name: &str) {
+            msg: [code(name) " depends on itself"]
+            , help: ["a constant's value, or a type's header, can't need itself to be computed: break the cycle"]
+            , class: User
+        };
+        AmbiguousName("E265", name: &str) {
+            msg: [code(name) " is declared by more than one imported module"]
+            , help: ["name the one you mean through its module (" code("c :: use m") ", then " code("c.name") "), or import it by name"]
+            , class: User
+        };
+        NotCompileTime("E266", name: &str) {
+            msg: [code(name) " isn't known at compile time"]
+            , help: ["a header's values are computed when the program is built: a variable's value isn't one of them"]
+            , class: User
+        };
+        TooDeep("E267") {
+            msg: ["the compile-time calls nest too deep"]
+            , help: ["a type function that calls itself needs a case that stops it"]
+            , class: User
+        };
+        NoSize("E268", name: &str, why: &str) {
+            msg: [code(name) " has no size at run time: " val(why)]
+            , class: User
+        };
+        ContainsItself("E269", name: &str) {
+            msg: [code(name) " contains itself by value"]
+            , help: ["a value can't hold a whole copy of its own type: hold it behind a pointer"]
+            , class: User
+        };
         FormMismatch("E253", form: &str, expected: &str, found: &str) {
             msg: [code(form) " expects " expected(expected) " here, found " found(found)]
             , class: User

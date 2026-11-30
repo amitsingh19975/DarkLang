@@ -6,14 +6,21 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 
+use crate::comptime::fold::{Folder, Located, Problem, Stop};
+use crate::ids::EntityId;
 use crate::names::declare::{self, ImportCheck};
+use crate::types::header;
+use crate::types::layout::{SizeStop, Sizer, Unsized};
 use crate::names::scope::{Offered, offered};
 use crate::sched::Need;
 use crate::units::entity::{EntityKind, Import, Visibility};
 use crate::units::{EntityStage, Key};
 use dark_lang_common::lexer::token_buffer::TokenDiagnosticConverter;
 use dark_lang_diagnostics::emitter::Emitter;
-use dark_lang_diagnostics::errors::diganostic_error::{PrivateImport, UnknownImport};
+use dark_lang_diagnostics::errors::diganostic_error::{
+    AmbiguousName, BadArguments, NeedsVm, NoSize, NotAType, NotCompileTime, PrivateImport, TooDeep, UnknownBuilder,
+    UnknownImport, UnknownName,
+};
 use crate::syntax::forms::{Forms, MAX_GROUP};
 use crate::units::{FileStage, UnitId};
 
@@ -21,6 +28,8 @@ pub enum AnyTask {
     Lex(LexTask),
     Parse(ParseTask),
     Declare(DeclareTask),
+    Header(HeaderTask),
+    Size(SizeTask),
 }
 
 impl AnyTask {
@@ -29,6 +38,8 @@ impl AnyTask {
             AnyTask::Lex(t) => t.step(s, cx),
             AnyTask::Parse(t) => t.step(s, cx),
             AnyTask::Declare(t) => t.step(s, cx),
+            AnyTask::Header(t) => t.step(s, cx),
+            AnyTask::Size(t) => t.step(s, cx),
         }
     }
 }
@@ -264,6 +275,108 @@ impl DeclareTask {
                 }
             };
             report.emit().expect("emits");
+        }
+    }
+}
+
+/// Makes one entity's header (`types::header`): its value, signature, fields or variants, folded from its
+/// declaration. What it needs of other entities (a constant's value, a type function's header) it waits for; what
+/// can't be folded is reported once the header is made, and becomes the error type.
+pub struct HeaderTask {
+    pub entity: EntityId,
+}
+
+impl HeaderTask {
+    fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
+        let e = self.entity;
+        let mut folder = Folder::new(s, cx.stages());
+        let built = header::build(&mut folder, e);
+        let problems = std::mem::take(&mut folder.problems);
+        match built {
+            Ok(h) => {
+                report_problems(s, problems);
+                s.entities.set_header(e, h);
+                cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Header));
+                Step::Done
+            }
+            Err(Stop::Wait(key)) => Step::wait(key),
+            Err(Stop::Failed) => Step::Fail,
+        }
+    }
+}
+
+/// Reports what the folder found, each place once: a problem in a type function's body is found by every call of it.
+pub fn report_problems(s: &mut Session, problems: Vec<Located>) {
+    for p in problems {
+        if !s.reported.insert((p.file, p.at)) {
+            continue;
+        }
+        let tokens = s.sources.lexed(p.file);
+        let converter = TokenDiagnosticConverter::new(tokens);
+        let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
+        let b = match &p.problem {
+            Problem::UnknownName { name, suggestion } => {
+                let b = emitter.error(p.at, UnknownName::diag(name));
+                match suggestion {
+                    Some(n) => b.help(format!("did you mean `{n}`?")),
+                    None => b,
+                }
+            }
+            Problem::AmbiguousName { name } => emitter.error(p.at, AmbiguousName::diag(name)),
+            Problem::NotCompileTime { name } => emitter.error(p.at, NotCompileTime::diag(name)),
+            Problem::NotAType => emitter.error(p.at, NotAType::diag()),
+            Problem::NeedsVm => emitter.error(p.at, NeedsVm::diag()),
+            Problem::UnknownBuilder { path } => emitter.error(p.at, UnknownBuilder::diag(path)),
+            Problem::BadArguments { what } => emitter.error(p.at, BadArguments::diag(what)),
+            Problem::TooDeep => emitter.error(p.at, TooDeep::diag()),
+        };
+        b.emit().expect("emits");
+    }
+}
+
+/// Lays out one type declaration (`types::layout`): its IR type, size, alignment and field offsets, by DIL's rules for
+/// the target. It waits for its header, and for the layout of each declared type it holds by value; one that holds
+/// itself that way is a wait cycle, reported by the session as such.
+pub struct SizeTask {
+    pub entity: EntityId,
+}
+
+impl SizeTask {
+    fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
+        let e = self.entity;
+        let header = cx.stages().key(UnitId::Entity(e), EntityStage::Header);
+        match cx.need(header) {
+            Need::Ready => {}
+            Need::Wait => return Step::wait(header),
+            Need::Failed => return Step::Fail,
+        }
+        let sized = Sizer::new(s, cx.stages()).entity(e);
+        match sized {
+            Ok(layout) => {
+                s.entities.set_layout(e, layout);
+                cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Sized));
+                Step::Done
+            }
+            Err(SizeStop::Wait(key)) => Step::wait(key),
+            Err(SizeStop::Unsized(why, field)) => {
+                if why != Unsized::Error {
+                    let reason = match why {
+                        Unsized::Generic => "it is generic: each instance of it has its own",
+                        Unsized::Instance => "it holds an instance of a generic type, which has no layout until generics are built",
+                        Unsized::CompileTime => "it holds a compile-time-only value",
+                        Unsized::Opaque => "it is opaque: use it behind a pointer",
+                        Unsized::NotOneField => "`struct(transparent)` has exactly one field",
+                        Unsized::Error => unreachable!(),
+                    };
+                    let reason = match field {
+                        Some(f) => format!("field `{}`: {reason}", s.stores.identifiers().get(f)),
+                        None => reason.to_string(),
+                    };
+                    let (at, name) = s.name_of(e);
+                    s.emit(e, |emitter| emitter.error(at, NoSize::diag(&name, &reason)));
+                }
+                Step::Fail
+            }
         }
     }
 }

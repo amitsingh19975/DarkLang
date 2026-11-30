@@ -130,12 +130,12 @@ fn functions_and_operators_share_a_name_and_nothing_else_does() {
 }
 
 #[test]
-fn a_stage_past_declared_has_no_producer_yet() {
+fn a_body_has_no_producer_yet() {
     let (mut fe, files, _) = app(&[("a.dk", "f :: fn() { }")]);
     let f = one(&fe, files[0], "f");
-    match fe.run(&[fe.key(UnitId::Entity(f), EntityStage::Header)]) {
+    match fe.run(&[fe.key(UnitId::Entity(f), EntityStage::Body)]) {
         Outcome::Stuck(r) => assert_eq!(r.no_producer.len(), 1),
-        Outcome::Done => panic!("nothing makes headers yet"),
+        Outcome::Done => panic!("nothing checks bodies yet"),
     }
 }
 

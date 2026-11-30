@@ -1,0 +1,4 @@
+//! Compile-time values and the code that computes them before the VM can (frontend-arch.md section 12.9).
+
+pub mod fold;
+pub mod value;

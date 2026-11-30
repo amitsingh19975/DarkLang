@@ -116,7 +116,7 @@ impl Driver for Fake {
         Step::Done
     }
 
-    fn quiesce(&mut self, cx: &mut Cx<'_>, waited: &[Key]) -> bool {
+    fn quiesce(&mut self, cx: &mut Cx<'_>, waited: &[Key], _: &[Vec<(TaskId, Key)>]) -> bool {
         let mut moved = false;
         for &k in waited {
             if self.defaults.contains(&k) {
