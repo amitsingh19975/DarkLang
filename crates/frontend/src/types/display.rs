@@ -1,0 +1,68 @@
+//! A type as a message shows it: by its structure for what the compiler's builders make (`i32`, `u8x16`, `bool`, `f32`,
+//! `usize`), by its declaration's name for a declared type (`Pair(i32)`).
+
+use crate::comptime::value::CtValue;
+use crate::ids::TypeId;
+use crate::session::Session;
+use crate::types::ty::{FloatFormat, Type};
+
+pub fn name(s: &Session, t: TypeId) -> String {
+    let lanes = |n: u32| if n == 1 { String::new() } else { format!("x{n}") };
+    match s.types.get(t) {
+        Type::Error => "?".into(),
+        Type::Type => "type".into(),
+        Type::Unit => "()".into(),
+        Type::Never => "never".into(),
+        Type::Int { bits, lanes: n, signed } => format!("{}{bits}{}", if *signed { 'i' } else { 'u' }, lanes(*n)),
+        Type::Index { signed } => (if *signed { "isize" } else { "usize" }).into(),
+        Type::Mask { lanes: 1 } => "bool".into(),
+        Type::Mask { lanes: n } => format!("mask{}", lanes(*n)),
+        Type::Float { format, lanes: n } => {
+            let f = match format {
+                FloatFormat::F16 => "f16",
+                FloatFormat::BF16 => "bf16",
+                FloatFormat::F32 => "f32",
+                FloatFormat::F64 => "f64",
+                FloatFormat::F128 => "f128",
+            };
+            format!("{f}{}", lanes(*n))
+        }
+        Type::Nominal { entity, args } => {
+            let base = s
+                .entities
+                .get(*entity)
+                .name
+                .map(|n| s.stores.identifiers().get(n).to_string())
+                .unwrap_or_else(|| "?".into());
+            if args.is_empty() {
+                return base;
+            }
+            let args: Vec<String> = args
+                .iter()
+                .map(|a| match a {
+                    CtValue::Type(t) => name(s, *t),
+                    CtValue::Int(i) => i.to_string(),
+                    CtValue::Bool(b) => b.to_string(),
+                    _ => "?".into(),
+                })
+                .collect();
+            format!("{base}({})", args.join(", "))
+        }
+        Type::Param { owner, index } => {
+            match s.entities.header(*owner) {
+                Some(crate::types::header::Header::Function(h)) => h
+                    .params
+                    .get(*index as usize)
+                    .map(|p| s.stores.identifiers().get(p.name).to_string()),
+                Some(crate::types::header::Header::Record(h)) => {
+                    h.params.get(*index as usize).map(|p| s.stores.identifiers().get(p.name).to_string())
+                }
+                Some(crate::types::header::Header::Enum(h)) => {
+                    h.params.get(*index as usize).map(|p| s.stores.identifiers().get(p.name).to_string())
+                }
+                _ => None,
+            }
+            .unwrap_or_else(|| format!("${index}"))
+        }
+    }
+}

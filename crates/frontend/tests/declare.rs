@@ -130,12 +130,12 @@ fn functions_and_operators_share_a_name_and_nothing_else_does() {
 }
 
 #[test]
-fn a_body_has_no_producer_yet() {
+fn lowering_has_no_producer_yet() {
     let (mut fe, files, _) = app(&[("a.dk", "f :: fn() { }")]);
     let f = one(&fe, files[0], "f");
-    match fe.run(&[fe.key(UnitId::Entity(f), EntityStage::Body)]) {
+    match fe.run(&[fe.key(UnitId::Entity(f), EntityStage::Lowered)]) {
         Outcome::Stuck(r) => assert_eq!(r.no_producer.len(), 1),
-        Outcome::Done => panic!("nothing checks bodies yet"),
+        Outcome::Done => panic!("nothing lowers yet"),
     }
 }
 

@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
 use dark_lang_common::value_store::IdentifierId;
 use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
@@ -29,14 +30,22 @@ pub struct ImportCheck {
     pub module: String,
 }
 
-/// The file's scope, and the item imports to check. `make` adds an entity and gives its id.
+/// What declaring a file gives: its scope, the item imports to check, and its declarations' compiler bindings
+/// (`@compiler(Literal.default.int)`, by path).
+pub struct Declared {
+    pub scope: Scope,
+    pub checks: Vec<ImportCheck>,
+    pub bindings: Vec<(String, EntityId)>,
+}
+
+/// Declares the file `file`; `make` adds an entity and gives its id.
 pub fn declare(
     sources: &Sources,
     file: FileId,
     consumer: Arc<dyn Consumer>,
     codes: Arc<DiagnosticCodeRegistry>,
     mut make: impl FnMut(Entity) -> EntityId,
-) -> (Scope, Vec<ImportCheck>) {
+) -> Declared {
     let source = sources.get(file);
     let tokens = source.lexed.get().expect("the file is lexed");
     let tree = source.tree.get().expect("the file is parsed");
@@ -52,11 +61,16 @@ pub fn declare(
         scope: Scope::default(),
         first: Vec::new(),
         checks: Vec::new(),
+        bindings: Vec::new(),
     };
     for item in tree.nodes(tree.root()) {
         d.item(item, &mut make);
     }
-    (d.scope, d.checks)
+    Declared {
+        scope: d.scope,
+        checks: d.checks,
+        bindings: d.bindings,
+    }
 }
 
 struct Declarer<'a> {
@@ -70,6 +84,7 @@ struct Declarer<'a> {
     /// Where each name was first declared, and its kind (functions and operators share a name with their own kind).
     first: Vec<(IdentifierId, TokenIndex, EntityKind)>,
     checks: Vec<ImportCheck>,
+    bindings: Vec<(String, EntityId)>,
 }
 
 /// A `use` path: relative (`.m...`) or not, and its segments (name, token).
@@ -137,6 +152,9 @@ impl Declarer<'_> {
         });
         if let Some((name, at)) = name {
             self.bind(name, at, id, kind);
+        }
+        if let Some(path) = self.binding(self.tree.child(n, 0)) {
+            self.bindings.push((path, id));
         }
         if let EntityKind::Import(Import::Item { .. }) = kind
             && let Some((at, module)) = self.item_of(self.tree.child(n, 3))
@@ -318,6 +336,25 @@ impl Declarer<'_> {
             Tok::Identifier | Tok::RawIdentifier | Tok::Operator
         )
         .then(|| (self.tokens.get_identifier(at), at))
+    }
+
+    /// The path of the `@compiler(X.y)` among a declaration's attributes, as written.
+    fn binding(&self, attrs: NodeId) -> Option<String> {
+        let t = self.tree;
+        if t.kind(attrs) != K::Attrs {
+            return None;
+        }
+        let attr = t
+            .nodes(attrs)
+            .filter(|&a| t.kind(a) == K::Attr)
+            .find(|&a| t.nodes(a).next().is_some_and(|p| self.is_word(p, "compiler")))?;
+        let arg = t.nodes(attr).nth(1)?;
+        let span = t.span(arg);
+        Some(
+            (span.start_index().value()..=span.end_index().value())
+                .map(|i| self.tokens.get_token_text(TokenIndex::new(i)))
+                .collect(),
+        )
     }
 
     /// `@private` (its package) and `@private(file)` (its file) among a declaration's attributes.

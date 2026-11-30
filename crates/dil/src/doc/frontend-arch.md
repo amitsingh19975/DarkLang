@@ -499,11 +499,12 @@ so one build reports every independent error.
 - **Declaring.** A file's `DeclareTask` makes an entity at `Declared` per top-level declaration and puts its name in the
   file's scope table (open addressing by interned identifier). A name looked up in another file waits on
   `File(f, Declared)`, never on a body.
-- **Block scopes** (decided 2026-11-30): a module's scope is a table (shared, long-lived, read by other files' tasks);
-  a block's scope is a chain, `Scope<'a> { parent: Option<&'a Scope<'a>>, ... }`, each block borrowing the enclosing
-  one and the outermost link reaching the module's table: no allocation per block, lookups walk a short chain. A
-  deferred node (section 5) can't hold a borrow, so it keeps its place as an index into the checker's scope stack, or
-  rebuilds the chain from the tree when it resumes: settled with the checker.
+- **Block scopes** (built 2026-11-30): a module's scope is a table (shared, long-lived, read by other files' tasks);
+  a body's scopes are a parent chain the parser builds, `Tree::scopes` (`Scope { parent }`, linked by index, not by
+  borrow, so a deferred node keeps working). A function, a block, a closure and an entry form open one; a local, a
+  parameter, a pattern's binding and a local constant are `Tree::decls` in node order; a name inside a body has its
+  scope as its data. A local resolves to the last declaration of its name, in its scope or one around it, with a
+  smaller node id (`Tree::local`): post-order makes `x := x + 1` read the earlier `x`.
 - **Imports** resolve as names: a `use` adds the target's table to the scope's import list. A miss in every reachable
   table defers on the `Declared` key of the files not declared yet (a lazy `.module` paste may add the name); it becomes
   "unresolved" only at quiescence.

@@ -869,7 +869,7 @@ pub mod diganostic_error {
         };
         UnknownName("E259", name: &str) {
             msg: ["no " code(name) " here"]
-            , help: ["a name is declared in this module, imported with " code("use") ", or a parameter of the declaration"]
+            , help: ["a name is a local declared before it, a parameter, a declaration of this module, or imported with " code("use")]
             , class: User
         };
         NotAType("E260") {
@@ -919,6 +919,35 @@ pub mod diganostic_error {
         ContainsItself("E269", name: &str) {
             msg: [code(name) " contains itself by value"]
             , help: ["a value can't hold a whole copy of its own type: hold it behind a pointer"]
+            , class: User
+        };
+        ValueTypeMismatch("E270", expected: &str, found: &str) {
+            msg: ["expected " expected(expected) ", found " found(found)]
+            , class: User
+        };
+        NotCallable("E271", name: &str) {
+            msg: [code(name) " can't be called"]
+            , help: ["a call names a function"]
+            , class: User
+        };
+        NotCheckedYet("E272", what: &str) {
+            msg: [val(what) " isn't checked yet"]
+            , help: ["the checker grows phase by phase: this comes with operators, overloads, iteration or generics"]
+            , class: User
+        };
+        LiteralDoesntFit("E273", value: &str, ty: &str) {
+            msg: [code(value) " doesn't fit in " code(ty)]
+            , class: User
+        };
+        NoDefaultType("E274", path: &str) {
+            msg: ["a literal here has no type to take"]
+            , help: ["nothing says its type, and no library declares a default: " code("@compiler(") code(path) code(")")
+                     " on a type alias in a trusted package does (" code("IntLiteralType :: i32") ")"]
+            , class: User
+        };
+        NotAValue("E275", name: &str) {
+            msg: [code(name) " is not a value"]
+            , help: ["a type, a module or a function names no value here: call the function, or use a value"]
             , class: User
         };
         FormMismatch("E253", form: &str, expected: &str, found: &str) {

@@ -51,6 +51,13 @@ i32x4   :: SInt(32, 4)
 u8x16   :: UInt(8, 16)
 f32x8   :: Float(.f32, 8)
 
+// what a literal is when nothing says its type (`x := 1`, a condition's `true`), spec section 5
+@compiler(Literal.default.int)
+IntLiteralType :: i32
+
+@compiler(Literal.default.bool)
+BoolLiteralType :: bool
+
 IntSpec :: struct {
     @compiler(Spec.signed) signed: bool,
     @compiler(Spec.bits)   bits: usize,

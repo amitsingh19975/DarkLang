@@ -36,7 +36,7 @@ use super::forms::{Category, Form, Forms, Item, ItemRef, Kind, Leaf, Op, Start};
 use super::lex::Tokens;
 use super::ops::{Group, OpInfo, Operators};
 use super::Tok;
-use super::tree::{NodeId, NodeKind as K, Tree};
+use super::tree::{LocalDecl, NodeId, NodeKind as K, Scope, Tree};
 use crate::vm::CompileVm;
 
 /// The words the parser knows. They are names to the lexer; the parser compares interned ids.
@@ -131,11 +131,14 @@ pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
     let forms = cx.forms.clone();
     let mut p = Parser::new(tokens, cx);
     p.file();
+    debug_assert!(p.open_scopes.is_empty(), "every scope opened closes");
     let had_errors = p.consumer.seen_error();
     (
         Tree {
             cst: p.b.finish_tree(),
             forms,
+            scopes: p.scopes,
+            decls: p.decls,
         },
         had_errors,
     )
@@ -186,6 +189,11 @@ struct Parser<'t> {
     quiet: bool,
     /// Expression nesting, bounded by `MAX_NESTING`.
     depth: u32,
+    /// The bodies' scopes so far, and the open ones (innermost last): `Tree::scopes`.
+    scopes: Vec<Scope>,
+    open_scopes: SmallVec<[u32; 8]>,
+    /// The local declarations so far: `Tree::decls`.
+    decls: Vec<LocalDecl>,
     /// `cx.consumer`, tracking whether an error was reported.
     consumer: Arc<ErrorTrackingConsumer>,
 }
@@ -245,6 +253,9 @@ impl<'t> Parser<'t> {
             chosen: None,
             quiet: false,
             depth: 0,
+            scopes: Vec::new(),
+            open_scopes: SmallVec::new(),
+            decls: Vec::new(),
         }
     }
 
@@ -369,7 +380,62 @@ impl<'t> Parser<'t> {
 
     fn finish(&mut self, m: Mark, kind: K) -> NodeId {
         let last = self.last();
-        self.b.finish(m, kind, last)
+        let id = self.b.finish(m, kind, last);
+        if let Some(&scope) = self.open_scopes.last() {
+            self.in_scope(id, kind, scope);
+        }
+        id
+    }
+
+    // MARK: Scopes
+
+    /// A node finished inside a body: a name records its scope, a declaration its name (`Tree::local`).
+    fn in_scope(&mut self, id: NodeId, kind: K, scope: u32) {
+        let name_slot = match kind {
+            K::Name => {
+                self.b.set_data(id, NonZeroU32::new(scope + 1).expect("not zero"));
+                return;
+            }
+            K::Var | K::Const | K::PatBind => 1,
+            K::Param | K::VariadicParam => 2,
+            _ => return,
+        };
+        let cst = self.b.cst();
+        let mut name = cst.children_of(id).iter().filter_map(|c| match c {
+            CstChild::Node(n) => Some(n),
+            CstChild::Token(_) => None,
+        });
+        let Some(mut n) = name.nth(name_slot) else { return };
+        // `$T: type`: the binder's name
+        if matches!(cst.node(n).kind, K::Binder | K::BakeBinder) {
+            match cst.children_of(n).iter().find_map(|c| match c {
+                CstChild::Node(x) => Some(x),
+                CstChild::Token(_) => None,
+            }) {
+                Some(x) => n = x,
+                None => return,
+            }
+        }
+        if cst.node(n).kind != K::Name {
+            return;
+        }
+        let at = cst.node(n).token.start_index();
+        if !matches!(self.t.get_kind(at), Tok::Identifier | Tok::RawIdentifier) {
+            return;
+        }
+        let name = self.t.get_identifier(at);
+        self.decls.push(LocalDecl { name, node: id, scope });
+    }
+
+    /// Opens a scope inside the current one (a function opens the outermost).
+    fn open_scope(&mut self) {
+        let parent = self.open_scopes.last().copied();
+        self.open_scopes.push(self.scopes.len() as u32);
+        self.scopes.push(Scope { parent });
+    }
+
+    fn close_scope(&mut self) {
+        self.open_scopes.pop();
     }
 
     /// A node of one token.
@@ -1439,7 +1505,9 @@ impl<'t> Parser<'t> {
         }
         let m = self.mark();
         let saved = std::mem::replace(&mut self.items, items);
+        self.open_scope();
         self.within(false, |p| p.statements());
+        self.close_scope();
         self.items = saved;
         self.finish(m, K::Block)
     }
@@ -1448,6 +1516,7 @@ impl<'t> Parser<'t> {
     fn closure(&mut self) -> NodeId {
         let m = self.mark();
         let saved = std::mem::replace(&mut self.items, false);
+        self.open_scope();
         self.within(false, |p| {
             p.closure_params();
             if p.eat(Tok::Arrow) {
@@ -1459,6 +1528,7 @@ impl<'t> Parser<'t> {
             p.statements();
             p.finish(bm, K::Block);
         });
+        self.close_scope();
         self.items = saved;
         self.finish(m, K::Closure)
     }
@@ -1830,10 +1900,17 @@ impl<'t> Parser<'t> {
             match *op {
                 Op::Open(_) => {
                     let m = first.take().unwrap_or_else(|| self.mark());
+                    // inside a body, an entry form is a scope: a `for` clause's binding is its body's
+                    if nodes.is_empty() && !self.open_scopes.is_empty() {
+                        self.open_scope();
+                    }
                     nodes.push(m);
                 }
                 Op::Close(g) => {
                     let m = nodes.pop().expect("an open node");
+                    if nodes.is_empty() && !self.open_scopes.is_empty() {
+                        self.close_scope();
+                    }
                     let id = self.finish(m, K::Form);
                     self.b
                         .set_data(id, NonZeroU32::new(g + 1).expect("not zero"));
@@ -2250,6 +2327,8 @@ impl<'t> Parser<'t> {
     fn fn_(&mut self) -> NodeId {
         let m = self.mark();
         self.bump();
+        // the parameters and the body: one scope
+        self.open_scope();
         let (mut ir, mut syntax) = (false, false);
         if self.at(Tok::Dot) && self.glued(self.pos) {
             let vm = self.mark();
@@ -2290,6 +2369,7 @@ impl<'t> Parser<'t> {
         } else {
             self.none();
         }
+        self.close_scope();
         self.finish(m, K::Fn)
     }
 

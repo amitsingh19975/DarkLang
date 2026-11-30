@@ -1,3 +1,4 @@
+pub mod check;
 pub mod comptime;
 pub mod ids;
 pub mod names;

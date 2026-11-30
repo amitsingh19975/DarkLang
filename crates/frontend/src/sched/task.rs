@@ -9,17 +9,24 @@ use smallvec::SmallVec;
 use crate::comptime::fold::{Folder, Located, Problem, Stop};
 use crate::ids::EntityId;
 use crate::names::declare::{self, ImportCheck};
-use crate::types::header;
+use crate::check::side::Side;
+use crate::check::{self, Checker, Walk};
+use crate::types::header::{self, Header};
+use crate::units::entity::Flavour;
+use crate::syntax::NodeKind;
 use crate::types::layout::{SizeStop, Sizer, Unsized};
 use crate::names::scope::{Offered, offered};
 use crate::sched::Need;
 use crate::units::entity::{EntityKind, Import, Visibility};
 use crate::units::{EntityStage, Key};
-use dark_lang_common::lexer::token_buffer::TokenDiagnosticConverter;
+use dark_lang_common::index::Index;
+use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
+use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, BadArguments, NeedsVm, NoSize, NotAType, NotCompileTime, PrivateImport, TooDeep, UnknownBuilder,
-    UnknownImport, UnknownName,
+    AmbiguousName, BadArguments, LiteralDoesntFit, NeedsVm, NoDefaultType, NoSize, NotAType, NotAValue, NotCallable,
+    NotCheckedYet, NotCompileTime, PrivateImport, TooDeep, UnknownBuilder, UnknownImport, UnknownName,
+    ValueTypeMismatch,
 };
 use crate::syntax::forms::{Forms, MAX_GROUP};
 use crate::units::{FileStage, UnitId};
@@ -30,6 +37,7 @@ pub enum AnyTask {
     Declare(DeclareTask),
     Header(HeaderTask),
     Size(SizeTask),
+    Check(CheckTask),
 }
 
 impl AnyTask {
@@ -40,6 +48,7 @@ impl AnyTask {
             AnyTask::Declare(t) => t.step(s, cx),
             AnyTask::Header(t) => t.step(s, cx),
             AnyTask::Size(t) => t.step(s, cx),
+            AnyTask::Check(t) => t.step(s, cx),
         }
     }
 }
@@ -210,7 +219,7 @@ impl DeclareTask {
                 Need::Failed => return Step::Fail,
             }
             let mut made = Vec::new();
-            let (scope, checks) = declare::declare(
+            let declared = declare::declare(
                 &s.sources,
                 self.file,
                 s.consumer.clone(),
@@ -222,9 +231,16 @@ impl DeclareTask {
                     id
                 },
             );
-            if s.sources.get(self.file).scope.set(scope).is_err() {
+            if s.sources.get(self.file).scope.set(declared.scope).is_err() {
                 unreachable!("{} declared twice", self.file);
             }
+            // `@compiler` counts in the trusted packages only (the compiler tree, section 14); the first one wins
+            if s.workspace.trusted.contains(&s.sources.get(self.file).package) {
+                for (path, id) in declared.bindings {
+                    s.bindings.entry(path).or_insert(id);
+                }
+            }
+            let checks = declared.checks;
             for id in made {
                 cx.advance(cx.stages().key(UnitId::Entity(id), EntityStage::Declared));
             }
@@ -314,23 +330,27 @@ pub fn report_problems(s: &mut Session, problems: Vec<Located>) {
         let tokens = s.sources.lexed(p.file);
         let converter = TokenDiagnosticConverter::new(tokens);
         let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
-        let b = match &p.problem {
-            Problem::UnknownName { name, suggestion } => {
-                let b = emitter.error(p.at, UnknownName::diag(name));
-                match suggestion {
-                    Some(n) => b.help(format!("did you mean `{n}`?")),
-                    None => b,
-                }
+        fold_report(&emitter, p.at, &p.problem).emit().expect("emits");
+    }
+}
+
+/// A folder's problem as a report.
+fn fold_report<'e>(emitter: &'e Emitter<'e, TokenIndex>, at: TokenIndex, problem: &Problem) -> DiagnosticBuilder<'e, TokenIndex> {
+    match problem {
+        Problem::UnknownName { name, suggestion } => {
+            let b = emitter.error(at, UnknownName::diag(name));
+            match suggestion {
+                Some(n) => b.help(format!("did you mean `{n}`?")),
+                None => b,
             }
-            Problem::AmbiguousName { name } => emitter.error(p.at, AmbiguousName::diag(name)),
-            Problem::NotCompileTime { name } => emitter.error(p.at, NotCompileTime::diag(name)),
-            Problem::NotAType => emitter.error(p.at, NotAType::diag()),
-            Problem::NeedsVm => emitter.error(p.at, NeedsVm::diag()),
-            Problem::UnknownBuilder { path } => emitter.error(p.at, UnknownBuilder::diag(path)),
-            Problem::BadArguments { what } => emitter.error(p.at, BadArguments::diag(what)),
-            Problem::TooDeep => emitter.error(p.at, TooDeep::diag()),
-        };
-        b.emit().expect("emits");
+        }
+        Problem::AmbiguousName { name } => emitter.error(at, AmbiguousName::diag(name)),
+        Problem::NotCompileTime { name } => emitter.error(at, NotCompileTime::diag(name)),
+        Problem::NotAType => emitter.error(at, NotAType::diag()),
+        Problem::NeedsVm => emitter.error(at, NeedsVm::diag()),
+        Problem::UnknownBuilder { path } => emitter.error(at, UnknownBuilder::diag(path)),
+        Problem::BadArguments { what } => emitter.error(at, BadArguments::diag(what)),
+        Problem::TooDeep => emitter.error(at, TooDeep::diag()),
     }
 }
 
@@ -378,5 +398,107 @@ impl SizeTask {
                 Step::Fail
             }
         }
+    }
+}
+
+/// Checks one function's body (`check`): the walk resumes where it stopped each time a key it waits on is reached.
+/// A body that isn't the language's (an `fn.ir` body is DIL's, a form's is run by the VM) and a declaration with no
+/// body (a constant's value is its header) reach `Body` at once.
+pub struct CheckTask {
+    pub entity: EntityId,
+    walk: Option<Walk>,
+}
+
+impl CheckTask {
+    pub fn new(entity: EntityId) -> Self {
+        CheckTask { entity, walk: None }
+    }
+
+    fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
+        let e = self.entity;
+        let entity = *s.entities.get(e);
+        let body_key = cx.stages().key(UnitId::Entity(e), EntityStage::Body);
+        let header_key = cx.stages().key(UnitId::Entity(e), EntityStage::Header);
+        match cx.need(header_key) {
+            Need::Ready => {}
+            Need::Wait => return Step::wait(header_key),
+            Need::Failed => return Step::Fail,
+        }
+        let tree = s.sources.tree(entity.file);
+        let func = tree.child(entity.node, 3);
+        let body = (entity.kind == EntityKind::Function(Flavour::Plain) || entity.kind == EntityKind::Function(Flavour::Op))
+            .then(|| tree.child(func, 4))
+            .filter(|&b| matches!(tree.kind(b), NodeKind::Block | NodeKind::ExprBody));
+        let Some(body) = body else {
+            cx.advance(body_key);
+            return Step::Done;
+        };
+        // the trusted packages' declarations: their bindings give the literals' default types
+        let mut wait: SmallVec<[Key; 4]> = SmallVec::new();
+        for &p in &s.workspace.trusted {
+            for f in s.sources.files_of(p) {
+                let key = cx.stages().key(UnitId::File(f), FileStage::Declared);
+                if cx.need(key) == Need::Wait {
+                    wait.push(key);
+                }
+            }
+        }
+        if !wait.is_empty() {
+            return Step::Wait(wait);
+        }
+
+        let file = entity.file;
+        let mut side = s.sides.remove(&file).unwrap_or_else(|| Side::new(tree.len()));
+        let walk = self.walk.get_or_insert_with(|| Walk::new(file, tree, &mut side, body));
+        let Some(Header::Function(h)) = s.entities.header(e) else {
+            s.sides.insert(file, side);
+            return Step::Fail;
+        };
+        let keys = {
+            let mut c = Checker {
+                s,
+                stages: cx.stages(),
+                side: &mut side,
+                tree,
+                tokens: s.sources.lexed(file),
+                header: h,
+                params: tree.child(func, 1),
+                walk,
+            };
+            Walk::resume(&mut c)
+        };
+        s.sides.insert(file, side);
+        if !walk.is_done() {
+            debug_assert!(!keys.is_empty(), "a deferred node waits on a key");
+            return Step::Wait(keys);
+        }
+        let mut problems = std::mem::take(&mut walk.problems);
+        problems.sort_by_key(|(at, _)| at.index());
+        report_checked(s, file, problems);
+        cx.advance(body_key);
+        Step::Done
+    }
+}
+
+/// Reports what the checker found in `file`, in source order, each place once.
+fn report_checked(s: &mut Session, file: FileId, problems: Vec<(TokenIndex, check::Problem)>) {
+    for (at, p) in problems {
+        if !s.reported.insert((file, at)) {
+            continue;
+        }
+        let tokens = s.sources.lexed(file);
+        let converter = TokenDiagnosticConverter::new(tokens);
+        let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
+        let b = match &p {
+            check::Problem::Mismatch { expected, found } => emitter.error(at, ValueTypeMismatch::diag(expected, found)),
+            check::Problem::NotCallable(name) => emitter.error(at, NotCallable::diag(name)),
+            check::Problem::NotCheckedYet(what) => emitter.error(at, NotCheckedYet::diag(what)),
+            check::Problem::DoesntFit { value, ty } => emitter.error(at, LiteralDoesntFit::diag(&value.to_string(), ty)),
+            check::Problem::NoDefault(path) => emitter.error(at, NoDefaultType::diag(path)),
+            check::Problem::NotAValue(name) => emitter.error(at, NotAValue::diag(name)),
+            check::Problem::Arguments(what) => emitter.error(at, BadArguments::diag(what)),
+            check::Problem::Fold(p) => fold_report(&emitter, at, p),
+        };
+        b.emit().expect("emits");
     }
 }

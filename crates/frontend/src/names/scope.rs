@@ -171,6 +171,10 @@ fn visible(sources: &Sources, entities: &Entities, e: EntityId, to: FileId) -> b
 
 /// The closest of `names` to `name`, if one is a few edits away: a did-you-mean.
 pub fn suggest<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> Option<String> {
+    // a name of one or two letters is a few edits from too many others to guess
+    if name.chars().count() < 3 {
+        return None;
+    }
     let names: Vec<&str> = names.collect();
     // about a third of the name, rounded up: a swap of two letters in a short name is two edits
     let threshold = name.chars().count().div_ceil(3).max(1);

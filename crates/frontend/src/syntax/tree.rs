@@ -9,6 +9,7 @@ use std::sync::Arc;
 use dark_lang_common::cst::{Cst, CstChild, TokenSpan};
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_common::value_store::IdentifierId;
 
 pub use dark_lang_common::cst::NodeId;
 
@@ -250,6 +251,25 @@ pub struct Tree {
     pub cst: Cst<NodeKind>,
     /// The forms its `Form` nodes are of.
     pub forms: Arc<Forms>,
+    /// Its bodies' scopes, decided by the parser: a function, a block, a closure, an entry form each open one, linked
+    /// to the one around it by index (a parent chain). A name inside a body has its scope's index `+ 1` as its data.
+    pub scopes: Vec<Scope>,
+    /// The local declarations, in node order: a local (`x := ...`), a parameter, a pattern's binding, a local constant.
+    pub decls: Vec<LocalDecl>,
+}
+
+/// A scope of a body: the one around it, if any.
+#[derive(Clone, Copy, Debug)]
+pub struct Scope {
+    pub parent: Option<u32>,
+}
+
+/// A name a body declares: its name, its declaration node (`Var`, `Param`, `PatBind`, `Const`), its scope.
+#[derive(Clone, Copy, Debug)]
+pub struct LocalDecl {
+    pub name: IdentifierId,
+    pub node: NodeId,
+    pub scope: u32,
 }
 
 impl Tree {
@@ -259,6 +279,41 @@ impl Tree {
 
     pub fn is_empty(&self) -> bool {
         self.cst.is_empty()
+    }
+
+    /// The scope a name inside a body is in.
+    pub fn scope_of(&self, n: NodeId) -> Option<u32> {
+        let node = self.cst.node(n);
+        match (node.kind, node.data) {
+            (NodeKind::Name, Some(d)) => Some(d.get() - 1),
+            _ => Option::None,
+        }
+    }
+
+    /// The local `name` names at the use `at`: the last declaration before it (a smaller node id: post-order puts a
+    /// declaration before the code after it, and after its own value, so `x := x + 1` reads the `x` before it) in its
+    /// scope or one around it.
+    pub fn local(&self, name: IdentifierId, at: NodeId) -> Option<NodeId> {
+        let scope = self.scope_of(at)?;
+        let end = self.decls.partition_point(|d| d.node < at);
+        self.decls[..end]
+            .iter()
+            .rev()
+            .find(|d| d.name == name && self.encloses(d.scope, scope))
+            .map(|d| d.node)
+    }
+
+    /// Whether `outer` is `inner` or a scope around it.
+    fn encloses(&self, outer: u32, mut inner: u32) -> bool {
+        loop {
+            if inner == outer {
+                return true;
+            }
+            match self.scopes[inner as usize].parent {
+                Some(p) => inner = p,
+                Option::None => return false,
+            }
+        }
     }
 
     /// The form a `Form` node is of.

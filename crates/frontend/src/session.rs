@@ -6,7 +6,7 @@ use std::sync::Arc;
 use dark_lang_common::lexer::source_manager::SourceManager;
 use dark_lang_common::value_store::SharedValueStores;
 use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
-use dark_lang_adt::map::FastSet;
+use dark_lang_adt::map::{FastMap, FastSet};
 use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
 use dark_lang_diagnostics::consumer::Consumer;
 use dark_lang_diagnostics::emitter::Emitter;
@@ -17,7 +17,8 @@ use dark_lang_features::target::TargetSpec;
 
 use crate::comptime::fold::CallMemo;
 use crate::ids::{EntityId, FileId, PackageId, TaskId};
-use crate::sched::task::{AnyTask, DeclareTask, HeaderTask, LexTask, ParseTask, SizeTask};
+use crate::check::side::Side;
+use crate::sched::task::{AnyTask, CheckTask, DeclareTask, HeaderTask, LexTask, ParseTask, SizeTask};
 use crate::types::ty::TypeTable;
 use crate::sched::{Cx, Driver, Outcome, Scheduler, Step};
 use crate::source::Sources;
@@ -48,6 +49,10 @@ pub struct Session {
     pub memo: CallMemo,
     /// The places a compile-time problem was reported at: each is reported once.
     pub reported: FastSet<(FileId, TokenIndex)>,
+    /// Each file's side tables (what the checker found of each node), made when a body of it is first checked.
+    pub sides: FastMap<FileId, Side>,
+    /// The trusted packages' compiler bindings (`@compiler(Literal.default.int)`), by path.
+    pub bindings: FastMap<String, EntityId>,
     /// How the target lays values out (sizes, alignments): the machine the compiler runs on, until targets are chosen.
     pub rules: Rules,
 }
@@ -70,6 +75,8 @@ impl Session {
             memo: CallMemo::default(),
             reported: FastSet::default(),
             rules: Rules::of(&TargetSpec::host(false)),
+            bindings: FastMap::default(),
+            sides: FastMap::default(),
         }
     }
 }
@@ -98,6 +105,9 @@ impl Driver for Session {
             UnitId::Entity(e) if key.stage() == EntityStage::Sized as u8 => {
                 Some(Key::entity(e, EntityStage::Sized, generation))
             }
+            UnitId::Entity(e) if key.stage() == EntityStage::Body as u8 => {
+                Some(Key::entity(e, EntityStage::Body, generation))
+            }
             _ => None,
         }
     }
@@ -116,6 +126,9 @@ impl Driver for Session {
             }
             UnitId::Entity(entity) if producer.stage() == EntityStage::Sized as u8 => {
                 AnyTask::Size(SizeTask { entity })
+            }
+            UnitId::Entity(entity) if producer.stage() == EntityStage::Body as u8 => {
+                AnyTask::Check(CheckTask::new(entity))
             }
             unit => unreachable!("no task makes {unit}"),
         }

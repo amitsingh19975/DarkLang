@@ -364,8 +364,8 @@ VStack(spacing = gap) {
 - There are protocols for floats, booleans, characters, and later dictionaries and string interpolation. The hooks are pure
   comptime functions, so they fold to constants and cost nothing at run time; a hook's `check` message is the error.
 - The expected type picks the hook (`x: u8 = 300` calls `u8`'s). With no context, a default literal type declared in the
-  stdlib applies (`@compiler(Literal.default.int) IntLiteralType :: i32`, `@compiler(Literal.default.string) StringLiteralType :: str`, likewise
-  float and array); the build script
+  stdlib applies (`@compiler(Literal.default.int) IntLiteralType :: i32`, `@compiler(Literal.default.string) StringLiteralType :: str`, `@compiler(Literal.default.bool) BoolLiteralType :: bool`
+  (also the type a condition has), likewise float and array); the build script
   can change a default before the first file (frozen afterwards, like other grammar-affecting settings). A literal passed to
   a generic `$T` takes the default; two candidate types are an error asking for an annotation.
 - Other sugar expands to library protocols the same way: `x[i]` to the `index` projection, `for x in c` to an iterator
