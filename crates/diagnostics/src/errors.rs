@@ -1066,6 +1066,14 @@ pub mod diganostic_error {
             msg: [code("@library") " takes the library's name as a string"]
             , class: User
         };
+        OldHash("E306", old: &str, new: &str) {
+            msg: [code(old) " is no longer written: it is " code(new)]
+            , class: User
+        };
+        RunReadsLocal("E307", name: &str) {
+            msg: [code(name) " is a run-time local: code run at compile time can't read it"]
+            , class: User
+        };
         ComptimeFailed("E305", why: &str) {
             msg: ["computing this at compile time failed: " val(why)]
             , class: User

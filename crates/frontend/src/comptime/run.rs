@@ -1,8 +1,8 @@
 //! Running a computed argument at compile time (frontend-syntax.md section 3): `findLib("ssl")` in `@library(...)` is lowered
 //! with what it calls, run on the session's VM, and its value read back by its type into a compile-time value (`CtValue`),
 //! kept for what reads it (`Session::comptime`). The VM is the session's: what an earlier run loaded is called, not loaded
-//! again. A pure call (its value depends on its arguments alone: it reaches no other library's function and no mutable
-//! global, through anything it calls) is cached by what it calls and with what (`Session::comptime_cache`): written
+//! again. A pure call (its value depends on its arguments alone: it reaches no other library's function, unless that is
+//! `fn.pure`, and no mutable global, through anything it calls) is cached by what it calls and with what (`Session::comptime_cache`): written
 //! twice, it runs once.
 
 use dark_lang_adt::map::{FastMap, FastSet};
@@ -54,7 +54,7 @@ pub fn run(s: &Session, e: EntityId, built: &Built, name: &str) -> Result<Ran, S
 fn purity(built: &Built, root: &str, impure: &mut FastSet<String>) -> bool {
     let module = &built.module;
     let ctx = &built.ctx;
-    let (lib, constant) = (module.attr_key("lib"), module.attr_key("constant"));
+    let (lib, constant, pure) = (module.attr_key("lib"), module.attr_key("constant"), module.attr_key("pure"));
     let mut reaches: FastMap<String, FastSet<String>> = FastMap::default();
     for op in module.block_ops(module.module_block()) {
         let data = module.op(op);
@@ -71,7 +71,8 @@ fn purity(built: &Built, root: &str, impure: &mut FastSet<String>) -> bool {
             }
             reaches.insert(symbol, refs);
         } else if kind == "func.func" {
-            if ctx.get_attr_key(data.attrs, &lib).is_some() {
+            // another library's function, unless it is said to be pure (`fn.pure`)
+            if ctx.get_attr_key(data.attrs, &lib).is_some() && ctx.get_attr_key(data.attrs, &pure).is_none() {
                 impure.insert(symbol);
             }
         } else if kind.ends_with(".global") && ctx.get_attr_key(data.attrs, &constant).is_none() {

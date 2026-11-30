@@ -12,6 +12,7 @@ pub struct CommonIds {
     // Attributes, flavours, visibility
     pub compiler: IdentifierId,
     pub export: IdentifierId,
+    pub pure: IdentifierId,
     pub extern_: IdentifierId,
     pub library: IdentifierId,
     pub name: IdentifierId,
@@ -45,6 +46,8 @@ pub struct CommonIds {
     pub never: IdentifierId,
     pub array: IdentifierId,
     pub ptr: IdentifierId,
+    pub start: IdentifierId,
+    pub end: IdentifierId,
     pub is: IdentifierId,
     pub base: IdentifierId,
     pub spec: IdentifierId,
@@ -87,6 +90,7 @@ impl CommonIds {
         CommonIds {
             compiler: w("compiler"),
             export: w("export"),
+            pure: w("pure"),
             extern_: w("extern"),
             library: w("library"),
             name: w("name"),
@@ -118,6 +122,8 @@ impl CommonIds {
             never: w("never"),
             array: w("array"),
             ptr: w("ptr"),
+            start: w("start"),
+            end: w("end"),
             is: w("is"),
             base: w("base"),
             spec: w("spec"),

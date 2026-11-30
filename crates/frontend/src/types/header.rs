@@ -105,6 +105,8 @@ pub struct Extern {
     pub symbol: String,
     /// The calling convention's name as the IR writes it (`dark`, the language's own and the default; `c`; a platform's).
     pub cc: String,
+    /// `fn.pure`: what it gives depends on its arguments alone, so a compile-time call that reaches it may be cached.
+    pub pure: bool,
 }
 
 #[derive(Debug)]
@@ -445,6 +447,8 @@ fn extern_(
     let tokens = f.tokens(env.file);
     let attrs = tree.child(entity.node, 0);
     let Some(first) = tree.attr(tokens, attrs, f.s.common.extern_) else { return Ok(None) };
+    // `fn.pure`: what the library's function gives depends on its arguments alone
+    let pure = entity.kind == EntityKind::Function(Flavour::Pure);
     let name = entity.name.map(|n| f.text(n).to_string()).unwrap_or_default();
     let at = tree.span(attrs).start_index();
     let fail = |f: &mut Folder<'_>, at: TokenIndex, p: Problem| {
@@ -506,7 +510,7 @@ fn extern_(
             }
         }
     }
-    Ok(Some(Extern { library, symbol, cc }))
+    Ok(Some(Extern { library, symbol, cc, pure }))
 }
 
 /// The first index of a function's binders nested in its parameters' types (`t: Tag($T)`): after any parameter list.

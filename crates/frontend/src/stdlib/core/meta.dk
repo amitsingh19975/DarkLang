@@ -34,7 +34,7 @@ extend Decl {
     @compiler(Meta.Decl.debug) debug :: fn(self, w: inout Writer, f: Format)
 
     @compiler(Meta.Decl.name)     name     :: fn(self) -> str
-    @compiler(Meta.Decl.ident)    ident    :: fn(self) -> Ident       // for splicing: `#(d.ident())`
+    @compiler(Meta.Decl.ident)    ident    :: fn(self) -> Ident       // for splicing: `#insert(d.ident())`
     @compiler(Meta.Decl.kind)     kind     :: fn(self) -> DeclKind
     @compiler(Meta.Decl.span)     span     :: fn(self) -> Span        // its name, where it is declared
     @compiler(Meta.Decl.loc)      loc      :: fn(self) -> Loc         // the same place, as a run-time value
@@ -275,7 +275,7 @@ extend Signature {
 
     @compiler(Meta.Signature.params)     params     :: fn(self) -> Slice(ParamDecl)
     @compiler(Meta.Signature.param)      param      :: fn(self, name: str) -> Option(ParamDecl)
-    @compiler(Meta.Signature.paramsType) paramsType :: fn(self) -> type    // the tuple of the parameter types: `...args: #(f.sig().paramsType())`
+    @compiler(Meta.Signature.paramsType) paramsType :: fn(self) -> type    // the tuple of the parameter types: `...args: #insert(f.sig().paramsType())`
     @compiler(Meta.Signature.resultType) resultType :: fn(self) -> type    // `()` when it returns nothing
     paramNames :: fn(self) -> Slice(str) = self.params().map(fn(p) = p.name())
 }
@@ -325,7 +325,7 @@ extend Local {
     @compiler(Meta.Local.span)  span  :: fn(self) -> Span
 }
 
-// a checked function body: typed nodes to read; `map` and `mapBlocks` make the new body as code, and the body splices into a quote (`#(f.body())`)
+// a checked function body: typed nodes to read; `map` and `mapBlocks` make the new body as code, and the body splices into a quote (`#insert(f.body())`)
 @compiler(Meta.Body)
 Body :: struct(opaque)
 

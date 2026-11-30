@@ -5,7 +5,7 @@ use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_common::pratt::{self, Grammar, Infix, Postfix, Prefix};
 use dark_lang_diagnostics::errors::diganostic_error::{
-    MixedTupleNames, NoSuchFixity, NonAssociative, StructBaseNotLast, UnknownOperator,
+    MixedTupleNames, NoSuchFixity, NonAssociative, OldHash, StructBaseNotLast, UnknownOperator,
 };
 
 use super::{Fixity, MAX_NESTING, NO_ASSIGN, POSTFIX, PREFIX, Parser, is_closing, is_opening};
@@ -343,19 +343,24 @@ impl Parser<'_> {
         }
     }
 
-    /// `#if`, `#for`, `#match`, `#run e`, `#(e)`, `#{ }`, `#name`
+    /// `#if`, `#for`, `#match`, `#run e`, `#insert(e)`, `#code { }`, `#name`
     fn hash(&mut self) -> NodeId {
         let m = self.mark();
         self.bump();
         match self.kind() {
+            // the old spellings: `#(e)` was a run (a splice in a quote), `#{ }` a quote
             Tok::LParen => {
+                let (old, new, fix) = if self.quotes > 0 { ("#(", "#insert(e)", "insert") } else { ("#(", "#run e", "run ") };
+                self.old_hash(old, new, fix);
+                let kind = if self.quotes > 0 { K::Insert } else { K::Run };
                 self.within(true, |p| {
                     p.expr();
                 });
-                self.finish(m, K::Eval)
+                self.finish(m, kind)
             }
             Tok::LBrace => {
-                self.block();
+                self.old_hash("#{", "#code { }", "code ");
+                self.quote_body();
                 self.finish(m, K::Quote)
             }
             Tok::Identifier => {
@@ -365,6 +370,18 @@ impl Parser<'_> {
                     self.expr();
                     return self.finish(m, K::Run);
                 }
+                if w == self.w.code && self.kind_at(self.pos + 1) == Tok::LBrace {
+                    self.bump();
+                    self.quote_body();
+                    return self.finish(m, K::Quote);
+                }
+                if w == self.w.insert && self.kind_at(self.pos + 1) == Tok::LParen && self.glued(self.pos + 1) {
+                    self.bump();
+                    self.within(true, |p| {
+                        p.expr();
+                    });
+                    return self.finish(m, K::Insert);
+                }
                 self.bump();
                 self.finish(m, K::HashName)
             }
@@ -373,6 +390,24 @@ impl Parser<'_> {
                 self.finish(m, K::Error)
             }
         }
+    }
+
+    /// A quote's block: what is in it is code, and an old `#( )` in it meant a splice.
+    fn quote_body(&mut self) {
+        self.quotes += 1;
+        self.block();
+        self.quotes -= 1;
+    }
+
+    /// `#(` or `#{` at the token after `#`: no longer written; the fix writes `fix` after the `#`.
+    fn old_hash(&mut self, old: &str, new: &str, fix: &str) {
+        let at = self.tok(self.pos);
+        let tokens = self.t;
+        let why = format!("write `{new}`");
+        let help = "`#run e` runs now, `#code { }` is a quote, `#insert(e)` splices into one";
+        self.report_with(self.pos - 1, OldHash::diag(old, new), |b| {
+            b.fix(crate::report::insert_before(tokens, at, fix, why)).help(help)
+        });
     }
 
     /// `"text {x} more"`
@@ -842,8 +877,12 @@ impl<'t> Grammar<Parser<'t>> for Expr {
                 Tok::Identifier | Tok::RawIdentifier | Tok::IntLiteral => {
                     p.leaf(K::Name);
                 }
-                // `x.#(name)`: a member named at compile time (section 40)
-                Tok::Hash if p.glued(p.pos + 1) && p.kind_at(p.pos + 1) == Tok::LParen => {
+                // `x.#insert(name)`: a member named at compile time (section 40); `x.#(name)` is the old spelling
+                Tok::Hash
+                    if p.glued(p.pos + 1)
+                        && (p.kind_at(p.pos + 1) == Tok::LParen
+                            || (p.kind_at(p.pos + 1) == Tok::Identifier && p.word_at(p.pos + 1) == Some(p.w.insert))) =>
+                {
                     p.hash();
                 }
                 _ => {

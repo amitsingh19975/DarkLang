@@ -4,11 +4,10 @@ use dark_lang_dil::builder::prelude::Ty;
 use smallvec::SmallVec;
 
 use super::{FnCx, Lowerer};
-use crate::check::side::Resolution;
 use crate::comptime::fold::{Env, Folder};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, TypeId};
-use crate::syntax::{NodeId, NodeKind as K};
+use crate::syntax::NodeId;
 use crate::types::header::{Header, ParamKind, RecordHeader};
 use crate::types::layout::Sizer;
 use crate::types::ty::Type;
@@ -73,28 +72,7 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    /// The type of the value `n` is: a name's is its declaration's (a name's own node is the reader's to type).
-    pub(super) fn value_ty(&self, n: NodeId) -> Option<TypeId> {
-        match self.tree.kind(n) {
-            K::Paren => self.value_ty(self.tree.child(n, 0)),
-            K::Name => match self.side.res(n) {
-                Resolution::Local(decl) => self.side.ty(decl),
-                Resolution::Param(i) => self.h.params.get(i as usize).map(|p| p.ty),
-                _ => self.side.ty(n),
-            },
-            _ => self.side.ty(n),
-        }
-    }
-
-    /// The node's type (from the side table), as IR.
-    pub(super) fn node_ty(&self, lw: &mut Lowerer, n: NodeId) -> Result<Option<Ty>, String> {
-        match self.value_ty(n) {
-            Some(t) => self.ir(lw, n, t),
-            None => Err(self.not_yet(n, "a value with no type")),
-        }
-    }
-
-    /// Each parameter's IR type; none for a compile-time one (`$U: type`), which the instance holds instead.
+    /// Each parameter's IR type; none for a compile-time one (`$U: type`), which the instance holds instead, and for `()`.
     pub(super) fn param_types(&self, lw: &mut Lowerer) -> Result<Vec<Option<Ty>>, String> {
         let mut out = Vec::with_capacity(self.h.params.len());
         for (i, p) in self.h.params.iter().enumerate() {
@@ -102,16 +80,8 @@ impl<'a> FnCx<'a> {
                 out.push(None);
                 continue;
             }
-            let ty = self.param_type(lw, i)?;
-            match ty {
-                Some(t) => out.push(Some(t)),
-                None => {
-                    let at = self.tree.child(self.s.entities.get(self.me).node, 3);
-                    let name = self.s.stores.identifiers().get(p.name);
-                    let ty = crate::types::display::name(self.s, self.solve(p.ty, i).unwrap_or(p.ty));
-                    return Err(self.not_yet(at, &format!("a parameter of no run-time value (`{name}: {ty}`)")));
-                }
-            }
+            // none for `()`: no run-time value, so no IR parameter (its argument has none either)
+            out.push(self.param_type(lw, i)?);
         }
         Ok(out)
     }
@@ -196,6 +166,20 @@ impl<'a> FnCx<'a> {
 
     /// A type written in the body, folded in this instance (`Base(a.Type)` with `a` the instance's).
     pub(super) fn fold_type(&self, n: NodeId) -> Result<TypeId, String> {
+        let env = self.fold_env();
+        let mut folder = Folder::new(self.s, self.stages);
+        folder.ty(&env, n).map_err(|_| self.not_yet(n, "a type its instance can't fold"))
+    }
+
+    /// A value written in the body that this instance knows at compile time (`intSpec(a.Type).bits`).
+    pub(super) fn fold_value(&self, n: NodeId) -> Result<CtValue, String> {
+        let env = self.fold_env();
+        let mut folder = Folder::new(self.s, self.stages);
+        folder.fold(&env, n).map_err(|_| self.not_yet(n, "a compile-time value its instance can't fold"))
+    }
+
+    /// What a folded expression of the body sees: the parameters (types, the instance's binders), the extension's.
+    fn fold_env(&self) -> Env {
         let mut env = Env::new(self.file);
         for (i, p) in self.h.params.iter().enumerate() {
             let pt = self.solve(p.ty, i).unwrap_or(p.ty);
@@ -221,7 +205,19 @@ impl<'a> FnCx<'a> {
                 }
             }
         }
-        let mut folder = Folder::new(self.s, self.stages);
-        folder.ty(&env, n).map_err(|_| self.not_yet(n, "a type its instance can't fold"))
+        env
+    }
+}
+
+/// The IR's float kind of a float format.
+pub(super) fn float_kind(format: crate::types::ty::FloatFormat) -> dark_lang_dil::parser::ir::types::FloatKind {
+    use crate::types::ty::FloatFormat as F;
+    use dark_lang_dil::parser::ir::types::FloatKind as K;
+    match format {
+        F::F16 => K::F16,
+        F::BF16 => K::BF16,
+        F::F32 => K::F32,
+        F::F64 => K::F64,
+        F::F128 => K::F128,
     }
 }

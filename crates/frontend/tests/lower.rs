@@ -305,6 +305,82 @@ main :: fn() -> i32 = first(-40) + 2 + second(0).to(i32)
     assert_eq!(run(src, &[]), Ok(Value::Int(42)));
 }
 
+/// A library's function declared `fn.pure` is pure: a compile-time call that reaches it is cached like any pure one, and
+/// its declaration says so in the IR.
+#[test]
+fn a_compile_time_call_that_reaches_a_pure_library_function_runs_once() {
+    let src = "use core.str
+libc :: @library(\"c\")
+@extern(libc, name = \"abs\", cc = .c)
+magnitude :: fn.pure(x: i32) -> i32
+probe :: fn() -> i32 = magnitude(-1)
+pick :: fn() -> str {
+    n := probe()
+    return \"c\"
+}
+one :: @library(pick())
+two :: @library(pick())
+@extern(one, name = \"labs\", cc = .c)
+first :: fn(x: i64) -> i64
+@extern(two, name = \"llabs\", cc = .c)
+second :: fn(x: i64) -> i64
+main :: fn() -> i32 = magnitude(-40) + 2 + first(0).to(i32) + second(0).to(i32)
+";
+    let (built, _, fe) = lowered_in(src).expect("lowers");
+    assert_eq!(fe.session.comptime_runs, 1);
+    let text = built.text();
+    assert!(text.contains("symbol = \"abs\", pure}"), "{text}");
+    assert_eq!(run(src, &[]), Ok(Value::Int(42)));
+}
+
+/// Two declarations of one library symbol say the same of it: one `fn.pure` and one `fn` is an error naming both, whether
+/// both are in the program or one ran at compile time.
+#[test]
+fn a_symbol_declared_pure_and_not_is_an_error() {
+    let src = "libc :: @library(\"c\")
+@extern(libc, name = \"abs\", cc = .c)
+magnitude :: fn.pure(x: i32) -> i32
+@extern(libc, name = \"abs\", cc = .c)
+size :: fn(x: i32) -> i32
+main :: fn() -> i32 = magnitude(-40) + size(2)
+";
+    let error = run(src, &[]).expect_err("they disagree");
+    assert!(error.contains("`abs` is declared `fn.pure` (main.dk:4:1) and `fn` (main.dk:6:1)"), "{error}");
+    let compile_time = "use core.str
+libc :: @library(\"c\")
+@extern(libc, name = \"abs\", cc = .c)
+magnitude :: fn.pure(x: i32) -> i32
+@extern(libc, name = \"abs\", cc = .c)
+size :: fn(x: i32) -> i32
+pick :: fn() -> str {
+    n := magnitude(-1)
+    return \"c\"
+}
+other :: @library(pick())
+@extern(other, name = \"labs\", cc = .c)
+wide :: fn(x: i64) -> i64
+main :: fn() -> i32 = size(-40) + 2 + wide(0).to(i32)
+";
+    let error = run(compile_time, &[]).expect_err("they disagree");
+    assert!(error.contains("declared `fn.pure`") && error.contains("and `fn`"), "{error}");
+}
+
+/// `&&` and `||` evaluate their right side only when it decides (`lazy = .rhs`): `x + 1` would trap for `x = 255`.
+#[test]
+fn and_or_skip_their_right_side() {
+    let src = "both :: fn(x: u8) -> bool = x < 255 && x + 1 > 0
+either :: fn(x: u8) -> bool = x == 255 || x + 1 > 0
+main :: fn() -> i32 {
+    total := 0
+    if both(255) { total += 1 }
+    if either(255) { total += 10 }
+    if both(3) { total += 100 }
+    return total
+}
+";
+    assert_eq!(run(src, &[]), Ok(Value::Int(110)));
+}
+
 /// What fails while it runs at compile time is reported at the argument.
 #[test]
 fn a_compile_time_argument_that_fails_says_so_where_it_is() {
@@ -322,4 +398,198 @@ main :: fn() -> i32 = f()
     );
     let error = got.expect_err("it overflows at compile time");
     assert!(error.contains("E305") && error.contains("integer overflow"), "{error}");
+}
+
+/// `()` is the unit type and its one value: it has no run-time value, so a parameter, argument, local or result of it
+/// lowers to nothing; a struct's `()` field is an empty struct in the layout and reads as nothing.
+#[test]
+fn unit_has_no_run_time_value() {
+    let src = "P :: struct { a: i32, u: () }
+nothing :: fn() -> () = ()
+keep :: fn(u: (), n: i32) -> i32 {
+    v: () = u
+    return n
+}
+noop :: fn() {}
+main :: fn() -> i32 {
+    a := nothing()
+    noop()
+    p := P { a = 5, u = a }
+    q := p.u
+    return keep(q, p.a) + 2
+}
+";
+    assert_eq!(run(src, &[]), Ok(Value::Int(7)));
+    let (built, _) = lowered(src).expect("lowers");
+    let text = built.text();
+    assert!(text.contains("(i32) -> (i32)") && text.contains("func.func @\"nothing$"), "{text}");
+}
+
+/// `#run e` runs `e` while compiling and writes its value into the code as constants, by its type; a constant computed
+/// with `#run` is read the same way. What only ran at compile time isn't in the program.
+#[test]
+fn run_writes_its_value_into_code() {
+    let src = "use core.str
+P :: struct { a: i32, b: i64 }
+square :: fn(n: i32) -> i32 = n * n - 45
+make :: fn(x: i32) -> P = P { a = x, b = 2 }
+answer :: #run square(10)
+main :: fn() -> i64 {
+    p := #run make(40)
+    s := #run \"hey\"
+    return p.b + (answer + p.a).to(i64) + s.len().to(i64)
+}
+";
+    assert_eq!(run(src, &[]), Ok(Value::Int(100)));
+    let (built, _) = lowered(src).expect("lowers");
+    let text = built.text();
+    assert!(!text.contains("square") && !text.contains("make$"), "{text}");
+    let kinds = "Color :: enum { red, green, blue }
+half :: fn(x: f64) -> f64 = x / 2.0
+pick :: fn() -> Color = .blue
+pair :: fn() -> (i32, i64) = (3, 4)
+yes :: fn() -> bool = true
+";
+    let main = |body: &str| format!("{kinds}{body}");
+    assert_eq!(run(&main("main :: fn() -> f64 = #run half(5.0)"), &[]), Ok(Value::Float(2.5)));
+    assert_eq!(run(&main("main :: fn() -> Color = #run pick()"), &[]), Ok(Value::Int(2)));
+    assert_eq!(run(&main("main :: fn() -> bool = #run yes()"), &[]), Ok(Value::Int(1)));
+    assert_eq!(run(&main("main :: fn() -> (i32, i64) = #run pair()"), &[]), Ok(Value::Struct(vec![Value::Int(3), Value::Int(4)].into())));
+}
+
+/// `#run` can't read a local of the function around it (it runs before that function does): an error at the local, and
+/// nothing more.
+#[test]
+fn run_cant_read_a_run_time_local() {
+    let src = "twice :: fn(n: i32) -> i32 = n + n
+main :: fn() -> i32 {
+    x := 3
+    return #run twice(x)
+}
+";
+    let error = run(src, &[]).expect_err("x is a run-time local");
+    assert!(error.contains("E307") && error.contains("is declared here"), "{error}");
+    assert!(!error.contains("E305"), "{error}");
+}
+
+/// Loops take the strongest form they can: a counted loop nothing leaves is `affine.for` when its bounds are affine
+/// operands (constants, values at the function's top level, an outer affine loop's counter), else `scf.for`; a `while`
+/// nothing leaves is `scf.while`; a loop that `break`, `continue` or `return` leaves is `cf` blocks. An `if` inside a
+/// structured loop is `affine.if` inside an affine loop when its condition is affine (comparisons of the counters,
+/// constants, `+`, `-`, `*` by a constant, joined by `&&`), else it goes in `scf.execute_region`.
+#[test]
+fn loops_take_the_strongest_form_they_can() {
+    let src = "use core.range
+sum :: fn(n: i32) -> i32 {
+    total := 0
+    for i in 0..n {
+        if i < 5 { total += i } else { total += 1 }
+    }
+    return total
+}
+tri :: fn() -> i32 {
+    total := 0
+    for i in 0..10 {
+        for j in i..10 { total += 1 }
+    }
+    return total
+}
+upto :: fn(n: i32) -> i32 {
+    total := 0
+    for i in 1..=n { total += i }
+    k := 0
+    while k < 3 { k += 1 }
+    return total + k
+}
+nested :: fn(n: i32) -> i32 {
+    total := 0
+    k := 0
+    while k < 2 {
+        for i in 0..n { total += 1 }
+        k += 1
+    }
+    return total
+}
+first :: fn(n: i32) -> i32 {
+    for i in 0..n {
+        if i * i > 50 { return i }
+    }
+    return -1
+}
+skip :: fn(n: i32) -> i32 {
+    total := 0
+    outer@ for i in 0..n {
+        for j in 0..3 {
+            if i == 3 { continue@outer }
+        }
+        if i == 7 { break }
+        total += i
+    }
+    return total
+}
+top :: fn() -> i32 {
+    count := 0
+    lo: u8 = 250
+    for i in lo..=255 {
+        if count > 100 { break }
+        count += 1
+    }
+    return count
+}
+conds :: fn() -> i32 {
+    total := 0
+    for i in 0..6 {
+        for j in 0..6 {
+            if i + 2 * j > 6 && i <= j { total += 1 }
+            if i != j { total += 10 }
+            if total > 400 { total += 1000 }
+        }
+    }
+    return total
+}
+main :: fn() -> i32 = sum(10) + tri() + upto(4) + nested(3) + first(100) + skip(100) + top()
+";
+    // 15 + 55 + 13 + 6 + 8 + 18 + 6
+    assert_eq!(run(src, &[]), Ok(Value::Int(121)));
+    // the same loops in Rust
+    let mut expect = 0;
+    for i in 0..6 {
+        for j in 0..6 {
+            if i + 2 * j > 6 && i <= j {
+                expect += 1;
+            }
+            if i != j {
+                expect += 10;
+            }
+            if expect > 400 {
+                expect += 1000;
+            }
+        }
+    }
+    let conds = src.replace("main :: fn() -> i32 = sum(10)", "main :: fn() -> i32 = conds()\nunused :: fn() -> i32 = sum(10)");
+    assert_eq!(run(&conds, &[]), Ok(Value::Int(expect)));
+    let (built, _) = lowered(src).expect("lowers");
+    let text = built.text();
+    let body = |name: &str| {
+        let start = text.find(&format!("func.func @\"{name}$")).unwrap_or_else(|| panic!("{name} in {text}"));
+        let rest = &text[start..];
+        rest[..rest[1..].find("\nfunc.func").map_or(rest.len(), |e| e + 1)].to_string()
+    };
+    assert!(body("sum").contains("affine.for") && body("sum").contains("affine.if"), "{}", body("sum"));
+    assert_eq!(body("tri").matches("affine.for").count(), 2, "{}", body("tri"));
+    assert!(body("upto").contains("affine.for") && body("upto").contains("scf.while"), "{}", body("upto"));
+    assert!(body("nested").contains("scf.while") && body("nested").contains("scf.for"), "{}", body("nested"));
+    let (built, _) = lowered(&conds).expect("lowers");
+    let text = built.text();
+    let start = text.find("func.func @\"conds$").expect("conds");
+    let c = &text[start..];
+    let c = &c[..c[1..].find("\nfunc.func").map_or(c.len(), |e| e + 1)];
+    // `&&` of two comparisons is one set of two constraints, `!=` is `==` with the branches swapped; the third reads a
+    // local, so it is `cf` in `scf.execute_region`
+    assert_eq!(c.matches("affine.if").count(), 2, "{c}");
+    assert!(c.contains("scf.execute_region"), "{c}");
+    for name in ["first", "skip", "top"] {
+        let b = body(name);
+        assert!(!b.contains("affine.for") && !b.contains("scf.for") && b.contains("cf.cond_br"), "{name}: {b}");
+    }
 }

@@ -2,7 +2,7 @@
 
 use std::panic::Location;
 
-use super::super::{Attr, Builder, OpBuilder, Ty, TyKind, Value};
+use super::super::{Attr, Builder, IntoValues, OpBuilder, Ty, TyKind, Value, Values};
 use crate::parser::{
     dialects::affine::{AffineExprId, AffineMapId, AffineSetId, AffineStore},
     ir::op::RegionKind,
@@ -180,6 +180,18 @@ pub trait AffineOps {
 
     /// `affine.yield`, for a loop body that ends some other way.
     fn affine_yield(&mut self);
+
+    /// `affine.if #set(dims)[symbols] -> results { then } else { otherwise }`: `then` runs where the set holds for the
+    /// operands (`index` values), `otherwise` where it doesn't; each gives the values its region yields.
+    fn affine_if<T: IntoValues, E: IntoValues>(
+        &mut self,
+        set: AffSet,
+        dims: &[Value],
+        symbols: &[Value],
+        results: &[Ty],
+        then: impl FnOnce(&mut Builder) -> T,
+        otherwise: impl FnOnce(&mut Builder) -> E,
+    ) -> Values;
 }
 
 impl Builder {
@@ -354,6 +366,47 @@ impl AffineOps for Builder {
     fn affine_yield(&mut self) {
         let at = Location::caller();
         OpBuilder::start(self, "affine.yield", at).build();
+    }
+
+    #[track_caller]
+    fn affine_if<T: IntoValues, E: IntoValues>(
+        &mut self,
+        set: AffSet,
+        dims: &[Value],
+        symbols: &[Value],
+        results: &[Ty],
+        then: impl FnOnce(&mut Builder) -> T,
+        otherwise: impl FnOnce(&mut Builder) -> E,
+    ) -> Values {
+        let at = Location::caller();
+        let index = self.index();
+        let poison = || results.iter().map(|_| Value::POISON).collect::<Values>();
+        if dims.iter().chain(symbols).any(|v| v.is_poison()) {
+            return poison();
+        }
+        if let Some(v) = dims.iter().chain(symbols).find(|v| v.ty != index) {
+            let found = self.type_string(v.ty);
+            self.fail(Some("affine.if"), format!("operands must be `index`, found {found}"), at);
+            return poison();
+        }
+        let mut op = OpBuilder::start(self, "affine.if", at)
+            .operands(dims)
+            .operands(symbols)
+            .results(results)
+            .attr("condition", Attr::AffineSet(set.0));
+        op.with_region(RegionKind::SsaCfg, &[], |b, _| {
+            let values = then(b).into_values();
+            if !b.is_terminated() {
+                OpBuilder::start(b, "affine.yield", at).operands(&values).build();
+            }
+        });
+        op.with_region(RegionKind::SsaCfg, &[], |b, _| {
+            let values = otherwise(b).into_values();
+            if !b.is_terminated() {
+                OpBuilder::start(b, "affine.yield", at).operands(&values).build();
+            }
+        });
+        op.build()
     }
 }
 

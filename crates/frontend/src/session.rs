@@ -44,6 +44,8 @@ pub struct WellKnownBindings {
     pub ptr: Option<EntityId>,
     pub code: Option<EntityId>,
     pub slice: Option<EntityId>,
+    pub range: Option<EntityId>,
+    pub range_inclusive: Option<EntityId>,
     pub option: Option<EntityId>,
     pub type_info: Option<EntityId>,
 }
@@ -75,6 +77,8 @@ pub struct Session {
     pub reported: FastSet<(FileId, TokenIndex)>,
     /// Each file's side tables (what the checker found of each node), made when a body of it is first checked.
     pub sides: FastMap<FileId, Side>,
+    /// Each function's core (its `Desugared` stage), or what in it isn't desugared yet.
+    pub cores: FastMap<EntityId, Result<std::sync::Arc<crate::desugar::core::Body>, String>>,
     /// Each computed argument's value, once run (its `Runnable` stage).
     pub comptime: FastMap<EntityId, crate::comptime::value::CtValue>,
     /// Pure compile-time calls already run, by what they call and with what (section 3): one run each.
@@ -118,6 +122,7 @@ impl Session {
             well_known: WellKnownBindings::default(),
             trusted_declared: false,
             sides: FastMap::default(),
+            cores: FastMap::default(),
             comptime: FastMap::default(),
             comptime_cache: FastMap::default(),
             comptime_runs: 0,
@@ -140,6 +145,8 @@ impl Session {
             "Ptr" => self.well_known.ptr = Some(id),
             "Code" => self.well_known.code = Some(id),
             "Slice" => self.well_known.slice = Some(id),
+            "Range" => self.well_known.range = Some(id),
+            "RangeInclusive" => self.well_known.range_inclusive = Some(id),
             "Type.info" => self.well_known.type_info = Some(id),
             _ => {}
         }
@@ -174,6 +181,10 @@ impl Driver for Session {
             UnitId::Entity(e) if key.stage() == EntityStage::Body as u8 => {
                 Some(Key::entity(e, EntityStage::Body, generation))
             }
+            // the checked body without its sugar (`desugar`), what lowering reads
+            UnitId::Entity(e) if key.stage() == EntityStage::Desugared as u8 => {
+                Some(Key::entity(e, EntityStage::Desugared, generation))
+            }
             // a computed argument run (section 3): lowered and run by one task
             UnitId::Entity(e) if self.entities.get(e).kind == crate::units::entity::EntityKind::Comptime => {
                 Some(Key::entity(e, EntityStage::Runnable, generation))
@@ -199,6 +210,9 @@ impl Driver for Session {
             }
             UnitId::Entity(entity) if producer.stage() == EntityStage::Body as u8 => {
                 AnyTask::Check(CheckTask::new(entity))
+            }
+            UnitId::Entity(entity) if producer.stage() == EntityStage::Desugared as u8 => {
+                AnyTask::Desugar(crate::sched::task::DesugarTask { entity })
             }
             UnitId::Entity(entity) if producer.stage() == EntityStage::Runnable as u8 => {
                 AnyTask::Run(crate::sched::task::RunTask { entity })

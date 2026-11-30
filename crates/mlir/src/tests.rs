@@ -5602,3 +5602,19 @@ func.func @vol_load(%p: !llvm.ptr) -> i64 {
     assert!(ir.contains("load volatile i64"), "expected `load volatile i64` in:\n{ir}");
     assert!(ir.contains("noinline") && ir.contains("cold"), "expected `noinline`/`cold` in:\n{ir}");
 }
+
+/// An `affine.if` inside an `affine.for` crosses to MLIR as it is (its lowering keeps the loop's body one block), with a
+/// value from each region and with no `else`.
+#[test]
+fn an_affine_if_inside_an_affine_loop_runs_natively() {
+    let src = "func.func @f() -> i32 {\n %0 = memref.alloca() : memref<i32>\n %1 = arith.constant 0 : i32\n memref.store %1, %0[] : memref<i32>\n affine.for %2 = 0 to 8 {\n %r = affine.if #affine.set<(d0) : (d0 - 5 >= 0)>(%2) -> (i32) {\n %t = arith.constant 10 : i32\n affine.yield %t : i32\n } else {\n %o = arith.constant 1 : i32\n affine.yield %o : i32\n }\n %3 = memref.load %0[] : memref<i32>\n %4 = arith.addi %3, %r : i32\n memref.store %4, %0[] : memref<i32>\n affine.if #affine.set<(d0) : (d0 - 7 == 0)>(%2) {\n %5 = memref.load %0[] : memref<i32>\n %6 = arith.constant 100 : i32\n %7 = arith.addi %5, %6 : i32\n memref.store %7, %0[] : memref<i32>\n }\n }\n %8 = memref.load %0[] : memref<i32>\n func.return %8 : i32\n}";
+    let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+    for op in compiled.module.block_ops(compiled.module.module_block()) {
+        let left = dark_lang_dil::parser::passes::to_mlir::leftovers(&compiled.ctx, &compiled.module, op);
+        assert!(left.is_empty(), "{:?}", left.iter().map(|l| l.2.clone()).collect::<Vec<_>>());
+    }
+    let orc = jitted(src);
+    let f: extern "C" fn() -> i32 = function(&orc, "f");
+    // 0..5 give 1 each, 5..8 give 10 each, and 100 once at 7
+    assert_eq!(f(), 135);
+}

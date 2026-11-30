@@ -38,6 +38,9 @@ pub struct Loaded {
     /// The loaded symbols a pure function doesn't reach: other libraries' functions, mutable globals, and the
     /// functions that reach one of those.
     pub impure: FastSet<String>,
+    /// Each `@extern` symbol's first declaration in the session: every other declaration of it must agree (its library,
+    /// `fn.pure`), in this module or another.
+    pub externs: FastMap<String, crate::ids::EntityId>,
     /// How many modules were lowered (their string globals' prefix).
     pub modules: u32,
 }

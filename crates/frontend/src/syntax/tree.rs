@@ -138,11 +138,11 @@ node_kinds! {
     Directive,
     /// `@attr struct { ... }`: (`Attrs`, expr).
     Attributed,
-    /// `#run e`
+    /// `#run e`: run `e` now (at compile time)
     Run,
-    /// `#(e)`
-    Eval,
-    /// `#{ statements }`
+    /// `#insert(e)`: in a quote, `e`'s value (or code) spliced in; elsewhere, the code `e` makes inserted here
+    Insert,
+    /// `#code { statements }`: a quote, the code as a value (`Code`)
     Quote,
     /// `return`, `return v`: (value | None).
     Return,

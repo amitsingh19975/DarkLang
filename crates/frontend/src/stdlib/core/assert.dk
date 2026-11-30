@@ -25,7 +25,7 @@ assert :: fn(cond: Code, message: str = "", labels: Slice(Label) = []) -> Code {
     // `cond` is spliced once, so it is evaluated once; it must be a `bool`, checked where it lands (an error names the call and this line).
     // `cf.assert %cond, "..." label p "..." ~t` with `~t = [whole = loc(...), p = loc(...)]`: the failure path is cold and traps with the
     // message and the marked source.
-    return #{ builtin.assert(#(cond), #(msg), loc = #(Loc.of(cond.span())), labels = #(labels)) }
+    return #code { builtin.assert(#insert(cond), #insert(msg), loc = #insert(Loc.of(cond.span())), labels = #insert(labels)) }
 }
 
 // Stops the program with `msg`. `at` defaults to the caller's place (`#loc` in a default argument is the call site), so the report points at

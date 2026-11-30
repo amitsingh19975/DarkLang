@@ -70,6 +70,8 @@ pub struct Words {
     pub(super) some: IdentifierId,
     pub(super) using: IdentifierId,
     pub(super) run: IdentifierId,
+    pub(super) code: IdentifierId,
+    pub(super) insert: IdentifierId,
     pub(super) ir: IdentifierId,
     pub(super) syntax: IdentifierId,
     pub(super) wildcard: IdentifierId,
@@ -113,6 +115,8 @@ impl Words {
             some: w("some"),
             using: w("using"),
             run: w("run"),
+            code: w("code"),
+            insert: w("insert"),
             ir: w("ir"),
             syntax: w("syntax"),
             wildcard: w("_"),
@@ -197,6 +201,8 @@ pub(super) struct Parser<'t> {
     pub(super) no_brace: bool,
     /// In a closure's parameters: `|` ends them, so it is not a union type or an or-pattern.
     pub(super) no_bar: bool,
+    /// How many `#code { }` quotes enclose this place (an old `#( )` here meant a splice, not a run).
+    pub(super) quotes: u32,
     /// A report was made since the last statement ended well: more would be noise from the same mistake.
     pub(super) quiet: bool,
     /// Expression nesting, bounded by `MAX_NESTING`.
@@ -266,6 +272,7 @@ impl<'t> Parser<'t> {
             end: tok_count - 1,
             free_lines: false,
             no_brace: false,
+            quotes: 0,
             no_bar: false,
             items: true,
             in_form_bracket: false,

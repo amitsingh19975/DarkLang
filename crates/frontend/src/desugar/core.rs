@@ -1,0 +1,109 @@
+//! The core (frontend-arch.md section 10): a function's checked body with the sugar taken out, what lowering reads. Every
+//! node has its type (maybe open in a generic body: lowering makes it concrete per instance) and the source node it came
+//! from (for locations); every call names its function. What is gone: names (locals are numbered), operators (calls),
+//! `if`/`else if` chains (nested `If`), `for` over a range (a `Counted` loop with its bounds), string literals (a call of the
+//! type's `fromString` with the bytes), `#run` and constants (their values), compound assignment (`x = x + v`).
+
+use std::sync::Arc;
+
+use dark_lang_common::value_store::IdentifierId;
+
+use crate::comptime::value::CtValue;
+use crate::ids::{EntityId, FileId, TypeId};
+use crate::syntax::NodeId;
+
+/// A node of a function's core.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct CoreId(pub u32);
+
+/// A local of a function's core.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct LocalId(pub u32);
+
+/// A loop of a function's core: what a `break` or `continue` leaves.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct LoopId(pub u32);
+
+/// A function's core body.
+pub struct Body {
+    pub file: FileId,
+    pub nodes: Vec<Node>,
+    pub locals: Vec<Local>,
+    /// The body: a `Block` that returns with `Return`, or a `Return` of the value (an expression body, a computed one).
+    pub root: CoreId,
+}
+
+impl Body {
+    #[inline]
+    pub fn node(&self, id: CoreId) -> &Node {
+        &self.nodes[id.0 as usize]
+    }
+
+    #[inline]
+    pub fn local(&self, id: LocalId) -> &Local {
+        &self.locals[id.0 as usize]
+    }
+}
+
+pub struct Local {
+    pub ty: TypeId,
+    /// Assigned after it is declared (`x = v`, `x += v`, a loop's counter): it lives in a slot, not one SSA value.
+    pub assigned: bool,
+    /// Where it is declared.
+    pub at: NodeId,
+}
+
+pub struct Node {
+    pub kind: Kind,
+    /// Its type: `()` for a statement.
+    pub ty: TypeId,
+    /// The source node it came from.
+    pub at: NodeId,
+}
+
+/// A call's argument, in the parameters' order.
+#[derive(Clone, Debug)]
+pub enum Arg {
+    Value(CoreId),
+    /// `$U: type`: the type written there, folded per instance.
+    Type(NodeId),
+}
+
+#[derive(Clone, Debug)]
+pub enum Kind {
+    /// `()`: no run-time value.
+    Unit,
+    Int(i128),
+    /// A float literal, read at its concrete format (one rounding).
+    Real(NodeId),
+    Bool(bool),
+    /// A value known at compile time, written by its type (`#run`, a constant, a variant with no payload).
+    Const(CtValue),
+    /// An expression known at compile time per instance (`intSpec(a.Type).bits`): folded with the instance's bindings.
+    Fold(NodeId),
+    /// Bytes as a `Slice(u8)`: a read-only global.
+    Bytes(Arc<[u8]>),
+    Local(LocalId),
+    Param(u16),
+    /// The function `f` called with `args`; its instance comes from the arguments' types and `Arg::Type`s.
+    Call { f: EntityId, args: Box<[Arg]> },
+    /// A struct of its fields in declaration order (a `()` field is a `Unit`).
+    Struct(Box<[CoreId]>),
+    Tuple(Box<[CoreId]>),
+    Field { base: CoreId, name: IdentifierId },
+    /// `#ir(%x = v, !T = type) -> R { IR }` (the form node): the values and the types it binds.
+    Ir { form: NodeId, values: Box<[(IdentifierId, CoreId)]>, types: Box<[(IdentifierId, NodeId)]> },
+    /// Statements in order, then the value (none: `()`).
+    Block { stmts: Box<[CoreId]>, value: Option<CoreId> },
+    Let { local: LocalId, value: CoreId },
+    Assign { local: LocalId, value: CoreId },
+    /// `if c { } else { }`: an `else if` is an `If` in the `else`.
+    If { cond: CoreId, then: CoreId, otherwise: Option<CoreId> },
+    /// `while c { }`, `for { }` (no condition).
+    While { id: LoopId, cond: Option<CoreId>, body: CoreId, exits: bool },
+    /// `for v in start..end` (`..=`: `inclusive`), counting by `step`: the bounds are read once, before the loop.
+    Counted { id: LoopId, var: LocalId, start: CoreId, end: CoreId, step: i128, inclusive: bool, body: CoreId, exits: bool },
+    Break(LoopId),
+    Continue(LoopId),
+    Return(Option<CoreId>),
+}

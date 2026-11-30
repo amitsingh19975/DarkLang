@@ -7,6 +7,7 @@
 //! What is lowered so far: literals, locals, parameters, constants, calls and operators (overloads and instances), method
 //! calls, `return`, `unsafe { }` and `#ir`. The rest says it isn't lowered yet, where it is.
 
+mod constant;
 mod expr;
 mod types;
 
@@ -20,7 +21,6 @@ use dark_lang_dil::builder::prelude::*;
 use dark_lang_dil::builder::Built;
 use dark_lang_dil::parser::ir::source::SourceRegistry;
 
-use crate::check::side::Side;
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::sched::Outcome;
@@ -114,6 +114,7 @@ pub fn lower_in(s: &Session, stages: &Stages, roots: &[EntityId], into_session_v
         sources: FastMap::default(),
         ir_types: FastMap::default(),
         need: Vec::new(),
+        unchecked: Vec::new(),
     };
     // the roots' headers first: an `@export` there names them
     let mut need = Vec::new();
@@ -141,7 +142,7 @@ pub fn lower_in(s: &Session, stages: &Stages, roots: &[EntityId], into_session_v
     }
     while let Some(inst) = lw.queue.pop_front() {
         // its body checked: every node typed and resolved
-        reached(s, stages, stages.key(UnitId::Entity(inst.f), EntityStage::Body), inst.f, "its body didn't check")?;
+        reached(s, stages, stages.key(UnitId::Entity(inst.f), EntityStage::Desugared), inst.f, "its body didn't check")?;
         // a function of another library: its library's name too
         if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(inst.f) {
             reached(s, stages, stages.key(UnitId::Entity(ext.library), EntityStage::Header), ext.library, "its library didn't check")?;
@@ -154,6 +155,13 @@ pub fn lower_in(s: &Session, stages: &Stages, roots: &[EntityId], into_session_v
             }
             return Err(LowerStop::Fail(e));
         }
+    }
+    // the library symbols named before their library was known: what they say of the symbol, now that it is
+    for e in std::mem::take(&mut lw.unchecked) {
+        if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(e) {
+            reached(s, stages, stages.key(UnitId::Entity(ext.library), EntityStage::Header), ext.library, "its library didn't check")?;
+        }
+        lw.agrees(s, e)?;
     }
     // the string literals' bytes: read-only globals at the module's level
     let mut strings: Vec<(Vec<u8>, String)> = lw.strings.into_iter().collect();
@@ -180,6 +188,49 @@ pub fn lower_in(s: &Session, stages: &Stages, roots: &[EntityId], into_session_v
     Ok(Program { built, roots: named_roots })
 }
 
+impl Lowerer {
+    /// The `@extern` declaration `e` (its library known) says the same of its symbol as the session's first declaration of it.
+    fn agrees(&self, s: &Session, e: EntityId) -> Result<(), String> {
+        let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(e) else { return Ok(()) };
+        let first = *s.vm.loaded().externs.entry(ext.symbol.clone()).or_insert(e);
+        agree(s, &ext.symbol, first, e)
+    }
+}
+
+/// Two declarations of one library symbol, `a` and `b`, say the same of it: its library and whether it is pure (`fn.pure`).
+fn agree(s: &Session, symbol: &str, a: EntityId, b: EntityId) -> Result<(), String> {
+    if a == b {
+        return Ok(());
+    }
+    let of = |e: EntityId| match s.entities.header(e) {
+        Some(Header::Function(FnHeader { extern_: Some(ext), .. })) => {
+            let lib = match s.entities.header(ext.library) {
+                Some(Header::Library(l)) => l.clone(),
+                _ => String::new(),
+            };
+            (lib, ext.pure)
+        }
+        _ => (String::new(), false),
+    };
+    let at = |e: EntityId| {
+        let (tok, _) = s.name_of(e);
+        place(s, s.entities.get(e).file, tok)
+    };
+    let ((lib_a, pure_a), (lib_b, pure_b)) = (of(a), of(b));
+    if lib_a != lib_b {
+        return Err(format!("`{symbol}` is declared from `{lib_a}` ({}) and from `{lib_b}` ({})", at(a), at(b)));
+    }
+    if pure_a != pure_b {
+        let (pure, plain) = if pure_a { (a, b) } else { (b, a) };
+        return Err(format!(
+            "`{symbol}` is declared `fn.pure` ({}) and `fn` ({}): declare it the same way in both",
+            at(pure),
+            at(plain)
+        ));
+    }
+    Ok(())
+}
+
 /// `file:line:col` of a token.
 pub(super) fn place(s: &Session, file: FileId, at: TokenIndex) -> String {
     let tokens = s.sources.lexed(file);
@@ -199,8 +250,11 @@ pub(super) struct Lowerer {
     pub(super) names: FastMap<Instance, String>,
     /// The `@export` symbols given so far, and whose: two functions can't have one.
     pub(super) exported: FastMap<String, EntityId>,
-    /// The `@extern` symbols declared so far: the declaration that made it, and its library.
-    pub(super) externs: FastMap<String, (EntityId, String)>,
+    /// `@extern` declarations named before their library's name was known: checked against the session's first
+    /// declaration of their symbol (`agrees`) at the end.
+    pub(super) unchecked: Vec<EntityId>,
+    /// The `@extern` symbols declared so far in this module, and the declaration that made each.
+    pub(super) externs: FastMap<String, EntityId>,
     /// The string literals' bytes, each a constant global (made at the end, at the module's level), by their bytes.
     pub(super) strings: FastMap<Vec<u8>, String>,
     /// The instances named and not lowered yet.
@@ -222,24 +276,18 @@ impl Lowerer {
         }
         // a function of another library is its symbol there; two declarations of it from one library are one
         if let Some(Header::Function(FnHeader { extern_: Some(ext), .. })) = s.entities.header(inst.f) {
-            let lib = match s.entities.header(ext.library) {
-                Some(Header::Library(l)) => l.clone(),
-                _ => String::new(),
-            };
-            if let Some((other, other_lib)) = self.externs.get(&ext.symbol) {
-                if *other_lib != lib {
-                    let (tok, _) = s.name_of(inst.f);
-                    return Err(format!(
-                        "`{}` is declared from `{other_lib}` and from `{lib}` ({})",
-                        ext.symbol,
-                        place(s, s.entities.get(inst.f).file, tok)
-                    ));
-                }
+            // what it says of the symbol (its library, `fn.pure`) is checked once its library is known
+            if matches!(s.entities.header(ext.library), Some(Header::Library(_))) {
+                self.agrees(s, inst.f)?;
+            } else {
+                self.unchecked.push(inst.f);
+            }
+            if let Some(other) = self.externs.get(&ext.symbol) {
                 let name = self.names[&Instance { f: *other, binders: Box::new([]), ext: Box::new([]) }].clone();
                 self.names.insert(inst, name.clone());
                 return Ok(name);
             }
-            self.externs.insert(ext.symbol.clone(), (inst.f, lib));
+            self.externs.insert(ext.symbol.clone(), inst.f);
             self.names.insert(inst.clone(), ext.symbol.clone());
             self.queue.push_back(inst);
             return Ok(ext.symbol.clone());
@@ -298,26 +346,46 @@ impl Lowerer {
         let Some(Header::Function(h)) = s.entities.header(inst.f) else {
             return Err(format!("`{name}` is not a function"));
         };
-        let side = s.sides.get(&file).ok_or_else(|| format!("`{name}` has no side table"))?;
+        let core = match s.cores.get(&inst.f) {
+            Some(Ok(core)) => &**core,
+            // what isn't desugared yet, unless it needs no body (a declaration from a library, the VM's)
+            Some(Err(e)) if h.extern_.is_none() && !(self.reuse && s.vm.made().is_some_and(|vm| vm.has_function(name))) => {
+                return Err(e.clone());
+            }
+            _ => &EMPTY,
+        };
         let mut fx = FnCx {
             s,
             stages,
             file,
             tree,
             tokens: s.sources.lexed(file),
-            side,
             h,
             inst,
             me: inst.f,
             ext: entity.owner,
-            locals: FastMap::default(),
+            core,
             params: Vec::new(),
-            done: false,
+            slots: Vec::new(),
+            loops: FastMap::default(),
+            single_block: false,
+            top: true,
+            symbols: Default::default(),
+            ivs: FastMap::default(),
+            affine_ivs: Default::default(),
+            affine_depth: 0,
         };
         // a computed argument (section 3) is a function of no parameters whose body is its expression
         let comptime = entity.kind == EntityKind::Comptime;
         let params = fx.param_types(self)?;
-        let result = if comptime { fx.node_ty(self, entity.node)? } else { fx.result_type(self)? };
+        let result = if comptime {
+            match &core.node(core.root).kind {
+                crate::desugar::core::Kind::Return(Some(v)) => fx.ir(self, entity.node, core.node(*v).ty)?,
+                _ => None,
+            }
+        } else {
+            fx.result_type(self)?
+        };
         let func = if comptime { entity.node } else { tree.child(entity.node, 3) };
         let body = if comptime { entity.node } else { tree.child(func, 4) };
         // the session's VM holds it already (an earlier run loaded it): declared, called by name
@@ -346,13 +414,16 @@ impl Lowerer {
             let source = self.source(s, file);
             fx.locate(b, source, func);
             let returns: Vec<Ty> = result.into_iter().collect();
-            b.func(name)
-                .args(&args)
+            let mut f = b.func(name);
+            f.args(&args)
                 .returns(&returns)
                 .attr("lib", Attr::str(lib))
                 .attr("cc", Attr::str(ext.cc.as_str()))
-                .attr("symbol", Attr::str(ext.symbol.as_str()))
-                .declare();
+                .attr("symbol", Attr::str(ext.symbol.as_str()));
+            if ext.pure {
+                f.attr("pure", Attr::unit());
+            }
+            f.declare();
             return Ok(());
         }
         if !comptime && !matches!(tree.kind(body), K::Block | K::ExprBody) {
@@ -381,23 +452,11 @@ impl Lowerer {
             // each run-time parameter's value, by its place in the signature
             let mut given = values.iter().copied();
             fx.params = params.iter().map(|t| t.and_then(|_| given.next())).collect();
-            let out = match tree.kind(body) {
-                _ if comptime => fx.expr(self, b, source, body),
-                K::ExprBody => fx.expr(self, b, source, tree.child(body, 0)),
-                _ => fx.block(self, b, source, body).map(|_| None),
-            };
-            match out {
-                Ok(v) if fx.done => {
-                    let _ = v;
-                    Values::new()
-                }
-                Ok(Some(v)) => [v].into_iter().collect(),
-                Ok(None) => Values::new(),
-                Err(e) => {
-                    failed = Some(e);
-                    Values::new()
-                }
+            let out = fx.slots(self, b).and_then(|()| fx.lower(self, b, source, core.root));
+            if let Err(e) = out {
+                failed = Some(e);
             }
+            Values::new()
         });
         match failed {
             Some(e) => Err(e),
@@ -406,6 +465,18 @@ impl Lowerer {
     }
 }
 
+/// The core of a function that has none (a declaration).
+static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyLock::new(|| crate::desugar::core::Body {
+    file: FileId::INVALID,
+    nodes: vec![crate::desugar::core::Node {
+        kind: crate::desugar::core::Kind::Return(None),
+        ty: TypeId::INVALID,
+        at: NodeId::INVALID,
+    }],
+    locals: Vec::new(),
+    root: crate::desugar::core::CoreId(0),
+});
+
 /// One function's lowering.
 pub(super) struct FnCx<'a> {
     pub(super) s: &'a Session,
@@ -413,16 +484,39 @@ pub(super) struct FnCx<'a> {
     pub(super) file: FileId,
     pub(super) tree: &'a Tree,
     pub(super) tokens: &'a Tokens,
-    pub(super) side: &'a Side,
     pub(super) h: &'a FnHeader,
     pub(super) inst: &'a Instance,
     pub(super) me: EntityId,
     pub(super) ext: Option<EntityId>,
-    /// Each local's value, by its declaration.
-    pub(super) locals: FastMap<NodeId, Value>,
+    /// The body without its sugar: what is lowered.
+    pub(super) core: &'a crate::desugar::core::Body,
     pub(super) params: Vec<Option<Value>>,
-    /// The function ended (a `return`): what follows in the block is not reached.
-    pub(super) done: bool,
+    /// Each local's value or slot, by its number.
+    pub(super) slots: Vec<Slot>,
+    /// The `cf` loops' targets, for their `break`s and `continue`s.
+    pub(super) loops: FastMap<crate::desugar::core::LoopId, expr::Targets>,
+    /// Building in a region that must stay one block (a structured loop's body): an `if` goes in `scf.execute_region`.
+    pub(super) single_block: bool,
+    /// Building in the function's own region: a value made here is a valid affine symbol.
+    pub(super) top: bool,
+    /// The locals bound at the function's top level (valid affine symbols when not assigned).
+    pub(super) symbols: dark_lang_adt::map::FastSet<crate::desugar::core::LocalId>,
+    /// The counters of the loops around, as `index` (an affine loop's are valid dimensions).
+    pub(super) ivs: FastMap<crate::desugar::core::LocalId, Value>,
+    /// Which of those are `affine.for` counters: valid affine dimensions (an `scf.for`'s isn't).
+    pub(super) affine_ivs: dark_lang_adt::map::FastSet<crate::desugar::core::LocalId>,
+    /// How many `affine.for`s are around.
+    pub(super) affine_depth: u32,
+}
+
+/// Where a local lives.
+#[derive(Clone, Copy)]
+pub(super) enum Slot {
+    /// No run-time value (`()`), or not bound yet.
+    None,
+    Value(Value),
+    /// A one-element `memref` (assigned after it is declared).
+    Mem(Value),
 }
 
 impl<'a> FnCx<'a> {

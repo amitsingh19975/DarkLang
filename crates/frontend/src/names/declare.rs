@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use dark_lang_adt::map::FastMap;
+use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
 use dark_lang_common::value_store::IdentifierId;
 use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
@@ -70,6 +71,7 @@ pub fn declare(
     for item in tree.nodes(tree.root()) {
         d.item(item, &mut make);
     }
+    d.runs(&mut make);
     Declared {
         scope: d.scope,
         checks: d.checks,
@@ -228,6 +230,34 @@ impl Declarer<'_> {
                     });
                 }
             }
+        }
+    }
+
+    /// Each `#run e` written in code (not in a quote, where it runs while the quote is built): `e` is computed at compile
+    /// time, an entity of its own as a computed argument is (section 40).
+    fn runs(&mut self, make: &mut impl FnMut(Entity) -> EntityId) {
+        let t = self.tree;
+        let first = |mut n: NodeId| {
+            while let Some(c) = t.nodes(n).next() {
+                n = c;
+            }
+            n.index()
+        };
+        let quotes: SmallVec<[(usize, usize); 4]> =
+            (0..t.len()).map(|i| NodeId::new(i as i32)).filter(|&n| t.kind(n) == K::Quote).map(|q| (first(q), q.index())).collect();
+        for i in 0..t.len() {
+            let n = NodeId::new(i as i32);
+            if t.kind(n) != K::Run || quotes.iter().any(|&(a, b)| (a..=b).contains(&i)) {
+                continue;
+            }
+            make(Entity {
+                kind: EntityKind::Comptime,
+                name: None,
+                file: self.file,
+                node: t.child(n, 0),
+                visibility: Visibility::File,
+                owner: None,
+            });
         }
     }
 
@@ -455,7 +485,7 @@ impl Declarer<'_> {
         Visibility::Public
     }
 
-    /// `fn`'s variant: `fn.ir`, `fn.syntax`, `fn.op` (and its sub-flavours), `fn.trait`.
+    /// `fn`'s variant: `fn.ir`, `fn.syntax`, `fn.op` (and its sub-flavours), `fn.trait`, `fn.pure`.
     fn flavour(&self, variant: NodeId) -> Flavour {
         let t = self.tree;
         if t.kind(variant) != K::Member {
@@ -475,6 +505,8 @@ impl Declarer<'_> {
             Flavour::Op
         } else if id == self.common.trait_ {
             Flavour::Trait
+        } else if id == self.common.pure {
+            Flavour::Pure
         } else {
             Flavour::Plain
         }

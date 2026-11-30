@@ -141,6 +141,8 @@ pub enum Problem {
     ContinueBlock(String),
     BreakValues,
     IsBindingHere { name: String, where_: &'static str },
+    /// `#run f(x)` with `x` a local of the function around it (named).
+    RunReadsLocal(String),
     NeedsUnsafe(&'static str),
     NotAPointer(String),
     NotIndexable(String),
@@ -215,6 +217,9 @@ pub struct Walk {
     pub(super) is_scopes: FastMap<NodeId, (SmallVec<[(u32, u32); 2]>, bool)>,
     /// What the body's bounds say of its binders, `(predicate, binder)`: made on first use.
     pub(super) facts: Option<SmallVec<[(EntityId, TypeId); 4]>>,
+    /// The first node of each `#run`'s expression -> the `#run`: the walk goes on from there (that expression is checked
+    /// as its own entity).
+    pub(super) jumps: FastMap<usize, usize>,
 }
 
 /// What a visit reads: the session, the stages, this body's file and its side tables, the function's header.
@@ -247,8 +252,22 @@ impl Walk {
     pub fn new(file: FileId, tree: &Tree, side: &mut Side, body: NodeId) -> Self {
         let start = first(tree, body);
         let mut subjects = FastMap::default();
-        for i in start.index()..=body.index() {
+        // `#run e`: `e` is checked as an entity of its own (section 40), so this walk goes from `e`'s first node to the
+        // `#run` and leaves `e`'s nodes alone
+        let mut jumps = FastMap::default();
+        for i in start.index()..body.index() {
             let n = NodeId::new(i as i32);
+            if tree.kind(n) == K::Run {
+                jumps.insert(first(tree, tree.child(n, 0)).index(), i);
+            }
+        }
+        let mut i = start.index();
+        while i <= body.index() {
+            if let Some(&to) = jumps.get(&i) {
+                i = to;
+            }
+            let n = NodeId::new(i as i32);
+            i += 1;
             match tree.kind(n) {
                 // a local's written type, a struct literal's type: folded by their node, not read as values
                 K::Var => {
@@ -357,6 +376,7 @@ impl Walk {
             breaks: FastMap::default(),
             is_scopes: FastMap::default(),
             facts: None,
+            jumps,
         }
     }
 
@@ -374,6 +394,11 @@ impl Walk {
             }
             let mut progressed = c.walk.deferred.len() < before;
             while c.walk.cursor <= c.walk.end {
+                if !c.walk.jumps.is_empty()
+                    && let Some(&to) = c.walk.jumps.get(&c.walk.cursor)
+                {
+                    c.walk.cursor = to;
+                }
                 let n = NodeId::new(c.walk.cursor as i32);
                 c.walk.cursor += 1;
                 progressed = true;
@@ -507,6 +532,7 @@ impl<'a> Checker<'a> {
             K::InterpText | K::SpecText => Visit::Done(self.unit()),
             K::Placeholder | K::FormatSpec => self.placeholder(n),
             K::Ssa => Visit::Done(self.unit()),
+            K::Run => self.run(n),
             K::Quote => match self.s.well_known.code {
                 Some(e) => Visit::Done(self.s.types.intern(crate::types::ty::Type::Nominal { entity: e, args: Box::new([]) })),
                 None => Visit::Done(self.unit()),
@@ -637,6 +663,24 @@ impl<'a> Checker<'a> {
             return self.report(n, Problem::NotCheckedYet(what.to_string()));
         }
         Visit::Error
+    }
+
+    /// `#run e`: `e`'s type, once it ran (its entity's `Runnable`); its value is what lowering writes here.
+    fn run(&mut self, n: NodeId) -> Visit {
+        let inner = self.tree.child(n, 0);
+        let Some(e) = self.s.entities.computed(self.walk.file, inner) else {
+            return self.unchecked(n, "`#run` in a quote");
+        };
+        match self.stages.check_stage(UnitId::Entity(e), EntityStage::Runnable) {
+            Ok(()) => {}
+            // its failure was reported where it is
+            Err(None) => return Visit::Error,
+            Err(Some(key)) => return Visit::Wait(key),
+        }
+        match self.side.ty(inner) {
+            Some(t) => Visit::Done(t),
+            None => Visit::Error,
+        }
     }
 
     /// The value of `n`, the root of a computed argument (section 3), given its type: a literal its default.

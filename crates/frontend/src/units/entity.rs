@@ -50,6 +50,8 @@ pub enum Flavour {
     Syntax,
     Op,
     Trait,
+    /// `fn.pure`: a plain function said to be pure (for an `@extern` one, which has no body to tell).
+    Pure,
 }
 
 /// What an import names, as far as its path says without looking into the module.

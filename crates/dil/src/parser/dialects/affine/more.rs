@@ -703,6 +703,24 @@ pub(super) fn patterns(set: &mut PatternSet) {
     set.on("affine.if").named("affine-if-to-cf").run(lower_if);
 }
 
+/// Whether the region `block` is in may hold several blocks: a function's body or an `scf.execute_region`'s (a loop's
+/// or an `if`'s body is one block).
+fn allows_blocks(rw: &Rewriter<'_, '_>, block: crate::parser::ir::ids::BlockId) -> bool {
+    let m = rw.module();
+    let region = m.block(block).parent;
+    if !region.is_valid() {
+        return true;
+    }
+    let owner = m.region(region).parent;
+    if !owner.is_valid() {
+        return true;
+    }
+    matches!(
+        m.get_string(m.op(owner).name),
+        "func.func" | "llvm.func" | "gpu.func" | "scf.execute_region"
+    )
+}
+
 fn map_of(rw: &Rewriter<'_, '_>, op: OpId, key: &str, want: u32) -> Option<u32> {
     let AttrValue::Dialect { payload, .. } = rw.m().attr(op, key)?.clone() else {
         return None;
@@ -818,6 +836,21 @@ fn lower_if(rw: &mut Rewriter<'_, '_>, op: OpId) -> Outcome {
         .iter()
         .map(|&r| rw.module().value(r).ty)
         .collect();
+    // the branches are blocks: in a region that must stay one block (a loop's body), they go in an
+    // `scf.execute_region` of their own first, and are lowered there
+    if !allows_blocks(rw, block) {
+        let mut spec = OpSpec::new("scf.execute_region");
+        spec.result_types.extend_from_slice(&result_types);
+        let wrap = rw.create_before(op, spec);
+        let outer = rw.results(wrap);
+        let inner = rw.results(op);
+        for (&from, &to) in inner.iter().zip(&outer) {
+            rw.replace_all_uses(from, to);
+        }
+        let (_, body) = rw.create_region(wrap, &[]);
+        let yielded = rw.create_at_end(body, OpSpec::new("scf.yield").operands(&inner));
+        return rw.move_before(op, yielded);
+    }
     let i1 = rw.ctx().intern_type(Type::Integer(1));
 
     // every constraint holds

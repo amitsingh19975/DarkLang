@@ -238,6 +238,8 @@ impl<'a> Folder<'a> {
             K::Binary => self.binary(env, n),
             K::Prefix => self.prefix(env, n),
             K::Paren => self.fold(env, tree.child(n, 0)),
+            // `#run e`: `e`'s value, computed at compile time (its entity: `computed` above)
+            K::Run => self.fold(env, tree.child(n, 0)),
             K::Unit => Ok(CtValue::Type(self.s.types.unit())),
             // `inout Writer` in a function type: the mode is the parameter's, the type `Writer`
             K::WithMode => self.fold(env, tree.child(n, 0)),

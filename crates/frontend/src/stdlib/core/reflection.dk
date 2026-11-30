@@ -237,7 +237,7 @@ VTableHeader :: struct(c) {
 @compiler(Type.info)
 typeInfo :: fn($T: type) -> in TypeInfo
 
-// Names as identifiers, for compile-time code (section 40): `self.#(f.ident)` splices the member's own name, the user's exactly. Only at compile
+// Names as identifiers, for compile-time code (section 40): `self.#insert(f.ident)` splices the member's own name, the user's exactly. Only at compile
 // time: an `Ident` is the compiler's interned name, and the blob keeps the text (`name`).
 extend Member {
     @compiler(Member.ident)

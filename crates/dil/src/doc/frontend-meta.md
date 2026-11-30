@@ -1,7 +1,7 @@
 # Compile-time metaprogramming (draft)
 
 Status: design only, nothing here is built. Written 2026-11-29, restarting the compile-time API from its goals. It replaces the `#[...]`
-role rules of `frontend-syntax.md` section 40 (quotes, `#( )`, `#run`, `Code` and hygiene stay as they are there) and fits the task model of
+role rules of `frontend-syntax.md` section 40 (quotes, `#insert( )`, `#run`, `Code` and hygiene stay as they are there) and fits the task model of
 `frontend-arch.md` (stages, `need`, the worklist, generations).
 
 ## 1. Goals
@@ -26,8 +26,8 @@ w.use(overflowChecks, in = .{ package = app })     // or, in build.dk, to many
 ```
 
 A meta function, and the build program, are ordinary programs the compiler runs: their own control flow is plain `match`, `for` and `if`
-over ordinary values (an event, a node, a diagnostic). The `#` forms (`#match`, `#for`, `#if`) appear only inside a quote `#{ ... }` or at item
-level of the program being compiled, where they choose what code exists (`#for f in #(fields) { ... }` writes one line per field).
+over ordinary values (an event, a node, a diagnostic). The `#` forms (`#match`, `#for`, `#if`) appear only inside a quote `#code { ... }` or at item
+level of the program being compiled, where they choose what code exists (`#for f in #insert(fields) { ... }` writes one line per field).
 
 The types are declared in the stdlib: `meta.dk` holds what meta functions use (tags, the events, `Change`, `Decl`, the typed nodes) and
 `compiler.dk` what the build program uses (`Workspace`, `Select`, options, the intercept loop). They are compile time only
@@ -230,22 +230,22 @@ default :: tag(Code)
 
 json :: fn(t: Header(.record)) -> Change {
     fields := t.members().filter(fn(f) = !f.has(skip))
-    return .add(#{
-        extend #(t.type()) {
+    return .add(#code {
+        extend #insert(t.type()) {
             toJson :: fn(self, w: inout Writer) {
                 w.begin()
-                #for f in #(fields) { w.key(#(f.tag(rename) ?? f.name())); self.#(f.ident()).toJson(w) }
+                #for f in #insert(fields) { w.key(#insert(f.tag(rename) ?? f.name())); self.#insert(f.ident()).toJson(w) }
                 w.end()
             }
             fromJson :: fn(r: inout Reader) -> Result(Self, JsonError) {
-                #for f in #(fields) { #(f.ident()): ?#(f.type()) = #(f.tag(default) ?? #{ .none }) }
+                #for f in #insert(fields) { #insert(f.ident()): ?#insert(f.type()) = #insert(f.tag(default) ?? #code { .none }) }
                 while r.nextKey()? is .some(k) {
                     match k {
-                        #for f in #(fields) { #(f.tag(rename) ?? f.name()) => #(f.ident()) = r.read(#(f.type()))?, }
+                        #for f in #insert(fields) { #insert(f.tag(rename) ?? f.name()) => #insert(f.ident()) = r.read(#insert(f.type()))?, }
                         _ => r.skip()?,
                     }
                 }
-                return .{ #for f in #(fields) { #(f.ident()) = #(f.ident()) ?? return .err(.missing(#(f.name()))), } }
+                return .{ #for f in #insert(fields) { #insert(f.ident()) = #insert(f.ident()) ?? return .err(.missing(#insert(f.name()))), } }
             }
         }
     })
@@ -270,10 +270,10 @@ cli :: fn(t: Header(.record), name: str, about: str = "") -> Change {
     for f in t.members() {
         if !Parsable(f.type()) { error("`{f.name()}`: a {f.type()} can't be read from the command line", at = f.span()) }
     }
-    return .add(#{
-        extend #(t.type()) {
-            parseArgs :: fn() -> Option(Self) { ... #for f in #(t.members()) { /* one arm per flag, typed by f.type() */ } ... }
-            help :: fn() -> str = #(helpText(name, about, t.members()))      // a constant, made while compiling
+    return .add(#code {
+        extend #insert(t.type()) {
+            parseArgs :: fn() -> Option(Self) { ... #for f in #insert(t.members()) { /* one arm per flag, typed by f.type() */ } ... }
+            help :: fn() -> str = #insert(helpText(name, about, t.members()))      // a constant, made while compiling
         }
     })
 }
@@ -301,7 +301,7 @@ checkRoute :: fn(f: Header(.function, tagged = get)) -> Change {
 }
 #on makeRouter
 makeRouter :: fn(hs: All(.header, .function, tagged = get)) -> Change {
-    return .add(#{ router :: #(compileTrie(hs.items())) })           // one routing trie, built while compiling
+    return .add(#code { router :: #insert(compileTrie(hs.items())) })           // one routing trie, built while compiling
 }
 ```
 
@@ -325,8 +325,8 @@ implement :: fn(f: Header(.function, tagged = query)) -> Change {
         error(err.text, at = err.span)
         return .none
     }
-    return .replace(#{
-        fn(...args: #(f.sig().paramsType())) -> #(f.sig().resultType()) { return db.run(#(plan.prepared), ...args) }
+    return .replace(#code {
+        fn(...args: #insert(f.sig().paramsType())) -> #insert(f.sig().resultType()) { return db.run(#insert(plan.prepared), ...args) }
     })
 }
 ```
@@ -343,9 +343,9 @@ test    :: tag(Option(Speed))
 fixture :: tag(Code)
 #on runner
 runner :: fn(ts: All(.header, .function, tagged = test)) -> Change {
-    return .add(#{
-        tests :: [ #for t in #(ts.items()) {
-            .{ name = #(t.decl().name()), at = #(t.decl().loc()), slow = #(t.decl().tag(test) == .some(.slow)), run = #(withFixtures(t)) },
+    return .add(#code {
+        tests :: [ #for t in #insert(ts.items()) {
+            .{ name = #insert(t.decl().name()), at = #insert(t.decl().loc()), slow = #insert(t.decl().tag(test) == .some(.slow)), run = #insert(withFixtures(t)) },
         } ]
     })
 }
@@ -364,7 +364,7 @@ system :: tag()
 #on schedule
 schedule :: fn(ss: All(.header, .function, tagged = system)) -> Change {
     stages := parallelStages(ss.items().map(fn(s) = accessSet(s.sig())))     // reads and writes, from in/inout
-    return .add(#{ runFrame :: fn(w: inout World) { #for st in #(stages) { for.parallel s in #(st) { s.run(w) } } } })
+    return .add(#code { runFrame :: fn(w: inout World) { #for st in #insert(stages) { for.parallel s in #insert(st) { s.run(w) } } } })
 }
 ```
 
@@ -381,7 +381,7 @@ kernel :: tag()
 compileKernel :: fn(f: Lowered(.function, tagged = kernel)) -> Change {
     return .many([
         .passes("gpu-outline, legalize-gpu, gpu-to-spirv"),                             // DIL's GPU pipeline
-        .add(#{ #(Ident.make("{f.decl().name()}Blob")) :: #(embedBlob(f.ir())) }),      // the binary, as a constant beside it
+        .add(#code { #insert(Ident.make("{f.decl().name()}Blob")) :: #insert(embedBlob(f.ir())) }),      // the binary, as a constant beside it
     ])
 }
 ```
@@ -423,7 +423,7 @@ if w.mode() == .profile {
 // std.prof
 profile :: fn(f: Checked(.function)) -> Change {
     if f.body().nodeCount() < 20 { return .none }               // tiny functions would be all overhead
-    return .rewrite(#{ span := prof.enter(#(f.decl().loc())); defer prof.leave(span); #(f.body()) })
+    return .rewrite(#code { span := prof.enter(#insert(f.decl().loc())); defer prof.leave(span); #insert(f.body()) })
 }
 ```
 
@@ -448,11 +448,11 @@ migrate :: fn(d: Diagnostic) -> Change {
 ```text
 // wrap a function (std)
 trace :: fn(f: Header(.function)) -> Change {
-    return .replace(#{
-        fn(...args: #(f.sig().paramsType())) -> #(f.sig().resultType()) {
-            name :: #(f.decl().name())
+    return .replace(#code {
+        fn(...args: #insert(f.sig().paramsType())) -> #insert(f.sig().resultType()) {
+            name :: #insert(f.decl().name())
             log("enter {name}"); defer log("leave {name}")
-            return #(f.value())(...args)
+            return #insert(f.value())(...args)
         }
     })
 }
@@ -461,7 +461,7 @@ trace :: fn(f: Header(.function)) -> Change {
 overflowChecks :: fn(f: Checked(.function, nodes = [.binary])) -> Change {
     return .rewrite(f.body().map(fn(n: Node) -> Option(Code) {
         match n {
-            .binary(e) if (e.op() == .add || e.op() == .mul) && Integer(e.type()) => #{ builtin.checked(#(e.code())) },
+            .binary(e) if (e.op() == .add || e.op() == .mul) && Integer(e.type()) => #code { builtin.checked(#insert(e.code())) },
             _ => .none,
         }
     }))
@@ -473,7 +473,7 @@ notify :: fn(f: Checked(.function, nodes = [.assign])) -> Change {
     return .rewrite(f.body().map(fn(n: Node) -> Option(Code) {
         match n {
             .assign(a) if a.target() is .field(x) && declOf(x.owner()) is .some(o) && o.has(observable) =>
-                #{ #(a.code()); #(x.base()).changed(#(x.name())) },
+                #code { #insert(a.code()); #insert(x.base()).changed(#insert(x.name())) },
             _ => .none,
         }
     }))
@@ -487,14 +487,14 @@ async :: fn(f: Checked(.function)) -> Change { return .replace(stateMachine(f.bo
 deriveJson :: fn(m: Missing(.member, name = "toJson")) -> Change {
     t := m.owner() ?? return .none
     if !Record(t) { return .none }
-    return .provide(#{ extend #(t) { toJson :: fn(self, w: inout Writer) { ... } } })
+    return .provide(#code { extend #insert(t) { toJson :: fn(self, w: inout Writer) { ... } } })
 }
 
 // ECS: a field added to every component; the replacement is the header everyone reads
 component :: tag()
 #on addId
 addId :: fn(s: Header(.record, tagged = component)) -> Change {
-    return .replace(#{ struct { entity: EntityId, #for m in #(s.members()) { #(m.ident()): #(m.type()), } } })
+    return .replace(#code { struct { entity: EntityId, #for m in #insert(s.members()) { #insert(m.ident()): #insert(m.type()), } } })
 }
 
 // a C header for exported functions
@@ -761,7 +761,7 @@ build :: fn(w: Workspace) {
                     id := next
                     next += 1
                     entries.push(.{ id = id, at = b.span() })
-                    return #{ cover.hit(#(id)); #(b.code()) }        // the only code built here: a quote with two splices
+                    return #code { cover.hit(#insert(id)); #insert(b.code()) }        // the only code built here: a quote with two splices
                 })
                 e.reply(.rewrite(body))
             }

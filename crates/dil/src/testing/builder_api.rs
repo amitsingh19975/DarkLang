@@ -412,6 +412,38 @@ mod dialects {
         assert!(parsed.contains("affine.for"), "{parsed}");
     }
 
+    /// `affine.if` with a value in each region: built, printed with its set, and run on the VM inside an `affine.for`.
+    #[test]
+    fn affine_if_yields_a_value_per_region() {
+        let mut b = Builder::new();
+        let index = b.index();
+        b.func("f").arg("n", index).returns(&[index]).define(|b, a| {
+            let slot = b.memref::<i64>(&[], index);
+            let total = b.alloca(slot, &[]);
+            let zero = b.const_index(0);
+            b.store(zero, total, &[]);
+            // i >= 5: d0 - 5 >= 0
+            let set = b.affine_set(1, 0, |e| {
+                let (d, five) = (e.d(0), e.c(5));
+                vec![(e.sub(d, five), false)]
+            });
+            b.affine_for(0, a[0], 1, |b, i| {
+                let picked = b.affine_if(set, &[i], &[], &[index], |b| b.const_index(10), |b| b.const_index(1));
+                let t = b.load(total, &[]);
+                let next = b.addi(t, picked[0]);
+                b.store(next, total, &[]);
+            });
+            b.load(total, &[])
+        });
+        let built = b.finish().expect("builds");
+        let t = built.text();
+        assert!(t.contains("affine.if #affine.set<") && t.contains("} else {"), "{t}");
+        let vm = crate::vm::Vm::new();
+        vm.add_built(&built).expect("loads");
+        // 0..5 give 1 each, 5..8 give 10 each
+        assert_eq!(vm.call("f", &[crate::vm::Value::Int(8)]).unwrap().int().unwrap(), 35);
+    }
+
     #[test]
     fn affine_mistakes() {
         let mut b = Builder::new();

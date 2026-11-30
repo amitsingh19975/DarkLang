@@ -50,7 +50,8 @@ used with types that need their own copy makes an **instance** entity (9).
 | Entity `Declared` | the file's `Declared` | the name is in scope, its kind known | a pointer to it, an import, an overload set |
 | Entity `Header` | `CheckTask` over the signature / fields | a function's signature, a type's fields and their types, a constant's type | a call, a field access, a struct literal, a trait check |
 | Entity `Sized` | `SizeTask` | size, alignment, field offsets (DIL's `layout` rules) | a field by value, `sizeOf`, an array of it, a stack slot |
-| Entity `Body` | `CheckTask` over the body | every node typed and resolved | lowering, inlining, a constant's value |
+| Entity `Body` | `CheckTask` over the body | every node typed and resolved | desugaring, a constant's value |
+| Entity `Desugared` | `DesugarTask` | the body's core (`desugar::core::Body`): no sugar, calls resolved | lowering, inlining |
 | Entity `Lowered` | `LowerTask` | its DIL function or type exists | `Runnable`, emitting |
 | Entity `Runnable` | `LoadTask` | it and its callees loaded in the VM | `#run`, a form body, a predicate trait, a metaprogram |
 | Package `Checked` | a counter | every reached entity at `Body` | the build program |
@@ -539,6 +540,44 @@ so one build reports every independent error.
   `Loc::Source` of the `.dk` tokens (the file's buffer is in the IR context's `SourceRegistry`). A function whose body is only
   an `#ir` snippet is marked `inline` (always inlined). A generic body other than `#ir` waits for instance checking.
 
+### Desugaring (built)
+
+Between checking and lowering, `DesugarTask` makes a function's **core** (`crates/frontend/src/desugar`): a typed arena
+per function (`Session::cores`), so lowering never reads the tree's sugar. Locals are numbered; operators and methods are
+calls of the checker's choice (arguments in the parameters' order, `$U: type` kept as the written node, folded per
+instance); `a += b` is `a = a + b`; an `if`/`else if` chain is nested `If`s; a string literal is a call of `fromString`
+with its bytes; `#run`, constants and payload-less variants are `Const`; a member of a compile-time value is `Fold`
+(folded per instance). Types stay open in a generic body and lowering makes them concrete per instance. What isn't
+desugared yet is kept as the error, reported if lowering reaches the function.
+
+Loops keep what lowering needs:
+- **`Counted { var, start, end, step, inclusive }`** for a `for` over a range: `a..b`/`a..=b` written there gives its
+  operands as the bounds; a `Range`/`RangeInclusive` value (well-known bindings) is read once by its fields. Other
+  iterators go through `next` (not lowered yet: it needs enum payloads). The `len`/`at` protocol for adapters (map, zip,
+  enumerate) and IR loop raising (`scf.while` to `scf.for`, affine raising) are later, as a safety net.
+- **`While { cond }`** for `while` and `for { }`.
+- **`exits`** on each: a `break`/`continue` of it or of a loop around it, or a `return`, leaves it.
+
+Lowering picks the strongest form (`lower/expr.rs`):
+- a `Counted` loop that doesn't exit is `affine.for` when both bounds are affine operands (constants; at the function's
+  top level any value, a valid symbol; inside an affine loop its counters, valid dimensions), else `scf.for` (bounds cast to
+  `index`); `..=` adds one to the end in `index`;
+- a `While` that doesn't exit is `scf.while`;
+- a loop that exits is `cf` blocks (header, body, latch, exit); a counted one keeps its counter in a slot and tests the end
+  before stepping, so `a..=MAX` ends;
+- inside an affine loop, an `if` whose condition is affine is `affine.if`: comparisons (`<`, `<=`, `>`, `>=`, `==`, `!=`) of
+  integer expressions over the enclosing affine loops' counters and constants (`+`, `-`, `*` by a constant), joined by `&&`
+  (one set, its constraints together); `!=` is `==` with the branches swapped. Its values are exact (no trap where the
+  type's `+` would overflow). It crosses to MLIR as it is, so the body stays affine;
+- any other `if` is `cf` branches to a join block, wrapped in `scf.execute_region` inside a structured loop's single-block
+  body.
+- `a && b` and `a || b` are `If`s (the right side only when it decides: `lazy = .rhs`), so `&&` of affine comparisons is
+  read back as one set.
+
+Locals assigned after their declaration live in rank-0 `memref` slots made at the function's start (no carried values
+in any loop form); DIL's `mem2reg` promotes them. `()` has no run-time value anywhere: no parameter, argument or local;
+an empty struct where a layout holds it.
+
 ### Compile-time arguments (built)
 
 An argument of an attribute or directive that is computed (it holds a call or an operator: `@library(findLib("ssl"))`,
@@ -557,8 +596,14 @@ with no entity. Each argument runs once, when something reads it.
   sign), `bool`, floats, `()`, tuples, arrays (of bytes: `Bytes`), `str` and `Slice(u8)` as bytes, slices of integers and
   floats, structs (transparent ones too, generic instances by substitution), enums without payloads. A pointer, or an enum
   with a payload, is an error (E305).
-- **Pure calls are cached.** Pure = the value depends on the arguments alone: no other library's function (`@extern`) and no
-  mutable global is reached, through anything called. Constants (globals marked `constant`, string bytes) may be read. Each
+- **`#run e` in code** (not in a quote) is the same: `DeclareTask` makes a `Comptime` entity for `e` (`Declarer::runs`). The
+  enclosing body's walk jumps from `e`'s first node to the `#run` (`Walk::jumps`), so `e`'s nodes belong to its own walk;
+  the `#run` waits on the entity's `Runnable` and takes `e`'s type. Lowering writes the value as constants
+  (`lower/constant.rs`: integers, `bool`, floats, tuples, structs, payload-less enums, bytes as `Slice(u8)` or `str`); a
+  constant read by name is written the same way (`answer :: #run f()`). A local of the function around it is E307.
+- **Pure calls are cached.** Pure = the value depends on the arguments alone: no other library's function (`@extern`), unless
+  it is declared `fn.pure` (`Flavour::Pure`, lowered with a `pure` attribute), and no mutable global is reached, through
+  anything called. Constants (globals marked `constant`, string bytes) may be read. Each
   loaded function's purity is kept (`Loaded::impure`: impure symbols, to a fixed point over calls), so a declared callee
   still counts. A pure call whose arguments fold (`Folder`) is cached by (function, argument types, argument values)
   (`Session::comptime_cache`); `Session::comptime_runs` counts real runs.
@@ -613,7 +658,7 @@ crates/frontend/src/
     tree.rs           Tree (post-order), NodeKind
     parse.rs          ParseTask (resumable frames)
     forms.rs          fn.syntax forms: the grammar table, Signature/Kind matching
-    quote.rs          #{ } quotes, Code made by the compiler
+    quote.rs          #code { } quotes, Code made by the compiler
   ast/
     side.rs           side tables per tree: type, state, resolution, mode
     ctx.rs            AstCtx

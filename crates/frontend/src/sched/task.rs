@@ -32,6 +32,7 @@ pub enum AnyTask {
     Header(HeaderTask),
     Size(SizeTask),
     Check(CheckTask),
+    Desugar(DesugarTask),
     Run(RunTask),
 }
 
@@ -44,6 +45,7 @@ impl AnyTask {
             AnyTask::Header(t) => t.step(s, cx),
             AnyTask::Size(t) => t.step(s, cx),
             AnyTask::Check(t) => t.step(s, cx),
+            AnyTask::Desugar(t) => t.step(s, cx),
             AnyTask::Run(t) => t.step(s, cx),
         }
     }
@@ -399,7 +401,7 @@ impl CheckTask {
         let body = if comptime {
             Some(entity.node)
         } else {
-            (entity.kind == EntityKind::Function(Flavour::Plain) || entity.kind == EntityKind::Function(Flavour::Op))
+            matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Pure))
                 .then(|| tree.child(func, 4))
                 .filter(|&b| matches!(tree.kind(b), NodeKind::Block | NodeKind::ExprBody))
         };
@@ -477,6 +479,28 @@ impl CheckTask {
     }
 }
 
+/// Desugars a checked body into its core (`desugar`): what lowering reads. What isn't desugared yet is kept as the error,
+/// for lowering to report when it reaches the function (a body nothing lowers never says it).
+pub struct DesugarTask {
+    pub entity: EntityId,
+}
+
+impl DesugarTask {
+    fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
+        let e = self.entity;
+        let body = cx.stages().key(UnitId::Entity(e), EntityStage::Body);
+        match cx.need(body) {
+            Need::Ready => {}
+            Need::Wait => return Step::wait(body),
+            Need::Failed => return Step::Fail,
+        }
+        let core = crate::desugar::desugar(s, e).map(std::sync::Arc::new);
+        s.cores.insert(e, core);
+        cx.advance(cx.stages().key(UnitId::Entity(e), EntityStage::Desugared));
+        Step::Done
+    }
+}
+
 /// Runs a computed argument (`Comptime` entity, section 3) at compile time: once its expression is checked, it is lowered
 /// with what it calls (`lower_in`, which says what it still needs: this task waits on that and starts over), run on the
 /// session's VM,
@@ -493,6 +517,11 @@ impl RunTask {
             Need::Ready => {}
             Need::Wait => return Step::wait(body),
             Need::Failed => return Step::Fail,
+        }
+        // its expression didn't check: that is reported, and there is nothing to run
+        let entity = *s.entities.get(e);
+        if s.sides.get(&entity.file).is_none_or(|side| side.state(entity.node) != crate::check::side::NodeState::Done) {
+            return Step::Fail;
         }
         // a pure call already run, with these arguments: its value (section 3's cache)
         let key = match self.call_key(s, cx) {

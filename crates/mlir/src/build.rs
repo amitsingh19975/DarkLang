@@ -439,6 +439,25 @@ fn build_impl_data<'c>(
                 defined.append(&mut main.data);
                 helpers.extend(main.helpers.drain(..));
                 main.reset();
+            } else {
+                // the ops with no MLIR form are lowered on a copy of the function first, as for the function itself: the copy
+                // exists either way (its boxed entry and the calls made to it name it)
+                let private = !copy.is_some_and(|c| c.public);
+                let base = copy.map_or_else(|| format!("{own_name}$inl"), Inline::copy_name);
+                match fallback_copy(&compiled.ctx, &compiled.module, op) {
+                    Ok((scratch, root)) if scratch.ops.get(root).is_none() => drop(scratch),
+                    Ok((scratch, root)) => {
+                        let mut lowered = Builder::new(context, &scratch, &compiled.ctx);
+                        lowered.rename = Some(base);
+                        lowered.private_next = private;
+                        if let Err(e) = lowered.place(root, &body) {
+                            errors.push(e);
+                        }
+                        defined.append(&mut lowered.data);
+                        helpers.extend(lowered.helpers.drain(..));
+                    }
+                    Err(report) => errors.push(report),
+                }
             }
         }
         if is_function(op) && !wanted(op) {

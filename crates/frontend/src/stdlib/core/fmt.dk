@@ -71,8 +71,8 @@ debugFields :: fn(x: $T, w: inout Writer, f: Format) {
         .record(r) => {
             w.write(T.Info.name)
             w.write(if f.pretty { " \{\n" } else { " \{ " })
-            #for m in #(r.members) {
-                w.write(#(m.name)); w.write(": "); x.#(m.ident()).debug(&w, f)
+            #for m in r.members {
+                w.write(m.name); w.write(": "); x.#insert(m.ident()).debug(&w, f)
                 w.write(if f.pretty { ",\n" } else { ", " })
             }
             w.write("}")

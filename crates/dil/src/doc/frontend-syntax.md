@@ -131,12 +131,14 @@ S :: struct(packed) { a: i3, b: i5 }
   it, on one line or stacked on lines above. The arguments are ordinary expressions; a compiler path is written
   unquoted: `@compiler(Parser.token)`.
 - **Arguments are compile-time expressions, any of them.** Every argument of an `@` attribute, a value or statement directive
-  and a `#` construct (`#if c`, `#match x`, `#for … in xs`, `#run f()`, `#(e)`) is evaluated at compile time, and may call any
+  and a `#` construct (`#if c`, `#match x`, `#for … in xs`, `#run f()`, `#insert(e)`) is evaluated at compile time, and may call any
   function: a literal, a constant, or `findLib("ssl")` that searches paths, reads the environment and picks by target. What the
   folder can compute it computes (literals, constants, one-expression type functions); the rest runs on the compile-time VM,
   lowered as any code is, and its result is read back as a compile-time value of the type the argument wants (`str` for
   `@library`, `@export`'s and `@extern`'s `name`, `@deprecated`). A call that doesn't finish within its budget, or that recurses
-  into what is being computed, is an error at the argument.
+  into what is being computed, is an error at the argument. A pure call (its value depends on its arguments alone: it reaches
+  no library function unless that is `fn.pure`, and no mutable global) runs once for its arguments. What runs only at compile
+  time isn't in the program.
   ```text
   findLib :: fn(name: str) -> str { ... }
   ssl :: @library(findLib("ssl"))
@@ -157,7 +159,7 @@ S :: struct(packed) { a: i3, b: i5 }
   | `X(...)` | what a type is made from: its representation (layout or storage) and its parameters, told apart by `$` | `struct(c)`, `struct(packed)`, `struct(transparent)`, `struct(opaque)`, `enum(u8)`, `enum(c, u8)`; `enum($T: type, $E: type)`, `struct(c, $T: type)` |
   | `X.name` | a variant of the construct (its grammar or lowering differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `for.parallel`, `struct.comptime`; a part: `for.reduce` |
   | `@attr` | a property or a hint: the grammar is unchanged | `@private`, `@inline`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@pinned`, `@explicit`, `@unsafe`, `@deref`, `@drop`, `@typeInfo(...)` |
-  | `#X`, `#( )`, `#{ }`, `#[ ]` | compile time: a construct, an evaluation, a quote, functions applied to a declaration | `#if`, `#match`, `#for`, `#ir`; `#(fib(30))`, `#run fib(30)`, `#loc`, `#known(p)`, `price#p` (a capture); `#{ x + 1 }`; `#[flags]` (section 40) |
+  | `#X`, `#[ ]` | compile time: a construct (a run, a quote, a splice), functions applied to a declaration | `#if`, `#match`, `#for`, `#ir`; `#run fib(30)`, `#code { x + 1 }`, `#insert(e)`, `#loc`, `#known(p)`, `price#p` (a capture); `#[flags]` (section 40) |
 
   Inside `X(...)` each item is decided by its first token: `$` starts a parameter (section 19), anything else is a representation word, so the
   two may be mixed in one list and the parser never looks further.
@@ -219,6 +221,9 @@ compile-time-only types    no IR type: an error in any IR signature (below)
   unnamed type; between two sets of names there is no conversion. A pattern binds by name in any order: `(y = b, x = a)`, or
   `(x, y)` by position. A named tuple is a struct with no declaration, so a function returns several named results
   (`-> (quot: i32, rem: i32)`) with no type to declare.
+- **Unit is `()`**: the empty tuple, the type and its one value, as in Rust and Swift; there is no `unit` word. A function with no
+  `->` returns it, a block whose last statement ends in `;` is it. It has no run-time value: a parameter, argument, local or
+  result of `()` lowers to nothing (no IR parameter, no value), and a struct's `()` field is an empty struct in its layout.
 - **No niche by default.** An enum is plain fields, as Zig's tagged union is: a tag and the payloads' storage, nothing hidden in
   a payload's spare bits. `Option(T)` is an enum, so it is `T` and a tag. Packing is asked for: `enum(packed)` (and `Option(T)` of a
   `packed` payload) puts the tag in the payload's free patterns or spare bits, so `enum(packed) { a: i1, b: i31 }` is an
@@ -266,7 +271,16 @@ compile-time-only types    no IR type: an error in any IR signature (below)
   cc = "c", symbol = "malloc"}`, which the VM resolves through `dlopen` and a native build links. Errors: a body (E301), a first
   argument that names no `@library` (E302), other arguments than `name = "..."` and `cc = .x` (E303), a library that isn't a
   string (E304), a generic function (E299). Two declarations of one symbol from one library are one function; from two
-  libraries, an error. A relative path is relative to the working directory.
+  libraries, or one `fn.pure` and one `fn`, an error naming both (in the program or in what runs at compile time). A relative path is relative to the working directory.
+- **`fn.pure`** says a library's function gives what its arguments alone decide (no state read or written outside them):
+  ```text
+  @extern(libm, cc = .c)
+  sqrt :: fn.pure(x: f64) -> f64
+  ```
+  A compile-time call is pure when everything it reaches is (section 3): no other library's function that isn't `fn.pure` and no
+  mutable global; constants may be read. A pure call is run once for its arguments and the value is reused. A function with a body
+  is found pure or not by what it does; `fn.pure` on it is checked and lowered like `fn`. The declaration lowers with `pure` in
+  its attributes (`{lib = "m", cc = "c", symbol = "sqrt", pure}`).
 
 ### Compile-time-only types
 
@@ -374,12 +388,12 @@ extend Content($V): FromBlock {
             match st.form() {
                 .expr(e)                => views.push(e),
                 .decl(d)                => locals.push(d),             // `x := ...` stays a statement before the views
-                .ifElse(c, then, other) => views.push(#{ Either.of(#(c), #(Self.fromBlock(then)), #(Self.fromBlock(other ?? #{}))) }),
-                .forIn(p, it, body)     => views.push(#{ ForEach(#(it)) { #(p) in #(Self.fromBlock(body)) } }),
+                .ifElse(c, then, other) => views.push(#code { Either.of(#insert(c), #insert(Self.fromBlock(then)), #insert(Self.fromBlock(other ?? #code {}))) }),
+                .forIn(p, it, body)     => views.push(#code { ForEach(#insert(it)) { #insert(p) in #insert(Self.fromBlock(body)) } }),
                 _                       => error("a view block holds views, `if`, `for` and local constants", at = st.span()),
             }
         }
-        return #{ { #for l in #(locals) { #(l) } Content(view = TupleView((#for v in #(views) { #(v), }))) } }
+        return #code { { #for l in #insert(locals) { #insert(l) } Content(view = TupleView((#for v in #insert(views) { #insert(v), }))) } }
     }
 }
 VStack :: fn(spacing: f32 = 8, content: Content($V)) -> Stack(V) = .{ spacing = spacing, content = content.view }
@@ -2518,7 +2532,8 @@ Errors: exceptions and unwinding; Swift's `throws`, `try` and `rethrows` as the 
 by its name (`Option(T)`, `Result(T, E)`, ...), so the parser has no type grammar (section 5); inferred error sets (Zig's: a signature says its errors); a user conversion hook at `?` (Rust's `From`).
 
 Effects: a language effect system, effect rows and handlers (Koka, OCaml 5, Unison); the facts are inferred into IR attributes instead
-(section 43). Compile time: `#{ }` as a run form (it is the quote; `#run` instead).
+(section 43). Compile time: `#{ }` as a run form (`#run` instead); `#( )` for run and splice and `#{ }` for a quote (one spelling changed
+meaning inside a quote: `#run`, `#insert( )` and `#code { }` instead, section 40).
 
 Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it can't see what a form expects, and forbids a leading `.` or
 `else`); unary `+`, `++` and `--`; `return`, `break`, `continue` and `defer` as stdlib forms (a line end decides their values); `return@name`
@@ -3260,21 +3275,21 @@ declaration (a flags enum, derived methods, a traced function) is an ordinary co
 is no macro language: the inside of a quote is ordinary code, and `#if`, `#for` and `#match` work in it as everywhere.
 
 ```text
-#{ ... }       a quote: the code is a value, not run. Its type is Code, of any kind (Jai's Code)
-#( e )         compile time: evaluate `e` now. In a quote it splices the value in; where code is expected and `e` is a Code, the code is inserted
-#run e         sugar for #( e ): put it in front of an expression or a block to run all of it now
+#code { ... }  a quote: the code is a value, not run. Its type is Code, of any kind (Jai's Code)
+#insert(e)     in a quote: e's value (a Code, an Ident, a type, a constant) goes in where it is written; elsewhere e is a Code, inserted here
+#run e         compile time: run e now; put it in front of an expression or a block to run all of it
 #[f, g]        above a declaration: apply the compile-time functions f, then g, to it
 ```
 
 ### Quotes and insertion
 
 ```text
-answer :: #(fib(30))                              // a constant computed at compile time
+answer :: #run fib(30)                            // a constant computed at compile time
 
-#(bindings("vulkan.xml"))                         // at item level: every declaration the call returns
+#insert(bindings("vulkan.xml"))                   // at item level: every declaration the call returns
 
 getter :: fn(name: Ident, T: type) -> Code {
-    return #{ #(name) :: fn(self) -> #(T) { return self.#(name) } }
+    return #code { #insert(name) :: fn(self) -> #insert(T) { return self.#insert(name) } }
 }
 ```
 
@@ -3285,7 +3300,7 @@ getter :: fn(name: Ident, T: type) -> Code {
   names both places (the quote's line and the insertion site).
 - **Code from a string.** `Code.parse(s)` parses text built at compile time (bindings from an XML or JSON spec), as Jai's `#insert "..."`
   does. A parse error is reported at the call and at the line in the generated file. Quotes are the default; a string is for code whose shape
-  only exists at build time. A quote and a string mix: `#{ extend Foo { #(Code.parse(text)) } }`.
+  only exists at build time. A quote and a string mix: `#code { extend Foo { #insert(Code.parse(text)) } }`.
 - Code inserted where a type is expected is that type, so a function returning `type` can return a quote.
 
 ### `Code` and code parameters
@@ -3321,53 +3336,56 @@ A parameter of type `Code` receives its argument as code: quoted, not evaluated.
 // std: assert.dk
 assert :: fn(cond: Code, message: str = "", labels: Slice(Label) = []) -> Code {
     msg := if message.len() == 0 { "assertion failed" } else { "assertion failed: {message}" }
-    return #{ builtin.assert(#(cond), #(msg), loc = #(Loc.of(cond.span())), labels = #(labels)) }
+    return #code { builtin.assert(#insert(cond), #insert(msg), loc = #insert(Loc.of(cond.span())), labels = #insert(labels)) }
 }
 
 assert(i < self.len)                                 // run time: = builtin.assert(i < self.len, "assertion failed", loc = <the span of i < self.len>)
 #run assert(sizeOf(Allocator) > 16, "the downcast")  // compile time: the expanded assert runs now
 ```
 
-- **A call to such a function is `#(f(#{arg}, ...))`.** It runs at compile time at each call, and the call is replaced by the code it returns,
+- **A call to such a function is `#insert(f(#code { arg }, ...))`.** It runs at compile time at each call, and the call is replaced by the code it returns,
   before anything else sees the call: `#run assert(c)` runs the expanded assert, so one `assert` checks at run time or at compile time, and a
   failure while running at compile time is a compile error. There is no `staticAssert` and no `#assert`.
 - **The body runs at compile time; only what it returns is inserted.** Everything before the `return` runs once per call site, so `assert`
   builds its message as one constant, and a passing assert costs one compare and branch. The place is not text: the op is tagged with the
   condition's span (`loc`, the IR's capture table, `panics.md`), and the report draws that source with the condition marked, then the stack. A body with no
-  result inserts nothing: an `if !#(c) { ... }` written straight in the body runs while compiling (Jai's `#expand`, where the body itself is
+  result inserts nothing: an `if !#insert(c) { ... }` written straight in the body runs while compiling (Jai's `#expand`, where the body itself is
   pasted in, is not the rule).
 - Every parameter of such a function is a compile-time value: a `Code` parameter gets the quoted argument, the others must be known at compile
   time (`message` above is a compile-time string; a message with run-time values waits for interpolated strings to reach `cf.assert`'s format arguments).
 - **`builtin.assert(c, msg, loc = span)` is `cf.assert %c, "msg" ~t`, with `~t = [whole = loc(span)]`:** the failure path is cold and stops the
   program with the message and the marked source, in the VM and in native code.
-- The argument keeps the caller's scopes (hygiene, below). Splicing it twice evaluates it twice; to evaluate once, bind it: `v := #(c)`.
-- To get the code as a value instead of the expansion, call the function from compile-time code with an explicit quote: `c := assert(#{ x })`.
+- The argument keeps the caller's scopes (hygiene, below). Splicing it twice evaluates it twice; to evaluate once, bind it: `v := #insert(c)`.
+- To get the code as a value instead of the expansion, call the function from compile-time code with an explicit quote: `c := assert(#code { x })`.
 - The same covers `dbg(x + 1)` (prints `x + 1 = 4`), `assertEq(a, b)` (prints both sides) and a log call whose argument is evaluated only when
   the level is on. `fn.syntax` is still the tool for new grammar; a code parameter is for the ordinary call syntax.
 
 ### `#run`
 
-`#run` is in v1: `assert` checks at compile time through it (above). It is sugar for `#( )`: written in front of an expression or a block, it runs that code at compile time, with nothing to balance.
+`#run` is in v1: `assert` checks at compile time through it (above). Written in front of an expression or a block, it runs that code at
+compile time, with nothing to balance.
 
 ```text
-answer :: #run fib(30)                    // = #(fib(30))
-size   :: #run sizeOf(Header) * 4         // the whole expression: = #(sizeOf(Header) * 4)
+answer :: #run fib(30)
+size   :: #run sizeOf(Header) * 4         // the whole expression
 
-table :: #run {                           // = #({ ... }): a block's value is its last expression
+table :: #run {                           // a block's value is its last expression
     t: FixedArray(u8, 256) = ---
     for i in 0..256 { t[i] = crc(i) }
     t
 }
 
-#run bindings("vulkan.xml")               // at item level: the declarations it returns
+#insert(bindings("vulkan.xml"))           // at item level: the declarations it returns are inserted
 #run { check(Config); log("built") }      // at item level, a block run for its effects only
 ```
 
 - **`#run` takes the whole expression to its right**, as `return` does, so putting it in front always means "run all of it". A part is run
-  with `#( )`: `#run a + b` runs `a + b`, and `#(a) + b` runs only `a`.
-- **`#( )` is the only splice.** Inside a quote, `#run` runs while the code is being built and is not a splice; the hygiene rules below speak
-  of `#( )` alone.
-- `#{ }` is never run: it is the quote.
+  in parentheses: `#run a + b` runs `a + b`, and `(#run a) + b` runs only `a`.
+- **`#insert( )` is the only splice.** Inside a quote, `#run` runs while the code is being built and is not a splice; the hygiene rules below
+  speak of `#insert( )` alone. A splice is always parenthesized, so it takes exactly what is inside.
+- `#code { }` is never run: it is the quote.
+- **One word per job.** `#insert( )` and `#code { }` are gone (E306, with a fix): `#insert( )` meant "run now" in code and "splice" in a quote, so the same text
+  changed meaning when a quote was put around it.
 
 ### Applying a function to a declaration: `#[...]`
 
@@ -3383,7 +3401,7 @@ parse :: memoize(trace(fn(src: str) -> Ast { ... }))
 Perm :: enum { read, write, exec }
 // is exactly
 Perm :: flags(enum { read, write, exec })
-#(debug(Perm))
+#insert(debug(Perm))
 ```
 
 - **The return type decides the role.** A function that returns the same kind it takes (a type for a type, a function for a function)
@@ -3403,19 +3421,19 @@ Perm :: flags(enum { read, write, exec })
 // std: flags (section 39)
 flags :: fn($E: type) -> type
 where E.Info is .variants(v) && !v.hasPayload() {
-    return #{
-        enum(#(flagTag(v)), open) {
-            #for (x, i) in (#(v.variants), 0..) { #(x.ident) = #(1 << i) }
+    return #code {
+        enum(#insert(flagTag(v)), open) {
+            #for (x, i) in (#insert(v.variants), 0..) { #insert(x.ident) = #insert(1 << i) }
         }
     }
 }
 
 // std: a derive, from the record's members
 debug :: fn($T: type) -> Code where T.Info is .record(_) {
-    return #{
-        extend #(T) {
+    return #code {
+        extend #insert(T) {
             debug :: fn(self, w: inout Writer) {
-                #for f in #(T.Info.members) { w.write(#(f.name)); self.#(f.ident).debug(w) }
+                #for f in #insert(T.Info.members) { w.write(#insert(f.name)); self.#insert(f.ident).debug(w) }
             }
         }
     }
@@ -3438,12 +3456,12 @@ whose scopes it can see, so equal text is not the same name.
 
 - **Locals a quote declares are fresh.** They can't capture or shadow the user's names:
   ```text
-  swap :: fn(a: Ident, b: Ident) -> Code { return #{ tmp := #(a); #(a) = #(b); #(b) = tmp } }
+  swap :: fn(a: Ident, b: Ident) -> Code { return #code { tmp := #insert(a); #insert(a) = #insert(b); #insert(b) = tmp } }
   tmp := 1; x := 2
-  #(swap(tmpId, xId))                    // the quote's tmp is not the user's: the swap works
+  #insert(swap(tmpId, xId))                    // the quote's tmp is not the user's: the swap works
   ```
-- **Members and item-level declarations keep their names**, since making them is the point (`#{ extend #(T) { contains :: ... } }`,
-  `#{ appleCount :: 0 }`). This is Rust's split. Two expansions that declare one item-level name are the ordinary duplicate error.
+- **Members and item-level declarations keep their names**, since making them is the point (`#code { extend #insert(T) { contains :: ... } }`,
+  `#code { appleCount :: 0 }`). This is Rust's split. Two expansions that declare one item-level name are the ordinary duplicate error.
 - **Free names in a quote resolve where the quote is written**, so `log` in std's `trace` is std's `log` whatever the user has in scope.
 - **Spliced code keeps its own scopes:** a user's body spliced into a quote still sees the user's names, not the quote's.
 - **`break` and `continue`** in spliced code bind to the nearest construct in their own scopes, so a quote's loop is invisible to them, and
@@ -3455,14 +3473,14 @@ whose scopes it can see, so equal text is not the same name.
   Ident.fresh("cache")                     // a unique name nobody can write: cache$1, cache$2, ...
 
   each :: fn.syntax(each, xs: .expr, body: .block) -> stmt {
-      #{ for `it in #(xs) { #(body) } }    // the user's block sees `it`
+      #code { for `it in #insert(xs) { #insert(body) } }    // the user's block sees `it`
   }
   each nums { print(it) }
   ```
 - **String code is not hygienic**, as in Jai: every name in `Code.parse(s, ...)` resolves at the insertion site, and its locals can capture.
   `Code.parse(s, .stmt, scope = .caller)` resolves in the caller's scope instead (Jai's `#insert,scope()`), for a function that inserts on someone
   else's behalf.
-- **Nested quotes** are allowed. `#( )` belongs to the innermost quote and is evaluated when that quote is built; an outer value reaches an inner
+- **Nested quotes** are allowed. `#insert( )` belongs to the innermost quote and is evaluated when that quote is built; an outer value reaches an inner
   quote as an ordinary value captured by the generated code. There is no level syntax.
 - **`fn.syntax` forms follow the same rules**: a form's builder returns a quote, and a desugaring's own names (the `it` of a `for`) are fresh.
 
@@ -3491,7 +3509,7 @@ extend Perm { ... }
 ### What type information needs
 
 The record of section 25 is what these functions read. It needs: `open` on an enum (in `VariantsExtra`, read as `v.isOpen()`, next to `v.hasPayload()`), a member's name as an `Ident` (`f.ident`,
-for `self.#(f.ident)`), and `Params` and `Result` as types on a function type. `memoize` checks the inferred purity of the function it wraps (section 43).
+for `self.#insert(f.ident)`), and `Params` and `Result` as types on a function type. `memoize` checks the inferred purity of the function it wraps (section 43).
 
 ## 41. Closures
 
@@ -3679,7 +3697,7 @@ fact the compiler infers from its body and writes into the IR, where the optimiz
   nothing.
 - **Stated on a library item** (optional): an attribute that promises a fact. The body is checked against it, and a change that breaks it is an
   error in the library, not in a distant caller.
-- **Checked where a guarantee is needed**: compile-time evaluation (`#( )`, `#run`, section 40) and its caching, `fn.syntax` and trait bodies
+- **Checked where a guarantee is needed**: compile-time evaluation (`#insert( )`, `#run`, section 40) and its caching, `fn.syntax` and trait bodies
   (section 13), GPU kernels, `for.parallel` bodies (section 38), `memoize`. The error names the chain: "`f` is not pure: it calls `g`, which
   calls `print` (io)".
 - A library that stops being pure changes its `.dilm` hash, so its dependents are checked again (section 16).
@@ -3837,7 +3855,7 @@ error: over budget
 
 - **The form.** `#name` glued to the end of an operand evaluates the operand unchanged and binds `name: Loc` to its span. `#` is never an
   operator, so nothing is decided by whitespace: after an operand, `#` and a name is a capture; `#if`, `#for`, `#match`, `#run`, `#loc` and
-  `#(`, `#{`, `#[`, `#"` keep their meanings, and a construct's name can't be a capture's (`a#if` is an error at the token).
+  `#code`, `#insert`, `#[`, `#"` keep their meanings, and a construct's name can't be a capture's (`a#if` is an error at the token).
 - **The range is the operand before it:** `a#la` is one name, `f(3, 4)#call` the call, `(b * f(3, 4))#prod` the product, `(a + b * c)#all` the
   whole expression; parentheses choose it. The statement's own place is `#loc`.
 - **The name** is a `Loc` constant, bound in the enclosing block from the capture on, like a `:=`. It costs nothing at run time: it is an index

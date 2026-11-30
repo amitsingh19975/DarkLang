@@ -757,6 +757,28 @@ fn a_function_type_takes_unnamed_parameters() {
     );
 }
 
+/// `#run e` runs now, `#code { }` is a quote, `#insert(e)` splices into one (or names a member); each is its own node.
+#[test]
+fn compile_time_words() {
+    assert_eq!(tree("x := #run fib(30)"), "(Var None Name:x None (Run (Call Name:fib Int:30)))");
+    assert_eq!(tree("q := #code { y := 1 }"), "(Var None Name:q None (Quote (Block (Var None Name:y None Int:1))))");
+    assert_eq!(
+        tree("q := #code { a.#insert(n) = #insert(v) }"),
+        "(Var None Name:q None (Quote (Block (Assign (Member Name:a (Insert Name:n)) (Insert Name:v)))))"
+    );
+}
+
+/// `#( )` and `#{ }` are gone: an error with a fix that writes the new word (`#run` in code, `#insert` in a quote).
+#[test]
+fn the_old_compile_time_spellings_say_what_to_write() {
+    let (_, report) = parsed("x := #(fib(30))");
+    assert!(report.contains("E306") && report.contains("#run e"), "{report}");
+    let (_, report) = parsed("q := #{ y := 1 }");
+    assert!(report.contains("E306") && report.contains("#code { }"), "{report}");
+    let (_, report) = parsed("q := #code { a = #(v) }");
+    assert!(report.contains("E306") && report.contains("#insert(e)") && report.contains("+insert"), "{report}");
+}
+
 #[test]
 fn errors() {
     assert_eq!(codes("x := a < b < c"), ["E248"]);

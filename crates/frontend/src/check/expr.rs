@@ -113,6 +113,16 @@ impl<'a> Checker<'a> {
     /// A local read: its declaration's type (a parameter's from the header).
     fn local(&mut self, n: NodeId, decl: NodeId) -> Result<Val, Visit> {
         let t = self.tree;
+        // a compile-time expression (`#run e`, a computed argument) sees only what it declares: the function around it
+        // runs later
+        if self.params == NodeId::INVALID && !(self.walk.start..=self.walk.end).contains(&decl.index()) {
+            let name = self.text(n);
+            let at = self.tree.token(decl).unwrap_or(self.tokens_at(decl));
+            let p = Problem::RunReadsLocal(name.clone())
+                .help("compute it from compile-time values (literals, constants, `$` parameters), or make the local a constant: `x :: 3`")
+                .note(at, format!("`{name}` is declared here"));
+            return self.problem(n, p);
+        }
         if matches!(t.kind(decl), K::Param | K::VariadicParam) {
             // a parameter of this function; one of a function inside the body comes with local functions
             let Some(index) = t.nodes(self.params).position(|p| p == decl) else {

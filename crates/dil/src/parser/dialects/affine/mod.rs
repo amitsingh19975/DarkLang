@@ -45,14 +45,16 @@ impl IrDialect for AffineDialect {
         mlir::attrs(ctx, module, op, attrs)
     }
 
-    /// MLIR takes the affine ops it has in the form it has them. The ones that are written here with a map in full (`if`, `prefetch`, `linearize_index`,
-    /// `delinearize_index`) are lowered first, as the VM does; `affine.parallel` crosses as it is, so the accesses inside it keep the loop's variables as dimensions.
+    /// MLIR takes the affine ops it has in the form it has them. The ones that are written here with a map in full (`prefetch`, `linearize_index`,
+    /// `delinearize_index`) are lowered first, as the VM does; `affine.parallel` crosses as it is, so the accesses inside it keep the loop's variables as dimensions,
+    /// and so does `affine.if`, so an affine loop's body stays affine (and one block: lowering it here would split the body into blocks).
     fn mlir_ops(&self) -> &'static [&'static str] {
         &[
             "affine.map",
             "affine.set",
             "affine.apply",
             "affine.for",
+            "affine.if",
             "affine.yield",
             "affine.load",
             "affine.store",
@@ -62,6 +64,17 @@ impl IrDialect for AffineDialect {
             "affine.vector_store",
             "affine.parallel",
         ]
+    }
+
+    /// An `affine.if` with no `else` has an empty `else` region in MLIR.
+    fn mlir_region_count(
+        &self,
+        _ctx: &crate::parser::ir::context::Context,
+        module: &crate::parser::ir::module::Module,
+        op: crate::parser::ir::ids::OpId,
+    ) -> usize {
+        let regions = module.op(op).regions.len();
+        if module.get_string(module.op(op).name) == "affine.if" { regions.max(2) } else { regions }
     }
 
     fn name(&self) -> &'static str {

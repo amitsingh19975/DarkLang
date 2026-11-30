@@ -86,7 +86,7 @@ A dialect is an extension trait on `Builder`; `use` it and call the op.
 | `ArithOps` | constants (`const_int`, `const_float`, `const_bool`, `const_index`, `const_attr`), integer and float arithmetic, `cmpi`/`cmpf`, `select`, casts |
 | `CfOps` | `br`, `cond_br`, `switch` |
 | `ScfOps` | `if_else`, `if_then`, `for_loop`, `while_loop`, `scf_yield`, `scf_condition` |
-| `AffineOps` | `affine_map`, `affine_set`, `affine_apply`, `affine_for`, `affine_yield` |
+| `AffineOps` | `affine_map`, `affine_set`, `affine_apply`, `affine_for`, `affine_if`, `affine_yield` |
 | `AsmOps` | `asm_block` |
 | `MemrefOps`, `TensorOps` | allocation, load/store, dim, casts; empty, extract, insert, splat, from_elements |
 | `AggregateOps` | `struct_make`, `struct_extract`, `struct_insert` |

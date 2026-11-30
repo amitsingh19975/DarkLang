@@ -118,7 +118,7 @@ Syntax :: struct.comptime($R: type) {
     @compiler(Syntax.build) build: Builder,
 }
 
-// Code as a value (section 40): what a quote `#{ }` makes, what a `Code` parameter receives, what `#( )` and a form's builder insert. A quote is
+// Code as a value (section 40): what a quote `#code { }` makes, what a `Code` parameter receives, what `#insert( )` and a form's builder insert. A quote is
 // parsed where it is written with one grammar, a statement list (a lone expression is that expression; a pattern is read from the expression it
 // parses as), so a syntax error is reported at the quote. Whether the code fits where it is inserted is checked at the splice, and an error
 // names both places.
