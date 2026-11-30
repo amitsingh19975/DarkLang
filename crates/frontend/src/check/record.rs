@@ -208,7 +208,17 @@ impl<'a> Checker<'a> {
                 }
             };
         }
+        if !matches!(self.tokens.get_kind(at), Tok::Identifier | Tok::RawIdentifier) {
+            let what = format!("the member `.{}`", self.tokens.get_token_text(at));
+            return self.unchecked(n, &what);
+        }
         let name = self.tokens.get_identifier(at);
+        // `builtin.integer`: a step of a path the call reads
+        match self.is_builtin_path(n) {
+            Ok(true) => return Visit::Done(self.unit()),
+            Ok(false) => {}
+            Err(v) => return v,
+        }
         if t.kind(base) == K::Name {
             let base_id = self.tokens.get_identifier(t.token(base).expect("a name"));
             if t.local(base_id, base).is_none() {
@@ -235,9 +245,18 @@ impl<'a> Checker<'a> {
         if ty == self.s.types.error() {
             return Visit::Error;
         }
-        let ty = match self.auto_deref(n, ty) {
-            Ok(t) => t,
+        // a pointer's own fields come first (`self.raw` in `Ptr`'s methods), then the pointee's
+        let own = match self.field_type(ty, name) {
+            Ok(f) => f.is_some(),
             Err(v) => return v,
+        };
+        let ty = if own {
+            ty
+        } else {
+            match self.auto_deref(n, ty) {
+                Ok(t) => t,
+                Err(v) => return v,
+            }
         };
         if let Some(r) = self.tuple_field(ty, field) {
             return match r {
@@ -245,13 +264,46 @@ impl<'a> Checker<'a> {
                 Err(v) => v,
             };
         }
+        // a member of what a generic body doesn't know yet is the instance's
+        if (ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }))
+            && name != self.s.common.type_field
+        {
+            return Visit::Done(self.s.types.deferred());
+        }
         match self.field_type(ty, name) {
             Ok(Some(f)) => Visit::Done(f),
+            // `a.Type`: the value's type, as a value of `type`
+            Ok(None) if name == self.s.common.type_field => Visit::Done(self.s.types.type_type()),
+            // `T.Info`: a type's record (`@compiler(Type.info)`)
+            Ok(None) if ty == self.s.types.type_type() && self.s.stores.identifiers().get(name) == "Info" => {
+                match self.type_info() {
+                    Ok(Some(t)) => Visit::Done(t),
+                    Ok(None) => self.report(field, Problem::NoDefault("Type.info")),
+                    Err(v) => v,
+                }
+            }
+            // `a.Info` of a value: the record is a type's, so the type is named first
+            Ok(None) if self.s.stores.identifiers().get(name) == "Info" => {
+                let base = crate::report::source_text(self.tokens, t.span(base).start_index(), t.span(base).end_index());
+                let why = format!("`.Info` is a type's record: name the type first, `{base}.Type.Info`");
+                let fix = crate::report::insert_before(self.tokens, at, "Type.", why);
+                let p = self.no_field_problem(ty, name);
+                self.report(field, p.fixed(fix))
+            }
             Ok(None) => {
                 let p = self.no_field_problem(ty, name);
                 self.report(field, p)
             }
             Err(v) => v,
+        }
+    }
+
+    /// The type `T.Info` gives: the result of the library's `@compiler(Type.info)` function.
+    fn type_info(&self) -> Result<Option<TypeId>, Visit> {
+        let Some(&e) = self.s.bindings.get("Type.info") else { return Ok(None) };
+        match self.header(e)? {
+            Header::Function(h) => Ok(h.result),
+            _ => Ok(None),
         }
     }
 
@@ -411,11 +463,18 @@ impl<'a> Checker<'a> {
             }
             K::Member => {
                 // through a pointer the pointee is written, whatever holds the pointer
+                let field = t.child(n, 1);
                 let base = match self.value(t.child(n, 0))? {
-                    Val::Typed(ty) if self.pointee(ty).is_some() => self.auto_deref(n, ty)?,
+                    Val::Typed(ty)
+                        if self.pointee(ty).is_some()
+                            && t.token(field).is_some_and(|at| {
+                                !matches!(self.field_type(ty, self.tokens.get_identifier(at)), Ok(Some(_)))
+                            }) =>
+                    {
+                        self.auto_deref(n, ty)?
+                    }
                     _ => self.place(t.child(n, 0))?,
                 };
-                let field = t.child(n, 1);
                 if let Some(r) = self.tuple_field(base, field) {
                     return r;
                 }
@@ -438,11 +497,28 @@ impl<'a> Checker<'a> {
                 }
                 match self.side.state(n) {
                     NodeState::Done => Ok(self.side.ty(n).expect("a done node's type")),
+                    NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
                     _ => Err(Visit::Error),
+                }
+            }
+            // `&s.writer()`: a call whose result is an `inout` projection is a place
+            K::Call => {
+                if matches!(self.side.state(n), NodeState::Deferred | NodeState::Unvisited) {
+                    return Err(Visit::Blocked);
+                }
+                let inout = match self.side.res(n) {
+                    Resolution::Entity(f) => matches!(self.header(f)?, Header::Function(h) if h.result_mode == Mode::Inout),
+                    _ => false,
+                };
+                match (inout, self.side.state(n)) {
+                    (true, NodeState::Done) => Ok(self.side.ty(n).expect("a done node's type")),
+                    (true, _) => Err(Visit::Error),
+                    (false, _) => self.problem(n, Problem::NotAssignable("this call's result".into())),
                 }
             }
             K::Postfix => match self.side.state(n) {
                 NodeState::Done => Ok(self.side.ty(n).expect("a done node's type")),
+                NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
                 _ => Err(Visit::Error),
             },
             _ => self.problem(n, Problem::NotAssignable("this".into())),

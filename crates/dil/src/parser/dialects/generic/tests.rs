@@ -103,7 +103,7 @@ fn casts_by_kind_and_width() {
         t(Type::Float(crate::parser::ir::types::FloatKind::F32)),
         t(Type::Float(crate::parser::ir::types::FloatKind::F64)),
     );
-    let c = |a, b| cast_meaning(&ctx, a, b).map(|m| m.op);
+    let c = |a, b| cast_meaning(&ctx, a, b, false).map(|m| m.op);
     assert_eq!(c(i8_, i32_), Some("arith.extsi"));
     assert_eq!(c(i32_, i8_), Some("arith.trunci"));
     assert_eq!(c(i32_, f64_), Some("arith.sitofp"));
@@ -111,6 +111,34 @@ fn casts_by_kind_and_width() {
     assert_eq!(c(f32_, f64_), Some("arith.extf"));
     assert_eq!(c(f64_, f32_), Some("arith.truncf"));
     assert_eq!(c(i32_, i32_), None);
+    // `{unsigned}`: the integer side is unsigned; narrowing and the floats' own conversions are the same
+    let u = |a, b| cast_meaning(&ctx, a, b, true).map(|m| m.op);
+    assert_eq!(u(i8_, i32_), Some("arith.extui"));
+    assert_eq!(u(i32_, i8_), Some("arith.trunci"));
+    assert_eq!(u(i32_, f64_), Some("arith.uitofp"));
+    assert_eq!(u(f64_, i32_), Some("arith.fptoui"));
+    assert_eq!(u(f32_, f64_), Some("arith.extf"));
+    assert_eq!(u(i32_, i32_), None);
+}
+
+/// `{unsigned}` round-trips, and an instance widens and converts the same bits as unsigned: an `i8` of 200 (-56 signed).
+#[test]
+fn an_unsigned_cast_widens_with_zeros() {
+    use crate::vm::{Value, Vm};
+    let text = round_trip("func.func @f(%a: !gen.t<0: number>) -> i64 {\n %w = gen.cast %a {unsigned} : !gen.t<0: number> to i64\n func.return %w : i64\n}");
+    assert!(text.contains("gen.cast %a {unsigned} : !gen.t<0: number> to i64"), "{text}");
+    let src = "func.func @widen(%a: !gen.t<0: number>) -> i64 {\n %w = gen.cast %a : !gen.t<0: number> to i64\n func.return %w : i64\n}\n\
+               func.func @widenu(%a: !gen.t<0: number>) -> i64 {\n %w = gen.cast %a {unsigned} : !gen.t<0: number> to i64\n func.return %w : i64\n}\n\
+               func.func @floatu(%a: !gen.t<0: number>) -> f64 {\n %w = gen.cast %a {unsigned} : !gen.t<0: number> to f64\n func.return %w : f64\n}\n\
+               func.func @s(%x: i8) -> i64 {\n %r = func.call @widen(%x) : (i8) -> i64\n func.return %r : i64\n}\n\
+               func.func @u(%x: i8) -> i64 {\n %r = func.call @widenu(%x) : (i8) -> i64\n func.return %r : i64\n}\n\
+               func.func @fu(%x: i8) -> f64 {\n %r = func.call @floatu(%x) : (i8) -> f64\n func.return %r : f64\n}";
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_source(src).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(vm.call("s", &[Value::Int(-56)]), Ok(Value::Int(-56)));
+    assert_eq!(vm.call("u", &[Value::Int(-56)]), Ok(Value::Int(200)));
+    assert_eq!(vm.call("fu", &[Value::Int(-56)]), Ok(Value::Float(200.0)));
 }
 
 #[test]

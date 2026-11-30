@@ -42,6 +42,7 @@ pub struct WellKnownBindings {
     pub text: Option<EntityId>,
     pub fixed_array: Option<EntityId>,
     pub ptr: Option<EntityId>,
+    pub code: Option<EntityId>,
     pub option: Option<EntityId>,
 }
 
@@ -126,6 +127,7 @@ impl Session {
             "Option" => self.well_known.option = Some(id),
             "FixedArray" => self.well_known.fixed_array = Some(id),
             "Ptr" => self.well_known.ptr = Some(id),
+            "Code" => self.well_known.code = Some(id),
             _ => {}
         }
         self.bindings.insert(path, id);

@@ -11,6 +11,7 @@ mod call;
 mod closure;
 mod control;
 mod data;
+mod generic;
 mod expr;
 mod pattern;
 mod record;
@@ -66,6 +67,9 @@ pub enum Val {
     Array(NodeId),
     /// `"{n} items"`: where it goes decides what it is (`Text`, a type with `fromText`, or the default `String`).
     Interp(NodeId),
+    /// A `builtin.*` call or an `#ir` snippet with no `-> T`: the compiler's or the IR's, which says nothing of its
+    /// type; it is the type of where it goes (the `Call` or `Form` node).
+    Opaque(NodeId),
 }
 
 /// An extension method a lookup found, and its extension's arguments when it is generic.
@@ -80,6 +84,8 @@ pub struct Method {
 pub struct Fit {
     pub(super) params: SmallVec<[TypeId; 4]>,
     pub(super) result: TypeId,
+    /// False when a binder of the calling generic body decides whether it fits: it may, and the instance says.
+    pub(super) sure: bool,
 }
 
 /// Session-scoped checker caches (frontend-arch.md section 9), moved mutably into `Checker` so lookups use plain
@@ -205,6 +211,8 @@ pub struct Walk {
     /// An `is` test's bindings -> where they may be read: subtrees as `(first, last)` node ids.
     /// The flag: the test is `!is` (its bindings live where it is false).
     pub(super) is_scopes: FastMap<NodeId, (SmallVec<[(u32, u32); 2]>, bool)>,
+    /// What the body's bounds say of its binders, `(predicate, binder)`: made on first use.
+    pub(super) facts: Option<SmallVec<[(EntityId, TypeId); 4]>>,
 }
 
 /// What a visit reads: the session, the stages, this body's file and its side tables, the function's header.
@@ -216,6 +224,8 @@ pub struct Checker<'a> {
     pub tree: &'a Tree,
     pub tokens: &'a Tokens,
     pub header: &'a FnHeader,
+    /// The function whose body this is (its binders are `Type::Param`s of it).
+    pub me: EntityId,
     /// The function's `Params` node: a parameter's place in it is its place in the header.
     pub params: NodeId,
     /// In an extension's member: the extension (its target is `Self`, its binders name its parameters).
@@ -278,6 +288,8 @@ impl Walk {
                 }
                 // a label is no value
                 K::Labeled => side.set(tree.child(n, 0), NodeState::Skipped, None),
+                // a quote is code, not values: what it holds is checked where it is inserted
+                K::Quote => skip_descendants(tree, side, n),
                 K::Break | K::Continue => {
                     let label = tree.child(n, 0);
                     if tree.kind(label) != K::None {
@@ -285,6 +297,22 @@ impl Walk {
                     }
                 }
                 K::Form => match tree.builtin_form(n) {
+                    // `#ir(!T = Base(a.Type)) -> T { IR }`: the types are folded by their nodes; the IR is DIL's
+                    Some(BuiltinForm::IrTypeBind) => {
+                        if let Some(ty) = tree.nodes(n).nth(1) {
+                            skip_subtree(tree, side, ty);
+                        }
+                    }
+                    // `#if`, `#match`, `#for`: a branch is chosen (a body unrolled) per instance at compile time, and
+                    // checked there
+                    Some(BuiltinForm::CompileTime) => skip_descendants(tree, side, n),
+                    Some(BuiltinForm::IrSnippet) => {
+                        for c in tree.nodes(n).skip(1) {
+                            if tree.kind(c) != K::None {
+                                skip_subtree(tree, side, c);
+                            }
+                        }
+                    }
                     // a loop clause's pattern is checked whole too, against what the iterable gives
                     Some(BuiltinForm::LoopClause) => {
                         let mut captures = tree.nodes(n);
@@ -324,6 +352,7 @@ impl Walk {
             parents: None,
             breaks: FastMap::default(),
             is_scopes: FastMap::default(),
+            facts: None,
         }
     }
 
@@ -476,6 +505,11 @@ impl<'a> Checker<'a> {
             K::Interp => self.interp(n),
             K::InterpText | K::SpecText => Visit::Done(self.unit()),
             K::Placeholder | K::FormatSpec => self.placeholder(n),
+            K::Ssa => Visit::Done(self.unit()),
+            K::Quote => match self.s.well_known.code {
+                Some(e) => Visit::Done(self.s.types.intern(crate::types::ty::Type::Nominal { entity: e, args: Box::new([]) })),
+                None => Visit::Done(self.unit()),
+            },
             kind => self.unchecked(n, kind.name()),
         }
     }

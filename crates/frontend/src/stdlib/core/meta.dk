@@ -5,6 +5,8 @@ use .str.{ str }
 use .loc.{ Loc }
 use .reflection.{ TypeInfo }
 use.syntax .syntax      // the forms: `if`, `for`, `match`
+use .slice.{ Slice }
+use .option.{ Option }
 
 // Compile-time metaprogramming (frontend-meta.md). A tag marks a declaration; a meta function runs on a declaration at an event and returns a
 // `Change`. The parameter type is the event: `json :: fn(t: Header(.record)) -> Change` runs for structs once their fields are known.

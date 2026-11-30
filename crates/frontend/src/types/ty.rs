@@ -28,6 +28,9 @@ pub enum Type {
     Type,
     Unit,
     Never,
+    /// In a generic body, what its binders decide and its bounds don't (`a + 1` with `a: T where Integer(T)`): known, and
+    /// checked, per instance (section 19). Any value fits it, and it fits anything.
+    Deferred,
     /// `builtin.integer.make(bits, lanes, sign)`: `SInt(32)` is `i32`, `SInt(32, 4)` four lanes of it.
     Int { bits: u16, lanes: u32, signed: bool },
     /// `builtin.index.make(sign)`: the target's index width (`usize`, `isize`; the IR's `index`).
@@ -58,6 +61,7 @@ const ERROR_ID: TypeId = TypeId::new(0);
 const TYPE_ID: TypeId = TypeId::new(1);
 const UNIT_ID: TypeId = TypeId::new(2);
 const NEVER_ID: TypeId = TypeId::new(3);
+const DEFERRED_ID: TypeId = TypeId::new(4);
 
 /// Every type of the session, interned.
 pub struct TypeTable {
@@ -83,6 +87,7 @@ impl TypeTable {
             (Type::Type, TYPE_ID),
             (Type::Unit, UNIT_ID),
             (Type::Never, NEVER_ID),
+            (Type::Deferred, DEFERRED_ID),
         ] {
             let id = TypeId::new(checked_index(table.types.push(ty.clone())));
             debug_assert_eq!(id, expected);
@@ -97,6 +102,7 @@ impl TypeTable {
             Type::Type => return TYPE_ID,
             Type::Unit => return UNIT_ID,
             Type::Never => return NEVER_ID,
+            Type::Deferred => return DEFERRED_ID,
             _ => {}
         }
         if let Some(id) = self.ids.get(&ty) {
@@ -134,5 +140,10 @@ impl TypeTable {
     #[inline(always)]
     pub const fn never(&self) -> TypeId {
         NEVER_ID
+    }
+
+    #[inline(always)]
+    pub const fn deferred(&self) -> TypeId {
+        DEFERRED_ID
     }
 }

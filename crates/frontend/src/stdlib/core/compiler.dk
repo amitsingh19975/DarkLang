@@ -3,6 +3,8 @@ use .fmt.{ Writer, Format }
 use .meta
 use .str.{ str }
 use .syntax.{ Span }
+use .slice.{ Slice }
+use .option.{ Option }
 
 // The build program's view of the compiler (frontend-meta.md sections 7, 9, 11, 12): `build :: fn(w: Workspace)` in `build.dk`. The build
 // program is an ordinary program the compiler runs first; its own code is plain `match`, `for` and `if`. Everything here is compile time only.

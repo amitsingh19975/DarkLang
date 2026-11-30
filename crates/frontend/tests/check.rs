@@ -125,6 +125,25 @@ matchArm :: fn.syntax(p: .pat, g: .opt(matchGuard), =>, body: .oneOf(.block, .ex
 r#match :: fn.syntax(match, s: .expr, \"\\{\", arms: .many(matchArm, \",\"), \"}\") -> expr {
     builtin.node.match(s, arms)
 }
+@private
+irBind :: fn.syntax(name: .ssa, =, v: .expr) {
+    builtin.node.irBind(name, v)
+}
+@private
+irTypeBind :: fn.syntax(!, .glued, name: .iden, =, t: .type) {
+    builtin.node.irTypeBind(name, t)
+}
+@private
+irBinds :: fn.syntax(\"(\", binds: .many(.oneOf(irBind, irTypeBind), \",\"), \")\") {
+    binds
+}
+@private
+irResult :: fn.syntax(->, t: .type) {
+    t
+}
+irSnippet :: fn.syntax(#, .glued, ir, binds: .opt(irBinds), result: .opt(irResult), body: .irRegion) -> expr {
+    builtin.node.irSnippet(binds, result, body)
+}
 ";
 
 /// `src` in a module of its own package, with the test's core trusted: every function of it checked. The front end,
@@ -850,4 +869,178 @@ fn a_type_with_no_subscript() {
     let (_, _, report) = checked("g :: fn(n: i32) {\n    e := n[0]\n}\n");
     assert_eq!(codes(&report), ["E296"], "{report}");
     assert!(report.contains("[] :: fn.op.subscript(self, i: usize)"), "{report}");
+}
+
+// MARK: The library
+
+/// Every function body of the real `core` library checks. What isn't built yet is allowed: restricted integers (`T within lo..=hi`,
+/// the section of `base.dk` that makes them) and the rest reported as not checked yet (E272).
+#[test]
+fn the_core_library_checks() {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    fe.set_workspace(Workspace::core(core));
+    let files = fe
+        .add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("the core library");
+    let keys: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Imported)).collect();
+    assert!(matches!(fe.run(&keys), Outcome::Done));
+    let bodies: Vec<_> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| {
+            let entity = fe.session.entities.get(e);
+            files.contains(&entity.file) && matches!(entity.kind, EntityKind::Function(_))
+        })
+        .map(|e| fe.key(UnitId::Entity(e), EntityStage::Body))
+        .collect();
+    let outcome = fe.run(&bodies);
+    assert!(matches!(outcome, Outcome::Done), "{outcome:?}");
+    let report = consumer.take();
+    // each report's code and place: `error[E259]: ...` then `├─[base.dk:128:28]`
+    let lines: Vec<&str> = report.lines().collect();
+    let unexpected: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let code = l.strip_prefix("error[")?.split(']').next()?;
+            let at = lines.get(i + 1)?.split('[').nth(1)?.trim_end_matches(']');
+            let mut parts = at.split(':');
+            let (file, line) = (parts.next()?, parts.next()?.parse::<u32>().ok()?);
+            let within = file == "base.dk" && (95..=135).contains(&line);
+            (code != "E272" && !within).then(|| format!("{code} at {at}"))
+        })
+        .collect();
+    assert!(unexpected.is_empty(), "{unexpected:?}\n{report}");
+}
+
+// MARK: Generic bodies, inline IR, places and arguments
+
+#[test]
+fn a_generic_body_checks_what_its_bounds_say_and_defers_the_rest() {
+    let (fe, f, report) = checked(
+        "Box :: struct($T: type) { v: T }
+extend Box($T) where Integer(T) {
+    bigger :: fn(self, o: T) -> bool = self.v > o
+    next :: fn(self) -> T = self.v + 1
+}
+show :: fn(x: $T) -> i32 {
+    x.anything(1)
+    y := x.field
+    return 0
+}
+bad :: fn(x: $T) {
+    z: u8 = true
+}
+g :: fn(b: Box(u8)) {
+    c := b.bigger(3)
+    d := b.next()
+}
+",
+    );
+    // a concrete mistake in a generic body is still one; what `T` decides is the instance's
+    assert_eq!(codes(&report), ["E270"], "{report}");
+    // `show`'s `y` and `bad`'s `z` come first
+    let types: Vec<String> = (2..4).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(types, ["bool", "u8"]);
+}
+
+#[test]
+fn inline_ir_takes_its_type_from_its_bindings_or_where_it_goes() {
+    let (fe, f, report) = checked(
+        "wrapAdd :: fn(a: Integer, b: Base(a.Type)) -> Base(a.Type) {
+    return #ir(!T = Base(a.Type), %one = 1) {
+        %r = arith.addi %a, %b : T
+        scf.yield %r : T
+    }
+}
+g :: fn(x: u8) {
+    y := wrapAdd(x, 2)
+    z := #ir(%v = x) -> u8 {
+        scf.yield %v : u8
+    }
+    w: i32 = #ir() {
+        %c = arith.constant 1 : i32
+        scf.yield %c : i32
+    }
+    t := x.Type
+}
+",
+    );
+    assert!(report.is_empty(), "{report}");
+    let types: Vec<String> = (0..4).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(types, ["u8", "u8", "i32", "type"]);
+}
+
+#[test]
+fn places_projections_function_fields_and_named_arguments() {
+    let (fe, f, report) = checked(
+        "W :: struct { n: i32 }
+S :: struct { w: W, f: fn(i32) -> i32 }
+extend S {
+    writer :: fn(inout self) -> inout W
+    add :: fn(self, a: i32, b: i32 = 2) -> i32 = a
+}
+take :: fn(w: inout W) { }
+pick :: fn(a: i32, b: i32 = 1) -> i32 = a
+pick :: fn(a: bool) -> bool = a
+g :: fn(s: S) {
+    t := s
+    take(&t.writer())
+    a := s.f(3)
+    b := s.add(1, b = 5)
+    c := s.add(1)
+    d := pick(a = 4)
+    e := pick(true)
+    take(&s.w)
+}
+",
+    );
+    // `s` is a parameter with no mode: `&s.w` can't change it
+    assert_eq!(codes(&report), ["E281"], "{report}");
+    let types: Vec<String> = (1..6).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(types, ["i32", "i32", "i32", "i32", "bool"]);
+}
+
+#[test]
+fn compile_time_arguments_nested_binders_and_type_defaults() {
+    let (fe, f, report) = checked(
+        "Tag :: struct($T: type) { v: T }
+Ev :: struct($K: type, $extra: bool = false) { k: K }
+conv :: fn(x: i32, $U: type) -> U
+untag :: fn(t: Tag($T)) -> T
+g :: fn(t: Tag(u8)) {
+    a := conv(1, u8)
+    b := untag(t)
+    c: Ev(i32) = Ev(i32) { k = 1 }
+}
+",
+    );
+    assert!(report.is_empty(), "{report}");
+    let types: Vec<String> = (0..3).map(|i| local_type(&fe, f, i)).collect();
+    assert_eq!(types, ["u8", "u8", "Ev(i32, false)"]);
+}
+
+#[test]
+fn an_operator_overload_in_an_extension() {
+    let (fe, f, report) = checked(
+        "V :: struct { x: i32 }
+extend V {
+    + :: fn.op(self, o: V) -> V = V { x = self.x + o.x }
+}
+g :: fn(a: V, b: V) {
+    c := a + b
+}
+",
+    );
+    assert!(report.is_empty(), "{report}");
+    assert_eq!(local_type(&fe, f, 0), "V");
+}
+
+#[test]
+fn info_is_a_types_record() {
+    let (_, _, report) = checked("g :: fn(x: i32) {\n    i := x.Info\n}\n");
+    // a value's record is its type's: the fix names the type first
+    assert_eq!(codes(&report), ["E280"], "{report}");
+    assert!(report.contains("x.Type.Info"), "{report}");
 }

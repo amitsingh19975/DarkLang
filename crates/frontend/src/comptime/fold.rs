@@ -107,6 +107,8 @@ pub struct Folder<'a> {
     pub generic: bool,
     /// Folding an extension's target (`extend Pair($T)`): its binders, each a parameter of the extension, by name.
     pub binders: Option<(EntityId, Vec<IdentifierId>)>,
+    /// The first index the binders get (a function's binders nested in its parameters' types come after its parameters).
+    pub binder_base: u16,
 }
 
 impl<'a> Folder<'a> {
@@ -119,6 +121,7 @@ impl<'a> Folder<'a> {
             depth: 0,
             generic: false,
             binders: None,
+            binder_base: 0,
         }
     }
 
@@ -144,7 +147,7 @@ impl<'a> Folder<'a> {
         match v {
             CtValue::Param { .. } => true,
             CtValue::Type(t) | CtValue::Typed(t) => {
-                matches!(self.s.types.get(*t), Type::Param { .. } | Type::Dependent { .. })
+                matches!(self.s.types.get(*t), Type::Param { .. } | Type::Dependent { .. } | Type::Deferred)
             }
             _ => false,
         }
@@ -199,7 +202,8 @@ impl<'a> Folder<'a> {
                     }
                 };
                 let owner = *owner;
-                Ok(CtValue::Type(self.s.types.intern(Type::Param { owner, index: index as u16 })))
+                let index = self.binder_base + index as u16;
+                Ok(CtValue::Type(self.s.types.intern(Type::Param { owner, index })))
             }
             // restricted integer types are not in the type table yet
             K::Within => self.fail(env, n, Problem::NotBuiltYet("a restricted integer type (`T within lo..=hi`)")),
@@ -207,6 +211,8 @@ impl<'a> Folder<'a> {
             K::Prefix => self.prefix(env, n),
             K::Paren => self.fold(env, tree.child(n, 0)),
             K::Unit => Ok(CtValue::Type(self.s.types.unit())),
+            // `inout Writer` in a function type: the mode is the parameter's, the type `Writer`
+            K::WithMode => self.fold(env, tree.child(n, 0)),
             K::Tuple => self.tuple_type(env, n),
             _ => self.fail(env, n, Problem::NeedsVm),
         }
@@ -368,13 +374,25 @@ impl<'a> Folder<'a> {
                     for &a in &args {
                         values.push(self.fold(env, a)?);
                     }
-                    let params = match self.header(entity)? {
-                        Header::Record(r) => r.params.len(),
-                        Header::Enum(e) => e.params.len(),
-                        _ => 0,
+                    let params: &[crate::types::header::Generic] = match self.header(entity)? {
+                        Header::Record(r) => &r.params,
+                        Header::Enum(e) => &e.params,
+                        _ => &[],
                     };
-                    if params != values.len() {
-                        let what = format!("{params} argument(s), not {}", values.len());
+                    // the parameters left out take their defaults, folded where the type is declared
+                    if values.len() < params.len() && params[values.len()..].iter().all(|p| p.default.is_some()) {
+                        let mut inner = Env::new(self.s.entities.get(entity).file);
+                        for (p, v) in params.iter().zip(&values) {
+                            inner.bind(p.name, v.clone());
+                        }
+                        for p in &params[values.len()..] {
+                            let v = self.fold(&inner, p.default.expect("a default"))?;
+                            inner.bind(p.name, v.clone());
+                            values.push(v);
+                        }
+                    }
+                    if params.len() != values.len() {
+                        let what = format!("{} argument(s), not {}", params.len(), values.len());
                         return self.fail(env, n, Problem::BadArguments { what });
                     }
                     Ok(CtValue::Type(self.s.types.intern(Type::Nominal {
@@ -481,9 +499,6 @@ impl<'a> Folder<'a> {
         let Header::Function(h) = self.header(f)? else {
             return Err(Stop::Failed);
         };
-        let Some(body) = h.body else {
-            return self.fail(env, n, Problem::NeedsVm);
-        };
         let mut inner = Env::new(self.s.entities.get(f).file);
         let mut values: SmallVec<[CtValue; 4]> = SmallVec::with_capacity(h.params.len());
         for (p, value) in h.params.iter().zip(given) {
@@ -498,7 +513,11 @@ impl<'a> Folder<'a> {
             inner.bind(p.name, value.clone());
             values.push(value);
         }
+        // a generic signature computes it at each call, whatever the body
         self.generic_stop(&values)?;
+        let Some(body) = h.body else {
+            return self.fail(env, n, Problem::NeedsVm);
+        };
         let key = (f, values);
         if let Some(v) = self.s.memo.results.get(&key) {
             return Ok(v.clone());
@@ -544,6 +563,14 @@ impl<'a> Folder<'a> {
                 (true, _) => self.bad(env, n, "ptr.make(a type)"),
                 (false, _) => self.bad(env, n, "array.make(a type, a length of 0 or more)"),
             };
+        }
+        // `builtin.never.make()`: the type of what doesn't return (`panic`'s result)
+        if let &[ns, op] = path
+            && ns == c.never
+            && op == c.make
+            && args.is_empty()
+        {
+            return Ok(CtValue::Type(self.s.types.never()));
         }
         self.generic_stop(args)?;
         let int = |v: &CtValue| match v {

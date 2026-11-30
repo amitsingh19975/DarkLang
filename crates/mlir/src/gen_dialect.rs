@@ -97,7 +97,8 @@ mod question {
     pub const PACKED: i32 = 4;
     /// `name` a `gen` op, `types[0]` its operand's type: the concrete op and the predicate of a comparison, as bytes (`meaning`).
     pub const MEANING: i32 = 5;
-    /// `types[0]` to `types[1]`: the op `gen.cast` is (`cast_meaning`), as bytes; nothing when the types are the same.
+    /// `types[0]` to `types[1]`, `arg` 1 for a `gen.cast {unsigned}`: the op it is (`cast_meaning`), as bytes; nothing when the types are
+    /// the same.
     pub const CAST: i32 = 6;
 }
 
@@ -218,7 +219,7 @@ impl Answerer {
             }
             question::CAST => {
                 let (from, to) = (self.dil_type(*types.first()?)?, self.dil_type(*types.get(1)?)?);
-                match generic::cast_meaning(ctx, from, to) {
+                match generic::cast_meaning(ctx, from, to, arg == 1) {
                     Some(m) => text(m.op),
                     None if from == to => Some(Vec::new()),
                     None => None,
@@ -375,6 +376,49 @@ func.func @lanes(%v: vector<4x!gen.param<1>>, %m: memref<?x!gen.param<0>>) -> ve
         }
         assert_eq!(pi(3), 30);
         assert_eq!(sf(2.5), -1.5);
+    }
+
+    /// `gen.cast {unsigned}` crosses to MLIR with its flag, and an instance widens and converts as the VM does: an `i8` of 200 (-56 signed).
+    #[test]
+    fn an_unsigned_cast_runs_natively_as_the_vm_runs_it() {
+        use std::sync::Arc;
+
+        use dark_lang_dil::vm::{Value, Vm};
+
+        use crate::orc::OrcJit;
+
+        const SRC: &str = "func.func @widen(%a: !gen.t<0: number>) -> i64 {\n %w = gen.cast %a : !gen.t<0: number> to i64\n func.return %w : i64\n}\n\
+                           func.func @widenu(%a: !gen.t<0: number>) -> i64 {\n %w = gen.cast %a {unsigned} : !gen.t<0: number> to i64\n func.return %w : i64\n}\n\
+                           func.func @floatu(%a: !gen.t<0: number>) -> f64 {\n %w = gen.cast %a {unsigned} : !gen.t<0: number> to f64\n func.return %w : f64\n}\n\
+                           func.func @s(%x: i8) -> i64 {\n %r = func.call @widen(%x) : (i8) -> i64\n func.return %r : i64\n}\n\
+                           func.func @u(%x: i8) -> i64 {\n %r = func.call @widenu(%x) : (i8) -> i64\n func.return %r : i64\n}\n\
+                           func.func @fu(%x: i8) -> f64 {\n %r = func.call @floatu(%x) : (i8) -> f64\n func.return %r : f64\n}";
+        let ctx = Arc::new(dark_lang_dil::parser::ir::context::Context::new());
+        let module = dark_lang_dil::vm::parse_module(&ctx, SRC, "unsigned.dil").expect("parses");
+        let compiled = crate::frontend::Compiled { ctx, module };
+        let context = jit::context();
+        let mut built = crate::build::build(&context, &compiled).unwrap_or_else(|e| panic!("{e}"));
+        assert!(built.as_operation().to_string().contains("unsigned"), "the flag crosses:\n{}", built.as_operation());
+        jit::lower(&context, &mut built).unwrap_or_else(|e| panic!("{e}"));
+        let orc = OrcJit::new().expect("a JIT");
+        orc.add_module(&built, 2).expect("compiles");
+        // SAFETY: the functions of this module, with these signatures
+        let (s, u, fu): (extern "C" fn(i8) -> i64, extern "C" fn(i8) -> i64, extern "C" fn(i8) -> f64) = unsafe {
+            (
+                std::mem::transmute(orc.lookup("s").expect("s")),
+                std::mem::transmute(orc.lookup("u").expect("u")),
+                std::mem::transmute(orc.lookup("fu").expect("fu")),
+            )
+        };
+        let vm = Vm::new();
+        vm.set_leak_report(false);
+        vm.add_source(SRC).unwrap_or_else(|e| panic!("{e}"));
+        for x in [-56i8, 0, 7, 127, -1] {
+            assert_eq!(vm.call("s", &[Value::Int(i64::from(x))]), Ok(Value::Int(s(x))), "s({x})");
+            assert_eq!(vm.call("u", &[Value::Int(i64::from(x))]), Ok(Value::Int(u(x))), "u({x})");
+            assert_eq!(vm.call("fu", &[Value::Int(i64::from(x))]), Ok(Value::Float(fu(x))), "fu({x})");
+        }
+        assert_eq!((s(-56), u(-56), fu(-56)), (-56, 200, 200.0));
     }
 
     /// One instance per set of types, named after them; the generic functions are gone.

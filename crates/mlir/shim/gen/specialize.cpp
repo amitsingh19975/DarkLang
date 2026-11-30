@@ -226,6 +226,7 @@ struct DarkGenRules {
   int64_t (*ask)(void *, int32_t, const MlirType *, size_t, int64_t, const char *, int64_t *, size_t);
 };
 
+// kCast's `arg` is 1 for a `gen.cast {unsigned}`.
 enum Question : int32_t { kOrder = 2, kPacked = 4, kMeaning = 5, kCast = 6 };
 
 // The `arg` of a `kPacked` question: the struct's layout flags, and which field (-1 for the bits of the whole), as `field * 4 + layout`.
@@ -252,8 +253,8 @@ public:
   }
 
   // An answer that is a name (one byte to a number).
-  std::optional<std::string> text(Question q, ArrayRef<Type> types, StringRef name = "") const {
-    auto a = ask(q, types, -1, name);
+  std::optional<std::string> text(Question q, ArrayRef<Type> types, StringRef name = "", int64_t arg = -1) const {
+    auto a = ask(q, types, arg, name);
     if (!a)
       return std::nullopt;
     std::string out;
@@ -334,7 +335,8 @@ FailureOr<Value> meaning(OpBuilder &b, Operation *op, const Rules &rules) {
   std::string predicate;
   Type result = op->getResult(0).getType();
   if (name == "cast") {
-    what = rules.text(kCast, {ty, result});
+    // `{unsigned}`: the integer side is unsigned (extui, uitofp, fptoui)
+    what = rules.text(kCast, {ty, result}, "", op->hasAttr("unsigned") ? 1 : 0);
     if (what && what->empty())
       return op->getOperand(0);
   } else {

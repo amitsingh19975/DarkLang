@@ -1,4 +1,5 @@
 use .syntax.{ Code }
+use .slice.{ Slice }
 
 @compiler(Literal.string)
 FromStringLiteral :: trait {

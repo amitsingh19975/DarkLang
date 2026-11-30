@@ -53,12 +53,14 @@ A body applies `gen` ops to a parameter, which say what is done, not how:
 %s = gen.add %a, %b : !T                 // arith.addi or arith.addf, chosen per instance
 %c = gen.lt %a, %b : !T                  // cmpi slt or cmpf olt, by the kind of !T; also eq, ne, le, gt, ge
 %w = gen.cast %a : !T to f64             // extsi, trunci, sitofp, fptosi, extf, truncf
+%u = gen.cast %a {unsigned} : !T to i64  // the integer side unsigned: extui, uitofp, fptoui
 %r = gen.call @Shape::area(%s) : (!T) -> f64     // later: a trait function, the satisfying type's own, per instance
 ```
 
 The ops: `add sub mul div rem neg and or xor shl shr eq ne lt le gt ge zero one cast`. A comparison is an op of its own (no predicate
 attribute), so all of them are declarative. The table is `meaning(op, kind)` and `cast_meaning(ctx, from, to)`; an integer is signed for
-the comparisons, division, remainder and right shift (an unsigned one is open).
+the comparisons, division, remainder and right shift (an unsigned one is open). A cast says it itself: `gen.cast {unsigned}` takes its
+integer side as unsigned (`cast_meaning(ctx, from, to, unsigned)`, which the MLIR specializer asks too).
 
 - Each `gen` op has a **meaning per kind** (integer, float, a type with a trait implementation), held in one table. Specializing replaces it
   by the concrete op: `gen.add : i32` is `arith.addi`, `: f32` is `arith.addf`, `: @point` is a call to its `+`.
@@ -222,7 +224,8 @@ Each stage is its own commit and leaves every existing test passing.
 
 ## Open
 
-- Unsigned integers in the meaning table (`gen.lt` is `slt` on the IR's signless integers).
+- Unsigned integers in the meaning table (`gen.lt` is `slt` on the IR's signless integers); `gen.cast` has `{unsigned}`, and the same flag
+  could serve the others.
 - The full list of `gen` ops and of builtin traits (`numeric`, `integer`, `float`, `ordered`, `bits`).
 - How a user type gives a `gen` op a meaning (`trait.impl @point : numeric { add = @point_add, ... }`).
 - Value parameters beyond `index` (a `bool`, an enum) and their use in `gen.select_kind`.

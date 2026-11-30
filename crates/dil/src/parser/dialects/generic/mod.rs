@@ -9,6 +9,7 @@
 //!   %c = gen.lt %a, %b : !T             arith.cmpi slt, or arith.cmpf olt
 //!   %z = gen.zero : !T                  arith.constant 0, or 0.0
 //!   %w = gen.cast %a : !T to f64        extsi, trunci, sitofp, fptosi, extf, truncf
+//!   %u = gen.cast %a {unsigned} : !T to i64   the integer side is unsigned: extui, uitofp, fptoui
 //!   ...
 //! }
 //! ```
@@ -263,8 +264,9 @@ pub fn meaning(op: &str, kind: Kind) -> Option<Meaning> {
 }
 
 /// What `gen.cast` from `from` to `to` is: the conversion by kinds and widths, or `None` when the types are the same (the cast is its operand)
-/// or not both numbers.
-pub fn cast_meaning(ctx: &Context, from: TypeId, to: TypeId) -> Option<Meaning> {
+/// or not both numbers. `unsigned` (the op's `{unsigned}`) says the integer side is unsigned, since the IR's integers are signless: a
+/// wider integer is zero-extended (`extui`), and an integer and a float convert as unsigned (`uitofp`, `fptoui`).
+pub fn cast_meaning(ctx: &Context, from: TypeId, to: TypeId, unsigned: bool) -> Option<Meaning> {
     let width = |ty: TypeId| match ctx.get_type(element(ctx, ty).base()) {
         Some(Type::Integer(w)) => Some(*w),
         Some(Type::Float(f)) => Some(f.width()),
@@ -272,8 +274,11 @@ pub fn cast_meaning(ctx: &Context, from: TypeId, to: TypeId) -> Option<Meaning> 
     };
     let (a, b) = (width(from)?, width(to)?);
     match (kind_of(ctx, from)?, kind_of(ctx, to)?) {
+        (Kind::Int, Kind::Float) if unsigned => m("arith.uitofp"),
         (Kind::Int, Kind::Float) => m("arith.sitofp"),
+        (Kind::Float, Kind::Int) if unsigned => m("arith.fptoui"),
         (Kind::Float, Kind::Int) => m("arith.fptosi"),
+        (Kind::Int, Kind::Int) if a < b && unsigned => m("arith.extui"),
         (Kind::Int, Kind::Int) if a < b => m("arith.extsi"),
         (Kind::Int, Kind::Int) if a > b => m("arith.trunci"),
         (Kind::Float, Kind::Float) if a < b => m("arith.extf"),
@@ -318,7 +323,8 @@ pub fn gen_for(op: &str) -> Option<&'static str> {
 /// that is not instantiated yet), and so is one the table has nothing for: the type checks report that (`E243`).
 ///
 /// `gen.neg` of an integer is `arith.subi` from a zero made before it; `gen.zero` and `gen.one` are `arith.constant`s, splatted with
-/// `vector.splat` for a vector (a tensor's are left, for now); a `gen.cast` between equal types is its operand.
+/// `vector.splat` for a vector (a tensor's are left, for now); a `gen.cast` between equal types is its operand, and one with `{unsigned}`
+/// converts its integer side as unsigned.
 pub fn lower(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, root: OpId) -> u64 {
     let ops: Vec<OpId> = {
         let module = ed.module();
@@ -364,7 +370,7 @@ fn lower_one(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, op: OpId) 
         ed.module().op(new).results[0].0
     };
     let new = match name.as_str() {
-        "gen.cast" => match cast_meaning(ctx, ty, result_ty) {
+        "gen.cast" => match cast_meaning(ctx, ty, result_ty, is_unsigned(ed.module(), ctx, op)) {
             Some(m) => make(ed, m.op, &operands, &[]),
             None if ty == result_ty => operands[0],
             None => return None,
@@ -389,6 +395,15 @@ fn lower_one(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, op: OpId) 
     ed.erase_op(op);
     Some(())
 }
+
+/// Whether a `gen.cast` has `{unsigned}`: its integer side is unsigned.
+pub fn is_unsigned(module: &Module, ctx: &Context, op: OpId) -> bool {
+    let key = module.attr_key(UNSIGNED);
+    matches!(ctx.get_attr(module.op(op).attrs), Some(AttrValue::Dict(items, _)) if items.iter().any(|(k, _)| *k == key))
+}
+
+/// The unit attribute that makes a `gen.cast` unsigned.
+pub const UNSIGNED: &str = "unsigned";
 
 /// The value `n` of `ty`, made before `op`: an `arith.constant` of a scalar, and that constant splatted to a vector. `None` for another shape.
 fn splatted(ed: &mut crate::parser::pass::Editor<'_>, ctx: &Context, op: OpId, kind: Kind, ty: TypeId, n: i32) -> Option<ValueId> {
@@ -588,7 +603,7 @@ static NEG: OpSpec = OpSpec {
     type_attrs: &[],
 };
 
-/// `%w = gen.cast %a : T to U`
+/// `%w = gen.cast %a : T to U`, `%w = gen.cast %a {unsigned} : T to U`
 static CAST: OpSpec = OpSpec {
     name: "gen.cast",
     operands: &[ONE],
@@ -843,6 +858,14 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for GenDialect {
         if op_name == "gen.trait" {
             return Some("A bound for type parameters: the operations a type must give a meaning to, and all a generic body may use on it.".to_owned());
         }
+        if op_name == "gen.cast" {
+            return Some(
+                "`gen.cast`: a value of one number type as another, chosen per instance by the two kinds and widths: `arith.extsi`, \
+                 `arith.trunci`, `arith.sitofp`, `arith.fptosi`, `arith.extf` or `arith.truncf`, and nothing between equal types. With \
+                 `{unsigned}` the integer side is unsigned: `arith.extui`, `arith.uitofp`, `arith.fptoui`."
+                    .to_owned(),
+            );
+        }
         let operation = Operation::of_op(op_name)?;
         let int = meaning(op_name, Kind::Int).map(|m| m.op);
         let float = meaning(op_name, Kind::Float).map(|m| m.op);
@@ -852,6 +875,27 @@ impl crate::parser::ir::dialect::lsp::DialectLsp for GenDialect {
             int.map_or("nothing".to_owned(), |o| format!("`{o}`")),
             float.map_or("nothing".to_owned(), |o| format!("`{o}`")),
         ))
+    }
+
+    /// In a `gen.cast`'s attributes (`gen.cast %a {` …): `unsigned`.
+    fn completions(
+        &self,
+        _lsp: &crate::parser::ir::dialect::lsp::LspContext<'_>,
+        _offset: usize,
+        line_prefix: &str,
+        token: &str,
+        out: &mut Vec<crate::parser::ir::dialect::lsp::LspCompletionItem>,
+    ) {
+        use crate::parser::ir::dialect::lsp::{LspCompletionKind, line_op_and_rest, push_matching_items};
+        let Some(("gen.cast", rest)) = line_op_and_rest(line_prefix) else { return };
+        if rest.rfind('{').is_some_and(|open| !rest[open..].contains('}')) {
+            push_matching_items(
+                &[(UNSIGNED, "the integer side is unsigned: extui, uitofp, fptoui")],
+                LspCompletionKind::Attribute,
+                token,
+                out,
+            );
+        }
     }
 }
 

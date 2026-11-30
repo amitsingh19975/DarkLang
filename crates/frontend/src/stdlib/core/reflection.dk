@@ -1,6 +1,7 @@
 use .base
 use .compiler.{ InfoLevel }
 use .syntax.{ Ident }     // only the name type: syntax.dk has its own `Mode`
+use .slice.{ Slice }
 
 RelPtr :: struct(transparent, $T: type) {
     off: i32,

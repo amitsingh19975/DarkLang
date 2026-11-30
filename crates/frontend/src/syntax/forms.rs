@@ -137,6 +137,11 @@ pub enum BuiltinForm {
     Loop,
     For,
     LoopClause,
+    IrSnippet,
+    IrBind,
+    IrTypeBind,
+    /// `#if`, `#match`, `#for`: chosen or unrolled at compile time.
+    CompileTime,
     Other,
 }
 
@@ -151,6 +156,10 @@ impl BuiltinForm {
             "loop" => BuiltinForm::Loop,
             "for" => BuiltinForm::For,
             "loopClause" => BuiltinForm::LoopClause,
+            "irSnippet" => BuiltinForm::IrSnippet,
+            "irBind" => BuiltinForm::IrBind,
+            "irTypeBind" => BuiltinForm::IrTypeBind,
+            "ctIf" | "ctMatch" | "ctFor" => BuiltinForm::CompileTime,
             _ => BuiltinForm::Other,
         }
     }

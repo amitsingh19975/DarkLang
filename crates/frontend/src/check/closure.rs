@@ -181,6 +181,14 @@ impl<'a> Checker<'a> {
             Ok(_) => return self.unchecked(n, "a call of a literal"),
             Err(v) => return v,
         };
+        self.call_of_type(n, callee, ty)
+    }
+
+    /// A call of a value of type `ty` (a function value, a field holding one): its arguments by position.
+    pub(super) fn call_of_type(&mut self, n: NodeId, callee: NodeId, ty: TypeId) -> Visit {
+        if ty == self.s.types.deferred() {
+            return Visit::Done(ty);
+        }
         let Type::Fn { params, result } = self.s.types.get(ty) else {
             if ty == self.s.types.error() {
                 return Visit::Error;

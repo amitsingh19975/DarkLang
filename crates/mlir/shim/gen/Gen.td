@@ -144,7 +144,7 @@ def Gen_CallOp : Gen_Op<"call"> {
   let assemblyFormat = "$callee `(` $args `)` attr-dict `:` functional-type($args, $results)";
 }
 
-// `%w = gen.cast %a : T to U`
+// `%w = gen.cast %a : T to U`; `{unsigned}` (a discardable unit attribute) makes its integer side unsigned
 def Gen_CastOp : Gen_Op<"cast", [Pure]> {
   let arguments = (ins AnyType:$operand);
   let results = (outs AnyType:$result);

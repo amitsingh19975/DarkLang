@@ -9,7 +9,7 @@ use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::ty::Type;
-use crate::units::entity::EntityKind;
+use crate::units::entity::{EntityKind, Flavour};
 
 #[derive(Debug)]
 pub enum Header {
@@ -33,6 +33,8 @@ pub enum Header {
 pub struct Generic {
     pub name: IdentifierId,
     pub ty: TypeId,
+    /// `$tagged: Option(AnyTag) = .none`: what an application that leaves it out gets.
+    pub default: Option<NodeId>,
 }
 
 /// How an argument reaches a parameter (section 19).
@@ -77,6 +79,8 @@ pub struct FnHeader {
     pub params: Vec<Param>,
     /// None when none is written (the unit type).
     pub result: Option<TypeId>,
+    /// `-> in T`, `-> inout T`: a projection, a place in what the function borrows from (section 26).
+    pub result_mode: Mode,
     /// An expression body (`= expr`): what the folder can run.
     pub body: Option<NodeId>,
     /// `where c`: folded at each call with its binders, it must be true.
@@ -190,13 +194,16 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let c = &f.s.common;
     let list = tree.child(func, 1);
     let mut params = Vec::new();
+    // binders written inside a parameter's type (`t: Tag($T)`): the function's parameters after its own, solved from
+    // the argument's type at each call (section 19)
+    let mut nested: Vec<IdentifierId> = Vec::new();
     // `fn.syntax`'s items are the forms table's, not parameters
     if tree.kind(list) == K::Params {
         for (index, p) in tree.nodes(list).enumerate() {
             match tree.kind(p) {
                 // (attrs | None, mode | None, name, type | None, default | None)
                 K::Param | K::VariadicParam => {
-                    let mode = mode(f, env.file, tree.child(p, 1));
+                    let mut mode = mode(f, env.file, tree.child(p, 1));
                     let name_node = tree.child(p, 2);
                     let (kind, name) = match tree.kind(name_node) {
                         K::Binder => (ParamKind::Const, tree.child(name_node, 0)),
@@ -208,7 +215,14 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         continue;
                     }
                     let name = f.ident(env.file, name).0;
-                    let ty_node = tree.child(p, 3);
+                    let mut ty_node = tree.child(p, 3);
+                    // `w: inout Writer`: the mode written with the type
+                    if tree.kind(ty_node) == K::WithMode {
+                        if mode == Mode::Default {
+                            mode = self::mode(f, env.file, ty_node);
+                        }
+                        ty_node = tree.child(ty_node, 0);
+                    }
                     let (ty, bound, binder) = if tree.kind(ty_node) == K::None && name == c.self_ {
                         // `self`: a value of the extended type
                         match env.get(c.self_type) {
@@ -217,6 +231,21 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         }
                     } else if tree.kind(ty_node) == K::None {
                         (f.s.types.error(), None, None)
+                    } else if tree.kind(ty_node) != K::Binder && holds_binder(tree, ty_node) {
+                        f.binders = Some((e, std::mem::take(&mut nested)));
+                        f.binder_base = NESTED_BINDERS;
+                        let folded = f.ty(&env, ty_node);
+                        f.binder_base = 0;
+                        nested = f.binders.take().map(|(_, names)| names).unwrap_or_default();
+                        for (k, &b) in nested.iter().enumerate() {
+                            let index = NESTED_BINDERS + k as u16;
+                            env.bind(b, CtValue::Type(f.s.types.intern(Type::Param { owner: e, index })));
+                        }
+                        match folded {
+                            Ok(t) => (t, None, None),
+                            Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                            Err(_) => (f.s.types.error(), None, None),
+                        }
                     } else {
                         param_type(f, &mut env, e, index, ty_node)?
                     };
@@ -247,7 +276,13 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
             }
         }
     }
-    let result = match Some(tree.child(func, 2)).filter(|&r| tree.kind(r) != K::None) {
+    // a `fn.syntax`'s result is the category of what it builds (`-> expr`), not a type
+    let syntax = matches!(f.s.entities.get(e).kind, EntityKind::Function(Flavour::Syntax));
+    let result_node = tree.child(func, 2);
+    let result_mode = mode(f, env.file, result_node);
+    let result = match Some(result_node).filter(|&r| tree.kind(r) != K::None && !syntax) {
+        // `-> in T`, `-> inout Writer`: a projection; its mode is the borrow's, its type `T`
+        Some(r) if tree.kind(r) == K::WithMode => Some(signature_type(f, &env, e, tree.child(r, 0))?),
         Some(r) => Some(signature_type(f, &env, e, r)?),
         None => None,
     };
@@ -255,7 +290,15 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let body = (tree.kind(body) == K::ExprBody).then(|| tree.child(body, 0));
     let where_ = tree.child(func, 3);
     let where_ = (tree.kind(where_) == K::Where).then(|| tree.child(where_, 0));
-    Ok(Header::Function(FnHeader { params, result, body, where_ }))
+    Ok(Header::Function(FnHeader { params, result, result_mode, body, where_ }))
+}
+
+/// The first index of a function's binders nested in its parameters' types (`t: Tag($T)`): after any parameter list.
+pub const NESTED_BINDERS: u16 = 256;
+
+/// Whether the type written at `n` holds a binder (`Tag($T)`).
+fn holds_binder(tree: &crate::syntax::Tree, n: NodeId) -> bool {
+    matches!(tree.kind(n), K::Binder | K::BakeBinder) || tree.nodes(n).any(|c| holds_binder(tree, c))
 }
 
 /// A parameter's type, its bound and its binder's name: `x: $T` introduces the binder `T`; `a: Integer` (a predicate,
@@ -325,7 +368,7 @@ fn bind_param(f: &Folder<'_>, env: &mut Env, owner: EntityId, index: usize, name
 /// A mode word, or the default.
 fn mode(f: &Folder<'_>, file: FileId, n: NodeId) -> Mode {
     let tree = f.tree(file);
-    if tree.kind(n) != K::Mode {
+    if !matches!(tree.kind(n), K::Mode | K::WithMode) {
         return Mode::Default;
     }
     let c = &f.s.common;
@@ -459,7 +502,8 @@ fn repr(f: &mut Folder<'_>, e: EntityId, env: &mut Env, decl: NodeId) -> Result<
                         f.ty_or_error(env, ty_node)?
                     };
                     bind_param(f, env, e, params.len(), name, ParamKind::Const, ty);
-                    params.push(Generic { name, ty });
+                    let default = Some(tree.child(item, 4)).filter(|&d| tree.kind(d) != K::None);
+                    params.push(Generic { name, ty, default });
                 }
                 _ => {}
             }

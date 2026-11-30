@@ -13,6 +13,7 @@ pub fn name(s: &Session, t: TypeId) -> String {
         Type::Type => "type".into(),
         Type::Unit => "()".into(),
         Type::Never => "never".into(),
+        Type::Deferred => "(a type known per instance)".into(),
         Type::Int { bits, lanes: n, signed } => format!("{}{bits}{}", if *signed { 'i' } else { 'u' }, lanes(*n)),
         Type::Index { signed } => (if *signed { "isize" } else { "usize" }).into(),
         Type::Mask { lanes: 1 } => "bool".into(),

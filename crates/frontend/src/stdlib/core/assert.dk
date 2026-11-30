@@ -2,6 +2,8 @@ use .syntax.{ Code }
 use .str.{ str }
 use .loc.{ Loc, Label }
 use.syntax .syntax      // the forms: `if`, `for`, `match`
+use .slice.{ Slice }
+use .base
 builtin :: use @compiler(builtin)
 
 // `assert(cond)` or `assert(cond, "why")`: stops the program when `cond` is false, in every build.

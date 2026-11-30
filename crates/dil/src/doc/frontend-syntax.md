@@ -56,7 +56,7 @@ Outside IR bodies `@name` starts an attribute or directive; inside an IR region 
 
 - `r#name` is a raw identifier: it names `name` even when `name` is a reserved member (`Type`, `Info`) or the first token of a form in scope (`if`,
   `match`, `step`). It is allowed wherever an identifier is (declarations, fields, variants, parameters, member access). `x.r#Info` is a
-  user member called `Info`, and `x.Info` stays the record. The prefix is exactly `r#` followed by an identifier start, so it doesn't clash
+  user member called `Info`, and `T.Info` (of a type) stays the record. The prefix is exactly `r#` followed by an identifier start, so it doesn't clash
   with `#if` after a name or with a raw string (`#"..."#`, which has no `r`). The name in type information has no `r#`.
 - Naming (Swift's): types, including associated and nested ones, are PascalCase (the one library exception is the string view `str`, lowercase like
   the compiler's own `i32` and `usize` because it is written everywhere); fields, methods, functions, enum variants and attributes are camelCase
@@ -1205,13 +1205,13 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
 - **Combining traits.** `&` (both) and `|` (either) are ordinary overloaded operators on trait values, resolved by
   operand kinds after the parse: trait with trait gives a trait, type with type gives a union type, a mix is an error.
   `Key :: Numeric & Hashable` is a plain constant.
-- **`.Type` and `.Info`.** Two members the compiler owns, of every expression. `.Type` is the type of the expression, in a type position and
+- **`.Type` and `.Info`.** Two members the compiler owns: `.Type` of every expression, `.Info` of every type. `.Type` is the type of the expression, in a type position and
   in a value position alike: `fn(a: Numeric, b: a.Type) -> a.Type` (`a.Type` is the type of `a`). In a type position it is evaluated without
   running anything and is limited to a path of names and fields in scope, so signatures elaborate left to right; `f().Type` is an error. It
   chains with associated types (`a.Type.Wide`). `.Info` is the record of a type (section 25), a read-only view (`-> in TypeInfo`): `T.Info`
-  for a type `T`, and `a.Info` (the same as `a.Type.Info`) for a value, so `T.Info.size` and `a.Info.name`. `Type` and `Info` can't be
+  for a type `T`, and `a.Type.Info` for a value's (there is no `a.Info`: the type is named first), so `T.Info.size` and `a.Type.Info.name`. `Type` and `Info` can't be
   declared as a field, method, variant or associated name, unless written as a raw identifier (`r#Info`, section 2): `x.r#Info` is the user's
-  member and `x.Info` is always the record. Fields, methods, functions and variants are camelCase and only associated and nested types are
+  member and `T.Info` is always the record. Fields, methods, functions and variants are camelCase and only associated and nested types are
   PascalCase, so the two reserved names can only clash with an associated or nested type.
 - **Type functions.** A pure comptime function returning a type or a trait (`Array :: fn($T: type, $N: UInt) -> type`).
   A parameter type may use only earlier parameters; the checker evaluates a type function as soon as its arguments

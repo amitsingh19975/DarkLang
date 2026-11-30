@@ -19,6 +19,12 @@ impl<'a> Checker<'a> {
     pub(super) fn call(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
         let callee = t.child(n, 0);
+        // `builtin.integer.spec(T)`: the compiler's, typed by where it goes
+        match self.is_builtin_path(callee) {
+            Ok(true) => return Visit::Soft,
+            Ok(false) => {}
+            Err(v) => return v,
+        }
         if t.kind(callee) == K::Member {
             return self.member_call(n, callee);
         }
@@ -50,6 +56,10 @@ impl<'a> Checker<'a> {
             }
         };
         self.side.resolve(callee, Resolution::Entity(f));
+        // `Declared(K)`, `Pair(i32)`: a type, as a value of `type`
+        if matches!(self.s.entities.get(f).kind, EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait) {
+            return Visit::Done(self.s.types.type_type());
+        }
         if !matches!(self.s.entities.get(f).kind, EntityKind::Function(_)) {
             let name = self.text(callee);
             return self.report(callee, Problem::NotCallable(name));
@@ -65,6 +75,7 @@ impl<'a> Checker<'a> {
                 || p.bound.is_some()
                 || p.binder.is_some()
                 || matches!(self.s.types.get(p.ty), Type::Dependent { .. })
+                || self.holds_param_of(p.ty, f)
         }) {
             return self.overloaded_call(n, &[f]);
         }
@@ -186,6 +197,14 @@ impl<'a> Checker<'a> {
             Ok(_) => None,
             Err(v) => return v,
         };
+        // `self.writeFn(self, bytes)`: a field that holds a function is called with the arguments as written
+        if let Some(recv) = receiver {
+            match self.field_type(recv, name) {
+                Ok(Some(fty)) if matches!(self.s.types.get(fty), Type::Fn { .. }) => return self.call_of_type(n, field, fty),
+                Err(v) => return v,
+                _ => {}
+            }
+        }
         let mut methods = match receiver.map(|t| self.methods(t, name)) {
             Some(Ok(m)) => m,
             Some(Err(v)) => return v,
@@ -207,10 +226,7 @@ impl<'a> Checker<'a> {
             let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
             vals.push((base, Val::Typed(pointee)));
             for a in t.nodes(n).skip(1) {
-                if t.kind(a) == K::NamedArg {
-                    return self.unchecked(n, "a named argument to a method call");
-                }
-                match self.value(a) {
+                match self.arg_value(a) {
                     Ok(v) => vals.push((a, v)),
                     Err(v) => return v,
                 }
@@ -236,9 +252,6 @@ impl<'a> Checker<'a> {
         let mut args: SmallVec<[NodeId; 4]> = SmallVec::new();
         args.push(base);
         for a in t.nodes(n).skip(1) {
-            if t.kind(a) == K::NamedArg {
-                return self.unchecked(n, "a named argument to a method call");
-            }
             args.push(a);
         }
         if !methods.is_empty() {
@@ -255,6 +268,29 @@ impl<'a> Checker<'a> {
         self.overload(n, CalleeDesc::Method(name), &candidates, &args)
     }
 
+    /// Whether `n` is a path into the compiler's builtins (`builtin.integer.spec`): its first name is a
+    /// `use @compiler(builtin)`.
+    pub(super) fn is_builtin_path(&mut self, n: NodeId) -> Result<bool, Visit> {
+        let t = self.tree;
+        let mut root = n;
+        while t.kind(root) == K::Member {
+            root = t.child(root, 0);
+        }
+        if root == n || t.kind(root) != K::Name {
+            return Ok(false);
+        }
+        let id = self.tokens.get_identifier(t.token(root).expect("a name"));
+        if t.local(id, root).is_some() {
+            return Ok(false);
+        }
+        match self.lookup_module(id, false) {
+            Lookup::Found(ids) => Ok(ids.len() == 1
+                && self.s.entities.get(ids[0]).kind == EntityKind::Import(crate::units::entity::Import::Compiler)),
+            Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
+            _ => Ok(false),
+        }
+    }
+
     /// The members named `name` of the extensions of `ty` this module sees: its own, its globs', and the type's own
     /// module's (an extension's members are visible where its module is, frontend-syntax.md section 20).
     /// Cached per `(file, ty, name)` (frontend-arch.md section 9).
@@ -268,6 +304,19 @@ impl<'a> Checker<'a> {
         files.push(self.walk.file);
         if let Some(scope) = s.sources.get(self.walk.file).scope.get() {
             files.extend(scope.globs().iter().copied());
+            // a module imported by its items (`use core.fmt.{ Writer }`) or by name brings its extensions too
+            for name in scope.names() {
+                for &e in scope.get(name) {
+                    match s.entities.get(e).kind {
+                        EntityKind::Import(Import::Item { from, .. }) | EntityKind::Import(Import::Module(from)) => {
+                            if !files.contains(&from) {
+                                files.push(from);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
         if let Type::Nominal { entity, .. } = s.types.get(ty) {
             files.push(s.entities.get(*entity).file);
@@ -391,6 +440,9 @@ impl<'a> Checker<'a> {
     /// `inout` binder, `intoIter` for a `move` one) gives an iterator, or the value iterates itself; the iterator's
     /// `next(inout self)` gives `Option(E)`, and `E` is the element.
     pub(super) fn element_type(&mut self, root: NodeId, subject: NodeId, ty: TypeId) -> Result<TypeId, Visit> {
+        if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
+            return Ok(self.s.types.deferred());
+        }
         let t = self.tree;
         let c = &self.s.common;
         let mode_id = (t.kind(root) == K::PatBind && t.kind(t.child(root, 0)) == K::Mode)
@@ -454,7 +506,24 @@ impl<'a> Checker<'a> {
         let at = t.token(n).expect("an operator");
         let raw_id = self.tokens.get_identifier(at);
         let op_str = self.s.stores.identifiers().get(raw_id);
-        let own = match self.op_functions(raw_id) {
+        // `&x`: the call-site marker of an argument the callee changes (section 26): `x` is a place, its type the value's
+        if t.kind(n) == K::Prefix && op_str == "&" {
+            let operand = t.nodes(n).next().expect("an operand");
+            return match self.place(operand) {
+                Ok(ty) => Visit::Done(ty),
+                Err(v) => v,
+            };
+        }
+        let operands: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
+        let mut types = SmallVec::<[TypeId; 2]>::new();
+        for &o in &operands {
+            match self.value(o) {
+                Ok(Val::Typed(ty)) => types.push(ty),
+                Ok(_) => {}
+                Err(v) => return v,
+            }
+        }
+        let own = match self.overloads_of(raw_id, &types) {
             Ok(c) => c,
             Err(v) => return v,
         };
@@ -465,18 +534,24 @@ impl<'a> Checker<'a> {
             && !matches!(op_str, "==" | "!=" | "<=" | ">=" | ".==" | ".!=" | ".<=" | ".>=");
         let (id, candidates) = if compound {
             let id = self.s.stores.identifiers().intern(&op_str[..op_str.len() - 1]);
-            match self.op_functions(id) {
+            match self.overloads_of(id, &types) {
                 Ok(c) => (id, c),
                 Err(v) => return v,
             }
         } else {
             (raw_id, own)
         };
-        let operands: SmallVec<[NodeId; 2]> = t.nodes(n).collect();
         if !compound {
-            return self.overload(n, CalleeDesc::Op(id), &candidates, &operands);
+            return self.overload_methods(n, CalleeDesc::Op(id), &candidates, &operands);
         }
-        let result = match self.resolve(n, CalleeDesc::Op(id), &candidates, &operands) {
+        let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
+        for &o in &operands {
+            match self.value(o) {
+                Ok(v) => vals.push((o, v)),
+                Err(v) => return v,
+            }
+        }
+        let result = match self.resolve_methods(n, CalleeDesc::Op(id), &candidates, &vals) {
             Ok(r) => r,
             Err(v) => return v,
         };
@@ -488,6 +563,34 @@ impl<'a> Checker<'a> {
             Ok(()) => Visit::Done(self.unit()),
             Err(v) => v,
         }
+    }
+
+    /// An operator's overloads (section 22): the module's functions spelled `id`, and the operand types' — their
+    /// extensions' members and their own modules' functions.
+    pub(super) fn overloads_of(&mut self, id: IdentifierId, types: &[TypeId]) -> Result<SmallVec<[Method; 4]>, Visit> {
+        let mut overloads = SmallVec::<[Method; 4]>::new();
+        for &ty in types {
+            for m in self.methods(ty, id)? {
+                if !overloads.iter().any(|o| o.f == m.f) {
+                    overloads.push(m);
+                }
+            }
+        }
+        let mut functions = self.op_functions(id)?;
+        for &ty in types {
+            if let Type::Nominal { entity, .. } = self.s.types.get(ty) {
+                let home = self.s.entities.get(*entity).file;
+                if let Lookup::Found(ids) = crate::names::scope::lookup(&self.s.sources, &self.s.entities, home, id) {
+                    functions.extend(ids.into_iter().filter(|e| matches!(self.s.entities.get(*e).kind, EntityKind::Function(_))));
+                }
+            }
+        }
+        for f in functions {
+            if !overloads.iter().any(|o| o.f == f) {
+                overloads.push(Method { f, inst: None });
+            }
+        }
+        Ok(overloads)
     }
 
     /// The module's functions spelled `id` (an operator's overloads).
@@ -507,9 +610,6 @@ impl<'a> Checker<'a> {
     fn overloaded_call(&mut self, n: NodeId, candidates: &[EntityId]) -> Visit {
         let t = self.tree;
         let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
-        if args.iter().any(|&a| t.kind(a) == K::NamedArg) {
-            return self.unchecked(n, "a named argument to an overloaded or generic call");
-        }
         self.overload(n, CalleeDesc::Name(t.child(n, 0)), candidates, &args)
     }
 
@@ -528,24 +628,80 @@ impl<'a> Checker<'a> {
         // every argument first: a wait comes before any report
         let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
         for &a in args {
-            vals.push((a, self.value(a)?));
+            vals.push((a, self.arg_value(a)?));
         }
         self.resolve_vals(n, what, candidates, &vals)
     }
 
+    /// An argument's value: a `name = v` argument's is `v`'s (the `NamedArg` node stays its key).
+    fn arg_value(&mut self, a: NodeId) -> Result<Val, Visit> {
+        if self.tree.kind(a) == K::NamedArg {
+            return self.value(self.tree.child(a, 1));
+        }
+        self.value(a)
+    }
+
+    /// The arguments in `f`'s parameters' order: by position, then by name (`at = at`), and a parameter with a default
+    /// that none gives counts as given (its default's type). None when they don't line up.
+    fn arrange(&mut self, f: EntityId, n: NodeId, vals: &[(NodeId, Val)]) -> Result<Option<SmallVec<[(NodeId, Val); 4]>>, Visit> {
+        let t = self.tree;
+        if !vals.iter().any(|&(a, _)| t.kind(a) == K::NamedArg) {
+            let Header::Function(h) = self.header(f)? else { return Ok(None) };
+            if vals.len() >= h.params.len() || !h.params[vals.len()..].iter().all(|p| p.default.is_some()) {
+                return Ok(Some(SmallVec::from_slice(vals)));
+            }
+        }
+        let Header::Function(h) = self.header(f)? else { return Ok(None) };
+        let positional: SmallVec<[(NodeId, Val); 4]> = vals.iter().copied().filter(|&(a, _)| t.kind(a) != K::NamedArg).collect();
+        if positional.len() > h.params.len() {
+            return Ok(None);
+        }
+        let named_id = |c: &Self, a: NodeId| c.tokens.get_identifier(t.token(t.child(a, 0)).expect("a name"));
+        // a name that is no parameter, or one given by position too
+        for &(a, _) in vals.iter().filter(|&&(a, _)| t.kind(a) == K::NamedArg) {
+            let id = named_id(self, a);
+            match h.params.iter().position(|p| p.name == id) {
+                Some(i) if i >= positional.len() => {}
+                _ => return Ok(None),
+            }
+        }
+        let mut out = positional.clone();
+        for p in &h.params[positional.len()..] {
+            if let Some(&(a, v)) = vals.iter().find(|&&(a, _)| t.kind(a) == K::NamedArg && named_id(self, a) == p.name) {
+                out.push((t.child(a, 1), v));
+            } else if p.default.is_some() {
+                let ty = if self.is_open(p.ty) { self.s.types.deferred() } else { p.ty };
+                out.push((n, Val::Typed(ty)));
+            } else {
+                return Ok(None);
+            }
+        }
+        Ok(Some(out))
+    }
+
     /// `resolve` for arguments already read.
     fn resolve_vals(&mut self, n: NodeId, what: CalleeDesc, candidates: &[EntityId], vals: &[(NodeId, Val)]) -> Result<TypeId, Visit> {
-        let mut fits = SmallVec::<[(EntityId, Fit); 2]>::new();
+        let mut fits = SmallVec::<[(EntityId, Fit, SmallVec<[(NodeId, Val); 4]>); 2]>::new();
         for &f in candidates {
-            if let Some(fit) = self.try_candidate(f, vals)? {
-                fits.push((f, fit));
+            let Some(arranged) = self.arrange(f, n, vals)? else { continue };
+            if let Some(fit) = self.try_candidate(f, &arranged)? {
+                fits.push((f, fit, arranged));
             }
+        }
+        // in a generic body, what its binders decide and its bounds don't is the instance's (section 19)
+        let open = vals.iter().any(|&(_, v)| matches!(v, Val::Typed(t) if self.is_open(t)));
+        if fits.is_empty() && open {
+            return Ok(self.s.types.deferred());
+        }
+        if fits.len() > 1 && fits.iter().any(|(_, fit, _)| !fit.sure) {
+            let first = fits[0].1.result;
+            return Ok(if fits.iter().all(|(_, fit, _)| fit.result == first) { first } else { self.s.types.deferred() });
         }
         match fits.len() {
             1 => {
-                let (f, fit) = fits.pop().expect("one");
+                let (f, fit, arranged) = fits.pop().expect("one");
                 self.side.resolve(n, Resolution::Entity(f));
-                for (&(node, v), &ty) in vals.iter().zip(&fit.params) {
+                for (&(node, v), &ty) in arranged.iter().zip(&fit.params) {
                     if !matches!(v, Val::Typed(_)) {
                         self.fit(node, v, ty)?;
                     }
@@ -567,6 +723,7 @@ impl<'a> Checker<'a> {
                         Val::Tuple(_) => "a tuple".into(),
                         Val::Array(_) => "an array literal".into(),
                         Val::Interp(_) => "an interpolated string".into(),
+                        Val::Opaque(_) => "a compiler value".into(),
                     })
                     .collect();
                 let p = Problem::NoOverload { what: what_str.clone(), args: found.join(" and ") };
@@ -595,8 +752,16 @@ impl<'a> Checker<'a> {
         let Header::Function(h) = self.header(f)? else {
             return Ok(None);
         };
-        if h.params.len() != args.len() || h.params.iter().any(|p| p.kind != ParamKind::Run) {
+        if h.params.len() != args.len() || h.params.iter().any(|p| p.kind == ParamKind::Pack) {
             return Ok(None);
+        }
+        // `.allocates` against `f: Fact`: the enum's variants are read from its header, which may not be made yet
+        for (p, &(_, v)) in h.params.iter().zip(args) {
+            if matches!(v, Val::Member(_) | Val::Variant(_) | Val::Struct(_))
+                && let Type::Nominal { entity, .. } = self.s.types.get(p.ty)
+            {
+                self.header(*entity)?;
+            }
         }
         let inst_idx = self.instances.iter().position(|(m, ..)| *m == f);
 
@@ -605,9 +770,13 @@ impl<'a> Checker<'a> {
             && h.where_.is_none()
             && !h.params.iter().any(|p| {
                 p.bound.is_some()
+                    || p.kind != ParamKind::Run
                     || matches!(self.s.types.get(p.ty), Type::Param { .. } | Type::Dependent { .. })
+                    || self.holds_param_of(p.ty, f)
             })
-            && !h.result.is_some_and(|r| matches!(self.s.types.get(r), Type::Param { .. } | Type::Dependent { .. }))
+            && !h.result.is_some_and(|r| {
+                matches!(self.s.types.get(r), Type::Param { .. } | Type::Dependent { .. }) || self.holds_param_of(r, f)
+            })
         {
             if !h.params.iter().zip(args).all(|(p, &(_, v))| self.fits(v, p.ty)) {
                 return Ok(None);
@@ -616,14 +785,38 @@ impl<'a> Checker<'a> {
             return Ok(Some(Fit {
                 params,
                 result: h.result.unwrap_or_else(|| self.unit()),
+                sure: true,
             }));
         }
 
         // Phase 1: bind generic parameters from typed arguments; a binder only literals reach is left for phase 2.
         let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, args.len());
         let mut literal_only: SmallVec<[usize; 2]> = SmallVec::new();
+        // `$U: type`: the argument is the type itself (`x.wrapTo(u8)`)
+        let type_ty = self.s.types.type_type();
+        for (i, (p, &(node, _))) in h.params.iter().zip(args).enumerate() {
+            if p.kind != ParamKind::Run && p.ty == type_ty {
+                match self.fold_type_quiet(node)? {
+                    Some(t) => binders[i] = Some(t),
+                    None => return Ok(None),
+                }
+            }
+        }
+        // `t: Tag($T)`: the binders in a parameter's type, from the argument's type
+        for (p, &(_, v)) in h.params.iter().zip(args) {
+            if !matches!(self.s.types.get(p.ty), Type::Param { .. })
+                && self.holds_param_of(p.ty, f)
+                && let Val::Typed(t) = v
+                && !self.bind_structural(p.ty, t, f, &mut binders)
+            {
+                return Ok(None);
+            }
+        }
         for literals in [false, true] {
             for (p, &(_, v)) in h.params.iter().zip(args) {
+                if p.kind != ParamKind::Run {
+                    continue;
+                }
                 let Type::Param { owner, index } = *self.s.types.get(p.ty) else { continue };
                 let index = index as usize;
                 if owner != f || index >= binders.len() {
@@ -695,7 +888,7 @@ impl<'a> Checker<'a> {
                 }
             }
             let (solved, clean) = self.instantiate_candidate(f, h, &key.1, None)?;
-            if clean {
+            if clean && solved.as_ref().is_none_or(|fit| fit.sure) {
                 self.caches.candidates.insert(key, solved.clone());
             }
             match solved {
@@ -713,11 +906,17 @@ impl<'a> Checker<'a> {
         if !args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty)) {
             return Ok(None);
         }
+        let mut fit = fit;
+        // an argument this generic body doesn't know yet decides nothing now
+        if args.iter().any(|&(_, v)| matches!(v, Val::Typed(t) if self.is_open(t))) {
+            fit.sure = false;
+        }
         Ok(Some(fit))
     }
 
     /// Evaluates bounds, parameter types, `where` clause, and result type for `(f, binders)`.
-    /// Returns `(Option<Fit>, cacheable)` where `cacheable` is true when no folder problems were emitted.
+    /// Returns `(Option<Fit>, cacheable)` where `cacheable` is true when no folder problems were emitted. In a generic
+    /// body, what a binder of the body decides and its bounds don't makes the fit unsure (section 19).
     fn instantiate_candidate(
         &mut self,
         f: EntityId,
@@ -728,6 +927,8 @@ impl<'a> Checker<'a> {
         let entity = self.s.entities.get(f);
         let mut env = Env::new(entity.file);
         let mut folder = Folder::new(self.s, self.stages);
+        folder.generic = true;
+        let mut sure = true;
 
         // Check predicate bounds (`a: Integer`, `a: Signed`, ...) for each bound generic parameter.
         for p in &h.params {
@@ -742,6 +943,12 @@ impl<'a> Checker<'a> {
             match folder.apply(&env, entity.node, pred, &[CtValue::Type(t)]) {
                 Ok(CtValue::Bool(true)) => {}
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                // a binder of this body: its bounds say it, or the instance will
+                Err(Stop::Generic) => {
+                    if !self.has_fact(pred, t)? {
+                        sure = false;
+                    }
+                }
                 _ => return Ok((None, folder.problems.is_empty())),
             }
         }
@@ -757,11 +964,18 @@ impl<'a> Checker<'a> {
         // Solve each parameter type in order (dependent types see earlier parameters).
         let mut params = SmallVec::<[TypeId; 4]>::new();
         for p in &h.params {
-            let ty = match self.solve(&mut folder, &env, f, p.ty, binders)? {
+            let ty = match self.solve(&mut folder, &env, f, p.ty, binders, &mut sure)? {
                 Some(t) => subst_inst(self, t),
                 None => return Ok((None, folder.problems.is_empty())),
             };
-            env.bind(p.name, CtValue::Typed(ty));
+            let index = params.len();
+            if p.kind != ParamKind::Run && ty == self.s.types.type_type() {
+                // `$U: type`: the type the call gives (`x.wrapTo(u8)`), for the rest of the signature
+                let given = binders.get(index).copied().flatten().unwrap_or(self.s.types.deferred());
+                env.bind(p.name, CtValue::Type(given));
+            } else {
+                env.bind(p.name, CtValue::Typed(ty));
+            }
             if let Some(b) = p.binder {
                 env.bind(b, CtValue::Type(ty));
             }
@@ -772,12 +986,13 @@ impl<'a> Checker<'a> {
             match folder.fold(&env, w) {
                 Ok(CtValue::Bool(true)) => {}
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(Stop::Generic) => sure = false,
                 _ => return Ok((None, folder.problems.is_empty())),
             }
         }
 
         let result = match h.result {
-            Some(r) => match self.solve(&mut folder, &env, f, r, binders)? {
+            Some(r) => match self.solve(&mut folder, &env, f, r, binders, &mut sure)? {
                 Some(t) => subst_inst(self, t),
                 None => return Ok((None, folder.problems.is_empty())),
             },
@@ -788,19 +1003,41 @@ impl<'a> Checker<'a> {
         if !clean {
             self.walk.foreign.append(&mut folder.problems);
         }
-        Ok((Some(Fit { params, result }), clean))
+        Ok((Some(Fit { params, result, sure }), clean))
     }
 
-    /// A signature's type for one call: a binder's value, a dependent type folded, or itself.
+    /// A signature's type for one call: a binder's value, a dependent type folded, a type holding binders with them
+    /// put in (`Tag(T)`), or itself. What a binder of the calling body decides is `Deferred` (and `sure` is cleared).
     #[inline]
-    fn solve(&self, folder: &mut Folder<'_>, env: &Env, f: EntityId, ty: TypeId, binders: &[Option<TypeId>]) -> Result<Option<TypeId>, Visit> {
+    fn solve(
+        &self,
+        folder: &mut Folder<'_>,
+        env: &Env,
+        f: EntityId,
+        ty: TypeId,
+        binders: &[Option<TypeId>],
+        sure: &mut bool,
+    ) -> Result<Option<TypeId>, Visit> {
         match *self.s.types.get(ty) {
             Type::Param { owner, index } if owner == f => Ok(binders.get(index as usize).copied().flatten()),
             Type::Dependent { node, .. } => match folder.ty(env, node) {
                 Ok(t) => Ok(Some(t)),
                 Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
+                Err(Stop::Generic) => {
+                    *sure = false;
+                    Ok(Some(self.s.types.deferred()))
+                }
                 Err(_) => Ok(None),
             },
+            _ if self.holds_param_of(ty, f) => {
+                let args: SmallVec<[CtValue; 4]> = (0..binders.len())
+                    .map(|i| match binders[i] {
+                        Some(t) => CtValue::Type(t),
+                        None => CtValue::Type(self.s.types.intern(Type::Param { owner: f, index: i as u16 })),
+                    })
+                    .collect();
+                Ok(Some(self.subst(ty, f, &args)))
+            }
             _ => Ok(Some(ty)),
         }
     }

@@ -29,6 +29,9 @@ Float :: fn($F: FloatFormat, $Lanes: usize = 1) -> type = builtin.float.make(F, 
 
 bool :: Mask()
 
+// the type of what doesn't return (`panic`, a loop with no `break`): it converts to every type
+never :: builtin.never.make()
+
 i8      :: SInt(8)
 i16     :: SInt(16)
 i32     :: SInt(32)
@@ -126,6 +129,48 @@ extend $T within $Lo..=$Hi {
 
     // back to the plain integer: nothing happens at run time
     get :: fn(self) -> Base(T) = builtin.integer.baseValue(self)
+}
+
+// ---- conversions (spec section 24): none is implicit, and each says what happens to a value that doesn't fit ----
+
+// `gen.cast` is `arith.extsi` or `arith.trunci` by the two widths, chosen where the body is specialized (DIL, doc/generics.md); the IR's
+// integers are signless, so an unsigned value's cast says so (`{unsigned}`: `arith.extui`)
+extend $T where Signed(T) {
+    // lossless only: every value of `T` is a value of `U` (the check that it is comes with restricted integers)
+    @inline
+    to :: fn(self, $U: type) -> U where Integer(U) {
+        return #ir(!T = T, !U = U) {
+            %r = gen.cast %self : T to U
+            scf.yield %r : U
+        }
+    }
+
+    // the low bits: `(bits - 1).wrapTo(T)`
+    @inline
+    wrapTo :: fn(self, $U: type) -> U where Integer(U) {
+        return #ir(!T = T, !U = U) {
+            %r = gen.cast %self : T to U
+            scf.yield %r : U
+        }
+    }
+}
+
+extend $T where Unsigned(T) {
+    @inline
+    to :: fn(self, $U: type) -> U where Integer(U) {
+        return #ir(!T = T, !U = U) {
+            %r = gen.cast %self {unsigned} : T to U
+            scf.yield %r : U
+        }
+    }
+
+    @inline
+    wrapTo :: fn(self, $U: type) -> U where Integer(U) {
+        return #ir(!T = T, !U = U) {
+            %r = gen.cast %self {unsigned} : T to U
+            scf.yield %r : U
+        }
+    }
 }
 
 // ---- wrapping ----

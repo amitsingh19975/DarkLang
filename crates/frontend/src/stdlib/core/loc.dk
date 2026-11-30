@@ -1,5 +1,6 @@
 use .syntax.{ Span }
 use .str.{ str }
+use .base.{ u32 }
 
 // A place in the source, at run time (section 45). `#loc` makes one: the place where it is written, which in a default argument is the
 // call site (`at: Loc = #loc`). A capture makes one for a part of an expression: `price#p * count#c` binds `p` and `c` to the places of

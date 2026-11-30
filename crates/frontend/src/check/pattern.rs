@@ -60,6 +60,16 @@ impl<'a> Checker<'a> {
     /// an or-pattern.
     fn pattern(&mut self, p: NodeId, ty: TypeId) -> Result<(), Visit> {
         let t = self.tree;
+        // against what a generic body doesn't know yet: its bindings are the instance's too
+        if ty == self.s.types.deferred() {
+            for i in first(t, p).index()..=p.index() {
+                let n = NodeId::new(i as i32);
+                if self.is_binding(n) || n == p {
+                    self.side.set(n, NodeState::Done, Some(ty));
+                }
+            }
+            return Ok(());
+        }
         match t.kind(p) {
             K::Wildcard | K::PatBind => {}
             K::PatValue => {
@@ -446,6 +456,37 @@ impl<'a> Checker<'a> {
             // its clauses' patterns are checked at their roots; its value is its `break`s'
             BuiltinForm::Loop | BuiltinForm::For => self.loop_value(n, builtin),
             BuiltinForm::LoopClause => Visit::Done(self.unit()),
+            // its value is the chosen branch's, known per instance
+            BuiltinForm::CompileTime => Visit::Soft,
+            // `!T = type`: folded with the parameters (`Base(a.Type)`)
+            BuiltinForm::IrTypeBind => match self.fold_type(captures[1]) {
+                Ok(_) => Visit::Done(self.unit()),
+                Err(v) => v,
+            },
+            // `%x = value`: a value the IR gets
+            BuiltinForm::IrBind => match self.value(captures[1]).and_then(|v| self.settle(captures[1], v)) {
+                Ok(_) => Visit::Done(self.unit()),
+                Err(v) => v,
+            },
+            // `#ir(binds) -> T { IR }`: a `T`; with no `-> T`, the type of where it goes (the IR is DIL's to check)
+            BuiltinForm::IrSnippet => {
+                if self.tree.kind(captures[0]) != K::None {
+                    for b in self.tree.nodes(captures[0]).collect::<SmallVec<[NodeId; 4]>>() {
+                        match self.side.state(b) {
+                            NodeState::Deferred | NodeState::Unvisited => return Visit::Blocked,
+                            NodeState::Poison => return Visit::Error,
+                            _ => {}
+                        }
+                    }
+                }
+                if self.tree.kind(captures[1]) == K::None {
+                    return Visit::Soft;
+                }
+                match self.fold_type(captures[1]) {
+                    Ok(t) => Visit::Done(t),
+                    Err(v) => v,
+                }
+            }
             BuiltinForm::Other => {
                 let name = match &form.builds {
                     crate::syntax::forms::Builds::Node { name, .. } => name.as_str(),

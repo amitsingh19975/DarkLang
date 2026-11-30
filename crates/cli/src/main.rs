@@ -137,6 +137,10 @@ struct Args {
     #[arg(long, value_enum, default_value_t = LibArg::Std)]
     lib: LibArg,
 
+    /// For a `.dk` program: check the libraries' function bodies too, not only the program's.
+    #[arg(long, default_value_t = false)]
+    check_lib: bool,
+
     /// For a `.dk` program: the folder holding the libraries (`core/`, `std/`). Without it, `DARK_LIB_DIR`.
     #[arg(long, value_name = "DIR")]
     lib_dir: Option<String>,
@@ -636,7 +640,7 @@ fn main() {
 }
 
 /// A `.dk` program through the front end: the libraries the workspace asks for (loaded from `--lib-dir` or
-/// `DARK_LIB_DIR`; nothing is built in), then the program, parsed, declared, and its functions' bodies checked. `--dump-cst`
+/// `DARK_LIB_DIR`; nothing is built in), then the program, parsed, declared, and its functions' bodies checked (the libraries' too with `--check-lib`). `--dump-cst`
 /// prints its tree.
 fn run_frontend(args: &Args) {
     use dark_lang_diagnostics::consumer::ErrorTrackingConsumer;
@@ -696,12 +700,13 @@ fn run_frontend(args: &Args) {
         let sources = &fe.session.sources;
         println!("{}", sources.tree(program).dump(sources.lexed(program)));
     }
-    // the program's functions' bodies checked (the libraries' are checked as the checker grows to cover them)
+    // the program's functions' bodies checked, and with `--check-lib` the libraries'
     let bodies: Vec<_> = (0..fe.session.entities.len())
         .map(|i| EntityId::new(i as i32))
         .filter(|&e| {
             let entity = fe.session.entities.get(e);
-            entity.file == program && matches!(entity.kind, EntityKind::Function(_))
+            (entity.file == program || (args.check_lib && files.contains(&entity.file)))
+                && matches!(entity.kind, EntityKind::Function(_))
         })
         .map(|e| fe.key(UnitId::Entity(e), EntityStage::Body))
         .collect();

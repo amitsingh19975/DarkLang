@@ -434,6 +434,7 @@ impl CheckTask {
                 tree,
                 tokens: s.sources.lexed(file),
                 header: h,
+                me: e,
                 params: tree.child(func, 1),
                 extension: entity.owner,
                 instances: SmallVec::new(),

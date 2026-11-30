@@ -2,6 +2,8 @@ use core.base
 use core.reflection
 use core.loc.{ Loc }
 use core.assert.{ assert }
+use core.option.{ Option }
+use core.ptr.{ Ptr }
 
 // The alignment of a block: a power of two, kept as its log2 so it is one byte and can't be anything else.
 Align :: struct(transparent) { log2: u8 }

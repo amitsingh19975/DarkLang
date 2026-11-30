@@ -248,7 +248,9 @@ impl<'a> Sizer<'a> {
                 }
             }
             Type::Nominal { .. } => return Err(SizeStop::Unsized(Unsized::Instance, None)),
-            Type::Param { .. } | Type::Dependent { .. } => return Err(SizeStop::Unsized(Unsized::Generic, None)),
+            Type::Param { .. } | Type::Dependent { .. } | Type::Deferred => {
+                return Err(SizeStop::Unsized(Unsized::Generic, None));
+            }
             Type::Type => return Err(SizeStop::Unsized(Unsized::CompileTime, None)),
             Type::Error => return Err(SizeStop::Unsized(Unsized::Error, None)),
         };

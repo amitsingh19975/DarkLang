@@ -3,6 +3,8 @@ use core.reflection
 use .allocator.{ Align }
 use core.loc.{ Loc }
 use core.assert.{ panic }
+use core.option.{ Option }
+use core.ptr.{ Ptr }
 
 // One type for the owner and the view, 16 bytes. The mode decides which: `in Any` is a view of a value that lives
 // somewhere else (no drop), and `Any` owns its value (dropped through the allocator of its provenance). No allocator is

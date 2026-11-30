@@ -6,9 +6,7 @@ use smallvec::SmallVec;
 
 use super::side::NodeState;
 use crate::comptime::value::CtValue;
-use super::{CalleeDesc, Checker, DefaultType, Method, Problem, Val, Visit};
-use crate::names::scope::{Lookup, lookup};
-use crate::units::entity::EntityKind;
+use super::{CalleeDesc, Checker, DefaultType, Problem, Val, Visit};
 use crate::ids::TypeId;
 use crate::syntax::{NodeId, NodeKind as K, Tok};
 use crate::types::header::Header;
@@ -240,6 +238,9 @@ impl<'a> Checker<'a> {
         if ty == self.s.types.error() {
             return Err(Visit::Error);
         }
+        if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
+            return Ok(self.s.types.deferred());
+        }
         let elem = match (self.s.types.get(ty), self.pointee(ty)) {
             (Type::Array { elem, .. }, _) => Some(*elem),
             (_, Some(pointee)) => {
@@ -261,19 +262,7 @@ impl<'a> Checker<'a> {
         }
         // `[]`'s overloads: the receiver type's extensions' members, the module's functions, and its type's module's
         let sub = self.s.common.subscript;
-        let mut overloads = self.methods(ty, sub)?;
-        let mut functions = self.op_functions(sub)?;
-        if let Type::Nominal { entity, .. } = self.s.types.get(ty) {
-            let home = self.s.entities.get(*entity).file;
-            if let Lookup::Found(ids) = lookup(&self.s.sources, &self.s.entities, home, sub) {
-                functions.extend(ids.into_iter().filter(|e| matches!(self.s.entities.get(*e).kind, EntityKind::Function(_))));
-            }
-        }
-        for f in functions {
-            if !overloads.iter().any(|m| m.f == f) {
-                overloads.push(Method { f, inst: None });
-            }
-        }
+        let overloads = self.overloads_of(sub, &[ty])?;
         if overloads.is_empty() {
             let name = self.ty_name(ty);
             let help = "a type is indexed by an overload of `[]`, in its `extend`:\n    [] :: fn.op.subscript(self, i: usize) -> T { ... }";

@@ -1,6 +1,7 @@
 //! Expressions, values, soft-literal fitting, locals, `var`, `return`, and type folding in bodies.
 
 use dark_lang_common::index::Index;
+use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
 use super::side::{NodeState, Resolution};
@@ -10,7 +11,7 @@ use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, TypeId};
 use crate::names::scope::Lookup;
 use crate::syntax::{NodeId, NodeKind as K, Tok};
-use crate::types::header::Header;
+use crate::types::header::{Header, ParamKind};
 use crate::types::ty::Type;
 use crate::units::entity::EntityKind;
 
@@ -25,6 +26,7 @@ impl<'a> Checker<'a> {
             K::Tuple if self.side.state(n) == NodeState::Soft => Ok(Val::Tuple(n)),
             K::Array if self.side.state(n) == NodeState::Soft => Ok(Val::Array(n)),
             K::Interp if self.side.state(n) == NodeState::Soft => Ok(Val::Interp(n)),
+            K::Call | K::Form if self.side.state(n) == NodeState::Soft => Ok(Val::Opaque(n)),
             K::Prefix if self.negative_literal(n).is_some() => {
                 Ok(Val::Int(self.negative_literal(n).expect("a literal")))
             }
@@ -51,6 +53,10 @@ impl<'a> Checker<'a> {
         if let Some(decl) = self.tree.local(id, n) {
             return self.local(n, decl);
         }
+        // a binder (`T` of `x: $T`, `$N: usize`, an extension's `$T`): a compile-time value
+        if let Some(t) = self.binder_value(id)? {
+            return Ok(Val::Typed(t));
+        }
         match self.lookup_module(id, true) {
             Lookup::Found(ids) if ids.len() == 1 => {
                 let e = ids[0];
@@ -68,6 +74,33 @@ impl<'a> Checker<'a> {
                 self.problem(n, Problem::Fold(FoldProblem::UnknownName { name, suggestion }))
             }
         }
+    }
+
+    /// The type of a binder named `id` as a value: `type` for a type binder, the parameter's type for a value one
+    /// (`$N: usize`). None when `id` names no binder of this function or its extension.
+    fn binder_value(&self, id: IdentifierId) -> Result<Option<TypeId>, Visit> {
+        let type_ty = self.s.types.type_type();
+        for p in &self.header.params {
+            if p.binder == Some(id) {
+                return Ok(Some(type_ty));
+            }
+            if p.name == id && matches!(p.kind, ParamKind::Const | ParamKind::Bake) {
+                return Ok(Some(p.ty));
+            }
+        }
+        let Some(ext) = self.extension else { return Ok(None) };
+        let Header::Extension { target, binders, .. } = self.header(ext)? else { return Ok(None) };
+        let Some(i) = binders.iter().position(|&b| b == id) else { return Ok(None) };
+        // a value parameter of the extended type (`N` of `extend FixedArray($T, $N)`) has that parameter's type
+        let me = self.s.types.intern(Type::Param { owner: ext, index: i as u16 });
+        if let Type::Nominal { entity, args } = self.s.types.get(*target)
+            && let Some(j) = args.iter().position(|a| *a == CtValue::Type(me) || *a == CtValue::Param { owner: ext, index: i as u16 })
+            && let Header::Record(h) = self.header(*entity)?
+            && let Some(p) = h.params.get(j)
+        {
+            return Ok(Some(p.ty));
+        }
+        Ok(Some(type_ty))
     }
 
     /// A local read: its declaration's type (a parameter's from the header).
@@ -113,8 +146,11 @@ impl<'a> Checker<'a> {
     pub(super) fn entity_value(&mut self, n: NodeId, e: EntityId) -> Result<Val, Visit> {
         let entity = self.s.entities.get(e);
         match entity.kind {
+            // a type, as a value of `type` (`typeInfo(Point)`, `sizeOf(u8)`)
+            EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait => Ok(Val::Typed(self.s.types.type_type())),
             EntityKind::Constant | EntityKind::Variable => match self.header(e)? {
                 Header::Constant(CtValue::Int(i)) => Ok(Val::Int(*i)),
+                Header::Constant(CtValue::Type(_)) => Ok(Val::Typed(self.s.types.type_type())),
                 Header::Constant(CtValue::Bool(_)) => self.default_type(DefaultType::Bool).map(Val::Typed),
                 Header::Variable(Some(t)) => Ok(Val::Typed(*t)),
                 Header::Variable(None) => self.unchecked_val(n, "a global whose type its value gives"),
@@ -146,8 +182,26 @@ impl<'a> Checker<'a> {
     pub(super) fn fit(&mut self, n: NodeId, v: Val, expected: TypeId) -> Result<(), Visit> {
         let err_ty = self.s.types.error();
         match v {
-            // `never` (a `return`, a `break`) is any type
-            Val::Typed(t) if t == expected || t == err_ty || expected == err_ty || t == self.never() => Ok(()),
+            // `never` (a `return`, a `break`) is any type; what a generic body defers is checked per instance
+            Val::Typed(t)
+                if t == expected
+                    || t == err_ty
+                    || expected == err_ty
+                    || t == self.never()
+                    || t == self.s.types.deferred()
+                    || expected == self.s.types.deferred() =>
+            {
+                Ok(())
+            }
+            // a literal, or any value, where a generic body's binder or deferred type goes: the instance checks it
+            _ if expected == self.s.types.deferred() => {
+                self.side.set(n, NodeState::Done, Some(expected));
+                Ok(())
+            }
+            Val::Int(_) | Val::Real(_) if matches!(self.s.types.get(expected), Type::Param { .. }) => {
+                self.side.set(n, NodeState::Done, Some(expected));
+                Ok(())
+            }
             Val::Typed(t) => {
                 let (expected, found) = (self.ty_name(expected), self.ty_name(t));
                 self.problem(n, Problem::Mismatch { expected, found })
@@ -188,6 +242,10 @@ impl<'a> Checker<'a> {
             Val::Tuple(tuple) => self.fit_tuple(n, tuple, expected),
             Val::Array(array) => self.fit_array(n, array, expected),
             Val::Interp(s) => self.fit_interp(n, s, expected),
+            Val::Opaque(o) => {
+                self.side.set(o, NodeState::Done, Some(expected));
+                Ok(())
+            }
             Val::Variant(call) => {
                 let callee = self.tree.child(call, 0);
                 let Some(name) = self.implicit_name(callee) else { return Err(Visit::Error) };
@@ -246,11 +304,14 @@ impl<'a> Checker<'a> {
     pub(super) fn fits(&self, v: Val, ty: TypeId) -> bool {
         let err_ty = self.s.types.error();
         match v {
-            Val::Typed(t) => t == ty || t == err_ty || ty == err_ty || t == self.never(),
+            _ if ty == self.s.types.deferred() => true,
+            Val::Typed(t) => t == ty || t == err_ty || ty == err_ty || t == self.never() || t == self.s.types.deferred(),
+            Val::Int(_) | Val::Real(_) if matches!(self.s.types.get(ty), Type::Param { .. }) => true,
             Val::Real(_) => matches!(self.s.types.get(ty), Type::Float { .. }),
             Val::Tuple(n) => self.tuple_shape_fits(n, ty),
             Val::Array(n) => self.array_parts(ty).is_some_and(|(_, len)| len as usize == self.tree.nodes(n).count()),
             Val::Interp(_) => self.interp_target(ty),
+            Val::Opaque(_) => true,
             Val::Int(i) => self.literal_fits(i, ty) == Some(true),
             Val::Member(name) => match self.s.types.get(ty) {
                 Type::Nominal { entity, .. } => matches!(
@@ -305,6 +366,10 @@ impl<'a> Checker<'a> {
                 Ok(t)
             }
             Val::Tuple(tuple) => self.settle_tuple(tuple),
+            Val::Opaque(_) => {
+                let help = "the compiler says nothing of its type here: write it, `x: T = ...`";
+                self.problem(n, Problem::NeedsType("this value".into()).help(help))
+            }
             Val::Array(array) => self.settle_array(n, array),
             Val::Interp(_) => {
                 let t = self.default_type(DefaultType::Interp)?;
@@ -392,6 +457,9 @@ impl<'a> Checker<'a> {
     /// A type written in this body, folded.
     pub(super) fn fold_type(&mut self, n: NodeId) -> Result<TypeId, Visit> {
         let mut folder = Folder::new(self.s, self.stages);
+        // a generic function's types hold its parameters (`Base(a.Type)` with `a: Integer`): what needs them waits for
+        // an instance, quietly
+        folder.generic = true;
         let folded = folder.ty_or_error(&self.env(), n);
         for p in folder.problems {
             self.walk.problems.push((p.at, Problem::Fold(p.problem)));
@@ -403,14 +471,28 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Where this body's types are folded: its file, and `Self` in an extension's member.
-    fn env(&self) -> Env {
+    /// Where this body's types are folded: its file, `Self` in an extension's member, and the function's parameters
+    /// (`a.Type`, a binder `T`).
+    pub(super) fn env(&self) -> Env {
         let mut env = Env::new(self.walk.file);
         if let Some(ext) = self.extension
             && let Some(Header::Extension { target, binders, .. }) = self.s.entities.header(ext)
         {
             let folder = Folder::new(self.s, self.stages);
             crate::types::header::extension_env(&folder, &mut env, ext, *target, binders);
+        }
+        for (i, p) in self.header.params.iter().enumerate() {
+            if let Some(b) = p.binder {
+                env.bind(b, CtValue::Type(p.ty));
+            }
+            match p.kind {
+                ParamKind::Run | ParamKind::Pack => env.bind(p.name, CtValue::Typed(p.ty)),
+                // `$U: type` is a type the call gives, `$N: usize` a value
+                _ if p.ty == self.s.types.type_type() => {
+                    env.bind(p.name, CtValue::Type(self.s.types.intern(Type::Param { owner: self.me, index: i as u16 })))
+                }
+                _ => env.bind(p.name, CtValue::Param { owner: self.me, index: i as u16 }),
+            }
         }
         env
     }

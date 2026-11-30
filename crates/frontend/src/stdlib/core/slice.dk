@@ -1,0 +1,16 @@
+use .base
+use .ptr
+
+// `len` values of `T` in a row, borrowed from what holds them (frontend-syntax.md section 26): a view, so it lives no longer than its
+// owner. A fixed array or a growable one converts to a slice at a call argument; a slice literal (`= []`, `[a, b]`) is a `FixedArray`
+// the slice views.
+@compiler(Slice)
+Slice :: struct($T: type) {
+    ptr: Ptr(T),
+    len: usize,
+}
+
+extend Slice($T) {
+    // `s[i]`: the `i`-th value (out of range stops the program: the VM's memory checks, and the bounds check that comes with lowering)
+    [] :: fn.op.subscript(self, i: usize) -> T = unsafe { self.ptr.add(i).read() }
+}

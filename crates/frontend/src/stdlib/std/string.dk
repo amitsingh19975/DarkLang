@@ -2,6 +2,7 @@ use core.base
 use core.str.{ str }
 use core.fmt.{ Writer, Format, Text, FromInterpolation }
 use .allocator.{ Align }
+use core.ptr.{ Ptr }
 
 
 // Owned, growable text: UTF-8 by convention. The fields are in `Array(T)`'s order, so `{ptr, len}` is a prefix that a `str` view reads as is.

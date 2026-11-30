@@ -2,6 +2,9 @@ use .base
 use .str.{ str }
 use .reflection
 use.syntax .syntax      // the forms: `if`, `for`, `match`
+use .slice.{ Slice }
+use .option.{ Option }
+builtin :: use @compiler(builtin)
 
 // Printing (frontend-syntax.md section 46). `{x}` writes `x` with its `Display`, `{x:?}` and `{x=}` with its `Debug`, through a `Writer`. An
 // interpolated string is a `Text` until it lands: written straight to a writer, made into a `String` through the context, or folded to a `str`

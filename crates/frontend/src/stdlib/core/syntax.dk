@@ -1,4 +1,6 @@
 use .fmt.{ Writer, Format }
+use .slice.{ Slice }
+use .base.{ u8, u32 }
 builtin :: use @compiler(builtin)
 
 // The compiler's own ids. `opaque`: no fields the language can see. The binding gives each its layout (a plain integer across the boundary)

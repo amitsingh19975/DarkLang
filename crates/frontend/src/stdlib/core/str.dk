@@ -1,5 +1,6 @@
 use .base
 use .literal.{ FromStringLiteral }
+use .slice.{ Slice }
 
 // `str` is core: a view needs no allocator. The owned, growable `String` is std's (std/string.dk).
 

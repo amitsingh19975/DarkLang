@@ -488,6 +488,29 @@ func.func @f(%a: i64) -> i64 {
     assert!(asm_items.iter().any(|i| i.label == "volatile"));
 }
 
+/// `gen.cast`'s hover says what it becomes, and its attributes complete `unsigned`.
+#[test]
+fn gen_cast_hover_and_unsigned_completion() {
+    let ws = WorkspaceIndex::new();
+    let src = "\
+func.func @f(%a: !gen.t<0: number>) -> i64 {
+  %w = gen.cast %a {unsigned} : !gen.t<0: number> to i64
+  func.return %w : i64
+}
+";
+    let analysis = Analysis::analyze(test_uri("gen.dil"), src, AnalysisConfig::default());
+    let at = find_pos(src, "gen.cast");
+    let hover = handlers::hover::handle(&analysis, Position::new(at.line, at.character + 4)).expect("hover on gen.cast");
+    let HoverContents::Markup(m) = hover.contents else {
+        panic!("expected markup");
+    };
+    assert!(m.value.contains("arith.extui"), "hover was:\n{}", m.value);
+    let in_attrs = find_pos(src, "unsigned}");
+    let comp = handlers::completion::handle(&analysis, &ws, in_attrs).expect("gen.cast completion");
+    let items = completion_items(comp);
+    assert!(items.iter().any(|i| i.label == "unsigned"), "got: {:?}", items.iter().map(|i| &i.label).collect::<Vec<_>>());
+}
+
 #[test]
 fn custom_dialect_can_participate_in_all_lsp_hooks() {
     use std::sync::Arc;
