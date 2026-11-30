@@ -943,3 +943,74 @@ mod more_ops {
         );
     }
 }
+
+/// An IR section of another file (a front end's `#ir` snippet), converted into a built function: its `%a` and `%b` are the
+/// function's arguments and its `T` a type the builder gives; its ops say where they are in that file.
+mod sections {
+    use std::sync::Arc;
+
+    use dark_lang_common::index::Index;
+    use dark_lang_common::lexer::source_manager::SourceManager;
+    use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+    use super::*;
+    use crate::lexer::Tok;
+    use crate::parser::convert::Section;
+    use crate::parser::cst::parse_region_cst;
+    use crate::parser::ir::source::SourceRegistry;
+
+    #[test]
+    fn a_section_runs_with_the_values_and_types_it_is_given() {
+        let ctx = Arc::new(crate::parser::ir::context::Context::new());
+        let mut b = Builder::with_context(ctx.clone());
+        let store = ctx.value_store().clone();
+        let text = "front end code #ir {\n  %r = arith.addi %a, %b : T\n  scf.yield %r : T\n}\n";
+        let strings = StringConsumer::new();
+        let consumer: Arc<dyn Consumer> = strings.clone();
+        let buf = Arc::new(crate::lexer::lex::lex(
+            store.clone(),
+            Arc::new(SourceManager::from_string("snippet.dk", text.to_owned())),
+            consumer.clone(),
+            dark_lang_diagnostics::code_registry(),
+        ));
+        let open = (0..buf.size())
+            .map(|i| dark_lang_common::lexer::token_buffer::TokenIndex::new(i as i32))
+            .find(|&t| buf.get_kind(t) == Tok::LBrace)
+            .expect("a `{`");
+        let alloc = dark_lang_adt::sync_bump::SyncBump::new();
+        let cst = parse_region_cst(ctx.clone(), &buf, open, &consumer, dark_lang_diagnostics::code_registry(), &alloc);
+        assert!(!cst.has_error);
+        let source = ctx.extension::<SourceRegistry>().add(buf.clone());
+
+        let i64 = b.i64();
+        let (a, bb) = (store.identifiers().intern("a"), store.identifiers().intern("b"));
+        b.func("add").arg("a", i64).arg("b", i64).returns(&[i64]).define(|b, args| {
+            let section = Section { buf: buf.clone(), cst: &cst.cst, source };
+            let out = b.ir_section(
+                section,
+                &[(a, args[0]), (bb, args[1])],
+                &[("T", i64)],
+                &[i64],
+                &consumer,
+                dark_lang_diagnostics::code_registry(),
+            );
+            out.unwrap_or_else(|| panic!("converts:\n{}", strings.take()))[0]
+        });
+        let built = b.finish().unwrap_or_else(|e| panic!("{e}"));
+        let printed = built.text();
+        assert!(printed.contains("scf.execute_region") && printed.contains("arith.addi %a, %b : i64"), "{printed}");
+        // the section's ops are located in the file they were written in
+        let module = &built.module;
+        let located = module
+            .block_ops(module.module_block())
+            .flat_map(|f| crate::parser::ir::walk::ops_under(module, f))
+            .filter(|&op| module.get_string(module.op(op).name) == "arith.addi")
+            .all(|op| module.op(op).loc.is_valid());
+        assert!(located, "{printed}");
+
+        let vm = crate::vm::Vm::new();
+        vm.set_leak_report(false);
+        vm.add_built(&built).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(vm.call("add", &[crate::vm::Value::Int(40), crate::vm::Value::Int(2)]), Ok(crate::vm::Value::Int(42)));
+    }
+}

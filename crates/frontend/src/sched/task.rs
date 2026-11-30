@@ -60,7 +60,7 @@ impl LexTask {
             s.consumer.clone(),
             s.codes.clone(),
         );
-        if file.lexed.set(lexed).is_err() {
+        if file.lexed.set(Arc::new(lexed)).is_err() {
             unreachable!("{} lexed twice", self.file);
         }
         // a file with lexer errors still has tokens (errors are tokens), so the parse goes on and reports more

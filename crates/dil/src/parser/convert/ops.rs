@@ -41,6 +41,15 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    /// A scope of values made outside the IR (a front end's, for a section it converts).
+    pub(super) fn with_values(values: impl IntoIterator<Item = (IdentifierId, ValueId)>) -> Self {
+        Scope {
+            barrier: false,
+            values: values.into_iter().collect(),
+            forward: Default::default(),
+        }
+    }
+
     /// The names defined in this scope.
     pub(super) fn value_names(&self) -> Vec<IdentifierId> {
         self.values.keys().copied().collect()
@@ -134,11 +143,7 @@ impl Converter<'_> {
         }
         // where it is named, so a message can point at the `%s` that defines it
         if at.first.is_valid() {
-            let span = self
-                .module
-                .intern_token_span(crate::parser::ir::loc::TokenSpan::from_toks(
-                    at.first, at.last,
-                ));
+            let span = self.token_span(crate::parser::ir::loc::TokenSpan::from_toks(at.first, at.last));
             self.module.value_mut(id).name_span = span;
         }
         id
@@ -310,12 +315,13 @@ impl Converter<'_> {
         if let Some(dialect) = self.module.resolve_dialect(self.ctx, op.dialect) {
             op.flags |= dialect.op_flags(&name);
         }
-        op.name_span = self
-            .module
-            .intern_token_span(crate::parser::ir::loc::TokenSpan::new(
-                at.first,
-                (at.last.value() - at.first.value()).max(0) as usize,
-            ));
+        op.name_span = self.token_span(crate::parser::ir::loc::TokenSpan::new(
+            at.first,
+            (at.last.value() - at.first.value()).max(0) as usize,
+        ));
+        if self.foreign.is_some() {
+            op.loc = self.foreign_loc(at);
+        }
         self.note_dialect_used(op.dialect);
 
         // operands

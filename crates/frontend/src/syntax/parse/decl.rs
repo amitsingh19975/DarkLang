@@ -1,6 +1,9 @@
 //! Types, binders, functions, syntax items, IR regions/parameters, records, enums, and traits.
 
+use std::sync::Arc;
+
 use dark_lang_common::pratt;
+use dark_lang_diagnostics::consumer::Consumer;
 
 use super::expr::Expr;
 use super::{NO_ASSIGN, Parser};
@@ -194,19 +197,33 @@ impl Parser<'_> {
         self.finish(m, K::IrParam);
     }
 
-    /// `{ IR }` (`.irRegion`), an `fn.ir` body: the IR section the lexer made of it, kept as its tokens for lowering
-    /// to hand to DIL's parser.
+    /// `{ IR }` (`.irRegion`), an `fn.ir` body: the IR section the lexer made of it, parsed here by DIL's parser from
+    /// its tokens where they are (its errors are this file's), and kept for lowering to convert (`Tree::ir`).
     pub(super) fn ir_region(&mut self) -> NodeId {
         let m = self.mark();
         if !matches!(self.kind(), Tok::IrFnBegin | Tok::IrSnippetBegin) {
             self.expected("an IR body (`{ ... }`)");
             return self.finish(m, K::Error);
         }
+        let open = self.tok(self.pos + 1);
         let close = self.closer(self.pos);
         while self.pos <= close {
             self.bump();
         }
-        self.finish(m, K::IrBody)
+        let id = self.finish(m, K::IrBody);
+        let consumer: Arc<dyn Consumer> = self.consumer.clone();
+        let out = dark_lang_dil::parser::cst::parse_region_cst(
+            self.cx.vm.context().clone(),
+            self.t,
+            open,
+            &consumer,
+            self.cx.codes.clone(),
+            &self.ir_alloc,
+        );
+        if !out.has_error {
+            self.ir.push((id, out.cst));
+        }
+        id
     }
 
     /// `(a: T, inout self, ...rest: T, $T: type, x: i32 = 1)`; in a function type (`in_type`) a parameter may be only

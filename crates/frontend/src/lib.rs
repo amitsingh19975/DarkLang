@@ -1,6 +1,7 @@
 pub mod check;
 pub mod comptime;
 pub mod ids;
+pub mod lower;
 pub mod names;
 pub mod report;
 pub mod sched;

@@ -136,6 +136,16 @@ pub struct Ty(pub(crate) crate::parser::ir::ids::TypeId);
 impl Ty {
     pub(crate) const POISON: Ty = Ty(crate::parser::ir::ids::TypeId::POISON);
 
+    /// A type already made in the builder's context (by a front end's own type mapping, say).
+    pub fn from_ir(id: crate::parser::ir::ids::TypeId) -> Ty {
+        Ty(id)
+    }
+
+    /// The type's id in the context.
+    pub fn ir(self) -> crate::parser::ir::ids::TypeId {
+        self.0
+    }
+
     /// The type that stands in for a mistake.
     pub fn is_poison(self) -> bool {
         self.0.base() == crate::parser::ir::ids::TypeId::POISON
@@ -713,6 +723,38 @@ impl Builder {
     #[track_caller]
     pub fn op(&mut self, name: &str) -> OpBuilder<'_> {
         OpBuilder::start(self, name, Location::caller())
+    }
+
+    /// An IR section of a front end's file (an `#ir` snippet), converted where the builder is: an `scf.execute_region` with
+    /// results of `results`, whose region is the section's. The section names `values` (`%a` is the identifier `a`) and
+    /// `types` (`: T`) as given. Returns the results, or none when the section had errors (reported to `consumer`, at the
+    /// front end's tokens).
+    #[track_caller]
+    pub fn ir_section(
+        &mut self,
+        section: crate::parser::convert::Section<'_>,
+        values: &[(IdentifierId, Value)],
+        types: &[(&str, Ty)],
+        results: &[Ty],
+        consumer: &Arc<dyn Consumer>,
+        codes: Arc<dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry>,
+    ) -> Option<Values> {
+        let op = self.create_op("scf.execute_region", Location::caller());
+        let mut out = Values::new();
+        for &ty in results {
+            let v = self.new_value(ty, ValueDef::OpResult { op });
+            self.module.op_mut(op).results.push((v.id, crate::parser::ir::loc::TokenSpanIndex::INVALID));
+            out.0.push(v);
+        }
+        // the converter works on a module it owns: this one, lent for the section
+        let placeholder = Module::new(self.module.buf.clone(), self.registry.clone(), TargetTriple::default());
+        let module = std::mem::replace(&mut self.module, placeholder);
+        let values: Vec<(IdentifierId, ValueId)> = values.iter().map(|&(n, v)| (n, v.id)).collect();
+        let types: Vec<(&str, crate::parser::ir::ids::TypeId)> = types.iter().map(|&(n, t)| (n, t.0)).collect();
+        let (module, _, failed) =
+            crate::parser::convert::convert_region_into(&self.ctx, module, op, section, &values, &types, consumer, codes);
+        self.module = module;
+        (!failed).then_some(out)
     }
 
     /// Makes the (empty) op node in the current block and returns it.

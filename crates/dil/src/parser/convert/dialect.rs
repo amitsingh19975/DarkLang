@@ -464,6 +464,8 @@ impl Converter<'_> {
         at: Where,
     ) -> Option<OpId> {
         let dialect_id = match self.cst.op_info(node).map(|info| info.kind) {
+            // a section of another module's buffer was parsed with a registry of its own: its dialect, by name, in this module's
+            Some(OpKind::Known { .. }) if self.foreign.is_some() => self.lookup_dialect(name, crate::parser::ir::dialect::dialect::ParseContext::OpBody),
             Some(OpKind::Known { dialect, .. }) => dialect,
             // unknown to every dialect: the parser reported it
             _ => return None,
@@ -482,9 +484,10 @@ impl Converter<'_> {
         }
         // the span covers the whole name, so post-passes can mark it
         let name_len = (at.last.value() - at.first.value()).max(0) as usize;
-        op.name_span = self
-            .module
-            .intern_token_span(TokenSpan::new(at.first, name_len));
+        op.name_span = self.token_span(TokenSpan::new(at.first, name_len));
+        if self.foreign.is_some() {
+            op.loc = self.foreign_loc(at);
+        }
         self.note_dialect_used(dialect_id);
         // an op created ahead of time (a `type.def`) keeps its identity
         let id = match self.predeclared.remove(&node) {
@@ -1181,7 +1184,11 @@ impl<'a> OpConv<'_, 'a> {
         op.dialect = dialect_id;
         op.flags = flags;
         op.parent = block;
-        op.name_span = module.intern_token_span(TokenSpan::new(at, 1));
+        op.name_span = if self.conv.foreign.is_some() {
+            crate::parser::ir::loc::TokenSpanIndex::INVALID
+        } else {
+            module.intern_token_span(TokenSpan::new(at, 1))
+        };
         let id = module.add_op(op);
         module.append_op(block, id);
         id
@@ -1285,10 +1292,7 @@ impl<'a> OpConv<'_, 'a> {
     /// `node`, so a mistake about them can point there (and offer to change them).
     pub fn set_results_site(&mut self, region: crate::parser::ir::ids::RegionId, node: NodeId) {
         let at = self.conv.loc(node);
-        let span = self
-            .conv
-            .module
-            .intern_token_span(TokenSpan::from_toks(at.first, at.last));
+        let span = self.conv.token_span(TokenSpan::from_toks(at.first, at.last));
         self.conv.module.region_mut(region).ret_span = span;
     }
 

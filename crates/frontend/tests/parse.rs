@@ -13,12 +13,8 @@ use dark_lang_frontend::session::Frontend;
 use dark_lang_frontend::syntax::Tree;
 use dark_lang_frontend::units::{FileStage, UnitId};
 use dark_lang_frontend::workspace::Workspace;
-use dark_lang_adt::sync_bump::SyncBump;
 use dark_lang_common::cst::NodeId;
-use dark_lang_common::lexer::token_buffer::TokenIndex;
-use dark_lang_diagnostics::consumer::Consumer;
-use dark_lang_dil::parser::cst::{CstOps, parse_region_cst};
-use dark_lang_frontend::syntax::Tok;
+use dark_lang_dil::parser::cst::CstOps;
 
 /// The tests' own library (the compiler has none built in): `forms.dk` declares its forms, `uses.dk` imports them.
 const LIB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lib");
@@ -274,35 +270,27 @@ fn an_ir_snippet_is_a_form_with_value_and_type_bindings() {
 
 #[test]
 fn an_ir_section_parses_as_ir_where_it_is_in_the_file() {
-    // what lowering does: DIL's parser on the section's tokens, where they are in the file's buffer
+    // DIL's parser on the section's tokens, where they are in the file's buffer, when the file is parsed: its tree is kept
+    // for lowering, and its errors are the file's
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
     let pk = fe.add_package("app");
-    let src = "f :: fn.ir() {\n    %r = arith.addi %a, %a : i32\n    %s = 1 +\n}";
+    let src = "f :: fn.ir() {\n    %r = arith.addi %a, %a : i32\n}\ng :: fn.ir() {\n    %r = arith.addi %a, %a : i32\n    %s = 1 +\n}";
     let f = fe.add_file(pk, "x.dk", src);
     fe.run(&[fe.key(UnitId::File(f), FileStage::Parsed)]);
-    assert!(consumer.take().is_empty(), "the language's side has no error");
+    let report = consumer.take();
+    assert!(report.contains("x.dk:6:"), "the IR's error is reported at its line in the file:\n{report}");
+    let tree = fe.session.sources.tree(f);
+    // the one that parsed is kept, by its `IrBody`; the other isn't
+    assert_eq!(tree.ir.len(), 1);
+    let (body, cst) = &tree.ir[0];
+    assert_eq!(tree.kind(*body), dark_lang_frontend::syntax::NodeKind::IrBody);
     let tokens = fe.session.sources.lexed(f);
-    let begin = (0..tokens.size())
-        .map(|i| TokenIndex::new(i as i32))
-        .find(|&i| tokens.get_kind(i) == Tok::IrFnBegin)
-        .expect("a section");
-    let open = TokenIndex::new(begin.value() + 1);
-    let out = parse_region_cst(
-        fe.session.vm.context().clone(),
-        tokens,
-        open,
-        &(consumer.clone() as Arc<dyn Consumer>),
-        dark_lang_diagnostics::code_registry(),
-        &SyncBump::new(),
-    );
-    let ops: Vec<String> = (0..out.cst.len())
-        .filter_map(|n| out.cst.op_info(NodeId::new(n as i32)))
+    let ops: Vec<String> = (0..cst.len())
+        .filter_map(|n| cst.op_info(NodeId::new(n as i32)))
         .map(|op| tokens.value_store.string_literals_ref().get(op.kind.name()).to_string())
         .collect();
-    assert_eq!(ops.first().map(String::as_str), Some("arith.addi"), "{ops:?}");
-    let report = consumer.take();
-    assert!(out.has_error && report.contains("x.dk:3:"), "{report}");
+    assert_eq!(ops, ["arith.addi"]);
 }
 
 // MARK: Syntax imports

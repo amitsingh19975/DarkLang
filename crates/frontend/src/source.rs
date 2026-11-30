@@ -14,7 +14,8 @@ pub struct SourceFile {
     /// Its module's name: the file's name without `.dk` (`syntax` for `syntax.dk`).
     pub module: String,
     pub text: Arc<SourceManager>,
-    pub lexed: OnceLock<Tokens>,
+    /// Shared: the IR context's `SourceRegistry` holds it too, so lowered IR is located in it (frontend-arch.md section 10).
+    pub lexed: OnceLock<Arc<Tokens>>,
     /// Set once by the file's `ParseTask` (the file's `Parsed` stage says it is there).
     pub tree: OnceLock<Tree>,
     /// Its names, set once by its `DeclareTask` (its `Declared` stage says they are there).
@@ -250,6 +251,12 @@ impl Sources {
 
     #[inline]
     pub fn lexed(&self, id: FileId) -> &Tokens {
+        self.lexed_arc(id)
+    }
+
+    /// The file's tokens, shared (what the IR context's `SourceRegistry` holds for lowered code's locations).
+    #[inline]
+    pub fn lexed_arc(&self, id: FileId) -> &Arc<Tokens> {
         self.get(id)
             .lexed
             .get()

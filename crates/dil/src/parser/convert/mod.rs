@@ -129,6 +129,57 @@ pub fn convert_with(
     }
 }
 
+/// An IR section of a front end's file: an `#ir` snippet or an `fn.ir` body, parsed where it is with
+/// [`crate::parser::cst::parse_region_cst`].
+pub struct Section<'a> {
+    /// The front end's buffer the section's tokens are in.
+    pub buf: Arc<TokenizedBuffer>,
+    /// The section's tree: a `Module` holding its `Region`.
+    pub cst: &'a Cst,
+    /// The buffer in the context's `SourceRegistry`: the converted ops' locations name its tokens.
+    pub source: u32,
+}
+
+/// Converts `section`'s region into `module` as a region of `parent`, which must be in it. The section names the values and
+/// types the front end gives it: `values` by their names (`%a` is the identifier `a`), `types` by the bare names its types use
+/// (`: T`, as a `where` clause names them). Returns the module, the region (none for a section with no region) and whether it
+/// had errors (reported to `consumer`, at the front end's tokens).
+pub fn convert_region_into(
+    ctx: &Context,
+    module: Module,
+    parent: crate::parser::ir::ids::OpId,
+    section: Section<'_>,
+    values: &[(dark_lang_common::value_store::IdentifierId, crate::parser::ir::ids::ValueId)],
+    types: &[(&str, TypeId)],
+    consumer: &Arc<dyn Consumer>,
+    codes: Arc<DiagnosticCodeRegistry>,
+) -> (Module, Option<crate::parser::ir::ids::RegionId>, bool) {
+    let diag_buf = section.buf.clone();
+    let conv = TokenDiagnosticConverter::new(&diag_buf);
+    let emitter = Emitter::with_registry(consumer, &conv, codes);
+    let mut c = Converter::new(ctx, section.buf, section.cst, &emitter, module);
+    c.foreign = Some(section.source);
+    c.prepare();
+    // what the front end gives the section: an outer scope of values, and names for types
+    c.scopes.push(ops::Scope::with_values(values.iter().copied()));
+    c.local_types.push(types.iter().map(|&(n, t)| (n.to_owned(), t)).collect());
+    c.cur_block = c.module.op(parent).parent;
+    let region_node = c
+        .child_nodes(section.cst.root)
+        .into_iter()
+        .find(|&n| c.kind(n) == NodeKind::Region);
+    let region = region_node.map(|node| {
+        let r = c.region(node, parent);
+        c.module.op_mut(parent).regions.push(r);
+        r
+    });
+    c.local_types.pop();
+    c.scopes.pop();
+    c.resolve_symbols();
+    c.finish_dialects();
+    (c.module, region, c.has_error)
+}
+
 /// The body of a region left unconverted (see `Converter::shell_regions`).
 pub(crate) struct Deferred {
     /// The op and region the body belongs to.
@@ -188,6 +239,10 @@ pub(crate) struct Converter<'a> {
     /// How deep location aliases are being followed.
     loc_alias_depth: u32,
 
+    /// Converting a section of a front end's buffer into a module of its own (`convert_region_into`): the section's source in the
+    /// `SourceRegistry`, which its ops' locations name.
+    foreign: Option<u32>,
+
     /// `type.def` symbols by the path of the module around them and their name.
     type_defs: HashMap<Vec<String>, typedef::TypeDef>,
     type_def_keys: HashMap<NodeId, Vec<String>>,
@@ -243,6 +298,7 @@ impl<'a> Converter<'a> {
             predeclared: HashMap::new(),
             adopted: Vec::new(),
             par: false,
+            foreign: None,
             shell_regions: Default::default(),
             deferred: Vec::new(),
             dialect_lookups: Default::default(),
@@ -296,6 +352,29 @@ impl Converter<'_> {
         self.finish_scope();
         self.regions.pop();
         defined
+    }
+
+    // MARK: Locations
+
+    /// The module's index of the tokens `span`, or none for a section of another module's buffer (`convert_region_into`): its
+    /// tokens are not the module's, and its ops say where they are with a `Loc::Source` instead.
+    pub(crate) fn token_span(&mut self, span: crate::parser::ir::loc::TokenSpan) -> crate::parser::ir::loc::TokenSpanIndex {
+        if self.foreign.is_some() {
+            return crate::parser::ir::loc::TokenSpanIndex::INVALID;
+        }
+        self.module.intern_token_span(span)
+    }
+
+    /// Where an op converted from a section of a front end's buffer is: its tokens there.
+    fn foreign_loc(&mut self, at: Where) -> crate::parser::ir::loc::LocId {
+        match self.foreign {
+            Some(source) if at.first.is_valid() => self.module.add_location(crate::parser::ir::loc::Loc::Source {
+                source,
+                first: at.first.value() as u32,
+                last: at.last.value().max(at.first.value()) as u32,
+            }),
+            _ => crate::parser::ir::loc::LocId::INVALID,
+        }
     }
 
     // MARK: Tree access

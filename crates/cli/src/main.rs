@@ -717,4 +717,59 @@ fn run_frontend(args: &Args) {
     if consumer.seen_error() {
         std::process::exit(1);
     }
+    // `--run f`: the program lowered to DIL (as IR, through the builder) and `f` run on the VM
+    if let Some(function) = &args.run {
+        let Some(main) = (0..fe.session.entities.len()).map(|i| EntityId::new(i as i32)).find(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == program
+                && matches!(entity.kind, EntityKind::Function(_))
+                && entity.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == function.as_str())
+        }) else {
+            eprintln!("error: the program has no function `{function}` to run");
+            std::process::exit(1);
+        };
+        let lowered = match dark_lang_frontend::lower::lower(&mut fe, &[main]) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        };
+        if consumer.seen_error() {
+            std::process::exit(1);
+        }
+        if args.dump_ir {
+            println!("{}", lowered.built.text());
+        }
+        let vm = dark_lang_dil::vm::Vm::new();
+        if let Err(e) = vm.add_built_named(&lowered.built, name) {
+            eprintln!("error: the lowered program doesn't load:\n{e}");
+            std::process::exit(1);
+        }
+        let values: Vec<dark_lang_dil::vm::Value> = args
+            .run_args
+            .iter()
+            .map(|a| match a.parse::<i64>() {
+                Ok(i) => dark_lang_dil::vm::Value::Int(i),
+                Err(_) => match a.parse::<f64>() {
+                    Ok(f) => dark_lang_dil::vm::Value::Float(f),
+                    Err(_) => {
+                        eprintln!("error: `--arg {a}` is not a number");
+                        std::process::exit(1);
+                    }
+                },
+            })
+            .collect();
+        match vm.call(&lowered.roots[0].1, &values) {
+            Ok(dark_lang_dil::vm::Value::Int(i)) => println!("{i}"),
+            Ok(dark_lang_dil::vm::Value::Float(f)) => println!("{f}"),
+            // a function that returns nothing
+            Ok(dark_lang_dil::vm::Value::Struct(fields)) if fields.is_empty() => {}
+            Ok(v) => println!("{v:?}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
 }

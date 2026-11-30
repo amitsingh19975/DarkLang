@@ -531,6 +531,13 @@ so one build reports every independent error.
   `struct(packed)` `packed`; DIL `types.md`).
 - `LoadTask` reaches `Runnable` when the entity and its callees are lowered and the VM has loaded them (the lowered DIL
   is added as IR, not text).
+- **Built so far** (`crates/frontend/src/lower`, `dark prog.dk --run main`): one function per instance (its binders' types, taken
+  from each call's arguments; a generic extension's from the receiver), queued from the roots and checked (`Body`) before it is
+  lowered; literals, locals, parameters, calls and operators (`func.call` of the instance), methods, `return`, `unsafe` and `#ir`.
+  An `#ir` snippet's IR is parsed with the file (the parser keeps its tree in `Tree::ir`; its errors are the file's), and lowering
+  converts it where it is (`Builder::ir_section`: an `scf.execute_region` whose region DIL's converter makes from that tree, with the parameters, its `%x = v` and its `!T = type` named), and every op carries
+  `Loc::Source` of the `.dk` tokens (the file's buffer is in the IR context's `SourceRegistry`). A function whose body is only
+  an `#ir` snippet is marked `inline` (always inlined). A generic body other than `#ir` waits for instance checking.
 
 ## 11. Data layout, speed and caching
 

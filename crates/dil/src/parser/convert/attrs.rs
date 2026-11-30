@@ -375,8 +375,7 @@ impl Converter<'_> {
         let last = ends.last().copied().unwrap_or(at.last);
         let count = (last.value() - at.first.value()).max(0) as usize;
         let span = if at.first.is_valid() {
-            self.module
-                .intern_token_span(crate::parser::ir::loc::TokenSpan::new(at.first, count))
+            self.token_span(crate::parser::ir::loc::TokenSpan::new(at.first, count))
         } else {
             NO_SPAN
         };

@@ -225,8 +225,8 @@ node_kinds! {
     /// `%name: [mode] T`: an `fn.ir` parameter (section 7's `IrParam`): (`Ssa`, `Mode` | None, type).
     IrParam,
     /// An `fn.ir` body or an `#ir` snippet's (`.irRegion`): the section's begin token, its IR tokens (as the IR's lexer
-    /// made them, in this file's buffer) and its end token. Lowering parses them where they are, from the `{` to the
-    /// `}`, with DIL's parser (`parse_region_cst`).
+    /// made them, in this file's buffer) and its end token. The parser parses them where they are, from the `{` to the
+    /// `}`, with DIL's parser (`parse_region_cst`), and keeps the tree in `Tree::ir` for lowering to convert.
     IrBody,
     /// `struct(c) { ... }`, `struct.comptime($R: type) { ... }`: (variant `Member` | None, `Repr` | None, fields...).
     Struct,
@@ -262,6 +262,9 @@ pub struct Tree {
     pub decls: Vec<LocalDecl>,
     /// Parallel to `decls`: index of the previous declaration in the same scope (`u32::MAX` = none).
     pub(crate) prev_in_scope: Vec<u32>,
+    /// Each `IrBody` (an `#ir` snippet, an `fn.ir` body) with its IR, parsed by DIL's parser where the file was parsed
+    /// (in node order): lowering converts it into the function it builds.
+    pub ir: Vec<(NodeId, dark_lang_dil::parser::cst::Cst)>,
 }
 
 /// A scope of a body: the one around it, if any, plus its per-scope local chain and 64-bit Bloom filter (16 bytes).
@@ -360,6 +363,12 @@ impl Tree {
                 Option::None => return Option::None,
             }
         }
+    }
+
+    /// The IR tree of the `IrBody` `n`: none when its IR didn't parse (reported where the file was parsed).
+    pub fn ir_section(&self, n: NodeId) -> Option<&dark_lang_dil::parser::cst::Cst> {
+        let i = self.ir.binary_search_by_key(&n, |(id, _)| *id).ok()?;
+        Some(&self.ir[i].1)
     }
 
     /// The form a `Form` node is of.

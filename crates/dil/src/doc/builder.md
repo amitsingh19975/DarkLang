@@ -55,6 +55,14 @@ against its op, a constant against its type's width. What needs the whole module
 dominance, unresolved symbols, a dialect's `check` hook) is for the checking passes;
 `CheckCx::new` runs the hooks over built IR.
 
+## IR sections of another file
+
+A front end's `#ir` snippet is IR text in the front end's own buffer. `b.ir_section(section, values, types, results, …)`
+converts it where the builder is: an `scf.execute_region` with `results`, whose region the converter makes from the
+section's tree (`parse_region_cst`), naming `values` (`%a` is the identifier `a`) and `types` (`: T`) as given. Its ops
+carry `Loc::Source` of the section's tokens (the buffer registered in the context's `SourceRegistry`), so a message about
+one points at the front end's source. `Ty::from_ir` gives a builder type for a type the front end made in the same context.
+
 ## Names
 
 Values are named `%0`… per function and blocks `bb0`… per region, so the output parses back.
