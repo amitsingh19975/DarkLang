@@ -17,7 +17,7 @@ use dark_lang_common::{
 use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 
 use crate::{
-    lexer::{lex::TokenizedBuffer, lex::lex, tokens::IrTokenKind},
+    lexer::{lex::TokenizedBuffer, lex::lex, Tok},
     parser::{
         cst::{Cst, CstChild, NodeId, node::NodeKind, parse_cst},
         ir::context::Context,
@@ -171,7 +171,7 @@ impl Parsed {
                 CstChild::Token(t) => {
                     if matches!(
                         self.buf.get_kind(t),
-                        IrTokenKind::FileStart | IrTokenKind::FileEnd
+                        Tok::FileStart | Tok::FileEnd
                     ) {
                         continue;
                     }

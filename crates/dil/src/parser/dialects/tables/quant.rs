@@ -33,7 +33,7 @@ use crate::parser::{
 };
 
 use super::Hooks;
-use crate::lexer::tokens::IrTokenKind::Colon;
+use crate::lexer::Tok::Colon;
 
 pub(super) fn hooks() -> Hooks {
     Hooks {
@@ -183,7 +183,7 @@ fn builtin(name: &str, _params: &[TypeId], text: &str) -> Option<Builtin> {
 
 /// `<…>` as written, up to its closing `>`: the parameters are read from the text of the type.
 pub(super) fn parse_type(p: &mut Parser, _name: &str) -> CstParserResult {
-    use crate::lexer::tokens::IrTokenKind::{LAngle, RAngle};
+    use crate::lexer::Tok::{LAngle, RAngle};
     if !p.at(LAngle) {
         return CstParserResult::Skip;
     }

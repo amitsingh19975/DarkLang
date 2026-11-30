@@ -5,6 +5,7 @@ use std::sync::Arc;
 use dark_lang_common::lexer::chunks::{ChunkConfig, lex_parallel};
 use dark_lang_common::lexer::engine;
 use dark_lang_common::lexer::source_manager::SourceManager;
+use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_common::value_store::SharedValueStores;
 use dark_lang_diagnostics::consumer::StringConsumer;
@@ -306,12 +307,71 @@ fn a_mismatched_bracket_is_balanced_by_a_recovery_token() {
     assert_eq!(show(&t), ["Identifier:a", "Error:)"]);
 }
 
+// MARK: IR sections
+
+/// The kinds of `src`'s tokens.
+fn kinds(src: &str) -> Vec<String> {
+    let (t, report) = lexed(src);
+    assert!(report.is_empty(), "{src}: {report}");
+    (1..t.size() - 1)
+        .map(|i| format!("{:?}", t.get_kind(token(&t, i))))
+        .collect()
+}
+
+#[test]
+fn an_ir_body_is_a_section_of_ir_tokens() {
+    // after `fn.ir` and its header, the `{ ... }` is lexed by the IR's rules (`%` and `^` are its own tokens), between
+    // a begin and an end token; the header is the language's (`%` an operator)
+    let k = kinds("f :: fn.ir(%a: i32) -> i32 {\n    ^bb0: func.return %a : i32\n}");
+    let begin = k.iter().position(|k| k == "IrFnBegin").expect("a section");
+    assert_eq!(&k[begin + 1..begin + 4], ["LBrace", "Caret", "Identifier"], "{k:?}");
+    assert!(k[begin..].contains(&"Percentage".to_string()) && !k[..begin].contains(&"Percentage".to_string()), "{k:?}");
+    assert_eq!(&k[k.len() - 2..], ["RBrace", "IrFnEnd"]);
+    // an `#ir` snippet's body: the other pair; its bindings are the language's tokens
+    let k = kinds("x := #ir(%p = &y, !T = i32) -> T { %r = arith.addi %p, %p : T }");
+    let begin = k.iter().position(|k| k == "IrSnippetBegin").expect("a section");
+    assert!(!k[..begin].contains(&"Percentage".to_string()), "{k:?}");
+    assert_eq!(k.last().map(String::as_str), Some("IrSnippetEnd"));
+}
+
+#[test]
+fn the_ir_tokens_are_the_ir_lexers() {
+    let (t, report) = lexed("f :: fn.ir() { %r = arith.constant 1 : i32 }");
+    assert!(report.is_empty(), "{report}");
+    let begin = (0..t.size())
+        .map(|i| token(&t, i))
+        .find(|&i| t.get_kind(i) == Tok::IrFnBegin)
+        .expect("a section");
+    // the section's own token text, and its pair; the IR's brackets are paired in the file's buffer too
+    let end = t.get_matched_closing_token(begin);
+    assert_eq!(t.get_kind(end), Tok::IrFnEnd);
+    let open = TokenIndex::new(begin.value() + 1);
+    assert_eq!(t.get_matched_closing_token(open).value(), end.value() - 1);
+    let text: Vec<_> = (begin.value() + 1..end.value())
+        .map(|i| t.get_token_text(TokenIndex::new(i)).into_owned())
+        .collect();
+    assert_eq!(text, ["{", "%", "r", "=", "arith", ".", "constant", "1", ":", "i32", "}"]);
+}
+
+#[test]
+fn a_header_that_ends_opens_no_section() {
+    // a bodiless `fn.ir` ends at its line: the next function's `{` is the language's
+    let section = |k: Vec<String>| k.iter().any(|k| k.starts_with("Ir"));
+    assert!(!section(kinds("h :: fn.ir(%a: i32) -> i32\nk :: fn() { }")));
+    // a function type with a default, and `ir` that isn't glued after `fn.` or `#`
+    assert!(!section(kinds("f: fn.ir(i32) -> i32 = g\nif ir { }")));
+    // a header that goes on over lines: after a `,`, at `->`, or the `{` on the next line
+    let k = kinds("f :: fn.ir(%a: i32,\n  %b: i32)\n    -> i32\n{\n    func.return %a : i32\n}");
+    assert!(k.contains(&"IrFnBegin".to_string()), "{k:?}");
+}
+
 #[test]
 fn a_large_file_lexed_in_chunks_is_the_file_lexed_whole() {
     let mut src = String::new();
     for i in 0..2000 {
         src += &format!(
-            "// f{i}\nf{i} :: fn(a: i32) -> i32 {{\n    x := a + {i} * 2.5 // tail\n    log(\"{{x:>8}} {{a=}}\")\n    return x /* c */\n}}\n"
+            "// f{i}\nf{i} :: fn(a: i32) -> i32 {{\n    x := a + {i} * 2.5 // tail\n    log(\"{{x:>8}} {{a=}}\")\n    return x /* c */\n}}\n\
+             g{i} :: fn.ir(%a: i32) -> i32 {{\n    %r = arith.addi %a, %a : i32 // ir\n    func.return %r : i32\n}}\n"
         );
     }
     let codes = dark_lang_diagnostics::code_registry();

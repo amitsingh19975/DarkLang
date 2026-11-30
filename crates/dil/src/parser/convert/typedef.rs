@@ -104,7 +104,7 @@ impl Converter<'_> {
             let written_as_string = self
                 .child_tokens(name_node)
                 .first()
-                .is_some_and(|&t| self.token_kind(t) == IrTokenKind::StringLiteral);
+                .is_some_and(|&t| self.token_kind(t) == Tok::StringLiteral);
             if written_as_string {
                 continue;
             }
@@ -403,7 +403,7 @@ fn is_relevant(cst: &Cst, buf: &TokenizedBuffer, item: NodeId) -> bool {
             // written as a string: the generic form, which has no custom name
             if tokens
                 .peek()
-                .is_some_and(|&t| buf.get_kind(t) == IrTokenKind::StringLiteral)
+                .is_some_and(|&t| buf.get_kind(t) == Tok::StringLiteral)
             {
                 return false;
             }

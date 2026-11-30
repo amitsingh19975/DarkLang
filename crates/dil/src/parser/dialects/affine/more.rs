@@ -19,7 +19,7 @@ use std::fmt;
 
 use dark_lang_diagnostics::errors::diganostic_error::{InvalidAffine, UnexpectedOperandCount};
 
-use crate::lexer::tokens::IrTokenKind::{Comma, LBracket, LParen, RBracket, RParen};
+use crate::lexer::Tok::{Comma, LBracket, LParen, RBracket, RParen};
 use crate::parser::{
     convert::dialect::{ConvertResult, OpConv},
     cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
@@ -74,7 +74,7 @@ struct SubscriptGrammar;
 
 impl crate::parser::cst::expr::ExprGrammar for SubscriptGrammar {
     fn infix(&self, p: &Parser) -> Option<crate::parser::cst::expr::Infix> {
-        use crate::lexer::tokens::IrTokenKind::{Identifier, Minus, Plus, Star};
+        use crate::lexer::Tok::{Identifier, Minus, Plus, Star};
         use crate::parser::cst::expr::Infix;
         Some(match p.peek() {
             Plus | Minus => Infix::left(1, 1),
@@ -87,7 +87,7 @@ impl crate::parser::cst::expr::ExprGrammar for SubscriptGrammar {
     }
 
     fn prefix(&self, p: &Parser) -> Option<crate::parser::cst::expr::Prefix> {
-        use crate::lexer::tokens::IrTokenKind::{Identifier, Minus};
+        use crate::lexer::Tok::{Identifier, Minus};
         use crate::parser::cst::expr::Prefix;
         if p.at(Minus) {
             return Some(Prefix::new(3));
@@ -97,7 +97,7 @@ impl crate::parser::cst::expr::ExprGrammar for SubscriptGrammar {
     }
 
     fn atom(&self, p: &mut Parser) -> Option<crate::parser::cst::marker::CompletedMarker> {
-        use crate::lexer::tokens::IrTokenKind::{IntLiteral, Percentage};
+        use crate::lexer::Tok::{IntLiteral, Percentage};
         if p.at(Percentage) {
             return Some(p.value_use());
         }
@@ -110,7 +110,7 @@ impl crate::parser::cst::expr::ExprGrammar for SubscriptGrammar {
     }
 
     fn stops(&self) -> crate::parser::cst::parser::TokenSet {
-        use crate::lexer::tokens::IrTokenKind::RAngle;
+        use crate::lexer::Tok::RAngle;
         crate::parser::cst::parser::TokenSet::new(&[Comma, RBracket, RParen, RAngle])
     }
 

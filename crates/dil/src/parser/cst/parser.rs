@@ -8,7 +8,7 @@ use dark_lang_common::{
 use dark_lang_diagnostics::{annotated_string::AnnotatedString, emitter::Emitter};
 
 use crate::{
-    lexer::{lex::TokenizedBuffer, tokens::IrTokenKind},
+    lexer::{lex::TokenizedBuffer, Tok},
     parser::{
         cst::{
             event::{Event, EventStream},
@@ -208,8 +208,8 @@ impl<'buf, 'emit, 'bump> Parser<'buf, 'emit, 'bump> {
         out
     }
 
-    pub fn token_label(k: IrTokenKind) -> String {
-        use IrTokenKind::*;
+    pub fn token_label(k: Tok) -> String {
+        use Tok::*;
         let spelling = k.fixed_spelling();
         if !spelling.is_empty() {
             return format!("`{spelling}`");
@@ -217,7 +217,7 @@ impl<'buf, 'emit, 'bump> Parser<'buf, 'emit, 'bump> {
         match k {
             Identifier => "an identifier",
             IntLiteral => "an integer literal",
-            FloatLiteral => "a float literal",
+            RealLiteral => "a float literal",
             StringLiteral => "a string literal",
             CharLiteral => "a character literal",
             FileEnd => "end of file",
@@ -319,20 +319,20 @@ impl Parser<'_, '_, '_> {
         self.pos
     }
 
-    pub fn nth(&self, n: usize) -> IrTokenKind {
+    pub fn nth(&self, n: usize) -> Tok {
         self.buf
             .get_kind(TokenIndex::new(self.pos.value() + n as i32))
     }
 
-    pub fn peek(&self) -> IrTokenKind {
+    pub fn peek(&self) -> Tok {
         self.nth(0)
     }
 
-    pub fn at(&self, k: IrTokenKind) -> bool {
+    pub fn at(&self, k: Tok) -> bool {
         self.peek() == k
     }
 
-    pub fn nth_at(&self, n: usize, k: IrTokenKind) -> bool {
+    pub fn nth_at(&self, n: usize, k: Tok) -> bool {
         self.nth(n) == k
     }
 
@@ -406,13 +406,13 @@ impl Parser<'_, '_, '_> {
     }
 
     /// Consume a token the caller already checked with `at`.
-    pub fn bump(&mut self, k: IrTokenKind) {
+    pub fn bump(&mut self, k: Tok) {
         debug_assert!(self.at(k));
         self.do_bump();
     }
 
     /// Consume iff the kind matches.
-    pub fn eat(&mut self, k: IrTokenKind) -> bool {
+    pub fn eat(&mut self, k: Tok) -> bool {
         if self.at(k) {
             self.do_bump();
             true
@@ -422,7 +422,7 @@ impl Parser<'_, '_, '_> {
     }
 
     /// Consume `k`, or report it missing (consuming nothing).
-    pub fn expect(&mut self, k: IrTokenKind) -> bool {
+    pub fn expect(&mut self, k: Tok) -> bool {
         self.expect_with(k, |b| b)
     }
 

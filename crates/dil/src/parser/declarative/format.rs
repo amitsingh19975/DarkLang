@@ -1,6 +1,6 @@
 //! The compiled form of an [`OpSpec`](super::spec::OpSpec) format string.
 
-use crate::lexer::tokens::IrTokenKind;
+use crate::lexer::Tok;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Elem {
@@ -11,7 +11,7 @@ pub enum Elem {
     /// `attr-dict`
     AttrDict,
     /// `:` `,` `->` ...
-    Punct(IrTokenKind, &'static str),
+    Punct(Tok, &'static str),
     /// A word: `to`, `into`, ...
     Keyword(String),
 }
@@ -23,17 +23,17 @@ pub struct Item {
     pub space_before: bool,
 }
 
-const PUNCT: &[(&str, IrTokenKind)] = &[
-    ("->", IrTokenKind::Arrow),
-    (",", IrTokenKind::Comma),
-    (":", IrTokenKind::Colon),
-    ("(", IrTokenKind::LParen),
-    (")", IrTokenKind::RParen),
-    ("[", IrTokenKind::LBracket),
-    ("]", IrTokenKind::RBracket),
-    ("<", IrTokenKind::LAngle),
-    (">", IrTokenKind::RAngle),
-    ("=", IrTokenKind::Eq),
+const PUNCT: &[(&str, Tok)] = &[
+    ("->", Tok::Arrow),
+    (",", Tok::Comma),
+    (":", Tok::Colon),
+    ("(", Tok::LParen),
+    (")", Tok::RParen),
+    ("[", Tok::LBracket),
+    ("]", Tok::RBracket),
+    ("<", Tok::LAngle),
+    (">", Tok::RAngle),
+    ("=", Tok::Eq),
 ];
 
 /// Splits and classifies a format string. Panics on a malformed one: formats are static data,
@@ -119,10 +119,10 @@ mod tests {
             elems("$lhs, $rhs attr-dict : type($lhs)"),
             vec![
                 Elem::Var("lhs".into()),
-                Elem::Punct(IrTokenKind::Comma, ","),
+                Elem::Punct(Tok::Comma, ","),
                 Elem::Var("rhs".into()),
                 Elem::AttrDict,
-                Elem::Punct(IrTokenKind::Colon, ":"),
+                Elem::Punct(Tok::Colon, ":"),
                 Elem::Type("lhs".into()),
             ]
         );
@@ -148,12 +148,12 @@ mod tests {
             elems("$f ( $args ) : type($f) -> type($r)"),
             vec![
                 Elem::Var("f".into()),
-                Elem::Punct(IrTokenKind::LParen, "("),
+                Elem::Punct(Tok::LParen, "("),
                 Elem::Var("args".into()),
-                Elem::Punct(IrTokenKind::RParen, ")"),
-                Elem::Punct(IrTokenKind::Colon, ":"),
+                Elem::Punct(Tok::RParen, ")"),
+                Elem::Punct(Tok::Colon, ":"),
                 Elem::Type("f".into()),
-                Elem::Punct(IrTokenKind::Arrow, "->"),
+                Elem::Punct(Tok::Arrow, "->"),
                 Elem::Type("r".into()),
             ]
         );

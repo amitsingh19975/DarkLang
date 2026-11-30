@@ -8,7 +8,7 @@ use dark_lang_dil::parser::cst::CstOps;
 use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 use dark_lang_diagnostics::span::Span;
 use dark_lang_dil::{
-    lexer::tokens::IrTokenKind,
+    lexer::Tok,
     parser::{
         cst::{Cst, CstChild, NodeId, node::NodeKind},
         ir::{flags::OpFlags, value::ValueDef},
@@ -294,7 +294,7 @@ fn walk_cst(
 
             let mut dot_pos: Option<i32> = None;
             for i in start..=end {
-                if analysis.buf.try_get_kind(TokenIndex::new(i)) == Some(IrTokenKind::Dot) {
+                if analysis.buf.try_get_kind(TokenIndex::new(i)) == Some(Tok::Dot) {
                     dot_pos = Some(i);
                     break;
                 }
@@ -304,7 +304,7 @@ fn walk_cst(
                 let Some(span) = token_byte_span(&analysis.buf, ti) else {
                     continue;
                 };
-                let is_dot = analysis.buf.try_get_kind(ti) == Some(IrTokenKind::Dot);
+                let is_dot = analysis.buf.try_get_kind(ti) == Some(Tok::Dot);
                 let (ty, mods) = if is_dot {
                     (TT_OPERATOR, 0)
                 } else if is_kw_op {
@@ -422,45 +422,45 @@ fn is_keyword_op(analysis: &Analysis, name: &str) -> bool {
 }
 
 fn classify_token(
-    kind: IrTokenKind,
+    kind: Tok,
     role: Option<(u32, u32)>,
     text: &str,
 ) -> Option<(u32, u32)> {
     match kind {
-        IrTokenKind::IntLiteral | IrTokenKind::FloatLiteral => {
+        Tok::IntLiteral | Tok::RealLiteral => {
             if let Some((TT_VARIABLE | TT_PARAMETER | TT_LABEL, _)) = role {
                 role
             } else {
                 Some((TT_NUMBER, 0))
             }
         }
-        IrTokenKind::StringLiteral
-        | IrTokenKind::CharLiteral
-        | IrTokenKind::FormatBegin
-        | IrTokenKind::FormatText
-        | IrTokenKind::FormatEnd => {
+        Tok::StringLiteral
+        | Tok::CharLiteral
+        | Tok::FormatBegin
+        | Tok::FormatText
+        | Tok::FormatEnd => {
             if let Some((TT_FUNCTION, m)) = role {
                 Some((TT_FUNCTION, m))
             } else {
                 Some((TT_STRING, 0))
             }
         }
-        IrTokenKind::TrueBoolLiteral | IrTokenKind::FalseBoolLiteral => {
+        Tok::TrueLiteral | Tok::FalseLiteral => {
             Some((TT_ENUM_MEMBER, MOD_READONLY))
         }
-        IrTokenKind::Hash => Some((TT_DECORATOR, 0)),
-        IrTokenKind::Bang => Some((TT_TYPE, 0)),
-        IrTokenKind::At => Some((TT_FUNCTION, 0)),
-        IrTokenKind::Percentage => Some(role.unwrap_or((TT_VARIABLE, 0))),
-        IrTokenKind::Caret => Some(role.unwrap_or((TT_LABEL, 0))),
-        IrTokenKind::Arrow
-        | IrTokenKind::FatArrow
-        | IrTokenKind::Eq
-        | IrTokenKind::Plus
-        | IrTokenKind::Minus
-        | IrTokenKind::Star
-        | IrTokenKind::Divide => Some((TT_OPERATOR, 0)),
-        IrTokenKind::Identifier => {
+        Tok::Hash => Some((TT_DECORATOR, 0)),
+        Tok::Bang => Some((TT_TYPE, 0)),
+        Tok::At => Some((TT_FUNCTION, 0)),
+        Tok::Percentage => Some(role.unwrap_or((TT_VARIABLE, 0))),
+        Tok::Caret => Some(role.unwrap_or((TT_LABEL, 0))),
+        Tok::Arrow
+        | Tok::FatArrow
+        | Tok::Eq
+        | Tok::Plus
+        | Tok::Minus
+        | Tok::Star
+        | Tok::Divide => Some((TT_OPERATOR, 0)),
+        Tok::Identifier => {
             if let Some((r, m)) = role {
                 // Inside `AttrKey`, keep property; inside `Type`, keep type; etc.
                 return Some((r, m));

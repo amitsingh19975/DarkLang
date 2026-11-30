@@ -15,6 +15,7 @@ use crate::source::Sources;
 use crate::syntax::Operators;
 use crate::syntax::forms::Forms;
 use crate::units::{FileStage, Key, Stage, Stages, UnitId};
+use crate::vm::CompileVm;
 use crate::workspace::Workspace;
 
 pub struct Session {
@@ -28,11 +29,14 @@ pub struct Session {
     pub workspace: Workspace,
     /// The trusted packages' forms, for a file of no trusted package that imports no syntax: gathered once.
     pub forms: Option<Arc<Forms>>,
+    /// Where compile-time code runs: one VM for the session, made on first use.
+    pub vm: CompileVm,
 }
 
 impl Session {
     pub fn new(consumer: Arc<dyn Consumer>) -> Self {
         let stores = Arc::new(SharedValueStores::new());
+        let vm = CompileVm::new(stores.clone());
         Session {
             ops: Operators::standard(&stores),
             stores,
@@ -41,6 +45,7 @@ impl Session {
             sources: Sources::new(),
             workspace: Workspace::default(),
             forms: None,
+            vm,
         }
     }
 }

@@ -157,7 +157,7 @@ impl Converter<'_> {
         let mut seen_hash = false;
         let key = if children.len() == 2
             && let Some(CstChild::Token(t)) = children.iter().nth(1)
-            && self.token_kind(t) == IrTokenKind::Identifier
+            && self.token_kind(t) == Tok::Identifier
         {
             self.buf.get_identifier(t)
         } else {
@@ -166,7 +166,7 @@ impl Converter<'_> {
             let mut text: Cow<'_, str> = Cow::Borrowed("");
             for c in children.iter().skip(1) {
                 let CstChild::Token(t) = c else { continue };
-                if self.token_kind(t) == IrTokenKind::Hash {
+                if self.token_kind(t) == Tok::Hash {
                     seen_hash = true;
                 }
                 let piece = self.tok_str(t);
@@ -270,7 +270,7 @@ impl Converter<'_> {
         let generic = self
             .child_tokens(name_node)
             .first()
-            .is_some_and(|&t| self.token_kind(t) == IrTokenKind::StringLiteral);
+            .is_some_and(|&t| self.token_kind(t) == Tok::StringLiteral);
         if generic {
             return self.generic_op(node, name_node, block);
         }
@@ -438,7 +438,7 @@ impl Converter<'_> {
                 let def_children = self.children(def);
                 let (base, count) = if def_children.len() == 2
                     && let Some(CstChild::Token(t)) = def_children.iter().nth(1)
-                    && self.token_kind(t) == IrTokenKind::Identifier
+                    && self.token_kind(t) == Tok::Identifier
                 {
                     (self.buf.get_identifier(t), 1usize)
                 } else {
@@ -447,7 +447,7 @@ impl Converter<'_> {
                     let mut after_colon = false;
                     for c in def_children.iter().skip(1) {
                         let CstChild::Token(t) = c else { continue };
-                        if self.token_kind(t) == IrTokenKind::Colon {
+                        if self.token_kind(t) == Tok::Colon {
                             after_colon = true;
                         } else if after_colon {
                             count = self

@@ -25,7 +25,7 @@ use crate::parser::{
 };
 
 use super::Hooks;
-use crate::lexer::tokens::IrTokenKind::Colon;
+use crate::lexer::Tok::Colon;
 
 /// How a SPIR-V op is computed.
 #[derive(Clone, Copy)]
@@ -271,7 +271,7 @@ fn builtin(name: &str, params: &[TypeId], text: &str) -> Option<crate::parser::i
 /// `!spirv.array<4 x i32, stride = 4>`, `!spirv.matrix<3 x vector<2xf32>>`, `!spirv.struct<(f32, i32)>` (or `<f32, i32>`, with `[offset]` decorations that are not kept) and
 /// `!spirv.ptr<i32, Function>`: the types inside are the body of the type.
 pub(super) fn parse_type(p: &mut Parser, name: &str, ctx: crate::parser::ir::dialect::dialect::ParseContext) -> CstParserResult {
-    use crate::lexer::tokens::IrTokenKind::*;
+    use crate::lexer::Tok::*;
     if ctx != crate::parser::ir::dialect::dialect::ParseContext::TypeInner || !p.at(LAngle) {
         return CstParserResult::Skip;
     }

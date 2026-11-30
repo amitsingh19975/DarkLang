@@ -48,6 +48,10 @@ pub trait TokenKind: Display + Sized {
     fn is_file_end(&self) -> bool;
     fn is_identifier(&self) -> bool;
     fn is_sized_type_literal(&self) -> bool;
+    /// A token with no text of its own (where a section of another language begins or ends).
+    fn is_marker(&self) -> bool {
+        false
+    }
     fn expected_max_parse_tree_size(&self) -> i32 {
         0
     }
@@ -191,7 +195,7 @@ impl<K: TokenKind> TokenizedBuffer<K> {
             return Cow::Borrowed(self.value_store.identifiers().get(id));
         }
 
-        if info.kind.is_file_start() || info.kind.is_file_end() {
+        if info.kind.is_file_start() || info.kind.is_file_end() || info.kind.is_marker() {
             return Cow::Borrowed("");
         }
 

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use dark_lang_common::lexer::token_buffer::TokenDiagnosticConverter;
+use dark_lang_common::index::Index;
+use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex};
 use dark_lang_diagnostics::{
     code_registry::DiagnosticCodeRegistry, consumer::Consumer, emitter::Emitter,
 };
@@ -141,6 +142,40 @@ pub fn parse_cst(
         alloc,
         &parallel::ParallelConfig::default(),
     )
+}
+
+/// One region (`{ ... }`) where it is in `buf`: the IR text of a file of another language (a front end's `fn.ir` body
+/// and `#ir` snippet), lexed by the IR's rules into that file's buffer. `open` is the region's `{`; the parse reads up
+/// to its `}`, and the tree's tokens are `buf`'s. Its root is a `Module` holding the `Region`; what the other language
+/// names (aliases, symbols, its types) is left for conversion to resolve.
+pub fn parse_region_cst(
+    ctx: Arc<Context>,
+    buf: &TokenizedBuffer,
+    open: TokenIndex,
+    consumer: &Arc<dyn Consumer>,
+    codes: Arc<DiagnosticCodeRegistry>,
+    alloc: &dark_lang_adt::sync_bump::SyncBump,
+) -> CstOutput {
+    let conv = TokenDiagnosticConverter::new(buf);
+    let emitter = Emitter::with_registry(consumer, &conv, codes);
+
+    let mut p = Parser::new(ctx, buf, &emitter, alloc);
+    p.pos = open;
+    p.limit = buf.get_matched_closing_token(open).value() + 1;
+    register_builtins(
+        Arc::get_mut(&mut p.registry).expect("registry is not shared yet"),
+        &p.ctx,
+    );
+    grammar::parse_region_only(&mut p);
+
+    let has_error = p.had_error();
+    let registry = std::mem::take(&mut p.registry);
+
+    CstOutput {
+        cst: builder::build(p.finish()),
+        registry,
+        has_error,
+    }
 }
 
 /// [`parse_cst`] with control over when to parse in parallel. The tree is the same either way.

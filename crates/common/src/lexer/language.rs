@@ -5,7 +5,7 @@
 use std::fmt::Debug;
 
 use super::engine::Lexer;
-use super::token_buffer::TokenKind;
+use super::token_buffer::{TokenIndex, TokenKind, TokenizedBuffer};
 
 pub trait Language: Sized + 'static {
     type Kind: TokenKind + Copy + Eq + Debug + Send + Sync + 'static;
@@ -38,6 +38,8 @@ pub trait Language: Sized + 'static {
     const RAW_IDENTIFIER: Option<Self::Kind> = None;
     /// `//` must be followed by whitespace (E026).
     const COMMENT_NEEDS_SPACE: bool = false;
+    /// Text of another language inside this one's (IR in a `.dk` file): see [`Section`].
+    const SECTION: Option<Section<Self>> = None;
 
     /// The kind of a word that is not a name (`true`, `false`), or `None`.
     fn word(text: &str) -> Option<Self::Kind>;
@@ -53,4 +55,26 @@ pub trait Language: Sized + 'static {
 
     /// An unknown run of bytes ends before this byte, which starts a token of the language.
     fn starts_token(b: u8) -> bool;
+
+    /// Whether lexing in chunks may cut the file at the line that starts at `start` (a line with code on it). Any
+    /// line will do unless the language has sections ([`Language::SECTION`]): a section is lexed whole by one chunk,
+    /// so a cut inside one sends the file to the sequential lexer.
+    fn can_cut(_source: &[u8], _start: usize) -> bool {
+        true
+    }
+}
+
+/// A section of another language's text inside this one's: a header that ends in a marker word (`fn.ir`, `#ir`), then
+/// the first `{` at the header's depth opens a group lexed by the other language's rules
+/// ([`Lexer::embed`]). Lexing comes before parsing, so the lexer knows a section by its spelling alone.
+pub struct Section<L: Language> {
+    /// The word a header ends in (`ir`): seeing it makes the next `{` at its depth a candidate.
+    pub word: &'static str,
+    /// At that `{`: if the tokens from the word (`word`, its index) to here are a header, the kind of token that
+    /// begins the section it opens (a language may have several: an `fn.ir` body, an `#ir` snippet); `None` when they
+    /// are not one (a bodiless `fn.ir(...) -> T` whose line ended, `= g`, `;`).
+    pub header: fn(&TokenizedBuffer<L::Kind>, word: TokenIndex) -> Option<L::Kind>,
+    /// Lexes the section whose `{` is at the offset given, begun by the kind given, and returns where it ends (after
+    /// its `}`); a language writes it with [`Lexer::embed`].
+    pub lex: fn(&mut Lexer<'_, L>, usize, L::Kind) -> usize,
 }

@@ -8,7 +8,7 @@ use std::fmt;
 use dark_lang_diagnostics::errors::diganostic_error::{TypeMismatch, UnexpectedOperandCount};
 
 use crate::{
-    lexer::tokens::IrTokenKind,
+    lexer::Tok,
     parser::{
         convert::dialect::{Item as CstItem, OpConv},
         cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
@@ -53,11 +53,11 @@ pub fn parse(p: &mut Parser, spec: &OpSpec) -> CstParserResult {
                 i += 1;
             }
             // `: type(..) [keyword|, type(..)]*` is one `TypeSign`
-            Elem::Punct(IrTokenKind::Colon, _)
+            Elem::Punct(Tok::Colon, _)
                 if matches!(items.get(i + 1).map(|n| &n.elem), Some(Elem::Type(_))) =>
             {
                 let m = p.start();
-                p.expect(IrTokenKind::Colon);
+                p.expect(Tok::Colon);
                 i += 1;
                 loop {
                     p.ty();
@@ -67,7 +67,7 @@ pub fn parse(p: &mut Parser, spec: &OpSpec) -> CstParserResult {
                             items.get(i).map(|n| &n.elem),
                             Some(
                                 Elem::Keyword(_)
-                                    | Elem::Punct(IrTokenKind::Comma | IrTokenKind::Arrow, _)
+                                    | Elem::Punct(Tok::Comma | Tok::Arrow, _)
                             )
                         ) && matches!(items.get(i + 1).map(|n| &n.elem), Some(Elem::Type(_)));
                     if !joins {

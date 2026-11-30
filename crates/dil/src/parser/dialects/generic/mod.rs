@@ -28,7 +28,7 @@ use dark_lang_diagnostics::{
 };
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::{
         convert::dialect::{ConvertResult, IrConverter, OpConv},
         cst::{

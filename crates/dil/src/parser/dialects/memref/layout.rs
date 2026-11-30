@@ -11,7 +11,7 @@
 use std::fmt;
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::{
         convert::dialect::AttrConv,
         cst::{NodeId, dialect::CstParserResult, node::NodeKind, parser::Parser},

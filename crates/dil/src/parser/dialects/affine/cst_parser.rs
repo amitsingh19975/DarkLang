@@ -27,7 +27,7 @@ use dark_lang_diagnostics::annotated_string::{
 
 use super::{AffineDialect, ops::Op};
 use crate::{
-    lexer::tokens::IrTokenKind::{self, *},
+    lexer::Tok::{self, *},
     parser::{
         cst::{
             dialect::{CstParserResult, IrCstParser},
@@ -128,7 +128,7 @@ fn signature(p: &mut Parser) {
     }
 }
 
-fn name_list(p: &mut Parser, open: IrTokenKind, close: IrTokenKind) -> CompletedMarker {
+fn name_list(p: &mut Parser, open: Tok, close: Tok) -> CompletedMarker {
     let m = p.start();
     if p.expect(open) {
         p.delimited(close, Some(Comma), |p| {

@@ -18,7 +18,7 @@
 //!   says, and a size below 1 is the `*` that takes the whole range); `gang`, `worker` and `vector` change nothing a single thread can see.
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::{
         convert::dialect::{ConvertResult, OpConv},
         cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},

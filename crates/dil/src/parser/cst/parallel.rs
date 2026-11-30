@@ -32,7 +32,7 @@ use dark_lang_diagnostics::{
 };
 
 use crate::{
-    lexer::{lex::TokenizedBuffer, tokens::IrTokenKind},
+    lexer::{lex::TokenizedBuffer, Tok},
     parser::{
         cst::{Cst, CstOutput, builder, grammar, parser::Parser},
         ir::{
@@ -147,7 +147,7 @@ struct Plan {
 /// The name an alias definition at `at` (just past its `#`/`!`) declares, read the way the
 /// grammar reads a value name; `None` if no name starts there.
 fn alias_name(buf: &TokenizedBuffer, at: i32) -> Option<String> {
-    use IrTokenKind::*;
+    use Tok::*;
     let kind = |i: i32| buf.get_kind(TokenIndex::new(i));
     let t = kind(at);
     if t == StringLiteral {
@@ -159,9 +159,9 @@ fn alias_name(buf: &TokenizedBuffer, at: i32) -> Option<String> {
             StringLiteral
                 | IntLiteral
                 | CharLiteral
-                | FloatLiteral
-                | TrueBoolLiteral
-                | FalseBoolLiteral
+                | RealLiteral
+                | TrueLiteral
+                | FalseLiteral
         )
     };
     if t != Identifier && !literal(t) {
@@ -172,7 +172,7 @@ fn alias_name(buf: &TokenizedBuffer, at: i32) -> Option<String> {
     while kind(i) == Dot
         && matches!(
             kind(i + 1),
-            Identifier | TrueBoolLiteral | IntLiteral | FalseBoolLiteral | FloatLiteral
+            Identifier | TrueLiteral | IntLiteral | FalseLiteral | RealLiteral
         )
     {
         name.push('.');
@@ -357,7 +357,7 @@ fn group(ranges: &[(i32, i32)], target: i32, kind: ChunkKind, out: &mut Vec<Chun
 /// Finds what can be parsed apart. `None` when there is nothing worth splitting or the brackets
 /// do not pair up.
 fn plan(buf: &TokenizedBuffer, cfg: &ParallelConfig, threads: usize) -> Option<Plan> {
-    use IrTokenKind::*;
+    use Tok::*;
     let total = buf.size() as i32;
     let eof = total - 1;
     let kind = |i: i32| buf.get_kind(TokenIndex::new(i));

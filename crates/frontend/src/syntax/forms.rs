@@ -5,10 +5,11 @@
 //! give a form's usage line (`for <p> in <it>, ... [with <opts>] { <body> }`) for its errors, hover and docs: nothing
 //! about a form is written twice.
 //!
-//! What a form builds is read from its body, which in v1 is one `builtin.node.X(captures...)` call: the node is the form
-//! (its kind is the form; its children are its tokens and one node per capture, in source order), and `X` and the
-//! arguments say what the checker makes of it. A body that is one capture's name (`elseEnd :: fn.syntax(else, body:
-//! .block) { body }`) builds no node: the capture stands for the form, and the form's tokens join the enclosing node.
+//! A form's body is an ordinary function body: any statements, calls to other functions, or `fn.ir`. The parser reads
+//! only the two simple ones, as a fast path. One `builtin.node.X(captures...)` call: `X` and the arguments say what the
+//! checker makes of the node. One capture's name (`elseEnd :: fn.syntax(else, body: .block) { body }`): no node, the
+//! capture stands for the form and the form's tokens join the enclosing node. Any other body is never read: the match is
+//! a node of the form (its tokens and one node per capture, in source order), and a later phase runs the body on it.
 
 use dark_lang_adt::bit_vec::BitVector;
 use dark_lang_adt::map::FastMap;
@@ -17,7 +18,7 @@ use dark_lang_common::value_store::IdentifierId;
 use dark_lang_diagnostics::annotated_string::{AnnotatedString, AnnotatedStringBuilder};
 
 use super::Tokens;
-use super::token::Tok;
+use super::Tok;
 use super::tree::{NodeId, NodeKind as K, Tree};
 
 /// A token a form matches: its kind and, for a word or an operator, its interned spelling (so a match is two integer
@@ -53,7 +54,11 @@ pub enum Leaf {
     Literal,
     String,
     Token,
-    /// A leaf the parser has no rule for yet (`.ssa`, `.irRegion`, ...): read as an expression.
+    /// `%name`: an IR value's name.
+    Ssa,
+    /// `{ IR }`: IR text, parsed by DIL's parser.
+    IrRegion,
+    /// A leaf the parser has no rule for yet (`.binder`, `.callBlock`, ...): read as an expression.
     Other,
 }
 
@@ -70,6 +75,8 @@ impl Leaf {
             "literal" => Leaf::Literal,
             "string" => Leaf::String,
             "token" => Leaf::Token,
+            "ssa" => Leaf::Ssa,
+            "irRegion" => Leaf::IrRegion,
             _ => Leaf::Other,
         }
     }
@@ -86,6 +93,8 @@ impl Leaf {
             Leaf::Literal => "a literal",
             Leaf::String => "a string",
             Leaf::Token => "a token",
+            Leaf::Ssa => "an IR value name (`%x`)",
+            Leaf::IrRegion => "an IR body (`{ ... }`)",
         }
     }
 }
@@ -124,7 +133,8 @@ pub enum Builds {
     Node { name: String, args: Vec<String> },
     /// The body is one capture: no node of its own.
     Capture(String),
-    /// Anything else (a call to another form, a general body): a node of the form, for a later phase to read.
+    /// Any other body (several statements, other calls, `fn.ir`): never read here; a node of the form, whose body a later
+    /// phase runs on the captures.
     Itself,
 }
 
@@ -1196,7 +1206,7 @@ impl Render<'_> {
 
     fn capture(&mut self, name: &str, kind: &Kind, glue: bool, depth: u32) {
         match kind {
-            Kind::Leaf(Leaf::Block | Leaf::ItemBlock) => {
+            Kind::Leaf(Leaf::Block | Leaf::ItemBlock | Leaf::IrRegion) => {
                 self.push("{", Style::Token, glue);
                 self.push(format!("<{name}>"), Style::Hole, false);
                 self.push("}", Style::Token, false);

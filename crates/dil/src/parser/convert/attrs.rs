@@ -141,7 +141,7 @@ impl Converter<'_> {
         // `#alias` or `#ns.name<…>`
         if tokens
             .first()
-            .is_some_and(|&t| self.token_kind(t) == IrTokenKind::Hash)
+            .is_some_and(|&t| self.token_kind(t) == Tok::Hash)
         {
             let Some(name) = nodes.first().filter(|&&n| self.kind(n) == NodeKind::Name) else {
                 return self.poison_attr();
@@ -215,13 +215,13 @@ impl Converter<'_> {
     fn literal(&mut self, node: NodeId) -> Option<AttrValue> {
         let tokens = self.child_tokens(node);
         let (neg, tok) = match tokens.as_slice() {
-            [sign, tok] => (self.token_kind(*sign) == IrTokenKind::Minus, *tok),
+            [sign, tok] => (self.token_kind(*sign) == Tok::Minus, *tok),
             [tok] => (false, *tok),
             _ => return None,
         };
         let store = &self.buf.value_store;
         Some(match self.token_kind(tok) {
-            IrTokenKind::IntLiteral => {
+            Tok::IntLiteral => {
                 let id = self.buf.get_int_literal(tok);
                 if neg {
                     let negated = -store.get_int(&id).clone();
@@ -230,7 +230,7 @@ impl Converter<'_> {
                     AttrValue::Int(id, NO_SPAN)
                 }
             }
-            IrTokenKind::FloatLiteral => {
+            Tok::RealLiteral => {
                 let id = self.buf.get_real_literal(tok);
                 if neg {
                     let mut real = store.get_real(&id).clone();
@@ -240,11 +240,11 @@ impl Converter<'_> {
                     AttrValue::Real(id, NO_SPAN)
                 }
             }
-            IrTokenKind::StringLiteral => AttrValue::Str(self.buf.get_string_literal(tok), NO_SPAN),
-            IrTokenKind::TrueBoolLiteral => AttrValue::Bool(true, NO_SPAN),
-            IrTokenKind::FalseBoolLiteral => AttrValue::Bool(false, NO_SPAN),
+            Tok::StringLiteral => AttrValue::Str(self.buf.get_string_literal(tok), NO_SPAN),
+            Tok::TrueLiteral => AttrValue::Bool(true, NO_SPAN),
+            Tok::FalseLiteral => AttrValue::Bool(false, NO_SPAN),
             // a character is its code point, an integer
-            IrTokenKind::CharLiteral => {
+            Tok::CharLiteral => {
                 let text = self.tok_str(tok);
                 let inner = text
                     .strip_prefix('\'')
@@ -330,7 +330,7 @@ impl Converter<'_> {
     fn key_text(&self, key: NodeId) -> String {
         let mut out = String::new();
         for t in self.child_tokens(key) {
-            if self.token_kind(t) == IrTokenKind::StringLiteral {
+            if self.token_kind(t) == Tok::StringLiteral {
                 out.push_str(self.string_content(t));
             } else {
                 out.push_str(&self.tok_str(t));
@@ -489,7 +489,7 @@ impl Converter<'_> {
             .into_iter()
             .find_map(|n| self.find(n, NodeKind::Literal))
             .and_then(|lit| self.child_tokens(lit).first().copied())
-            .filter(|&t| self.token_kind(t) == IrTokenKind::StringLiteral)
+            .filter(|&t| self.token_kind(t) == Tok::StringLiteral)
             .map(|t| self.buf.get_string_literal(t));
         match name {
             Some(name) => self.intern_attr(AttrValue::DenseResource {

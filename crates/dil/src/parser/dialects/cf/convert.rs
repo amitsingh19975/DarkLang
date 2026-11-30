@@ -4,7 +4,7 @@ use dark_lang_diagnostics::errors::diganostic_error::{
     BadFormatString, OperandTypeMismatch, UnexpectedOperandCount,
 };
 
-use crate::lexer::tokens::IrTokenKind;
+use crate::lexer::Tok;
 use crate::parser::{
     convert::dialect::{ConvertResult, IrConverter, Item, OpConv},
     cst::node::NodeKind,
@@ -198,7 +198,7 @@ fn template_of(cx: &mut OpConv, node: crate::parser::cst::NodeId) -> Option<Temp
     for item in cx.items_of(node) {
         match item {
             Item::Token(t) => {
-                if cx.token_kind(t) == IrTokenKind::FormatText {
+                if cx.token_kind(t) == Tok::FormatText {
                     template.push_text(&cx.token_text(t));
                 }
             }

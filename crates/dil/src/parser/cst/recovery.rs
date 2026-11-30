@@ -11,19 +11,19 @@
 
 use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 
-use crate::lexer::tokens::IrTokenKind;
+use crate::lexer::Tok;
 
 use super::{marker::CompletedMarker, node::NodeKind, parser::Parser};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TokenSet(u64);
 
-const _: () = assert!((IrTokenKind::Error as u8) < 64, "TokenSet is a u64 bitset");
+const _: () = assert!((Tok::Error as u8) < 64, "TokenSet is a u64 bitset");
 
 impl TokenSet {
     pub const EMPTY: TokenSet = TokenSet(0);
 
-    pub const fn new(kinds: &[IrTokenKind]) -> Self {
+    pub const fn new(kinds: &[Tok]) -> Self {
         let mut bits = 0u64;
         let mut i = 0;
         while i < kinds.len() {
@@ -37,11 +37,11 @@ impl TokenSet {
         TokenSet(self.0 | other.0)
     }
 
-    pub const fn with(self, k: IrTokenKind) -> TokenSet {
+    pub const fn with(self, k: Tok) -> TokenSet {
         TokenSet(self.0 | (1 << (k as u8)))
     }
 
-    pub const fn contains(&self, k: IrTokenKind) -> bool {
+    pub const fn contains(&self, k: Tok) -> bool {
         (self.0 & (1 << (k as u8))) != 0
     }
 }
@@ -90,10 +90,10 @@ impl Parser<'_, '_, '_> {
             || (self.recovery.contains(self.peek())
                 && matches!(
                     self.peek(),
-                    IrTokenKind::RParen
-                        | IrTokenKind::RBracket
-                        | IrTokenKind::RBrace
-                        | IrTokenKind::RAngle
+                    Tok::RParen
+                        | Tok::RBracket
+                        | Tok::RBrace
+                        | Tok::RAngle
                 ))
     }
 
@@ -120,12 +120,12 @@ impl Parser<'_, '_, '_> {
     /// Consume one recovery token, skipping balanced same-line `{ ... }` / `( ... )` / `[ ... ]`
     /// atomically and tracking multi-line openers in `delims` so a stray `{ ... }` never leaves
     /// its closing `}` behind to terminate an enclosing region.
-    fn skip_recovery_unit(&mut self, delims: &mut Vec<IrTokenKind>) {
+    fn skip_recovery_unit(&mut self, delims: &mut Vec<Tok>) {
         let k = self.peek();
         if let Some(close_kind) = match k {
-            IrTokenKind::LBrace => Some(IrTokenKind::RBrace),
-            IrTokenKind::LParen => Some(IrTokenKind::RParen),
-            IrTokenKind::LBracket => Some(IrTokenKind::RBracket),
+            Tok::LBrace => Some(Tok::RBrace),
+            Tok::LParen => Some(Tok::RParen),
+            Tok::LBracket => Some(Tok::RBracket),
             _ => None,
         } {
             if let Some(close_tok) = self.same_line_matched_close(self.pos) {
@@ -226,8 +226,8 @@ impl Parser<'_, '_, '_> {
     /// enclosing construct. Returns whether `close` was found.
     pub fn delimited(
         &mut self,
-        close: IrTokenKind,
-        sep: Option<IrTokenKind>,
+        close: Tok,
+        sep: Option<Tok>,
         mut elem: impl FnMut(&mut Self),
     ) -> bool {
         let mut set = TokenSet::EMPTY.with(close);

@@ -102,6 +102,12 @@ pub struct Context {
 
 impl Context {
     pub fn new() -> Self {
+        Context::with_value_store(Arc::new(dark_lang_common::value_store::SharedValueStores::new()))
+    }
+
+    /// A context whose modules are lexed with `store`: the one a front end's tokens are in, so IR text it lexed (an
+    /// `fn.ir` body in a `.dk` file) parses and converts here as it is.
+    pub fn with_value_store(store: Arc<dark_lang_common::value_store::SharedValueStores>) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let mut ctx = Self {
             uid: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -110,7 +116,7 @@ impl Context {
             attrs: ConcurrentPool::new(),
             blobs: ConcurrentPool::new(),
             extensions: ConcurrentMap::default(),
-            value_store: Arc::new(dark_lang_common::value_store::SharedValueStores::new()),
+            value_store: store,
         };
 
         let mut dialects = DialectRegistry::new();

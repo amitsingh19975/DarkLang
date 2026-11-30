@@ -13,7 +13,7 @@ use dark_lang_diagnostics::{
 };
 
 use crate::{
-    lexer::tokens::IrTokenKind,
+    lexer::Tok,
     parser::utils::{ListKind, closest_match, humanize_list_truncated},
 };
 
@@ -81,7 +81,7 @@ impl Parser<'_, '_, '_> {
         self.emit_at(self.pos, ExpectedToken::diag(expected, &found));
     }
 
-    pub fn expect_with<F>(&mut self, k: IrTokenKind, enrich: F) -> bool
+    pub fn expect_with<F>(&mut self, k: Tok, enrich: F) -> bool
     where
         F: for<'d> FnOnce(DiagnosticBuilder<'d, TokenIndex>) -> DiagnosticBuilder<'d, TokenIndex>,
     {
@@ -98,7 +98,7 @@ impl Parser<'_, '_, '_> {
     where
         F: for<'d> FnOnce(DiagnosticBuilder<'d, TokenIndex>) -> DiagnosticBuilder<'d, TokenIndex>,
     {
-        if self.at(IrTokenKind::Identifier) && self.cur_text() == kw {
+        if self.at(Tok::Identifier) && self.cur_text() == kw {
             self.bump_any();
             return true;
         }

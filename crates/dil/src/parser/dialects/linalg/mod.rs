@@ -17,7 +17,7 @@
 //! The operands are `ins` then `outs`; the op keeps them in that order with `operandSegmentSizes`. 
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::{
         convert::dialect::{ConvertResult, IrConverter, OpConv},
         cst::{

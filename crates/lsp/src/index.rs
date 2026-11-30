@@ -5,7 +5,7 @@ use dark_lang_adt::{arena::ArenaKey, map::FastMap};
 use dark_lang_common::{index::Index, lexer::token_buffer::TokenIndex};
 use dark_lang_diagnostics::span::Span;
 use dark_lang_dil::{
-    lexer::{lex::TokenizedBuffer, tokens::IrTokenKind},
+    lexer::{lex::TokenizedBuffer, Tok},
     parser::{
         cst::{Cst, CstChild, NodeId, node::NodeKind},
         ir::{
@@ -30,7 +30,7 @@ pub fn token_byte_span(buf: &TokenizedBuffer, tok: TokenIndex) -> Option<Span> {
         return None;
     }
     let info = buf.try_get_token_info(tok)?;
-    if matches!(info.kind, IrTokenKind::FileStart | IrTokenKind::FileEnd) {
+    if matches!(info.kind, Tok::FileStart | Tok::FileEnd) {
         return None;
     }
     let start = info.offset as usize;
@@ -38,7 +38,7 @@ pub fn token_byte_span(buf: &TokenizedBuffer, tok: TokenIndex) -> Option<Span> {
     if start > src_len {
         return None;
     }
-    let len = if info.kind == IrTokenKind::FormatText {
+    let len = if info.kind == Tok::FormatText {
         // Format text payload is unescaped, so compute raw length up to next token.
         let next = TokenIndex::new(tok.value() + 1);
         buf.try_get_token_info(next)
@@ -122,7 +122,7 @@ fn symbol_token_span(buf: &TokenizedBuffer, tok: TokenIndex) -> Option<Span> {
         return None;
     }
     let kind = buf.try_get_kind(tok)?;
-    if kind == IrTokenKind::At {
+    if kind == Tok::At {
         let next = TokenIndex::new(tok.value() + 1);
         let a = token_byte_span(buf, tok)?;
         let b = token_byte_span(buf, next).unwrap_or(a);
@@ -131,7 +131,7 @@ fn symbol_token_span(buf: &TokenizedBuffer, tok: TokenIndex) -> Option<Span> {
     let span = token_byte_span(buf, tok)?;
     if tok.value() > 0 {
         let prev = TokenIndex::new(tok.value() - 1);
-        if buf.try_get_kind(prev) == Some(IrTokenKind::At) {
+        if buf.try_get_kind(prev) == Some(Tok::At) {
             if let Some(at_span) = token_byte_span(buf, prev) {
                 if at_span.end() == span.start() {
                     return Some(Span::new(at_span.start(), span.end()));
@@ -576,11 +576,11 @@ impl DocumentIndex {
                 match child {
                     CstChild::Token(t) => {
                         let tk = buf.try_get_kind(t);
-                        if matches!(tk, Some(IrTokenKind::Hash | IrTokenKind::Bang))
+                        if matches!(tk, Some(Tok::Hash | Tok::Bang))
                             && sigil_tok.is_none()
                         {
                             sigil_tok = Some(t);
-                        } else if tk == Some(IrTokenKind::Identifier) && name_text.is_none() {
+                        } else if tk == Some(Tok::Identifier) && name_text.is_none() {
                             name_text = Some(buf.get_token_text(t).into_owned());
                             name_span = token_byte_span(buf, t);
                         }
@@ -634,11 +634,11 @@ impl DocumentIndex {
         let tokens = &buf.token_infos;
         for i in 0..tokens.len().saturating_sub(1) {
             let kind = match tokens[i].kind {
-                IrTokenKind::Hash => AliasKind::Attr,
-                IrTokenKind::Bang => AliasKind::Type,
+                Tok::Hash => AliasKind::Attr,
+                Tok::Bang => AliasKind::Type,
                 _ => continue,
             };
-            if tokens[i + 1].kind != IrTokenKind::Identifier {
+            if tokens[i + 1].kind != Tok::Identifier {
                 continue;
             }
             let t0 = TokenIndex::new(i as i32);
@@ -655,7 +655,7 @@ impl DocumentIndex {
             // Skip dialect attrs/types like `#affine.map` or `!llvm.ptr`.
             if tokens
                 .get(i + 2)
-                .is_some_and(|n| n.kind == IrTokenKind::Dot)
+                .is_some_and(|n| n.kind == Tok::Dot)
             {
                 continue;
             }
@@ -1108,7 +1108,7 @@ fn param_item_name_span(buf: &TokenizedBuffer, cst: &Cst, node: NodeId) -> Optio
     for child in cst.children_of(node) {
         if let CstChild::Token(t) = child {
             let tk = buf.try_get_kind(t);
-            if tk == Some(IrTokenKind::Percentage) {
+            if tk == Some(Tok::Percentage) {
                 pct = token_byte_span(buf, t);
             } else if let Some(p) = pct {
                 if let Some(id_span) = token_byte_span(buf, t) {

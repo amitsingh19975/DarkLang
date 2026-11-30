@@ -18,7 +18,7 @@ use dark_lang_diagnostics::annotated_string::{
 
 use super::AsmDialect;
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::cst::{
         asm::{AsmArch, AsmArchs, NoArch},
         dialect::{CstParserResult, IrCstParser},

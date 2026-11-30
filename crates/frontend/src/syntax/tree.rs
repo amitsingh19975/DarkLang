@@ -52,6 +52,8 @@ node_kinds! {
     HashName,
     /// A mode word: `in`, `inout`, `out`, `move`.
     Mode,
+    /// `%name`: an IR value's name (`.ssa`), in `fn.ir` parameters and `#ir` bindings.
+    Ssa,
     /// The text of an interpolated string between its placeholders.
     InterpText,
     /// The text of a format spec between its holes.
@@ -215,10 +217,12 @@ node_kinds! {
     SyntaxItem,
     /// `= expr` after a signature.
     ExprBody,
-    /// `fn.ir`'s parameters and body, `#ir`'s aliases and body: IR text, kept as tokens for the DIL parser.
+    /// `%name: [mode] T`: an `fn.ir` parameter (section 7's `IrParam`): (`Ssa`, `Mode` | None, type).
+    IrParam,
+    /// An `fn.ir` body or an `#ir` snippet's (`.irRegion`): the section's begin token, its IR tokens (as the IR's lexer
+    /// made them, in this file's buffer) and its end token. Lowering parses them where they are, from the `{` to the
+    /// `}`, with DIL's parser (`parse_region_cst`).
     IrBody,
-    /// `#ir(!T = ...) { IR }`: (`IrBody` aliases | None, `IrBody`).
-    InlineIr,
     /// `struct(c) { ... }`, `struct.comptime($R: type) { ... }`: (variant `Member` | None, `Repr` | None, fields...).
     Struct,
     Enum,
@@ -329,7 +333,7 @@ impl Tree {
         match kind {
             // a leaf of a sigil and a name (`.some`, `$0`, `#loc`) prints its name
             Name | Int | Real | Str | Char | Bool | ImplicitMember | PositionalParam | HashName
-            | Mode | InterpText | SpecText => {
+            | Mode | Ssa | InterpText | SpecText => {
                 let _ = write!(
                     out,
                     "{}:{}",
@@ -368,6 +372,7 @@ impl Tree {
         if let Some(t) = spelled {
             let _ = write!(out, " {}", text(t));
         }
+
         for c in self.nodes(n) {
             out.push(' ');
             self.dump_node(c, tokens, out);

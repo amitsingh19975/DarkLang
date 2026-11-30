@@ -359,3 +359,31 @@ forParallel :: fn.syntax(for, .glued, ".", .glued, parallel, clauses: .some(loop
 forReduce :: fn.syntax(for, .glued, ".", .glued, reduce, body: .oneOf(.block, .stmt)) -> stmt {
     builtin.node.forReduce(body)
 }
+
+// MARK: Inline IR
+
+// `#ir(%p = &x, !T = Base(a.Type)) -> T { IR }` (spec section 8): the body is IR text, parsed by the IR's own parser. A binding
+// gives the IR a value (`%p = expr`) or a type (`!T = type`, which the IR text names `T`).
+@private
+irBind :: fn.syntax(name: .ssa, =, v: .expr) {
+    builtin.node.irBind(name, v)
+}
+
+@private
+irTypeBind :: fn.syntax(!, .glued, name: .iden, =, t: .type) {
+    builtin.node.irTypeBind(name, t)
+}
+
+@private
+irBinds :: fn.syntax("(", binds: .many(.oneOf(irBind, irTypeBind), ","), ")") {
+    binds
+}
+
+@private
+irResult :: fn.syntax(->, t: .type) {
+    t
+}
+
+irSnippet :: fn.syntax(#, .glued, ir, binds: .opt(irBinds), result: .opt(irResult), body: .irRegion) -> expr {
+    builtin.node.irSnippet(binds, result, body)
+}

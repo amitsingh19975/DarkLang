@@ -17,7 +17,7 @@ use std::fmt;
 use dark_lang_diagnostics::errors::diganostic_error::{OperandTypeMismatch, TypeMismatch};
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::{
         convert::dialect::{ConvertResult, OpConv},
         cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},

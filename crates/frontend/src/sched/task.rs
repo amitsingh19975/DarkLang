@@ -1,7 +1,7 @@
 use crate::ids::FileId;
 use crate::sched::{Cx, Step};
 use crate::session::Session;
-use crate::syntax;
+use crate::syntax::{self, ParseCx};
 use std::sync::Arc;
 
 use smallvec::SmallVec;
@@ -147,7 +147,14 @@ impl ParseTask {
         };
         let file = s.sources.get(self.file);
         let tokens = file.lexed.get().expect("the file is lexed");
-        let (tree, _) = syntax::parse(tokens, &s.ops, &forms, s.consumer.clone(), s.codes.clone());
+        let parse_cx = ParseCx {
+            ops: &s.ops,
+            forms: &forms,
+            vm: &s.vm,
+            consumer: s.consumer.clone(),
+            codes: s.codes.clone(),
+        };
+        let (tree, _) = syntax::parse(tokens, parse_cx);
         if file.tree.set(tree).is_err() {
             unreachable!("{} parsed twice", self.file);
         }

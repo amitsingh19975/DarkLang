@@ -1222,12 +1222,12 @@ impl<'a> OpConv<'_, 'a> {
         self.conv.buf.get_int_literal(token)
     }
 
-    /// The float of a `FloatLiteral` token.
+    /// The float of a `RealLiteral` token.
     pub fn real_literal(&self, token: TokenIndex) -> dark_lang_common::value_store::RealId {
         self.conv.buf.get_real_literal(token)
     }
 
-    pub fn token_kind(&self, token: TokenIndex) -> crate::lexer::tokens::IrTokenKind {
+    pub fn token_kind(&self, token: TokenIndex) -> crate::lexer::Tok {
         self.conv.buf.get_kind(token)
     }
 

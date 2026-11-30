@@ -375,7 +375,7 @@ fn segment_ends(module: &Module, span: TokenSpanIndex) -> SmallVec<[TokenIndex; 
     }
     for i in first.value()..last.value() {
         let at = TokenIndex::from_raw(i as _);
-        if module.buf.get_kind(at) == crate::lexer::tokens::IrTokenKind::At {
+        if module.buf.get_kind(at) == crate::lexer::Tok::At {
             ends.push(TokenIndex::from_raw((i + 1) as _));
         }
     }

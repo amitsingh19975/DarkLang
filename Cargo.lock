@@ -592,6 +592,7 @@ dependencies = [
  "dark-lang-adt",
  "dark-lang-common",
  "dark-lang-diagnostics",
+ "dark-lang-dil",
  "smallvec",
 ]
 

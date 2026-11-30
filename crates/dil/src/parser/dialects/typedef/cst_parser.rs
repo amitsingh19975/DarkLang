@@ -3,7 +3,7 @@
 use dark_lang_diagnostics::annotated_string::AnnotatedString;
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::cst::{
         dialect::{CstParserResult, IrCstParser},
         parser::Parser,

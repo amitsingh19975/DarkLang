@@ -21,7 +21,7 @@ use std::fmt;
 use dark_lang_common::index::Index as _;
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::{
         convert::dialect::{ConvertResult, Item, OpConv},
         cst::{

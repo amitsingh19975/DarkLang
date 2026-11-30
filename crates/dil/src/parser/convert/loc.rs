@@ -19,11 +19,11 @@ impl Converter<'_> {
                 let tokens = self.child_tokens(node);
                 let file = tokens
                     .iter()
-                    .find(|&&t| self.token_kind(t) == IrTokenKind::StringLiteral)
+                    .find(|&&t| self.token_kind(t) == Tok::StringLiteral)
                     .map(|&t| self.buf.get_string_literal(t));
                 let numbers: Vec<u32> = tokens
                     .iter()
-                    .filter(|&&t| self.token_kind(t) == IrTokenKind::IntLiteral)
+                    .filter(|&&t| self.token_kind(t) == Tok::IntLiteral)
                     .map(|&t| self.number(t))
                     .collect();
                 match (file, numbers.as_slice()) {
@@ -47,7 +47,7 @@ impl Converter<'_> {
                 let numbers: Vec<u32> = self
                     .child_tokens(node)
                     .into_iter()
-                    .filter(|&t| self.token_kind(t) == IrTokenKind::IntLiteral)
+                    .filter(|&t| self.token_kind(t) == Tok::IntLiteral)
                     .map(|t| self.number(t))
                     .collect();
                 match numbers.as_slice() {
@@ -63,7 +63,7 @@ impl Converter<'_> {
                 match self
                     .child_tokens(node)
                     .into_iter()
-                    .find(|&t| self.token_kind(t) == IrTokenKind::StringLiteral)
+                    .find(|&t| self.token_kind(t) == Tok::StringLiteral)
                 {
                     Some(t) => Loc::Name(self.buf.get_string_literal(t)),
                     None => Loc::Unknown,

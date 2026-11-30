@@ -13,6 +13,12 @@ use dark_lang_frontend::session::Frontend;
 use dark_lang_frontend::syntax::Tree;
 use dark_lang_frontend::units::{FileStage, UnitId};
 use dark_lang_frontend::workspace::Workspace;
+use dark_lang_adt::sync_bump::SyncBump;
+use dark_lang_common::cst::NodeId;
+use dark_lang_common::lexer::token_buffer::TokenIndex;
+use dark_lang_diagnostics::consumer::Consumer;
+use dark_lang_dil::parser::cst::{CstOps, parse_region_cst};
+use dark_lang_frontend::syntax::Tok;
 
 /// The tests' own library (the compiler has none built in): `forms.dk` declares its forms, `uses.dk` imports them.
 const LIB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/lib");
@@ -210,8 +216,66 @@ fn every_entry_form_has_a_usage_line() {
             "ctFor: #for <p> in <it>, ... { <body> }",
             "forParallel: for.parallel <p> in <it>, ... [with <opts>] { <body> }",
             "forReduce: for.reduce <body>",
+            "irSnippet: #ir [<binds>] [<result>] { <body> }",
         ]
     );
+}
+
+// MARK: IR text
+
+#[test]
+fn an_ir_function_has_ir_parameters_and_an_ir_body() {
+    assert_eq!(
+        tree("add :: fn.ir(%a: i32, %b: move Ptr(u8)) -> i32 {\n    %r = arith.addi %a, %a : i32\n    func.return %r : i32\n}"),
+        "(Const None Name:add None (Fn (Member Name:ir) (Params (IrParam Ssa:a None Name:i32) \
+         (IrParam Ssa:b Mode:move (Call Name:Ptr Name:u8))) Name:i32 None (IrBody)))"
+    );
+}
+
+#[test]
+fn an_ir_snippet_is_a_form_with_value_and_type_bindings() {
+    assert_eq!(
+        tree("x := #ir(%p = &count, !T = Base(a.Type)) -> T {\n    %r = arith.muli %len, %k : T\n}"),
+        "(Var None Name:x None (irSnippet (List (irBind Ssa:p (Prefix & Name:count)) \
+         (irTypeBind Name:T (Call Name:Base (Member Name:a Name:Type)))) Name:T (IrBody)))"
+    );
+    assert_eq!(
+        tree("x := #ir {\n    %r = arith.addi %a, %a : i32\n}"),
+        "(Var None Name:x None (irSnippet None None (IrBody)))"
+    );
+}
+
+#[test]
+fn an_ir_section_parses_as_ir_where_it_is_in_the_file() {
+    // what lowering does: DIL's parser on the section's tokens, where they are in the file's buffer
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let pk = fe.add_package("app");
+    let src = "f :: fn.ir() {\n    %r = arith.addi %a, %a : i32\n    %s = 1 +\n}";
+    let f = fe.add_file(pk, "x.dk", src);
+    fe.run(&[fe.key(UnitId::File(f), FileStage::Parsed)]);
+    assert!(consumer.take().is_empty(), "the language's side has no error");
+    let tokens = fe.session.sources.lexed(f);
+    let begin = (0..tokens.size())
+        .map(|i| TokenIndex::new(i as i32))
+        .find(|&i| tokens.get_kind(i) == Tok::IrFnBegin)
+        .expect("a section");
+    let open = TokenIndex::new(begin.value() + 1);
+    let out = parse_region_cst(
+        fe.session.vm.context().clone(),
+        tokens,
+        open,
+        &(consumer.clone() as Arc<dyn Consumer>),
+        dark_lang_diagnostics::code_registry(),
+        &SyncBump::new(),
+    );
+    let ops: Vec<String> = (0..out.cst.len())
+        .filter_map(|n| out.cst.op_info(NodeId::new(n as i32)))
+        .map(|op| tokens.value_store.string_literals_ref().get(op.kind.name()).to_string())
+        .collect();
+    assert_eq!(ops.first().map(String::as_str), Some("arith.addi"), "{ops:?}");
+    let report = consumer.take();
+    assert!(out.has_error && report.contains("x.dk:3:"), "{report}");
 }
 
 // MARK: Syntax imports
@@ -264,6 +328,26 @@ fn a_syntax_import_is_scoped_to_its_block() {
         dumps[0].contains("(if Name:c") && dumps[0].ends_with("(Var None Name:y None Name:if))"),
         "{}",
         dumps[0]
+    );
+}
+
+#[test]
+fn a_forms_body_is_never_read() {
+    // a body that is not one `builtin.node.X(...)` call or one capture (several statements, a call to another
+    // function, an IR body) is never read: a node of the form, its captures in source order
+    let forms = "note :: fn.syntax(note, m: .expr) {\n    x := m\n    log(x)\n    x\n}\n\
+                 unless :: fn.syntax(unless, c: .expr, body: .block, last: .opt(note)) -> stmt {\n    \
+                 n := builtin.node.not(c)\n    builtin.node.if(n, body, last)\n}\n\
+                 twice :: fn.syntax(twice, e: .expr) -> expr = fn.ir(%e: i32) -> i32 { %r = arith.addi %e, %e : i32 }";
+    let (dumps, report) = app(&[
+        ("forms.dk", forms),
+        ("a.dk", "use.syntax .forms\nunless c { } note 1\ny := twice 2\nunless d { }"),
+    ]);
+    assert!(report.is_empty(), "{report}");
+    assert_eq!(
+        dumps[1],
+        "(File (UseSyntax ImplicitMember:forms) (unless Name:c (Block) (note Int:1)) \
+         (Var None Name:y None (twice Int:2)) (unless Name:d (Block) None))"
     );
 }
 

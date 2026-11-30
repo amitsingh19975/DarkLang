@@ -25,7 +25,7 @@ use dark_lang_diagnostics::annotated_string::{
 };
 
 use crate::{
-    lexer::tokens::IrTokenKind::{self, *},
+    lexer::Tok::{self, *},
     parser::{
         cst::{
             dialect::CstParserResult,
@@ -53,6 +53,22 @@ pub fn parse(p: &mut Parser) -> CompletedMarker {
         }
     });
     p.bump(FileEnd);
+    m.complete(p, NodeKind::Module)
+}
+
+/// One region and nothing after it, in the parser's range: IR text inside a file of another language (a front end's
+/// `fn.ir` body or `#ir` snippet), whose tokens the IR's lexer made in that file's buffer.
+pub fn parse_region_only(p: &mut Parser) -> CompletedMarker {
+    let m = p.start();
+    op::parse_region(p);
+    if !p.at_eof() {
+        let e = p.start();
+        p.err_expected("the end of the IR body");
+        while !p.at_eof() {
+            p.bump_any();
+        }
+        e.complete(p, NodeKind::Error);
+    }
     m.complete(p, NodeKind::Module)
 }
 
@@ -154,15 +170,15 @@ fn capture_table_syntax() -> AnnotatedString {
         .build()
 }
 
-fn is_literal(t: IrTokenKind) -> bool {
+fn is_literal(t: Tok) -> bool {
     matches!(
         t,
         StringLiteral
             | IntLiteral
             | CharLiteral
-            | FloatLiteral
-            | TrueBoolLiteral
-            | FalseBoolLiteral
+            | RealLiteral
+            | TrueLiteral
+            | FalseLiteral
     )
 }
 
@@ -200,7 +216,7 @@ fn parse_value_name<'buf>(p: &mut Parser<'buf, '_, '_>) -> Option<std::borrow::C
     if !p.at(Dot)
         || !matches!(
             p.nth(1),
-            Identifier | TrueBoolLiteral | IntLiteral | FalseBoolLiteral | FloatLiteral
+            Identifier | TrueLiteral | IntLiteral | FalseLiteral | RealLiteral
         )
     {
         if t == Identifier {
@@ -214,7 +230,7 @@ fn parse_value_name<'buf>(p: &mut Parser<'buf, '_, '_>) -> Option<std::borrow::C
     while p.at(Dot)
         && matches!(
             p.nth(1),
-            Identifier | TrueBoolLiteral | IntLiteral | FalseBoolLiteral | FloatLiteral
+            Identifier | TrueLiteral | IntLiteral | FalseLiteral | RealLiteral
         )
     {
         let dot_glued = p.glued();
@@ -394,7 +410,7 @@ fn attr_value_inner(p: &mut Parser, ctx: ParseContext, typed: bool) -> Completed
             }
         }
         // `-3`, `+2.5`: the sign is part of the literal node
-        Minus | Plus if matches!(p.nth(1), IntLiteral | FloatLiteral) => {
+        Minus | Plus if matches!(p.nth(1), IntLiteral | RealLiteral) => {
             let l = p.start();
             p.bump_any();
             p.bump_any();
@@ -584,7 +600,7 @@ fn dialect_attr_inner(p: &mut Parser) -> CompletedMarker {
             return;
         }
         // `0.5:128`: a number, a colon and a number are two values, not a literal with a type
-        let pair = matches!(p.peek(), IntLiteral | FloatLiteral) && p.nth_at(1, Colon) && (p.nth_at(2, IntLiteral) || p.nth_at(2, FloatLiteral));
+        let pair = matches!(p.peek(), IntLiteral | RealLiteral) && p.nth_at(1, Colon) && (p.nth_at(2, IntLiteral) || p.nth_at(2, RealLiteral));
         if pair {
             attr_value_with(p, ParseContext::AttrValue, false);
         } else {

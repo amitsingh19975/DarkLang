@@ -24,7 +24,7 @@
 //! ```
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::{
         convert::dialect::{ConvertResult, OpConv},
         cst::{NodeId, dialect::CstParserResult, node::NodeKind, parser::Parser},

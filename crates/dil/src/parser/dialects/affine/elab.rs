@@ -13,7 +13,7 @@ use super::{
     store::AffineStore,
 };
 use crate::{
-    lexer::{lex::TokenizedBuffer, tokens::IrTokenKind},
+    lexer::{lex::TokenizedBuffer, Tok},
     parser::cst::{Cst, CstChild, NodeId, node::NodeKind},
 };
 
@@ -155,7 +155,7 @@ impl Elab<'_> {
         let mut rest: Vec<NodeId> = lists.collect();
 
         let symbols = match rest.first() {
-            Some(&n) if self.first_token_kind(n) == Some(IrTokenKind::LBracket) => {
+            Some(&n) if self.first_token_kind(n) == Some(Tok::LBracket) => {
                 rest.remove(0);
                 Some(n)
             }
@@ -182,7 +182,7 @@ impl Elab<'_> {
         Ok((scope, rest))
     }
 
-    fn first_token_kind(&self, id: NodeId) -> Option<IrTokenKind> {
+    fn first_token_kind(&self, id: NodeId) -> Option<Tok> {
         let t = self.cst.node(id).token.start_index();
         t.is_valid().then(|| self.buf.get_kind(t))
     }

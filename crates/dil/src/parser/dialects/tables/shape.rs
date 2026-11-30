@@ -32,7 +32,7 @@ use crate::parser::{
     rewrite::{OpSpec, PatternSet, Rewriter},
 };
 
-use crate::lexer::tokens::IrTokenKind::*;
+use crate::lexer::Tok::*;
 
 use super::Hooks;
 

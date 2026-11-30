@@ -24,7 +24,7 @@
 use smallvec::SmallVec;
 
 use crate::{
-    lexer::tokens::IrTokenKind,
+    lexer::Tok,
     parser::{
         convert::dialect::{ConvertResult, IrConverter, Item, OpConv},
         cst::{NodeId, node::NodeKind},
@@ -263,7 +263,7 @@ fn label(cx: &mut OpConv, block: BlockId, item: NodeId) {
     let name: String = cx
         .tokens_of(item)
         .into_iter()
-        .filter(|&t| cx.token_kind(t) != IrTokenKind::Colon)
+        .filter(|&t| cx.token_kind(t) != Tok::Colon)
         .map(|t| cx.token_text(t))
         .collect();
     let op = cx.child_op(block, "asm.label", at);
@@ -283,7 +283,7 @@ fn directive(cx: &mut OpConv, block: BlockId, item: NodeId) {
         comma = cx
             .tokens_of(list)
             .iter()
-            .any(|&t| cx.token_kind(t) == IrTokenKind::Comma);
+            .any(|&t| cx.token_kind(t) == Tok::Comma);
         for o in cx.children(list) {
             if let Some(op) = operand(cx, o) {
                 operands.push(op);
@@ -313,7 +313,7 @@ fn raw(cx: &mut OpConv, block: BlockId, item: NodeId) {
             if let Some(&t) = cx
                 .tokens_of(o)
                 .iter()
-                .find(|&&t| cx.token_kind(t) == IrTokenKind::IntLiteral)
+                .find(|&&t| cx.token_kind(t) == Tok::IntLiteral)
             {
                 words.push(AttrValue::Int(cx.int_literal(t), NO_SPAN));
             }
@@ -344,10 +344,10 @@ fn literal(cx: &mut OpConv, node: NodeId) -> Option<AsmOperand> {
     let (mut hash, mut neg) = (false, false);
     for t in cx.tokens_of(node) {
         match cx.token_kind(t) {
-            IrTokenKind::Hash => hash = true,
-            IrTokenKind::Minus => neg = true,
-            IrTokenKind::Plus => {}
-            IrTokenKind::IntLiteral => {
+            Tok::Hash => hash = true,
+            Tok::Minus => neg = true,
+            Tok::Plus => {}
+            Tok::IntLiteral => {
                 let radix = radix_of(&cx.token_text(t));
                 return Some(AsmOperand::Imm {
                     id: cx.int_literal(t),
@@ -358,7 +358,7 @@ fn literal(cx: &mut OpConv, node: NodeId) -> Option<AsmOperand> {
                     span: NO_SPAN,
                 });
             }
-            IrTokenKind::FloatLiteral => {
+            Tok::RealLiteral => {
                 return Some(AsmOperand::Real {
                     id: cx.real_literal(t),
                     ty: TypeId::INVALID,
@@ -367,7 +367,7 @@ fn literal(cx: &mut OpConv, node: NodeId) -> Option<AsmOperand> {
                     span: NO_SPAN,
                 });
             }
-            IrTokenKind::StringLiteral => {
+            Tok::StringLiteral => {
                 return Some(AsmOperand::Str(cx.string_literal(t), NO_SPAN));
             }
             _ => {
@@ -392,10 +392,10 @@ fn shift(
     let kind = cx.ident(&cx.token_text(*tokens.first()?));
     let hash = tokens
         .iter()
-        .any(|&t| cx.token_kind(t) == IrTokenKind::Hash);
+        .any(|&t| cx.token_kind(t) == Tok::Hash);
     let amount = tokens
         .iter()
-        .find(|&&t| cx.token_kind(t) == IrTokenKind::IntLiteral)
+        .find(|&&t| cx.token_kind(t) == Tok::IntLiteral)
         .map(|&t| cx.int_literal(t));
     Some((kind, amount, hash))
 }
@@ -447,7 +447,7 @@ fn operand(cx: &mut OpConv, node: NodeId) -> Option<AsmOperand> {
 fn mem(cx: &mut OpConv, node: NodeId) -> Option<AsmMem> {
     let items = cx.items_of(node);
     let bracketed =
-        matches!(items.first(), Some(Item::Token(t)) if cx.token_kind(*t) == IrTokenKind::LBracket);
+        matches!(items.first(), Some(Item::Token(t)) if cx.token_kind(*t) == Tok::LBracket);
     let mut m = AsmMem {
         ty: TypeId::INVALID,
         terms: SmallVec::new(),
@@ -461,8 +461,8 @@ fn mem(cx: &mut OpConv, node: NodeId) -> Option<AsmMem> {
     for item in items {
         match item {
             Item::Token(t) => match cx.token_kind(t) {
-                IrTokenKind::Comma => comma = true,
-                IrTokenKind::Colon => after_colon = true,
+                Tok::Comma => comma = true,
+                Tok::Colon => after_colon = true,
                 _ => {}
             },
             Item::Node(n) => {

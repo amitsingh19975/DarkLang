@@ -11,7 +11,7 @@ use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
 
 use crate::lexer::{
     lex::{TokenizedBuffer, lex},
-    tokens::IrTokenKind,
+    Tok,
 };
 
 fn lexed(src: &str) -> (TokenizedBuffer, Arc<StringConsumer>) {
@@ -24,7 +24,7 @@ fn lexed(src: &str) -> (TokenizedBuffer, Arc<StringConsumer>) {
 }
 
 /// `(kind, text, line)` of every token but the file's start and end.
-fn tokens(src: &str) -> Vec<(IrTokenKind, String, i32)> {
+fn tokens(src: &str) -> Vec<(Tok, String, i32)> {
     let (buf, _) = lexed(src);
     (1..buf.size() as i32 - 1)
         .map(|i| {
@@ -111,9 +111,9 @@ mod unterminated {
         assert_eq!(
             kinds,
             [
-                IrTokenKind::FileStart,
-                IrTokenKind::Identifier,
-                IrTokenKind::FileEnd
+                Tok::FileStart,
+                Tok::Identifier,
+                Tok::FileEnd
             ]
         );
     }
@@ -121,9 +121,9 @@ mod unterminated {
 
 mod format_strings {
     use super::*;
-    use IrTokenKind::*;
+    use Tok::*;
 
-    fn kinds(src: &str) -> Vec<IrTokenKind> {
+    fn kinds(src: &str) -> Vec<Tok> {
         tokens(src).into_iter().map(|t| t.0).collect()
     }
 

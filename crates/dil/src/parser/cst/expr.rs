@@ -36,7 +36,7 @@
 
 use dark_lang_common::{lexer::token_buffer::TokenIndex, pratt};
 
-use crate::lexer::tokens::IrTokenKind;
+use crate::lexer::Tok;
 
 use super::{
     marker::{CompletedMarker, Marker},
@@ -81,7 +81,7 @@ pub trait ExprGrammar {
     /// Parse the rest of a postfix operator after the driver consumed its tokens (an index
     /// `[` expr `]`, call arguments, ...). `op` is the first operator token that was
     /// consumed. Nodes it creates become children of the `PostfixOp`. Default: nothing.
-    fn postfix_rest(&self, _p: &mut Parser, _op: IrTokenKind) {}
+    fn postfix_rest(&self, _p: &mut Parser, _op: Tok) {}
 
     /// Parse one atom (literal, name, ...), or return `None` without consuming when none
     /// starts here; the driver then reports `what()` and recovers.
@@ -89,8 +89,8 @@ pub trait ExprGrammar {
 
     /// The delimiters of a parenthesised sub-expression, handled by the driver. Return
     /// `None` to treat the opening token yourself (in `atom`), e.g. for tuples.
-    fn paren(&self) -> Option<(IrTokenKind, IrTokenKind)> {
-        Some((IrTokenKind::LParen, IrTokenKind::RParen))
+    fn paren(&self) -> Option<(Tok, Tok)> {
+        Some((Tok::LParen, Tok::RParen))
     }
 
     /// Tokens that end an expression in this position (`,`, `)`, `>`, ...). The driver stops

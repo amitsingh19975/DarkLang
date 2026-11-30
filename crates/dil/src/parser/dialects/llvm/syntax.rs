@@ -13,7 +13,7 @@
 use std::fmt;
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::{
         convert::dialect::{ConvertResult, OpConv},
         cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},

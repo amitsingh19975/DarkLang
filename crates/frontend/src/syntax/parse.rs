@@ -35,8 +35,9 @@ use dark_lang_diagnostics::errors::diganostic_error::{
 use super::forms::{Category, Form, Forms, Item, ItemRef, Kind, Leaf, Op, Start};
 use super::lex::Tokens;
 use super::ops::{Group, OpInfo, Operators};
-use super::token::Tok;
+use super::Tok;
 use super::tree::{NodeId, NodeKind as K, Tree};
+use crate::vm::CompileVm;
 
 /// The words the parser knows. They are names to the lexer; the parser compares interned ids.
 struct Words {
@@ -71,6 +72,7 @@ struct Words {
     dot_dot: IdentifierId,
     dot_dot_eq: IdentifierId,
     bang: IdentifierId,
+    percent: IdentifierId,
     minus: IdentifierId,
     ellipsis: IdentifierId,
     dot_star: IdentifierId,
@@ -111,6 +113,7 @@ impl Words {
             dot_dot: w(".."),
             dot_dot_eq: w("..="),
             bang: w("!"),
+            percent: w("%"),
             minus: w("-"),
             ellipsis: w("..."),
             dot_star: w(".*"),
@@ -124,29 +127,35 @@ impl Words {
 
 /// Parses a lexed file into its tree. Errors are reported to `consumer`; the tree always comes back, with `Error` nodes
 /// where the source didn't fit. The flag says whether anything was reported.
-pub fn parse(
-    tokens: &Tokens,
-    ops: &Operators,
-    forms: &Arc<Forms>,
-    consumer: Arc<dyn Consumer>,
-    codes: Arc<DiagnosticCodeRegistry>,
-) -> (Tree, bool) {
-    let mut p = Parser::new(tokens, ops, forms, consumer, codes);
+pub fn parse(tokens: &Tokens, cx: ParseCx<'_>) -> (Tree, bool) {
+    let forms = cx.forms.clone();
+    let mut p = Parser::new(tokens, cx);
     p.file();
     let had_errors = p.consumer.seen_error();
     (
         Tree {
             cst: p.b.finish_tree(),
-            forms: forms.clone(),
+            forms,
         },
         had_errors,
     )
 }
 
+/// What the parser works with besides the file's tokens: the session's grammar, forms and VM, and where errors go.
+pub struct ParseCx<'t> {
+    pub ops: &'t Operators,
+    /// The forms the statements and operands are matched against (`forms.rs`): the workspace's syntax files'.
+    pub forms: &'t Arc<Forms>,
+    /// The session's compile-time VM, for code that runs while parsing.
+    pub vm: &'t CompileVm,
+    pub consumer: Arc<dyn Consumer>,
+    pub codes: Arc<DiagnosticCodeRegistry>,
+}
+
 struct Parser<'t> {
     t: &'t Tokens,
-    ops: &'t Operators,
-    /// The forms the statements and operands are matched against (`forms.rs`): the workspace's syntax files'.
+    cx: ParseCx<'t>,
+    /// `cx.forms`, without the `Arc`: the hot path reads it for every token.
     forms: &'t Forms,
     /// Statements here are items (the file, an item block): a form of category `item` wins a tie with `stmt`.
     items: bool,
@@ -177,8 +186,8 @@ struct Parser<'t> {
     quiet: bool,
     /// Expression nesting, bounded by `MAX_NESTING`.
     depth: u32,
+    /// `cx.consumer`, tracking whether an error was reported.
     consumer: Arc<ErrorTrackingConsumer>,
-    codes: Arc<DiagnosticCodeRegistry>,
 }
 
 /// Precedence levels on the shared driver (`dark_lang_common::pratt`): the groups' levels (section 22), then prefix
@@ -200,26 +209,28 @@ enum Fixity {
     Infix,
 }
 
+// an IR section is a group too: skipped whole, never entered
 fn is_opening(k: Tok) -> bool {
-    matches!(k, Tok::LParen | Tok::LBracket | Tok::LBrace)
+    matches!(
+        k,
+        Tok::LParen | Tok::LBracket | Tok::LBrace | Tok::IrFnBegin | Tok::IrSnippetBegin
+    )
 }
 
 fn is_closing(k: Tok) -> bool {
-    matches!(k, Tok::RParen | Tok::RBracket | Tok::RBrace)
+    matches!(
+        k,
+        Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::IrFnEnd | Tok::IrSnippetEnd
+    )
 }
 
 impl<'t> Parser<'t> {
-    fn new(
-        t: &'t Tokens,
-        ops: &'t Operators,
-        forms: &'t Forms,
-        consumer: Arc<dyn Consumer>,
-        codes: Arc<DiagnosticCodeRegistry>,
-    ) -> Self {
+    fn new(t: &'t Tokens, cx: ParseCx<'t>) -> Self {
         Parser {
             t,
-            ops,
-            forms,
+            consumer: Arc::new(ErrorTrackingConsumer::new(cx.consumer.clone())),
+            forms: cx.forms,
+            cx,
             w: Words::new(t),
             b: CstBuilder::new(),
             pos: 0,
@@ -234,8 +245,6 @@ impl<'t> Parser<'t> {
             chosen: None,
             quiet: false,
             depth: 0,
-            consumer: Arc::new(ErrorTrackingConsumer::new(consumer)),
-            codes,
         }
     }
 
@@ -294,7 +303,7 @@ impl<'t> Parser<'t> {
     #[inline]
     fn info(&self, i: usize) -> OpInfo {
         self.op(i)
-            .map_or_else(OpInfo::default, |id| self.ops.get(id))
+            .map_or_else(OpInfo::default, |id| self.cx.ops.get(id))
     }
 
     /// The operator at `i` is a range: `..` or `..=`.
@@ -413,7 +422,7 @@ impl<'t> Parser<'t> {
         let at = self.tok(at.min(self.t.size() - 1));
         let converter = TokenDiagnosticConverter::new(self.t);
         let consumer = self.consumer.clone() as Arc<dyn Consumer>;
-        let emitter = Emitter::with_registry(&consumer, &converter, self.codes.clone());
+        let emitter = Emitter::with_registry(&consumer, &converter, self.cx.codes.clone());
         enrich(emitter.error(at, diag)).emit().expect("emits");
     }
 
@@ -1262,17 +1271,6 @@ impl<'t> Parser<'t> {
                     self.expr();
                     return self.finish(m, K::Run);
                 }
-                if w == self.w.ir {
-                    // `#ir(!T = ...) { IR }`: the aliases and the body are IR text, kept as tokens for the DIL parser
-                    self.bump();
-                    if self.at(Tok::LParen) && self.glued(self.pos) {
-                        self.raw_group(K::IrBody);
-                    } else {
-                        self.none();
-                    }
-                    self.raw_group(K::IrBody);
-                    return self.finish(m, K::InlineIr);
-                }
                 self.bump();
                 self.finish(m, K::HashName)
             }
@@ -1781,6 +1779,8 @@ impl<'t> Parser<'t> {
         let k = self.kind_at(at);
         let ok = match leaf {
             Leaf::Block | Leaf::ItemBlock => return (k == Tok::LBrace).then_some(2),
+            Leaf::IrRegion => return matches!(k, Tok::IrSnippetBegin | Tok::IrFnBegin).then_some(2),
+            Leaf::Ssa => return self.at_ssa(at).then_some(2),
             Leaf::Iden => return matches!(k, Tok::Identifier | Tok::RawIdentifier).then_some(2),
             Leaf::Literal | Leaf::String => {
                 return matches!(
@@ -2041,6 +2041,8 @@ impl<'t> Parser<'t> {
             Leaf::Type => self.ty(),
             Leaf::Pat => self.pattern(),
             Leaf::Block => self.block(),
+            Leaf::Ssa => self.ssa(),
+            Leaf::IrRegion => self.ir_region(),
             Leaf::ItemBlock => self.item_block(),
             Leaf::Stmt => {
                 let before = self.pos;
@@ -2264,8 +2266,7 @@ impl<'t> Parser<'t> {
             self.none();
         }
         if ir {
-            // the parameter list and body are IR text: kept as tokens for the DIL parser
-            self.raw_group(K::IrBody);
+            self.ir_params();
         } else if syntax {
             self.syntax_items();
         } else {
@@ -2277,12 +2278,10 @@ impl<'t> Parser<'t> {
             self.none();
         }
         self.where_();
-        if self.at(Tok::LBrace) {
-            if ir {
-                self.raw_group(K::IrBody);
-            } else {
-                self.block();
-            }
+        if self.at(Tok::IrFnBegin) {
+            self.ir_region();
+        } else if self.at(Tok::LBrace) {
+            self.block();
         } else if self.at(Tok::Eq) {
             let bm = self.mark();
             self.bump();
@@ -2332,18 +2331,71 @@ impl<'t> Parser<'t> {
         self.finish(m, K::SyntaxItems);
     }
 
-    /// A bracketed group kept as tokens: one node over it.
-    fn raw_group(&mut self, kind: K) {
-        if !is_opening(self.kind()) {
-            self.unexpected("a bracketed group");
+
+    // MARK: IR text
+
+    /// `%name`: a `%` and a name glued to it.
+    fn at_ssa(&self, at: usize) -> bool {
+        self.op_is(at, self.w.percent)
+            && matches!(self.kind_at(at + 1), Tok::Identifier | Tok::RawIdentifier | Tok::IntLiteral)
+            && self.glued(at + 1)
+    }
+
+    /// `%name` (`.ssa`): an IR value's name.
+    fn ssa(&mut self) -> NodeId {
+        let m = self.mark();
+        if !self.at_ssa(self.pos) {
+            self.expected("an IR value name (`%x`)");
+            return self.finish(m, K::Error);
+        }
+        self.bump();
+        self.bump();
+        self.finish(m, K::Ssa)
+    }
+
+    /// `fn.ir`'s parameters: `(%name: [mode] T, ...)` (section 7's `IrParam`).
+    fn ir_params(&mut self) {
+        let m = self.mark();
+        if !self.at(Tok::LParen) {
+            self.unexpected("`(` and the parameters");
+            self.finish(m, K::Params);
             return;
         }
+        self.within(true, |p| p.list(|p| p.ir_param()));
+        self.finish(m, K::Params);
+    }
+
+    fn ir_param(&mut self) {
         let m = self.mark();
-        let to = self.closer(self.pos) + 1;
-        while self.pos < to {
+        self.ssa();
+        if !self.eat(Tok::Colon) {
+            self.expected("`:` and the parameter's type");
+        }
+        if let Some(w) = self.word_at(self.pos)
+            && self.w.is_mode(w)
+            && self.starts_expr(self.pos + 1)
+        {
+            self.leaf(K::Mode);
+        } else {
+            self.none();
+        }
+        self.ty();
+        self.finish(m, K::IrParam);
+    }
+
+    /// `{ IR }` (`.irRegion`), an `fn.ir` body: the IR section the lexer made of it, kept as its tokens for lowering
+    /// to hand to DIL's parser.
+    fn ir_region(&mut self) -> NodeId {
+        let m = self.mark();
+        if !matches!(self.kind(), Tok::IrFnBegin | Tok::IrSnippetBegin) {
+            self.expected("an IR body (`{ ... }`)");
+            return self.finish(m, K::Error);
+        }
+        let close = self.closer(self.pos);
+        while self.pos <= close {
             self.bump();
         }
-        self.finish(m, kind);
+        self.finish(m, K::IrBody)
     }
 
     /// `(a: T, inout self, ...rest: T, $T: type, x: i32 = 1)`; in a function type (`in_type`) a parameter may be only

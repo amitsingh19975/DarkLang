@@ -21,7 +21,7 @@ use std::fmt;
 
 use dark_lang_diagnostics::errors::diganostic_error::{InvalidAffine, UnexpectedOperandCount};
 
-use crate::lexer::tokens::IrTokenKind::{
+use crate::lexer::Tok::{
     Comma, Eq, IntLiteral, LAngle, LBracket, LParen, Percentage, RAngle, RBracket, RParen,
 };
 use crate::parser::{
@@ -96,14 +96,14 @@ pub(super) fn parse(p: &mut Parser, name: &str) -> Option<CstParserResult> {
             p.value_use();
             subscripts_or_map(p);
             p.expect(Comma);
-            p.expect(crate::lexer::tokens::IrTokenKind::Identifier);
+            p.expect(crate::lexer::Tok::Identifier);
             p.expect(Comma);
             p.expect_kw("locality");
             p.expect(LAngle);
             p.expect(IntLiteral);
             p.expect(RAngle);
             p.expect(Comma);
-            p.expect(crate::lexer::tokens::IrTokenKind::Identifier);
+            p.expect(crate::lexer::Tok::Identifier);
             p.colon_type();
         }
         "affine.linearize_index" => {

@@ -40,7 +40,7 @@ pub(super) fn hooks() -> Hooks {
 
 /// `shard.grid @g(shape = 2x2)`: the name of a grid; with one device its shape is not needed, so what is in the parentheses is skipped.
 fn parse(p: &mut crate::parser::cst::parser::Parser, name: &str) -> crate::parser::cst::dialect::CstParserResult {
-    use crate::{lexer::tokens::IrTokenKind::*, parser::cst::dialect::CstParserResult};
+    use crate::{lexer::Tok::*, parser::cst::dialect::CstParserResult};
     if name != "shard.grid" {
         return CstParserResult::Skip;
     }

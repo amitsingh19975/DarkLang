@@ -20,7 +20,7 @@
 //! set in one block and tested in another, and coroutine ops written in the custom syntax (`async.coro.suspend %s, ^a, ^b, ^c`; the generic form is read) have no lowering.
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::{
         convert::dialect::{ConvertResult, OpConv},
         cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},

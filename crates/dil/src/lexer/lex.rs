@@ -11,10 +11,10 @@ use dark_lang_common::lexer::{
 use dark_lang_common::value_store::SharedValueStores;
 use dark_lang_diagnostics::{code_registry::DiagnosticCodeRegistry, consumer::Consumer};
 
-use super::tokens::IrTokenKind;
+use super::Tok;
 use crate::parser::cst::parallel::ParallelConfig;
 
-pub type TokenizedBuffer = dark_lang_common::lexer::token_buffer::TokenizedBuffer<IrTokenKind>;
+pub type TokenizedBuffer = dark_lang_common::lexer::token_buffer::TokenizedBuffer<Tok>;
 
 pub fn lex(
     store: Arc<SharedValueStores>,
@@ -44,38 +44,38 @@ pub struct Ir;
 
 
 impl Language for Ir {
-    type Kind = IrTokenKind;
+    type Kind = Tok;
 
-    const IDENTIFIER: IrTokenKind = IrTokenKind::Identifier;
-    const INT_LITERAL: IrTokenKind = IrTokenKind::IntLiteral;
-    const REAL_LITERAL: IrTokenKind = IrTokenKind::FloatLiteral;
-    const STRING_LITERAL: IrTokenKind = IrTokenKind::StringLiteral;
-    const CHAR_LITERAL: IrTokenKind = IrTokenKind::CharLiteral;
-    const FORMAT_BEGIN: IrTokenKind = IrTokenKind::FormatBegin;
-    const FORMAT_TEXT: IrTokenKind = IrTokenKind::FormatText;
-    const FORMAT_END: IrTokenKind = IrTokenKind::FormatEnd;
-    const L_PAREN: IrTokenKind = IrTokenKind::LParen;
-    const R_PAREN: IrTokenKind = IrTokenKind::RParen;
-    const L_BRACE: IrTokenKind = IrTokenKind::LBrace;
-    const R_BRACE: IrTokenKind = IrTokenKind::RBrace;
-    const L_BRACKET: IrTokenKind = IrTokenKind::LBracket;
-    const R_BRACKET: IrTokenKind = IrTokenKind::RBracket;
-    const FILE_START: IrTokenKind = IrTokenKind::FileStart;
-    const FILE_END: IrTokenKind = IrTokenKind::FileEnd;
-    const ERROR: IrTokenKind = IrTokenKind::Error;
+    const IDENTIFIER: Tok = Tok::Identifier;
+    const INT_LITERAL: Tok = Tok::IntLiteral;
+    const REAL_LITERAL: Tok = Tok::RealLiteral;
+    const STRING_LITERAL: Tok = Tok::StringLiteral;
+    const CHAR_LITERAL: Tok = Tok::CharLiteral;
+    const FORMAT_BEGIN: Tok = Tok::FormatBegin;
+    const FORMAT_TEXT: Tok = Tok::FormatText;
+    const FORMAT_END: Tok = Tok::FormatEnd;
+    const L_PAREN: Tok = Tok::LParen;
+    const R_PAREN: Tok = Tok::RParen;
+    const L_BRACE: Tok = Tok::LBrace;
+    const R_BRACE: Tok = Tok::RBrace;
+    const L_BRACKET: Tok = Tok::LBracket;
+    const R_BRACKET: Tok = Tok::RBracket;
+    const FILE_START: Tok = Tok::FileStart;
+    const FILE_END: Tok = Tok::FileEnd;
+    const ERROR: Tok = Tok::Error;
     const COMMENT_NEEDS_SPACE: bool = true;
 
-    fn word(text: &str) -> Option<IrTokenKind> {
+    fn word(text: &str) -> Option<Tok> {
         match text {
-            "true" => Some(IrTokenKind::TrueBoolLiteral),
-            "false" => Some(IrTokenKind::FalseBoolLiteral),
+            "true" => Some(Tok::TrueLiteral),
+            "false" => Some(Tok::FalseLiteral),
             _ => None,
         }
     }
 
     #[inline(always)]
     fn punctuation(lx: &mut Lexer<'_, Self>, pos: usize) -> usize {
-        use IrTokenKind::*;
+        use Tok::*;
         let bytes = lx.text().as_bytes();
         let next = bytes.get(pos + 1).copied();
         let (kind, len) = match bytes[pos] {
@@ -113,7 +113,7 @@ impl Language for Ir {
     /// Glued to a sigil or a name (`#2.5`, `%1.2`, `a.1.2`) the dots separate path components, so only operators,
     /// separators and openers let a real form: `[1.0, 2.0]`, `<0.5>`, `(1.5)`, `k = 2.5`, `-1.5`.
     fn can_form_real(lx: &Lexer<'_, Self>, _: usize, _: usize) -> bool {
-        use IrTokenKind::*;
+        use Tok::*;
         lx.has_leading_space()
             || lx.last_kind().is_some_and(|k| {
                 matches!(
@@ -183,7 +183,7 @@ mod tests {
         let (buf, report) = lexed("%x → %y");
         let errors: Vec<_> = (0..buf.token_infos.len())
             .map(|i| TokenIndex::new(i as i32))
-            .filter(|&t| buf.get_kind(t) == IrTokenKind::Error)
+            .filter(|&t| buf.get_kind(t) == Tok::Error)
             .map(|t| buf.get_token_text(t).into_owned())
             .collect();
         assert_eq!(errors, ["→"]);
@@ -198,7 +198,7 @@ mod tests {
             .token_infos
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.kind == IrTokenKind::FormatText)
+            .filter(|(_, t)| t.kind == Tok::FormatText)
             .map(|(i, _)| buf.get_token_text(TokenIndex::new(i as i32)).into_owned())
             .collect();
         assert_eq!(texts, ["a ", " AB\u{1F600} {"]);

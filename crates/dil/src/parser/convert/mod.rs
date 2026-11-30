@@ -27,7 +27,7 @@ use dark_lang_diagnostics::{
 use dark_lang_features::triple::TargetTriple;
 
 use crate::{
-    lexer::{lex::TokenizedBuffer, tokens::IrTokenKind},
+    lexer::{lex::TokenizedBuffer, Tok},
     parser::{
         cst::{Cst, CstChild, NodeId, node::NodeKind},
         ir::{
@@ -349,7 +349,7 @@ impl Converter<'_> {
         })
     }
 
-    fn token_kind(&self, t: TokenIndex) -> IrTokenKind {
+    fn token_kind(&self, t: TokenIndex) -> Tok {
         self.buf.get_kind(t)
     }
 
@@ -390,7 +390,7 @@ impl Converter<'_> {
             CstChild::Node(_) => None,
         });
         if let (Some(t), None) = (tokens.next(), tokens.clone().next()) {
-            return if self.token_kind(t) == IrTokenKind::StringLiteral {
+            return if self.token_kind(t) == Tok::StringLiteral {
                 Cow::Borrowed(self.string_content(t))
             } else {
                 self.tok_str(t)
@@ -398,7 +398,7 @@ impl Converter<'_> {
         }
         let mut out = String::new();
         for t in self.child_tokens(name) {
-            if self.token_kind(t) == IrTokenKind::StringLiteral {
+            if self.token_kind(t) == Tok::StringLiteral {
                 out.push_str(self.string_content(t));
             } else {
                 out.push_str(&self.tok_str(t));

@@ -166,7 +166,7 @@ pub(crate) fn check_cast(cx: &mut OpConv, name: &str, a: (TypeId, &Shaped), b: (
 
 /// The three bracketed lists of a slice: an entry is a value or an integer.
 pub(crate) fn parse_slice_lists(p: &mut crate::parser::cst::parser::Parser) {
-    use crate::lexer::tokens::IrTokenKind::{Comma, LBracket, Percentage, RBracket};
+    use crate::lexer::Tok::{Comma, LBracket, Percentage, RBracket};
     for _ in 0..3 {
         let list = p.start();
         if p.expect(LBracket) {
@@ -184,7 +184,7 @@ pub(crate) fn parse_slice_lists(p: &mut crate::parser::cst::parser::Parser) {
 
 /// `: S <word> D`, the two types of a cast-like op (`to`, or `into`).
 pub(crate) fn parse_type_pair(p: &mut crate::parser::cst::parser::Parser, word: &str) {
-    use crate::lexer::tokens::IrTokenKind::Colon;
+    use crate::lexer::Tok::Colon;
     let m = p.start();
     if p.expect(Colon) {
         p.ty();
@@ -381,7 +381,7 @@ pub(crate) fn write_slice(
 
 /// `[[0, 1], [2]]`: groups of dimensions.
 pub(crate) fn parse_reassociation(p: &mut crate::parser::cst::parser::Parser) {
-    use crate::lexer::tokens::IrTokenKind::{Comma, LBracket, RBracket};
+    use crate::lexer::Tok::{Comma, LBracket, RBracket};
     let outer = p.start();
     if p.expect(LBracket) {
         p.delimited(RBracket, Some(Comma), |p| {
@@ -399,7 +399,7 @@ pub(crate) fn parse_reassociation(p: &mut crate::parser::cst::parser::Parser) {
 
 /// `[1, 0]` or `[2, %n, 4]`: a value or an integer each.
 pub(crate) fn parse_flat_list(p: &mut crate::parser::cst::parser::Parser) {
-    use crate::lexer::tokens::IrTokenKind::{Comma, LBracket, Percentage, RBracket};
+    use crate::lexer::Tok::{Comma, LBracket, Percentage, RBracket};
     let list = p.start();
     if p.expect(LBracket) {
         p.delimited(RBracket, Some(Comma), |p| {

@@ -29,7 +29,7 @@
 //! %p = emitc.literal "M_PI" : f32                            %s = emitc.call_opaque "sqrtf"(%x) : (f32) -> f32
 //! ```
 
-use crate::lexer::tokens::IrTokenKind::*;
+use crate::lexer::Tok::*;
 use crate::parser::{
     convert::dialect::{ConvertResult, OpConv},
     cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},

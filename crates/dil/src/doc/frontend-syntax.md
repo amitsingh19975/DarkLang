@@ -490,19 +490,28 @@ step :: fn(n: Code) -> Code                                    // a builtin: no 
 ```text
 total := #ir(%p = &count) -> index {      // explicit bindings: addresses, expressions
     %r = arith.muli %len, %k : index      // len and k captured automatically: by value, read-only
-    yield %r : index                      // the single exit (placeholder name)
+    scf.yield %r : index                  // the single exit
 }
 ```
 
-- `#ir` is an ordinary stdlib form, not a compiler directive:
+- `#ir` is an ordinary stdlib form, not a compiler directive (`core/syntax.dk`). A binding gives the IR a value
+  (`%p = expr`) or a type (`!T = type`, which the IR text names `T`):
   ```text
-  @private Bind  :: fn.syntax(ssa: .ssa, =, v: .expr) { builtin.node.irBind(ssa, v) }
-  @private Ret   :: fn.syntax(->, t: .type) { t }
-  @private Binds :: fn.syntax("(", bs: .many(Bind, ","), ")") { bs }
-  irSnippet :: fn.syntax(#, ir, binds: .opt(Binds), r: .opt(Ret), body: .irRegion) -> expr {
-      builtin.node.irSnippet(binds, r, body)
+  @private irBind     :: fn.syntax(name: .ssa, =, v: .expr) { builtin.node.irBind(name, v) }
+  @private irTypeBind :: fn.syntax(!, .glued, name: .iden, =, t: .type) { builtin.node.irTypeBind(name, t) }
+  @private irBinds    :: fn.syntax("(", binds: .many(.oneOf(irBind, irTypeBind), ","), ")") { binds }
+  @private irResult   :: fn.syntax(->, t: .type) { t }
+  irSnippet :: fn.syntax(#, .glued, ir, binds: .opt(irBinds), result: .opt(irResult), body: .irRegion) -> expr {
+      builtin.node.irSnippet(binds, result, body)
   }
   ```
+- **Lexing and parsing.** Both languages share one token kind and one buffer type. After an `fn.ir` or `#ir` header the
+  lexer switches to the IR's rules for the `{ ... }` and back after its `}`, writing the IR's tokens into the file's
+  buffer between a begin and an end token (`IrFnBegin`/`IrFnEnd`, `IrSnippetBegin`/`IrSnippetEnd`); `.irRegion` is that
+  section, one `IrBody` node. Nothing parses it as IR until lowering: then DIL's parser reads it where it is (from its
+  `{` to its `}`, no copy), and reports at its line in the `.dk` file. The header is the lexer's to recognize by spelling
+  (the word `ir` glued after `fn.` or `#`); a header line that ends without a `{` (a bodiless `fn.ir`) opens nothing.
+  `.ssa` is `%` and a glued name.
 - **Capture.** A `%x` use with no definition in the snippet or in the explicit bindings is looked up among the visible
   language locals, parameters and module constants, and copied at entry. Functions and globals are `@name` symbols.
   Mutation, renames and expressions need an explicit binding, `%p = &x`. Host values can't be captured.
@@ -511,7 +520,7 @@ total := #ir(%p = &count) -> index {      // explicit bindings: addresses, expre
   same-name binding is `%len = len`.
 - **One entry and one exit.** A snippet may have several blocks but can't branch out and can't `func.return`.
 - **Result type.** `-> T` is optional when the context gives one (an annotated variable, a return position, a known
-  parameter or field type). With no expected type, or several overload candidates, it is required. The `yield` type
+  parameter or field type). With no expected type, or several overload candidates, it is required. The `scf.yield` type
   must equal the IR type that `T` maps to; because of `struct(transparent)`, the context's language type decides the meaning.
 - **Verification.** The snippet is inlined into the enclosing function and the normal checks (types, dominance,
   ownership) run on the whole function. Diagnostics point at the exact line inside the snippet.
@@ -1111,8 +1120,10 @@ Frame { kind: u8, state: u8, aux: u16, node_mark: u32, a: u32, b: u32 }       //
   (arguments, fields, arms) is the node's trailing sub-nodes, or a list node (`Params`) where something follows it.
   Leaves are a kind and a token.
 - A form is one `Form` node whose data is its form (the dump prints the form's name: `if`, `ctIf`, `forParallel`): its tokens and one
-  node per capture in source order, an absent `.opt` a `None`, a `.many`/`.some` a `List`. What it builds is its body's `builtin.node.X`
-  call, read from the table; a sub-form whose body is one capture (`elseEnd`) is that capture, its tokens joining the enclosing node.
+  node per capture in source order, an absent `.opt` a `None`, a `.many`/`.some` a `List`. A body is an ordinary function body, and the parser
+  reads only the two simple ones: one `builtin.node.X` call says what the node is, and a sub-form whose body is one capture (`elseEnd`)
+  is that capture, its tokens joining the enclosing node. Any other body (several statements, other calls, `fn.ir`) is never read: the
+  match is a node of the form, and a later phase runs the body on its captures.
 - `NodeKind` is closed, from the `@compiler(Node.*)` registry, so plan steps and tree constructors share one list.
 - Side tables (types, symbols, scopes) are dense vectors indexed by node id. Bottom-up analyses are a straight loop over
   the array; a function is a contiguous slice, so passes shard by function without copying; lowering to DIL is a linear
@@ -2467,7 +2478,7 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
    (`.module`, `.code`, `.string`, `.bytes`) are kept.
 3. The home of `int(N)` and the `allow(...)` spelling in flavours (generics spelling is decided in section 19; the
    standalone comptime value parameter `$N: UInt` is a placeholder).
-4. The real name of the inline-IR result terminator (`yield`).
+4. Decided: the inline-IR result terminator is `scf.yield` (section 8).
 5. How variadic arguments and literals map to library types (a compiler-called hook, as in Swift's literal protocols).
 6. Whether `fn.ir` stays open or is gated.
 7. Dotted names: decided in section 3 (a dotted name is a variant of any construct).

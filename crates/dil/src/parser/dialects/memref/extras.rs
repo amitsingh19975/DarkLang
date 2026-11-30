@@ -20,7 +20,7 @@ use dark_lang_diagnostics::errors::diganostic_error::{
 };
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::{
         convert::dialect::{CheckCx, ConvertResult, OpConv},
         cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},

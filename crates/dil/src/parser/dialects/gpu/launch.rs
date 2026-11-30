@@ -5,7 +5,7 @@ use std::fmt;
 use dark_lang_diagnostics::errors::diganostic_error::UnexpectedOperandCount;
 
 use crate::{
-    lexer::tokens::IrTokenKind::{Comma, LBracket, LParen, RBracket, RParen},
+    lexer::Tok::{Comma, LBracket, LParen, RBracket, RParen},
     parser::{
         convert::dialect::OpConv,
         cst::{node::NodeKind, parser::Parser},

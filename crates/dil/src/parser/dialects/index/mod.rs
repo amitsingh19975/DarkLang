@@ -13,7 +13,7 @@
 use smallvec::SmallVec;
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::{
         convert::dialect::{ConvertResult, IrConverter, OpConv},
         cst::{

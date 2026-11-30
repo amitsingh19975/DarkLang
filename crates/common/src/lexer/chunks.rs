@@ -92,7 +92,7 @@ fn can_start(source: &[u8], start: usize) -> bool {
 /// Anywhere between lines will do for the lexer: it does not care what is open (brackets that
 /// cross a cut are linked when the chunks are joined). The checks after lexing decide whether a
 /// cut fell inside a string or a comment.
-fn plan(source: &[u8], target: usize) -> Vec<(usize, usize)> {
+fn plan<L: Language>(source: &[u8], target: usize) -> Vec<(usize, usize)> {
     let mut cuts = vec![0usize];
     let mut want = target;
     while want < source.len() {
@@ -103,7 +103,7 @@ fn plan(source: &[u8], target: usize) -> Vec<(usize, usize)> {
             if start >= source.len() {
                 break;
             }
-            if can_start(source, start) {
+            if can_start(source, start) && L::can_cut(source, start) {
                 found = Some(start);
                 break;
             }
@@ -137,7 +137,7 @@ pub fn lex_parallel<L: Language>(
         return None;
     }
     let target = (text.len() / (threads * 4)).max(cfg.min_chunk_bytes).max(1);
-    let chunks = plan(text, target);
+    let chunks = plan::<L>(text, target);
     if chunks.len() < 2 {
         return None;
     }

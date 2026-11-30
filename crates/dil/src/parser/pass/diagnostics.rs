@@ -27,7 +27,7 @@ use dark_lang_diagnostics::{
 
 use super::snippet;
 use crate::{
-    lexer::tokens::IrTokenKind,
+    lexer::Tok,
     parser::ir::{
         context::Context,
         ids::{BlockId, OpId, RegionId, ValueId},
@@ -305,7 +305,7 @@ impl<'a> PassDiagnostics<'a> {
 pub struct PassLocConverter<'a> {
     ctx: &'a Context,
     module: &'a Module,
-    tokens: TokenDiagnosticConverter<'a, IrTokenKind>,
+    tokens: TokenDiagnosticConverter<'a, Tok>,
 }
 
 impl<'a> PassLocConverter<'a> {
@@ -503,7 +503,7 @@ impl PassLocConverter<'_> {
         let end = (start + 96).min(buf.size());
         for i in start + 1..end.saturating_sub(1) {
             let percent = TokenIndex::from_raw(i as _);
-            if buf.get_kind(percent) != IrTokenKind::Percentage {
+            if buf.get_kind(percent) != Tok::Percentage {
                 continue;
             }
             let name = TokenIndex::from_raw((i + 1) as _);
@@ -541,7 +541,7 @@ pub(crate) fn callee_tokens(module: &Module, op: OpId) -> Option<(TokenIndex, To
     let end = (start + 24).min(buf.size());
     (start + 1..end.saturating_sub(1))
         .map(|i| TokenIndex::from_raw(i as _))
-        .find(|&at| buf.get_kind(at) == IrTokenKind::At)
+        .find(|&at| buf.get_kind(at) == Tok::At)
         .map(|at| (at, TokenIndex::from_raw((at.value() + 1) as _)))
 }
 

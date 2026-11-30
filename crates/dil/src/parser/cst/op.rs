@@ -38,7 +38,7 @@ use dark_lang_diagnostics::annotated_string::{
 };
 
 use crate::{
-    lexer::tokens::IrTokenKind::{self, *},
+    lexer::Tok::{self, *},
     parser::{
         cst::{
             dialect::CstParserResult,
@@ -165,8 +165,8 @@ pub(super) fn brace_kind(p: &Parser) -> BraceKind {
             }
             true
         }
-        StringLiteral | IntLiteral | FloatLiteral | CharLiteral | TrueBoolLiteral
-        | FalseBoolLiteral => true,
+        StringLiteral | IntLiteral | RealLiteral | CharLiteral | TrueLiteral
+        | FalseLiteral => true,
         _ => false,
     };
     if key {
@@ -474,7 +474,7 @@ fn operands(p: &mut Parser) -> CompletedMarker {
 }
 
 /// `( %a, %b )` or `[ %i, %j ]`
-fn operand_list_in(p: &mut Parser, open: IrTokenKind, close: IrTokenKind) -> CompletedMarker {
+fn operand_list_in(p: &mut Parser, open: Tok, close: Tok) -> CompletedMarker {
     let m = p.start();
     if p.expect(open) {
         p.delimited(close, Some(Comma), |p| {
@@ -735,7 +735,7 @@ impl Parser<'_, '_, '_> {
     }
 
     /// `( … )` or `[ … ]` around comma separated value uses.
-    pub fn operands_in(&mut self, open: IrTokenKind, close: IrTokenKind) -> CompletedMarker {
+    pub fn operands_in(&mut self, open: Tok, close: Tok) -> CompletedMarker {
         operand_list_in(self, open, close)
     }
 

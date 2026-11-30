@@ -21,7 +21,7 @@
 //!   A canonical loop nest that is transformed is perfect (the inner loop is all the body of the outer one) and its trip counts are defined outside of it.
 
 use crate::{
-    lexer::tokens::IrTokenKind::{self, *},
+    lexer::Tok::{self, *},
     parser::{
         convert::dialect::{ConvertResult, OpConv},
         cst::{dialect::CstParserResult, node::NodeKind, parser::Parser},
@@ -210,7 +210,7 @@ pub(super) fn convert(cx: &mut OpConv<'_, '_>, name: &str) -> Option<ConvertResu
             // `looprange(first = 1, count = 2)`, `permutation(2, 1)`: whole numbers
             for f in &fields {
                 let word = cx.tokens_of(*f).first().map(|&t| cx.token_text(t)).unwrap_or_default();
-                let numbers: Vec<_> = cx.tokens_of(*f).iter().copied().filter(|&t| cx.token_kind(t) == IrTokenKind::IntLiteral).collect();
+                let numbers: Vec<_> = cx.tokens_of(*f).iter().copied().filter(|&t| cx.token_kind(t) == Tok::IntLiteral).collect();
                 let value = |cx: &OpConv<'_, '_>, t| AttrValue::Int(cx.int_literal(t), TokenSpanIndex::INVALID);
                 match word.as_str() {
                     "looprange" if numbers.len() == 2 => {

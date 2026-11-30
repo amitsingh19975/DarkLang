@@ -196,6 +196,8 @@ pub struct Lexer<'a, L: Language> {
     ident_cache: FastMap<&'a str, IdentifierId>,
     /// Small integers repeat too, and skip `DashMap` and `rug::Integer`.
     int_cache: FastMap<i64, IntId>,
+    /// The last `Language::SECTION` word seen and the depth it was at: a `{` at that depth may open a section.
+    section_word: Option<(TokenIndex, usize)>,
 }
 
 // ---- what a language's `punctuation` uses ----
@@ -303,6 +305,7 @@ impl<'a, L: Language> Lexer<'a, L> {
             format_stack: SmallVec::new(),
             ident_cache: FastMap::default(),
             int_cache: FastMap::default(),
+            section_word: None,
         }
     }
 
@@ -1013,6 +1016,71 @@ impl<'a, L: Language> Lexer<'a, L> {
 
     // ---- brackets ----
 
+    /// A `{`: a group, or the start of a section of another language ([`Language::SECTION`]).
+    #[inline(always)]
+    fn lex_brace(&mut self, position: &mut usize) {
+        if let Some(section) = &L::SECTION
+            && let Some((word, depth)) = self.section_word
+            && depth == self.open_groups.len()
+        {
+            self.section_word = None;
+            if let Some(begin) = (section.header)(&self.buffer, word) {
+                *position = (section.lex)(self, *position, begin);
+                return;
+            }
+        }
+        self.lex_opening_symbol_token(L::L_BRACE, position);
+    }
+
+    /// Switches to the rules of the language `E` for the group whose `{` is at `start` (a section, `Language::SECTION`),
+    /// and back after its `}`. `E` lexes into this buffer: a `begin` token, its own tokens, and `begin`'s closing kind
+    /// after the `}`, the two a pair as brackets are. Its tokens are in place, with the file's indices and lines, so a
+    /// parser of `E` reads them where they are (from the `{` to the `}`). Returns where the group ends.
+    pub fn embed<E: Language<Kind = L::Kind>>(&mut self, start: usize, begin: L::Kind) -> usize {
+        let end = begin.closing_symbol().expect("a section's begin token has a closing kind");
+        let begin_at = self.token(begin, start);
+
+        // `E`'s mode: the buffer, the line and the flags go over to its lexer and come back
+        let consumer: Arc<dyn Consumer> = self.consumer.clone();
+        let empty = TokenizedBuffer::new(self.buffer.value_store.clone(), self.buffer.source.clone());
+        let mut lx = Lexer::<E>::new(self.text, empty.value_store.clone(), empty.source.clone(), consumer, self.codes.clone(), 0);
+        lx.buffer = std::mem::replace(&mut self.buffer, empty);
+        lx.chunk_mode = self.chunk_mode;
+        lx.line_index = self.line_index;
+        lx.has_leading_space = false;
+
+        let bytes = self.text.as_bytes();
+        let mut position = start;
+        // the `{`, then up to the `}` that closes it
+        while position < bytes.len() {
+            let byte = bytes[position];
+            lx.step(&mut position, byte);
+            if lx.open_groups.is_empty() && lx.format_stack.is_empty() {
+                break;
+            }
+        }
+        lx.close_format_strings();
+        // a group left open at the end of the file is this lexer's to report, with the rest
+        if !lx.open_groups.is_empty() || lx.has_mismatched_bracket {
+            self.has_mismatched_bracket = true;
+        }
+        if lx.overran.get() {
+            self.overran.set(true);
+        }
+        self.buffer = std::mem::replace(
+            &mut lx.buffer,
+            TokenizedBuffer::new(self.buffer.value_store.clone(), self.buffer.source.clone()),
+        );
+        self.line_index = lx.line_index;
+        self.has_leading_space = lx.has_leading_space;
+        self.newline_pending = lx.newline_pending;
+
+        let end_at = self.token(end, position);
+        self.buffer.get_token_info_mut(begin_at).payload = end_at.value();
+        self.buffer.get_token_info_mut(end_at).payload = begin_at.value();
+        position
+    }
+
     #[inline(always)]
     fn lex_opening_symbol_token(&mut self, kind: L::Kind, position: &mut usize) {
         debug_assert!(kind.is_opening_symbol());
@@ -1159,7 +1227,12 @@ impl<'a, L: Language> Lexer<'a, L> {
             return;
         }
         let id = self.intern(word);
-        self.token_with(L::IDENTIFIER, start, id.value());
+        let token = self.token_with(L::IDENTIFIER, start, id.value());
+        if let Some(section) = &L::SECTION
+            && word == section.word
+        {
+            self.section_word = Some((token, self.open_groups.len()));
+        }
     }
 
     #[cold]
@@ -1253,7 +1326,7 @@ impl<'a, L: Language> Lexer<'a, L> {
             b'0'..=b'9' => self.lex_number_literal(position),
             b'(' => self.lex_opening_symbol_token(L::L_PAREN, position),
             b')' => self.lex_closing_symbol_token(L::R_PAREN, position),
-            b'{' => self.lex_opening_symbol_token(L::L_BRACE, position),
+            b'{' => self.lex_brace(position),
             b'}' => self.lex_closing_symbol_token(L::R_BRACE, position),
             b'[' => self.lex_opening_symbol_token(L::L_BRACKET, position),
             b']' => self.lex_closing_symbol_token(L::R_BRACKET, position),

@@ -267,7 +267,7 @@ impl crate::parser::cst::dialect::IrCstParser for LlvmDialect {
         ctx: crate::parser::ir::dialect::dialect::ParseContext,
     ) -> crate::parser::cst::dialect::CstParserResult {
         use crate::{
-            lexer::tokens::IrTokenKind::*,
+            lexer::Tok::*,
             parser::cst::{dialect::CstParserResult, node::NodeKind},
         };
         if ctx != crate::parser::ir::dialect::dialect::ParseContext::TypeInner || !p.at(LAngle) {
@@ -308,7 +308,7 @@ impl crate::parser::cst::dialect::IrCstParser for LlvmDialect {
     }
 
     fn parse_op(&self, p: &mut crate::parser::cst::parser::Parser, name: &str) -> crate::parser::cst::dialect::CstParserResult {
-        use crate::lexer::tokens::IrTokenKind::{At, Identifier};
+        use crate::lexer::Tok::{At, Identifier};
         if syntax::handles(name) {
             return syntax::parse(p, name);
         }

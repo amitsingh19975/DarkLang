@@ -36,7 +36,7 @@ use dark_lang_diagnostics::annotated_string::{
 };
 
 use crate::{
-    lexer::tokens::IrTokenKind::*,
+    lexer::Tok::*,
     parser::cst::{
         expr::{ExprGrammar, Infix, Prefix},
         marker::CompletedMarker,
@@ -558,7 +558,7 @@ fn immediate(p: &mut Parser) -> CompletedMarker {
                 p.bump_any();
             }
         }
-        FloatLiteral | StringLiteral | CharLiteral | TrueBoolLiteral | FalseBoolLiteral => {
+        RealLiteral | StringLiteral | CharLiteral | TrueLiteral | FalseLiteral => {
             p.bump_any()
         }
         _ => {
@@ -603,8 +603,8 @@ fn operand(p: &mut Parser, arch: &dyn AsmArch) -> CompletedMarker {
         LBrace => reg_list(p, arch),
         // `8(a1)` first: it starts like an immediate
         IntLiteral | Minus | Plus if is_offset_base(p) => offset_base(p, arch),
-        Hash | Minus | Plus | FloatLiteral | StringLiteral | CharLiteral | TrueBoolLiteral
-        | FalseBoolLiteral => immediate(p),
+        Hash | Minus | Plus | RealLiteral | StringLiteral | CharLiteral | TrueLiteral
+        | FalseLiteral => immediate(p),
         // `1b` / `1f` are local label references, other numbers are immediates
         IntLiteral if is_local_label_ref(p) => name_run(p),
         IntLiteral => immediate(p),
@@ -721,7 +721,7 @@ impl ExprGrammar for AddrExpr<'_> {
 
     fn atom(&self, p: &mut Parser) -> Option<CompletedMarker> {
         Some(match p.peek() {
-            Hash | IntLiteral | FloatLiteral => immediate(p),
+            Hash | IntLiteral | RealLiteral => immediate(p),
             Dollar | Percentage => reg_name(p, self.arch),
             Identifier => word(p, self.arch),
             _ => return None,

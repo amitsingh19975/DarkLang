@@ -30,7 +30,7 @@
 use dark_lang_diagnostics::annotated_string::AnnotatedString;
 
 use crate::{
-    lexer::tokens::IrTokenKind::{self, *},
+    lexer::Tok::{self, *},
     parser::{
         cst::{
             dialect::{CstParserResult, IrCstParser},
@@ -267,7 +267,7 @@ impl ExprGrammar for ToyExpr {
         (p.at(Bang) || p.at(LBracket)).then(|| Postfix::new(5, 1))
     }
 
-    fn postfix_rest(&self, p: &mut Parser, op: IrTokenKind) {
+    fn postfix_rest(&self, p: &mut Parser, op: Tok) {
         // `a[ index ]`: the driver consumed `[`; `!` has no tail
         if op == LBracket {
             p.scope(TokenSet::EMPTY.with(RBracket), |p| {

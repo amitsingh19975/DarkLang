@@ -99,7 +99,7 @@ impl IrCstParser for ComplexDialect {
                 p.opt_attr_dict();
                 // `: complex<f32>`, and for `powi` the exponent type after a comma
                 p.colon_type();
-                if p.eat(crate::lexer::tokens::IrTokenKind::Comma) {
+                if p.eat(crate::lexer::Tok::Comma) {
                     p.ty();
                 }
             }

@@ -5,14 +5,15 @@ use dark_lang_common::lexer::{
     char_utils::{is_op_char, scan_operator_prefix},
     chunks::{ChunkConfig, lex_parallel},
     engine::{self, Lexer},
-    language::Language,
+    language::{Language, Section},
     source_manager::SourceManager,
-    token_buffer::TokenizedBuffer,
+    token_buffer::{TokenIndex, TokenKind, TokenizedBuffer},
 };
+use dark_lang_dil::lexer::lex::Ir;
 use dark_lang_common::value_store::SharedValueStores;
 use dark_lang_diagnostics::{code_registry::DiagnosticCodeRegistry, consumer::Consumer};
 
-use super::token::Tok;
+use super::Tok;
 
 pub type Tokens = TokenizedBuffer<Tok>;
 
@@ -54,6 +55,12 @@ impl Language for Dark {
     // `{x:>8}`, `{x:>{w}.{p}}` (section 46)
     const FORMAT_SPEC: Option<Tok> = Some(Tok::FormatSpec);
     const RAW_IDENTIFIER: Option<Tok> = Some(Tok::RawIdentifier);
+    // `fn.ir ... { IR }` and `#ir ... { IR }` (sections 7 and 8)
+    const SECTION: Option<Section<Self>> = Some(Section {
+        word: "ir",
+        header: ir_header,
+        lex: |lx, at, begin| lx.embed::<Ir>(at, begin),
+    });
 
     fn word(text: &str) -> Option<Tok> {
         match text {
@@ -97,6 +104,59 @@ impl Language for Dark {
     fn starts_token(b: u8) -> bool {
         matches!(b, b',' | b';' | b':' | b'@' | b'#' | b'$') || is_op_char(b as char)
     }
+
+    // a declaration's line: at column 0, and not the end of a body. IR sections are inside bodies, so a cut here is
+    // never inside one (one that is sends the file to the sequential lexer, which stays right)
+    fn can_cut(source: &[u8], start: usize) -> bool {
+        !matches!(source[start], b' ' | b'\t' | b'}' | b')' | b']')
+    }
+}
+
+/// Whether the `{` the lexer is at opens IR text, and which: after `fn.ir` (the word glued after `fn.`) an `fn.ir` body,
+/// after `#ir` (glued after `#`) a snippet. What comes between the word and the `{` must be the header (the
+/// parameters, `-> T`, a snippet's bindings): at the header's own depth no `=` or `;`, and no line end, except one that
+/// a `->` or a `,` carries over or the `{` itself starts. So a bodiless `fn.ir(...) -> T` ends at its line, and a
+/// function type with a default (`f: fn.ir(i32) -> i32 = g`) opens nothing.
+fn ir_header(t: &Tokens, word: TokenIndex) -> Option<Tok> {
+    let infos = &t.token_infos;
+    let i = word.value() as usize;
+    let glued = |j: usize| !infos[j].has_leading_space;
+    let begin = if i >= 2
+        && infos[i - 1].kind == Tok::Dot
+        && glued(i)
+        && glued(i - 1)
+        && infos[i - 2].kind == Tok::Identifier
+        && t.value_store.identifiers().get(infos[i - 2].identifier_id()) == "fn"
+    {
+        Tok::IrFnBegin
+    } else if i >= 1 && infos[i - 1].kind == Tok::Hash && glued(i) {
+        Tok::IrSnippetBegin
+    } else {
+        return None;
+    };
+    let mut depth = 0i32;
+    let mut prev = infos[i].kind;
+    for info in &infos[i + 1..] {
+        let k = info.kind;
+        if depth == 0 {
+            if matches!(k, Tok::Eq | Tok::Semi) {
+                return None;
+            }
+            if info.has_newline_before && k != Tok::Arrow && !matches!(prev, Tok::Arrow | Tok::Comma) {
+                return None;
+            }
+        }
+        if k.is_opening_symbol() {
+            depth += 1;
+        } else if k.is_closing_symbol() {
+            depth -= 1;
+            if depth < 0 {
+                return None;
+            }
+        }
+        prev = k;
+    }
+    Some(begin)
 }
 
 fn operator(lx: &mut Lexer<'_, Dark>, pos: usize) -> usize {
@@ -112,7 +172,14 @@ fn operator(lx: &mut Lexer<'_, Dark>, pos: usize) -> usize {
             .max(1)
     };
     let spelling = &text[pos..pos + len];
-    match Tok::of_operator(spelling) {
+    let kind = match spelling {
+        "=" => Tok::Eq,
+        "->" => Tok::Arrow,
+        "=>" => Tok::FatArrow,
+        "." => Tok::Dot,
+        _ => Tok::Operator,
+    };
+    match kind {
         Tok::Operator => {
             let id = lx.intern(spelling);
             lx.token_with(Tok::Operator, pos, id.value());

@@ -7,4 +7,5 @@ edition = "2024"
 dark-lang-diagnostics = { path = "../diagnostics/" }
 dark-lang-adt = { path = "../adt/" }
 dark-lang-common = { path = "../common/" }
+dark-lang-dil = { path = "../dil/" }
 smallvec.workspace = true
