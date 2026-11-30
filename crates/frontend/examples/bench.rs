@@ -135,7 +135,7 @@ fn gen_extra_module(tag: usize, decls: usize) -> String {
     s
 }
 
-fn bench_corpus(num_files: usize, funcs_per_file: usize) {
+fn bench_corpus(num_files: usize, funcs_per_file: usize, threads: usize) {
     let sources: Vec<String> = (0..num_files).map(|i| gen_file(i, funcs_per_file)).collect();
     let total_lines: usize = sources.iter().map(|s| s.lines().count()).sum();
     let extra1 = gen_extra_module(1, 80);
@@ -144,6 +144,7 @@ fn bench_corpus(num_files: usize, funcs_per_file: usize) {
 
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
+    fe.set_threads(threads);
     let core = fe.add_package("core");
     fe.set_workspace(Workspace::core(core));
     fe.add_file(core, "core.dk", CORE);
@@ -207,8 +208,15 @@ fn bench_corpus(num_files: usize, funcs_per_file: usize) {
     assert!(errors.is_empty(), "unexpected errors:\n{errors}");
 
     let total = t_lex + t_parse + t_decl + t_hdr + t_check + t_desugar;
+    let mode = if threads == 1 {
+        "1T".to_string()
+    } else if threads == 0 {
+        format!("{}T", dark_lang_common::par::threads(0))
+    } else {
+        format!("{threads}T")
+    };
     println!(
-        "Corpus: {num_files} files, {total_lines} LOC, {total_nodes} nodes, {} fns",
+        "Corpus [{mode}]: {num_files} files, {total_lines} LOC, {total_nodes} nodes, {} fns",
         app_fns.len()
     );
     println!(
@@ -392,7 +400,11 @@ fn bench_lower(funcs: usize) {
 fn main() {
     bench_stdlib();
     bench_scheduler(20_000);
-    bench_corpus(4, 200);
-    bench_corpus(1, 500);
+    bench_corpus(4, 200, 1);
+    bench_corpus(4, 200, 0);
+    bench_corpus(16, 200, 1);
+    bench_corpus(16, 200, 0);
+    bench_corpus(1, 500, 1);
+    bench_corpus(1, 500, 0);
     bench_lower(100);
 }

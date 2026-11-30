@@ -1,5 +1,6 @@
 use dark_lang_adt::map::FastMap;
 use dark_lang_common::index::{Index, checked_index};
+use rayon::prelude::*;
 use smallvec::SmallVec;
 
 use super::report::{self, Report};
@@ -58,6 +59,57 @@ pub trait Driver {
     fn quiesce(&mut self, _cx: &mut Cx<'_>, _waited: &[Key], _cycles: &[Vec<(TaskId, Key)>]) -> bool {
         false
     }
+}
+
+/// Extension of [`Driver`] enabling deterministic parallel wave execution via `rayon` (frontend-arch.md section 11).
+///
+/// Parallel-eligible ready tasks execute concurrently with read-only `&self` and per-worker [`Scratch`], returning
+/// outputs collected in exact input (`TaskId`) order and committed sequentially via [`commit`](Self::commit).
+pub trait ParallelDriver: Driver + Sync
+where
+    Self::Task: Send,
+{
+    type Scratch: Send;
+    type Output: Send;
+
+    /// Whether `task` is safe to execute concurrently with other parallel tasks in the same wave.
+    fn can_parallel(&self, task: &Self::Task) -> bool;
+
+    /// Minimum number of tasks per parallel chunk for waves starting with `task`. Coarse tasks (`Lex`, `Parse`)
+    /// return `1`; fine-grained tasks (`Header`, `Check`, `Desugar`) return larger chunks so each worker thread
+    /// amortizes `Scratch` setup and keeps its local caches hot.
+    fn min_chunk(&self, _task: &Self::Task) -> usize {
+        1
+    }
+
+    /// Called once sequentially right before dispatching a parallel wave (e.g., to populate shared read-only state).
+    fn prepare_wave(&mut self, _stages: &Stages) {}
+
+    /// Initializes thread-local scratch once per chunk slot, reused across waves within a `run_parallel` call.
+    fn make_scratch(&self) -> Self::Scratch;
+
+    /// Runs `task` concurrently against read-only `&self` and `&Stages`.
+    fn step_parallel(
+        &self,
+        stages: &Stages,
+        task: &mut Self::Task,
+        made_for: Key,
+        scratch: &mut Self::Scratch,
+    ) -> Self::Output;
+
+    /// Commits `output` sequentially in exact `TaskId` order (given a reference to the chunk's `Scratch` so
+    /// slab-backed outputs can be read without per-task heap allocations).
+    fn commit(
+        &mut self,
+        task: &mut Self::Task,
+        out: Self::Output,
+        scratch: &mut Self::Scratch,
+        cx: &mut Cx<'_>,
+    ) -> Step;
+
+    /// Called after a chunk's outputs have all been committed, to clear per-wave slab buffers while retaining
+    /// warm caches and capacities for subsequent waves.
+    fn clear_wave_scratch(&self, _scratch: &mut Self::Scratch) {}
 }
 
 pub struct Cx<'a> {
@@ -349,6 +401,193 @@ impl<T> Scheduler<T> {
                 return Outcome::Done;
             }
             return Outcome::Stuck(self.report(&unreached));
+        }
+    }
+
+    /// Runs `roots` using parallel waves of ready tasks on `threads` worker threads (`0` = rayon global pool,
+    /// `1` = strict single-threaded [`run`](Self::run)). Results are collected and committed in exact `TaskId`
+    /// order so observable output is byte-identical to single-threaded execution.
+    pub fn run_parallel<D>(&mut self, d: &mut D, roots: &[Key], threads: usize) -> Outcome
+    where
+        D: ParallelDriver<Task = T> + Send,
+        T: Send,
+    {
+        if threads == 1 {
+            return self.run(d, roots);
+        }
+        dark_lang_common::par::install(threads, || self.run_parallel_in_pool(d, roots))
+    }
+
+    fn run_parallel_in_pool<D>(&mut self, d: &mut D, roots: &[Key]) -> Outcome
+    where
+        D: ParallelDriver<Task = T>,
+        T: Send,
+    {
+        for &k in roots {
+            self.ensure(d, k);
+        }
+
+        let mut batch: Vec<(TaskId, Key, T)> = Vec::new();
+        let mut outputs: Vec<Option<D::Output>> = Vec::new();
+        // Persistent per-chunk scratches reused across all waves so worker caches, `Walk` pools, and `SideSlab`s
+        // stay warm across park/resume waves.
+        let mut scratches: Vec<D::Scratch> = Vec::new();
+
+        loop {
+            while let Some(front) = self.work.peek_ready() {
+                let front_parallel = self.work.ready_len() >= 2
+                    && self.tasks[front.index()].as_ref().is_some_and(|t| d.can_parallel(t));
+
+                if !front_parallel {
+                    let t = self.work.pop_ready().expect("ready front");
+                    let mut task = self.tasks[t.index()]
+                        .take()
+                        .expect("a ready task has its state");
+                    let made_for = self.made_for[t.index()];
+                    let step = {
+                        let mut cx = Cx {
+                            stages: &self.stages,
+                            work: &mut self.work,
+                            task: t,
+                            made_for: Some(made_for),
+                        };
+                        d.step(&mut task, &mut cx)
+                    };
+                    self.steps += 1;
+                    self.finish_step(d, t, made_for, task, step);
+                    continue;
+                }
+
+                // Drain consecutive parallel-eligible tasks in FIFO `TaskId` order.
+                batch.clear();
+                while let Some(next) = self.work.peek_ready() {
+                    if !self.tasks[next.index()].as_ref().is_some_and(|t| d.can_parallel(t)) {
+                        break;
+                    }
+                    let t = self.work.pop_ready().expect("ready");
+                    let task = self.tasks[t.index()]
+                        .take()
+                        .expect("a ready task has its state");
+                    batch.push((t, self.made_for[t.index()], task));
+                }
+
+                let min_chunk = d.min_chunk(&batch[0].2).max(1);
+                let workers = rayon::current_num_threads().max(1);
+                // Only pay parallel dispatch overhead when there is enough work for >=2 chunks.
+                if batch.len() < min_chunk * 2 {
+                    for (t, made_for, mut task) in batch.drain(..) {
+                        let step = {
+                            let mut cx = Cx {
+                                stages: &self.stages,
+                                work: &mut self.work,
+                                task: t,
+                                made_for: Some(made_for),
+                            };
+                            d.step(&mut task, &mut cx)
+                        };
+                        self.steps += 1;
+                        self.finish_step(d, t, made_for, task, step);
+                    }
+                    continue;
+                }
+
+                d.prepare_wave(&self.stages);
+
+                // Split into coarse chunks (at most `workers * 2` chunks, each >= `min_chunk`) so every rayon job
+                // reuses a persistent `Scratch` with warm local caches & pooled buffers across waves.
+                let chunk_size = batch.len().div_ceil(workers * 2).max(min_chunk);
+                let num_chunks = batch.len().div_ceil(chunk_size);
+                while scratches.len() < num_chunks {
+                    scratches.push(d.make_scratch());
+                }
+                outputs.clear();
+                outputs.resize_with(batch.len(), || None);
+
+                let stages = &self.stages;
+                let driver: &D = d;
+                batch
+                    .par_chunks_mut(chunk_size)
+                    .zip(outputs.par_chunks_mut(chunk_size))
+                    .zip(scratches[..num_chunks].par_iter_mut())
+                    .for_each(|((task_chunk, out_chunk), scratch)| {
+                        for ((_, made_for, task), slot) in task_chunk.iter_mut().zip(out_chunk.iter_mut()) {
+                            *slot = Some(driver.step_parallel(stages, task, *made_for, scratch));
+                        }
+                    });
+
+                let mut chunk_idx = 0usize;
+                let mut in_chunk = 0usize;
+                for ((t, made_for, mut task), out) in batch.drain(..).zip(outputs.drain(..)) {
+                    let out = out.expect("parallel output");
+                    let step = {
+                        let mut cx = Cx {
+                            stages: &self.stages,
+                            work: &mut self.work,
+                            task: t,
+                            made_for: Some(made_for),
+                        };
+                        d.commit(&mut task, out, &mut scratches[chunk_idx], &mut cx)
+                    };
+                    self.steps += 1;
+                    self.finish_step(d, t, made_for, task, step);
+                    in_chunk += 1;
+                    if in_chunk == chunk_size {
+                        d.clear_wave_scratch(&mut scratches[chunk_idx]);
+                        chunk_idx += 1;
+                        in_chunk = 0;
+                    }
+                }
+                if in_chunk > 0 {
+                    d.clear_wave_scratch(&mut scratches[chunk_idx]);
+                }
+            }
+
+            if self.work.has_parked() {
+                let waited = self.work.waited_keys();
+                let cycles = self.report(&[]).cycles;
+                let mut cx = Cx {
+                    stages: &self.stages,
+                    work: &mut self.work,
+                    task: TaskId::INVALID,
+                    made_for: None,
+                };
+                if d.quiesce(&mut cx, &waited, &cycles) && self.work.has_ready() {
+                    continue;
+                }
+            }
+
+            let unreached: Vec<Key> = roots
+                .iter()
+                .copied()
+                .filter(|&k| !self.settled(k))
+                .collect();
+            if !self.work.has_parked() && unreached.is_empty() {
+                return Outcome::Done;
+            }
+            return Outcome::Stuck(self.report(&unreached));
+        }
+    }
+
+    #[inline]
+    fn finish_step<D: Driver<Task = T>>(&mut self, d: &mut D, t: TaskId, made_for: Key, task: T, step: Step) {
+        match step {
+            Step::Done => self.work.finish(t, false),
+            Step::Fail => {
+                self.work.finish(t, true);
+                fail(&self.stages, &mut self.work, made_for);
+            }
+            Step::Yield => {
+                self.tasks[t.index()] = Some(task);
+                self.work.requeue(t);
+            }
+            Step::Wait(keys) => {
+                self.tasks[t.index()] = Some(task);
+                for &k in &keys {
+                    self.ensure(d, k);
+                }
+                let stages = &self.stages;
+                self.work.park(t, &keys, |k| stages.settled(k));
+            }
         }
     }
 

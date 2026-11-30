@@ -74,6 +74,15 @@ impl FileSides {
         }
         self.0[i].replace(side)
     }
+
+    #[inline]
+    pub fn get_or_insert_with(&mut self, file: FileId, f: impl FnOnce() -> Side) -> &mut Side {
+        let i = file.index();
+        if i >= self.0.len() {
+            self.0.resize_with(i + 1, || None);
+        }
+        self.0[i].get_or_insert_with(f)
+    }
 }
 
 impl std::ops::Index<&FileId> for FileSides {
@@ -317,6 +326,9 @@ impl Session {
 pub struct Frontend {
     pub session: Session,
     pub sched: Scheduler<AnyTask>,
+    /// Worker thread count for [`run`](Self::run): `1` = strict deterministic single-threaded, `0` = rayon global pool,
+    /// `n >= 2` = pool of `n` threads. Defaults to `0` (parallel waves when >=2 tasks are ready, byte-identical output).
+    threads: usize,
 }
 
 impl Frontend {
@@ -324,7 +336,17 @@ impl Frontend {
         Frontend {
             session: Session::new(consumer),
             sched: Scheduler::new(),
+            threads: 0,
         }
+    }
+
+    /// Sets the worker thread count (`1` = single-threaded deterministic, `0` = all cores, `n` = `n` threads).
+    pub fn set_threads(&mut self, threads: usize) {
+        self.threads = threads;
+    }
+
+    pub fn threads(&self) -> usize {
+        self.threads
     }
 
     /// A package called `name` (what a `use` path starts with).
@@ -366,7 +388,16 @@ impl Frontend {
     }
 
     pub fn run(&mut self, roots: &[Key]) -> Outcome {
-        self.sched.run(&mut self.session, roots)
+        if self.threads == 1 {
+            self.sched.run(&mut self.session, roots)
+        } else {
+            self.sched.run_parallel(&mut self.session, roots, self.threads)
+        }
+    }
+
+    /// Runs `roots` with an explicit thread count (`1` = single-threaded, `0` = rayon global pool, `n` = `n` threads).
+    pub fn run_parallel(&mut self, roots: &[Key], threads: usize) -> Outcome {
+        self.sched.run_parallel(&mut self.session, roots, threads)
     }
 
     pub fn key<S: Stage>(&self, unit: UnitId, stage: S) -> Key {

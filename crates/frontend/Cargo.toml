@@ -9,4 +9,5 @@ dark-lang-adt = { path = "../adt/" }
 dark-lang-common = { path = "../common/" }
 dark-lang-dil = { path = "../dil/" }
 dark-lang-features = { path = "../features/" }
+rayon.workspace = true
 smallvec.workspace = true

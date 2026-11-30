@@ -67,12 +67,16 @@ const DEFERRED_ID: TypeId = TypeId::new(4);
 const FLAG_HAS_PARAM: u8 = 1 << 0;
 const FLAG_IS_OPEN: u8 = 1 << 1;
 
+/// One interned type and its precomputed `FLAG_*` bits, stored together in one `AppendVec` so concurrent
+/// interning assigns a single atomic index with zero index skew and single-cache-line access.
+struct TypeEntry {
+    ty: Type,
+    flags: u8,
+}
+
 /// Every type of the session, interned.
 pub struct TypeTable {
-    types: AppendVec<Type>,
-    /// Parallel to `types`: `FLAG_HAS_PARAM` (holds a `Type::Param` or `CtValue::Param`), `FLAG_IS_OPEN` (holds any
-    /// `Param`, `Dependent`, or `Deferred`).
-    flags: AppendVec<u8>,
+    entries: AppendVec<TypeEntry>,
     ids: ConcurrentMap<Type, TypeId>,
 }
 
@@ -85,8 +89,7 @@ impl Default for TypeTable {
 impl TypeTable {
     pub fn new() -> Self {
         let table = TypeTable {
-            types: AppendVec::new(),
-            flags: AppendVec::new(),
+            entries: AppendVec::new(),
             ids: ConcurrentMap::default(),
         };
         // Pre-intern the five constant singleton types at fixed ids so hot paths never hash or touch the map.
@@ -97,10 +100,8 @@ impl TypeTable {
             (Type::Never, NEVER_ID, 0),
             (Type::Deferred, DEFERRED_ID, FLAG_IS_OPEN),
         ] {
-            let id = TypeId::new(checked_index(table.types.push(ty.clone())));
-            let f_idx = table.flags.push(flags);
+            let id = TypeId::new(checked_index(table.entries.push(TypeEntry { ty: ty.clone(), flags })));
             debug_assert_eq!(id, expected);
-            debug_assert_eq!(id.index(), f_idx);
             table.ids.insert(ty, id);
         }
         table
@@ -140,16 +141,14 @@ impl TypeTable {
         }
         let flags = self.compute_flags(&ty);
         *self.ids.entry(ty.clone()).or_insert_with(|| {
-            let idx = self.types.push(ty);
-            let f_idx = self.flags.push(flags);
-            debug_assert_eq!(idx, f_idx);
+            let idx = self.entries.push(TypeEntry { ty, flags });
             TypeId::new(checked_index(idx))
         })
     }
 
     #[inline]
     fn flags_of(&self, id: TypeId) -> u8 {
-        self.flags.get(id.index()).copied().unwrap_or(0)
+        self.entries.get(id.index()).map_or(0, |e| e.flags)
     }
 
     /// Whether `id` holds any generic parameter (`Type::Param` or `CtValue::Param`). O(1).
@@ -166,9 +165,11 @@ impl TypeTable {
 
     #[inline]
     pub fn get(&self, id: TypeId) -> &Type {
-        self.types
+        &self
+            .entries
             .get(id.index())
             .unwrap_or_else(|| panic!("type {id} was never made"))
+            .ty
     }
 
     /// The type of types (`type`).

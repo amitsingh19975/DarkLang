@@ -72,6 +72,16 @@ impl Worklist {
     }
 
     #[inline]
+    pub fn peek_ready(&self) -> Option<TaskId> {
+        self.ready.front().copied()
+    }
+
+    #[inline]
+    pub fn ready_len(&self) -> usize {
+        self.ready.len()
+    }
+
+    #[inline]
     pub fn pop_ready(&mut self) -> Option<TaskId> {
         let t = self.ready.pop_front()?;
         self.place[t.index()] = Where::Running;

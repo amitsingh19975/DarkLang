@@ -84,7 +84,8 @@ pub struct ParseTask {
 impl ParseTask {
     /// The forms this file is parsed with, or the files to wait for. Group 0 is the trusted packages' (kept for the
     /// session, for the files that import no syntax), group `i + 1` the file's `i`-th syntax import.
-    fn forms(&self, s: &mut Session, cx: &mut Cx<'_>) -> Result<Arc<Forms>, Step> {
+    /// Returns `(forms, cacheable)` where `cacheable` is true when `forms` is the shared trusted-only table.
+    pub(crate) fn forms_readonly(&self, s: &Session, stages: &crate::units::Stages) -> Result<(Arc<Forms>, bool), Step> {
         let file = s.sources.get(self.file);
         let trusted = &s.workspace.trusted;
         // a trusted package sees only the trusted packages listed before it
@@ -97,7 +98,7 @@ impl ParseTask {
             && upto == trusted.len()
             && let Some(forms) = &s.forms
         {
-            return Ok(forms.clone());
+            return Ok((forms.clone(), false));
         }
 
         // which trusted files export syntax is read from their tokens: they are lexed first
@@ -107,8 +108,8 @@ impl ParseTask {
             .collect();
         let mut wait = SmallVec::new();
         for &f in &trusted_files {
-            let key = cx.stages().key(UnitId::File(f), FileStage::Lexed);
-            if cx.need(key) == Need::Wait {
+            let key = stages.key(UnitId::File(f), FileStage::Lexed);
+            if stages.status(key) == (false, false) {
                 wait.push(key);
             }
         }
@@ -124,8 +125,8 @@ impl ParseTask {
             .map(|i| s.sources.resolve(self.file, i).filter(|&f| f != self.file))
             .collect();
         for &f in implicit.iter().chain(targets.iter().flatten()) {
-            let key = cx.stages().key(UnitId::File(f), FileStage::Grammar);
-            if cx.need(key) == Need::Wait {
+            let key = stages.key(UnitId::File(f), FileStage::Grammar);
+            if stages.status(key) == (false, false) {
                 wait.push(key);
             }
         }
@@ -154,7 +155,13 @@ impl ParseTask {
         }
         forms.set_imports(groups);
         let forms = Arc::new(forms);
-        if imports.is_empty() && upto == trusted.len() {
+        let cacheable = imports.is_empty() && upto == trusted.len();
+        Ok((forms, cacheable))
+    }
+
+    fn forms(&self, s: &mut Session, cx: &mut Cx<'_>) -> Result<Arc<Forms>, Step> {
+        let (forms, cacheable) = self.forms_readonly(s, cx.stages())?;
+        if cacheable {
             s.forms = Some(forms.clone());
         }
         Ok(forms)
@@ -337,6 +344,31 @@ pub struct SizeTask {
 }
 
 impl SizeTask {
+    pub(crate) fn report_unsized(
+        s: &Session,
+        e: EntityId,
+        why: Unsized,
+        field: Option<dark_lang_common::value_store::IdentifierId>,
+    ) {
+        if why == Unsized::Error {
+            return;
+        }
+        let reason = match why {
+            Unsized::Generic => "it is generic: each instance of it has its own",
+            Unsized::Instance => "it holds an instance of a generic type, which has no layout until generics are built",
+            Unsized::CompileTime => "it holds a compile-time-only value",
+            Unsized::Opaque => "it is opaque: use it behind a pointer",
+            Unsized::NotOneField => "`struct(transparent)` has exactly one field",
+            Unsized::Error => unreachable!(),
+        };
+        let reason = match field {
+            Some(f) => format!("field `{}`: {reason}", s.stores.identifiers().get(f)),
+            None => reason.to_string(),
+        };
+        let (at, name) = s.name_of(e);
+        s.emit(e, |emitter| emitter.error(at, NoSize::diag(&name, &reason)));
+    }
+
     fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
         let e = self.entity;
         let header = cx.stages().key(UnitId::Entity(e), EntityStage::Header);
@@ -354,22 +386,7 @@ impl SizeTask {
             }
             Err(SizeStop::Wait(key)) => Step::wait(key),
             Err(SizeStop::Unsized(why, field)) => {
-                if why != Unsized::Error {
-                    let reason = match why {
-                        Unsized::Generic => "it is generic: each instance of it has its own",
-                        Unsized::Instance => "it holds an instance of a generic type, which has no layout until generics are built",
-                        Unsized::CompileTime => "it holds a compile-time-only value",
-                        Unsized::Opaque => "it is opaque: use it behind a pointer",
-                        Unsized::NotOneField => "`struct(transparent)` has exactly one field",
-                        Unsized::Error => unreachable!(),
-                    };
-                    let reason = match field {
-                        Some(f) => format!("field `{}`: {reason}", s.stores.identifiers().get(f)),
-                        None => reason.to_string(),
-                    };
-                    let (at, name) = s.name_of(e);
-                    s.emit(e, |emitter| emitter.error(at, NoSize::diag(&name, &reason)));
-                }
+                Self::report_unsized(s, e, why, field);
                 Step::Fail
             }
         }
@@ -381,12 +398,14 @@ impl SizeTask {
 /// body (a constant's value is its header) reach `Body` at once.
 pub struct CheckTask {
     pub entity: EntityId,
-    walk: Option<Walk>,
+    pub(crate) walk: Option<Walk>,
+    /// Local sliced `Side` (`base = start`) held while a parallel `CheckTask` is parked across waves.
+    pub(crate) local_side: Option<Side>,
 }
 
 impl CheckTask {
     pub fn new(entity: EntityId) -> Self {
-        CheckTask { entity, walk: None }
+        CheckTask { entity, walk: None, local_side: None }
     }
 
     fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
@@ -434,9 +453,14 @@ impl CheckTask {
         let file = entity.file;
         // an instance's body is checked apart from its file's (its generic function's check stays as it is)
         let instance = s.entities.instance_of(e);
-        let mut side = match instance {
-            Some(_) => s.instance_sides.remove(&e).unwrap_or_else(|| Side::new(tree.len())),
-            None => s.sides.remove(&file).unwrap_or_else(|| Side::new(tree.len())),
+        let using_local = self.local_side.is_some();
+        let mut side = if let Some(local) = self.local_side.take() {
+            local
+        } else {
+            match instance {
+                Some(_) => s.instance_sides.remove(&e).unwrap_or_else(|| Side::new(tree.len())),
+                None => s.sides.remove(&file).unwrap_or_else(|| Side::new(tree.len())),
+            }
         };
         let mut caches = std::mem::take(&mut s.check_caches);
         let walk = self.walk.get_or_insert_with(|| {
@@ -446,12 +470,16 @@ impl CheckTask {
         });
         let Some(Header::Function(h)) = s.entities.header(e) else {
             s.check_caches = caches;
-            match instance {
-                Some(_) => {
-                    s.instance_sides.insert(e, side);
-                }
-                None => {
-                    s.sides.insert(file, side);
+            if using_local {
+                self.local_side = Some(side);
+            } else {
+                match instance {
+                    Some(_) => {
+                        s.instance_sides.insert(e, side);
+                    }
+                    None => {
+                        s.sides.insert(file, side);
+                    }
                 }
             }
             return Step::Fail;
@@ -490,17 +518,37 @@ impl CheckTask {
             keys
         };
         s.check_caches = caches;
-        match instance {
-            Some(_) => {
-                s.instance_sides.insert(e, side);
-            }
-            None => {
-                s.sides.insert(file, side);
-            }
-        }
         if !walk.is_done() {
+            if using_local {
+                self.local_side = Some(side);
+            } else {
+                match instance {
+                    Some(_) => {
+                        s.instance_sides.insert(e, side);
+                    }
+                    None => {
+                        s.sides.insert(file, side);
+                    }
+                }
+            }
             debug_assert!(!keys.is_empty(), "a deferred node waits on a key");
             return Step::Wait(keys);
+        }
+        if using_local {
+            let dst = match instance {
+                Some(_) => s.instance_sides.entry(e).or_insert_with(|| Side::new(tree.len())),
+                None => s.sides.get_or_insert_with(file, || Side::new(tree.len())),
+            };
+            side.merge_into(dst);
+        } else {
+            match instance {
+                Some(_) => {
+                    s.instance_sides.insert(e, side);
+                }
+                None => {
+                    s.sides.insert(file, side);
+                }
+            }
         }
         let mut problems = std::mem::take(&mut walk.problems);
         let foreign = std::mem::take(&mut walk.foreign);

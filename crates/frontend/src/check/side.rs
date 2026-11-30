@@ -90,6 +90,8 @@ pub enum Iteration {
 }
 
 pub struct Side {
+    /// Node-id base offset (`0` for a full-file side table; `start` for a per-body sliced table during parallel checks).
+    pub base: usize,
     pub state: Vec<NodeState>,
     /// `TypeId::INVALID` when unset (4 bytes per node instead of `Option<TypeId>`'s 8).
     pub ty: Vec<TypeId>,
@@ -108,7 +110,13 @@ const _: () = {
 
 impl Side {
     pub fn new(nodes: usize) -> Self {
+        Self::slice(0, nodes)
+    }
+
+    /// Creates a side table covering `[base .. base + nodes]`, used for lock-free per-body parallel checking.
+    pub fn slice(base: usize, nodes: usize) -> Self {
         Side {
+            base,
             state: vec![NodeState::Unvisited; nodes],
             ty: vec![TypeId::INVALID; nodes],
             res: vec![PackedRes::default(); nodes],
@@ -117,25 +125,125 @@ impl Side {
         }
     }
 
+    /// Reuses this buffer's allocations for a new body slice `[base .. base + nodes]`.
+    pub fn reset_slice(&mut self, base: usize, nodes: usize) {
+        self.base = base;
+        self.state.clear();
+        self.state.resize(nodes, NodeState::Unvisited);
+        self.ty.clear();
+        self.ty.resize(nodes, TypeId::INVALID);
+        self.res.clear();
+        self.res.resize(nodes, PackedRes::default());
+        self.iterations.clear();
+        self.known.clear();
+    }
+
+    /// Merges non-unvisited entries from this body slice into the file's full side table (`dst.base == 0`),
+    /// preserving any already-committed inner `#run` subtrees that this body jumped over.
+    pub(crate) fn merge_into(&mut self, dst: &mut Side) {
+        debug_assert_eq!(dst.base, 0);
+        let lo = self.base;
+        let len = self.state.len();
+        for i in 0..len {
+            let st = self.state[i];
+            if st != NodeState::Unvisited {
+                dst.state[lo + i] = st;
+                dst.ty[lo + i] = self.ty[i];
+            }
+            let r = self.res[i];
+            if r != PackedRes::default() {
+                dst.res[lo + i] = r;
+            }
+        }
+        if !self.iterations.is_empty() {
+            dst.iterations.extend(self.iterations.drain());
+        }
+        if !self.known.is_empty() {
+            dst.known.extend(self.known.drain());
+        }
+    }
+}
+
+/// Flat reusable slab collecting completed body `Side` slices across an entire parallel chunk (3 `Vec`s per chunk
+/// instead of 3 `Vec`s per function, eliminating cross-thread allocator contention during parallel body checking).
+#[derive(Default)]
+pub(crate) struct SideSlab {
+    state: Vec<NodeState>,
+    ty: Vec<TypeId>,
+    res: Vec<PackedRes>,
+}
+
+impl SideSlab {
+    pub(crate) fn clear(&mut self) {
+        self.state.clear();
+        self.ty.clear();
+        self.res.clear();
+    }
+
+    /// Appends `side`'s dense arrays into this slab, returning `(slab_offset, base, len)`.
+    #[inline]
+    pub(crate) fn push(&mut self, side: &Side) -> (u32, u32, u32) {
+        let offset = self.state.len() as u32;
+        let len = side.state.len() as u32;
+        self.state.extend_from_slice(&side.state);
+        self.ty.extend_from_slice(&side.ty);
+        self.res.extend_from_slice(&side.res);
+        (offset, side.base as u32, len)
+    }
+
+    /// Merges the slice at `(offset, base, len)` from this slab into `dst` (`dst.base == 0`).
+    #[inline]
+    pub(crate) fn merge_range_into(&self, offset: u32, base: u32, len: u32, dst: &mut Side) {
+        debug_assert_eq!(dst.base, 0);
+        let off = offset as usize;
+        let lo = base as usize;
+        let n = len as usize;
+        let st_src = &self.state[off..off + n];
+        let ty_src = &self.ty[off..off + n];
+        let res_src = &self.res[off..off + n];
+        let st_dst = &mut dst.state[lo..lo + n];
+        let ty_dst = &mut dst.ty[lo..lo + n];
+        let res_dst = &mut dst.res[lo..lo + n];
+        for i in 0..n {
+            let st = st_src[i];
+            if st != NodeState::Unvisited {
+                st_dst[i] = st;
+                ty_dst[i] = ty_src[i];
+            }
+            let r = res_src[i];
+            if r != PackedRes::default() {
+                res_dst[i] = r;
+            }
+        }
+    }
+}
+
+impl Side {
+
+    #[inline(always)]
+    fn slot(&self, n: NodeId) -> usize {
+        n.index() - self.base
+    }
+
     #[inline(always)]
     pub fn state(&self, n: NodeId) -> NodeState {
-        self.state[n.index()]
+        self.state[self.slot(n)]
     }
 
     #[inline(always)]
     pub fn ty(&self, n: NodeId) -> Option<TypeId> {
-        let t = self.ty[n.index()];
+        let t = self.ty[self.slot(n)];
         t.is_valid().then_some(t)
     }
 
     #[inline(always)]
     pub fn res(&self, n: NodeId) -> Resolution {
-        self.res[n.index()].unpack()
+        self.res[self.slot(n)].unpack()
     }
 
     #[inline(always)]
     pub(crate) fn set(&mut self, n: NodeId, state: NodeState, ty: Option<TypeId>) {
-        let i = n.index();
+        let i = self.slot(n);
         self.state[i] = state;
         self.ty[i] = ty.unwrap_or(TypeId::INVALID);
     }
@@ -152,6 +260,7 @@ impl Side {
 
     #[inline(always)]
     pub(crate) fn resolve(&mut self, n: NodeId, res: Resolution) {
-        self.res[n.index()] = PackedRes::pack(res);
+        let i = self.slot(n);
+        self.res[i] = PackedRes::pack(res);
     }
 }

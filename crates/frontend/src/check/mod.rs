@@ -578,7 +578,7 @@ fn skip_descendants(tree: &Tree, side: &mut Side, root: NodeId) {
 
 /// The first node of `n`'s subtree: post-order puts it first.
 #[inline]
-pub(super) fn first(tree: &Tree, mut n: NodeId) -> NodeId {
+pub(crate) fn first(tree: &Tree, mut n: NodeId) -> NodeId {
     while let Some(c) = tree.nodes(n).next() {
         n = c;
     }
@@ -830,7 +830,11 @@ impl<'a> Checker<'a> {
             Err(None) => return Visit::Error,
             Err(Some(key)) => return Visit::Wait(key),
         }
-        match self.side.ty(inner) {
+        match self
+            .side
+            .ty(inner)
+            .or_else(|| self.s.sides.get(&self.walk.file).and_then(|s| s.ty(inner)))
+        {
             Some(t) => Visit::Done(t),
             None => Visit::Error,
         }
