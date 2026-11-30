@@ -952,7 +952,6 @@ pub mod diganostic_error {
         };
         NoOverload("E276", what: &str, args: &str) {
             msg: ["no " val(what) " takes " val(args)]
-            , help: ["each overload's parameters, their bounds and its " code("where") " are tried; none fits these arguments"]
             , class: User
         };
         AmbiguousOverload("E277", what: &str) {
@@ -967,7 +966,6 @@ pub mod diganostic_error {
         };
         MissingField("E279", name: &str, ty: &str) {
             msg: ["this " code(ty) " leaves out the field " code(name)]
-            , help: ["a field with no default is given a value"]
             , class: User
         };
         NoSuchField("E280", name: &str, ty: &str) {
@@ -986,6 +984,18 @@ pub mod diganostic_error {
         StructBaseNotLast("E283") {
             msg: [code("..base") " comes last in a struct literal"]
             , help: ["the fields written before it replace the base's: move this field before it"]
+            , class: User
+        };
+        NotExhaustive("E284", missing: &str) {
+            msg: ["the " code("match") " leaves out " val(missing)]
+            , class: User
+        };
+        PatternMismatch("E285", ty: &str) {
+            msg: ["this pattern can't match a value of " code(ty)]
+            , class: User
+        };
+        PayloadCount("E286", variant: &str, expected: usize, found: usize) {
+            msg: [code(variant) " holds " expected(expected) " value(s), not " found(found)]
             , class: User
         };
         FormMismatch("E253", form: &str, expected: &str, found: &str) {

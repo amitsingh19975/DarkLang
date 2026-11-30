@@ -183,6 +183,13 @@ impl Sources {
             .filter(move |&f| self.get(f).package == package)
     }
 
+    /// Every package's name, in the order they were added.
+    pub fn package_names(&self) -> Vec<String> {
+        (0..self.packages.count())
+            .filter_map(|i| self.packages.get(i).cloned())
+            .collect()
+    }
+
     /// The package called `name`.
     pub fn package_named(&self, name: &str) -> Option<PackageId> {
         (0..self.packages.count())

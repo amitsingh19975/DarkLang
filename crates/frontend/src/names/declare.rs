@@ -16,7 +16,8 @@ use dark_lang_diagnostics::consumer::Consumer;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{DuplicateName, UnknownModule};
 
-use super::scope::Scope;
+use super::scope::{Scope, suggest};
+use crate::report::did_you_mean;
 use crate::ids::{EntityId, FileId, PackageId};
 use crate::source::Sources;
 use crate::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
@@ -285,10 +286,24 @@ impl Declarer<'_> {
             _ => {
                 let at = segs.first().map_or(TokenIndex::new(0), |&(_, at)| at);
                 let all = self.written(path, segs.len());
-                self.emitter
-                    .error(at, UnknownModule::diag(&all))
-                    .emit()
-                    .expect("emits");
+                // the closest name to the segment that is wrong: a package, or a module of the package
+                let (wrong, names): (Option<(IdentifierId, TokenIndex)>, Vec<String>) = match (package, found) {
+                    (None, _) if !path.relative => (segs.first().copied(), self.sources.package_names()),
+                    (Some(p), None) => {
+                        let modules = self.sources.files_of(p).map(|f| self.sources.get(f).module.clone()).collect();
+                        (segs.get(used - 1).copied().filter(|_| used <= segs.len() && (path.relative || used == 2)), modules)
+                    }
+                    _ => (None, Vec::new()),
+                };
+                let b = self.emitter.error(at, UnknownModule::diag(&all));
+                let b = match wrong {
+                    Some((name, wrong_at)) => {
+                        let suggestion = suggest(ids.get(name), names.iter().map(String::as_str));
+                        did_you_mean(b, self.tokens, wrong_at, suggestion.as_deref())
+                    }
+                    None => b,
+                };
+                b.emit().expect("emits");
                 (Target::Unresolved, written)
             }
         }

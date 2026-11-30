@@ -50,6 +50,8 @@ pub enum Val {
     Member(IdentifierId),
     /// `.{ x = 1 }`: a value of the struct it is given (the `ImplicitStruct` node).
     Struct(NodeId),
+    /// `.circle(r)`: a variant with its payload, of the enum it is given (the `Call` node).
+    Variant(NodeId),
 }
 
 /// What an overload makes of a call: its parameters' types and its result.
@@ -61,6 +63,15 @@ pub struct Fit {
 /// What the checker reports, by node; emitted in source order once the body is done.
 #[derive(Debug)]
 pub enum Problem {
+    /// A problem with syntax help: how to write it right.
+    Help(Box<Problem>, String),
+    /// A problem with a fix-it that writes the change in.
+    Fixed(Box<Problem>, dark_lang_diagnostics::basic::Fix),
+    /// A problem with a note at another place (where what it is about is declared).
+    Note(Box<Problem>, TokenIndex, String),
+    NotExhaustive(String),
+    PatternMismatch(String),
+    PayloadCount { variant: String, expected: usize, found: usize },
     NeedsType(String),
     MissingField { name: String, ty: String },
     NoField { name: String, ty: String, suggestion: Option<String> },
@@ -78,6 +89,20 @@ pub enum Problem {
     Fold(FoldProblem),
 }
 
+impl Problem {
+    fn help(self, help: impl Into<String>) -> Problem {
+        Problem::Help(Box::new(self), help.into())
+    }
+
+    fn fixed(self, fix: dark_lang_diagnostics::basic::Fix) -> Problem {
+        Problem::Fixed(Box::new(self), fix)
+    }
+
+    fn note(self, at: TokenIndex, note: impl Into<String>) -> Problem {
+        Problem::Note(Box::new(self), at, note.into())
+    }
+}
+
 /// The walk of one body: where the cursor is, what waits, what was found.
 pub struct Walk {
     pub file: FileId,
@@ -89,6 +114,8 @@ pub struct Walk {
     pub foreign: Vec<crate::comptime::fold::Located>,
     /// Something not checked yet was reported: the rest of its kind in this body is poisoned quietly.
     reported_unchecked: bool,
+    /// Each `match` arm's pattern root, and the scrutinee it matches.
+    subjects: Vec<(NodeId, NodeId)>,
 }
 
 /// What a visit reads: the session, the stages, this body's file and its side tables, the function's header.
@@ -110,6 +137,7 @@ impl Walk {
     /// that writes it folds it).
     pub fn new(file: FileId, tree: &Tree, side: &mut Side, body: NodeId) -> Self {
         let start = first(tree, body);
+        let mut subjects = Vec::new();
         for i in start.index()..=body.index() {
             let n = NodeId::new(i as i32);
             // a local's written type, a struct literal's type: folded by their node, not read as values
@@ -125,6 +153,25 @@ impl Walk {
                     side.set(NodeId::new(j as i32), NodeState::Skipped, None);
                 }
             }
+            // a call's member callee (`Shape.circle(r)`, `a.f(x)`) is read by the call, not as a value (its base is one)
+            if tree.kind(n) == K::Call {
+                let callee = tree.child(n, 0);
+                if tree.kind(callee) == K::Member {
+                    side.set(callee, NodeState::Skipped, None);
+                }
+            }
+            // a `match` arm's pattern is checked whole at its root, against the scrutinee: its other nodes wait for it
+            if builds(tree, n).as_deref() == Some("match") {
+                let mut captures = tree.nodes(n);
+                let (Some(subject), Some(arms)) = (captures.next(), captures.next()) else { continue };
+                for arm in tree.nodes(arms) {
+                    let Some(root) = tree.nodes(arm).next() else { continue };
+                    subjects.push((root, subject));
+                    for j in first(tree, root).index()..root.index() {
+                        side.set(NodeId::new(j as i32), NodeState::Skipped, None);
+                    }
+                }
+            }
         }
         Walk {
             file,
@@ -134,6 +181,7 @@ impl Walk {
             problems: Vec::new(),
             foreign: Vec::new(),
             reported_unchecked: false,
+            subjects,
         }
     }
 
@@ -157,6 +205,14 @@ impl Walk {
 
     pub fn is_done(&self) -> bool {
         self.deferred.is_empty() && self.cursor > self.end
+    }
+}
+
+/// What a form node's library body builds (`builtin.node.match`), if it is a form that names one.
+fn builds(tree: &Tree, n: NodeId) -> Option<String> {
+    match &tree.form(n)?.builds {
+        crate::syntax::forms::Builds::Node { name, .. } => Some(name.clone()),
+        _ => None,
     }
 }
 
@@ -190,6 +246,9 @@ impl<'a> Checker<'a> {
 
     fn visit(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
+        if let Some(&(_, subject)) = self.walk.subjects.iter().find(|(root, _)| *root == n) {
+            return self.pattern_root(n, subject);
+        }
         match t.kind(n) {
             // read by the node that reads them
             K::Name | K::None => {
@@ -207,10 +266,12 @@ impl<'a> Checker<'a> {
             },
             K::Paren => match self.value(t.child(n, 0)) {
                 Ok(Val::Typed(ty)) => Visit::Done(ty),
-                Ok(Val::Int(_) | Val::Member(_) | Val::Struct(_)) => Visit::Soft,
+                Ok(Val::Int(_) | Val::Member(_) | Val::Struct(_) | Val::Variant(_)) => Visit::Soft,
                 Err(v) => v,
             },
             K::Var => self.var(n),
+            // a call of `.circle(r)`: the enum it is given decides it
+            K::Call if t.kind(t.child(n, 0)) == K::ImplicitMember => Visit::Soft,
             K::Call => self.call(n),
             K::Binary => self.operator(n),
             // `-1` is a literal of its own: it takes the type it is given, as `1` does
@@ -225,7 +286,7 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Form => self.form(n),
-            K::Block | K::List | K::NamedArg | K::FieldInit | K::StructBase => Visit::Done(self.unit()),
+            K::Block | K::List | K::NamedArg | K::FieldInit | K::StructBase | K::Discard => Visit::Done(self.unit()),
             K::ImplicitMember | K::ImplicitStruct => Visit::Soft,
             K::Member => self.member_read(n),
             K::StructLit => self.struct_lit(n),
@@ -256,6 +317,7 @@ impl<'a> Checker<'a> {
                 }
             }
             K::ImplicitStruct => Ok(Val::Struct(n)),
+            K::Call if self.tree.kind(self.tree.child(n, 0)) == K::ImplicitMember => Ok(Val::Variant(n)),
             _ => match self.side.state(n) {
                 NodeState::Done => Ok(Val::Typed(self.side.ty(n).expect("a done node's type"))),
                 NodeState::Deferred => Err(Visit::Blocked),
@@ -309,6 +371,8 @@ impl<'a> Checker<'a> {
         match self.side.state(decl) {
             NodeState::Done => Ok(Val::Typed(self.side.ty(decl).expect("a local's type"))),
             NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
+            // a pattern's binding: its pattern is checked at its root, which may still wait
+            NodeState::Skipped if t.kind(decl) == K::PatBind => Err(Visit::Blocked),
             _ => Err(Visit::Error),
         }
     }
@@ -372,6 +436,13 @@ impl<'a> Checker<'a> {
                 self.side.set(lit, NodeState::Done, Some(expected));
                 Ok(())
             }
+            Val::Variant(call) => {
+                let callee = self.tree.child(call, 0);
+                let Some(name) = self.implicit_name(callee) else { return Err(Visit::Error) };
+                self.payload_call(call, expected, callee, name)?;
+                self.side.set(call, NodeState::Done, Some(expected));
+                Ok(())
+            }
             Val::Int(i) => {
                 match self.literal_fits(i, expected) {
                     Some(true) => {
@@ -380,7 +451,12 @@ impl<'a> Checker<'a> {
                     }
                     Some(false) => {
                         let ty = self.ty_name(expected);
-                        self.problem(n, Problem::DoesntFit { value: i, ty })
+                        let p = Problem::DoesntFit { value: i, ty };
+                        let p = match self.range_help(expected) {
+                            Some(h) => p.help(h),
+                            None => p,
+                        };
+                        self.problem(n, p)
                     }
                     None => {
                         let expected = self.ty_name(expected);
@@ -432,6 +508,17 @@ impl<'a> Checker<'a> {
                 self.s.types.get(ty),
                 Type::Nominal { entity, .. } if self.s.entities.get(*entity).kind == EntityKind::Struct
             ),
+            Val::Variant(call) => {
+                let Some(name) = self.implicit_name(self.tree.child(call, 0)) else { return false };
+                let args = self.tree.nodes(call).count() - 1;
+                match self.s.types.get(ty) {
+                    Type::Nominal { entity, .. } => matches!(
+                        self.s.entities.header(*entity),
+                        Some(Header::Enum(h)) if h.variants.iter().any(|v| v.name == name && v.payload.len() == args)
+                    ),
+                    _ => false,
+                }
+            }
         }
     }
 
@@ -449,7 +536,100 @@ impl<'a> Checker<'a> {
                 self.problem(n, Problem::NeedsType(name))
             }
             Val::Struct(_) => self.problem(n, Problem::NeedsType(".{ }".into())),
+            Val::Variant(call) => {
+                let name = self.text(self.tree.child(call, 0));
+                self.problem(n, Problem::NeedsType(format!(".{name}(...)")))
+            }
         }
+    }
+
+    /// `.name` as written: its name.
+    fn implicit_name(&self, n: NodeId) -> Option<IdentifierId> {
+        let at = self
+            .tree
+            .tokens(n)
+            .find(|&t| self.tokens.get_kind(t) == crate::syntax::Tok::Identifier)?;
+        Some(self.tokens.get_identifier(at))
+    }
+
+    /// `Shape.circle(r)`, `.circle(r)` given a `Shape`: the variant `name` of the enum `ty` with a payload, the call's
+    /// arguments fitting it (a generic enum's with its arguments given: `Opt(i32)`).
+    fn payload_call(&mut self, call: NodeId, ty: TypeId, name_node: NodeId, name: IdentifierId) -> Result<(), Visit> {
+        let Type::Nominal { entity, args } = self.s.types.get(ty).clone() else {
+            let expected = self.ty_name(ty);
+            let found = format!(".{}(...)", self.s.stores.identifiers().get(name));
+            return self.problem(call, Problem::Mismatch { expected, found });
+        };
+        let Header::Enum(h) = self.header(entity)? else {
+            let expected = self.ty_name(ty);
+            return self.problem(call, Problem::Mismatch { expected, found: "a variant".into() });
+        };
+        let Some(v) = h.variants.iter().find(|v| v.name == name) else {
+            let (name, suggestion) = self.no_variant(entity, name);
+            let ty = self.ty_name(ty);
+            return self.problem(name_node, Problem::NoVariant { name, ty, suggestion });
+        };
+        let given: SmallVec<[NodeId; 4]> = self.tree.nodes(call).skip(1).collect();
+        // every value first: a wait comes before any report
+        let mut vals = SmallVec::<[Val; 4]>::new();
+        for &a in &given {
+            vals.push(self.value(a)?);
+        }
+        if given.len() != v.payload.len() {
+            let variant = format!(".{}", self.s.stores.identifiers().get(name));
+            let shape = self.variant_shape(v, entity, &args);
+            let p = Problem::PayloadCount { variant, expected: v.payload.len(), found: given.len() };
+            return self.problem(call, p.help(format!("it is `{shape}`")));
+        }
+        let mut failed = false;
+        for ((&a, &val), &p) in given.iter().zip(&vals).zip(&v.payload) {
+            failed |= self.fit(a, val, self.subst(p, entity, &args)).is_err();
+        }
+        if failed { Err(Visit::Error) } else { Ok(()) }
+    }
+
+    /// The declaration of `f` as written, up to its body: `add :: fn(a: i32, b: i32) -> i32`.
+    fn signature(&self, f: EntityId) -> String {
+        let entity = self.s.entities.get(f);
+        let tree = self.s.sources.tree(entity.file);
+        let tokens = self.s.sources.lexed(entity.file);
+        let func = tree.child(entity.node, 3);
+        if tree.kind(func) != K::Fn {
+            return String::new();
+        }
+        let result = tree.child(func, 2);
+        let last = if tree.kind(result) == K::None { tree.child(func, 1) } else { result };
+        let first = tree.span(tree.child(entity.node, 1)).start_index();
+        let end = tree.span(last).end_index();
+        crate::report::source_text(tokens, first, end)
+    }
+
+    /// The help a call with the wrong arguments gets: the callee as it is declared.
+    fn signature_help(&self, f: EntityId) -> String {
+        format!("it is declared `{}`", self.signature(f))
+    }
+
+    /// The values an integer type holds, for a literal that doesn't fit it.
+    fn range_help(&self, ty: TypeId) -> Option<String> {
+        let (lo, hi) = match self.s.types.get(ty) {
+            Type::Int { bits, lanes: 1, signed } => {
+                let bits = u32::from(*bits).min(127);
+                if *signed {
+                    (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                } else {
+                    (0, (1i128 << bits) - 1)
+                }
+            }
+            _ => return None,
+        };
+        Some(format!("`{}` holds {lo} to {hi}", self.ty_name(ty)))
+    }
+
+    /// A variant as it is written with its payload: `.circle(i32)`.
+    fn variant_shape(&self, v: &crate::types::header::Variant, owner: EntityId, args: &[CtValue]) -> String {
+        let payload: Vec<String> = v.payload.iter().map(|&p| self.ty_name(self.subst(p, owner, args))).collect();
+        let name = self.s.stores.identifiers().get(v.name);
+        if payload.is_empty() { format!(".{name}") } else { format!(".{name}({})", payload.join(", ")) }
     }
 
     // MARK: Records and places
@@ -676,7 +856,8 @@ impl<'a> Checker<'a> {
             if f.default.is_none() && !given.iter().any(|g| g.0 == f.name) {
                 let field = self.s.stores.identifiers().get(f.name).to_string();
                 let ty = self.ty_name(ty);
-                self.report(n, Problem::MissingField { name: field, ty });
+                let help = format!("a field with no default is given a value: `{field} = …`, or the literal ends with `..base` to take the rest from a value");
+                self.report(n, Problem::MissingField { name: field, ty }.help(help));
                 failed = true;
             }
         }
@@ -702,6 +883,21 @@ impl<'a> Checker<'a> {
                                 Some(p) if matches!(p.mode, Mode::Inout | Mode::Out) => {
                                     self.side.resolve(n, Resolution::Local(decl));
                                     Ok(p.ty)
+                                }
+                                // a parameter with no mode: `inout` lets the function write it, and the caller sees it
+                                Some(p) if p.mode == Mode::Default => {
+                                    let name = t.token(t.child(decl, 2)).expect("a parameter's name");
+                                    let text = self.text(n);
+                                    let fix = crate::report::insert_before(
+                                        self.tokens,
+                                        name,
+                                        "inout ",
+                                        format!("make `{text}` an `inout` parameter"),
+                                    );
+                                    let p = Problem::NotAssignable(text.clone())
+                                        .note(name, format!("`{text}` is a parameter with no mode: the function reads it"))
+                                        .fixed(fix);
+                                    self.problem(n, p)
                                 }
                                 _ => self.problem(n, Problem::NotAssignable(self.text(n))),
                             }
@@ -818,6 +1014,9 @@ impl<'a> Checker<'a> {
     fn call(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
         let callee = t.child(n, 0);
+        if t.kind(callee) == K::Member {
+            return self.member_call(n, callee);
+        }
         if t.kind(callee) != K::Name {
             return self.unchecked(n, "a call of this callee");
         }
@@ -881,7 +1080,7 @@ impl<'a> Checker<'a> {
         }
         if positional.len() > h.params.len() {
             let what = format!("at most {} argument(s), not {}", h.params.len(), positional.len());
-            return self.report(n, Problem::Arguments(what));
+            return self.report(n, Problem::Arguments(what).help(self.signature_help(f)));
         }
         let mut failed = false;
         for (i, p) in h.params.iter().enumerate() {
@@ -896,7 +1095,7 @@ impl<'a> Checker<'a> {
                 None if p.default.is_some() => {}
                 None => {
                     let what = format!("an argument for `{}`", self.s.stores.identifiers().get(p.name));
-                    return self.report(n, Problem::Arguments(what));
+                    return self.report(n, Problem::Arguments(what).help(self.signature_help(f)));
                 }
             }
         }
@@ -904,13 +1103,332 @@ impl<'a> Checker<'a> {
             let id = self.tokens.get_identifier(t.token(name).expect("a name"));
             if !h.params.iter().any(|p| p.name == id) {
                 let what = format!("no parameter `{}`", self.s.stores.identifiers().get(id));
-                return self.report(name, Problem::Arguments(what));
+                let names: Vec<&str> = h.params.iter().map(|p| self.s.stores.identifiers().get(p.name)).collect();
+                let wrong = self.s.stores.identifiers().get(id).to_string();
+                let p = Problem::Arguments(what).help(self.signature_help(f));
+                let p = match suggest(&wrong, names.into_iter()) {
+                    Some(n) => {
+                        let at = t.token(name).expect("a name");
+                        p.fixed(crate::report::replace(self.tokens, at, &n, format!("did you mean `{n}`?")))
+                    }
+                    None => p,
+                };
+                return self.report(name, p);
             }
         }
         if failed {
             return Visit::Error;
         }
         Visit::Done(h.result.unwrap_or_else(|| self.unit()))
+    }
+
+    /// `Shape.circle(r)`: a variant with its payload. `a.f(x)`: a method call, the module's `f` with `a` first.
+    fn member_call(&mut self, n: NodeId, callee: NodeId) -> Visit {
+        let t = self.tree;
+        let (base, field) = (t.child(callee, 0), t.child(callee, 1));
+        let Some(at) = t.token(field) else { return Visit::Error };
+        let name = self.tokens.get_identifier(at);
+        if t.kind(base) == K::Name {
+            let base_id = self.tokens.get_identifier(t.token(base).expect("a name"));
+            if t.local(base_id, base).is_none() {
+                let s = self.s;
+                match lookup(&s.sources, &s.entities, self.walk.file, base_id) {
+                    Lookup::Found(ids) if ids.len() == 1 && s.entities.get(ids[0]).kind == EntityKind::Enum => {
+                        let e = ids[0];
+                        if matches!(self.header(e), Ok(Header::Enum(h)) if !h.params.is_empty()) {
+                            return self.unchecked(n, "a variant of a generic enum named without its arguments");
+                        }
+                        let ty = s.types.intern(Type::Nominal { entity: e, args: Box::new([]) });
+                        return match self.payload_call(n, ty, field, name) {
+                            Ok(()) => Visit::Done(ty),
+                            Err(v) => v,
+                        };
+                    }
+                    Lookup::Found(ids) if ids.len() == 1 => match s.entities.get(ids[0]).kind {
+                        EntityKind::Import(Import::Module(_)) | EntityKind::Struct | EntityKind::Union | EntityKind::Trait => {
+                            return self.unchecked(n, "a call of a module's or a type's member");
+                        }
+                        _ => {}
+                    },
+                    Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
+                    _ => {}
+                }
+            }
+        }
+        // a method: the functions of that name in scope, the receiver first
+        let s = self.s;
+        let candidates: SmallVec<[EntityId; 4]> = match lookup(&s.sources, &s.entities, self.walk.file, name) {
+            Lookup::Found(ids) => ids
+                .into_iter()
+                .filter(|&e| matches!(s.entities.get(e).kind, EntityKind::Function(_)))
+                .collect(),
+            Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
+            _ => SmallVec::new(),
+        };
+        let mut args: SmallVec<[NodeId; 4]> = SmallVec::new();
+        args.push(base);
+        for a in t.nodes(n).skip(1) {
+            if t.kind(a) == K::NamedArg {
+                return self.unchecked(n, "a named argument to a method call");
+            }
+            args.push(a);
+        }
+        let what = format!("`.{}`", s.stores.identifiers().get(name));
+        self.overload(n, &what, &candidates, &args)
+    }
+
+    // MARK: Patterns and match
+
+    /// A `match` arm's pattern, at its root: the scrutinee's type, then the whole pattern against it, top-down, so
+    /// its bindings have types before the arm's body reads them.
+    fn pattern_root(&mut self, root: NodeId, subject: NodeId) -> Visit {
+        let ty = match self.value(subject).and_then(|v| self.settle(subject, v)) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        if *self.s.types.get(ty) == Type::Error {
+            return Visit::Error;
+        }
+        match self.pattern(root, ty) {
+            Ok(()) => Visit::Done(ty),
+            Err(Visit::Error) => {
+                // its bindings have no type: what reads them is poisoned too, quietly
+                for i in first(self.tree, root).index()..root.index() {
+                    let n = NodeId::new(i as i32);
+                    if self.tree.kind(n) == K::PatBind {
+                        self.side.set(n, NodeState::Poison, None);
+                    }
+                }
+                Visit::Error
+            }
+            Err(v) => v,
+        }
+    }
+
+    /// The pattern `p` against a value of type `ty`: `_`, a binding, a literal, a variant with its payload's patterns,
+    /// an or-pattern.
+    fn pattern(&mut self, p: NodeId, ty: TypeId) -> Result<(), Visit> {
+        let t = self.tree;
+        match t.kind(p) {
+            K::Wildcard => {}
+            // a binding: the local the arm's body reads
+            K::PatBind => {}
+            K::PatValue => {
+                let lit = t.child(p, 0);
+                let fits = match t.kind(lit) {
+                    K::Int => match self.int(lit)? {
+                        Val::Int(i) => self.literal_fits(i, ty) == Some(true),
+                        _ => false,
+                    },
+                    K::Prefix => match self.negative_literal(lit) {
+                        Some(i) => self.literal_fits(i, ty) == Some(true),
+                        None => return Err(self.unchecked(p, "this pattern")),
+                    },
+                    K::Bool => self.default_type("Literal.default.bool")? == ty,
+                    _ => return Err(self.unchecked(p, "this pattern")),
+                };
+                if !fits {
+                    let ty = self.ty_name(ty);
+                    return self.problem(p, Problem::PatternMismatch(ty));
+                }
+            }
+            K::PatVariant => {
+                let path = t.child(p, 0);
+                let name = match t.kind(path) {
+                    K::ImplicitMember => self.implicit_name(path),
+                    K::Member => t.token(t.child(path, 1)).map(|at| self.tokens.get_identifier(at)),
+                    _ => None,
+                };
+                let Some(name) = name else { return Err(Visit::Error) };
+                let Type::Nominal { entity, args } = self.s.types.get(ty).clone() else {
+                    let ty = self.ty_name(ty);
+                    return self.problem(p, Problem::PatternMismatch(ty));
+                };
+                let Header::Enum(h) = self.header(entity)? else {
+                    let ty = self.ty_name(ty);
+                    return self.problem(p, Problem::PatternMismatch(ty));
+                };
+                let Some(v) = h.variants.iter().find(|v| v.name == name) else {
+                    let (name, suggestion) = self.no_variant(entity, name);
+                    let ty = self.ty_name(ty);
+                    return self.problem(path, Problem::NoVariant { name, ty, suggestion });
+                };
+                let subs: SmallVec<[NodeId; 4]> = t.nodes(p).skip(1).collect();
+                if subs.len() != v.payload.len() {
+                    let variant = format!(".{}", self.s.stores.identifiers().get(name));
+                    let shape = self.variant_shape(v, entity, &args);
+                    let problem = Problem::PayloadCount { variant, expected: v.payload.len(), found: subs.len() };
+                    return self.problem(p, problem.help(format!("it is `{shape}`: a pattern for each value, `_` for one it ignores")));
+                }
+                for (&sub, &pt) in subs.iter().zip(&v.payload) {
+                    let pt = self.subst(pt, entity, &args);
+                    self.pattern(sub, pt)?;
+                }
+            }
+            K::PatOr => {
+                for alt in t.nodes(p) {
+                    self.pattern(alt, ty)?;
+                }
+            }
+            _ => return Err(self.unchecked(p, "this pattern")),
+        }
+        self.side.set(p, NodeState::Done, Some(ty));
+        Ok(())
+    }
+
+    /// What a pattern covers of an enum's variants (by index), when it matches whatever its payload holds: all of them
+    /// for `_` or a binding.
+    fn covers(&self, p: NodeId, variants: &[crate::types::header::Variant], out: &mut Vec<bool>) {
+        let t = self.tree;
+        let irrefutable = |n: NodeId| matches!(t.kind(n), K::Wildcard | K::PatBind);
+        match t.kind(p) {
+            K::Wildcard | K::PatBind => out.iter_mut().for_each(|c| *c = true),
+            K::PatVariant => {
+                let path = t.child(p, 0);
+                let name = match t.kind(path) {
+                    K::ImplicitMember => self.implicit_name(path),
+                    K::Member => t.token(t.child(path, 1)).map(|at| self.tokens.get_identifier(at)),
+                    _ => None,
+                };
+                if t.nodes(p).skip(1).all(irrefutable)
+                    && let Some(i) = variants.iter().position(|v| Some(v.name) == name)
+                {
+                    out[i] = true;
+                }
+            }
+            K::PatOr => t.nodes(p).for_each(|alt| self.covers(alt, variants, out)),
+            _ => {}
+        }
+    }
+
+    /// `match s { arms }`: every arm's guard a `bool`; the arms' values joined; every value of the scrutinee covered.
+    fn match_(&mut self, n: NodeId, subject: NodeId, arms: NodeId) -> Visit {
+        let t = self.tree;
+        let ty = match self.value(subject).and_then(|v| self.settle(subject, v)) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        let arms: SmallVec<[NodeId; 4]> = t.nodes(arms).collect();
+        let mut values = SmallVec::<[(NodeId, Option<Val>); 4]>::new();
+        for &arm in &arms {
+            match self.side.state(arm) {
+                NodeState::Deferred => return Visit::Blocked,
+                NodeState::Poison => return Visit::Error,
+                _ => {}
+            }
+            let body = t.nodes(arm).nth(2).expect("an arm's body");
+            match self.branch_value(body) {
+                Ok(v) => values.push((body, v)),
+                Err(v) => return v,
+            }
+        }
+        // exhaustive: an enum's variants, a `bool`'s two values, or a catch-all
+        let bool_ty = match self.default_type("Literal.default.bool") {
+            Ok(b) => b,
+            Err(v) => return v,
+        };
+        let unguarded = |arm: NodeId| t.kind(t.nodes(arm).nth(1).expect("a guard slot")) == K::None;
+        let missing: Vec<String> = match self.s.types.get(ty).clone() {
+            Type::Nominal { entity, .. } if self.s.entities.get(entity).kind == EntityKind::Enum => {
+                let Some(Header::Enum(h)) = self.s.entities.header(entity) else { return Visit::Error };
+                let mut covered = vec![false; h.variants.len()];
+                for &arm in arms.iter().filter(|&&a| unguarded(a)) {
+                    self.covers(t.nodes(arm).next().expect("a pattern"), &h.variants, &mut covered);
+                }
+                let ids = self.s.stores.identifiers();
+                h.variants
+                    .iter()
+                    .zip(&covered)
+                    .filter(|(_, c)| !**c)
+                    .map(|(v, _)| {
+                        let blanks = vec!["_"; v.payload.len()].join(", ");
+                        let name = ids.get(v.name);
+                        if v.payload.is_empty() { format!(".{name}") } else { format!(".{name}({blanks})") }
+                    })
+                    .collect()
+            }
+            _ => {
+                let catch_all = arms.iter().filter(|&&a| unguarded(a)).any(|&a| {
+                    matches!(t.kind(t.nodes(a).next().expect("a pattern")), K::Wildcard | K::PatBind)
+                });
+                let both = ty == bool_ty && {
+                    let lits: Vec<bool> = arms
+                        .iter()
+                        .filter(|&&a| unguarded(a))
+                        .filter_map(|&a| {
+                            let p = t.nodes(a).next()?;
+                            let lit = t.child(p, 0);
+                            if t.kind(p) != K::PatValue || t.kind(lit) != K::Bool {
+                                return None;
+                            }
+                            Some(self.tokens.get_kind(t.token(lit)?) == crate::syntax::Tok::TrueLiteral)
+                        })
+                        .collect();
+                    lits.contains(&true) && lits.contains(&false)
+                };
+                if catch_all || both { Vec::new() } else { vec!["_".to_string()] }
+            }
+        };
+        if !missing.is_empty() {
+            let names: Vec<String> = missing.iter().map(|m| format!("`{}`", m.split('(').next().unwrap_or(m))).collect();
+            let arms: Vec<String> = missing.iter().map(|m| format!("    {m} => …,")).collect();
+            let help = format!("add an arm for each, or `_` for the rest:\n{}", arms.join("\n"));
+            return self.report(n, Problem::NotExhaustive(names.join(", ")).help(help));
+        }
+        match self.join(&values) {
+            Ok(t) => Visit::Done(t),
+            Err(v) => v,
+        }
+    }
+
+    /// A branch's value: a block's last expression (none when it ends in a statement or a `;`), or the expression.
+    fn branch_value(&mut self, n: NodeId) -> Result<Option<Val>, Visit> {
+        let t = self.tree;
+        if t.kind(n) != K::Block {
+            return self.value(n).map(Some);
+        }
+        let Some(last) = t.nodes(n).last() else { return Ok(None) };
+        match t.kind(last) {
+            K::Discard | K::Var | K::Const | K::Assign | K::Use | K::UseSyntax | K::Extend => Ok(None),
+            _ => self.value(last).map(Some),
+        }
+    }
+
+    /// The type of branches' values together: a `never` branch (a `return`) is left out; the others are one type,
+    /// which a literal takes, or the default when all are literals. Branches that disagree give `()`: whoever reads
+    /// the value reports the mismatch, and a statement that doesn't read it is fine.
+    fn join(&mut self, values: &[(NodeId, Option<Val>)]) -> Result<TypeId, Visit> {
+        let never = self.never();
+        let live: SmallVec<[(NodeId, Option<Val>); 4]> = values
+            .iter()
+            .copied()
+            .filter(|(_, v)| !matches!(v, Some(Val::Typed(t)) if *t == never))
+            .collect();
+        if live.is_empty() {
+            return Ok(never);
+        }
+        if live.iter().any(|(_, v)| v.is_none()) {
+            return Ok(self.unit());
+        }
+        let typed = live.iter().find_map(|(_, v)| match v {
+            Some(Val::Typed(t)) => Some(*t),
+            _ => None,
+        });
+        let ty = match typed {
+            Some(t) => t,
+            None if live.iter().all(|(_, v)| matches!(v, Some(Val::Int(_)))) => self.default_type("Literal.default.int")?,
+            None => return Ok(self.unit()),
+        };
+        if !live.iter().all(|&(_, v)| self.fits(v.expect("a value"), ty)) {
+            return Ok(self.unit());
+        }
+        for &(n, v) in &live {
+            let v = v.expect("a value");
+            if !matches!(v, Val::Typed(_)) {
+                self.fit(n, v, ty)?;
+            }
+        }
+        Ok(ty)
     }
 
     // MARK: Overloads
@@ -1008,9 +1526,18 @@ impl<'a> Checker<'a> {
                         Val::Int(_) => "an integer literal".into(),
                         Val::Member(m) => format!(".{}", self.s.stores.identifiers().get(m)),
                         Val::Struct(_) => "a struct literal".into(),
+                        Val::Variant(_) => "a variant".into(),
                     })
                     .collect();
-                self.problem(n, Problem::NoOverload { what: what.to_string(), args: found.join(" and ") })
+                let p = Problem::NoOverload { what: what.to_string(), args: found.join(" and ") };
+                let shown: Vec<String> = candidates.iter().take(6).map(|&f| format!("    {}", self.signature(f))).collect();
+                let p = if shown.is_empty() {
+                    p.help(format!("no function {what} is in scope: declare one, or import it with `use`"))
+                } else {
+                    let more = if candidates.len() > shown.len() { "\n    …" } else { "" };
+                    p.help(format!("none of these fits (their parameters, bounds and `where` are tried):\n{}{more}", shown.join("\n")))
+                };
+                self.problem(n, p)
             }
             _ => self.problem(n, Problem::Ambiguous(what.to_string())),
         }
@@ -1134,11 +1661,52 @@ impl<'a> Checker<'a> {
                     Ok(b) => b,
                     Err(v) => return v,
                 };
-                match self.expect(captures[0], bool_ty) {
-                    Ok(()) => Visit::Done(self.unit()),
-                    Err(v) => v,
+                if let Err(v) = self.expect(captures[0], bool_ty) {
+                    return v;
                 }
+                // `if` with an `else`: its value is its branches' (frontend-syntax.md section 31)
+                if builds == "if" && self.tree.kind(captures[3]) != K::None {
+                    let mut branches = SmallVec::<[NodeId; 4]>::new();
+                    branches.push(captures[1]);
+                    for arm in self.tree.nodes(captures[2]) {
+                        branches.push(self.tree.nodes(arm).nth(1).expect("an else-if's body"));
+                    }
+                    branches.push(captures[3]);
+                    let mut values = SmallVec::<[(NodeId, Option<Val>); 4]>::new();
+                    for b in branches {
+                        match self.branch_value(b) {
+                            Ok(v) => values.push((b, v)),
+                            Err(v) => return v,
+                        }
+                    }
+                    return match self.join(&values) {
+                        Ok(t) => Visit::Done(t),
+                        Err(v) => v,
+                    };
+                }
+                Visit::Done(self.unit())
             }
+            // an arm of a `match`: its guard is a `bool` (its value is the `match`'s to join)
+            "arm" => {
+                // its pattern first: the `match` reads the arm once its bindings have types
+                match self.side.state(captures[0]) {
+                    NodeState::Deferred | NodeState::Unvisited | NodeState::Skipped => return Visit::Blocked,
+                    NodeState::Poison => return Visit::Error,
+                    _ => {}
+                }
+                let guard = captures[1];
+                if self.tree.kind(guard) != K::None {
+                    let bool_ty = match self.default_type("Literal.default.bool") {
+                        Ok(b) => b,
+                        Err(v) => return v,
+                    };
+                    if let Err(v) = self.expect(guard, bool_ty) {
+                        return v;
+                    }
+                }
+                Visit::Done(self.unit())
+            }
+            "match" => self.match_(n, captures[0], captures[1]),
             "loop" => Visit::Done(self.unit()),
             other => self.unchecked(n, &format!("`{other}`")),
         }

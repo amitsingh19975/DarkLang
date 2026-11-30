@@ -246,6 +246,17 @@ fn import_errors() {
 }
 
 #[test]
+fn an_unknown_module_suggests_the_closest() {
+    let (_, _, report) = declared(&[
+        ("geom", &[("vec.dk", "Vec2 :: struct { }\n")]),
+        ("app", &[("main.dk", "use geom.vecc\nuse geomm.vec\n")]),
+    ]);
+    assert_eq!(codes(&report), ["E256", "E256"], "{report}");
+    // a fix-it that writes the module's, and the package's, name in
+    assert!(report.contains("vecc → vec") && report.contains("geomm → geom"), "{report}");
+}
+
+#[test]
 fn an_import_clashing_with_a_declaration_is_declared_twice() {
     let (_, _, report) = app(&[("a.dk", "use .b.{ x }\nx :: 1\n"), ("b.dk", "x :: 2\n")]);
     assert_eq!(codes(&report), ["E255"], "{report}");

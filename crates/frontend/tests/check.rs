@@ -32,6 +32,7 @@ BoolLiteralType :: bool
 +  :: @operator(.infix, group = .addition, name = \"addition\")
 -  :: @operator(.prefix, name = \"negation\")
 == :: @operator(.infix, group = .comparison, name = \"equality\")
+>  :: @operator(.infix, group = .comparison, name = \"greater than\")
 !  :: @operator(.prefix, name = \"logical not\")
 && :: @operator(.infix, group = .logicalAnd, lazy = .rhs, name = \"logical and\")
 
@@ -46,6 +47,7 @@ Base :: fn(T: type) -> type = builtin.integer.base(T)
 + :: fn.op(a: Signed, b: Base(a.Type)) -> Base(a.Type) = a
 - :: fn.op.prefix(a: Signed) -> Base(a.Type) = a
 == :: fn.op(a: Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 = true
+> :: fn.op(a: Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 = true
 ! :: fn.op.prefix(a: bool) -> bool = a
 && :: fn.op(a: bool, b: bool) -> bool = a
 ";
@@ -72,6 +74,17 @@ loopClause :: fn.syntax(p: .pat, in, it: .expr) {
 }
 r#for :: fn.syntax(for, clauses: .some(loopClause, \",\"), body: .block) -> expr {
     builtin.node.for(clauses, body)
+}
+@private
+matchGuard :: fn.syntax(if, g: .expr) {
+    g
+}
+@private
+matchArm :: fn.syntax(p: .pat, g: .opt(matchGuard), =>, body: .oneOf(.block, .expr)) {
+    builtin.node.arm(p, g, body)
+}
+r#match :: fn.syntax(match, s: .expr, \"\\{\", arms: .many(matchArm, \",\"), \"}\") -> expr {
+    builtin.node.match(s, arms)
 }
 ";
 
@@ -367,4 +380,103 @@ fn a_struct_literal_takes_the_rest_from_a_base() {
     assert!(report.contains("expected Point, found Color"), "{report}");
     let types: Vec<String> = (0..4).map(|i| local_type(&fe, f, i)).collect();
     assert_eq!(types, ["Point", "Point", "Point", "Point"]);
+}
+
+// MARK: Variants, match and methods
+
+const ENUMS: &str = "Shape :: enum { circle(i32), rect(i32, i32), point }
+Opt :: enum($T: type) { none, some(T) }
+";
+
+#[test]
+fn payload_variants_match_and_branch_values() {
+    let (fe, f, report) = checked(&format!(
+        "{ENUMS}area :: fn(s: Shape) -> i32 {{
+    return match s {{
+        .circle(r) => r,
+        .rect(w, h) if w > 0 => w + h,
+        .rect(w, _) => w,
+        .point => 0,
+    }}
+}}
+g :: fn(o: Opt(u8)) {{
+    a := Shape.circle(1)
+    b: Shape = .rect(2, 3)
+    c := match o {{ .some(v) => v, .none => 0 }}
+    d := if true {{ 1 }} else {{ 2 }}
+    e: Opt(u8) = .some(4)
+    f := match true {{ true => 1, false => {{ 2 }} }}
+}}
+"
+    ));
+    assert!(report.is_empty(), "{report}");
+    let types: Vec<String> = (0..6).map(|i| local_type(&fe, f, i)).collect();
+    // a branch's literal takes the other branches' type: `.none => 0` is a `u8`
+    assert_eq!(types, ["Shape", "Shape", "u8", "i32", "Opt(u8)", "i32"]);
+}
+
+#[test]
+fn match_and_variant_errors() {
+    let (_, _, report) = checked(&format!(
+        "{ENUMS}h :: fn(s: Shape, o: Opt(u8)) {{
+    m := match s {{ .circle(r) => r, .point => 0 }}
+    n := match s {{ .circle(a, b) => 1, _ => 2 }}
+    p := match 3 {{ 1 => 1 }}
+    q := Shape.circle()
+    r := .point
+    t := match o {{ .somee(v) => 1, _ => 2 }}
+    w: i32 = if true {{ 1 }} else {{ Shape.point }}
+}}
+"
+    ));
+    assert_eq!(codes(&report), ["E284", "E286", "E284", "E286", "E278", "E282", "E270"], "{report}");
+    assert!(report.contains("leaves out `.rect`"), "{report}");
+    assert!(report.contains("did you mean `.some`?"), "{report}");
+}
+
+#[test]
+fn a_method_call_is_a_function_with_its_receiver_first() {
+    let (fe, f, report) = checked(
+        "double :: fn(a: i32) -> i32 = a + a
+k :: fn(x: i32) {
+    y := x.double()
+    z := x.nope()
+}
+",
+    );
+    assert_eq!(codes(&report), ["E276"], "{report}");
+    assert_eq!(local_type(&fe, f, 0), "i32");
+}
+
+
+// MARK: Rich reports
+
+#[test]
+fn reports_say_how_to_write_it_right() {
+    let (_, _, report) = checked(&format!(
+        "{ENUMS}{SHAPES}add :: fn(a: i32, b: i32) -> i32 = a
+h :: fn(s: Shape, p: Point, n: i32) {{
+    m := match s {{ .circle(r) => r, .point => 0 }}
+    q := Shape.circle()
+    z: u8 = 300
+    add(1, c = 2)
+    n = 1
+    w := Point {{ x = 1 }}
+    v := p + 1
+    c := Color.gren
+}}
+"
+    ));
+    // the arms to add, written out; the variant's shape; the type's range; the callee as declared
+    assert!(report.contains(".rect(_, _) => …,"), "{report}");
+    assert!(report.contains("it is `.circle(i32)`"), "{report}");
+    assert!(report.contains("`u8` holds 0 to 255"), "{report}");
+    assert!(report.contains("it is declared `add :: fn(a: i32, b: i32) -> i32`"), "{report}");
+    // a fix-it that writes `inout` in, with a note at the parameter
+    assert!(report.contains("make `n` an `inout` parameter") && report.contains("+inout"), "{report}");
+    assert!(report.contains("`y = …`"), "{report}");
+    // the overloads that were tried
+    assert!(report.contains("none of these fits") && report.contains("+ :: fn.op(a: Signed"), "{report}");
+    // one suggestion: a fix-it that replaces the name
+    assert!(report.contains("gren → green"), "{report}");
 }

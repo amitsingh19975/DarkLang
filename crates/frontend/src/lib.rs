@@ -2,6 +2,7 @@ pub mod check;
 pub mod comptime;
 pub mod ids;
 pub mod names;
+pub mod report;
 pub mod sched;
 pub mod session;
 pub mod source;

@@ -11,6 +11,7 @@ use crate::ids::EntityId;
 use crate::names::declare::{self, ImportCheck};
 use crate::check::side::Side;
 use crate::check::{self, Checker, Walk};
+use crate::report::did_you_mean;
 use crate::types::header::{self, Header};
 use crate::units::entity::Flavour;
 use crate::syntax::NodeKind;
@@ -25,7 +26,7 @@ use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousName, AmbiguousOverload, BadArguments, LiteralDoesntFit, MemberNeedsType, MissingField, NoOverload,
-    NoSuchField, NoVariant, NotAssignable, NeedsVm, NoDefaultType, NoSize, NotAType, NotAValue, NotCallable,
+    NoSuchField, NoVariant, NotAssignable, NotExhaustive, PatternMismatch, PayloadCount, NeedsVm, NoDefaultType, NoSize, NotAType, NotAValue, NotCallable,
     NotCheckedYet, NotCompileTime, PrivateImport, TooDeep, UnknownBuilder, UnknownImport, UnknownName,
     ValueTypeMismatch,
 };
@@ -285,10 +286,7 @@ impl DeclareTask {
                 }
                 Offered::Missing { suggestion } => {
                     let b = emitter.error(check.at, UnknownImport::diag(&name, &check.module));
-                    match suggestion {
-                        Some(n) => b.help(format!("did you mean `{n}`?")),
-                        None => b,
-                    }
+                    did_you_mean(b, tokens, check.at, suggestion.as_deref())
                 }
             };
             report.emit().expect("emits");
@@ -331,19 +329,20 @@ pub fn report_problems(s: &mut Session, problems: Vec<Located>) {
         let tokens = s.sources.lexed(p.file);
         let converter = TokenDiagnosticConverter::new(tokens);
         let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
-        fold_report(&emitter, p.at, &p.problem).emit().expect("emits");
+        fold_report(&emitter, tokens, p.at, &p.problem).emit().expect("emits");
     }
 }
 
 /// A folder's problem as a report.
-fn fold_report<'e>(emitter: &'e Emitter<'e, TokenIndex>, at: TokenIndex, problem: &Problem) -> DiagnosticBuilder<'e, TokenIndex> {
+fn fold_report<'e>(
+    emitter: &'e Emitter<'e, TokenIndex>,
+    tokens: &crate::syntax::Tokens,
+    at: TokenIndex,
+    problem: &Problem,
+) -> DiagnosticBuilder<'e, TokenIndex> {
     match problem {
         Problem::UnknownName { name, suggestion } => {
-            let b = emitter.error(at, UnknownName::diag(name));
-            match suggestion {
-                Some(n) => b.help(format!("did you mean `{n}`?")),
-                None => b,
-            }
+            did_you_mean(emitter.error(at, UnknownName::diag(name)), tokens, at, suggestion.as_deref())
         }
         Problem::AmbiguousName { name } => emitter.error(at, AmbiguousName::diag(name)),
         Problem::NotCompileTime { name } => emitter.error(at, NotCompileTime::diag(name)),
@@ -492,7 +491,25 @@ fn report_checked(s: &mut Session, file: FileId, problems: Vec<(TokenIndex, chec
         let tokens = s.sources.lexed(file);
         let converter = TokenDiagnosticConverter::new(tokens);
         let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
-        let b = match &p {
+        let b = checked_report(&emitter, tokens, at, &p);
+        b.emit().expect("emits");
+    }
+}
+
+/// A checker's problem as a report, with its help and fix-it.
+fn checked_report<'e>(
+    emitter: &'e Emitter<'e, TokenIndex>,
+    tokens: &crate::syntax::Tokens,
+    at: TokenIndex,
+    p: &check::Problem,
+) -> DiagnosticBuilder<'e, TokenIndex> {
+    {
+        match p {
+            check::Problem::Help(inner, help) => checked_report(emitter, tokens, at, inner).help(help.clone()),
+            check::Problem::Fixed(inner, fix) => checked_report(emitter, tokens, at, inner).fix(fix.clone()),
+            check::Problem::Note(inner, note_at, note) => {
+                checked_report(emitter, tokens, at, inner).note_at_loc(*note_at, note.clone())
+            }
             check::Problem::Mismatch { expected, found } => emitter.error(at, ValueTypeMismatch::diag(expected, found)),
             check::Problem::NotCallable(name) => emitter.error(at, NotCallable::diag(name)),
             check::Problem::NotCheckedYet(what) => emitter.error(at, NotCheckedYet::diag(what)),
@@ -500,27 +517,23 @@ fn report_checked(s: &mut Session, file: FileId, problems: Vec<(TokenIndex, chec
             check::Problem::NoDefault(path) => emitter.error(at, NoDefaultType::diag(path)),
             check::Problem::NotAValue(name) => emitter.error(at, NotAValue::diag(name)),
             check::Problem::Arguments(what) => emitter.error(at, BadArguments::diag(what)),
-            check::Problem::Fold(p) => fold_report(&emitter, at, p),
+            check::Problem::Fold(p) => fold_report(&emitter, tokens, at, p),
             check::Problem::NoOverload { what, args } => emitter.error(at, NoOverload::diag(what, args)),
             check::Problem::NeedsType(what) => emitter.error(at, MemberNeedsType::diag(what)),
+            check::Problem::NotExhaustive(missing) => emitter.error(at, NotExhaustive::diag(missing)),
+            check::Problem::PatternMismatch(ty) => emitter.error(at, PatternMismatch::diag(ty)),
+            check::Problem::PayloadCount { variant, expected, found } => {
+                emitter.error(at, PayloadCount::diag(variant, *expected, *found))
+            }
             check::Problem::MissingField { name, ty } => emitter.error(at, MissingField::diag(name, ty)),
             check::Problem::NoField { name, ty, suggestion } => {
-                let b = emitter.error(at, NoSuchField::diag(name, ty));
-                match suggestion {
-                    Some(n) => b.help(format!("did you mean `{n}`?")),
-                    None => b,
-                }
+                did_you_mean(emitter.error(at, NoSuchField::diag(name, ty)), tokens, at, suggestion.as_deref())
             }
             check::Problem::NotAssignable(what) => emitter.error(at, NotAssignable::diag(what)),
             check::Problem::NoVariant { name, ty, suggestion } => {
-                let b = emitter.error(at, NoVariant::diag(name, ty));
-                match suggestion {
-                    Some(n) => b.help(format!("did you mean `{n}`?")),
-                    None => b,
-                }
+                did_you_mean(emitter.error(at, NoVariant::diag(name, ty)), tokens, at, suggestion.as_deref())
             }
             check::Problem::Ambiguous(what) => emitter.error(at, AmbiguousOverload::diag(what)),
-        };
-        b.emit().expect("emits");
+        }
     }
 }
