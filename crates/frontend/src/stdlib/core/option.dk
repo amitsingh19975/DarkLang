@@ -1,15 +1,29 @@
-// `Option(T)`: a value, or none (spec section 5). What an iterator's `next` gives (section 38), and a loop's value.
+//! Optional values ([`Option`]).
+//!
+//! Used by iterators (`next`), loop break values, and nullable pointers (`Option(Ptr(T))`).
+
 use .base
 use.syntax .syntax
 
+/// Represents an optional value of type `T`: either [some][`Option.some`] or [none][`Option.none`].
+///
+/// Packed layout lets `Option(T)` reuse unused bit-pattern niches in `T` (such as
+/// non-null pointers or restricted integers) without extra tag storage.
 @compiler(Option)
-Option :: enum($T: type, packed) { none, some(T) }
+Option :: enum($T: type, packed) {
+    /// No value present.
+    none,
+    /// A present value of type `T`.
+    some(T),
+}
 
 extend Option($T) {
+    /// Returns `true` when this option contains a value ([`Option.some`]).
     isSome :: fn(self) -> bool = match self { .some(_) => true, .none => false }
 
+    /// Returns `true` when this option is empty ([`Option.none`]).
     isNone :: fn(self) -> bool = match self { .some(_) => false, .none => true }
 
-    // its value, or `default` when it has none
+    /// Returns the contained value, or [`default`] if this option is [`Option.none`].
     unwrapOr :: fn(self, default: T) -> T = match self { .some(v) => v, .none => default }
 }

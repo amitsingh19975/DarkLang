@@ -1,15 +1,25 @@
+//! Literal conversion protocols for string and block literals.
+//!
+//! Types implementing [`FromStringLiteral`] or [`FromBlock`] can be constructed
+//! directly from literal syntax when they are the expected type.
+
 use .syntax.{ Code }
 use .slice.{ Slice }
 
+/// Hook enabling a type to be constructed from a string literal.
 @compiler(Literal.string)
 FromStringLiteral :: trait {
+    /// Builds a value of `Self` from the literal's UTF-8 [`bytes`].
     fromString :: fn(bytes: Slice(u8)) -> Self
 }
 
-// A block `{ ... }` written where the expected type has this hook (usually a trailing block) is not checked as a block: the hook gets it as
-// `Code` at compile time and the code it returns is checked in its place (frontend-syntax.md section 5, "Block literals"). Swift's result
-// builders, as a literal protocol: a UI library's `Content($V)` turns a block of views into one view.
+/// Compile-time block literal hook (similar to Swift result builders).
+///
+/// When a block `{ ... }` appears where an expected type implements [`FromBlock`],
+/// `fromBlock` receives the block as [`Code`] at compile time and returns replacement
+/// code to check in its place.
 @compiler(Literal.block)
 FromBlock :: trait {
+    /// Transforms the raw [`block`] syntax into replacement [`Code`].
     fromBlock :: fn(block: Code) -> Code
 }

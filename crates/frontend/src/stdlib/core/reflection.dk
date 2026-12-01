@@ -1,271 +1,481 @@
+//! Runtime and compile-time type reflection metadata ([`TypeInfo`], [`BlobHeader`]).
+//!
+//! `T.Info` (via [`typeInfo`]) exposes the canonical `struct(c)` / `enum(c)` binary
+//! metadata format shared between the compiler's emitter and runtime/compile-time readers.
+
 use .base
 use .compiler.{ InfoLevel }
 use .syntax.{ Ident }     // only the name type: syntax.dk has its own `Mode`
 use .slice.{ Slice }
 
+/// Self-relative 32-bit offset pointer into the reflection metadata blob.
 RelPtr :: struct(transparent, $T: type) {
+    /// Signed byte offset from the address of this pointer to the target `T`.
     off: i32,
 }
 
+/// Self-relative slice header inside the reflection metadata blob.
 RelSlice :: struct(c, $T: type) {
+    /// Signed byte offset from this header to the first element.
     off: i32,
+    /// Number of contiguous `T` elements.
     len: u32,
 }
 
-StrData :: struct(c) { len: u32 }
+/// Length-prefixed UTF-8 string entry inside the reflection string pool.
+StrData :: struct(c) {
+    /// Length of the UTF-8 string bytes immediately following this header.
+    len: u32,
+}
+/// Relative pointer to a [`StrData`] string entry.
 RelStr :: RelPtr(StrData)
 
-// a record's number in the array. Packed into 31 bits, so `Option(TypeRef)` (a reference that may be empty) keeps its tag in the spare bit and is as
-// small as a `TypeRef`: an optional takes a niche only when its payload is packed (section 4)
-TypeRef :: struct(packed) { index: u31 }
+/// Compact 31-bit index of a [`TypeInfo`] record in [`BlobHeader.records`].
+///
+/// Leaves 1 spare bit so `Option(TypeRef)` fits in 32 bits via niche optimization.
+TypeRef :: struct(packed) {
+    /// Zero-based index into the reflection type table.
+    index: u31,
+}
 
-// the small integers the packed words below are made of
+/// 2-bit unsigned integer used in packed reflection bitfields.
 u2 :: UInt(2)
+/// 31-bit unsigned integer used by [`TypeRef`].
 u31 :: UInt(31)
 
-Mode      :: enum(u2) { in, inout, out, move }
-ArrayForm :: enum(u2) { array, slice, vector }
-// a record's layout words, as the IR has them: neither is C's order (`struct(c)`); a plain `struct` is `reorder`
-LayoutFlags :: struct(packed) { reorder: bool, packed: bool }
+/// Parameter or return value passing mode.
+Mode :: enum(u2) {
+    /// Immutable borrow (`in`).
+    in,
+    /// Mutable borrow (`inout`).
+    inout,
+    /// Uninitialized output parameter (`out`).
+    out,
+    /// Ownership transfer (`move`).
+    move,
+}
 
+/// Storage form of an array-family type in [`ArrayExtra`].
+ArrayForm :: enum(u2) {
+    /// Fixed-length inline array.
+    array,
+    /// Borrowed contiguous slice.
+    slice,
+    /// SIMD vector.
+    vector,
+}
+
+/// Struct layout modifier flags.
+LayoutFlags :: struct(packed) {
+    /// Compiler may reorder fields to minimize padding (plain `struct`).
+    reorder: bool,
+    /// Bit-packed layout (`struct(packed)`).
+    packed: bool,
+}
+
+/// Common boolean properties shared by all [`TypeInfo`] headers.
 Flags :: struct(packed) {
+    /// Bit-packed representation.
     isPacked: bool,
+    /// Single-field transparent wrapper (`struct(transparent)`).
     isTransparent: bool,
+    /// Type exists only at compile time.
     comptimeOnly: bool,
+    /// Integer type is signed.
     signed: bool,
+    /// Size or length overflows 32 bits (stored in [`BlobHeader.huge`]).
     huge: bool,
+    /// Generic instantiation origin is recorded in [`BlobHeader.origins`].
     hasOrigin: bool,
+    /// Type carries reflected attributes in [`BlobHeader.typeAttrs`].
     hasAttrs: bool,
+    /// Type is trivially copyable (`@copy`).
     copy: bool,
 }
 
-IntExtra      :: struct(packed) { restricted: bool }     // the integer has a range narrower than its width: it is in `BlobHeader.ranges`
-ArrayExtra    :: struct(packed) { form: ArrayForm }
-RecordExtra   :: struct(packed) { layout: LayoutFlags, isUnion: bool, pinned: bool }
-FunctionExtra :: struct(packed) { resultMode: Mode, unsafe: bool, variadic: bool }
-VariantsExtra :: struct(packed) { hasPayload: bool, pinned: bool, open: bool }   // open: values other than the variants are valid (`enum(T, open)`)
+/// Kind-specific flags for integer types.
+IntExtra :: struct(packed) {
+    /// Integer has a `within` range narrower than its bit width (see [`BlobHeader.ranges`]).
+    restricted: bool,
+}
+/// Kind-specific flags for array/slice/vector types.
+ArrayExtra :: struct(packed) {
+    /// Array family variant ([`ArrayForm`]).
+    form: ArrayForm,
+}
+/// Kind-specific flags for struct and union types.
+RecordExtra :: struct(packed) {
+    /// Field layout flags ([`LayoutFlags`]).
+    layout: LayoutFlags,
+    /// `true` for a `union`, `false` for a `struct`.
+    isUnion: bool,
+    /// Instances are address-pinned and cannot be moved after initialization.
+    pinned: bool,
+}
+/// Kind-specific flags for function types.
+FunctionExtra :: struct(packed) {
+    /// Passing [`Mode`] of the return value.
+    resultMode: Mode,
+    /// Function is marked `@unsafe`.
+    unsafe: bool,
+    /// Function accepts variadic arguments.
+    variadic: bool,
+}
+/// Kind-specific flags for enum types.
+VariantsExtra :: struct(packed) {
+    /// At least one variant carries a payload.
+    hasPayload: bool,
+    /// Enum instances are address-pinned.
+    pinned: bool,
+    /// Open enum (`enum(T, open)`) permitting values outside named variants.
+    open: bool,
+}
 
+/// Tagged-by-kind 16-bit union of per-category flags inside [`Header`].
 Extra :: union(packed) {
+    /// Raw 16-bit bit pattern.
     raw: u16,
+    /// Integer-specific flags.
     integer: IntExtra,
+    /// Array-specific flags.
     array: ArrayExtra,
+    /// Record-specific flags.
     record: RecordExtra,
+    /// Function-specific flags.
     function: FunctionExtra,
+    /// Enum-specific flags.
     variants: VariantsExtra,
 }
 
-// Everything from here to `BlobHeader` is the file format of the type information: `struct(c)` and `enum(c)` fix the order and the offsets (the compiler's writer
-// and the readers both take them from these declarations), where a plain `struct` may be reordered. A record is 32 bytes: the tag, then the largest variant.
+/// Common 24-byte header embedded in every [`TypeInfo`] variant.
 Header :: struct(c) {
+    /// Common type [`Flags`].
     flags:      Flags,
+    /// Base-2 logarithm of the type's alignment in bytes.
     alignLog2:  u8,
-    extra:      Extra,       // read the variant the kind says: `record` for a record, `function` for a function, ...
+    /// Category-specific [`Extra`] flags matching the enclosing [`TypeInfo`] tag.
+    extra:      Extra,
+    /// Stable record index in [`BlobHeader.records`].
     index:      u32,
+    /// Size of the type in bytes.
     size:       u32,
+    /// Relative pointer to the type's display name.
     name:       RelStr,
 }
 
+/// Reflection record for an integer type.
 IntInfo :: struct(c) {
-    using head: Header, // splats the header's fields into this struct, and `head` names the whole header
+    /// Common type [`Header`].
+    using head: Header,
+    /// Bit width per lane.
     bits: u32,
+    /// Number of SIMD lanes (`1` for scalar).
     lanes: u32,
 }
 
+/// Reflection record for a floating-point type.
 FloatInfo :: struct(c) {
+    /// Common type [`Header`].
     using head: Header,
+    /// Floating-point binary [`FloatFormat`].
     format: FloatFormat,
+    /// Number of SIMD lanes (`1` for scalar).
     lanes: u32,
 }
 
+/// Reflection record for a boolean or SIMD mask type.
 MaskInfo :: struct(c) {
+    /// Common type [`Header`].
     using head: Header,
+    /// Number of 1-bit lanes.
     lanes: u32,
 }
 
+/// Reflection record for a raw pointer type.
 PointerInfo :: struct(c) {
+    /// Common type [`Header`].
     using head: Header,
+    /// Pointee type reference.
     to: TypeRef,
 }
 
+/// Reflection record for an array, slice, or vector type.
 ArrayInfo :: struct(c) {
+    /// Common type [`Header`].
     using head: Header,
+    /// Fixed element count (`0` for slices).
     len: u32,
+    /// Element type reference.
     elem: TypeRef,
 }
 
+/// Reflection record for a `struct` or `union` type.
 RecordInfo :: struct(c) {
+    /// Common type [`Header`].
     using head: Header,
+    /// Relative slice of field descriptors ([`Member`]).
     members: RelSlice(Member),
 }
 
+/// Reflection record for an `enum` type.
 VariantsInfo :: struct(c) {
+    /// Common type [`Header`].
     using head: Header,
+    /// Relative slice of variant descriptors ([`Variant`]).
     variants: RelSlice(Variant),
+    /// Backing discriminant integer type.
     tagType: TypeRef,
 }
 
+/// Reflection record for a function type.
 FunctionInfo :: struct(c) {
+    /// Common type [`Header`].
     using head: Header,
+    /// Relative slice of parameter descriptors ([`Param`]).
     params: RelSlice(Param),
-    result: Option(TypeRef),       // none for a function that returns nothing
+    /// Return type reference, or `.none` for void functions.
+    result: Option(TypeRef),
 }
 
+/// Complete discriminated type reflection record emitted for every reflected type.
 TypeInfo :: enum(c, u8) {
+    /// Scalar or SIMD integer type.
     int(IntInfo),
+    /// Scalar or SIMD floating-point type.
     float(FloatInfo),
+    /// Boolean or SIMD mask type.
     mask(MaskInfo),
+    /// Raw pointer type.
     pointer(PointerInfo),
+    /// Fixed array, slice, or vector type.
     array(ArrayInfo),
+    /// Struct or union type.
     record(RecordInfo),
+    /// Enum type.
     variants(VariantsInfo),
+    /// Function type.
     function(FunctionInfo),
+    /// Opaque compiler or FFI type.
     opaque(Header),
 }
 
+/// Visibility and annotation flags for a struct field or enum variant.
 MemberFlags :: struct(packed) {
+    /// Member is private to its package or file.
     private: bool,
+    /// Member carries reflected attributes in [`BlobHeader.memberAttrs`].
     hasAttrs: bool,
+    /// Member is address-pinned.
     pinned: bool,
 }
 
+/// Reflected descriptor of a struct or union field.
 Member :: struct(c) {
+    /// Field name.
     name: RelStr,
+    /// Field type reference.
     type: TypeRef,
+    /// Byte offset from the start of the enclosing record.
     offset: u32,
+    /// Field [`MemberFlags`].
     flags: MemberFlags,
 }
 
+/// Reflected descriptor of an enum variant.
 Variant :: struct(c) {
+    /// Variant name.
     name: RelStr,
+    /// Integer discriminant value.
     value: i64,
-    payload: Option(TypeRef),      // none for a plain variant
+    /// Payload type reference, or `.none` for unit variants.
+    payload: Option(TypeRef),
+    /// Variant [`MemberFlags`].
     flags: MemberFlags,
 }
 
+/// Reflected descriptor of a function parameter.
 Param :: struct(c) {
+    /// Parameter name.
     name: RelStr,
+    /// Parameter type reference.
     type: TypeRef,
+    /// Parameter passing [`Mode`].
     mode: Mode,
 }
 
+/// Reflected attribute applied to a type or member.
 Attr :: struct(c) {
+    /// Attribute name.
     name: RelStr,
+    /// Attribute arguments ([`AttrArg`]).
     args: RelSlice(AttrArg),
 }
 
+/// Value kind of a reflected attribute argument.
 ArgKind :: enum(u8) {
+    /// Signed/unsigned integer constant.
     int,
+    /// Boolean constant.
     bool,
+    /// Floating-point constant (stored as raw bits).
     float,
+    /// String constant (offset into [`BlobHeader.names`]).
     string,
+    /// Type constant ([`TypeRef`] index).
     type,
 }
 
+/// Single named or positional argument of a reflected [`Attr`].
 AttrArg :: struct(c) {
+    /// Argument name (empty if positional).
     name: RelStr,
+    /// Payload [`ArgKind`].
     kind: ArgKind,
-    // an `int` or a `bool`: the value; a `float`: its bits; a `type`: a `TypeRef` index; a `string`: an offset into the string pool (`BlobHeader.names`)
+    /// Encoded argument value interpreted according to [`AttrArg.kind`].
     value: u64,
 }
 
-// the attributes of a type (`hasAttrs` in its flags) and of one of its members (`hasAttrs` in the member's), each sorted by `record`
+/// Associates an [`Attr`] with a type record index (sorted by [`TypeAttr.record`]).
 TypeAttr :: struct(c) {
+    /// Index of the owning [`TypeInfo`] record.
     record: u32,
+    /// Relative pointer to the [`Attr`].
     attr: RelPtr(Attr),
 }
 
+/// Associates an [`Attr`] with a specific member of a type record.
 MemberAttr :: struct(c) {
+    /// Index of the owning [`TypeInfo`] record.
     record: u32,
+    /// Zero-based member index within the record.
     member: u32,
+    /// Relative pointer to the [`Attr`].
     attr: RelPtr(Attr),
 }
 
+/// Records the generic constructor and arguments that produced an instantiated type.
 Origin :: struct(c) {
+    /// Index of the instantiated [`TypeInfo`] record.
     index: u32,
+    /// Generic constructor descriptor ([`Ctor`]).
     ctor: RelPtr(Ctor),
+    /// Compile-time arguments passed to the constructor.
     args: RelSlice(Arg),
 }
 
+/// Name and module path of a generic type constructor.
 Ctor :: struct(c) {
+    /// Unqualified constructor name.
     name: RelStr,
+    /// Defining module path.
     path: RelStr,
 }
 
+/// Single generic argument entry in [`Origin.args`].
 Arg :: struct(c) {
+    /// `true` when this argument is a `type`, `false` for a compile-time value.
     isType: bool,
+    /// Type of the argument (or the type itself when [`Arg.isType`] is `true`).
     type: TypeRef,
+    /// Compile-time integer value when [`Arg.isType`] is `false`.
     value: i64,
 }
 
-// the widths are fixed (not `usize`): a blob is read by the compiler on the host for a target that may be another size
-// the range of a `T within lo..=hi` integer (`restricted`): the bit patterns of `lo` and `hi`; a range that wraps (`lo > hi` as `T` orders them) holds
-// `lo` up to the largest value and the smallest up to `hi`. The free patterns, where a packed `Option(T)` keeps its none, are the ones after `hi`
+/// Value range entry for a restricted integer type (`T within lo..=hi`).
 RangeEntry :: struct(c) {
+    /// Bit pattern of the inclusive lower bound.
     lo: u128,
+    /// Bit pattern of the inclusive upper bound.
     hi: u128,
+    /// Index of the owning integer [`TypeInfo`] record.
     index: u32,
 }
 
+/// 64-bit size/length overflow entry for types exceeding 32-bit bounds.
 HugeEntry :: struct(c) {
+    /// Index of the owning [`TypeInfo`] record.
     index: u32,
+    /// Full 64-bit byte size.
     size: u64,
+    /// Full 64-bit array length.
     len: u64,
 }
 
+/// Top-level header of a serialized module type-reflection blob.
 BlobHeader :: struct(c) {
+    /// Format magic bytes.
     magic: u32,
+    /// Binary schema version.
     version: u32,
+    /// Target ABI identifier hash.
     target: u64,
+    /// Emitted [`InfoLevel`].
     level: InfoLevel,
+    /// Table of all [`TypeInfo`] records in the module.
     records: RelSlice(TypeInfo),
+    /// String pool holding all [`RelStr`] names.
     names:   RelPtr(StrData),
+    /// Pool of field/variant/parameter descriptor arrays.
     members: RelPtr(u8),
+    /// Sorted table of type-level attributes.
     typeAttrs:   RelSlice(TypeAttr),
+    /// Sorted table of member-level attributes.
     memberAttrs: RelSlice(MemberAttr),
+    /// Table of generic instantiation [`Origin`]s.
     origins: RelSlice(Origin),
+    /// Table of restricted integer [`RangeEntry`] bounds.
     ranges:  RelSlice(RangeEntry),
+    /// Table of 64-bit [`HugeEntry`] sizes/lengths.
     huge:    RelSlice(HugeEntry),
 }
 
+/// Runtime vtable header preceding trait-object (`dyn`) method pointers.
 VTableHeader :: struct(c) {
+    /// Concrete type size in bytes.
     size: u64,
+    /// Concrete type alignment in bytes.
     align: u32,
+    /// Relative pointer to drop glue (if any).
     drop: RelPtr(u8),
+    /// Concrete [`TypeRef`].
     info: TypeRef,
 }
 
+/// Returns an immutable reference to the [`TypeInfo`] record for compile-time type `T`.
 @compiler(Type.info)
 typeInfo :: fn($T: type) -> in TypeInfo
 
-// Names as identifiers, for compile-time code (section 40): `self.#insert(f.ident)` splices the member's own name, the user's exactly. Only at compile
-// time: an `Ident` is the compiler's interned name, and the blob keeps the text (`name`).
 extend Member {
+    /// Returns this field's interned compile-time [`Ident`] for `#insert(...)` splicing.
     @compiler(Member.ident)
     ident :: fn(self) -> Ident
 }
 
 extend Variant {
+    /// Returns this variant's interned compile-time [`Ident`] for `#insert(...)` splicing.
     @compiler(Variant.ident)
     ident :: fn(self) -> Ident
 }
 
 extend Param {
+    /// Returns this parameter's interned compile-time [`Ident`] for `#insert(...)` splicing.
     @compiler(Param.ident)
     ident :: fn(self) -> Ident
 }
 
-// The facts kept in the packed `extra` word, read without knowing where they are packed: `v.hasPayload()`, not `v.extra.variants.hasPayload`
 extend VariantsInfo {
+    /// Returns `true` if any variant of this enum carries a payload.
     hasPayload :: fn(self) -> bool = self.extra.variants.hasPayload
+    /// Returns `true` if this enum is declared `open`.
     isOpen     :: fn(self) -> bool = self.extra.variants.open
 }
 
-// On a function type, the parts of its signature as types: `F.Params` is the tuple of the parameter types (forwarded with `...args: F.Params`) and
-// `F.Result` the result type (`()` when it returns nothing). Wrappers are written with them: `fn(...args: F.Params) -> F.Result { return f(...args) }`.
 extend $F where F.Info is .function(_) {
+    /// Tuple type of the function's parameter types (usable with `...args: F.Params`).
     @compiler(Type.fn_params)
     Params :: type
 
+    /// Return type of the function (`()` for void functions).
     @compiler(Type.fn_result)
     Result :: type
 }

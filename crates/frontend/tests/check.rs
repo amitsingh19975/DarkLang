@@ -910,7 +910,7 @@ fn the_core_library_checks() {
             let at = lines.get(i + 1)?.split('[').nth(1)?.trim_end_matches(']');
             let mut parts = at.split(':');
             let (file, line) = (parts.next()?, parts.next()?.parse::<u32>().ok()?);
-            let within = file == "base.dk" && (95..=135).contains(&line);
+            let within = file == "base.dk" && (145..=190).contains(&line);
             (code != "E272" && !within).then(|| format!("{code} at {at}"))
         })
         .collect();

@@ -1,23 +1,43 @@
-// Ranges (spec section 32): `a..b` is a `Range(T)`, from `a` up to but not including `b`, and `a..=b` a `RangeInclusive(T)`, up to and
-// including `b`. They are values of the library, made by the operators below. A range is its own iterator (section 38): `for i in 0..n`
-// calls `next` until it gives none. (A range as an integer type's bounds is `within`'s, section 24.)
+//! Half-open ([`Range`]) and inclusive ([`RangeInclusive`]) integer ranges.
+//!
+//! Created by the `..` and `..=` operators. Both range types act as their own iterators
+//! for `for i in 0..n` and `for i in 0..=n` loops.
+
 use .base
 use .option
 use.syntax .syntax
 
+/// A half-open range `start..end` yielding values `x` where `start <= x < end`.
 @compiler(Range)
-Range :: struct($T: type) { start: T, end: T }
+Range :: struct($T: type) {
+    /// Inclusive lower bound (advances during iteration).
+    start: T,
+    /// Exclusive upper bound.
+    end: T,
+}
 
-// `done` tells the last value from an empty range: `end` may be the type's largest, so `start` can't go past it
+/// A closed inclusive range `start..=end` yielding values `x` where `start <= x <= end`.
+///
+/// Tracks completion separately via [`RangeInclusive.done`] so iterating up to the
+/// maximum representable value of `T` never overflows.
 @compiler(RangeInclusive)
-RangeInclusive :: struct($T: type) { start: T, end: T, done: bool = false }
+RangeInclusive :: struct($T: type) {
+    /// Inclusive lower bound (advances during iteration).
+    start: T,
+    /// Inclusive upper bound.
+    end: T,
+    /// Set to `true` after yielding [`RangeInclusive.end`].
+    done: bool = false,
+}
 
+/// Constructs a half-open [`Range`] from [`a`] (inclusive) to [`b`] (exclusive).
 .. :: fn.op(a: Integer, b: Base(a.Type)) -> Range(Base(a.Type)) = Range(Base(a.Type)) { start = a, end = b }
 
+/// Constructs a closed [`RangeInclusive`] from [`a`] through [`b`] (both inclusive).
 ..= :: fn.op(a: Integer, b: Base(a.Type)) -> RangeInclusive(Base(a.Type)) = RangeInclusive(Base(a.Type)) { start = a, end = b }
 
 extend Range($T) where Integer(T) {
-    // the next value, until `end`: a start above the end is empty
+    /// Yields the next value in the range, or `.none` once [`Range.start`] reaches [`Range.end`].
     next :: fn(inout self) -> Option(T) {
         if self.start < self.end {
             v := self.start
@@ -29,6 +49,7 @@ extend Range($T) where Integer(T) {
 }
 
 extend RangeInclusive($T) where Integer(T) {
+    /// Yields the next value in the inclusive range, or `.none` once exhausted.
     next :: fn(inout self) -> Option(T) {
         if self.done || self.start > self.end {
             return .none

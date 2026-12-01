@@ -1,3 +1,7 @@
+//! Owned, growable UTF-8 strings ([`String`]) and runtime string interpolation materialization.
+//!
+//! For borrowed immutable string views without an allocator, see `core.str.str`.
+
 use core.base
 use core.str.{ str }
 use core.fmt.{ Writer, Format, Text, FromInterpolation }
@@ -5,18 +9,23 @@ use .allocator.{ Align }
 use core.ptr.{ Ptr }
 
 
-// Owned, growable text: UTF-8 by convention. The fields are in `Array(T)`'s order, so `{ptr, len}` is a prefix that a `str` view reads as is.
-// TODO: add support for small string opt.
+/// Owned, growable UTF-8 string allocated through its provenance context (`self.ctx`).
+///
+/// The leading `{ ptr, len }` prefix matches [`str`] layout for zero-copy borrowing via [`String.view`].
 String :: struct {
+    /// Non-null pointer to heap buffer (dangling non-null pointer when [`String.cap`] is `0`).
     ptr: Ptr(u8),
+    /// Current string length in bytes.
     len: usize,
+    /// Allocated buffer capacity in bytes.
     cap: usize,
 }
 
 extend String {
-    // Empty: allocates nothing, so it takes no context. Its provenance is still the caller's context (`from(ctx)`, the default for an owning
-    // result), known at compile time, and the first growth goes through `self.ctx`. `ptr` is dangling but non-null and aligned, as `Ptr(u8)`
-    // requires, so the view of an empty string is valid with no branch.
+    /// Creates an empty [`String`] without allocating memory.
+    ///
+    /// Its provenance is still bound to the caller's context, so the first write allocates
+    /// through `self.ctx`.
     new :: fn() -> Self {
         return Self {
             ptr = .dangling(),
@@ -24,14 +33,12 @@ extend String {
             cap = 0,
         }
     }
-    // the length in bytes is the field: `s.len` (a method of the same name would clash with it)
 
-    // the text as a `str`: the `{ptr, len}` prefix, no copy
+    /// Borrows this string's contents as an immutable [`str`] view with zero copies.
     @compiler(String.view)
     view :: fn(self) -> in str
 
-    // Frees the buffer through the allocator that made it (`self.ctx`, the owner's provenance), whatever the context is where the string goes
-    // out of scope. An empty string never allocated: its pointer is the dangling one, which is never freed.
+    /// Frees the backing buffer through `self.ctx.allocator` if any capacity was allocated.
     @drop
     drop :: fn(move self) {
         if self.cap > 0 {
@@ -40,8 +47,9 @@ extend String {
     }
 }
 
-// a new `String` through the context: the one case that allocates
+/// Materializes runtime interpolated strings (`"{n} items"`) into a newly allocated [`String`].
 extend String: FromInterpolation {
+    /// Allocates a [`String`] and streams interpolated [`Text`] [`t`] into it.
     fromText :: fn(t: Text) -> Self {
         s := String.new()
         t.writeTo(&s.writer())
@@ -49,14 +57,17 @@ extend String: FromInterpolation {
     }
 }
 
-// the type of `"... {x} ..."` with run-time values when nothing else is expected (`s := "{n} items"`); with no placeholder it is a `str`
+/// Default type of an unconstrained runtime interpolated string (`s := "{n} items"`).
+@doc(hidden)
 @compiler(Literal.default.interp)
 InterpolationType :: String
 
 extend String {
+    /// Formats this string for display by delegating to [`String.view`].
     show  :: fn(self, w: inout Writer, f: Format) = self.view().show(&w, f)
+    /// Formats this string quoted and escaped for debugging via [`String.view`].
     debug :: fn(self, w: inout Writer, f: Format) = self.view().debug(&w, f)
 
-    // a writer that appends to this string, growing it through its own context (`self.ctx`)
+    /// Returns a [`Writer`] that appends UTF-8 bytes directly to this string, growing through `self.ctx`.
     @compiler(Fmt.stringWriter) writer :: fn(inout self) -> inout Writer
 }

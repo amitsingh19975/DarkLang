@@ -1,181 +1,257 @@
+//! Extensible syntax forms, quoted [`Code`] manipulation, and Dark's built-in control-flow grammar.
+//!
+//! Defines the compiler-opaque syntax handles ([`Token`], [`Ident`], [`Code`], [`Span`],
+//! [`ShapeId`], [`Builder`]), the `fn.syntax` flavour, and the core language forms
+//! (`if`, `#if`, `using #if`, `match`, `#match`, `for`, `while`, `#for`, `for.parallel`,
+//! `for.reduce`, and `#ir`).
+
 use .fmt.{ Writer, Format }
 use .slice.{ Slice }
 use .base.{ u8, u32 }
 builtin :: use @compiler(builtin)
 
-// The compiler's own ids. `opaque`: no fields the language can see. The binding gives each its layout (a plain integer across the boundary)
-// and copy, `==` and hash; nothing else (no arithmetic), and none is built here. An opaque type without a binding is an incomplete type, used
-// only behind a pointer (an FFI handle).
-@compiler(Token)   Token   :: struct(opaque)    // one lexed token
-@compiler(Ident)   Ident   :: struct(opaque)    // an interned name
-@compiler(Code)    Code    :: struct(opaque)    // a piece of parsed syntax of any kind (Jai's `Code`); made only by quotes, `Code.parse` and `builtin.node.*`
-@compiler(Span)    Span    :: struct(opaque)    // a source range
-@compiler(ShapeId) ShapeId :: struct(opaque)    // a declared sub-pattern, by name: a `Syntax` constant converts to it where an `Atom` is expected
-@compiler(Builder) Builder :: struct(opaque)    // what a form runs on its captures
+/// Opaque compile-time handle to a single lexed token.
+@compiler(Token)   Token   :: struct(opaque)
+/// Opaque compile-time handle to an interned identifier name.
+@compiler(Ident)   Ident   :: struct(opaque)
+/// Opaque compile-time handle to a parsed syntax fragment produced by `#code { ... }`, [`Code.parse`], or `builtin.node.*`.
+@compiler(Code)    Code    :: struct(opaque)
+/// Opaque compile-time handle to a source byte range.
+@compiler(Span)    Span    :: struct(opaque)
+/// Opaque compile-time handle to a declared syntax sub-pattern.
+@compiler(ShapeId) ShapeId :: struct(opaque)
+/// Opaque compile-time handle to a syntax form's AST builder function.
+@compiler(Builder) Builder :: struct(opaque)
 
-// each prints through its binding (fmt.dk, frontend-syntax.md section 46): a token or a name as written, a shape by its name
 extend Token {
+    /// Formats this token as written in source.
     @compiler(Token.show)  show  :: fn(self, w: inout Writer, f: Format)
+    /// Debug-formats this token.
     @compiler(Token.debug) debug :: fn(self, w: inout Writer, f: Format)
 }
 extend Ident {
+    /// Formats this identifier's text.
     @compiler(Ident.show)  show  :: fn(self, w: inout Writer, f: Format)
+    /// Debug-formats this identifier.
     @compiler(Ident.debug) debug :: fn(self, w: inout Writer, f: Format)
 }
 extend ShapeId {
+    /// Formats this sub-pattern by name.
     @compiler(ShapeId.show)  show  :: fn(self, w: inout Writer, f: Format)
+    /// Debug-formats this sub-pattern.
     @compiler(ShapeId.debug) debug :: fn(self, w: inout Writer, f: Format)
 }
 extend Builder {
+    /// Formats this syntax builder handle.
     @compiler(Builder.show)  show  :: fn(self, w: inout Writer, f: Format)
+    /// Debug-formats this syntax builder handle.
     @compiler(Builder.debug) debug :: fn(self, w: inout Writer, f: Format)
 }
 
+/// Repetition quantifier for a syntax pattern ([`Rep`]).
 Mode :: enum {
+    /// Optional: zero or one occurrence (`.opt`).
     @compiler(Mode.opt)  opt,
+    /// Zero or more occurrences (`.many`).
     @compiler(Mode.many) many,
+    /// One or more occurrences (`.some`).
     @compiler(Mode.some) some,
 }
 
+/// Grammar position in which a `fn.syntax` form is valid.
 Category :: enum {
+    /// Statement position.
     @compiler(Category.stmt) stmt,
+    /// Expression position.
     @compiler(Category.expr) expr,
+    /// Top-level or block item declaration position.
     @compiler(Category.item) item,
+    /// Type expression position.
     @compiler(Category.type) type,
+    /// Match or binding pattern position.
     @compiler(Category.pat)  pat,
 }
 
+/// Built-in parser non-terminal leaf accepted inside a `fn.syntax` pattern.
 Leaf :: enum {
+    /// Any single token.
     @compiler(Parser.token)      token,
+    /// An identifier token.
     @compiler(Parser.iden)       iden,
+    /// Any literal token.
     @compiler(Parser.literal)    literal,
+    /// A string literal token.
     @compiler(Parser.string)     string,
+    /// An expression.
     @compiler(Parser.expr)       expr,
+    /// A single statement.
     @compiler(Parser.stmt)       stmt,
+    /// A `{ ... }` block holding statements.
     @compiler(Parser.block)      block,
-    @compiler(Parser.item_block) itemBlock,    // `{ ... }` holding declarations, not statements
+    /// A `{ ... }` block holding item declarations.
+    @compiler(Parser.item_block) itemBlock,
+    /// A variable binder.
     @compiler(Parser.binder)     binder,
+    /// A match/destructuring pattern.
     @compiler(Parser.pat)        pat,
+    /// A type expression.
     @compiler(Parser.type)       type,
+    /// A declaration item.
     @compiler(Parser.item_decl)  item,
+    /// A form builder call block.
     @compiler(Parser.call_block) callBlock,
+    /// An inline-IR SSA identifier (`%name`).
     @compiler(Parser.ssa)        ssa,
+    /// An inline-IR `{ ... }` body parsed by the DIL parser.
     @compiler(Parser.ir_region)  irRegion,
 }
 
+/// Atomic grammar element matched by a syntax pattern.
 Atom :: enum.comptime {
+    /// Built-in parser [`Leaf`].
     @compiler(Kind.Atom.leaf)  leaf(Leaf),
+    /// Reference to a sub-pattern [`ShapeId`].
     @compiler(Kind.Atom.shape) shape(ShapeId),
-    @compiler(Kind.Atom.token) exact(Token),    // one exact token; not `token`, which would make `.token` (the leaf: any token) ambiguous
+    /// One exact literal [`Token`].
+    @compiler(Kind.Atom.token) exact(Token),
 }
 
-// `.oneOf(...)`
+/// Alternation (`.oneOf(...)`) matching any of [`Alt.of`].
 Alt :: struct.comptime {
+    /// Candidate atomic patterns.
     @compiler(Kind.Alt.of) of: Array(Atom)
 }
 
+/// Target element of a repetition ([`Rep`]).
 RepOf :: enum.comptime {
+    /// Repeated single [`Atom`].
     @compiler(Kind.RepOf.atom) atom(Atom),
+    /// Repeated alternation [`Alt`].
     @compiler(Kind.RepOf.alt)  alt(Alt),
 }
 
-// `.opt(k)`, `.many(k, sep)`, `.some(k, sep)`
+/// Repeated syntax pattern (`.opt(k)`, `.many(k, sep)`, `.some(k, sep)`).
 Rep :: struct.comptime {
+    /// Repeated element.
     @compiler(Kind.Rep.of)   of: RepOf,
+    /// Repetition quantifier ([`Mode`]).
     @compiler(Kind.Rep.mode) mode: Mode,
+    /// Optional separator [`Token`] between repetitions.
     @compiler(Kind.Rep.sep)  sep: Option(Token),
 }
 
+/// Grammar matcher attached to an [`Item`] in a syntax form's [`Signature`].
 Kind :: enum.comptime {
+    /// Single atomic matcher.
     @compiler(Kind.atom) atom(Atom),
+    /// Alternation matcher.
     @compiler(Kind.alt)  alt(Alt),
+    /// Repetition matcher.
     @compiler(Kind.rep)  rep(Rep),
 }
 
+/// Identifier or exact token naming a syntax [`Item`].
 Name :: enum.comptime {
+    /// Identifier binder or keyword.
     @compiler(Name.ident) ident(Ident),
+    /// Punctuation or exact token.
     @compiler(Name.token) token(Token),
 }
 
+/// Single element in a `fn.syntax` form's item list.
 Item :: struct.comptime {
+    /// Binder name or exact literal token.
     @compiler(Item.name)   name: Name,
-    @compiler(Item.kind)   kind: Option(Kind) = .none,    // none: the name is the exact token to match (`else`, `"\{"`)
-    @compiler(Item.glued)  glued: bool = false,    // no whitespace between the previous item's token and this one's; whitespace is ignored when false
+    /// Optional grammar [`Kind`]; `.none` matches [`Item.name`] as an exact token.
+    @compiler(Item.kind)   kind: Option(Kind) = .none,
+    /// When `true`, forbids whitespace between the preceding token and this one.
+    @compiler(Item.glued)  glued: bool = false,
 }
 
-// `.glued` in a form's item list: it sets `glued` on the item after it. It is not an item itself.
+/// Marker inserted between syntax items (`.glued`) to forbid whitespace before the next token.
 Glue :: enum.comptime {
+    /// Marks the following item as whitespace-glued to the preceding token.
     @compiler(Glue.glued) glued,
 }
 
+/// Compiled grammar signature of a `fn.syntax` form or sub-pattern.
 Signature :: struct.comptime {
+    /// Ordered pattern items.
     @compiler(Signature.items)  items: Array(Item),
-    @compiler(Signature.result) result: Option(Category),    // none: a sub-pattern, usable only as a kind
+    /// Target grammar [`Category`], or `.none` for a reusable sub-pattern.
+    @compiler(Signature.result) result: Option(Category),
 }
 
+/// Desugared value representation of a `fn.syntax` declaration returning `R`.
 Syntax :: struct.comptime($R: type) {
+    /// Grammar [`Signature`].
     @compiler(Syntax.sig)   sig: Signature,
+    /// Compile-time [`Builder`] invoked on matched captures.
     @compiler(Syntax.build) build: Builder,
 }
 
-// Code as a value (section 40): what a quote `#code { }` makes, what a `Code` parameter receives, what `#insert( )` and a form's builder insert. A quote is
-// parsed where it is written with one grammar, a statement list (a lone expression is that expression; a pattern is read from the expression it
-// parses as), so a syntax error is reported at the quote. Whether the code fits where it is inserted is checked at the splice, and an error
-// names both places.
-//
-// A function with a `Code` parameter runs at compile time at each call: the argument is quoted, not evaluated, the other parameters must be
-// compile-time values, and the call is replaced by the code it returns, before anything else sees it. `#run assert(c)` is therefore
-// `#run { if !(c) { panic(...) } }`: the same `assert` checks at compile time.
 extend Code {
+    /// Formats this code fragment as source text.
     @compiler(Code.show)  show  :: fn(self, w: inout Writer, f: Format)
+    /// Debug-formats this code fragment.
     @compiler(Code.debug) debug :: fn(self, w: inout Writer, f: Format)
 
-    // what the code is; a splice checks that it fits its position
+    /// Returns the grammar [`Category`] of this code fragment.
     @compiler(Code.kind)
     kind :: fn(self) -> Category
 
-    // the source as it was written, for messages (`i < self.len`)
+    /// Returns the raw source bytes as originally written.
     @compiler(Code.text)
     text :: fn(self) -> Slice(u8)
 
-    // where it was written; for code made by a quote, the quote's span
+    /// Returns the source [`Span`] where this code was written or quoted.
     @compiler(Code.span)
     span :: fn(self) -> Span
 
-    // code from text built at compile time, with a quote's grammar; a parse error is reported at the call and at the line in the generated
-    // text (section 40)
+    /// Parses dynamically constructed source bytes [`s`] using quote grammar into [`Code`].
     @compiler(Code.parse)
     parse :: fn(s: Slice(u8)) -> Code
 
-    // The structure of code before it is checked, for code that transforms code (a block hook, a meta function reading what was written):
-    // the statements of a block, and what one statement or expression is (section 40)
+    /// Returns the child statements of a block code fragment.
     @compiler(Code.statements)
     statements :: fn(self) -> Slice(Code)
 
+    /// Classifies this unchecked syntax fragment into a curated [`Form`].
     @compiler(Code.form)
     form :: fn(self) -> Form
 }
 
-// What a statement or an expression is, as written. A curated set, like `Node` in meta.dk: the compiler's own syntax maps onto it, so code that
-// reads it survives changes to the compiler's tree.
+/// Curated, stable classification of unchecked [`Code`] statements and expressions.
 Form :: enum.comptime {
-    expr(Code),                     // an expression used as a statement
-    decl(Code),                     // `x := ...`, `x :: ...`
-    ifElse(Code, Code, Option(Code)),      // condition, then, else
-    forIn(Code, Code, Code),        // pattern, iterable, body
-    whileLoop(Code, Code),          // condition, body
-    matchOn(Code, Slice(Code)),          // scrutinee, arms
-    call(Code, Slice(Code)),             // callee, arguments
+    /// Expression statement.
+    expr(Code),
+    /// Local or constant declaration (`x := ...`, `x :: ...`).
+    decl(Code),
+    /// Conditional `if` / `else` (`condition`, `then`, `else`).
+    ifElse(Code, Code, Option(Code)),
+    /// Loop `for pattern in iterable { body }`.
+    forIn(Code, Code, Code),
+    /// Loop `while condition { body }`.
+    whileLoop(Code, Code),
+    /// Pattern match `match scrutinee { arms }`.
+    matchOn(Code, Slice(Code)),
+    /// Function call (`callee`, `arguments`).
+    call(Code, Slice(Code)),
+    /// Any other syntax form.
     other,
 }
 
-// Where a span starts, for messages (`file:line:col`); lines and columns count from 1.
 extend Span {
+    /// Formats this source span (`file:line:col`).
     @compiler(Span.show)  show  :: fn(self, w: inout Writer, f: Format)
+    /// Debug-formats this source span.
     @compiler(Span.debug) debug :: fn(self, w: inout Writer, f: Format)
 
+    /// Returns the source filename bytes of this span.
     @compiler(Span.file) file :: fn(self) -> Slice(u8)
+    /// Returns the 1-based starting line number.
     @compiler(Span.line) line :: fn(self) -> u32
+    /// Returns the 1-based starting column number.
     @compiler(Span.col)  col  :: fn(self) -> u32
 }
 
@@ -223,6 +299,7 @@ ResultAnn :: Syntax(Category){
     build = fn(c: Token) -> Category { builtin.syntax.variantOf(Category, c) },
 }
 
+/// Function flavour for declaring custom grammar forms (`name :: fn.syntax(...) -> Category { ... }`).
 fn.syntax :: @fn.flavour(
     attrs  = allow(private, inline, shadow, since(int), deprecated(string)),
     items  = .many(.oneOf(ItemPat, GluePat), ","),      // the compiler applies each `.glued` to the item after it
@@ -242,6 +319,7 @@ elseEnd :: fn.syntax(else, body: .block) {
     body
 }
 
+/// Runtime conditional expression (`if c { ... } else if c2 { ... } else { ... }`).
 r#if :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
     builtin.node.if(c, then, arms, last)
 }
@@ -251,13 +329,14 @@ ctElseIf :: fn.syntax(else, #, .glued, if, c: .expr, body: .block) {
     builtin.node.elseIf(c, body)
 }
 
-// the last `else { }` of a compile-time chain is the same pattern as the runtime one
-
+/// Compile-time conditional expression (`#if c { ... } else #if c2 { ... } else { ... }`).
+///
+/// Only the selected branch is type-checked and lowered.
 ctIf :: fn.syntax(#, .glued, if, c: .expr, then: .block, arms: .many(ctElseIf), last: .opt(elseEnd)) -> expr {
     builtin.node.ctIf(c, then, arms, last, expose = false)
 }
 
-// the declarations of the chosen branch join the enclosing scope; it has no value, so it is a statement
+/// Statement-level compile-time conditional (`using #if c { ... }`) whose chosen branch exposes its declarations to the enclosing block.
 usingCtIfStmt :: fn.syntax(
     using, #, .glued, if,
     c: .expr,
@@ -279,6 +358,7 @@ elseEndItems :: fn.syntax(else, body: .itemBlock) {
     body
 }
 
+/// Item-level compile-time conditional (`using #if c { ... }`) whose chosen branch exposes its declarations to the enclosing module.
 usingCtIfItem :: fn.syntax(
     using, #, .glued, if,
     c: .expr,
@@ -303,13 +383,12 @@ matchArm :: fn.syntax(p: .pat, g: .opt(matchGuard), =>, body: .oneOf(.block, .ex
     builtin.node.arm(p, g, body)
 }
 
-// arms are separated by commas; after an arm whose body is a block the comma may be left out (the same rule as the `;` after a
-// block-like statement), and a trailing comma is allowed
+/// Exhaustive pattern-matching expression (`match s { pat => body, ... }`).
 r#match :: fn.syntax(match, s: .expr, "\{", arms: .many(matchArm, ","), "}") -> expr {
     builtin.node.match(s, arms)
 }
 
-// the scrutinee is a compile-time value: only the chosen arm is checked and compiled, so the arms may have different types
+/// Compile-time pattern match (`#match s { pat => body, ... }`) where only the matching arm is type-checked.
 ctMatch :: fn.syntax(#, .glued, match, s: .expr, "\{", arms: .many(matchArm, ","), "}") -> expr {
     builtin.node.ctMatch(s, arms)
 }
@@ -319,53 +398,48 @@ ctMatch :: fn.syntax(#, .glued, match, s: .expr, "\{", arms: .many(matchArm, ","
 // `return`, `break@l`, `continue@l` and `defer` are the compiler's, not forms here: whether their value continues on the next line is a
 // line-end decision the parser makes (section 44). Labels (`name@ for ...`) are the compiler's too.
 
-// one clause of a loop header: `pattern in iterable`. A comma between clauses is a product (nested loops); a zip is a tuple of iterables
-// matched by a tuple pattern, `(x, y) in (xs, ys)`. The pattern carries the element's mode (`inout x`, `move x`).
 @private
 loopClause :: fn.syntax(p: .pat, in, it: .expr) {
     builtin.node.loopClause(p, it)
 }
 
-// `with opts` at the end of a loop's header: how it is tuned (`LoopOptions` or `ParallelOptions`, loop.dk); the loop gives `opts` its type
 @private
 loopWith :: fn.syntax(with, opts: .expr) {
     opts
 }
 
-// as a value, a `for` or a `while` is `Option(T)`: `break v` gives `.some(v)`, running out gives `.none`
+/// Iterator/counted `for` loop (`for p in it [with opts] { ... }`), evaluating to `Option(T)` when broken with a value.
 r#for :: fn.syntax(for, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> expr {
     builtin.node.for(clauses, opts, body)
 }
 
+/// Condition-controlled `while` loop (`while c [with opts] { ... }`), evaluating to `Option(T)` when broken with a value.
 r#while :: fn.syntax(while, c: .expr, opts: .opt(loopWith), body: .block) -> expr {
     builtin.node.while(c, opts, body)
 }
 
-// `for { }`: no header, so it ends only through `break`. Its type is the type of its `break` values (`never` when it has none), not `Option(T)`.
-// After `for`, a block can't start a pattern, so this and the header form are told apart at the first token.
+/// Infinite loop (`for { ... }`) exiting only via `break` (evaluates to the `break` value type, or `never`).
 forEver :: fn.syntax(for, body: .block) -> expr {
     builtin.node.loop(body)
 }
 
-// compile time: unrolled over a tuple, a pack or a comptime array; each copy of the body is checked with its own element type
+/// Compile-time unrolled loop (`#for p in it { ... }`) over tuples, parameter packs, or compile-time arrays.
 ctFor :: fn.syntax(#, .glued, for, clauses: .some(loopClause, ","), body: .block) -> expr {
     builtin.node.ctFor(clauses, body)
 }
 
-// a variant of `for`: iterations are independent and may run in any order, at the same time
+/// Data-parallel loop (`for.parallel p in it [with opts] { ... }`) whose iterations run independently in any order.
 forParallel :: fn.syntax(for, .glued, ".", .glued, parallel, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> stmt {
     builtin.node.forParallel(clauses, opts, body)
 }
 
-// a part of `for.parallel`, valid only inside its body: writes to outer variables in it are reductions (per-worker copies, combined at the end)
+/// Reduction block (`for.reduce { ... }`) valid inside `for.parallel`, combining per-worker writes to outer variables.
 forReduce :: fn.syntax(for, .glued, ".", .glued, reduce, body: .oneOf(.block, .stmt)) -> stmt {
     builtin.node.forReduce(body)
 }
 
 // MARK: Inline IR
 
-// `#ir(%p = &x, !T = Base(a.Type)) -> T { IR }` (spec section 8): the body is IR text, parsed by the IR's own parser. A binding
-// gives the IR a value (`%p = expr`) or a type (`!T = type`, which the IR text names `T`).
 @private
 irBind :: fn.syntax(name: .ssa, =, v: .expr) {
     builtin.node.irBind(name, v)
@@ -386,6 +460,7 @@ irResult :: fn.syntax(->, t: .type) {
     t
 }
 
+/// Inline DIL IR snippet (`#ir(%x = expr, !T = Type) -> R { ... }`) parsed directly by the DIL parser.
 irSnippet :: fn.syntax(#, .glued, ir, binds: .opt(irBinds), result: .opt(irResult), body: .irRegion) -> expr {
     builtin.node.irSnippet(binds, result, body)
 }

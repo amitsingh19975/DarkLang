@@ -1,3 +1,9 @@
+//! Memory alignment ([`Align`]), custom allocator interface ([`Allocator`]), and the global [`heap`] allocator.
+//!
+//! Allocators are passed implicitly via `std.context.Context` (`ctx.allocator`) and transfer
+//! block ownership through `move Ptr(u8)` modes so the ownership verifier checks every
+//! allocation is freed exactly once.
+
 use core.base
 use core.reflection
 use core.loc.{ Loc }
@@ -5,68 +11,66 @@ use core.assert.{ assert }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
 
-// The alignment of a block: a power of two, kept as its log2 so it is one byte and can't be anything else.
-Align :: struct(transparent) { log2: u8 }
+/// Power-of-two memory alignment stored compactly as its base-2 logarithm (`log2`).
+Align :: struct(transparent) {
+    /// Base-2 logarithm of the alignment in bytes.
+    log2: u8,
+}
 
 extend Align {
-    // the alignment of T, from its type record
+    /// Returns the required [`Align`] for type `T` from its reflection record.
     of :: fn($T: type) -> Self = Self { log2 = T.Info.head.alignLog2 }
 
-    // the alignment in bytes; the literal takes its type from the result (a literal has the type that is expected of it)
+    /// Returns this alignment as a power-of-two byte count.
     bytes :: fn(self) -> usize = 1 << self.log2.to(usize)
 
-    // x rounded up to a multiple of the alignment
+    /// Rounds [`x`] upward to the nearest multiple of this alignment.
     alignUp :: fn(self, x: usize) -> usize {
         m := self.bytes() - 1
         return (x + m) & ~m
     }
 
+    /// Returns `true` if [`x`] is a multiple of this alignment.
     isAligned :: fn(self, x: usize) -> bool = x & (self.bytes() - 1) == 0
 }
 
-// The interface every allocator has, as its first field: `MyAlloc :: struct { using base: Allocator = .{ ... }, ... }`. An allocator is used
-// through a view, `in Allocator` (`ctx.allocator`), so the checker sees the borrow: an allocator can't be moved or dropped while anything
-// uses it, and nothing made from it outlives it (section 26).
-//
-// A function reaches its own allocator's state with `unsafe { ptrOf(self).cast(MyAlloc).* }`. That needs `in Allocator` to be the address of the
-// real one: a stored view is always a pointer, and a parameter `in T` is passed by value only when T is at most 16 bytes, which three
-// function pointers are not.
-//
-// A block is a raw pointer whose ownership the modes carry into the IR (`move Ptr(u8)` is `{own}`): `alloc` gives an owned block, `free` consumes
-// it, and `resize` consumes it and gives a block back, so `verify-ownership` checks that every block is freed exactly once and never used after.
-// The owners built on blocks (`Any`, `Array(T)`) carry the provenance. `free` and `resize` take the size and alignment the block was made with,
-// so an allocator needs no header in front of a block. A size of 0 is never asked for.
-//
-// The functions take no context: their types don't say `ctx` (section 26). Inside one, the caller's `ctx.allocator` is usually this allocator itself, so an allocator that took
-// what it needs from the context would call itself: one that needs another allocator names it instead (a growing arena takes its chunks
-// from `heap` for now; holding another allocator waits for views in structs). It also lets an allocator run where there is no context: drop
-// glue, the runtime, signal handlers, a C library given it as a callback. Out of memory is `.none`, and the caller decides what to do.
+/// Virtual table interface embedded as the first field of every allocator (`using base: Allocator`).
+///
+/// Allocator methods take no implicit `ctx`, allowing them to run safely in drop glue,
+/// runtime hooks, and FFI callbacks. Allocation failure returns `.none`; `free` and `resize`
+/// receive the original size and alignment so allocators need no per-block header.
 Allocator :: struct {
-    // none: out of memory; the none path owns nothing. `at` is where the allocation was asked for (the caller of `alloc`): a tracking
-    // allocator records it for its leak report, and the others ignore it (section 45)
+    /// Allocates an owned block of `size` bytes with `align`, returning `.none` on OOM.
+    ///
+    /// `at` records the caller's source location for leak-tracking allocators.
     allocFn: fn(self: in Allocator, size: usize, align: Align, at: Loc) -> move Option(Ptr(u8)),
-    // in place when it can, else move. The block to use from now on and whether it has the new size: on failure the old block comes back,
-    // still owned, since `p` was given away
+    /// Resizes owned block `p` from `oldSize` to `newSize` (in place if possible, else moving).
+    ///
+    /// Returns `(ptr, succeeded)`; on failure the original owned block is returned unchanged.
     resizeFn: fn(self: in Allocator, p: move Ptr(u8), oldSize: usize, newSize: usize, align: Align, at: Loc) -> move (Ptr(u8), bool),
+    /// Frees owned block `p` previously allocated with `size` and `align`.
     freeFn:   fn(self: in Allocator, p: move Ptr(u8), size: usize, align: Align),
 }
 
 // The downcast above needs `in Allocator` passed by pointer, which holds while it is larger than 16 bytes (section 26).
 #run assert(sizeOf(Allocator) > 16, "`in Allocator` must be passed by pointer for the downcast to its allocator")
 
-// The calls, with `self` passed once: `ctx.allocator.alloc(64, Align.of(u64))`. The fields are named `...Fn` so these don't clash with them.
 extend Allocator {
-    // `at` is the caller's place by default; a function that allocates for its own caller forwards it (`alloc(n, a, at = at)`)
+    /// Allocates an owned block of [`size`] bytes aligned to [`align`], or `.none` on OOM.
+    ///
+    /// [`at`] defaults to the call site (`#loc`); wrapper helpers should forward their own `at`.
     alloc :: fn(self, size: usize, align: Align, at: Loc = #loc) -> move Option(Ptr(u8)) = self.allocFn(self, size, align, at)
 
+    /// Attempts to resize owned block [`p`] from [`oldSize`] to [`newSize`] bytes with [`align`].
     resize :: fn(self, p: move Ptr(u8), oldSize: usize, newSize: usize, align: Align, at: Loc = #loc) -> move (Ptr(u8), bool) =
-        self.resizeFn(self, p, oldSize, newSize, align, at)          // `=` ends the line, so the body continues on the next (section 44)
+        self.resizeFn(self, p, oldSize, newSize, align, at)
 
+    /// Frees owned block [`p`] allocated with [`size`] bytes and [`align`].
     free :: fn(self, p: move Ptr(u8), size: usize, align: Align) {
         self.freeFn(self, p, size, align)
     }
 
-    // for an allocator that can't do better than a new block: alloc, copy, free. Every path consumes `p`: freed, or handed back on failure.
+    /// Fallback resize helper for allocators without in-place growth: allocates, copies, and frees [`p`].
     resizeByCopy :: fn(self, p: move Ptr(u8), oldSize: usize, newSize: usize, align: Align, at: Loc) -> move (Ptr(u8), bool) {
         if self.alloc(newSize, align, at = at) is .some(n) {
             unsafe { copy(n, p, if oldSize < newSize { oldSize } else { newSize }) }
@@ -77,25 +81,24 @@ extend Allocator {
     }
 }
 
-// The system allocator's functions: the runtime implements them (the VM's own heap, which tracks every block, or the platform's aligned
-// malloc in native code), and their signatures tell the IR who owns a block. `move Ptr(u8)` is `{own}`: `sysAlloc` gives an owned block,
-// `sysRealloc` takes it and gives one back, and `sysFree` consumes it, so `verify-ownership` enforces that every block is freed exactly once
-// and never used after (E169, E163) wherever these are called. They are the runtime's, not `dark` code, so they never take the context (no `ctx`).
-// Running out of memory stops the program in the runtime, so a result is never null and no path holds a null owner.
+/// Low-level runtime heap allocation primitive (traps on out-of-memory, never returns null).
+@doc(hidden)
 @compiler(Runtime.sysAlloc)
 sysAlloc :: fn(size: usize, align: usize) -> move Ptr(u8)
 
-// grows or shrinks in place when it can, else moves; the old block is consumed either way
+/// Low-level runtime heap reallocation primitive (consumes [`p`] and returns an owned resized block).
+@doc(hidden)
 @compiler(Runtime.sysRealloc)
 sysRealloc :: fn(p: move Ptr(u8), oldSize: usize, newSize: usize, align: usize) -> move Ptr(u8)
 
+/// Low-level runtime heap deallocation primitive consuming owned block [`p`].
+@doc(hidden)
 @compiler(Runtime.sysFree)
 sysFree :: fn(p: move Ptr(u8), size: usize, align: usize)
 
-// The system allocator. It is immortal, so what it makes may be stored in a global (`.static`, section 26). It never returns none: running out
-// of memory stops the program in `sys*`. The closures use the fields' parameter names (`size`, `align`, `p`, ...), capture nothing and call
-// only functions that take no context, so each is a plain function pointer with no `ctx` (sections 26, 41). The heap ignores `at`: the VM
-// records every block's stack itself.
+/// Immortal default system [`Allocator`] backed by the runtime heap.
+///
+/// Out-of-memory conditions trap inside the runtime rather than returning `.none`.
 heap :: Allocator {
     allocFn  = { .some(sysAlloc(size, align.bytes())) },
     resizeFn = { (sysRealloc(p, oldSize, newSize, align.bytes()), true) },

@@ -1,41 +1,39 @@
+//! Compile-time trait requirement builder ([`Requires`]).
+//!
+//! `Name :: trait: A, B { ... }` desugars into a `fn.trait` function taking a
+//! [`Requires`] handle that registers methods, functions, fields, associated types,
+//! operators, supertraits, compile-time predicates, and default implementations.
+
 use .base
 use .str.{ str }
 use .syntax.{ Code }
 
-// What a trait's body registers its requirements in (frontend-syntax.md section 20). A trait is a compile-time function of the
-// flavour `fn.trait` whose first parameter is this context, carrying the subject `T`:
-//
-//   Bark :: fn.trait(r: Requires($T)) {
-//       r.method("bark", fn() -> str)
-//       r.extends(Named)
-//       r.require(intSpec(T).bits >= 8, "needs at least 8 bits")
-//   }
-//
-// and `Name :: trait: A, B { ... }` is sugar for one: each member with no body is `r.method` (with a receiver) or `r.function`,
-// each with a body is `r.provide`, `Wide: type` is `r.assocType`, and each trait after `:` is `r.extends`. The body runs in two
-// modes: with a concrete `T` each call checks the type and records what fails, with an opaque `T` (a generic's binder) it only
-// records the requirement. Everything here is compile time only: `Requires` is a compiler handle.
+/// Compile-time context used by `fn.trait` definitions to register and check requirements on `T`.
+///
+/// With a concrete `T`, each call checks the type and records failures; with an opaque
+/// generic binder `T`, it records the constraint for type-checking generic bodies.
 @compiler(Requires)
 Requires :: struct(opaque, $T: type)
 
 extend Requires($T) {
-    // a function with a receiver: `r.method("bark", fn() -> str)` (the signature leaves the receiver out); its place is its
-    // slot in a `dyn` vtable unless `static` keeps it out
+    /// Requires a method with receiver `self`, name [`name`], and signature [`sig`] (omitting `self`).
+    ///
+    /// Appears in a `dyn` vtable unless [`static`] is `true`.
     @compiler(Requires.method)    method    :: fn(self, name: str, sig: type, static: bool = false)
-    // a function with no receiver
+    /// Requires an associated function without a `self` receiver.
     @compiler(Requires.function)  function  :: fn(self, name: str, sig: type)
-    // a field of that name and type
+    /// Requires a struct field named [`name`] with type [`ty`].
     @compiler(Requires.field)     field     :: fn(self, name: str, ty: type)
-    // an associated type, filled in by the type that satisfies the trait (`Output` of `Add`)
+    /// Requires an associated type named [`name`] to be provided by conforming types.
     @compiler(Requires.assocType) assocType :: fn(self, name: str)
-    // an operator overload: `r.op("+", fn(Rhs) -> Output)`
+    /// Requires an operator overload with [`spelling`] and signature [`sig`].
     @compiler(Requires.op)        op        :: fn(self, spelling: str, sig: type)
-    // another trait's requirements, merged in (what `trait: Eq, Hash` writes)
+    /// Merges all requirements from supertrait [`other`].
     @compiler(Requires.extends)   extends   :: fn(self, other: type)
-    // a compile-time condition, with the reason reported when it is false
+    /// Asserts a compile-time predicate [`ok`], reporting [`why`] if `false`.
     @compiler(Requires.require)   require   :: fn(self, ok: bool, why: str)
-    // a member every satisfier gets (a body in the sugar): its name and the function
+    /// Supplies a default member implementation named [`name`] with quoted [`body`].
     @compiler(Requires.provide)   provide   :: fn(self, name: str, body: Code)
-    // satisfied by a function marked `@drop` (section 26), whatever its name
+    /// Requires a destructor marked `@drop` on `T`.
     @compiler(Requires.hasDrop)   hasDrop   :: fn(self)
 }

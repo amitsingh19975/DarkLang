@@ -1,20 +1,29 @@
+//! Borrowed contiguous sequence views ([`Slice`]).
+//!
+//! Fixed arrays and growable arrays coerce to [`Slice`] at call sites, and slice
+//! literals (`[]`, `[a, b]`) create views over backing arrays.
+
 use .base
 use .ptr
 
-// `len` values of `T` in a row, borrowed from what holds them (frontend-syntax.md section 26): a view, so it lives no longer than its
-// owner. A fixed array or a growable one converts to a slice at a call argument; a slice literal (`= []`, `[a, b]`) is a `FixedArray`
-// the slice views.
+/// A borrowed view of [`Slice.len`] contiguous values of type `T` starting at [`Slice.ptr`].
+///
+/// A slice does not own its elements and cannot outlive the backing storage it views.
 @compiler(Slice)
 Slice :: struct($T: type) {
+    /// Non-null pointer to the first element.
     ptr: Ptr(T),
+    /// Number of elements in the view.
     len: usize,
 }
 
 extend Slice($T) {
-    // `s[i]`: the `i`-th value (out of range stops the program: the VM's memory checks, and the bounds check that comes with lowering)
+    /// Returns the element at index [`i`], trapping if out of bounds.
     [] :: fn.op.subscript(self, i: usize) -> T = unsafe { self.ptr.add(i).read() }
 
-    // how a `for` counts over it (section 38): `0..len`, the element at each place, no `next` to call
+    /// Returns the number of elements in this slice (used by counted `for` loops).
     len :: fn(self) -> usize = self.len
+
+    /// Returns the element at index [`i`] (used by counted `for` loops).
     at :: fn(self, i: usize) -> T = unsafe { self.ptr.add(i).read() }
 }

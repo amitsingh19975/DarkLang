@@ -1,8 +1,13 @@
+//! Implicit execution context ([`Context`]) threaded through Dark calls.
+//!
+//! Functions that read or override ambient services (such as the active `Allocator`)
+//! accept `ctx` in their parameter list; owning types record their provenance in `self.ctx`.
+
 use .allocator
 
-// The context: passed implicitly to every function that uses it (the `dark` convention). A body that reads it or changes it for a scope names
-// it `ctx` in its parameter list; an owner's own context is `self.ctx` (section 26).
+/// Ambient execution context passed implicitly under the `dark` calling convention.
 @compiler(Context)
 Context :: struct {
+    /// Active memory allocator borrowed for allocations made under this context.
     allocator: in Allocator
 }

@@ -580,6 +580,12 @@ secret_internal :: fn() -> i32 = 99
         .expect("write html docs");
     assert!(html_files.iter().any(|p| p.ends_with("index.html")));
     assert!(html_files.iter().any(|p| p.ends_with("search-index.json")));
+    assert!(html_files.iter().any(|p| p.ends_with("assets/style.css")));
+    assert!(html_files.iter().any(|p| p.ends_with("assets/app.js")));
+    assert!(html_files.iter().any(|p| p.ends_with("assets/src-viewer.js")));
+    assert!(html_files.iter().any(|p| p.ends_with("assets/search-index.js")));
+    assert!(html_files.iter().any(|p| p.ends_with("src/test_geom.html")));
+    assert!(html_files.iter().any(|p| p.ends_with("src/test_geom.js")));
 
     let page_path = html_files
         .iter()
@@ -592,12 +598,18 @@ secret_internal :: fn() -> i32 = 99
         "expected clickable resolved link: {html}"
     );
     assert!(html.contains("class=\"callout callout-safety\""), "{html}");
-    assert!(html.contains("<span class=\"badge\">@unsafe</span>"), "{html}");
+    assert!(
+        html.contains("<span class=\"badge\" data-badge=\"unsafe\">@unsafe</span>"),
+        "{html}"
+    );
     assert!(html.contains("Integer quotient."), "{html}");
     assert!(html.contains("Non-negative remainder."), "{html}");
     assert!(html.contains("Horizontal offset."), "{html}");
     assert!(html.contains("Crimson red."), "{html}");
-    assert!(html.contains("divmod(7, 3)"), "{html}");
+    assert!(html.contains("divmod("), "{html}");
+    assert!(html.contains("href=\"src/test_geom.html#L"), "expected source line link: {html}");
+    // Struct fields inside signatures must preserve their 4-space indentation.
+    assert!(html.contains("\n    x: <span class=\"tok-type\">i32</span>,"), "{html}");
     assert!(
         !html.contains("HIDDEN_SETUP_MARKER"),
         "dark setup block must be stripped from rendered docs"
@@ -641,4 +653,49 @@ secret_internal :: fn() -> i32 = 99
     assert!(!json.contains("secret_internal"), "{json}");
 
     let _ = std::fs::remove_dir_all(&tmp_root);
+}
+
+#[test]
+fn stdlib_all_modules_have_valid_docs_and_links() {
+    use dark_lang_frontend::workspace::Workspace;
+    use std::path::Path;
+
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let mut f = Frontend::new(consumer);
+    let stdlib_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib");
+    let core_pkg = f.add_package("core");
+    let std_pkg = f.add_package("std");
+    let mut files = f.add_dir(core_pkg, &stdlib_root.join("core")).expect("load core");
+    files.extend(f.add_dir(std_pkg, &stdlib_root.join("std")).expect("load std"));
+    f.set_workspace(Workspace::std(core_pkg, std_pkg));
+
+    let keys: Vec<_> = files
+        .iter()
+        .map(|&fid| f.key(UnitId::File(fid), FileStage::Imported))
+        .collect();
+    assert!(matches!(f.run(&keys), Outcome::Done), "{}", capture.take());
+
+    let mut all_issues = Vec::new();
+    for &fid in &files {
+        let name = f.session.sources.get(fid).module.clone();
+        assert!(
+            f.session.file_doc(fid).is_some(),
+            "stdlib module `{name}` is missing a `//!` module doc comment"
+        );
+        for d in f.session.check_file_docs(fid) {
+            all_issues.push(format!("{name}: {d:?}"));
+        }
+        for d in f.session.check_file_doc_links(fid) {
+            all_issues.push(format!("{name}: {d:?}"));
+        }
+        for d in f.session.check_safety_docs(fid) {
+            all_issues.push(format!("{name}: {d:?}"));
+        }
+    }
+    assert!(
+        all_issues.is_empty(),
+        "stdlib doc diagnostics found:\n{}",
+        all_issues.join("\n")
+    );
 }

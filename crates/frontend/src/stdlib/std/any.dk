@@ -1,3 +1,8 @@
+//! Dynamically typed owned and borrowed values ([`Any`]).
+//!
+//! `in Any` is a non-owning view of any runtime value, while owned `Any` boxes a value
+//! through `ctx.allocator` and drops it via its static allocator provenance.
+
 use core.base
 use core.reflection
 use .allocator.{ Align }
@@ -6,23 +11,19 @@ use core.assert.{ panic }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
 
-// One type for the owner and the view, 16 bytes. The mode decides which: `in Any` is a view of a value that lives
-// somewhere else (no drop), and `Any` owns its value (dropped through the allocator of its provenance). No allocator is
-// stored: the compiler knows statically which context made an owner (section 26, provenance).
+/// Dynamically typed 16-byte handle pairing a [`TypeInfo`] pointer with erased data bytes.
+///
+/// Ownership is carried by parameter mode: `in Any` borrows without dropping, whereas
+/// owned `Any` frees its storage through its provenance allocator on [`Any.drop`].
 Any :: struct {
+    /// Pointer to the value's unique static [`TypeInfo`] record.
     type: Ptr(TypeInfo),
+    /// Pointer to the type-erased value storage.
     data: Ptr(u8),
 }
 
-// Pointer primitives (section 27; `write` and `read` are placeholders until they are designed). Making a pointer is safe; reading or
-// writing through one is not:
-//   ptrOf(x)          the address of a place (safe)
-//   p.cast(T)         the same address as a `Ptr(T)` (safe; reading or writing through it is not)
-//   write(p, move x)   move a value into the memory p points at
-//   read(p)            a view of the value at p
-
 extend Any {
-    // A view of any value; its source is `x` (the default `from(x)`), so `x` is passed by pointer.
+    /// Creates a borrowed `in Any` view referencing [`x`] without allocating.
     view :: fn(x: in $T) -> in Any
     where !T.Info.head.flags.comptimeOnly {
         return Any {
@@ -31,12 +32,13 @@ extend Any {
         }
     }
 
-    // An `Any` is already its own view: more specific than the generic one, so it wins and nothing is wrapped twice.
+    /// Identity overload preventing double-wrapping when [`self`] is already an [`Any`].
     view :: fn(self) -> in Any = self
 
-    // An owner, allocated through the caller's context (the default `from(ctx)`): it is dropped through the same context.
-    // Out of memory stops the program, as `heap` does; an allocator that can run out (an arena) reaches this path.
-    // `at` is the caller's place: the allocation and an out-of-memory stop are reported there, not here.
+    /// Moves [`x`] onto the allocator of [`ctx`], returning an owning [`Any`].
+    ///
+    /// > [!PANICS]
+    /// > Panics at [`at`] with `"out of memory"` if `ctx.allocator` returns `.none`.
     box :: fn(ctx, x: move $T, at: Loc = #loc) -> Any
     where !T.Info.head.flags.comptimeOnly {
         if ctx.allocator.alloc(sizeOf(T), Align.of(T), at = at) is .some(p) {
@@ -46,20 +48,17 @@ extend Any {
         panic("out of memory", at = at)
     }
 
-    // `self.ctx` is the context of the owner's provenance (section 26), so `self.ctx.allocator` is the allocator that made the
-    // block, whatever the context is where the owner goes out of scope.
-    // The value's own destructor is the record's drop glue (null when the type has nothing to drop, section 26).
-    // TODO: `Header` in reflection.dk needs the `drop` slot.
+    /// Runs the boxed value's destructor (if any) and frees its storage via `self.ctx.allocator`.
     @drop
     drop :: fn(move self) {
         if self.type.head.drop is .some(glue) { unsafe { glue(self.data) } }
         self.ctx.allocator.free(self.data, self.type.head.size.to(usize), Align { log2 = self.type.head.alignLog2 })
     }
 
-    // Is the value a `T`? One pointer comparison: records are unique.
+    /// Returns `true` if the erased value has concrete type `T` (single pointer comparison).
     is :: fn(self, $T: type) -> bool = self.type == ptrOf(T.Info)
 
-    // A view of the value as a `T`, if it is one.
+    /// Downcasts `self` to an immutable view `in T` if its dynamic type is `T`, else `.none`.
     get :: fn(self, $T: type) -> Option(in T) {
         if !self.is(T) { return .none }
         return .some(unsafe { read(self.data.cast(T)) })

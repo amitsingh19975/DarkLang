@@ -1,7 +1,10 @@
+//! Standard output streaming ([`stdout`] and [`print`]).
+
 use core.fmt.{ Writer, Text }
 
-// standard output; at compile time, the build log
+/// Returns a mutable [`Writer`] targeting standard output (or the build log at compile time).
 @compiler(Runtime.stdout)
 stdout :: fn() -> inout Writer
 
+/// Streams interpolated [`Text`] [`t`] directly to [`stdout`] without allocating.
 print :: fn(t: Text) { stdout().print(t) }

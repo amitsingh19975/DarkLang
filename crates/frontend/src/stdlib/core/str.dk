@@ -1,23 +1,30 @@
+//! Borrowed UTF-8 string slices ([`str`]).
+//!
+//! [`str`] lives in `core` because viewing text requires no allocator. For an owned,
+//! growable string type, see `std.string.String`.
+
 use .base
 use .literal.{ FromStringLiteral }
 use .slice.{ Slice }
 
-// `str` is core: a view needs no allocator. The owned, growable `String` is std's (std/string.dk).
-
-// A view of text: UTF-8 by convention. Lowercase like the compiler's own types, since it is written everywhere.
+/// An immutable borrowed view of text (UTF-8 by convention).
 str :: struct {
+    /// Underlying read-only byte slice.
     bytes: Slice(u8)
 }
 
 extend str {
+    /// Returns the length of this string view in bytes.
     len :: fn(self) -> usize = self.bytes.len
 }
 
-// A string literal is a `str` over immortal read-only bytes: no copy.
+/// Constructs a [`str`] directly from immortal read-only literal bytes with zero copies.
 extend str: FromStringLiteral {
+    /// Wraps literal [`bytes`] as a [`str`].
     fromString :: fn(bytes: Slice(u8)) -> Self = Self { bytes = bytes }
 }
 
-// The type of a string literal when nothing else is expected (`s := "abc"`).
+/// Default type of an unconstrained string literal (`s := "abc"`).
+@doc(hidden)
 @compiler(Literal.default.string)
 StringLiteralType :: str

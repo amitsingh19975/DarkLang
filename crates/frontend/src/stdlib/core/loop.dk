@@ -1,34 +1,48 @@
-// How a loop is tuned: the value after `with` at the end of its header (section 38). Nothing here changes what a loop means.
-//
-//   for i in 0..n with .{ unroll = 4 } { ... }
-//   for.parallel i in 0..n with .{ grain = cfg.batch, schedule = .dynamic, vectorize = 8 } { ... }
-//
-// `for` and `while` take `LoopOptions` and `for.parallel` takes `ParallelOptions`, so an option that doesn't apply to a loop is a type error
-// (`grain` on a plain `for`). A `$` field is known at compile time: its value is a literal or a constant, and it is not stored at run time.
+//! Loop optimization and parallel execution options (`with .{ ... }`).
+//!
+//! Sequential `for` and `while` loops accept [`LoopOptions`], while `for.parallel`
+//! accepts [`ParallelOptions`]. None of these options alter loop semantics.
 
+/// Optimization hints for sequential `for` and `while` loops.
+///
+/// Compile-time (`$`) fields must be literals or constants and have zero runtime storage.
 LoopOptions :: struct {
-    $unroll:    Option(u32) = .none,       // none: the optimizer decides
-    $vectorize: Option(u32) = .none,       // lanes; none: the optimizer decides; 1 forbids it
+    /// Requested unroll factor; `.none` leaves unrolling to the optimizer.
+    $unroll:    Option(u32) = .none,
+    /// Requested SIMD vector width in lanes; `.none` lets the optimizer decide, and `1` forbids vectorization.
+    $vectorize: Option(u32) = .none,
 }
 
-// how the iterations are split between workers
+/// Strategy for dividing `for.parallel` iterations across worker threads.
 Schedule :: enum(u8) {
-    adaptive,       // halve until the pieces are small and let idle workers steal (the default)
-    static,         // one even block per worker
-    dynamic,        // chunks of `grain` handed out as workers free up
+    /// Recursively halve work into fine tasks and let idle workers steal (default).
+    adaptive,
+    /// Partition iterations into one contiguous block per worker.
+    static,
+    /// Hand out fixed chunks of `grain` iterations dynamically as workers become free.
+    dynamic,
 }
 
-// where the loop runs; the device comes from the build target
+/// Execution target for a `for.parallel` loop.
 Device :: enum(u8) {
+    /// Run on the host CPU thread pool.
     cpu,
-    gpu,            // lowered to a kernel
+    /// Lower the loop into a GPU compute kernel for the configured build target.
+    gpu,
 }
 
+/// Tuning and execution options for `for.parallel` loops.
 ParallelOptions :: struct {
-    using loop: LoopOptions,                // unroll and vectorize apply to each worker's piece
-    grain:          Option(usize)   = .none,       // the fewest iterations a task takes; none: adaptive splitting
+    /// Per-worker loop unroll and vectorize hints.
+    using loop: LoopOptions,
+    /// Minimum iterations per parallel task; `.none` uses adaptive splitting.
+    grain:          Option(usize)   = .none,
+    /// Work distribution [`Schedule`].
     schedule:       Schedule = .adaptive,
-    workers:        Option(u32)     = .none,       // the most workers this loop uses; none: the whole pool
-    $deterministic: bool     = false,       // reductions combine in a tree whose shape depends only on the iteration count: the same bits every run
+    /// Maximum number of workers to use; `.none` uses the entire pool.
+    workers:        Option(u32)     = .none,
+    /// When `true`, reductions combine in a fixed tree shape dependent only on iteration count for bit-identical results.
+    $deterministic: bool     = false,
+    /// Target [`Device`] (`cpu` or `gpu`).
     $device:        Device   = .cpu,
 }

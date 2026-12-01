@@ -1,8 +1,15 @@
+//! Recoverable error results ([`Result`]).
+//!
+//! Recognised directly by the compiler for `?` propagation, `else |e|` handling,
+//! `defer.err`, must-use diagnostics, and collapsing `Result(T, never)` to `T`.
+
 use .base
 
-// `Result(T, E)` (section 42). The compiler reads it: `?`, `else |e|`, `defer.err`, the must-use rule, and `Result(T, never)` being `T`.
+/// Represents either a successful value ([`Result.ok`]) or an error ([`Result.err`]).
 @compiler(Result)
 Result :: enum($T: type, $E: type) {
+    /// Operation succeeded with a value of type `T`.
     ok(T),
+    /// Operation failed with an error of type `E`.
     err(E),
 }

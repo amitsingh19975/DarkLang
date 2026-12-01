@@ -741,8 +741,12 @@ fn run_frontend(args: &Args) {
             DocFormatArg::Md => dark_lang_frontend::doc::DocFormat::Markdown,
             DocFormatArg::Json => dark_lang_frontend::doc::DocFormat::Json,
         };
-        let doc_files = if args.check_lib {
-            files.clone()
+        let doc_files: Vec<_> = if args.check_lib {
+            if text.trim().is_empty() {
+                files.iter().copied().filter(|&f| f != program).collect()
+            } else {
+                files.clone()
+            }
         } else {
             vec![program]
         };

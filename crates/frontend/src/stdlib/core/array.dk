@@ -1,16 +1,24 @@
+//! Fixed-size inline arrays (`[T; N]` / `[1, 2, 3]`).
+//!
+//! The compiler provides only the inline storage primitive (`builtin.array.make`);
+//! all array operations live on [`FixedArray`].
+
 builtin :: use @compiler(builtin)
 use .base
 
-// `N` values of `T` stored inline (frontend-syntax.md section 26): `[1, 2, 3]` is a `FixedArray(i32, 3)`. The compiler
-// knows only the storage (`builtin.array.make`, the IR's `array` type); what an array does is written here.
+/// `N` values of `T` stored inline (for example, `[1, 2, 3]` has type `FixedArray(i32, 3)`).
+///
+/// The representation is transparent over the compiler's inline array storage.
 @compiler(FixedArray)
 FixedArray :: struct($T: type, $N: usize, transparent) {
+    /// Underlying inline array storage.
     raw: builtin.array.make(T, N)
 }
 
 extend FixedArray($T, $N) {
+    /// Returns the compile-time length `N` of this array.
     len :: fn(self) -> usize = N
 
-    // `a[i]`: the storage's element, bounds-checked where it is read
+    /// Reads the element at index [`i`], bounds-checked at run time.
     [] :: fn.op.subscript(self, i: usize) -> T = self.raw[i]
 }
