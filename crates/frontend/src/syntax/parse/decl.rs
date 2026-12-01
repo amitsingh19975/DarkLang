@@ -405,10 +405,13 @@ impl Parser<'_> {
     }
 
     /// `trait(...) { items }`
+    /// `trait: Eq, Hash where c { members }`: (variant | None, repr | None, `Supers` | None, where | None, members...).
     pub(super) fn trait_(&mut self) -> NodeId {
         let m = self.mark();
         self.bump();
         self.repr_and_variant();
+        self.supers();
+        self.where_();
         if self.at(Tok::LBrace) {
             self.within(false, |p| p.statements());
         }

@@ -124,6 +124,8 @@ pub struct CheckCaches {
     pub(crate) op_overloads: FastMap<(FileId, IdentifierId, TypeId, TypeId), SmallVec<[Method; 4]>>,
     pub(crate) resolved_ops: FastMap<OpKey, ResolvedOp>,
     pub(crate) candidates: FastMap<(EntityId, SmallVec<[Option<TypeId>; 4]>), Option<Fit>>,
+    /// Whether a type satisfies a trait, as seen from a file (what it can see decides its members).
+    pub(crate) satisfies: FastMap<(FileId, EntityId, TypeId), bool>,
 }
 
 /// Lazy description of a callee or operator: formatted to `String` only when an overload error is actually reported,
@@ -177,6 +179,8 @@ pub enum Problem {
     IsMatchesAll(String),
     /// `#if c` with `c` not known at compile time.
     CtIfUnknown,
+    /// `5x` with `x` no type and no `fn.suffix` (named).
+    NotASuffix(String),
     ClosureNeedsTypes,
     NotIterable(String),
     /// A problem with syntax help: how to write it right.
@@ -676,6 +680,7 @@ impl<'a> Checker<'a> {
             K::Unsafe => self.unsafe_(n),
             K::Is | K::NotIs => self.is(n),
             K::Real => Visit::Soft,
+            K::Suffixed => self.suffixed(n),
             K::Unit => Visit::Done(self.unit()),
             K::Tuple => self.tuple(n),
             K::Array => self.array(n),
@@ -840,6 +845,52 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `5u8`, `2.5ms`: the literal of the type the suffix names, or given to the `fn.suffix` it names (its one parameter's
+    /// type is what the literal takes; its result is the value's type).
+    fn suffixed(&mut self, n: NodeId) -> Visit {
+        let (lit, name) = (self.tree.child(n, 0), self.tree.child(n, 1));
+        let v = match self.value(lit) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        let id = self.tokens.get_identifier(self.tree.token(name).expect("a suffix"));
+        let found = match self.lookup_module(id, false) {
+            crate::names::scope::Lookup::Found(ids) if ids.len() == 1 => Some(ids[0]),
+            crate::names::scope::Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
+            _ => None,
+        };
+        if let Some(f) = found
+            && self.s.entities.get(f).kind == crate::units::entity::EntityKind::Function(crate::units::entity::Flavour::Suffix)
+        {
+            let h = match self.header(f) {
+                Ok(Header::Function(h)) => h,
+                Ok(_) => return Visit::Error,
+                Err(v) => return v,
+            };
+            let [p] = h.params.as_slice() else {
+                let help = "a suffix function takes the literal as its one parameter: `ms :: fn.suffix(n: i64) -> Duration`";
+                return self.report(name, Problem::NotASuffix(self.text(name)).help(help));
+            };
+            if let Err(v) = self.fit(lit, v, p.ty) {
+                return v;
+            }
+            self.side.resolve(n, side::Resolution::Entity(f));
+            return Visit::Done(h.result.unwrap_or(self.unit()));
+        }
+        // a type: the literal is of it
+        match self.fold_type_quiet(name) {
+            Ok(Some(ty)) if ty != self.s.types.deferred() => match self.fit(lit, v, ty) {
+                Ok(()) => Visit::Done(ty),
+                Err(v) => v,
+            },
+            Err(v) => v,
+            _ => {
+                let help = "a suffix is a type (`5u8`, `2.5f32`) or a function declared `fn.suffix` (`ms :: fn.suffix(n: i64) -> Duration`, then `2ms`)";
+                self.report(name, Problem::NotASuffix(self.text(name)).help(help))
+            }
+        }
+    }
+
     /// An `if` arm's condition in an instance, known at compile time (`if T == i32`): what it rules out is skipped, so
     /// it is not checked for this instance (Zig's rule: only the branch taken is analyzed).
     fn decide_arm(&mut self, cond: NodeId) -> Option<Key> {
@@ -866,7 +917,7 @@ impl<'a> Checker<'a> {
                 return None;
             }
             _ if self.walk.ct_conds.contains(&cond) => {
-                self.report(cond, Problem::CtIfUnknown.help("`#if` picks its arm while compiling: its condition is made of constants, types and the instance's binders"));
+                self.report(cond, Problem::CtIfUnknown.help("`#if` picks its branch while compiling, so its condition can use constants, types and generic parameters (`T == i32`); for a choice at run time, write `if`"));
                 return None;
             }
             _ => return None,

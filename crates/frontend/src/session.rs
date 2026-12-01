@@ -12,7 +12,7 @@ use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::code_registry::DiagnosticCodeRegistry;
 use dark_lang_diagnostics::consumer::Consumer;
 use dark_lang_diagnostics::emitter::Emitter;
-use dark_lang_diagnostics::errors::diganostic_error::{ContainsItself, DependsOnItself};
+use dark_lang_diagnostics::errors::diganostic_error::{ContainsItself, DependsOnItself, TraitCycle};
 use dark_lang_dil::parser::ir::layout::Rules;
 use dark_lang_features::target::TargetSpec;
 
@@ -288,7 +288,18 @@ impl Driver for Session {
                 continue;
             }
             let (at, name) = self.name_of(e);
-            if header {
+            // traits refining each other in a circle: said as such, with the way around it
+            let others: Vec<String> = cycle
+                .iter()
+                .filter_map(|(_, k)| match k.unit() {
+                    UnitId::Entity(o) if o != e && crate::types::traits::is_trait(self.entities.get(o).kind) => Some(self.name_of(o).1),
+                    _ => None,
+                })
+                .collect();
+            if header && crate::types::traits::is_trait(self.entities.get(e).kind) && !others.is_empty() {
+                let help = "a trait can't refine itself, even through others: move what they share into a trait both refine";
+                self.emit(e, |emitter| emitter.error(at, TraitCycle::diag(&name, &others.join("`, `"))).help(help));
+            } else if header {
                 self.emit(e, |emitter| emitter.error(at, DependsOnItself::diag(&name)));
             } else {
                 self.emit(e, |emitter| emitter.error(at, ContainsItself::diag(&name)));

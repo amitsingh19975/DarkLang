@@ -27,9 +27,13 @@ pub enum Header {
     Variable(Option<TypeId>),
     /// `libc :: @library("c")`: the name the platform finds it by (`c`, `m`) or its path.
     Library(String),
+    /// `Ord :: trait: Eq, Hash { ... }`: what it asks of a type, with what the traits it refines ask.
+    Trait(TraitHeader),
     /// Nothing to compute yet: an import, an operator's declaration; a trait and an extension until the checker.
     None,
 }
+
+pub use super::traits::{Condition, Requirement, ReqKind, TraitHeader};
 
 /// A generic declaration's `$` parameter: `$T: type`, `$N: usize`.
 #[derive(Debug)]
@@ -183,6 +187,8 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             };
             Ok(Header::Variable(ty))
         }
+        // `fn.trait`: its body run over `Requires`, a trait's header (section 20)
+        EntityKind::Function(Flavour::Trait) => super::traits::builder(f, e, &env, tree.child(n, 3)),
         EntityKind::Function(_) => function(f, e, env, tree.child(n, 3)),
         // made above
         EntityKind::Instance => Err(Stop::Failed),
@@ -207,6 +213,11 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             };
             let where_ = tree.child(n, 2);
             let where_ = (tree.kind(where_) == K::Where).then(|| tree.child(where_, 0));
+            // `extend T: A, B { ... }`: the members each trait asks for are written in this block
+            let traits = super::traits::supers(f, &env, tree.child(n, 1))?;
+            if !traits.is_empty() {
+                super::traits::conforms(f, &env, n, target, &traits)?;
+            }
             Ok(Header::Extension { target, binders, where_ })
         }
         EntityKind::Library => library(f, &env, tree.child(n, 3)),
@@ -222,7 +233,8 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             has_generic_params: false,
             is_plain: true,
         })),
-        EntityKind::Trait | EntityKind::Import(_) | EntityKind::Operator => Ok(Header::None),
+        EntityKind::Trait => super::traits::sugar(f, e, &env, tree.child(n, 3)),
+        EntityKind::Import(_) | EntityKind::Operator => Ok(Header::None),
     }
 }
 
@@ -419,7 +431,7 @@ fn library(f: &mut Folder<'_>, env: &Env, directive: NodeId) -> Result<Header, S
 /// A string literal's text.
 /// A string argument of an attribute: a literal as written, or a computed one's value once it has run at compile time
 /// (section 3: the header waits for it). None when it is neither (or what it computed is no string).
-fn string_of(f: &Folder<'_>, env: &Env, n: NodeId) -> Result<Option<String>, Stop> {
+pub(super) fn string_of(f: &Folder<'_>, env: &Env, n: NodeId) -> Result<Option<String>, Stop> {
     let tree = f.tree(env.file);
     let tokens = f.tokens(env.file);
     if let Some(e) = f.s.entities.computed(env.file, n) {
@@ -542,13 +554,25 @@ fn param_type(
         env.bind(name, CtValue::Type(binder));
         return Ok((binder, None, Some(name)));
     }
+    // `a: Add`: a trait in a parameter's place is a bound, as a predicate is: an anonymous binder any satisfier fills
+    let trait_of = |f: &Folder<'_>, t: TypeId| match f.s.types.get(t) {
+        Type::Nominal { entity, args } if args.is_empty() && f.s.entities.get(*entity).kind == EntityKind::Trait => Some(*entity),
+        _ => None,
+    };
     if let Some(t) = f.cached_type_name(env, node) {
+        if let Some(tr) = trait_of(f, t) {
+            return Ok((f.s.types.intern(Type::Param { owner: e, index: index as u16 }), Some(tr), None));
+        }
         return Ok((t, None, None));
     }
     f.generic = true;
     let folded = f.fold(env, node);
     f.generic = false;
     match folded {
+        Ok(CtValue::Type(t)) if trait_of(f, t).is_some() => {
+            let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
+            Ok((binder, trait_of(f, t), None))
+        }
         Ok(CtValue::Type(t)) => {
             f.cache_type_name(env, node, t);
             Ok((t, None, None))

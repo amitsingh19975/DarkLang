@@ -707,3 +707,86 @@ fn ct_if_picks_its_arm_while_compiling() {
     let (_, report) = lowered_reporting(unknown);
     assert!(report.contains("E308"), "{report}");
 }
+
+/// A literal with a suffix glued to it: a type gives the literal that type (`5u8`, `2.5f32`); a function declared
+/// `fn.suffix` is given the literal (`3x`, `2ms`), its parameter's type the literal's. Any other name is E311.
+#[test]
+fn literal_suffixes() {
+    let src = "Scale :: struct { by: i32 }
+x :: fn.suffix(n: i32) -> Scale = Scale { by = n }
+Duration :: struct { ns: i64 }
+ms :: fn.suffix(n: i64) -> Duration = Duration { ns = n * 1000000 }
+main :: fn() -> i64 {
+    a := 5u8
+    s := 3x
+    d := 2ms
+    return a.to(i64) + s.by.to(i64) + d.ns
+}
+";
+    assert_eq!(run(src, &[]), Ok(Value::Int(2_000_008)));
+    let (_, report) = lowered_reporting("main :: fn() -> i32 = 5q\n");
+    assert!(report.contains("E311"), "{report}");
+}
+
+/// A trait in a parameter's place is a bound satisfied structurally (Rust-like traits with no `impl`): `+ :: fn.op(a: Add,
+/// b: a.Type)` is one `+` for every type with an `add`, and adds to the library's `+` rather than hiding it. `Add.add(a, b)`
+/// calls the member the trait names, of `a`'s type. A type without `add` gets no `+` (E276).
+#[test]
+fn traits_bound_parameters_and_operators() {
+    let base = "V :: struct { x: i32, y: i32 }
+Add :: trait {
+    add :: fn(self, b: Self) -> Self
+}
+extend V {
+    add :: fn(self, b: V) -> V = V { x = self.x + b.x, y = self.y + b.y }
+}
+W :: struct { x: i32 }
+";
+    for body in [
+        "plus :: fn(a: Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {\n v := plus(V { x = 1, y = 2 }, V { x = 3, y = 4 })\n return v.x + v.y\n}\n",
+        "+ :: fn.op(a: Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {\n v := V { x = 1, y = 2 } + V { x = 3, y = 4 }\n return v.x + v.y\n}\n",
+        "main :: fn() -> i32 {\n v := Add.add(V { x = 1, y = 2 }, V { x = 3, y = 4 })\n return v.x + v.y\n}\n",
+    ] {
+        assert_eq!(run(&format!("{base}{body}"), &[]), Ok(Value::Int(10)), "{body}");
+    }
+    let wrong = format!("{base}+ :: fn.op(a: Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {{\n w := W {{ x = 1 }} + W {{ x = 2 }}\n return w.x\n}}\n");
+    let (_, report) = lowered_reporting(&wrong);
+    assert!(report.contains("E276"), "{report}");
+}
+
+/// A trait written as a compile-time function over `Requires` (`fn.trait`): its body's registrations are what it asks, so it
+/// bounds a parameter as the sugar does. A type satisfies it when it has each member and field (refined traits' too, through
+/// `r.extends`) and meets each `r.require` with the subject bound to it.
+#[test]
+fn fn_trait_bodies_register_requirements() {
+    let base = "use core.trait
+V :: struct { x: i32, name: i32 }
+W :: struct { x: i32 }
+extend V {
+    bark :: fn(self) -> i32 = self.x * 2
+}
+extend W {
+    bark :: fn(self) -> i32 = self.x
+}
+Named :: fn.trait(r: Requires($T)) {
+    r.field(\"name\", i32)
+}
+Bark :: fn.trait(r: Requires($T)) {
+    r.method(\"bark\", fn() -> i32)
+    r.extends(Named)
+}
+Wide :: fn.trait(r: Requires($T)) {
+    r.require(intSpec(T).bits >= 32, \"needs at least 32 bits\")
+}
+loud :: fn(a: Bark) -> i32 = a.bark() + 1
+big :: fn(a: Wide) -> i32 = 7
+";
+    assert_eq!(run(&format!("{base}main :: fn() -> i32 = loud(V {{ x = 20, name = 0 }})\n"), &[]), Ok(Value::Int(41)));
+    assert_eq!(run(&format!("{base}main :: fn() -> i32 = Bark.bark(V {{ x = 21, name = 0 }})\n"), &[]), Ok(Value::Int(42)));
+    assert_eq!(run(&format!("{base}main :: fn() -> i32 {{\n w: i64 = 1\n return big(w)\n}}\n"), &[]), Ok(Value::Int(7)));
+    // `W` has no field `name` (from `Named`, which `Bark` refines); an `i8` fails `Wide`'s condition
+    for wrong in ["main :: fn() -> i32 = loud(W { x = 20 })\n", "main :: fn() -> i32 {\n n: i8 = 1\n return big(n)\n}\n"] {
+        let (_, report) = lowered_reporting(&format!("{base}{wrong}"));
+        assert!(report.contains("E276"), "{wrong}: {report}");
+    }
+}

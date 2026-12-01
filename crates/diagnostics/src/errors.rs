@@ -1043,19 +1043,19 @@ pub mod diganostic_error {
             , class: User
         };
         ExportGeneric("E299", name: &str) {
-            msg: [code(name) " is generic: it has a symbol per instance, so it can't be exported"]
+            msg: [code(name) " is generic, so it can't be exported: each instance gets a symbol of its own"]
             , class: User
         };
         ExportName("E300") {
-            msg: [code("@export") " takes the symbol as a string, or nothing for the function's own name"]
+            msg: [code("@export") " takes the symbol's name as a string"]
             , class: User
         };
         ExternBody("E301", name: &str) {
-            msg: [code(name) " is " code("@extern") ": its body is in the library, so it has none here"]
+            msg: [code(name) " is " code("@extern") ", so it has no body here: its body is in the library"]
             , class: User
         };
         ExternLibrary("E302", name: &str) {
-            msg: [code(name) " is no library"]
+            msg: [code(name) " is not a library"]
             , class: User
         };
         ExternArguments("E303", what: &str) {
@@ -1067,19 +1067,35 @@ pub mod diganostic_error {
             , class: User
         };
         OldHash("E306", old: &str, new: &str) {
-            msg: [code(old) " is no longer written: it is " code(new)]
+            msg: [code(old) " is no longer part of the language: write " code(new)]
             , class: User
         };
         RunReadsLocal("E307", name: &str) {
-            msg: [code(name) " is a run-time local: code run at compile time can't read it"]
+            msg: [code(name) " only exists at run time, so code that runs while compiling can't read it"]
             , class: User
         };
         CtIfUnknown("E308") {
-            msg: [code("#if") "'s condition isn't known at compile time"]
+            msg: [code("#if") " needs a condition known while compiling"]
+            , class: User
+        };
+        NotATrait("E309", name: &str) {
+            msg: [code(name) " is not a trait"]
+            , class: User
+        };
+        MissingMembers("E310", ty: &str, tr: &str, what: &str) {
+            msg: [code(ty) " doesn't conform to " code(tr) ": " val(what)]
+            , class: User
+        };
+        NotASuffix("E311", name: &str) {
+            msg: [code(name) " is not a literal suffix"]
+            , class: User
+        };
+        TraitCycle("E312", name: &str, other: &str) {
+            msg: [code(name) " and " code(other) " refine each other"]
             , class: User
         };
         ComptimeFailed("E305", why: &str) {
-            msg: ["computing this at compile time failed: " val(why)]
+            msg: ["this failed while running at compile time: " val(why)]
             , class: User
         };
         IsMatchesAll("E298", name: &str) {

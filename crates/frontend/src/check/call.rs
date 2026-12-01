@@ -154,6 +154,36 @@ impl<'a> Checker<'a> {
         Visit::Done(h.result.unwrap_or_else(|| self.unit()))
     }
 
+    /// `Tr.m(a, b)`: `m`, which the trait `tr` requires or provides, of `a`'s type, with every argument as written (the
+    /// first is the receiver). It names which trait's `m` is meant when two traits use one name.
+    fn trait_call(&mut self, n: NodeId, tr: EntityId, base: NodeId, field: NodeId, name: IdentifierId) -> Visit {
+        let t = self.tree;
+        let h = match self.header(tr) {
+            Ok(Header::Trait(h)) => h,
+            Ok(_) => return Visit::Error,
+            Err(v) => return v,
+        };
+        if !h.required.iter().any(|r| r.name == name) && !h.provided.contains(&name) {
+            let ty = self.s.entities.nominal_type(tr, &self.s.types);
+            let p = self.no_field_problem(ty, name);
+            return self.report(field, p);
+        }
+        let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
+        let Some(&first) = args.first() else {
+            let what = format!("its receiver first: `{}.{}(x, ...)`", self.text(base), self.s.stores.identifiers().get(name));
+            return self.report(n, Problem::Arguments(what));
+        };
+        let recv = match self.value(first).and_then(|v| self.settle(first, v)) {
+            Ok(ty) => ty,
+            Err(v) => return v,
+        };
+        let methods = match self.methods(recv, name) {
+            Ok(m) => m,
+            Err(v) => return v,
+        };
+        self.overload_methods(n, CalleeDesc::Static(base, name), &methods, &args)
+    }
+
     /// `Shape.circle(r)`: a variant with its payload. `a.f(x)`: a method call, the module's `f` with `a` first.
     fn member_call(&mut self, n: NodeId, callee: NodeId) -> Visit {
         let t = self.tree;
@@ -192,12 +222,15 @@ impl<'a> Checker<'a> {
                             Err(v) => v,
                         };
                     }
-                    Lookup::Found(ids) if ids.len() == 1 => match s.entities.get(ids[0]).kind {
-                        EntityKind::Import(Import::Module(_)) | EntityKind::Trait => {
-                            return self.unchecked(n, "a call of a module's or a trait's member");
+                    // `Add.add(a, b)`: the member the trait names, of the first argument's type (Rust's `Add::add(a, b)`)
+                    Lookup::Found(ids) if ids.len() == 1 && crate::types::traits::is_trait(s.entities.get(ids[0]).kind) => {
+                        return self.trait_call(n, ids[0], base, field, name);
+                    }
+                    Lookup::Found(ids) if ids.len() == 1 => {
+                        if let EntityKind::Import(Import::Module(_)) = s.entities.get(ids[0]).kind {
+                            return self.unchecked(n, "a call of a module's member");
                         }
-                        _ => {}
-                    },
+                    }
                     Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
                     _ => {}
                 }
@@ -720,10 +753,8 @@ impl<'a> Checker<'a> {
     /// The module's functions spelled `id` (an operator's overloads).
     pub(super) fn op_functions(&mut self, id: IdentifierId) -> Result<SmallVec<[EntityId; 4]>, Visit> {
         let is_fn = |c: &Self, e: EntityId| matches!(c.s.entities.get(e).kind, EntityKind::Function(_));
-        if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
-            return Ok(hit.iter().copied().filter(|&e| is_fn(self, e)).collect());
-        }
-        match self.lookup_module(id, false) {
+        // an operator's overloads add up across the file and its imports (section 22)
+        match crate::names::scope::lookup_overloads(&self.s.sources, &self.s.entities, self.walk.file, id) {
             Lookup::Found(ids) => Ok(ids.into_iter().filter(|&e| is_fn(self, e)).collect()),
             Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
             _ => Ok(SmallVec::new()),

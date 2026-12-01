@@ -73,6 +73,17 @@ impl<'a> Desugarer<'a> {
                 let ty = self.ty(n)?;
                 Ok(self.node(Kind::Real(n), ty, n))
             }
+            // `5u8`: the literal, typed; `2.5ms`: the suffix function given the literal
+            K::Suffixed => {
+                let lit = self.expr(t.child(n, 0))?;
+                match self.side.res(n) {
+                    Resolution::Entity(f) => {
+                        let ty = self.ty(n)?;
+                        Ok(self.node(Kind::Call { f, args: Box::new([Arg::Value(lit)]) }, ty, n))
+                    }
+                    _ => Ok(lit),
+                }
+            }
             K::Bool => {
                 let at = t.token(n).expect("a literal's token");
                 let ty = self.ty(n)?;
@@ -227,8 +238,10 @@ impl<'a> Desugarer<'a> {
         let mut args: SmallVec<[NodeId; 4]> = SmallVec::new();
         if t.kind(callee) == K::Member {
             let base = t.child(callee, 0);
-            // a method: the receiver first (a static member `T.f()` has none)
-            if matches!(self.side.state(base), NodeState::Done) && self.side.ty(base) != Some(self.s.types.type_type()) {
+            // a method: the receiver first (a static member `T.f()` has none, nor a call through a trait `Add.add(a, b)`,
+            // whose name the checker leaves unresolved)
+            let named_trait = t.kind(base) == K::Name && self.side.res(base) == Resolution::None;
+            if matches!(self.side.state(base), NodeState::Done) && self.side.ty(base) != Some(self.s.types.type_type()) && !named_trait {
                 args.push(base);
             }
         }

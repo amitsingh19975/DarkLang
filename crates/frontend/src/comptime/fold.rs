@@ -65,6 +65,11 @@ pub enum Problem {
     ExternArguments(&'static str, String),
     /// `@library(x)` where `x` is no string.
     LibraryName,
+    /// A name after `trait:` or `extend T:` that is no trait (named).
+    NotATrait(String),
+    /// `extend T: Tr { }` without what `Tr` (or a trait it refines) requires: the type, the trait, the missing names, and a
+    /// stub for each as the trait declares it.
+    MissingMembers { ty: String, tr: String, names: Vec<String>, stubs: Vec<String>, fields: Vec<String>, unmet: Vec<String> },
 }
 
 /// A problem and where it is.

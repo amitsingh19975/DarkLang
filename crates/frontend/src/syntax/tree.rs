@@ -244,8 +244,13 @@ node_kinds! {
     UsingField,
     /// `name`, `name(A, B)`, `name = v`: (`Attrs` | None, name, payload `Tuple` | None, value | None).
     Variant,
-    /// `extend T: Trait where c { items }`: (target, trait | None, where | None, items...).
+    /// `extend T: A, B where c { items }`: (target, `Supers` | None, where | None, items...).
     Extend,
+    /// `: A, B(x)` after `trait` or an extension's target: the traits it refines or conforms to, each a type.
+    Supers,
+    /// `5u8`, `2.5ms`, `3x`: a literal and the suffix glued to it (literal, `Name`): a type the literal takes, or an
+    /// `fn.suffix` it is given to.
+    Suffixed,
     /// `where c`
     Where,
 }

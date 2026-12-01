@@ -276,8 +276,8 @@ impl Parser<'_> {
                 self.leaf(K::Name)
             }
             Tok::RawIdentifier => self.leaf(K::Name),
-            Tok::IntLiteral => self.leaf(K::Int),
-            Tok::RealLiteral => self.leaf(K::Real),
+            Tok::IntLiteral => self.literal(K::Int),
+            Tok::RealLiteral => self.literal(K::Real),
             Tok::StringLiteral => self.leaf(K::Str),
             Tok::CharLiteral => self.leaf(K::Char),
             Tok::TrueLiteral | Tok::FalseLiteral => self.leaf(K::Bool),
@@ -416,6 +416,17 @@ impl Parser<'_> {
         self.report_with(self.pos - 1, OldHash::diag(old, new), |b| {
             b.fix(crate::report::insert_before(tokens, at, fix, why)).help(help)
         });
+    }
+
+    /// `5`, `2.5`; with a name glued to it, a suffixed literal (`5u8`, `2.5ms`, `3x`): (literal, `Name`).
+    fn literal(&mut self, kind: K) -> NodeId {
+        let m = self.mark();
+        let lit = self.leaf(kind);
+        if self.at(Tok::Identifier) && self.glued(self.pos) {
+            self.leaf(K::Name);
+            return self.finish(m, K::Suffixed);
+        }
+        lit
     }
 
     /// `"text {x} more"`

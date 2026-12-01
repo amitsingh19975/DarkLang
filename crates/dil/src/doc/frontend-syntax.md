@@ -1332,8 +1332,11 @@ Numeric :: trait {                             // sugar for the same thing; `Sel
   `Name :: trait { ... }` is sugar that writes these calls: a declaration flavour like `struct` and `enum`, so a trait is
   declared with the same `Name :: flavour(...) { ... }` shape as everything else. The subject is implicit and is `Self` in the body, as in an
   `extend` (Swift's protocols); the parentheses hold only the extra parameters (`Add :: trait(Rhs: type = Self) { ... }`), an associated type is
-  a bodiless `Output: type`, and supertraits are a `where` clause (`Ord :: trait where Eq(Self) { ... }`). A use still passes the subject first:
-  `Numeric(T)`, `Add(T, Output = T)`, `Into(T, U)`.
+  a bodiless `Output: type`, and the traits it refines follow a `:`, as a Swift protocol inherits protocols (`Ord :: trait: Eq, Hash { ... }`;
+  the builder form's `r.extends(Eq)`). A use still passes the subject first: `Numeric(T)`, `Add(T, Output = T)`, `Into(T, U)`.
+- **Refinement.** A refining trait requires what the traits it refines require, and what any of them provides (a member with a
+  body) answers a requirement. A bound `where Ord(T)` gives `Eq(T)` and `Hash(T)` too. A name after `:` that is no trait is
+  E309; traits that refine each other are E312. `extend T: A, B { ... }` conforms to several at once.
 - `method` takes a receiver and `function` is static (`fn` is a keyword). Slot order for `dyn` is registration order.
   `r.method(..., static: true)` keeps a member out of a vtable.
 - **One body, two modes.** In *Check* mode (the subject is a concrete type) the registration calls look the member up in
@@ -1365,6 +1368,26 @@ Drop :: fn.trait(r: Requires($T)) {                            // satisfied by a
     r.hasDrop()
 }
 ```
+- **A trait as a bound (built).** A trait in a parameter's place is a bound, as a predicate is (`a: Integer`): `plus :: fn(a:
+  Add, b: a.Type) -> a.Type = a.add(b)`. A call's type satisfies it structurally: it has a member of each name the trait
+  (and those it refines) requires. So one generic overload gives an operator to every satisfier, with no `impl`:
+  `+ :: fn.op(a: Add, b: a.Type) -> a.Type { return a.add(b) }`. An operator's overloads are the file's and every import's
+  together, so declaring this `+` keeps the library's `+` for integers.
+- **A call through the trait (built).** `Add.add(a, b)` calls the `add` the trait requires or provides, of `a`'s type, with
+  every argument as written (Rust's `Add::add(a, b)`): it says which trait's member is meant when two traits share a name.
+- **`Requires` and one representation (built).** `core/trait.dk` declares `Requires($T)` and its registration methods. Both forms
+  are read into the same registrations (`types/traits.rs`): the sugar's members (no body: `r.method` with `self`, else
+  `r.function`; a body: `r.provide`; `Wide: type`: `r.assocType`; `: A, B`: `r.extends`), and an `fn.trait` body run in collect
+  mode, statement by statement (`r.method`, `r.function`, `r.field`, `r.op`, `r.assocType`, `r.extends`, `r.require`,
+  `r.provide`). A statement that isn't a `Requires` call (a loop over fields) stops collection: the trait is not `complete`.
+  One function assembles the header, flattened through refined traits. Check mode asks each of a type: members by name,
+  fields by name and type, operator overloads, and each `require` folded with the subject bound to it. A failed check
+  rejects the overload (bound) or is E310 at an `extend T: Tr` block. Not yet: `r.hasDrop`, associated types, signatures,
+  a `where Tr(T)` clause folded at a call.
+- **What a conformance is checked against (built):** the members each trait requires, refined traits' included, minus what
+  they provide, by name; each must be written in the `extend` block. What is missing is one error per trait at the block
+  (E310), with the trait's declaration of each as a stub. Signatures aren't compared yet, and structural satisfaction (a
+  member written elsewhere) isn't checked yet.
 - **Satisfaction is structural, and a declaration is the optional enforcement.** A type satisfies a trait if it has the
   members with the required signatures, so no declaration is needed and there is no ceremony; operators keep working (a `+`
   overload satisfies `Add`). `extend T: Trait { ... }` writes the members for a trait and checks them: the error is at the
@@ -1805,7 +1828,7 @@ The code is `crates/frontend/src/stdlib/core/base.dk` (`ops.dk` declares the ope
   enum's `e.tag()` (section 39). `p.cast(T).write(x)` reads left to right where an infix `as` needed `(p as *T).write(x)`.
   A width that may not fit is a method that says what happens: `(bits - 1).wrapTo(T)` keeps the low bits.
 - **Literals (proposed).** An integer literal is an arbitrary-precision comptime value that takes the type its context
-  asks for if it fits (an error otherwise); with no context it defaults to `i32`, late. Suffixes (`5u8`) fix the type. A
+  asks for if it fits (an error otherwise); with no context it defaults to `i32`, late. A suffix is a name glued to the literal: a type fixes the literal's type (`5u8`, `2.5f32`), and a function declared `fn.suffix` is given the literal (`ms :: fn.suffix(n: i64) -> Duration`, then `2ms`; its one parameter's type is the literal's). Any other name is E311. An exponent needs a `.` (`1.0e3`): `1e3` reads as the suffix `e3`. A
   prefix `-` on a literal folds into it (`-128i8` is valid). `v + 1` broadcasts through a mixed-operand overload.
 - **`usize` and `isize` (proposed)** are their own lane types over the IR `index` (memrefs index with it), with explicit
   conversions to fixed widths.

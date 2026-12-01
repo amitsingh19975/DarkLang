@@ -1067,3 +1067,106 @@ notLib :: 3
     assert_eq!(codes(&report), ["E301", "E302", "E302", "E303", "E303"], "{report}");
     assert!(report.contains(".c, .sysv"), "{report}");
 }
+
+/// Every header of `src`'s file made (traits and extensions are made lazily otherwise): what was reported.
+fn headers(src: &str) -> (Frontend, FileId, String) {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_file(core, "core.dk", CORE);
+    fe.add_file(core, "syntax.dk", format!("builtin :: use @compiler(builtin)\n{FORMS}"));
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "a.dk", format!("use core.core\n{src}"));
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    let keys: Vec<_> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| fe.session.entities.get(e).file == file)
+        .map(|e| fe.key(UnitId::Entity(e), EntityStage::Header))
+        .collect();
+    fe.run(&keys);
+    (fe, file, consumer.take())
+}
+
+/// A trait refines traits as a Swift protocol inherits protocols (`trait: Eq, Hash`): what they require it requires, and
+/// what it (or one of them) provides answers it. `extend T: A, B { }` writes the members and is checked against every
+/// trait, refined ones included: what is missing is reported at the block with a stub for each (E310). A name after `:`
+/// that is no trait is E309; traits that refine each other wait on each other (E264).
+#[test]
+fn traits_refine_traits_and_extensions_conform_to_several() {
+    let src = "Eq :: trait {\n    eq :: fn(self, other: Self) -> bool\n}
+Hash :: trait {\n    hash :: fn(self) -> i32\n    seed :: fn() -> i32 { return 7 }\n}
+Ord :: trait: Eq, Hash {\n    less :: fn(self, other: Self) -> bool\n}
+P :: struct { x: i32 }
+extend P: Ord {\n    eq :: fn(self, other: Self) -> bool = true\n    less :: fn(self, other: Self) -> bool = false\n}
+Q :: struct { x: i32 }
+extend Q: Eq, Hash {\n    eq :: fn(self, other: Self) -> bool = true\n    hash :: fn(self) -> i32 = 1\n}
+";
+    let (_, _, report) = headers(src);
+    assert_eq!(codes(&report), ["E310"], "{report}");
+    // `P` misses `hash` (from `Hash`, which `Ord` refines), not `seed` (provided)
+    assert!(report.contains("P doesn't conform to Ord") && report.contains("`hash`"), "{report}");
+    assert!(report.contains("hash :: fn(self) -> i32") && !report.contains("`seed`"), "{report}");
+    let (_, _, report) = headers("N :: 3\nT :: trait: N { }\n");
+    assert_eq!(codes(&report), ["E309"], "{report}");
+    let (_, _, report) = headers("A :: trait: B { }\nB :: trait: A { }\n");
+    assert_eq!(codes(&report), ["E312"], "{report}");
+}
+
+/// A body bounded by a trait (`a: Add`) checks once: what it calls on `a` is the trait's to promise and each instance's to
+/// have.
+#[test]
+fn a_trait_bounded_body_checks() {
+    let (_, _, report) = checked("Add :: trait {\n    add :: fn(self, b: Self) -> Self\n}\nplus :: fn(a: Add, b: a.Type) -> a.Type = a.add(b)\n");
+    assert!(report.is_empty(), "{report}");
+}
+
+/// The library's `Requires` (core/trait.dk): the context a `fn.trait` registers its requirements in, every member a
+/// compiler binding; its declarations make headers with nothing reported.
+#[test]
+fn requires_is_declared_by_the_library() {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    fe.set_workspace(Workspace::core(core));
+    let files = fe
+        .add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("the core library");
+    let keys: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Imported)).collect();
+    assert!(matches!(fe.run(&keys), Outcome::Done));
+    let trait_dk = files.iter().copied().find(|&f| std::str::from_utf8(&fe.session.sources.get(f).text).is_ok_and(|t| t.contains("Requires :: struct(opaque"))).expect("trait.dk");
+    let headers: Vec<_> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| fe.session.entities.get(e).file == trait_dk)
+        .map(|e| fe.key(UnitId::Entity(e), EntityStage::Header))
+        .collect();
+    assert!(headers.len() >= 11, "Requires and its members: {}", headers.len());
+    fe.run(&headers);
+    let report = consumer.take();
+    assert!(report.is_empty(), "{report}");
+    assert!(fe.session.bindings.contains_key("Requires"));
+}
+
+/// `extend T: Tr { }` against an `fn.trait`: each member its body registers (refined traits' too), each field, and each
+/// `require` (folded with the subject bound to `T`) is checked; what fails is one E310 at the block, listing it all.
+#[test]
+fn an_extension_conforms_to_an_fn_trait() {
+    let src = "W :: struct { x: i32 }
+Named :: fn.trait(r: Requires($T)) {
+    r.field(\"name\", i32)
+}
+Bark :: fn.trait(r: Requires($T)) {
+    r.method(\"bark\", fn() -> i32)
+    r.extends(Named)
+}
+Wide :: fn.trait(r: Requires($T)) {
+    r.require(intSpec(T).bits > 16, \"needs more than 16 bits\")
+}
+extend W: Bark { }
+extend i8: Wide { }
+extend i32: Wide { }
+";
+    let (_, _, report) = headers(src);
+    assert_eq!(codes(&report), ["E310", "E310"], "{report}");
+    assert!(report.contains("`bark`") && report.contains("name") && report.contains("needs more than 16 bits"), "{report}");
+}

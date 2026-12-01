@@ -128,7 +128,7 @@ impl<'a> Checker<'a> {
             let name = self.text(n);
             let at = self.tree.token(decl).unwrap_or(self.tokens_at(decl));
             let p = Problem::RunReadsLocal(name.clone())
-                .help("compute it from compile-time values (literals, constants, `$` parameters), or make the local a constant: `x :: 3`")
+                .help("it can use literals, constants and `$` parameters; to use this value, make it a constant (`x :: 3`)")
                 .note(at, format!("`{name}` is declared here"));
             return self.problem(n, p);
         }

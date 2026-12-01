@@ -117,6 +117,34 @@ pub(crate) fn lookup_fast(sources: &Sources, entities: &Entities, from: FileId, 
     lookup_inner(sources, entities, from, name, false)
 }
 
+/// Every declaration of `name` `from` sees: its own and each imported module's together, not the nearest hiding the rest.
+/// What an operator's overloads are: a file that adds a `+` for its type keeps the library's `+` for integers.
+pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: FileId, name: IdentifierId) -> Lookup {
+    let Some(scope) = sources.get(from).scope.get() else {
+        return Lookup::Wait(from);
+    };
+    let mut found: SmallVec<[EntityId; 4]> = SmallVec::new();
+    match lookup_inner(sources, entities, from, name, false) {
+        Lookup::Found(ids) => found.extend(ids),
+        Lookup::Wait(f) => return Lookup::Wait(f),
+        _ => {}
+    }
+    for &module in scope.globs() {
+        match offered_inner(sources, entities, module, name, from, false) {
+            Offered::Found(ids) => {
+                for e in ids {
+                    if !found.contains(&e) {
+                        found.push(e);
+                    }
+                }
+            }
+            Offered::Wait => return Lookup::Wait(module),
+            Offered::Private(_) | Offered::Missing { .. } => {}
+        }
+    }
+    Lookup::Found(found.into_iter().collect())
+}
+
 fn lookup_inner(
     sources: &Sources,
     entities: &Entities,

@@ -423,7 +423,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
     let body = if comptime {
         Some(entity.node)
     } else {
-        matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Pure) | EntityKind::Instance)
+        matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Pure | Flavour::Suffix) | EntityKind::Instance)
             .then(|| tree.child(func, 4))
             .filter(|&b| matches!(tree.kind(b), NodeKind::Block | NodeKind::ExprBody))
     };

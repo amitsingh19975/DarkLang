@@ -336,16 +336,12 @@ impl Parser<'_> {
         self.finish(m, K::UseSyntax)
     }
 
-    /// `extend T: Trait where c { items }`
+    /// `extend T: A, B where c { items }`
     fn extend(&mut self) {
         let m = self.mark();
         self.bump();
         self.ty();
-        if self.eat(Tok::Colon) {
-            self.ty()
-        } else {
-            self.none()
-        };
+        self.supers();
         self.where_();
         if self.at(Tok::LBrace) {
             self.within(false, |p| p.statements());
@@ -353,6 +349,23 @@ impl Parser<'_> {
             self.unexpected("`{` and the extension's members");
         }
         self.finish(m, K::Extend);
+    }
+
+    /// `: A, B(x)`: the traits a trait refines or an extension conforms to (Swift's protocol list), or a `None`.
+    pub(super) fn supers(&mut self) {
+        if !self.at(Tok::Colon) {
+            self.none();
+            return;
+        }
+        let m = self.mark();
+        self.bump();
+        loop {
+            self.ty();
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.finish(m, K::Supers);
     }
 
     /// `where c`, or a `None`.

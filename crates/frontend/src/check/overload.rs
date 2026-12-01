@@ -484,6 +484,19 @@ impl<'a> Checker<'a> {
             let Some(t) = binders.get(index as usize).copied().flatten() else {
                 return Ok((None, true));
             };
+            // a trait: satisfied structurally (section 20)
+            if crate::types::traits::is_trait(self.s.entities.get(pred).kind) {
+                match self.satisfies(pred, t)? {
+                    Some(true) => {}
+                    Some(false) => return Ok((None, true)),
+                    None => {
+                        if !self.has_fact(pred, t)? {
+                            sure = false;
+                        }
+                    }
+                }
+                continue;
+            }
             match folder.apply(&env, entity.node, pred, &[CtValue::Type(t)]) {
                 Ok(CtValue::Bool(true)) => {}
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),

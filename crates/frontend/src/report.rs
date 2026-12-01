@@ -5,7 +5,7 @@ use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex
 use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, BadArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, LibraryName, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
+    AmbiguousName, BadArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
     TooDeep, UnknownBuilder, UnknownName,
 };
 use dark_lang_diagnostics::span::Span;
@@ -100,16 +100,51 @@ pub fn fold_report<'e>(
             .help("export a function with the types written, which calls it: `@export addI32 :: fn(a: i32, b: i32) -> i32 = add(a, b)`"),
         FoldProblem::ExternBody(name) => emitter
             .error(at, ExternBody::diag(name))
-            .help(format!("declare it with no body: `@extern(libc, cc = .c) {name} :: fn(...) -> R`")),
+            .help(format!("remove the body; the declaration says how to call it: `@extern(libc, cc = .c) {name} :: fn(...) -> R`")),
         FoldProblem::ExternLibrary(name) => emitter
             .error(at, ExternLibrary::diag(name))
             .help("a library is declared once and named by its functions: `libc :: @library(\"c\")`, then `@extern(libc)`"),
         FoldProblem::ExternArguments(what, help) => emitter.error(at, ExternArguments::diag(what)).help(help.clone()),
+        FoldProblem::NotATrait(name) => emitter
+            .error(at, NotATrait::diag(name))
+            .help("after `:` come traits: the ones a trait refines (`Ord :: trait: Eq, Hash { ... }`) or a type conforms to (`extend Point: Eq, Hash { ... }`)"),
+        FoldProblem::MissingMembers { ty, tr, names, stubs, fields, unmet } => {
+            // what is wrong, in words: the members missing, the fields missing, the requirements not met
+            let list = |items: Vec<String>| match items.len() {
+                0 => String::new(),
+                1 => items[0].clone(),
+                n => format!("{} and {}", items[..n - 1].join(", "), items[n - 1]),
+            };
+            let mut what = Vec::new();
+            if !names.is_empty() {
+                what.push(format!("it doesn't have {}", list(names.iter().map(|n| format!("`{n}`")).collect())));
+            }
+            if !fields.is_empty() {
+                let field_names = fields.iter().map(|f| format!("`{}`", f.split(':').next().unwrap_or(f).trim())).collect();
+                let noun = if fields.len() == 1 { "field" } else { "fields" };
+                what.push(format!("it has no {noun} {}", list(field_names)));
+            }
+            if !unmet.is_empty() {
+                what.push(if unmet.len() == 1 { "it fails a requirement".to_owned() } else { format!("it fails {} requirements", unmet.len()) });
+            }
+            let mut help = Vec::new();
+            if !stubs.is_empty() {
+                help.push(format!("write in this block:\n{}", stubs.iter().map(|s| format!("    {s}")).collect::<Vec<_>>().join("\n")));
+            }
+            if !fields.is_empty() {
+                help.push(format!("add to `{ty}`'s declaration (an extension can't add fields):\n{}", fields.iter().map(|s| format!("    {s}")).collect::<Vec<_>>().join("\n")));
+            }
+            if !unmet.is_empty() {
+                help.push(format!("`{tr}` requires that:\n{}", unmet.iter().map(|s| format!("    {s}")).collect::<Vec<_>>().join("\n")));
+            }
+            help.push(format!("`extend {ty}: {tr}` promises everything `{tr}` asks for (and what the traits it refines ask for)"));
+            emitter.error(at, MissingMembers::diag(ty, tr, &what.join("; "))).help(help.join("\n"))
+        }
         FoldProblem::LibraryName => emitter
             .error(at, LibraryName::diag())
             .help("`libc :: @library(\"c\")`: a name the platform finds (`c`, `m`) or a path"),
         FoldProblem::ExportName => emitter
             .error(at, ExportName::diag())
-            .help("`@export add :: fn(...)` exports it as `@add`; `@export(\"my_add\")` as `@my_add`"),
+            .help("`@export(\"my_add\") add :: fn(...)` exports it as `my_add`; `@export` alone keeps its own name, `add`"),
     }
 }

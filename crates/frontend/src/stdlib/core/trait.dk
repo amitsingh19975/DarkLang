@@ -1,0 +1,41 @@
+use .base
+use .str.{ str }
+use .syntax.{ Code }
+
+// What a trait's body registers its requirements in (frontend-syntax.md section 20). A trait is a compile-time function of the
+// flavour `fn.trait` whose first parameter is this context, carrying the subject `T`:
+//
+//   Bark :: fn.trait(r: Requires($T)) {
+//       r.method("bark", fn() -> str)
+//       r.extends(Named)
+//       r.require(intSpec(T).bits >= 8, "needs at least 8 bits")
+//   }
+//
+// and `Name :: trait: A, B { ... }` is sugar for one: each member with no body is `r.method` (with a receiver) or `r.function`,
+// each with a body is `r.provide`, `Wide: type` is `r.assocType`, and each trait after `:` is `r.extends`. The body runs in two
+// modes: with a concrete `T` each call checks the type and records what fails, with an opaque `T` (a generic's binder) it only
+// records the requirement. Everything here is compile time only: `Requires` is a compiler handle.
+@compiler(Requires)
+Requires :: struct(opaque, $T: type)
+
+extend Requires($T) {
+    // a function with a receiver: `r.method("bark", fn() -> str)` (the signature leaves the receiver out); its place is its
+    // slot in a `dyn` vtable unless `static` keeps it out
+    @compiler(Requires.method)    method    :: fn(self, name: str, sig: type, static: bool = false)
+    // a function with no receiver
+    @compiler(Requires.function)  function  :: fn(self, name: str, sig: type)
+    // a field of that name and type
+    @compiler(Requires.field)     field     :: fn(self, name: str, ty: type)
+    // an associated type, filled in by the type that satisfies the trait (`Output` of `Add`)
+    @compiler(Requires.assocType) assocType :: fn(self, name: str)
+    // an operator overload: `r.op("+", fn(Rhs) -> Output)`
+    @compiler(Requires.op)        op        :: fn(self, spelling: str, sig: type)
+    // another trait's requirements, merged in (what `trait: Eq, Hash` writes)
+    @compiler(Requires.extends)   extends   :: fn(self, other: type)
+    // a compile-time condition, with the reason reported when it is false
+    @compiler(Requires.require)   require   :: fn(self, ok: bool, why: str)
+    // a member every satisfier gets (a body in the sugar): its name and the function
+    @compiler(Requires.provide)   provide   :: fn(self, name: str, body: Code)
+    // satisfied by a function marked `@drop` (section 26), whatever its name
+    @compiler(Requires.hasDrop)   hasDrop   :: fn(self)
+}
