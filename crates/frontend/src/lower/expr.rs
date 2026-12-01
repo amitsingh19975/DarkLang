@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 use super::control::Counted;
 use super::{FnCx, Instance, Lowerer, Slot, place};
 use crate::comptime::value::CtValue;
-use crate::desugar::core::{Arg, Cmp, CoreId, Kind, LocalId, Place, Root};
+use crate::desugar::core::{Arg, Cmp, CoreId, CoreRange, Kind, LocalId, Place, Root};
 use crate::ids::TypeId;
 use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K};
@@ -135,12 +135,12 @@ impl<'a> FnCx<'a> {
                     v => Ok(v),
                 }
             }
-            Kind::Call { f, args } => self.call(lw, b, source, id, *f, args),
+            Kind::Call { f, args } => self.call(lw, b, source, id, *f, core.args(*args)),
             Kind::Struct(fields) => {
                 let ty = self.concrete(ty);
                 let (_, h, _) = self.record(ty).ok_or_else(|| self.not_yet(at, "a value of a type that is no struct"))?;
                 let mut values = SmallVec::<[Value; 4]>::new();
-                for &f in fields.iter() {
+                for &f in core.items(*fields) {
                     values.push(self.field_value(lw, b, source, f)?);
                 }
                 if self.transparent(h) {
@@ -153,7 +153,7 @@ impl<'a> FnCx<'a> {
             Kind::Tuple(elems) => {
                 let ir = self.ir(lw, at, ty)?.ok_or_else(|| self.not_yet(at, "a tuple of no run-time value"))?;
                 let mut values = SmallVec::<[Value; 4]>::new();
-                for &e in elems.iter() {
+                for &e in core.items(*elems) {
                     values.push(self.field_value(lw, b, source, e)?);
                 }
                 self.locate(b, source, at);
@@ -175,7 +175,7 @@ impl<'a> FnCx<'a> {
             }
             Kind::Ir { form, values, types } => self.ir_snippet(lw, b, source, *form, values, types, ty),
             Kind::Block { stmts, value } => {
-                for &st in stmts.iter() {
+                for &st in core.items(*stmts) {
                     if b.is_terminated() {
                         return Ok(None);
                     }
@@ -212,7 +212,7 @@ impl<'a> FnCx<'a> {
             }
             Kind::Variant { index, payload } => {
                 let ty = self.concrete(ty);
-                self.variant(lw, b, source, at, ty, *index, payload)
+                self.variant(lw, b, source, at, ty, *index, core.items(*payload))
             }
             Kind::Is { value, index } => {
                 let ety = self.concrete(core.node(*value).ty);
@@ -508,7 +508,7 @@ impl<'a> FnCx<'a> {
             Arg::Value(v) => Some(self.concrete(self.core.node(*v).ty)),
             Arg::Place(p) => {
                 let mut ty = self.concrete(p.ty);
-                for &name in p.fields.iter() {
+                for &name in self.core.fields(p.fields) {
                     let (entity, h, args) = self.record(ty)?;
                     let f = h.fields.iter().find(|f| f.name == name)?;
                     ty = crate::types::subst::subst(self.s, f.ty, entity, args);
@@ -542,12 +542,13 @@ impl<'a> FnCx<'a> {
             let base = match p.root {
                 Root::Local(l) => self.read(b, l),
                 Root::Param(_) => {
-                    let m = self.address(at, &Place { root: p.root, fields: Box::new([]), ty: p.ty })?;
+                    let m = self.address(at, &Place { root: p.root, fields: CoreRange::EMPTY, ty: p.ty })?;
                     Some(b.load(m, &[]))
                 }
             }
             .ok_or_else(|| self.not_yet(at, "a field of a value of no run-time value"))?;
-            self.replace_field(lw, b, at, base, root_ty, &p.fields, v)?
+            let fields = self.core.fields(p.fields);
+            self.replace_field(lw, b, at, base, root_ty, fields, v)?
         };
         match p.root {
             Root::Local(l) => match self.slots[l.0 as usize] {
@@ -555,7 +556,7 @@ impl<'a> FnCx<'a> {
                 _ => self.slots[l.0 as usize] = Slot::Value(value),
             },
             Root::Param(_) => {
-                let m = self.address(at, &Place { root: p.root, fields: Box::new([]), ty: p.ty })?;
+                let m = self.address(at, &Place { root: p.root, fields: CoreRange::EMPTY, ty: p.ty })?;
                 b.store(value, m, &[]);
             }
         }

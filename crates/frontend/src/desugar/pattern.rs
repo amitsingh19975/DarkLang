@@ -2,7 +2,7 @@
 
 use smallvec::SmallVec;
 
-use super::core::{Cmp, CoreId, Kind, Place, Root};
+use super::core::{Cmp, CoreId, CoreRange, Kind, Place, Root};
 use super::{Desugarer, Tests, strip_parens};
 use crate::ids::TypeId;
 use crate::syntax::{NodeId, NodeKind as K, Tok};
@@ -172,25 +172,27 @@ impl<'a> Desugarer<'a> {
         let mut tests = Tests::default();
         self.pattern(t.child(n, 1), subject, ty, &mut tests)?;
         // the bindings are set when it matches: they live in slots read where the test holds
-        let mut then = Vec::with_capacity(tests.binds.len());
+        let mut then = SmallVec::<[CoreId; 4]>::new();
         for &(local, v) in &tests.binds {
             self.locals[local.0 as usize].assigned = true;
             let ty = self.locals[local.0 as usize].ty;
             then.push(self.node(
-                Kind::Assign { place: Place { root: Root::Local(local), fields: Box::new([]), ty }, value: v },
+                Kind::Assign { place: Place { root: Root::Local(local), fields: CoreRange::EMPTY, ty }, value: v },
                 self.unit(),
                 n,
             ));
         }
         let matched = self.node(Kind::Bool(t.kind(n) == K::Is), bool_ty, n);
-        let then = self.node(Kind::Block { stmts: then.into(), value: Some(matched) }, bool_ty, n);
+        let then_stmts = self.push_items(&then);
+        let then = self.node(Kind::Block { stmts: then_stmts, value: Some(matched) }, bool_ty, n);
         let missed = self.node(Kind::Bool(t.kind(n) != K::Is), bool_ty, n);
         let cond = self.all(&tests.conds, n);
         let test = self.node(Kind::If { cond, then, otherwise: Some(missed) }, bool_ty, n);
         if stmts.is_empty() {
             return Ok(test);
         }
-        Ok(self.node(Kind::Block { stmts: stmts.into(), value: Some(test) }, bool_ty, n))
+        let stmts = self.push_items(&stmts);
+        Ok(self.node(Kind::Block { stmts, value: Some(test) }, bool_ty, n))
     }
 
     /// `match x { p if g => e, ... }`: a scope each arm leaves with its value when its pattern and guard hold.
@@ -202,13 +204,13 @@ impl<'a> Desugarer<'a> {
         let (subject, subject_ty) = self.subject(captures[0], &mut stmts)?;
         let id = self.enter(false, false);
         let result = (|| {
-            let mut arms = Vec::new();
+            let mut arms = SmallVec::<[CoreId; 8]>::new();
             for arm in t.nodes(captures[1]).collect::<SmallVec<[NodeId; 4]>>() {
                 let parts: SmallVec<[NodeId; 3]> = t.nodes(arm).collect();
                 let (p, guard, body) = (parts[0], parts[1], parts[2]);
                 let mut tests = Tests::default();
                 self.pattern(p, subject, subject_ty, &mut tests)?;
-                let mut inner = Vec::with_capacity(tests.binds.len() + 1);
+                let mut inner = SmallVec::<[CoreId; 4]>::new();
                 for (local, v) in tests.binds {
                     inner.push(self.node(Kind::Let { local, value: v }, self.unit(), arm));
                 }
@@ -217,7 +219,8 @@ impl<'a> Desugarer<'a> {
                     self.node(Kind::Break { to: id, value: Some(value) }, self.unit(), arm)
                 } else {
                     let done = self.node(Kind::Break { to: id, value: None }, self.unit(), arm);
-                    self.node(Kind::Block { stmts: Box::new([value, done]), value: None }, self.unit(), arm)
+                    let pair = self.push_items(&[value, done]);
+                    self.node(Kind::Block { stmts: pair, value: None }, self.unit(), arm)
                 };
                 let leave = if t.kind(guard) != K::None {
                     let g = self.expr(guard)?;
@@ -226,7 +229,8 @@ impl<'a> Desugarer<'a> {
                     leave
                 };
                 inner.push(leave);
-                let inner = self.node(Kind::Block { stmts: inner.into(), value: None }, self.unit(), arm);
+                let inner_stmts = self.push_items(&inner);
+                let inner = self.node(Kind::Block { stmts: inner_stmts, value: None }, self.unit(), arm);
                 let arm_node = if tests.conds.is_empty() {
                     inner
                 } else {
@@ -237,7 +241,8 @@ impl<'a> Desugarer<'a> {
             }
             // every case is an arm's (the checker said it is exhaustive)
             arms.push(self.node(Kind::Unreachable, self.unit(), n));
-            Ok::<_, String>(self.node(Kind::Block { stmts: arms.into(), value: None }, self.unit(), n))
+            let arms_stmts = self.push_items(&arms);
+            Ok::<_, String>(self.node(Kind::Block { stmts: arms_stmts, value: None }, self.unit(), n))
         })();
         self.leave();
         let body = result?;
@@ -245,6 +250,7 @@ impl<'a> Desugarer<'a> {
         if stmts.is_empty() {
             return Ok(scope);
         }
-        Ok(self.node(Kind::Block { stmts: stmts.into(), value: Some(scope) }, ty, n))
+        let stmts = self.push_items(&stmts);
+        Ok(self.node(Kind::Block { stmts, value: Some(scope) }, ty, n))
     }
 }

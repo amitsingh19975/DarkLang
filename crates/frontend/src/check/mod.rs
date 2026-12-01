@@ -81,6 +81,15 @@ pub struct Method {
 }
 
 /// What an overload makes of a call: its parameters' types and its result.
+/// A call that its expected type decides (return-type overloading): the callee as written, each candidate that fits
+/// with its parameter types and result, and the arguments read.
+#[derive(Clone, Debug)]
+pub struct ByResult {
+    pub(super) what: String,
+    pub(super) fits: SmallVec<[(EntityId, SmallVec<[TypeId; 4]>, TypeId); 2]>,
+    pub(super) args: SmallVec<[(NodeId, Val); 4]>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Fit {
     pub(super) params: SmallVec<[TypeId; 4]>,
@@ -118,12 +127,22 @@ pub struct CheckCaches {
     pub(crate) lookups: FastMap<(FileId, IdentifierId), SmallVec<[EntityId; 4]>>,
     /// Cached file-level plain type names (`Point`, `i32`, `Shape`, `type`) -> `TypeId`, shared by `HeaderTask` and `Checker`.
     pub(crate) type_names: FastMap<(FileId, IdentifierId), TypeId>,
-    /// Cached 0- or 1-parameter `Type::Fn` types keyed by `(param_or_invalid, result)` for fast closure typing.
+    /// Cached 0- or 1-parameter `Type::Fn` types keyed by `(param_or_invalid, result)` for fast closure/header typing.
     pub(crate) fn1_types: FastMap<(TypeId, TypeId), TypeId>,
+    /// Thread-local mirror of `Session::memo` avoiding shared `DashMap` shard lock contention across parallel headers.
+    pub(crate) memo: FastMap<(EntityId, SmallVec<[CtValue; 4]>), CtValue>,
+    /// Thread-local cache of instantiated generic `Type::Nominal { entity, args }` avoiding `TypeTable::intern` locks.
+    pub(crate) nominal_inst: FastMap<(EntityId, SmallVec<[CtValue; 2]>), TypeId>,
     pub(crate) methods: FastMap<(FileId, TypeId, IdentifierId), SmallVec<[Method; 4]>>,
     pub(crate) op_overloads: FastMap<(FileId, IdentifierId, TypeId, TypeId), SmallVec<[Method; 4]>>,
     pub(crate) resolved_ops: FastMap<OpKey, ResolvedOp>,
     pub(crate) candidates: FastMap<(EntityId, SmallVec<[Option<TypeId>; 4]>), Option<Fit>>,
+    /// Cached solved signatures for generic extension methods (`x.to(i32)`, `pair.swap()`), keyed by
+    /// `(method, extension, extension_args, binders)`.
+    pub(crate) inst_candidates: FastMap<
+        (EntityId, EntityId, SmallVec<[CtValue; 2]>, SmallVec<[Option<TypeId>; 4]>),
+        Option<Fit>,
+    >,
     /// Whether a type satisfies a trait, as seen from a file (what it can see decides its members).
     pub(crate) satisfies: FastMap<(FileId, EntityId, TypeId), bool>,
 }
@@ -181,6 +200,8 @@ pub enum Problem {
     CtIfUnknown,
     /// `5x` with `x` no type and no `fn.suffix` (named).
     NotASuffix(String),
+    /// `q"..."` with `q` no type and no `fn.prefix` (named).
+    NotAPrefix(String),
     ClosureNeedsTypes,
     NotIterable(String),
     /// A problem with syntax help: how to write it right.
@@ -199,6 +220,8 @@ pub enum Problem {
     NoVariant { name: String, ty: String, suggestion: Option<String> },
     NoOverload { what: String, args: String },
     Ambiguous(String),
+    /// A call its expected type would decide, read where none is known: the callee and the results it may give.
+    AmbiguousResult(String, String),
     Mismatch { expected: String, found: String },
     NotCallable(String),
     NotCheckedYet(String),
@@ -266,6 +289,9 @@ pub struct Walk {
     pub(super) arms: FastMap<NodeId, (NodeId, SmallVec<[NodeId; 4]>)>,
     /// The conditions of `#if` arms: decided in every check (an `if`'s only in an instance's).
     pub(super) ct_conds: dark_lang_adt::map::FastSet<NodeId>,
+    /// Calls whose candidates fit alike but give different results (`parse(s)` as an `i32` or an `f64`): each candidate
+    /// with its parameter and result types and the arguments, until the type expected where the call is read picks one.
+    pub(super) by_result: FastMap<NodeId, ByResult>,
 }
 
 /// What a visit reads: the session, the stages, this body's file and its side tables, the function's header.
@@ -316,6 +342,7 @@ impl Walk {
             jumps: FastMap::default(),
             arms: FastMap::default(),
             ct_conds: dark_lang_adt::map::FastSet::default(),
+            by_result: FastMap::default(),
         }
     }
 
@@ -349,6 +376,7 @@ impl Walk {
         self.jumps.clear();
         self.arms.clear();
         self.ct_conds.clear();
+        self.by_result.clear();
         // Single backwards pass over post-order nodes: a parent precedes its descendants, so `#run` jumps straight over
         // its child subtree and `Quote` skips its descendants in one pass.
         let mut i = end + 1;
@@ -368,6 +396,8 @@ impl Walk {
                         skip_subtree(tree, side, ty);
                     }
                 }
+                // `e.(T)`: the type is folded by its node
+                K::Ascribe => skip_subtree(tree, side, tree.child(n, 1)),
                 K::StructLit => {
                     let ty = tree.child(n, 0);
                     if tree.kind(ty) != K::None {
@@ -681,6 +711,8 @@ impl<'a> Checker<'a> {
             K::Is | K::NotIs => self.is(n),
             K::Real => Visit::Soft,
             K::Suffixed => self.suffixed(n),
+            K::Prefixed => self.prefixed(n),
+            K::Ascribe => self.ascribe(n),
             K::Unit => Visit::Done(self.unit()),
             K::Tuple => self.tuple(n),
             K::Array => self.array(n),
@@ -842,6 +874,95 @@ impl<'a> Checker<'a> {
         {
             Some(t) => Visit::Done(t),
             None => Visit::Error,
+        }
+    }
+
+    /// `e.(T)`: `e` fitted to `T`, as a typed local's value is (`n: T = e`): a call overloaded on its result picks by it, a
+    /// literal takes it, a value of another type is a mismatch. Nothing is converted.
+    fn ascribe(&mut self, n: NodeId) -> Visit {
+        let (base, ty) = (self.tree.child(n, 0), self.tree.child(n, 1));
+        let t = match self.fold_type_quiet(ty) {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                let p = Problem::Fold(FoldProblem::NotAType).help("`e.(T)` says which type `e` is: `zero().(i64)`");
+                return self.report(ty, p);
+            }
+            Err(v) => return v,
+        };
+        let v = match self.value(base) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        match self.fit(base, v, t) {
+            Ok(()) => Visit::Done(t),
+            Err(v) => v,
+        }
+    }
+
+    /// `sql"select 1"`, `re"a{x}"`: the string as the type the prefix names (through its `fromString`), or given to the
+    /// `fn.prefix` it names (its one parameter's type is what the string becomes; its result is the value's type).
+    fn prefixed(&mut self, n: NodeId) -> Visit {
+        use crate::units::entity::{EntityKind, Flavour};
+        let (name, text) = (self.tree.child(n, 0), self.tree.child(n, 1));
+        let id = self.tokens.get_identifier(self.tree.token(name).expect("a prefix"));
+        let found = match self.lookup_module(id, false) {
+            crate::names::scope::Lookup::Found(ids) if ids.len() == 1 => Some(ids[0]),
+            crate::names::scope::Lookup::Wait(f) => return Visit::Wait(self.declared_key(f)),
+            _ => None,
+        };
+        let (target, f) = match found {
+            Some(f) if self.s.entities.get(f).kind == EntityKind::Function(Flavour::Prefix) => {
+                let h = match self.header(f) {
+                    Ok(Header::Function(h)) => h,
+                    Ok(_) => return Visit::Error,
+                    Err(v) => return v,
+                };
+                let [p] = h.params.as_slice() else {
+                    let help = "a prefix function takes the string as its one parameter: `sql :: fn.prefix(text: str) -> Query`";
+                    return self.report(name, Problem::NotAPrefix(self.text(name)).help(help));
+                };
+                (p.ty, Some((f, h.result.unwrap_or(self.unit()))))
+            }
+            _ => match self.fold_type_quiet(name) {
+                Ok(Some(t)) if t != self.s.types.deferred() => (t, None),
+                Err(v) => return v,
+                _ => {
+                    let help = "a prefix is a type the string becomes (`Path\"/tmp\"`) or a function declared `fn.prefix` (`sql :: fn.prefix(text: str) -> Query`, then `sql\"select 1\"`)";
+                    return self.report(name, Problem::NotAPrefix(self.text(name)).help(help));
+                }
+            },
+        };
+        // the string becomes `target`: a plain one through `target`'s `fromString`, an interpolated one as any is
+        if self.tree.kind(text) == K::Str {
+            let hooks = match self.methods(target, self.s.common.from_string) {
+                Ok(m) => m,
+                Err(v) => return v,
+            };
+            let [hook] = hooks.as_slice() else {
+                let ty = self.ty_name(target);
+                let help = format!("a string becomes `{ty}` through `fromString`: `extend {ty} {{ fromString :: fn(bytes: Slice(u8)) -> Self = ... }}`");
+                return self.report(n, Problem::Mismatch { expected: ty, found: "a string".into() }.help(help));
+            };
+            if let Err(v) = self.header(hook.f) {
+                return v;
+            }
+            self.side.resolve(text, side::Resolution::Entity(hook.f));
+            self.side.set(text, NodeState::Done, Some(target));
+        } else {
+            let v = match self.value(text) {
+                Ok(v) => v,
+                Err(v) => return v,
+            };
+            if let Err(v) = self.fit(text, v, target) {
+                return v;
+            }
+        }
+        match f {
+            Some((f, result)) => {
+                self.side.resolve(n, side::Resolution::Entity(f));
+                Visit::Done(result)
+            }
+            None => Visit::Done(target),
         }
     }
 

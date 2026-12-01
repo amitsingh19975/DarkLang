@@ -1094,6 +1094,14 @@ pub mod diganostic_error {
             msg: [code(name) " and " code(other) " refine each other"]
             , class: User
         };
+        AmbiguousResult("E313", what: &str, results: &str) {
+            msg: [val(what) " gives " val(results) " by the type it is expected to be, and nothing here says which"]
+            , class: User
+        };
+        NotAPrefix("E314", name: &str) {
+            msg: [code(name) " is not a string prefix"]
+            , class: User
+        };
         ComptimeFailed("E305", why: &str) {
             msg: ["this failed while running at compile time: " val(why)]
             , class: User

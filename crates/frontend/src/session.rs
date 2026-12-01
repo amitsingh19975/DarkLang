@@ -62,6 +62,11 @@ impl FileSides {
     }
 
     #[inline]
+    pub fn get_mut(&mut self, file: &FileId) -> Option<&mut Side> {
+        self.0.get_mut(file.index())?.as_mut()
+    }
+
+    #[inline]
     pub fn remove(&mut self, file: &FileId) -> Option<Side> {
         self.0.get_mut(file.index())?.take()
     }
@@ -94,6 +99,38 @@ impl std::ops::Index<&FileId> for FileSides {
     }
 }
 
+/// Dense entity-indexed map of desugared function bodies (`EntityStage::Desugared`), replacing `FastMap<EntityId, _>`
+/// with O(1) array indexing during parallel commit and lowering.
+#[derive(Default)]
+pub struct EntityCores(Vec<Option<Result<std::sync::Arc<crate::desugar::core::Body>, String>>>);
+
+impl EntityCores {
+    #[inline]
+    pub fn ensure_len(&mut self, len: usize) {
+        if self.0.len() < len {
+            self.0.resize_with(len, || None);
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, entity: &EntityId) -> Option<&Result<std::sync::Arc<crate::desugar::core::Body>, String>> {
+        self.0.get(entity.index())?.as_ref()
+    }
+
+    #[inline]
+    pub fn insert(
+        &mut self,
+        entity: EntityId,
+        core: Result<std::sync::Arc<crate::desugar::core::Body>, String>,
+    ) {
+        let i = entity.index();
+        if i >= self.0.len() {
+            self.0.resize_with(i + 1, || None);
+        }
+        self.0[i] = Some(core);
+    }
+}
+
 pub struct Session {
     pub stores: Arc<SharedValueStores>,
     pub common: CommonIds,
@@ -121,12 +158,16 @@ pub struct Session {
     pub reported: FastSet<(FileId, TokenIndex)>,
     /// Each file's side tables (what the checker found of each node), made when a body of it is first checked.
     pub sides: FileSides,
+    /// Pre-extracted disjoint write handles into `sides` active only during a parallel `CheckTask` wave.
+    pub(crate) direct_sides: Vec<Option<crate::check::side::DirectSide>>,
     /// Pooled `Walk` buffers recycled across completed `CheckTask`s to preserve map/vector capacities.
     pub(crate) walk_pool: Vec<Walk>,
+    /// Persistent per-worker scratches reused across parallel waves and across separate `Frontend::run` calls.
+    pub(crate) parallel_scratches: Vec<crate::sched::parallel::WorkerScratch>,
     /// Each instance's side table (its body checked with its arguments), apart from its file's.
     pub instance_sides: FastMap<EntityId, Side>,
     /// Each function's core (its `Desugared` stage), or what in it isn't desugared yet.
-    pub cores: FastMap<EntityId, Result<std::sync::Arc<crate::desugar::core::Body>, String>>,
+    pub cores: EntityCores,
     /// Each computed argument's value, once run (its `Runnable` stage).
     pub comptime: FastMap<EntityId, crate::comptime::value::CtValue>,
     /// Pure compile-time calls already run, by what they call and with what (section 3): one run each.
@@ -170,8 +211,10 @@ impl Session {
             well_known: WellKnownBindings::default(),
             trusted_declared: false,
             sides: FileSides::default(),
+            direct_sides: Vec::new(),
             walk_pool: Vec::new(),
-            cores: FastMap::default(),
+            parallel_scratches: Vec::new(),
+            cores: EntityCores::default(),
             instance_sides: FastMap::default(),
             comptime: FastMap::default(),
             comptime_cache: FastMap::default(),
@@ -399,11 +442,7 @@ impl Frontend {
     }
 
     pub fn run(&mut self, roots: &[Key]) -> Outcome {
-        if self.threads == 1 {
-            self.sched.run(&mut self.session, roots)
-        } else {
-            self.sched.run_parallel(&mut self.session, roots, self.threads)
-        }
+        self.sched.run_parallel(&mut self.session, roots, self.threads)
     }
 
     /// Runs `roots` with an explicit thread count (`1` = single-threaded, `0` = rayon global pool, `n` = `n` threads).

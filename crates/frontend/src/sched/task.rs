@@ -421,15 +421,35 @@ impl CheckTask {
         let tree = s.sources.tree(entity.file);
         // a computed argument is its own body: the expression (no parameters)
         let comptime = entity.kind == EntityKind::Comptime;
-        let func = if comptime { entity.node } else { tree.child(entity.node, 3) };
+        // an extension (and any declaration that isn't a function) has no slot 3 to read
+        let func = if comptime || !matches!(entity.kind, EntityKind::Function(_) | EntityKind::Instance) { entity.node } else { tree.child(entity.node, 3) };
         let body = if comptime {
             Some(entity.node)
         } else {
-            matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Pure | Flavour::Suffix) | EntityKind::Instance)
+            matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Pure | Flavour::Suffix | Flavour::Prefix) | EntityKind::Instance)
                 .then(|| tree.child(func, 4))
                 .filter(|&b| matches!(tree.kind(b), NodeKind::Block | NodeKind::ExprBody))
         };
         let Some(body) = body else {
+            // `extend T: A, B`: checked against each trait once every header can be read (members written elsewhere count)
+            if entity.kind == EntityKind::Extension {
+                let mut caches = std::mem::take(&mut s.check_caches);
+                let (res, problems) = {
+                    let mut folder = Folder::with_caches(s, cx.stages(), &mut caches);
+                    let res = crate::types::traits::conforms(&mut folder, e);
+                    let problems = std::mem::take(&mut folder.problems);
+                    (res, problems)
+                };
+                s.check_caches = caches;
+                match res {
+                    Err(Stop::Wait(k)) => return Step::wait(k),
+                    _ => {
+                        if !problems.is_empty() {
+                            report_fold_problems(s, problems);
+                        }
+                    }
+                }
+            }
             cx.advance(body_key);
             return Step::Done;
         };

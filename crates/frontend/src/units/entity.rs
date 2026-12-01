@@ -2,7 +2,7 @@
 //! one per top-level declaration and puts its name in the file's scope (`names::scope`). Each is a unit with its own
 //! stages (`EntityStage`), from `Declared` (its name and kind known) to `Runnable`.
 
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::OnceLock;
 
 use dark_lang_adt::map::AppendVec;
@@ -60,6 +60,9 @@ pub enum Flavour {
     /// `fn.suffix`: a literal suffix (`ms :: fn.suffix(n: i64) -> Duration`, written `5ms`): a plain function a literal is
     /// given to.
     Suffix,
+    /// `fn.prefix`: a string prefix (`sql :: fn.prefix(text: str) -> Query`, written `sql"select 1"`): a plain function a
+    /// string is given to.
+    Prefix,
 }
 
 /// What an import names, as far as its path says without looking into the module.
@@ -116,6 +119,8 @@ impl Entity {
 #[derive(Default)]
 pub struct Entities {
     all: AppendVec<Entity>,
+    /// Fast guard avoiding `DashMap` shard lock acquisition when no `Comptime` entities exist.
+    has_computed: AtomicBool,
     /// Each computed argument's entity, by where it is written.
     computed: dark_lang_adt::map::ConcurrentMap<(FileId, NodeId), EntityId>,
     /// Each one's header, set once by its `HeaderTask` (its `Header` stage says it is there).
@@ -125,6 +130,8 @@ pub struct Entities {
     /// Cached parameterless `Type::Nominal { entity, args: [] }` per `EntityId` (`-1` until first interned),
     /// eliminating repeated `TypeTable::intern` / `DashMap` locks across header folding and body checking.
     nominal_types: AppendVec<AtomicI32>,
+    /// Fast guard avoiding `DashMap` shard lock acquisition when no generic instances exist.
+    has_instances: AtomicBool,
     /// Each instance's generic function and arguments, and each made instance by them.
     instances: dark_lang_adt::map::ConcurrentMap<EntityId, std::sync::Arc<InstanceOf>>,
     instance_by: dark_lang_adt::map::ConcurrentMap<InstanceOf, EntityId>,
@@ -143,6 +150,7 @@ impl Entities {
     pub(crate) fn push(&self, id: EntityId, entity: Entity) {
         if entity.kind == EntityKind::Comptime {
             self.computed.insert((entity.file, entity.node), id);
+            self.has_computed.store(true, Ordering::Release);
         }
         let index = self.all.push(entity);
         self.headers.push(OnceLock::new());
@@ -172,22 +180,41 @@ impl Entities {
     }
 
     /// The instance made for `of`, if it was made.
+    #[inline]
     pub fn instance(&self, of: &InstanceOf) -> Option<EntityId> {
+        if !self.has_instances.load(Ordering::Acquire) {
+            return None;
+        }
         self.instance_by.get(of).map(|e| *e)
     }
 
     /// What the instance `e` is.
+    #[inline]
     pub fn instance_of(&self, e: EntityId) -> Option<std::sync::Arc<InstanceOf>> {
+        if !self.has_instances.load(Ordering::Acquire) || self.get(e).kind != EntityKind::Instance {
+            return None;
+        }
         self.instances.get(&e).map(|i| i.clone())
     }
 
     pub(crate) fn add_instance(&self, e: EntityId, of: InstanceOf) {
         self.instance_by.insert(of.clone(), e);
         self.instances.insert(e, std::sync::Arc::new(of));
+        self.has_instances.store(true, Ordering::Release);
+    }
+
+    /// Whether any `Comptime` (`#run` / computed attribute arg) entity has been declared in this session.
+    #[inline]
+    pub fn has_computed(&self) -> bool {
+        self.has_computed.load(Ordering::Acquire)
     }
 
     /// The computed argument written at `node` of `file` (an attribute's `findLib("ssl")`), if it is one.
+    #[inline]
     pub fn computed(&self, file: FileId, node: NodeId) -> Option<EntityId> {
+        if !self.has_computed.load(Ordering::Acquire) {
+            return None;
+        }
         self.computed.get(&(file, node)).map(|e| *e)
     }
 

@@ -13,14 +13,15 @@ use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_diagnostics::basic::Diagnostic;
 use dark_lang_diagnostics::consumer::Consumer;
+use rayon::prelude::*;
 use smallvec::SmallVec;
 
 use crate::check::report::report_checked;
-use crate::check::side::{Iteration, Side, SideSlab};
+use crate::check::side::{DirectSide, Iteration, Side, SideSlab};
 use crate::check::{CheckCaches, Checker, Problem, Walk};
 use crate::comptime::fold::{Folder, Located, Stop};
 use crate::desugar::core::Body;
-use crate::ids::{EntityId, FileId};
+use crate::ids::{EntityId, FileId, TaskId};
 use crate::report::report_fold_problems;
 use crate::sched::task::{AnyTask, CheckTask, DesugarTask, HeaderTask, LexTask, ParseTask, SizeTask};
 use crate::sched::{Cx, ParallelDriver, Step};
@@ -50,14 +51,20 @@ impl Consumer for BufferConsumer {
     }
 }
 
-/// Per-chunk scratch reused across waves in `Scheduler::run_parallel` so worker caches, `Walk` buffers,
-/// working `Side` buffer, and completed-body `SideSlab` all stay warm with minimal heap allocations.
+/// Per-worker scratch reused across waves and `run_parallel` calls so worker caches, `Walk` buffers,
+/// working `Side` buffer, completed-header slab, and completed-body `SideSlab` all stay warm with minimal
+/// heap allocations.
 pub struct WorkerScratch {
     caches: CheckCaches,
+    seeded_lookups: usize,
+    seeded_type_names: usize,
+    seeded_ops: usize,
     walk_pool: Vec<Walk>,
-    /// Reusable working `Side` buffer for a `CheckTask` inside this chunk (avoiding per-function heap allocs).
+    /// Reusable working `Side` buffer for a `CheckTask` inside this worker (avoiding per-function heap allocs).
     side_buf: Side,
-    /// Flat per-chunk slab holding completed bodies' dense side-table slices until sequential commit.
+    /// Flat per-worker slab holding completed `HeaderOut`s until sequential commit (zero `Box<HeaderOut>` allocs).
+    headers: Vec<Option<HeaderOut>>,
+    /// Flat per-worker slab holding completed bodies' dense side-table slices until sequential commit.
     slab: SideSlab,
 }
 
@@ -65,8 +72,12 @@ impl Default for WorkerScratch {
     fn default() -> Self {
         WorkerScratch {
             caches: CheckCaches::default(),
+            seeded_lookups: 0,
+            seeded_type_names: 0,
+            seeded_ops: 0,
             walk_pool: Vec::new(),
             side_buf: Side::slice(0, 0),
+            headers: Vec::new(),
             slab: SideSlab::default(),
         }
     }
@@ -81,21 +92,34 @@ pub struct CheckExtras {
 }
 
 /// Compact deterministic output of one parallel task, committed sequentially in `TaskId` order.
-/// Heavy variants are boxed so `Vec<Option<TaskOut>>` stays small and cache-friendly.
+/// Heavy variants are boxed or stored in per-worker slabs so `Vec<Option<TaskOut>>` stays small and cache-friendly.
 pub enum TaskOut {
     /// Task parked, failed, or needs no session mutation.
     Step(Step),
     /// Task needs only to advance `key` and finish.
     Advance(Key),
+    /// Task advances `key` after reporting buffered fold problems (e.g. extension trait conformance).
+    AdvanceWithProblems {
+        key: Key,
+        problems: Vec<Located>,
+    },
     Lex(Box<LexOut>),
     Parse(Box<ParseOut>),
-    Header(Box<HeaderOut>),
+    /// Completed `HeaderTask`: `HeaderOut` lives in the executing worker's `WorkerScratch::headers[idx]`.
+    Header(u32),
     Size(Box<SizeOut>),
-    /// Completed `CheckTask`: dense side arrays live in the chunk's `WorkerScratch::slab` at `(offset, base, len)`.
+    /// Completed `CheckTask` whose dense side arrays were written directly into pre-allocated `Session::sides[file]`.
+    CheckDirect {
+        entity: EntityId,
+        file: FileId,
+        extras: Option<Box<CheckExtras>>,
+    },
+    /// Completed `CheckTask`: dense side arrays live in the executing worker's `WorkerScratch::slab`.
     CheckDone {
         entity: EntityId,
         file: FileId,
         is_instance: bool,
+        has_jumps: bool,
         slab_offset: u32,
         base: u32,
         len: u32,
@@ -122,7 +146,7 @@ pub struct ParseOut {
 
 pub struct HeaderOut {
     entity: EntityId,
-    built: Result<Header, Stop>,
+    header: Header,
     problems: Vec<Located>,
 }
 
@@ -159,13 +183,72 @@ impl ParallelDriver for Session {
     fn min_chunk(&self, task: &AnyTask) -> usize {
         match task {
             AnyTask::Lex(_) | AnyTask::Parse(_) => 1,
-            AnyTask::Check(_) => 16,
-            AnyTask::Header(_) | AnyTask::Size(_) | AnyTask::Desugar(_) => 64,
+            AnyTask::Check(_) | AnyTask::Header(_) | AnyTask::Size(_) | AnyTask::Desugar(_) => 8,
             AnyTask::Declare(_) | AnyTask::Run(_) => 1,
         }
     }
 
-    fn prepare_wave(&mut self, stages: &Stages) {
+    #[inline]
+    fn work_grain(&self, task: &AnyTask) -> usize {
+        match task {
+            AnyTask::Lex(_) | AnyTask::Parse(_) => 1,
+            AnyTask::Check(_) => 4,
+            AnyTask::Header(_) | AnyTask::Size(_) | AnyTask::Desugar(_) => 8,
+            AnyTask::Declare(_) | AnyTask::Run(_) => 1,
+        }
+    }
+
+    #[inline]
+    fn uses_scratch(&self, task: &AnyTask) -> bool {
+        matches!(task, AnyTask::Header(_) | AnyTask::Check(_))
+    }
+
+    #[inline]
+    fn should_scout(&self, stages: &Stages, task: &AnyTask) -> bool {
+        match task {
+            AnyTask::Lex(_) | AnyTask::Parse(_) => false,
+            AnyTask::Header(_) | AnyTask::Size(_) | AnyTask::Check(_) => true,
+            AnyTask::Desugar(t) => !stages.reached(stages.key(UnitId::Entity(t.entity), EntityStage::Body)),
+            AnyTask::Declare(_) | AnyTask::Run(_) => false,
+        }
+    }
+
+    #[inline]
+    fn wave_tier(&self, task: &AnyTask) -> u8 {
+        match task {
+            // Types, constants, libraries, and traits resolve before extensions and function signatures
+            // so intra-file type references don't park thousands of function headers in the same wave.
+            AnyTask::Header(t) => match self.entities.get(t.entity).kind {
+                EntityKind::Struct
+                | EntityKind::Enum
+                | EntityKind::Union
+                | EntityKind::Constant
+                | EntityKind::Library
+                | EntityKind::Trait
+                | EntityKind::Function(Flavour::Trait) => 0,
+                _ => 1,
+            },
+            // Non-body entities (`Struct`/`Enum`/`Const`/`Trait`) are trivial `Advance` no-ops; draining them
+            // first lets Check scouting start directly on real function bodies and extensions.
+            AnyTask::Check(t) => match self.entities.get(t.entity).kind {
+                EntityKind::Function(
+                    Flavour::Plain | Flavour::Op | Flavour::Pure | Flavour::Suffix | Flavour::Prefix,
+                )
+                | EntityKind::Instance
+                | EntityKind::Comptime
+                | EntityKind::Extension => 1,
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
+    fn prepare_wave(&mut self, stages: &Stages, batch: &[(TaskId, Key, AnyTask)]) {
+        let first = &batch[0].2;
+        if matches!(first, AnyTask::Desugar(_)) {
+            self.cores.ensure_len(self.entities.len());
+            return;
+        }
         // Flip `trusted_declared` once before a parallel `CheckTask` wave so workers skip scanning trusted files.
         if !self.trusted_declared && !self.workspace.trusted.is_empty() {
             let ready = self.workspace.trusted.iter().all(|&p| {
@@ -176,6 +259,49 @@ impl ParallelDriver for Session {
             });
             if ready {
                 self.trusted_declared = true;
+            }
+        }
+        // For parallel `CheckTask` waves, pre-allocate missing per-file `Side` tables in parallel and expose
+        // disjoint-write handles when no `#run` (`Comptime`) entity exists to read `s.sides` mid-wave.
+        if matches!(first, AnyTask::Check(_)) {
+            let num_files = self.sources.len();
+            let mut touched = vec![false; num_files];
+            let mut missing: Vec<(FileId, usize)> = Vec::new();
+            let mut touched_files: Vec<FileId> = Vec::new();
+            for (_, _, task) in batch {
+                if let AnyTask::Check(c) = task {
+                    let ent = self.entities.get(c.entity);
+                    if ent.kind == EntityKind::Instance {
+                        continue;
+                    }
+                    let idx = ent.file.index();
+                    if idx < num_files && !touched[idx] {
+                        touched[idx] = true;
+                        touched_files.push(ent.file);
+                        if self.sides.get(&ent.file).is_none() {
+                            missing.push((ent.file, self.sources.tree(ent.file).len()));
+                        }
+                    }
+                }
+            }
+            if !missing.is_empty() {
+                let built: Vec<(FileId, Side)> = if missing.len() >= 2 {
+                    missing.into_par_iter().map(|(f, len)| (f, Side::new(len))).collect()
+                } else {
+                    missing.into_iter().map(|(f, len)| (f, Side::new(len))).collect()
+                };
+                for (f, side) in built {
+                    self.sides.insert(f, side);
+                }
+            }
+            self.direct_sides.clear();
+            if !self.entities.has_computed() {
+                self.direct_sides.resize(num_files, None);
+                for f in touched_files {
+                    if let Some(side) = self.sides.get_mut(&f) {
+                        self.direct_sides[f.index()] = Some(DirectSide::from_side(side));
+                    }
+                }
             }
         }
         // Pre-build the shared trusted `Forms` table once before a parallel `ParseTask` wave when all trusted
@@ -214,20 +340,54 @@ impl ParallelDriver for Session {
         }
     }
 
+    fn finish_wave(&mut self) {
+        self.direct_sides.clear();
+    }
+
+    fn take_scratches(&mut self) -> Vec<WorkerScratch> {
+        std::mem::take(&mut self.parallel_scratches)
+    }
+
+    fn put_scratches(&mut self, scratches: Vec<WorkerScratch>) {
+        self.parallel_scratches = scratches;
+    }
+
     fn make_scratch(&self) -> WorkerScratch {
-        WorkerScratch {
-            caches: CheckCaches {
-                lookups: self.check_caches.lookups.clone(),
-                type_names: self.check_caches.type_names.clone(),
-                ..CheckCaches::default()
-            },
-            walk_pool: Vec::new(),
-            side_buf: Side::slice(0, 0),
-            slab: SideSlab::default(),
+        WorkerScratch::default()
+    }
+
+    fn sync_scratch(&self, scratch: &mut WorkerScratch) {
+        let lookups_len = self.check_caches.lookups.len();
+        if lookups_len > scratch.seeded_lookups {
+            let extra = lookups_len.saturating_sub(scratch.caches.lookups.len());
+            scratch.caches.lookups.reserve(extra);
+            for (&k, v) in &self.check_caches.lookups {
+                scratch.caches.lookups.entry(k).or_insert_with(|| v.clone());
+            }
+            scratch.seeded_lookups = lookups_len;
+        }
+        let type_names_len = self.check_caches.type_names.len();
+        if type_names_len > scratch.seeded_type_names {
+            let extra = type_names_len.saturating_sub(scratch.caches.type_names.len());
+            scratch.caches.type_names.reserve(extra);
+            for (&k, v) in &self.check_caches.type_names {
+                scratch.caches.type_names.entry(k).or_insert_with(|| v.clone());
+            }
+            scratch.seeded_type_names = type_names_len;
+        }
+        let ops_len = self.check_caches.resolved_ops.len();
+        if ops_len > scratch.seeded_ops {
+            let extra = ops_len.saturating_sub(scratch.caches.resolved_ops.len());
+            scratch.caches.resolved_ops.reserve(extra);
+            for (&k, v) in &self.check_caches.resolved_ops {
+                scratch.caches.resolved_ops.entry(k).or_insert_with(|| v.clone());
+            }
+            scratch.seeded_ops = ops_len;
         }
     }
 
     fn clear_wave_scratch(&self, scratch: &mut WorkerScratch) {
+        scratch.headers.clear();
         scratch.slab.clear();
     }
 
@@ -236,23 +396,36 @@ impl ParallelDriver for Session {
         stages: &Stages,
         task: &mut AnyTask,
         _made_for: Key,
-        scratch: &mut WorkerScratch,
+        scratch: Option<&mut WorkerScratch>,
     ) -> TaskOut {
         match task {
             AnyTask::Lex(t) => lex_parallel(self, t),
             AnyTask::Parse(t) => parse_parallel(self, stages, t),
-            AnyTask::Header(t) => header_parallel(self, stages, t, scratch),
+            AnyTask::Header(t) => header_parallel(self, stages, t, scratch.expect("header scratch")),
             AnyTask::Size(t) => size_parallel(self, stages, t),
-            AnyTask::Check(t) => check_parallel(self, stages, t, scratch),
+            AnyTask::Check(t) => check_parallel(self, stages, t, scratch.expect("check scratch")),
             AnyTask::Desugar(t) => desugar_parallel(self, stages, t),
             AnyTask::Declare(_) | AnyTask::Run(_) => unreachable!("sequential task dispatched in parallel"),
         }
     }
 
-    fn commit(&mut self, _task: &mut AnyTask, out: TaskOut, scratch: &mut WorkerScratch, cx: &mut Cx<'_>) -> Step {
+    fn commit(
+        &mut self,
+        _task: &mut AnyTask,
+        out: TaskOut,
+        scratch: Option<&mut WorkerScratch>,
+        cx: &mut Cx<'_>,
+    ) -> Step {
         match out {
             TaskOut::Step(step) => step,
             TaskOut::Advance(key) => {
+                cx.advance(key);
+                Step::Done
+            }
+            TaskOut::AdvanceWithProblems { key, problems } => {
+                if !problems.is_empty() {
+                    report_fold_problems(self, problems);
+                }
                 cx.advance(key);
                 Step::Done
             }
@@ -279,20 +452,17 @@ impl ParallelDriver for Session {
                 cx.advance(cx.stages().key(UnitId::File(file), FileStage::Parsed));
                 Step::Done
             }
-            TaskOut::Header(out) => {
-                let HeaderOut { entity, built, problems } = *out;
-                match built {
-                    Ok(h) => {
-                        if !problems.is_empty() {
-                            report_fold_problems(self, problems);
-                        }
-                        self.entities.set_header(entity, h);
-                        cx.advance(cx.stages().key(UnitId::Entity(entity), EntityStage::Header));
-                        Step::Done
-                    }
-                    Err(Stop::Wait(key)) => Step::wait(key),
-                    Err(Stop::Failed | Stop::Generic) => Step::Fail,
+            TaskOut::Header(idx) => {
+                let scratch = scratch.expect("header scratch");
+                let HeaderOut { entity, header, problems } = scratch.headers[idx as usize]
+                    .take()
+                    .expect("header slab entry");
+                if !problems.is_empty() {
+                    report_fold_problems(self, problems);
                 }
+                self.entities.set_header(entity, header);
+                cx.advance(cx.stages().key(UnitId::Entity(entity), EntityStage::Header));
+                Step::Done
             }
             TaskOut::Size(out) => {
                 let SizeOut { entity, sized } = *out;
@@ -309,14 +479,38 @@ impl ParallelDriver for Session {
                     }
                 }
             }
-            TaskOut::CheckDone { entity, file, is_instance, slab_offset, base, len, extras } => {
+            TaskOut::CheckDirect { entity, file, extras } => {
+                if let Some(ex) = extras {
+                    let CheckExtras { iterations, known, mut problems, foreign } = *ex;
+                    if !iterations.is_empty() || !known.is_empty() {
+                        let dst = self.sides.get_mut(&file).expect("pre-allocated side");
+                        if !iterations.is_empty() {
+                            dst.iterations.extend(iterations);
+                        }
+                        if !known.is_empty() {
+                            dst.known.extend(known);
+                        }
+                    }
+                    if !problems.is_empty() {
+                        problems.sort_by_key(|(at, _)| at.index());
+                        report_checked(self, file, problems);
+                    }
+                    if !foreign.is_empty() {
+                        report_fold_problems(self, foreign);
+                    }
+                }
+                cx.advance(cx.stages().key(UnitId::Entity(entity), EntityStage::Body));
+                Step::Done
+            }
+            TaskOut::CheckDone { entity, file, is_instance, has_jumps, slab_offset, base, len, extras } => {
+                let scratch = scratch.expect("check scratch");
                 let tree_len = self.sources.tree(file).len();
                 let dst = if is_instance {
                     self.instance_sides.entry(entity).or_insert_with(|| Side::new(tree_len))
                 } else {
                     self.sides.get_or_insert_with(file, || Side::new(tree_len))
                 };
-                scratch.slab.merge_range_into(slab_offset, base, len, dst);
+                scratch.slab.merge_range_into(slab_offset, base, len, has_jumps, dst);
                 if let Some(ex) = extras {
                     let CheckExtras { iterations, known, mut problems, foreign } = *ex;
                     if !iterations.is_empty() {
@@ -390,9 +584,16 @@ fn parse_parallel(s: &Session, stages: &Stages, t: &ParseTask) -> TaskOut {
 
 fn header_parallel(s: &Session, stages: &Stages, t: &HeaderTask, scratch: &mut WorkerScratch) -> TaskOut {
     let mut folder = Folder::with_caches(s, stages, &mut scratch.caches);
-    let built = header::build(&mut folder, t.entity);
-    let problems = std::mem::take(&mut folder.problems);
-    TaskOut::Header(Box::new(HeaderOut { entity: t.entity, built, problems }))
+    match header::build(&mut folder, t.entity) {
+        Ok(header) => {
+            let problems = std::mem::take(&mut folder.problems);
+            let idx = scratch.headers.len() as u32;
+            scratch.headers.push(Some(HeaderOut { entity: t.entity, header, problems }));
+            TaskOut::Header(idx)
+        }
+        Err(Stop::Wait(key)) => TaskOut::Step(Step::wait(key)),
+        Err(Stop::Failed | Stop::Generic) => TaskOut::Step(Step::Fail),
+    }
 }
 
 fn size_parallel(s: &Session, stages: &Stages, t: &SizeTask) -> TaskOut {
@@ -419,15 +620,28 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
     }
     let tree = s.sources.tree(entity.file);
     let comptime = entity.kind == EntityKind::Comptime;
-    let func = if comptime { entity.node } else { tree.child(entity.node, 3) };
+    // an extension (and any declaration that isn't a function) has no slot 3 to read
+    let func = if comptime || !matches!(entity.kind, EntityKind::Function(_) | EntityKind::Instance) { entity.node } else { tree.child(entity.node, 3) };
     let body = if comptime {
         Some(entity.node)
     } else {
-        matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Pure | Flavour::Suffix) | EntityKind::Instance)
+        matches!(entity.kind, EntityKind::Function(Flavour::Plain | Flavour::Op | Flavour::Pure | Flavour::Suffix | Flavour::Prefix) | EntityKind::Instance)
             .then(|| tree.child(func, 4))
             .filter(|&b| matches!(tree.kind(b), NodeKind::Block | NodeKind::ExprBody))
     };
     let Some(body) = body else {
+        if entity.kind == EntityKind::Extension {
+            let mut folder = Folder::with_caches(s, stages, &mut scratch.caches);
+            match crate::types::traits::conforms(&mut folder, e) {
+                Err(Stop::Wait(k)) => return TaskOut::Step(Step::wait(k)),
+                _ => {
+                    let problems = std::mem::take(&mut folder.problems);
+                    if !problems.is_empty() {
+                        return TaskOut::AdvanceWithProblems { key: body_key, problems };
+                    }
+                }
+            }
+        }
         return TaskOut::Advance(body_key);
     };
     if !s.trusted_declared {
@@ -509,7 +723,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         debug_assert!(!keys.is_empty(), "a deferred node waits on a key");
         return TaskOut::Step(Step::Wait(keys));
     }
-    let (slab_offset, base, len) = scratch.slab.push(side);
+    let has_jumps = !walk.jumps.is_empty();
     let problems = std::mem::take(&mut walk.problems);
     let foreign = std::mem::take(&mut walk.foreign);
     let has_extras = !side.iterations.is_empty()
@@ -524,20 +738,40 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             foreign,
         })
     });
+    let wrote_direct = !has_jumps
+        && !comptime
+        && instance.is_none()
+        && match s.direct_sides.get(file.index()).copied().flatten() {
+            Some(direct) => {
+                // SAFETY: `direct_sides` is only populated when no `Comptime` entity exists to read `s.sides`
+                // mid-wave, `s.sides[file]` is pre-allocated and stationary during `rayon::scope`, and each
+                // top-level function body owns a strictly disjoint `[first(body)..=body]` node-id range.
+                unsafe { direct.write_disjoint(side) };
+                true
+            }
+            None => false,
+        };
+    let out = if wrote_direct {
+        TaskOut::CheckDirect { entity: e, file, extras }
+    } else {
+        let (slab_offset, base, len) = scratch.slab.push(side);
+        TaskOut::CheckDone {
+            entity: e,
+            file,
+            is_instance: instance.is_some(),
+            has_jumps,
+            slab_offset,
+            base,
+            len,
+            extras,
+        }
+    };
     if let Some(done_walk) = t.walk.take()
         && scratch.walk_pool.len() < 16
     {
         scratch.walk_pool.push(done_walk);
     }
-    TaskOut::CheckDone {
-        entity: e,
-        file,
-        is_instance: instance.is_some(),
-        slab_offset,
-        base,
-        len,
-        extras,
-    }
+    out
 }
 
 fn desugar_parallel(s: &Session, stages: &Stages, t: &DesugarTask) -> TaskOut {

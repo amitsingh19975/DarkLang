@@ -1068,7 +1068,8 @@ notLib :: 3
     assert!(report.contains(".c, .sysv"), "{report}");
 }
 
-/// Every header of `src`'s file made (traits and extensions are made lazily otherwise): what was reported.
+/// Every header and body of `src`'s file made (traits and extensions are made lazily otherwise; an extension's conformance
+/// is checked at its body): what was reported.
 fn headers(src: &str) -> (Frontend, FileId, String) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
@@ -1082,7 +1083,7 @@ fn headers(src: &str) -> (Frontend, FileId, String) {
     let keys: Vec<_> = (0..fe.session.entities.len())
         .map(|i| EntityId::new(i as i32))
         .filter(|&e| fe.session.entities.get(e).file == file)
-        .map(|e| fe.key(UnitId::Entity(e), EntityStage::Header))
+        .flat_map(|e| [fe.key(UnitId::Entity(e), EntityStage::Header), fe.key(UnitId::Entity(e), EntityStage::Body)])
         .collect();
     fe.run(&keys);
     (fe, file, consumer.take())
@@ -1169,4 +1170,38 @@ extend i32: Wide { }
     let (_, _, report) = headers(src);
     assert_eq!(codes(&report), ["E310", "E310"], "{report}");
     assert!(report.contains("`bark`") && report.contains("name") && report.contains("needs more than 16 bits"), "{report}");
+}
+
+/// `extend T: Tr` counts members written in any extension of `T`, compares signatures, asks for associated types by
+/// name, and for a `@drop` function when the trait registers `hasDrop`.
+#[test]
+fn conformance_counts_members_anywhere_and_compares_signatures() {
+    let src = "V :: struct { x: i32 }
+Show :: trait {
+    show :: fn(self) -> i32
+}
+Num :: trait {
+    Wide: type
+}
+Owned :: fn.trait(r: Requires($T)) {
+    r.hasDrop()
+}
+extend V {
+    show :: fn(self) -> i32 = self.x
+}
+extend V: Show { }
+W :: struct { x: i32 }
+extend W: Show {
+    show :: fn(self) -> bool = true
+}
+extend V: Num { }
+extend W: Num {
+    Wide :: i32
+}
+extend V: Owned { }
+";
+    let (_, _, report) = headers(src);
+    assert_eq!(codes(&report), ["E310", "E310", "E310"], "{report}");
+    assert!(report.contains("show (another signature)") && report.contains("it has `show :: fn(self) -> bool`"), "{report}");
+    assert!(report.contains("`Wide`") && report.contains("a `@drop` function"), "{report}");
 }

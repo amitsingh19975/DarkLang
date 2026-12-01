@@ -14,11 +14,11 @@ pub mod core;
 mod expr;
 mod pattern;
 
-use dark_lang_adt::map::FastMap;
+use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use self::core::{Body, CoreId, Kind, Local, LocalId, LoopId, Node, Place, Root};
+use self::core::{Arg, Body, CoreId, CoreRange, Kind, Local, LocalId, LoopId, Node, Place, Root};
 use crate::check::side::{Resolution, Side};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, FileId, TypeId};
@@ -61,6 +61,12 @@ fn run(
     let file = entity.file;
     let tree = s.sources.tree(file);
     let comptime = entity.kind == EntityKind::Comptime;
+    let body_node = if comptime { entity.node } else { tree.child(tree.child(entity.node, 3), 4) };
+    let est_nodes = if comptime {
+        16
+    } else {
+        (body_node.index().saturating_sub(crate::check::first(tree, body_node).index()) + 1).clamp(16, 256)
+    };
     let mut d = Desugarer {
         s,
         me: e,
@@ -69,15 +75,19 @@ fn run(
         tokens: s.sources.lexed(file),
         side,
         h,
-        nodes: Vec::with_capacity(16),
-        locals: Vec::new(),
-        local_of: FastMap::default(),
+        nodes: Vec::with_capacity(est_nodes),
+        locals: Vec::with_capacity(8),
+        args: Vec::with_capacity(est_nodes),
+        items: Vec::with_capacity(est_nodes),
+        fields: Vec::new(),
+        local_of: SmallVec::new(),
         loops: SmallVec::new(),
         next_loop: 0,
         label: None,
         block_depth: 0,
         defers: SmallVec::new(),
         bool_ty: None,
+        slice_u8_ty: None,
         stages,
         need,
     };
@@ -85,17 +95,24 @@ fn run(
         let v = d.expr(entity.node)?;
         d.node(Kind::Return(Some(v)), s.types.unit(), entity.node)
     } else {
-        let body = tree.child(tree.child(entity.node, 3), 4);
-        match tree.kind(body) {
+        match tree.kind(body_node) {
             K::ExprBody => {
-                let v = d.expr(tree.child(body, 0))?;
-                d.node(Kind::Return(Some(v)), s.types.unit(), body)
+                let v = d.expr(tree.child(body_node, 0))?;
+                d.node(Kind::Return(Some(v)), s.types.unit(), body_node)
             }
-            K::Block => d.block(body)?,
-            _ => return Err(d.not_yet(body, "a function with no body")),
+            K::Block => d.block(body_node)?,
+            _ => return Err(d.not_yet(body_node, "a function with no body")),
         }
     };
-    Ok(Body { file, nodes: d.nodes, locals: d.locals, root })
+    Ok(Body {
+        file,
+        nodes: d.nodes,
+        locals: d.locals,
+        args: d.args,
+        items: d.items,
+        fields: d.fields,
+        root,
+    })
 }
 
 /// A loop or a labeled block being desugared: what `break` and `continue` find.
@@ -122,8 +139,11 @@ pub(super) struct Desugarer<'a> {
     pub(super) h: &'a FnHeader,
     pub(super) nodes: Vec<Node>,
     pub(super) locals: Vec<Local>,
-    /// Each declaration (`Var`, a pattern's `PatBind`) -> its local.
-    pub(super) local_of: FastMap<NodeId, LocalId>,
+    pub(super) args: Vec<Arg>,
+    pub(super) items: Vec<CoreId>,
+    pub(super) fields: Vec<IdentifierId>,
+    /// Each declaration (`Var`, a pattern's `PatBind`) -> its local (inline to avoid per-function map allocs).
+    pub(super) local_of: SmallVec<[(NodeId, LocalId); 16]>,
     pub(super) loops: SmallVec<[Frame; 4]>,
     pub(super) next_loop: u32,
     /// The label of the loop or block desugared next (`outer@ for ...`).
@@ -134,6 +154,8 @@ pub(super) struct Desugarer<'a> {
     defers: SmallVec<[(usize, NodeId); 4]>,
     /// Cached `bool` `TypeId` for this function.
     bool_ty: Option<TypeId>,
+    /// Cached `Slice(u8)` `TypeId` for string literals in this function.
+    pub(super) slice_u8_ty: Option<TypeId>,
     stages: &'a crate::units::Stages,
     /// The headers read and not made yet.
     need: &'a std::cell::RefCell<Vec<crate::units::Key>>,
@@ -171,10 +193,45 @@ impl<'a> Desugarer<'a> {
         CoreId(self.nodes.len() as u32 - 1)
     }
 
+    #[inline]
+    pub(super) fn push_args(&mut self, slice: &[Arg]) -> CoreRange {
+        if slice.is_empty() {
+            return CoreRange::EMPTY;
+        }
+        let start = self.args.len() as u32;
+        self.args.extend_from_slice(slice);
+        CoreRange { start, len: slice.len() as u32 }
+    }
+
+    #[inline]
+    pub(super) fn push_items(&mut self, slice: &[CoreId]) -> CoreRange {
+        if slice.is_empty() {
+            return CoreRange::EMPTY;
+        }
+        let start = self.items.len() as u32;
+        self.items.extend_from_slice(slice);
+        CoreRange { start, len: slice.len() as u32 }
+    }
+
+    #[inline]
+    pub(super) fn push_fields(&mut self, slice: &[IdentifierId]) -> CoreRange {
+        if slice.is_empty() {
+            return CoreRange::EMPTY;
+        }
+        let start = self.fields.len() as u32;
+        self.fields.extend_from_slice(slice);
+        CoreRange { start, len: slice.len() as u32 }
+    }
+
+    #[inline]
+    pub(super) fn lookup_local(&self, decl: NodeId) -> Option<LocalId> {
+        self.local_of.iter().find(|&&(d, _)| d == decl).map(|&(_, id)| id)
+    }
+
     pub(super) fn local(&mut self, decl: NodeId, ty: TypeId) -> LocalId {
         self.locals.push(Local { ty, assigned: false, at: decl });
         let id = LocalId(self.locals.len() as u32 - 1);
-        self.local_of.insert(decl, id);
+        self.local_of.push((decl, id));
         id
     }
 
@@ -313,7 +370,8 @@ impl<'a> Desugarer<'a> {
             }
         }
         let ty = value.map_or(self.unit(), |v| self.ty_of(v));
-        Ok(self.node(Kind::Block { stmts: out.into(), value }, ty, n))
+        let stmts = self.push_items(&out);
+        Ok(self.node(Kind::Block { stmts, value }, ty, n))
     }
 
     /// Whether any block opened strictly after `depth` has deferred statements.
@@ -323,7 +381,7 @@ impl<'a> Desugarer<'a> {
     }
 
     /// The deferred statements of the blocks opened since `depth`, innermost first: what leaving them runs.
-    fn run_defers(&mut self, depth: usize, out: &mut Vec<CoreId>) -> Result<(), String> {
+    fn run_defers(&mut self, depth: usize, out: &mut SmallVec<[CoreId; 8]>) -> Result<(), String> {
         let pending: SmallVec<[NodeId; 4]> =
             self.defers.iter().rev().take_while(|&&(d, _)| d > depth).map(|&(_, n)| n).collect();
         for d in pending {
@@ -356,7 +414,7 @@ impl<'a> Desugarer<'a> {
                 }
                 if !self.defers.is_empty() {
                     // the value first, then every open block's `defer`s
-                    let mut stmts = Vec::new();
+                    let mut stmts = SmallVec::<[CoreId; 8]>::new();
                     let v = match v {
                         Some(v) => {
                             let ty = self.ty_of(v);
@@ -368,7 +426,8 @@ impl<'a> Desugarer<'a> {
                     };
                     self.run_defers(0, &mut stmts)?;
                     stmts.push(self.node(Kind::Return(v), unit, n));
-                    return Ok(self.node(Kind::Block { stmts: stmts.into(), value: None }, unit, n));
+                    let stmts = self.push_items(&stmts);
+                    return Ok(self.node(Kind::Block { stmts, value: None }, unit, n));
                 }
                 Ok(self.node(Kind::Return(v), unit, n))
             }
@@ -390,10 +449,11 @@ impl<'a> Desugarer<'a> {
                 let value = if is_break && t.kind(t.child(n, 1)) != K::None { Some(self.expr(t.child(n, 1))?) } else { None };
                 let kind = if is_break { Kind::Break { to: id, value } } else { Kind::Continue(id) };
                 if self.has_defers_after(depth) {
-                    let mut stmts = Vec::new();
+                    let mut stmts = SmallVec::<[CoreId; 8]>::new();
                     self.run_defers(depth, &mut stmts)?;
                     stmts.push(self.node(kind, unit, n));
-                    return Ok(self.node(Kind::Block { stmts: stmts.into(), value: None }, unit, n));
+                    let stmts = self.push_items(&stmts);
+                    return Ok(self.node(Kind::Block { stmts, value: None }, unit, n));
                 }
                 Ok(self.node(kind, unit, n))
             }
@@ -423,37 +483,45 @@ impl<'a> Desugarer<'a> {
 
     /// The place `n` names: a local or an `inout` parameter, then fields.
     pub(super) fn place(&mut self, n: NodeId) -> Result<Place, String> {
-        let t = self.tree;
-        match t.kind(n) {
-            K::Paren => self.place(t.child(n, 0)),
-            K::Name => match self.side.res(n) {
+        let mut fields = SmallVec::<[IdentifierId; 4]>::new();
+        let mut cur = n;
+        loop {
+            match self.tree.kind(cur) {
+                K::Paren => cur = self.tree.child(cur, 0),
+                K::Member => {
+                    let name = self
+                        .ident(self.tree.child(cur, 1))
+                        .ok_or_else(|| self.not_yet(cur, "a member with no name"))?;
+                    fields.push(name);
+                    cur = self.tree.child(cur, 0);
+                }
+                _ => break,
+            }
+        }
+        let (root, ty) = match self.tree.kind(cur) {
+            K::Name => match self.side.res(cur) {
                 Resolution::Local(decl) => {
-                    if let Some(&local) = self.local_of.get(&decl) {
+                    if let Some(local) = self.lookup_local(decl) {
                         self.locals[local.0 as usize].assigned = true;
-                        Ok(Place { root: Root::Local(local), fields: Box::new([]), ty: self.locals[local.0 as usize].ty })
+                        (Root::Local(local), self.locals[local.0 as usize].ty)
                     } else if let Some(i) = self.param_of(decl)
                         && self.h.params[i as usize].mode == Mode::Inout
                     {
-                        Ok(Place { root: Root::Param(i), fields: Box::new([]), ty: self.h.params[i as usize].ty })
+                        (Root::Param(i), self.h.params[i as usize].ty)
                     } else {
-                        Err(self.not_yet(n, "an assignment to a place that is no local or `inout` parameter"))
+                        return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout` parameter"));
                     }
                 }
                 Resolution::Param(i) if self.h.params.get(i as usize).is_some_and(|p| p.mode == Mode::Inout) => {
-                    Ok(Place { root: Root::Param(i), fields: Box::new([]), ty: self.h.params[i as usize].ty })
+                    (Root::Param(i), self.h.params[i as usize].ty)
                 }
-                _ => Err(self.not_yet(n, "an assignment to a place that is no local or `inout` parameter")),
+                _ => return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout` parameter")),
             },
-            K::Member => {
-                let mut place = self.place(t.child(n, 0))?;
-                let name = self.ident(t.child(n, 1)).ok_or_else(|| self.not_yet(n, "a member with no name"))?;
-                let mut fields = place.fields.to_vec();
-                fields.push(name);
-                place.fields = fields.into();
-                Ok(place)
-            }
-            _ => Err(self.not_yet(n, "an assignment to a place that is no local, parameter or field of one")),
-        }
+            _ => return Err(self.not_yet(cur, "an assignment to a place that is no local, parameter or field of one")),
+        };
+        fields.reverse();
+        let fields = self.push_fields(&fields);
+        Ok(Place { root, fields, ty })
     }
 
     /// The value at `place` (a read).
@@ -463,7 +531,9 @@ impl<'a> Desugarer<'a> {
             Root::Param(i) => self.node(Kind::Param(i), place.ty, at),
         };
         let mut ty = place.ty;
-        for &name in place.fields.iter() {
+        let range = place.fields.as_usize_range();
+        for idx in range {
+            let name = self.fields[idx];
             ty = self.field_type(ty, name).unwrap_or(ty);
             v = self.node(Kind::Field { base: v, name }, ty, at);
         }

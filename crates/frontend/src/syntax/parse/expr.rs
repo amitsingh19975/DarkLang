@@ -273,6 +273,17 @@ impl Parser<'_> {
                 if w == self.w.some {
                     return self.ty();
                 }
+                // `sql"select 1"`, `re"a{x}"`: a name glued to a string is its prefix
+                if matches!(self.kind_at(i + 1), Tok::StringLiteral | Tok::FormatBegin) && self.glued(i + 1) {
+                    let m = self.mark();
+                    self.leaf(K::Name);
+                    if self.at(Tok::StringLiteral) {
+                        self.leaf(K::Str);
+                    } else {
+                        self.interp();
+                    }
+                    return self.finish(m, K::Prefixed);
+                }
                 self.leaf(K::Name)
             }
             Tok::RawIdentifier => self.leaf(K::Name),
@@ -857,6 +868,8 @@ impl<'t> Grammar<Parser<'t>> for Expr {
     fn postfix(&self, p: &Parser<'t>, lhs: NodeId) -> Option<Postfix<K>> {
         let i = p.pos;
         match p.kind() {
+            // `e.(T)`: the type `e` is (a call overloaded on its result picks by it)
+            Tok::Dot if p.kind_at(i + 1) == Tok::LParen && p.glued(i + 1) => Some(Postfix::new(POSTFIX, 1).node(K::Ascribe)),
             Tok::Dot => Some(Postfix::new(POSTFIX, 1).node(K::Member)),
             Tok::LParen => Some(Postfix::new(POSTFIX, 0).node(K::Call)),
             Tok::LBracket => Some(Postfix::new(POSTFIX, 0).node(K::Index)),
@@ -893,6 +906,12 @@ impl<'t> Grammar<Parser<'t>> for Expr {
     fn postfix_rest(&self, p: &mut Parser<'t>, op: TokenIndex) {
         match p.kind_at(op.index()) {
             Tok::Dot => match p.kind() {
+                // `e.(T)`
+                Tok::LParen => {
+                    p.within(true, |p| {
+                        p.ty();
+                    });
+                }
                 Tok::Identifier | Tok::RawIdentifier | Tok::IntLiteral => {
                     p.leaf(K::Name);
                 }

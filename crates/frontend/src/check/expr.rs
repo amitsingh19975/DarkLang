@@ -18,6 +18,10 @@ use crate::units::entity::EntityKind;
 impl<'a> Checker<'a> {
     /// `n` as a value: what a parent reads of a child.
     pub(super) fn value(&mut self, n: NodeId) -> Result<Val, Visit> {
+        // a call its expected type decides: what reads it gives the type
+        if !self.walk.by_result.is_empty() && self.walk.by_result.contains_key(&n) {
+            return Ok(Val::Opaque(n));
+        }
         match self.tree.kind(n) {
             K::Name => self.name(n),
             K::Int => self.int(n),
@@ -268,6 +272,9 @@ impl<'a> Checker<'a> {
             Val::Tuple(tuple) => self.fit_tuple(n, tuple, expected),
             Val::Array(array) => self.fit_array(n, array, expected),
             Val::Interp(s) => self.fit_interp(n, s, expected),
+            Val::Opaque(o) if !self.walk.by_result.is_empty() && self.walk.by_result.contains_key(&o) => {
+                self.decide_by_result(o, expected)
+            }
             Val::Opaque(o) => {
                 self.side.set(o, NodeState::Done, Some(expected));
                 Ok(())
@@ -299,6 +306,26 @@ impl<'a> Checker<'a> {
                 }
             },
         }
+    }
+
+    /// The candidate of the call `o` whose result is `expected` (return-type overloading): its resolution, its arguments
+    /// fitted to its parameters.
+    fn decide_by_result(&mut self, o: NodeId, expected: TypeId) -> Result<(), Visit> {
+        let pending = self.walk.by_result.remove(&o).expect("checked");
+        let Some((f, params, result)) = pending.fits.iter().find(|&&(_, _, r)| r == expected).cloned() else {
+            let results: Vec<String> = pending.fits.iter().map(|&(_, _, r)| format!("`{}`", self.ty_name(r))).collect();
+            let help = format!("it gives {}; none is `{}`", results.join(" or "), self.ty_name(expected));
+            self.side.set(o, NodeState::Poison, None);
+            return self.problem(o, Problem::Mismatch { expected: self.ty_name(expected), found: format!("a call of {}", pending.what) }.help(help));
+        };
+        self.side.resolve(o, super::side::Resolution::Entity(f));
+        for (&(node, v), &ty) in pending.args.iter().zip(&params) {
+            if !matches!(v, Val::Typed(_)) {
+                self.fit(node, v, ty)?;
+            }
+        }
+        self.side.set(o, NodeState::Done, Some(result));
+        Ok(())
     }
 
     /// Whether the integer literal `i` fits `ty`: none when `ty` takes no integer literal.
@@ -406,6 +433,20 @@ impl<'a> Checker<'a> {
                 Ok(t)
             }
             Val::Tuple(tuple) => self.settle_tuple(tuple),
+            Val::Opaque(o) if self.walk.by_result.contains_key(&o) => {
+                let pending = self.walk.by_result.remove(&o).expect("checked");
+                let results: Vec<String> = pending.fits.iter().map(|&(_, _, r)| format!("`{}`", self.ty_name(r))).collect();
+                let shown: Vec<String> = pending.fits.iter().map(|&(f, ..)| format!("    {}", self.signature(f))).collect();
+                let help = format!(
+                    "say which: `{}.({})`, or `x: {} = ...`; the overloads are\n{}",
+                    pending.what.trim_matches('`'),
+                    self.ty_name(pending.fits[0].2),
+                    self.ty_name(pending.fits[0].2),
+                    shown.join("\n")
+                );
+                self.side.set(o, NodeState::Poison, None);
+                self.problem(o, Problem::AmbiguousResult(pending.what, results.join(" or ")).help(help))
+            }
             Val::Opaque(_) => {
                 let help = "the compiler says nothing of its type here: write it, `x: T = ...`";
                 self.problem(n, Problem::NeedsType("this value".into()).help(help))

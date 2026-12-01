@@ -2,7 +2,7 @@
 
 use smallvec::SmallVec;
 
-use super::core::{Arg, CoreId, Kind, LocalId, Place, Root};
+use super::core::{Arg, CoreId, CoreRange, Kind, LocalId, Place, Root};
 use super::{Desugarer, Tests, strip_parens};
 use crate::check::side::Iteration;
 use crate::comptime::value::CtValue;
@@ -119,13 +119,14 @@ impl<'a> Desugarer<'a> {
             };
             let id = self.enter(head, true);
             let inner = (|| {
-                let mut inner = Vec::new();
+                let mut inner = SmallVec::<[CoreId; 4]>::new();
                 // the element: `at(i)` of the iterator, then the pattern's bindings
                 if let Some((it_local, it_ty, f)) = at {
                     let ity = self.ty_of(start);
                     let i = self.node(Kind::Local(var), ity, pattern);
                     let it = self.node(Kind::Local(it_local), it_ty, iterable);
-                    let x = self.node(Kind::Call { f, args: Box::new([Arg::Value(it), Arg::Value(i)]) }, elem, pattern);
+                    let args = self.push_args(&[Arg::Value(it), Arg::Value(i)]);
+                    let x = self.node(Kind::Call { f, args }, elem, pattern);
                     let mut tests = Tests::default();
                     self.pattern(pattern, x, elem, &mut tests)?;
                     if !tests.conds.is_empty() {
@@ -136,12 +137,14 @@ impl<'a> Desugarer<'a> {
                     }
                 }
                 inner.push(self.clauses(n, rest, body, false)?);
-                Ok::<_, String>(self.node(Kind::Block { stmts: inner.into(), value: None }, unit, n))
+                let inner_stmts = self.push_items(&inner);
+                Ok::<_, String>(self.node(Kind::Block { stmts: inner_stmts, value: None }, unit, n))
             })();
             let exits = self.leave();
             let inner = inner?;
             stmts.push(self.node(Kind::Counted { id, var, start, end, step: 1, inclusive, body: inner, exits }, unit, n));
-            return Ok(self.node(Kind::Block { stmts: stmts.into(), value: None }, unit, n));
+            let stmts = self.push_items(&stmts);
+            return Ok(self.node(Kind::Block { stmts, value: None }, unit, n));
         }
         // any other iterator: `next` until it gives `.none`
         let Some(Iteration::Next { iter, next }) = self.side.iteration(iterable) else {
@@ -156,9 +159,10 @@ impl<'a> Desugarer<'a> {
         let bool_ty = self.bool_ty();
         let id = self.enter(head, true);
         let inner = (|| {
-            let mut inner = Vec::new();
-            let place = Place { root: Root::Local(it_local), fields: Box::new([]), ty: it_ty };
-            let got = self.node(Kind::Call { f: next, args: Box::new([Arg::Place(place)]) }, option_ty, iterable);
+            let mut inner = SmallVec::<[CoreId; 8]>::new();
+            let place = Place { root: Root::Local(it_local), fields: CoreRange::EMPTY, ty: it_ty };
+            let args = self.push_args(&[Arg::Place(place)]);
+            let got = self.node(Kind::Call { f: next, args }, option_ty, iterable);
             let got_local = self.hidden(iterable, option_ty, false);
             inner.push(self.node(Kind::Let { local: got_local, value: got }, unit, iterable));
             let read = self.node(Kind::Local(got_local), option_ty, iterable);
@@ -176,13 +180,15 @@ impl<'a> Desugarer<'a> {
                 inner.push(self.node(Kind::Let { local, value: v }, unit, pattern));
             }
             inner.push(self.clauses(n, rest, body, false)?);
-            Ok::<_, String>(self.node(Kind::Block { stmts: inner.into(), value: None }, unit, n))
+            let inner_stmts = self.push_items(&inner);
+            Ok::<_, String>(self.node(Kind::Block { stmts: inner_stmts, value: None }, unit, n))
         })();
         self.leave();
         let inner = inner?;
         // it leaves by its `break` when `next` gives `.none`
         stmts.push(self.node(Kind::While { id, cond: None, body: inner, exits: true }, unit, n));
-        Ok(self.node(Kind::Block { stmts: stmts.into(), value: None }, unit, n))
+        let stmts = self.push_items(&stmts);
+        Ok(self.node(Kind::Block { stmts, value: None }, unit, n))
     }
 
     /// The iterator a loop calls `next` (or `at`) on, in a slot of its own: `iter(x)` when the type has one, else `x`.
@@ -192,7 +198,8 @@ impl<'a> Desugarer<'a> {
             Some(f) => {
                 let ty = self.call_result(f).ok_or_else(|| self.not_yet(iterable, "an `iter` of no result"))?;
                 let ty = if self.s.types.is_open(ty) { self.ty_of(v) } else { ty };
-                (self.node(Kind::Call { f, args: Box::new([Arg::Value(v)]) }, ty, iterable), ty)
+                let args = self.push_args(&[Arg::Value(v)]);
+                (self.node(Kind::Call { f, args }, ty, iterable), ty)
             }
             None => (v, self.ty_of(v)),
         };
@@ -271,7 +278,8 @@ impl<'a> Desugarer<'a> {
         let (local, ty) = self.iterator(it, iter, &mut pre)?;
         let index_ty = self.call_result(len).ok_or_else(|| self.not_yet(it, "a `len` of no result"))?;
         let read = self.node(Kind::Local(local), ty, it);
-        let end = self.node(Kind::Call { f: len, args: Box::new([Arg::Value(read)]) }, index_ty, it);
+        let args = self.push_args(&[Arg::Value(read)]);
+        let end = self.node(Kind::Call { f: len, args }, index_ty, it);
         let start = self.node(Kind::Int(0), index_ty, it);
         Ok(Some(CountedBounds { inclusive: false, start, end, pre, at: Some((local, ty, at)) }))
     }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use super::core::{Arg, CoreId, Kind};
+use super::core::{Arg, CoreId, CoreRange, Kind};
 use super::{Desugarer, strip_ref};
 use crate::check::side::{NodeState, Resolution};
 use crate::comptime::value::CtValue;
@@ -73,13 +73,28 @@ impl<'a> Desugarer<'a> {
                 let ty = self.ty(n)?;
                 Ok(self.node(Kind::Real(n), ty, n))
             }
+            // `e.(T)`: `e`, its type said
+            K::Ascribe => self.expr(t.child(n, 0)),
+            // `Path"/tmp"`: the string, typed; `sql"select 1"`: the prefix function given the string
+            K::Prefixed => {
+                let text = self.expr(t.child(n, 1))?;
+                match self.side.res(n) {
+                    Resolution::Entity(f) => {
+                        let ty = self.ty(n)?;
+                        let args = self.push_args(&[Arg::Value(text)]);
+                        Ok(self.node(Kind::Call { f, args }, ty, n))
+                    }
+                    _ => Ok(text),
+                }
+            }
             // `5u8`: the literal, typed; `2.5ms`: the suffix function given the literal
             K::Suffixed => {
                 let lit = self.expr(t.child(n, 0))?;
                 match self.side.res(n) {
                     Resolution::Entity(f) => {
                         let ty = self.ty(n)?;
-                        Ok(self.node(Kind::Call { f, args: Box::new([Arg::Value(lit)]) }, ty, n))
+                        let args = self.push_args(&[Arg::Value(lit)]);
+                        Ok(self.node(Kind::Call { f, args }, ty, n))
                     }
                     _ => Ok(lit),
                 }
@@ -99,13 +114,14 @@ impl<'a> Desugarer<'a> {
                 Ok(self.node(Kind::Const(v), ty, n))
             }
             K::Tuple => {
-                let mut elems = Vec::new();
+                let mut elems = SmallVec::<[CoreId; 4]>::new();
                 for e in t.nodes(n).collect::<SmallVec<[NodeId; 4]>>() {
                     let e = if t.kind(e) == K::NamedArg { t.child(e, 1) } else { e };
                     elems.push(self.expr(e)?);
                 }
                 let ty = self.ty(n)?;
-                Ok(self.node(Kind::Tuple(elems.into()), ty, n))
+                let elems = self.push_items(&elems);
+                Ok(self.node(Kind::Tuple(elems), ty, n))
             }
             // `.blue`: a variant with no payload, of the enum it was given
             K::ImplicitMember => {
@@ -113,7 +129,7 @@ impl<'a> Desugarer<'a> {
                 let name = t.tokens(n).find(|&at| self.tokens.get_kind(at) == Tok::Identifier).map(|at| self.tokens.get_identifier(at));
                 let index = name.and_then(|name| self.variant_index(ty, name));
                 let index = index.ok_or_else(|| self.not_yet(n, "a `.name` that is no variant"))?;
-                Ok(self.node(Kind::Variant { index, payload: Box::new([]) }, ty, n))
+                Ok(self.node(Kind::Variant { index, payload: CoreRange::EMPTY }, ty, n))
             }
             K::Block => self.block(n),
             K::Unsafe => self.block(t.child(n, 0)),
@@ -148,7 +164,7 @@ impl<'a> Desugarer<'a> {
         let ty = self.ty(n)?;
         match self.side.res(n) {
             Resolution::Local(decl) => {
-                if let Some(&l) = self.local_of.get(&decl) {
+                if let Some(l) = self.lookup_local(decl) {
                     Ok(self.node(Kind::Local(l), ty, n))
                 } else if let Some(i) = self.param_of(decl) {
                     // the receiver (`self`), declared in the parameters
@@ -207,7 +223,8 @@ impl<'a> Desugarer<'a> {
         let place_ty = self.ty_of(read);
         let Resolution::Entity(f) = self.side.res(n) else { unreachable!("a compound operator resolves") };
         let rhs = self.expr(operands[1])?;
-        let value = self.node(Kind::Call { f, args: Box::new([Arg::Value(read), Arg::Value(rhs)]) }, place_ty, n);
+        let args = self.push_args(&[Arg::Value(read), Arg::Value(rhs)]);
+        let value = self.node(Kind::Call { f, args }, place_ty, n);
         Ok(self.node(Kind::Assign { place, value }, self.unit(), n))
     }
 
@@ -228,12 +245,13 @@ impl<'a> Desugarer<'a> {
             && let Ok(ty) = self.ty(n)
             && let Some(index) = self.variant_index(ty, name)
         {
-            let mut payload = Vec::new();
+            let mut payload = SmallVec::<[CoreId; 3]>::new();
             for a in t.nodes(n).skip(1).collect::<SmallVec<[NodeId; 3]>>() {
                 let a = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
                 payload.push(self.expr(a)?);
             }
-            return Ok(self.node(Kind::Variant { index, payload: payload.into() }, ty, n));
+            let payload = self.push_items(&payload);
+            return Ok(self.node(Kind::Variant { index, payload }, ty, n));
         }
         let mut args: SmallVec<[NodeId; 4]> = SmallVec::new();
         if t.kind(callee) == K::Member {
@@ -271,7 +289,7 @@ impl<'a> Desugarer<'a> {
         }
         let positional: SmallVec<[NodeId; 4]> = args.iter().copied().filter(|&a| t.kind(a) != K::NamedArg).collect();
         let amp = self.s.common.amp;
-        let mut out = Vec::with_capacity(h.params.len());
+        let mut out = SmallVec::<[Arg; 4]>::new();
         for (i, p) in h.params.iter().enumerate() {
             let a = match positional.get(i) {
                 Some(&a) => a,
@@ -300,7 +318,8 @@ impl<'a> Desugarer<'a> {
             }
         }
         let ty = self.ty(n)?;
-        Ok(self.node(Kind::Call { f, args: out.into() }, ty, n))
+        let args = self.push_args(&out);
+        Ok(self.node(Kind::Call { f, args }, ty, n))
     }
 
     /// `"abc"`: the type's `fromString` hook (the checker found it) given the bytes as a `Slice(u8)`.
@@ -310,12 +329,20 @@ impl<'a> Desugarer<'a> {
         };
         let at = self.tree.token(n).expect("a literal's token");
         let text = self.s.stores.string_literals().get(self.tokens.get_string_literal(at));
-        let slice = self.s.well_known.slice.ok_or_else(|| self.not_yet(n, "a string without the library's `Slice`"))?;
-        let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
-        let slice_ty = self.s.types.intern(Type::Nominal { entity: slice, args: Box::new([CtValue::Type(u8_ty)]) });
+        let slice_ty = match self.slice_u8_ty {
+            Some(ty) => ty,
+            None => {
+                let slice = self.s.well_known.slice.ok_or_else(|| self.not_yet(n, "a string without the library's `Slice`"))?;
+                let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
+                let ty = self.s.types.intern(Type::Nominal { entity: slice, args: Box::new([CtValue::Type(u8_ty)]) });
+                self.slice_u8_ty = Some(ty);
+                ty
+            }
+        };
         let bytes = self.node(Kind::Bytes(Arc::from(text.as_bytes())), slice_ty, n);
         let ty = self.ty(n)?;
-        Ok(self.node(Kind::Call { f: hook, args: Box::new([Arg::Value(bytes)]) }, ty, n))
+        let args = self.push_args(&[Arg::Value(bytes)]);
+        Ok(self.node(Kind::Call { f: hook, args }, ty, n))
     }
 
     /// `T { a = 1, b }`, `.{ a = 1 }`, `T { a = 1, ..base }`: its fields in declaration order; the base is read once.
@@ -331,7 +358,7 @@ impl<'a> Desugarer<'a> {
             _ => return Err(self.not_yet(n, "a value of a type that is no struct")),
         };
         let inits: SmallVec<[NodeId; 4]> = t.nodes(n).filter(|&c| matches!(t.kind(c), K::FieldInit | K::StructBase)).collect();
-        let mut stmts = Vec::new();
+        let mut stmts = SmallVec::<[CoreId; 2]>::new();
         let mut base = None;
         if let Some(&b) = inits.iter().find(|&&i| t.kind(i) == K::StructBase) {
             let v = self.expr(t.child(b, 0))?;
@@ -339,7 +366,7 @@ impl<'a> Desugarer<'a> {
             stmts.push(self.node(Kind::Let { local, value: v }, self.unit(), b));
             base = Some((local, b));
         }
-        let mut fields = Vec::with_capacity(h.fields.len());
+        let mut fields = SmallVec::<[CoreId; 8]>::new();
         for f in h.fields.iter().filter(|f| !f.compile_time) {
             let init = inits.iter().copied().find(|&i| t.kind(i) == K::FieldInit && self.ident(t.child(i, 0)) == Some(f.name));
             let v = match (init, base) {
@@ -360,11 +387,13 @@ impl<'a> Desugarer<'a> {
             };
             fields.push(v);
         }
-        let value = self.node(Kind::Struct(fields.into()), ty, n);
+        let fields = self.push_items(&fields);
+        let value = self.node(Kind::Struct(fields), ty, n);
         if stmts.is_empty() {
             return Ok(value);
         }
-        Ok(self.node(Kind::Block { stmts: stmts.into(), value: Some(value) }, ty, n))
+        let stmts = self.push_items(&stmts);
+        Ok(self.node(Kind::Block { stmts, value: Some(value) }, ty, n))
     }
 
     /// `s.field`, `t.0`: a run-time field of a struct, an element of a tuple; a member of a compile-time value is folded.
@@ -399,7 +428,7 @@ impl<'a> Desugarer<'a> {
             && let Some(name) = self.ident(field)
             && let Some(index) = self.variant_index(ty, name)
         {
-            return Ok(self.node(Kind::Variant { index, payload: Box::new([]) }, ty, n));
+            return Ok(self.node(Kind::Variant { index, payload: CoreRange::EMPTY }, ty, n));
         }
         // a member of a compile-time value (`intSpec(a.Type).bits`): folded per instance
         let Some(h) = h else {

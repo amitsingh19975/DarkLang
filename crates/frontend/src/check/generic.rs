@@ -68,6 +68,63 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A `where` clause at a call: a trait applied to a type (`Ord(T)`) is the structural check, the rest folds; `&&` of
+    /// both. `Err(Generic)` when a binder of this body decides it.
+    pub(super) fn where_holds(&mut self, folder: &mut Folder<'_>, env: &crate::comptime::fold::Env, w: NodeId) -> Result<Result<bool, Stop>, Visit> {
+        let file = env.file;
+        let tree = self.s.sources.tree(file);
+        let tokens = self.s.sources.lexed(file);
+        match tree.kind(w) {
+            K::Paren => return self.where_holds(folder, env, tree.child(w, 0)),
+            K::Binary if tree.token(w).is_some_and(|at| tokens.get_identifier(at) == self.s.common.and_and) => {
+                return match self.where_holds(folder, env, tree.child(w, 0))? {
+                    Ok(true) => self.where_holds(folder, env, tree.child(w, 1)),
+                    other => Ok(other),
+                };
+            }
+            K::Call => {
+                let callee = tree.child(w, 0);
+                let args: SmallVec<[NodeId; 2]> = tree.nodes(w).skip(1).collect();
+                if tree.kind(callee) == K::Name && args.len() == 1 {
+                    let id = tokens.get_identifier(tree.token(callee).expect("a name"));
+                    let tr = if let Some(ids) = self.caches.lookups.get(&(file, id)) {
+                        (ids.len() == 1 && crate::types::traits::is_trait(self.s.entities.get(ids[0]).kind))
+                            .then_some(ids[0])
+                    } else {
+                        match crate::names::scope::lookup_fast(&self.s.sources, &self.s.entities, file, id) {
+                            Lookup::Found(ids) => {
+                                let res = (ids.len() == 1
+                                    && crate::types::traits::is_trait(self.s.entities.get(ids[0]).kind))
+                                    .then_some(ids[0]);
+                                self.caches.lookups.insert((file, id), ids.into_iter().collect());
+                                res
+                            }
+                            Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
+                            _ => None,
+                        }
+                    };
+                    if let Some(tr) = tr {
+                        let t = match folder.ty(env, args[0]) {
+                            Ok(t) => t,
+                            Err(e) => return Ok(Err(e)),
+                        };
+                        return Ok(match self.satisfies(tr, t)? {
+                            Some(b) => Ok(b),
+                            None if self.has_fact(tr, t)? => Ok(true),
+                            None => Err(Stop::Generic),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(match folder.fold(env, w) {
+            Ok(CtValue::Bool(b)) => Ok(b),
+            Ok(_) => Ok(false),
+            Err(e) => Err(e),
+        })
+    }
+
     /// Whether the type `t` satisfies the trait `tr` structurally (section 20): it has a member of each name the trait (and
     /// the traits it refines) requires as a function. None when `t` is open (a binder of a generic body: its bounds or
     /// its instance say).
@@ -78,41 +135,16 @@ impl<'a> Checker<'a> {
         if let Some(&known) = self.caches.satisfies.get(&(self.walk.file, tr, t)) {
             return Ok(Some(known));
         }
-        let Header::Trait(h) = self.header(tr)? else { return Ok(Some(false)) };
-        let fail = |c: &mut Self| {
-            c.caches.satisfies.insert((c.walk.file, tr, t), false);
-            Ok(Some(false))
-        };
-        for r in &h.required {
-            // an associated type isn't checked yet
-            if r.kind != crate::types::header::ReqKind::AssocType && self.methods(t, r.name)?.is_empty() {
-                return fail(self);
-            }
-        }
-        for &op in &h.ops {
-            if self.overloads_of(op, &[t])?.is_empty() {
-                return fail(self);
-            }
-        }
-        let mut folder = Folder::new(self.s, self.stages);
-        for &(name, ty, owner) in &h.fields {
-            let subject = crate::types::traits::subject_of(&folder, owner);
-            let file = self.s.entities.get(owner).file;
-            match crate::types::traits::has_field(&mut folder, t, name, ty, subject, file) {
-                Ok(true) => {}
-                Ok(false) => return fail(self),
+        let ok = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            match crate::types::traits::satisfies_trait(&mut folder, self.walk.file, tr, t) {
+                Ok(b) => b,
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
-                Err(_) => return fail(self),
+                Err(_) => false,
             }
-        }
-        match crate::types::traits::failed_conditions(&mut folder, h, t) {
-            Ok(failed) if failed.is_empty() => {}
-            Ok(_) => return fail(self),
-            Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
-            Err(_) => return fail(self),
-        }
-        self.caches.satisfies.insert((self.walk.file, tr, t), true);
-        Ok(Some(true))
+        };
+        self.caches.satisfies.insert((self.walk.file, tr, t), ok);
+        Ok(Some(ok))
     }
 
     /// Whether `t` holds a binder of `owner`. O(1) when `t` contains no generic parameters.
@@ -123,9 +155,10 @@ impl<'a> Checker<'a> {
 
     /// A type written at `n`, folded with nothing reported: none when it can't be one (an overload's argument).
     pub(super) fn fold_type_quiet(&mut self, n: NodeId) -> Result<Option<TypeId>, Visit> {
-        let mut folder = Folder::new(self.s, self.stages);
+        let env = self.env();
+        let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
         folder.generic = true;
-        match folder.ty(&self.env(), n) {
+        match folder.ty(&env, n) {
             Ok(t) => Ok(Some(t)),
             Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
             Err(Stop::Generic) => Ok(Some(self.s.types.deferred())),
@@ -184,7 +217,7 @@ impl<'a> Checker<'a> {
                     out.push((pred, ty));
                     // a trait's bound gives the bounds of the traits it refines (`Ord(T)` gives `Eq(T)`)
                     if crate::types::traits::is_trait(kind) {
-                        let mut pending = vec![pred];
+                        let mut pending: SmallVec<[EntityId; 4]> = SmallVec::from_elem(pred, 1);
                         while let Some(tr) = pending.pop() {
                             if let Header::Trait(h) = self.header(tr)? {
                                 for &sup in &h.supers {

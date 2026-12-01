@@ -790,3 +790,74 @@ big :: fn(a: Wide) -> i32 = 7
         assert!(report.contains("E276"), "{wrong}: {report}");
     }
 }
+
+/// `where Tr(T)` at a call is the same structural check as a bound; a member with another signature doesn't satisfy a
+/// trait (its receiver, parameters and result are compared, the subject bound to the type).
+#[test]
+fn where_clauses_and_signatures_check_traits() {
+    let base = "V :: struct { x: i32 }
+W :: struct { x: i32 }
+Show :: trait {
+    show :: fn(self) -> i32
+}
+extend V {
+    show :: fn(self) -> i32 = self.x
+}
+extend W {
+    show :: fn(self) -> bool = true
+}
+twice :: fn(a: $T) -> i32 where Show(T) = a.show() * 2
+";
+    assert_eq!(run(&format!("{base}main :: fn() -> i32 = twice(V {{ x = 21 }})\n"), &[]), Ok(Value::Int(42)));
+    let (_, report) = lowered_reporting(&format!("{base}main :: fn() -> i32 = twice(W {{ x = 21 }})\n"));
+    assert!(report.contains("E276"), "{report}");
+}
+
+/// Overloads that differ only in their result (Swift's rule): the type expected where the call is read picks one (a typed
+/// local, a parameter, a return); with none expected it is E313, listing them.
+#[test]
+fn overloads_on_the_result_type() {
+    let base = "zero :: fn() -> i32 = 0
+zero :: fn() -> i64 = 5
+";
+    let typed = format!("{base}main :: fn() -> i64 {{\n a: i32 = zero()\n b: i64 = zero()\n return a.to(i64) + b\n}}\n");
+    assert_eq!(run(&typed, &[]), Ok(Value::Int(5)));
+    assert_eq!(run(&format!("{base}take :: fn(x: i64) -> i64 = x\nmain :: fn() -> i64 = take(zero())\n"), &[]), Ok(Value::Int(5)));
+    assert_eq!(run(&format!("{base}main :: fn() -> i64 = zero()\n"), &[]), Ok(Value::Int(5)));
+    let (_, report) = lowered_reporting(&format!("{base}main :: fn() -> i64 {{\n x := zero()\n return 1\n}}\n"));
+    assert!(report.contains("E313") && report.contains("zero :: fn() -> i32"), "{report}");
+}
+
+/// A name glued to a string is its prefix: a type gives the string that type through its `fromString` (`Path"/tmp"`); a
+/// function declared `fn.prefix` is given the string (`count"hello"`). Any other name is E314.
+#[test]
+fn string_prefixes() {
+    let src = "use core.str
+use core.slice
+Path :: struct { bytes: Slice(u8) }
+extend Path {
+    fromString :: fn(bytes: Slice(u8)) -> Self = Self { bytes = bytes }
+}
+count :: fn.prefix(text: str) -> i64 = text.len().to(i64) * 10
+main :: fn() -> i64 {
+    p := Path\"/tmp\"
+    return p.bytes.len.to(i64) + count\"hello\"
+}
+";
+    assert_eq!(run(src, &[]), Ok(Value::Int(54)));
+    let (_, report) = lowered_reporting("use core.str\nmain :: fn() -> i32 {\n    q := zz\"x\"\n    return 1\n}\n");
+    assert!(report.contains("E314"), "{report}");
+}
+
+/// `e.(T)` says the type `e` is, without a declaration, so the call chains: an overload on the result picks by it, a
+/// literal takes it, and a value of another type is a mismatch (nothing converts).
+#[test]
+fn ascription_picks_a_result_overload_inline() {
+    let base = "zero :: fn() -> i32 = 2
+zero :: fn() -> i64 = 5
+";
+    assert_eq!(run(&format!("{base}main :: fn() -> i64 = zero().(i64) + zero().(i32).to(i64)\n"), &[]), Ok(Value::Int(7)));
+    assert_eq!(run("main :: fn() -> i64 {\n    k := 300.(i64)\n    return k\n}\n", &[]), Ok(Value::Int(300)));
+    let (_, report) = lowered_reporting("main :: fn() -> i64 {\n    k: i32 = 1\n    return k.(i64)\n}\n");
+    assert!(report.contains("E270"), "{report}");
+}

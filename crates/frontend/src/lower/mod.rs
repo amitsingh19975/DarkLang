@@ -643,6 +643,9 @@ static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyL
         at: NodeId::INVALID,
     }],
     locals: Vec::new(),
+    args: Vec::new(),
+    items: Vec::new(),
+    fields: Vec::new(),
     root: crate::desugar::core::CoreId(0),
 });
 

@@ -25,11 +25,39 @@ pub struct LocalId(pub u32);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LoopId(pub u32);
 
+/// Contiguous slice range `(start, len)` into one of [`Body`]'s flat pools (`args`, `items`, `fields`),
+/// eliminating per-node heap `Box<[T]>` allocations during parallel desugaring.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct CoreRange {
+    pub start: u32,
+    pub len: u32,
+}
+
+impl CoreRange {
+    pub const EMPTY: CoreRange = CoreRange { start: 0, len: 0 };
+
+    #[inline(always)]
+    pub const fn is_empty(self) -> bool {
+        self.len == 0
+    }
+
+    #[inline(always)]
+    pub const fn as_usize_range(self) -> std::ops::Range<usize> {
+        self.start as usize..(self.start as usize + self.len as usize)
+    }
+}
+
 /// A function's core body.
 pub struct Body {
     pub file: FileId,
     pub nodes: Vec<Node>,
     pub locals: Vec<Local>,
+    /// Flat pool of call arguments indexed by [`CoreRange`].
+    pub args: Vec<Arg>,
+    /// Flat pool of statement/field/tuple/payload `CoreId` lists indexed by [`CoreRange`].
+    pub items: Vec<CoreId>,
+    /// Flat pool of `Place` field projection chains indexed by [`CoreRange`].
+    pub fields: Vec<IdentifierId>,
     /// The body: a `Block` that returns with `Return`, or a `Return` of the value (an expression body, a computed one).
     pub root: CoreId,
 }
@@ -43,6 +71,21 @@ impl Body {
     #[inline]
     pub fn local(&self, id: LocalId) -> &Local {
         &self.locals[id.0 as usize]
+    }
+
+    #[inline]
+    pub fn args(&self, range: CoreRange) -> &[Arg] {
+        &self.args[range.as_usize_range()]
+    }
+
+    #[inline]
+    pub fn items(&self, range: CoreRange) -> &[CoreId] {
+        &self.items[range.as_usize_range()]
+    }
+
+    #[inline]
+    pub fn fields(&self, range: CoreRange) -> &[IdentifierId] {
+        &self.fields[range.as_usize_range()]
     }
 }
 
@@ -64,7 +107,7 @@ pub struct Node {
 }
 
 /// A call's argument, in the parameters' order.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum Arg {
     Value(CoreId),
     /// An `inout` argument: the place itself (the callee reads and writes it).
@@ -74,10 +117,10 @@ pub enum Arg {
 }
 
 /// A place assigned to: a local or a parameter, then fields (`p.x.y`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Place {
     pub root: Root,
-    pub fields: Box<[IdentifierId]>,
+    pub fields: CoreRange,
     /// The root's type.
     pub ty: TypeId,
 }
@@ -114,15 +157,15 @@ pub enum Kind {
     Local(LocalId),
     Param(u16),
     /// The function `f` called with `args`; its instance comes from the arguments' types and `Arg::Type`s.
-    Call { f: EntityId, args: Box<[Arg]> },
+    Call { f: EntityId, args: CoreRange },
     /// A struct of its fields in declaration order (a `()` field is a `Unit`).
-    Struct(Box<[CoreId]>),
-    Tuple(Box<[CoreId]>),
+    Struct(CoreRange),
+    Tuple(CoreRange),
     Field { base: CoreId, name: IdentifierId },
     /// A tuple's element by its place.
     Element { base: CoreId, index: u32 },
     /// The enum's variant `index` with its payload's values (the node's type is the enum).
-    Variant { index: u32, payload: Box<[CoreId]> },
+    Variant { index: u32, payload: CoreRange },
     /// Whether `value` (an enum) is its variant `index`.
     Is { value: CoreId, index: u32 },
     /// The payload's value `field` of `value`, which is its variant `index` (tested first).
@@ -133,7 +176,7 @@ pub enum Kind {
     /// `#ir(%x = v, !T = type) -> R { IR }` (the form node): the values and the types it binds.
     Ir { form: NodeId, values: Box<[(IdentifierId, CoreId)]>, types: Box<[(IdentifierId, NodeId)]> },
     /// Statements in order, then the value (none: `()`).
-    Block { stmts: Box<[CoreId]>, value: Option<CoreId> },
+    Block { stmts: CoreRange, value: Option<CoreId> },
     /// A block `break` can leave with a value (`l@ { }`, a `match`): its value is the `break`s'.
     Scope { id: LoopId, body: CoreId },
     Let { local: LocalId, value: CoreId },

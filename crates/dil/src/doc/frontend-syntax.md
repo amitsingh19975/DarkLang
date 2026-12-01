@@ -1381,13 +1381,11 @@ Drop :: fn.trait(r: Requires($T)) {                            // satisfied by a
   mode, statement by statement (`r.method`, `r.function`, `r.field`, `r.op`, `r.assocType`, `r.extends`, `r.require`,
   `r.provide`). A statement that isn't a `Requires` call (a loop over fields) stops collection: the trait is not `complete`.
   One function assembles the header, flattened through refined traits. Check mode asks each of a type: members by name,
-  fields by name and type, operator overloads, and each `require` folded with the subject bound to it. A failed check
-  rejects the overload (bound) or is E310 at an `extend T: Tr` block. Not yet: `r.hasDrop`, associated types, signatures,
-  a `where Tr(T)` clause folded at a call.
-- **What a conformance is checked against (built):** the members each trait requires, refined traits' included, minus what
-  they provide, by name; each must be written in the `extend` block. What is missing is one error per trait at the block
-  (E310), with the trait's declaration of each as a stub. Signatures aren't compared yet, and structural satisfaction (a
-  member written elsewhere) isn't checked yet.
+  fields by name and type, operator overloads, each `require` folded with the subject bound to it, associated types (a member
+  of that name), and a `@drop` function for `r.hasDrop()`. A member's signature is compared: the receiver, the parameters
+  after it and the result, with the subject bound to the type. Members count wherever they are written (any extension of
+  the type the file sees). The same check decides a bound (`a: Tr`), a `where Tr(T)` at a call, and an `extend T: Tr` block
+  (E310, checked at the extension's `Body` stage, when every header can be read).
 - **Satisfaction is structural, and a declaration is the optional enforcement.** A type satisfies a trait if it has the
   members with the required signatures, so no declaration is needed and there is no ceremony; operators keep working (a `+`
   overload satisfies `Add`). `extend T: Trait { ... }` writes the members for a trait and checks them: the error is at the
@@ -1617,6 +1615,15 @@ r     := f(t.view((..)))             // a full range as an argument is parenthes
 - **No currying.** `f(a)` with arguments missing is an error, never a function: named arguments, defaults, overloads and variadics all
   assume one call takes its whole list. Write `f(a, ..)`. A curried form is a library function at compile time (`curry(f)`, section 19's
   type functions), not syntax.
+- **Overloading on the result (Swift's rule, built).** Overloads that take the same parameters and differ only in what they
+  give (`zero :: fn() -> i32`, `zero :: fn() -> i64`) are told apart by the type expected where the call is read: a typed
+  local, a parameter, a return. With nothing expected it is E313, listing them. Overloads that differ in their parameters
+  are told apart by the arguments, never by the result (E277 when the arguments fit both). Use it for conversions a type
+  asks for (`n: i32 = parse(s)`) and constructors with no arguments (`zero()`, `empty()`).
+- **`e.(T)` says the type of `e` inline**, so a call chains without a declaration: `zero().(i64).abs()`, `parse(s).(f64) * 2.0`.
+  It is `e` fitted to `T` as a typed local's value is: an overload on the result picks by it, a literal takes it
+  (`300.(i64)`), and a value of another type is a mismatch. It converts nothing (that is `.to(T)`, `.cast(T)`); it is not an
+  `as` (section 29).
 
 ## 22. Operators
 
@@ -1828,7 +1835,7 @@ The code is `crates/frontend/src/stdlib/core/base.dk` (`ops.dk` declares the ope
   enum's `e.tag()` (section 39). `p.cast(T).write(x)` reads left to right where an infix `as` needed `(p as *T).write(x)`.
   A width that may not fit is a method that says what happens: `(bits - 1).wrapTo(T)` keeps the low bits.
 - **Literals (proposed).** An integer literal is an arbitrary-precision comptime value that takes the type its context
-  asks for if it fits (an error otherwise); with no context it defaults to `i32`, late. A suffix is a name glued to the literal: a type fixes the literal's type (`5u8`, `2.5f32`), and a function declared `fn.suffix` is given the literal (`ms :: fn.suffix(n: i64) -> Duration`, then `2ms`; its one parameter's type is the literal's). Any other name is E311. An exponent needs a `.` (`1.0e3`): `1e3` reads as the suffix `e3`. A
+  asks for if it fits (an error otherwise); with no context it defaults to `i32`, late. A string's prefix is a name glued to it, the same way: a type makes the string that type through its `fromString` (`Path"/tmp"`), and a function declared `fn.prefix` is given it (`sql :: fn.prefix(text: str) -> Query`, then `sql"select 1"`; an interpolated string `re"a{x}"` becomes the parameter's type as any interpolation does). Any other name is E314. A suffix is a name glued to the literal: a type fixes the literal's type (`5u8`, `2.5f32`), and a function declared `fn.suffix` is given the literal (`ms :: fn.suffix(n: i64) -> Duration`, then `2ms`; its one parameter's type is the literal's). Any other name is E311. An exponent needs a `.` (`1.0e3`): `1e3` reads as the suffix `e3`. A
   prefix `-` on a literal folds into it (`-128i8` is valid). `v + 1` broadcasts through a mixed-operand overload.
 - **`usize` and `isize` (proposed)** are their own lane types over the IR `index` (memrefs index with it), with explicit
   conversions to fixed widths.

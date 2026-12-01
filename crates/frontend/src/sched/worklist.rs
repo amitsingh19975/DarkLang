@@ -39,6 +39,12 @@ struct WaitNode {
 #[derive(Default)]
 pub struct Worklist {
     ready: VecDeque<TaskId>,
+    /// High-priority queue used while scouting a wave's first task so its transitive dependencies settle
+    /// before fanning out the remaining wave (eliminates thundering-herd parks on shared `core` dependencies).
+    dep_ready: VecDeque<TaskId>,
+    /// Active scout routing: `(scout_task, dep_watermark)`. While `Some`, waking `scout_task` or any task with
+    /// `id >= dep_watermark` routes to `dep_ready` instead of `ready`.
+    scout: Option<(TaskId, usize)>,
     /// Flat intrusive linked-list pool of `(task, next)` wait edges.
     wait_nodes: Vec<WaitNode>,
     /// Dense waiter list heads for `gen == 0` keys (indexed by `unit_id * STRIDE + stage`), avoiding hashing.
@@ -59,11 +65,44 @@ impl Worklist {
     }
 
     #[inline]
+    pub fn set_scout(&mut self, scout: Option<(TaskId, usize)>) {
+        self.scout = scout;
+    }
+
+    #[inline]
     pub fn add(&mut self, t: TaskId) {
         debug_assert_eq!(t.index(), self.place.len(), "tasks are added in id order");
         self.place.push(Where::Ready);
         self.parked.push(Parked::default());
         self.ready.push_back(t);
+    }
+
+    #[inline]
+    pub fn add_dep(&mut self, t: TaskId) {
+        debug_assert_eq!(t.index(), self.place.len(), "tasks are added in id order");
+        self.place.push(Where::Ready);
+        self.parked.push(Parked::default());
+        self.dep_ready.push_front(t);
+    }
+
+    #[inline]
+    pub fn add_dep_back(&mut self, t: TaskId) {
+        debug_assert_eq!(t.index(), self.place.len(), "tasks are added in id order");
+        self.place.push(Where::Ready);
+        self.parked.push(Parked::default());
+        self.dep_ready.push_back(t);
+    }
+
+    #[inline]
+    pub fn pop_dep(&mut self) -> Option<TaskId> {
+        let t = self.dep_ready.pop_front()?;
+        self.place[t.index()] = Where::Running;
+        Some(t)
+    }
+
+    #[inline]
+    pub fn has_dep(&self) -> bool {
+        !self.dep_ready.is_empty()
     }
 
     #[inline]
@@ -93,6 +132,21 @@ impl Worklist {
         self.push_ready(t)
     }
 
+    /// Returns a not-yet-run task to the front of `ready` (used when deferring a higher-tier wave slice).
+    #[inline]
+    pub fn put_front_ready(&mut self, t: TaskId) {
+        self.place[t.index()] = Where::Ready;
+        self.ready.push_front(t);
+    }
+
+    /// Returns a not-yet-run task to the back of `ready` (used after a lower-tier wave commits so tasks woken
+    /// by the lower tier run before the deferred higher tier).
+    #[inline]
+    pub fn put_back_ready(&mut self, t: TaskId) {
+        self.place[t.index()] = Where::Ready;
+        self.ready.push_back(t);
+    }
+
     #[inline]
     pub fn finish(&mut self, t: TaskId, failed: bool) {
         self.place[t.index()] = if failed { Where::Failed } else { Where::Done };
@@ -101,7 +155,13 @@ impl Worklist {
     #[inline]
     fn push_ready(&mut self, t: TaskId) {
         self.place[t.index()] = Where::Ready;
-        self.ready.push_back(t);
+        if let Some((scout, watermark)) = self.scout
+            && (t == scout || t.index() >= watermark)
+        {
+            self.dep_ready.push_front(t);
+        } else {
+            self.ready.push_back(t);
+        }
     }
 
     #[inline]
@@ -255,7 +315,7 @@ impl Worklist {
 
     #[inline]
     pub fn has_ready(&self) -> bool {
-        !self.ready.is_empty()
+        !self.ready.is_empty() || !self.dep_ready.is_empty()
     }
 
     #[inline]

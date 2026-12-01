@@ -521,6 +521,15 @@ impl<'a> Folder<'a> {
                         let what = format!("{} argument(s), not {}", params.len(), values.len());
                         return self.fail(env, n, Problem::BadArguments { what });
                     }
+                    if let Some(caches) = self.caches.as_deref_mut() {
+                        let key: (EntityId, SmallVec<[CtValue; 2]>) = (entity, values.iter().cloned().collect());
+                        if let Some(&ty) = caches.nominal_inst.get(&key) {
+                            return Ok(CtValue::Type(ty));
+                        }
+                        let ty = self.s.types.intern(Type::Nominal { entity, args: values.into() });
+                        caches.nominal_inst.insert(key, ty);
+                        return Ok(CtValue::Type(ty));
+                    }
                     Ok(CtValue::Type(self.s.types.intern(Type::Nominal {
                         entity,
                         args: values.into(),
@@ -591,8 +600,17 @@ impl<'a> Folder<'a> {
         if args.len() == h.params.len() {
             self.generic_stop(args)?;
             let key: (EntityId, SmallVec<[CtValue; 4]>) = (f, args.iter().cloned().collect());
-            if let Some(v) = self.s.memo.results.get(&key) {
+            if let Some(caches) = self.caches.as_deref()
+                && let Some(v) = caches.memo.get(&key)
+            {
                 return Ok(v.clone());
+            }
+            if let Some(v) = self.s.memo.results.get(&key) {
+                let v = v.clone();
+                if let Some(caches) = self.caches.as_deref_mut() {
+                    caches.memo.insert(key, v.clone());
+                }
+                return Ok(v);
             }
             let Some(body) = h.body else {
                 return self.fail(env, n, Problem::NeedsVm);
@@ -608,7 +626,10 @@ impl<'a> Folder<'a> {
             let result = self.fold(&inner, body);
             self.depth -= 1;
             let v = result?;
-            self.s.memo.results.insert(key, v.clone());
+            self.s.memo.results.insert(key.clone(), v.clone());
+            if let Some(caches) = self.caches.as_deref_mut() {
+                caches.memo.insert(key, v.clone());
+            }
             return Ok(v);
         }
         let mut given: SmallVec<[Option<CtValue>; 4]> = SmallVec::with_capacity(h.params.len());
@@ -645,8 +666,17 @@ impl<'a> Folder<'a> {
             return self.fail(env, n, Problem::NeedsVm);
         };
         let key = (f, values);
-        if let Some(v) = self.s.memo.results.get(&key) {
+        if let Some(caches) = self.caches.as_deref()
+            && let Some(v) = caches.memo.get(&key)
+        {
             return Ok(v.clone());
+        }
+        if let Some(v) = self.s.memo.results.get(&key) {
+            let v = v.clone();
+            if let Some(caches) = self.caches.as_deref_mut() {
+                caches.memo.insert(key, v.clone());
+            }
+            return Ok(v);
         }
         if self.depth >= MAX_DEPTH {
             return self.fail(env, n, Problem::TooDeep);
@@ -655,7 +685,10 @@ impl<'a> Folder<'a> {
         let result = self.fold(&inner, body);
         self.depth -= 1;
         let v = result?;
-        self.s.memo.results.insert(key, v.clone());
+        self.s.memo.results.insert(key.clone(), v.clone());
+        if let Some(caches) = self.caches.as_deref_mut() {
+            caches.memo.insert(key, v.clone());
+        }
         Ok(v)
     }
 
@@ -909,6 +942,16 @@ impl<'a> Folder<'a> {
         } else {
             self.ty(env, result)?
         };
+        if params.len() <= 1
+            && let Some(caches) = self.caches.as_deref_mut()
+        {
+            let p0 = params.first().copied().unwrap_or(TypeId::INVALID);
+            let ty = *caches
+                .fn1_types
+                .entry((p0, result))
+                .or_insert_with(|| self.s.types.intern(Type::Fn { params: params.into(), result }));
+            return Ok(CtValue::Type(ty));
+        }
         Ok(CtValue::Type(self.s.types.intern(Type::Fn { params: params.into(), result })))
     }
 

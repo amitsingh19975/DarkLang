@@ -117,7 +117,7 @@ pub fn fold_report<'e>(
             };
             let mut what = Vec::new();
             if !names.is_empty() {
-                what.push(format!("it doesn't have {}", list(names.iter().map(|n| format!("`{n}`")).collect())));
+                what.push(format!("it doesn't have {}", list(names.iter().map(|n| if n.contains(' ') { n.clone() } else { format!("`{n}`") }).collect())));
             }
             if !fields.is_empty() {
                 let field_names = fields.iter().map(|f| format!("`{}`", f.split(':').next().unwrap_or(f).trim())).collect();

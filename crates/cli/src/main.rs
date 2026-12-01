@@ -706,7 +706,7 @@ fn run_frontend(args: &Args) {
         .filter(|&e| {
             let entity = fe.session.entities.get(e);
             (entity.file == program || (args.check_lib && files.contains(&entity.file)))
-                && matches!(entity.kind, EntityKind::Function(_))
+                && matches!(entity.kind, EntityKind::Function(_) | EntityKind::Extension)
         })
         .map(|e| fe.key(UnitId::Entity(e), EntityStage::Body))
         .collect();
@@ -722,7 +722,7 @@ fn run_frontend(args: &Args) {
         let Some(main) = (0..fe.session.entities.len()).map(|i| EntityId::new(i as i32)).find(|&e| {
             let entity = fe.session.entities.get(e);
             entity.file == program
-                && matches!(entity.kind, EntityKind::Function(_))
+                && matches!(entity.kind, EntityKind::Function(_) | EntityKind::Extension)
                 && entity.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == function.as_str())
         }) else {
             eprintln!("error: the program has no function `{function}` to run");

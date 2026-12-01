@@ -263,7 +263,20 @@ impl<'a> Checker<'a> {
             }
             _ => {
                 let what_str = self.format_callee(what);
-                self.problem(n, Problem::Ambiguous(what_str))
+                // the same arguments fit each, and each gives another type: the type expected where the call is read picks
+                // (Swift's overloading on the result); the call reads as a value of no type until then
+                // (only overloads that take the same parameters: ones that differ in them are an ambiguity of the arguments)
+                let mut results: SmallVec<[TypeId; 2]> = SmallVec::new();
+                for (_, fit, _) in &fits {
+                    if results.contains(&fit.result) || fit.params != fits[0].1.params {
+                        return self.problem(n, Problem::Ambiguous(what_str));
+                    }
+                    results.push(fit.result);
+                }
+                let args: SmallVec<[(NodeId, Val); 4]> = vals.iter().copied().collect();
+                let fits = fits.into_iter().map(|(f, fit, _)| (f, fit.params, fit.result)).collect();
+                self.walk.by_result.insert(n, super::ByResult { what: what_str, fits, args });
+                Err(Visit::Soft)
             }
         }
     }
@@ -404,7 +417,38 @@ impl<'a> Checker<'a> {
         any_open: bool,
         mut sig_match: Option<&mut bool>,
     ) -> Result<Option<Fit>, Visit> {
-        let fit = if inst_idx.is_none() {
+        let fit = if let Some(idx) = inst_idx {
+            let (_, ext, ref ext_args) = self.instances[idx];
+            let key = (f, ext, ext_args.iter().cloned().collect(), binders);
+            if let Some(cached) = self.caches.inst_candidates.get(&key) {
+                match cached {
+                    Some(fit) => {
+                        if let Some(flag) = sig_match.as_deref_mut()
+                            && args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits_ignoring_int_range(v, ty))
+                        {
+                            *flag = true;
+                        }
+                        if !args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty)) {
+                            return Ok(None);
+                        }
+                        let mut fit = fit.clone();
+                        if any_open {
+                            fit.sure = false;
+                        }
+                        return Ok(Some(fit));
+                    }
+                    None => return Ok(None),
+                }
+            }
+            let (solved, clean) = self.instantiate_candidate(f, h, &key.3, Some(idx))?;
+            if clean && solved.as_ref().is_none_or(|fit| fit.sure) {
+                self.caches.inst_candidates.insert(key, solved.clone());
+            }
+            match solved {
+                Some(fit) => fit,
+                None => return Ok(None),
+            }
+        } else {
             let key = (f, binders);
             if let Some(cached) = self.caches.candidates.get(&key) {
                 match cached {
@@ -430,12 +474,6 @@ impl<'a> Checker<'a> {
             if clean && solved.as_ref().is_none_or(|fit| fit.sure) {
                 self.caches.candidates.insert(key, solved.clone());
             }
-            match solved {
-                Some(fit) => fit,
-                None => return Ok(None),
-            }
-        } else {
-            let (solved, _) = self.instantiate_candidate(f, h, &binders, inst_idx)?;
             match solved {
                 Some(fit) => fit,
                 None => return Ok(None),
@@ -497,8 +535,17 @@ impl<'a> Checker<'a> {
                 }
                 continue;
             }
+            let memo_key = (pred, smallvec::smallvec![CtValue::Type(t)]);
+            if let Some(cached) = self.caches.memo.get(&memo_key) {
+                if matches!(cached, CtValue::Bool(true)) {
+                    continue;
+                }
+                return Ok((None, true));
+            }
             match folder.apply(&env, entity.node, pred, &[CtValue::Type(t)]) {
-                Ok(CtValue::Bool(true)) => {}
+                Ok(v @ CtValue::Bool(true)) => {
+                    self.caches.memo.insert(memo_key, v);
+                }
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
                 // a binder of this body: its bounds say it, or the instance will
                 Err(Stop::Generic) => {
@@ -506,7 +553,13 @@ impl<'a> Checker<'a> {
                         sure = false;
                     }
                 }
-                _ => return Ok((None, folder.problems.is_empty())),
+                Ok(v) => {
+                    if folder.problems.is_empty() {
+                        self.caches.memo.insert(memo_key, v);
+                    }
+                    return Ok((None, folder.problems.is_empty()));
+                }
+                Err(_) => return Ok((None, folder.problems.is_empty())),
             }
         }
 
@@ -540,8 +593,8 @@ impl<'a> Checker<'a> {
         }
 
         if let Some(w) = h.where_ {
-            match folder.fold(&env, w) {
-                Ok(CtValue::Bool(true)) => {}
+            match self.where_holds(&mut folder, &env, w)? {
+                Ok(true) => {}
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
                 Err(Stop::Generic) => sure = false,
                 _ => return Ok((None, folder.problems.is_empty())),

@@ -248,6 +248,12 @@ node_kinds! {
     Extend,
     /// `: A, B(x)` after `trait` or an extension's target: the traits it refines or conforms to, each a type.
     Supers,
+    /// `e.(T)`: `e` as the type `T` (value, type). It converts nothing: a call overloaded on its result picks by it, a
+    /// literal takes it, and anything else must already be `T`.
+    Ascribe,
+    /// `sql"select 1"`, `re"a{x}"`: a string and the prefix glued to it (`Name`, string): a type the string takes (through
+    /// its `fromString`), or an `fn.prefix` it is given to.
+    Prefixed,
     /// `5u8`, `2.5ms`, `3x`: a literal and the suffix glued to it (literal, `Name`): a type the literal takes, or an
     /// `fn.suffix` it is given to.
     Suffixed,

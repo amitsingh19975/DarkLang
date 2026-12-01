@@ -519,6 +519,8 @@ impl Declarer<'_> {
             Flavour::Pure
         } else if id == self.common.suffix {
             Flavour::Suffix
+        } else if id == self.common.prefix {
+            Flavour::Prefix
         } else {
             Flavour::Plain
         }

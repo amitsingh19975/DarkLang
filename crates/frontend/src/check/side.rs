@@ -164,6 +164,61 @@ impl Side {
     }
 }
 
+/// Raw buffer pointers into a pre-allocated full-file [`Side`] (`base == 0`), used during parallel `CheckTask`
+/// waves so workers copy strictly disjoint body ranges `[first(body)..=body]` directly without a `SideSlab` copy
+/// or sequential `commit` merge.
+#[derive(Clone, Copy)]
+pub(crate) struct DirectSide {
+    state: *mut NodeState,
+    ty: *mut TypeId,
+    res: *mut PackedRes,
+    len: usize,
+}
+
+// SAFETY: `DirectSide` is only written at strictly disjoint `[lo..lo+n]` ranges (one per top-level function body)
+// while the backing `Side` vectors remain stationary and unaliased for the duration of `rayon::scope`.
+unsafe impl Send for DirectSide {}
+unsafe impl Sync for DirectSide {}
+
+impl DirectSide {
+    #[inline]
+    pub(crate) fn from_side(side: &mut Side) -> Self {
+        debug_assert_eq!(side.base, 0);
+        DirectSide {
+            state: side.state.as_mut_ptr(),
+            ty: side.ty.as_mut_ptr(),
+            res: side.res.as_mut_ptr(),
+            len: side.state.len(),
+        }
+    }
+
+    /// Copies `src`'s dense arrays directly into `[src.base .. src.base + src.state.len()]`.
+    ///
+    /// # Safety
+    /// Caller must guarantee `[src.base .. src.base + src.state.len()]` is strictly disjoint from every range
+    /// concurrently read or written by any other thread, and that the backing `Side` is not reallocated or
+    /// accessed through `&Side`/`&mut Side` until the parallel wave completes.
+    #[inline]
+    pub(crate) unsafe fn write_disjoint(&self, src: &Side) {
+        let lo = src.base;
+        let n = src.state.len();
+        debug_assert!(lo + n <= self.len);
+        unsafe {
+            let st_dst = std::slice::from_raw_parts_mut(self.state.add(lo), n);
+            let ty_dst = std::slice::from_raw_parts_mut(self.ty.add(lo), n);
+            let res_dst = std::slice::from_raw_parts_mut(self.res.add(lo), n);
+            debug_assert!(
+                st_dst.iter().all(|&s| s == NodeState::Unvisited),
+                "overlapping direct Side write at {lo}..{}",
+                lo + n
+            );
+            st_dst.copy_from_slice(&src.state);
+            ty_dst.copy_from_slice(&src.ty);
+            res_dst.copy_from_slice(&src.res);
+        }
+    }
+}
+
 /// Flat reusable slab collecting completed body `Side` slices across an entire parallel chunk (3 `Vec`s per chunk
 /// instead of 3 `Vec`s per function, eliminating cross-thread allocator contention during parallel body checking).
 #[derive(Default)]
@@ -192,8 +247,10 @@ impl SideSlab {
     }
 
     /// Merges the slice at `(offset, base, len)` from this slab into `dst` (`dst.base == 0`).
+    /// When `has_jumps` is false (no inner `#run` subtrees were jumped over), the destination range is untouched
+    /// and can be copied directly with three contiguous `memcpy`s.
     #[inline]
-    pub(crate) fn merge_range_into(&self, offset: u32, base: u32, len: u32, dst: &mut Side) {
+    pub(crate) fn merge_range_into(&self, offset: u32, base: u32, len: u32, has_jumps: bool, dst: &mut Side) {
         debug_assert_eq!(dst.base, 0);
         let off = offset as usize;
         let lo = base as usize;
@@ -204,6 +261,12 @@ impl SideSlab {
         let st_dst = &mut dst.state[lo..lo + n];
         let ty_dst = &mut dst.ty[lo..lo + n];
         let res_dst = &mut dst.res[lo..lo + n];
+        if !has_jumps {
+            st_dst.copy_from_slice(st_src);
+            ty_dst.copy_from_slice(ty_src);
+            res_dst.copy_from_slice(res_src);
+            return;
+        }
         for i in 0..n {
             let st = st_src[i];
             if st != NodeState::Unvisited {

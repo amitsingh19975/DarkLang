@@ -214,10 +214,6 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             let where_ = tree.child(n, 2);
             let where_ = (tree.kind(where_) == K::Where).then(|| tree.child(where_, 0));
             // `extend T: A, B { ... }`: the members each trait asks for are written in this block
-            let traits = super::traits::supers(f, &env, tree.child(n, 1))?;
-            if !traits.is_empty() {
-                super::traits::conforms(f, &env, n, target, &traits)?;
-            }
             Ok(Header::Extension { target, binders, where_ })
         }
         EntityKind::Library => library(f, &env, tree.child(n, 3)),

@@ -36,6 +36,8 @@ pub struct TraitHeader {
     pub ops: Vec<IdentifierId>,
     /// `r.require(c, why)`: conditions the subject must meet.
     pub conditions: Vec<Condition>,
+    /// `r.hasDrop()`: the type has a function marked `@drop` (section 26).
+    pub has_drop: bool,
     /// Collection went to the end of the body (no step needed a concrete subject): only then can a generic body rely on
     /// the list being all there is.
     pub complete: bool,
@@ -77,6 +79,7 @@ enum Reg {
     Op(IdentifierId),
     Extends(EntityId),
     Require(NodeId, String),
+    HasDrop,
     /// A step that needs a concrete subject: collection stops there.
     Stop,
 }
@@ -198,30 +201,58 @@ pub(super) fn builder(f: &mut Folder<'_>, e: EntityId, env: &Env, func: NodeId) 
             regs.push(Reg::Stop);
             break;
         }
-        let what = f.s.stores.identifiers().get(f.ident(env.file, tree.child(callee, 1)).0).to_string();
-        let args: Vec<NodeId> = tree.nodes(call).skip(1).map(|a| if tree.kind(a) == K::NamedArg { tree.child(a, 1) } else { a }).collect();
+        let what_id = f.ident(env.file, tree.child(callee, 1)).0;
+        let args: smallvec::SmallVec<[NodeId; 4]> = tree
+            .nodes(call)
+            .skip(1)
+            .map(|a| if tree.kind(a) == K::NamedArg { tree.child(a, 1) } else { a })
+            .collect();
         let name = |f: &Folder<'_>, i: usize| -> Result<Option<IdentifierId>, Stop> {
             match args.get(i) {
                 Some(&a) => Ok(string_of(f, env, a)?.map(|s| f.s.stores.identifiers().intern(&s))),
                 None => Ok(None),
             }
         };
-        let reg = match what.as_str() {
-            "method" | "function" => name(f, 0)?.map(|n| {
-                let kind = if what == "method" { ReqKind::Method } else { ReqKind::Function };
+        enum What {
+            Method,
+            Function,
+            AssocType,
+            Field,
+            Op,
+            Extends,
+            Require,
+            Provide,
+            HasDrop,
+            Stop,
+        }
+        let what = match f.s.stores.identifiers().get(what_id) {
+            "method" => What::Method,
+            "function" => What::Function,
+            "assocType" => What::AssocType,
+            "field" => What::Field,
+            "op" => What::Op,
+            "extends" => What::Extends,
+            "require" => What::Require,
+            "provide" => What::Provide,
+            "hasDrop" => What::HasDrop,
+            _ => What::Stop,
+        };
+        let reg = match what {
+            What::Method | What::Function => name(f, 0)?.map(|n| {
+                let kind = if matches!(what, What::Method) { ReqKind::Method } else { ReqKind::Function };
                 Reg::Required(Requirement { name: n, kind, of: e, node: call })
             }),
-            "assocType" => name(f, 0)?.map(|n| Reg::Required(Requirement { name: n, kind: ReqKind::AssocType, of: e, node: call })),
-            "field" => match (name(f, 0)?, args.get(1)) {
+            What::AssocType => name(f, 0)?.map(|n| Reg::Required(Requirement { name: n, kind: ReqKind::AssocType, of: e, node: call })),
+            What::Field => match (name(f, 0)?, args.get(1)) {
                 (Some(n), Some(&ty)) => Some(Reg::Field(n, ty)),
                 _ => None,
             },
-            "op" => args.first().map(|&a| {
+            What::Op => args.first().map(|&a| {
                 let span = tree.span(a);
                 let text = crate::report::source_text(f.tokens(env.file), span.start_index(), span.end_index());
                 Reg::Op(f.s.stores.identifiers().intern(text.trim_matches('"')))
             }),
-            "extends" => match args.first() {
+            What::Extends => match args.first() {
                 Some(&a) => match f.fold(env, a) {
                     Ok(v) => trait_named(f, &v).map(Reg::Extends),
                     Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
@@ -229,15 +260,14 @@ pub(super) fn builder(f: &mut Folder<'_>, e: EntityId, env: &Env, func: NodeId) 
                 },
                 None => None,
             },
-            "require" => match (args.first(), args.get(1)) {
+            What::Require => match (args.first(), args.get(1)) {
                 (Some(&cond), Some(&why)) => Some(Reg::Require(cond, string_of(f, env, why)?.unwrap_or_default())),
                 (Some(&cond), None) => Some(Reg::Require(cond, String::new())),
                 _ => None,
             },
-            "provide" => name(f, 0)?.map(Reg::Provide),
-            // `r.hasDrop()`: what satisfies it is a `@drop` function (section 26), not checked yet
-            "hasDrop" => None,
-            _ => Some(Reg::Stop),
+            What::Provide => name(f, 0)?.map(Reg::Provide),
+            What::HasDrop => Some(Reg::HasDrop),
+            What::Stop => Some(Reg::Stop),
         };
         match reg {
             Some(Reg::Stop) => {
@@ -273,6 +303,7 @@ fn assemble(f: &mut Folder<'_>, e: EntityId, regs: Vec<Reg>, subject: Identifier
         fields: Vec::new(),
         ops: Vec::new(),
         conditions: Vec::new(),
+        has_drop: false,
         complete: true,
     };
     for reg in regs {
@@ -287,10 +318,12 @@ fn assemble(f: &mut Folder<'_>, e: EntityId, regs: Vec<Reg>, subject: Identifier
             Reg::Extends(t) if !h.supers.contains(&t) => h.supers.push(t),
             Reg::Extends(_) => {}
             Reg::Require(node, why) => h.conditions.push(Condition { node, subject, why, of: e }),
+            Reg::HasDrop => h.has_drop = true,
             Reg::Stop => h.complete = false,
         }
     }
-    for &s in &h.supers.clone() {
+    for i in 0..h.supers.len() {
+        let s = h.supers[i];
         let Header::Trait(sh) = f.header(s)? else { continue };
         for r in &sh.required {
             if !h.required.iter().any(|q| q.name == r.name) {
@@ -309,6 +342,7 @@ fn assemble(f: &mut Folder<'_>, e: EntityId, regs: Vec<Reg>, subject: Identifier
             }
         }
         h.conditions.extend(sh.conditions.iter().cloned());
+        h.has_drop |= sh.has_drop;
         h.complete &= sh.complete;
     }
     // what a refining trait provides answers what a trait it refines requires
@@ -349,9 +383,13 @@ pub fn failed_conditions(f: &mut Folder<'_>, h: &TraitHeader, t: TypeId) -> Resu
 
 /// Whether the struct `t` has a field `name` of the type written at `ty` (folded with the subject bound to `t`).
 pub fn has_field(f: &mut Folder<'_>, t: TypeId, name: IdentifierId, ty: NodeId, subject: IdentifierId, file: crate::ids::FileId) -> Result<bool, Stop> {
-    let Type::Nominal { entity, args } = f.s.types.get(t).clone() else { return Ok(false) };
+    let entity = match f.s.types.get(t) {
+        Type::Nominal { entity, .. } => *entity,
+        _ => return Ok(false),
+    };
     let Header::Record(rec) = f.header(entity)? else { return Ok(false) };
     let Some(field) = rec.fields.iter().find(|fl| fl.name == name) else { return Ok(false) };
+    let field_ty = field.ty;
     let mut env = Env::new(file);
     env.bind(subject, CtValue::Type(t));
     let want = match f.ty(&env, ty) {
@@ -359,13 +397,16 @@ pub fn has_field(f: &mut Folder<'_>, t: TypeId, name: IdentifierId, ty: NodeId, 
         Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
         Err(_) => return Ok(true),
     };
-    Ok(crate::types::subst::subst(f.s, field.ty, entity, &args) == want)
+    let actual = match f.s.types.get(t) {
+        Type::Nominal { args, .. } if !args.is_empty() => crate::types::subst::subst(f.s, field_ty, entity, args),
+        _ => field_ty,
+    };
+    Ok(actual == want)
 }
 
 /// A required member as the declaration to write: the sugar's as the trait writes it (`area :: fn(self) -> f64`), a
 /// registration's from its name and signature (`r.method("bark", fn() -> i32)` is `bark :: fn(self) -> i32`).
-fn stub(f: &Folder<'_>, r: &Requirement) -> String {
-    let s = f.s;
+fn stub(s: &crate::session::Session, r: &Requirement) -> String {
     let file = s.entities.get(r.of).file;
     let (t, toks) = (s.sources.tree(file), s.sources.lexed(file));
     let text = |n: NodeId| {
@@ -379,7 +420,7 @@ fn stub(f: &Folder<'_>, r: &Requirement) -> String {
     if r.kind == ReqKind::AssocType {
         return format!("{name} :: <a type>");
     }
-    let sig = t.nodes(r.node).nth(2).map(|n| text(n)).unwrap_or_else(|| "fn()".to_owned());
+    let sig = t.nodes(r.node).nth(2).map(text).unwrap_or_else(|| "fn()".to_owned());
     if r.kind != ReqKind::Method {
         return format!("{name} :: {sig}");
     }
@@ -392,42 +433,479 @@ fn stub(f: &Folder<'_>, r: &Requirement) -> String {
     format!("{name} :: {sig}")
 }
 
-/// `extend T: A, B { members }`: each member the traits (and the traits they refine) require and don't provide is written in
-/// the block, each field they ask for is the type's, and each `require` holds for it; what is missing is reported at the
-/// block, with a stub for each (E310).
-pub(super) fn conforms(f: &mut Folder<'_>, env: &Env, ext: NodeId, target: TypeId, traits: &[EntityId]) -> Result<(), Stop> {
-    let tree = f.tree(env.file);
-    let written: Vec<IdentifierId> = tree
-        .nodes(ext)
-        .skip(3)
-        .filter(|&m| matches!(tree.kind(m), K::Const | K::Var) && tree.kind(tree.child(m, 1)) == K::Name)
-        .map(|m| f.ident(env.file, tree.child(m, 1)).0)
-        .collect();
-    for &tr in traits {
-        let Header::Trait(h) = f.header(tr)? else { continue };
-        let s = f.s;
-        let missing: Vec<Requirement> = h.required.iter().filter(|r| !written.contains(&r.name)).copied().collect();
-        let names: Vec<String> = missing.iter().map(|r| s.stores.identifiers().get(r.name).to_string()).collect();
-        let stubs: Vec<String> = missing.iter().map(|r| stub(f, r)).collect();
-        let mut fields = Vec::new();
-        for &(name, ty, owner) in &h.fields {
-            let file = s.entities.get(owner).file;
-            let subject = subject_of(f, owner);
-            if !has_field(f, target, name, ty, subject, file)? {
-                let field = s.stores.identifiers().get(name).to_string();
-                let (t, toks) = (s.sources.tree(file), s.sources.lexed(file));
-                let span = t.span(ty);
-                fields.push(format!("{field}: {}", crate::report::source_text(toks, span.start_index(), span.end_index())));
+/// What a type lacks of a trait: empty when it satisfies it.
+#[derive(Default)]
+pub struct Lacks {
+    /// Members it doesn't have, each as the declaration to write.
+    pub members: Vec<(IdentifierId, String)>,
+    /// Members it has with another signature: the name, what the trait asks, what it has.
+    pub signatures: Vec<(IdentifierId, String, String)>,
+    /// Fields it doesn't have: `name: T`.
+    pub fields: Vec<String>,
+    /// Operators with no overload for it.
+    pub ops: Vec<String>,
+    /// `require` reasons it fails.
+    pub unmet: Vec<String>,
+    /// It has no function marked `@drop`.
+    pub drop: bool,
+}
+
+impl Lacks {
+    pub fn is_empty(&self) -> bool {
+        self.members.is_empty() && self.signatures.is_empty() && self.fields.is_empty() && self.ops.is_empty() && self.unmet.is_empty() && !self.drop
+    }
+}
+
+/// Gathers every extension of `ty` visible from `from` whose members are relevant to `h` (with its unified
+/// generic arguments and borrowed member slice), avoiding repeated import-graph scans, irrelevant extension
+/// header builds, and redundant unifications across a trait's requirements.
+fn matching_extensions<'a>(
+    f: &mut Folder<'a>,
+    from: crate::ids::FileId,
+    ty: TypeId,
+    h: &TraitHeader,
+) -> Result<smallvec::SmallVec<[(smallvec::SmallVec<[CtValue; 2]>, &'a [(IdentifierId, EntityId)]); 4]>, Stop> {
+    let s = f.s;
+    let mut files: smallvec::SmallVec<[crate::ids::FileId; 8]> = smallvec::smallvec![from];
+    if let Some(scope) = s.sources.get(from).scope.get() {
+        files.extend(scope.globs().iter().copied());
+        files.extend(scope.imported_modules().iter().copied());
+    }
+    if let Type::Nominal { entity, .. } = s.types.get(ty) {
+        files.push(s.entities.get(*entity).file);
+    }
+    let mut out = smallvec::SmallVec::new();
+    let mut seen: smallvec::SmallVec<[crate::ids::FileId; 8]> = smallvec::SmallVec::new();
+    for file in files {
+        if seen.contains(&file) {
+            continue;
+        }
+        seen.push(file);
+        let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        for (ext, members) in scope.extensions() {
+            if members.is_empty() {
+                continue;
+            }
+            let relevant = members
+                .iter()
+                .any(|&(m, _)| h.required.iter().any(|r| r.name == m) || h.ops.contains(&m))
+                || (h.has_drop
+                    && members.iter().any(|&(_, e)| {
+                        let entity = s.entities.get(e);
+                        let tree = s.sources.tree(entity.file);
+                        tree.attr(s.sources.lexed(entity.file), tree.child(entity.node, 0), s.common.drop)
+                            .is_some()
+                    }));
+            if !relevant {
+                continue;
+            }
+            let Header::Extension { target, binders, .. } = f.header(*ext)? else { continue };
+            let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
+            if !crate::types::subst::unify(s, *target, ty, *ext, &mut binds) {
+                continue;
+            }
+            let Some(args) = binds.into_iter().collect::<Option<smallvec::SmallVec<[CtValue; 2]>>>() else { continue };
+            out.push((args, members.as_slice()));
+        }
+    }
+    Ok(out)
+}
+
+/// The members named `name` that `from` sees on `ty`, from the extensions of `ty` (its own file's, `from`'s and what
+/// `from` imports): each entity, with its extension's arguments for a generic extension. What the checker's method lookup
+/// finds, read through a folder (waiting on headers).
+pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name: Option<IdentifierId>) -> Result<Vec<(EntityId, Vec<CtValue>)>, Stop> {
+    let s = f.s;
+    let mut files: smallvec::SmallVec<[crate::ids::FileId; 8]> = smallvec::smallvec![from];
+    if let Some(scope) = s.sources.get(from).scope.get() {
+        files.extend(scope.globs().iter().copied());
+        files.extend(scope.imported_modules().iter().copied());
+    }
+    if let Type::Nominal { entity, .. } = s.types.get(ty) {
+        files.push(s.entities.get(*entity).file);
+    }
+    let mut out = Vec::new();
+    let mut seen: smallvec::SmallVec<[crate::ids::FileId; 8]> = smallvec::SmallVec::new();
+    for file in files {
+        if seen.contains(&file) {
+            continue;
+        }
+        seen.push(file);
+        let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        for (ext, members) in scope.extensions() {
+            if name.is_some_and(|n| !members.iter().any(|&(m, _)| m == n)) {
+                continue;
+            }
+            let Header::Extension { target, binders, .. } = f.header(*ext)? else { continue };
+            let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
+            if !crate::types::subst::unify(s, *target, ty, *ext, &mut binds) {
+                continue;
+            }
+            let Some(args) = binds.into_iter().collect::<Option<Vec<CtValue>>>() else { continue };
+            for &(m, e) in members.iter() {
+                if name.is_none_or(|n| n == m) {
+                    out.push((e, args.clone()));
+                }
             }
         }
-        let unmet = failed_conditions(f, h, target)?;
-        if names.is_empty() && fields.is_empty() && unmet.is_empty() {
+    }
+    Ok(out)
+}
+
+/// The parameter types (after the receiver) and result a requirement asks for, with the subject bound to `t`; none when
+/// they can't be folded (then any signature is taken).
+fn required_sig(f: &mut Folder<'_>, r: &Requirement, t: TypeId) -> Result<Option<(smallvec::SmallVec<[TypeId; 4]>, TypeId)>, Stop> {
+    let s = f.s;
+    let file = s.entities.get(r.of).file;
+    let tree = s.sources.tree(file);
+    let mut env = Env::new(file);
+    env.bind(subject_of(f, r.of), CtValue::Type(t));
+    env.bind(s.common.self_type, CtValue::Type(t));
+    let fold = |f: &mut Folder<'_>, n: NodeId| -> Result<Option<TypeId>, Stop> {
+        match f.ty(&env, n) {
+            Ok(t) => Ok(Some(t)),
+            Err(Stop::Wait(k)) => Err(Stop::Wait(k)),
+            Err(_) => Ok(None),
+        }
+    };
+    let fold_fn_node = |f: &mut Folder<'_>, func: NodeId| -> Result<Option<(smallvec::SmallVec<[TypeId; 4]>, TypeId)>, Stop> {
+        let mut params = smallvec::SmallVec::new();
+        for p in tree.nodes(tree.child(func, 1)) {
+            if tree.kind(p) != K::Param {
+                return Ok(None);
+            }
+            let name_node = tree.child(p, 2);
+            if tree.kind(name_node) == K::Name && f.ident(file, name_node).0 == s.common.self_ {
+                continue;
+            }
+            let ty = tree.child(p, 3);
+            let ty = if tree.kind(ty) == K::WithMode { tree.child(ty, 0) } else { ty };
+            match fold(f, ty)? {
+                Some(t) => params.push(t),
+                None => return Ok(None),
+            }
+        }
+        let result = tree.child(func, 2);
+        let result = if tree.kind(result) == K::None {
+            s.types.unit()
+        } else {
+            match fold(f, result)? {
+                Some(t) => t,
+                None => return Ok(None),
+            }
+        };
+        Ok(Some((params, result)))
+    };
+    match tree.kind(r.node) {
+        // the sugar: `name :: fn(self, b: Self) -> Self`
+        K::Const => fold_fn_node(f, tree.child(r.node, 3)),
+        // a registration: `r.method("bark", fn() -> i32)`
+        K::Call => {
+            let Some(sig) = tree.nodes(r.node).nth(2) else { return Ok(None) };
+            if tree.kind(sig) == K::Fn {
+                return fold_fn_node(f, sig);
+            }
+            match fold(f, sig)? {
+                Some(ft) => match s.types.get(ft) {
+                    Type::Fn { params, result } => Ok(Some((params.iter().copied().collect(), *result))),
+                    _ => Ok(None),
+                },
+                None => Ok(None),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The parameter types (after the receiver, when `method`) and result of the member `m` (of an extension with `args`),
+/// and whether it has a receiver. None when it is no function or its signature is open.
+fn member_sig(f: &mut Folder<'_>, m: EntityId, args: &[CtValue]) -> Result<Option<(bool, smallvec::SmallVec<[TypeId; 4]>, TypeId)>, Stop> {
+    let s = f.s;
+    let Header::Function(h) = f.header(m)? else { return Ok(None) };
+    let ext = s.entities.get(m).owner;
+    let concrete = |t: TypeId| match ext {
+        Some(x) if !args.is_empty() => crate::types::subst::subst(s, t, x, args),
+        _ => t,
+    };
+    let receiver = h.params.first().is_some_and(|p| p.name == s.common.self_);
+    let params: smallvec::SmallVec<[TypeId; 4]> = h.params.iter().skip(usize::from(receiver)).map(|p| concrete(p.ty)).collect();
+    let result = h.result.map_or(s.types.unit(), concrete);
+    if params.iter().chain(std::iter::once(&result)).any(|&t| s.types.is_open(t)) {
+        return Ok(None);
+    }
+    Ok(Some((receiver, params, result)))
+}
+
+/// Fast short-circuit structural satisfaction check (`lacks(f, from, tr, t)?.is_empty()`) with zero diagnostic
+/// `String` or stub allocations and a single extension-graph scan.
+pub fn satisfies_trait(f: &mut Folder<'_>, from: crate::ids::FileId, tr: EntityId, t: TypeId) -> Result<bool, Stop> {
+    let s = f.s;
+    let Header::Trait(h) = f.header(tr)? else { return Ok(true) };
+    let need_exts = !h.required.is_empty() || !h.ops.is_empty() || h.has_drop;
+    let exts = if need_exts { matching_extensions(f, from, t, h)? } else { smallvec::SmallVec::new() };
+
+    for r in &h.required {
+        let mut any_named = false;
+        if r.kind == ReqKind::AssocType {
+            for (_, members) in &exts {
+                if members.iter().any(|&(m, _)| m == r.name) {
+                    any_named = true;
+                    break;
+                }
+            }
+            if !any_named {
+                return Ok(false);
+            }
+            continue;
+        }
+        let mut want_sig = None;
+        let mut fits = false;
+        'outer: for (args, members) in &exts {
+            for &(m_name, m) in *members {
+                if m_name != r.name {
+                    continue;
+                }
+                if !any_named {
+                    any_named = true;
+                    want_sig = required_sig(f, r, t)?;
+                    if want_sig.is_none() {
+                        fits = true;
+                        break 'outer;
+                    }
+                }
+                let (want, want_result) = want_sig.as_ref().expect("checked");
+                match member_sig(f, m, args)? {
+                    None => {
+                        fits = true;
+                        break 'outer;
+                    }
+                    Some((receiver, params, result)) => {
+                        if receiver == (r.kind == ReqKind::Method) && &params == want && result == *want_result {
+                            fits = true;
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+        }
+        if !any_named || !fits {
+            return Ok(false);
+        }
+    }
+
+    for &(name, ty, owner) in &h.fields {
+        let file = s.entities.get(owner).file;
+        let subject = subject_of(f, owner);
+        if !has_field(f, t, name, ty, subject, file)? {
+            return Ok(false);
+        }
+    }
+
+    for &op in &h.ops {
+        let has_member = exts.iter().any(|(_, members)| members.iter().any(|&(m, _)| m == op));
+        if has_member {
+            continue;
+        }
+        let has_function = match crate::names::scope::lookup_overloads(&s.sources, &s.entities, from, op) {
+            crate::names::scope::Lookup::Found(ids) => {
+                let mut any = false;
+                for e in ids {
+                    if let Header::Function(fh) = f.header(e)? {
+                        if fh.params.first().is_some_and(|p| p.ty == t || s.types.is_open(p.ty)) {
+                            any = true;
+                            break;
+                        }
+                    }
+                }
+                any
+            }
+            _ => false,
+        };
+        if !has_function {
+            return Ok(false);
+        }
+    }
+
+    for c in &h.conditions {
+        let file = s.entities.get(c.of).file;
+        let mut env = Env::new(file);
+        env.bind(c.subject, CtValue::Type(t));
+        match f.fold(&env, c.node) {
+            Ok(CtValue::Bool(false)) => return Ok(false),
+            Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+            _ => {}
+        }
+    }
+
+    if h.has_drop {
+        let mut has = false;
+        'drop_scan: for (_, members) in &exts {
+            for &(_, m) in *members {
+                let entity = s.entities.get(m);
+                let tree = s.sources.tree(entity.file);
+                if tree.attr(s.sources.lexed(entity.file), tree.child(entity.node, 0), s.common.drop).is_some() {
+                    has = true;
+                    break 'drop_scan;
+                }
+            }
+        }
+        if !has {
+            return Ok(false);
+        }
+    }
+
+    Ok(true)
+}
+
+/// What `t` lacks of the trait `tr`, as `from` sees it (section 20's check mode): each required member (by name, then
+/// signature: the receiver, the parameters after it and the result, with the subject bound to `t`), associated type (a
+/// member of that name), field (name and type), operator overload, `require` condition and `@drop` function.
+pub fn lacks(f: &mut Folder<'_>, from: crate::ids::FileId, tr: EntityId, t: TypeId) -> Result<Lacks, Stop> {
+    let s = f.s;
+    let mut out = Lacks::default();
+    let Header::Trait(h) = f.header(tr)? else { return Ok(out) };
+    let need_exts = !h.required.is_empty() || !h.ops.is_empty() || h.has_drop;
+    let exts = if need_exts { matching_extensions(f, from, t, h)? } else { smallvec::SmallVec::new() };
+
+    for r in &h.required {
+        let mut found: smallvec::SmallVec<[(EntityId, usize); 4]> = smallvec::SmallVec::new();
+        for (ext_idx, (_, members)) in exts.iter().enumerate() {
+            for &(m_name, m) in *members {
+                if m_name == r.name {
+                    found.push((m, ext_idx));
+                }
+            }
+        }
+        if found.is_empty() {
+            out.members.push((r.name, stub(s, r)));
+            continue;
+        }
+        if r.kind == ReqKind::AssocType {
+            continue;
+        }
+        let Some((want, want_result)) = required_sig(f, r, t)? else { continue };
+        let mut fits = false;
+        let mut seen_entity: Option<EntityId> = None;
+        for &(m, ext_idx) in &found {
+            match member_sig(f, m, &exts[ext_idx].0)? {
+                None => {
+                    fits = true;
+                    break;
+                }
+                Some((receiver, params, result)) => {
+                    if receiver == (r.kind == ReqKind::Method) && params == want && result == want_result {
+                        fits = true;
+                        break;
+                    } else if seen_entity.is_none() {
+                        seen_entity = Some(m);
+                    }
+                }
+            }
+        }
+        if !fits {
+            let has = match seen_entity {
+                Some(m) => {
+                    let entity = s.entities.get(m);
+                    let (tree, toks) = (s.sources.tree(entity.file), s.sources.lexed(entity.file));
+                    let span = tree.span(entity.node);
+                    let text = crate::report::source_text(toks, span.start_index(), span.end_index());
+                    text.split(['{', '=']).next().unwrap_or(&text).trim().to_owned()
+                }
+                None => String::new(),
+            };
+            out.signatures.push((r.name, stub(s, r), has));
+        }
+    }
+    for &(name, ty, owner) in &h.fields {
+        let file = s.entities.get(owner).file;
+        let subject = subject_of(f, owner);
+        if !has_field(f, t, name, ty, subject, file)? {
+            let (tree, toks) = (s.sources.tree(file), s.sources.lexed(file));
+            let span = tree.span(ty);
+            let field = s.stores.identifiers().get(name);
+            out.fields.push(format!("{field}: {}", crate::report::source_text(toks, span.start_index(), span.end_index())));
+        }
+    }
+    for &op in &h.ops {
+        let has_member = exts.iter().any(|(_, members)| members.iter().any(|&(m, _)| m == op));
+        let has_function = if has_member {
+            false
+        } else {
+            match crate::names::scope::lookup_overloads(&s.sources, &s.entities, from, op) {
+                crate::names::scope::Lookup::Found(ids) => {
+                    let mut any = false;
+                    for e in ids {
+                        if let Header::Function(fh) = f.header(e)? {
+                            if fh.params.first().is_some_and(|p| p.ty == t || s.types.is_open(p.ty)) {
+                                any = true;
+                                break;
+                            }
+                        }
+                    }
+                    any
+                }
+                _ => false,
+            }
+        };
+        if !has_member && !has_function {
+            out.ops.push(s.stores.identifiers().get(op).to_string());
+        }
+    }
+    out.unmet = failed_conditions(f, h, t)?;
+    if h.has_drop {
+        let mut has = false;
+        'drop_scan: for (_, members) in &exts {
+            for &(_, m) in *members {
+                let entity = s.entities.get(m);
+                let tree = s.sources.tree(entity.file);
+                if tree.attr(s.sources.lexed(entity.file), tree.child(entity.node, 0), s.common.drop).is_some() {
+                    has = true;
+                    break 'drop_scan;
+                }
+            }
+        }
+        out.drop = !has;
+    }
+    Ok(out)
+}
+
+/// `extend T: A, B { members }` (checked once every header can be read): what `T` lacks of each trait, wherever its
+/// members are written, is reported at the block (E310) with the declarations to write.
+pub fn conforms(f: &mut Folder<'_>, ext: EntityId) -> Result<(), Stop> {
+    let s = f.s;
+    let entity = *s.entities.get(ext);
+    let tree = s.sources.tree(entity.file);
+    let Header::Extension { target, .. } = f.header(ext)? else { return Ok(()) };
+    let target = *target;
+    let mut env = Env::new(entity.file);
+    env.bind(s.common.self_type, CtValue::Type(target));
+    let traits = supers(f, &env, tree.child(entity.node, 1))?;
+    for tr in traits {
+        let l = lacks(f, entity.file, tr, target)?;
+        if l.is_empty() {
             continue;
         }
         let tr_name = s.entities.get(tr).name.map(|n| s.stores.identifiers().get(n).to_string()).unwrap_or_default();
         let ty = crate::types::display::name(s, target);
-        let at = tree.span(ext).start_index();
-        f.problems.push(Located { file: env.file, at, problem: Problem::MissingMembers { ty, tr: tr_name, names, stubs, fields, unmet } });
+        let at = tree.span(entity.node).start_index();
+        let mut names: Vec<String> = l.members.iter().map(|(n, _)| s.stores.identifiers().get(*n).to_string()).collect();
+        let mut stubs: Vec<String> = l.members.iter().map(|(_, st)| st.clone()).collect();
+        for (n, want, has) in &l.signatures {
+            names.push(format!("{} (another signature)", s.stores.identifiers().get(*n)));
+            stubs.push(format!("{want}    (it has `{has}`)"));
+        }
+        for op in &l.ops {
+            names.push(format!("an overload of {op}"));
+        }
+        if l.drop {
+            names.push("a `@drop` function".to_owned());
+            stubs.push("@drop drop :: fn(move self) { ... }".to_owned());
+        }
+        f.problems.push(Located {
+            file: entity.file,
+            at,
+            problem: Problem::MissingMembers { ty, tr: tr_name, names, stubs, fields: l.fields, unmet: l.unmet },
+        });
     }
     Ok(())
 }

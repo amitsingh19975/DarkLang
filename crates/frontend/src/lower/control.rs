@@ -242,7 +242,7 @@ impl<'a> FnCx<'a> {
             return Some((left, false));
         }
         let Kind::Call { f, args } = &core.node(c).kind else { return None };
-        let [Arg::Value(a), Arg::Value(b)] = args.as_ref() else { return None };
+        let [Arg::Value(a), Arg::Value(b)] = core.args(*args) else { return None };
         let op = self.affine_op(*f)?;
         if !self.is_integer(*a) || !self.is_integer(*b) {
             return None;
@@ -268,7 +268,7 @@ impl<'a> FnCx<'a> {
             Kind::Local(l) if self.affine_ivs.contains(l) => Some(Linear { constant: 0, terms: smallvec::smallvec![(*l, 1)] }),
             Kind::Call { f, args } => {
                 let op = self.affine_op(*f)?;
-                match (op, args.as_ref()) {
+                match (op, self.core.args(*args)) {
                     (AffineOp::Sub, [Arg::Value(a)]) => Some(Linear::default().sub(&self.linear(*a)?)),
                     (AffineOp::Add, [Arg::Value(a), Arg::Value(b)]) => Some(self.linear(*a)?.add(&self.linear(*b)?)),
                     (AffineOp::Sub, [Arg::Value(a), Arg::Value(b)]) => Some(self.linear(*a)?.sub(&self.linear(*b)?)),
