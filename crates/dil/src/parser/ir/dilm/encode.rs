@@ -34,6 +34,8 @@ pub(super) struct ItemData {
     pub interface: Option<Interface>,
     /// The function is marked `inline`: a program that calls it needs the body.
     pub inline: bool,
+    /// The function is marked `noexit` or `pure` (`pure` implies `noexit`): promises not to terminate the host process.
+    pub noexit: bool,
     /// The other top-level items that types of the item name (the `type.def` of a type it applies): they must be loaded before it.
     pub needs: Vec<String>,
 }
@@ -66,7 +68,8 @@ pub(super) fn encode(ctx: &Context, module: &Module, root: OpId) -> Result<ItemD
         None
     };
     let inline = has_attr(ctx, module, data.attrs, "inline");
-    Ok(ItemData { body, hash: hash128(&canonical), refs, interface, inline, needs })
+    let noexit = has_attr(ctx, module, data.attrs, "noexit") || has_attr(ctx, module, data.attrs, "pure");
+    Ok(ItemData { body, hash: hash128(&canonical), refs, interface, inline, noexit, needs })
 }
 
 /// Whether the attribute dictionary has the key `key`.

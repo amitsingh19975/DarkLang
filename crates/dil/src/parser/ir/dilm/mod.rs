@@ -165,6 +165,8 @@ pub struct Item {
     pub deps: Vec<String>,
     /// The function is marked `inline`: a program that calls it needs the body.
     pub inline: bool,
+    /// The function is marked `noexit` or `pure`: promises not to terminate the host process (`exit`/`abort`).
+    pub noexit: bool,
     /// The items whose definitions its types name (a `type.def` it applies): they are loaded before it. Also in `deps`.
     pub needs: Vec<String>,
     /// The declaration of the function (`func.func private @name(types) -> types` with the attributes of the checks), when the item is a function that
@@ -262,6 +264,7 @@ struct Entry {
     hash: u128,
     generic: bool,
     inline: bool,
+    noexit: bool,
     kind: Payload,
     source: Option<SourceRange>,
     deps: Vec<String>,
@@ -413,6 +416,7 @@ fn write_full(
             hash: data.hash,
             generic,
             inline: data.inline,
+            noexit: data.noexit,
             kind,
             source: source_range(ctx, module, op),
             deps,
@@ -442,7 +446,13 @@ fn write_full(
         out.str(&e.name);
         out.str(&e.op);
         out.u128_le(e.hash);
-        out.u8(u8::from(e.generic) | (u8::from(e.inline) << 1) | (u8::from(e.interface.is_some()) << 2) | (u8::from(e.source_map.is_some()) << 3));
+        out.u8(
+            u8::from(e.generic)
+                | (u8::from(e.inline) << 1)
+                | (u8::from(e.interface.is_some()) << 2)
+                | (u8::from(e.source_map.is_some()) << 3)
+                | (u8::from(e.noexit) << 4),
+        );
         out.u8(e.kind.code());
         match &e.source {
             Some(s) => {
@@ -639,6 +649,7 @@ impl DilmFile {
             let inline = flags & 2 != 0;
             let has_interface = flags & 4 != 0;
             let has_map = flags & 8 != 0;
+            let noexit = flags & 16 != 0;
             let kind = match r.u8()? {
                 0 => Payload::Ir,
                 1 => Payload::Mlir,
@@ -683,7 +694,7 @@ impl DilmFile {
             for _ in 0..r.count()? {
                 artifacts.push(ArtifactEntry { kind: r.str()?.to_owned(), key: r.str()?.to_owned(), offset: r.index()?, len: r.index()? });
             }
-            items.push(Item { name, op, hash, generic, payload: kind, source, deps, inline, needs, interface, source_map, artifacts, offset, len });
+            items.push(Item { name, op, hash, generic, payload: kind, source, deps, inline, noexit, needs, interface, source_map, artifacts, offset, len });
         }
         // the bytes of the items start where the index ends
         let bodies = MAGIC.len() + r.consumed();

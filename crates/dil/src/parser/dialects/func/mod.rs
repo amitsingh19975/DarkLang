@@ -206,6 +206,7 @@ impl crate::parser::verify::DialectVerify for FuncDialect {
                     );
                 }
             }
+            self.check_naked(cx, op);
             if let Some(dict) = target_attribute(cx.module(), cx.ctx(), op) {
                 if let Err(error) = answer_dict(cx.module(), cx.ctx(), dict, &cx.module().target) {
                     report_query_error(cx, op, error);
@@ -216,6 +217,51 @@ impl crate::parser::verify::DialectVerify for FuncDialect {
 }
 
 impl FuncDialect {
+    /// Verifies a `func.func` with `cc = "naked"`: it must be a definition (not an external declaration).
+    fn check_naked(
+        &self,
+        cx: &crate::parser::verify::VerifyCx<'_>,
+        op: crate::parser::ir::ids::OpId,
+    ) {
+        use crate::parser::ir::attr::AttrValue;
+        use dark_lang_diagnostics::errors::diganostic_error::NakedFunctionBody;
+        let (module, ctx) = (cx.module(), cx.ctx());
+        let data = module.op(op);
+        if module.get_string(data.name) != "func.func" {
+            return;
+        }
+        let Some(AttrValue::Dict(items, _)) = ctx.get_attr(data.attrs) else {
+            return;
+        };
+        let key = module.attr_key("cc");
+        let is_naked = items
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, v)| ctx.get_attr(*v))
+            .is_some_and(|v| match v {
+                AttrValue::Str(s, _) => module.get_string(*s) == "naked",
+                AttrValue::Id(i, _) => module.get_ident(*i) == "naked",
+                _ => false,
+            });
+        if !is_naked {
+            return;
+        }
+        let has_body = data
+            .regions
+            .iter()
+            .any(|&r| !module.region(r).blocks.is_empty());
+        if !has_body {
+            crate::parser::verify::report_diag(
+                cx,
+                op,
+                crate::parser::verify::Severity::Error,
+                NakedFunctionBody::diag(
+                    "a `naked` function must have a body (it cannot be a declaration)",
+                ),
+            );
+        }
+    }
+
     /// What a function's `panic` attribute says, if it has one.
     fn panic_strategy(
         &self,

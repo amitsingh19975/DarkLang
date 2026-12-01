@@ -83,6 +83,9 @@ InterpolationType :: String
 
 @compiler(Option)
 Option :: enum($T: type) { none, some(T) }
+
+@compiler(CallingConvention)
+CallingConvention :: enum { dark, c, sysv, unix64, win64, gnuw64, aapcs64, cdecl, stdcall, fastcall, thiscall, pascal, register, vfp, naked }
 Range :: struct($T: type) { start: T, end: T }
 .. :: @operator(.infix, group = .range, name = \"range\")
 .. :: fn.op(a: Integer, b: Base(a.Type)) -> Range(Base(a.Type)) = Range(Base(a.Type)) { start = a, end = b }
@@ -1050,6 +1053,21 @@ fn export_needs_one_instance_and_a_string() {
     let (_, _, report) = checked("@export id :: fn(x: $T) -> T = x\n@export(1) f :: fn() { }\n");
     assert_eq!(codes(&report), ["E299", "E300"], "{report}");
     assert!(report.contains("with the types written"), "{report}");
+}
+
+#[test]
+fn export_cc_and_naked_are_checked() {
+    let (_, _, report) = checked(
+        "libc :: @library(\"c\")
+@export(\"bad_cc\", cc = .bogus) a :: fn() { }
+@export(\"no_body\", cc = .naked) b :: fn()
+@export(\"wrong_enum\", cc = FloatFormat.f32) w :: fn() { }
+@extern(libc, cc = .naked) c :: fn()
+@extern(libc, cc = CallingConvention.naked) d :: fn()
+",
+    );
+    assert_eq!(codes(&report), ["E315", "E315", "E303", "E303", "E315"], "{report}");
+    assert!(report.contains(".naked"), "{report}");
 }
 
 #[test]

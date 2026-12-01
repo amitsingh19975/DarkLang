@@ -435,6 +435,13 @@ fn run_function(args: &Args, function: &str) -> ! {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(dark_lang_dil::vm::isolate::WORKER_ARG) {
+        #[cfg(feature = "run")]
+        dark_lang_dil::vm::isolate::run_worker_with(dark_lang_debugger::tool::configure_isolated_vm);
+        #[cfg(not(feature = "run"))]
+        dark_lang_dil::vm::isolate::run_worker();
+        return;
+    }
     let args = Args::parse();
     if args.input.ends_with(".dk") {
         run_frontend(&args);

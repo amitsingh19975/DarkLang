@@ -121,12 +121,74 @@ def _mnemonic(rec: dict) -> str:
     return tok.strip("{}. ").lower()
 
 
+def _unset(rec: dict, field: str) -> bool:
+    return rec.get(field) in (None, "?")
+
+
+def _pattern_ops(node) -> list[str]:
+    out: list[str] = []
+    if isinstance(node, dict):
+        op = node.get("operator")
+        if isinstance(op, dict) and isinstance(op.get("def"), str):
+            out.append(op["def"])
+        for a in node.get("args", []):
+            out.extend(_pattern_ops(a))
+    elif isinstance(node, list):
+        for item in node:
+            out.extend(_pattern_ops(item))
+    return out
+
+
 def _flags(rec: dict) -> int:
     f = 0
     for field, name in _BOOL_TO_FLAG.items():
         if _truthy(rec, field):
             f |= bit(name)
-    if _truthy(rec, "hasSideEffects") and not any_modeled(f):
+
+    # In LLVM TableGen, `mayLoad`, `mayStore`, and `hasSideEffects` are 3-state
+    # (`0`, `1`, or `?`/unset): when unset, LLVM's InstrInfoEmitter infers them
+    # from `Pattern` (and sets `hasSideEffects = 1` when `Pattern` is empty).
+    pat = rec.get("Pattern") or []
+    pat_ops = _pattern_ops(pat) if pat else []
+    pat_low = [o.lower() for o in pat_ops]
+
+    if _unset(rec, "mayStore") and any(
+        "store" in o
+        or "atomic_swap" in o
+        or "atomic_cmp_swap" in o
+        or "atomic_load_" in o
+        or o.startswith("ppcstbr")
+        for o in pat_low
+    ):
+        f |= bit("MAY_STORE")
+
+    if _unset(rec, "mayLoad") and any(
+        ("load" in o and "preload" not in o) or "atomic_" in o
+        for o in pat_low
+    ):
+        f |= bit("MAY_LOAD")
+
+    has_se = _truthy(rec, "hasSideEffects")
+    control_flow = bit("IS_BRANCH") | bit("IS_RETURN") | bit("IS_CALL") | bit("IS_INDIRECT_BR")
+    if _unset(rec, "hasSideEffects") and not (f & control_flow):
+        if not pat:
+            has_se = True
+        else:
+            # A Pattern with a void root operator (not `set`, not a store/compare)
+            # models an instruction with an observable side effect (e.g. mfence, int, trap, prefetch).
+            for item in pat:
+                if not isinstance(item, dict):
+                    continue
+                op = (item.get("operator") or {}).get("def")
+                if not isinstance(op, str):
+                    continue
+                ol = op.lower()
+                if ol == "set" or "store" in ol or "cmp" in ol or "br" in ol or ol == "null_frag":
+                    continue
+                has_se = True
+                break
+
+    if has_se and not any_modeled(f):
         f |= bit("UNMODELED")
     return f
 

@@ -867,3 +867,24 @@ extend $T where Unsigned(T) {
         scf.yield %r : M
     }
 }
+
+// Calling conventions for `@export(..., cc = ...)` and `@extern(..., cc = ...)`.
+// `naked` omits the function prologue/epilogue and is valid only on definitions (`@export`).
+@compiler(CallingConvention)
+CallingConvention :: enum {
+    dark,
+    c,
+    sysv,
+    unix64,
+    win64,
+    gnuw64,
+    aapcs64,
+    cdecl,
+    stdcall,
+    fastcall,
+    thiscall,
+    pascal,
+    register,
+    vfp,
+    naked,
+}

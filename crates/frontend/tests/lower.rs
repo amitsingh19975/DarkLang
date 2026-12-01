@@ -183,6 +183,103 @@ fn two_functions_cant_export_one_symbol() {
     assert!(error.contains("two functions are exported as `@same` (main.dk:"), "{error}");
 }
 
+/// `@export` accepts `cc = .c` and `cc = .naked`, lowering the convention into the IR function's `cc` attribute;
+/// a `cc = .naked` function is not marked `inline` and supports both `#ir` and regular frontend code.
+#[test]
+fn export_lowers_cc_and_naked() {
+    let (built, main) = lowered(
+        "@export(\"c_add\", cc = .c) add :: fn(a: i32, b: i32) -> i32 = a + b
+@export(cc = .c) main :: fn() -> i32 = add(20, 22)
+",
+    )
+    .expect("lowers");
+    assert_eq!(main, "main");
+    let text = built.text();
+    assert!(text.contains("func.func @c_add(") && text.contains("cc = \"c\""), "{text}");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).expect("loads");
+    assert_eq!(vm.call("main", &[]), Ok(Value::Int(42)));
+
+    let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
+    let (built, _) = lowered(&format!(
+        "@export(\"__start\", cc = .naked)
+main :: fn() = #ir {{
+    asm.block {arch} {{
+        ret
+    }}
+}}
+"
+    ))
+    .expect("lowers naked");
+    let text = built.text();
+    assert!(text.contains("func.func @\"__start\"() attributes {cc = \"naked\"}"), "{text}");
+    assert!(!text.contains("inline"), "naked function must not be marked inline:\n{text}");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).expect("loads naked into VM");
+    let err = vm.call("__start", &[]).expect_err("naked cannot run in VM");
+    assert!(err.contains("naked") && err.contains("native code only"), "{err}");
+
+    // a naked function may also contain regular frontend code (calls, returns, etc.)
+    let (built, _) = lowered(
+        "helper :: fn() -> i32 = 42
+@export(\"__start_call\", cc = .naked)
+main :: fn() -> i32 = helper()
+",
+    )
+    .expect("lowers naked with frontend code");
+    let text = built.text();
+    assert!(text.contains("func.func @\"__start_call\"() -> i32 attributes {cc = \"naked\"}"), "{text}");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).expect("loads naked frontend fn into VM");
+    let err = vm.call("__start_call", &[]).expect_err("naked cannot run in VM");
+    assert!(err.contains("naked") && err.contains("native code only"), "{err}");
+
+    // `CallingConvention` enum values work directly, through constants, and through compile-time functions
+    let (built, main_sym) = lowered(
+        "pickCC :: fn(isLinux: bool) -> CallingConvention = if isLinux { CallingConvention.naked } else { CallingConvention.c }
+@export(\"c_qual\", cc = CallingConvention.c) f1 :: fn() -> i32 = 10
+@export(\"c_ct\", cc = pickCC(false)) f2 :: fn() -> i32 = 32
+main :: fn() -> i32 = f1() + f2()
+",
+    )
+    .expect("lowers CallingConvention enum forms");
+    let text = built.text();
+    assert!(text.contains("func.func @c_qual() -> i32 attributes {cc = \"c\"}"), "{text}");
+    assert!(text.contains("func.func @c_ct() -> i32 attributes {cc = \"c\"}"), "{text}");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).expect("loads");
+    assert_eq!(vm.call(&main_sym, &[]), Ok(Value::Int(42)));
+
+    // `CallingConvention.naked` through a constant and through a compile-time function
+    let (built, _) = lowered(
+        "START_CC :: CallingConvention.naked
+@export(\"naked_const\", cc = START_CC) main :: fn() { }
+",
+    )
+    .expect("lowers naked via constant");
+    assert!(built.text().contains("func.func @naked_const() attributes {cc = \"naked\"}"), "{}", built.text());
+
+    let (built, _) = lowered(
+        "pickCC :: fn(isLinux: bool) -> CallingConvention = if isLinux { CallingConvention.naked } else { CallingConvention.c }
+@export(\"naked_ct\", cc = pickCC(true)) main :: fn() { }
+",
+    )
+    .expect("lowers naked via comptime function");
+    assert!(built.text().contains("func.func @naked_ct() attributes {cc = \"naked\"}"), "{}", built.text());
+
+    let (built, _) = lowered(
+        "defaultNaked :: fn() -> CallingConvention = .naked
+@export(\"naked_ret\", cc = defaultNaked()) main :: fn() { }
+",
+    )
+    .expect("lowers naked via shorthand return type");
+    assert!(built.text().contains("func.func @naked_ret() attributes {cc = \"naked\"}"), "{}", built.text());
+}
+
 /// `@extern` calls a function of another library through the VM's loader: by the declaration's name, or the symbol it
 /// names; the library by a name the platform expands or by its path.
 #[test]
@@ -208,6 +305,82 @@ main :: fn() -> i64 {{
     let (built, _) = lowered("libc :: @library(\"c\")\n@extern(libc, cc = .c)\nabs :: fn(x: i32) -> i32\nmain :: fn() -> i32 = abs(-1)\n")
         .expect("lowers");
     assert!(built.text().contains("func.func @abs(i32) -> i32 attributes {lib = \"c\", cc = \"c\", symbol = \"abs\"}"), "{}", built.text());
+
+    // Calling `exit` or `abort` from Dark code is isolated to the VM call and never terminates the host process
+    let (built, main_sym) = lowered(
+        "libc :: @library(\"c\")
+@extern(libc, cc = .c) exit :: fn(code: i32)
+main :: fn() {
+    exit(42)
+}
+",
+    )
+    .expect("lowers exit");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).expect("loads");
+    assert_eq!(vm.call_isolated(&main_sym, &[]), dark_lang_dil::vm::CallOutcome::Exit(42));
+
+    let (built, main_sym) = lowered(
+        "libc :: @library(\"c\")
+@extern(libc, cc = .c) abort :: fn()
+main :: fn() {
+    abort()
+}
+",
+    )
+    .expect("lowers abort");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).expect("loads");
+    assert_eq!(vm.call_isolated(&main_sym, &[]), dark_lang_dil::vm::CallOutcome::Abort);
+
+    // `@noexit` marks `@extern` and regular functions in IR so Layer 3 avoids subprocesses; `fn.pure` forbids inline asm
+    let (built, _) = lowered(
+        "libc :: @library(\"c\")
+@noexit
+@extern(libc, cc = .c) abs :: fn(x: i32) -> i32
+@noexit
+@export(\"safe_fn\") safe :: fn(x: i32) -> i32 = abs(x)
+main :: fn() -> i32 = safe(-42)
+",
+    )
+    .expect("lowers @noexit");
+    let text = built.text();
+    assert!(text.contains("symbol = \"abs\", noexit}"), "{text}");
+    assert!(text.contains("func.func @safe_fn") && text.contains("attributes {noexit}"), "{text}");
+    assert!(!dark_lang_dil::vm::isolate::needs_subprocess_module(&built.ctx, &built.module));
+
+    let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
+    // Pure, non-mutating asm inside `fn.pure` passes purity verification and stays in-process
+    let (built, _) = lowered(&format!(
+        "main :: fn.pure() = #ir {{
+    asm.block {arch} {{
+        nop
+    }}
+}}
+"
+    ))
+    .expect("lowers pure with pure asm");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).expect("pure function allows non-mutating asm");
+    assert!(!dark_lang_dil::vm::isolate::needs_subprocess_module(&built.ctx, &built.module));
+
+    // Control-flow / mutating asm inside `fn.pure` is rejected by ISA-verified purity checking
+    let (built, _) = lowered(&format!(
+        "main :: fn.pure() = #ir {{
+    asm.block {arch} {{
+        ret
+    }}
+}}
+"
+    ))
+    .expect("lowers pure with impure asm");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    let err = vm.add_built(&built).expect_err("pure function must reject ret in asm.block");
+    assert!(err.contains("E174") && err.contains("asm.inst(ret)"), "{err}");
 }
 
 /// No `cc` is the language's own convention (`dark`).

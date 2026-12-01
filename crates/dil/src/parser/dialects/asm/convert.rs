@@ -184,6 +184,12 @@ fn block(cx: &mut OpConv) {
         }
     }
     cx.results(&out_types);
+    // Derive and stamp ISA-based `OpFlags` onto every child op and onto the `asm.block` itself
+    // once at conversion time so purity verification, optimization passes, and VM isolation read
+    // them in O(1) without re-analyzing the body.
+    cx.with_module_mut(|ctx, module, id| {
+        crate::parser::passes::asm_to_llvm::stamp_asm_block_flags(ctx, module, id);
+    });
 }
 
 fn instruction(cx: &mut OpConv, block: BlockId, item: NodeId) {

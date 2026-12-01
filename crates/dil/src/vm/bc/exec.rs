@@ -272,7 +272,7 @@ impl Vm {
             ExtraOp::OffsetWide { d, base, count, step } => {
                 wr!(*d, rd!(*base).wrapping_add(rd!(*count).wrapping_mul(*step)));
             }
-            ExtraOp::Heap { which, args, ret } => {
+            ExtraOp::Runtime { which, args, ret } => {
                 let values: SmallVec<[Value; 4]> =
                     args.iter().map(|&a| Value::Int(rd!(a))).collect();
                 let tracking = self.inner.heap.tracking_sites();
@@ -281,14 +281,14 @@ impl Vm {
                     let acts = site_activations(frames);
                     heap::set_site(crate::vm::backtrace::Backtrace::capture_site(&acts));
                 }
-                if checking && matches!(which, crate::vm::HeapFn::Memcpy) {
+                if checking && matches!(which, crate::vm::RuntimeFn::Memcpy) {
                     if let [Value::Int(to), _, Value::Int(len)] = &values[..] {
                         self.inner
                             .heap
                             .mark_init(*to as u64 as usize, *len as u64 as usize);
                     }
                 }
-                let result = self.heap_direct(*which, &values);
+                let result = self.runtime_direct(*which, &values);
                 if tracking {
                     heap::clear_site();
                 }

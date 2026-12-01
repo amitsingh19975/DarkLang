@@ -41,6 +41,19 @@ fn install_assembler(vm: &Vm, orc: Option<std::sync::Arc<dark_lang_mlir::orc::Or
     }
 }
 
+/// Configures a worker [`Vm`] for Layer 3 isolated subprocess execution (attaching lazy inline-asm JIT when built with `jit`).
+pub fn configure_isolated_vm(vm: &Vm) {
+    #[cfg(feature = "jit")]
+    {
+        dark_lang_mlir::guard::install();
+        install_assembler(vm, None);
+    }
+    #[cfg(not(feature = "jit"))]
+    {
+        let _ = vm;
+    }
+}
+
 #[cfg(feature = "jit")]
 struct Native(Vec<dark_lang_mlir::inspect::Stage>);
 

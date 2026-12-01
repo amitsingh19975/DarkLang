@@ -234,7 +234,7 @@ enum ExtraOp {
     Shift { op: Sh, d: u16, a: u16, by: u32, bits: u32 },
     Div { op: Dv, d: u16, a: u16, y: i64, bits: u32 },
     OffsetWide { d: u16, base: u16, count: u16, step: i64 },
-    Heap { which: super::HeapFn, args: Box<[u16]>, ret: u16 },
+    Runtime { which: super::RuntimeFn, args: Box<[u16]>, ret: u16 },
     LoadAgg { addr: u16, d: u16, items: Box<[(u32, Mem)]>, extent: usize },
     StoreAgg { v: u16, addr: u16, items: Box<[(u32, Mem)]>, extent: usize },
     BSelect { d: u16, c: u16, a: u16, b: u16 },

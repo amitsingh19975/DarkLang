@@ -547,10 +547,15 @@ fn build_impl_data<'c>(
         let public_copy = data.sym_name.is_valid()
             && inlines.iter().any(|n| n.public && n.name == compiled.module.get_ident(data.sym_name));
         let defined = is_function(op) && (wanted(op) || public_copy);
-        // a generic function is no entry: `gen-specialize` makes its instances, and drops it
+        // a generic function is no entry: `gen-specialize` makes its instances, and drops it;
+        // a `cc = "naked"` function has no standard ABI, so it gets no `$boxed` wrapper either
         let generic = ir_attr(&compiled.ctx, &compiled.module, op, "generics").is_some();
+        let naked = matches!(
+            ir_attr(&compiled.ctx, &compiled.module, op, "cc"),
+            Some(MlirAttr::Ir(AttrValue::Str(s, _))) if compiled.module.get_string(s) == "naked"
+        );
         let Some(MlirAttr::Ir(AttrValue::Type(function_type, _))) =
-            ir_attr(&compiled.ctx, &compiled.module, op, "function_type").filter(|_| defined && !generic)
+            ir_attr(&compiled.ctx, &compiled.module, op, "function_type").filter(|_| defined && !generic && !naked)
         else {
             continue;
         };

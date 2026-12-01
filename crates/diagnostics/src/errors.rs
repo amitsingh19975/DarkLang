@@ -759,6 +759,10 @@ pub mod diganostic_error {
             msg: ["unknown panic strategy " val(found)]
             , help: ["a function's " code("panic") " attribute is " code("\"abort\"") ": a panic ends the call, and nothing runs on the way out (what it allocated is reported as left by the stop)\nunwinding, and " code("cf.defer") " blocks that run on a panic, are not built yet"]
         };
+        NakedFunctionBody("E204", why: &str) {
+            msg: ["invalid " code("cc = \"naked\"") " function: " val(why)]
+            , help: [code("cc = \"naked\"") " omits the function prologue and epilogue, so it only applies to a function definition with a body"]
+        };
         BadFormatString("E194", why: &str) {
             msg: ["format string: " val(why)]
             , help: ["a value is " code("{%x}") " (or " code("{%x:u}") ", " code("{%x:x}") ", " code("{%x:b}") ", " code("{%x:o}") ", " code("{%x:e}") "), a string " code("{(%ptr, %len):str}") ", a part of the source " code("{name:src}") "\na brace in the text is written twice"]
@@ -1048,6 +1052,10 @@ pub mod diganostic_error {
         };
         ExportName("E300") {
             msg: [code("@export") " takes the symbol's name as a string"]
+            , class: User
+        };
+        ExportArguments("E315", what: &str) {
+            msg: [code("@export") " requires " val(what)]
             , class: User
         };
         ExternBody("E301", name: &str) {

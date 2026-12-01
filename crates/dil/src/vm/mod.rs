@@ -23,6 +23,7 @@ pub mod emu;
 pub mod ffi;
 pub mod gpu;
 pub mod heap;
+pub mod isolate;
 pub mod lane;
 pub mod library;
 pub mod memory;
@@ -394,7 +395,7 @@ pub(crate) enum Callable {
         address: usize,
         sig: Signature,
         /// One of the VM's own heap functions: the interpreter runs it directly, not through libffi (native code still calls its C entry).
-        direct: Option<HeapFn>,
+        direct: Option<RuntimeFn>,
     },
 }
 
@@ -589,8 +590,23 @@ unsafe extern "C" fn c_entry(
     }
 }
 
+pub use isolate::Termination;
+
+/// Structured outcome of [`Vm::call_isolated`], distinguishing normal returns from intercepted `exit`/`abort`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallOutcome {
+    /// Returned normally with a value.
+    Return(Value),
+    /// Guest called `exit`, `_exit`, `_Exit`, `quick_exit`, or `ExitProcess` with this status code.
+    Exit(i32),
+    /// Guest called `abort()`.
+    Abort,
+    /// Stopped by a runtime error, panic, assertion failure, or memory check.
+    Error(String),
+}
+
 #[derive(Clone, Copy)]
-pub(crate) enum HeapFn {
+pub(crate) enum RuntimeFn {
     Memcpy,
     Malloc,
     Free,
@@ -598,6 +614,10 @@ pub(crate) enum HeapFn {
     Calloc,
     AlignedAlloc,
     PosixMemalign,
+    /// `exit`, `_exit`, `_Exit`, `quick_exit`, `ExitProcess`: isolated to the VM call so the host compiler never exits.
+    Exit,
+    /// `abort`: isolated to the VM call so the host compiler never aborts.
+    Abort,
     /// `__internal_dark_check(address, bytes, write, site)`: what the code the JIT builds with memory checking on calls before each load and store (the
     /// `check-accesses` pass puts the calls in, with the number of the place in the source). A refusal ends the native code at once; the VM call that
     /// started it gets the report as its error, located at the site.
@@ -610,6 +630,39 @@ pub(crate) enum HeapFn {
     Bounds,
     /// `__internal_dark_panic(site, words, count)`: native code reached a `cf.panic` (see [`panic`]).
     Panic,
+}
+
+fn runtime_address(which: RuntimeFn) -> usize {
+    match which {
+        RuntimeFn::Check => heap::native_check as *const () as usize,
+        RuntimeFn::Index => heap::native_index as *const () as usize,
+        RuntimeFn::Escape => heap::native_escape as *const () as usize,
+        RuntimeFn::Bounds => heap::native_bounds as *const () as usize,
+        RuntimeFn::Panic => panic::native_panic as *const () as usize,
+        RuntimeFn::Malloc => heap::native_malloc as *const () as usize,
+        RuntimeFn::Calloc => heap::native_calloc as *const () as usize,
+        RuntimeFn::AlignedAlloc => heap::native_aligned_alloc as *const () as usize,
+        RuntimeFn::Realloc => heap::native_realloc as *const () as usize,
+        RuntimeFn::Free => heap::native_free as *const () as usize,
+        RuntimeFn::PosixMemalign => heap::native_posix_memalign as *const () as usize,
+        RuntimeFn::Memcpy => heap::native_memcpy as *const () as usize,
+        RuntimeFn::Exit => isolate::native_exit as *const () as usize,
+        RuntimeFn::Abort => isolate::native_abort as *const () as usize,
+    }
+}
+
+fn runtime_intercept(symbol: &str) -> Option<RuntimeFn> {
+    match symbol {
+        "malloc" => Some(RuntimeFn::Malloc),
+        "free" => Some(RuntimeFn::Free),
+        "realloc" => Some(RuntimeFn::Realloc),
+        "calloc" => Some(RuntimeFn::Calloc),
+        "aligned_alloc" => Some(RuntimeFn::AlignedAlloc),
+        "posix_memalign" => Some(RuntimeFn::PosixMemalign),
+        "exit" | "_exit" | "_Exit" | "quick_exit" | "ExitProcess" => Some(RuntimeFn::Exit),
+        "abort" => Some(RuntimeFn::Abort),
+        _ => None,
+    }
 }
 
 struct StubData {
@@ -956,20 +1009,7 @@ impl Vm {
                 abi: None,
             };
             // the checks of native code are C functions of their own (they are called at every access); the rest go through a libffi closure
-            let address = match which {
-                HeapFn::Check => heap::native_check as *const () as usize,
-                HeapFn::Index => heap::native_index as *const () as usize,
-                HeapFn::Escape => heap::native_escape as *const () as usize,
-                HeapFn::Bounds => heap::native_bounds as *const () as usize,
-                HeapFn::Panic => panic::native_panic as *const () as usize,
-                HeapFn::Malloc => heap::native_malloc as *const () as usize,
-                HeapFn::Calloc => heap::native_calloc as *const () as usize,
-                HeapFn::AlignedAlloc => heap::native_aligned_alloc as *const () as usize,
-                HeapFn::Realloc => heap::native_realloc as *const () as usize,
-                HeapFn::Free => heap::native_free as *const () as usize,
-                HeapFn::PosixMemalign => heap::native_posix_memalign as *const () as usize,
-                HeapFn::Memcpy => heap::native_memcpy as *const () as usize,
-            };
+            let address = runtime_address(which);
             let id = self.inner.runtime.declare_function(name)?;
             let stub = self.make_stub(name, &sig)?;
             self.inner.functions.insert(
@@ -1377,10 +1417,17 @@ impl Vm {
                     .iter()
                     .any(|&r| !unit.module.region(r).blocks.is_empty());
             if defined {
-                let sig = unit_attr(&unit, op, "function_type").and_then(|a| match a {
-                    AttrValue::Type(ty, _) => Signature::of(&unit.ctx, *ty, false).and_then(Signature::scalars).ok(),
-                    _ => None,
-                });
+                let naked = is_naked_func(&unit, op);
+                let sig = (!naked)
+                    .then(|| {
+                        unit_attr(&unit, op, "function_type").and_then(|a| match a {
+                            AttrValue::Type(ty, _) => {
+                                Signature::of(&unit.ctx, *ty, false).and_then(Signature::scalars).ok()
+                            }
+                            _ => None,
+                        })
+                    })
+                    .flatten();
                 found.push((unit.module.get_ident(data.sym_name).to_owned(), op, sig));
             }
         }
@@ -1391,7 +1438,7 @@ impl Vm {
                 self.inner.functions.remove(added);
             }
         };
-        for (name, address, sig) in externs {
+        for (name, address, sig, direct) in externs {
             let id = self.inner.runtime.declare_function(&name)?;
             let stub = self.make_stub(&name, &sig)?;
             match self.inner.functions.entry(name.clone()) {
@@ -1403,7 +1450,7 @@ impl Vm {
                     slot.insert(Arc::new(Callable::Extern {
                         address,
                         sig,
-                        direct: None,
+                        direct,
                     }));
                 }
             }
@@ -1492,12 +1539,12 @@ impl Vm {
         Ok(names)
     }
 
-    /// The external functions a module declares: `(name, address, signature)`.
+    /// The external functions a module declares: `(name, address, signature, direct)`.
     fn externs(
         &self,
         ctx: &Arc<Context>,
         module: &Module,
-    ) -> Result<Vec<(String, usize, Signature)>, String> {
+    ) -> Result<Vec<(String, usize, Signature, Option<RuntimeFn>)>, String> {
         let mut out = Vec::new();
         for op in module.block_ops(module.module_block()) {
             let data = module.op(op);
@@ -1527,21 +1574,36 @@ impl Vm {
             let Some(lib) = text(attr("lib")) else {
                 continue;
             };
-            // the heap is the VM's: a declaration of `malloc` from libc (`lib = "c"`) binds to the VM's own, which knows every block
-            if heap::is_heap_function(module.get_ident(data.sym_name)) {
+            let name = module.get_ident(data.sym_name).to_owned();
+            let symbol = text(attr("symbol")).unwrap_or_else(|| name.clone());
+            // the heap and process-termination symbols are the VM's: never resolve real libc `malloc` or `exit`/`abort`
+            if let Some(which) = runtime_intercept(&symbol) {
+                if name == symbol {
+                    continue;
+                }
+                let Some(AttrValue::Type(function_type, _)) = attr("function_type") else {
+                    return Err(format!("`{name}`: no function type"));
+                };
+                let sig = Signature::of(ctx, *function_type, attr("variadic").is_some())
+                    .map_err(|e| format!("`{name}`: {e}"))?;
+                let address = runtime_address(which);
+                if let Some(loader) = self.inner.loader.read().expect("not poisoned").clone() {
+                    loader
+                        .define(&name, address)
+                        .map_err(|e| format!("`{name}`: {e}"))?;
+                }
+                self.inner.runtime.export(&name, address);
+                out.push((name, address, sig, Some(which)));
                 continue;
             }
             // a function from a library says how it is called: a declaration is a promise about code the compiler cannot see
             let Some(convention) = text(attr("cc")) else {
                 return Err(format!(
-                    "`{}`: an external function (`lib = \"{lib}\"`) names its calling convention, as in `attributes {{lib = \"{lib}\", cc = \"c\"}}`",
-                    module.get_ident(data.sym_name)
+                    "`{name}`: an external function (`lib = \"{lib}\"`) names its calling convention, as in `attributes {{lib = \"{lib}\", cc = \"c\"}}`"
                 ));
             };
             let cc = Cc::parse(Some(&convention))
-                .map_err(|e| format!("`{}`: {e}", module.get_ident(data.sym_name)))?;
-            let name = module.get_ident(data.sym_name).to_owned();
-            let symbol = text(attr("symbol")).unwrap_or_else(|| name.clone());
+                .map_err(|e| format!("`{name}`: {e}"))?;
             let Some(AttrValue::Type(function_type, _)) = attr("function_type") else {
                 return Err(format!("`{name}`: no function type"));
             };
@@ -1570,7 +1632,7 @@ impl Vm {
             };
             let mut sig = sig;
             sig.abi = cc.abi();
-            out.push((name, address, sig));
+            out.push((name, address, sig, None));
         }
         Ok(out)
     }
@@ -1706,6 +1768,10 @@ impl Vm {
             .ok_or_else(|| format!("no function `{name}`"))?;
         match &*callable {
             Callable::Ir { unit, op, code, .. } => self.interpret(name, unit, *op, code, args),
+            Callable::Extern {
+                direct: Some(which @ (RuntimeFn::Exit | RuntimeFn::Abort)),
+                ..
+            } => self.runtime_direct(*which, args),
             Callable::Extern { address, sig, .. } => unsafe { ffi::call(*address, sig, args) },
             Callable::Host(f) => f(args),
         }
@@ -1742,6 +1808,12 @@ impl Vm {
         op: OpId,
         code: &std::sync::OnceLock<Arc<code::FuncCode>>,
     ) -> Result<Arc<code::FuncCode>, String> {
+        if is_naked_func(unit, op) {
+            let name = unit.module.get_ident(unit.module.op(op).sym_name);
+            return Err(format!(
+                "`{name}` has `cc = \"naked\"` and cannot be run in the VM (native code only)"
+            ));
+        }
         if let Some(c) = code.get() {
             return Ok(c.clone());
         }
@@ -1775,6 +1847,19 @@ impl Vm {
             .map_err(|text| backtrace::take().unwrap_or_else(|| backtrace::VmError::bare(text)))
     }
 
+    /// Calls a function by name and returns a structured [`CallOutcome`], distinguishing normal returns from
+    /// intercepted `exit`/`_exit`/`_Exit`/`quick_exit`/`ExitProcess`/`abort` calls and runtime errors.
+    pub fn call_isolated(&self, name: &str, args: &[Value]) -> CallOutcome {
+        match self.call(name, args) {
+            Ok(value) => CallOutcome::Return(value),
+            Err(error) => match isolate::take_termination() {
+                Some(Termination::Exit(code)) => CallOutcome::Exit(code),
+                Some(Termination::Abort) => CallOutcome::Abort,
+                None => CallOutcome::Error(error),
+            },
+        }
+    }
+
     /// Calls a function by name. When the outermost call on a thread fails (a panic, an error), what it allocated and still has is marked as left by the stop:
     /// nothing is unwound, so the memory report says it apart from the program's own leaks.
     pub fn call(&self, name: &str, args: &[Value]) -> Result<Value, String> {
@@ -1782,6 +1867,9 @@ impl Vm {
             static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         }
         let outermost = DEPTH.with(|d| d.replace(d.get() + 1)) == 0;
+        if outermost {
+            isolate::clear_termination();
+        }
         let before = outermost.then(|| self.inner.heap.allocation_count());
         let result = self.call_inner(name, args);
         DEPTH.with(|d| d.set(d.get() - 1));
@@ -1802,6 +1890,10 @@ impl Vm {
             .ok_or_else(|| format!("no function `{name}`"))?;
         match &*callable {
             Callable::Host(f) => f(args),
+            Callable::Extern {
+                direct: Some(which @ (RuntimeFn::Exit | RuntimeFn::Abort)),
+                ..
+            } => self.runtime_direct(*which, args),
             // SAFETY: the declaration's author wrote this signature for this symbol
             Callable::Extern { address, sig, .. } => {
                 let _current = heap::enter_native(&self.inner.heap);
@@ -2234,6 +2326,9 @@ impl Vm {
         let Some(trap) = heap::take_trap() else {
             return Err(format!("{name}: native code was stopped"));
         };
+        if let Some(term) = trap.termination.clone() {
+            isolate::set_termination(term);
+        }
         if let Some(report) = trap.report.clone() {
             panic::set_pending(report);
         }
@@ -2358,8 +2453,8 @@ impl Vm {
         ))
     }
 
-    /// A heap function called by the interpreter: the heap's own method, no libffi marshaling in between (what the C entry does for native callers).
-    fn heap_direct(&self, which: HeapFn, args: &[Value]) -> Result<Value, String> {
+    /// A runtime function called by the interpreter: dispatched directly without libffi marshaling (what the C entry does for native callers).
+    fn runtime_direct(&self, which: RuntimeFn, args: &[Value]) -> Result<Value, String> {
         let arg = |i: usize| -> Result<usize, String> {
             Ok(args.get(i).ok_or("a missing argument")?.int()? as u64 as usize)
         };
@@ -2367,31 +2462,31 @@ impl Vm {
         let ptr = |p: *mut std::ffi::c_void| Value::Int(p as usize as i64);
         Ok(match which {
             // SAFETY: the program's pointers and length, as `memcpy` says (not the heap's business)
-            HeapFn::Memcpy => ptr(unsafe {
+            RuntimeFn::Memcpy => ptr(unsafe {
                 libc::memcpy(
                     arg(0)? as *mut std::ffi::c_void,
                     arg(1)? as *const std::ffi::c_void,
                     arg(2)?,
                 )
             }),
-            HeapFn::Malloc => ptr(heap.malloc(arg(0)?)),
-            HeapFn::Calloc => ptr(heap.calloc(arg(0)?, arg(1)?)),
-            HeapFn::AlignedAlloc => ptr(heap.aligned_alloc(arg(0)?, arg(1)?)),
+            RuntimeFn::Malloc => ptr(heap.malloc(arg(0)?)),
+            RuntimeFn::Calloc => ptr(heap.calloc(arg(0)?, arg(1)?)),
+            RuntimeFn::AlignedAlloc => ptr(heap.aligned_alloc(arg(0)?, arg(1)?)),
             // SAFETY: the program's word, as `realloc` says
-            HeapFn::Realloc => ptr(unsafe { heap.realloc(arg(0)? as *mut std::ffi::c_void, arg(1)?) }),
+            RuntimeFn::Realloc => ptr(unsafe { heap.realloc(arg(0)? as *mut std::ffi::c_void, arg(1)?) }),
             // SAFETY: the program's pointer for the result, as `posix_memalign` says
-            HeapFn::PosixMemalign => Value::Int(
+            RuntimeFn::PosixMemalign => Value::Int(
                 (unsafe {
                     heap.posix_memalign(arg(0)? as *mut *mut std::ffi::c_void, arg(1)?, arg(2)?)
                 }) as u32 as i64,
             ),
-            HeapFn::Free => {
+            RuntimeFn::Free => {
                 // SAFETY: the program's word, as `free` says
                 unsafe { heap.free(arg(0)? as *mut std::ffi::c_void) };
                 Value::Int(0)
             }
             // the test of a `memref` index in the code (`check-indices`) found it out of bounds: the error of the access, at the call that says so
-            HeapFn::Index => {
+            RuntimeFn::Index => {
                 return Err(format!(
                     "index {} is out of bounds for dimension {} of size {}",
                     arg(0)? as i64,
@@ -2400,8 +2495,17 @@ impl Vm {
                 ));
             }
             // (the interpreter does not run the code that calls these: it has its own check)
-            HeapFn::Check | HeapFn::Bounds | HeapFn::Panic => Value::Int(0),
-            HeapFn::Escape => Value::Int(0),
+            RuntimeFn::Check | RuntimeFn::Bounds | RuntimeFn::Panic => Value::Int(0),
+            RuntimeFn::Escape => Value::Int(0),
+            RuntimeFn::Exit => {
+                let code = args.first().and_then(|v| v.int().ok()).unwrap_or(0) as i32;
+                isolate::set_termination(Termination::Exit(code));
+                return Err(format!("program exited with code {code}"));
+            }
+            RuntimeFn::Abort => {
+                isolate::set_termination(Termination::Abort);
+                return Err("program aborted".to_owned());
+            }
         })
     }
 
@@ -2489,7 +2593,7 @@ impl Vm {
             Callable::Extern {
                 direct: Some(which),
                 ..
-            } => self.heap_direct(*which, &args),
+            } => self.runtime_direct(*which, &args),
             _ => self.call(&callee, &args),
         };
         if heap_call {
@@ -2656,68 +2760,75 @@ fn owned_result(ctx: &Context, module: &Module, func: OpId) -> Option<OwnedKind>
 }
 
 /// The functions of the VM's runtime: name, which one it is, and the C signature.
-fn runtime_table() -> [(&'static str, HeapFn, Vec<ffi::Kind>, ffi::Kind); 12] {
+fn runtime_table() -> [(&'static str, RuntimeFn, Vec<ffi::Kind>, ffi::Kind); 18] {
         use ffi::Kind;
         let word = Kind::Int {
             bits: 64,
             signed: false,
         };
+        let i32_kind = Kind::Int {
+            bits: 32,
+            signed: true,
+        };
         [
             (
                 "__internal_dark_bounds",
-                HeapFn::Bounds,
+                RuntimeFn::Bounds,
                 vec![Kind::Ptr, Kind::Ptr, word, word, word],
                 Kind::Void,
             ),
             (
                 "__internal_dark_index",
-                HeapFn::Index,
+                RuntimeFn::Index,
                 vec![word, word, word, word],
                 Kind::Void,
             ),
             (
                 "__internal_dark_escape",
-                HeapFn::Escape,
+                RuntimeFn::Escape,
                 vec![Kind::Ptr],
                 Kind::Void,
             ),
             (
                 "__internal_dark_check",
-                HeapFn::Check,
+                RuntimeFn::Check,
                 vec![Kind::Ptr, word, word, word],
                 Kind::Void,
             ),
             (
                 "__internal_dark_panic",
-                HeapFn::Panic,
+                RuntimeFn::Panic,
                 vec![word, Kind::Ptr, word],
                 Kind::Void,
             ),
             (
                 "memcpy",
-                HeapFn::Memcpy,
+                RuntimeFn::Memcpy,
                 vec![Kind::Ptr, Kind::Ptr, word],
                 Kind::Ptr,
             ),
-            ("malloc", HeapFn::Malloc, vec![word], Kind::Ptr),
-            ("free", HeapFn::Free, vec![Kind::Ptr], Kind::Void),
-            ("realloc", HeapFn::Realloc, vec![Kind::Ptr, word], Kind::Ptr),
-            ("calloc", HeapFn::Calloc, vec![word, word], Kind::Ptr),
+            ("malloc", RuntimeFn::Malloc, vec![word], Kind::Ptr),
+            ("free", RuntimeFn::Free, vec![Kind::Ptr], Kind::Void),
+            ("realloc", RuntimeFn::Realloc, vec![Kind::Ptr, word], Kind::Ptr),
+            ("calloc", RuntimeFn::Calloc, vec![word, word], Kind::Ptr),
             (
                 "aligned_alloc",
-                HeapFn::AlignedAlloc,
+                RuntimeFn::AlignedAlloc,
                 vec![word, word],
                 Kind::Ptr,
             ),
             (
                 "posix_memalign",
-                HeapFn::PosixMemalign,
+                RuntimeFn::PosixMemalign,
                 vec![Kind::Ptr, word, word],
-                Kind::Int {
-                    bits: 32,
-                    signed: true,
-                },
+                i32_kind,
             ),
+            ("exit", RuntimeFn::Exit, vec![i32_kind], Kind::Void),
+            ("_exit", RuntimeFn::Exit, vec![i32_kind], Kind::Void),
+            ("_Exit", RuntimeFn::Exit, vec![i32_kind], Kind::Void),
+            ("quick_exit", RuntimeFn::Exit, vec![i32_kind], Kind::Void),
+            ("ExitProcess", RuntimeFn::Exit, vec![i32_kind], Kind::Void),
+            ("abort", RuntimeFn::Abort, vec![], Kind::Void),
         ]
 }
 
@@ -2824,6 +2935,15 @@ fn unit_attr<'a>(unit: &'a Unit, op: OpId, key: &str) -> Option<&'a AttrValue> {
             .find(|(k, _)| *k == key)
             .and_then(|(_, v)| unit.ctx.get_attr(*v)),
         _ => None,
+    }
+}
+
+/// Whether a `func.func` op carries `cc = "naked"`.
+fn is_naked_func(unit: &Unit, op: OpId) -> bool {
+    match unit_attr(unit, op, "cc") {
+        Some(AttrValue::Str(s, _)) => unit.module.get_string(*s) == "naked",
+        Some(AttrValue::Id(i, _)) => unit.module.get_ident(*i) == "naked",
+        _ => false,
     }
 }
 

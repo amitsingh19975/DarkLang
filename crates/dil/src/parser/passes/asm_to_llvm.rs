@@ -43,6 +43,7 @@ use crate::parser::{
     ir::{
         attr::AttrValue,
         context::Context,
+        flags::OpFlags,
         ids::{OpId, TypeId},
         mlir::{MlirAttr, MlirEmit, MlirValue},
         module::Module,
@@ -251,6 +252,525 @@ fn aarch64_alias(mnemonic: &str) -> Option<(usize, bool)> {
         "nop" | "yield" | "wfe" | "wfi" | "sev" | "sevl" => (0, false),
         _ => return None,
     })
+}
+
+/// Whether an aarch64 alias is guaranteed pure (no synchronization/wait/hint side effects).
+fn is_pure_aarch64_alias(mnemonic: &str) -> bool {
+    aarch64_alias(mnemonic).is_some()
+        && !matches!(mnemonic, "yield" | "wfe" | "wfi" | "sev" | "sevl")
+}
+
+/// Flags on an `asm.inst` or `asm.block` that disqualify it from `pure` functions.
+pub(crate) const ASM_IMPURE_FLAGS: OpFlags = OpFlags::MAY_STORE
+    .union(OpFlags::CALL)
+    .union(OpFlags::RETURN)
+    .union(OpFlags::NORETURN)
+    .union(OpFlags::MAY_TRAP)
+    .union(OpFlags::INDIRECT_BRANCH);
+
+/// Flags on an `asm.block` that require Layer 3 subprocess isolation (any memory access or
+/// control-flow/trap/syscall effect; pure register-only blocks stay in-process).
+pub(crate) const ASM_SUBPROCESS_FLAGS: OpFlags = ASM_IMPURE_FLAGS.union(OpFlags::MAY_LOAD);
+
+/// Flags propagated from child `asm.inst` / `asm.raw` / `asm.directive` ops onto the enclosing
+/// `asm.block`. Excludes `TERMINATOR` / `BRANCH` (so SSA CFG verification does not treat
+/// `asm.block` as an SSA block terminator) and `WRITES_FLAGS` / `MAY_RAISE_FP_EXC` (internal to
+/// the inline assembly boundary).
+const ASM_BLOCK_PROPAGATED: OpFlags = ASM_SUBPROCESS_FLAGS;
+
+/// Checks `asm.block`-level modifiers (`volatile`, `clobbers(memory)`) and returns their flags.
+pub(crate) fn asm_block_header_flags(module: &Module, ctx: &Context, block: OpId) -> OpFlags {
+    let mut flags = OpFlags::empty();
+    if attr_of(module, ctx, block, "volatile").is_some() {
+        flags |= OpFlags::MAY_TRAP;
+    }
+    if strings(module, ctx, block, "clobbers")
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case("memory"))
+    {
+        flags |= OpFlags::MAY_STORE;
+    }
+    flags
+}
+
+/// Human-readable reason an `asm.block` header is impure, for diagnostics.
+pub(crate) fn asm_block_header_impure_label(
+    module: &Module,
+    ctx: &Context,
+    block: OpId,
+) -> &'static str {
+    if attr_of(module, ctx, block, "volatile").is_some() {
+        "asm.block(volatile)"
+    } else if strings(module, ctx, block, "clobbers")
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case("memory"))
+    {
+        "asm.block(clobbers:memory)"
+    } else {
+        "asm.block"
+    }
+}
+
+fn is_stack_pointer(arch: &str, reg: &str) -> bool {
+    let base = reg.split('.').next().unwrap_or(reg);
+    base.eq_ignore_ascii_case("sp")
+        || base.eq_ignore_ascii_case("wsp")
+        || base.eq_ignore_ascii_case("rsp")
+        || base.eq_ignore_ascii_case("esp")
+        || (arch.starts_with("riscv") && base.eq_ignore_ascii_case("x2"))
+}
+
+fn lookup_isa_forms<'a>(
+    module: &Module,
+    isa: &'a dark_lang_isa::Isa<'static>,
+    mnemonic: &str,
+    ops: &[AsmOperand],
+) -> &'a [usize] {
+    let arrangement = ops.iter().find_map(|o| match o {
+        AsmOperand::Reg(id, _) => module
+            .get_ident(*id)
+            .split_once('.')
+            .map(|(_, a)| a.to_ascii_lowercase()),
+        AsmOperand::RegList(regs) => regs.first().and_then(|(id, _)| {
+            module
+                .get_ident(*id)
+                .split_once('.')
+                .map(|(_, a)| a.to_ascii_lowercase())
+        }),
+        _ => None,
+    });
+    if let Some(arr) = arrangement {
+        let with_arr = format!("{mnemonic}.{arr}");
+        let forms = isa.forms(&with_arr);
+        if !forms.is_empty() {
+            return forms;
+        }
+    }
+    let forms = isa.forms(mnemonic);
+    if !forms.is_empty() {
+        return forms;
+    }
+    if let Some((base, _)) = mnemonic.split_once('.') {
+        let forms = isa.forms(base);
+        if !forms.is_empty() {
+            return forms;
+        }
+    }
+    &[]
+}
+
+fn classes_overlap(isa: &dark_lang_isa::Isa<'static>, a: usize, b: usize) -> bool {
+    if a == b {
+        return true;
+    }
+    let Some(ca) = isa.reg_classes.get(a) else {
+        return false;
+    };
+    ca.regs.iter().any(|r| isa.is_reg_in_class(r, b))
+}
+
+fn operand_fits_form_op(
+    module: &Module,
+    isa: &dark_lang_isa::Isa<'static>,
+    isa_arch: &crate::parser::dialects::asm::arch::IsaArch,
+    virtuals: &[(&'static str, usize)],
+    operand: &AsmOperand,
+    fo: &dark_lang_isa::Operand,
+) -> bool {
+    use dark_lang_isa::optype;
+    match operand {
+        AsmOperand::Reg(r, _) => {
+            let name = module.get_ident(*r);
+            if matches!(
+                fo.ty,
+                optype::MEMORY
+                    | optype::IMMEDIATE
+                    | optype::FPIMM
+                    | optype::LABEL
+                    | optype::PCREL
+                    | optype::SYSREG
+                    | optype::BARRIER
+                    | optype::CONDCODE
+                    | optype::PREFETCH
+            ) {
+                return false;
+            }
+            match fo.reg_class() {
+                Some(class) => {
+                    if let Some((_, declared)) = virtuals.iter().find(|(v, _)| *v == name) {
+                        classes_overlap(isa, *declared, class)
+                    } else if name.starts_with('$') {
+                        fo.ty == optype::REGISTER || fo.ty == optype::PREDICATE
+                    } else if isa.is_valid_reg(name) {
+                        isa.is_reg_in_class(name, class)
+                    } else if isa_arch.is_register(name) {
+                        // ABI alias register (`a0`, `lr`, `fp`, etc.) not listed by the blob.
+                        fo.ty == optype::REGISTER
+                    } else {
+                        false
+                    }
+                }
+                None => true,
+            }
+        }
+        AsmOperand::RegList(_) => fo.ty == optype::VECLIST,
+        AsmOperand::Mem(_) => fo.ty == optype::MEMORY,
+        AsmOperand::Imm { .. } | AsmOperand::Real { .. } | AsmOperand::Str(..) => {
+            matches!(
+                fo.ty,
+                optype::IMMEDIATE | optype::FPIMM | optype::INDEX | optype::UNKNOWN
+            )
+        }
+        AsmOperand::Label(..) | AsmOperand::SymbolRef(..) => {
+            matches!(
+                fo.ty,
+                optype::LABEL | optype::PCREL | optype::TARGET | optype::IMMEDIATE | optype::UNKNOWN
+            )
+        }
+        AsmOperand::Shift { .. } => {
+            matches!(
+                fo.ty,
+                optype::SHIFT | optype::EXTEND | optype::IMMEDIATE | optype::UNKNOWN
+            )
+        }
+        AsmOperand::SymbolicImm(_) => {
+            !matches!(fo.ty, optype::MEMORY | optype::REGISTER | optype::VECLIST)
+        }
+    }
+}
+
+fn block_virtual_classes(
+    module: &Module,
+    ctx: &Context,
+    block: OpId,
+    isa_arch: &crate::parser::dialects::asm::arch::IsaArch,
+) -> Vec<(&'static str, usize)> {
+    let isa = isa_arch.isa();
+    let mut virtuals = Vec::new();
+    for key in ["inputs", "outputs"] {
+        for (reg, class) in bindings(module, ctx, block, key) {
+            if !reg.starts_with('$') || virtuals.iter().any(|(v, _)| *v == reg) {
+                continue;
+            }
+            if let Some(idx) = class
+                .and_then(|w| isa_arch.blob_class(w))
+                .and_then(|c| isa.reg_class_index(c))
+            {
+                virtuals.push((reg, idx));
+            }
+        }
+    }
+    virtuals
+}
+
+fn block_defined_labels(module: &Module, ctx: &Context, block: OpId) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    for &region in &module.op(block).regions {
+        for &b in &module.region(region).blocks {
+            for op in module.block_ops(b) {
+                if module.get_string(module.op(op).name) == "asm.label"
+                    && let Some(name) = str_of(module, ctx, op, "name")
+                {
+                    labels.push(name);
+                }
+            }
+        }
+    }
+    labels
+}
+
+fn is_local_label_ref(target: &str, defined: &[&str]) -> bool {
+    if defined.contains(&target) {
+        return true;
+    }
+    // Numeric directional local label reference (`1f`, `1b`, etc.)
+    if target.len() >= 2
+        && matches!(target.as_bytes().last(), Some(b'f' | b'b' | b'F' | b'B'))
+        && target[..target.len() - 1]
+            .bytes()
+            .all(|c| c.is_ascii_digit())
+    {
+        return defined.contains(&&target[..target.len() - 1]);
+    }
+    false
+}
+
+fn analyze_inst_flags(
+    module: &Module,
+    ctx: &Context,
+    arch: &str,
+    isa_arch: Option<&crate::parser::dialects::asm::arch::IsaArch>,
+    virtuals: &[(&'static str, usize)],
+    defined_labels: &[&str],
+    inst: OpId,
+) -> OpFlags {
+    use dark_lang_isa::flags;
+
+    let mut out = OpFlags::empty();
+
+    // `lock` prefix on x86 turns an instruction into an atomic RMW memory mutation.
+    if strings(module, ctx, inst, "prefixes")
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case("lock"))
+    {
+        out |= OpFlags::MAY_LOAD | OpFlags::MAY_STORE | OpFlags::MAY_TRAP;
+    }
+
+    let Some(mnemonic) = str_of(module, ctx, inst, "mnemonic") else {
+        return out | OpFlags::MAY_TRAP;
+    };
+    let mnemonic = mnemonic.to_ascii_lowercase();
+    let payload = module.op(inst).payload;
+    let ops: &[AsmOperand] = if payload.is_valid() {
+        module
+            .asm_operands
+            .get(payload.to_u32s().0 as usize)
+            .map_or(&[], |b| &b[..])
+    } else {
+        &[]
+    };
+
+    let Some(isa_arch) = isa_arch else {
+        return out | OpFlags::MAY_TRAP;
+    };
+    let isa = isa_arch.isa();
+    let all_forms = lookup_isa_forms(module, isa, &mnemonic, ops);
+
+    if all_forms.is_empty() {
+        if arch == "aarch64" && is_pure_aarch64_alias(&mnemonic) {
+            let (defs, writes_flags) = aarch64_alias(&mnemonic).expect("checked");
+            if writes_flags {
+                out |= OpFlags::WRITES_FLAGS;
+            }
+            if ops.iter().take(defs).any(|o| match o {
+                AsmOperand::Reg(r, _) => is_stack_pointer(arch, module.get_ident(*r)),
+                _ => false,
+            }) {
+                out |= OpFlags::MAY_TRAP;
+            }
+            if !out.intersects(ASM_IMPURE_FLAGS) {
+                out |= OpFlags::PURE;
+            }
+            return out;
+        }
+        return out | OpFlags::MAY_TRAP;
+    }
+
+    let match_slice = |slice: &[AsmOperand]| -> Vec<usize> {
+        all_forms
+            .iter()
+            .copied()
+            .filter(|&f| {
+                let form = &isa.instrs[f];
+                if form.operands.len() == slice.len() {
+                    return slice.iter().zip(&form.operands).all(|(o, fo)| {
+                        operand_fits_form_op(module, isa, isa_arch, virtuals, o, fo)
+                    });
+                }
+                // Two-address tied forms (e.g. x86 `ADD64rr`: `$dst = ADD64rr $src1, $src2` where
+                // `$dst` and `$src1` are the same single operand in assembly text).
+                if form.operands.len() == slice.len() + 1
+                    && !slice.is_empty()
+                    && form.operands[0].is_def()
+                    && !form.operands[1].is_def()
+                {
+                    return operand_fits_form_op(
+                        module,
+                        isa,
+                        isa_arch,
+                        virtuals,
+                        &slice[0],
+                        &form.operands[0],
+                    ) && operand_fits_form_op(
+                        module,
+                        isa,
+                        isa_arch,
+                        virtuals,
+                        &slice[0],
+                        &form.operands[1],
+                    ) && slice[1..].iter().zip(&form.operands[2..]).all(|(o, fo)| {
+                        operand_fits_form_op(module, isa, isa_arch, virtuals, o, fo)
+                    });
+                }
+                false
+            })
+            .collect()
+    };
+
+    let mut matched = match_slice(ops);
+    if matched.is_empty() && ops.iter().any(|o| matches!(o, AsmOperand::Shift { .. })) {
+        let no_shift: Vec<AsmOperand> = ops
+            .iter()
+            .filter(|o| !matches!(o, AsmOperand::Shift { .. }))
+            .cloned()
+            .collect();
+        matched = match_slice(&no_shift);
+    }
+    let fitting: &[usize] = if matched.is_empty() {
+        all_forms
+    } else {
+        &matched
+    };
+
+    let x86 = matches!(arch, "x86_64" | "x86");
+    let mut defs = 0usize;
+    let mut checked_any = false;
+
+    for &f in fitting {
+        let ins = &isa.instrs[f];
+        if x86
+            && ["_NF", "_ND", "_EVEX", "_REX2"]
+                .iter()
+                .any(|t| ins.name.contains(t))
+        {
+            continue;
+        }
+        checked_any = true;
+        defs = defs.max(usize::from(ins.num_defs));
+        if ins.may_load() {
+            out |= OpFlags::MAY_LOAD;
+        }
+        if ins.may_store() {
+            out |= OpFlags::MAY_STORE;
+        }
+        if ins.is_call() {
+            out |= OpFlags::CALL;
+        }
+        if ins.is_branch() {
+            out |= OpFlags::BRANCH;
+        }
+        if ins.has(flags::IS_RETURN) {
+            out |= OpFlags::RETURN | OpFlags::NORETURN;
+        }
+        if ins.is_terminator() {
+            out |= OpFlags::TERMINATOR;
+            if !ins.is_branch() {
+                out |= OpFlags::NORETURN;
+            }
+        }
+        if ins.has(flags::IS_INDIRECT_BR) {
+            out |= OpFlags::INDIRECT_BRANCH;
+        }
+        if ins.writes_flags() {
+            out |= OpFlags::WRITES_FLAGS;
+        }
+        if ins.has(flags::MAY_RAISE_FP_EXC) {
+            out |= OpFlags::MAY_RAISE_FP_EXC;
+        }
+        if ins.has(flags::IS_TRAP) {
+            out |= OpFlags::MAY_TRAP | OpFlags::NORETURN;
+        }
+        // Note: in LLVM MCInstrDesc, `IS_BARRIER` means "control flow does not fall through"
+        // (unconditional branches like AArch64 `B` and x86 `JMP` carry `IS_BARRIER | IS_BRANCH`),
+        // while memory fences (`dmb`, `mfence`, etc.) carry `UNMODELED`. So `IS_BARRIER` is only
+        // impure on non-branch instructions.
+        if ins.has(flags::UNMODELED) || (ins.has(flags::IS_BARRIER) && !ins.is_branch()) {
+            out |= OpFlags::MAY_TRAP;
+        }
+        if ins
+            .implicit_defs
+            .iter()
+            .any(|r| is_stack_pointer(arch, r))
+        {
+            out |= OpFlags::MAY_TRAP;
+        }
+    }
+
+    if !checked_any {
+        return out | OpFlags::MAY_TRAP;
+    }
+
+    // Writing the stack pointer directly corrupts the enclosing frame.
+    if ops.iter().take(defs).any(|o| match o {
+        AsmOperand::Reg(r, _) => is_stack_pointer(arch, module.get_ident(*r)),
+        _ => false,
+    }) {
+        out |= OpFlags::MAY_TRAP;
+    }
+
+    // Branches are pure only when they stay within the enclosing `asm.block`.
+    if out.contains(OpFlags::BRANCH) {
+        let mut saw_target = false;
+        for o in ops {
+            match o {
+                AsmOperand::SymbolRef(_) => {
+                    out |= OpFlags::MAY_TRAP;
+                }
+                AsmOperand::Label(id, _) => {
+                    saw_target = true;
+                    if !is_local_label_ref(module.get_ident(*id), defined_labels) {
+                        out |= OpFlags::MAY_TRAP;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !saw_target {
+            out |= OpFlags::MAY_TRAP;
+        }
+    }
+
+    if !out.intersects(ASM_IMPURE_FLAGS) {
+        out |= OpFlags::PURE;
+    }
+    out
+}
+
+/// Computes ISA-derived [`OpFlags`] once for every op inside `block` (`asm.inst`, `asm.label`,
+/// `asm.raw`, `asm.directive`) and stamps both the children and the aggregated flags (including
+/// [`OpFlags::PURE`], [`OpFlags::MAY_LOAD`], [`OpFlags::MAY_STORE`], [`OpFlags::CALL`],
+/// [`OpFlags::RETURN`], [`OpFlags::NORETURN`], [`OpFlags::MAY_TRAP`], [`OpFlags::INDIRECT_BRANCH`])
+/// onto `block` so downstream passes (`verify-purity`, `purity`, `isolate`, DCE) reuse them in O(1).
+pub(crate) fn stamp_asm_block_flags(ctx: &Context, module: &mut Module, block: OpId) -> OpFlags {
+    let mut block_flags = asm_block_header_flags(module, ctx, block);
+    let arch = str_of(module, ctx, block, "arch");
+    let found = arch.and_then(|a| ctx.extension::<AsmArchs>().get(a));
+    let isa_arch = found.as_ref().and_then(|a| a.isa_arch());
+    let virtuals = isa_arch
+        .map(|a| block_virtual_classes(module, ctx, block, a))
+        .unwrap_or_default();
+    let labels = block_defined_labels(module, ctx, block);
+    let regions = module.op(block).regions.clone();
+
+    let mut child_updates: Vec<(OpId, OpFlags)> = Vec::new();
+    for region in regions {
+        let blocks = module.region(region).blocks.clone();
+        for b in blocks {
+            for op in module.block_ops(b) {
+                let flags = match module.get_string(module.op(op).name) {
+                    "asm.label" => OpFlags::PURE,
+                    "asm.inst" => match arch {
+                        Some(a) => {
+                            analyze_inst_flags(module, ctx, a, isa_arch, &virtuals, &labels, op)
+                        }
+                        None => OpFlags::MAY_TRAP,
+                    },
+                    // `asm.raw`, `asm.directive`, or anything else cannot be verified pure.
+                    _ => OpFlags::MAY_LOAD | OpFlags::MAY_STORE | OpFlags::MAY_TRAP,
+                };
+                block_flags |= flags & ASM_BLOCK_PROPAGATED;
+                child_updates.push((op, flags));
+            }
+        }
+    }
+
+    if arch.is_none() {
+        block_flags |= OpFlags::MAY_TRAP;
+    }
+    if !block_flags.intersects(ASM_IMPURE_FLAGS) {
+        block_flags |= OpFlags::PURE;
+    }
+
+    for (op, flags) in child_updates {
+        module.op_mut(op).flags = flags;
+    }
+    module.op_mut(block).flags = block_flags;
+    block_flags
+}
+
+/// Returns the mnemonic of an `asm.inst`, for diagnostic reporting.
+pub(crate) fn asm_inst_mnemonic(module: &Module, ctx: &Context, inst: OpId) -> Option<&'static str> {
+    str_of(module, ctx, inst, "mnemonic")
 }
 
 /// A register as a clobber names it: no arrangement, and the whole register for AArch64's narrower spellings (`w3` is `x3`,

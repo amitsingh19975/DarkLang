@@ -28,6 +28,7 @@ use crate::parser::{
         context::Context,
         flags::OpFlags,
         ids::{OpId, ValueId},
+        loc::TokenSpanIndex,
         module::Module,
         types::Type,
         value::ValueDef,
@@ -113,11 +114,19 @@ impl Pass for PurityVerifyPass {
             let fname = module.get_ident(module.op(f).sym_name).to_owned();
             for op in ops_under(module, f) {
                 if op != f && !allowed(module, ctx, &pure, op) {
-                    found.push((
-                        op,
-                        fname.clone(),
-                        module.get_string(module.op(op).name).to_owned(),
-                    ));
+                    let op_name = module.get_string(module.op(op).name);
+                    let label = match op_name {
+                        "asm.block" => {
+                            super::asm_to_llvm::asm_block_header_impure_label(module, ctx, op)
+                                .to_owned()
+                        }
+                        "asm.inst" => match super::asm_to_llvm::asm_inst_mnemonic(module, ctx, op) {
+                            Some(m) => format!("asm.inst({m})"),
+                            None => op_name.to_owned(),
+                        },
+                        _ => op_name.to_owned(),
+                    };
+                    found.push((op, fname.clone(), label));
                 }
             }
         }
@@ -148,6 +157,26 @@ fn is_local_buffer(module: &Module, mut v: ValueId) -> bool {
 /// Whether a pure function may contain `op`.
 fn allowed(module: &Module, ctx: &Context, pure: &AHashSet<IdentifierId>, op: OpId) -> bool {
     let data = module.op(op);
+    let name = module.get_string(data.name);
+    match name {
+        // Raw LLVM inline asm strings are opaque and cannot be ISA-verified.
+        "llvm.inline_asm" => return false,
+        // `asm.block` carries ISA-derived `OpFlags` stamped at IR construction (or by `PurityPass`).
+        // If `PURE` is set, the whole block is verified pure in O(1). Otherwise, report the block
+        // header if `volatile` / `clobbers(memory)` failed, or let the offending child op report
+        // itself via its own `OpFlags::PURE`.
+        "asm.block" => {
+            if data.flags.contains(OpFlags::PURE) {
+                return true;
+            }
+            return !super::asm_to_llvm::asm_block_header_flags(module, ctx, op)
+                .intersects(super::asm_to_llvm::ASM_IMPURE_FLAGS);
+        }
+        "asm.label" | "asm.inst" | "asm.raw" | "asm.directive" => {
+            return data.flags.contains(OpFlags::PURE);
+        }
+        _ => {}
+    }
     let flags = data.flags;
     if flags.intersects(OpFlags::PURE | OpFlags::IS_CONST | OpFlags::TERMINATOR | OpFlags::BRANCH)
         || !data.regions.is_empty()
@@ -155,7 +184,7 @@ fn allowed(module: &Module, ctx: &Context, pure: &AHashSet<IdentifierId>, op: Op
         return true;
     }
     let first = data.operands.first().map(|u| u.value);
-    match module.get_string(data.name) {
+    match name {
         "memref.load" | "memref.dim" | "memref.cast" | "memref.subview" | "memref.alloc"
         | "memref.alloca" => true,
         // what it writes must be its own
@@ -176,6 +205,25 @@ fn allowed(module: &Module, ctx: &Context, pure: &AHashSet<IdentifierId>, op: Op
 #[derive(Clone, Copy, Default)]
 pub struct PurityPass;
 
+/// Adds a unit attribute (`pure` or `readonly`) to `op`'s attribute dictionary if not already present.
+fn add_unit_attr(module: &mut Module, ctx: &Context, op: OpId, key_name: &str) -> bool {
+    let key = module.attr_key(key_name);
+    let unit = ctx.intern_attr(AttrValue::Unit(TokenSpanIndex::INVALID));
+    let mut entries = match ctx.get_attr(module.op(op).attrs) {
+        Some(AttrValue::Dict(items, _)) => {
+            if items.iter().any(|(k, _)| *k == key) {
+                return false;
+            }
+            items.clone()
+        }
+        _ => Vec::new(),
+    };
+    entries.push((key, unit));
+    let dict = ctx.intern_attr(AttrValue::Dict(entries, TokenSpanIndex::INVALID));
+    module.op_mut(op).attrs = dict;
+    true
+}
+
 impl Pass for PurityPass {
     fn name(&self) -> &'static str {
         "purity"
@@ -188,30 +236,74 @@ impl Pass for PurityPass {
     fn run(&mut self, cx: &mut PassCx<'_>, target: OpId) -> PassResult {
         let ctx = cx.ctx_shared();
         let call = cx.module().intern_string("func.call");
-        if !cx.module().ops.iter().any(|(_, op)| op.name == call) {
+        let asm_block = cx.module().intern_string("asm.block");
+        let has_calls = cx.module().ops.iter().any(|(_, op)| op.name == call);
+        let has_asm = cx.module().ops.iter().any(|(_, op)| op.name == asm_block);
+        if !has_calls && !has_asm {
             return Ok(());
         }
-        let (pure, calls) = {
+        let (calls, asm_blocks) = {
             let module = cx.module();
-            let pure = pure_functions(module, ctx, module.root);
-            if pure.is_empty() {
-                return Ok(());
-            }
-            let calls: Vec<OpId> = ops_under(module, target)
-                .into_iter()
-                .filter(|&o| {
-                    module.op(o).name == call
-                        && callee_name(module, ctx, o).is_some_and(|c| pure.contains(&c))
-                })
-                .collect();
-            (pure, calls)
+            let calls: Vec<OpId> = if has_calls {
+                let pure = pure_functions(module, ctx, module.root);
+                if pure.is_empty() {
+                    Vec::new()
+                } else {
+                    ops_under(module, target)
+                        .into_iter()
+                        .filter(|&o| {
+                            module.op(o).name == call
+                                && callee_name(module, ctx, o).is_some_and(|c| pure.contains(&c))
+                        })
+                        .collect()
+                }
+            } else {
+                Vec::new()
+            };
+            let asm_blocks: Vec<OpId> = if has_asm {
+                ops_under(module, target)
+                    .into_iter()
+                    .filter(|&o| module.op(o).name == asm_block)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (calls, asm_blocks)
         };
-        let _ = pure;
-        if calls.is_empty() {
+        if calls.is_empty() && asm_blocks.is_empty() {
             return Ok(());
         }
         let mut ed = cx.edit()?;
         let (mut marked, mut erased) = (0u64, 0u64);
+        // Mark verified pure `asm.block` ops with `pure` (register-only) or `readonly` (loads only)
+        // and refresh their ISA-derived `OpFlags` once so downstream passes (`asm_to_llvm`, `isolate`,
+        // `verify-purity`, DCE) reuse them without re-checking the ISA tables.
+        let pure_key = ed.module().attr_key("pure");
+        let readonly_key = ed.module().attr_key("readonly");
+        for &b in &asm_blocks {
+            if !ed.module().ops.contains(b) {
+                continue;
+            }
+            let (module, _, _) = ed.parts();
+            let flags = super::asm_to_llvm::stamp_asm_block_flags(ctx, module, b);
+            if flags.contains(OpFlags::PURE) {
+                let already_tagged = matches!(
+                    ctx.get_attr(module.op(b).attrs),
+                    Some(AttrValue::Dict(items, _))
+                        if items.iter().any(|(k, _)| *k == pure_key || *k == readonly_key)
+                );
+                if !already_tagged {
+                    let attr = if flags.contains(OpFlags::MAY_LOAD) {
+                        "readonly"
+                    } else {
+                        "pure"
+                    };
+                    if add_unit_attr(module, ctx, b, attr) {
+                        marked += 1;
+                    }
+                }
+            }
+        }
         // a call whose result nothing uses; erasing one may free another, so from the last
         for &c in calls.iter().rev() {
             if !ed.module().ops.contains(c) {
@@ -330,5 +422,197 @@ mod tests {
             !text.contains("func.call @norm") && !text.contains("arith.addi %x"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn pure_asm_instructions_are_allowed_in_pure_functions() {
+        let src = "\
+func.func @aarch64_alu(%a: i64, %b: i64) -> i64 attributes {pure} {
+  %r = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) {
+    adds x0, x0, x1
+    mov x2, x0
+    cmp x2, #0
+    b.eq done
+    add x0, x0, #1
+  done:
+    nop
+  }
+  func.return %r : i64
+}
+func.func @aarch64_load(%p: i64) -> i64 attributes {pure} {
+  %r = asm.block aarch64 ins(x1 = %p) outs(x0 : i64) {
+    ldr x0, [x1]
+  }
+  func.return %r : i64
+}
+func.func @x86_alu(%a: i64, %b: i64) -> i64 attributes {pure} {
+  %r = asm.block x86_64 ins(gp64 $a = %a, gp64 $b = %b) outs(gp64 $a : i64) {
+    add $a, $b
+    mov rax, $a
+    mov $a, rax
+  }
+  func.return %r : i64
+}
+func.func @x86_load(%p: i64) -> i64 attributes {pure} {
+  %r = asm.block x86_64 ins(rdi = %p) outs(rax : i64) {
+    mov rax, [rdi]
+  }
+  func.return %r : i64
+}";
+        let (_, report, ok) = go(src, "verify-purity");
+        assert!(ok, "pure asm should verify cleanly:\n{report}");
+    }
+
+    #[test]
+    fn mutating_or_effectful_asm_is_rejected_in_pure_functions() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "func.func @a_store(%v: i64, %p: i64) attributes {pure} {\n asm.block aarch64 ins(x0 = %v, x1 = %p) { str x0, [x1] }\n func.return\n}",
+                "asm.inst(str)",
+            ),
+            (
+                "func.func @x_store(%v: i64, %p: i64) attributes {pure} {\n asm.block x86_64 ins(rax = %v, rdi = %p) { mov [rdi], rax }\n func.return\n}",
+                "asm.inst(mov)",
+            ),
+            (
+                "func.func @x_add_store(%v: i64, %p: i64) attributes {pure} {\n asm.block x86_64 ins(rax = %v, rdi = %p) { add [rdi], rax }\n func.return\n}",
+                "asm.inst(add)",
+            ),
+            (
+                "func.func @a_svc() attributes {pure} {\n asm.block aarch64 { svc #0 }\n func.return\n}",
+                "asm.inst(svc)",
+            ),
+            (
+                "func.func @x_syscall() attributes {pure} {\n asm.block x86_64 { syscall }\n func.return\n}",
+                "asm.inst(syscall)",
+            ),
+            (
+                "func.func @a_ret() attributes {pure} {\n asm.block aarch64 pure { ret }\n func.return\n}",
+                "asm.inst(ret)",
+            ),
+            (
+                "func.func @a_trap() attributes {pure} {\n asm.block aarch64 { brk #0 }\n func.return\n}",
+                "asm.inst(brk)",
+            ),
+            (
+                "func.func @x_trap() attributes {pure} {\n asm.block x86_64 { ud2 }\n func.return\n}",
+                "asm.inst(ud2)",
+            ),
+            (
+                "func.func @a_ext_br() attributes {pure} {\n asm.block aarch64 { b outside }\n func.return\n}",
+                "asm.inst(b)",
+            ),
+            (
+                "func.func @a_sp(%a: i64) attributes {pure} {\n asm.block aarch64 ins(x0 = %a) { mov sp, x0 }\n func.return\n}",
+                "asm.inst(mov)",
+            ),
+            (
+                "func.func @a_volatile(%a: i64) -> i64 attributes {pure} {\n %r = asm.block aarch64 ins(x0 = %a) outs(x0 : i64) volatile { add x0, x0, #1 }\n func.return %r : i64\n}",
+                "asm.block(volatile)",
+            ),
+            (
+                "func.func @a_clobber_mem(%a: i64) -> i64 attributes {pure} {\n %r = asm.block aarch64 ins(x0 = %a) outs(x0 : i64) clobbers(memory) { add x0, x0, #1 }\n func.return %r : i64\n}",
+                "asm.block(clobbers:memory)",
+            ),
+            (
+                "func.func @a_raw() attributes {pure} {\n asm.block aarch64 { .inst 0xd503201f }\n func.return\n}",
+                "asm.raw",
+            ),
+            (
+                "func.func @a_barrier() attributes {pure} {\n asm.block aarch64 { dmb sy }\n func.return\n}",
+                "asm.inst(dmb)",
+            ),
+        ];
+
+        for &(src, expected) in cases {
+            let (_, report, ok) = go(src, "verify-purity");
+            assert!(
+                !ok && report.contains("E174") && report.contains(expected),
+                "expected E174 mentioning `{expected}` for:\n{src}\ngot:\n{report}"
+            );
+        }
+    }
+
+    #[test]
+    fn asm_op_flags_are_stamped_once_and_purity_pass_marks_asm_blocks() {
+        use crate::parser::ir::flags::OpFlags;
+
+        let src = "\
+func.func @alu(%a: i64, %b: i64) -> i64 {
+  %r = asm.block aarch64 ins(x0 = %a, x1 = %b) outs(x0 : i64) { adds x0, x0, x1 }
+  func.return %r : i64
+}
+func.func @load(%p: i64) -> i64 {
+  %r = asm.block aarch64 ins(x1 = %p) outs(x0 : i64) { ldr x0, [x1] }
+  func.return %r : i64
+}
+func.func @store(%v: i64, %p: i64) {
+  asm.block aarch64 ins(x0 = %v, x1 = %p) { str x0, [x1] }
+  func.return
+}
+func.func @term() {
+  asm.block aarch64 { ret }
+  func.return
+}
+func.func @trap() {
+  asm.block aarch64 { svc #0 }
+  func.return
+}";
+        // 1. Immediately after parsing (no passes run yet), every `asm.block` and `asm.inst`
+        //    already carries its ISA-derived `OpFlags`.
+        let c = run(src);
+        assert!(!c.has_error, "{}", c.diagnostics);
+        let block_flags = |func_name: &str| -> OpFlags {
+            let f = c
+                .module
+                .ops
+                .keys()
+                .find(|&o| {
+                    c.module.get_string(c.module.op(o).name) == "func.func"
+                        && c.module.get_ident(c.module.op(o).sym_name) == func_name
+                })
+                .expect("func");
+            let b = crate::parser::ir::walk::ops_under(&c.module, f)
+                .into_iter()
+                .find(|&o| c.module.get_string(c.module.op(o).name) == "asm.block")
+                .expect("asm.block");
+            c.module.op(b).flags
+        };
+
+        let f_alu = block_flags("alu");
+        assert!(f_alu.contains(OpFlags::PURE) && !f_alu.may_access_memory(), "{f_alu}");
+
+        let f_load = block_flags("load");
+        assert!(
+            f_load.contains(OpFlags::PURE | OpFlags::MAY_LOAD) && !f_load.contains(OpFlags::MAY_STORE),
+            "{f_load}"
+        );
+
+        let f_store = block_flags("store");
+        assert!(
+            !f_store.contains(OpFlags::PURE) && f_store.contains(OpFlags::MAY_STORE),
+            "{f_store}"
+        );
+
+        let f_term = block_flags("term");
+        assert!(
+            !f_term.contains(OpFlags::PURE)
+                && f_term.contains(OpFlags::RETURN | OpFlags::NORETURN),
+            "{f_term}"
+        );
+
+        let f_trap = block_flags("trap");
+        assert!(
+            !f_trap.contains(OpFlags::PURE) && f_trap.contains(OpFlags::MAY_TRAP),
+            "{f_trap}"
+        );
+
+        // 2. Running `purity` once marks register-pure `asm.block` with `pure` and read-only
+        //    `asm.block` with `readonly` while leaving mutating/terminating blocks untagged.
+        let (text, report, ok) = go(src, "purity, verify-structure, verify-types");
+        assert!(ok, "{report}");
+        assert!(text.contains("outs(x0 : i64) pure {"), "expected `pure` on alu block:\n{text}");
+        assert!(text.contains("outs(x0 : i64) readonly {"), "expected `readonly` on load block:\n{text}");
+        assert!(!text.contains("str x0, [x1]\n  } pure") && text.contains("ins(x0 = %v, x1 = %p) {\n"), "{text}");
     }
 }

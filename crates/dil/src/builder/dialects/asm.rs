@@ -700,6 +700,15 @@ impl AsmOps for Builder {
             let mut asm = AsmBody { b };
             body(&mut asm);
         });
-        op.build()
+        let id = op.op_id();
+        let results = op.build();
+        if self.module.ops.contains(id) {
+            crate::parser::passes::asm_to_llvm::stamp_asm_block_flags(
+                &self.ctx,
+                &mut self.module,
+                id,
+            );
+        }
+        results
     }
 }

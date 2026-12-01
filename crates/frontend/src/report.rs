@@ -5,7 +5,7 @@ use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex
 use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousName, BadArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
+    AmbiguousName, BadArguments, ExportArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
     TooDeep, UnknownBuilder, UnknownName,
 };
 use dark_lang_diagnostics::span::Span;
@@ -146,5 +146,6 @@ pub fn fold_report<'e>(
         FoldProblem::ExportName => emitter
             .error(at, ExportName::diag())
             .help("`@export(\"my_add\") add :: fn(...)` exports it as `my_add`; `@export` alone keeps its own name, `add`"),
+        FoldProblem::ExportArguments(what, help) => emitter.error(at, ExportArguments::diag(what)).help(help.clone()),
     }
 }

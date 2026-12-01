@@ -1272,11 +1272,9 @@ impl Tiering {
         policy: Policy,
     ) -> Result<Tiering, String> {
         let program: crate::frontend::Program = program.into();
-        // checked native code that is refused an access is stopped from inside, and the call that started it gets the report as its error
-        // (and a panic ends native code the same way: a program with one needs the guard too)
-        if policy.check || program.mentions(&["cf.panic", "cf.assert", "spirv.Kill"]) {
-            crate::guard::install();
-        }
+        // Always install the native guard so `exit`, `_exit`, `abort`, `cf.panic`, and memory checks
+        // trap cleanly back to the VM call instead of terminating the host compiler process.
+        crate::guard::install();
         // Compile once here to discover functions and hand the result straight to the worker.
         let probe = program.compile(policy.check)?;
         let mut functions = Vec::new();

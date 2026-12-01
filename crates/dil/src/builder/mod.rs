@@ -934,9 +934,21 @@ impl Builder {
         let module = std::mem::replace(&mut self.module, placeholder);
         let values: Vec<(IdentifierId, ValueId)> = values.iter().map(|&(n, v)| (n, v.id)).collect();
         let types: Vec<(&str, crate::parser::ir::ids::TypeId)> = types.iter().map(|&(n, t)| (n, t.0)).collect();
-        let (module, _, failed) =
+        let (module, region, failed) =
             crate::parser::convert::convert_region_into(&self.ctx, module, op, section, &values, &types, consumer, codes);
         self.module = module;
+        if !failed && results.is_empty()
+            && let Some(r) = region
+        {
+            let blocks: SmallVec<[BlockId; 2]> = self.module.region(r).blocks.iter().copied().collect();
+            for blk in blocks {
+                if !self.block_terminated(blk) {
+                    self.in_block(Block(blk), |b| {
+                        b.create_op("scf.yield", Location::caller());
+                    });
+                }
+            }
+        }
         (!failed).then_some(out)
     }
 

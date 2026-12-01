@@ -315,6 +315,10 @@ impl crate::parser::cst::dialect::IrCstParser for LlvmDialect {
         if memory::handles(name) {
             return memory::parse(p, name);
         }
+        if name == "llvm.unreachable" {
+            p.opt_attr_dict();
+            return crate::parser::cst::dialect::CstParserResult::Success;
+        }
         if name != "llvm.func" {
             return crate::parser::cst::dialect::CstParserResult::Skip;
         }
@@ -333,6 +337,12 @@ impl crate::parser::convert::dialect::IrConverter for LlvmDialect {
         }
         if memory::handles(name) {
             return memory::convert(cx, name);
+        }
+        if name == "llvm.unreachable" {
+            if let Some(dict) = cx.find(crate::parser::cst::node::NodeKind::AttrDict) {
+                cx.attrs_from(dict);
+            }
+            return crate::parser::convert::dialect::ConvertResult::Success;
         }
         if name != "llvm.func" {
             return crate::parser::convert::dialect::ConvertResult::Skip;

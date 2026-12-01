@@ -61,6 +61,8 @@ struct Facts {
     memory: Option<u64>,
     /// `(index, bits, lower, upper)`: the `range` of the result (index 0) or of a parameter (1 and up).
     ranges: Vec<(u32, u32, u64, u64)>,
+    /// Calling convention recorded by `dark.cc` (`"c"`, `"naked"`, `"win64"`, ...).
+    cc: Option<String>,
 }
 
 fn facts_of(module: &Module) -> Vec<Facts> {
@@ -136,12 +138,18 @@ fn facts_of(module: &Module) -> Vec<Facts> {
                 }
             }
         }
-        if memory.is_some() || !pointers.is_empty() || !ranges.is_empty() {
+        let cc = f
+            .attribute("dark.cc")
+            .ok()
+            .and_then(|a| StringAttribute::try_from(a).ok())
+            .map(|s| s.value().to_owned());
+        if memory.is_some() || !pointers.is_empty() || !ranges.is_empty() || cc.is_some() {
             out.push(Facts {
                 name,
                 pointers,
                 memory,
                 ranges,
+                cc,
             });
         }
     }
@@ -207,22 +215,46 @@ unsafe fn apply_facts(context: LLVMContextRef, ir: LLVMModuleRef, facts: &[Facts
                 };
             }
         }
+        if fact.cc.as_deref() == Some("naked") {
+            for attr_name in ["naked", "noinline"] {
+                if let Some(attribute) = enumeration(attr_name, 0) {
+                    unsafe {
+                        LLVMAddAttributeAtIndex(
+                            function,
+                            llvm_sys::LLVMAttributeFunctionIndex,
+                            attribute,
+                        )
+                    };
+                }
+            }
+        }
     }
 }
 
 /// Every function keeps a frame pointer so native stacks can be walked by the heap report and debugger backtraces.
+/// Skips `naked` functions, which must have no prologue or epilogue.
 unsafe fn keep_frame_pointers(context: LLVMContextRef, ir: LLVMModuleRef) {
     use llvm_sys::core::{
-        LLVMAddAttributeAtIndex, LLVMCreateStringAttribute, LLVMGetFirstFunction,
-        LLVMGetNextFunction,
+        LLVMAddAttributeAtIndex, LLVMCreateStringAttribute, LLVMGetEnumAttributeAtIndex,
+        LLVMGetEnumAttributeKindForName, LLVMGetFirstFunction, LLVMGetNextFunction,
     };
     // SAFETY: the module and the context are the caller's, alive for the call
     unsafe {
+        let naked_kind = LLVMGetEnumAttributeKindForName(c"naked".as_ptr(), 5);
         let attribute =
             LLVMCreateStringAttribute(context, c"frame-pointer".as_ptr(), 13, c"all".as_ptr(), 3);
         let mut function = LLVMGetFirstFunction(ir);
         while !function.is_null() {
-            LLVMAddAttributeAtIndex(function, llvm_sys::LLVMAttributeFunctionIndex, attribute);
+            let is_naked = naked_kind != 0
+                && !LLVMGetEnumAttributeAtIndex(
+                    function,
+                    llvm_sys::LLVMAttributeFunctionIndex,
+                    naked_kind,
+                )
+                .is_null();
+            if !is_naked {
+                LLVMAddAttributeAtIndex(function, llvm_sys::LLVMAttributeFunctionIndex, attribute);
+            }
             function = LLVMGetNextFunction(function);
         }
     }
@@ -298,28 +330,76 @@ unsafe fn mark_streaming(context: LLVMContextRef, ir: LLVMModuleRef) {
     }
 }
 
-/// The `dark` calling convention (see asm.md): every function the module defines is `fastcc`, and so is every direct call to one.
-/// MLIR drops `llvm.cconv` when it translates, so it is set here. Left as C: the `$boxed` entries (the cross-tier boundary),
-/// and declarations (libc, the runtime's helpers, archives). An indirect call is `fastcc` too: a pointer is taken to one of our functions.
-unsafe fn use_dark_convention(ir: LLVMModuleRef) {
+/// Maps a Dark/DIL calling convention name to LLVM's calling convention number for `ir`'s target.
+unsafe fn llvm_call_conv(cc: &str, ir: LLVMModuleRef) -> u32 {
+    use llvm_sys::LLVMCallConv;
+    let target = unsafe {
+        let raw = llvm_sys::core::LLVMGetTarget(ir);
+        if raw.is_null() {
+            ""
+        } else {
+            CStr::from_ptr(raw).to_str().unwrap_or("")
+        }
+    };
+    let is_x86_64 = if target.is_empty() {
+        cfg!(target_arch = "x86_64")
+    } else {
+        target.starts_with("x86_64") || target.starts_with("amd64")
+    };
+    match cc {
+        "dark" => LLVMCallConv::LLVMFastCallConv as u32,
+        "c" | "naked" | "cdecl" | "aapcs64" => LLVMCallConv::LLVMCCallConv as u32,
+        "win64" | "gnuw64" => LLVMCallConv::LLVMWin64CallConv as u32,
+        "sysv" | "unix64" => {
+            if is_x86_64 {
+                LLVMCallConv::LLVMX8664SysVCallConv as u32
+            } else {
+                LLVMCallConv::LLVMCCallConv as u32
+            }
+        }
+        "stdcall" => LLVMCallConv::LLVMX86StdcallCallConv as u32,
+        "fastcall" => LLVMCallConv::LLVMX86FastcallCallConv as u32,
+        "thiscall" => LLVMCallConv::LLVMX86ThisCallCallConv as u32,
+        "vfp" => LLVMCallConv::LLVMARMAAPCSVFPCallConv as u32,
+        _ => LLVMCallConv::LLVMCCallConv as u32,
+    }
+}
+
+/// The `dark` calling convention (see asm.md): every function the module defines is `fastcc` unless it names an explicit
+/// `dark.cc` (e.g. `c`, `naked`, `win64`), and every direct call matches its callee's convention. MLIR drops `llvm.cconv`
+/// when it translates, so it is set here. Left as C: the `$boxed` entries (the cross-tier boundary), and declarations
+/// (libc, the runtime's helpers, archives) unless they name a platform convention. An indirect call is `fastcc` too: a
+/// pointer is taken to one of our functions.
+unsafe fn use_dark_convention(ir: LLVMModuleRef, facts: &[Facts]) {
     use llvm_sys::core::{
         LLVMCountBasicBlocks, LLVMGetCalledValue, LLVMGetFirstBasicBlock,
         LLVMGetFirstFunction, LLVMGetFirstInstruction, LLVMGetFunctionCallConv, LLVMGetInstructionOpcode,
         LLVMGetNextBasicBlock, LLVMGetNextFunction, LLVMGetNextInstruction, LLVMGetValueName2,
-        LLVMIsAFunction, LLVMSetFunctionCallConv, LLVMSetInstructionCallConv,
+        LLVMIsAFunction, LLVMIsAInlineAsm, LLVMSetFunctionCallConv, LLVMSetInstructionCallConv,
     };
-    const FAST: u32 = 8; // LLVMFastCallConv
-    let is_boxed = |function| unsafe {
-        let mut len = 0;
-        let name = LLVMGetValueName2(function, &mut len);
-        std::slice::from_raw_parts(name as *const u8, len).ends_with(b"$boxed")
-    };
+    const FAST: u32 = llvm_sys::LLVMCallConv::LLVMFastCallConv as u32;
+    let explicit: std::collections::HashMap<&str, &str> = facts
+        .iter()
+        .filter_map(|f| f.cc.as_deref().map(|cc| (f.name.as_str(), cc)))
+        .collect();
     // SAFETY: the module is the caller's, alive for the call
     unsafe {
         let mut function = LLVMGetFirstFunction(ir);
         while !function.is_null() {
-            if LLVMCountBasicBlocks(function) > 0 && !is_boxed(function) {
-                LLVMSetFunctionCallConv(function, FAST);
+            let mut len = 0;
+            let raw_name = LLVMGetValueName2(function, &mut len);
+            let name_bytes = std::slice::from_raw_parts(raw_name as *const u8, len);
+            let is_boxed = name_bytes.ends_with(b"$boxed");
+            if !is_boxed {
+                let name = std::str::from_utf8(name_bytes).unwrap_or("");
+                let defined = LLVMCountBasicBlocks(function) > 0;
+                if let Some(&cc) = explicit.get(name) {
+                    if defined || cc != "dark" {
+                        LLVMSetFunctionCallConv(function, llvm_call_conv(cc, ir));
+                    }
+                } else if defined {
+                    LLVMSetFunctionCallConv(function, FAST);
+                }
             }
             function = LLVMGetNextFunction(function);
         }
@@ -332,7 +412,9 @@ unsafe fn use_dark_convention(ir: LLVMModuleRef) {
                     let opcode = LLVMGetInstructionOpcode(instruction);
                     if matches!(opcode, llvm_sys::LLVMOpcode::LLVMCall | llvm_sys::LLVMOpcode::LLVMInvoke) {
                         let callee = LLVMGetCalledValue(instruction);
-                        if LLVMIsAFunction(callee).is_null() || LLVMGetFunctionCallConv(callee) == FAST {
+                        if !LLVMIsAFunction(callee).is_null() {
+                            LLVMSetInstructionCallConv(instruction, LLVMGetFunctionCallConv(callee));
+                        } else if LLVMIsAInlineAsm(callee).is_null() {
                             LLVMSetInstructionCallConv(instruction, FAST);
                         }
                     }
@@ -359,9 +441,10 @@ fn translate(module: &Module) -> Result<(LLVMContextRef, LLVMModuleRef), String>
                     .into(),
             );
         }
-        apply_facts(context, ir, &facts_of(module));
+        let facts = facts_of(module);
+        apply_facts(context, ir, &facts);
         mark_streaming(context, ir);
-        use_dark_convention(ir);
+        use_dark_convention(ir, &facts);
         Ok((context, ir))
     }
 }
@@ -1031,7 +1114,7 @@ impl OrcJit {
         // Cache whether the host runtime lacks binary128 routines (e.g. Apple arm64) once per process.
         static NEED_QUAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let need_quad = *NEED_QUAD.get_or_init(|| self.lookup("__addtf3").is_err());
-        let exports: Vec<dark_lang_common::runtime::Export> = crate::softfloat::routines()
+        let mut exports: Vec<dark_lang_common::runtime::Export> = crate::softfloat::routines()
             .into_iter()
             .filter(|(name, _)| need_quad || name.starts_with("__dark_") || name.starts_with("print") || name == "memrefCopy")
             .map(|(name, address)| dark_lang_common::runtime::Export {
@@ -1039,6 +1122,19 @@ impl OrcJit {
                 address,
             })
             .collect();
+        // Also ensure terminating libc/OS symbols resolve to our trapped shims ahead of host libc.
+        crate::guard::install();
+        for &name in &dark_lang_dil::vm::isolate::EXIT_NAMES {
+            let address = if name == "abort" {
+                dark_lang_dil::vm::isolate::native_abort as *const () as usize
+            } else {
+                dark_lang_dil::vm::isolate::native_exit as *const () as usize
+            };
+            exports.push(dark_lang_common::runtime::Export {
+                name: name.to_owned(),
+                address,
+            });
+        }
         self.define_all(&exports)?;
         archive.unwrap_or(Ok(()))
     }

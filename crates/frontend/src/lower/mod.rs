@@ -440,7 +440,8 @@ impl Lowerer {
             self.queue.push_back(inst);
             return Ok(ext.symbol.clone());
         }
-        if let Some(Header::Function(FnHeader { export: Some(symbol), .. })) = s.entities.header(inst.f) {
+        if let Some(Header::Function(FnHeader { export: Some(exp), .. })) = s.entities.header(inst.f) {
+            let symbol = &exp.symbol;
             if let Some(&other) = self.exported.get(symbol)
                 && other != inst.f
             {
@@ -584,6 +585,8 @@ impl Lowerer {
                 .attr("symbol", Attr::str(ext.symbol.as_str()));
             if ext.pure {
                 f.attr("pure", Attr::unit());
+            } else if h.noexit {
+                f.attr("noexit", Attr::unit());
             }
             f.declare();
             return Ok(());
@@ -612,8 +615,19 @@ impl Lowerer {
         fx.locate(b, source, func);
         let mut f = b.func(name);
         f.args(&args).returns(&returns);
+        if let Some(exp) = &h.export
+            && exp.cc != "dark"
+        {
+            f.attr("cc", Attr::str(exp.cc.as_str()));
+        }
+        if entity.kind == EntityKind::Function(crate::units::entity::Flavour::Pure) {
+            f.attr("pure", Attr::unit());
+        } else if h.noexit {
+            f.attr("noexit", Attr::unit());
+        }
         // a body that is only IR (`= #ir { … }`, the library's operators) is that IR where it is called: always inlined
-        if !comptime && fx.is_ir_only(body) {
+        // (except `cc = .naked`, which has no prologue/epilogue and must never be inlined)
+        if !comptime && !h.is_naked() && fx.is_ir_only(body) {
             f.attr("inline", Attr::unit());
         }
         f.define(|b, values| {

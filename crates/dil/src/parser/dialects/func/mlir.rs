@@ -239,10 +239,19 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
             passthrough.push(flag.to_owned());
         }
     };
+    let cc = attrs.take("cc").and_then(|a| a.as_str(module).map(str::to_owned));
+    let is_naked = cc.as_deref() == Some("naked");
+    if let Some(cc) = cc {
+        attrs.set("dark.cc", MlirAttr::Str(cc));
+    }
+
     let noinline = attrs.take("noinline").and_then(|a| a.as_flag_bool()).unwrap_or(false);
     let alwaysinline = attrs.take("alwaysinline").and_then(|a| a.as_flag_bool()).unwrap_or(false);
     let inline = attrs.take("inline").and_then(|a| a.as_flag_bool()).unwrap_or(false);
-    if noinline {
+    if is_naked {
+        push_flag("naked");
+        push_flag("noinline");
+    } else if noinline {
         push_flag("noinline");
     } else if alwaysinline {
         push_flag("alwaysinline");
@@ -268,6 +277,7 @@ pub(super) fn attrs(ctx: &Context, module: &Module, op: OpId, attrs: &mut MlirAt
     // Strip DIL-only compile-time attributes that MLIR's `func.func` does not consume.
     attrs.take("target");
     attrs.take("runtime");
+    attrs.take("noexit");
 }
 
 /// A function the shared runtime holds (a body-less `func.func` with the `runtime` attribute) is called through its **entry cell**, the

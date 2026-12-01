@@ -1064,20 +1064,22 @@ impl Vm {
                                 ..
                             } if matches!(
                                 which,
-                                crate::vm::HeapFn::Malloc
-                                    | crate::vm::HeapFn::Free
-                                    | crate::vm::HeapFn::Realloc
-                                    | crate::vm::HeapFn::Calloc
-                                    | crate::vm::HeapFn::AlignedAlloc
-                                    | crate::vm::HeapFn::PosixMemalign
-                                    | crate::vm::HeapFn::Memcpy
+                                crate::vm::RuntimeFn::Malloc
+                                    | crate::vm::RuntimeFn::Free
+                                    | crate::vm::RuntimeFn::Realloc
+                                    | crate::vm::RuntimeFn::Calloc
+                                    | crate::vm::RuntimeFn::AlignedAlloc
+                                    | crate::vm::RuntimeFn::PosixMemalign
+                                    | crate::vm::RuntimeFn::Memcpy
+                                    | crate::vm::RuntimeFn::Exit
+                                    | crate::vm::RuntimeFn::Abort
                             ) =>
                             {
                                 if args.iter().chain(result.iter()).any(|&s| hi[s] != NONE) {
                                     return None;
                                 }
                                 let idx = extra.len() as u32;
-                                extra.push(ExtraOp::Heap {
+                                extra.push(ExtraOp::Runtime {
                                     which: *which,
                                     args: args.iter().map(|&a| resolve(a, &local_alias)).collect(),
                                     ret: result.map_or(NONE16, u16_slot),

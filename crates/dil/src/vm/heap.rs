@@ -92,6 +92,8 @@ pub struct Trapped {
     pub site: Option<CheckSite>,
     /// The report of a panic (`cf.panic`), with the source it marks.
     pub report: Option<super::panic::PanicReport>,
+    /// Structured termination when stopped by an intercepted `exit` or `abort`.
+    pub termination: Option<super::isolate::Termination>,
     /// The machine addresses of the stack the native code was stopped on, innermost first: the functions it was in, for a trace with more than the access.
     pub stack: Vec<usize>,
 }
@@ -190,6 +192,7 @@ pub fn trap_said(message: &str, site: i64, said: &[(&str, String)]) -> ! {
                 message: message.to_owned(),
                 site,
                 report,
+                termination: None,
                 stack: super::track::native_stack_of(128),
             })
         });
@@ -867,6 +870,7 @@ pub fn trap_report(report: super::panic::PanicReport, site: Option<CheckSite>) -
                 message: report.message.clone(),
                 site,
                 report: Some(report),
+                termination: None,
                 stack: super::track::native_stack_of(128),
             })
         });
@@ -876,6 +880,18 @@ pub fn trap_report(report: super::panic::PanicReport, site: Option<CheckSite>) -
     eprintln!("{}", report.render());
     // SAFETY: ends the process
     unsafe { libc::_exit(1) }
+}
+
+/// Records `trapped` and longjmps out of an active [`NativeGuard::run`], or exits the process with `fallback_code`
+/// if called on a detached thread with no guard installed.
+pub(crate) fn trap_trapped(trapped: Trapped, fallback_code: i32) -> ! {
+    if let Some(guard) = native_guard().filter(|g| g.active()) {
+        TRAPPED.with(|t| *t.borrow_mut() = Some(trapped));
+        guard.abort();
+    }
+    // Detached thread with no guard: fall back to ending the process.
+    // SAFETY: ends the process
+    unsafe { libc::_exit(fallback_code) }
 }
 
 impl Heap {

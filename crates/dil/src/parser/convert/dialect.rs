@@ -901,6 +901,15 @@ impl<'a> OpConv<'_, 'a> {
         self.conv.module.op_mut(self.id).flags |= flags;
     }
 
+    /// Gives dialect converters read/write access to the finished op and its module (e.g. to
+    /// derive and stamp per-instruction/block `OpFlags` once at conversion time).
+    pub(crate) fn with_module_mut<R>(
+        &mut self,
+        f: impl FnOnce(&Context, &mut crate::parser::ir::module::Module, OpId) -> R,
+    ) -> R {
+        f(self.conv.ctx, &mut self.conv.module, self.id)
+    }
+
     /// The symbol this op defines (reported at the op if another symbol of the same table has
     /// the name).
     pub fn set_sym_name(&mut self, name: &str) {

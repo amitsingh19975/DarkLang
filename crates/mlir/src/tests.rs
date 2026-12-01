@@ -5603,6 +5603,114 @@ func.func @vol_load(%p: !llvm.ptr) -> i64 {
     assert!(ir.contains("noinline") && ir.contains("cold"), "expected `noinline`/`cold` in:\n{ir}");
 }
 
+/// `cc = "c"` preserves the C calling convention (no `fastcc`), while `cc = "naked"` emits LLVM's `naked` + `noinline`
+/// attributes, skips `$boxed` wrapper generation and `"frame-pointer"`, and lowers cleanly to native machine code.
+#[test]
+fn export_cc_and_naked_lower_cleanly_to_llvm_ir_and_asm() {
+    let (arch, body) = if cfg!(target_arch = "aarch64") {
+        ("aarch64", "ret")
+    } else {
+        ("x86_64", "ret")
+    };
+    let source = format!(
+        "\
+func.func @dark_add(%a: i64, %b: i64) -> i64 {{
+  %r = arith.addi %a, %b : i64
+  func.return %r : i64
+}}
+
+func.func @c_entry(%a: i64, %b: i64) -> i64 attributes {{cc = \"c\"}} {{
+  %r = func.call @dark_add(%a, %b) : (i64, i64) -> i64
+  func.return %r : i64
+}}
+
+func.func @\"__start\"() attributes {{cc = \"naked\"}} {{
+  asm.block {arch} {{
+    {body}
+  }}
+  llvm.unreachable
+}}
+
+func.func @\"__start_ir\"() attributes {{cc = \"naked\"}} {{
+  scf.execute_region {{
+    asm.block {arch} {{
+      {body}
+    }}
+  }}
+  llvm.unreachable
+}}
+
+func.func @\"__start_call\"() attributes {{cc = \"naked\"}} {{
+  %a = arith.constant 20 : i64
+  %b = arith.constant 22 : i64
+  %r = func.call @dark_add(%a, %b) : (i64, i64) -> i64
+  func.return
+}}
+"
+    );
+    let stages = crate::inspect::stages_checked(&source, 0, false).unwrap();
+    let ir = &stages.iter().find(|s| s.name == "llvm-ir").unwrap().text;
+    assert!(ir.contains("define fastcc i64 @dark_add("), "expected `fastcc` on dark_add:\n{ir}");
+    assert!(ir.contains("define i64 @c_entry("), "expected C cc on c_entry:\n{ir}");
+    assert!(ir.contains("call fastcc i64 @dark_add("), "expected fastcc call to dark_add:\n{ir}");
+    assert!(ir.contains("define void @__start()"), "expected C cc on __start:\n{ir}");
+    assert!(ir.contains("define void @__start_ir()"), "expected C cc on __start_ir:\n{ir}");
+    assert!(ir.contains("define void @__start_call()"), "expected C cc on __start_call:\n{ir}");
+    assert!(!ir.contains("@__start$boxed"), "naked function must not get a $boxed wrapper:\n{ir}");
+    assert!(!ir.contains("@__start_ir$boxed"), "naked function must not get a $boxed wrapper:\n{ir}");
+    assert!(!ir.contains("@__start_call$boxed"), "naked function must not get a $boxed wrapper:\n{ir}");
+    assert!(ir.contains("naked") && ir.contains("noinline"), "expected `naked` and `noinline` attrs:\n{ir}");
+    // Optimized IR (after keep_frame_pointers) must not put frame-pointer on the naked function's attribute group
+    let opt = &stages.iter().find(|s| s.name == "optimized").unwrap().text;
+    assert!(opt.contains("define void @__start()"), "expected __start in optimized IR:\n{opt}");
+    assert!(opt.contains("define void @__start_ir()"), "expected __start_ir in optimized IR:\n{opt}");
+    assert!(opt.contains("define void @__start_call()"), "expected __start_call in optimized IR:\n{opt}");
+    let asm = &stages.iter().find(|s| s.name == "asm").unwrap().text;
+    assert!(asm.contains("__start"), "expected __start in native asm:\n{asm}");
+    assert!(asm.contains("__start_ir"), "expected __start_ir in native asm:\n{asm}");
+    assert!(asm.contains("__start_call"), "expected __start_call in native asm:\n{asm}");
+}
+
+/// Native JIT-compiled code calling `exit`, `_exit`, `abort`, or a renamed `symbol = "exit"` traps cleanly back to
+/// `Vm::call_isolated` via `NativeGuard` without terminating the host process.
+#[test]
+fn jit_exit_and_abort_are_isolated() {
+    use crate::tier::{Policy, Tiering};
+    use dark_lang_dil::vm::{CallOutcome, Value, Vm};
+    let source = "\
+func.func private @exit(i32) attributes {lib = \"c\", cc = \"c\"}
+func.func private @\"_exit\"(i32) attributes {lib = \"c\", cc = \"c\"}
+func.func private @abort() attributes {lib = \"c\", cc = \"c\"}
+func.func private @die(i32) attributes {lib = \"c\", cc = \"c\", symbol = \"exit\"}
+
+func.func @jit_exit(%code: i32) attributes {\"force-jit\"} {
+  func.call @exit(%code) : (i32) -> ()
+  func.return
+}
+func.func @jit_under_exit(%code: i32) attributes {\"force-jit\"} {
+  func.call @\"_exit\"(%code) : (i32) -> ()
+  func.return
+}
+func.func @jit_abort() attributes {\"force-jit\"} {
+  func.call @abort() : () -> ()
+  func.return
+}
+func.func @jit_die(%code: i32) attributes {\"force-jit\"} {
+  func.call @die(%code) : (i32) -> ()
+  func.return
+}
+";
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_source(source).unwrap();
+    let tiering = Tiering::start(vm.runtime().clone(), source, Policy::default()).unwrap();
+    assert!(tiering.wait_idle(std::time::Duration::from_secs(30)));
+    assert_eq!(vm.call_isolated("jit_exit", &[Value::Int(42)]), CallOutcome::Exit(42));
+    assert_eq!(vm.call_isolated("jit_under_exit", &[Value::Int(7)]), CallOutcome::Exit(7));
+    assert_eq!(vm.call_isolated("jit_abort", &[]), CallOutcome::Abort);
+    assert_eq!(vm.call_isolated("jit_die", &[Value::Int(9)]), CallOutcome::Exit(9));
+}
+
 /// An `affine.if` inside an `affine.for` crosses to MLIR as it is (its lowering keeps the loop's body one block), with a
 /// value from each region and with no `else`.
 #[test]

@@ -2062,6 +2062,76 @@ fn the_only_panic_strategy_is_abort() {
 }
 
 #[test]
+fn naked_cc_is_verified_and_rejected_by_vm() {
+    let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
+    // valid naked function (asm or regular IR) loads cleanly, but cannot be interpreted in the VM
+    let vm = Vm::new();
+    vm.add_source(&format!(
+        "func.func @\"__start\"() attributes {{cc = \"naked\"}} {{\n asm.block {arch} {{ ret }}\n llvm.unreachable\n}}\n\
+         func.func @\"__start_ret\"() -> i32 attributes {{cc = \"naked\"}} {{\n %x = arith.constant 0 : i32\n func.return %x : i32\n}}"
+    ))
+    .unwrap();
+    let err = vm.call("__start", &[]).unwrap_err();
+    assert!(err.contains("naked") && err.contains("native code only"), "{err}");
+    let err = vm.call("__start_ret", &[]).unwrap_err();
+    assert!(err.contains("naked") && err.contains("native code only"), "{err}");
+
+    // declaration with cc = "naked" is rejected (E204)
+    let err = Vm::new()
+        .add_source("func.func private @ext() attributes {cc = \"naked\"}")
+        .unwrap_err();
+    assert!(err.contains("E204"), "{err}");
+}
+
+#[test]
+fn exit_and_abort_are_isolated_in_vm() {
+    let source = "\
+func.func private @exit(i32) attributes {lib = \"c\", cc = \"c\"}
+func.func private @\"_exit\"(i32) attributes {lib = \"c\", cc = \"c\"}
+func.func private @abort() attributes {lib = \"c\", cc = \"c\"}
+func.func private @die(i32) attributes {lib = \"c\", cc = \"c\", symbol = \"exit\"}
+
+func.func @do_exit(%code: i32) {
+  func.call @exit(%code) : (i32) -> ()
+  func.return
+}
+func.func @do_under_exit(%code: i32) {
+  func.call @\"_exit\"(%code) : (i32) -> ()
+  func.return
+}
+func.func @do_abort() {
+  func.call @abort() : () -> ()
+  func.return
+}
+func.func @do_die(%code: i32) {
+  func.call @die(%code) : (i32) -> ()
+  func.return
+}
+func.func @ok() -> i32 {
+  %v = arith.constant 42 : i32
+  func.return %v : i32
+}
+";
+    for bytecode in [false, true] {
+        let vm = Vm::new();
+        vm.set_bytecode(bytecode);
+        vm.set_leak_report(false);
+        vm.add_source(source).unwrap();
+        assert_eq!(vm.call_isolated("ok", &[]), CallOutcome::Return(Value::Int(42)));
+        assert_eq!(vm.call_isolated("do_exit", &[Value::Int(0)]), CallOutcome::Exit(0));
+        assert_eq!(vm.call_isolated("do_exit", &[Value::Int(42)]), CallOutcome::Exit(42));
+        assert_eq!(vm.call_isolated("do_under_exit", &[Value::Int(7)]), CallOutcome::Exit(7));
+        assert_eq!(vm.call_isolated("do_abort", &[]), CallOutcome::Abort);
+        assert_eq!(vm.call_isolated("do_die", &[Value::Int(13)]), CallOutcome::Exit(13));
+        // Direct Vm::call also stays isolated and returns Err
+        let err = vm.call("exit", &[Value::Int(5)]).unwrap_err();
+        assert!(err.contains("exited with code 5"), "{err}");
+        let err = vm.call("abort", &[]).unwrap_err();
+        assert!(err.contains("aborted"), "{err}");
+    }
+}
+
+#[test]
 fn a_recursion_is_one_frame_in_a_stack_trace_until_something_changes() {
     let vm = Vm::new();
     vm.add_source(

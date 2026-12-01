@@ -246,6 +246,10 @@ impl<'b> OpBuilder<'b> {
         self.results = Some(out);
     }
 
+    pub(crate) fn op_id(&self) -> OpId {
+        self.op
+    }
+
     /// Finishes the op and returns its results. If something was wrong with the op, it is not
     /// built (an error is recorded) and the results are poison.
     pub fn build(mut self) -> Values {

@@ -57,6 +57,8 @@ pub enum Problem {
     ExportGeneric(String),
     /// `@export(x)` where `x` is no string.
     ExportName,
+    /// `@export` with bad arguments or a `cc = .naked` function whose body isn't `#ir`: what it takes, and the help.
+    ExportArguments(&'static str, String),
     /// `@extern` on a function with a body (named).
     ExternBody(String),
     /// `@extern(x)` where `x` names no `@library` (named).
@@ -1008,6 +1010,23 @@ impl<'a> Folder<'a> {
         } else {
             Stop::Wait(key)
         }
+    }
+
+    /// Waits for every trusted package file to reach `Declared` so `s.well_known` bindings are populated.
+    pub(crate) fn ensure_trusted_declared(&self) -> Result<(), Stop> {
+        if self.s.trusted_declared {
+            return Ok(());
+        }
+        for &p in &self.s.workspace.trusted {
+            for file in self.s.sources.files_of(p) {
+                let key = self.stages.key(UnitId::File(file), FileStage::Declared);
+                let (done, failed) = self.stages.status(key);
+                if !done && !failed {
+                    return Err(Stop::Wait(key));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn fail<T>(&mut self, env: &Env, n: NodeId, problem: Problem) -> Result<T, Stop> {

@@ -49,6 +49,7 @@ pub struct WellKnownBindings {
     pub range_inclusive: Option<EntityId>,
     pub option: Option<EntityId>,
     pub type_info: Option<EntityId>,
+    pub calling_convention: Option<EntityId>,
 }
 
 /// Dense per-file side-table storage indexed directly by [`FileId`] (O(1) array indexing, zero hashing).
@@ -241,6 +242,7 @@ impl Session {
             "Range" => self.well_known.range = Some(id),
             "RangeInclusive" => self.well_known.range_inclusive = Some(id),
             "Type.info" => self.well_known.type_info = Some(id),
+            "CallingConvention" => self.well_known.calling_convention = Some(id),
             _ => {}
         }
         self.bindings.insert(path, id);
