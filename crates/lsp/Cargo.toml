@@ -13,6 +13,7 @@ dark-lang-common = { path = "../common" }
 dark-lang-diagnostics = { path = "../diagnostics" }
 dark-lang-dil = { path = "../dil" }
 dark-lang-features = { path = "../features" }
+dark-lang-frontend = { path = "../frontend" }
 lsp-server = "0.7"
 lsp-types = "0.97"
 serde = { version = "1", features = ["derive"] }

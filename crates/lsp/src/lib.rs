@@ -1,8 +1,9 @@
-//! Language Server Protocol implementation for Dark Intermediate Language (`.dil`).
+//! Language Server Protocol implementation for Dark (`.dk`) and Dark Intermediate Language (`.dil`).
 
 pub mod analysis;
 pub mod diagnostics;
 pub mod document;
+pub mod frontend_doc;
 pub mod handlers;
 pub mod index;
 pub mod server;

@@ -638,6 +638,7 @@ dependencies = [
  "dark-lang-diagnostics",
  "dark-lang-dil",
  "dark-lang-features",
+ "dark-lang-frontend",
  "lsp-server",
  "lsp-types",
  "serde",

@@ -105,6 +105,13 @@ enum AccountingArg {
     Off,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum DocFormatArg {
+    Html,
+    Md,
+    Json,
+}
+
 #[cfg(feature = "run")]
 impl From<AccountingArg> for dark_lang_dil::vm::heap::Accounting {
     fn from(a: AccountingArg) -> Self {
@@ -226,6 +233,28 @@ struct Args {
     /// every dialect's own checks).
     #[arg(long, default_value_t = false)]
     check: bool,
+
+    /// On `.dk` files: check doc comments for detached `///`, misplaced `//!`, duplicate return
+    /// docs, invalid `@doc(...)`, and broken intra-doc links.
+    #[arg(long, default_value_t = false)]
+    check_docs: bool,
+
+    /// On `.dk` files: run all fenced ```dark doctests in-process on the VM (escalating to
+    /// `--internal-vm-worker` subprocess isolation automatically when needed).
+    #[arg(long, default_value_t = false)]
+    doctest: bool,
+
+    /// With `--doctest`: only run doctests whose name contains this substring.
+    #[arg(long, value_name = "SUBSTR")]
+    doctest_filter: Option<String>,
+
+    /// On `.dk` files: generate documentation into `DIR` (HTML with search index, Markdown, or JSON).
+    #[arg(long = "doc", value_name = "DIR")]
+    doc_out: Option<String>,
+
+    /// With `--doc`: output format (`html`, `md`, or `json`).
+    #[arg(long, value_enum, default_value_t = DocFormatArg::Html)]
+    doc_format: DocFormatArg,
 
     /// Passes to run on the IR, as text: `verify-structure, func(cse, dce)`. Instead of --check.
     #[arg(long, value_name = "PIPELINE")]
@@ -695,13 +724,74 @@ fn run_frontend(args: &Args) {
     });
     let app = fe.add_package("app");
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(&args.input);
-    let program = fe.add_file(app, name, text);
+    let program = fe.add_file(app, name, text.clone());
     files.push(program);
 
     let keys: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Imported)).collect();
     if let Outcome::Stuck(report) = fe.run(&keys) {
         eprintln!("error: the build is stuck: {report:?}");
         std::process::exit(1);
+    }
+    if args.check_docs {
+        fe.session.report_file_docs(program);
+    }
+    if let Some(out_dir) = &args.doc_out {
+        let fmt = match args.doc_format {
+            DocFormatArg::Html => dark_lang_frontend::doc::DocFormat::Html,
+            DocFormatArg::Md => dark_lang_frontend::doc::DocFormat::Markdown,
+            DocFormatArg::Json => dark_lang_frontend::doc::DocFormat::Json,
+        };
+        let doc_files = if args.check_lib {
+            files.clone()
+        } else {
+            vec![program]
+        };
+        match dark_lang_frontend::doc::write_docs(&fe.session, &doc_files, Path::new(out_dir), fmt) {
+            Ok(written) => {
+                println!("wrote {} doc file(s) to {out_dir}", written.len());
+                return;
+            }
+            Err(e) => {
+                eprintln!("error: failed to write docs to {out_dir}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if args.doctest {
+        let opts = dark_lang_frontend::doc::DoctestOptions {
+            worker_exe: std::env::current_exe().ok(),
+            filter: args.doctest_filter.clone(),
+            ..Default::default()
+        };
+        let summary = dark_lang_frontend::doc::run_doctests(
+            &[("app", &[(name, text.as_str())])],
+            &opts,
+        );
+        for res in &summary.results {
+            match &res.status {
+                dark_lang_frontend::doc::DoctestStatus::Passed => {
+                    let mode = if res.isolated_subprocess { " [isolated]" } else { "" };
+                    println!("doctest {} ... ok{mode}", res.name);
+                }
+                dark_lang_frontend::doc::DoctestStatus::Ignored => {
+                    println!("doctest {} ... ignored", res.name);
+                }
+                dark_lang_frontend::doc::DoctestStatus::Failed(why) => {
+                    eprintln!("doctest {} ... FAILED\n{why}", res.name);
+                }
+            }
+        }
+        println!(
+            "\ndoctest result: {}. {} passed; {} failed; {} ignored",
+            if summary.all_passed() { "ok" } else { "FAILED" },
+            summary.passed,
+            summary.failed,
+            summary.ignored
+        );
+        if !summary.all_passed() {
+            std::process::exit(1);
+        }
+        return;
     }
     if args.dump_cst {
         let sources = &fe.session.sources;

@@ -44,7 +44,7 @@ pub fn handle(analysis: &Analysis) -> Vec<FoldingRange> {
         .buf
         .comments
         .iter()
-        .map(|s| analysis.line_index.position(&analysis.source, s.start()).line)
+        .map(|c| analysis.line_index.position(&analysis.source, c.span.start()).line)
         .collect();
     comment_lines.sort_unstable();
     comment_lines.dedup();

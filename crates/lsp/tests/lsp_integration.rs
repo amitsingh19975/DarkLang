@@ -1270,3 +1270,153 @@ fn smoke_test_all_example_dil_files_without_panicking() {
         );
     }
 }
+
+#[test]
+fn dk_frontend_doc_lsp_protocol_features() {
+    let mut client = TestClient::start();
+    let uri = test_uri("math.dk");
+
+    let src = "\
+//! Math helpers.
+
+/// A 2D point.
+Point :: struct {
+    /// Horizontal coordinate.
+    x: i32,
+}
+
+/// Adds [`a`] and [`b`]. Broken ref: [`Piont`].
+add :: fn(
+    /// Left operand.
+    a: i32,
+    /// Right operand.
+    b: i32,
+)
+/// The sum of [`a`] and [`b`].
+-> i32 = a + b
+
+main :: fn() {
+    res: i32 = add(1, 2)
+}
+";
+    client.notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri: uri.clone(),
+            language_id: "dark".into(),
+            version: 1,
+            text: src.into(),
+        },
+    });
+
+    // 1. Live doc diagnostics publish `E320` for broken intra-doc link `[`Piont`]`.
+    let diags = client.recv_diagnostics();
+    assert_eq!(diags.uri, uri);
+    assert!(
+        diags.diagnostics.iter().any(|d| d.message.contains("Piont")),
+        "expected broken link diagnostic, got: {:?}",
+        diags.diagnostics
+    );
+
+    // 2. Hover on `add` call includes doc summary and return doc.
+    let call_pos = find_pos(src, "add(1, 2)");
+    let hover = client
+        .request::<HoverRequest>(HoverParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(call_pos.line, call_pos.character + 1),
+            },
+            work_done_progress_params: Default::default(),
+        })
+        .expect("hover on add");
+    let HoverContents::Markup(markup) = hover.contents else {
+        panic!("expected markdown hover");
+    };
+    assert!(markup.value.contains("Adds [`a`] and [`b`]"), "{}", markup.value);
+    assert!(markup.value.contains("**Returns:** The sum of"), "{}", markup.value);
+
+    // 3. Signature help inside `add(1, 2)` highlights 2nd param `b` with its `///` doc.
+    let second_arg_pos = find_pos(src, "2)");
+    let sig = client
+        .request::<lsp_types::request::SignatureHelpRequest>(lsp_types::SignatureHelpParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: second_arg_pos,
+            },
+            work_done_progress_params: Default::default(),
+            context: None,
+        })
+        .expect("signature help on add");
+    assert_eq!(sig.active_parameter, Some(1));
+    let b_param = &sig.signatures[0].parameters.as_ref().unwrap()[1];
+    assert!(format!("{:?}", b_param.documentation).contains("Right operand."));
+
+    // 4. Go-to-definition from intra-doc link `[`a`]` jumps to parameter `a`.
+    let link_a_pos = find_pos(src, "[`a`]");
+    let goto = client
+        .request::<GotoDefinition>(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(link_a_pos.line, link_a_pos.character + 2),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .expect("goto definition on [`a`]");
+    let GotoDefinitionResponse::Scalar(Location { range, .. }) = goto else {
+        panic!("expected scalar location");
+    };
+    assert_eq!(range.start.line, find_pos(src, "a: i32").line);
+
+    // 5. Completion lists `add` and `Point` with their doc summaries.
+    let comp = client
+        .request::<Completion>(CompletionParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(0, 0),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+            context: None,
+        })
+        .expect("completion");
+    let items = completion_items(comp);
+    assert!(items.iter().any(|i| i.label == "Point" && i.detail.as_deref() == Some("A 2D point.")));
+
+    // 6. PrepareRename + Rename `a` updates parameter + body + intra-doc links `[`a`]`.
+    let param_a_pos = find_pos(src, "a: i32");
+    let prep = client.request::<PrepareRenameRequest>(TextDocumentPositionParams {
+        text_document: TextDocumentIdentifier { uri: uri.clone() },
+        position: param_a_pos,
+    });
+    assert!(prep.is_some());
+    let edit = client
+        .request::<Rename>(RenameParams {
+            text_document_position: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: param_a_pos,
+            },
+            new_name: "lhs".into(),
+            work_done_progress_params: Default::default(),
+        })
+        .expect("rename a -> lhs");
+    let edits = &edit.changes.unwrap()[&uri];
+    assert_eq!(edits.len(), 4, "expected param, body, and 2 doc-link edits: {edits:?}");
+
+    // 7. Incremental didChange fixing `[`Piont`]` -> `[`Point`]` clears diagnostics.
+    let fixed = src.replace("Piont", "Point");
+    client.notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+        text_document: VersionedTextDocumentIdentifier {
+            uri: uri.clone(),
+            version: 2,
+        },
+        content_changes: vec![TextDocumentContentChangeEvent {
+            range: None,
+            range_length: None,
+            text: fixed,
+        }],
+    });
+    let diags2 = client.recv_diagnostics();
+    assert!(diags2.diagnostics.is_empty(), "expected 0 diagnostics after fix: {:?}", diags2.diagnostics);
+
+    client.shutdown();
+}

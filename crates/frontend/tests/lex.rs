@@ -270,10 +270,40 @@ fn the_newline_flag_is_on_the_first_token_of_a_line() {
 
 #[test]
 fn comments_are_kept_and_are_no_tokens() {
+    use dark_lang_common::lexer::token_buffer::CommentKind;
+
     let (t, _) = lexed("a // one\n// two\nb /* three /* nested */ */ c");
     assert_eq!(show(&t), ["Identifier:a", "Identifier:b", "Identifier:c"]);
     // a comment that starts where the last one ended (the next line) joins it
     assert_eq!(t.comments.len(), 2);
+    assert_eq!(t.comments[0].kind, CommentKind::Plain);
+    assert_eq!(t.comments[1].kind, CommentKind::Plain);
+
+    // Doc comments (`///`, `//!`) classify cleanly, merge across bare `///` / `//!` lines,
+    // never merge across different comment kinds, and treat `////` dividers as plain comments.
+    let src = "\
+//! Module header
+//!
+//! Second paragraph.
+// plain note
+/// Item doc
+///
+/// More details.
+//// divider line
+x :: 1
+";
+    let (t, report) = lexed(src);
+    assert!(report.is_empty(), "doc comments must not emit lexer errors:\n{report}");
+    let kinds: Vec<CommentKind> = t.comments.iter().map(|c| c.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            CommentKind::InnerDoc,
+            CommentKind::Plain,
+            CommentKind::OuterDoc,
+            CommentKind::Plain,
+        ]
+    );
 }
 
 #[test]

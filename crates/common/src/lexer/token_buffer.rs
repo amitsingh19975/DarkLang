@@ -79,6 +79,61 @@ impl LineInfo {
     }
 }
 
+/// What kind of comment a [`CommentEntry`] holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum CommentKind {
+    /// Plain `//`, `////...` divider, or `/* ... */` comment.
+    Plain,
+    /// Outer doc comment (`/// ...`, not `////...`), documenting the item that follows.
+    OuterDoc,
+    /// Inner doc comment (`//! ...`), documenting the enclosing file/module.
+    InnerDoc,
+}
+
+impl CommentKind {
+    #[inline]
+    pub const fn is_doc(self) -> bool {
+        matches!(self, Self::OuterDoc | Self::InnerDoc)
+    }
+}
+
+/// A comment (or merged contiguous run of line comments of the same kind) stored side-channel
+/// in [`TokenizedBuffer::comments`] with zero CST overhead on normal compiles.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct CommentEntry {
+    pub span: Span,
+    pub kind: CommentKind,
+    /// Leading horizontal whitespace byte count on the comment's starting line.
+    pub indent: u32,
+    /// True when the comment starts at the beginning of its line (only indentation before it).
+    pub own_line: bool,
+}
+
+impl CommentEntry {
+    #[inline]
+    pub const fn new(span: Span, kind: CommentKind, indent: u32, own_line: bool) -> Self {
+        Self {
+            span,
+            kind,
+            indent,
+            own_line,
+        }
+    }
+
+    /// Whether `next` continues `self` directly on the next line and should be merged into one
+    /// contiguous entry (shared between sequential lexing and parallel chunk stitching).
+    #[inline]
+    pub fn can_merge(&self, next: &Self) -> bool {
+        if self.kind != next.kind || !next.own_line {
+            return false;
+        }
+        if self.kind.is_doc() && (!self.own_line || self.indent != next.indent) {
+            return false;
+        }
+        self.span.end_u32() == next.span.start_u32().saturating_sub(next.indent)
+    }
+}
+
 #[derive(Debug)]
 pub struct TokenizedBuffer<K> {
     pub value_store: Arc<SharedValueStores>,
@@ -88,7 +143,7 @@ pub struct TokenizedBuffer<K> {
     pub expected_parse_tree_size: i32,
     pub has_errors: bool,
     pub recovery_tokens: BitVector,
-    pub comments: Vec<Span>,
+    pub comments: Vec<CommentEntry>,
 }
 
 impl<K> TokenizedBuffer<K> {
@@ -390,26 +445,39 @@ impl<K> TokenizedBuffer<K> {
         debug_assert!(comment.is_valid());
         let data = &self.comments[comment.value() as usize];
         let info = &self.get_token_info(token);
-        info.offset >= data.start_u32()
+        info.offset >= data.span.start_u32()
+    }
+
+    pub fn get_comment(&self, index: CommentIndex) -> CommentEntry {
+        debug_assert!(index.is_valid());
+        self.comments[index.value() as usize]
     }
 
     pub fn get_comment_text(&self, index: CommentIndex) -> &str {
         debug_assert!(index.is_valid());
         let data = &self.comments[index.value() as usize];
         self.source
-            .text_at(data.start(), data.size())
+            .text_at(data.span.start(), data.span.size())
             .expect("range must be valid")
     }
 
-    pub fn add_comment(&mut self, indent: u32, start: u32, end: u32) {
+    /// Slice of all comments ending at or before `byte_offset`, found in O(log N).
+    pub fn comments_before(&self, byte_offset: u32) -> &[CommentEntry] {
+        let idx = self
+            .comments
+            .partition_point(|c| c.span.end_u32() <= byte_offset);
+        &self.comments[..idx]
+    }
+
+    pub fn add_comment(&mut self, kind: CommentKind, indent: u32, own_line: bool, start: u32, end: u32) {
+        let next = CommentEntry::new(Span::new(start as usize, end as usize), kind, indent, own_line);
         if let Some(last) = self.comments.last_mut() {
-            if last.end_u32() == start.saturating_sub(indent) {
-                *last = Span::new(last.start(), end as usize);
+            if last.can_merge(&next) {
+                last.span = Span::new(last.span.start(), next.span.end());
                 return;
             }
         }
-
-        self.comments.push(Span::new(start as usize, end as usize));
+        self.comments.push(next);
     }
 
     pub fn get_token_info(&self, index: TokenIndex) -> &TokenInfo<K> {

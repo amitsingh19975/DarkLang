@@ -31,8 +31,8 @@ use super::{
     source_manager::SourceManager,
     string_literal::StringLiteral,
     token_buffer::{
-        LineIndex, LineInfo, SourceBufferDiagnosticConverter, TokenDiagnosticConverter,
-        TokenIndex, TokenKind, TokenizedBuffer,
+        CommentKind, LineIndex, LineInfo, SourceBufferDiagnosticConverter,
+        TokenDiagnosticConverter, TokenIndex, TokenKind, TokenizedBuffer,
     },
     token_info::TokenInfo,
 };
@@ -78,8 +78,6 @@ pub(super) struct ChunkLex<K> {
     pub clean: bool,
     /// Lines the chunk owns (its line entries minus the one that names what follows it).
     pub lines: usize,
-    /// The indent the first comment was added with.
-    pub first_comment_indent: u32,
     pub orphan_openers: Vec<TokenIndex>,
     pub orphan_closers: Vec<TokenIndex>,
 }
@@ -136,7 +134,6 @@ pub(super) fn lex_chunk<L: Language>(
     ChunkLex {
         orphan_openers: std::mem::take(&mut lx.open_groups).into_vec(),
         orphan_closers: std::mem::take(&mut lx.orphan_closers),
-        first_comment_indent: lx.first_comment_indent,
         buffer: lx.buffer,
         clean,
         lines,
@@ -184,9 +181,6 @@ pub struct Lexer<'a, L: Language> {
     /// Set when lexing a chunk needed lines past its own (a comment or string that crosses into the next chunk); the
     /// chunk is then not usable. Never set when lexing a whole file.
     overran: std::cell::Cell<bool>,
-    /// The indent the first comment was added with (`add_comment` joins a comment that starts where the last ended,
-    /// by that indent, which a join of chunks has to repeat).
-    first_comment_indent: u32,
     /// Lexing a chunk of a file: a closing bracket with nothing open is not a mismatch but a link to be made when the
     /// chunks are joined (`orphan_closers`).
     chunk_mode: bool,
@@ -300,7 +294,6 @@ impl<'a, L: Language> Lexer<'a, L> {
             consumer: Arc::new(ErrorTrackingConsumer::new(consumer)),
             codes,
             overran: std::cell::Cell::new(false),
-            first_comment_indent: 0,
             chunk_mode: false,
             orphan_closers: Vec::new(),
             format_stack: SmallVec::new(),
@@ -547,8 +540,23 @@ impl<'a, L: Language> Lexer<'a, L> {
         }
     }
 
-    /// `//` to the end of the line. On a line of its own, the lines after it that start with the same indent and
-    /// `//` are the same comment.
+    /// Classifies a line comment starting at `pos` (`bytes[pos..pos+2] == b"//"`):
+    /// - `////...` (4+ slashes) -> `Plain` (divider banner, never a doc comment)
+    /// - `///` (followed by non-`/` or EOF) -> `OuterDoc`
+    /// - `//!` -> `InnerDoc`
+    /// - `//` -> `Plain`
+    #[inline]
+    fn classify_line_comment(bytes: &[u8], pos: usize) -> CommentKind {
+        match bytes.get(pos + 2) {
+            Some(b'/') if bytes.get(pos + 3) != Some(&b'/') => CommentKind::OuterDoc,
+            Some(b'!') => CommentKind::InnerDoc,
+            _ => CommentKind::Plain,
+        }
+    }
+
+    /// `//`, `///`, or `//!` to the end of the line. On a line of its own, following lines that
+    /// start with the same indent and the same [`CommentKind`] merge into one comment entry
+    /// (allowing bare `///` / `//!` blank lines inside a doc block without merging across kinds).
     fn lex_line_comment(&mut self, position: &mut usize) {
         let bytes = self.text.as_bytes();
         debug_assert!(bytes[*position] == b'/' && bytes[*position + 1] == b'/');
@@ -557,16 +565,16 @@ impl<'a, L: Language> Lexer<'a, L> {
         let line_info = self.current_line_info();
         let line_start = line_info.start as usize;
         let indent = line_info.indent as usize;
+        let kind = Self::classify_line_comment(bytes, comment_start);
 
-        let has_space = bytes
-            .get(*position + 2)
-            .is_none_or(|&b| b.is_ascii_whitespace());
-
-        if L::COMMENT_NEEDS_SPACE && !has_space {
-            self.report(*position + 2, 1, NoSpaceAfterCommentSlashes::diag());
+        if L::COMMENT_NEEDS_SPACE && kind == CommentKind::Plain {
+            let has_space = bytes
+                .get(comment_start + 2)
+                .is_none_or(|&b| b.is_ascii_whitespace());
+            if !has_space {
+                self.report(comment_start + 2, 1, NoSpaceAfterCommentSlashes::diag());
+            }
         }
-
-        let prefix_size = indent + if has_space { 3 } else { 2 };
 
         let mut line_index = self.next_line();
         if line_index.value() as usize >= self.buffer.line_infos.len() {
@@ -578,10 +586,15 @@ impl<'a, L: Language> Lexer<'a, L> {
 
         // a trailing comment (code before it on the line) never continues onto the next lines
         let own_line = comment_start == line_start + indent;
-        while own_line && *position + prefix_size <= bytes.len() {
-            if bytes[*position..*position + prefix_size]
-                != bytes[line_start..line_start + prefix_size]
-            {
+        while own_line && *position + indent + 2 <= bytes.len() {
+            if bytes[*position..*position + indent] != bytes[line_start..line_start + indent] {
+                break;
+            }
+            let next_start = *position + indent;
+            if bytes[next_start] != b'/' || bytes[next_start + 1] != b'/' {
+                break;
+            }
+            if Self::classify_line_comment(bytes, next_start) != kind {
                 break;
             }
 
@@ -593,11 +606,13 @@ impl<'a, L: Language> Lexer<'a, L> {
             *position = self.line_start(line_index);
         }
 
-        if self.buffer.comments.is_empty() {
-            self.first_comment_indent = indent as u32;
-        }
-        self.buffer
-            .add_comment(indent as u32, comment_start as u32, *position as u32);
+        self.buffer.add_comment(
+            kind,
+            indent as u32,
+            own_line,
+            comment_start as u32,
+            *position as u32,
+        );
         self.advance_to_line(position, line_index);
     }
 
@@ -636,11 +651,13 @@ impl<'a, L: Language> Lexer<'a, L> {
                 _ => *position += 1,
             }
         }
-        if self.buffer.comments.is_empty() {
-            self.first_comment_indent = 0;
-        }
-        self.buffer
-            .add_comment(0, comment_start as u32, *position as u32);
+        self.buffer.add_comment(
+            CommentKind::Plain,
+            0,
+            false,
+            comment_start as u32,
+            *position as u32,
+        );
         // the lines it spans are behind us: the next newline continues from the line it ends on
         self.enter_lines_through(*position);
         self.note_whitespace();

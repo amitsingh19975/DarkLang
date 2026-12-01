@@ -183,6 +183,8 @@ pub struct Session {
     pub(crate) trusted_declared: bool,
     /// How the target lays values out (sizes, alignments): the machine the compiler runs on, until targets are chosen.
     pub rules: Rules,
+    /// Lazy side cache of extracted documentation (empty on normal builds).
+    pub docs: crate::doc::DocCache,
 }
 
 impl Session {
@@ -220,7 +222,117 @@ impl Session {
             comptime: FastMap::default(),
             comptime_cache: FastMap::default(),
             comptime_runs: 0,
+            docs: crate::doc::DocCache::default(),
         }
+    }
+
+    /// Lazy file/module-level `//!` doc comment for `file` (requires `FileStage::Parsed`).
+    pub fn file_doc(&self, file: FileId) -> Option<Arc<crate::doc::DocBlock>> {
+        if let Some(cached) = self.docs.files.get(&file) {
+            return cached.clone();
+        }
+        let tokens = self.sources.lexed(file);
+        let tree = self.sources.tree(file);
+        let extracted = crate::doc::extract_file_doc(tokens, tree).map(Arc::new);
+        self.docs.files.insert(file, extracted.clone());
+        extracted
+    }
+
+    /// Lazy item doc comment (`///` + `@doc(...)`) for `entity` (requires its file to be `Parsed`).
+    pub fn entity_doc(&self, entity: EntityId) -> Option<Arc<crate::doc::DocBlock>> {
+        if let Some(cached) = self.docs.entities.get(&entity) {
+            return cached.clone();
+        }
+        let e = *self.entities.get(entity);
+        let tokens = self.sources.lexed(e.file);
+        let tree = self.sources.tree(e.file);
+        let path = Path::new(tokens.source.id());
+        let extracted = crate::doc::extract_node_doc(
+            tokens,
+            tree,
+            &self.common,
+            Some(path),
+            e.node,
+        )
+        .map(Arc::new);
+        self.docs.entities.insert(entity, extracted.clone());
+        extracted
+    }
+
+    /// Lazy full function doc (item doc, per-parameter docs, unified return doc, named tuple return
+    /// field docs) for a function entity.
+    pub fn fn_doc(&self, entity: EntityId) -> Option<Arc<crate::doc::FnDoc>> {
+        if let Some(cached) = self.docs.fns.get(&entity) {
+            return cached.clone();
+        }
+        let e = *self.entities.get(entity);
+        let tokens = self.sources.lexed(e.file);
+        let tree = self.sources.tree(e.file);
+        let path = Path::new(tokens.source.id());
+        let extracted = crate::doc::extract_fn_doc(
+            tokens,
+            tree,
+            &self.common,
+            Some(path),
+            e.node,
+        )
+        .map(Arc::new);
+        self.docs.fns.insert(entity, extracted.clone());
+        extracted
+    }
+
+    /// Lazy doc block attached to any member CST node (`Field`, `CtField`, `UsingField`, `Variant`,
+    /// `TupleField`, `Param`, `SyntaxItem`).
+    pub fn member_doc(&self, file: FileId, node: crate::syntax::NodeId) -> Option<Arc<crate::doc::DocBlock>> {
+        let tokens = self.sources.lexed(file);
+        let tree = self.sources.tree(file);
+        let path = Path::new(tokens.source.id());
+        crate::doc::extract_node_doc(tokens, tree, &self.common, Some(path), node).map(Arc::new)
+    }
+
+    /// Checks `file` for detached `///`, misplaced `//!`, duplicate return docs, and invalid `@doc(...)`.
+    pub fn check_file_docs(&self, file: FileId) -> Vec<crate::doc::DocDiagnostic> {
+        let tokens = self.sources.lexed(file);
+        let tree = self.sources.tree(file);
+        let path = Path::new(tokens.source.id());
+        crate::doc::check_file_docs(tokens, tree, &self.common, Some(path))
+    }
+
+    /// Resolves an intra-doc link target (`` [`...`] ``) written in `file`, optionally scoped to `owner`.
+    pub fn resolve_doc_link(
+        &self,
+        file: FileId,
+        owner: Option<EntityId>,
+        target: &str,
+    ) -> crate::doc::ResolvedLink {
+        crate::doc::resolve_link(self, file, owner, target)
+    }
+
+    /// Validates all intra-doc links in `file` (requires `FileStage::Declared` / `Imported`).
+    pub fn check_file_doc_links(&self, file: FileId) -> Vec<crate::doc::DocDiagnostic> {
+        crate::doc::check_file_links(self, file)
+    }
+
+    /// Auto-surfaced compiler facts for `entity` (visibility, `pure`, `noexit`, `@unsafe`, `cc`,
+    /// `Layout` size/align, trait conformances, `fn.syntax` usage line).
+    pub fn entity_facts(&self, entity: EntityId) -> crate::doc::CompilerFacts {
+        crate::doc::extract_facts(self, entity)
+    }
+
+    /// Checks `file` for public `@unsafe` items missing a `> [!SAFETY]` callout.
+    pub fn check_safety_docs(&self, file: FileId) -> Vec<crate::doc::DocDiagnostic> {
+        crate::doc::check_safety_docs(self, file)
+    }
+
+    /// Checks `file` (structure + intra-doc links) and emits any doc diagnostics through the
+    /// session's diagnostic consumer.
+    pub fn report_file_docs(&self, file: FileId) -> usize {
+        let mut diags = self.check_file_docs(file);
+        diags.extend(self.check_file_doc_links(file));
+        let count = diags.len();
+        let tokens = self.sources.lexed(file);
+        crate::doc::report_diagnostics(tokens, &diags, &self.consumer, &self.codes);
+        count
     }
 
     pub(crate) fn register_binding(&mut self, path: String, id: EntityId) {

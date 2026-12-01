@@ -230,21 +230,18 @@ pub fn lex_parallel<L: Language>(
     }
 
     // comments: the first of a chunk continues the last of the chunks before it if it starts
-    // where that ended, as when one thread adds them in order
+    // where that ended and matches kind/indent, as when one thread adds them in order
     for (c, ..) in &lexed {
-        let mut spans = c.buffer.comments.iter().copied();
-        if let Some(first) = spans.next() {
+        let mut entries = c.buffer.comments.iter().copied();
+        if let Some(first) = entries.next() {
             match out.comments.last_mut() {
-                Some(last)
-                    if last.end_u32()
-                        == (first.start() as u32).saturating_sub(c.first_comment_indent) =>
-                {
-                    *last = Span::new(last.start(), first.end());
+                Some(last) if last.can_merge(&first) => {
+                    last.span = Span::new(last.span.start(), first.span.end());
                 }
                 _ => out.comments.push(first),
             }
         }
-        out.comments.extend(spans);
+        out.comments.extend(entries);
     }
     out.expected_parse_tree_size = lexed
         .iter()

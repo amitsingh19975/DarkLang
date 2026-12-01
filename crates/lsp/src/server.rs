@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use dark_lang_adt::map::FastSet;
+use dark_lang_adt::map::{FastMap, FastSet};
 
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::{
@@ -35,7 +35,8 @@ use serde_json::Value;
 
 use crate::{
     analysis::{Analysis, AnalysisConfig, shared_context},
-    document::DocumentStore,
+    document::{DocumentStore, apply_content_changes},
+    frontend_doc::{DkAnalysis, is_dk_uri},
     handlers::{
         self,
         code_actions::{CMD_AUDIT_OWNERSHIP, CMD_EXPLAIN_OWNERSHIP, CMD_FORMAT_CANONICAL},
@@ -117,9 +118,16 @@ pub fn run_connection(conn: &Connection) -> Result<(), Box<dyn Error + Send + Sy
     server.main_loop(conn)
 }
 
+struct DkDocState {
+    version: i32,
+    text: String,
+    analysis: Arc<DkAnalysis>,
+}
+
 pub struct Server {
     ctx: Arc<dark_lang_dil::parser::ir::context::Context>,
     docs: DocumentStore,
+    dk_docs: FastMap<Uri, DkDocState>,
     workspace: Arc<WorkspaceIndex>,
     config: AnalysisConfig,
     snippet_support: bool,
@@ -175,6 +183,7 @@ impl Server {
         Self {
             ctx,
             docs: DocumentStore::new(),
+            dk_docs: FastMap::default(),
             workspace,
             config,
             snippet_support,
@@ -223,15 +232,29 @@ impl Server {
                 let uri = params.text_document.uri;
                 let version = params.text_document.version;
                 let text = params.text_document.text;
-                let analysis = Arc::new(Analysis::analyze_with_context(
-                    uri.clone(),
-                    &text,
-                    self.ctx.clone(),
-                    self.config,
-                ));
-                self.workspace.index_analysis(&analysis);
-                self.docs.open(uri.clone(), version, text, analysis.clone());
-                publish_diagnostics(conn, uri, Some(version), analysis.diagnostics.clone())?;
+                if is_dk_uri(&uri) {
+                    let analysis = Arc::new(DkAnalysis::analyze(uri.clone(), &text));
+                    let diags = analysis.diagnostics.clone();
+                    self.dk_docs.insert(
+                        uri.clone(),
+                        DkDocState {
+                            version,
+                            text,
+                            analysis,
+                        },
+                    );
+                    publish_diagnostics(conn, uri, Some(version), diags)?;
+                } else {
+                    let analysis = Arc::new(Analysis::analyze_with_context(
+                        uri.clone(),
+                        &text,
+                        self.ctx.clone(),
+                        self.config,
+                    ));
+                    self.workspace.index_analysis(&analysis);
+                    self.docs.open(uri.clone(), version, text, analysis.clone());
+                    publish_diagnostics(conn, uri, Some(version), analysis.diagnostics.clone())?;
+                }
             }
             DidChangeTextDocument::METHOD => {
                 // Coalesce any immediately queued `didChange` notifications so rapid typing bursts
@@ -242,7 +265,15 @@ impl Server {
                 let mut apply_one = |params: lsp_types::DidChangeTextDocumentParams| {
                     let uri = params.text_document.uri;
                     let version = params.text_document.version;
-                    if self
+                    if is_dk_uri(&uri) {
+                        if let Some(state) = self.dk_docs.get_mut(&uri) {
+                            apply_content_changes(&mut state.text, &params.content_changes);
+                            state.version = version;
+                            if dirty_set.insert(uri.clone()) {
+                                dirty.push(uri);
+                            }
+                        }
+                    } else if self
                         .docs
                         .apply_changes(&uri, version, &params.content_changes)
                         .is_some()
@@ -271,7 +302,15 @@ impl Server {
                 }
 
                 for uri in dirty {
-                    if let Some(new_text) = self.docs.get_text(&uri) {
+                    if is_dk_uri(&uri) {
+                        if let Some(state) = self.dk_docs.get_mut(&uri) {
+                            let analysis = Arc::new(DkAnalysis::analyze(uri.clone(), &state.text));
+                            let diags = analysis.diagnostics.clone();
+                            let version = Some(state.version);
+                            state.analysis = analysis;
+                            publish_diagnostics(conn, uri, version, diags)?;
+                        }
+                    } else if let Some(new_text) = self.docs.get_text(&uri) {
                         let version = self.docs.get_version(&uri);
                         let analysis = Arc::new(Analysis::analyze_with_context(
                             uri.clone(),
@@ -289,25 +328,42 @@ impl Server {
                 let params: lsp_types::DidSaveTextDocumentParams =
                     serde_json::from_value(notif.params)?;
                 let uri = params.text_document.uri;
-                let text_opt = params.text.or_else(|| self.docs.get_text(&uri));
-                if let Some(text) = text_opt {
-                    let version = self.docs.get_version(&uri);
-                    let analysis = Arc::new(Analysis::analyze_with_context(
-                        uri.clone(),
-                        &text,
-                        self.ctx.clone(),
-                        self.config,
-                    ));
-                    self.workspace.index_analysis(&analysis);
-                    self.docs.set_analysis(&uri, analysis.clone());
-                    publish_diagnostics(conn, uri, version, analysis.diagnostics.clone())?;
+                if is_dk_uri(&uri) {
+                    if let Some(state) = self.dk_docs.get_mut(&uri) {
+                        if let Some(text) = params.text {
+                            state.text = text;
+                        }
+                        let analysis = Arc::new(DkAnalysis::analyze(uri.clone(), &state.text));
+                        let diags = analysis.diagnostics.clone();
+                        let version = Some(state.version);
+                        state.analysis = analysis;
+                        publish_diagnostics(conn, uri, version, diags)?;
+                    }
+                } else {
+                    let text_opt = params.text.or_else(|| self.docs.get_text(&uri));
+                    if let Some(text) = text_opt {
+                        let version = self.docs.get_version(&uri);
+                        let analysis = Arc::new(Analysis::analyze_with_context(
+                            uri.clone(),
+                            &text,
+                            self.ctx.clone(),
+                            self.config,
+                        ));
+                        self.workspace.index_analysis(&analysis);
+                        self.docs.set_analysis(&uri, analysis.clone());
+                        publish_diagnostics(conn, uri, version, analysis.diagnostics.clone())?;
+                    }
                 }
             }
             DidCloseTextDocument::METHOD => {
                 let params: lsp_types::DidCloseTextDocumentParams =
                     serde_json::from_value(notif.params)?;
                 let uri = params.text_document.uri;
-                self.docs.close(&uri);
+                if is_dk_uri(&uri) {
+                    self.dk_docs.remove(&uri);
+                } else {
+                    self.docs.close(&uri);
+                }
                 publish_diagnostics(conn, uri, None, Vec::new())?;
             }
             DidChangeConfiguration::METHOD => {
@@ -361,20 +417,28 @@ impl Server {
                 let p: lsp_types::HoverParams = parse_params(req.params)?;
                 let uri = &p.text_document_position_params.text_document.uri;
                 let pos = p.text_document_position_params.position;
-                let res = self
-                    .docs
-                    .get_analysis(uri)
-                    .and_then(|a| handlers::hover::handle(&a, pos));
+                let res = if is_dk_uri(uri) {
+                    self.dk_docs.get(uri).and_then(|d| d.analysis.hover(pos))
+                } else {
+                    self.docs
+                        .get_analysis(uri)
+                        .and_then(|a| handlers::hover::handle(&a, pos))
+                };
                 to_json(res)
             }
             GotoDefinition::METHOD => {
                 let p: lsp_types::GotoDefinitionParams = parse_params(req.params)?;
                 let uri = &p.text_document_position_params.text_document.uri;
                 let pos = p.text_document_position_params.position;
-                let res = self
-                    .docs
-                    .get_analysis(uri)
-                    .and_then(|a| handlers::goto::definition(&a, &self.workspace, pos));
+                let res = if is_dk_uri(uri) {
+                    self.dk_docs
+                        .get(uri)
+                        .and_then(|d| d.analysis.goto_definition(pos))
+                } else {
+                    self.docs
+                        .get_analysis(uri)
+                        .and_then(|a| handlers::goto::definition(&a, &self.workspace, pos))
+                };
                 to_json(res)
             }
             GotoTypeDefinition::METHOD => {
@@ -442,24 +506,48 @@ impl Server {
                 let uri = &p.text_document_position.text_document.uri;
                 let pos = p.text_document_position.position;
                 let snippets = self.snippet_support;
-                let res = self.docs.get_analysis(uri).and_then(|a| {
-                    handlers::completion::handle_with_options(&a, &self.workspace, pos, snippets)
-                });
+                let res = if is_dk_uri(uri) {
+                    self.dk_docs
+                        .get(uri)
+                        .map(|d| lsp_types::CompletionResponse::Array(d.analysis.completion(pos)))
+                } else {
+                    self.docs.get_analysis(uri).and_then(|a| {
+                        handlers::completion::handle_with_options(
+                            &a,
+                            &self.workspace,
+                            pos,
+                            snippets,
+                        )
+                    })
+                };
                 to_json(res)
             }
             ResolveCompletionItem::METHOD => Ok(req.params),
             PrepareRenameRequest::METHOD => {
                 let p: lsp_types::TextDocumentPositionParams = parse_params(req.params)?;
-                let res = self
-                    .docs
-                    .get_analysis(&p.text_document.uri)
-                    .and_then(|a| handlers::rename::prepare(&a, p.position));
+                let uri = &p.text_document.uri;
+                let res = if is_dk_uri(uri) {
+                    self.dk_docs
+                        .get(uri)
+                        .and_then(|d| d.analysis.prepare_rename(p.position))
+                } else {
+                    self.docs
+                        .get_analysis(uri)
+                        .and_then(|a| handlers::rename::prepare(&a, p.position))
+                };
                 to_json(res)
             }
             Rename::METHOD => {
                 let p: lsp_types::RenameParams = parse_params(req.params)?;
                 let uri = &p.text_document_position.text_document.uri;
                 let pos = p.text_document_position.position;
+                if is_dk_uri(uri) {
+                    let edit = self
+                        .dk_docs
+                        .get(uri)
+                        .and_then(|d| d.analysis.rename(pos, &p.new_name));
+                    return to_json(edit);
+                }
                 let Some(analysis) = self.docs.get_analysis(uri) else {
                     return to_json(Option::<WorkspaceEdit>::None);
                 };
@@ -480,10 +568,15 @@ impl Server {
                 let p: lsp_types::SignatureHelpParams = parse_params(req.params)?;
                 let uri = &p.text_document_position_params.text_document.uri;
                 let pos = p.text_document_position_params.position;
-                let res = self
-                    .docs
-                    .get_analysis(uri)
-                    .and_then(|a| handlers::signature_help::handle(&a, pos));
+                let res = if is_dk_uri(uri) {
+                    self.dk_docs
+                        .get(uri)
+                        .and_then(|d| d.analysis.signature_help(pos))
+                } else {
+                    self.docs
+                        .get_analysis(uri)
+                        .and_then(|a| handlers::signature_help::handle(&a, pos))
+                };
                 to_json(res)
             }
             CodeActionRequest::METHOD => {

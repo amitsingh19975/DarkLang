@@ -91,7 +91,8 @@ pub fn handle(analysis: &Analysis) -> SemanticTokens {
     let mut raw: Vec<RawToken> = Vec::with_capacity(analysis.buf.token_infos.len() + 64);
 
     // 1. Comments from the lexer buffer.
-    for &cspan in &analysis.buf.comments {
+    for entry in &analysis.buf.comments {
+        let cspan = entry.span;
         if !cspan.is_empty() {
             raw.push(RawToken {
                 start: cspan.start(),

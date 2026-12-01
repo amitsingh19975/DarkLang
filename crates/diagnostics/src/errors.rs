@@ -1058,6 +1058,33 @@ pub mod diganostic_error {
             msg: [code("@export") " requires " val(what)]
             , class: User
         };
+        DetachedDocComment("E316") {
+            msg: ["detached " code("///") " doc comment does not attach to any declaration"]
+            , help: ["use " code("//") " for a plain comment, or remove the blank line / intervening comment to document the next item"]
+            , class: User
+        };
+        MisplacedInnerDoc("E317") {
+            msg: ["inner " code("//!") " doc comment must appear at the top of the file before declarations"]
+            , help: ["move it above the first declaration, or use " code("///") " to document the following item"]
+            , class: User
+        };
+        DuplicateReturnDoc("E318") {
+            msg: ["return value is documented both inline before " code("->") " and in a " code("> [!RETURNS]") " callout"]
+            , help: ["keep only one return description so they cannot contradict each other"]
+            , class: User
+        };
+        InvalidDocAttr("E319", what: &str) {
+            msg: [code("@doc") " " val(what)]
+            , class: User
+        };
+        BrokenDocLink("E320", target: &str) {
+            msg: ["unresolved intra-doc link " code(target)]
+            , class: User
+        };
+        MissingSafetyDoc("E321", name: &str) {
+            msg: ["public " code("@unsafe") " item " code(name) " is missing a " code("> [!SAFETY]") " callout"]
+            , class: User
+        };
         ExternBody("E301", name: &str) {
             msg: [code(name) " is " code("@extern") ", so it has no body here: its body is in the library"]
             , class: User
