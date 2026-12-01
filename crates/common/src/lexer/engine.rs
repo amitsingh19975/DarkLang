@@ -22,9 +22,10 @@ use dark_lang_diagnostics::{
 };
 use memchr::memchr2;
 use smallvec::{SmallVec, smallvec};
+use wide::u8x16;
 
 use super::{
-    char_utils::{is_valid_id_start_byte_seq, scan_identifier_prefix},
+    char_utils::{ascii_id_mask_16, is_valid_id_start_byte_seq, scan_identifier_prefix},
     language::Language,
     number_literal::{NumberLiteral, NumberLiteralParseResult},
     source_manager::SourceManager,
@@ -303,8 +304,8 @@ impl<'a, L: Language> Lexer<'a, L> {
             chunk_mode: false,
             orphan_closers: Vec::new(),
             format_stack: SmallVec::new(),
-            ident_cache: FastMap::default(),
-            int_cache: FastMap::default(),
+            ident_cache: FastMap::with_capacity((byte_len / 64).clamp(16, 4096)),
+            int_cache: FastMap::with_capacity(64),
             section_word: None,
         }
     }
@@ -328,6 +329,55 @@ impl<'a, L: Language> Lexer<'a, L> {
 
     // ---- lines ----
 
+    /// Scans `bytes[start..end]` with portable 16-byte SIMD (`wide::u8x16`) to record every line start in one pass,
+    /// avoiding per-line `memchr2` call overhead.
+    fn scan_lines_simd(&mut self, start: usize, end: usize) {
+        let bytes = self.text.as_bytes();
+        self.buffer.add_line(LineInfo::new(start as u32, 0));
+        let nl_v = u8x16::splat(b'\n');
+        let cr_v = u8x16::splat(b'\r');
+        let mut i = start;
+        while i + 16 <= end {
+            let chunk = u8x16::from(<[u8; 16]>::try_from(&bytes[i..i + 16]).unwrap());
+            let mut mask = (chunk.simd_eq(nl_v) | chunk.simd_eq(cr_v)).to_bitmask() as u32;
+            let mut next_i = i + 16;
+            while mask != 0 {
+                let tz = mask.trailing_zeros() as usize;
+                let pos = i + tz;
+                let mut next = pos + 1;
+                if unlikely(bytes[pos] == b'\r') && next < end && bytes[next] == b'\n' {
+                    next += 1;
+                    if tz + 1 < 16 {
+                        mask &= !(1u32 << (tz + 1));
+                    } else {
+                        next_i += 1;
+                    }
+                }
+                if next < end {
+                    self.buffer.add_line(LineInfo::new(next as u32, 0));
+                }
+                mask &= mask - 1;
+            }
+            i = next_i;
+        }
+        while i < end {
+            let term = bytes[i];
+            i += 1;
+            if term == b'\n' || term == b'\r' {
+                if unlikely(term == b'\r') && i < end && bytes[i] == b'\n' {
+                    i += 1;
+                }
+                if i < end {
+                    self.buffer.add_line(LineInfo::new(i as u32, 0));
+                }
+            }
+        }
+        // a line start at the end, so the last line's end is known (the location converter and `get_line` both
+        // expect a `start == end` entry)
+        self.buffer.add_line(LineInfo::new(end as u32, 0));
+        self.line_index = LineIndex::new(0);
+    }
+
     fn make_lines(&mut self) {
         let text = self.text;
         if text.is_empty() {
@@ -335,57 +385,14 @@ impl<'a, L: Language> Lexer<'a, L> {
             self.line_index = self.buffer.add_line(info);
             return;
         }
-
-        let bytes = text.as_bytes();
-        let mut offset = 0usize;
-        loop {
-            self.buffer.add_line(LineInfo::new(offset as u32, 0));
-            match memchr2(b'\r', b'\n', &bytes[offset..]) {
-                Some(i) => {
-                    let term = bytes[offset + i];
-                    offset += i + 1;
-                    if unlikely(term == b'\r') && bytes.get(offset).copied() == Some(b'\n') {
-                        offset += 1;
-                    }
-                    // a terminator on the final byte leaves no trailing line; the sentinel below covers it
-                    if offset == bytes.len() {
-                        break;
-                    }
-                }
-                None => break,
-            }
-        }
-
-        // a line start at the end, so the last line's end is known (the location converter and `get_line` both
-        // expect a `start == source.len()` entry)
-        self.buffer.add_line(LineInfo::new(bytes.len() as u32, 0));
-        self.line_index = LineIndex::new(0);
+        self.scan_lines_simd(0, text.len());
     }
 
     /// Lines of the chunk `start..end` (which starts and, unless it is the last, ends at a line start): one entry per
     /// line, then one for what follows the chunk, which the last newline advances to (the next chunk's first line, or
     /// the end of the file).
     fn make_chunk_lines(&mut self, start: usize, end: usize) {
-        let bytes = self.text.as_bytes();
-        let mut offset = start;
-        loop {
-            self.buffer.add_line(LineInfo::new(offset as u32, 0));
-            match memchr2(b'\r', b'\n', &bytes[offset..end]) {
-                Some(i) => {
-                    let term = bytes[offset + i];
-                    offset += i + 1;
-                    if unlikely(term == b'\r') && offset < end && bytes[offset] == b'\n' {
-                        offset += 1;
-                    }
-                    if offset == end {
-                        break;
-                    }
-                }
-                None => break,
-            }
-        }
-        self.buffer.add_line(LineInfo::new(end as u32, 0));
-        self.line_index = LineIndex::new(0);
+        self.scan_lines_simd(start, end);
     }
 
     fn current_line(&self) -> LineIndex {
@@ -426,8 +433,29 @@ impl<'a, L: Language> Lexer<'a, L> {
     #[inline(always)]
     fn skip_horizontal_whitespace(&self, position: &mut usize) {
         let bytes = self.text.as_bytes();
+        let len = bytes.len();
         let mut p = *position;
-        while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
+        if p >= len || !matches!(bytes[p], b' ' | b'\t') {
+            return;
+        }
+        p += 1;
+        // Fast exit for the ~90% common single-space separator between tokens.
+        if likely(p >= len || !matches!(bytes[p], b' ' | b'\t')) {
+            *position = p;
+            return;
+        }
+        // Portable 16-byte SIMD (`wide::u8x16`) for multi-space indentation runs.
+        let spaces = u8x16::splat(b' ');
+        while p + 16 <= len {
+            let chunk = u8x16::from(<[u8; 16]>::try_from(&bytes[p..p + 16]).unwrap());
+            let non_space = !(chunk.simd_eq(spaces).to_bitmask() as u16);
+            if non_space != 0 {
+                p += non_space.trailing_zeros() as usize;
+                break;
+            }
+            p += 16;
+        }
+        while p < len && matches!(bytes[p], b' ' | b'\t') {
             p += 1;
         }
         *position = p;
@@ -810,14 +838,37 @@ impl<'a, L: Language> Lexer<'a, L> {
                     .is_some_and(|h| h.iter().all(|&b| b == b'#'))
         };
         let start = *position;
-        let mut text = String::new();
+        let len = bytes.len();
+        let mut owned: Option<String> = None;
+        let mut run_start = start;
         let mut at = start;
+        let nl_v = u8x16::splat(b'\n');
+        let cr_v = u8x16::splat(b'\r');
+        let quote_v = u8x16::splat(b'"');
+        let slash_v = u8x16::splat(b'\\');
+        let open_v = u8x16::splat(if hashes == 0 { b'{' } else { b'#' });
         enum End {
             Quote,
             Placeholder,
             Line,
         }
         let end = loop {
+            // Portable 16-byte SIMD fast-skip over plain format text bytes (zero-copy when unescaped).
+            while at + 16 <= len {
+                let chunk = u8x16::from(<[u8; 16]>::try_from(&bytes[at..at + 16]).unwrap());
+                let hit = chunk.simd_eq(nl_v)
+                    | chunk.simd_eq(cr_v)
+                    | chunk.simd_eq(quote_v)
+                    | chunk.simd_eq(slash_v)
+                    | chunk.simd_eq(open_v);
+                let mask = hit.to_bitmask() as u32;
+                if mask == 0 {
+                    at += 16;
+                } else {
+                    at += mask.trailing_zeros() as usize;
+                    break;
+                }
+            }
             let Some(&byte) = bytes.get(at) else {
                 break End::Line;
             };
@@ -826,7 +877,6 @@ impl<'a, L: Language> Lexer<'a, L> {
                 b'"' if hashes_at(at + 1) => break End::Quote,
                 // the `{` that never closes: text (reported with the string)
                 b'{' | b'#' if text_brace == Some(at) => {
-                    text.push_str(&self.text[at..at + hashes + 1]);
                     at += hashes + 1;
                 }
                 b'{' if hashes == 0 => break End::Placeholder,
@@ -834,21 +884,28 @@ impl<'a, L: Language> Lexer<'a, L> {
                     break End::Placeholder;
                 }
                 b'\\' if hashes_at(at + 1) => {
+                    let buf = owned.get_or_insert_with(String::new);
+                    buf.push_str(&self.text[run_start..at]);
                     let brace = bytes.get(at + 1 + hashes) == Some(&b'{');
-                    at = self.escape(at, 1 + hashes, &mut text);
+                    at = self.escape(at, 1 + hashes, buf);
                     if brace {
-                        at = self.escaped_group(at, hashes, &mut text);
+                        at = self.escaped_group(at, hashes, buf);
                     }
+                    run_start = at;
                 }
                 _ => {
-                    let c = self.text[at..].chars().next().expect("a character");
-                    text.push(c);
-                    at += c.len_utf8();
+                    at += 1;
                 }
             }
         };
-        if !text.is_empty() {
-            let id = self.buffer.value_store.string_literals().intern(text);
+        if let Some(mut buf) = owned {
+            buf.push_str(&self.text[run_start..at]);
+            if !buf.is_empty() {
+                let id = self.buffer.value_store.string_literals().intern(buf);
+                self.token_with(L::FORMAT_TEXT, start, id.value());
+            }
+        } else if at > start {
+            let id = self.buffer.value_store.string_literals().intern(&self.text[start..at]);
             self.token_with(L::FORMAT_TEXT, start, id.value());
         }
         *position = at.min(bytes.len());
@@ -1190,20 +1247,56 @@ impl<'a, L: Language> Lexer<'a, L> {
 
     #[inline(always)]
     fn lex_ascii_identifier(&mut self, position: &mut usize) {
+        // 256-byte LUT: 1 for ASCII identifier-continue (`[A-Za-z0-9_$]`), 0 otherwise.
+        // Single table lookup per byte with zero multi-branch range tests in the hot loop.
+        const ID_CONT: [u8; 256] = {
+            let mut t = [0u8; 256];
+            let mut b = b'A';
+            while b <= b'Z' {
+                t[b as usize] = 1;
+                b += 1;
+            }
+            b = b'a';
+            while b <= b'z' {
+                t[b as usize] = 1;
+                b += 1;
+            }
+            b = b'0';
+            while b <= b'9' {
+                t[b as usize] = 1;
+                b += 1;
+            }
+            t[b'_' as usize] = 1;
+            t[b'$' as usize] = 1;
+            t
+        };
         let text = self.text;
         let bytes = text.as_bytes();
+        let len = bytes.len();
         let start = *position;
         let mut p = start + 1;
-        while p < bytes.len() {
-            let b = bytes[p];
-            if b.is_ascii_alphanumeric() || b == b'_' || b == b'$' {
-                p += 1;
-            } else if unlikely(b >= 0x80) {
-                p = start + scan_identifier_prefix(&bytes[start..]).len();
-                break;
-            } else {
-                break;
+        // Fast scalar LUT for short identifiers (most tokens are <= 8 bytes), kicking into portable
+        // `wide::u8x16` SIMD for longer identifiers.
+        let scalar_end = (start + 8).min(len);
+        while p < scalar_end && ID_CONT[bytes[p] as usize] != 0 {
+            p += 1;
+        }
+        if p == scalar_end {
+            while p + 16 <= len {
+                let chunk = u8x16::from(<[u8; 16]>::try_from(&bytes[p..p + 16]).unwrap());
+                let stop_bits = !ascii_id_mask_16(chunk);
+                if stop_bits != 0 {
+                    p += stop_bits.trailing_zeros() as usize;
+                    break;
+                }
+                p += 16;
             }
+            while p < len && ID_CONT[bytes[p] as usize] != 0 {
+                p += 1;
+            }
+        }
+        if unlikely(p < len && bytes[p] >= 0x80) {
+            p = start + scan_identifier_prefix(&bytes[start..]).len();
         }
 
         // `r#name`: a raw identifier

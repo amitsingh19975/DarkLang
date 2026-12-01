@@ -490,7 +490,9 @@ impl<T> Scheduler<T> {
 
         let mut batch: Vec<(TaskId, Key, T)> = Vec::new();
         let mut keep: Vec<(TaskId, Key, T)> = Vec::new();
-        let mut deferred: Vec<(TaskId, Key, T)> = Vec::new();
+        // Higher-tier tasks held aside until all lower-tier tasks (and anything they wake) finish.
+        // Indexed by tier (`1..`); drained lowest-tier-first whenever `work.ready` empties.
+        let mut tier_deferred: [Vec<(TaskId, Key, T)>; 4] = Default::default();
         let mut outputs: Vec<Option<D::Output>> = Vec::new();
         let mut owners: Vec<u16> = Vec::new();
         let mut deques: Vec<WorkDeque> = Vec::new();
@@ -510,7 +512,7 @@ impl<T> Scheduler<T> {
                 let front_eligible = self.work.ready_len() >= 2
                     && self.tasks[front.index()]
                         .as_ref()
-                        .is_some_and(|t| d.can_parallel(t) || (!parallel && d.should_scout(&self.stages, t)));
+                        .is_some_and(|t| d.can_parallel(t));
 
                 if !front_eligible {
                     let t = self.work.pop_ready().expect("ready front");
@@ -518,6 +520,7 @@ impl<T> Scheduler<T> {
                         .take()
                         .expect("a ready task has its state");
                     let made_for = self.made_for[t.index()];
+                    let drain_new_deps = !d.should_scout(&self.stages, &task) && self.work.has_ready();
                     let step = {
                         let mut cx = Cx {
                             stages: &self.stages,
@@ -528,7 +531,12 @@ impl<T> Scheduler<T> {
                         d.step(&mut task, &mut cx)
                     };
                     self.steps += 1;
-                    self.finish_step(d, t, made_for, task, step, DepMode::Normal);
+                    let dep_watermark = self.tasks.len();
+                    let mode = if drain_new_deps { DepMode::DepFront } else { DepMode::Normal };
+                    self.finish_step(d, t, made_for, task, step, mode);
+                    if drain_new_deps && self.work.has_dep() {
+                        self.drain_deps(d, t, dep_watermark);
+                    }
                     wave_limit = 1;
                     probes_left = MAX_PROBES;
                     scout_failures = 0;
@@ -572,7 +580,7 @@ impl<T> Scheduler<T> {
                 {
                     let ok = self.tasks[next.index()]
                         .as_ref()
-                        .is_some_and(|t| d.can_parallel(t) || (!parallel && d.should_scout(&self.stages, t)));
+                        .is_some_and(|t| d.can_parallel(t));
                     if !ok {
                         break;
                     }
@@ -583,13 +591,14 @@ impl<T> Scheduler<T> {
                     batch.push((t, self.made_for[t.index()], task));
                 }
 
-                // On full waves, if `batch` mixes dependency tiers (e.g. type headers and function headers),
-                // stable-partition so the lowest tier runs first and higher tiers wait until after this wave
-                // commits (so any lower-tier tasks woken during commit finish before the higher tier starts).
+                // On initial large mixed waves, if `batch` mixes dependency tiers (e.g. type headers, extensions,
+                // and function headers), stable-partition so only the lowest tier runs now and higher tiers wait in
+                // `tier_deferred` until `work.ready` completely drains. Skip splitting while `tier_deferred` is
+                // already populated so newly-spawned cross-tier dependencies (e.g. a `core` type-constructor `fn`
+                // needed by a tier-0 struct) run immediately instead of getting deferred behind their waiters.
                 // Applied identically for `1T` and `NT`.
                 let mut split_tiers = false;
-                let mut defer_after_commit = false;
-                if !probing && batch.len() >= 2 {
+                if !probing && batch.len() >= 64 && tier_deferred.iter().all(Vec::is_empty) {
                     let mut min_tier = u8::MAX;
                     let mut max_tier = 0u8;
                     for (_, _, task) in &batch {
@@ -600,27 +609,21 @@ impl<T> Scheduler<T> {
                     if min_tier < max_tier {
                         split_tiers = true;
                         keep.clear();
-                        deferred.clear();
                         for item in batch.drain(..) {
-                            if d.wave_tier(&item.2) == min_tier {
+                            let tier = d.wave_tier(&item.2);
+                            if tier == min_tier {
                                 keep.push(item);
                             } else {
-                                deferred.push(item);
+                                let bucket = (tier as usize).min(tier_deferred.len() - 1);
+                                tier_deferred[bucket].push(item);
                             }
                         }
                         std::mem::swap(&mut batch, &mut keep);
-                        if !self.work.has_ready() {
-                            defer_after_commit = true;
-                        } else {
-                            for (t, _, task) in deferred.drain(..).rev() {
-                                self.tasks[t.index()] = Some(task);
-                                self.work.put_front_ready(t);
-                            }
-                        }
                     }
                 }
 
                 let min_chunk = d.min_chunk(&batch[0].2).max(1);
+                let dep_watermark = self.tasks.len();
                 let mut any_parked = false;
                 // Run sequentially when disabled, probing (tiny window that warms `Session::check_caches`),
                 // or too small to amortize parallel dispatch.
@@ -651,9 +654,6 @@ impl<T> Scheduler<T> {
                     if uses_scratch {
                         while scratches.len() < w_count {
                             scratches.push(d.make_scratch());
-                        }
-                        for s in &mut scratches[..w_count] {
-                            d.sync_scratch(s);
                         }
                     }
 
@@ -729,22 +729,21 @@ impl<T> Scheduler<T> {
                     }
                 }
 
-                if defer_after_commit {
-                    for (t, _, task) in deferred.drain(..) {
-                        self.tasks[t.index()] = Some(task);
-                        self.work.put_back_ready(t);
-                    }
-                }
-
                 // If a probe wave spawned dependencies, resolve their transitive chain immediately before
                 // unleashing the remaining wave; cap consecutive probe waves so intra-file dependencies can
                 // never trap the scheduler in repeated tiny waves.
                 if probing {
                     if self.work.has_dep() {
-                        self.drain_deps(d);
+                        self.drain_deps(d, TaskId::INVALID, dep_watermark);
                     }
                     probes_left = probes_left.saturating_sub(1);
-                    if !any_parked || probes_left == 0 {
+                    if !any_parked {
+                        if wave_limit == 16 && self.work.ready_len() >= 256 {
+                            wave_limit = 32;
+                        } else {
+                            wave_limit = usize::MAX;
+                        }
+                    } else if probes_left == 0 {
                         wave_limit = usize::MAX;
                     }
                 } else if any_parked || split_tiers {
@@ -752,6 +751,18 @@ impl<T> Scheduler<T> {
                     probes_left = MAX_PROBES;
                     scout_failures = 0;
                 }
+            }
+
+            // Re-inject the next lowest deferred tier once `ready` has completely drained.
+            if let Some(bucket) = tier_deferred.iter_mut().find(|b| !b.is_empty()) {
+                for (t, _, task) in bucket.drain(..) {
+                    self.tasks[t.index()] = Some(task);
+                    self.work.put_back_ready(t);
+                }
+                wave_limit = 1;
+                probes_left = MAX_PROBES;
+                scout_failures = 0;
+                continue;
             }
 
             if self.work.has_parked() {
@@ -789,10 +800,10 @@ impl<T> Scheduler<T> {
     }
 
     /// Drains all tasks currently in `dep_ready` (and any transitive dependencies they spawn) sequentially
-    /// before resuming the main `ready` queue.
-    fn drain_deps<D: Driver<Task = T>>(&mut self, d: &mut D) {
-        let watermark = self.tasks.len();
-        self.work.set_scout(Some((TaskId::INVALID, watermark)));
+    /// before resuming the main `ready` queue. `watermark` is `self.tasks.len()` captured before the tasks
+    /// in `dep_ready` were created so waking any of them re-enters `dep_ready` instead of `ready`.
+    fn drain_deps<D: Driver<Task = T>>(&mut self, d: &mut D, owner: TaskId, watermark: usize) {
+        self.work.set_scout(Some((owner, watermark)));
         while let Some(t) = self.work.pop_dep() {
             let mut task = self.tasks[t.index()]
                 .take()
@@ -1095,6 +1106,9 @@ fn run_worker<D>(
     D: ParallelDriver,
     D::Task: Send,
 {
+    if let Some(s) = scratch.as_deref_mut() {
+        driver.sync_scratch(s);
+    }
     while let Some((lo, hi)) = deques[w].pop_local(grain).or_else(|| {
         let (slo, shi) = try_steal(deques, w)?;
         let take = grain.min(shi - slo);

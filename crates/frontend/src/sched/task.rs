@@ -36,6 +36,8 @@ pub enum AnyTask {
     Run(RunTask),
 }
 
+const _: () = assert!(std::mem::size_of::<AnyTask>() <= 24);
+
 impl AnyTask {
     pub fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
         match self {
@@ -206,8 +208,8 @@ impl ParseTask {
 /// file reaches `Imported`.
 pub struct DeclareTask {
     pub file: FileId,
-    /// The item imports to check, once declared.
-    checks: Option<Vec<ImportCheck>>,
+    /// The item imports to check, once declared (boxed to keep `AnyTask` compact).
+    pub(crate) checks: Option<Box<Vec<ImportCheck>>>,
 }
 
 impl DeclareTask {
@@ -252,10 +254,10 @@ impl DeclareTask {
                 cx.advance(cx.stages().key(UnitId::Entity(id), EntityStage::Declared));
             }
             cx.advance(cx.stages().key(unit, FileStage::Declared));
-            self.checks = Some(checks);
+            self.checks = Some(Box::new(checks));
         }
 
-        let checks = self.checks.as_ref().expect("declared");
+        let checks = self.checks.as_deref().expect("declared");
         let mut wait: SmallVec<[Key; 4]> = SmallVec::new();
         for check in checks {
             if let EntityKind::Import(Import::Item { from, .. }) = s.entities.get(check.entity).kind {
@@ -274,14 +276,18 @@ impl DeclareTask {
     }
 
     /// Each item import names a declaration its module offers this file; what doesn't is reported at the item.
-    fn check_imports(&self, s: &Session) {
-        let checks = self.checks.as_deref().unwrap_or_default();
+    pub(crate) fn check_imports(&self, s: &Session) {
+        self.check_imports_into(s, &s.consumer);
+    }
+
+    pub(crate) fn check_imports_into(&self, s: &Session, consumer: &Arc<dyn dark_lang_diagnostics::consumer::Consumer>) {
+        let checks = self.checks.as_deref().map(Vec::as_slice).unwrap_or_default();
         if checks.is_empty() {
             return;
         }
         let tokens = s.sources.lexed(self.file);
         let converter = TokenDiagnosticConverter::new(tokens);
-        let emitter = Emitter::with_registry(&s.consumer, &converter, s.codes.clone());
+        let emitter = Emitter::with_registry(consumer, &converter, s.codes.clone());
         for check in checks {
             let EntityKind::Import(Import::Item { from, item }) = s.entities.get(check.entity).kind else {
                 continue;
@@ -393,19 +399,25 @@ impl SizeTask {
     }
 }
 
+/// Parked state of a [`CheckTask`] that yielded mid-walk waiting on another unit's stage.
+/// Boxed inside `CheckTask` so unparked tasks (and every other `AnyTask` variant) stay 16 bytes.
+pub(crate) struct CheckParked {
+    pub(crate) walk: Walk,
+    /// Local sliced `Side` (`base = start`) held while a parallel `CheckTask` is parked across waves.
+    pub(crate) local_side: Option<Side>,
+}
+
 /// Checks one function's body (`check`): the walk resumes where it stopped each time a key it waits on is reached.
 /// A body that isn't the language's (an `fn.ir` body is DIL's, a form's is run by the VM) and a declaration with no
 /// body (a constant's value is its header) reach `Body` at once.
 pub struct CheckTask {
     pub entity: EntityId,
-    pub(crate) walk: Option<Walk>,
-    /// Local sliced `Side` (`base = start`) held while a parallel `CheckTask` is parked across waves.
-    pub(crate) local_side: Option<Side>,
+    pub(crate) parked: Option<Box<CheckParked>>,
 }
 
 impl CheckTask {
     pub fn new(entity: EntityId) -> Self {
-        CheckTask { entity, walk: None, local_side: None }
+        CheckTask { entity, parked: None }
     }
 
     fn step(&mut self, s: &mut Session, cx: &mut Cx<'_>) -> Step {
@@ -473,8 +485,13 @@ impl CheckTask {
         let file = entity.file;
         // an instance's body is checked apart from its file's (its generic function's check stays as it is)
         let instance = s.entities.instance_of(e);
-        let using_local = self.local_side.is_some();
-        let mut side = if let Some(local) = self.local_side.take() {
+        let parked = self.parked.take();
+        let (mut walk, local_side) = match parked {
+            Some(p) => (Some(p.walk), p.local_side),
+            None => (None, None),
+        };
+        let using_local = local_side.is_some();
+        let mut side = if let Some(local) = local_side {
             local
         } else {
             match instance {
@@ -483,15 +500,18 @@ impl CheckTask {
             }
         };
         let mut caches = std::mem::take(&mut s.check_caches);
-        let walk = self.walk.get_or_insert_with(|| {
-            let mut w = s.walk_pool.pop().unwrap_or_else(Walk::empty);
-            w.reset(file, tree, &mut side, body, instance.is_some());
-            w
-        });
+        let mut walk = match walk.take() {
+            Some(w) => w,
+            None => {
+                let mut w = s.walk_pool.pop().unwrap_or_else(Walk::empty);
+                w.reset(file, tree, &mut side, body, instance.is_some());
+                w
+            }
+        };
         let Some(Header::Function(h)) = s.entities.header(e) else {
             s.check_caches = caches;
             if using_local {
-                self.local_side = Some(side);
+                self.parked = Some(Box::new(CheckParked { walk, local_side: Some(side) }));
             } else {
                 match instance {
                     Some(_) => {
@@ -500,6 +520,9 @@ impl CheckTask {
                     None => {
                         s.sides.insert(file, side);
                     }
+                }
+                if s.walk_pool.len() < 16 {
+                    s.walk_pool.push(walk);
                 }
             }
             return Step::Fail;
@@ -528,7 +551,7 @@ impl CheckTask {
                 instances: SmallVec::new(),
                 has_builtin,
                 instance: instance.clone(),
-                walk,
+                walk: &mut walk,
             };
             let keys = Walk::resume(&mut c);
             // a computed argument's value, settled: a literal takes its default type
@@ -540,7 +563,7 @@ impl CheckTask {
         s.check_caches = caches;
         if !walk.is_done() {
             if using_local {
-                self.local_side = Some(side);
+                self.parked = Some(Box::new(CheckParked { walk, local_side: Some(side) }));
             } else {
                 match instance {
                     Some(_) => {
@@ -550,6 +573,7 @@ impl CheckTask {
                         s.sides.insert(file, side);
                     }
                 }
+                self.parked = Some(Box::new(CheckParked { walk, local_side: None }));
             }
             debug_assert!(!keys.is_empty(), "a deferred node waits on a key");
             return Step::Wait(keys);
@@ -572,10 +596,8 @@ impl CheckTask {
         }
         let mut problems = std::mem::take(&mut walk.problems);
         let foreign = std::mem::take(&mut walk.foreign);
-        if let Some(done_walk) = self.walk.take()
-            && s.walk_pool.len() < 16
-        {
-            s.walk_pool.push(done_walk);
+        if s.walk_pool.len() < 16 {
+            s.walk_pool.push(walk);
         }
         if !problems.is_empty() {
             problems.sort_by_key(|(at, _)| at.index());

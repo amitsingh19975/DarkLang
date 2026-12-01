@@ -22,15 +22,18 @@ use crate::check::{CheckCaches, Checker, Problem, Walk};
 use crate::comptime::fold::{Folder, Located, Stop};
 use crate::desugar::core::Body;
 use crate::ids::{EntityId, FileId, TaskId};
+use crate::names::declare::{self, Declared};
 use crate::report::report_fold_problems;
-use crate::sched::task::{AnyTask, CheckTask, DesugarTask, HeaderTask, LexTask, ParseTask, SizeTask};
-use crate::sched::{Cx, ParallelDriver, Step};
+use crate::sched::task::{
+    AnyTask, CheckParked, CheckTask, DeclareTask, DesugarTask, HeaderTask, LexTask, ParseTask, SizeTask,
+};
+use crate::sched::{Cx, Need, ParallelDriver, Step};
 use crate::session::Session;
 use crate::syntax::forms::Forms;
 use crate::syntax::{self, NodeId, NodeKind, ParseCx, Tokens, Tree};
 use crate::types::header::{self, Header};
 use crate::types::layout::{Layout, SizeStop, Sizer};
-use crate::units::entity::{EntityKind, Flavour};
+use crate::units::entity::{Entity, EntityKind, Flavour, Import};
 use crate::units::{EntityStage, FileStage, Key, Stages, UnitId};
 
 /// Captures diagnostics emitted during a parallel `Lex` or `Parse` task for deterministic replay at commit time.
@@ -64,6 +67,8 @@ pub struct WorkerScratch {
     side_buf: Side,
     /// Flat per-worker slab holding completed `HeaderOut`s until sequential commit (zero `Box<HeaderOut>` allocs).
     headers: Vec<Option<HeaderOut>>,
+    /// Flat per-worker slab holding rare `CheckExtras` until sequential commit (zero `Box<CheckExtras>` allocs).
+    check_extras: Vec<Option<CheckExtras>>,
     /// Flat per-worker slab holding completed bodies' dense side-table slices until sequential commit.
     slab: SideSlab,
 }
@@ -78,15 +83,16 @@ impl Default for WorkerScratch {
             walk_pool: Vec::new(),
             side_buf: Side::slice(0, 0),
             headers: Vec::new(),
+            check_extras: Vec::new(),
             slab: SideSlab::default(),
         }
     }
 }
 
-/// Rare side-table maps and diagnostics produced by a completed `CheckTask` (boxed only when non-empty).
+/// Rare side-table maps and diagnostics produced by a completed `CheckTask` (stored in `WorkerScratch::check_extras`).
 pub struct CheckExtras {
-    iterations: dark_lang_adt::map::FastMap<NodeId, Iteration>,
-    known: dark_lang_adt::map::FastMap<NodeId, bool>,
+    iterations: SmallVec<[(NodeId, Iteration); 4]>,
+    known: SmallVec<[(NodeId, bool); 4]>,
     problems: Vec<(TokenIndex, Problem)>,
     foreign: Vec<Located>,
 }
@@ -105,14 +111,20 @@ pub enum TaskOut {
     },
     Lex(Box<LexOut>),
     Parse(Box<ParseOut>),
+    DeclarePhase1(Box<DeclarePhase1Out>),
+    DeclareImported {
+        file: FileId,
+        diags: Vec<Diagnostic>,
+    },
     /// Completed `HeaderTask`: `HeaderOut` lives in the executing worker's `WorkerScratch::headers[idx]`.
     Header(u32),
     Size(Box<SizeOut>),
     /// Completed `CheckTask` whose dense side arrays were written directly into pre-allocated `Session::sides[file]`.
+    /// `extras_idx == u32::MAX` when there are no extras; otherwise index into `WorkerScratch::check_extras`.
     CheckDirect {
         entity: EntityId,
         file: FileId,
-        extras: Option<Box<CheckExtras>>,
+        extras_idx: u32,
     },
     /// Completed `CheckTask`: dense side arrays live in the executing worker's `WorkerScratch::slab`.
     CheckDone {
@@ -123,7 +135,7 @@ pub enum TaskOut {
         slab_offset: u32,
         base: u32,
         len: u32,
-        extras: Option<Box<CheckExtras>>,
+        extras_idx: u32,
     },
     Desugar {
         entity: EntityId,
@@ -141,6 +153,13 @@ pub struct ParseOut {
     file: FileId,
     tree: Tree,
     cache_forms: Option<Arc<Forms>>,
+    diags: Vec<Diagnostic>,
+}
+
+pub struct DeclarePhase1Out {
+    file: FileId,
+    entities: Vec<Entity>,
+    declared: Declared,
     diags: Vec<Diagnostic>,
 }
 
@@ -170,31 +189,32 @@ impl ParallelDriver for Session {
         match task {
             AnyTask::Lex(_)
             | AnyTask::Parse(_)
+            | AnyTask::Declare(_)
             | AnyTask::Header(_)
             | AnyTask::Size(_)
             | AnyTask::Desugar(_) => true,
             // A `CheckTask` that already started sequentially wrote into `s.sides[file]`; finish it sequentially.
-            AnyTask::Check(c) => c.walk.is_none() || c.local_side.is_some(),
-            AnyTask::Declare(_) | AnyTask::Run(_) => false,
+            AnyTask::Check(c) => c.parked.as_ref().is_none_or(|p| p.local_side.is_some()),
+            AnyTask::Run(_) => false,
         }
     }
 
     #[inline]
     fn min_chunk(&self, task: &AnyTask) -> usize {
         match task {
-            AnyTask::Lex(_) | AnyTask::Parse(_) => 1,
+            AnyTask::Lex(_) | AnyTask::Parse(_) | AnyTask::Declare(_) => 1,
             AnyTask::Check(_) | AnyTask::Header(_) | AnyTask::Size(_) | AnyTask::Desugar(_) => 8,
-            AnyTask::Declare(_) | AnyTask::Run(_) => 1,
+            AnyTask::Run(_) => 1,
         }
     }
 
     #[inline]
     fn work_grain(&self, task: &AnyTask) -> usize {
         match task {
-            AnyTask::Lex(_) | AnyTask::Parse(_) => 1,
+            AnyTask::Lex(_) | AnyTask::Parse(_) | AnyTask::Declare(_) => 1,
             AnyTask::Check(_) => 4,
             AnyTask::Header(_) | AnyTask::Size(_) | AnyTask::Desugar(_) => 8,
-            AnyTask::Declare(_) | AnyTask::Run(_) => 1,
+            AnyTask::Run(_) => 1,
         }
     }
 
@@ -216,8 +236,9 @@ impl ParallelDriver for Session {
     #[inline]
     fn wave_tier(&self, task: &AnyTask) -> u8 {
         match task {
-            // Types, constants, libraries, and traits resolve before extensions and function signatures
-            // so intra-file type references don't park thousands of function headers in the same wave.
+            // Tier 0: types, constants, libraries, and traits.
+            // Tier 1: extensions (need tier-0 target types & traits).
+            // Tier 2: functions and globals (need tier-0 types and tier-1 extension `Self`/binders).
             AnyTask::Header(t) => match self.entities.get(t.entity).kind {
                 EntityKind::Struct
                 | EntityKind::Enum
@@ -226,19 +247,32 @@ impl ParallelDriver for Session {
                 | EntityKind::Library
                 | EntityKind::Trait
                 | EntityKind::Function(Flavour::Trait) => 0,
-                _ => 1,
+                EntityKind::Extension => 1,
+                _ => 2,
             },
-            // Non-body entities (`Struct`/`Enum`/`Const`/`Trait`) are trivial `Advance` no-ops; draining them
-            // first lets Check scouting start directly on real function bodies and extensions.
-            AnyTask::Check(t) => match self.entities.get(t.entity).kind {
-                EntityKind::Function(
-                    Flavour::Plain | Flavour::Op | Flavour::Pure | Flavour::Suffix | Flavour::Prefix,
-                )
-                | EntityKind::Instance
-                | EntityKind::Comptime
-                | EntityKind::Extension => 1,
-                _ => 0,
-            },
+            // Tier 0: non-body no-ops (`Struct`/`Enum`/`Const`/`Trait`, plus `@extern`/body-less functions).
+            // Tier 1: real function bodies (first scout settles `trusted_declared` and warms `core`/`std` headers).
+            // Tier 2: extensions (trait conformance checks, which don't need `trusted_declared`).
+            AnyTask::Check(t) => {
+                let ent = self.entities.get(t.entity);
+                match ent.kind {
+                    EntityKind::Function(
+                        Flavour::Plain | Flavour::Op | Flavour::Pure | Flavour::Suffix | Flavour::Prefix,
+                    ) => {
+                        let tree = self.sources.tree(ent.file);
+                        let func = tree.child(ent.node, 3);
+                        let body = tree.child(func, 4);
+                        if matches!(tree.kind(body), NodeKind::Block | NodeKind::ExprBody) {
+                            1
+                        } else {
+                            0
+                        }
+                    }
+                    EntityKind::Instance | EntityKind::Comptime => 1,
+                    EntityKind::Extension => 2,
+                    _ => 0,
+                }
+            }
             _ => 0,
         }
     }
@@ -388,6 +422,7 @@ impl ParallelDriver for Session {
 
     fn clear_wave_scratch(&self, scratch: &mut WorkerScratch) {
         scratch.headers.clear();
+        scratch.check_extras.clear();
         scratch.slab.clear();
     }
 
@@ -401,17 +436,18 @@ impl ParallelDriver for Session {
         match task {
             AnyTask::Lex(t) => lex_parallel(self, t),
             AnyTask::Parse(t) => parse_parallel(self, stages, t),
+            AnyTask::Declare(t) => declare_parallel(self, stages, t),
             AnyTask::Header(t) => header_parallel(self, stages, t, scratch.expect("header scratch")),
             AnyTask::Size(t) => size_parallel(self, stages, t),
             AnyTask::Check(t) => check_parallel(self, stages, t, scratch.expect("check scratch")),
             AnyTask::Desugar(t) => desugar_parallel(self, stages, t),
-            AnyTask::Declare(_) | AnyTask::Run(_) => unreachable!("sequential task dispatched in parallel"),
+            AnyTask::Run(_) => unreachable!("sequential task dispatched in parallel"),
         }
     }
 
     fn commit(
         &mut self,
-        _task: &mut AnyTask,
+        task: &mut AnyTask,
         out: TaskOut,
         scratch: Option<&mut WorkerScratch>,
         cx: &mut Cx<'_>,
@@ -452,6 +488,71 @@ impl ParallelDriver for Session {
                 cx.advance(cx.stages().key(UnitId::File(file), FileStage::Parsed));
                 Step::Done
             }
+            TaskOut::DeclarePhase1(out) => {
+                let DeclarePhase1Out { file, entities, mut declared, diags } = *out;
+                replay_diags(self, diags);
+                let mut base = 0i32;
+                let mut made: SmallVec<[EntityId; 64]> = SmallVec::with_capacity(entities.len());
+                for (i, mut entity) in entities.into_iter().enumerate() {
+                    let id = cx.stages().add_entity();
+                    if i == 0 {
+                        base = id.value();
+                    }
+                    debug_assert_eq!(id.value(), base + i as i32);
+                    if let Some(ref mut owner) = entity.owner {
+                        *owner = EntityId::new(owner.value() + base);
+                    }
+                    self.entities.push(id, entity);
+                    made.push(id);
+                }
+                if base != 0 {
+                    declared.scope.rebase(base);
+                    for check in &mut declared.checks {
+                        check.entity = EntityId::new(check.entity.value() + base);
+                    }
+                    for (_, id) in &mut declared.bindings {
+                        *id = EntityId::new(id.value() + base);
+                    }
+                }
+                if self.sources.get(file).scope.set(declared.scope).is_err() {
+                    unreachable!("{file} declared twice");
+                }
+                if self.workspace.trusted.contains(&self.sources.get(file).package) {
+                    for (path, id) in declared.bindings {
+                        self.register_binding(path, id);
+                    }
+                }
+                for id in made {
+                    cx.advance(cx.stages().key(UnitId::Entity(id), EntityStage::Declared));
+                }
+                let unit = UnitId::File(file);
+                cx.advance(cx.stages().key(unit, FileStage::Declared));
+                let AnyTask::Declare(dt) = task else {
+                    unreachable!("DeclarePhase1 commit on non-Declare task");
+                };
+                dt.checks = Some(Box::new(declared.checks));
+                let checks = dt.checks.as_deref().expect("declared");
+                let mut wait: SmallVec<[Key; 4]> = SmallVec::new();
+                for check in checks {
+                    if let EntityKind::Import(Import::Item { from, .. }) = self.entities.get(check.entity).kind {
+                        let key = cx.stages().key(UnitId::File(from), FileStage::Declared);
+                        if cx.need(key) == Need::Wait && !wait.contains(&key) {
+                            wait.push(key);
+                        }
+                    }
+                }
+                if !wait.is_empty() {
+                    return Step::Wait(wait);
+                }
+                dt.check_imports(self);
+                cx.advance(cx.stages().key(unit, FileStage::Imported));
+                Step::Done
+            }
+            TaskOut::DeclareImported { file, diags } => {
+                replay_diags(self, diags);
+                cx.advance(cx.stages().key(UnitId::File(file), FileStage::Imported));
+                Step::Done
+            }
             TaskOut::Header(idx) => {
                 let scratch = scratch.expect("header scratch");
                 let HeaderOut { entity, header, problems } = scratch.headers[idx as usize]
@@ -479,9 +580,13 @@ impl ParallelDriver for Session {
                     }
                 }
             }
-            TaskOut::CheckDirect { entity, file, extras } => {
-                if let Some(ex) = extras {
-                    let CheckExtras { iterations, known, mut problems, foreign } = *ex;
+            TaskOut::CheckDirect { entity, file, extras_idx } => {
+                if extras_idx != u32::MAX {
+                    let scratch = scratch.expect("check scratch");
+                    let CheckExtras { iterations, known, mut problems, foreign } = scratch.check_extras
+                        [extras_idx as usize]
+                        .take()
+                        .expect("check extras slab entry");
                     if !iterations.is_empty() || !known.is_empty() {
                         let dst = self.sides.get_mut(&file).expect("pre-allocated side");
                         if !iterations.is_empty() {
@@ -502,7 +607,7 @@ impl ParallelDriver for Session {
                 cx.advance(cx.stages().key(UnitId::Entity(entity), EntityStage::Body));
                 Step::Done
             }
-            TaskOut::CheckDone { entity, file, is_instance, has_jumps, slab_offset, base, len, extras } => {
+            TaskOut::CheckDone { entity, file, is_instance, has_jumps, slab_offset, base, len, extras_idx } => {
                 let scratch = scratch.expect("check scratch");
                 let tree_len = self.sources.tree(file).len();
                 let dst = if is_instance {
@@ -511,8 +616,11 @@ impl ParallelDriver for Session {
                     self.sides.get_or_insert_with(file, || Side::new(tree_len))
                 };
                 scratch.slab.merge_range_into(slab_offset, base, len, has_jumps, dst);
-                if let Some(ex) = extras {
-                    let CheckExtras { iterations, known, mut problems, foreign } = *ex;
+                if extras_idx != u32::MAX {
+                    let CheckExtras { iterations, known, mut problems, foreign } = scratch.check_extras
+                        [extras_idx as usize]
+                        .take()
+                        .expect("check extras slab entry");
                     if !iterations.is_empty() {
                         dst.iterations.extend(iterations);
                     }
@@ -580,6 +688,59 @@ fn parse_parallel(s: &Session, stages: &Stages, t: &ParseTask) -> TaskOut {
         cache_forms: cacheable.then_some(forms),
         diags: buf.take(),
     }))
+}
+
+fn declare_parallel(s: &Session, stages: &Stages, t: &DeclareTask) -> TaskOut {
+    let unit = UnitId::File(t.file);
+    if t.checks.is_none() {
+        let parsed = stages.key(unit, FileStage::Parsed);
+        match stages.status(parsed) {
+            (true, _) => {}
+            (false, false) => return TaskOut::Step(Step::wait(parsed)),
+            (false, true) => return TaskOut::Step(Step::Fail),
+        }
+        let buf = Arc::new(BufferConsumer::default());
+        let mut entities: Vec<Entity> = Vec::new();
+        let declared = declare::declare(
+            &s.sources,
+            &s.common,
+            t.file,
+            buf.clone(),
+            s.codes.clone(),
+            |entity| {
+                let id = EntityId::new(entities.len() as i32);
+                entities.push(entity);
+                id
+            },
+        );
+        return TaskOut::DeclarePhase1(Box::new(DeclarePhase1Out {
+            file: t.file,
+            entities,
+            declared,
+            diags: buf.take(),
+        }));
+    }
+
+    let checks = t.checks.as_deref().expect("declared");
+    let mut wait: SmallVec<[Key; 4]> = SmallVec::new();
+    for check in checks {
+        if let EntityKind::Import(Import::Item { from, .. }) = s.entities.get(check.entity).kind {
+            let key = stages.key(UnitId::File(from), FileStage::Declared);
+            if stages.status(key) == (false, false) && !wait.contains(&key) {
+                wait.push(key);
+            }
+        }
+    }
+    if !wait.is_empty() {
+        return TaskOut::Step(Step::Wait(wait));
+    }
+    let buf = Arc::new(BufferConsumer::default());
+    let consumer: Arc<dyn Consumer> = buf.clone();
+    t.check_imports_into(s, &consumer);
+    TaskOut::DeclareImported {
+        file: t.file,
+        diags: buf.take(),
+    }
 }
 
 fn header_parallel(s: &Session, stages: &Stages, t: &HeaderTask, scratch: &mut WorkerScratch) -> TaskOut {
@@ -665,9 +826,14 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         return TaskOut::Step(Step::Fail);
     };
 
-    // Reuse `scratch.side_buf` in the common (unparked) path so finishing bodies allocate zero `Side` vectors.
-    let from_task = t.local_side.is_some();
-    let mut owned_side = t.local_side.take();
+    // Reuse `scratch.side_buf` and `scratch.walk_pool` in the common (unparked) path so finishing bodies
+    // allocate zero `Side` vectors and zero `Box<CheckParked>`.
+    let parked = t.parked.take();
+    let (mut owned_walk, mut owned_side) = match parked {
+        Some(p) => (Some(p.walk), p.local_side),
+        None => (None, None),
+    };
+    let from_task = owned_side.is_some();
     let side: &mut Side = match owned_side.as_mut() {
         Some(local) => local,
         None => {
@@ -677,11 +843,14 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             &mut scratch.side_buf
         }
     };
-    let walk = t.walk.get_or_insert_with(|| {
-        let mut w = scratch.walk_pool.pop().unwrap_or_else(Walk::empty);
-        w.reset(file, tree, side, body, instance.is_some());
-        w
-    });
+    let mut walk = match owned_walk.take() {
+        Some(w) => w,
+        None => {
+            let mut w = scratch.walk_pool.pop().unwrap_or_else(Walk::empty);
+            w.reset(file, tree, side, body, instance.is_some());
+            w
+        }
+    };
     let has_builtin = s.sources.get(file).scope.get().is_some_and(|sc| sc.has_builtin());
     let params_node = if comptime { crate::syntax::NodeId::INVALID } else { tree.child(func, 1) };
     let param_nodes: SmallVec<[crate::syntax::NodeId; 8]> = if params_node.is_valid() {
@@ -705,7 +874,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             instances: SmallVec::new(),
             has_builtin,
             instance: instance.clone(),
-            walk,
+            walk: &mut walk,
         };
         let keys = Walk::resume(&mut c);
         if comptime && keys.is_empty() && c.walk.is_done() {
@@ -715,11 +884,15 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
     };
     if !walk.is_done() {
         // Task parked: detach its side buffer so `scratch.side_buf` can be reused by subsequent tasks in this chunk.
-        t.local_side = Some(if from_task {
+        let local_side = if from_task {
             owned_side.expect("from_task")
         } else {
             std::mem::replace(&mut scratch.side_buf, Side::slice(0, 0))
-        });
+        };
+        t.parked = Some(Box::new(CheckParked {
+            walk,
+            local_side: Some(local_side),
+        }));
         debug_assert!(!keys.is_empty(), "a deferred node waits on a key");
         return TaskOut::Step(Step::Wait(keys));
     }
@@ -730,14 +903,21 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         || !side.known.is_empty()
         || !problems.is_empty()
         || !foreign.is_empty();
-    let extras = has_extras.then(|| {
-        Box::new(CheckExtras {
-            iterations: std::mem::take(&mut side.iterations),
-            known: std::mem::take(&mut side.known),
+    let extras_idx = if has_extras {
+        // Drain rather than `mem::take` so `scratch.side_buf`'s `FastMap` capacities stay allocated across bodies.
+        let iterations: SmallVec<[(NodeId, Iteration); 4]> = side.iterations.drain().collect();
+        let known: SmallVec<[(NodeId, bool); 4]> = side.known.drain().collect();
+        let idx = scratch.check_extras.len() as u32;
+        scratch.check_extras.push(Some(CheckExtras {
+            iterations,
+            known,
             problems,
             foreign,
-        })
-    });
+        }));
+        idx
+    } else {
+        u32::MAX
+    };
     let wrote_direct = !has_jumps
         && !comptime
         && instance.is_none()
@@ -752,7 +932,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             None => false,
         };
     let out = if wrote_direct {
-        TaskOut::CheckDirect { entity: e, file, extras }
+        TaskOut::CheckDirect { entity: e, file, extras_idx }
     } else {
         let (slab_offset, base, len) = scratch.slab.push(side);
         TaskOut::CheckDone {
@@ -763,13 +943,11 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
             slab_offset,
             base,
             len,
-            extras,
+            extras_idx,
         }
     };
-    if let Some(done_walk) = t.walk.take()
-        && scratch.walk_pool.len() < 16
-    {
-        scratch.walk_pool.push(done_walk);
+    if scratch.walk_pool.len() < 16 {
+        scratch.walk_pool.push(walk);
     }
     out
 }

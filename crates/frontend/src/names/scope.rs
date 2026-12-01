@@ -3,6 +3,7 @@
 //! what a module imports is its own (there is no re-export), so a glob sees only the other module's declarations.
 
 use dark_lang_adt::map::FastMap;
+use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
 use dark_lang_dil::parser::utils::closest_match;
 use smallvec::SmallVec;
@@ -79,6 +80,24 @@ impl Scope {
 
     pub(crate) fn mark_has_builtin(&mut self) {
         self.has_builtin = true;
+    }
+
+    /// Shifts every file-local `EntityId` recorded during parallel Phase-1 declaration by `base`.
+    pub(crate) fn rebase(&mut self, base: i32) {
+        if base == 0 {
+            return;
+        }
+        for ids in self.names.values_mut() {
+            for id in ids.iter_mut() {
+                *id = EntityId::new(id.value() + base);
+            }
+        }
+        for (ext, members) in &mut self.extensions {
+            *ext = EntityId::new(ext.value() + base);
+            for (_, id) in members.iter_mut() {
+                *id = EntityId::new(id.value() + base);
+            }
+        }
     }
 }
 

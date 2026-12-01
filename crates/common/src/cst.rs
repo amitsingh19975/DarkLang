@@ -34,6 +34,7 @@ pub struct PackedChild(u32);
 impl PackedChild {
     const TOKEN: u32 = 1 << 31;
 
+    #[inline(always)]
     pub fn new(child: CstChild) -> Self {
         match child {
             CstChild::Token(t) => PackedChild(t.value() as u32 | Self::TOKEN),
@@ -41,14 +42,17 @@ impl PackedChild {
         }
     }
 
+    #[inline(always)]
     pub fn node(n: NodeId) -> Self {
         Self::new(CstChild::Node(n))
     }
 
+    #[inline(always)]
     pub fn token(t: TokenIndex) -> Self {
         Self::new(CstChild::Token(t))
     }
 
+    #[inline(always)]
     pub fn unpack(self) -> CstChild {
         if self.0 & Self::TOKEN != 0 {
             CstChild::Token(TokenIndex::new((self.0 & !Self::TOKEN) as i32))
@@ -58,6 +62,7 @@ impl PackedChild {
     }
 
     /// The same child with every node id moved by `by` (a spliced chunk's nodes); tokens stay.
+    #[inline(always)]
     pub fn shifted(self, by: i32) -> Self {
         if self.0 & Self::TOKEN != 0 {
             self
@@ -79,33 +84,39 @@ impl std::fmt::Debug for PackedChild {
 pub struct Children<'a>(&'a [PackedChild]);
 
 impl<'a> Children<'a> {
+    #[inline(always)]
     pub fn new(children: &'a [PackedChild]) -> Self {
         Children(children)
     }
 
+    #[inline(always)]
     pub fn iter(
         self,
     ) -> impl DoubleEndedIterator<Item = CstChild> + ExactSizeIterator + Clone + 'a {
         self.0.iter().map(|c| c.unpack())
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    #[inline(always)]
     pub fn first(&self) -> Option<CstChild> {
         self.0.first().map(|c| c.unpack())
     }
 
+    #[inline(always)]
     pub fn last(&self) -> Option<CstChild> {
         self.0.last().map(|c| c.unpack())
     }
 
+    #[inline(always)]
     pub fn get(&self, i: usize) -> Option<CstChild> {
         self.0.get(i).map(|c| c.unpack())
     }
@@ -224,24 +235,29 @@ impl<K, E: Default> Default for Cst<K, E> {
 }
 
 impl<K, E> Cst<K, E> {
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
 
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
 
+    #[inline(always)]
     pub fn node(&self, id: NodeId) -> &CstNode<K> {
         debug_assert!(id.index() < self.nodes.len());
         &self.nodes[id.index()]
     }
 
+    #[inline(always)]
     pub fn node_mut(&mut self, id: NodeId) -> &mut CstNode<K> {
         debug_assert!(id.index() < self.nodes.len());
         &mut self.nodes[id.index()]
     }
 
+    #[inline(always)]
     pub fn children_of(&self, id: NodeId) -> Children<'_> {
         Children(&self.children[self.node(id).children.as_range()])
     }
@@ -294,6 +310,7 @@ impl<K> CstBuilder<K> {
     }
 
     /// Opens a node whose first token (if it has any) is `first`.
+    #[inline(always)]
     pub fn start(&self, first: TokenIndex) -> Mark {
         Mark {
             stack: self.stack.len() as u32,
@@ -302,11 +319,13 @@ impl<K> CstBuilder<K> {
     }
 
     /// A token, as a child of the innermost open node.
+    #[inline(always)]
     pub fn token(&mut self, t: TokenIndex) {
         self.stack.push(PackedChild::token(t));
     }
 
     /// Finishes the node opened at `mark`, over everything added since, ending at the token `last`.
+    #[inline]
     pub fn finish(&mut self, mark: Mark, kind: K, last: TokenIndex) -> NodeId {
         let from = mark.stack as usize;
         let start = self.cst.children.len();
@@ -330,11 +349,13 @@ impl<K> CstBuilder<K> {
     }
 
     /// Sets a finished node's parser data (`CstNode::data`).
+    #[inline(always)]
     pub fn set_data(&mut self, id: NodeId, data: NonZeroU32) {
         self.cst.nodes[id.index()].data = Some(data);
     }
 
     /// The node most recently finished.
+    #[inline(always)]
     pub fn last_node(&self) -> NodeId {
         NodeId::new(self.cst.nodes.len() as i32 - 1)
     }

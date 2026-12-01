@@ -30,6 +30,17 @@ pub fn lex(
     engine::lex::<Dark>(stores, source.clone(), consumer, codes)
 }
 
+const ASCII_OP: [bool; 128] = {
+    let mut t = [false; 128];
+    let ops = b"/=-+*%<>!&|^~.?";
+    let mut i = 0;
+    while i < ops.len() {
+        t[ops[i] as usize] = true;
+        i += 1;
+    }
+    t
+};
+
 pub struct Dark;
 
 impl Language for Dark {
@@ -86,7 +97,62 @@ impl Language for Dark {
                 return pos + 2;
             }
             b':' => Tok::Colon,
-            b if b < 0x80 && is_op_char(b as char) => return operator(lx, pos),
+            b if b < 0x80 && ASCII_OP[b as usize] => {
+                let next = bytes.get(pos + 1).copied().unwrap_or(0);
+                // Fast path for 1-char ASCII operators (`.`, `=`, `+`, `-`, `*`, `<`, `>`, etc.):
+                // avoids cross-crate `scan_operator_prefix` and 8KB `OP_BMP` lookups.
+                let next_continues = if next < 0x80 {
+                    ASCII_OP[next as usize] && (next != b'.' || b == b'.')
+                } else {
+                    true
+                };
+                if !next_continues {
+                    match b {
+                        b'.' => {
+                            lx.token(Tok::Dot, pos);
+                        }
+                        b'=' => {
+                            lx.token(Tok::Eq, pos);
+                        }
+                        _ => {
+                            let id = lx.intern(&text[pos..pos + 1]);
+                            lx.token_with(Tok::Operator, pos, id.value());
+                        }
+                    }
+                    return pos + 1;
+                }
+                // `.*` is always its own 2-byte operator token (`p.*.x`).
+                if b == b'.' && next == b'*' {
+                    let id = lx.intern(".*");
+                    lx.token_with(Tok::Operator, pos, id.value());
+                    return pos + 2;
+                }
+                // Fast path for 2-char ASCII operators (`->`, `=>`, `==`, `!=`, `<=`, `>=`, `+=`, `&&`, `||`, `..`).
+                if next < 0x80 {
+                    let next2 = bytes.get(pos + 2).copied().unwrap_or(0);
+                    let next2_continues = if next2 < 0x80 {
+                        ASCII_OP[next2 as usize] && (next2 != b'.' || b == b'.')
+                    } else {
+                        true
+                    };
+                    if !next2_continues {
+                        match (b, next) {
+                            (b'-', b'>') => {
+                                lx.token(Tok::Arrow, pos);
+                            }
+                            (b'=', b'>') => {
+                                lx.token(Tok::FatArrow, pos);
+                            }
+                            _ => {
+                                let id = lx.intern(&text[pos..pos + 2]);
+                                lx.token_with(Tok::Operator, pos, id.value());
+                            }
+                        }
+                        return pos + 2;
+                    }
+                }
+                return operator(lx, pos);
+            }
             b if b >= 0x80 && text[pos..].chars().next().is_some_and(is_op_char) => {
                 return operator(lx, pos);
             }

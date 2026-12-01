@@ -207,7 +207,7 @@ fn in_range_simd(chunk: u8x16, lo: u8, hi: u8) -> u8x16 {
 }
 
 #[inline(always)]
-fn ascii_id_mask_16(chunk: u8x16) -> u16 {
+pub(super) fn ascii_id_mask_16(chunk: u8x16) -> u16 {
     let is_upper = in_range_simd(chunk, b'A', b'Z');
     let is_lower = in_range_simd(chunk, b'a', b'z');
     let is_digit = in_range_simd(chunk, b'0', b'9');

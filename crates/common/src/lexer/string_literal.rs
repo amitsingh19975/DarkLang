@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
 use compact_str::CompactString;
+use wide::u8x16;
 use dark_lang_diagnostics::{
     basic::Fix,
     emitter::Emitter,
@@ -65,7 +66,32 @@ impl<'a> StringLiteral<'a> {
         let mut unclosed_placeholder = None;
         let mut cursor = prefix_len;
 
+        let quote_v = u8x16::splat(quote);
+        let backslash_v = u8x16::splat(b'\\');
+        let interp_v = if is_char {
+            quote_v
+        } else if hash_level == 0 {
+            u8x16::splat(b'{')
+        } else {
+            u8x16::splat(b'#')
+        };
+
         while cursor < size {
+            // Portable 16-byte SIMD fast-skip over plain string body bytes (no quote, escape, or interpolation opener).
+            while cursor + 16 <= size {
+                let chunk = u8x16::from(<[u8; 16]>::try_from(&bytes[cursor..cursor + 16]).unwrap());
+                let hit = chunk.simd_eq(quote_v) | chunk.simd_eq(backslash_v) | chunk.simd_eq(interp_v);
+                let mask = hit.to_bitmask() as u32;
+                if mask == 0 {
+                    cursor += 16;
+                } else {
+                    cursor += mask.trailing_zeros() as usize;
+                    break;
+                }
+            }
+            if cursor >= size {
+                break;
+            }
             let byte = bytes[cursor];
             if byte == quote && Self::hashes_follow(bytes, cursor + 1, hash_level) {
                 let content = &input[prefix_len..cursor];
@@ -127,7 +153,7 @@ impl<'a> StringLiteral<'a> {
     fn kind_of(introduced: MultiLineKind, content: &str) -> MultiLineKind {
         match introduced {
             MultiLineKind::Char => MultiLineKind::Char,
-            _ if content.contains('\n') => MultiLineKind::MultiLine,
+            _ if memchr::memchr(b'\n', content.as_bytes()).is_some() => MultiLineKind::MultiLine,
             _ => MultiLineKind::NotMultiLine,
         }
     }
