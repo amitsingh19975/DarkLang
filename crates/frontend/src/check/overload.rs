@@ -262,20 +262,20 @@ impl<'a> Checker<'a> {
                 self.problem(n, p)
             }
             _ => {
-                let what_str = self.format_callee(what);
                 // the same arguments fit each, and each gives another type: the type expected where the call is read picks
                 // (Swift's overloading on the result); the call reads as a value of no type until then
                 // (only overloads that take the same parameters: ones that differ in them are an ambiguity of the arguments)
                 let mut results: SmallVec<[TypeId; 2]> = SmallVec::new();
                 for (_, fit, _) in &fits {
                     if results.contains(&fit.result) || fit.params != fits[0].1.params {
+                        let what_str = self.format_callee(what);
                         return self.problem(n, Problem::Ambiguous(what_str));
                     }
                     results.push(fit.result);
                 }
                 let args: SmallVec<[(NodeId, Val); 4]> = vals.iter().copied().collect();
                 let fits = fits.into_iter().map(|(f, fit, _)| (f, fit.params, fit.result)).collect();
-                self.walk.by_result.insert(n, super::ByResult { what: what_str, fits, args });
+                self.walk.by_result.insert(n, super::ByResult { what, fits, args });
                 Err(Visit::Soft)
             }
         }
@@ -508,8 +508,6 @@ impl<'a> Checker<'a> {
     ) -> Result<(Option<Fit>, bool), Visit> {
         let entity = self.s.entities.get(f);
         let mut env = Env::new(entity.file);
-        let mut folder = Folder::new(self.s, self.stages);
-        folder.generic = true;
         let mut sure = true;
 
         // Check predicate bounds (`a: Integer`, `a: Signed`, ...) for each bound generic parameter.
@@ -542,7 +540,13 @@ impl<'a> Checker<'a> {
                 }
                 return Ok((None, true));
             }
-            match folder.apply(&env, entity.node, pred, &[CtValue::Type(t)]) {
+            let (applied, clean) = {
+                let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                folder.generic = true;
+                let res = folder.apply(&env, entity.node, pred, &[CtValue::Type(t)]);
+                (res, folder.problems.is_empty())
+            };
+            match applied {
                 Ok(v @ CtValue::Bool(true)) => {
                     self.caches.memo.insert(memo_key, v);
                 }
@@ -554,14 +558,16 @@ impl<'a> Checker<'a> {
                     }
                 }
                 Ok(v) => {
-                    if folder.problems.is_empty() {
+                    if clean {
                         self.caches.memo.insert(memo_key, v);
                     }
-                    return Ok((None, folder.problems.is_empty()));
+                    return Ok((None, clean));
                 }
-                Err(_) => return Ok((None, folder.problems.is_empty())),
+                Err(_) => return Ok((None, clean)),
             }
         }
+        let mut folder = Folder::new(self.s, self.stages);
+        folder.generic = true;
 
         let subst_inst = |c: &Self, t: TypeId| match inst_idx {
             Some(idx) => {

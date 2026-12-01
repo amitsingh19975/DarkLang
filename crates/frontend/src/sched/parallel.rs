@@ -590,10 +590,10 @@ impl ParallelDriver for Session {
                     if !iterations.is_empty() || !known.is_empty() {
                         let dst = self.sides.get_mut(&file).expect("pre-allocated side");
                         if !iterations.is_empty() {
-                            dst.iterations.extend(iterations);
+                            dst.extend_iterations(iterations);
                         }
                         if !known.is_empty() {
-                            dst.known.extend(known);
+                            dst.extend_known(known);
                         }
                     }
                     if !problems.is_empty() {
@@ -622,10 +622,10 @@ impl ParallelDriver for Session {
                         .take()
                         .expect("check extras slab entry");
                     if !iterations.is_empty() {
-                        dst.iterations.extend(iterations);
+                        dst.extend_iterations(iterations);
                     }
                     if !known.is_empty() {
-                        dst.known.extend(known);
+                        dst.extend_known(known);
                     }
                     if !problems.is_empty() {
                         problems.sort_by_key(|(at, _)| at.index());
@@ -904,9 +904,9 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         || !problems.is_empty()
         || !foreign.is_empty();
     let extras_idx = if has_extras {
-        // Drain rather than `mem::take` so `scratch.side_buf`'s `FastMap` capacities stay allocated across bodies.
-        let iterations: SmallVec<[(NodeId, Iteration); 4]> = side.iterations.drain().collect();
-        let known: SmallVec<[(NodeId, bool); 4]> = side.known.drain().collect();
+        // Drain rather than `mem::take` so `scratch.side_buf`'s `Vec` capacities stay allocated across bodies.
+        let iterations: SmallVec<[(NodeId, Iteration); 4]> = side.iterations.drain(..).collect();
+        let known: SmallVec<[(NodeId, bool); 4]> = side.known.drain(..).collect();
         let idx = scratch.check_extras.len() as u32;
         scratch.check_extras.push(Some(CheckExtras {
             iterations,

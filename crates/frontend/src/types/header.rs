@@ -133,6 +133,8 @@ pub struct RecordHeader {
     pub repr: Vec<IdentifierId>,
     pub variant: Option<IdentifierId>,
     pub fields: Vec<Field>,
+    /// True if any field is `using`, has `Type::Fn`, or is open (allows `member_call` to skip `field_type` in O(1)).
+    pub has_fn_field: bool,
 }
 
 #[derive(Debug)]
@@ -674,7 +676,14 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, rec: NodeId) -> Result<
             binding: tree.compiler_binding(tokens, tree.child(field, 0), compiler),
         });
     }
-    Ok(Header::Record(RecordHeader { params, repr, variant, fields }))
+    let has_fn_field = fields.iter().any(|fl| {
+        fl.using
+            || matches!(
+                f.s.types.get(fl.ty),
+                Type::Fn { .. } | Type::Param { .. } | Type::Dependent { .. } | Type::Deferred
+            )
+    });
+    Ok(Header::Record(RecordHeader { params, repr, variant, fields, has_fn_field }))
 }
 
 /// `enum(words, $T: type) { variants }`: its parameters, words and variants with their payload types.

@@ -26,23 +26,26 @@ enum Exit {
 }
 
 impl<'a> Checker<'a> {
-    /// `n`'s parent in this body (none for the body itself): the map is made on first use.
+    /// `n`'s parent in this body (none for the body itself): the table is built lazily and reused across bodies.
     pub(super) fn parent(&mut self, n: NodeId) -> Option<NodeId> {
         let (start, end) = (self.walk.start, self.walk.end);
-        let parents = self.walk.parents.get_or_insert_with(|| {
+        if !self.walk.parents_ready {
             let t = self.tree;
-            let mut parents = vec![NodeId::INVALID; end - start + 1];
+            let len = end - start + 1;
+            self.walk.parents.clear();
+            self.walk.parents.resize(len, NodeId::INVALID);
             for i in start..=end {
                 let p = NodeId::new(i as i32);
                 for c in t.nodes(p) {
-                    if (start..=end).contains(&c.index()) {
-                        parents[c.index() - start] = p;
+                    let ci = c.index();
+                    if ci >= start && ci <= end {
+                        self.walk.parents[ci - start] = p;
                     }
                 }
             }
-            parents
-        });
-        let p = *parents.get(n.index().checked_sub(start)?)?;
+            self.walk.parents_ready = true;
+        }
+        let p = *self.walk.parents.get(n.index().checked_sub(start)?)?;
         p.is_valid().then_some(p)
     }
 

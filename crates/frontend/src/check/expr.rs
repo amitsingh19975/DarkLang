@@ -65,8 +65,10 @@ impl<'a> Checker<'a> {
         if let Some(decl) = self.tree.local(id, n) {
             return self.local(n, decl);
         }
-        // a binder (`T` of `x: $T`, `$N: usize`, an extension's `$T`): a compile-time value
-        if let Some(t) = self.binder_value(id)? {
+        // a binder (`T` of `x: $T`, `$N: usize`, an extension's `$T`, or an instance's bound `T`): a compile-time value
+        if (self.header.has_generic_params || self.extension.is_some() || self.instance.is_some())
+            && let Some(t) = self.binder_value(id)?
+        {
             return Ok(Val::Typed(t));
         }
         if let Some(hit) = self.caches.lookups.get(&(self.walk.file, id)) {
@@ -149,7 +151,8 @@ impl<'a> Checker<'a> {
         }
         self.side.resolve(n, Resolution::Local(decl));
         // a binding of `x is p` is read only where the test is known to hold (frontend-syntax.md section 31)
-        if let Some((ranges, negated)) = self.walk.is_scopes.get(&decl)
+        if !self.walk.is_scopes.is_empty()
+            && let Some((ranges, negated)) = self.walk.is_scopes.get(&decl)
             && !ranges.iter().any(|&(a, b)| a as usize <= n.index() && n.index() <= b as usize)
         {
             let negated = *negated;
@@ -315,8 +318,9 @@ impl<'a> Checker<'a> {
         let Some((f, params, result)) = pending.fits.iter().find(|&&(_, _, r)| r == expected).cloned() else {
             let results: Vec<String> = pending.fits.iter().map(|&(_, _, r)| format!("`{}`", self.ty_name(r))).collect();
             let help = format!("it gives {}; none is `{}`", results.join(" or "), self.ty_name(expected));
+            let what_str = self.format_callee(pending.what);
             self.side.set(o, NodeState::Poison, None);
-            return self.problem(o, Problem::Mismatch { expected: self.ty_name(expected), found: format!("a call of {}", pending.what) }.help(help));
+            return self.problem(o, Problem::Mismatch { expected: self.ty_name(expected), found: format!("a call of {what_str}") }.help(help));
         };
         self.side.resolve(o, super::side::Resolution::Entity(f));
         for (&(node, v), &ty) in pending.args.iter().zip(&params) {
@@ -433,19 +437,20 @@ impl<'a> Checker<'a> {
                 Ok(t)
             }
             Val::Tuple(tuple) => self.settle_tuple(tuple),
-            Val::Opaque(o) if self.walk.by_result.contains_key(&o) => {
+            Val::Opaque(o) if !self.walk.by_result.is_empty() && self.walk.by_result.contains_key(&o) => {
                 let pending = self.walk.by_result.remove(&o).expect("checked");
+                let what_str = self.format_callee(pending.what);
                 let results: Vec<String> = pending.fits.iter().map(|&(_, _, r)| format!("`{}`", self.ty_name(r))).collect();
                 let shown: Vec<String> = pending.fits.iter().map(|&(f, ..)| format!("    {}", self.signature(f))).collect();
                 let help = format!(
                     "say which: `{}.({})`, or `x: {} = ...`; the overloads are\n{}",
-                    pending.what.trim_matches('`'),
+                    what_str.trim_matches('`'),
                     self.ty_name(pending.fits[0].2),
                     self.ty_name(pending.fits[0].2),
                     shown.join("\n")
                 );
                 self.side.set(o, NodeState::Poison, None);
-                self.problem(o, Problem::AmbiguousResult(pending.what, results.join(" or ")).help(help))
+                self.problem(o, Problem::AmbiguousResult(what_str, results.join(" or ")).help(help))
             }
             Val::Opaque(_) => {
                 let help = "the compiler says nothing of its type here: write it, `x: T = ...`";
@@ -583,12 +588,16 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let mut folder = Folder::new(self.s, self.stages);
-        // a generic function's types hold its parameters (`Base(a.Type)` with `a: Integer`): what needs them waits for
-        // an instance, quietly
-        folder.generic = true;
-        let folded = folder.ty_or_error(&self.env(), n);
-        for p in folder.problems {
+        let env = self.env();
+        let (folded, problems) = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            // a generic function's types hold its parameters (`Base(a.Type)` with `a: Integer`): what needs them waits for
+            // an instance, quietly
+            folder.generic = true;
+            let folded = folder.ty_or_error(&env, n);
+            (folded, folder.problems)
+        };
+        for p in problems {
             self.walk.problems.push((p.at, Problem::Fold(p.problem)));
         }
         match folded {

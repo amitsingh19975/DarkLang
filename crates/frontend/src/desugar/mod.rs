@@ -65,7 +65,7 @@ fn run(
     let est_nodes = if comptime {
         16
     } else {
-        (body_node.index().saturating_sub(crate::check::first(tree, body_node).index()) + 1).clamp(16, 256)
+        (body_node.index().saturating_sub(crate::check::first(tree, body_node).index()) + 1).clamp(16, 1024)
     };
     let mut d = Desugarer {
         s,
@@ -76,7 +76,7 @@ fn run(
         side,
         h,
         nodes: Vec::with_capacity(est_nodes),
-        locals: Vec::with_capacity(8),
+        locals: Vec::with_capacity((est_nodes / 16).clamp(8, 64)),
         args: Vec::with_capacity(est_nodes),
         items: Vec::with_capacity(est_nodes),
         fields: Vec::new(),

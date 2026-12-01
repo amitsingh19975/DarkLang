@@ -12,10 +12,18 @@ use crate::ids::{EntityId, FileId};
 use crate::source::Sources;
 use crate::units::entity::{Entities, EntityKind, Import, Visibility};
 
+#[inline(always)]
+fn name_bloom_bit(id: IdentifierId) -> u64 {
+    let x = (id.value() as u32).wrapping_mul(0x9E37_79B9);
+    1u64 << ((x >> 26) & 63)
+}
+
 #[derive(Default, Debug)]
 pub struct Scope {
     /// Each name's entities in declaration order: one, or an overload set (functions only).
     names: FastMap<IdentifierId, SmallVec<[EntityId; 1]>>,
+    /// 64-bit Bloom mask over all `IdentifierId`s in `names`, skipping `FastMap` hashing on glob-import misses.
+    name_bloom: u64,
     /// The modules of its `use m` lines, in order.
     globs: Vec<FileId>,
     /// Modules referenced via item imports (`use m.{x}`) or module aliases (`c :: use m`), precomputed for O(|imports|)
@@ -23,6 +31,8 @@ pub struct Scope {
     imported_modules: Vec<FileId>,
     /// Its extensions, each with its members by name: found through the type they extend, not by the module's names.
     extensions: Vec<(EntityId, SmallVec<[(IdentifierId, EntityId); 4]>)>,
+    /// 64-bit Bloom mask over all member `IdentifierId`s across `extensions`, skipping modules without `name` in 1 op.
+    ext_bloom: u64,
     /// True if this file has a `use @compiler(builtin)` import (so `is_builtin_path` is O(1) false in normal files).
     has_builtin: bool,
 }
@@ -31,7 +41,16 @@ impl Scope {
     /// The entities the module itself declares (or imports) under `name`.
     #[inline]
     pub fn get(&self, name: IdentifierId) -> &[EntityId] {
+        if self.name_bloom & name_bloom_bit(name) == 0 {
+            return &[];
+        }
         self.names.get(&name).map_or(&[], |e| e.as_slice())
+    }
+
+    /// Fast Bloom pre-check for whether any extension in this module might declare a member named `name`.
+    #[inline(always)]
+    pub fn may_have_ext_member(&self, name: IdentifierId) -> bool {
+        self.ext_bloom & name_bloom_bit(name) != 0
     }
 
     #[inline]
@@ -54,6 +73,7 @@ impl Scope {
     }
 
     pub(crate) fn add(&mut self, name: IdentifierId, entity: EntityId) {
+        self.name_bloom |= name_bloom_bit(name);
         self.names.entry(name).or_default().push(entity);
     }
 
@@ -63,6 +83,9 @@ impl Scope {
     }
 
     pub(crate) fn add_extension(&mut self, ext: EntityId, members: SmallVec<[(IdentifierId, EntityId); 4]>) {
+        for &(name, _) in &members {
+            self.ext_bloom |= name_bloom_bit(name);
+        }
         self.extensions.push((ext, members));
     }
 

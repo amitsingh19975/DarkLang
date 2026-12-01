@@ -96,10 +96,13 @@ pub struct Side {
     /// `TypeId::INVALID` when unset (4 bytes per node instead of `Option<TypeId>`'s 8).
     pub ty: Vec<TypeId>,
     pub res: Vec<PackedRes>,
-    /// Each `for` clause's iterable -> how it iterates (few per file).
-    pub iterations: dark_lang_adt::map::FastMap<NodeId, Iteration>,
-    /// An `if` arm's condition known at compile time in an instance (`if T == i32`): only the arm it picks is checked.
-    pub known: dark_lang_adt::map::FastMap<NodeId, bool>,
+    /// Each `for` clause's iterable -> how it iterates (flat `Vec` kept sorted by `NodeId` when committed in order,
+    /// avoiding per-file `FastMap` hashing/rehashing during parallel check commit).
+    pub iterations: Vec<(NodeId, Iteration)>,
+    iterations_sorted: bool,
+    /// An `if`/`#if` arm's condition known at compile time (`if T == i32`, `#if`): only the arm it picks is checked.
+    pub known: Vec<(NodeId, bool)>,
+    known_sorted: bool,
 }
 
 const _: () = {
@@ -120,8 +123,10 @@ impl Side {
             state: vec![NodeState::Unvisited; nodes],
             ty: vec![TypeId::INVALID; nodes],
             res: vec![PackedRes::default(); nodes],
-            iterations: Default::default(),
-            known: Default::default(),
+            iterations: Vec::new(),
+            iterations_sorted: true,
+            known: Vec::new(),
+            known_sorted: true,
         }
     }
 
@@ -135,7 +140,61 @@ impl Side {
         self.res.clear();
         self.res.resize(nodes, PackedRes::default());
         self.iterations.clear();
+        self.iterations_sorted = true;
         self.known.clear();
+        self.known_sorted = true;
+    }
+
+    /// Records how the `for` clause over `iterable` iterates.
+    #[inline]
+    pub(crate) fn set_iteration(&mut self, iterable: NodeId, iter: Iteration) {
+        if let Some(last) = self.iterations.last_mut() {
+            if last.0 == iterable {
+                last.1 = iter;
+                return;
+            }
+            if last.0 > iterable {
+                self.iterations_sorted = false;
+            }
+        }
+        self.iterations.push((iterable, iter));
+    }
+
+    /// Appends a batch of `(iterable, Iteration)` entries from a completed body without hashing.
+    #[inline]
+    pub(crate) fn extend_iterations(&mut self, items: impl IntoIterator<Item = (NodeId, Iteration)>) {
+        if self.iterations.is_empty() {
+            self.iterations.reserve(64);
+        }
+        for (k, v) in items {
+            self.set_iteration(k, v);
+        }
+    }
+
+    /// Records whether compile-time `if`/`#if` condition `cond` holds.
+    #[inline]
+    pub(crate) fn set_known(&mut self, cond: NodeId, holds: bool) {
+        if let Some(last) = self.known.last_mut() {
+            if last.0 == cond {
+                last.1 = holds;
+                return;
+            }
+            if last.0 > cond {
+                self.known_sorted = false;
+            }
+        }
+        self.known.push((cond, holds));
+    }
+
+    /// Appends a batch of `(cond, bool)` entries from a completed body without hashing.
+    #[inline]
+    pub(crate) fn extend_known(&mut self, items: impl IntoIterator<Item = (NodeId, bool)>) {
+        if self.known.is_empty() {
+            self.known.reserve(16);
+        }
+        for (k, v) in items {
+            self.set_known(k, v);
+        }
     }
 
     /// Merges non-unvisited entries from this body slice into the file's full side table (`dst.base == 0`),
@@ -156,10 +215,12 @@ impl Side {
             }
         }
         if !self.iterations.is_empty() {
-            dst.iterations.extend(self.iterations.drain());
+            dst.extend_iterations(self.iterations.drain(..));
+            self.iterations_sorted = true;
         }
         if !self.known.is_empty() {
-            dst.known.extend(self.known.drain());
+            dst.extend_known(self.known.drain(..));
+            self.known_sorted = true;
         }
     }
 }
@@ -312,13 +373,39 @@ impl Side {
     }
 
     /// Whether the `if` arm condition `c` is known at compile time to hold (or not).
+    #[inline]
     pub fn known(&self, c: NodeId) -> Option<bool> {
-        self.known.get(&c).copied()
+        if self.known.is_empty() {
+            return None;
+        }
+        if self.known_sorted {
+            self.known
+                .binary_search_by_key(&c, |&(k, _)| k)
+                .ok()
+                .map(|i| self.known[i].1)
+        } else {
+            self.known.iter().rev().find(|&&(k, _)| k == c).map(|&(_, v)| v)
+        }
     }
 
     /// How the `for` clause over `iterable` iterates.
+    #[inline]
     pub fn iteration(&self, iterable: NodeId) -> Option<Iteration> {
-        self.iterations.get(&iterable).copied()
+        if self.iterations.is_empty() {
+            return None;
+        }
+        if self.iterations_sorted {
+            self.iterations
+                .binary_search_by_key(&iterable, |&(k, _)| k)
+                .ok()
+                .map(|i| self.iterations[i].1)
+        } else {
+            self.iterations
+                .iter()
+                .rev()
+                .find(|&&(k, _)| k == iterable)
+                .map(|&(_, v)| v)
+        }
     }
 
     #[inline(always)]
