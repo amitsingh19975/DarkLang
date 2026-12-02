@@ -842,6 +842,8 @@ struct SiteIndex {
     implementors: HashMap<(usize, usize), Vec<ImplementorRef>>,
     /// Universal-call-syntax (1st param `T`) and constructor/operator functions per `(type_mod, type_item)`.
     related_fns: HashMap<(usize, usize), Vec<RelatedFnRef>>,
+    /// Linkable type/trait/primitive-alias names (`name -> [(mod_idx, href)]`) for clickable code tokens.
+    linkable_types: HashMap<String, Vec<(usize, String)>>,
 }
 
 /// Extracts `(target_name, trait_names)` from an extension header such as
@@ -965,6 +967,7 @@ impl SiteIndex {
         let mut type_pages = HashMap::new();
         let mut name_to_targets: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
         let mut anchor_to_href = HashMap::new();
+        let mut linkable_types: HashMap<String, Vec<(usize, String)>> = HashMap::new();
         let mut used_filenames: HashSet<String> = HashSet::new();
 
         for (mi, m) in modules.iter().enumerate() {
@@ -989,7 +992,24 @@ impl SiteIndex {
                         .entry(item.name.clone())
                         .or_default()
                         .push((mi, ii));
+                    linkable_types
+                        .entry(item.name.clone())
+                        .or_default()
+                        .push((mi, page.clone()));
                     anchor_to_href.insert((m.slug.clone(), item.anchor.clone()), page);
+                } else if matches!(item.kind, "const" | "fn")
+                    && (DARK_PRIM_TYPES.contains(&item.name.as_str())
+                        || item
+                            .name
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_uppercase()))
+                {
+                    let href = format!("{}.html#{}", m.slug, item.anchor);
+                    let list = linkable_types.entry(item.name.clone()).or_default();
+                    if !list.iter().any(|(m_i, _)| *m_i == mi) {
+                        list.push((mi, href));
+                    }
                 }
             }
         }
@@ -1128,7 +1148,31 @@ impl SiteIndex {
             trait_impls,
             implementors,
             related_fns,
+            linkable_types,
         }
+    }
+
+    /// Builds a per-page map of type identifier -> relative href for clickable types inside code blocks.
+    fn type_links_for(&self, mod_idx: usize, current_page: &str) -> HashMap<String, String> {
+        let mut map = HashMap::with_capacity(self.linkable_types.len());
+        let page_prefix = format!("{current_page}#");
+        for (name, candidates) in &self.linkable_types {
+            let chosen = candidates
+                .iter()
+                .find(|(mi, _)| *mi == mod_idx)
+                .or_else(|| (candidates.len() == 1).then(|| &candidates[0]));
+            if let Some((_, href)) = chosen {
+                if href == current_page {
+                    continue;
+                }
+                let rel = href
+                    .strip_prefix(&page_prefix)
+                    .map(|frag| format!("#{frag}"))
+                    .unwrap_or_else(|| href.clone());
+                map.insert(name.clone(), rel);
+            }
+        }
+        map
     }
 
     fn rebase_links(
@@ -1386,6 +1430,7 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
             .unwrap_or(("module", &m.module_path));
         let mod_page = format!("{}.html", m.slug);
         let src_page = format!("src/{}.html", m.slug);
+        let mod_type_links = index.type_links_for(mi, &mod_page);
 
         let mut body = String::new();
         let _ = writeln!(
@@ -1398,7 +1443,7 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
         if !m.markdown.is_empty() {
             let mod_links = index.rebase_links(&m.resolved_links, &mod_page, &m.slug);
             body.push_str("<div class=\"lead\">\n");
-            body.push_str(&markdown_to_html(&m.markdown, &mod_links));
+            body.push_str(&markdown_to_html(&m.markdown, &mod_links, &mod_type_links));
             body.push_str("</div>\n");
         }
 
@@ -1486,7 +1531,14 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
             for &(_, item) in group {
                 toc.push((item.anchor.clone(), item.name.clone(), true));
                 let item_links = index.rebase_links(&item.resolved_links, &mod_page, &m.slug);
-                render_item_html(&mut body, item, false, &src_page, &item_links);
+                render_item_html(
+                    &mut body,
+                    item,
+                    false,
+                    &src_page,
+                    &item_links,
+                    &mod_type_links,
+                );
             }
         }
 
@@ -1520,19 +1572,26 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
                     body,
                     "<section class=\"ext-block\" id=\"{}\">\n  <h3 class=\"ext-header\"><span class=\"ext-header-left\"><code>{}</code><a class=\"anchor-link\" href=\"#{}\" aria-label=\"Link to extension\">#</a></span>{ext_src_link}</h3>",
                     html_escape(&ext.anchor),
-                    highlight_dark(&ext.header),
+                    highlight_dark_linked(&ext.header, Some(&mod_type_links)),
                     html_escape(&ext.anchor),
                 );
                 if !ext.markdown.is_empty() {
                     let ext_links = index.rebase_links(&ext.resolved_links, &mod_page, &m.slug);
                     body.push_str("<div class=\"item-doc\">\n");
-                    body.push_str(&markdown_to_html(&ext.markdown, &ext_links));
+                    body.push_str(&markdown_to_html(&ext.markdown, &ext_links, &mod_type_links));
                     body.push_str("</div>\n");
                 }
                 for method in &ext.methods {
                     toc.push((method.anchor.clone(), method.name.clone(), true));
                     let m_links = index.rebase_links(&method.resolved_links, &mod_page, &m.slug);
-                    render_item_html(&mut body, method, true, &src_page, &m_links);
+                    render_item_html(
+                        &mut body,
+                        method,
+                        true,
+                        &src_page,
+                        &m_links,
+                        &mod_type_links,
+                    );
                 }
                 body.push_str("</section>\n");
             }
@@ -1692,6 +1751,7 @@ fn render_type_page_html(
     let mod_page = format!("{}.html", m.slug);
     let src_page = format!("src/{}.html", m.slug);
     let item_links = index.rebase_links(&item.resolved_links, page_file, &m.slug);
+    let page_type_links = index.type_links_for(mi, page_file);
 
     let kind_title = match item.kind {
         "struct" => "Struct",
@@ -1752,13 +1812,13 @@ fn render_type_page_html(
     let _ = writeln!(
         body,
         "<div class=\"code-wrap\"><pre class=\"sig\"><code>{}</code></pre><button class=\"copy-btn\" type=\"button\">Copy</button></div>",
-        highlight_dark(&item.signature),
+        highlight_dark_linked(&item.signature, Some(&page_type_links)),
     );
 
     // Docs & Examples
     if !item.markdown.is_empty() {
         body.push_str("<div class=\"item-doc\">\n");
-        body.push_str(&markdown_to_html(&item.markdown, &item_links));
+        body.push_str(&markdown_to_html(&item.markdown, &item_links, &page_type_links));
         body.push_str("</div>\n");
     }
 
@@ -1770,6 +1830,7 @@ fn render_type_page_html(
             "Type",
             &item.fields,
             &item_links,
+            &page_type_links,
             Some("field-"),
         ));
         body.push_str("</section>\n");
@@ -1781,6 +1842,7 @@ fn render_type_page_html(
             "Payload",
             &item.variants,
             &item_links,
+            &page_type_links,
             Some("variant-"),
         ));
         body.push_str("</section>\n");
@@ -1792,6 +1854,7 @@ fn render_type_page_html(
             "Signature",
             &item.trait_methods,
             &item_links,
+            &page_type_links,
             Some("member-"),
         ));
         body.push_str("</section>\n");
@@ -1804,6 +1867,11 @@ fn render_type_page_html(
             let em = &modules[emi];
             let ext = &em.extensions[ei];
             let ext_src_page = format!("src/{}.html", em.slug);
+            let ext_type_links = if emi == mi {
+                page_type_links.clone()
+            } else {
+                index.type_links_for(emi, page_file)
+            };
             let ext_src_link = if ext.methods.is_empty() {
                 src_link_html(&ext_src_page, ext.line_range)
             } else {
@@ -1822,18 +1890,25 @@ fn render_type_page_html(
                 body,
                 "<section class=\"ext-block\" id=\"{}\">\n  <h3 class=\"ext-header\"><span class=\"ext-header-left\"><code>{}</code>{origin_badge}<a class=\"anchor-link\" href=\"#{}\" aria-label=\"Link to implementation\">#</a></span>{ext_src_link}</h3>",
                 html_escape(&ext.anchor),
-                highlight_dark(&ext.header),
+                highlight_dark_linked(&ext.header, Some(&ext_type_links)),
                 html_escape(&ext.anchor),
             );
             if !ext.markdown.is_empty() {
                 let ext_links = index.rebase_links(&ext.resolved_links, page_file, &em.slug);
                 body.push_str("<div class=\"item-doc\">\n");
-                body.push_str(&markdown_to_html(&ext.markdown, &ext_links));
+                body.push_str(&markdown_to_html(&ext.markdown, &ext_links, &ext_type_links));
                 body.push_str("</div>\n");
             }
             for method in &ext.methods {
                 let m_links = index.rebase_links(&method.resolved_links, page_file, &em.slug);
-                render_item_html(&mut body, method, true, &ext_src_page, &m_links);
+                render_item_html(
+                    &mut body,
+                    method,
+                    true,
+                    &ext_src_page,
+                    &m_links,
+                    &ext_type_links,
+                );
             }
             body.push_str("</section>\n");
         }
@@ -1846,6 +1921,11 @@ fn render_type_page_html(
             let em = &modules[ti.ext_mod];
             let ext = &em.extensions[ti.ext_idx];
             let ext_src_page = format!("src/{}.html", em.slug);
+            let ext_type_links = if ti.ext_mod == mi {
+                page_type_links.clone()
+            } else {
+                index.type_links_for(ti.ext_mod, page_file)
+            };
             let ext_src_link = if ext.methods.is_empty() {
                 src_link_html(&ext_src_page, ext.line_range)
             } else {
@@ -1873,18 +1953,25 @@ fn render_type_page_html(
                 body,
                 "<section class=\"ext-block\" id=\"{}\">\n  <h3 class=\"ext-header\"><span class=\"ext-header-left\"><code>{}</code>{trait_link_html}{origin_badge}<a class=\"anchor-link\" href=\"#{}\" aria-label=\"Link to trait implementation\">#</a></span>{ext_src_link}</h3>",
                 html_escape(&ext.anchor),
-                highlight_dark(&ext.header),
+                highlight_dark_linked(&ext.header, Some(&ext_type_links)),
                 html_escape(&ext.anchor),
             );
             if !ext.markdown.is_empty() {
                 let ext_links = index.rebase_links(&ext.resolved_links, page_file, &em.slug);
                 body.push_str("<div class=\"item-doc\">\n");
-                body.push_str(&markdown_to_html(&ext.markdown, &ext_links));
+                body.push_str(&markdown_to_html(&ext.markdown, &ext_links, &ext_type_links));
                 body.push_str("</div>\n");
             }
             for method in &ext.methods {
                 let m_links = index.rebase_links(&method.resolved_links, page_file, &em.slug);
-                render_item_html(&mut body, method, true, &ext_src_page, &m_links);
+                render_item_html(
+                    &mut body,
+                    method,
+                    true,
+                    &ext_src_page,
+                    &m_links,
+                    &ext_type_links,
+                );
             }
             body.push_str("</section>\n");
         }
@@ -1900,6 +1987,11 @@ fn render_type_page_html(
             let fn_src_page = format!("src/{}.html", fm.slug);
             let fn_src_link = src_link_html(&fn_src_page, fitem.line_range);
             let fn_links = index.rebase_links(&fitem.resolved_links, page_file, &fm.slug);
+            let fn_type_links = if rf.fn_mod == mi {
+                page_type_links.clone()
+            } else {
+                index.type_links_for(rf.fn_mod, page_file)
+            };
             let ucs_id = format!("ucs-{}", fitem.anchor);
             let rel_label = match rf.relation {
                 "ucs" => "UCS",
@@ -1935,11 +2027,11 @@ fn render_type_page_html(
             let _ = writeln!(
                 body,
                 "  <div class=\"code-wrap\"><pre class=\"sig\"><code>{}</code></pre><button class=\"copy-btn\" type=\"button\">Copy</button></div>",
-                highlight_dark(&fitem.signature),
+                highlight_dark_linked(&fitem.signature, Some(&fn_type_links)),
             );
             if !fitem.markdown.is_empty() {
                 body.push_str("  <div class=\"item-doc\">\n");
-                body.push_str(&markdown_to_html(&fitem.markdown, &fn_links));
+                body.push_str(&markdown_to_html(&fitem.markdown, &fn_links, &fn_type_links));
                 body.push_str("  </div>\n");
             }
             if fitem
@@ -1952,12 +2044,13 @@ fn render_type_page_html(
                     "Type",
                     &fitem.params,
                     &fn_links,
+                    &fn_type_links,
                     None,
                 ));
             }
             if let Some(ret) = &fitem.return_doc {
                 body.push_str("  <h3 class=\"sub-heading\">Returns</h3>\n  <div class=\"item-doc\">\n");
-                body.push_str(&markdown_to_html(ret, &fn_links));
+                body.push_str(&markdown_to_html(ret, &fn_links, &fn_type_links));
                 body.push_str("  </div>\n");
             }
             body.push_str("</section>\n");
@@ -2301,6 +2394,7 @@ fn render_item_html(
     is_method: bool,
     src_page: &str,
     links: &[(String, String)],
+    type_links: &HashMap<String, String>,
 ) {
     let cls = if is_method { "item method-item" } else { "item" };
     let h = if is_method { "h4" } else { "h2" };
@@ -2334,7 +2428,7 @@ fn render_item_html(
     let _ = writeln!(
         body,
         "  <div class=\"code-wrap\"><pre class=\"sig\"><code>{}</code></pre><button class=\"copy-btn\" type=\"button\">Copy</button></div>",
-        highlight_dark(&item.signature)
+        highlight_dark_linked(&item.signature, Some(type_links))
     );
     if let Some(usage) = &item.facts.syntax_usage {
         let _ = writeln!(
@@ -2345,7 +2439,7 @@ fn render_item_html(
     }
     if !item.markdown.is_empty() {
         body.push_str("  <div class=\"item-doc\">\n");
-        body.push_str(&markdown_to_html(&item.markdown, links));
+        body.push_str(&markdown_to_html(&item.markdown, links, type_links));
         body.push_str("  </div>\n");
     }
     if item
@@ -2358,12 +2452,13 @@ fn render_item_html(
             "Type",
             &item.params,
             links,
+            type_links,
             None,
         ));
     }
     if let Some(ret) = &item.return_doc {
         body.push_str("  <h3 class=\"sub-heading\">Returns</h3>\n  <div class=\"item-doc\">\n");
-        body.push_str(&markdown_to_html(ret, links));
+        body.push_str(&markdown_to_html(ret, links, type_links));
         body.push_str("  </div>\n");
     }
     if !item.return_fields.is_empty() {
@@ -2372,6 +2467,7 @@ fn render_item_html(
             "Type",
             &item.return_fields,
             links,
+            type_links,
             None,
         ));
     }
@@ -2381,6 +2477,7 @@ fn render_item_html(
             "Type",
             &item.fields,
             links,
+            type_links,
             Some("field-"),
         ));
     }
@@ -2390,6 +2487,7 @@ fn render_item_html(
             "Payload",
             &item.variants,
             links,
+            type_links,
             Some("variant-"),
         ));
     }
@@ -2399,6 +2497,7 @@ fn render_item_html(
             "Signature",
             &item.trait_methods,
             links,
+            type_links,
             Some("member-"),
         ));
     }
@@ -2448,6 +2547,7 @@ fn render_member_table_html(
     type_col_label: &str,
     members: &[MemberEntry],
     links: &[(String, String)],
+    type_links: &HashMap<String, String>,
     row_id_prefix: Option<&str>,
 ) -> String {
     let has_type = members.iter().any(|m| !m.ty.trim().is_empty());
@@ -2502,7 +2602,7 @@ fn render_member_table_html(
                 let _ = write!(
                     out,
                     "<td class=\"col-type\"><code>{}</code></td>",
-                    highlight_dark(&m.ty)
+                    highlight_dark_linked(&m.ty, Some(type_links))
                 );
             }
         }
@@ -2723,18 +2823,25 @@ fn highlight_dark_lines(source: &str) -> Vec<String> {
     out
 }
 
+const DARK_PRIM_TYPES: &[&str] = &[
+    "i8", "i16", "i32", "i64", "i128", "isize", "u2", "u8", "u16", "u31", "u32", "u64", "u128",
+    "usize", "f16", "bf16", "f32", "f64", "f128", "bool", "str", "never", "i32x4", "u8x16",
+    "f32x8",
+];
+
 /// Lightweight build-time Dark syntax highlighter for signatures and fenced `dark` code blocks.
 fn highlight_dark(src: &str) -> String {
+    highlight_dark_linked(src, None)
+}
+
+/// Highlights Dark code and wraps recognized type identifiers in clickable `<a>` links when
+/// `type_links` maps the type name to its documentation href.
+fn highlight_dark_linked(src: &str, type_links: Option<&HashMap<String, String>>) -> String {
     const KEYWORDS: &[&str] = &[
         "fn", "struct", "enum", "union", "trait", "extend", "where", "within", "use", "return",
         "if", "else", "match", "for", "while", "in", "inout", "out", "move", "using", "unsafe",
         "is", "true", "false", "type", "self", "Self", "comptime", "opaque", "packed",
         "transparent", "with", "break", "continue", "defer", "and", "or", "not",
-    ];
-    const PRIM_TYPES: &[&str] = &[
-        "i8", "i16", "i32", "i64", "i128", "isize", "u2", "u8", "u16", "u31", "u32", "u64",
-        "u128", "usize", "f16", "bf16", "f32", "f64", "f128", "bool", "str", "never", "i32x4",
-        "u8x16", "f32x8",
     ];
 
     let bytes = src.as_bytes();
@@ -2848,13 +2955,27 @@ fn highlight_dark(src: &str) -> String {
                 i += 1;
             }
             let word = &src[start..i];
+            let preceded_by_dot = start > 0 && bytes[start - 1] == b'.';
+            let followed_by_decl = src[i..].trim_start().starts_with("::");
             if KEYWORDS.contains(&word) {
                 let _ = write!(out, "<span class=\"tok-kw\">{}</span>", html_escape(word));
-            } else if PRIM_TYPES.contains(&word)
+            } else if DARK_PRIM_TYPES.contains(&word)
                 || word.chars().next().is_some_and(|c| c.is_ascii_uppercase())
             {
-                let _ = write!(out, "<span class=\"tok-type\">{}</span>", html_escape(word));
-            } else if src[i..].trim_start().starts_with("::") {
+                if !preceded_by_dot
+                    && !followed_by_decl
+                    && let Some(href) = type_links.and_then(|m| m.get(word))
+                {
+                    let _ = write!(
+                        out,
+                        "<a class=\"tok-type tok-link\" href=\"{}\">{}</a>",
+                        html_escape(href),
+                        html_escape(word),
+                    );
+                } else {
+                    let _ = write!(out, "<span class=\"tok-type\">{}</span>", html_escape(word));
+                }
+            } else if followed_by_decl {
                 let _ = write!(out, "<span class=\"tok-fn\">{}</span>", html_escape(word));
             } else {
                 out.push_str(&html_escape(word));
@@ -2892,7 +3013,11 @@ fn callout_icon_svg(kind: &str) -> &'static str {
 }
 
 /// Minimal CommonMark + GFM callout + intra-doc link HTML renderer.
-fn markdown_to_html(md: &str, links: &[(String, String)]) -> String {
+fn markdown_to_html(
+    md: &str,
+    links: &[(String, String)],
+    type_links: &HashMap<String, String>,
+) -> String {
     let mut out = String::new();
     let lines: Vec<&str> = md.lines().collect();
     let mut i = 0usize;
@@ -2920,7 +3045,7 @@ fn markdown_to_html(md: &str, links: &[(String, String)]) -> String {
             let (parsed_lang, modifiers) = super::markdown::parse_fence_info(info);
             let is_dark = parsed_lang.is_empty() || parsed_lang == "dark";
             let rendered_code = if is_dark {
-                highlight_dark(&code)
+                highlight_dark_linked(&code, Some(type_links))
             } else {
                 html_escape(&code)
             };

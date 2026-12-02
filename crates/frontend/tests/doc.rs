@@ -1087,9 +1087,18 @@ extend Vec2 {
     assert!(show_page.contains("app_vec.struct.Vec2.html"), "{show_page}");
 
     // 3. Module page groups Structs & Traits cleanly without duplicating `extend Vec2` or nesting `<a>` tags!
+    //    Types inside code blocks (signatures, tables, examples) are clickable links to their defs!
     let mod_page = get_file("app_vec.html");
     assert!(mod_page.contains("app_vec.struct.Vec2.html"), "{mod_page}");
     assert!(mod_page.contains("app_vec.trait.Show.html"), "{mod_page}");
+    assert!(
+        mod_page.contains("<a class=\"tok-type tok-link\" href=\"app_vec.struct.Vec2.html\">Vec2</a>"),
+        "expected clickable type link inside code block: {mod_page}"
+    );
+    assert!(
+        vec_page.contains("<a class=\"tok-type tok-link\" href=\"app_vec.trait.Show.html\">Show</a>"),
+        "expected clickable trait link inside extension header: {vec_page}"
+    );
     assert!(!mod_page.contains("<a class=\"item-dir-row\""), "{mod_page}");
     assert!(!mod_page.contains("Blanket &amp; Primitive Implementations"), "{mod_page}");
 }

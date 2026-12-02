@@ -999,6 +999,20 @@ pre.sig {
 /* Dark Syntax Highlighting Tokens */
 .tok-kw { color: var(--syn-kw); font-weight: 500; }
 .tok-type { color: var(--syn-type); }
+a.tok-link {
+  color: var(--syn-type);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: color-mix(in srgb, var(--syn-type) 45%, transparent);
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--transition), filter var(--transition);
+}
+a.tok-link:hover {
+  color: var(--syn-type);
+  text-decoration-style: solid;
+  text-decoration-color: var(--syn-type);
+  filter: brightness(1.12);
+}
 .tok-attr { color: var(--syn-attr); }
 .tok-fn { color: var(--syn-fn); }
 .tok-str { color: var(--syn-str); }
