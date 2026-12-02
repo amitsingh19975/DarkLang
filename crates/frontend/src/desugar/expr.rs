@@ -123,6 +123,25 @@ impl<'a> Desugarer<'a> {
                 let elems = self.push_items(&elems);
                 Ok(self.node(Kind::Tuple(elems), ty, n))
             }
+            K::Array => {
+                let ty = self.ty(n)?;
+                let is_fixed = matches!(
+                    self.s.types.get(ty),
+                    Type::Array { .. }
+                ) || matches!(
+                    self.s.types.get(ty),
+                    Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.fixed_array
+                );
+                if !is_fixed {
+                    return Err(self.not_yet(n, "`Array`"));
+                }
+                let mut elems = SmallVec::<[CoreId; 4]>::new();
+                for e in t.nodes(n).collect::<SmallVec<[NodeId; 4]>>() {
+                    elems.push(self.expr(e)?);
+                }
+                let elems = self.push_items(&elems);
+                Ok(self.node(Kind::Array(elems), ty, n))
+            }
             // `.blue`: a variant with no payload, of the enum it was given
             K::ImplicitMember => {
                 let ty = self.ty(n)?;

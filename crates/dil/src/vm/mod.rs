@@ -1036,6 +1036,26 @@ impl Vm {
         &self.inner.runtime
     }
 
+    /// Verifies that `[address, address + len)` lies completely within a live VM heap allocation
+    /// or a registered runtime data global before dereferencing compile-time VM memory.
+    pub fn validate_read(&self, address: usize, len: usize) -> Result<(), String> {
+        if address == 0 {
+            return Err("cannot dereference null compile-time pointer".into());
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        if self.inner.heap.contains_live(address, len)? {
+            return Ok(());
+        }
+        if self.inner.runtime.contains_data(address, len) {
+            return Ok(());
+        }
+        Err(format!(
+            "pointer {address:#x} ({len} byte(s)) does not point into live compile-time VM memory (stack pointers and arbitrary addresses cannot escape compile time)"
+        ))
+    }
+
     /// The names of every function the VM has (the heap's, the memory checks', the host's, the ones of the modules added before): the checks of a module being
     /// added resolve a call of one of them though the module does not declare it.
     pub fn exported_symbols(&self) -> Vec<(String, Option<ffi::Signature>)> {

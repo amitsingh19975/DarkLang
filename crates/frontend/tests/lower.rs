@@ -1216,3 +1216,303 @@ main :: fn() -> i64 {
     // 10 + 20 + 30 + 1 + 8 + 8080 + 99 + 8080 + 7 + 100 = 16435
     assert_eq!(got, Ok(Value::Int(16435)));
 }
+
+/// `#run` returns payload-bearing enums (`Option`, custom enums), fixed arrays, arbitrary `Slice(T)` (structs, `str`,
+/// `Option`), and SIMD vectors, lowering them to relocatable constants and running cleanly on the VM.
+#[test]
+fn run_returns_payload_enums_arrays_slices_and_vectors() {
+    let src = "use core.option.{ Option }
+use core.str
+use core.slice.{ Slice }
+use core.ptr.{ Ptr }
+use core.array.{ FixedArray }
+
+libc :: @library(\"c\")
+@extern(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
+
+Point :: struct { x: i64, y: i64 }
+Expr :: enum { empty, num(i64), pair(i64, i64) }
+
+make_some :: fn() -> Option(i64) = .some(42)
+make_none :: fn() -> Option(i64) = .none
+make_opt_str :: fn() -> Option(str) = .some(\"hello\")
+make_expr :: fn() -> Expr = .pair(10, 20)
+make_arr :: fn() -> FixedArray(i64, 3) = [1, 2, 3]
+make_pts :: fn() -> Slice(Point) {
+    raw := malloc(32)
+    p := #ir(%r = raw) -> Ptr(Point) {
+        scf.yield %r : !llvm.ptr
+    }
+    unsafe {
+        p.write(Point { x = 3, y = 4 })
+        p.add(1).write(Point { x = 5, y = 6 })
+    }
+    return Slice(Point) { ptr = p, len = 2 }
+}
+make_strs :: fn() -> Slice(str) {
+    raw := malloc(32)
+    p := #ir(%r = raw) -> Ptr(str) {
+        scf.yield %r : !llvm.ptr
+    }
+    unsafe {
+        p.write(\"ab\")
+        p.add(1).write(\"cde\")
+    }
+    return Slice(str) { ptr = p, len = 2 }
+}
+make_vec :: fn() -> i32x4 {
+    return #ir() -> i32x4 {
+        %c1 = arith.constant 1 : i32
+        %c2 = arith.constant 2 : i32
+        %c3 = arith.constant 3 : i32
+        %c4 = arith.constant 4 : i32
+        %v = vector.from_elements %c1, %c2, %c3, %c4 : vector<4xi32>
+        scf.yield %v : vector<4xi32>
+    }
+}
+
+main :: fn() -> i64 {
+    score: i64 = 0
+    a := #run make_some()
+    b := #run make_none()
+    s := #run make_opt_str()
+    e := #run make_expr()
+    arr := #run make_arr()
+    pts := #run make_pts()
+    strs := #run make_strs()
+    v := #run make_vec()
+
+    score += a.unwrapOr(0)
+    score += b.unwrapOr(5)
+    score += s.unwrapOr(\"\").len().to(i64)
+    score += match e {
+        .empty => 0,
+        .num(n) => n,
+        .pair(l, r) => l + r,
+    }
+    arrSum := #ir(!A = FixedArray(i64, 3), %xs = arr) -> i64 {
+        %e0 = array.extract %xs, 0 : A
+        %e1 = array.extract %xs, 1 : A
+        %e2 = array.extract %xs, 2 : A
+        %s0 = arith.addi %e0, %e1 : i64
+        %s1 = arith.addi %s0, %e2 : i64
+        scf.yield %s1 : i64
+    }
+    score += arrSum
+    unsafe {
+        p0 := pts.ptr.read()
+        p1 := pts.ptr.add(1).read()
+        score += p0.x + p0.y + p1.x + p1.y
+        s0 := strs.ptr.read()
+        s1 := strs.ptr.add(1).read()
+        score += (s0.len() + s1.len()).to(i64)
+    }
+    vsum := #ir(%vec = v) -> i32 {
+        %r = vector.reduction <add>, %vec : vector<4xi32> into i32
+        scf.yield %r : i32
+    }
+    score += vsum.to(i64)
+    return score
+}
+";
+    // 42 + 5 + 5 + 30 + 6 + 18 + 5 + 10 = 121
+    assert_eq!(run(src, &[]), Ok(Value::Int(121)));
+}
+
+/// `#run` snapshots pointers (`Ptr(T)`), pointer-to-pointer (`Ptr(Ptr(T))`), structs containing pointers/strings/`Option(Ptr)`,
+/// shared DAG pointers (preserving pointer identity), and cyclic graphs into relocatable read-only globals.
+#[test]
+fn run_returns_pointers_ptr_to_ptr_linked_list_dag_and_cycles() {
+    let src = "use core.option.{ Option }
+use core.str
+use core.ptr.{ Ptr }
+
+libc :: @library(\"c\")
+@extern(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
+
+Node :: struct {
+    val: i64,
+    label: str,
+    next: Option(Ptr(Node)),
+}
+
+Pair :: struct {
+    a: Ptr(i64),
+    b: Ptr(i64),
+}
+
+Cycle :: struct {
+    val: i64,
+    next: Ptr(Cycle),
+}
+
+alloc :: fn($T: type, bytes: usize) -> Ptr(T) {
+    raw := malloc(bytes)
+    return #ir(%r = raw) -> Ptr(T) {
+        scf.yield %r : !llvm.ptr
+    }
+}
+
+make_ptr :: fn() -> Ptr(i64) {
+    p := alloc(i64, 8)
+    unsafe { p.write(100) }
+    return p
+}
+
+make_ptr_ptr :: fn() -> Ptr(Ptr(i64)) {
+    inner := alloc(i64, 8)
+    outer := alloc(Ptr(i64), 8)
+    unsafe {
+        inner.write(200)
+        outer.write(inner)
+    }
+    return outer
+}
+
+make_list :: fn() -> Ptr(Node) {
+    tail := alloc(Node, 64)
+    head := alloc(Node, 64)
+    unsafe {
+        tail.write(Node { val = 20, label = \"tail\", next = .none })
+        head.write(Node { val = 10, label = \"head!\", next = .some(tail) })
+    }
+    return head
+}
+
+make_dag :: fn() -> Pair {
+    shared := alloc(i64, 8)
+    unsafe { shared.write(77) }
+    return Pair { a = shared, b = shared }
+}
+
+make_cycle :: fn() -> Ptr(Cycle) {
+    n1 := alloc(Cycle, 16)
+    n2 := alloc(Cycle, 16)
+    unsafe {
+        n1.write(Cycle { val = 11, next = n2 })
+        n2.write(Cycle { val = 22, next = n1 })
+    }
+    return n1
+}
+
+LIST :: #run make_list()
+
+main :: fn() -> i64 {
+    score: i64 = 0
+    p := #run make_ptr()
+    pp := #run make_ptr_ptr()
+    dag := #run make_dag()
+    cyc := #run make_cycle()
+
+    unsafe {
+        score += p.read()
+        score += pp.read().read()
+
+        // Traverse module-level `#run` linked list with `str` and `Option(Ptr(Node))`
+        h := LIST.read()
+        score += h.val + h.label.len().to(i64)
+        match h.next {
+            .some(tp) => {
+                t := tp.read()
+                score += t.val + t.label.len().to(i64)
+            }
+            .none => {}
+        }
+
+        // Shared DAG preserves pointer identity!
+        if dag.a.addr() == dag.b.addr() {
+            score += dag.a.read() + dag.b.read()
+        }
+
+        // Cyclic graph: terminates at comptime and links back to itself at runtime!
+        c1 := cyc.read()
+        c2 := c1.next.read()
+        c3 := c2.next.read()
+        if c2.next.addr() == cyc.addr() {
+            score += c1.val + c2.val + c3.val
+        }
+    }
+    return score
+}
+";
+    // 100 + 200 + (10 + 5) + (20 + 4) + (77 + 77) + (11 + 22 + 11) = 537
+    assert_eq!(run(src, &[]), Ok(Value::Int(537)));
+}
+
+/// `#run` validates every pointer against live VM heap/runtime memory before dereferencing:
+/// freed pointers, wild addresses, out-of-bounds pointers, and escaping stack pointers are cleanly rejected.
+#[test]
+fn run_rejects_invalid_and_dangling_pointers() {
+    let header = "use core.ptr.{ Ptr }
+libc :: @library(\"c\")
+@extern(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
+@extern(libc, cc = .c) free :: fn(p: Ptr(u8))
+";
+
+    let flat = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    // 1. Dangling (freed) pointer
+    let dangling = format!("{header}
+bad :: fn() -> Ptr(i64) {{
+    raw := malloc(8)
+    p := #ir(%r = raw) -> Ptr(i64) {{ scf.yield %r : !llvm.ptr }}
+    unsafe {{ p.write(1) }}
+    free(raw)
+    return p
+}}
+main :: fn() -> i64 {{
+    p := #run bad()
+    return unsafe {{ p.read() }}
+}}
+");
+    let err = flat(run(&dangling, &[]).expect_err("freed pointer must fail"));
+    assert!(err.contains("dangling compile-time pointer"), "{err}");
+
+    // 2. Wild / arbitrary integer address
+    let wild = format!("{header}
+bad :: fn() -> Ptr(i64) {{
+    return #ir() -> Ptr(i64) {{
+        %a = arith.constant 1193046 : i64
+        %p = llvm.inttoptr %a : i64 to !llvm.ptr
+        scf.yield %p : !llvm.ptr
+    }}
+}}
+main :: fn() -> i64 {{
+    p := #run bad()
+    return unsafe {{ p.read() }}
+}}
+");
+    let err = flat(run(&wild, &[]).expect_err("wild address must fail"));
+    assert!(err.contains("does not point into live compile-time VM memory"), "{err}");
+
+    // 3. Out-of-bounds pointer (4-byte allocation read as 8-byte `i64`)
+    let oob = format!("{header}
+bad :: fn() -> Ptr(i64) {{
+    raw := malloc(4)
+    return #ir(%r = raw) -> Ptr(i64) {{ scf.yield %r : !llvm.ptr }}
+}}
+main :: fn() -> i64 {{
+    p := #run bad()
+    return unsafe {{ p.read() }}
+}}
+");
+    let err = flat(run(&oob, &[]).expect_err("out-of-bounds pointer must fail"));
+    assert!(err.contains("past the end of its 4-byte VM allocation"), "{err}");
+
+    // 4. Escaping stack pointer (`llvm.alloca`)
+    let stack = format!("{header}
+bad :: fn() -> Ptr(i64) {{
+    return #ir() -> Ptr(i64) {{
+        %one = arith.constant 1 : i64
+        %p = llvm.alloca %one x i64 : (i64) -> !llvm.ptr
+        scf.yield %p : !llvm.ptr
+    }}
+}}
+main :: fn() -> i64 {{
+    p := #run bad()
+    return unsafe {{ p.read() }}
+}}
+");
+    let err = flat(run(&stack, &[]).expect_err("stack pointer must fail"));
+    assert!(err.contains("does not point into live compile-time VM memory"), "{err}");
+}

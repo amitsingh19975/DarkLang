@@ -1,17 +1,22 @@
 //! Compile-time values written into code (frontend-syntax.md section 40): what `#run e` computed, and a constant read by
-//! name (`answer :: #run fib(30)`, then `answer`). A value is written by its type as IR constants: an integer, a `bool`, a
-//! float, `()` (nothing), a tuple, a struct field by field, a payload-less enum's tag, and bytes as a `Slice(u8)` (a
-//! read-only global) or a struct of one such field (`str`).
+//! name (`answer :: #run fib(30)`, then `answer`). A value is written by its type as IR constants: integers, `bool`,
+//! floats (including `f128`), SIMD vectors, `()` (nothing), tuples, fixed arrays, structs field by field, payload-less
+//! and payload-bearing enums, `str` / `Slice(T)` (as read-only relocatable globals), and pointers (`Ptr(T)` into
+//! relocatable [`ConstArena`] globals).
 
 use dark_lang_dil::builder::prelude::*;
+use dark_lang_dil::parser::ir::ids::TypeId as IrType;
+use dark_lang_dil::parser::ir::layout::{layout_for, physical_order_for};
+use dark_lang_dil::parser::ir::types::Type as Ir;
+use dark_lang_dil::vm::memory::put_uint;
 use smallvec::SmallVec;
 
 use super::{FnCx, Lowerer};
-use crate::comptime::value::CtValue;
+use crate::comptime::value::{CtPtr, CtValue};
 use crate::ids::TypeId;
 use crate::syntax::NodeId;
 use crate::types::header::Header;
-use crate::types::ty::Type;
+use crate::types::ty::{FloatFormat, Type};
 use crate::units::entity::EntityKind;
 
 impl<'a> FnCx<'a> {
@@ -19,21 +24,52 @@ impl<'a> FnCx<'a> {
     pub(super) fn constant(&mut self, lw: &mut Lowerer, b: &mut Builder, n: NodeId, ty: TypeId, v: &CtValue) -> Result<Option<Value>, String> {
         let Some(ir) = self.ir(lw, n, ty)? else { return Ok(None) };
         let cant = |fx: &Self| fx.not_yet(n, &format!("a compile-time `{}` written into code", crate::types::display::name(fx.s, ty)));
-        match (self.s.types.get(ty), v) {
+        match (self.s.types.get(ty).clone(), v) {
             (Type::Int { lanes: 1, .. } | Type::Index { .. }, CtValue::Int(i)) => Ok(Some(b.const_int(ir, *i))),
+            (Type::Int { bits, lanes, signed }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
+                let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed });
+                self.const_vector(lw, b, n, ir, elem_ty, vals)
+            }
             (Type::Mask { lanes: 1 }, CtValue::Bool(x)) => Ok(Some(b.const_bool(*x))),
+            (Type::Mask { lanes }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
+                let elem_ty = self.s.types.intern(Type::Mask { lanes: 1 });
+                self.const_vector(lw, b, n, ir, elem_ty, vals)
+            }
             (Type::Float { lanes: 1, .. }, CtValue::Float(bits)) => Ok(Some(b.const_float(ir, f64::from_bits(*bits)))),
+            (Type::Float { format: FloatFormat::F128, lanes: 1 }, CtValue::Float128(bits)) => {
+                let i128_ty = Ty::from_ir(self.s.vm.context().intern_type(Ir::Integer(128)));
+                let raw = b.const_int(i128_ty, *bits as i128);
+                let out = b.op("arith.bitcast").operand(raw).result(ir).build();
+                Ok(out.iter().next().copied())
+            }
+            (Type::Float { format, lanes }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
+                let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1 });
+                self.const_vector(lw, b, n, ir, elem_ty, vals)
+            }
+            (Type::Ptr { .. }, CtValue::Ptr(ptr)) => self.const_ptr(lw, b, n, ptr).map(Some),
             (Type::Tuple { elems, .. }, CtValue::Tuple(values)) if elems.len() == values.len() => {
-                let elems: &'a [TypeId] = elems;
                 let mut fields = SmallVec::<[Value; 4]>::new();
                 for (&t, v) in elems.iter().zip(values.iter()) {
                     fields.push(self.field(lw, b, n, t, v)?);
                 }
                 Ok(Some(b.struct_make(ir, &fields)))
             }
+            (Type::Array { elem, .. }, CtValue::Bytes(bytes)) => {
+                let elem_ir = self.ir(lw, n, elem)?.ok_or_else(|| cant(self))?;
+                let vals: Vec<Value> = bytes.iter().map(|&byte| b.const_int(elem_ir, i128::from(byte))).collect();
+                let out = b.op("array.make").operands(&vals).result(ir).build();
+                Ok(out.iter().next().copied())
+            }
+            (Type::Array { elem, .. }, CtValue::Array(values)) => {
+                let mut vals = Vec::with_capacity(values.len());
+                for ev in values.iter() {
+                    vals.push(self.field(lw, b, n, elem, ev)?);
+                }
+                let out = b.op("array.make").operands(&vals).result(ir).build();
+                Ok(out.iter().next().copied())
+            }
             (Type::Nominal { entity, args }, _) => {
-                let (entity, args): (_, &'a [CtValue]) = (*entity, args);
-                // bytes: a `Slice(u8)`, or a struct of one such field (`str`)
+                // bytes: a `Slice(u8)`, or a struct of one such field (`str`, `FixedArray(u8, N)`)
                 if let CtValue::Bytes(bytes) = v {
                     if Some(entity) == self.s.well_known.slice {
                         return self.bytes(lw, b, n, bytes).map(Some);
@@ -41,16 +77,25 @@ impl<'a> FnCx<'a> {
                     let Some((_, h, _)) = self.record(ty) else { return Err(cant(self)) };
                     let fields: SmallVec<[_; 2]> = h.fields.iter().filter(|f| !f.compile_time).collect();
                     let [only] = fields.as_slice() else { return Err(cant(self)) };
-                    let fty = crate::types::subst::subst(self.s, only.ty, entity, args);
+                    let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
                     let inner = self.field(lw, b, n, fty, v)?;
                     return Ok(Some(if self.transparent(h) { inner } else { b.struct_make(ir, &[inner]) }));
+                }
+                // arbitrary `Slice(T)` from `CtValue::Array(elems)`
+                if Some(entity) == self.s.well_known.slice
+                    && let CtValue::Array(elems) = v
+                {
+                    let Some(CtValue::Type(elem_ty)) = args.first() else {
+                        return Err(cant(self));
+                    };
+                    return self.const_slice(lw, b, n, ty, ir, *elem_ty, elems).map(Some);
                 }
                 match (self.s.entities.get(entity).kind, self.s.entities.header(entity), v) {
                     (EntityKind::Struct, Some(Header::Record(h)), CtValue::Record(values)) => {
                         let mut fields = SmallVec::<[Value; 4]>::new();
                         for f in h.fields.iter().filter(|f| !f.compile_time) {
                             let Some((_, fv)) = values.iter().find(|(name, _)| *name == f.name) else { return Err(cant(self)) };
-                            let fty = crate::types::subst::subst(self.s, f.ty, entity, args);
+                            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
                             fields.push(self.field(lw, b, n, fty, fv)?);
                         }
                         if self.transparent(h) {
@@ -72,6 +117,414 @@ impl<'a> FnCx<'a> {
             }
             _ => Err(cant(self)),
         }
+    }
+
+    /// Lowers a fixed-width SIMD vector constant via `vector.from_elements`.
+    fn const_vector(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        n: NodeId,
+        ir: Ty,
+        elem_ty: TypeId,
+        vals: &[CtValue],
+    ) -> Result<Option<Value>, String> {
+        let mut lanes = SmallVec::<[Value; 8]>::new();
+        for lv in vals {
+            let v = self
+                .constant(lw, b, n, elem_ty, lv)?
+                .ok_or_else(|| self.not_yet(n, "a vector lane of no run-time value"))?;
+            lanes.push(v);
+        }
+        let out = b.op("vector.from_elements").operands(&lanes).result(ir).build();
+        Ok(out.iter().next().copied())
+    }
+
+    /// Lowers a compile-time pointer (`Null` or an offset into a relocatable `ConstArena` global).
+    fn const_ptr(&mut self, lw: &mut Lowerer, b: &mut Builder, n: NodeId, ptr: &CtPtr) -> Result<Value, String> {
+        let ptr_ty = b.ptr();
+        match ptr {
+            CtPtr::Null => {
+                let zero = b.const_int(b.i64(), 0);
+                let out = b.op("llvm.inttoptr").operand(zero).result(ptr_ty).build();
+                out.iter().next().copied().ok_or_else(|| self.not_yet(n, "null pointer constant"))
+            }
+            CtPtr::Arena { arena, offset } => {
+                let sym = lw.intern_arena(arena);
+                let base = b
+                    .op("llvm.mlir.addressof")
+                    .attr("global_name", Attr::sym(sym))
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(n, "constant arena address"))?;
+                if *offset == 0 {
+                    return Ok(base);
+                }
+                let i8_ty = b.i8();
+                let gep = b
+                    .op("llvm.getelementptr")
+                    .operand(base)
+                    .result(ptr_ty)
+                    .attr("elem_type", Attr::ty(i8_ty))
+                    .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(*offset).into())]))
+                    .build();
+                gep.iter().next().copied().ok_or_else(|| self.not_yet(n, "constant arena offset pointer"))
+            }
+        }
+    }
+
+    /// Lowers a compile-time `Slice(elem_ty)` of arbitrary elements as a read-only relocatable global.
+    #[allow(clippy::too_many_arguments)]
+    fn const_slice(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        n: NodeId,
+        _slice_ty: TypeId,
+        slice_ir: Ty,
+        elem_ty: TypeId,
+        elems: &[CtValue],
+    ) -> Result<Value, String> {
+        let slice_entity = self
+            .s
+            .well_known
+            .slice
+            .ok_or_else(|| self.not_yet(n, "a slice without the library's `Slice`"))?;
+        let Some(Header::Record(h)) = self.s.entities.header(slice_entity) else {
+            return Err(self.not_yet(n, "a slice without the library's `Slice`"));
+        };
+        let ptr_val = if elems.is_empty() {
+            self.const_ptr(lw, b, n, &CtPtr::Null)?
+        } else {
+            let elem_ir = self.ir(lw, n, elem_ty)?;
+            let (elem_size, elem_align) = match elem_ir {
+                Some(ty) => {
+                    let l = layout_for(self.s.rules, self.s.vm.context(), ty.ir())
+                        .ok_or_else(|| self.not_yet(n, "a slice element with no layout"))?;
+                    (l.size as usize, l.align as usize)
+                }
+                None => (0, 1),
+            };
+            let total = elems.len().saturating_mul(elem_size);
+            let mut bytes = vec![0u8; total];
+            let mut relocs = Vec::new();
+            for (i, ev) in elems.iter().enumerate() {
+                self.serialize_ct_into_bytes(lw, n, &mut bytes, &mut relocs, i * elem_size, elem_ty, ev)?;
+            }
+            let sym = lw.add_global(bytes, elem_align.clamp(1, 16) as u32, relocs);
+            let ptr_ty = b.ptr();
+            b.op("llvm.mlir.addressof")
+                .attr("global_name", Attr::sym(sym))
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(n, "constant slice address"))?
+        };
+        let len_val = b.const_index(elems.len() as i64);
+        let c = &self.s.common;
+        let mut fields = SmallVec::<[Value; 2]>::new();
+        for f in h.fields.iter().filter(|f| !f.compile_time) {
+            if f.name == c.ptr {
+                fields.push(ptr_val);
+            } else if f.name == c.len_field {
+                fields.push(len_val);
+            } else {
+                return Err(self.not_yet(n, "a `Slice` with other fields than `ptr` and `len`"));
+            }
+        }
+        Ok(b.struct_make(slice_ir, &fields))
+    }
+
+    /// Serializes a [`CtValue`] of type `ty` into `bytes[at..]` in target layout order, recording any pointer
+    /// relocations `(patch_offset, target_symbol, addend)` into `relocs`.
+    #[allow(clippy::too_many_arguments)]
+    fn serialize_ct_into_bytes(
+        &mut self,
+        lw: &mut Lowerer,
+        n: NodeId,
+        bytes: &mut [u8],
+        relocs: &mut Vec<(u32, String, i64)>,
+        at: usize,
+        ty: TypeId,
+        v: &CtValue,
+    ) -> Result<(), String> {
+        let Some(ir_ty) = self.ir(lw, n, ty)? else {
+            return Ok(());
+        };
+        let ctx = self.s.vm.context();
+        let layout = layout_for(self.s.rules, ctx, ir_ty.ir())
+            .ok_or_else(|| self.not_yet(n, "a constant element with no layout"))?;
+        let size = layout.size as usize;
+        if size == 0 {
+            return Ok(());
+        }
+        let little = self.s.build.target.is_little_endian();
+        match (self.s.types.get(ty).clone(), v) {
+            (Type::Int { lanes: 1, .. } | Type::Index { .. }, CtValue::Int(i)) => {
+                put_uint(&mut bytes[at..at + size], *i as u128, little);
+                Ok(())
+            }
+            (Type::Mask { lanes: 1 }, CtValue::Bool(x)) => {
+                put_uint(&mut bytes[at..at + size], u128::from(*x), little);
+                Ok(())
+            }
+            (Type::Float { format, lanes: 1 }, CtValue::Float(bits)) => {
+                let f = f64::from_bits(*bits);
+                let raw: u128 = match format {
+                    FloatFormat::F16 => u128::from(dark_lang_dil::vm::boxed::f16_bits(f)),
+                    FloatFormat::BF16 => u128::from((f as f32).to_bits() >> 16),
+                    FloatFormat::F32 => u128::from((f as f32).to_bits()),
+                    FloatFormat::F64 => u128::from(*bits),
+                    FloatFormat::F128 => return Err(self.not_yet(n, "f128 in constant slice")),
+                };
+                put_uint(&mut bytes[at..at + size], raw, little);
+                Ok(())
+            }
+            (Type::Float { format: FloatFormat::F128, lanes: 1 }, CtValue::Float128(bits)) => {
+                put_uint(&mut bytes[at..at + size], *bits, little);
+                Ok(())
+            }
+            (Type::Int { bits, lanes, signed }, CtValue::Vector(vals)) if lanes > 1 => {
+                let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed });
+                let step = size / lanes as usize;
+                for (i, lv) in vals.iter().enumerate() {
+                    self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + i * step, elem_ty, lv)?;
+                }
+                Ok(())
+            }
+            (Type::Float { format, lanes }, CtValue::Vector(vals)) if lanes > 1 => {
+                let elem_ty = self.s.types.intern(Type::Float { format, lanes: 1 });
+                let step = size / lanes as usize;
+                for (i, lv) in vals.iter().enumerate() {
+                    self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + i * step, elem_ty, lv)?;
+                }
+                Ok(())
+            }
+            (Type::Mask { lanes }, CtValue::Vector(vals)) if lanes > 1 => {
+                let elem_ty = self.s.types.intern(Type::Mask { lanes: 1 });
+                let step = size / lanes as usize;
+                for (i, lv) in vals.iter().enumerate() {
+                    self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + i * step, elem_ty, lv)?;
+                }
+                Ok(())
+            }
+            (Type::Ptr { .. }, CtValue::Ptr(ptr)) => {
+                if let CtPtr::Arena { arena, offset } = ptr {
+                    let sym = lw.intern_arena(arena);
+                    relocs.push((at as u32, sym, i64::from(*offset)));
+                }
+                Ok(())
+            }
+            (Type::Tuple { elems, .. }, CtValue::Tuple(values)) => {
+                let offsets = self.struct_field_offsets(ir_ty.ir())?;
+                for ((&et, ev), &off) in elems.iter().zip(values.iter()).zip(offsets.iter()) {
+                    self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + off as usize, et, ev)?;
+                }
+                Ok(())
+            }
+            (Type::Array { .. }, CtValue::Bytes(raw)) => {
+                bytes[at..at + raw.len()].copy_from_slice(raw);
+                Ok(())
+            }
+            (Type::Array { elem, .. }, CtValue::Array(values)) => {
+                let elem_ir = self.ir(lw, n, elem)?;
+                let step = match elem_ir {
+                    Some(t) => layout_for(self.s.rules, self.s.vm.context(), t.ir()).map_or(0, |l| l.size as usize),
+                    None => 0,
+                };
+                for (i, ev) in values.iter().enumerate() {
+                    self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + i * step, elem, ev)?;
+                }
+                Ok(())
+            }
+            (Type::Nominal { entity, args }, _) => {
+                if let CtValue::Bytes(raw) = v {
+                    if Some(entity) == self.s.well_known.slice {
+                        let sym = lw.intern_string(raw);
+                        return self.serialize_slice_header(ir_ty.ir(), bytes, relocs, at, Some(sym), raw.len());
+                    }
+                    let Some((_, h, _)) = self.record(ty) else {
+                        return Err(self.not_yet(n, "constant bytes in slice"));
+                    };
+                    let fields: SmallVec<[_; 2]> = h.fields.iter().filter(|f| !f.compile_time).collect();
+                    let [only] = fields.as_slice() else {
+                        return Err(self.not_yet(n, "constant bytes in multi-field struct"));
+                    };
+                    let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
+                    return self.serialize_ct_into_bytes(lw, n, bytes, relocs, at, fty, v);
+                }
+                if Some(entity) == self.s.well_known.slice
+                    && let CtValue::Array(elems) = v
+                {
+                    let Some(CtValue::Type(elem_ty)) = args.first() else {
+                        return Err(self.not_yet(n, "slice without element type"));
+                    };
+                    let elem_ty = *elem_ty;
+                    let sym = if elems.is_empty() {
+                        None
+                    } else {
+                        let elem_ir = self.ir(lw, n, elem_ty)?;
+                        let (esize, ealign) = match elem_ir {
+                            Some(t) => {
+                                let l = layout_for(self.s.rules, self.s.vm.context(), t.ir())
+                                    .ok_or_else(|| self.not_yet(n, "slice element with no layout"))?;
+                                (l.size as usize, l.align as usize)
+                            }
+                            None => (0, 1),
+                        };
+                        let mut inner_bytes = vec![0u8; elems.len().saturating_mul(esize)];
+                        let mut inner_relocs = Vec::new();
+                        for (i, ev) in elems.iter().enumerate() {
+                            self.serialize_ct_into_bytes(
+                                lw,
+                                n,
+                                &mut inner_bytes,
+                                &mut inner_relocs,
+                                i * esize,
+                                elem_ty,
+                                ev,
+                            )?;
+                        }
+                        Some(lw.add_global(inner_bytes, ealign.clamp(1, 16) as u32, inner_relocs))
+                    };
+                    return self.serialize_slice_header(ir_ty.ir(), bytes, relocs, at, sym, elems.len());
+                }
+                match (self.s.entities.get(entity).kind, self.s.entities.header(entity), v) {
+                    (EntityKind::Struct, Some(Header::Record(h)), CtValue::Record(values)) => {
+                        let rfields: SmallVec<[_; 4]> = h.fields.iter().filter(|f| !f.compile_time).collect();
+                        if self.transparent(h) {
+                            let [only] = rfields.as_slice() else {
+                                return Err(self.not_yet(n, "transparent struct with != 1 field"));
+                            };
+                            let Some((_, fv)) = values.iter().find(|(name, _)| *name == only.name) else {
+                                return Err(self.not_yet(n, "missing struct field in constant"));
+                            };
+                            let fty = crate::types::subst::subst(self.s, only.ty, entity, &args);
+                            return self.serialize_ct_into_bytes(lw, n, bytes, relocs, at, fty, fv);
+                        }
+                        let offsets = self.struct_field_offsets(ir_ty.ir())?;
+                        for (f, &off) in rfields.iter().zip(offsets.iter()) {
+                            let Some((_, fv)) = values.iter().find(|(name, _)| *name == f.name) else {
+                                return Err(self.not_yet(n, "missing struct field in constant"));
+                            };
+                            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+                            self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + off as usize, fty, fv)?;
+                        }
+                        Ok(())
+                    }
+                    (EntityKind::Enum, Some(Header::Enum(_)), CtValue::Variant { ty: e, index }) if *e == entity => {
+                        self.serialize_enum_into_bytes(lw, n, bytes, relocs, at, ty, ir_ty.ir(), *index, &[])
+                    }
+                    (EntityKind::Enum, Some(Header::Enum(_)), CtValue::VariantOf { ty: e, index, payload })
+                        if *e == entity =>
+                    {
+                        self.serialize_enum_into_bytes(lw, n, bytes, relocs, at, ty, ir_ty.ir(), *index, payload)
+                    }
+                    _ => Err(self.not_yet(n, "constant element in slice")),
+                }
+            }
+            _ => Err(self.not_yet(n, "constant element in slice")),
+        }
+    }
+
+    fn serialize_slice_header(
+        &self,
+        slice_ir: IrType,
+        bytes: &mut [u8],
+        relocs: &mut Vec<(u32, String, i64)>,
+        at: usize,
+        sym: Option<String>,
+        len: usize,
+    ) -> Result<(), String> {
+        let offsets = self.struct_field_offsets(slice_ir)?;
+        let slice_entity = self.s.well_known.slice.ok_or("no `Slice` binding")?;
+        let Some(Header::Record(h)) = self.s.entities.header(slice_entity) else {
+            return Err("`Slice` has no record header".into());
+        };
+        let little = self.s.build.target.is_little_endian();
+        let idx_bytes = (self.s.rules.pointer_width / 8) as usize;
+        let c = &self.s.common;
+        for (f, &off) in h.fields.iter().filter(|f| !f.compile_time).zip(offsets.iter()) {
+            if f.name == c.ptr {
+                if let Some(ref sym) = sym {
+                    relocs.push(((at + off as usize) as u32, sym.clone(), 0));
+                }
+            } else if f.name == c.len_field {
+                put_uint(&mut bytes[at + off as usize..at + off as usize + idx_bytes], len as u128, little);
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn serialize_enum_into_bytes(
+        &mut self,
+        lw: &mut Lowerer,
+        n: NodeId,
+        bytes: &mut [u8],
+        relocs: &mut Vec<(u32, String, i64)>,
+        at: usize,
+        ty: TypeId,
+        ir: IrType,
+        index: u32,
+        payload: &[CtValue],
+    ) -> Result<(), String> {
+        let tag = self.tag_value(n, ty, index)?;
+        let little = self.s.build.target.is_little_endian();
+        let ctx = self.s.vm.context();
+        match ctx.get_type(ir).cloned() {
+            Some(Ir::Struct { fields, .. }) if fields.len() == 2 => {
+                let offsets = self.struct_field_offsets(ir)?;
+                let tag_size = layout_for(self.s.rules, ctx, fields[0].ty)
+                    .ok_or("enum tag has no layout")?
+                    .size as usize;
+                put_uint(&mut bytes[at + offsets[0] as usize..at + offsets[0] as usize + tag_size], tag as u128, little);
+                if !payload.is_empty() {
+                    let ptys = self.payload_types(n, ty, index)?;
+                    let payload_at = at + offsets[1] as usize;
+                    if ptys.len() == 1 {
+                        self.serialize_ct_into_bytes(lw, n, bytes, relocs, payload_at, ptys[0], &payload[0])?;
+                    } else {
+                        let tuple_ty = self.s.types.intern(Type::Tuple {
+                            elems: ptys.iter().copied().collect(),
+                            names: Box::new([]),
+                        });
+                        let tuple_val = CtValue::Tuple(payload.to_vec().into());
+                        self.serialize_ct_into_bytes(lw, n, bytes, relocs, payload_at, tuple_ty, &tuple_val)?;
+                    }
+                }
+                Ok(())
+            }
+            _ => {
+                let tag_size = layout_for(self.s.rules, ctx, ir)
+                    .ok_or("enum tag has no layout")?
+                    .size as usize;
+                put_uint(&mut bytes[at..at + tag_size], tag as u128, little);
+                Ok(())
+            }
+        }
+    }
+
+    fn struct_field_offsets(&self, ir: IrType) -> Result<Vec<u64>, String> {
+        let ctx = self.s.vm.context();
+        let Some(Ir::Struct { fields, layout }) = ctx.get_type(ir) else {
+            return Err("expected struct IR type".into());
+        };
+        let tys: SmallVec<[IrType; 8]> = fields.iter().map(|f| f.ty).collect();
+        let mut offsets = vec![0u64; tys.len()];
+        let mut at = 0u64;
+        for i in physical_order_for(self.s.rules, ctx, &tys, *layout) {
+            let f = layout_for(self.s.rules, ctx, tys[i]).ok_or("field has no layout")?;
+            at = at.div_ceil(f.align) * f.align;
+            offsets[i] = at;
+            at += f.size;
+        }
+        Ok(offsets)
     }
 
     /// Lowers a compile-time enum variant (with optional payload values) into its DIL representation.

@@ -608,6 +608,44 @@ impl Tracker {
         self.checking.load(Ordering::Relaxed)
     }
 
+    /// Strictly checks whether `[address, address + len)` lies completely within a live heap allocation.
+    ///
+    /// Returns:
+    /// - `Ok(true)` if `[address, address + len)` fits inside a live heap block,
+    /// - `Err(...)` if the address starts in a live block but overflows it, or lies in a freed block,
+    /// - `Ok(false)` if the address is outside all tracked heap blocks (e.g. runtime static data or invalid).
+    pub fn contains_live(&self, address: usize, len: usize) -> Result<bool, String> {
+        let Some(end_req) = address.checked_add(len) else {
+            return Err(format!("pointer read of {len} bytes at {address:#x} overflows address space"));
+        };
+        let state = self.state.lock();
+        if let Some((&start, block)) = state.live.range(..=address).next_back() {
+            let end = start.saturating_add(block.size);
+            if address < end || (len == 0 && address == start) {
+                if end_req <= end {
+                    return Ok(true);
+                }
+                return Err(format!(
+                    "compile-time pointer read of {len} byte(s) at {address:#x} goes {} byte(s) past the end of its {}-byte VM allocation at {start:#x} (allocated in {})",
+                    end_req - end,
+                    block.size,
+                    describe_site(&block.site)
+                ));
+            }
+        }
+        if let Some((&start, freed)) = state.freed.range(..=address).next_back() {
+            if address < start.saturating_add(freed.size.max(1)) {
+                return Err(format!(
+                    "dangling compile-time pointer at {address:#x}: references a {}-byte block allocated in {} and already freed in {}",
+                    freed.size,
+                    describe_site(&freed.alloc),
+                    describe_site(&freed.freed_at)
+                ));
+            }
+        }
+        Ok(false)
+    }
+
     /// The program is about to read or write `len` bytes at `address`: an error message when that is a use after free, goes beyond a block (or
     /// comes just before or after one), or reads bytes of a block that were never written. An address that is none of the heap's (the stack, static
     /// data, a C library's memory) is not judged. A write marks its bytes as written.

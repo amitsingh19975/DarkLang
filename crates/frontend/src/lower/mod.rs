@@ -172,6 +172,8 @@ impl LowerSession {
                 exported: FastMap::default(),
                 externs: FastMap::default(),
                 strings: FastMap::default(),
+                globals: Vec::new(),
+                arenas: FastMap::default(),
                 queue: VecDeque::new(),
                 sources: FastMap::default(),
                 ir_types: FastMap::default(),
@@ -290,6 +292,40 @@ impl LowerSession {
                 .attr("value", Attr::DenseInts(tensor, data))
                 .build();
         }
+        // relocatable compile-time constant blobs (snapshotted `#run` pointer arenas and non-byte slices)
+        let i64_ty = b.i64();
+        for g in lw.globals {
+            let n = g.bytes.len().max(g.align as usize).max(1);
+            let ctx = s.vm.context();
+            let array = Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Array {
+                elem: i8.ir(),
+                len: dark_lang_dil::parser::ir::types::Dim::Fixed(n as u64),
+            }));
+            let tensor = b.tensor(&[n as i64], i8);
+            let mut data: Vec<i64> = g.bytes.iter().map(|&c| i64::from(c as i8)).collect();
+            data.resize(n, 0);
+            let mut op = b
+                .op("llvm.mlir.global")
+                .symbol(&g.name)
+                .attr("global_type", Attr::ty(array))
+                .attr("constant", Attr::unit())
+                .attr("value", Attr::DenseInts(tensor, data));
+            if !g.relocs.is_empty() {
+                let relocs: Vec<Attr> = g
+                    .relocs
+                    .into_iter()
+                    .map(|(offset, sym, addend)| {
+                        Attr::Dict(vec![
+                            ("offset".to_owned(), Attr::TypedInt(i64::from(offset).into(), i64_ty)),
+                            ("symbol".to_owned(), Attr::sym(sym)),
+                            ("addend".to_owned(), Attr::TypedInt(addend.into(), i64_ty)),
+                        ])
+                    })
+                    .collect();
+                op = op.attr("relocs", Attr::List(relocs));
+            }
+            op.build();
+        }
         let built = b.finish().map_err(|e| LowerStop::Fail(format!("the lowered IR is wrong (a lowering bug):\n{e}")))?;
         Ok(Program { built, roots: named_roots })
     }
@@ -387,6 +423,15 @@ pub(super) fn place(s: &Session, file: FileId, at: TokenIndex) -> String {
     format!("{name}:{}:{}", tokens.get_line_number_from_token_index(at) + 1, tokens.get_column_number(at))
 }
 
+/// A read-only constant global blob emitted at module level, with optional pointer relocations
+/// `(patch_byte_offset, target_symbol, addend)`.
+pub(super) struct ConstGlobal {
+    pub(super) name: String,
+    pub(super) bytes: Vec<u8>,
+    pub(super) align: u32,
+    pub(super) relocs: Vec<(u32, String, i64)>,
+}
+
 pub(super) struct Lowerer {
     /// The module is for the session's VM: what it holds is declared, not defined.
     pub(super) reuse: bool,
@@ -403,6 +448,10 @@ pub(super) struct Lowerer {
     pub(super) externs: FastMap<String, EntityId>,
     /// The string literals' bytes, each a constant global (made at the end, at the module's level), by their bytes.
     pub(super) strings: FastMap<Vec<u8>, String>,
+    /// Relocatable constant blobs (pointer arenas and non-byte constant slices), emitted at the module's level.
+    pub(super) globals: Vec<ConstGlobal>,
+    /// Deduplication map for [`ConstArena`]s so shared pointers into the same arena emit one global.
+    pub(super) arenas: FastMap<Arc<crate::comptime::value::ConstArena>, String>,
     /// The instances named and not lowered yet.
     pub(super) queue: VecDeque<Instance>,
     /// Each file's buffer in the IR context's `SourceRegistry`.
@@ -416,6 +465,44 @@ pub(super) struct Lowerer {
 }
 
 impl Lowerer {
+    /// Interns a raw byte buffer as a read-only string global, returning its symbol name.
+    pub(super) fn intern_string(&mut self, bytes: &[u8]) -> String {
+        if let Some(g) = self.strings.get(bytes) {
+            return g.clone();
+        }
+        let g = format!("str${}${}", self.module, self.strings.len());
+        self.strings.insert(bytes.to_vec(), g.clone());
+        g
+    }
+
+    /// Interns a relocatable [`ConstArena`] as a single read-only global with self-relocations, returning its symbol name.
+    pub(super) fn intern_arena(&mut self, arena: &Arc<crate::comptime::value::ConstArena>) -> String {
+        if let Some(name) = self.arenas.get(arena) {
+            return name.clone();
+        }
+        let name = format!("ct${}${}", self.module, self.globals.len());
+        let relocs = arena
+            .relocs
+            .iter()
+            .map(|&(patch, target)| (patch, name.clone(), i64::from(target)))
+            .collect();
+        self.globals.push(ConstGlobal {
+            name: name.clone(),
+            bytes: arena.bytes.to_vec(),
+            align: arena.align,
+            relocs,
+        });
+        self.arenas.insert(arena.clone(), name.clone());
+        name
+    }
+
+    /// Adds a custom relocatable constant global blob and returns its symbol name.
+    pub(super) fn add_global(&mut self, bytes: Vec<u8>, align: u32, relocs: Vec<(u32, String, i64)>) -> String {
+        let name = format!("ct${}${}", self.module, self.globals.len());
+        self.globals.push(ConstGlobal { name: name.clone(), bytes, align, relocs });
+        name
+    }
+
     /// The symbol of `inst`, queued for lowering the first time it is asked for: its `@export` name, or one made from its
     /// name and entity (an instance's numbered too).
     pub(super) fn name(&mut self, s: &Session, inst: Instance) -> Result<String, String> {

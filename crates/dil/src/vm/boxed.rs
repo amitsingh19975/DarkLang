@@ -48,7 +48,7 @@ pub struct RawValue {
 pub type BoxedFn = unsafe extern "C" fn(*mut RawValue, *mut RawValue);
 
 /// `x` (an `f64` holding a value of `f16`) as the 16 IEEE bits.
-pub(crate) fn f16_bits(x: f64) -> u16 {
+pub fn f16_bits(x: f64) -> u16 {
     let sign = if x.is_sign_negative() { 0x8000u16 } else { 0 };
     if x.is_nan() {
         return sign | 0x7E00;

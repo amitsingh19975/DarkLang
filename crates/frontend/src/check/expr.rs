@@ -210,6 +210,19 @@ impl<'a> Checker<'a> {
                     Ok(Val::Typed(t))
                 }
                 Header::Variable(None) => self.unchecked_val(n, "a global whose type its value gives"),
+                // A top-level constant initialized by `#run e`: its type is the `#run` expression's checked type.
+                Header::Constant(_) => {
+                    let decl_tree = self.s.sources.tree(entity.file);
+                    let rhs = decl_tree.child(entity.node, 3);
+                    if decl_tree.kind(rhs) == K::Run {
+                        let inner = decl_tree.child(rhs, 0);
+                        if let Some(ty) = self.s.sides.get(&entity.file).and_then(|side| side.ty(inner)) {
+                            self.side.set(n, NodeState::Done, Some(ty));
+                            return Ok(Val::Typed(ty));
+                        }
+                    }
+                    self.problem(n, Problem::NotAValue(self.text(n)))
+                }
                 _ => self.problem(n, Problem::NotAValue(self.text(n))),
             },
             // a function where a function is expected: its type

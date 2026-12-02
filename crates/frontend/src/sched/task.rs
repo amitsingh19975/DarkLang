@@ -692,7 +692,7 @@ impl RunTask {
         self.lower = None;
         let name = program.roots[0].1.clone();
         s.comptime_runs += 1;
-        match crate::comptime::run::run(s, e, &program.built, &name) {
+        match crate::comptime::run::run(s, cx.stages(), e, &program.built, &name) {
             Ok(ran) => {
                 if let Some(k) = key
                     && ran.pure

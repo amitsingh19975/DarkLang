@@ -289,6 +289,11 @@ impl Heap {
         self.tracker.check(address, len, write)
     }
 
+    /// Strictly checks whether `[address, address + len)` lies completely within a live allocation of this heap.
+    pub fn contains_live(&self, address: usize, len: usize) -> Result<bool, String> {
+        self.tracker.contains_live(address, len)
+    }
+
     pub fn check_native(&self, address: usize, len: usize, write: bool) -> Result<(), String> {
         self.tracker.check_native(address, len, write)
     }

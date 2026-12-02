@@ -161,6 +161,7 @@ pub enum Kind {
     /// A struct of its fields in declaration order (a `()` field is a `Unit`).
     Struct(CoreRange),
     Tuple(CoreRange),
+    Array(CoreRange),
     Field { base: CoreId, name: IdentifierId },
     /// A tuple's element by its place.
     Element { base: CoreId, index: u32 },

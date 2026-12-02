@@ -1,9 +1,34 @@
 //! A value known at compile time, as the folder computes it (`fold.rs`): what a constant is, a type function's
 //! arguments and result, a generic type's arguments.
 
+use std::sync::Arc;
+
 use dark_lang_common::value_store::IdentifierId;
 
 use crate::ids::{EntityId, FileId, TypeId};
+
+/// A self-contained, relocatable read-only memory snapshot copied out of the compile-time VM.
+///
+/// Reachable pointers (including pointer-to-pointer, structs/enums containing pointers, shared DAGs,
+/// and cyclic graphs) are serialized into `bytes` using target layout, while `relocs` records every
+/// `(patch_byte_offset, target_byte_offset)` pair so lowering emits a single `llvm.mlir.global` with
+/// native relocations (`relocs = [{offset, symbol, addend}]`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct ConstArena {
+    pub bytes: Arc<[u8]>,
+    pub align: u32,
+    pub relocs: Box<[(u32, u32)]>,
+}
+
+/// A compile-time pointer value: either null or an offset into a relocatable [`ConstArena`].
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum CtPtr {
+    Null,
+    Arena {
+        arena: Arc<ConstArena>,
+        offset: u32,
+    },
+}
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum CtValue {
@@ -28,14 +53,20 @@ pub enum CtValue {
     Record(Box<[(IdentifierId, CtValue)]>),
     /// A path in the compiler's `builtin` module (`builtin.integer.make`), from an import of it.
     Builtin(Box<[IdentifierId]>),
-    /// A float, by its `f64` bits (so a value can be a key: section 3's cache).
+    /// A float (up to 64 bits), by its `f64` bits (so a value can be a key: section 3's cache).
     Float(u64),
+    /// A 128-bit IEEE quad float, by its raw 128-bit pattern.
+    Float128(u128),
     /// Bytes: a `str` (its UTF-8), a `Slice(u8)`, a `FixedArray(u8, N)`.
-    Bytes(std::sync::Arc<[u8]>),
+    Bytes(Arc<[u8]>),
     /// A tuple's elements, in order.
     Tuple(Box<[CtValue]>),
     /// A fixed array's or a slice's elements, in order (bytes are `Bytes`).
     Array(Box<[CtValue]>),
+    /// A fixed-width SIMD vector's lanes, in order (`lanes > 1`).
+    Vector(Box<[CtValue]>),
+    /// A compile-time pointer (`Ptr(T)`): null or pointing into a relocatable [`ConstArena`].
+    Ptr(CtPtr),
     /// A variant of an enum with its payload (`.some(3)`): the enum, the variant's place, the payload's values.
     VariantOf { ty: EntityId, index: u32, payload: Box<[CtValue]> },
 }

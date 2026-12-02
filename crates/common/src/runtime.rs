@@ -239,6 +239,25 @@ impl Runtime {
         self.datum(id).map(|d| d.kind)
     }
 
+    /// Returns `true` if `[address, address + len)` lies completely within a registered runtime data block.
+    pub fn contains_data(&self, address: usize, len: usize) -> bool {
+        let Some(end) = address.checked_add(len) else {
+            return false;
+        };
+        for i in 0..self.data.count() {
+            if let Some(d) = self.data.get(i) {
+                let start = d.block.ptr as usize;
+                let Some(block_end) = start.checked_add(d.len) else {
+                    continue;
+                };
+                if address >= start && end <= block_end {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Declares a function (or finds it). Its entry is empty until the VM or the JIT sets one.
     pub fn declare_function(&self, name: &str) -> Result<FuncId, String> {
         match self.names.entry(name.into()) {

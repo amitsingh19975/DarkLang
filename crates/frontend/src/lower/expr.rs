@@ -18,6 +18,7 @@ use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K};
 use crate::types::header::Header;
 use crate::types::ty::Type;
+use crate::units::entity::EntityKind;
 
 const TUPLE_FIELDS: [&str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15"];
 
@@ -60,11 +61,13 @@ impl<'a> FnCx<'a> {
                 Kind::Counted { var, exits: true, .. } => {
                     need[var.0 as usize] = true;
                 }
-                Kind::Variant { .. }
-                | Kind::Const(CtValue::Variant { .. })
-                | Kind::Const(CtValue::VariantOf { .. }) => {
+                Kind::Variant { .. } => {
                     let ety = self.concrete(node.ty);
                     self.ensure_enum_scratch(lw, b, node.at, ety)?;
+                }
+                Kind::Const(v) => {
+                    let cty = self.concrete(node.ty);
+                    self.ensure_const_enum_scratches(lw, b, node.at, cty, v)?;
                 }
                 Kind::Call { f, .. } if Some(*f) == self.s.well_known.target_define => {
                     let ety = self.concrete(node.ty);
@@ -101,6 +104,62 @@ impl<'a> FnCx<'a> {
             let ptr = b.ptr();
             let slot = b.op("llvm.alloca").operand(one).attr("elem_type", Attr::ty(storage)).result(ptr).build();
             self.scratch.insert(storage, slot.iter().next().copied().unwrap_or(Value::POISON));
+        }
+        Ok(())
+    }
+
+    /// Recursively ensures enum payload scratch slots for any payload-bearing enum inside a compile-time constant.
+    fn ensure_const_enum_scratches(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        ty: TypeId,
+        v: &CtValue,
+    ) -> Result<(), String> {
+        let ty = self.concrete(ty);
+        match (self.s.types.get(ty).clone(), v) {
+            (Type::Tuple { elems, .. }, CtValue::Tuple(values)) => {
+                for (&et, ev) in elems.iter().zip(values.iter()) {
+                    self.ensure_const_enum_scratches(lw, b, at, et, ev)?;
+                }
+            }
+            (Type::Array { elem, .. }, CtValue::Array(values)) => {
+                for ev in values.iter() {
+                    self.ensure_const_enum_scratches(lw, b, at, elem, ev)?;
+                }
+            }
+            (Type::Nominal { entity, args }, CtValue::Record(values))
+                if self.s.entities.get(entity).kind == EntityKind::Struct =>
+            {
+                if let Some(Header::Record(h)) = self.s.entities.header(entity) {
+                    for f in h.fields.iter().filter(|f| !f.compile_time) {
+                        if let Some((_, fv)) = values.iter().find(|(name, _)| *name == f.name) {
+                            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+                            self.ensure_const_enum_scratches(lw, b, at, fty, fv)?;
+                        }
+                    }
+                }
+            }
+            (Type::Nominal { entity, .. }, CtValue::Variant { .. })
+                if self.s.entities.get(entity).kind == EntityKind::Enum =>
+            {
+                self.ensure_enum_scratch(lw, b, at, ty)?;
+            }
+            (Type::Nominal { entity, args }, CtValue::VariantOf { index, payload, .. })
+                if self.s.entities.get(entity).kind == EntityKind::Enum =>
+            {
+                self.ensure_enum_scratch(lw, b, at, ty)?;
+                if let Some(Header::Enum(h)) = self.s.entities.header(entity)
+                    && let Some(var) = h.variants.get(*index as usize)
+                {
+                    for (&pt, pv) in var.payload.iter().zip(payload.iter()) {
+                        let pt = crate::types::subst::subst(self.s, pt, entity, &args);
+                        self.ensure_const_enum_scratches(lw, b, at, pt, pv)?;
+                    }
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -164,6 +223,16 @@ impl<'a> FnCx<'a> {
                 }
                 self.locate(b, source, at);
                 Ok(Some(b.struct_make(ir, &values)))
+            }
+            Kind::Array(elems) => {
+                let ir = self.ir(lw, at, ty)?.ok_or_else(|| self.not_yet(at, "an array of no run-time value"))?;
+                let mut values = SmallVec::<[Value; 4]>::new();
+                for &e in core.items(*elems) {
+                    values.push(self.field_value(lw, b, source, e)?);
+                }
+                self.locate(b, source, at);
+                let out = b.op("array.make").operands(&values).result(ir).build();
+                Ok(out.iter().next().copied())
             }
             Kind::Field { base, name } => {
                 let bty = self.concrete(core.node(*base).ty);
