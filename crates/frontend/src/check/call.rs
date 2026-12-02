@@ -600,6 +600,38 @@ impl<'a> Checker<'a> {
                 Err(v) => v,
             };
         }
+        // Payload-less enum equality (`target().os == .linux`, `a == b`): compared directly by tag.
+        if (raw_id == self.s.common.eq_eq || raw_id == self.s.common.not_eq)
+            && let [(o0, v0), (o1, v1)] = vals.as_slice()
+        {
+            let enum_ty = match (v0, v1) {
+                (Val::Typed(t0), Val::Typed(t1)) if t0 == t1 => Some((*t0, None)),
+                (Val::Typed(t0), Val::Member(m)) => Some((*t0, Some((*o1, *m)))),
+                (Val::Member(m), Val::Typed(t1)) => Some((*t1, Some((*o0, *m)))),
+                _ => None,
+            };
+            if let Some((ety, member)) = enum_ty
+                && let Type::Nominal { entity, .. } = *self.s.types.get(ety)
+                && self.s.entities.get(entity).kind == EntityKind::Enum
+            {
+                let h = match self.header(entity) {
+                    Ok(Header::Enum(h)) => h,
+                    Ok(_) => return Visit::Error,
+                    Err(v) => return v,
+                };
+                if h.variants.iter().all(|v| v.payload.is_empty()) {
+                    if let Some((m_node, m_name)) = member
+                        && let Err(v) = self.fit(m_node, Val::Member(m_name), ety)
+                    {
+                        return v;
+                    }
+                    return match self.default_type(DefaultType::Bool) {
+                        Ok(b) => Visit::Done(b),
+                        Err(v) => v,
+                    };
+                }
+            }
+        }
         // Direct monomorphic operator cache: skips overload set cloning, candidate iteration, and Fit construction
         // for concrete scalar/nominal operands (including `x + 1`, `w > 0`, `a += b`).
         let is_concrete = |t: TypeId| {

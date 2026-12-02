@@ -60,7 +60,13 @@ impl<'a> FnCx<'a> {
                 Kind::Counted { var, exits: true, .. } => {
                     need[var.0 as usize] = true;
                 }
-                Kind::Variant { .. } | Kind::Const(CtValue::Variant { .. }) => {
+                Kind::Variant { .. }
+                | Kind::Const(CtValue::Variant { .. })
+                | Kind::Const(CtValue::VariantOf { .. }) => {
+                    let ety = self.concrete(node.ty);
+                    self.ensure_enum_scratch(lw, b, node.at, ety)?;
+                }
+                Kind::Call { f, .. } if Some(*f) == self.s.well_known.target_define => {
                     let ety = self.concrete(node.ty);
                     self.ensure_enum_scratch(lw, b, node.at, ety)?;
                 }
@@ -337,6 +343,9 @@ impl<'a> FnCx<'a> {
     fn call(&mut self, lw: &mut Lowerer, b: &mut Builder, source: u32, id: CoreId, f: crate::ids::EntityId, args: &[Arg]) -> Result<Option<Value>, String> {
         let core = self.core;
         let at = core.node(id).at;
+        if crate::comptime::target::is_target_binding(self.s, f) {
+            return self.lower_target_binding(lw, b, source, id, f, args);
+        }
         let Some(Header::Function(h)) = self.s.entities.header(f) else {
             return Err(self.not_yet(at, "a call of something that is no function"));
         };
@@ -400,6 +409,172 @@ impl<'a> FnCx<'a> {
         let result: SmallVec<[Ty; 1]> = self.ir(lw, at, core.node(id).ty)?.into_iter().collect();
         let out = b.op("func.call").operands(&values).results(&result).attr("callee", Attr::sym(name)).build();
         Ok(out.iter().next().copied())
+    }
+
+    /// Lowers a `@compiler(Target.*)` hook directly to DIL constants.
+    fn lower_target_binding(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        id: CoreId,
+        f: crate::ids::EntityId,
+        args: &[Arg],
+    ) -> Result<Option<Value>, String> {
+        use std::borrow::Cow;
+        use std::str::FromStr;
+
+        use dark_lang_features::target::TargetSpec;
+
+        use crate::comptime::fold::Stop;
+        use crate::comptime::target;
+
+        let at = self.core.node(id).at;
+        let result_ty = self.concrete(self.core.node(id).ty);
+        let wk = &self.s.well_known;
+        let some = Some(f);
+
+        let ct_val = if some == wk.target_current || some == wk.target_host || some == wk.target_build_info {
+            match target::eval_target_binding(self.s, self.stages, f, &[], lw.reuse) {
+                Ok(Some(v)) => v,
+                Err(Stop::Wait(k)) => {
+                    if !lw.need.contains(&k) {
+                        lw.need.push(k);
+                    }
+                    return Err(String::new());
+                }
+                _ => return Err(self.not_yet(at, "evaluating `@compiler(Target.*)`")),
+            }
+        } else if some == wk.target_in_comptime {
+            CtValue::Bool(lw.reuse)
+        } else if some == wk.target_has_feature {
+            let Some(Arg::Value(recv_id)) = args.first() else {
+                return Err(self.not_yet(at, "`Target.hasFeature` without a receiver"));
+            };
+            let Some(Arg::Value(name_id)) = args.get(1) else {
+                return Err(self.not_yet(at, "`Target.hasFeature` without a feature name"));
+            };
+            let Some(name) = self.const_str_core(*name_id) else {
+                return Err(self.not_yet(at, "`Target.hasFeature` with a non-constant feature name"));
+            };
+            let spec: Cow<'_, TargetSpec> = self.target_spec_for_core(*recv_id, 0);
+            CtValue::Bool(spec.has_feature(&name))
+        } else if some == wk.target_simd_lanes {
+            let Some(Arg::Value(recv_id)) = args.first() else {
+                return Err(self.not_yet(at, "`Target.simdLanes` without a receiver"));
+            };
+            let Some(Arg::Type(type_node)) = args.get(1) else {
+                return Err(self.not_yet(at, "`Target.simdLanes` without a type argument"));
+            };
+            let elem_ty = self.fold_type(*type_node)?;
+            let spec: Cow<'_, TargetSpec> = self.target_spec_for_core(*recv_id, 0);
+            let lanes = target::simd_lanes(self.s, &spec, elem_ty);
+            CtValue::Int(i128::from(lanes))
+        } else if some == wk.target_define {
+            let Some(Arg::Type(type_node)) = args.first() else {
+                return Err(self.not_yet(at, "`core.build.define` without a type argument"));
+            };
+            let Some(Arg::Value(name_id)) = args.get(1) else {
+                return Err(self.not_yet(at, "`core.build.define` without a name"));
+            };
+            let Some(name) = self.const_str_core(*name_id) else {
+                return Err(self.not_yet(at, "`core.build.define` with a non-constant name"));
+            };
+            let elem_ty = self.fold_type(*type_node)?;
+            match target::eval_define(self.s, self.stages, elem_ty, &name) {
+                Ok(v) => v,
+                Err(Stop::Wait(k)) => {
+                    if !lw.need.contains(&k) {
+                        lw.need.push(k);
+                    }
+                    return Err(String::new());
+                }
+                Err(_) => return Err(self.not_yet(at, "evaluating `core.build.define`")),
+            }
+        } else {
+            return Err(self.not_yet(at, "unknown `@compiler(Target.*)` hook"));
+        };
+
+        let _ = TargetSpec::from_str;
+        self.locate(b, source, at);
+        self.constant(lw, b, at, result_ty, &ct_val)
+    }
+
+    /// Extracts a compile-time string from a Core IR node (string literal `fromString(Bytes)`, `Const(Bytes)`, or `Bytes`).
+    fn const_str_core(&self, id: CoreId) -> Option<String> {
+        match &self.core.node(id).kind {
+            Kind::Bytes(bytes) | Kind::Const(CtValue::Bytes(bytes)) => {
+                std::str::from_utf8(bytes).ok().map(str::to_owned)
+            }
+            Kind::Call { args, .. } => {
+                let [Arg::Value(inner)] = self.core.args(*args) else { return None };
+                self.const_str_core(*inner)
+            }
+            Kind::Struct(fields) => {
+                let [inner] = self.core.items(*fields) else { return None };
+                self.const_str_core(*inner)
+            }
+            Kind::Local(local) if !self.core.local(*local).assigned => {
+                for node in &self.core.nodes {
+                    if let Kind::Let { local: l, value } = &node.kind
+                        && l == local
+                    {
+                        return self.const_str_core(*value);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolves which `TargetSpec` a Core IR expression of type `Target` refers to (e.g. `target()`, `host()`,
+    /// `info().host`, a constant `Target`, or a local initialized from one).
+    fn target_spec_for_core(&self, id: CoreId, depth: u8) -> std::borrow::Cow<'_, dark_lang_features::target::TargetSpec> {
+        use std::borrow::Cow;
+        use std::str::FromStr;
+
+        if depth >= 8 {
+            return Cow::Borrowed(&self.s.build.target);
+        }
+        let wk = &self.s.well_known;
+        match &self.core.node(id).kind {
+            Kind::Call { f, .. } if Some(*f) == wk.target_host => Cow::Borrowed(&self.s.build.host),
+            Kind::Call { f, .. } if Some(*f) == wk.target_current => Cow::Borrowed(&self.s.build.target),
+            Kind::Field { name, .. } => match self.s.stores.identifiers().get(*name) {
+                "host" => Cow::Borrowed(&self.s.build.host),
+                "target" => Cow::Borrowed(&self.s.build.target),
+                _ => Cow::Borrowed(&self.s.build.target),
+            },
+            Kind::Const(CtValue::Record(fields)) => crate::comptime::target::spec_from_target_record(self.s, fields),
+            Kind::Struct(fields) => {
+                if let Some(&triple_node) = self.core.items(*fields).last()
+                    && let Some(triple) = self.const_str_core(triple_node)
+                {
+                    if triple == self.s.build.target.triple.to_string() {
+                        return Cow::Borrowed(&self.s.build.target);
+                    }
+                    if triple == self.s.build.host.triple.to_string() {
+                        return Cow::Borrowed(&self.s.build.host);
+                    }
+                    if let Ok(spec) = dark_lang_features::target::TargetSpec::from_str(&triple) {
+                        return Cow::Owned(spec);
+                    }
+                }
+                Cow::Borrowed(&self.s.build.target)
+            }
+            Kind::Local(local) if !self.core.local(*local).assigned => {
+                for node in &self.core.nodes {
+                    if let Kind::Let { local: l, value } = &node.kind
+                        && l == local
+                    {
+                        return self.target_spec_for_core(*value, depth + 1);
+                    }
+                }
+                Cow::Borrowed(&self.s.build.target)
+            }
+            _ => Cow::Borrowed(&self.s.build.target),
+        }
     }
 
     /// `bytes` as a `Slice(u8)`: a read-only global of them, its address and its length.

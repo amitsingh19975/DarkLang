@@ -483,23 +483,56 @@ impl<'a> Folder<'a> {
 
     fn call(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
-        let callee = self.fold(env, tree.child(n, 0))?;
+        let callee_node = tree.child(n, 0);
         let args: SmallVec<[NodeId; 4]> = tree.nodes(n).skip(1).collect();
-        match callee {
-            CtValue::Builtin(path) => {
+        if tree.kind(callee_node) == K::Member {
+            let base = self.fold(env, tree.child(callee_node, 0))?;
+            let (method_name, _) = self.ident(env.file, tree.child(callee_node, 1));
+            let is_value_recv = match &base {
+                CtValue::Record(fields) => !fields.iter().any(|(k, _)| *k == method_name),
+                CtValue::Variant { .. } | CtValue::VariantOf { .. } => true,
+                _ => false,
+            };
+            if is_value_recv {
                 let mut values = SmallVec::<[CtValue; 4]>::new();
                 for &a in &args {
                     values.push(self.fold(env, a)?);
                 }
+                self.generic_stop(&values)?;
+                if let Some(v) = crate::comptime::target::eval_build_method(
+                    self.s,
+                    self.stages,
+                    &base,
+                    method_name,
+                    &values,
+                )? {
+                    return Ok(v);
+                }
+                return self.fail(env, n, Problem::NeedsVm);
+            }
+            let callee = self.member(env, callee_node, base, method_name)?;
+            return self.call_callee(env, n, callee, &args);
+        }
+        let callee = self.fold(env, callee_node)?;
+        self.call_callee(env, n, callee, &args)
+    }
+
+    fn call_callee(&mut self, env: &Env, n: NodeId, callee: CtValue, args: &[NodeId]) -> Result<CtValue, Stop> {
+        match callee {
+            CtValue::Builtin(path) => {
+                let mut values = SmallVec::<[CtValue; 4]>::new();
+                for &a in args {
+                    values.push(self.fold(env, a)?);
+                }
                 self.builtin(env, n, &path, &values)
             }
-            CtValue::Function(f) => self.call_fn(env, n, f, &args),
+            CtValue::Function(f) => self.call_fn(env, n, f, args),
             CtValue::Type(t) => match self.s.types.get(t) {
                 // a generic type applied to its arguments: `Pair(i32)`
                 Type::Nominal { entity, args: none } if none.is_empty() => {
                     let entity = *entity;
                     let mut values = Vec::with_capacity(args.len());
-                    for &a in &args {
+                    for &a in args {
                         values.push(self.fold(env, a)?);
                     }
                     let params: &[crate::types::header::Generic] = match self.header(entity)? {
@@ -601,6 +634,11 @@ impl<'a> Folder<'a> {
         // Fast path: all parameters supplied, no defaults needed -> look up memo directly without building Env.
         if args.len() == h.params.len() {
             self.generic_stop(args)?;
+            if crate::comptime::target::is_target_binding(self.s, f)
+                && let Some(v) = crate::comptime::target::eval_target_binding(self.s, self.stages, f, args, true)?
+            {
+                return Ok(v);
+            }
             let key: (EntityId, SmallVec<[CtValue; 4]>) = (f, args.iter().cloned().collect());
             if let Some(caches) = self.caches.as_deref()
                 && let Some(v) = caches.memo.get(&key)
@@ -664,6 +702,11 @@ impl<'a> Folder<'a> {
         }
         // a generic signature computes it at each call, whatever the body
         self.generic_stop(&values)?;
+        if crate::comptime::target::is_target_binding(self.s, f)
+            && let Some(v) = crate::comptime::target::eval_target_binding(self.s, self.stages, f, &values, true)?
+        {
+            return Ok(v);
+        }
         let Some(body) = h.body else {
             return self.fail(env, n, Problem::NeedsVm);
         };
@@ -881,6 +924,12 @@ impl<'a> Folder<'a> {
         self.generic_stop(std::slice::from_ref(&b))?;
         let v = match (op.as_ref(), a, b) {
             ("&&" | "||", _, CtValue::Bool(b)) => CtValue::Bool(b),
+            ("==" | "!=", CtValue::Variant { ty, index }, CtValue::Member(name))
+            | ("==" | "!=", CtValue::Member(name), CtValue::Variant { ty, index }) => {
+                let resolved = self.variant(env, n, ty, name)?;
+                let eq = resolved == Some(CtValue::Variant { ty, index });
+                CtValue::Bool(if op.as_ref() == "==" { eq } else { !eq })
+            }
             ("==", a, b) => CtValue::Bool(a == b),
             ("!=", a, b) => CtValue::Bool(a != b),
             (op, CtValue::Int(a), CtValue::Int(b)) => {

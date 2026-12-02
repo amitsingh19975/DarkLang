@@ -46,7 +46,7 @@ impl FnCx<'_> {
     }
 
     /// The payload types of variant `index` of `ty` (in this instance).
-    fn payload_types(&self, at: NodeId, ty: TypeId, index: u32) -> Result<SmallVec<[TypeId; 2]>, String> {
+    pub(super) fn payload_types(&self, at: NodeId, ty: TypeId, index: u32) -> Result<SmallVec<[TypeId; 2]>, String> {
         let Type::Nominal { entity, args } = self.s.types.get(ty) else { return Err(self.not_yet(at, "a variant of a type that is no enum")) };
         let Some(Header::Enum(h)) = self.s.entities.header(*entity) else { return Err(self.not_yet(at, "a variant of a type that is no enum")) };
         let v = h.variants.get(index as usize).ok_or_else(|| self.not_yet(at, "a variant the enum doesn't have"))?;
@@ -54,7 +54,7 @@ impl FnCx<'_> {
     }
 
     /// The IR type the payload of variant `index` is stored as: its one value's, or a tuple of them.
-    fn payload_ir(&mut self, lw: &mut Lowerer, at: NodeId, ty: TypeId, index: u32) -> Result<(Option<Ty>, usize), String> {
+    pub(super) fn payload_ir(&mut self, lw: &mut Lowerer, at: NodeId, ty: TypeId, index: u32) -> Result<(Option<Ty>, usize), String> {
         let tys = self.payload_types(at, ty, index)?;
         let count = tys.len();
         let ir = match tys.as_slice() {
@@ -123,7 +123,7 @@ impl FnCx<'_> {
     }
 
     /// `v` read as `to` (the same bytes): through the scratch slot of the larger of the two.
-    fn pun(&mut self, b: &mut Builder, v: Value, to: Ty) -> Value {
+    pub(super) fn pun(&mut self, b: &mut Builder, v: Value, to: Ty) -> Value {
         if v.ty() == to {
             return v;
         }

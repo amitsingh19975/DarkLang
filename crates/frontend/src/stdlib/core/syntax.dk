@@ -18,7 +18,8 @@
 
 use .fmt.{ Writer, Format }
 use .slice.{ Slice }
-use .base.{ u8, u32 }
+use .str.{ str }
+use .base
 builtin :: use @compiler(builtin)
 
 /// Opaque compile-time handle to a single lexed token.
@@ -208,28 +209,221 @@ extend Code {
     @compiler(Code.debug) debug :: fn(self, w: inout Writer, f: Format)
 
     /// Returns the grammar [`Category`] of this code fragment.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// expr := #code { 1 + 2 }
+    /// assert(expr.kind() == .expr)
+    /// ```
     @compiler(Code.kind)
     kind :: fn(self) -> Category
 
     /// Returns the raw source bytes as originally written.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// expr := #code { 1 + 2 }
+    /// assert(expr.text().len() > 0)
+    /// ```
     @compiler(Code.text)
     text :: fn(self) -> Slice(u8)
 
     /// Returns the source [`Span`] where this code was written or quoted.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// expr := #code { x + 1 }
+    /// loc := Loc.of(expr.span())
+    /// ```
     @compiler(Code.span)
     span :: fn(self) -> Span
 
     /// Parses dynamically constructed source bytes [`s`] using quote grammar into [`Code`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// expr := Code.parse("1 + 2".bytes)
+    /// assert(expr.isExpr())
+    /// ```
     @compiler(Code.parse)
     parse :: fn(s: Slice(u8)) -> Code
 
+    /// Parses dynamically constructed source text [`s`] using quote grammar into [`Code`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// expr := Code.parse("1 + 2")
+    /// assert(expr.isExpr())
+    /// ```
+    parse :: fn(s: str) -> Code = Code.parse(s.bytes)
+
     /// Returns the child statements of a block code fragment.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// block := #code {
+    ///     a := 1
+    ///     b := 2
+    /// }
+    /// assert(block.statements().len() == 2)
+    /// ```
     @compiler(Code.statements)
     statements :: fn(self) -> Slice(Code)
 
+    /// Returns the direct child syntax fragments of this [`Code`] node.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// expr := #code { a + b }
+    /// assert(expr.nodes().len() == 2)
+    /// ```
+    @compiler(Code.nodes)
+    nodes :: fn(self) -> Slice(Code)
+
+    /// Returns the lexed [`Token`]s belonging to this [`Code`] fragment without stringifying.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// expr := #code { a + b }
+    /// assert(expr.tokens().len() == 3)
+    /// ```
+    @compiler(Code.tokens)
+    tokens :: fn(self) -> Slice(Token)
+
     /// Classifies this unchecked syntax fragment into a curated [`Form`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// stmt := #code { foo(1, 2) }
+    /// match stmt.form() {
+    ///     .call(callee, args) => assert(args.len() == 2),
+    ///     _ => panic("expected call"),
+    /// }
+    /// ```
     @compiler(Code.form)
     form :: fn(self) -> Form
+
+    /// Returns an empty [`Code`] fragment (a no-op in statement or item position).
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// noop := Code.empty()
+    /// assert(noop.isEmpty())
+    /// ```
+    empty :: fn() -> Code = #code {}
+
+    /// Returns a unit expression (`()`) [`Code`] fragment for expression-position no-ops.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// val := Code.unit()
+    /// assert(val.isExpr())
+    /// ```
+    unit :: fn() -> Code = #code { () }
+
+    /// Returns `true` when this code fragment has no child syntax nodes.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// assert(Code.empty().isEmpty())
+    /// assert(!(#code { a := 1 }).isEmpty())
+    /// ```
+    isEmpty :: fn(self) -> bool = self.nodes().len() == 0
+
+    /// Returns `true` when this fragment's grammar [`Category`] is [`Category.stmt`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// stmt := #code { x = 1 }
+    /// assert(stmt.isStmt())
+    /// ```
+    isStmt :: fn(self) -> bool = self.kind() == .stmt
+
+    /// Returns `true` when this fragment's grammar [`Category`] is [`Category.expr`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// expr := #code { 1 + 2 }
+    /// assert(expr.isExpr())
+    /// ```
+    isExpr :: fn(self) -> bool = self.kind() == .expr
+
+    /// Returns `true` when this fragment's grammar [`Category`] is [`Category.item`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// item := #code { answer :: fn() -> i32 = 42 }
+    /// assert(item.isItem())
+    /// ```
+    isItem :: fn(self) -> bool = self.kind() == .item
+
+    /// Returns `true` when this fragment's grammar [`Category`] is [`Category.type`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// ty := #code { Option(i32) }
+    /// assert(ty.isType())
+    /// ```
+    isType :: fn(self) -> bool = self.kind() == .type
+
+    /// Returns `true` when this fragment's grammar [`Category`] is [`Category.pat`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// pat := #code { .some(x) }
+    /// assert(pat.isPat())
+    /// ```
+    isPat :: fn(self) -> bool = self.kind() == .pat
+
+    /// Sequences `self` followed by [`next`] into a single [`Code`] fragment.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// combined := (#code { a := 1 }).then(#code { b := a + 1 })
+    /// assert(combined.statements().len() == 2)
+    /// ```
+    then :: fn(self, next: Code) -> Code = #code {
+        #insert(self)
+        #insert(next)
+    }
+
+    /// Wraps this code fragment in its own lexical `{ ... }` block scope.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// scoped := (#code { tmp := 1 }).inBlock()
+    /// assert(!scoped.isEmpty())
+    /// ```
+    inBlock :: fn(self) -> Code = #code { { #insert(self) } }
+
+    /// Wraps this expression code fragment in parentheses to preserve operator precedence when spliced.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// sum := (#code { 1 + 2 }).parens()
+    /// doubled := #code { #insert(sum) * 2 }
+    /// ```
+    parens :: fn(self) -> Code = #code { (#insert(self)) }
 }
 
 /// Curated, stable classification of unchecked [`Code`] statements and expressions.

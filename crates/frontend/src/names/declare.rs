@@ -132,15 +132,19 @@ impl Declarer<'_> {
                 for m in self.tree.nodes(n).skip(3).filter(|&m| self.tree.kind(m) == K::Const) {
                     let Some((name, _)) = self.ident(self.tree.child(m, 1)) else { continue };
                     let kind = self.const_kind(m);
+                    let attrs = self.tree.child(m, 0);
                     let id = make(Entity {
                         kind,
                         name: Some(name),
                         file: self.file,
                         node: m,
-                        visibility: self.visibility(self.tree.child(m, 0)),
+                        visibility: self.visibility(attrs),
                         owner: Some(ext),
                     });
                     self.computed_arguments(m, id, make);
+                    if let Some(path) = self.tree.compiler_binding(self.tokens, attrs, self.common.compiler) {
+                        self.bindings.push((path, id));
+                    }
                     members.push((name, id));
                 }
                 self.scope.add_extension(ext, members);

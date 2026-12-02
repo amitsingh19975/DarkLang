@@ -10,7 +10,131 @@
 //! - [`Workspace::bare`]: neither. No forms and no types but the IR's; a program brings its own (`use.syntax`, `use`),
 //!   which is how a `core` is written.
 
+use dark_lang_adt::map::FastMap;
+use dark_lang_features::{cpu::CpuArch, os::OperatingSystem, target::TargetSpec};
+
+use crate::comptime::value::CtValue;
 use crate::ids::PackageId;
+
+/// Active build profile (discriminants match `core.compiler.BuildMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum BuildMode {
+    #[default]
+    Debug = 0,
+    Release = 1,
+    Profile = 2,
+    Test = 3,
+}
+
+/// Compiler optimization goal (discriminants match `core.compiler.OptLevel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum OptLevel {
+    #[default]
+    None = 0,
+    Size = 1,
+    Speed = 2,
+}
+
+/// Output artifact kind (discriminants match `core.compiler.OutputKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum OutputKind {
+    #[default]
+    Executable = 0,
+    StaticLibrary = 1,
+    SharedLibrary = 2,
+}
+
+/// Runtime reflection metadata level (discriminants match `core.compiler.InfoLevel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum InfoLevel {
+    None = 0,
+    Minimal = 1,
+    #[default]
+    Full = 2,
+}
+
+/// Target and build metadata exposed to user code via `core.build` (`@compiler(Target.*)`).
+#[derive(Debug, Clone)]
+pub struct BuildConfig {
+    /// Target machine this compilation emits code for.
+    pub target: TargetSpec,
+    /// Host machine running the compiler and compile-time VM.
+    pub host: TargetSpec,
+    /// Active build profile.
+    pub mode: BuildMode,
+    /// Active optimization goal.
+    pub opt: OptLevel,
+    /// Output artifact kind.
+    pub output: OutputKind,
+    /// Emitted runtime reflection metadata level.
+    pub info_level: InfoLevel,
+    /// Whether link-time optimization is enabled.
+    pub lto: bool,
+    /// Whether hot-reload shared library mode is active.
+    pub hot_reload: bool,
+    /// Whether this build links the platform C library (`libc` / `libSystem` / UCRT).
+    pub link_libc: bool,
+    /// User-supplied compile-time constants (`core.build.define`).
+    pub defines: FastMap<String, CtValue>,
+}
+
+impl BuildConfig {
+    /// Default configuration targeting the current host machine in debug mode.
+    pub fn host() -> Self {
+        let host = TargetSpec::host(false);
+        let link_libc = Self::default_link_libc(&host);
+        BuildConfig {
+            target: host.clone(),
+            host,
+            mode: BuildMode::Debug,
+            opt: OptLevel::None,
+            output: OutputKind::Executable,
+            info_level: InfoLevel::Full,
+            lto: false,
+            hot_reload: false,
+            link_libc,
+            defines: FastMap::default(),
+        }
+    }
+
+    /// Whether `target` links the platform C library by default (hosted OS targets yes; freestanding/wasm/GPU no).
+    pub fn default_link_libc(target: &TargetSpec) -> bool {
+        if matches!(target.triple.arch, CpuArch::Wasm32 | CpuArch::Wasm64) {
+            return false;
+        }
+        matches!(
+            target.triple.os,
+            OperatingSystem::Linux
+                | OperatingSystem::Windows
+                | OperatingSystem::MacOS
+                | OperatingSystem::Darwin
+                | OperatingSystem::IOS
+                | OperatingSystem::TvOS
+                | OperatingSystem::WatchOS
+                | OperatingSystem::VisionOS
+                | OperatingSystem::Android
+                | OperatingSystem::FreeBSD
+                | OperatingSystem::OpenBSD
+                | OperatingSystem::NetBSD
+                | OperatingSystem::DragonFly
+                | OperatingSystem::Solaris
+                | OperatingSystem::Illumos
+                | OperatingSystem::Haiku
+                | OperatingSystem::Redox
+                | OperatingSystem::Fuchsia
+        )
+    }
+}
+
+impl Default for BuildConfig {
+    fn default() -> Self {
+        Self::host()
+    }
+}
 
 #[derive(Default)]
 pub struct Workspace {

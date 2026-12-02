@@ -685,10 +685,24 @@ fn run_frontend(args: &Args) {
     use dark_lang_frontend::ids::EntityId;
     use dark_lang_frontend::units::entity::EntityKind;
     use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
-    use dark_lang_frontend::workspace::Workspace;
+    use dark_lang_frontend::workspace::{BuildConfig, BuildMode, OptLevel, Workspace};
 
     let consumer = Arc::new(ErrorTrackingConsumer::new(StreamConsumer::stderr(ColorChoice::Auto)));
     let mut fe = Frontend::new(consumer.clone());
+    let mut build = BuildConfig::host();
+    if let Some(spec) = &args.target {
+        let parsed: dark_lang_features::target::TargetSpec = spec.parse().unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        });
+        build.link_libc = BuildConfig::default_link_libc(&parsed);
+        build.target = parsed;
+    }
+    if args.release {
+        build.mode = BuildMode::Release;
+        build.opt = OptLevel::Speed;
+    }
+    fe.set_build_config(build);
     let mut files = Vec::new();
     let lib_dir = args.lib_dir.clone().or_else(|| std::env::var("DARK_LIB_DIR").ok());
     let mut load = |fe: &mut Frontend, name: &str| {

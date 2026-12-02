@@ -58,23 +58,72 @@ impl<'a> FnCx<'a> {
                         }
                         Ok(Some(b.struct_make(ir, &fields)))
                     }
-                    // a payload-less enum is its tag
-                    (EntityKind::Enum, Some(Header::Enum(h)), CtValue::Variant { ty: e, index }) if *e == entity => {
-                        let mut next = 0i128;
-                        for (i, var) in h.variants.iter().enumerate() {
-                            let value = var.value.unwrap_or(next);
-                            if i as u32 == *index {
-                                return Ok(Some(b.const_int(ir, value)));
-                            }
-                            next = value + 1;
-                        }
-                        Err(cant(self))
+                    // an enum variant (payload-less or payload-bearing, such as `Option(T)`)
+                    (EntityKind::Enum, Some(Header::Enum(_)), CtValue::Variant { ty: e, index }) if *e == entity => {
+                        self.const_variant(lw, b, n, ty, *index, &[])
+                    }
+                    (EntityKind::Enum, Some(Header::Enum(_)), CtValue::VariantOf { ty: e, index, payload })
+                        if *e == entity =>
+                    {
+                        self.const_variant(lw, b, n, ty, *index, payload)
                     }
                     _ => Err(cant(self)),
                 }
             }
             _ => Err(cant(self)),
         }
+    }
+
+    /// Lowers a compile-time enum variant (with optional payload values) into its DIL representation.
+    fn const_variant(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        n: NodeId,
+        ty: TypeId,
+        index: u32,
+        payload: &[CtValue],
+    ) -> Result<Option<Value>, String> {
+        let (tag_ty, storage) = self.enum_parts(lw, n, ty)?;
+        let tag = self.tag_value(n, ty, index)?;
+        let Some((enum_ir, storage_ty)) = storage else {
+            return Ok(Some(b.const_int(tag_ty, tag)));
+        };
+        let (pty, _) = self.payload_ir(lw, n, ty, index)?;
+        let stored = match pty {
+            Some(pty) => {
+                let ptys = self.payload_types(n, ty, index)?;
+                if ptys.len() != payload.len() {
+                    return Err(self.not_yet(n, "a compile-time enum variant with mismatched payload"));
+                }
+                let mut values = SmallVec::<[Value; 2]>::new();
+                for (&pt, pv) in ptys.iter().zip(payload.iter()) {
+                    values.push(self.field(lw, b, n, pt, pv)?);
+                }
+                let p = match values.as_slice() {
+                    [one] => *one,
+                    many => b.struct_make(pty, many),
+                };
+                self.pun(b, p, storage_ty)
+            }
+            None => {
+                let slot = self
+                    .scratch
+                    .get(&storage_ty)
+                    .copied()
+                    .ok_or_else(|| self.not_yet(n, "an enum with no storage slot"))?;
+                b.op("llvm.load")
+                    .operand(slot)
+                    .result(storage_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Value::POISON)
+            }
+        };
+        let tag = b.const_int(tag_ty, tag);
+        Ok(Some(b.struct_make(enum_ir, &[tag, stored])))
     }
 
     /// A field's or an element's value: a `()` one is an empty struct in its aggregate's layout.

@@ -208,6 +208,28 @@ impl<'a> Desugarer<'a> {
             let ty = self.ty(n)?;
             return Ok(self.node(Kind::Fold(n), ty, n));
         }
+        // Payload-less enum equality (`target().os == .linux`, `a != b`): compared directly by tag.
+        if (id == Some(c.eq_eq) || id == Some(c.not_eq))
+            && self.side.res(n) == Resolution::None
+            && operands.len() == 2
+            && let Ok(lhs_ty) = self.ty(operands[0])
+            && let Type::Nominal { entity, .. } = *self.s.types.get(lhs_ty)
+            && self.s.entities.get(entity).kind == EntityKind::Enum
+            && let Some(Header::Enum(h)) = self.header(entity)
+            && h.variants.iter().all(|v| v.payload.is_empty())
+        {
+            let ty = self.ty(n)?;
+            let is_eq = id == Some(c.eq_eq);
+            if h.variants.len() <= 1 {
+                let _ = self.expr(operands[0])?;
+                let _ = self.expr(operands[1])?;
+                return Ok(self.node(Kind::Bool(is_eq), ty, n));
+            }
+            let a = self.expr(operands[0])?;
+            let b = self.expr(operands[1])?;
+            let eq = self.node(Kind::Compare { op: super::core::Cmp::Eq, a, b }, ty, n);
+            return Ok(if is_eq { eq } else { self.node(Kind::Not(eq), ty, n) });
+        }
         // Zero-alloc compound assignment detection: only check trailing `=` when the resolved function has a different name.
         let compound = match (id, self.side.res(n)) {
             (Some(op_id), Resolution::Entity(f)) if self.s.entities.get(f).name != Some(op_id) => {

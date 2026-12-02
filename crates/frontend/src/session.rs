@@ -30,7 +30,7 @@ use crate::types::ty::TypeTable;
 use crate::units::entity::Entities;
 use crate::units::{EntityStage, FileStage, Key, Stage, Stages, UnitId};
 use crate::vm::CompileVm;
-use crate::workspace::Workspace;
+use crate::workspace::{BuildConfig, Workspace};
 
 /// Cached well-known `@compiler(...)` binding entities so hot paths never hash path strings.
 #[derive(Default)]
@@ -50,6 +50,13 @@ pub struct WellKnownBindings {
     pub option: Option<EntityId>,
     pub type_info: Option<EntityId>,
     pub calling_convention: Option<EntityId>,
+    pub target_current: Option<EntityId>,
+    pub target_host: Option<EntityId>,
+    pub target_build_info: Option<EntityId>,
+    pub target_in_comptime: Option<EntityId>,
+    pub target_has_feature: Option<EntityId>,
+    pub target_simd_lanes: Option<EntityId>,
+    pub target_define: Option<EntityId>,
 }
 
 /// Dense per-file side-table storage indexed directly by [`FileId`] (O(1) array indexing, zero hashing).
@@ -181,8 +188,10 @@ pub struct Session {
     pub well_known: WellKnownBindings,
     /// Set once every file of every trusted package has reached `Declared`.
     pub(crate) trusted_declared: bool,
-    /// How the target lays values out (sizes, alignments): the machine the compiler runs on, until targets are chosen.
+    /// How the target lays values out (sizes, alignments): tracks `build.target`.
     pub rules: Rules,
+    /// Target and build metadata exposed through `core.build` (`@compiler(Target.*)`).
+    pub build: BuildConfig,
     /// Lazy side cache of extracted documentation (empty on normal builds).
     pub docs: crate::doc::DocCache,
 }
@@ -193,6 +202,8 @@ impl Session {
         let common = CommonIds::new(&stores);
         let words = Words::new(&stores);
         let vm = CompileVm::new(stores.clone());
+        let build = BuildConfig::host();
+        let rules = Rules::of(&build.target);
         Session {
             ops: Operators::standard(&stores),
             common,
@@ -209,7 +220,8 @@ impl Session {
             memo: CallMemo::default(),
             check_caches: CheckCaches::default(),
             reported: FastSet::default(),
-            rules: Rules::of(&TargetSpec::host(false)),
+            rules,
+            build,
             bindings: FastMap::default(),
             well_known: WellKnownBindings::default(),
             trusted_declared: false,
@@ -355,6 +367,13 @@ impl Session {
             "RangeInclusive" => self.well_known.range_inclusive = Some(id),
             "Type.info" => self.well_known.type_info = Some(id),
             "CallingConvention" => self.well_known.calling_convention = Some(id),
+            "Target.current" => self.well_known.target_current = Some(id),
+            "Target.host" => self.well_known.target_host = Some(id),
+            "Target.buildInfo" => self.well_known.target_build_info = Some(id),
+            "Target.inComptime" => self.well_known.target_in_comptime = Some(id),
+            "Target.hasFeature" => self.well_known.target_has_feature = Some(id),
+            "Target.simdLanes" => self.well_known.target_simd_lanes = Some(id),
+            "Target.define" => self.well_known.target_define = Some(id),
             _ => {}
         }
         self.bindings.insert(path, id);
@@ -529,6 +548,25 @@ impl Frontend {
     pub fn set_workspace(&mut self, workspace: Workspace) {
         self.session.workspace = workspace;
         self.session.trusted_declared = false;
+    }
+
+    /// Overrides the compilation target (updating layout rules and default `link_libc` accordingly).
+    /// Call before running type-checking or lowering.
+    pub fn set_target(&mut self, target: TargetSpec) {
+        self.session.build.link_libc = BuildConfig::default_link_libc(&target);
+        self.session.rules = Rules::of(&target);
+        self.session.build.target = target;
+    }
+
+    /// Replaces the full [`BuildConfig`] (updating layout rules from `build.target`).
+    pub fn set_build_config(&mut self, build: BuildConfig) {
+        self.session.rules = Rules::of(&build.target);
+        self.session.build = build;
+    }
+
+    /// Registers a compile-time constant queryable via `core.build.define($T, name)`.
+    pub fn define(&mut self, name: impl Into<String>, value: crate::comptime::value::CtValue) {
+        self.session.build.defines.insert(name.into(), value);
     }
 
     /// Adds every `.dk` file of the folder `dir` to `package`, in name order: how a driver loads a library (the stdlib

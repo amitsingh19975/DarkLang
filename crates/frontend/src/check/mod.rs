@@ -546,8 +546,19 @@ impl Walk {
             let before = c.walk.deferred.len();
             if before > 0 {
                 let deferred = std::mem::take(&mut c.walk.deferred);
+                let arms_bloom = c.walk.arms_bloom;
+                let mut waiting_arm = false;
                 for n in deferred {
                     c.one(n, &mut keys);
+                    if (arms_bloom & node_bloom_bit(n)) != 0
+                        && c.side.state(n) == NodeState::Deferred
+                        && c.walk.arms.contains_key(&n)
+                    {
+                        waiting_arm = true;
+                    }
+                }
+                if waiting_arm && !keys.is_empty() {
+                    return keys;
                 }
             }
             let mut progressed = c.walk.deferred.len() < before;

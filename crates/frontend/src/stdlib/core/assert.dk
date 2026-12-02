@@ -1,6 +1,6 @@
 //! Runtime and compile-time assertions and unrecoverable panics.
 //!
-//! Both [`assert`] and [`panic`] attach source locations ([`Loc`]) and optional
+//! [`assert`], [`debugAssert`], and [`panic`] attach source locations ([`Loc`]) and optional
 //! diagnostic [`Label`]s so failures highlight the exact failing sub-expressions.
 
 use .syntax.{ Code }
@@ -10,6 +10,7 @@ use.syntax .syntax      // the forms: `if`, `for`, `match`
 use .slice.{ Slice }
 use .base
 builtin :: use @compiler(builtin)
+use .build.{ info }
 
 /// Stops the program when [`cond`] evaluates to `false`, in every build configuration.
 ///
@@ -37,6 +38,32 @@ assert :: fn(
     // `cf.assert %cond, "..." label p "..." ~t` with `~t = [whole = loc(...), p = loc(...)]`: the failure path is cold and traps with the
     // message and the marked source.
     return #code { builtin.assert(#insert(cond), #insert(msg), loc = #insert(Loc.of(cond.span())), labels = #insert(labels)) }
+}
+
+/// Stops the program when [`cond`] evaluates to `false` in debug and test builds only.
+///
+/// Expands to [`assert`] when `info().isDebug() || info().isTest()`, and expands to
+/// [`Code.empty`] in `release` and `profile` builds. Because [`cond`] is not spliced into
+/// optimized builds, it is never evaluated there—do not rely on side effects inside [`cond`].
+///
+/// # Examples
+///
+/// ```dark ignore
+/// debugAssert(index < len, "index in bounds")
+/// ```
+debugAssert :: fn(
+    /// Condition expression evaluated once in debug/test builds; must have type `bool`.
+    cond: Code,
+    /// Optional compile-time message describing the invariant.
+    message: str = "",
+    /// Optional source [`Label`]s highlighting sub-expressions captured with `expr#name`.
+    labels: Slice(Label) = [],
+) -> Code {
+    #if info().isDebug() || info().isTest() {
+        return assert(cond, message, labels)
+    } else {
+        return Code.empty()
+    }
 }
 
 /// Immediately terminates execution with [`msg`] and a source-annotated backtrace.

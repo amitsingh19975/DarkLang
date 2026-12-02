@@ -1034,3 +1034,185 @@ zero :: fn() -> i64 = 5
     let (_, report) = lowered_reporting("main :: fn() -> i64 {\n    k: i32 = 1\n    return k.(i64)\n}\n");
     assert!(report.contains("E270"), "{report}");
 }
+
+/// Lowers and runs `src` after applying `configure` to the [`Frontend`] (for custom targets, build config, defines).
+fn run_with(src: &str, configure: impl FnOnce(&mut Frontend)) -> Result<Value, String> {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    configure(&mut fe);
+    let core = fe.add_package("core");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("the core library");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", format!("use core.base\n{src}"));
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file
+                && matches!(entity.kind, EntityKind::Function(_))
+                && entity.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("a main");
+    let lowered = lower(&mut fe, &[main]);
+    let report = consumer.take();
+    let lowered = match lowered {
+        Ok(p) => p,
+        Err(e) => return Err(format!("{e}\n{report}")),
+    };
+    assert!(report.is_empty(), "{report}");
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&lowered.built).map_err(|e| format!("loads: {e}"))?;
+    vm.call(&lowered.roots[0].1, &[])
+}
+
+/// `@compiler(Target.*)` hooks fold in `#if` (skipping untaken branches) and lower cleanly to runtime values.
+#[test]
+fn core_build_target_and_build_info() {
+    use dark_lang_features::target::TargetSpec;
+    use dark_lang_frontend::workspace::{BuildConfig, BuildMode, OptLevel};
+
+    // 1. Default host target: comptime `#if` and runtime queries agree
+    let src = "use core.build.{ target, host, info, inComptime }
+main :: fn() -> i64 {
+    score: i64 = 0
+    #if target().pointerWidth == 64 {
+        score += 10
+    } else {
+        // untaken branch: invalid code must be skipped
+        score += nonexistent_symbol()
+    }
+    #if info().isDebug() {
+        score += 20
+    } else {
+        score += nonexistent_symbol()
+    }
+    #if inComptime() {
+        score += 30
+    } else {
+        score += nonexistent_symbol()
+    }
+    // runtime `inComptime()` must be false, while `#run inComptime()` must be true
+    if !inComptime() {
+        score += 40
+    }
+    ct := #run inComptime()
+    if ct {
+        score += 50
+    }
+    // target() == host() by default
+    if target().pointerWidth == host().pointerWidth && target().simdLanes(f32) >= 1 {
+        score += 60
+    }
+    return score
+}
+";
+    assert_eq!(run(src, &[]), Ok(Value::Int(210)));
+
+    // 2. Cross-compilation: `target()` reflects Linux x86_64 musl while `host()` stays the real host
+    let cross_src = "use core.build.{ target, host, info }
+main :: fn() -> i64 {
+    score: i64 = 0
+    #if target().os == .linux && target().arch == .x86_64 && target().env == .musl && target().isUnix() && !target().isApple() {
+        score += 100
+    } else {
+        score += nonexistent_symbol()
+    }
+    #if target().abi == .sysV && target().isLittleEndian() && !target().requiresLibc() {
+        score += 20
+    } else {
+        score += nonexistent_symbol()
+    }
+    #if info().isRelease() && !info().isDebug() && info().opt == .speed && info().lto && !info().linkLibc {
+        score += 3
+    } else {
+        score += nonexistent_symbol()
+    }
+    // runtime fields match too
+    t := target()
+    if t.os == .linux && t.arch == .x86_64 && t.env == .musl && t.pointerWidth == 64 && t.cacheLineSize == 64 {
+        score += 1000
+    }
+    // host() still matches the actual host machine (not overridden by set_target)
+    if host().pointerWidth == 64 || host().pointerWidth == 32 {
+        score += 1
+    }
+    return score
+}
+";
+    let linux_musl: TargetSpec = "x86_64-unknown-linux-musl".parse().expect("valid triple");
+    let got = run_with(cross_src, |fe| {
+        let mut cfg = BuildConfig::host();
+        cfg.target = linux_musl.clone();
+        cfg.mode = BuildMode::Release;
+        cfg.opt = OptLevel::Speed;
+        cfg.lto = true;
+        cfg.link_libc = false;
+        fe.set_build_config(cfg);
+    });
+    assert_eq!(got, Ok(Value::Int(1124)));
+}
+
+/// `Target.hasFeature`, `Target.simdLanes`, and `core.build.define` work in both `#if`/constants and runtime code.
+#[test]
+fn core_build_features_simd_and_define() {
+    use dark_lang_features::target::TargetSpec;
+    use dark_lang_frontend::comptime::value::CtValue;
+
+    let mut x86_avx2: TargetSpec = "x86_64-unknown-linux-gnu".parse().expect("valid triple");
+    x86_avx2.features.push("+avx2".to_string());
+    x86_avx2.vec_ext = dark_lang_features::simd::VecExt::Avx2;
+
+    let src = "use core.build.{ target, define }
+use core.str
+PORT :: define(i32, \"PORT\").unwrapOr(80)
+MISSING :: define(i32, \"MISSING\").unwrapOr(99)
+VER :: define(str, \"VERSION\").unwrapOr(\"dev\")
+main :: fn() -> i64 {
+    score: i64 = 0
+    #if target().hasFeature(\"avx2\") && !target().hasFeature(\"neon\") {
+        score += 10
+    } else {
+        score += nonexistent_symbol()
+    }
+    #if target().simdLanes(f32) == 8 && target().simdLanes(f64) == 4 {
+        score += 20
+    } else {
+        score += nonexistent_symbol()
+    }
+    #if define(i32, \"PORT\").isSome() && define(i32, \"MISSING\").isNone() {
+        score += 30
+    } else {
+        score += nonexistent_symbol()
+    }
+    // runtime calls to hasFeature, simdLanes, and define
+    if target().hasFeature(\"avx2\") && !target().hasFeature(\"neon\") {
+        score += 1
+    }
+    score += target().simdLanes(f32).to(i64)
+    score += PORT
+    score += MISSING
+    // runtime define returning Option(i32)
+    p := define(i32, \"PORT\").unwrapOr(0)
+    m := define(i32, \"MISSING\").unwrapOr(7)
+    bad := define(bool, \"PORT\").unwrapOr(false)
+    if !bad {
+        score += p.to(i64) + m.to(i64)
+    }
+    if VER.len() == 5 {
+        score += 100
+    }
+    return score
+}
+";
+    let got = run_with(src, |fe| {
+        fe.set_target(x86_avx2);
+        fe.define("PORT", CtValue::Int(8080));
+        fe.define("VERSION", CtValue::Bytes(b"1.2.3".to_vec().into()));
+    });
+    // 10 + 20 + 30 + 1 + 8 + 8080 + 99 + 8080 + 7 + 100 = 16435
+    assert_eq!(got, Ok(Value::Int(16435)));
+}

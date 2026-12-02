@@ -114,6 +114,14 @@ impl<'a> FnCx<'a> {
         for node in &self.core.nodes {
             check_ty(node.ty);
         }
+        drop(check_ty);
+        for node in &self.core.nodes {
+            if let crate::desugar::core::Kind::Call { f, .. } = &node.kind
+                && crate::comptime::target::is_target_binding(self.s, *f)
+            {
+                crate::comptime::target::prewarm_target_binding(self.s, self.stages, *f, &mut lw.need);
+            }
+        }
     }
 
     /// Each parameter's IR type; none for a compile-time one (`$U: type`), which the instance holds instead, and for `()`.

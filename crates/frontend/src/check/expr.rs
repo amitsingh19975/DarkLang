@@ -184,8 +184,31 @@ impl<'a> Checker<'a> {
             EntityKind::Constant | EntityKind::Variable => match self.header(e)? {
                 Header::Constant(CtValue::Int(i)) => Ok(Val::Int(*i)),
                 Header::Constant(CtValue::Type(_)) => Ok(Val::Typed(self.s.types.type_type())),
-                Header::Constant(CtValue::Bool(_)) => self.default_type(DefaultType::Bool).map(Val::Typed),
-                Header::Variable(Some(t)) => Ok(Val::Typed(*t)),
+                Header::Constant(CtValue::Bool(_)) => {
+                    let ty = self.default_type(DefaultType::Bool)?;
+                    self.side.set(n, NodeState::Done, Some(ty));
+                    Ok(Val::Typed(ty))
+                }
+                Header::Constant(CtValue::Float(_)) => {
+                    let ty = self.default_type(DefaultType::Float)?;
+                    self.side.set(n, NodeState::Done, Some(ty));
+                    Ok(Val::Typed(ty))
+                }
+                Header::Constant(CtValue::Bytes(_)) => {
+                    let ty = self.default_type(DefaultType::String)?;
+                    self.side.set(n, NodeState::Done, Some(ty));
+                    Ok(Val::Typed(ty))
+                }
+                Header::Constant(CtValue::Variant { ty, .. }) => {
+                    let ty = self.s.entities.nominal_type(*ty, &self.s.types);
+                    self.side.set(n, NodeState::Done, Some(ty));
+                    Ok(Val::Typed(ty))
+                }
+                Header::Variable(Some(t)) => {
+                    let t = *t;
+                    self.side.set(n, NodeState::Done, Some(t));
+                    Ok(Val::Typed(t))
+                }
                 Header::Variable(None) => self.unchecked_val(n, "a global whose type its value gives"),
                 _ => self.problem(n, Problem::NotAValue(self.text(n))),
             },
