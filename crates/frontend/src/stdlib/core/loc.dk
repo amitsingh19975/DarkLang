@@ -13,9 +13,17 @@ use .base.{ u32, NonZero }
 /// `#loc` produces the location where it is written (or the call site when used as a
 /// default argument). Expression captures (`price#p * count#c`) bind sub-expression
 /// locations for use in [`Label`]s.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// log_callsite :: fn(at: Loc = #loc) {
+///     io.print("{at.file()}:{at.line()}:{at.col()}")
+/// }
+/// ```
 @compiler(Loc) @copy
 Loc :: struct(transparent) {
-    /// Index into the module's emitted source-location table.
+    @private
     index: u32,
 }
 
@@ -33,6 +41,19 @@ extend Loc {
 }
 
 /// Pairs a source location ([`Label.at`]) with descriptive [`Label.text`] for diagnostic reports.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// assert(
+///     price#p * count#c <= budget,
+///     "order exceeds budget",
+///     labels = [
+///         Label { at = p, text = "unit price" },
+///         Label { at = c, text = "quantity" },
+///     ],
+/// )
+/// ```
 Label :: struct {
     /// Source location to underline.
     at: Loc,

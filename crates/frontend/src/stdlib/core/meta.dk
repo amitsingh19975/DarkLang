@@ -5,6 +5,16 @@
 //! when a declaration reaches a pipeline event ([`Declared`], [`Header`], [`Sized`],
 //! [`Checked`], [`Lowered`], [`Missing`], [`All`], [`Diagnostic`], [`Output`]) and
 //! returns a [`Change`]. Everything in this module is compile-time only.
+//!
+//! # Examples
+//!
+//! ```dark ignore
+//! Method :: enum { get, post }
+//! route :: tag(Method, str)
+//!
+//! #[route(.get, "/health")]
+//! health :: fn() -> i32 = 200
+//! ```
 
 use .base
 use .fmt.{ Writer, Format }

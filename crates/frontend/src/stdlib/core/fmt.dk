@@ -110,6 +110,21 @@ Format :: struct {
 /// User-facing string formatting (`{x}`).
 ///
 /// Opt-in: types without [`Display`] cannot be interpolated with `{x}` (use `{x:?}` instead).
+///
+/// # Examples
+///
+/// ```dark ignore
+/// Point :: struct {
+///     x: i32,
+///     y: i32,
+/// }
+///
+/// extend Point: Display {
+///     show :: fn(self, w: inout Writer, f: Format) {
+///         w.print("({self.x}, {self.y})")
+///     }
+/// }
+/// ```
 Display :: trait {
     /// Writes a human-readable representation of `self` to [`w`] according to [`f`].
     show :: fn(self, w: inout Writer, f: Format)
@@ -118,6 +133,16 @@ Display :: trait {
 /// Programmer-facing debug formatting (`{x:?}`, `{x:#?}`, `{x=}`).
 ///
 /// Provided automatically for every type via compile-time reflection ([`debugFields`]).
+///
+/// # Examples
+///
+/// ```dark ignore
+/// Point :: struct { x: i32, y: i32 }
+/// p := Point { x = 3, y = 4 }
+///
+/// // Formats as `Point { x: 3, y: 4 }` without writing any boilerplate:
+/// io.print("{p:?}")
+/// ```
 Debug :: trait {
     /// Writes a debug representation of `self` to [`w`] according to [`f`].
     debug :: fn(self, w: inout Writer, f: Format) { debugFields(self, w, f) }

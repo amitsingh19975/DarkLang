@@ -4,6 +4,17 @@
 //! [`ShapeId`], [`Builder`]), the `fn.syntax` flavour, and the core language forms
 //! (`if`, `#if`, `using #if`, `match`, `#match`, `for`, `while`, `#for`, `for.parallel`,
 //! `for.reduce`, and `#ir`).
+//!
+//! # Examples
+//!
+//! ```dark ignore
+//! // Define a custom `unless cond { body }` statement form:
+//! unless :: fn.syntax(c: .expr, body: .block) -> Code {
+//!     return #code {
+//!         if !(#insert(c)) #insert(body)
+//!     }
+//! }
+//! ```
 
 use .fmt.{ Writer, Format }
 use .slice.{ Slice }

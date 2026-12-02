@@ -482,6 +482,10 @@ fn build_frontend_with_core(
             .package_named(pkg_name)
             .unwrap_or_else(|| fe.add_package(pkg_name));
         for (fname, src) in *files {
+            let mod_name = fname.strip_suffix(".dk").unwrap_or(fname);
+            if *pkg_name == "core" && fe.session.sources.module(pid, mod_name).is_some() {
+                continue;
+            }
             fe.add_file(pid, fname, *src);
         }
     }

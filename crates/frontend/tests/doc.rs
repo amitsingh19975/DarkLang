@@ -586,6 +586,8 @@ secret_internal :: fn() -> i32 = 99
     assert!(html_files.iter().any(|p| p.ends_with("assets/search-index.js")));
     assert!(html_files.iter().any(|p| p.ends_with("src/test_geom.html")));
     assert!(html_files.iter().any(|p| p.ends_with("src/test_geom.js")));
+    assert!(html_files.iter().any(|p| p.ends_with("test_geom.struct.Point.html")));
+    assert!(html_files.iter().any(|p| p.ends_with("test_geom.enum.Color.html")));
 
     let page_path = html_files
         .iter()
@@ -594,8 +596,8 @@ secret_internal :: fn() -> i32 = 99
     let html = std::fs::read_to_string(page_path).unwrap();
     assert!(html.contains("Geometry utilities for"), "{html}");
     assert!(
-        html.contains("href=\"#struct-Point-"),
-        "expected clickable resolved link: {html}"
+        html.contains("href=\"test_geom.struct.Point.html\""),
+        "expected clickable link to dedicated Point page: {html}"
     );
     assert!(html.contains("class=\"callout callout-safety\""), "{html}");
     assert!(
@@ -604,12 +606,8 @@ secret_internal :: fn() -> i32 = 99
     );
     assert!(html.contains("Integer quotient."), "{html}");
     assert!(html.contains("Non-negative remainder."), "{html}");
-    assert!(html.contains("Horizontal offset."), "{html}");
-    assert!(html.contains("Crimson red."), "{html}");
     assert!(html.contains("divmod("), "{html}");
     assert!(html.contains("href=\"src/test_geom.html#L"), "expected source line link: {html}");
-    // Struct fields inside signatures must preserve their 4-space indentation.
-    assert!(html.contains("\n    x: <span class=\"tok-type\">i32</span>,"), "{html}");
     assert!(
         !html.contains("HIDDEN_SETUP_MARKER"),
         "dark setup block must be stripped from rendered docs"
@@ -618,6 +616,15 @@ secret_internal :: fn() -> i32 = 99
         !html.contains("secret_internal"),
         "@doc(hidden) item must be omitted from rendered docs"
     );
+
+    // Dedicated Rustdoc-style struct & enum pages carry fields, variants, and indented signatures.
+    let point_html = std::fs::read_to_string(html_dir.join("test_geom.struct.Point.html")).unwrap();
+    assert!(point_html.contains("Horizontal offset."), "{point_html}");
+    assert!(point_html.contains("id=\"field-x\""), "{point_html}");
+    assert!(point_html.contains("\n    x: <span class=\"tok-type\">i32</span>,"), "{point_html}");
+    let color_html = std::fs::read_to_string(html_dir.join("test_geom.enum.Color.html")).unwrap();
+    assert!(color_html.contains("Crimson red."), "{color_html}");
+    assert!(color_html.contains("id=\"variant-red\""), "{color_html}");
 
     let search_json = std::fs::read_to_string(html_dir.join("search-index.json")).unwrap();
     assert!(search_json.contains("\"name\": \"test.geom.divmod\""), "{search_json}");
@@ -698,4 +705,391 @@ fn stdlib_all_modules_have_valid_docs_and_links() {
         "stdlib doc diagnostics found:\n{}",
         all_issues.join("\n")
     );
+}
+
+#[test]
+fn doc_hidden_members_and_doc_opaque_hide_struct_and_enum_bodies() {
+    use dark_lang_frontend::doc::{collect_docs, render_html};
+
+    let src = "\
+//! Test module for hidden fields, hidden variants, and `@doc(opaque)`.
+
+/// All fields hidden via `@doc(hidden)`.
+Handle :: struct(transparent) {
+    @doc(hidden)
+    raw: u64,
+}
+
+/// Struct with one public field and one `@doc(hidden)` field.
+Mixed :: struct {
+    /// Public value.
+    value: i32,
+    @doc(hidden)
+    internal_tag: u8,
+}
+
+/// Whole body hidden via `@doc(opaque)`.
+@doc(opaque)
+OpaqueBox :: struct {
+    a: i32,
+    b: i32,
+}
+
+/// Enum with a `@doc(hidden)` internal variant.
+Status :: enum {
+    /// Succeeded.
+    ok,
+    @doc(hidden)
+    internal_sentinel,
+}
+
+/// Enum whose entire body is `@doc(opaque)`.
+@doc(opaque)
+SecretKind :: enum {
+    alpha,
+    beta,
+}
+";
+    let (f, file, _capture) = declare_file("hidden_bodies.dk", src);
+    assert!(f.session.check_file_docs(file).is_empty());
+
+    let modules = collect_docs(&f.session, &[file]);
+    assert_eq!(modules.len(), 1);
+    let items = &modules[0].items;
+    let by_name = |n: &str| items.iter().find(|i| i.name == n).expect(n);
+
+    // 1. All-hidden struct fields -> `{ /* internal */ }` and empty Fields table.
+    let handle = by_name("Handle");
+    assert_eq!(handle.signature, "Handle :: struct(transparent) { /* internal */ }");
+    assert!(handle.fields.is_empty());
+
+    // 2. Partial hidden struct field -> visible field + `/* ... */`, only visible in Fields table.
+    let mixed = by_name("Mixed");
+    assert!(mixed.signature.contains("value: i32,"), "{}", mixed.signature);
+    assert!(mixed.signature.contains("/* ... */"), "{}", mixed.signature);
+    assert!(!mixed.signature.contains("internal_tag"), "{}", mixed.signature);
+    assert_eq!(mixed.fields.len(), 1);
+    assert_eq!(mixed.fields[0].name, "value");
+
+    // 3. `@doc(opaque)` struct -> `{ /* internal */ }` and empty Fields table.
+    let opaque_box = by_name("OpaqueBox");
+    assert_eq!(opaque_box.signature, "OpaqueBox :: struct { /* internal */ }");
+    assert!(opaque_box.fields.is_empty());
+
+    // 4. Enum with `@doc(hidden)` variant -> visible variant + `/* ... */`, only visible in Variants.
+    let status = by_name("Status");
+    assert!(status.signature.contains("ok,"), "{}", status.signature);
+    assert!(status.signature.contains("/* ... */"), "{}", status.signature);
+    assert!(!status.signature.contains("internal_sentinel"), "{}", status.signature);
+    assert_eq!(status.variants.len(), 1);
+    assert_eq!(status.variants[0].name, "ok");
+
+    // 5. `@doc(opaque)` enum -> `{ /* internal */ }` and empty Variants table.
+    let secret = by_name("SecretKind");
+    assert_eq!(secret.signature, "SecretKind :: enum { /* internal */ }");
+    assert!(secret.variants.is_empty());
+
+    // Rendered HTML (module page + all dedicated type/enum pages) must not leak any hidden field/variant names.
+    for (fname, content) in render_html(&modules) {
+        if fname.ends_with(".html") && !fname.starts_with("src/") {
+            assert!(!content.contains("internal_tag"), "{fname}: {content}");
+            assert!(!content.contains("internal_sentinel"), "{fname}: {content}");
+            assert!(!content.contains("alpha"), "{fname}: {content}");
+        }
+    }
+}
+
+#[test]
+fn stdlib_core_doctests_pass() {
+    use std::path::Path;
+
+    let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib/core");
+    let mut entries: Vec<(String, String)> = std::fs::read_dir(&core_dir)
+        .expect("read stdlib/core")
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("dk"))
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let src = std::fs::read_to_string(e.path()).expect("read .dk");
+            (name, src)
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let borrowed: Vec<(&str, &str)> = entries
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let summary = run_doctests(&[("core", &borrowed)], &DoctestOptions::default());
+    assert!(
+        summary.all_passed(),
+        "stdlib core doctest failures:\n{:#?}",
+        summary
+            .results
+            .iter()
+            .filter(|r| matches!(r.status, dark_lang_frontend::doc::DoctestStatus::Failed(_)))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        summary.passed >= 20,
+        "expected >= 20 passing stdlib doctests, got {} (ignored {})",
+        summary.passed,
+        summary.ignored
+    );
+}
+
+#[test]
+fn private_items_members_and_extensions_are_hidden_from_docs() {
+    use dark_lang_frontend::doc::{collect_docs, render_html, render_json, render_markdown};
+
+    let src = "\
+//! Public module with private internals.
+
+/// Public struct with a private field.
+Boxed :: struct {
+    /// Visible public field.
+    pub_val: i32,
+    @private
+    pkg_secret: i32,
+    @private(file)
+    file_secret: i32,
+}
+
+/// Public struct whose fields are all private.
+OpaqueHandle :: struct {
+    @private
+    raw_handle: u64,
+}
+
+/// Public enum with a private variant.
+Event :: enum {
+    /// Public event.
+    ready,
+    @private
+    internal_tick,
+}
+
+/// Public trait with a private helper member.
+Service :: trait {
+    /// Public trait method.
+    run :: fn(self)
+    @private
+    internal_hook :: fn(self)
+}
+
+/// Package-private helper type.
+@private
+PrivateHelper :: struct {
+    x: i32,
+}
+
+extend PrivateHelper {
+    helper_method :: fn(self) -> i32 = self.x
+}
+
+/// File-private helper function.
+@private(file)
+file_only_fn :: fn() -> i32 = 1
+
+/// Private trait that must not leak into `Implements:` or extensions.
+@private
+InternalTrait :: trait {
+    seal :: fn(self)
+}
+
+extend Boxed: InternalTrait {
+    seal :: fn(self) {}
+}
+
+extend Boxed {
+    /// Public method on `Boxed`.
+    get :: fn(self) -> i32 = self.pub_val
+    @private
+    secret_method :: fn(self) -> i32 = self.pkg_secret
+}
+";
+    let (f, file, _capture) = declare_file("privacy.dk", src);
+    assert!(f.session.check_file_docs(file).is_empty());
+
+    let modules = collect_docs(&f.session, &[file]);
+    assert_eq!(modules.len(), 1);
+    let m = &modules[0];
+
+    // Only public top-level items are exported.
+    let names: Vec<&str> = m.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["Boxed", "OpaqueHandle", "Event", "Service"]);
+
+    // Struct with mixed public/private fields hides private fields and keeps public ones.
+    let boxed = m.items.iter().find(|i| i.name == "Boxed").unwrap();
+    assert_eq!(boxed.fields.len(), 1);
+    assert_eq!(boxed.fields[0].name, "pub_val");
+    assert!(boxed.signature.contains("pub_val: i32,"), "{}", boxed.signature);
+    assert!(boxed.signature.contains("/* ... */"), "{}", boxed.signature);
+    assert!(!boxed.signature.contains("pkg_secret"));
+    assert!(!boxed.signature.contains("file_secret"));
+    assert!(boxed.facts.conformances.is_empty(), "{:?}", boxed.facts.conformances);
+
+    // All-private struct renders `{ /* internal */ }` with no Fields table.
+    let handle = m.items.iter().find(|i| i.name == "OpaqueHandle").unwrap();
+    assert_eq!(handle.signature, "OpaqueHandle :: struct { /* internal */ }");
+    assert!(handle.fields.is_empty());
+
+    // Enum hides private variant.
+    let ev = m.items.iter().find(|i| i.name == "Event").unwrap();
+    assert_eq!(ev.variants.len(), 1);
+    assert_eq!(ev.variants[0].name, "ready");
+    assert!(!ev.signature.contains("internal_tick"));
+
+    // Trait hides private member.
+    let svc = m.items.iter().find(|i| i.name == "Service").unwrap();
+    assert_eq!(svc.trait_methods.len(), 1);
+    assert_eq!(svc.trait_methods[0].name, "run");
+    assert!(!svc.signature.contains("internal_hook"));
+
+    // Only `extend Boxed` (with public method `get`) is exported; `extend PrivateHelper`
+    // and `extend Boxed: InternalTrait` and `secret_method` are omitted.
+    assert_eq!(m.extensions.len(), 1, "{:#?}", m.extensions);
+    assert_eq!(m.extensions[0].methods.len(), 1);
+    assert_eq!(m.extensions[0].methods[0].name, "get");
+
+    // Verify none of the private identifiers leak into HTML, search index, Markdown, or JSON.
+    let html_files = render_html(&modules);
+    let search_json = &html_files
+        .iter()
+        .find(|(k, _)| k == "search-index.json")
+        .unwrap()
+        .1;
+    let md_files = render_markdown(&modules);
+    let page_md = &md_files
+        .iter()
+        .find(|(k, _)| k == "test_privacy.md")
+        .unwrap()
+        .1;
+    let doc_json = render_json(&modules);
+
+    for forbidden in [
+        "pkg_secret",
+        "file_secret",
+        "raw_handle",
+        "internal_tick",
+        "internal_hook",
+        "PrivateHelper",
+        "helper_method",
+        "file_only_fn",
+        "InternalTrait",
+        "seal",
+        "secret_method",
+    ] {
+        for (fname, content) in &html_files {
+            if fname.ends_with(".html") && !fname.starts_with("src/") {
+                assert!(!content.contains(forbidden), "{fname} leaked `{forbidden}`");
+            }
+        }
+        assert!(!search_json.contains(forbidden), "search index leaked `{forbidden}`");
+        assert!(!page_md.contains(forbidden), "Markdown leaked `{forbidden}`");
+        assert!(!doc_json.contains(forbidden), "JSON leaked `{forbidden}`");
+    }
+}
+
+#[test]
+fn rustdoc_type_pages_colocate_methods_traits_and_ucs_functions() {
+    use dark_lang_frontend::doc::{collect_docs, render_html};
+
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let mut f = Frontend::new(consumer);
+    let pkg = f.add_package("app");
+    let vec_file = f.add_file(
+        pkg,
+        "vec.dk",
+        "\
+//! Vector math module.
+
+/// Printable trait.
+Show :: trait {
+    /// Formats `self`.
+    show :: fn(self) -> i32
+}
+
+/// A 2D vector.
+Vec2 :: struct {
+    /// Horizontal component.
+    x: i32,
+    /// Vertical component.
+    y: i32,
+}
+
+extend Vec2 {
+    /// Squared Euclidean length.
+    len_sq :: fn(self) -> i32 = self.x * self.x + self.y * self.y
+}
+
+extend Vec2: Show {
+    /// Returns sum of components.
+    show :: fn(self) -> i32 = self.x + self.y
+}
+
+/// Universal-call helper taking `Vec2` as first parameter (`v.dot(other)`).
+dot :: fn(a: Vec2, b: Vec2) -> i32 = a.x * b.x + a.y * b.y
+
+/// Constructor returning `Vec2`.
+origin :: fn() -> Vec2 = Vec2 { x = 0, y = 0 }
+",
+    );
+    let extra_file = f.add_file(
+        pkg,
+        "extra.dk",
+        "\
+//! Cross-module extensions on `Vec2`.
+use .vec.{ Vec2 }
+
+extend Vec2 {
+    /// Cross-module inherent method.
+    manhattan :: fn(self) -> i32 = self.x + self.y
+}
+",
+    );
+    let keys = [
+        f.key(UnitId::File(vec_file), FileStage::Imported),
+        f.key(UnitId::File(extra_file), FileStage::Imported),
+    ];
+    assert!(matches!(f.run(&keys), Outcome::Done), "{}", capture.take());
+
+    let modules = collect_docs(&f.session, &[vec_file, extra_file]);
+    let html_files = render_html(&modules);
+    let get_file = |name: &str| {
+        html_files
+            .iter()
+            .find(|(k, _)| k == name)
+            .unwrap_or_else(|| panic!("missing generated file `{name}`"))
+            .1
+            .as_str()
+    };
+
+    // 1. Dedicated `Vec2` page co-locates fields, same-module & cross-module methods,
+    //    trait impls, UCS function (`dot`), and constructor (`origin`) + sidebar navigation!
+    let vec_page = get_file("app_vec.struct.Vec2.html");
+    assert!(vec_page.contains("Fields"), "{vec_page}");
+    assert!(vec_page.contains("href=\"#field-x\""), "{vec_page}");
+    assert!(vec_page.contains("Methods"), "{vec_page}");
+    assert!(vec_page.contains("len_sq"), "{vec_page}");
+    assert!(vec_page.contains("manhattan"), "{vec_page}");
+    assert!(vec_page.contains("from app.extra"), "{vec_page}");
+    assert!(vec_page.contains("Trait Impls"), "{vec_page}");
+    assert!(vec_page.contains("app_vec.trait.Show.html"), "{vec_page}");
+    assert!(vec_page.contains("Functions (UCS)"), "{vec_page}");
+    assert!(vec_page.contains("dot"), "{vec_page}");
+    assert!(vec_page.contains("origin"), "{vec_page}");
+
+    // 2. Dedicated `Show` trait page lists `Vec2` under Implementors!
+    let show_page = get_file("app_vec.trait.Show.html");
+    assert!(show_page.contains("Implementors"), "{show_page}");
+    assert!(show_page.contains("app_vec.struct.Vec2.html"), "{show_page}");
+
+    // 3. Module page groups Structs & Traits cleanly without duplicating `extend Vec2` or nesting `<a>` tags!
+    let mod_page = get_file("app_vec.html");
+    assert!(mod_page.contains("app_vec.struct.Vec2.html"), "{mod_page}");
+    assert!(mod_page.contains("app_vec.trait.Show.html"), "{mod_page}");
+    assert!(!mod_page.contains("<a class=\"item-dir-row\""), "{mod_page}");
+    assert!(!mod_page.contains("Blanket &amp; Primitive Implementations"), "{mod_page}");
 }

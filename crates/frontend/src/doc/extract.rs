@@ -107,6 +107,7 @@ fn collect_attached_outer_docs(
 struct DocAttrData {
     texts: Vec<(String, Span)>,
     hidden: bool,
+    opaque: bool,
     diagnostics: Vec<DocDiagnostic>,
 }
 
@@ -175,17 +176,19 @@ fn extract_doc_attrs(
                     }
                 }
                 K::Name => {
-                    let is_hidden = tree.token(arg).is_some_and(|at| {
-                        tokens.get_kind(at) == Tok::Identifier
-                            && tokens.get_identifier(at) == common.hidden
-                    });
-                    if is_hidden {
+                    let ident = tree
+                        .token(arg)
+                        .filter(|&at| tokens.get_kind(at) == Tok::Identifier)
+                        .map(|at| tokens.get_identifier(at));
+                    if ident == Some(common.hidden) {
                         data.hidden = true;
+                    } else if ident == Some(common.opaque) {
+                        data.opaque = true;
                     } else {
                         data.diagnostics.push(DocDiagnostic::InvalidDocAttr {
                             span: span_of(arg),
                             what: format!(
-                                "unknown option `{}`; expected `hidden`, a string, or `include = \"path\"`",
+                                "unknown option `{}`; expected `hidden`, `opaque`, a string, or `include = \"path\"`",
                                 source
                                     .get(span_of(arg).start()..span_of(arg).end())
                                     .unwrap_or("")
@@ -259,8 +262,9 @@ fn build_doc_block(
     entries: &[CommentEntry],
     extra_texts: &[(String, Span)],
     hidden: bool,
+    opaque: bool,
 ) -> Option<DocBlock> {
-    if entries.is_empty() && extra_texts.is_empty() && !hidden {
+    if entries.is_empty() && extra_texts.is_empty() && !hidden && !opaque {
         return None;
     }
 
@@ -347,6 +351,7 @@ fn build_doc_block(
         links,
         code_blocks,
         hidden,
+        opaque,
         source_spans,
     })
 }
@@ -454,7 +459,7 @@ pub fn extract_file_doc(tokens: &Tokens, tree: &Tree) -> Option<DocBlock> {
         .copied()
         .filter(|c| c.kind == CommentKind::InnerDoc && c.span.end_u32() <= first_decl)
         .collect();
-    build_doc_block(tokens.source.as_str(), &entries, &[], false)
+    build_doc_block(tokens.source.as_str(), &entries, &[], false, false)
 }
 
 /// Byte offset of the first non-empty item in `File` (or EOF when the file has no items).
@@ -482,7 +487,13 @@ pub fn extract_node_doc(
     collect_attached_outer_docs(tokens, tree, node, &mut indices);
     let entries: Vec<CommentEntry> = indices.iter().map(|&i| tokens.comments[i]).collect();
     let attrs = extract_doc_attrs(tokens, tree, common, source_path, node);
-    build_doc_block(tokens.source.as_str(), &entries, &attrs.texts, attrs.hidden)
+    build_doc_block(
+        tokens.source.as_str(),
+        &entries,
+        &attrs.texts,
+        attrs.hidden,
+        attrs.opaque,
+    )
 }
 
 /// Finds the `Tok::Arrow` token immediately preceding a `Fn` node's return type `result_node`.
@@ -546,7 +557,7 @@ pub fn extract_fn_doc(
             && let Some(idx) = adjacent_outer_doc_index(tokens, arrow_off)
         {
             let entry = tokens.comments[idx];
-            if let Some(block) = build_doc_block(tokens.source.as_str(), &[entry], &[], false) {
+            if let Some(block) = build_doc_block(tokens.source.as_str(), &[entry], &[], false, false) {
                 inline_return = Some((Arc::new(block), entry.span));
             }
         }
@@ -584,6 +595,7 @@ pub fn extract_fn_doc(
                 links: Vec::new(),
                 code_blocks: Vec::new(),
                 hidden: false,
+                opaque: false,
                 source_spans: vec![callout.span],
             };
             (Some(Arc::new(block)), None)

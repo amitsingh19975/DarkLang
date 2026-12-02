@@ -7,6 +7,20 @@ use .syntax.{ Code }
 use .slice.{ Slice }
 
 /// Hook enabling a type to be constructed from a string literal.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// Ascii :: struct {
+///     bytes: Slice(u8),
+/// }
+///
+/// extend Ascii: FromStringLiteral {
+///     fromString :: fn(bytes: Slice(u8)) -> Self = Self { bytes = bytes }
+/// }
+///
+/// tag: Ascii = "OK"
+/// ```
 @compiler(Literal.string)
 FromStringLiteral :: trait {
     /// Builds a value of `Self` from the literal's UTF-8 [`bytes`].
@@ -18,6 +32,16 @@ FromStringLiteral :: trait {
 /// When a block `{ ... }` appears where an expected type implements [`FromBlock`],
 /// `fromBlock` receives the block as [`Code`] at compile time and returns replacement
 /// code to check in its place.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// Html :: struct { /* ... */ }
+///
+/// extend Html: FromBlock {
+///     fromBlock :: fn(block: Code) -> Code = /* rewrite statements into node builders */
+/// }
+/// ```
 @compiler(Literal.block)
 FromBlock :: trait {
     /// Transforms the raw [`block`] syntax into replacement [`Code`].

@@ -15,6 +15,19 @@ use core.ptr.{ Ptr }
 ///
 /// Ownership is carried by parameter mode: `in Any` borrows without dropping, whereas
 /// owned `Any` frees its storage through its provenance allocator on [`Any.drop`].
+///
+/// # Examples
+///
+/// ```dark ignore
+/// n: i32 = 42
+/// v := Any.view(n)
+/// assert(v.is(i32))
+/// assert(!v.is(str))
+///
+/// if v.get(i32) is .some(val) {
+///     assert(val == 42)
+/// }
+/// ```
 Any :: struct {
     /// Pointer to the value's unique static [`TypeInfo`] record.
     type: Ptr(TypeInfo),

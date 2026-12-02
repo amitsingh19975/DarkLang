@@ -8,6 +8,16 @@ use .option
 use.syntax .syntax
 
 /// A half-open range `start..end` yielding values `x` where `start <= x < end`.
+///
+/// # Examples
+///
+/// ```dark
+/// sum := 0
+/// for i in 0..5 {
+///     sum = sum + i
+/// }
+/// assert(sum == 10)
+/// ```
 @compiler(Range)
 Range :: struct($T: type) {
     /// Inclusive lower bound (advances during iteration).
@@ -20,6 +30,16 @@ Range :: struct($T: type) {
 ///
 /// Tracks completion separately via [`RangeInclusive.done`] so iterating up to the
 /// maximum representable value of `T` never overflows.
+///
+/// # Examples
+///
+/// ```dark
+/// sum := 0
+/// for i in 1..=4 {
+///     sum = sum + i
+/// }
+/// assert(sum == 10)
+/// ```
 @compiler(RangeInclusive)
 RangeInclusive :: struct($T: type) {
     /// Inclusive lower bound (advances during iteration).
@@ -31,13 +51,38 @@ RangeInclusive :: struct($T: type) {
 }
 
 /// Constructs a half-open [`Range`] from [`a`] (inclusive) to [`b`] (exclusive).
+///
+/// # Examples
+///
+/// ```dark
+/// r := 2..5
+/// assert(r.start == 2)
+/// assert(r.end == 5)
+/// ```
 .. :: fn.op(a: Integer, b: Base(a.Type)) -> Range(Base(a.Type)) = Range(Base(a.Type)) { start = a, end = b }
 
 /// Constructs a closed [`RangeInclusive`] from [`a`] through [`b`] (both inclusive).
+///
+/// # Examples
+///
+/// ```dark check
+/// r := 1..=3
+/// assert(r.start == 1)
+/// assert(r.end == 3)
+/// ```
 ..= :: fn.op(a: Integer, b: Base(a.Type)) -> RangeInclusive(Base(a.Type)) = RangeInclusive(Base(a.Type)) { start = a, end = b }
 
 extend Range($T) where Integer(T) {
     /// Yields the next value in the range, or `.none` once [`Range.start`] reaches [`Range.end`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// r := 1..3
+    /// assert(r.next().unwrapOr(0) == 1)
+    /// assert(r.next().unwrapOr(0) == 2)
+    /// assert(r.next().isNone())
+    /// ```
     next :: fn(inout self) -> Option(T) {
         if self.start < self.end {
             v := self.start
@@ -50,6 +95,15 @@ extend Range($T) where Integer(T) {
 
 extend RangeInclusive($T) where Integer(T) {
     /// Yields the next value in the inclusive range, or `.none` once exhausted.
+    ///
+    /// # Examples
+    ///
+    /// ```dark check
+    /// r := 1..=2
+    /// assert(r.next().unwrapOr(0) == 1)
+    /// assert(r.next().unwrapOr(0) == 2)
+    /// assert(r.next().isNone())
+    /// ```
     next :: fn(inout self) -> Option(T) {
         if self.done || self.start > self.end {
             return .none

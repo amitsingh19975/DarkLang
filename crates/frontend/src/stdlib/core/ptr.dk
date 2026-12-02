@@ -11,9 +11,22 @@ use.syntax .syntax
 /// A raw, non-null memory address of a value of type `T` with no ownership semantics.
 ///
 /// The representation is transparent over the compiler's `!llvm.ptr` primitive.
+///
+/// # Examples
+///
+/// ```dark check
+/// swap_first_two :: fn(p: Ptr(i32)) {
+///     unsafe {
+///         first := p.read()
+///         second := p.add(1).read()
+///         p.write(second)
+///         p.add(1).write(first)
+///     }
+/// }
+/// ```
 @compiler(Ptr)
 Ptr :: struct($T: type, transparent) {
-    /// Underlying raw pointer primitive.
+    @private
     raw: builtin.ptr.make(T)
 }
 
@@ -21,6 +34,12 @@ extend Ptr($T) {
     /// Returns the raw numeric address of this pointer.
     ///
     /// Reading the address touches no memory, so this operation is safe.
+    ///
+    /// # Examples
+    ///
+    /// ```dark check
+    /// is_aligned :: fn(p: Ptr(u64)) -> bool = (p.addr() % 8) == 0
+    /// ```
     addr :: fn(self) -> u64 {
         return #ir(%p = self.raw) {
             %a = llvm.ptrtoint %p : !llvm.ptr to i64
@@ -33,6 +52,14 @@ extend Ptr($T) {
     /// > [!SAFETY]
     /// > The resulting address must remain within (or one past the end of) the same
     /// > allocated object as `self`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark check
+    /// read_offset :: fn(p: Ptr(i32), offset: usize) -> i32 {
+    ///     return unsafe { p.add(offset).read() }
+    /// }
+    /// ```
     @unsafe
     add :: fn(self, n: usize) -> Self {
         return #ir(!T = T, %p = self.raw) {
@@ -46,6 +73,12 @@ extend Ptr($T) {
     /// > [!SAFETY]
     /// > `self` must be valid for reads of `T`, properly aligned, and point to an
     /// > initialized value of `T`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark check
+    /// load_i32 :: fn(p: Ptr(i32)) -> i32 = unsafe { p.read() }
+    /// ```
     @unsafe
     read :: fn(self) -> T {
         return #ir(!T = T, %p = self.raw) {
@@ -58,6 +91,14 @@ extend Ptr($T) {
     ///
     /// > [!SAFETY]
     /// > `self` must be valid for writes of `T` and properly aligned.
+    ///
+    /// # Examples
+    ///
+    /// ```dark check
+    /// store_i32 :: fn(p: Ptr(i32), value: i32) {
+    ///     unsafe { p.write(value) }
+    /// }
+    /// ```
     @unsafe
     write :: fn(self, v: T) {
         #ir(!T = T, %p = self.raw) {

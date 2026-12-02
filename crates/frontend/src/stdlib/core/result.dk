@@ -6,6 +6,20 @@
 use .base
 
 /// Represents either a successful value ([`Result.ok`]) or an error ([`Result.err`]).
+///
+/// # Examples
+///
+/// ```dark
+/// status_code :: fn(res: Result(i32, i32)) -> i32 = match res {
+///     .ok(v) => v,
+///     .err(e) => e,
+/// }
+///
+/// ok_val: Result(i32, i32) = .ok(200)
+/// err_val: Result(i32, i32) = .err(404)
+/// assert(status_code(ok_val) == 200)
+/// assert(status_code(err_val) == 404)
+/// ```
 @compiler(Result)
 Result :: enum($T: type, $E: type) {
     /// Operation succeeded with a value of type `T`.

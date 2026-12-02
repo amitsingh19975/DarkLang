@@ -6,6 +6,16 @@
 use .allocator
 
 /// Ambient execution context passed implicitly under the `dark` calling convention.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// with_custom_allocator :: fn(ctx, custom: in Allocator) {
+///     // Override the ambient allocator for callees within this scope:
+///     local_ctx := Context { allocator = custom }
+///     run_work(ctx = local_ctx)
+/// }
+/// ```
 @compiler(Context)
 Context :: struct {
     /// Active memory allocator borrowed for allocations made under this context.

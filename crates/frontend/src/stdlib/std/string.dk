@@ -12,6 +12,14 @@ use core.ptr.{ Ptr }
 /// Owned, growable UTF-8 string allocated through its provenance context (`self.ctx`).
 ///
 /// The leading `{ ptr, len }` prefix matches [`str`] layout for zero-copy borrowing via [`String.view`].
+///
+/// # Examples
+///
+/// ```dark ignore
+/// name := "Dark"
+/// msg: String = "hello, {name}!"
+/// assert(msg.view().len() == 12)
+/// ```
 String :: struct {
     /// Non-null pointer to heap buffer (dangling non-null pointer when [`String.cap`] is `0`).
     ptr: Ptr(u8),
@@ -26,6 +34,14 @@ extend String {
     ///
     /// Its provenance is still bound to the caller's context, so the first write allocates
     /// through `self.ctx`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// buf := String.new()
+    /// assert(buf.len == 0)
+    /// assert(buf.cap == 0)
+    /// ```
     new :: fn() -> Self {
         return Self {
             ptr = .dangling(),
@@ -69,5 +85,14 @@ extend String {
     debug :: fn(self, w: inout Writer, f: Format) = self.view().debug(&w, f)
 
     /// Returns a [`Writer`] that appends UTF-8 bytes directly to this string, growing through `self.ctx`.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// buf := String.new()
+    /// w := buf.writer()
+    /// w.print("score = {42}")
+    /// assert(buf.view().len() == 10)
+    /// ```
     @compiler(Fmt.stringWriter) writer :: fn(inout self) -> inout Writer
 }

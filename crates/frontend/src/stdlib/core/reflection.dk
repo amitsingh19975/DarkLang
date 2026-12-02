@@ -2,6 +2,17 @@
 //!
 //! `T.Info` (via [`typeInfo`]) exposes the canonical `struct(c)` / `enum(c)` binary
 //! metadata format shared between the compiler's emitter and runtime/compile-time readers.
+//!
+//! # Examples
+//!
+//! ```dark ignore
+//! field_count :: fn($T: type) -> usize {
+//!     #match T.Info {
+//!         .record(r) => return r.members.len(),
+//!         _ => return 0,
+//!     }
+//! }
+//! ```
 
 use .base
 use .compiler.{ InfoLevel }

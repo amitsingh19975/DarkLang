@@ -6,6 +6,15 @@
 /// Optimization hints for sequential `for` and `while` loops.
 ///
 /// Compile-time (`$`) fields must be literals or constants and have zero runtime storage.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// total := 0
+/// for i in 0..1024 with .{ unroll = .some(4), vectorize = .some(8) } {
+///     total = total + i
+/// }
+/// ```
 LoopOptions :: struct {
     /// Requested unroll factor; `.none` leaves unrolling to the optimizer.
     $unroll:    Option(u32) = .none,
@@ -32,6 +41,18 @@ Device :: enum(u8) {
 }
 
 /// Tuning and execution options for `for.parallel` loops.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// for.parallel i in 0..n with .{
+///     schedule = .dynamic,
+///     grain = .some(256),
+///     deterministic = true,
+/// } {
+///     out[i] = input[i] * 2
+/// }
+/// ```
 ParallelOptions :: struct {
     /// Per-worker loop unroll and vectorize hints.
     using loop: LoopOptions,

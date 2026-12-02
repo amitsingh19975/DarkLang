@@ -2,6 +2,16 @@
 //!
 //! Each `@operator(...)` declaration registers syntax and precedence; concrete
 //! overloads are defined via `fn.op` in `core.base`, `core.range`, `core.slice`, and user types.
+//!
+//! # Examples
+//!
+//! ```dark
+//! a: u8 = 250
+//! assert(a +% 10 == 4)    // wrapping addition
+//! assert(a +| 10 == 255)  // saturating addition
+//! assert((a & 15) == 10)  // bitwise AND
+//! assert(!false)          // boolean negation
+//! ```
 
 /// Checked addition operator (`a + b`).
 +   :: @operator(.infix,  group = .addition,       name = "addition")

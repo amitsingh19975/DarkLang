@@ -185,9 +185,14 @@
     }
   }
 
-  // ---- Scroll-Spy for "On This Page" TOC ----
+  // ---- Scroll-Spy for "On This Page" TOC or Type Sidebar Outline ----
   var tocEl = document.querySelector('.toc');
   var tocLinks = Array.prototype.slice.call(document.querySelectorAll('.toc-link'));
+  var spyContainer = tocEl;
+  if (tocLinks.length === 0) {
+    tocLinks = Array.prototype.slice.call(document.querySelectorAll('.type-nav-link'));
+    spyContainer = sidebar;
+  }
   if (tocLinks.length > 0) {
     var targets = tocLinks
       .map(function (link) {
@@ -215,11 +220,11 @@
       tocLinks.forEach(function (l) { l.classList.remove('is-active'); });
       if (active) {
         active.link.classList.add('is-active');
-        if (tocEl) {
+        if (spyContainer) {
           var lRect = active.link.getBoundingClientRect();
-          var tRect = tocEl.getBoundingClientRect();
+          var tRect = spyContainer.getBoundingClientRect();
           if (lRect.top < tRect.top + 28 || lRect.bottom > tRect.bottom - 28) {
-            tocEl.scrollTop += (lRect.top - tRect.top) - tRect.height * 0.35;
+            spyContainer.scrollTop += (lRect.top - tRect.top) - tRect.height * 0.35;
           }
         }
       }

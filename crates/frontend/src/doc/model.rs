@@ -162,6 +162,8 @@ pub struct DocBlock {
     pub code_blocks: Vec<DocCodeBlock>,
     /// Set by `@doc(hidden)`.
     pub hidden: bool,
+    /// Set by `@doc(opaque)` — keeps the type documented while hiding its struct/union/enum body.
+    pub opaque: bool,
     /// Source spans of the raw `///` / `//!` comments (or `@doc` attributes) contributing to this block.
     pub source_spans: Vec<Span>,
 }
@@ -173,7 +175,7 @@ impl DocBlock {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.raw_markdown.trim().is_empty() && !self.hidden
+        self.raw_markdown.trim().is_empty() && !self.hidden && !self.opaque
     }
 }
 

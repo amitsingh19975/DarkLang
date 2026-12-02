@@ -186,6 +186,14 @@ extend $T within $Lo..=$Hi {
 
 extend $T where Signed(T) {
     /// Converts this signed integer to integer type `U` (sign-extending or truncating).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// x: i32 = -42
+    /// wide: i64 = x.to(i64)
+    /// assert(wide == -42)
+    /// ```
     @inline
     to :: fn(self, $U: type) -> U where Integer(U) {
         return #ir(!T = T, !U = U) {
@@ -195,6 +203,13 @@ extend $T where Signed(T) {
     }
 
     /// Converts this signed integer to `U`, keeping the low bits on truncation.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// x: i32 = 258
+    /// assert(x.wrapTo(u8) == 2)
+    /// ```
     @inline
     wrapTo :: fn(self, $U: type) -> U where Integer(U) {
         return #ir(!T = T, !U = U) {
@@ -206,6 +221,14 @@ extend $T where Signed(T) {
 
 extend $T where Unsigned(T) {
     /// Converts this unsigned integer to integer type `U` (zero-extending or truncating).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// b: u8 = 200
+    /// wide: u32 = b.to(u32)
+    /// assert(wide == 200)
+    /// ```
     @inline
     to :: fn(self, $U: type) -> U where Integer(U) {
         return #ir(!T = T, !U = U) {
@@ -215,6 +238,13 @@ extend $T where Unsigned(T) {
     }
 
     /// Converts this unsigned integer to `U`, keeping the low bits on truncation.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// x: u32 = 300
+    /// assert(x.wrapTo(u8) == 44)
+    /// ```
     @inline
     wrapTo :: fn(self, $U: type) -> U where Integer(U) {
         return #ir(!T = T, !U = U) {
@@ -227,6 +257,14 @@ extend $T where Unsigned(T) {
 // ---- wrapping ----
 
 /// Wrapping two's-complement integer addition (never traps on overflow).
+///
+/// # Examples
+///
+/// ```dark
+/// max: u8 = 255
+/// assert(max +% 1 == 0)
+/// assert(max +% 5 == 4)
+/// ```
 @inline
 +% :: fn.op(a: Integer, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type)) {
@@ -236,6 +274,13 @@ extend $T where Unsigned(T) {
 }
 
 /// Wrapping two's-complement integer subtraction (never traps on overflow).
+///
+/// # Examples
+///
+/// ```dark
+/// zero: u8 = 0
+/// assert(zero -% 1 == 255)
+/// ```
 @inline
 -% :: fn.op(a: Integer, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type)) {
@@ -245,6 +290,13 @@ extend $T where Unsigned(T) {
 }
 
 /// Wrapping two's-complement integer multiplication (never traps on overflow).
+///
+/// # Examples
+///
+/// ```dark
+/// a: u8 = 200
+/// assert(a *% 2 == 144)
+/// ```
 @inline
 *% :: fn.op(a: Integer, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type)) {
@@ -256,6 +308,13 @@ extend $T where Unsigned(T) {
 // ---- checked: traps on overflow; LLVM's overflow intrinsics give the CPU's own flag, and the flagged op after the assert tells the optimizer it cannot wrap ----
 
 /// Checked unsigned integer addition; traps on overflow.
+///
+/// # Examples
+///
+/// ```dark
+/// a: u8 = 100
+/// assert(a + 55 == 155)
+/// ```
 @inline
 + :: fn.op(a: Unsigned, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type), %t = true) {
@@ -270,6 +329,19 @@ extend $T where Unsigned(T) {
 }
 
 /// Checked signed integer addition; traps on overflow.
+///
+/// # Examples
+///
+/// ```dark
+/// assert(20 + 22 == 42)
+/// ```
+///
+/// Overflow traps at run time:
+///
+/// ```dark panic("integer overflow")
+/// max: i32 = 2147483647
+/// _ := max + 1
+/// ```
 @inline
 + :: fn.op(a: Signed, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type), %t = true) {
@@ -346,6 +418,13 @@ extend $T where Unsigned(T) {
 // ---- saturating: LLVM's own intrinsics (the CPU's instruction where it has one); the VM runs them as arith ----
 
 /// Saturating unsigned integer addition (clamps at `MAX`).
+///
+/// # Examples
+///
+/// ```dark
+/// a: u8 = 250
+/// assert(a +| 20 == 255)
+/// ```
 @inline
 +| :: fn.op(a: Unsigned, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type)) {
@@ -355,6 +434,13 @@ extend $T where Unsigned(T) {
 }
 
 /// Saturating signed integer addition (clamps at `MIN`/`MAX`).
+///
+/// # Examples
+///
+/// ```dark
+/// a: i8 = 120
+/// assert(a +| 20 == 127)
+/// ```
 @inline
 +| :: fn.op(a: Signed, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type)) {
@@ -364,6 +450,13 @@ extend $T where Unsigned(T) {
 }
 
 /// Saturating unsigned integer subtraction (clamps at `0`).
+///
+/// # Examples
+///
+/// ```dark
+/// a: u8 = 10
+/// assert(a -| 25 == 0)
+/// ```
 @inline
 -| :: fn.op(a: Unsigned, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type)) {
@@ -373,6 +466,13 @@ extend $T where Unsigned(T) {
 }
 
 /// Saturating signed integer subtraction (clamps at `MIN`/`MAX`).
+///
+/// # Examples
+///
+/// ```dark
+/// a: i8 = -120
+/// assert(a -| 20 == -128)
+/// ```
 @inline
 -| :: fn.op(a: Signed, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type)) {
@@ -382,6 +482,13 @@ extend $T where Unsigned(T) {
 }
 
 /// Saturating unsigned integer multiplication (clamps at `MAX`).
+///
+/// # Examples
+///
+/// ```dark
+/// a: u8 = 20
+/// assert(a *| 20 == 255)
+/// ```
 @inline
 *| :: fn.op(a: Unsigned, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type)) {

@@ -9,6 +9,16 @@ use.syntax .syntax
 ///
 /// Packed layout lets `Option(T)` reuse unused bit-pattern niches in `T` (such as
 /// non-null pointers or restricted integers) without extra tag storage.
+///
+/// # Examples
+///
+/// ```dark
+/// present: Option(i32) = .some(42)
+/// empty: Option(i32) = .none
+///
+/// assert(present.isSome())
+/// assert(empty.isNone())
+/// ```
 @compiler(Option)
 Option :: enum($T: type, packed) {
     /// No value present.
@@ -19,11 +29,41 @@ Option :: enum($T: type, packed) {
 
 extend Option($T) {
     /// Returns `true` when this option contains a value ([`Option.some`]).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// x: Option(i32) = .some(2)
+    /// assert(x.isSome())
+    ///
+    /// y: Option(i32) = .none
+    /// assert(!y.isSome())
+    /// ```
     isSome :: fn(self) -> bool = match self { .some(_) => true, .none => false }
 
     /// Returns `true` when this option is empty ([`Option.none`]).
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// x: Option(i32) = .some(2)
+    /// assert(!x.isNone())
+    ///
+    /// y: Option(i32) = .none
+    /// assert(y.isNone())
+    /// ```
     isNone :: fn(self) -> bool = match self { .some(_) => false, .none => true }
 
     /// Returns the contained value, or [`default`] if this option is [`Option.none`].
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// present: Option(i32) = .some(7)
+    /// empty: Option(i32) = .none
+    ///
+    /// assert(present.unwrapOr(0) == 7)
+    /// assert(empty.unwrapOr(0) == 0)
+    /// ```
     unwrapOr :: fn(self, default: T) -> T = match self { .some(v) => v, .none => default }
 }

@@ -12,6 +12,17 @@ use .syntax.{ Code }
 ///
 /// With a concrete `T`, each call checks the type and records failures; with an opaque
 /// generic binder `T`, it records the constraint for type-checking generic bodies.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// Sized :: fn.trait($T: type, r: Requires(T)) {
+///     r.method("len", fn() -> usize)
+///     r.provide("isEmpty", #code {
+///         isEmpty :: fn(self) -> bool = self.len() == 0
+///     })
+/// }
+/// ```
 @compiler(Requires)
 Requires :: struct(opaque, $T: type)
 

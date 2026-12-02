@@ -1,7 +1,7 @@
-//! Fixed-size inline arrays (`[T; N]` / `[1, 2, 3]`).
+//! Fixed-size inline arrays ([`FixedArray`]).
 //!
-//! The compiler provides only the inline storage primitive (`builtin.array.make`);
-//! all array operations live on [`FixedArray`].
+//! Literals such as `[1, 2, 3]` produce `FixedArray(T, N)`. The compiler provides only
+//! the inline storage primitive; all array operations live on [`FixedArray`].
 
 builtin :: use @compiler(builtin)
 use .base
@@ -9,16 +9,39 @@ use .base
 /// `N` values of `T` stored inline (for example, `[1, 2, 3]` has type `FixedArray(i32, 3)`).
 ///
 /// The representation is transparent over the compiler's inline array storage.
+///
+/// # Examples
+///
+/// ```dark check
+/// nums := [10, 20, 30]
+/// assert(nums.len() == 3)
+/// assert(nums[0] == 10)
+/// assert(nums[2] == 30)
+/// ```
 @compiler(FixedArray)
 FixedArray :: struct($T: type, $N: usize, transparent) {
-    /// Underlying inline array storage.
+    @private
     raw: builtin.array.make(T, N)
 }
 
 extend FixedArray($T, $N) {
     /// Returns the compile-time length `N` of this array.
+    ///
+    /// # Examples
+    ///
+    /// ```dark check
+    /// a := [1, 2, 3, 4]
+    /// assert(a.len() == 4)
+    /// ```
     len :: fn(self) -> usize = N
 
     /// Reads the element at index [`i`], bounds-checked at run time.
+    ///
+    /// # Examples
+    ///
+    /// ```dark check
+    /// values := [5, 10, 15]
+    /// assert(values[1] == 10)
+    /// ```
     [] :: fn.op.subscript(self, i: usize) -> T = self.raw[i]
 }

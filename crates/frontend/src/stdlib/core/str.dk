@@ -8,6 +8,13 @@ use .literal.{ FromStringLiteral }
 use .slice.{ Slice }
 
 /// An immutable borrowed view of text (UTF-8 by convention).
+///
+/// # Examples
+///
+/// ```dark
+/// greeting: str = "hello"
+/// assert(greeting.len() == 5)
+/// ```
 str :: struct {
     /// Underlying read-only byte slice.
     bytes: Slice(u8)
@@ -15,6 +22,13 @@ str :: struct {
 
 extend str {
     /// Returns the length of this string view in bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("dark".len() == 4)
+    /// assert("".len() == 0)
+    /// ```
     len :: fn(self) -> usize = self.bytes.len
 }
 

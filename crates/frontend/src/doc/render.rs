@@ -1,17 +1,20 @@
 //! Documentation generator (`dark doc` / `--doc`): renders HTML (with client-side search index),
 //! Markdown, and machine-readable JSON from the shared [`crate::doc`] model.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use dark_lang_common::index::Index;
+use dark_lang_common::value_store::IdentifierId;
 
 use crate::ids::{EntityId, FileId};
+use crate::names::scope::{Lookup, lookup};
 use crate::session::Session;
-use crate::syntax::{NodeId, NodeKind as K, Tokens, Tree};
-use crate::units::entity::{EntityKind, Visibility};
+use crate::syntax::{NodeId, NodeKind as K, Tok, Tokens, Tree};
+use crate::units::entity::{EntityKind, Flavour, Visibility};
 
 use super::facts::{CompilerFacts, extract_facts};
 use super::links::{ResolvedLink, resolve_link};
@@ -44,6 +47,7 @@ pub struct ItemDocData {
     /// Visible Markdown (excluding `dark setup` hidden blocks).
     pub markdown: String,
     pub params: Vec<MemberEntry>,
+    pub return_type: Option<String>,
     pub return_doc: Option<String>,
     pub return_fields: Vec<MemberEntry>,
     pub fields: Vec<MemberEntry>,
@@ -101,6 +105,9 @@ pub fn collect_docs(session: &Session, files: &[FileId]) -> Vec<ModuleDocData> {
     for &file in files {
         let (module_path, slug) = slug_of(file);
         let fdoc = session.file_doc(file);
+        if fdoc.as_ref().is_some_and(|d| d.hidden) {
+            continue;
+        }
         let summary = fdoc.as_ref().and_then(|d| d.summary.clone());
         let markdown = fdoc
             .as_ref()
@@ -129,6 +136,7 @@ pub fn collect_docs(session: &Session, files: &[FileId]) -> Vec<ModuleDocData> {
             if item_doc.as_ref().is_some_and(|d| d.hidden) {
                 return None;
             }
+            let item_opaque = item_doc.as_ref().is_some_and(|d| d.opaque);
 
             let kind = match e.kind {
                 EntityKind::Function(_) => "fn",
@@ -143,10 +151,14 @@ pub fn collect_docs(session: &Session, files: &[FileId]) -> Vec<ModuleDocData> {
                 _ => "item",
             };
             let anchor = format!("{kind}-{}-{}", sanitize_id(&name), eid.index());
-            let signature = decl_signature(tokens, tree, e.node);
-            let facts = extract_facts(session, eid);
+            let signature = decl_signature(session, file, tokens, tree, e.node, item_opaque);
+            let mut facts = extract_facts(session, eid);
+            facts
+                .conformances
+                .retain(|tr| !is_name_private_in_file(session, file, tr));
 
             let mut params = Vec::new();
+            let mut return_type = None;
             let mut return_doc = None;
             let mut return_fields = Vec::new();
             let mut fields = Vec::new();
@@ -159,58 +171,65 @@ pub fn collect_docs(session: &Session, files: &[FileId]) -> Vec<ModuleDocData> {
             }
 
             if matches!(e.kind, EntityKind::Function(_)) {
-                if let Some(fdoc) = session.fn_doc(eid) {
-                    return_doc = fdoc
+                let fdoc = session.fn_doc(eid);
+                if let Some(fd) = &fdoc {
+                    return_doc = fd
                         .return_doc
                         .as_ref()
                         .map(|d| strip_setup_fences(&d.raw_markdown));
-                    if tree.kind(e.node) == K::Const {
-                        let fn_node = tree.child(e.node, 3);
-                        if tree.kind(fn_node) == K::Fn {
-                            let params_node = tree.child(fn_node, 1);
-                            if matches!(tree.kind(params_node), K::Params | K::SyntaxItems) {
-                                let mut idx = 0usize;
-                                for p in tree.nodes(params_node) {
-                                    if matches!(
-                                        tree.kind(p),
-                                        K::Param | K::VariadicParam | K::IrParam | K::SyntaxItem
-                                    ) {
-                                        let (pname, pty) = param_name_and_type(tokens, tree, p);
-                                        let pdoc = fdoc
-                                            .params
-                                            .get(idx)
-                                            .and_then(|o| o.as_ref())
-                                            .map(|d| strip_setup_fences(&d.raw_markdown));
-                                        params.push(MemberEntry {
-                                            name: pname,
-                                            ty: pty,
-                                            doc: pdoc,
-                                            badge: None,
-                                        });
-                                        idx += 1;
-                                    }
+                }
+                if tree.kind(e.node) == K::Const {
+                    let fn_node = tree.child(e.node, 3);
+                    if tree.kind(fn_node) == K::Fn {
+                        let params_node = tree.child(fn_node, 1);
+                        if matches!(tree.kind(params_node), K::Params | K::SyntaxItems) {
+                            let mut idx = 0usize;
+                            for p in tree.nodes(params_node) {
+                                if matches!(
+                                    tree.kind(p),
+                                    K::Param | K::VariadicParam | K::IrParam | K::SyntaxItem
+                                ) {
+                                    let (pname, pty) = param_name_and_type(tokens, tree, p);
+                                    let pdoc = fdoc
+                                        .as_ref()
+                                        .and_then(|fd| fd.params.get(idx))
+                                        .and_then(|o| o.as_ref())
+                                        .map(|d| strip_setup_fences(&d.raw_markdown));
+                                    params.push(MemberEntry {
+                                        name: pname,
+                                        ty: pty,
+                                        doc: pdoc,
+                                        badge: None,
+                                    });
+                                    idx += 1;
                                 }
                             }
-                            let res_node = tree.child(fn_node, 2);
-                            if tree.kind(res_node) == K::Tuple {
-                                let mut idx = 0usize;
-                                for elem in tree.nodes(res_node) {
-                                    if tree.kind(elem) == K::TupleField {
-                                        let fname = node_text(tokens, tree, tree.child(elem, 0));
-                                        let fty = node_text(tokens, tree, tree.child(elem, 1));
-                                        let rdoc = fdoc
-                                            .return_field_docs
-                                            .get(idx)
-                                            .and_then(|o| o.as_ref())
-                                            .map(|d| strip_setup_fences(&d.raw_markdown));
-                                        return_fields.push(MemberEntry {
-                                            name: fname,
-                                            ty: fty,
-                                            doc: rdoc,
-                                            badge: None,
-                                        });
-                                        idx += 1;
-                                    }
+                        }
+                        let res_node = tree.child(fn_node, 2);
+                        if tree.kind(res_node) != K::None {
+                            let rt = node_text(tokens, tree, res_node).trim().to_owned();
+                            if !rt.is_empty() {
+                                return_type = Some(rt);
+                            }
+                        }
+                        if tree.kind(res_node) == K::Tuple {
+                            let mut idx = 0usize;
+                            for elem in tree.nodes(res_node) {
+                                if tree.kind(elem) == K::TupleField {
+                                    let fname = node_text(tokens, tree, tree.child(elem, 0));
+                                    let fty = node_text(tokens, tree, tree.child(elem, 1));
+                                    let rdoc = fdoc
+                                        .as_ref()
+                                        .and_then(|fd| fd.return_field_docs.get(idx))
+                                        .and_then(|o| o.as_ref())
+                                        .map(|d| strip_setup_fences(&d.raw_markdown));
+                                    return_fields.push(MemberEntry {
+                                        name: fname,
+                                        ty: fty,
+                                        doc: rdoc,
+                                        badge: None,
+                                    });
+                                    idx += 1;
                                 }
                             }
                         }
@@ -219,14 +238,16 @@ pub fn collect_docs(session: &Session, files: &[FileId]) -> Vec<ModuleDocData> {
             } else if tree.kind(e.node) == K::Const {
                 let val = tree.child(e.node, 3);
                 match tree.kind(val) {
-                    K::Struct | K::Union => {
+                    K::Struct | K::Union if !item_opaque => {
                         for c in tree.nodes(val) {
                             if matches!(tree.kind(c), K::Field | K::CtField | K::UsingField) {
+                                if is_member_hidden(session, file, tokens, tree, c) {
+                                    continue;
+                                }
+                                let mdoc = session.member_doc(file, c);
                                 let fname = node_text(tokens, tree, tree.child(c, 1));
                                 let fty = redact_builtin_exprs(&node_text(tokens, tree, tree.child(c, 2)));
-                                let fdoc = session
-                                    .member_doc(file, c)
-                                    .map(|d| strip_setup_fences(&d.raw_markdown));
+                                let fdoc = mdoc.map(|d| strip_setup_fences(&d.raw_markdown));
                                 fields.push(MemberEntry {
                                     name: fname,
                                     ty: fty,
@@ -236,9 +257,13 @@ pub fn collect_docs(session: &Session, files: &[FileId]) -> Vec<ModuleDocData> {
                             }
                         }
                     }
-                    K::Enum => {
+                    K::Enum if !item_opaque => {
                         for c in tree.nodes(val) {
                             if tree.kind(c) == K::Variant {
+                                if is_member_hidden(session, file, tokens, tree, c) {
+                                    continue;
+                                }
+                                let mdoc = session.member_doc(file, c);
                                 let vname = node_text(tokens, tree, tree.child(c, 1));
                                 let payload = tree.child(c, 2);
                                 let vty = if tree.kind(payload) != K::None {
@@ -246,9 +271,7 @@ pub fn collect_docs(session: &Session, files: &[FileId]) -> Vec<ModuleDocData> {
                                 } else {
                                     String::new()
                                 };
-                                let vdoc = session
-                                    .member_doc(file, c)
-                                    .map(|d| strip_setup_fences(&d.raw_markdown));
+                                let vdoc = mdoc.map(|d| strip_setup_fences(&d.raw_markdown));
                                 variants.push(MemberEntry {
                                     name: vname,
                                     ty: vty,
@@ -258,11 +281,14 @@ pub fn collect_docs(session: &Session, files: &[FileId]) -> Vec<ModuleDocData> {
                             }
                         }
                     }
-                    K::Trait => {
+                    K::Trait if !item_opaque => {
                         for c in tree.nodes(val) {
                             if tree.kind(c) == K::Const {
+                                if is_member_hidden(session, file, tokens, tree, c) {
+                                    continue;
+                                }
                                 let mname = node_text(tokens, tree, tree.child(c, 1));
-                                let msig = decl_signature(tokens, tree, c);
+                                let msig = decl_signature(session, file, tokens, tree, c, false);
                                 let mdoc = session
                                     .member_doc(file, c)
                                     .map(|d| strip_setup_fences(&d.raw_markdown));
@@ -300,6 +326,7 @@ pub fn collect_docs(session: &Session, files: &[FileId]) -> Vec<ModuleDocData> {
                     .map(|d| strip_setup_fences(&d.raw_markdown))
                     .unwrap_or_default(),
                 params,
+                return_type,
                 return_doc,
                 return_fields,
                 fields,
@@ -317,10 +344,10 @@ pub fn collect_docs(session: &Session, files: &[FileId]) -> Vec<ModuleDocData> {
                 continue;
             }
             if e.kind == EntityKind::Extension {
-                let ext_doc = session.entity_doc(eid);
-                if ext_doc.as_ref().is_some_and(|d| d.hidden) {
+                if is_extension_private(session, file, tokens, tree, eid) {
                     continue;
                 }
+                let ext_doc = session.entity_doc(eid);
                 let mut methods = Vec::new();
                 for mraw in 0..session.entities.len() {
                     let meid = EntityId::new(mraw as i32);
@@ -384,6 +411,96 @@ pub fn collect_docs(session: &Session, files: &[FileId]) -> Vec<ModuleDocData> {
     modules
 }
 
+fn is_node_private(session: &Session, tokens: &Tokens, tree: &Tree, node: NodeId) -> bool {
+    let attrs = tree.child(node, 0);
+    tree.kind(attrs) == K::Attrs && tree.attr(tokens, attrs, session.common.private).is_some()
+}
+
+fn is_member_hidden(
+    session: &Session,
+    file: FileId,
+    tokens: &Tokens,
+    tree: &Tree,
+    node: NodeId,
+) -> bool {
+    is_node_private(session, tokens, tree, node)
+        || session.member_doc(file, node).is_some_and(|d| d.hidden)
+}
+
+fn is_entity_public(session: &Session, eid: EntityId) -> bool {
+    let e = session.entities.get(eid);
+    e.visibility == Visibility::Public && !session.entity_doc(eid).is_some_and(|d| d.hidden)
+}
+
+fn is_id_private_in_file(session: &Session, file: FileId, id: IdentifierId) -> bool {
+    match lookup(&session.sources, &session.entities, file, id) {
+        Lookup::Found(list) if !list.is_empty() => {
+            list.iter().all(|&eid| !is_entity_public(session, eid))
+        }
+        _ => false,
+    }
+}
+
+fn is_name_private_in_file(session: &Session, file: FileId, name: &str) -> bool {
+    let id = session.stores.identifiers().intern(name);
+    is_id_private_in_file(session, file, id)
+}
+
+fn head_type_id(tokens: &Tokens, tree: &Tree, node: NodeId) -> Option<IdentifierId> {
+    let name_node = match tree.kind(node) {
+        K::Name => node,
+        K::Call => tree.child(node, 0),
+        _ => return None,
+    };
+    if tree.kind(name_node) != K::Name {
+        return None;
+    }
+    let tok = tree.token(name_node)?;
+    (tokens.get_kind(tok) == Tok::Identifier).then(|| tokens.get_identifier(tok))
+}
+
+fn is_extension_private(
+    session: &Session,
+    file: FileId,
+    tokens: &Tokens,
+    tree: &Tree,
+    ext_eid: EntityId,
+) -> bool {
+    let e = session.entities.get(ext_eid);
+    if e.visibility != Visibility::Public || session.entity_doc(ext_eid).is_some_and(|d| d.hidden) {
+        return true;
+    }
+    if tree.kind(e.node) != K::Extend {
+        return false;
+    }
+    // Hide extensions targeting a private or `@doc(hidden)` type.
+    let target = tree.child(e.node, 0);
+    if let Some(tid) = head_type_id(tokens, tree, target)
+        && is_id_private_in_file(session, file, tid)
+    {
+        return true;
+    }
+    // Hide trait conformance extensions (`extend PublicType: PrivateTrait`) when every trait in `: ...` is private/hidden.
+    let supers = tree.child(e.node, 1);
+    if tree.kind(supers) == K::Supers {
+        let mut saw_trait = false;
+        let mut all_private = true;
+        for tr in tree.nodes(supers) {
+            if let Some(tr_id) = head_type_id(tokens, tree, tr) {
+                saw_trait = true;
+                if !is_id_private_in_file(session, file, tr_id) {
+                    all_private = false;
+                    break;
+                }
+            }
+        }
+        if saw_trait && all_private {
+            return true;
+        }
+    }
+    false
+}
+
 fn collect_resolved_links(
     session: &Session,
     file: FileId,
@@ -395,6 +512,9 @@ fn collect_resolved_links(
     for link in &block.links {
         let href = match resolve_link(session, file, owner, &link.raw_target) {
             ResolvedLink::Entity(target) => {
+                if !is_entity_public(session, target) {
+                    continue;
+                }
                 let te = session.entities.get(target);
                 let (_, tslug) = slug_of(te.file);
                 let tname = te
@@ -418,10 +538,16 @@ fn collect_resolved_links(
                 }
             }
             ResolvedLink::Module(m) => {
+                if session.file_doc(m).is_some_and(|d| d.hidden) {
+                    continue;
+                }
                 let (_, tslug) = slug_of(m);
                 format!("{tslug}.html")
             }
             ResolvedLink::Field { owner: o, .. } | ResolvedLink::Variant { owner: o, .. } => {
+                if !is_entity_public(session, o) {
+                    continue;
+                }
                 let te = session.entities.get(o);
                 let (_, tslug) = slug_of(te.file);
                 let tname = te
@@ -673,14 +799,428 @@ const STYLE_CSS: &str = include_str!("site/style.css");
 const APP_JS: &str = include_str!("site/app.js");
 const SRC_VIEWER_JS: &str = include_str!("site/src-viewer.js");
 
-/// Renders a scaffolded static HTML documentation site:
+fn is_dedicated_page_kind(kind: &str) -> bool {
+    matches!(kind, "struct" | "enum" | "union" | "trait")
+}
+
+#[derive(Clone, Debug)]
+struct TraitImplRef {
+    trait_name: String,
+    trait_page: Option<String>,
+    ext_mod: usize,
+    ext_idx: usize,
+}
+
+#[derive(Clone, Debug)]
+struct ImplementorRef {
+    type_mod: usize,
+    type_item: usize,
+    type_page: String,
+    ext_mod: usize,
+    ext_idx: usize,
+}
+
+#[derive(Clone, Debug)]
+struct RelatedFnRef {
+    fn_mod: usize,
+    fn_item: usize,
+    relation: &'static str, // "ucs" | "operator" | "constructor"
+}
+
+struct SiteIndex {
+    /// `(mod_idx, item_idx)` -> dedicated page filename (`<slug>.<kind>.<name>.html`).
+    type_pages: HashMap<(usize, usize), String>,
+    /// `(mod_slug, anchor)` -> canonical href (e.g. `core_option.enum.Option.html` or `...html#fn-isSome-5`).
+    anchor_to_href: HashMap<(String, String), String>,
+    /// `(ext_mod_idx, ext_idx)` attached to a documented type page (omitted from module blanket section).
+    attached_exts: HashSet<(usize, usize)>,
+    /// Inherent `extend T` blocks per `(type_mod, type_item)` across all modules.
+    inherent_exts: HashMap<(usize, usize), Vec<(usize, usize)>>,
+    /// Trait `extend T: Trait` blocks per `(type_mod, type_item)` across all modules.
+    trait_impls: HashMap<(usize, usize), Vec<TraitImplRef>>,
+    /// Implementing types per `(trait_mod, trait_item)` across all modules.
+    implementors: HashMap<(usize, usize), Vec<ImplementorRef>>,
+    /// Universal-call-syntax (1st param `T`) and constructor/operator functions per `(type_mod, type_item)`.
+    related_fns: HashMap<(usize, usize), Vec<RelatedFnRef>>,
+}
+
+/// Extracts `(target_name, trait_names)` from an extension header such as
+/// `extend Option($T)`, `extend str: FromStringLiteral`, or `extend Point: Eq, Display where ...`.
+fn parse_extend_header(header: &str) -> (String, Vec<String>) {
+    let rest = header.strip_prefix("extend ").unwrap_or(header).trim();
+    // Strip trailing `where ...` clause outside parentheses.
+    let before_where = strip_top_level_keyword(rest, "where").trim();
+    let (target_part, traits_part) = split_top_level_colon(before_where);
+    let target = extract_head_ident(target_part);
+    let mut traits = Vec::new();
+    if let Some(tr_str) = traits_part {
+        for seg in split_top_level_commas(tr_str) {
+            let name = extract_head_ident(seg);
+            if !name.is_empty() && !name.starts_with('$') {
+                traits.push(name);
+            }
+        }
+    }
+    (target, traits)
+}
+
+fn strip_top_level_keyword<'a>(s: &'a str, kw: &str) -> &'a str {
+    let bytes = s.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 && s[i..].starts_with(kw) => {
+                let before_ok =
+                    i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+                let after = i + kw.len();
+                let after_ok = after >= bytes.len()
+                    || !(bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
+                if before_ok && after_ok {
+                    return &s[..i];
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    s
+}
+
+fn split_top_level_colon(s: &str) -> (&str, Option<&str>) {
+    let bytes = s.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b':' if depth == 0 => {
+                if bytes.get(i + 1) == Some(&b':') {
+                    i += 2;
+                    continue;
+                }
+                return (&s[..i], Some(&s[i + 1..]));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (s, None)
+}
+
+/// Extracts the leading type identifier from a type expression, stripping passing modes
+/// (`in`, `inout`, `out`, `move`), leading `$`, and generic argument lists `(...)`.
+fn extract_head_ident(ty: &str) -> String {
+    let mut s = ty.trim();
+    loop {
+        if let Some(rest) = s.strip_prefix("inout ") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("in ") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("out ") {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("move ") {
+            s = rest.trim_start();
+        } else {
+            break;
+        }
+    }
+    if s.starts_with('$') || s.starts_with('(') || s.starts_with("fn") {
+        return String::new();
+    }
+    let head: String = s
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    // If qualified (`foo.Bar`), take the trailing segment.
+    if s[head.len()..].starts_with('.') {
+        let mut rest = &s[head.len() + 1..];
+        let mut last = head;
+        while !rest.is_empty() {
+            let seg: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if seg.is_empty() {
+                break;
+            }
+            let after = &rest[seg.len()..];
+            last = seg;
+            if let Some(next) = after.strip_prefix('.') {
+                rest = next;
+            } else {
+                break;
+            }
+        }
+        return last;
+    }
+    head
+}
+
+impl SiteIndex {
+    fn build(modules: &[ModuleDocData]) -> Self {
+        let mut type_pages = HashMap::new();
+        let mut name_to_targets: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        let mut anchor_to_href = HashMap::new();
+        let mut used_filenames: HashSet<String> = HashSet::new();
+
+        for (mi, m) in modules.iter().enumerate() {
+            for (ii, item) in m.items.iter().enumerate() {
+                if is_dedicated_page_kind(item.kind) {
+                    let base = format!("{}.{}.{}.html", m.slug, item.kind, sanitize_id(&item.name));
+                    let page = if used_filenames.insert(base.clone()) {
+                        base
+                    } else {
+                        let disambig = format!(
+                            "{}.{}.{}_{}.html",
+                            m.slug,
+                            item.kind,
+                            sanitize_id(&item.name),
+                            item.entity.index()
+                        );
+                        used_filenames.insert(disambig.clone());
+                        disambig
+                    };
+                    type_pages.insert((mi, ii), page.clone());
+                    name_to_targets
+                        .entry(item.name.clone())
+                        .or_default()
+                        .push((mi, ii));
+                    anchor_to_href.insert((m.slug.clone(), item.anchor.clone()), page);
+                }
+            }
+        }
+
+        let resolve_target = |name: &str, prefer_mod: usize, only_trait: bool| -> Option<(usize, usize)> {
+            if name.is_empty() {
+                return None;
+            }
+            let cands = name_to_targets.get(name)?;
+            let matching: Vec<(usize, usize)> = cands
+                .iter()
+                .copied()
+                .filter(|&(mi, ii)| !only_trait || modules[mi].items[ii].kind == "trait")
+                .collect();
+            if matching.is_empty() {
+                return None;
+            }
+            if let Some(&same) = matching.iter().find(|&&(mi, _)| mi == prefer_mod) {
+                return Some(same);
+            }
+            if matching.len() == 1 {
+                return Some(matching[0]);
+            }
+            None
+        };
+
+        let mut attached_exts = HashSet::new();
+        let mut inherent_exts: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::new();
+        let mut trait_impls: HashMap<(usize, usize), Vec<TraitImplRef>> = HashMap::new();
+        let mut implementors: HashMap<(usize, usize), Vec<ImplementorRef>> = HashMap::new();
+
+        for (mi, m) in modules.iter().enumerate() {
+            for (ei, ext) in m.extensions.iter().enumerate() {
+                let (target_name, trait_names) = parse_extend_header(&ext.header);
+                let target = resolve_target(&target_name, mi, false);
+                if let Some((tmi, tii)) = target {
+                    attached_exts.insert((mi, ei));
+                    let target_page = type_pages[&(tmi, tii)].clone();
+                    for method in &ext.methods {
+                        anchor_to_href.insert(
+                            (m.slug.clone(), method.anchor.clone()),
+                            format!("{target_page}#{}", method.anchor),
+                        );
+                    }
+                    if trait_names.is_empty() {
+                        inherent_exts.entry((tmi, tii)).or_default().push((mi, ei));
+                    } else {
+                        for tr_name in trait_names {
+                            let tr_target = resolve_target(&tr_name, mi, true);
+                            let tr_page = tr_target.and_then(|k| type_pages.get(&k).cloned());
+                            trait_impls
+                                .entry((tmi, tii))
+                                .or_default()
+                                .push(TraitImplRef {
+                                    trait_name: tr_name,
+                                    trait_page: tr_page,
+                                    ext_mod: mi,
+                                    ext_idx: ei,
+                                });
+                            if let Some((tr_mi, tr_ii)) = tr_target {
+                                implementors
+                                    .entry((tr_mi, tr_ii))
+                                    .or_default()
+                                    .push(ImplementorRef {
+                                        type_mod: tmi,
+                                        type_item: tii,
+                                        type_page: target_page.clone(),
+                                        ext_mod: mi,
+                                        ext_idx: ei,
+                                    });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Universal Call Syntax (first parameter) + related constructors/operators (return type).
+        const GENERIC_RETURN_SKIP: &[&str] = &["Option", "Result", "Code", "Slice"];
+        let mut related_fns: HashMap<(usize, usize), Vec<RelatedFnRef>> = HashMap::new();
+
+        for (mi, m) in modules.iter().enumerate() {
+            for (ii, item) in m.items.iter().enumerate() {
+                if item.kind != "fn" {
+                    continue;
+                }
+                if item.facts.flavour == Some(Flavour::Syntax) {
+                    continue;
+                }
+                // 1. Universal Call Syntax: 1st parameter has concrete type `T`.
+                let mut ucs_target = None;
+                if let Some(first_param) = item.params.first() {
+                    let head = extract_head_ident(&first_param.ty);
+                    if let Some(target) = resolve_target(&head, mi, false) {
+                        ucs_target = Some(target);
+                        let list = related_fns.entry(target).or_default();
+                        if !list.iter().any(|r| r.fn_mod == mi && r.fn_item == ii) {
+                            list.push(RelatedFnRef {
+                                fn_mod: mi,
+                                fn_item: ii,
+                                relation: "ucs",
+                            });
+                        }
+                    }
+                }
+                // 2. Constructor / operator returning `T`.
+                if let Some(ret_ty) = &item.return_type {
+                    let head = extract_head_ident(ret_ty);
+                    if !GENERIC_RETURN_SKIP.contains(&head.as_str())
+                        && let Some(target) = resolve_target(&head, mi, false)
+                        && Some(target) != ucs_target
+                    {
+                        let rel = if item.facts.flavour == Some(Flavour::Op) {
+                            "operator"
+                        } else {
+                            "constructor"
+                        };
+                        let list = related_fns.entry(target).or_default();
+                        if !list.iter().any(|r| r.fn_mod == mi && r.fn_item == ii) {
+                            list.push(RelatedFnRef {
+                                fn_mod: mi,
+                                fn_item: ii,
+                                relation: rel,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        SiteIndex {
+            type_pages,
+            anchor_to_href,
+            attached_exts,
+            inherent_exts,
+            trait_impls,
+            implementors,
+            related_fns,
+        }
+    }
+
+    fn rebase_links(
+        &self,
+        links: &[(String, String)],
+        current_page: &str,
+        owner_slug: &str,
+    ) -> Vec<(String, String)> {
+        links
+            .iter()
+            .map(|(raw, href)| {
+                let resolved = if let Some(anchor) = href.strip_prefix('#') {
+                    self.resolve_anchor_href(raw, owner_slug, anchor, current_page)
+                } else if let Some((slug, anchor)) = href.split_once(".html#") {
+                    self.resolve_anchor_href(raw, slug, anchor, current_page)
+                } else {
+                    href.clone()
+                };
+                (raw.clone(), resolved)
+            })
+            .collect()
+    }
+
+    fn resolve_anchor_href(
+        &self,
+        raw: &str,
+        slug: &str,
+        anchor: &str,
+        current_page: &str,
+    ) -> String {
+        if let Some(canonical) = self
+            .anchor_to_href
+            .get(&(slug.to_owned(), anchor.to_owned()))
+        {
+            // If linking to a specific field or variant (`Type.member`), target its row anchor directly.
+            let member_frag = if !canonical.contains('#')
+                && let Some((_, member)) = raw.rsplit_once('.')
+                && !member.is_empty()
+            {
+                let prefix = if canonical.contains(".enum.") {
+                    "variant-"
+                } else if canonical.contains(".struct.") || canonical.contains(".union.") {
+                    "field-"
+                } else if canonical.contains(".trait.") {
+                    "member-"
+                } else {
+                    ""
+                };
+                if !prefix.is_empty() {
+                    Some(format!("{prefix}{}", sanitize_id(member)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some(frag) = member_frag {
+                if canonical == current_page {
+                    return format!("#{frag}");
+                }
+                return format!("{canonical}#{frag}");
+            }
+
+            if canonical == current_page {
+                return "#main-content".to_owned();
+            }
+            if let Some(frag) = canonical.strip_prefix(&format!("{current_page}#")) {
+                return format!("#{frag}");
+            }
+            return canonical.clone();
+        }
+        let mod_page = format!("{slug}.html");
+        if current_page == mod_page {
+            format!("#{anchor}")
+        } else {
+            format!("{mod_page}#{anchor}")
+        }
+    }
+}
+
+/// Renders a scaffolded Rustdoc-style static HTML documentation site:
 /// - `assets/style.css`, `assets/app.js`, `assets/src-viewer.js`, `assets/search-index.js`
 /// - `search-index.json`
 /// - `index.html` (package overview & module directory)
-/// - `<slug>.html` per module (3-column layout, syntax highlighting, scroll-spy TOC, prev/next)
+/// - `<slug>.html` per module (categorized Rustdoc overview + free functions, operators, constants)
+/// - `<slug>.<kind>.<name>.html` per struct / enum / union / trait (dedicated Rustdoc page with
+///   type side-panel listing Fields/Variants, Methods, Trait Implementations, and UCS Functions)
 /// - `src/<slug>.html` + `src/<slug>.js` per module (virtualized line-by-line source viewer)
 pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
-    let mut files = Vec::with_capacity(modules.len() * 3 + 6);
+    let index = SiteIndex::build(modules);
+    let mut files = Vec::with_capacity(modules.len() * 3 + index.type_pages.len() + 6);
 
     // 1. Static site assets (written once, shared by every page).
     files.push(("assets/style.css".to_owned(), STYLE_CSS.to_owned()));
@@ -689,42 +1229,45 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
 
     // 2. Search index (`search-index.json` + `assets/search-index.js` so `file://` works too).
     let mut search_entries = Vec::new();
-    for m in modules {
+    for (mi, m) in modules.iter().enumerate() {
         search_entries.push(format!(
             "{{\"name\": {}, \"kind\": \"module\", \"href\": {}, \"summary\": {}}}",
             json_str(&m.module_path),
             json_str(&format!("{}.html", m.slug)),
             json_str(&plain_summary(m.summary.as_deref().unwrap_or("")))
         ));
-        for item in &m.items {
+        for (ii, item) in m.items.iter().enumerate() {
+            let href = index
+                .type_pages
+                .get(&(mi, ii))
+                .cloned()
+                .unwrap_or_else(|| format!("{}.html#{}", m.slug, item.anchor));
             search_entries.push(format!(
                 "{{\"name\": {}, \"kind\": {}, \"href\": {}, \"summary\": {}}}",
                 json_str(&format!("{}.{}", m.module_path, item.name)),
                 json_str(item.kind),
-                json_str(&format!("{}.html#{}", m.slug, item.anchor)),
+                json_str(&href),
                 json_str(&plain_summary(item.summary.as_deref().unwrap_or("")))
             ));
         }
         for ext in &m.extensions {
-            let target_short = ext
-                .header
-                .strip_prefix("extend ")
-                .unwrap_or(&ext.header)
-                .split(['(', ':', ' '])
-                .next()
-                .unwrap_or("")
-                .trim();
+            let (target_short, _) = parse_extend_header(&ext.header);
             for method in &ext.methods {
                 let qname = if target_short.is_empty() || target_short.starts_with('$') {
                     format!("{}.{}", m.module_path, method.name)
                 } else {
                     format!("{}.{target_short}.{}", m.module_path, method.name)
                 };
+                let href = index
+                    .anchor_to_href
+                    .get(&(m.slug.clone(), method.anchor.clone()))
+                    .cloned()
+                    .unwrap_or_else(|| format!("{}.html#{}", m.slug, method.anchor));
                 search_entries.push(format!(
                     "{{\"name\": {}, \"kind\": {}, \"href\": {}, \"summary\": {}}}",
                     json_str(&qname),
                     json_str("method"),
-                    json_str(&format!("{}.html#{}", m.slug, method.anchor)),
+                    json_str(&href),
                     json_str(&plain_summary(method.summary.as_deref().unwrap_or("")))
                 ));
             }
@@ -760,7 +1303,7 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
     index_body.push_str("  <div class=\"page-eyebrow\">API Reference</div>\n");
     let _ = writeln!(index_body, "  <h1>{site_name} Documentation</h1>");
     index_body.push_str(
-        "  <div class=\"lead\"><p>Browse every package, module, type, trait, operator, and extension method. Use <kbd>⌘K</kbd> or <kbd>/</kbd> anywhere to jump straight to a symbol.</p></div>\n",
+        "  <div class=\"lead\"><p>Browse every package, module, type, trait, operator, and extension method. Click any struct, enum, union, or trait to explore its fields, methods, trait implementations, and universal-call functions. Use <kbd>⌘K</kbd> or <kbd>/</kbd> anywhere to jump straight to a symbol.</p></div>\n",
     );
     let _ = writeln!(
         index_body,
@@ -807,18 +1350,7 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
                 html_escape(short),
             );
             if let Some(s) = &m.summary {
-                let index_links: Vec<(String, String)> = m
-                    .resolved_links
-                    .iter()
-                    .map(|(k, href)| {
-                        let rebased = if href.starts_with('#') {
-                            format!("{}.html{href}", m.slug)
-                        } else {
-                            href.clone()
-                        };
-                        (k.clone(), rebased)
-                    })
-                    .collect();
+                let index_links = index.rebase_links(&m.resolved_links, "index.html", &m.slug);
                 let _ = writeln!(
                     index_body,
                     "      <p class=\"module-card-summary\">{}</p>",
@@ -846,15 +1378,16 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
         ),
     ));
 
-    // 4. Per-module HTML pages
+    // 4. Per-module HTML pages (categorized Rustdoc overview) + dedicated per-type/trait pages
     for (mi, m) in modules.iter().enumerate() {
         let (pkg, short) = m
             .module_path
             .split_once('.')
             .unwrap_or(("module", &m.module_path));
+        let mod_page = format!("{}.html", m.slug);
+        let src_page = format!("src/{}.html", m.slug);
 
         let mut body = String::new();
-        let src_page = format!("src/{}.html", m.slug);
         let _ = writeln!(
             body,
             "<div class=\"page-eyebrow\">Package {}</div>\n<div class=\"module-head-row\"><h1><code>{}</code></h1><a class=\"src-link\" href=\"{}\" title=\"View full source file\">source</a></div>",
@@ -863,44 +1396,126 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
             html_escape(&src_page),
         );
         if !m.markdown.is_empty() {
+            let mod_links = index.rebase_links(&m.resolved_links, &mod_page, &m.slug);
             body.push_str("<div class=\"lead\">\n");
-            body.push_str(&markdown_to_html(&m.markdown, &m.resolved_links));
+            body.push_str(&markdown_to_html(&m.markdown, &mod_links));
             body.push_str("</div>\n");
         }
 
-        // Quick symbol index strip when module has multiple declarations.
-        if m.items.len() >= 2 {
-            body.push_str("<div class=\"symbol-summary-bar\" aria-label=\"Module symbols\">\n");
-            for item in &m.items {
-                let _ = writeln!(
-                    body,
-                    "  <a class=\"symbol-chip\" href=\"#{}\"><span class=\"symbol-chip-dot\" data-kind=\"{}\"></span>{}</a>",
-                    html_escape(&item.anchor),
-                    html_escape(item.kind),
-                    html_escape(&item.name)
-                );
+        // Partition items by category for Rustdoc-style grouping.
+        let mut structs = Vec::new();
+        let mut enums = Vec::new();
+        let mut unions = Vec::new();
+        let mut traits = Vec::new();
+        let mut functions = Vec::new();
+        let mut operators = Vec::new();
+        let mut constants = Vec::new();
+
+        for (ii, item) in m.items.iter().enumerate() {
+            match item.kind {
+                "struct" => structs.push((ii, item)),
+                "enum" => enums.push((ii, item)),
+                "union" => unions.push((ii, item)),
+                "trait" => traits.push((ii, item)),
+                "fn" => functions.push((ii, item)),
+                "operator" => operators.push((ii, item)),
+                _ => constants.push((ii, item)),
             }
-            body.push_str("</div>\n");
         }
 
         let mut toc = Vec::new();
-        if !m.items.is_empty() {
-            body.push_str("<div class=\"section-divider\">Declarations</div>\n");
-            for item in &m.items {
-                toc.push((item.anchor.clone(), item.name.clone(), false));
-                render_item_html(&mut body, item, false, &src_page);
+
+        // Render dedicated-page categories (Structs, Enums, Unions, Traits) as clean Rustdoc directories.
+        let type_groups: &[(&str, &str, &[(usize, &ItemDocData)])] = &[
+            ("sec-structs", "Structs", &structs),
+            ("sec-enums", "Enums", &enums),
+            ("sec-unions", "Unions", &unions),
+            ("sec-traits", "Traits", &traits),
+        ];
+        for &(sec_id, title, group) in type_groups {
+            if group.is_empty() {
+                continue;
+            }
+            toc.push((sec_id.to_owned(), title.to_owned(), false));
+            let _ = writeln!(
+                body,
+                "<section class=\"dir-section\" id=\"{sec_id}\">\n  <div class=\"section-divider\">{title}</div>\n  <div class=\"item-dir\">"
+            );
+            for &(ii, item) in group {
+                let page = &index.type_pages[&(mi, ii)];
+                let meta_pills = item_directory_meta_pills(modules, &index, mi, ii, item);
+                let item_links = index.rebase_links(&item.resolved_links, &mod_page, &m.slug);
+                let summary_html = item
+                    .summary
+                    .as_deref()
+                    .map(|s| inline_md_to_html(s, &item_links))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    body,
+                    "    <div class=\"item-dir-row\">\n      <div class=\"item-dir-head\"><span class=\"item-dir-left\"><span class=\"kind\" data-kind=\"{}\">{}</span><a class=\"item-dir-name\" href=\"{}\">{}</a></span>{meta_pills}</div>\n      {}</div>",
+                    html_escape(item.kind),
+                    html_escape(item.kind),
+                    html_escape(page),
+                    html_escape(&item.name),
+                    if summary_html.is_empty() {
+                        String::new()
+                    } else {
+                        format!("<div class=\"item-dir-summary\">{summary_html}</div>\n    ")
+                    },
+                );
+            }
+            body.push_str("  </div>\n</section>\n");
+        }
+
+        // Render inline categories (Functions, Operators, Constants & Type Aliases).
+        let inline_groups: &[(&str, &str, &[(usize, &ItemDocData)])] = &[
+            ("sec-functions", "Functions", &functions),
+            ("sec-operators", "Operators", &operators),
+            ("sec-constants", "Constants &amp; Types", &constants),
+        ];
+        for &(sec_id, title, group) in inline_groups {
+            if group.is_empty() {
+                continue;
+            }
+            let plain_title = title.replace("&amp;", "&");
+            toc.push((sec_id.to_owned(), plain_title, false));
+            let _ = writeln!(
+                body,
+                "<div class=\"section-divider\" id=\"{sec_id}\">{title}</div>"
+            );
+            for &(_, item) in group {
+                toc.push((item.anchor.clone(), item.name.clone(), true));
+                let item_links = index.rebase_links(&item.resolved_links, &mod_page, &m.slug);
+                render_item_html(&mut body, item, false, &src_page, &item_links);
             }
         }
-        if !m.extensions.is_empty() {
-            body.push_str("<div class=\"section-divider\">Implementations &amp; Extensions</div>\n");
-            for ext in &m.extensions {
+
+        // Blanket & primitive extensions (extensions NOT already attached to a dedicated type page).
+        let unattached: Vec<(usize, &ExtensionDocData)> = m
+            .extensions
+            .iter()
+            .enumerate()
+            .filter(|&(ei, _)| !index.attached_exts.contains(&(mi, ei)))
+            .collect();
+        if !unattached.is_empty() {
+            toc.push((
+                "sec-implementations".to_owned(),
+                "Blanket & Primitive Implementations".to_owned(),
+                false,
+            ));
+            body.push_str("<div class=\"section-divider\" id=\"sec-implementations\">Blanket &amp; Primitive Implementations</div>\n");
+            for (_, ext) in unattached {
                 let short_hdr = ext
                     .header
                     .strip_prefix("extend ")
                     .unwrap_or(&ext.header)
                     .to_owned();
                 toc.push((ext.anchor.clone(), format!("extend {short_hdr}"), false));
-                let ext_src_link = src_link_html(&src_page, ext.line_range);
+                let ext_src_link = if ext.methods.is_empty() {
+                    src_link_html(&src_page, ext.line_range)
+                } else {
+                    String::new()
+                };
                 let _ = writeln!(
                     body,
                     "<section class=\"ext-block\" id=\"{}\">\n  <h3 class=\"ext-header\"><span class=\"ext-header-left\"><code>{}</code><a class=\"anchor-link\" href=\"#{}\" aria-label=\"Link to extension\">#</a></span>{ext_src_link}</h3>",
@@ -909,13 +1524,15 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
                     html_escape(&ext.anchor),
                 );
                 if !ext.markdown.is_empty() {
+                    let ext_links = index.rebase_links(&ext.resolved_links, &mod_page, &m.slug);
                     body.push_str("<div class=\"item-doc\">\n");
-                    body.push_str(&markdown_to_html(&ext.markdown, &ext.resolved_links));
+                    body.push_str(&markdown_to_html(&ext.markdown, &ext_links));
                     body.push_str("</div>\n");
                 }
                 for method in &ext.methods {
                     toc.push((method.anchor.clone(), method.name.clone(), true));
-                    render_item_html(&mut body, method, true, &src_page);
+                    let m_links = index.rebase_links(&method.resolved_links, &mod_page, &m.slug);
+                    render_item_html(&mut body, method, true, &src_page, &m_links);
                 }
                 body.push_str("</section>\n");
             }
@@ -934,7 +1551,7 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
         );
 
         files.push((
-            format!("{}.html", m.slug),
+            mod_page,
             render_layout(
                 &format!("{} — {site_name}", m.module_path),
                 site_name,
@@ -947,7 +1564,25 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
             ),
         ));
 
-        // 5. Virtualized source viewer page (`src/<slug>.html`) + pre-highlighted line data (`src/<slug>.js`).
+        // 5. Dedicated Rustdoc-style pages for every struct, enum, union, and trait in this module.
+        for (ii, item) in m.items.iter().enumerate() {
+            if !is_dedicated_page_kind(item.kind) {
+                continue;
+            }
+            let page_file = index.type_pages[&(mi, ii)].clone();
+            let page_html = render_type_page_html(
+                modules,
+                &index,
+                site_name,
+                mi,
+                ii,
+                item,
+                &page_file,
+            );
+            files.push((page_file, page_html));
+        }
+
+        // 6. Virtualized source viewer page (`src/<slug>.html`) + pre-highlighted line data (`src/<slug>.js`).
         let src_data_js = format!("{}.js", m.slug);
         let src_crumb = format!(
             "<a href=\"../index.html\">{}</a><span class=\"crumb-sep\">/</span><a href=\"../{}.html\">{}</a><span class=\"crumb-sep\">/</span><span class=\"crumb-current\">source</span>",
@@ -972,6 +1607,631 @@ pub fn render_html(modules: &[ModuleDocData]) -> Vec<(String, String)> {
     }
 
     files
+}
+
+fn item_directory_meta_pills(
+    modules: &[ModuleDocData],
+    index: &SiteIndex,
+    mi: usize,
+    ii: usize,
+    item: &ItemDocData,
+) -> String {
+    let mut parts = Vec::new();
+    if !item.fields.is_empty() {
+        let n = item.fields.len();
+        parts.push(format!("{n} {}", if n == 1 { "field" } else { "fields" }));
+    }
+    if !item.variants.is_empty() {
+        let n = item.variants.len();
+        parts.push(format!("{n} {}", if n == 1 { "variant" } else { "variants" }));
+    }
+    if !item.trait_methods.is_empty() {
+        let n = item.trait_methods.len();
+        parts.push(format!("{n} {}", if n == 1 { "member" } else { "members" }));
+    }
+    let method_count: usize = index
+        .inherent_exts
+        .get(&(mi, ii))
+        .map(|exts| {
+            exts.iter()
+                .map(|&(emi, ei)| modules[emi].extensions[ei].methods.len())
+                .sum()
+        })
+        .unwrap_or(0);
+    if method_count > 0 {
+        parts.push(format!(
+            "{method_count} {}",
+            if method_count == 1 { "method" } else { "methods" }
+        ));
+    }
+    if let Some(tr_impls) = index.trait_impls.get(&(mi, ii))
+        && !tr_impls.is_empty()
+    {
+        let n = tr_impls.len();
+        parts.push(format!("{n} {}", if n == 1 { "trait" } else { "traits" }));
+    }
+    if let Some(fns) = index.related_fns.get(&(mi, ii))
+        && !fns.is_empty()
+    {
+        let n = fns.len();
+        parts.push(format!("{n} {}", if n == 1 { "fn" } else { "fns" }));
+    }
+    if let Some(impls) = index.implementors.get(&(mi, ii))
+        && !impls.is_empty()
+    {
+        let n = impls.len();
+        parts.push(format!(
+            "{n} {}",
+            if n == 1 { "implementor" } else { "implementors" }
+        ));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<span class=\"item-dir-meta\">{}</span>",
+        html_escape(&parts.join(" · "))
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_type_page_html(
+    modules: &[ModuleDocData],
+    index: &SiteIndex,
+    site_name: &str,
+    mi: usize,
+    ii: usize,
+    item: &ItemDocData,
+    page_file: &str,
+) -> String {
+    let m = &modules[mi];
+    let (pkg, short) = m
+        .module_path
+        .split_once('.')
+        .unwrap_or(("module", &m.module_path));
+    let mod_page = format!("{}.html", m.slug);
+    let src_page = format!("src/{}.html", m.slug);
+    let item_links = index.rebase_links(&item.resolved_links, page_file, &m.slug);
+
+    let kind_title = match item.kind {
+        "struct" => "Struct",
+        "enum" => "Enum",
+        "union" => "Union",
+        "trait" => "Trait",
+        _ => "Item",
+    };
+
+    let inherent = index
+        .inherent_exts
+        .get(&(mi, ii))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let trait_impls = index
+        .trait_impls
+        .get(&(mi, ii))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let related_fns = index
+        .related_fns
+        .get(&(mi, ii))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let implementors = index
+        .implementors
+        .get(&(mi, ii))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    // ---- Main Content ----
+    let mut body = String::new();
+    let _ = writeln!(
+        body,
+        "<div class=\"page-eyebrow\">{kind_title} <a href=\"{}\">{}</a></div>",
+        html_escape(&mod_page),
+        html_escape(&m.module_path),
+    );
+    let _ = write!(
+        body,
+        "<div class=\"module-head-row\"><h1 class=\"type-title\"><span class=\"kind\" data-kind=\"{}\">{}</span><code>{}</code>",
+        html_escape(item.kind),
+        html_escape(item.kind),
+        html_escape(&item.name),
+    );
+    for b in item.facts.badges() {
+        let bk = badge_kind_attr(&b);
+        let _ = write!(
+            body,
+            " <span class=\"badge\" data-badge=\"{bk}\">{}</span>",
+            html_escape(&b)
+        );
+    }
+    let src_btn = src_link_html(&src_page, item.line_range);
+    let _ = writeln!(body, "</h1>{src_btn}</div>");
+
+    // Signature
+    let _ = writeln!(
+        body,
+        "<div class=\"code-wrap\"><pre class=\"sig\"><code>{}</code></pre><button class=\"copy-btn\" type=\"button\">Copy</button></div>",
+        highlight_dark(&item.signature),
+    );
+
+    // Docs & Examples
+    if !item.markdown.is_empty() {
+        body.push_str("<div class=\"item-doc\">\n");
+        body.push_str(&markdown_to_html(&item.markdown, &item_links));
+        body.push_str("</div>\n");
+    }
+
+    // Fields / Variants / Trait Members
+    if !item.fields.is_empty() {
+        body.push_str("<section id=\"fields\">\n");
+        body.push_str(&render_member_table_html(
+            "Fields",
+            "Type",
+            &item.fields,
+            &item_links,
+            Some("field-"),
+        ));
+        body.push_str("</section>\n");
+    }
+    if !item.variants.is_empty() {
+        body.push_str("<section id=\"variants\">\n");
+        body.push_str(&render_member_table_html(
+            "Variants",
+            "Payload",
+            &item.variants,
+            &item_links,
+            Some("variant-"),
+        ));
+        body.push_str("</section>\n");
+    }
+    if !item.trait_methods.is_empty() {
+        body.push_str("<section id=\"trait-members\">\n");
+        body.push_str(&render_member_table_html(
+            "Trait Members",
+            "Signature",
+            &item.trait_methods,
+            &item_links,
+            Some("member-"),
+        ));
+        body.push_str("</section>\n");
+    }
+
+    // Inherent Implementations (Methods across all modules!)
+    if !inherent.is_empty() {
+        body.push_str("<div class=\"section-divider\" id=\"methods\">Implementations</div>\n");
+        for &(emi, ei) in inherent {
+            let em = &modules[emi];
+            let ext = &em.extensions[ei];
+            let ext_src_page = format!("src/{}.html", em.slug);
+            let ext_src_link = if ext.methods.is_empty() {
+                src_link_html(&ext_src_page, ext.line_range)
+            } else {
+                String::new()
+            };
+            let origin_badge = if emi != mi {
+                format!(
+                    " <a class=\"origin-pill\" href=\"{}.html\">from {}</a>",
+                    html_escape(&em.slug),
+                    html_escape(&em.module_path),
+                )
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                body,
+                "<section class=\"ext-block\" id=\"{}\">\n  <h3 class=\"ext-header\"><span class=\"ext-header-left\"><code>{}</code>{origin_badge}<a class=\"anchor-link\" href=\"#{}\" aria-label=\"Link to implementation\">#</a></span>{ext_src_link}</h3>",
+                html_escape(&ext.anchor),
+                highlight_dark(&ext.header),
+                html_escape(&ext.anchor),
+            );
+            if !ext.markdown.is_empty() {
+                let ext_links = index.rebase_links(&ext.resolved_links, page_file, &em.slug);
+                body.push_str("<div class=\"item-doc\">\n");
+                body.push_str(&markdown_to_html(&ext.markdown, &ext_links));
+                body.push_str("</div>\n");
+            }
+            for method in &ext.methods {
+                let m_links = index.rebase_links(&method.resolved_links, page_file, &em.slug);
+                render_item_html(&mut body, method, true, &ext_src_page, &m_links);
+            }
+            body.push_str("</section>\n");
+        }
+    }
+
+    // Trait Implementations (`extend T: Trait` across all modules!)
+    if !trait_impls.is_empty() {
+        body.push_str("<div class=\"section-divider\" id=\"trait-impls\">Trait Implementations</div>\n");
+        for ti in trait_impls {
+            let em = &modules[ti.ext_mod];
+            let ext = &em.extensions[ti.ext_idx];
+            let ext_src_page = format!("src/{}.html", em.slug);
+            let ext_src_link = if ext.methods.is_empty() {
+                src_link_html(&ext_src_page, ext.line_range)
+            } else {
+                String::new()
+            };
+            let trait_link_html = if let Some(tp) = &ti.trait_page {
+                format!(
+                    " <a class=\"origin-pill is-trait\" href=\"{}\">trait {}</a>",
+                    html_escape(tp),
+                    html_escape(&ti.trait_name),
+                )
+            } else {
+                String::new()
+            };
+            let origin_badge = if ti.ext_mod != mi {
+                format!(
+                    " <a class=\"origin-pill\" href=\"{}.html\">in {}</a>",
+                    html_escape(&em.slug),
+                    html_escape(&em.module_path),
+                )
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                body,
+                "<section class=\"ext-block\" id=\"{}\">\n  <h3 class=\"ext-header\"><span class=\"ext-header-left\"><code>{}</code>{trait_link_html}{origin_badge}<a class=\"anchor-link\" href=\"#{}\" aria-label=\"Link to trait implementation\">#</a></span>{ext_src_link}</h3>",
+                html_escape(&ext.anchor),
+                highlight_dark(&ext.header),
+                html_escape(&ext.anchor),
+            );
+            if !ext.markdown.is_empty() {
+                let ext_links = index.rebase_links(&ext.resolved_links, page_file, &em.slug);
+                body.push_str("<div class=\"item-doc\">\n");
+                body.push_str(&markdown_to_html(&ext.markdown, &ext_links));
+                body.push_str("</div>\n");
+            }
+            for method in &ext.methods {
+                let m_links = index.rebase_links(&method.resolved_links, page_file, &em.slug);
+                render_item_html(&mut body, method, true, &ext_src_page, &m_links);
+            }
+            body.push_str("</section>\n");
+        }
+    }
+
+    // Universal Call Syntax Functions & Related Constructors / Operators
+    if !related_fns.is_empty() {
+        body.push_str("<div class=\"section-divider\" id=\"ucs-functions\">Functions (Universal Call &amp; Related)</div>\n");
+        body.push_str("<div class=\"ext-block ucs-block\">\n");
+        for rf in related_fns {
+            let fm = &modules[rf.fn_mod];
+            let fitem = &fm.items[rf.fn_item];
+            let fn_src_page = format!("src/{}.html", fm.slug);
+            let fn_src_link = src_link_html(&fn_src_page, fitem.line_range);
+            let fn_links = index.rebase_links(&fitem.resolved_links, page_file, &fm.slug);
+            let ucs_id = format!("ucs-{}", fitem.anchor);
+            let rel_label = match rf.relation {
+                "ucs" => "UCS",
+                "operator" => "operator",
+                _ => "constructor",
+            };
+            let mod_badge = format!(
+                "<a class=\"origin-pill\" href=\"{}.html#{}\">{}</a>",
+                html_escape(&fm.slug),
+                html_escape(&fitem.anchor),
+                html_escape(&fm.module_path),
+            );
+            let _ = writeln!(body, "<section class=\"item method-item ucs-item\" id=\"{}\">", html_escape(&ucs_id));
+            let _ = write!(
+                body,
+                "  <div class=\"item-head\"><h4><span class=\"kind\" data-kind=\"fn\">fn</span><code>{}</code> <span class=\"badge\" data-badge=\"pure\">{rel_label}</span> {mod_badge}",
+                html_escape(&fitem.name),
+            );
+            for b in fitem.facts.badges() {
+                let bk = badge_kind_attr(&b);
+                let _ = write!(
+                    body,
+                    " <span class=\"badge\" data-badge=\"{bk}\">{}</span>",
+                    html_escape(&b)
+                );
+            }
+            let _ = writeln!(
+                body,
+                "<a class=\"anchor-link\" href=\"#{}\" aria-label=\"Link to {}\">#</a></h4>{fn_src_link}</div>",
+                html_escape(&ucs_id),
+                html_escape(&fitem.name),
+            );
+            let _ = writeln!(
+                body,
+                "  <div class=\"code-wrap\"><pre class=\"sig\"><code>{}</code></pre><button class=\"copy-btn\" type=\"button\">Copy</button></div>",
+                highlight_dark(&fitem.signature),
+            );
+            if !fitem.markdown.is_empty() {
+                body.push_str("  <div class=\"item-doc\">\n");
+                body.push_str(&markdown_to_html(&fitem.markdown, &fn_links));
+                body.push_str("  </div>\n");
+            }
+            if fitem
+                .params
+                .iter()
+                .any(|p| p.doc.as_deref().is_some_and(|d| !d.trim().is_empty()))
+            {
+                body.push_str(&render_member_table_html(
+                    "Parameters",
+                    "Type",
+                    &fitem.params,
+                    &fn_links,
+                    None,
+                ));
+            }
+            if let Some(ret) = &fitem.return_doc {
+                body.push_str("  <h3 class=\"sub-heading\">Returns</h3>\n  <div class=\"item-doc\">\n");
+                body.push_str(&markdown_to_html(ret, &fn_links));
+                body.push_str("  </div>\n");
+            }
+            body.push_str("</section>\n");
+        }
+        body.push_str("</div>\n");
+    }
+
+    // Trait Implementors (on Trait pages)
+    if !implementors.is_empty() {
+        body.push_str("<div class=\"section-divider\" id=\"implementors\">Implementors</div>\n");
+        body.push_str("<div class=\"item-dir\">\n");
+        for imp in implementors {
+            let tm = &modules[imp.type_mod];
+            let titem = &tm.items[imp.type_item];
+            let em = &modules[imp.ext_mod];
+            let ext = &em.extensions[imp.ext_idx];
+            let _ = writeln!(
+                body,
+                "  <div class=\"item-dir-row\">\n    <div class=\"item-dir-head\"><span class=\"item-dir-left\"><span class=\"kind\" data-kind=\"{}\">{}</span><a class=\"item-dir-name\" href=\"{}\">{}.{}</a></span><span class=\"item-dir-meta\">{}</span></div>\n  </div>",
+                html_escape(titem.kind),
+                html_escape(titem.kind),
+                html_escape(&imp.type_page),
+                html_escape(&tm.module_path),
+                html_escape(&titem.name),
+                html_escape(&ext.header),
+            );
+        }
+        body.push_str("</div>\n");
+    }
+
+    // ---- Rustdoc-style Type/Trait Left Sidebar ----
+    let sidebar = build_type_sidebar_html(
+        modules,
+        index,
+        mi,
+        ii,
+        item,
+        inherent,
+        trait_impls,
+        related_fns,
+        implementors,
+    );
+
+    let crumb = format!(
+        "<a href=\"index.html\">{}</a><span class=\"crumb-sep\">/</span><a href=\"{}\">{}</a><span class=\"crumb-sep\">/</span><span class=\"crumb-current\">{}</span>",
+        html_escape(pkg),
+        html_escape(&mod_page),
+        html_escape(short),
+        html_escape(&item.name),
+    );
+
+    render_layout(
+        &format!("{}.{} — {site_name}", m.module_path, item.name),
+        site_name,
+        "is-item",
+        &crumb,
+        &sidebar,
+        &body,
+        "",
+        "",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_type_sidebar_html(
+    modules: &[ModuleDocData],
+    index: &SiteIndex,
+    mi: usize,
+    ii: usize,
+    item: &ItemDocData,
+    inherent: &[(usize, usize)],
+    trait_impls: &[TraitImplRef],
+    related_fns: &[RelatedFnRef],
+    implementors: &[ImplementorRef],
+) -> String {
+    let m = &modules[mi];
+    let mod_page = format!("{}.html", m.slug);
+    let mut out = String::new();
+
+    // Header card: back to module + current type identity
+    let _ = writeln!(
+        out,
+        "<div class=\"type-sidebar-head\">\n  <a class=\"type-back-link\" href=\"{}\">← {}</a>\n  <div class=\"type-sidebar-name\"><span class=\"kind\" data-kind=\"{}\">{}</span><code>{}</code></div>\n</div>",
+        html_escape(&mod_page),
+        html_escape(&m.module_path),
+        html_escape(item.kind),
+        html_escape(item.kind),
+        html_escape(&item.name),
+    );
+
+    // Fields
+    if !item.fields.is_empty() {
+        let _ = writeln!(
+            out,
+            "<div class=\"nav-group\">\n  <div class=\"nav-group-title\"><span>Fields</span><span class=\"nav-group-count\">{}</span></div>\n  <ul class=\"nav-list\">",
+            item.fields.len(),
+        );
+        for f in &item.fields {
+            let _ = writeln!(
+                out,
+                "    <li><a class=\"nav-link type-nav-link\" href=\"#field-{}\"><span class=\"nav-link-name\">{}</span></a></li>",
+                html_escape(&sanitize_id(&f.name)),
+                html_escape(&f.name),
+            );
+        }
+        out.push_str("  </ul>\n</div>\n");
+    }
+
+    // Variants
+    if !item.variants.is_empty() {
+        let _ = writeln!(
+            out,
+            "<div class=\"nav-group\">\n  <div class=\"nav-group-title\"><span>Variants</span><span class=\"nav-group-count\">{}</span></div>\n  <ul class=\"nav-list\">",
+            item.variants.len(),
+        );
+        for v in &item.variants {
+            let _ = writeln!(
+                out,
+                "    <li><a class=\"nav-link type-nav-link\" href=\"#variant-{}\"><span class=\"nav-link-name\">{}</span></a></li>",
+                html_escape(&sanitize_id(&v.name)),
+                html_escape(&v.name),
+            );
+        }
+        out.push_str("  </ul>\n</div>\n");
+    }
+
+    // Trait Members (Required / Provided)
+    if !item.trait_methods.is_empty() {
+        let _ = writeln!(
+            out,
+            "<div class=\"nav-group\">\n  <div class=\"nav-group-title\"><span>Trait Members</span><span class=\"nav-group-count\">{}</span></div>\n  <ul class=\"nav-list\">",
+            item.trait_methods.len(),
+        );
+        for tm in &item.trait_methods {
+            let tag = tm
+                .badge
+                .map(|b| format!("<span class=\"nav-link-count\">{b}</span>"))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "    <li><a class=\"nav-link type-nav-link\" href=\"#member-{}\"><span class=\"nav-link-name\">{}</span>{tag}</a></li>",
+                html_escape(&sanitize_id(&tm.name)),
+                html_escape(&tm.name),
+            );
+        }
+        out.push_str("  </ul>\n</div>\n");
+    }
+
+    // Inherent Methods
+    let total_methods: usize = inherent
+        .iter()
+        .map(|&(emi, ei)| modules[emi].extensions[ei].methods.len())
+        .sum();
+    if total_methods > 0 {
+        let _ = writeln!(
+            out,
+            "<div class=\"nav-group\">\n  <div class=\"nav-group-title\"><span>Methods</span><span class=\"nav-group-count\">{total_methods}</span></div>\n  <ul class=\"nav-list\">",
+        );
+        for &(emi, ei) in inherent {
+            let em = &modules[emi];
+            for method in &em.extensions[ei].methods {
+                let ext_hint = if emi != mi {
+                    let short_mod = em
+                        .module_path
+                        .split('.')
+                        .next_back()
+                        .unwrap_or(&em.module_path);
+                    format!(
+                        "<span class=\"nav-link-count\">{}</span>",
+                        html_escape(short_mod)
+                    )
+                } else {
+                    String::new()
+                };
+                let _ = writeln!(
+                    out,
+                    "    <li><a class=\"nav-link type-nav-link\" href=\"#{}\"><span class=\"nav-link-name\">{}</span>{ext_hint}</a></li>",
+                    html_escape(&method.anchor),
+                    html_escape(&method.name),
+                );
+            }
+        }
+        out.push_str("  </ul>\n</div>\n");
+    }
+
+    // Trait Implementations
+    if !trait_impls.is_empty() {
+        let _ = writeln!(
+            out,
+            "<div class=\"nav-group\">\n  <div class=\"nav-group-title\"><span>Trait Impls</span><span class=\"nav-group-count\">{}</span></div>\n  <ul class=\"nav-list\">",
+            trait_impls.len(),
+        );
+        for ti in trait_impls {
+            let ext = &modules[ti.ext_mod].extensions[ti.ext_idx];
+            let _ = writeln!(
+                out,
+                "    <li><a class=\"nav-link type-nav-link\" href=\"#{}\"><span class=\"nav-link-name\">{}</span></a></li>",
+                html_escape(&ext.anchor),
+                html_escape(&ti.trait_name),
+            );
+        }
+        out.push_str("  </ul>\n</div>\n");
+    }
+
+    // Universal Call Functions & Related Functions/Operators
+    if !related_fns.is_empty() {
+        let _ = writeln!(
+            out,
+            "<div class=\"nav-group\">\n  <div class=\"nav-group-title\"><span>Functions (UCS)</span><span class=\"nav-group-count\">{}</span></div>\n  <ul class=\"nav-list\">",
+            related_fns.len(),
+        );
+        for rf in related_fns {
+            let fitem = &modules[rf.fn_mod].items[rf.fn_item];
+            let tag = match rf.relation {
+                "ucs" => "ucs",
+                "operator" => "op",
+                _ => "fn",
+            };
+            let _ = writeln!(
+                out,
+                "    <li><a class=\"nav-link type-nav-link\" href=\"#ucs-{}\"><span class=\"nav-link-name\">{}</span><span class=\"nav-link-count\">{tag}</span></a></li>",
+                html_escape(&fitem.anchor),
+                html_escape(&fitem.name),
+            );
+        }
+        out.push_str("  </ul>\n</div>\n");
+    }
+
+    // Implementors (for Traits)
+    if !implementors.is_empty() {
+        let _ = writeln!(
+            out,
+            "<div class=\"nav-group\">\n  <div class=\"nav-group-title\"><span>Implementors</span><span class=\"nav-group-count\">{}</span></div>\n  <ul class=\"nav-list\">",
+            implementors.len(),
+        );
+        for imp in implementors {
+            let titem = &modules[imp.type_mod].items[imp.type_item];
+            let _ = writeln!(
+                out,
+                "    <li><a class=\"nav-link\" href=\"{}\"><span class=\"nav-link-name\">{}</span></a></li>",
+                html_escape(&imp.type_page),
+                html_escape(&titem.name),
+            );
+        }
+        out.push_str("  </ul>\n</div>\n");
+    }
+
+    // Sibling items in the same module (Rustdoc "In <module>" section)
+    if m.items.len() > 1 {
+        let _ = writeln!(
+            out,
+            "<div class=\"nav-group nav-group-siblings\">\n  <div class=\"nav-group-title\"><span>In {}</span><span class=\"nav-group-count\">{}</span></div>\n  <ul class=\"nav-list\">",
+            html_escape(&m.module_path),
+            m.items.len(),
+        );
+        for (sii, sitem) in m.items.iter().enumerate() {
+            let current = if sii == ii { " is-current" } else { "" };
+            let href = index
+                .type_pages
+                .get(&(mi, sii))
+                .cloned()
+                .unwrap_or_else(|| format!("{mod_page}#{}", sitem.anchor));
+            let _ = writeln!(
+                out,
+                "    <li><a class=\"nav-link{current}\" href=\"{}\"><span class=\"nav-link-name\">{}</span><span class=\"nav-link-count\">{}</span></a></li>",
+                html_escape(&href),
+                html_escape(&sitem.name),
+                html_escape(sitem.kind),
+            );
+        }
+        out.push_str("  </ul>\n</div>\n");
+    }
+
+    out
 }
 
 fn src_link_html(src_page: &str, range: Option<(u32, u32)>) -> String {
@@ -1035,7 +2295,13 @@ fn badge_kind_attr(b: &str) -> &'static str {
     }
 }
 
-fn render_item_html(body: &mut String, item: &ItemDocData, is_method: bool, src_page: &str) {
+fn render_item_html(
+    body: &mut String,
+    item: &ItemDocData,
+    is_method: bool,
+    src_page: &str,
+    links: &[(String, String)],
+) {
     let cls = if is_method { "item method-item" } else { "item" };
     let h = if is_method { "h4" } else { "h2" };
     let _ = writeln!(
@@ -1079,7 +2345,7 @@ fn render_item_html(body: &mut String, item: &ItemDocData, is_method: bool, src_
     }
     if !item.markdown.is_empty() {
         body.push_str("  <div class=\"item-doc\">\n");
-        body.push_str(&markdown_to_html(&item.markdown, &item.resolved_links));
+        body.push_str(&markdown_to_html(&item.markdown, links));
         body.push_str("  </div>\n");
     }
     if item
@@ -1091,12 +2357,13 @@ fn render_item_html(body: &mut String, item: &ItemDocData, is_method: bool, src_
             "Parameters",
             "Type",
             &item.params,
-            &item.resolved_links,
+            links,
+            None,
         ));
     }
     if let Some(ret) = &item.return_doc {
         body.push_str("  <h3 class=\"sub-heading\">Returns</h3>\n  <div class=\"item-doc\">\n");
-        body.push_str(&markdown_to_html(ret, &item.resolved_links));
+        body.push_str(&markdown_to_html(ret, links));
         body.push_str("  </div>\n");
     }
     if !item.return_fields.is_empty() {
@@ -1104,7 +2371,8 @@ fn render_item_html(body: &mut String, item: &ItemDocData, is_method: bool, src_
             "Return Fields",
             "Type",
             &item.return_fields,
-            &item.resolved_links,
+            links,
+            None,
         ));
     }
     if !item.fields.is_empty() {
@@ -1112,7 +2380,8 @@ fn render_item_html(body: &mut String, item: &ItemDocData, is_method: bool, src_
             "Fields",
             "Type",
             &item.fields,
-            &item.resolved_links,
+            links,
+            Some("field-"),
         ));
     }
     if !item.variants.is_empty() {
@@ -1120,7 +2389,8 @@ fn render_item_html(body: &mut String, item: &ItemDocData, is_method: bool, src_
             "Variants",
             "Payload",
             &item.variants,
-            &item.resolved_links,
+            links,
+            Some("variant-"),
         ));
     }
     if !item.trait_methods.is_empty() {
@@ -1128,7 +2398,8 @@ fn render_item_html(body: &mut String, item: &ItemDocData, is_method: bool, src_
             "Trait Members",
             "Signature",
             &item.trait_methods,
-            &item.resolved_links,
+            links,
+            Some("member-"),
         ));
     }
     if !item.facts.conformances.is_empty() {
@@ -1177,12 +2448,13 @@ fn render_member_table_html(
     type_col_label: &str,
     members: &[MemberEntry],
     links: &[(String, String)],
+    row_id_prefix: Option<&str>,
 ) -> String {
     let has_type = members.iter().any(|m| !m.ty.trim().is_empty());
     let has_desc = members
         .iter()
         .any(|m| m.doc.as_deref().is_some_and(|d| !d.trim().is_empty()));
-    if !has_type && !has_desc {
+    if !has_type && !has_desc && row_id_prefix.is_none() {
         return String::new();
     }
 
@@ -1215,9 +2487,12 @@ fn render_member_table_html(
             }
             None => "",
         };
+        let row_id = row_id_prefix
+            .map(|p| format!(" id=\"{}{}\"", p, html_escape(&sanitize_id(&m.name))))
+            .unwrap_or_default();
         let _ = write!(
             out,
-            "    <tr><td class=\"col-name\"><code>{}</code>{badge_html}</td>",
+            "    <tr{row_id}><td class=\"col-name\"><code>{}</code>{badge_html}</td>",
             html_escape(&m.name)
         );
         if has_type {
@@ -1454,7 +2729,7 @@ fn highlight_dark(src: &str) -> String {
         "fn", "struct", "enum", "union", "trait", "extend", "where", "within", "use", "return",
         "if", "else", "match", "for", "while", "in", "inout", "out", "move", "using", "unsafe",
         "is", "true", "false", "type", "self", "Self", "comptime", "opaque", "packed",
-        "transparent",
+        "transparent", "with", "break", "continue", "defer", "and", "or", "not",
     ];
     const PRIM_TYPES: &[&str] = &[
         "i8", "i16", "i32", "i64", "i128", "isize", "u2", "u8", "u16", "u31", "u32", "u64",
@@ -1485,13 +2760,30 @@ fn highlight_dark(src: &str) -> String {
             let _ = write!(out, "<span class=\"tok-cmt\">{}</span>", html_escape(&src[start..i]));
             continue;
         }
-        // Line comment `//...`
+        // Line comment `//...` (highlight inline doctest assertions `// => ...` distinctly)
         if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
             let start = i;
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
-            let _ = write!(out, "<span class=\"tok-cmt\">{}</span>", html_escape(&src[start..i]));
+            let raw = &src[start..i];
+            let after_slashes = &raw[2..];
+            let ws_len = after_slashes
+                .bytes()
+                .take_while(|b| b.is_ascii_whitespace())
+                .count();
+            if after_slashes[ws_len..].starts_with("=>") {
+                let prefix = &raw[..2 + ws_len];
+                let assertion = &raw[2 + ws_len..];
+                let _ = write!(
+                    out,
+                    "<span class=\"tok-cmt\">{}</span><span class=\"tok-assert\">{}</span>",
+                    html_escape(prefix),
+                    html_escape(assertion),
+                );
+            } else {
+                let _ = write!(out, "<span class=\"tok-cmt\">{}</span>", html_escape(raw));
+            }
             continue;
         }
         // String or char literal
@@ -1612,7 +2904,7 @@ fn markdown_to_html(md: &str, links: &[(String, String)]) -> String {
         }
         // Fenced code block
         if trimmed.starts_with("```") {
-            let lang = trimmed.trim_start_matches('`').trim();
+            let info = trimmed.trim_start_matches('`').trim();
             i += 1;
             let mut code = String::new();
             while i < lines.len() && !lines[i].trim().starts_with("```") {
@@ -1625,16 +2917,34 @@ fn markdown_to_html(md: &str, links: &[(String, String)]) -> String {
             if i < lines.len() {
                 i += 1;
             }
-            let is_dark = lang.is_empty() || lang.starts_with("dark");
+            let (parsed_lang, modifiers) = super::markdown::parse_fence_info(info);
+            let is_dark = parsed_lang.is_empty() || parsed_lang == "dark";
             let rendered_code = if is_dark {
                 highlight_dark(&code)
             } else {
                 html_escape(&code)
             };
+            let mod_badge = modifiers.iter().find_map(|m| match m {
+                FenceModifier::Error(_) => Some(("error", "compile-fail")),
+                FenceModifier::Panic(_) => Some(("panic", "panics")),
+                FenceModifier::Abort => Some(("panic", "aborts")),
+                FenceModifier::Exit(_) => Some(("info", "exits")),
+                _ => None,
+            });
+            let badge_html = if let Some((kind, label)) = mod_badge {
+                format!("<span class=\"code-badge\" data-kind=\"{kind}\">{label}</span>")
+            } else {
+                String::new()
+            };
+            let code_cls = if parsed_lang.is_empty() {
+                "dark"
+            } else {
+                parsed_lang.as_str()
+            };
             let _ = writeln!(
                 out,
-                "<div class=\"code-wrap\"><pre><code class=\"lang-{}\">{rendered_code}</code></pre><button class=\"copy-btn\" type=\"button\">Copy</button></div>",
-                html_escape(lang),
+                "<div class=\"code-wrap\">{badge_html}<pre><code class=\"lang-{}\">{rendered_code}</code></pre><button class=\"copy-btn\" type=\"button\">Copy</button></div>",
+                html_escape(code_cls),
             );
             continue;
         }
@@ -1665,19 +2975,44 @@ fn markdown_to_html(md: &str, links: &[(String, String)]) -> String {
                 continue;
             }
         }
-        // Headings
+        // Headings (demoted inside doc prose so `# Examples` renders as semantic `<h3>`)
         if trimmed.starts_with('#') {
-            let level = trimmed.bytes().take_while(|&b| b == b'#').count().min(6);
+            let level = trimmed.bytes().take_while(|&b| b == b'#').count();
+            let html_level = (level + 2).min(6);
             let text = trimmed[level..].trim();
-            let _ = writeln!(out, "<h{level}>{}</h{level}>", inline_md_to_html(text, links));
+            let _ = writeln!(
+                out,
+                "<h{html_level} class=\"sub-heading\">{}</h{html_level}>",
+                inline_md_to_html(text, links)
+            );
             i += 1;
+            continue;
+        }
+        // Unordered list (`- item` or `* item`)
+        if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+            out.push_str("<ul>\n");
+            while i < lines.len() {
+                let t = lines[i].trim();
+                let Some(item_text) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) else {
+                    break;
+                };
+                let _ = writeln!(out, "  <li>{}</li>", inline_md_to_html(item_text, links));
+                i += 1;
+            }
+            out.push_str("</ul>\n");
             continue;
         }
         // Paragraph
         let mut para = Vec::new();
         while i < lines.len() {
             let t = lines[i].trim();
-            if t.is_empty() || t.starts_with("```") || t.starts_with('#') || t.starts_with('>') {
+            if t.is_empty()
+                || t.starts_with("```")
+                || t.starts_with('#')
+                || t.starts_with('>')
+                || t.starts_with("- ")
+                || t.starts_with("* ")
+            {
                 break;
             }
             para.push(t);
@@ -2084,9 +3419,89 @@ fn redact_builtin_exprs(src: &str) -> String {
     out
 }
 
-fn decl_signature(tokens: &Tokens, tree: &Tree, node: NodeId) -> String {
+fn decl_signature(
+    session: &Session,
+    file: FileId,
+    tokens: &Tokens,
+    tree: &Tree,
+    node: NodeId,
+    opaque: bool,
+) -> String {
     let base_indent = node_base_indent(tokens, tree, node);
     let full = node_text(tokens, tree, node);
+
+    // Handle `struct` / `union` / `enum` / `trait` with `@doc(opaque)`, `@private`, or `@doc(hidden)` members.
+    if tree.kind(node) == K::Const {
+        let val = tree.child(node, 3);
+        let is_agg = matches!(tree.kind(val), K::Struct | K::Union | K::Enum | K::Trait);
+        if is_agg && full.contains('{') {
+            let is_trait = tree.kind(val) == K::Trait;
+            let members: Vec<NodeId> = tree
+                .nodes(val)
+                .filter(|&c| {
+                    if is_trait {
+                        tree.kind(c) == K::Const
+                    } else {
+                        matches!(
+                            tree.kind(c),
+                            K::Field | K::CtField | K::UsingField | K::Variant
+                        )
+                    }
+                })
+                .collect();
+            let any_hidden = opaque
+                || members
+                    .iter()
+                    .any(|&c| is_member_hidden(session, file, tokens, tree, c));
+            if any_hidden {
+                let header_raw = full.split('{').next().unwrap_or(&full);
+                let header = strip_internal_attrs(&strip_doc_comment_lines(header_raw, base_indent));
+                let header = header.trim();
+                let visible: Vec<String> = if opaque {
+                    Vec::new()
+                } else {
+                    members
+                        .iter()
+                        .copied()
+                        .filter(|&c| !is_member_hidden(session, file, tokens, tree, c))
+                        .map(|c| {
+                            if is_trait {
+                                decl_signature(session, file, tokens, tree, c, false)
+                            } else {
+                                let m_indent = node_base_indent(tokens, tree, c);
+                                let raw = node_text(tokens, tree, c);
+                                let clean =
+                                    strip_internal_attrs(&strip_doc_comment_lines(&raw, m_indent));
+                                redact_builtin_exprs(clean.trim().trim_end_matches(','))
+                            }
+                        })
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                };
+                if visible.is_empty() {
+                    return format_dark_signature(&format!("{header} {{ /* internal */ }}"));
+                }
+                let mut rebuilt = format!("{header} {{\n");
+                for m in visible {
+                    for (li, line) in m.lines().enumerate() {
+                        if li > 0 {
+                            rebuilt.push('\n');
+                        }
+                        rebuilt.push_str("    ");
+                        rebuilt.push_str(line);
+                    }
+                    if is_trait {
+                        rebuilt.push('\n');
+                    } else {
+                        rebuilt.push_str(",\n");
+                    }
+                }
+                rebuilt.push_str("    /* ... */\n}");
+                return format_dark_signature(&rebuilt);
+            }
+        }
+    }
+
     // Trim body (`{ ... }` or `= expr`) from function signatures, and hide struct-literal initializers
     // on constants (`heap :: Allocator { ... }` -> `heap :: Allocator`).
     let cleaned = if tree.kind(node) == K::Const && tree.kind(tree.child(node, 3)) == K::Fn {

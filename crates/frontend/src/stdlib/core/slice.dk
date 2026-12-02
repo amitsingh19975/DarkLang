@@ -9,6 +9,18 @@ use .ptr
 /// A borrowed view of [`Slice.len`] contiguous values of type `T` starting at [`Slice.ptr`].
 ///
 /// A slice does not own its elements and cannot outlive the backing storage it views.
+///
+/// # Examples
+///
+/// ```dark check
+/// sum :: fn(xs: Slice(i32)) -> i32 {
+///     total := 0
+///     for x in xs {
+///         total = total + x
+///     }
+///     return total
+/// }
+/// ```
 @compiler(Slice)
 Slice :: struct($T: type) {
     /// Non-null pointer to the first element.
@@ -19,11 +31,29 @@ Slice :: struct($T: type) {
 
 extend Slice($T) {
     /// Returns the element at index [`i`], trapping if out of bounds.
+    ///
+    /// # Examples
+    ///
+    /// ```dark check
+    /// second :: fn(xs: Slice(i32)) -> i32 = xs[1]
+    /// ```
     [] :: fn.op.subscript(self, i: usize) -> T = unsafe { self.ptr.add(i).read() }
 
     /// Returns the number of elements in this slice (used by counted `for` loops).
+    ///
+    /// # Examples
+    ///
+    /// ```dark check
+    /// is_empty :: fn(xs: Slice(i32)) -> bool = xs.len() == 0
+    /// ```
     len :: fn(self) -> usize = self.len
 
     /// Returns the element at index [`i`] (used by counted `for` loops).
+    ///
+    /// # Examples
+    ///
+    /// ```dark check
+    /// first :: fn(xs: Slice(i32)) -> i32 = xs.at(0)
+    /// ```
     at :: fn(self, i: usize) -> T = unsafe { self.ptr.add(i).read() }
 }

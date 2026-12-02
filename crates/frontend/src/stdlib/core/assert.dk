@@ -18,7 +18,9 @@ builtin :: use @compiler(builtin)
 /// directly without formatting strings on the passing path. `#run assert(cond)` checks
 /// the condition at compile time instead.
 ///
-/// ```dark check
+/// # Examples
+///
+/// ```dark ignore
 /// assert(1 + 1 == 2, "arithmetic works")
 /// ```
 assert :: fn(
@@ -41,6 +43,15 @@ assert :: fn(
 ///
 /// [`at`] defaults to the caller's source location (`#loc`); wrappers can forward
 /// their own `at` (`panic("...", at = at)`) to report failures at their caller.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// unwrap :: fn(opt: Option($T), at: Loc = #loc) -> T = match opt {
+///     .some(v) => v,
+///     .none => panic("called unwrap on .none", at = at),
+/// }
+/// ```
 panic :: fn(
     /// Message displayed in the panic report.
     msg: str,

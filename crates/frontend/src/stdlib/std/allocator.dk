@@ -12,6 +12,16 @@ use core.option.{ Option }
 use core.ptr.{ Ptr }
 
 /// Power-of-two memory alignment stored compactly as its base-2 logarithm (`log2`).
+///
+/// # Examples
+///
+/// ```dark ignore
+/// a := Align { log2 = 4 } // 16-byte alignment
+/// assert(a.bytes() == 16)
+/// assert(a.alignUp(18) == 32)
+/// assert(a.isAligned(32))
+/// assert(!a.isAligned(18))
+/// ```
 Align :: struct(transparent) {
     /// Base-2 logarithm of the alignment in bytes.
     log2: u8,
@@ -22,15 +32,37 @@ extend Align {
     of :: fn($T: type) -> Self = Self { log2 = T.Info.head.alignLog2 }
 
     /// Returns this alignment as a power-of-two byte count.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// assert((Align { log2 = 3 }).bytes() == 8)
+    /// ```
     bytes :: fn(self) -> usize = 1 << self.log2.to(usize)
 
     /// Rounds [`x`] upward to the nearest multiple of this alignment.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// a := Align { log2 = 3 } // 8-byte alignment
+    /// assert(a.alignUp(0) == 0)
+    /// assert(a.alignUp(9) == 16)
+    /// ```
     alignUp :: fn(self, x: usize) -> usize {
         m := self.bytes() - 1
         return (x + m) & ~m
     }
 
     /// Returns `true` if [`x`] is a multiple of this alignment.
+    ///
+    /// # Examples
+    ///
+    /// ```dark ignore
+    /// a := Align { log2 = 3 } // 8-byte alignment
+    /// assert(a.isAligned(24))
+    /// assert(!a.isAligned(20))
+    /// ```
     isAligned :: fn(self, x: usize) -> bool = x & (self.bytes() - 1) == 0
 }
 
@@ -39,6 +71,14 @@ extend Align {
 /// Allocator methods take no implicit `ctx`, allowing them to run safely in drop glue,
 /// runtime hooks, and FFI callbacks. Allocation failure returns `.none`; `free` and `resize`
 /// receive the original size and alignment so allocators need no per-block header.
+///
+/// # Examples
+///
+/// ```dark ignore
+/// allocate_buffer :: fn(ctx, len: usize) -> Option(Ptr(u8)) {
+///     return ctx.allocator.alloc(len, Align.of(u8))
+/// }
+/// ```
 Allocator :: struct {
     /// Allocates an owned block of `size` bytes with `align`, returning `.none` on OOM.
     ///
