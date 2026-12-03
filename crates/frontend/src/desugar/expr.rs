@@ -219,6 +219,9 @@ impl<'a> Desugarer<'a> {
                 Some(Header::Constant(v)) if !matches!(v, CtValue::Type(_) | CtValue::Function(_) | CtValue::Module(_)) => {
                     Ok(self.node(Kind::Const(v.clone()), ty, n))
                 }
+                Some(Header::Function(h)) if !h.has_generic_params => {
+                    Ok(self.node(Kind::Const(CtValue::Function(e)), ty, n))
+                }
                 _ => Err(self.not_yet(n, "a global, or a constant that isn't a value, read as a value")),
             },
             Resolution::None => Err(self.not_yet(n, "a name the checker left unresolved")),
@@ -298,10 +301,12 @@ impl<'a> Desugarer<'a> {
         if let Some(&DynInfo::Call { trait_entity, slot, result, .. }) = self.side.dyn_op(n) {
             let base = t.child(callee, 0);
             let receiver = self.expr(base)?;
+            let amp = self.s.common.amp;
             let mut out = SmallVec::<[Arg; 4]>::new();
             for a in t.nodes(n).skip(1).collect::<SmallVec<[NodeId; 4]>>() {
                 let a = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
-                out.push(Arg::Value(self.expr(a)?));
+                let inner = strip_ref(t, self.tokens, amp, a);
+                out.push(Arg::Value(self.expr(inner)?));
             }
             let args = self.push_args(&out);
             return Ok(self.node(Kind::DynCall { receiver, trait_entity, slot, args }, result, n));
@@ -330,17 +335,41 @@ impl<'a> Desugarer<'a> {
         if self.side.res(n) == Resolution::None
             && !matches!(self.side.res(callee), Resolution::Entity(_))
             && let Ok(callee_ty) = self.ty(callee)
-            && matches!(self.s.types.get(callee_ty), Type::Fn { .. })
+            && let Type::Fn { params: fn_params, .. } = self.s.types.get(callee_ty).clone()
         {
             let callee_val = self.expr(callee)?;
+            let amp = self.s.common.amp;
             let mut out = SmallVec::<[Arg; 4]>::new();
-            for a in t.nodes(n).skip(1).collect::<SmallVec<[NodeId; 4]>>() {
+            let mut prelude = SmallVec::<[CoreId; 2]>::new();
+            for (idx, a) in t.nodes(n).skip(1).collect::<SmallVec<[NodeId; 4]>>().into_iter().enumerate() {
                 let a = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
-                out.push(Arg::Value(self.expr(a)?));
+                let inner = strip_ref(t, self.tokens, amp, a);
+                let pty = fn_params.get(idx).copied();
+                let arg_ty = self.ty(inner).ok();
+                let is_pinned = pty.is_some_and(|pt| crate::types::header::is_pinned(self.s, pt))
+                    || arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at));
+                if is_pinned {
+                    if let Some(place) = self.place_for_pinned(inner) {
+                        out.push(Arg::Place(place));
+                    } else {
+                        let aty = arg_ty.or(pty).unwrap_or_else(|| self.unit());
+                        let val = self.expr(inner)?;
+                        let tmp = self.hidden(a, aty, true);
+                        prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), a));
+                        out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }));
+                    }
+                } else {
+                    out.push(Arg::Value(self.expr(inner)?));
+                }
             }
             let ty = self.ty(n)?;
             let args = self.push_args(&out);
-            return Ok(self.node(Kind::IndirectCall { callee: callee_val, args }, ty, n));
+            let call = self.node(Kind::IndirectCall { callee: callee_val, args }, ty, n);
+            if prelude.is_empty() {
+                return Ok(call);
+            }
+            let stmts = self.push_items(&prelude);
+            return Ok(self.node(Kind::Block { stmts, value: Some(call) }, ty, n));
         }
         let mut args: SmallVec<[NodeId; 4]> = SmallVec::new();
         if t.kind(callee) == K::Member {
@@ -405,23 +434,39 @@ impl<'a> Desugarer<'a> {
                     return Err(self.not_yet(a, &format!("a compile-time value argument (parameter {i})")));
                 }
                 out.push(Arg::Type(a));
-            } else if p.mode == Mode::Inout {
-                // If an `inout Dyn(Tr)` parameter received a concrete `&x`, materialize a mutable `Dyn` handle
-                // pointing at `x`'s place and pass the handle's slot as `Arg::Place`.
-                let inner = strip_ref(t, self.tokens, amp, a);
-                if let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) =
-                    self.side.dyn_op(a).or_else(|| self.side.dyn_op(inner))
-                {
-                    let dyn_val = self.desugar_make_dyn(a, inner, concrete, trait_entity, target_ty, owned)?;
-                    let tmp = self.hidden(a, target_ty, true);
-                    prelude.push(self.node(Kind::Let { local: tmp, value: dyn_val }, self.unit(), a));
-                    out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: target_ty }));
-                } else {
-                    // the callee reads and writes the caller's place (`&x`, or a receiver)
-                    out.push(Arg::Place(self.place(inner)?));
-                }
             } else {
-                out.push(Arg::Value(self.expr(a)?));
+                let inner = strip_ref(t, self.tokens, amp, a);
+                let arg_ty = self.ty(inner).ok();
+                let pinned_by_ref = matches!(p.mode, Mode::Default | Mode::In | Mode::Inout)
+                    && (crate::types::header::is_pinned(self.s, p.ty)
+                        || arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at)));
+                if pinned_by_ref {
+                    if let Some(place) = self.place_for_pinned(inner) {
+                        out.push(Arg::Place(place));
+                    } else {
+                        let aty = arg_ty.unwrap_or(p.ty);
+                        let val = self.expr(inner)?;
+                        let tmp = self.hidden(a, aty, true);
+                        prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), a));
+                        out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }));
+                    }
+                } else if p.mode == Mode::Inout {
+                    // If an `inout Dyn(Tr)` parameter received a concrete `&x`, materialize a mutable `Dyn` handle
+                    // pointing at `x`'s place and pass the handle's slot as `Arg::Place`.
+                    if let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) =
+                        self.side.dyn_op(a).or_else(|| self.side.dyn_op(inner))
+                    {
+                        let dyn_val = self.desugar_make_dyn(a, inner, concrete, trait_entity, target_ty, owned)?;
+                        let tmp = self.hidden(a, target_ty, true);
+                        prelude.push(self.node(Kind::Let { local: tmp, value: dyn_val }, self.unit(), a));
+                        out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: target_ty }));
+                    } else {
+                        // the callee reads and writes the caller's place (`&x`, `inout x`, or a receiver)
+                        out.push(Arg::Place(self.place(inner)?));
+                    }
+                } else {
+                    out.push(Arg::Value(self.expr(inner)?));
+                }
             }
         }
         let ty = self.ty(n)?;
@@ -494,8 +539,18 @@ impl<'a> Desugarer<'a> {
                     self.node(Kind::Field { base: read, name: f.name }, fty, at)
                 }
                 (None, None) => {
-                    let name = self.s.stores.identifiers().get(f.name);
-                    return Err(self.not_yet(n, &format!("a field left to its default (`{name}`)")));
+                    let fty = crate::types::subst::subst(self.s, f.ty, entity, args);
+                    // Zero-field marker struct defaults (such as `_pin: Pinned = .{}`): construct empty struct directly.
+                    let is_empty_struct = f.default.is_some()
+                        && matches!(self.s.types.get(fty), Type::Nominal { entity: fe, .. }
+                            if self.s.entities.get(*fe).kind == EntityKind::Struct
+                            && matches!(self.header(*fe), Some(Header::Record(fh)) if fh.fields.iter().all(|fl| fl.compile_time)));
+                    if is_empty_struct {
+                        self.node(Kind::Struct(CoreRange::EMPTY), fty, n)
+                    } else {
+                        let name = self.s.stores.identifiers().get(f.name);
+                        return Err(self.not_yet(n, &format!("a field left to its default (`{name}`)")));
+                    }
                 }
             };
             fields.push(v);
@@ -867,7 +922,12 @@ impl<'a> Desugarer<'a> {
     ) -> Result<CoreId, String> {
         let amp = self.s.common.amp;
         let inner = strip_ref(self.tree, self.tokens, amp, src);
-        let source = if !owned && let Ok(place) = self.place(inner) {
+        let source = if !owned
+            && crate::types::header::is_pinned(self.s, concrete)
+            && let Some(place) = self.place_for_pinned(inner)
+        {
+            DynSource::Place(place)
+        } else if !owned && let Ok(place) = self.place(inner) {
             DynSource::Place(place)
         } else {
             let val = if inner == at { self.expr_raw(inner)? } else { self.expr(inner)? };

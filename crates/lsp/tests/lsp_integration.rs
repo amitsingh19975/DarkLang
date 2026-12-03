@@ -1420,3 +1420,89 @@ main :: fn() {
 
     client.shutdown();
 }
+
+#[test]
+fn dyn_dialect_lsp_hover_completion_signature_help_and_inlay_hints() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil/dyn.dil");
+    let src = std::fs::read_to_string(&path).expect("examples/dil/dyn.dil exists");
+    let ws = WorkspaceIndex::new();
+    let analysis = Analysis::analyze(test_uri("dyn.dil"), &src, AnalysisConfig::default());
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "examples/dil/dyn.dil should have 0 LSP diagnostics, got: {:?}",
+        analysis.diagnostics
+    );
+
+    // 1. Hover on `dyn.slot_word` shows trait, slot, and `(size)` role.
+    let sw_pos = find_pos(&src, "dyn.slot_word %vt, \"Shape\"[0]");
+    let sh = handlers::hover::handle(&analysis, Position::new(sw_pos.line, sw_pos.character + 4))
+        .expect("hover on dyn.slot_word");
+    let HoverContents::Markup(sm) = sh.contents else { panic!("markup") };
+    assert!(sm.value.contains("Trait: `Shape`"), "got: {}", sm.value);
+    assert!(sm.value.contains("Slot: `0` (`size`)"), "got: {}", sm.value);
+
+    // 2. Hover on `dyn.call` shows trait, slot, and known vtable targets (`@square_area`, `@rect_area`).
+    let call_pos = find_pos(&src, "dyn.call %data, %vt, \"Shape\"[2]");
+    let ch = handlers::hover::handle(&analysis, Position::new(call_pos.line, call_pos.character + 4))
+        .expect("hover on dyn.call");
+    let HoverContents::Markup(cm) = ch.contents else { panic!("markup") };
+    assert!(cm.value.contains("Trait: `Shape`"), "got: {}", cm.value);
+    assert!(cm.value.contains("Slot: `2`"), "got: {}", cm.value);
+    assert!(
+        cm.value.contains("`@square_area`") && cm.value.contains("`@rect_area`"),
+        "expected known targets in hover, got: {}",
+        cm.value
+    );
+
+    // 3. `dyn.` completion suggests `dyn.call` and `dyn.slot_word`.
+    let ddot = handlers::completion::handle(
+        &analysis,
+        &ws,
+        Position::new(call_pos.line, call_pos.character + "dyn.".len() as u32),
+    )
+    .expect("dyn. completion");
+    let ditems = completion_items(ddot);
+    assert!(ditems.iter().any(|i| i.label == "dyn.call"));
+    assert!(ditems.iter().any(|i| i.label == "dyn.slot_word"));
+
+    // 4. Trait completion inside `dyn.call %data, %vt, ` offers `"Shape"` and `"Bias"`.
+    let trait_pos = find_pos(&src, "\"Shape\"[2]");
+    let tc = handlers::completion::handle(&analysis, &ws, trait_pos).expect("dyn trait completion");
+    let titems = completion_items(tc);
+    assert!(titems.iter().any(|i| i.label == "\"Shape\""), "{titems:?}");
+    assert!(titems.iter().any(|i| i.label == "\"Bias\""), "{titems:?}");
+
+    // 5. Signature help on `dyn.call` and `dyn.slot_word`.
+    let sig = handlers::signature_help::handle(
+        &analysis,
+        Position::new(call_pos.line, call_pos.character + "dyn.call %data, %vt, ".len() as u32),
+    )
+    .expect("signature help on dyn.call");
+    assert!(sig.signatures[0].label.contains("dyn.call %data, %vt"));
+    assert_eq!(sig.active_parameter, Some(2));
+
+    // 6. Inlay hints annotate `/*size*/` on `dyn.slot_word` and target symbols on `dyn.call`.
+    let last_line = src.lines().count() as u32;
+    let hints = handlers::inlay_hints::handle(
+        &analysis,
+        Range::new(Position::new(0, 0), Position::new(last_line, 0)),
+    );
+    let labels: Vec<String> = hints
+        .iter()
+        .map(|h| match &h.label {
+            lsp_types::InlayHintLabel::String(s) => s.clone(),
+            lsp_types::InlayHintLabel::LabelParts(parts) => {
+                parts.iter().map(|p| p.value.as_str()).collect()
+            }
+        })
+        .collect();
+    assert!(labels.iter().any(|l| l == "/*size*/"), "expected /*size*/ hint in {labels:?}");
+    assert!(
+        labels.iter().any(|l| l.contains("@square_area") && l.contains("@rect_area")),
+        "expected Shape targets hint in {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|l| l.contains("@add_bias")),
+        "expected Bias target hint in {labels:?}"
+    );
+}

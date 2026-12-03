@@ -16,6 +16,7 @@
 //! }
 //! ```
 
+use .dyn.{ Dyn }
 use .fmt.{ Writer, Format }
 use .slice.{ Slice }
 use .str.{ str }
@@ -45,27 +46,27 @@ Span :: struct {
 
 extend Token {
     /// Formats this token as written in source.
-    @compiler(Token.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Token.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats this token.
-    @compiler(Token.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Token.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
 extend Ident {
     /// Formats this identifier's text.
-    @compiler(Ident.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Ident.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats this identifier.
-    @compiler(Ident.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Ident.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
 extend ShapeId {
     /// Formats this sub-pattern by name.
-    @compiler(ShapeId.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(ShapeId.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats this sub-pattern.
-    @compiler(ShapeId.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(ShapeId.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
 extend Builder {
     /// Formats this syntax builder handle.
-    @compiler(Builder.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Builder.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats this syntax builder handle.
-    @compiler(Builder.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Builder.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
 
 /// Repetition quantifier for a syntax pattern ([`Rep`]).
@@ -212,9 +213,9 @@ Syntax :: struct.comptime($R: type) {
 
 extend Code {
     /// Formats this code fragment as source text.
-    @compiler(Code.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Code.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats this code fragment.
-    @compiler(Code.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Code.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns the grammar [`Category`] of this code fragment.
     ///

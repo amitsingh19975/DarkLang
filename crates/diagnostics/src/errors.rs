@@ -1085,6 +1085,20 @@ pub mod diganostic_error {
             msg: ["public " code("@unsafe") " item " code(name) " is missing a " code("> [!SAFETY]") " callout"]
             , class: User
         };
+        PinnedMove("E322", ty: &str) {
+            msg: ["cannot move or copy pinned type " code(ty)]
+            , help: ["types containing " code("Pinned") " are tied to their memory address: pass them by reference (" code("in") " / " code("inout") ") or construct them in place"]
+            , class: User
+        };
+        PinnedCopyConflict("E323", name: &str) {
+            msg: [code(name) " cannot be " code("@copy") " because it contains " code("Pinned")]
+            , help: ["types containing " code("Pinned") " are tied to their memory address and can never be copied; remove " code("@copy") " or the " code("Pinned") " field"]
+            , class: User
+        };
+        BadArgMode("E324", detail: &str) {
+            msg: [val(detail)]
+            , class: User
+        };
         ExternBody("E301", name: &str) {
             msg: [code(name) " is " code("@extern") ", so it has no body here: its body is in the library"]
             , class: User

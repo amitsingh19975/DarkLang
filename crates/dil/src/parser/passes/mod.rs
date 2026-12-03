@@ -38,6 +38,8 @@ pub mod assume;
 mod bufferize;
 pub mod check_access;
 mod const_fold;
+mod dead_fields;
+mod devirt;
 pub mod egraph;
 mod erase_generics;
 mod facts;
@@ -75,6 +77,9 @@ pub use affine_opt::{
 };
 pub use bufferize::BufferizePass;
 pub use const_fold::{ArithFolder, fold_constants};
+pub use dead_fields::{DeadFieldsPass, ElimEmptyStructsPass};
+pub use devirt::{CompactVTablesPass, DedupVTablesPass, DevirtualizePass, SpeculateDevirtPass};
+pub use crate::parser::dialects::dyn_::lower::LowerDynPass;
 pub(crate) use const_fold::constant as int_constant;
 pub(crate) use const_fold::{exact_reciprocal, float_value, float_zero};
 pub use erase_generics::{EraseGenericsPass, LowerGenPass};
@@ -130,7 +135,16 @@ pub const STANDARD: &str = "verify-structure, verify-types, verify-target-ops, b
 /// besides: what a backend that optimizes (MLIR, Cranelift) does better is left to it, and structs stay values (MLIR has
 /// them; a backend that has none runs `flatten-aggregates` itself), and it takes the IR from the
 /// standard pipeline as it is, without lowering.
-pub const LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, simplify-cfg, promote-allocs, split-slots, mem2reg, lower-vm, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
+pub const LOWER: &str = "erase-generics, lower-gen, flatten-symbols, lower-control-vm, lower-packed, simplify-cfg, promote-allocs, split-slots, mem2reg, devirtualize, compact-vtables, lower-vm, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered";
+
+/// Optimizing pipeline for devirtualization, hot-loop virtual specialization & inlining,
+/// vtable compaction & deduplication, dead struct field & empty tag struct elimination,
+/// loop-invariant hoisting, and dead-symbol elimination.
+pub const OPT: &str = "devirtualize, inline, simplify-cfg, sroa, mem2reg, simplify, devirtualize, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt-loops, inline, simplify-cfg, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
+
+/// Like [`OPT`], plus guarded polymorphic inline-cache devirtualization (`speculate-devirt`)
+/// across all call sites (not only hot loops) for closed-world traits with 2 live implementors.
+pub const OPT_SPECULATE: &str = "devirtualize, inline, simplify-cfg, sroa, mem2reg, simplify, devirtualize, inline, simplify-cfg, simplify, compact-vtables, dedup-vtables, devirtualize, speculate-devirt, inline, simplify-cfg, simplify, dead-fields, elim-empty-structs, licm, symbol-dce";
 
 /// What the VM runs first: the checks and the passes the meaning of the program needs (tensors to buffers, generics to instances), and no
 /// optimization. The VM starts fast and the JIT, which takes the hot functions, has the optimizing passes (`STANDARD`, `LOWER`).
@@ -174,6 +188,8 @@ pub fn lower_pipeline() -> Pipeline {
         .add(PromoteAllocsPass::default())
         .add(split_slots())
         .add(Mem2RegPass)
+        .add(DevirtualizePass::default())
+        .add(CompactVTablesPass)
         .add(LowerPass::for_vm())
         .add(ConvertMemrefTypesPass)
         .add(SroaPass)
@@ -227,6 +243,19 @@ pub fn register_standard(registry: &mut PassRegistry) {
         .register("simplify-instances", simplify_instances)
         .register("target-eval", target_eval)
         .register("fold-constants", fold_constants)
+        .register("devirtualize", DevirtualizePass::default)
+        .register("devirtualize-local", DevirtualizePass::local_only)
+        .register("compact-vtables", CompactVTablesPass::default)
+        .register("dedup-vtables", DedupVTablesPass::default)
+        .register("speculate-devirt-loops", SpeculateDevirtPass::loops_only)
+        .register("speculate-devirt", SpeculateDevirtPass::default)
+        .register("speculate-devirt-3", || SpeculateDevirtPass {
+            max_targets: 3,
+            loops_only: false,
+        })
+        .register("dead-fields", DeadFieldsPass::default)
+        .register("elim-empty-structs", ElimEmptyStructsPass::default)
+        .register("lower-dyn", LowerDynPass::default)
         .register("mem2reg", Mem2RegPass::default)
         .register("lower", LowerPass::default)
         .register("licm", LicmPass::default)

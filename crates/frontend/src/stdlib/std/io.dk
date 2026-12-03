@@ -1,17 +1,26 @@
-//! Standard output streaming ([`stdout`] and [`print`]).
+//! Standard output streaming ([`Stdout`], [`stdout`], and [`print`]).
 
+use core.slice.{ Slice }
 use core.fmt.{ Writer, Text }
 
-/// Returns a mutable [`Writer`] targeting standard output (or the build log at compile time).
+/// Zero-sized [`Writer`] sink targeting standard output (or the build log at compile time).
+Stdout :: struct {}
+
+extend Stdout: Writer {
+    /// Writes raw UTF-8 [`bytes`] directly to standard output (or the build log at compile time).
+    @compiler(Runtime.stdoutWrite)
+    write :: fn(inout self, bytes: Slice(u8))
+}
+
+/// Returns a [`Stdout`] writer targeting standard output (or the build log at compile time).
 ///
 /// # Examples
 ///
 /// ```dark ignore
 /// w := stdout()
-/// w.print("ready\n")
+/// "ready\n".writeTo(&w)
 /// ```
-@compiler(Runtime.stdout)
-stdout :: fn() -> inout Writer
+stdout :: fn() -> Stdout = .{}
 
 /// Streams interpolated [`Text`] [`t`] directly to [`stdout`] without allocating.
 ///
@@ -21,4 +30,7 @@ stdout :: fn() -> inout Writer
 /// count := 3
 /// print("loaded {count} modules\n")
 /// ```
-print :: fn(t: Text) { stdout().print(t) }
+print :: fn(t: Text) {
+    w := stdout()
+    t.writeTo(&w)
+}

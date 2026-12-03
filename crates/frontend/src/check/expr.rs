@@ -15,6 +15,28 @@ use crate::types::header::{Header, ParamKind};
 use crate::types::ty::Type;
 use crate::units::entity::EntityKind;
 
+/// Explicit call-site argument mode marker (`&x`, `inout x`, `out x`, `in x`, `move x`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CallArgMarker {
+    Amp,
+    Inout,
+    Out,
+    In,
+    Move,
+}
+
+impl CallArgMarker {
+    pub(super) fn spelling(self) -> &'static str {
+        match self {
+            CallArgMarker::Amp => "&",
+            CallArgMarker::Inout => "inout",
+            CallArgMarker::Out => "out",
+            CallArgMarker::In => "in",
+            CallArgMarker::Move => "move",
+        }
+    }
+}
+
 impl<'a> Checker<'a> {
     /// `n` as a value: what a parent reads of a child.
     pub(super) fn value(&mut self, n: NodeId) -> Result<Val, Visit> {
@@ -39,6 +61,9 @@ impl<'a> Checker<'a> {
             K::Form if self.side.state(n) == NodeState::Soft && self.is_branch_form(n) => Ok(Val::Branch(n)),
             K::Call | K::Form if self.side.state(n) == NodeState::Soft => Ok(Val::Opaque(n)),
             K::Prefix => {
+                if let Some((marker, _)) = self.arg_mode_marker(n) {
+                    return self.report_mode_outside_call(n, marker);
+                }
                 if let Some(v) = self.negative_literal(n) {
                     return Ok(Val::Int(v));
                 }
@@ -48,6 +73,12 @@ impl<'a> Checker<'a> {
                     NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
                     _ => Err(Visit::Error),
                 }
+            }
+            K::WithMode => {
+                if let Some((marker, _)) = self.arg_mode_marker(n) {
+                    return self.report_mode_outside_call(n, marker);
+                }
+                Err(Visit::Error)
             }
             K::Binary if self.side.state(n) == NodeState::Soft && self.walk.deferred_calls.contains_key(&n) => {
                 Ok(Val::DeferredCall(n))
@@ -237,7 +268,10 @@ impl<'a> Checker<'a> {
             },
             // a function where a function is expected: its type
             EntityKind::Function(_) => match self.fn_value_type(e)? {
-                Some(t) => Ok(Val::Typed(t)),
+                Some(t) => {
+                    self.side.set(n, NodeState::Done, Some(t));
+                    Ok(Val::Typed(t))
+                }
                 None => self.unchecked_val(n, "a generic function as a value"),
             },
             _ => self.problem(n, Problem::NotAValue(self.text(n))),
@@ -547,10 +581,292 @@ impl<'a> Checker<'a> {
 
     // MARK: Statements
 
+    /// True if `n` refers to an already-established memory place (local, parameter, global, field, index, deref)
+    /// rather than a fresh in-place construction expression (`Type.{ ... }`, `.{ ... }`, constructor call).
+    pub(super) fn is_existing_place(&self, mut n: NodeId) -> bool {
+        let t = self.tree;
+        while t.kind(n) == K::Paren {
+            n = t.child(n, 0);
+        }
+        matches!(t.kind(n), K::Name | K::Member | K::Index | K::Postfix)
+    }
+
+    /// Rejects moving or copying an already-initialized `Pinned` value (`b := p`, `b = p`, `Outer.{ f = p }`,
+    /// `return p`, or passing `p` to a `move` parameter). In-place construction (`p := Pinned.{ ... }`,
+    /// `Outer.{ f = .{ ... } }`) and passing by `in` / `inout` reference remain allowed.
+    pub(super) fn check_not_pinned_move(&mut self, value_node: NodeId, ty: TypeId) -> Result<(), Visit> {
+        if crate::types::header::is_pinned(self.s, ty) && self.is_existing_place(value_node) {
+            let name = self.ty_name(ty);
+            return self.problem(value_node, Problem::PinnedMove(name));
+        }
+        Ok(())
+    }
+
+    /// Rejects passing a `Pinned` value to a `move` parameter (even as a fresh temporary — `Pinned` values cannot be moved).
+    pub(super) fn check_param_not_pinned_move(
+        &mut self,
+        arg_node: NodeId,
+        mode: crate::types::header::Mode,
+        ty: TypeId,
+    ) -> Result<(), Visit> {
+        if mode == crate::types::header::Mode::Move && crate::types::header::is_pinned(self.s, ty) {
+            let name = self.ty_name(ty);
+            return self.problem(arg_node, Problem::PinnedMove(name));
+        }
+        Ok(())
+    }
+
+    /// Identifies a call-site mode marker (`&x`, `inout x`, `out x`, `in x`, `move x`) and returns `(marker, inner)`.
+    pub(super) fn arg_mode_marker(&self, n: NodeId) -> Option<(CallArgMarker, NodeId)> {
+        let t = self.tree;
+        match t.kind(n) {
+            K::Prefix if t.token(n).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.amp) => {
+                Some((CallArgMarker::Amp, t.child(n, 0)))
+            }
+            K::WithMode => {
+                let id = self.tokens.get_identifier(t.token(n)?);
+                let c = &self.s.common;
+                let marker = if id == c.inout {
+                    CallArgMarker::Inout
+                } else if id == c.out {
+                    CallArgMarker::Out
+                } else if id == c.in_ {
+                    CallArgMarker::In
+                } else if id == c.move_ {
+                    CallArgMarker::Move
+                } else {
+                    return None;
+                };
+                Some((marker, t.child(n, 0)))
+            }
+            _ => None,
+        }
+    }
+
+    fn report_mode_outside_call<T>(&mut self, n: NodeId, marker: CallArgMarker) -> Result<T, Visit> {
+        let spelling = marker.spelling();
+        let mut p = Problem::BadArgMode(format!("`{spelling}` can only be used on a call argument"));
+        if marker == CallArgMarker::Amp {
+            p = p.help("`&x` is a call-site marker for `inout`/`out` arguments, never a value; use `ptrOf(x)` for a `Ptr(T)`");
+        }
+        self.problem(n, p)
+    }
+
+    /// True if `n` is already an `inout` place (an `inout` parameter, an `inout` loop binder,
+    /// an `-> inout T` projection call, a pointer dereference `p.*`, or a field/index projection
+    /// of one), allowing Rust-like relaxed forwarding without repeating `&` / `inout`.
+    fn is_relaxed_inout_place(&self, mut n: NodeId) -> bool {
+        let t = self.tree;
+        loop {
+            match t.kind(n) {
+                K::Paren | K::Member | K::Index => n = t.child(n, 0),
+                K::Postfix => {
+                    return t.token(n).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.dot_star);
+                }
+                K::Call => {
+                    let res = match self.side.res(n) {
+                        Resolution::None => self.side.res(t.child(n, 0)),
+                        r => r,
+                    };
+                    if let Resolution::Entity(f) = res
+                        && let Some(Header::Function(h)) = self.s.entities.header(f)
+                    {
+                        return h.result_mode == crate::types::header::Mode::Inout;
+                    }
+                    return false;
+                }
+                K::Name => {
+                    let Some(at) = t.token(n) else { return false };
+                    let id = self.tokens.get_identifier(at);
+                    let Some(decl) = t.local(id, n) else { return false };
+                    return match t.kind(decl) {
+                        K::Param | K::VariadicParam => {
+                            let idx = t.nodes(self.params).position(|p| p == decl);
+                            idx.and_then(|i| self.header.params.get(i))
+                                .is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
+                        }
+                        K::PatBind => {
+                            t.kind(t.child(decl, 0)) == K::Mode
+                                && t.token(t.child(decl, 0))
+                                    .is_some_and(|m| self.tokens.get_identifier(m) == self.s.common.inout)
+                        }
+                        _ => false,
+                    };
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// True if `n` is an `out` parameter (allowing relaxed forwarding `out` -> `out`).
+    fn is_relaxed_out_place(&self, mut n: NodeId) -> bool {
+        let t = self.tree;
+        while t.kind(n) == K::Paren {
+            n = t.child(n, 0);
+        }
+        if t.kind(n) == K::Name
+            && let Some(at) = t.token(n)
+            && let Some(decl) = t.local(self.tokens.get_identifier(at), n)
+            && matches!(t.kind(decl), K::Param | K::VariadicParam)
+        {
+            let idx = t.nodes(self.params).position(|p| p == decl);
+            return idx
+                .and_then(|i| self.header.params.get(i))
+                .is_some_and(|p| p.mode == crate::types::header::Mode::Out);
+        }
+        false
+    }
+
+    /// Fits a call argument `arg_node` against `expected`, unwrapping `in`/`move` `K::WithMode` wrappers so
+    /// soft literals (`in 42`, `move .{ ... }`) record their concrete type on the inner expression too.
+    pub(super) fn fit_call_arg(&mut self, arg_node: NodeId, v: Val, expected: TypeId) -> Result<(), Visit> {
+        let expr = if self.tree.kind(arg_node) == K::NamedArg {
+            self.tree.child(arg_node, 1)
+        } else {
+            arg_node
+        };
+        if let Some((CallArgMarker::In | CallArgMarker::Move, inner)) = self.arg_mode_marker(expr) {
+            self.fit(inner, v, expected)?;
+            self.side.set(expr, NodeState::Done, Some(expected));
+            return Ok(());
+        }
+        self.fit(expr, v, expected)
+    }
+
+    /// Enforces Hylo-style call-site mode markers with Rust-like relaxed forwarding:
+    /// - `inout`: requires `&x` or `inout x`, OR relaxed forwarding when `x` is already an `inout` place.
+    /// - `out`: requires `&x` or `out x`, OR relaxed forwarding when `x` is already an `out` parameter.
+    /// - `in` / `Default`: accepts bare `x` or `in x`; rejects `&x` / `inout x` / `out x` / `move x`.
+    /// - `move`: accepts `move x` (or bare `x`); rejects `&x` / `inout x` / `out x` / `in x`.
+    /// Method receivers (`is_receiver = true`) remain implicit.
+    pub(super) fn check_call_arg_mode(
+        &mut self,
+        call_node: NodeId,
+        arg_node: NodeId,
+        mode: crate::types::header::Mode,
+        ty: TypeId,
+        is_receiver: bool,
+    ) -> Result<(), Visit> {
+        use crate::types::header::Mode;
+        self.check_param_not_pinned_move(arg_node, mode, ty)?;
+        // Defaulted parameter sentinel (`arg_node == call_node`) or implicit method receiver (`a.push(1)`).
+        if arg_node == call_node || is_receiver {
+            return Ok(());
+        }
+        let expr = if self.tree.kind(arg_node) == K::NamedArg {
+            self.tree.child(arg_node, 1)
+        } else {
+            arg_node
+        };
+        let marker = self.arg_mode_marker(expr);
+        let arg_desc = |n: NodeId| -> (String, String) {
+            if self.tree.kind(n) == K::Name {
+                let s = self.text(n);
+                (format!("`{s}`"), s)
+            } else {
+                ("this argument".to_owned(), "x".to_owned())
+            }
+        };
+        match (mode, marker) {
+            (Mode::Inout, Some((CallArgMarker::Amp | CallArgMarker::Inout, _))) => Ok(()),
+            (Mode::Inout, None) => {
+                if self.is_relaxed_inout_place(expr) {
+                    self.place(expr)?;
+                    return Ok(());
+                }
+                let (desc, sample) = arg_desc(expr);
+                let mut p = Problem::BadArgMode(format!(
+                    "`inout` argument {desc} must be marked with `&` or `inout`"
+                ))
+                .help(format!("write `&{sample}` or `inout {sample}` at the call site"));
+                if let Some(tok) = self.first_token(expr) {
+                    p = p.fixed(crate::report::insert_before(
+                        self.tokens,
+                        tok,
+                        "&",
+                        format!("mark {desc} with `&`"),
+                    ));
+                }
+                self.problem(expr, p)
+            }
+            (Mode::Inout, Some((other, inner))) => {
+                let (_, sample) = arg_desc(inner);
+                let p = Problem::BadArgMode(format!(
+                    "`inout` parameter expects `&` or `inout`, found `{}`",
+                    other.spelling()
+                ))
+                .help(format!("write `&{sample}` or `inout {sample}`"));
+                self.problem(expr, p)
+            }
+            (Mode::Out, Some((CallArgMarker::Amp | CallArgMarker::Out, _))) => Ok(()),
+            (Mode::Out, None) => {
+                if self.is_relaxed_out_place(expr) {
+                    self.place(expr)?;
+                    return Ok(());
+                }
+                let (desc, sample) = arg_desc(expr);
+                let mut p = Problem::BadArgMode(format!(
+                    "`out` argument {desc} must be marked with `&` or `out`"
+                ))
+                .help(format!("write `&{sample}` or `out {sample}` at the call site"));
+                if let Some(tok) = self.first_token(expr) {
+                    p = p.fixed(crate::report::insert_before(
+                        self.tokens,
+                        tok,
+                        "&",
+                        format!("mark {desc} with `&`"),
+                    ));
+                }
+                self.problem(expr, p)
+            }
+            (Mode::Out, Some((other, inner))) => {
+                let (_, sample) = arg_desc(inner);
+                let p = Problem::BadArgMode(format!(
+                    "`out` parameter expects `&` or `out`, found `{}`",
+                    other.spelling()
+                ))
+                .help(format!("write `&{sample}` or `out {sample}`"));
+                self.problem(expr, p)
+            }
+            (Mode::In | Mode::Default, None | Some((CallArgMarker::In, _))) => Ok(()),
+            (Mode::In | Mode::Default, Some((other, inner))) => {
+                let (_, sample) = arg_desc(inner);
+                let p = Problem::BadArgMode(format!(
+                    "read-only parameter does not accept `{}` marker",
+                    other.spelling()
+                ))
+                .help(format!("pass `{sample}` (or `in {sample}`) without `{}`", other.spelling()));
+                self.problem(expr, p)
+            }
+            (Mode::Move, None | Some((CallArgMarker::Move, _))) => Ok(()),
+            (Mode::Move, Some((other, inner))) => {
+                let (_, sample) = arg_desc(inner);
+                let p = Problem::BadArgMode(format!(
+                    "`move` parameter does not accept `{}` marker",
+                    other.spelling()
+                ))
+                .help(format!("write `move {sample}` or `{sample}`"));
+                self.problem(expr, p)
+            }
+        }
+    }
+
+    fn first_token(&self, mut n: NodeId) -> Option<dark_lang_common::lexer::token_buffer::TokenIndex> {
+        // Walk down to the leftmost leaf node so compound expressions (`f(x)`, `p.x`, `a[i]`) point
+        // at their opening token rather than `(` / `.` / `[`.
+        while let Some(first_child) = self.tree.nodes(n).next() {
+            n = first_child;
+        }
+        self.tree.token(n)
+    }
+
     /// `x := v`, `x: T = v`, `x: T`, `x: Container(_) = v`.
     pub(super) fn var(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
-        let (_, _, ty_node, value) = t.children4(n);
+        let (_, name_node, ty_node, value) = t.children4(n);
+        let is_wildcard = t.kind(name_node) == K::Name
+            && t.token(name_node)
+                .is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.wildcard);
         let ty = if t.kind(ty_node) == K::None {
             None
         } else {
@@ -573,16 +889,22 @@ impl<'a> Checker<'a> {
             Ok(v) => v,
             Err(v) => return v,
         };
-        match ty {
+        let resolved = match ty {
             Some(ty) => match self.resolve_expected(value, v, ty) {
-                Ok(resolved) => Visit::Done(resolved),
-                Err(v) => v,
+                Ok(resolved) => resolved,
+                Err(v) => return v,
             },
             None => match self.settle(value, v) {
-                Ok(t) => Visit::Done(t),
-                Err(v) => v,
+                Ok(t) => t,
+                Err(v) => return v,
             },
+        };
+        if !is_wildcard
+            && let Err(v) = self.check_not_pinned_move(value, resolved)
+        {
+            return v;
         }
+        Visit::Done(resolved)
     }
 
     /// Local constant declaration inside a block (`_ :: expr` or `X :: expr`).
@@ -629,7 +951,14 @@ impl<'a> Checker<'a> {
             return self.report(n, Problem::Mismatch { expected, found: "no value".into() });
         }
         match self.expect(value, result) {
-            Ok(()) => Visit::Done(self.never()),
+            Ok(()) => {
+                if !matches!(self.header.result_mode, crate::types::header::Mode::In | crate::types::header::Mode::Inout)
+                    && let Err(v) = self.check_not_pinned_move(value, result)
+                {
+                    return v;
+                }
+                Visit::Done(self.never())
+            }
             Err(v) => v,
         }
     }

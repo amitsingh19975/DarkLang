@@ -840,7 +840,7 @@ pub(crate) fn relocations(ctx: &Context, module: &Module, op: OpId) -> Result<Ve
 }
 
 /// The bytes an `llvm.mlir.global` holds: `value` laid out (little endian) up to the size of `global_type`, or zeros.
-pub(super) fn global_data(
+pub(crate) fn global_data(
     ctx: &Context,
     module: &Module,
     op: OpId,
@@ -1080,7 +1080,11 @@ impl InitBuilder<'_> {
 
     /// An integer constant of up to 64 bits, or of 128 as two halves.
     fn integer(&mut self, ty: crate::parser::ir::ids::TypeId, bits: u32, at: usize) -> Option<crate::parser::ir::mlir::MlirValue> {
-        let raw = self.bytes(at, (bits as usize).div_ceil(8).min(16))?;
+        let nbytes = (bits as usize).div_ceil(8).min(16);
+        if self.has_address(at, nbytes) {
+            return None;
+        }
+        let raw = self.bytes(at, nbytes)?;
         // the image is in the target's byte order (see `data_of`): as little endian bytes from here on
         let word = crate::vm::memory::get_uint(raw, self.module.target.is_little_endian()).to_le_bytes();
         let part = |this: &mut Self, bytes: [u8; 8], width: u32| {

@@ -17,6 +17,7 @@
 //! ```
 
 use .base
+use .dyn.{ Dyn }
 use .fmt.{ Writer, Format }
 use .syntax.{ Code, Span, Ident }
 use .str.{ str }
@@ -66,9 +67,9 @@ Decl :: struct.opaque
 
 extend Decl {
     /// Formats this declaration handle for display.
-    @compiler(Meta.Decl.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Decl.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this declaration handle for debugging.
-    @compiler(Meta.Decl.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Decl.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns the declaration's unqualified name.
     @compiler(Meta.Decl.name)     name     :: fn(self) -> str
@@ -146,9 +147,9 @@ Capability :: enum {
 Tag :: struct.opaque($T: type = ())
 extend Tag($T) {
     /// Formats this tag for display.
-    @compiler(Meta.Tag.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Tag.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this tag for debugging.
-    @compiler(Meta.Tag.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Tag.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
 
 /// Type-erased [`Tag`] accepted by selector filters (`tagged = ...`).
@@ -156,9 +157,9 @@ extend Tag($T) {
 AnyTag :: struct.opaque
 extend AnyTag {
     /// Formats this erased tag for display.
-    @compiler(Meta.AnyTag.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.AnyTag.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this erased tag for debugging.
-    @compiler(Meta.AnyTag.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.AnyTag.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
 
 /// Defines a new compile-time [`Tag`] carrying payload type `T` (defaults to `()`).
@@ -272,9 +273,9 @@ EventAt :: fn($S: Stage, $K: DeclKind) -> type {
 
 extend Header($K, $G) {
     /// Formats this header event for display.
-    @compiler(Meta.Header.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Header.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this header event for debugging.
-    @compiler(Meta.Header.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Header.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns the subject [`Decl`].
     @compiler(Meta.decl)  decl  :: fn(self) -> Decl
@@ -298,9 +299,9 @@ extend Header($K, $G) where K != .function && K != .constant {
 
 extend Sized($K, $G) {
     /// Formats this sized event for display.
-    @compiler(Meta.Sized.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Sized.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this sized event for debugging.
-    @compiler(Meta.Sized.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Sized.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns the subject [`Decl`].
     @compiler(Meta.decl) decl :: fn(self) -> Decl
@@ -324,9 +325,9 @@ extend Sized($K, $G) where K == .function {
 
 extend Checked($K, $G, $N) {
     /// Formats this checked event for display.
-    @compiler(Meta.Checked.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Checked.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this checked event for debugging.
-    @compiler(Meta.Checked.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Checked.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns the subject [`Decl`].
     @compiler(Meta.decl)   decl   :: fn(self) -> Decl
@@ -345,9 +346,9 @@ extend Checked($K, $G, $N) where K == .function {
 
 extend All($S, $K, $G) {
     /// Formats this barrier event for display.
-    @compiler(Meta.All.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.All.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this barrier event for debugging.
-    @compiler(Meta.All.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.All.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns all collected event handles in deterministic source order.
     @compiler(Meta.All.items) items :: fn(self) -> Slice(EventAt(S, K))
@@ -444,9 +445,9 @@ MemberDecl :: struct.opaque
 
 extend MemberDecl {
     /// Formats this member descriptor for display.
-    @compiler(Meta.MemberDecl.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.MemberDecl.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this member descriptor for debugging.
-    @compiler(Meta.MemberDecl.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.MemberDecl.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns the member's name.
     @compiler(Meta.MemberDecl.name)   name   :: fn(self) -> str
@@ -488,9 +489,9 @@ Body :: struct.opaque
 
 extend Body {
     /// Formats this checked body for display.
-    @compiler(Meta.Body.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Body.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this checked body for debugging.
-    @compiler(Meta.Body.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Body.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Transforms this body into new [`Code`] by replacing each [`Node`] where [`f`] returns `.some(code)`.
     @compiler(Meta.Body.map)       map       :: fn(self, f: fn(n: Node) -> Option(Code)) -> Code
@@ -792,9 +793,9 @@ Facts :: struct.opaque
 
 extend Facts {
     /// Formats these inferred facts for display.
-    @compiler(Meta.Facts.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Facts.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats these inferred facts for debugging.
-    @compiler(Meta.Facts.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Facts.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Returns `true` if the function exhibits [`Fact`] [`f`].
     @compiler(Meta.Facts.has) has  :: fn(self, f: Fact) -> bool
@@ -811,9 +812,9 @@ extend Facts {
 Chain :: struct.opaque
 extend Chain {
     /// Formats this call chain for display.
-    @compiler(Meta.Chain.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Chain.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this call chain for debugging.
-    @compiler(Meta.Chain.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Chain.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
 
 /// Lowered DIL intermediate representation handle for a function.
@@ -822,9 +823,9 @@ Ir :: struct.opaque
 
 extend Ir {
     /// Formats this IR handle for display.
-    @compiler(Meta.Ir.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Ir.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this IR handle for debugging.
-    @compiler(Meta.Ir.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Meta.Ir.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Formats this function's lowered DIL IR as text (printed lazily on demand).
     @compiler(Meta.Ir.text)  text  :: fn(self) -> str

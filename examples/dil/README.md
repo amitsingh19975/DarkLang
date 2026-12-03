@@ -82,6 +82,15 @@ cargo run -p dark-lang-cli -- examples/dil/vtable.dil --run main --arg 3 --arg 4
 cargo run -p dark-lang-cli -- examples/dil/vtable.dil --run main --arg 3 --arg 4 --diff       # both, every value compared
 ```
 
+`dyn.dil` is structured trait dynamic dispatch using the `dyn` dialect (`dyn.call`, `dyn.slot_word`) and `private constant` vtables tagged with `vtable_trait`: a two-implementor trait whose vtables compact from 32 bytes to 16 bytes with unused methods removed (and can also be speculatively devirtualized into guarded direct calls + branchless `arith.select`), and a single-implementor trait devirtualized completely by whole-program RTA:
+
+```sh
+cargo run -p dark-lang-cli -- examples/dil/dyn.dil --run main --arg 3 --arg 4 --no-jit
+cargo run -p dark-lang-cli -- examples/dil/dyn.dil --run main --arg 3 --arg 4 --diff
+cargo run -p dark-lang-cli -- examples/dil/dyn.dil --pipeline "devirtualize, compact-vtables, dedup-vtables, symbol-dce" --dump-ir
+cargo run -p dark-lang-cli -- examples/dil/dyn.dil --pipeline "devirtualize, compact-vtables, dedup-vtables, speculate-devirt, inline, simplify-cfg, simplify, symbol-dce" --dump-ir
+```
+
 `imports/` is a program of two files: `main.dil` calls the library `shapes.dil` through `--import` (as source or as a `.dilm` file written by `--emit-dilm`); see `imports/README.md`.
 
 `jump_table.dil` is the dispatch loop of a small interpreter: a constant program of opcodes and a constant table of function pointers. Same three commands (`--run run --arg 3`, with `--no-jit`, plain and `--diff`); the JIT is told what the tables hold, so LLVM turns the loop into a few instructions of arithmetic.

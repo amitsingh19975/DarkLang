@@ -1,0 +1,137 @@
+// Structured dynamic dispatch with the `dyn` dialect: `dyn.call`, `dyn.slot_word`,
+// devirtualization (`devirtualize`), and vtable compaction (`compact-vtables`).
+//
+// Vtables are `private constant` `llvm.mlir.global` byte tables tagged with `vtable_trait`
+// and `relocs`. Each vtable starts with two pointer-sized metadata words (`[0] = size`,
+// `[1] = align`), followed by method pointers and field byte offsets:
+//
+//   1. `Shape` has two live implementors (`@square_vt`, `@rect_vt`) and four slots
+//      (`[0] = size`, `[1] = align`, `[2] = area`, `[3] = unused_perimeter`).
+//      Because only `[0]` (`size`) and `[2]` (`area`) are accessed, `compact-vtables`
+//      shrinks both vtables from 32 bytes (4 slots) to 16 bytes (2 slots), remaps
+//      slot 2 -> slot 1, and drops the unused relocations so `symbol-dce` deletes
+//      `@square_perimeter` and `@rect_perimeter`.
+//   2. `Bias` has a single live implementor (`@bias_vt`). Closed-world `devirtualize`
+//      rewrites `@apply_bias`'s `dyn.call` into a direct `func.call @add_bias`, folds
+//      `dyn.slot_word` to a constant, and lets `symbol-dce` eliminate `@bias_vt`.
+//
+//   dark examples/dil/dyn.dil --run main --arg 3 --arg 4 --no-jit    # VM
+//   dark examples/dil/dyn.dil --run main --arg 3 --arg 4             # VM + JIT
+//   dark examples/dil/dyn.dil --run main --arg 3 --arg 4 --diff      # VM vs JIT
+//   dark examples/dil/dyn.dil --pipeline "devirtualize, compact-vtables, dedup-vtables, symbol-dce" --dump-ir
+//   dark examples/dil/dyn.dil --pipeline "devirtualize, compact-vtables, dedup-vtables, speculate-devirt, inline, simplify-cfg, simplify, symbol-dce" --dump-ir
+//
+// main(3, 4) = (9 + 8) + (12 + 16) + (7 + 8) = 60
+
+// --- Trait `Shape`: 2 live implementors (polymorphic + vtable compaction) ---
+
+func.func private @square_area(%obj: !llvm.ptr) -> i64 {
+  %a = llvm.load %obj : !llvm.ptr -> i64
+  %r = arith.muli %a, %a : i64
+  func.return %r : i64
+}
+
+func.func private @square_perimeter(%obj: !llvm.ptr) -> i64 {
+  %a = llvm.load %obj : !llvm.ptr -> i64
+  %four = arith.constant 4 : i64
+  %r = arith.muli %a, %four : i64
+  func.return %r : i64
+}
+
+func.func private @rect_area(%obj: !llvm.ptr) -> i64 {
+  %one = arith.constant 1 : i64
+  %pb = llvm.getelementptr %obj[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %a = llvm.load %obj : !llvm.ptr -> i64
+  %b = llvm.load %pb : !llvm.ptr -> i64
+  %r = arith.muli %a, %b : i64
+  func.return %r : i64
+}
+
+func.func private @rect_perimeter(%obj: !llvm.ptr) -> i64 {
+  %one = arith.constant 1 : i64
+  %pb = llvm.getelementptr %obj[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  %a = llvm.load %obj : !llvm.ptr -> i64
+  %b = llvm.load %pb : !llvm.ptr -> i64
+  %s = arith.addi %a, %b : i64
+  %r = arith.addi %s, %s : i64
+  func.return %r : i64
+}
+
+// Slots: [0]=size (8 / 16), [1]=align (8), [2]=area, [3]=perimeter (unused!)
+llvm.mlir.global private constant @square_vt(
+  dense<[8, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]> : tensor<32xi8>
+) {
+  relocs = [
+    {offset = 16 : i64, symbol = @square_area, addend = 0 : i64},
+    {offset = 24 : i64, symbol = @square_perimeter, addend = 0 : i64}
+  ],
+  vtable_trait = "Shape"
+} : array<32xi8>
+
+llvm.mlir.global private constant @rect_vt(
+  dense<[16, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]> : tensor<32xi8>
+) {
+  relocs = [
+    {offset = 16 : i64, symbol = @rect_area, addend = 0 : i64},
+    {offset = 24 : i64, symbol = @rect_perimeter, addend = 0 : i64}
+  ],
+  vtable_trait = "Shape"
+} : array<32xi8>
+
+func.func @measure_shape(%data: !llvm.ptr, %vt: !llvm.ptr) -> i64 {
+  %sz = dyn.slot_word %vt, "Shape"[0] : index
+  %szi = arith.index_cast %sz : index to i64
+  %area = dyn.call %data, %vt, "Shape"[2]() : () -> i64
+  %out = arith.addi %area, %szi : i64
+  func.return %out : i64
+}
+
+// --- Trait `Bias`: 1 live implementor (whole-program RTA devirtualization) ---
+
+func.func private @add_bias(%data: !llvm.ptr, %x: i64) -> i64 {
+  %b = llvm.load %data : !llvm.ptr -> i64
+  %r = arith.addi %b, %x : i64
+  func.return %r : i64
+}
+
+llvm.mlir.global private constant @bias_vt(
+  dense<[8, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]> : tensor<24xi8>
+) {
+  relocs = [{offset = 16 : i64, symbol = @add_bias, addend = 0 : i64}],
+  vtable_trait = "Bias"
+} : array<24xi8>
+
+func.func @apply_bias(%data: !llvm.ptr, %vt: !llvm.ptr, %x: i64) -> i64 {
+  %sz = dyn.slot_word %vt, "Bias"[0] : index
+  %szi = arith.index_cast %sz : index to i64
+  %v = dyn.call %data, %vt, "Bias"[2](%x) : (i64) -> i64
+  %out = arith.addi %v, %szi : i64
+  func.return %out : i64
+}
+
+func.func @main(%w: i64, %h: i64) -> i64 {
+  %one = arith.constant 1 : i64
+  %two = arith.constant 2 : i64
+
+  // square(w)
+  %sq = llvm.alloca %one x i64 : (i64) -> !llvm.ptr
+  llvm.store %w, %sq : i64, !llvm.ptr
+  %sq_vt = llvm.mlir.addressof @square_vt : !llvm.ptr
+  %s1 = func.call @measure_shape(%sq, %sq_vt) : (!llvm.ptr, !llvm.ptr) -> i64
+
+  // rect(w, h)
+  %rc = llvm.alloca %two x i64 : (i64) -> !llvm.ptr
+  %rc1 = llvm.getelementptr %rc[%one] : (!llvm.ptr, i64) -> !llvm.ptr, i64
+  llvm.store %w, %rc : i64, !llvm.ptr
+  llvm.store %h, %rc1 : i64, !llvm.ptr
+  %rc_vt = llvm.mlir.addressof @rect_vt : !llvm.ptr
+  %s2 = func.call @measure_shape(%rc, %rc_vt) : (!llvm.ptr, !llvm.ptr) -> i64
+
+  // bias(w) + h
+  %b_vt = llvm.mlir.addressof @bias_vt : !llvm.ptr
+  %s3 = func.call @apply_bias(%sq, %b_vt, %h) : (!llvm.ptr, !llvm.ptr, i64) -> i64
+
+  %t = arith.addi %s1, %s2 : i64
+  %total = arith.addi %t, %s3 : i64
+  func.return %total : i64
+}

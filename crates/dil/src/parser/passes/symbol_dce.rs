@@ -52,7 +52,7 @@ impl Pass for SymbolDcePass {
     }
 }
 
-fn is_private(module: &Module, ctx: &Context, func: OpId) -> bool {
+fn is_private_func(module: &Module, ctx: &Context, func: OpId) -> bool {
     let key = module.attr_key("sym_visibility");
     match ctx.get_attr(module.op(func).attrs) {
         Some(AttrValue::Dict(items, _)) => items
@@ -62,6 +62,27 @@ fn is_private(module: &Module, ctx: &Context, func: OpId) -> bool {
             .is_some_and(
                 |v| matches!(v, AttrValue::Str(s, _) if module.get_string(*s) == "private"),
             ),
+        _ => false,
+    }
+}
+
+fn is_private_global(module: &Module, ctx: &Context, global: OpId) -> bool {
+    let linkage_key = module.attr_key("linkage");
+    let vis_key = module.attr_key("sym_visibility");
+    match ctx.get_attr(module.op(global).attrs) {
+        Some(AttrValue::Dict(items, _)) => items.iter().any(|&(k, v)| {
+            if k == linkage_key {
+                ctx.get_attr(v).is_some_and(|val| {
+                    matches!(val, AttrValue::Str(s, _) if matches!(module.get_string(*s), "private" | "internal"))
+                })
+            } else if k == vis_key {
+                ctx.get_attr(v).is_some_and(|val| {
+                    matches!(val, AttrValue::Str(s, _) if module.get_string(*s) == "private")
+                })
+            } else {
+                false
+            }
+        }),
         _ => false,
     }
 }
@@ -96,12 +117,12 @@ fn refs_of(module: &Module, ctx: &Context, op: OpId, out: &mut Vec<IdentifierId>
 
 pub(crate) fn find_dead(module: &Module, ctx: &Context, root: OpId) -> Vec<OpId> {
     let func = module.intern_string("func.func");
-    // most programs have no private function with a body: one look at the arena
+    let global = module.intern_string("llvm.mlir.global");
+    // most programs have no private function with a body or private global: one look at the arena
     let any = module.ops.iter().any(|(id, op)| {
-        op.name == func
-            && !op.regions.is_empty()
-            && op.parent.is_valid()
-            && is_private(module, ctx, id)
+        op.parent.is_valid()
+            && ((op.name == func && !op.regions.is_empty() && is_private_func(module, ctx, id))
+                || (op.name == global && is_private_global(module, ctx, id)))
     });
     if !any {
         return Vec::new();
@@ -112,20 +133,38 @@ pub(crate) fn find_dead(module: &Module, ctx: &Context, root: OpId) -> Vec<OpId>
         .copied()
         .filter(|&o| module.op(o).name == func && module.op(o).sym_name.is_valid())
         .collect();
-    let by_name: AHashMap<IdentifierId, OpId> =
-        funcs.iter().map(|&f| (module.op(f).sym_name, f)).collect();
+    let globals: Vec<OpId> = all
+        .iter()
+        .copied()
+        .filter(|&o| module.op(o).name == global && module.op(o).sym_name.is_valid())
+        .collect();
+    let mut by_name: AHashMap<IdentifierId, OpId> =
+        AHashMap::with_capacity(funcs.len() + globals.len());
+    for &f in &funcs {
+        by_name.insert(module.op(f).sym_name, f);
+    }
+    for &g in &globals {
+        by_name.insert(module.op(g).sym_name, g);
+    }
 
-    // what each function body refers to, and what is referred to from outside every function
+    // what each function body or global refers to, and what is referred to from outside every symbol
     let mut inside: AHashMap<OpId, Vec<IdentifierId>> = AHashMap::new();
     let mut outside: Vec<IdentifierId> = Vec::new();
-    let enclosing: AHashMap<OpId, OpId> = funcs
+    let mut enclosing: AHashMap<OpId, OpId> = funcs
         .iter()
         .flat_map(|&f| ops_under(module, f).into_iter().map(move |o| (o, f)))
         .collect();
+    for &g in &globals {
+        enclosing.insert(g, g);
+    }
     for &op in &all {
         match enclosing.get(&op) {
-            // the function's own attributes (its name, its type) do not use it
-            Some(&f) if f == op => {}
+            // a function's own attributes (its name, its type) do not use it
+            Some(&f) if f == op && module.op(op).name == func => {}
+            // a global's attributes (`relocs`) record edges from this global to its targets
+            Some(&g) if g == op && module.op(op).name == global => {
+                refs_of(module, ctx, op, inside.entry(g).or_default());
+            }
             Some(&f) => refs_of(module, ctx, op, inside.entry(f).or_default()),
             None => refs_of(module, ctx, op, &mut outside),
         }
@@ -135,20 +174,27 @@ pub(crate) fn find_dead(module: &Module, ctx: &Context, root: OpId) -> Vec<OpId>
     let mut work: Vec<OpId> = funcs
         .iter()
         .copied()
-        .filter(|&f| !is_private(module, ctx, f))
+        .filter(|&f| !is_private_func(module, ctx, f))
+        .chain(
+            globals
+                .iter()
+                .copied()
+                .filter(|&g| !is_private_global(module, ctx, g)),
+        )
         .collect();
     work.extend(outside.iter().filter_map(|n| by_name.get(n).copied()));
-    while let Some(f) = work.pop() {
-        if !live.insert(f) {
+    while let Some(sym) = work.pop() {
+        if !live.insert(sym) {
             continue;
         }
-        if let Some(refs) = inside.get(&f) {
+        if let Some(refs) = inside.get(&sym) {
             work.extend(refs.iter().filter_map(|n| by_name.get(n).copied()));
         }
     }
     funcs
         .into_iter()
         .filter(|&f| !live.contains(&f) && !module.op(f).regions.is_empty())
+        .chain(globals.into_iter().filter(|&g| !live.contains(&g)))
         .collect()
 }
 
@@ -233,5 +279,17 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("func.call"), "{text}");
+    }
+
+    #[test]
+    fn dead_private_global_and_its_only_relocated_function_go() {
+        let src = "func.func private @only_from_dead_vt(%x: i64) -> i64 {\n func.return %x : i64\n}\n\
+            func.func private @from_live_vt(%x: i64) -> i64 {\n func.return %x : i64\n}\n\
+            llvm.mlir.global private constant @dead_vt(dense<[0, 0, 0, 0, 0, 0, 0, 0]> : tensor<8xi8>) {relocs = [{offset = 0 : i64, symbol = @only_from_dead_vt, addend = 0 : i64}]} : array<8xi8>\n\
+            llvm.mlir.global private constant @live_vt(dense<[0, 0, 0, 0, 0, 0, 0, 0]> : tensor<8xi8>) {relocs = [{offset = 0 : i64, symbol = @from_live_vt, addend = 0 : i64}]} : array<8xi8>\n\
+            func.func @main() -> !llvm.ptr {\n %p = llvm.mlir.addressof @live_vt : !llvm.ptr\n func.return %p : !llvm.ptr\n}";
+        let text = after(src, CHECKED);
+        assert!(text.contains("@live_vt") && text.contains("@from_live_vt"), "{text}");
+        assert!(!text.contains("@dead_vt") && !text.contains("@only_from_dead_vt"), "{text}");
     }
 }

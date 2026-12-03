@@ -34,7 +34,7 @@ value numbering, loop motion and inlining better, so none of that is done here f
 lowering pipeline after the standard one, with only cheap clean-up:
 
 ```text
-lower-control, lower-packed, simplify-cfg, promote-allocs, split-slots, mem2reg, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered
+lower-control, lower-packed, simplify-cfg, promote-allocs, split-slots, mem2reg, devirtualize, compact-vtables, lower, convert-memref-types, sroa, strip-ownership, simplify, simplify-cfg, symbol-dce, verify-structure, verify-types, verify-lowered
 ```
 
 Structs stay values in the lowered IR (MLIR takes them by value; a backend with none, such as Cranelift, runs
@@ -92,16 +92,14 @@ unconditional branch, a return and the `memref` descriptor casts are free), a ca
 argument; the callee is inlined when that cost, less the bonuses, is under the threshold, which is 225
 (325 for a callee marked `inlinehint`, 50 or 5 when the function the call is in is `optsize` or
 `minsize`). The bonuses are 15000 for a `private` function called from one place (it is dead once
-inlined) and 10 for each constant argument. A generic function and a
-declaration are never inlined. The call must be in the body of a function, not inside a structured op.
-The block of the call is split; the callee's blocks are copied between the halves; each `func.return`
-branches to the second half, which takes the results as block arguments. A function that calls an
+inlined) and 10 for each constant argument. A generic function and a declaration are never inlined. Calls inside structured loops (`scf.for`, `affine.for`, `scf.while`, `scf.execute_region`) receive a hot-loop bonus (+150 when not `optsize`/`minsize`) and inline flat (single-block callees) or via `scf.execute_region` (multi-block callees). In a CFG block, the block of the call is split; the callee's blocks are copied between the halves; each `func.return` branches to the second half, which takes the results as block arguments. A function that calls an
 inlinable one is inlined into after that one, so a function that calls itself, or two that call each
 other, are never inlined. A descriptor passed to an inlined function is never passed, so `sroa`
 removes it.
 
-`lower-control` is `lower` without `memref` and the memory ops that name one: `mem2reg` must see the slots before they are pointers,
-so the second `lower` turns what was not promoted into `!llvm.ptr` and `llvm` memory ops.
+`lower-control` is `lower` without `memref` and `dyn`: `mem2reg` must see stack slots before they are pointers, and `devirtualize` / `compact-vtables` must see `dyn.call` and `dyn.slot_word` before `lower` / `lower-dyn` expands them into raw `llvm.getelementptr` + `llvm.load` + `func.call_indirect`.
+
+`devirtualize` folds `dyn.call` into direct `func.call` and `dyn.slot_word` into `arith.constant` whenever the vtable pointer resolves locally (through `llvm.mlir.addressof`, `struct.make`/`extract`/`insert`, local `alloca`s, CFG block arguments, and single-block wrapper functions) or via whole-program single-implementor RTA for closed-world traits whose vtables are `private`/`internal` and do not escape through raw pointer ops or `extern` calls (`devirtualize-local` omits RTA for open-world libraries). `compact-vtables` computes the live slot set per closed-world trait, compacts every vtable of that trait densely to `0..K`, updates surviving `dyn.*` slot indices, and drops unused relocations so `symbol-dce` removes dead private globals, thunks, and concrete methods. `dedup-vtables` folds structurally identical `private` vtable target functions and merges identical closed-world vtables of the same trait so a follow-up `devirtualize` can eliminate dispatch entirely when all live vtables collapse to one. `speculate-devirt-loops` (and full-program `speculate-devirt` / `speculate-devirt-3`) turns small closed-world traits (2..=N live implementors) in hot loops into versioned direct-call loops (hoisting loop-invariant vtable guards outside `scf.for`/`affine.for`/`scf.while`) or guarded direct-call diamonds (`cf.cond_br`, or `scf.execute_region` inside single-block loops) plus branchless `arith.select`/`arith.constant` for `dyn.slot_word`, letting `inline` inline virtual callees directly inside hot loops. `licm` hoists and deduplicates loop-invariant `dyn.call` vtable slot lookups out of `scf.for`/`affine.for` loops alongside `PURE` `dyn.slot_word` reads. `dead-fields` eliminates never-extracted fields and empty-struct tag fields from non-escaping `reorder` (non-`packed`) structs across SSA values and `private` function signatures while conservatively pinning C-layout, packed, public/extern/address-taken ABI, nested, and memory/layout/cast-touched structs; `elim-empty-structs` then removes zero-field tag structs (`struct<>`, `struct<reorder>`) from `private` function parameters/results, calls, CFG block arguments, `scf.for`/`scf.execute_region`, `arith.select`, and unused `struct.make`/`ub.poison` ops. `devirtualize`, `compact-vtables`, `dedup-vtables`, `speculate-devirt-loops`, `dead-fields`, and `elim-empty-structs` run in `OPT` and the JIT (`FOR_MLIR`) pipeline (`OPT` also runs `inline` and `licm`; library builds use `devirtualize-local`, `dead-fields`, and `elim-empty-structs`).
 
 `mem2reg` comes after the control lowering because it only sees accesses that are in one CFG region: a slot
 loaded and stored inside an `scf.for` body is in a nested region, and stays in memory until the loop

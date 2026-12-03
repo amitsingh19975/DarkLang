@@ -55,8 +55,12 @@ impl<'a> FnCx<'a> {
     pub(super) fn slots(&mut self, lw: &mut Lowerer, b: &mut Builder) -> Result<(), String> {
         let core = self.core;
         let mut need: SmallVec<[bool; 16]> = core.locals.iter().map(|l| l.assigned).collect();
-        let mut need_ptr: SmallVec<[bool; 16]> = SmallVec::from_elem(false, core.locals.len());
-        // Single pass over `core.nodes` for both cf-loop counters and enum payload scratch slots.
+        let mut need_ptr: SmallVec<[bool; 16]> = core
+            .locals
+            .iter()
+            .map(|l| crate::types::header::is_pinned(self.s, self.concrete(l.ty)))
+            .collect();
+        // Single pass over `core.nodes` for cf-loop counters, address-taken locals, and enum payload scratch slots.
         for node in &core.nodes {
             match &node.kind {
                 Kind::Counted { var, exits: true, .. } => {
@@ -67,6 +71,30 @@ impl<'a> FnCx<'a> {
                         need_ptr[l.0 as usize] = true;
                     }
                 }
+                Kind::Call { f, args } => {
+                    for a in core.args(*args) {
+                        if let Arg::Place(p) = a
+                            && let Root::Local(l) = p.root
+                            && crate::types::header::is_pinned(self.s, self.concrete(p.ty))
+                        {
+                            need_ptr[l.0 as usize] = true;
+                        }
+                    }
+                    if Some(*f) == self.s.well_known.target_define {
+                        let ety = self.concrete(node.ty);
+                        self.ensure_enum_scratch(lw, b, node.at, ety)?;
+                    }
+                }
+                Kind::IndirectCall { args, .. } => {
+                    for a in core.args(*args) {
+                        if let Arg::Place(p) = a
+                            && let Root::Local(l) = p.root
+                            && crate::types::header::is_pinned(self.s, self.concrete(p.ty))
+                        {
+                            need_ptr[l.0 as usize] = true;
+                        }
+                    }
+                }
                 Kind::Variant { .. } => {
                     let ety = self.concrete(node.ty);
                     self.ensure_enum_scratch(lw, b, node.at, ety)?;
@@ -74,10 +102,6 @@ impl<'a> FnCx<'a> {
                 Kind::Const(v) => {
                     let cty = self.concrete(node.ty);
                     self.ensure_const_enum_scratches(lw, b, node.at, cty, v)?;
-                }
-                Kind::Call { f, .. } if Some(*f) == self.s.well_known.target_define => {
-                    let ety = self.concrete(node.ty);
-                    self.ensure_enum_scratch(lw, b, node.at, ety)?;
                 }
                 Kind::Payload { value, .. } => {
                     let ety = self.concrete(core.node(*value).ty);
@@ -245,8 +269,14 @@ impl<'a> FnCx<'a> {
             Kind::Local(l) => Ok(self.read(b, *l)),
             Kind::Param(i) => {
                 let v = self.params.get(*i as usize).copied().flatten();
-                // an `inout` parameter is the caller's slot
                 match v {
+                    Some(ptr) if self.pinned_param(*i) => {
+                        let Some(elem_ty) = self.param_type(lw, *i as usize)? else {
+                            return Ok(None);
+                        };
+                        Ok(b.op("llvm.load").operand(ptr).result(elem_ty).build().iter().next().copied())
+                    }
+                    // an `inout` parameter is the caller's slot
                     Some(m) if self.inout(*i) => Ok(Some(b.load(m, &[]))),
                     v => Ok(v),
                 }
@@ -254,17 +284,21 @@ impl<'a> FnCx<'a> {
             Kind::Call { f, args } => self.call(lw, b, source, id, *f, core.args(*args)),
             Kind::Struct(fields) => {
                 let ty = self.concrete(ty);
-                let (_, h, _) = self.record(ty).ok_or_else(|| self.not_yet(at, "a value of a type that is no struct"))?;
-                let mut values = SmallVec::<[Value; 4]>::new();
-                for &f in core.items(*fields) {
-                    values.push(self.field_value(lw, b, source, f)?);
+                let (entity, h, args) = self.record(ty).ok_or_else(|| self.not_yet(at, "a value of a type that is no struct"))?;
+                let mut values = SmallVec::<[(TypeId, Value); 4]>::new();
+                for (&f_id, fl) in core.items(*fields).iter().zip(h.fields.iter().filter(|f| !f.compile_time)) {
+                    let fty = crate::types::subst::subst(self.s, fl.ty, entity, args);
+                    values.push((fty, self.field_value(lw, b, source, f_id)?));
                 }
                 if self.transparent(h) {
-                    return Ok(values.into_iter().next());
+                    return Ok(values.into_iter().find(|(fty, _)| !self.is_zst_marker(*fty)).map(|(_, v)| v));
                 }
-                let ir = self.ir(lw, at, ty)?.ok_or_else(|| self.not_yet(at, "a struct of no run-time value"))?;
+                let Some(ir) = self.ir(lw, at, ty)? else {
+                    return Ok(None);
+                };
                 self.locate(b, source, at);
-                Ok(Some(b.struct_make(ir, &values)))
+                let raw: SmallVec<[Value; 4]> = values.into_iter().map(|(_, v)| v).collect();
+                Ok(Some(b.struct_make(ir, &raw)))
             }
             Kind::Tuple(elems) => {
                 let ir = self.ir(lw, at, ty)?.ok_or_else(|| self.not_yet(at, "a tuple of no run-time value"))?;
@@ -290,10 +324,13 @@ impl<'a> FnCx<'a> {
                 let (_, h, _) = self.record(bty).ok_or_else(|| self.not_yet(at, "a member of a value that is no struct"))?;
                 let value = self.lower(lw, b, source, *base)?.ok_or_else(|| self.not_yet(at, "a struct of no run-time value"))?;
                 // a `()` field: no run-time value to read
-                if self.ir(lw, at, ty)?.is_none() {
+                let Some(field_ir) = self.ir(lw, at, ty)? else {
                     return Ok(None);
-                }
+                };
                 if self.transparent(h) {
+                    if self.is_zst_marker(self.concrete(ty)) {
+                        return Ok(Some(b.struct_make(field_ir, &[])));
+                    }
                     return Ok(Some(value));
                 }
                 self.locate(b, source, at);
@@ -574,9 +611,16 @@ impl<'a> FnCx<'a> {
                         values.push(v);
                     }
                 }
-                // `inout`: the place's slot (or copy-in/copy-out if the local lives in an address-taken `Slot::Ptr`)
+                // `Pinned` (`in`/`inout`) passes `!llvm.ptr` directly (zero copy, exact address stability);
+                // zero-sized tag structs have no runtime value; non-pinned `inout` passes `memref<T>`
+                // (or copy-in/copy-out if the local lives in `Slot::Ptr`).
                 Arg::Place(p) => {
-                    if p.fields.is_empty()
+                    let target_ty = self.arg_ty(a).unwrap_or_else(|| self.concrete(p.ty));
+                    if crate::types::header::is_pinned(self.s, target_ty) {
+                        values.push(self.place_ptr(lw, b, at, p)?);
+                    } else if self.ir(lw, at, target_ty)?.is_none() {
+                        continue;
+                    } else if p.fields.is_empty()
                         && let Root::Local(l) = p.root
                         && let Slot::Ptr(ptr, ty) = self.slots[l.0 as usize]
                     {
@@ -949,6 +993,71 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    /// True if `ty` is a zero-sized marker struct (e.g. `Pinned`, 0 runtime fields).
+    pub(super) fn is_zst_marker(&self, ty: TypeId) -> bool {
+        if let Type::Nominal { entity, .. } = self.s.types.get(ty)
+            && self.s.entities.get(*entity).kind == EntityKind::Struct
+            && let Some(Header::Record(h)) = self.s.entities.header(*entity)
+        {
+            return h.fields.iter().all(|f| f.compile_time);
+        }
+        false
+    }
+
+    /// Computes the exact `!llvm.ptr` address of a memory `Place` (local `Slot::Ptr`, pinned parameter `!llvm.ptr`,
+    /// or field projection via `Sizer::keypath_byte_offset` + `llvm.getelementptr`) with zero copying.
+    pub(super) fn place_ptr(
+        &mut self,
+        _lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        p: &Place,
+    ) -> Result<Value, String> {
+        let base_ptr = match p.root {
+            Root::Local(l) => match self.slots[l.0 as usize] {
+                Slot::Ptr(ptr, _) => ptr,
+                _ => return Err(self.not_yet(at, "a pinned local with no address slot")),
+            },
+            Root::Param(i) if self.pinned_param(i) => self
+                .params
+                .get(i as usize)
+                .copied()
+                .flatten()
+                .ok_or_else(|| self.not_yet(at, "a pinned parameter of no value"))?,
+            Root::Param(_) => return Err(self.not_yet(at, "taking pointer address of non-pinned parameter")),
+        };
+        if p.fields.is_empty() {
+            return Ok(base_ptr);
+        }
+        let root_ty = self.concrete(p.ty);
+        let steps: SmallVec<[crate::comptime::value::KeyPathStep; 4]> = self
+            .core
+            .fields(p.fields)
+            .iter()
+            .map(|&f| crate::comptime::value::KeyPathStep::Field(f))
+            .collect();
+        let off = crate::types::layout::Sizer::eager(self.s, self.stages)
+            .keypath_byte_offset(root_ty, &steps)
+            .map_err(|_| self.not_yet(at, "field offset for pinned place"))?;
+        if off == 0 {
+            return Ok(base_ptr);
+        }
+        let ptr_ty = b.ptr();
+        let i8_ty = b.i8();
+        let off_val = b.const_index(off as i64);
+        b.op("llvm.getelementptr")
+            .operand(base_ptr)
+            .operand(off_val)
+            .result(ptr_ty)
+            .attr("elem_type", Attr::ty(i8_ty))
+            .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "GEP for pinned place"))
+    }
+
     /// The slot a place is: a local's, or an `inout` parameter's (the caller's).
     fn address(&self, at: NodeId, p: &Place) -> Result<Value, String> {
         if !p.fields.is_empty() {
@@ -965,6 +1074,14 @@ impl<'a> FnCx<'a> {
 
     /// Writes `v` to the place: its root, or a field of it (the root read, the field replaced, written back).
     fn write(&mut self, lw: &mut Lowerer, b: &mut Builder, at: NodeId, p: &Place, v: Value) -> Result<(), String> {
+        // Direct in-place store into a pinned parameter (`!llvm.ptr`) without copying the whole struct when writing a field.
+        if let Root::Param(i) = p.root
+            && self.pinned_param(i)
+        {
+            let target_ptr = self.place_ptr(lw, b, at, p)?;
+            b.op("llvm.store").operand(v).operand(target_ptr).build();
+            return Ok(());
+        }
         let root_ty = self.concrete(p.ty);
         let value = if p.fields.is_empty() {
             v

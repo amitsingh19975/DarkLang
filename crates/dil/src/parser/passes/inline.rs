@@ -60,6 +60,7 @@ const INSTR_COST: i64 = 5;
 const CALL_PENALTY: i64 = 25;
 const LAST_CALL_TO_STATIC_BONUS: i64 = 15_000;
 const CONSTANT_ARG_BONUS: i64 = 10;
+const HOT_LOOP_BONUS: i64 = 150;
 const HINT_THRESHOLD: i64 = 325;
 const OPTSIZE_THRESHOLD: i64 = 50;
 const MINSIZE_THRESHOLD: i64 = 5;
@@ -169,17 +170,15 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
         }
     }
     let mut costs: AHashMap<OpId, i64> = AHashMap::new();
+    let mut cfg_loop_blocks: AHashMap<OpId, ahash::AHashSet<BlockId>> = AHashMap::new();
     ops_under(module, target)
         .into_iter()
         .filter(|&o| module.op(o).name == call)
         .filter_map(|o| {
             let callee =
                 callee_of(module, ctx, o).and_then(|name| candidates.get(&name).copied())?;
-            // only the body of a function is split: the call's block is a block of a function's region
-            let block = module.op(o).parent;
-            let region = module.block(block).parent;
-            let owner = module.region(region).parent;
-            if module.get_string(module.op(owner).name) != "func.func" || owner == callee {
+            let (owner, structured_loop) = enclosing_func(module, o)?;
+            if owner == callee {
                 return None;
             }
             // the call must agree with the function it names
@@ -205,6 +204,18 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
             if !same {
                 return None;
             }
+            let in_loop = structured_loop || {
+                let block = module.op(o).parent;
+                let region = module.block(block).parent;
+                if module.region(region).parent == owner {
+                    cfg_loop_blocks
+                        .entry(owner)
+                        .or_insert_with(|| find_cfg_loop_blocks(module, owner))
+                        .contains(&block)
+                } else {
+                    false
+                }
+            };
             let wanted = has_key(module, ctx, callee, force)
                 || worth_it(
                     module,
@@ -214,11 +225,92 @@ fn find_calls(module: &Module, ctx: &Context, target: OpId, threshold: i64) -> V
                     owner,
                     threshold,
                     calls_to.get(&callee).copied().unwrap_or(0),
+                    in_loop,
                     &mut costs,
                 );
             wanted.then_some((o, callee))
         })
         .collect()
+}
+
+/// Walks upward from `op` to its enclosing `func.func`, returning `(func_op, inside_structured_loop)`.
+/// Only allows standard CFG and structured SCF/affine control-flow regions.
+fn enclosing_func(module: &Module, op: OpId) -> Option<(OpId, bool)> {
+    let mut cur = op;
+    let mut in_loop = false;
+    loop {
+        let block = module.op(cur).parent;
+        if !block.is_valid() {
+            return None;
+        }
+        let region = module.block(block).parent;
+        if !region.is_valid() {
+            return None;
+        }
+        let owner = module.region(region).parent;
+        if !owner.is_valid() {
+            return None;
+        }
+        match module.get_string(module.op(owner).name) {
+            "func.func" => return Some((owner, in_loop)),
+            "scf.for" | "affine.for" | "scf.while" | "scf.parallel" | "scf.forall" => {
+                in_loop = true;
+                cur = owner;
+            }
+            "scf.if" | "scf.execute_region" | "scf.index_switch" => {
+                cur = owner;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Blocks inside `func`'s CFG region that lie on a directed cycle (CFG loop).
+fn find_cfg_loop_blocks(module: &Module, func: OpId) -> ahash::AHashSet<BlockId> {
+    let mut result = ahash::AHashSet::new();
+    let Some(&region) = module.op(func).regions.first() else {
+        return result;
+    };
+    let blocks = &module.region(region).blocks;
+    if blocks.len() <= 1 {
+        if let Some(&b) = blocks.first() {
+            let tail = module.block_tail(b);
+            if tail.is_valid() && module.op(tail).successors.iter().any(|s| s.block == b) {
+                result.insert(b);
+            }
+        }
+        return result;
+    }
+    let mut seen = ahash::AHashSet::new();
+    let mut stack = Vec::new();
+    for &start in blocks {
+        seen.clear();
+        stack.clear();
+        let tail = module.block_tail(start);
+        if !tail.is_valid() {
+            continue;
+        }
+        for s in &module.op(tail).successors {
+            if seen.insert(s.block) {
+                stack.push(s.block);
+            }
+        }
+        while let Some(b) = stack.pop() {
+            if b == start {
+                result.insert(start);
+                break;
+            }
+            let t = module.block_tail(b);
+            if t.is_valid() {
+                for s in &module.op(t).successors {
+                    if seen.insert(s.block) {
+                        stack.push(s.block);
+                    }
+                }
+            }
+        }
+    }
+    result
 }
 
 /// What inlining the body of `callee` costs: the ops in it.
@@ -252,6 +344,7 @@ fn worth_it(
     caller: OpId,
     base: i64,
     call_sites: usize,
+    in_loop: bool,
     costs: &mut AHashMap<OpId, i64>,
 ) -> bool {
     let cost = *costs
@@ -261,6 +354,8 @@ fn worth_it(
     if has_key(module, ctx, callee, module.attr_key("inlinehint")) {
         threshold = threshold.max(HINT_THRESHOLD);
     }
+    let size_constrained = has_key(module, ctx, caller, module.attr_key("minsize"))
+        || has_key(module, ctx, caller, module.attr_key("optsize"));
     if has_key(module, ctx, caller, module.attr_key("minsize")) {
         threshold = threshold.min(MINSIZE_THRESHOLD);
     } else if has_key(module, ctx, caller, module.attr_key("optsize")) {
@@ -271,6 +366,9 @@ fn worth_it(
     let private = matches!(m_attr(module, ctx, callee, "sym_visibility"), Some(AttrValue::Str(s, _)) if module.get_string(*s) == "private");
     if private && call_sites == 1 {
         bonus += LAST_CALL_TO_STATIC_BONUS;
+    }
+    if in_loop && !size_constrained {
+        bonus += HOT_LOOP_BONUS;
     }
     for used in &module.op(call).operands {
         if m.defined_by(used.value, "arith.constant").is_some() {
@@ -410,8 +508,118 @@ fn inline_call(
         ed.remove_block_arg(entry, 0, &[]);
     }
 
-    // the call opens the second half, which takes its results
+    // Choose CFG-splitting vs structured-region inlining based on the immediate parent region.
     let first = ed.module().op(call).parent;
+    let first_region = ed.module().block(first).parent;
+    let immediate_owner = ed.module().region(first_region).parent;
+    let can_split_cfg = matches!(
+        ed.module().get_string(ed.module().op(immediate_owner).name),
+        "func.func" | "scf.execute_region"
+    );
+
+    if !can_split_cfg {
+        // Inside a single-block structured region (`scf.for`, `scf.if`, `scf.while`, `affine.for`):
+        // - Single-block callee ending in `func.return`: splice ops flat before `call`.
+        // - Multi-block callee: wrap in `scf.execute_region` with `func.return` -> `scf.yield`.
+        let callee_blocks: Vec<BlockId> = ed.module().region(region).blocks.to_vec();
+        let results: Vec<(ValueId, crate::parser::ir::ids::TypeId)> = ed
+            .module()
+            .op(call)
+            .results
+            .iter()
+            .map(|(v, _)| (*v, ed.module().value(*v).ty))
+            .collect();
+        if callee_blocks.len() == 1 {
+            let tail = ed.module().block_tail(entry);
+            if tail.is_valid() && ed.module().get_string(ed.module().op(tail).name) == "func.return"
+            {
+                let ops: Vec<OpId> = ed.module().block_ops(entry).collect();
+                let ret_vals: Vec<ValueId> = ed
+                    .module()
+                    .op(tail)
+                    .operands
+                    .iter()
+                    .map(|u| u.value)
+                    .collect();
+                if ret_vals.len() != results.len() {
+                    ed.erase_op(copy);
+                    return None;
+                }
+                for op in ops {
+                    if op != tail {
+                        ed.move_before(op, call);
+                    }
+                }
+                for ((old_res, _), new_val) in results.iter().zip(ret_vals) {
+                    ed.replace_all_uses(*old_res, new_val);
+                }
+                ed.erase_op(tail);
+                ed.erase_op(call);
+                ed.erase_op(copy);
+                return Some(());
+            }
+        }
+        // Multi-block callee inside structured op -> `scf.execute_region`
+        let res_tys: Vec<crate::parser::ir::ids::TypeId> =
+            results.iter().map(|(_, t)| *t).collect();
+        let exec_op = ed.create_op_at(
+            ctx,
+            Place::Before(call),
+            "scf.execute_region",
+            &[],
+            &res_tys,
+            &[],
+            &[],
+        );
+        let exec_results: Vec<ValueId> = ed
+            .module()
+            .op(exec_op)
+            .results
+            .iter()
+            .map(|&(v, _)| v)
+            .collect();
+        {
+            let (module, _, _) = ed.parts();
+            module.region_mut(region).kind = crate::parser::ir::op::RegionKind::SsaCfg;
+            module.region_mut(region).params.clear();
+            module.region_mut(region).parent = exec_op;
+            module.op_mut(exec_op).regions.push(region);
+            module.op_mut(copy).regions.clear();
+        }
+        for block in callee_blocks {
+            let tail = ed.module().block_tail(block);
+            if !tail.is_valid()
+                || ed.module().get_string(ed.module().op(tail).name) != "func.return"
+            {
+                continue;
+            }
+            let values: Vec<ValueId> = ed
+                .module()
+                .op(tail)
+                .operands
+                .iter()
+                .map(|u| u.value)
+                .collect();
+            ed.create_op_at(
+                ctx,
+                Place::Before(tail),
+                "scf.yield",
+                &values,
+                &[],
+                &[],
+                &[],
+            );
+            ed.erase_op(tail);
+        }
+        for ((old_res, _), new_res) in results.iter().zip(exec_results) {
+            ed.replace_all_uses(*old_res, new_res);
+        }
+        ed.erase_op(call);
+        ed.erase_op(copy);
+        return Some(());
+    }
+
+    // the call opens the second half, which takes its results
     let cont = ed.split_block(call);
     let results: Vec<(ValueId, crate::parser::ir::ids::TypeId)> = ed
         .module()
@@ -655,5 +863,86 @@ mod tests {
                 && !main.contains("memref"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_call_inside_scf_for_inlines_flat_and_gets_hot_loop_bonus() {
+        use crate::vm::{Value, Vm};
+        // 1. Single-block callee inlines flat inside `scf.for` (no `scf.execute_region`, no `func.call`).
+        let flat_src = "\
+func.func private @step(%acc: i64, %i: index) -> i64 {
+  %ii = arith.index_cast %i : index to i64
+  %r = arith.addi %acc, %ii : i64
+  func.return %r : i64
+}
+func.func @sum(%n: index) -> i64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z = arith.constant 0 : i64
+  %res = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (i64) {
+    %next = func.call @step(%acc, %i) : (i64, index) -> i64
+    scf.yield %next : i64
+  }
+  func.return %res : i64
+}";
+        let flat_out = after(flat_src, CHECKED);
+        let sum_ir = &flat_out[flat_out.find("@sum").unwrap()..];
+        assert!(!sum_ir.contains("func.call"), "single-block callee inlines flat:\n{sum_ir}");
+        assert!(!sum_ir.contains("scf.execute_region"), "flat splice avoids execute_region:\n{sum_ir}");
+        let vm = Vm::new();
+        vm.add_source(&flat_out).unwrap();
+        assert_eq!(vm.call("sum", &[Value::Int(5)]).unwrap(), Value::Int(10));
+
+        // 2. Multi-block callee inside `scf.for` wraps in `scf.execute_region` and runs identically.
+        let cfg_src = "\
+func.func private @clamp_add(%acc: i64, %x: i64) -> i64 {
+  %ten = arith.constant 10 : i64
+  %gt = arith.cmpi sgt, %x, %ten : i64
+  cf.cond_br %gt, ^big, ^small
+^big:
+  %b = arith.addi %acc, %ten : i64
+  func.return %b : i64
+^small:
+  %s = arith.addi %acc, %x : i64
+  func.return %s : i64
+}
+func.func @sum_clamped(%n: index) -> i64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z = arith.constant 0 : i64
+  %res = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (i64) {
+    %ii = arith.index_cast %i : index to i64
+    %next = func.call @clamp_add(%acc, %ii) : (i64, i64) -> i64
+    scf.yield %next : i64
+  }
+  func.return %res : i64
+}";
+        let cfg_out = after(cfg_src, CHECKED);
+        let sum_c = &cfg_out[cfg_out.find("@sum_clamped").unwrap()..];
+        assert!(!sum_c.contains("func.call"), "multi-block callee inlined:\n{sum_c}");
+        assert!(sum_c.contains("scf.execute_region"), "{sum_c}");
+        let vm2 = Vm::new();
+        vm2.add_source(&cfg_out).unwrap();
+        // 0+1+2+3+4+5+6+7+8+9+10+10 = 65 for n=12
+        assert_eq!(vm2.call("sum_clamped", &[Value::Int(12)]).unwrap(), Value::Int(65));
+
+        // 3. Hot-loop bonus: 55-op function (cost 275 > 225) does not inline at cold sites,
+        //    but DOES inline inside `scf.for` (275 - 150 = 125 < 225).
+        let ops: String = (0..55).map(|i| format!(" %v{i} = arith.addi %x, %x : i32\n")).collect();
+        let loop_src = format!(
+            "func.func @medium(%x: i32) -> i32 {{\n{ops} func.return %v54 : i32\n}}\n\
+             func.func @hot(%n: index, %a: i32) -> i32 {{\n\
+               %c0 = arith.constant 0 : index\n\
+               %c1 = arith.constant 1 : index\n\
+               %r = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %a) -> (i32) {{\n\
+                 %nxt = func.call @medium(%acc) : (i32) -> i32\n\
+                 scf.yield %nxt : i32\n\
+               }}\n\
+               func.return %r : i32\n\
+             }}"
+        );
+        let loop_out = after(&loop_src, CHECKED);
+        let hot_ir = &loop_out[loop_out.find("@hot").unwrap()..];
+        assert!(!hot_ir.contains("func.call @medium"), "hot-loop bonus should inline medium fn:\n{hot_ir}");
     }
 }

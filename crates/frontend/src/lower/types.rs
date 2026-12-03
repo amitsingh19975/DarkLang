@@ -52,6 +52,18 @@ impl<'a> FnCx<'a> {
                 lw.ir_types.insert(ty, None);
                 return Ok(None);
             }
+            Type::Nominal { entity, .. }
+                if self.s.entities.get(*entity).kind == EntityKind::Struct
+                    && !crate::types::header::is_pinned(self.s, ty) =>
+            {
+                if let Some(Header::Record(h)) = self.s.entities.header(*entity)
+                    && h.repr.is_empty()
+                    && h.fields.iter().all(|f| f.compile_time)
+                {
+                    lw.ir_types.insert(ty, None);
+                    return Ok(None);
+                }
+            }
             Type::Deferred | Type::Param { .. } | Type::Dependent { .. } => {
                 return Err(self.not_yet(n, "a generic body that needs its instance checked"));
             }
@@ -124,6 +136,23 @@ impl<'a> FnCx<'a> {
         }
     }
 
+    /// Whether parameter `i` is a `Pinned` value passed by `!llvm.ptr` (guaranteed pass-by-pointer regardless of size).
+    pub(super) fn pinned_param(&self, i: u16) -> bool {
+        let Some(p) = self.h.params.get(i as usize) else { return false };
+        if p.kind != ParamKind::Run
+            || !matches!(
+                p.mode,
+                crate::types::header::Mode::Default
+                    | crate::types::header::Mode::In
+                    | crate::types::header::Mode::Inout
+            )
+        {
+            return false;
+        }
+        self.solve(p.ty, i as usize)
+            .is_ok_and(|ty| crate::types::header::is_pinned(self.s, ty))
+    }
+
     /// Each parameter's IR type; none for a compile-time one (`$U: type`), which the instance holds instead, and for `()`.
     pub(super) fn param_types(&self, lw: &mut Lowerer) -> Result<Vec<Option<Ty>>, String> {
         let mut out = Vec::with_capacity(self.h.params.len());
@@ -134,8 +163,12 @@ impl<'a> FnCx<'a> {
             }
             // none for `()`: no run-time value, so no IR parameter (its argument has none either)
             let t = self.param_type(lw, i)?;
-            // `inout`: the caller's slot, read and written through
+            // `Pinned` (`in`/`inout`) always passes by `!llvm.ptr`; non-pinned `inout` passes by `memref<T>`.
             let t = match t {
+                Some(_) if self.pinned_param(i as u16) => {
+                    let ctx = self.s.vm.context();
+                    Some(Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Ptr)))
+                }
                 Some(t) if p.mode == crate::types::header::Mode::Inout => {
                     let ctx = self.s.vm.context();
                     Some(Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Memref {
@@ -152,7 +185,7 @@ impl<'a> FnCx<'a> {
     }
 
     /// Parameter `i`'s type: a binder's, a dependent type folded with the parameters before it, or as written.
-    fn param_type(&self, lw: &mut Lowerer, i: usize) -> Result<Option<Ty>, String> {
+    pub(super) fn param_type(&self, lw: &mut Lowerer, i: usize) -> Result<Option<Ty>, String> {
         let at = self.tree.child(self.s.entities.get(self.me).node, 3);
         let ty = self.solve(self.h.params[i].ty, i)?;
         self.ir(lw, at, ty)

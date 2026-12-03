@@ -186,7 +186,131 @@ fn hoist(
             break;
         }
     }
-    moved + hoist_buffers(ed, ctx, l, body, &roots, modes)
+    moved
+        + hoist_buffers(ed, ctx, l, body, &roots, modes)
+        + hoist_dyn_lookups(ed, ctx, l, body)
+}
+
+/// Hoists loop-invariant vtable function-pointer loads out of `dyn.call` ops inside `body`,
+/// leaving a direct register `func.call_indirect` inside the loop and deduplicating repeated
+/// `(vt, slot, fn_ty)` loads within the same loop.
+fn hoist_dyn_lookups(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    l: OpId,
+    body: crate::parser::ir::ids::BlockId,
+) -> u64 {
+    use crate::parser::{
+        dialects::dyn_::slot_of,
+        ir::{
+            attr::AttrValue,
+            ids::TypeId,
+            loc::TokenSpanIndex,
+            types::{Type, TypeSig},
+        },
+    };
+    use smallvec::SmallVec;
+
+    let dyn_call = ed.module().intern_string("dyn.call");
+    let ops: Vec<OpId> = ed
+        .module()
+        .block_ops(body)
+        .filter(|&op| ed.module().op(op).name == dyn_call)
+        .collect();
+    if ops.is_empty() {
+        return 0;
+    }
+
+    let ptr_ty = ctx.intern_type(Type::Ptr);
+    let elem_attr = ctx.intern_attr(AttrValue::Type(ptr_ty, TokenSpanIndex::INVALID));
+    let mut hoisted_fns: AHashMap<(ValueId, u32, TypeId), ValueId> = AHashMap::new();
+    let mut moved = 0u64;
+
+    for op in ops {
+        if !ed.module().ops.contains(op) || ed.module().op(op).parent != body {
+            continue;
+        }
+        let Some(slot) = slot_of(ctx, ed.module(), op) else {
+            continue;
+        };
+        let (data_ptr, vt_ptr, extra_args, old_results, res_tys, loc) = {
+            let d = ed.module().op(op);
+            if d.operands.len() < 2 {
+                continue;
+            }
+            let vt = d.operands[1].value;
+            if inside(ed.module(), vt, l) {
+                continue;
+            }
+            let extra: SmallVec<[ValueId; 8]> = d.operands[2..].iter().map(|u| u.value).collect();
+            let old_res: SmallVec<[ValueId; 2]> = d.results.iter().map(|&(v, _)| v).collect();
+            let rtys: SmallVec<[TypeId; 2]> = old_res
+                .iter()
+                .map(|&v| ed.module().value(v).ty)
+                .collect();
+            (d.operands[0].value, vt, extra, old_res, rtys, d.loc)
+        };
+
+        let mut inputs = Vec::with_capacity(1 + extra_args.len());
+        inputs.push(ptr_ty);
+        for &arg in &extra_args {
+            inputs.push(ed.module().value(arg).ty);
+        }
+        let fn_ty = ctx.intern_type(Type::Func(TypeSig {
+            inputs: inputs.into(),
+            outputs: res_tys.iter().copied().collect(),
+        }));
+
+        let fn_val = if let Some(&cached) = hoisted_fns.get(&(vt_ptr, slot, fn_ty)) {
+            cached
+        } else {
+            let slot_int = ed.module().intern_int(i128::from(slot));
+            let idx_list = ctx.intern_attr(AttrValue::List(
+                vec![AttrValue::Int(slot_int, TokenSpanIndex::INVALID)],
+                TokenSpanIndex::INVALID,
+            ));
+            ed.set_loc(loc);
+            let gep = ed.create_op_before(
+                ctx,
+                l,
+                "llvm.getelementptr",
+                &[vt_ptr],
+                &[ptr_ty],
+                &[("elem_type", elem_attr), ("rawConstantIndices", idx_list)],
+            );
+            let slot_ptr = ed.module().op(gep).results[0].0;
+            let load = ed.create_op_before(ctx, l, "llvm.load", &[slot_ptr], &[ptr_ty], &[]);
+            let raw_fn = ed.module().op(load).results[0].0;
+            let cast = ed.create_op_before(
+                ctx,
+                l,
+                "builtin.unrealized_conversion_cast",
+                &[raw_fn],
+                &[fn_ty],
+                &[],
+            );
+            let fval = ed.module().op(cast).results[0].0;
+            hoisted_fns.insert((vt_ptr, slot, fn_ty), fval);
+            fval
+        };
+
+        let mut call_operands: SmallVec<[ValueId; 8]> =
+            SmallVec::with_capacity(2 + extra_args.len());
+        call_operands.push(fn_val);
+        call_operands.push(data_ptr);
+        call_operands.extend_from_slice(&extra_args);
+        ed.set_loc(loc);
+        let call = ed.create_op_before(ctx, op, "func.call_indirect", &call_operands, &res_tys, &[]);
+        let new_res: SmallVec<[ValueId; 2]> =
+            ed.module().op(call).results.iter().map(|&(v, _)| v).collect();
+        for (&old_v, &new_v) in old_results.iter().zip(new_res.iter()) {
+            ed.replace_all_uses(old_v, new_v);
+        }
+        ed.erase_op(op);
+        moved += 1;
+    }
+
+    moved
 }
 
 /// Whether `op` of the body can move before the loop.
@@ -503,5 +627,55 @@ mod tests {
             "func.func @f(%n: index) {{\n{HEAD} scf.for %i = %c0 to %n step %c1 {{\n %b = memref.alloc(%i) : memref<?xi32>\n memref.dealloc %b : memref<?xi32>\n }}\n func.return\n}}"
         ));
         assert!(!before_loop(&text, "memref.alloc"), "{text}");
+    }
+
+    #[test]
+    fn licm_hoists_and_deduplicates_invariant_dyn_call_and_slot_word_out_of_loop() {
+        use crate::vm::{Value, Vm};
+        let src = "\
+func.func private @inc(%d: !llvm.ptr, %x: i64) -> i64 {
+  %c1 = arith.constant 1 : i64
+  %r = arith.addi %x, %c1 : i64
+  func.return %r : i64
+}
+llvm.mlir.global private constant @vt(
+  dense<[8, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]> : tensor<24xi8>
+) {
+  relocs = [{offset = 16 : i64, symbol = @inc, addend = 0 : i64}],
+  vtable_trait = \"Counter\"
+} : array<24xi8>
+func.func @sum_loop(%data: !llvm.ptr, %vt: !llvm.ptr, %n: index) -> i64 {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z0 = arith.constant 0 : i64
+  %res = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z0) -> (i64) {
+    %sz = dyn.slot_word %vt, \"Counter\"[0] : index
+    %szi = arith.index_cast %sz : index to i64
+    %a = dyn.call %data, %vt, \"Counter\"[2](%acc) : (i64) -> i64
+    %b = dyn.call %data, %vt, \"Counter\"[2](%a) : (i64) -> i64
+    %next = arith.addi %b, %szi : i64
+    scf.yield %next : i64
+  }
+  func.return %res : i64
+}
+func.func @main(%n: index) -> i64 {
+  %z = llvm.mlir.zero : !llvm.ptr
+  %vt = llvm.mlir.addressof @vt : !llvm.ptr
+  %r = func.call @sum_loop(%z, %vt, %n) : (!llvm.ptr, !llvm.ptr, index) -> i64
+  func.return %r : i64
+}";
+        let text = after(src);
+        // Both `dyn.slot_word` AND the vtable slot load (`llvm.load`) are hoisted before `scf.for`,
+        // deduplicated across both `dyn.call`s, and the loop body executes `func.call_indirect`!
+        assert!(before_loop(&text, "dyn.slot_word"), "slot_word hoisted:\n{text}");
+        assert!(before_loop(&text, "llvm.load"), "vtable fn ptr load hoisted:\n{text}");
+        assert_eq!(text.matches("llvm.load").count(), 1, "deduplicated across 2 dyn.calls:\n{text}");
+        assert!(!text.contains("dyn.call"), "dyn.call rewritten to call_indirect:\n{text}");
+        assert_eq!(text.matches("func.call_indirect").count(), 2, "{text}");
+
+        // Verify runtime behavior on VM: 4 iterations * (2 + 8) = 40.
+        let vm = Vm::new();
+        vm.add_source(&text).unwrap();
+        assert_eq!(vm.call("main", &[Value::Int(4)]).unwrap(), Value::Int(40));
     }
 }

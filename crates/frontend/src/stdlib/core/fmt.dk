@@ -10,26 +10,25 @@ use .reflection
 use.syntax .syntax      // the forms: `if`, `for`, `match`
 use .slice.{ Slice }
 use .option.{ Option }
+use .dyn.{ Dyn }
 builtin :: use @compiler(builtin)
 
 // =====================================================================================================================
 // Writers
 // =====================================================================================================================
 
-/// Byte sink interface for formatted text output (buffers, strings, stdout, files, or build logs).
+/// Byte sink trait for formatted text output (buffers, strings, stdout, files, or build logs).
 ///
-/// Embed `using base: Writer = .{ writeFn = ... }` as the first field of custom sinks.
-Writer :: struct {
-    /// Callback invoked with each chunk of UTF-8 bytes written to this sink.
-    writeFn: fn(self: inout Writer, bytes: Slice(u8)),
+/// Implement `Writer` on any concrete sink via `extend MySink: Writer { write :: fn(inout self, bytes: Slice(u8)) }`
+/// and pass it dynamically through `inout Dyn(Writer)` or statically via `where Writer(W)`.
+Writer :: trait {
+    /// Writes raw UTF-8 [`bytes`] to this writer.
+    write :: fn(inout self, bytes: Slice(u8))
 }
 
-extend Writer {
-    /// Writes raw UTF-8 [`bytes`] to this writer.
-    write :: fn(inout self, bytes: Slice(u8)) { self.writeFn(self, bytes) }
-
+extend Dyn(Writer) {
     /// Streams interpolated [`Text`] [`t`] piece-by-piece into this writer without allocating.
-    print :: fn(inout self, t: Text) { t.writeTo(&self) }
+    print :: fn(inout self, t: Text) { t.writeTo(self) }
 }
 
 // =====================================================================================================================
@@ -120,14 +119,14 @@ Format :: struct {
 /// }
 ///
 /// extend Point: Display {
-///     show :: fn(self, w: inout Writer, f: Format) {
+///     show :: fn(self, w: inout Dyn(Writer), f: Format) {
 ///         w.print("({self.x}, {self.y})")
 ///     }
 /// }
 /// ```
 Display :: trait {
     /// Writes a human-readable representation of `self` to [`w`] according to [`f`].
-    show :: fn(self, w: inout Writer, f: Format)
+    show :: fn(self, w: inout Dyn(Writer), f: Format)
 }
 
 /// Programmer-facing debug formatting (`{x:?}`, `{x:#?}`, `{x=}`).
@@ -145,27 +144,27 @@ Display :: trait {
 /// ```
 Debug :: trait {
     /// Writes a debug representation of `self` to [`w`] according to [`f`].
-    debug :: fn(self, w: inout Writer, f: Format) { debugFields(self, w, f) }
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) { debugFields(self, w, f) }
 }
 
 /// Default compile-time reflection implementation of [`Debug`].
 ///
 /// Unrolls struct fields at compile time, prints enum variants and collections,
 /// and prints pointer addresses without dereferencing them.
-debugFields :: fn(x: $T, w: inout Writer, f: Format) {
+debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
     #match T.Info {
         .record(r) => {
             w.write(T.Info.name)
             w.write(if f.pretty { " \{\n" } else { " \{ " })
             #for m in r.members {
-                w.write(m.name); w.write(": "); x.#insert(m.ident()).debug(&w, f)
+                w.write(m.name); w.write(": "); x.#insert(m.ident()).debug(w, f)
                 w.write(if f.pretty { ",\n" } else { ", " })
             }
             w.write("}")
         }
-        .variants(_) => builtin.fmt.debugVariant(x, &w, f),
-        .pointer(_)  => builtin.fmt.address(x, &w, f),
-        _            => builtin.fmt.debugAny(x, &w, f),       // arrays, tuples, functions: by their record
+        .variants(_) => builtin.fmt.debugVariant(x, w, f),
+        .pointer(_)  => builtin.fmt.address(x, w, f),
+        _            => builtin.fmt.debugAny(x, w, f),       // arrays, tuples, functions: by their record
     }
 }
 
@@ -182,7 +181,7 @@ Text :: struct.opaque
 
 extend Text {
     /// Formats and writes every piece of this interpolated text into [`w`].
-    @compiler(Interp.writeTo) writeTo :: fn(self, w: inout Writer)
+    @compiler(Interp.writeTo) writeTo :: fn(self, w: inout Dyn(Writer))
 }
 
 /// Hook allowing an expected type (such as `std.string.String`) to materialize a runtime [`Text`].
@@ -198,35 +197,35 @@ FromInterpolation :: trait {
 
 extend $T where Integer(T) {
     /// Formats an integer according to [`f`]'s style, sign, padding, and separators.
-    @compiler(Fmt.int)    show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Fmt.int)    show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats an integer using `show`.
-    debug :: fn(self, w: inout Writer, f: Format) = self.show(&w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(w, f)
 }
 
 extend $T where Floating(T) {
     /// Formats a floating-point value using shortest round-trip digits unless `.precision` is set.
-    @compiler(Fmt.float)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Fmt.float)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats a floating-point value using `show`.
-    debug :: fn(self, w: inout Writer, f: Format) = self.show(&w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(w, f)
 }
 
 extend bool {
     /// Formats `self` as `"true"` or `"false"`, padded according to [`f`].
-    show  :: fn(self, w: inout Writer, f: Format) { builtin.fmt.pad(&w, if self { "true" } else { "false" }, f) }
+    show  :: fn(self, w: inout Dyn(Writer), f: Format) { builtin.fmt.pad(w, if self { "true" } else { "false" }, f) }
     /// Debug-formats a boolean using `show`.
-    debug :: fn(self, w: inout Writer, f: Format) = self.show(&w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(w, f)
 }
 
 extend str {
     /// Writes this string slice padded according to [`f`].
-    show  :: fn(self, w: inout Writer, f: Format) { builtin.fmt.pad(&w, self.bytes, f) }
+    show  :: fn(self, w: inout Dyn(Writer), f: Format) { builtin.fmt.pad(w, self.bytes, f) }
     /// Writes this string slice quoted and escaped (e.g. `"a\n\"b\""`).
-    @compiler(Fmt.quoted) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Fmt.quoted) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
 
 extend type {
     /// Formats a compile-time `type` value by its name (e.g. `Array(i32)`).
-    @compiler(Fmt.typeName) show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Fmt.typeName) show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Debug-formats a `type` value using `show`.
-    debug :: fn(self, w: inout Writer, f: Format) = self.show(&w, f)
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.show(w, f)
 }

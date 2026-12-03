@@ -375,8 +375,13 @@ impl<'a> Checker<'a> {
         for &a in args {
             arg_vals.push((a, self.arg_value(a)?));
         }
-        for (&(anode, v), &pty) in arg_vals.iter().zip(method.params.iter()) {
-            self.fit(anode, v, pty)?;
+        for ((&(anode, v), &pty), &pmode) in arg_vals
+            .iter()
+            .zip(method.params.iter())
+            .zip(method.param_modes.iter().chain(std::iter::repeat(&Mode::Default)))
+        {
+            self.fit_call_arg(anode, v, pty)?;
+            self.check_call_arg_mode(n, anode, pmode, pty, false)?;
         }
         self.side.set_dyn(
             n,

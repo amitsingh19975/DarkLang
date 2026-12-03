@@ -20,19 +20,25 @@ use .syntax.{ Ident }     // only the name type: syntax.dk has its own `Mode`
 use .slice.{ Slice }
 
 /// Self-relative 32-bit offset pointer into the reflection metadata blob.
+///
+/// Embeds [`Pinned`] so it can never be moved or copied and is always passed by pointer.
 @repr(transparent)
 RelPtr :: struct($T: type) {
     /// Signed byte offset from the address of this pointer to the target `T`.
     off: i32,
+    @private _pin: Pinned = .{},
 }
 
 /// Self-relative slice header inside the reflection metadata blob.
+///
+/// Embeds [`Pinned`] so it can never be moved or copied and is always passed by pointer.
 @repr(c)
 RelSlice :: struct($T: type) {
     /// Signed byte offset from this header to the first element.
     off: i32,
     /// Number of contiguous `T` elements.
     len: u32,
+    @private _pin: Pinned = .{},
 }
 
 /// Length-prefixed UTF-8 string entry inside the reflection string pool.

@@ -133,10 +133,21 @@ impl<'a> Sizer<'a> {
                 }
                 let fields: SmallVec<[_; 8]> = h.fields.iter().filter(|f| !f.compile_time).collect();
                 if has(c.transparent) {
-                    let [only] = fields.as_slice() else {
+                    // Rust-style `@repr(transparent)`: 1 non-zero-sized field plus any number of 1-aligned ZST fields
+                    // (such as `Pinned` markers).
+                    let mut non_zst: SmallVec<[IrType; 2]> = SmallVec::new();
+                    for f in &fields {
+                        let ir = self.field(sub(f.ty), f.name)?;
+                        let fl = layout_for(self.rules, self.ctx, ir).ok_or(SizeStop::Unsized(Unsized::Error, None))?;
+                        if fl.size == 0 && fl.align == 1 {
+                            continue;
+                        }
+                        non_zst.push(ir);
+                    }
+                    let [only] = non_zst.as_slice() else {
                         return Err(SizeStop::Unsized(Unsized::NotOneField, None));
                     };
-                    return self.of(self.field(sub(only.ty), only.name)?, None);
+                    return self.of(*only, None);
                 }
                 let layout = if has(c.packed) {
                     StructLayout::PACKED

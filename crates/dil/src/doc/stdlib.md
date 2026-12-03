@@ -251,6 +251,31 @@ func.func @f(%a: M) -> M where M = tensor<4x!gen.t<0>> { … }
 
 Names for types, in scope in the signature and the body of that function only.
 
+## `dyn`
+
+Structured dynamic dispatch over constant trait vtables (`dialects/dyn_`):
+
+```text
+%sz = dyn.slot_word %vt, "Writer"[0] : index
+%r  = dyn.call %data, %vt, "Writer"[2](%buf, %len) : (!llvm.ptr, index) -> i64
+dyn.call %data, %vt, "Writer"[2](%slice_ptr) : (!llvm.ptr) -> ()
+```
+
+- `dyn.slot_word %vt, "Trait"[slot] : index` (`PURE`) reads a pointer-sized word (`size`, `align`, or a required trait field's byte offset) at logical word index `slot` from vtable pointer `%vt : !llvm.ptr`.
+- `dyn.call %data, %vt, "Trait"[slot](%args...) : (T...) -> R` (`CALL`) loads the function pointer at word index `slot` of `%vt : !llvm.ptr` and calls it with `(%data, %args...)`, returning `R`. The type after `:` lists the extra argument types after `%data` and `%vt`.
+- Constant trait vtable globals are ordinary `llvm.mlir.global private constant` definitions tagged with `vtable_trait = "Trait"` and `relocs = [{offset = ..., symbol = @thunk, addend = 0 : i64}]`.
+- **Execution and lowering:** The VM interprets both ops directly (`vm_exec`), `lower` / `lower-dyn` lowers them to `llvm.getelementptr` + `llvm.load` + (`arith.index_cast` or `builtin.unrealized_conversion_cast` + `func.call_indirect`), and MLIR receives the same sequence directly through `mlir_convert` (with zero fallback copy).
+- **Optimizations:**
+  - `devirtualize` folds known-vtable `dyn.slot_word` ops into `arith.constant` and `dyn.call` ops into direct `func.call`s (via local SSA/alloca/wrapper tracing and, for closed-world traits with a single live vtable, whole-program RTA; `devirtualize-local` runs local SSA resolution only for library builds).
+  - `compact-vtables` shrinks closed-world vtables to only the slots accessed across the module and drops unused method relocations so `symbol-dce` eliminates dead thunks, concrete methods, and unreferenced private vtables.
+  - `dedup-vtables` performs identical-code folding on `private` vtable target functions and merges byte-for-byte identical closed-world vtables of the same trait (which can collapse a multi-implementor trait down to one vtable for a subsequent `devirtualize` pass).
+  - `speculate-devirt` (`speculate-devirt-3` for up to 3 targets, and `speculate-devirt-loops` for hot loops only) rewrites closed-world traits with 2..=`max_targets` live vtables into:
+    - **Hot-loop versioning** when a structured loop (`scf.for`, `affine.for`, `scf.while`) dispatches on a loop-invariant `%vt` — hoisting the vtable check outside the loop and cloning specialized direct-call loops so `inline` can inline the virtual callees flat inside each hot loop body with zero per-iteration branches.
+    - Branchless `arith.select` / `arith.constant` for `dyn.slot_word`, and guarded direct-call diamonds (`cf.cond_br`, or `scf.execute_region` inside single-block loops for loop-variant `%vt`) for `dyn.call`.
+  - `licm` hoists loop-invariant `dyn.slot_word` reads (already `PURE`) as well as loop-invariant `dyn.call` vtable slot lookups (`llvm.getelementptr` + `llvm.load` + `builtin.unrealized_conversion_cast`) out of `scf.for` / `affine.for` loops, deduplicating identical `(vtable, slot, fn_type)` lookups per loop and replacing the in-loop `dyn.call` with `func.call_indirect`.
+  - `dead-fields` removes never-extracted fields and empty-struct tag fields from non-escaping compiler-laid-out (`reorder`, non-`packed`) structs across SSA values, CFG edges, `scf.*`, and `private` function signatures while pinning C-layout, packed, public/extern/address-taken ABI, nested, and pointer/memory-touched structs.
+  - `elim-empty-structs` removes zero-field tag structs (`struct<>`, `struct<reorder>`, etc.) from `private` non-address-taken function parameters/results and their `func.call`s, CFG block arguments, `scf.for` `iter_args`, `scf.execute_region` results, `arith.select`, and unused `struct.make`/`ub.poison` ops (materializing a local `struct.make` on demand only if a remaining ABI boundary needs one).
+
 ## `asm`
 
 `asm.block` converts to an op whose inputs are operands and outputs results, with a region of kind

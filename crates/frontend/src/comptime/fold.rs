@@ -72,6 +72,8 @@ pub enum Problem {
     /// `extend T: Tr { }` without what `Tr` (or a trait it refines) requires: the type, the trait, the missing names, and a
     /// stub for each as the trait declares it.
     MissingMembers { ty: String, tr: String, names: Vec<String>, stubs: Vec<String>, fields: Vec<String>, unmet: Vec<String> },
+    /// A type marked both `@copy` and `@pinned` (directly or via a `@pinned` field/variant).
+    PinnedCopyConflict(String),
 }
 
 /// A problem and where it is.

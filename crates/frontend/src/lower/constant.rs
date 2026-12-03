@@ -47,6 +47,57 @@ impl<'a> FnCx<'a> {
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
             }
             (Type::Ptr { .. }, CtValue::Ptr(ptr)) => self.const_ptr(lw, b, n, ptr).map(Some),
+            (Type::Fn { .. }, CtValue::Function(f)) => {
+                let Some(Header::Function(fh)) = self.s.entities.header(*f) else {
+                    return Err(cant(self));
+                };
+                let sym = lw.name(self.s, super::Instance { f: *f, binders: Box::new([]), ext: Box::new([]) })?;
+                let mut fn_inputs = SmallVec::<[Ty; 8]>::new();
+                for p in &fh.params {
+                    if p.kind != crate::types::header::ParamKind::Run {
+                        continue;
+                    }
+                    let Some(pt) = self.ir(lw, n, p.ty)? else { continue };
+                    let pt = if matches!(
+                        p.mode,
+                        crate::types::header::Mode::Default
+                            | crate::types::header::Mode::In
+                            | crate::types::header::Mode::Inout
+                    ) && crate::types::header::is_pinned(self.s, p.ty)
+                    {
+                        b.ptr()
+                    } else if p.mode == crate::types::header::Mode::Inout {
+                        b.memref::<i64>(&[], pt)
+                    } else {
+                        pt
+                    };
+                    fn_inputs.push(pt);
+                }
+                let ret_tys: SmallVec<[Ty; 1]> = match fh.result {
+                    Some(r) => self.ir(lw, n, r)?.into_iter().collect(),
+                    None => SmallVec::new(),
+                };
+                let fn_ty = self.fn_ir_type(&fn_inputs, &ret_tys);
+                let fc = b
+                    .op("func.constant")
+                    .result(fn_ty)
+                    .attr("value", Attr::sym(&sym))
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| cant(self))?;
+                let cast = b
+                    .op("builtin.unrealized_conversion_cast")
+                    .operand(fc)
+                    .result(ir)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| cant(self))?;
+                Ok(Some(cast))
+            }
             (Type::Tuple { elems, .. }, CtValue::Tuple(values)) if elems.len() == values.len() => {
                 let mut fields = SmallVec::<[Value; 4]>::new();
                 for (&t, v) in elems.iter().zip(values.iter()) {
@@ -92,16 +143,30 @@ impl<'a> FnCx<'a> {
                 }
                 match (self.s.entities.get(entity).kind, self.s.entities.header(entity), v) {
                     (EntityKind::Struct, Some(Header::Record(h)), CtValue::Record(values)) => {
-                        let mut fields = SmallVec::<[Value; 4]>::new();
+                        let mut fields = SmallVec::<[(TypeId, Value); 4]>::new();
                         for f in h.fields.iter().filter(|f| !f.compile_time) {
-                            let Some((_, fv)) = values.iter().find(|(name, _)| *name == f.name) else { return Err(cant(self)) };
                             let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
-                            fields.push(self.field(lw, b, n, fty, fv)?);
+                            let val = match values.iter().find(|(name, _)| *name == f.name) {
+                                Some((_, fv)) => self.field(lw, b, n, fty, fv)?,
+                                None if Some(entity) != self.s.well_known.pinned
+                                    && matches!(self.s.types.get(fty), Type::Nominal { entity: fe, .. } if Some(*fe) == self.s.well_known.pinned) =>
+                                {
+                                    let fir = self.ir(lw, n, fty)?.ok_or_else(|| cant(self))?;
+                                    b.struct_make(fir, &[])
+                                }
+                                None => return Err(cant(self)),
+                            };
+                            fields.push((fty, val));
                         }
                         if self.transparent(h) {
-                            return fields.into_iter().next().map(Some).ok_or_else(|| cant(self));
+                            let inner = fields
+                                .into_iter()
+                                .find(|(fty, _)| !self.is_zst_marker(*fty))
+                                .map(|(_, v)| v);
+                            return inner.map(Some).ok_or_else(|| cant(self));
                         }
-                        Ok(Some(b.struct_make(ir, &fields)))
+                        let vals: SmallVec<[Value; 4]> = fields.into_iter().map(|(_, v)| v).collect();
+                        Ok(Some(b.struct_make(ir, &vals)))
                     }
                     // an enum variant (payload-less or payload-bearing, such as `Option(T)`)
                     (EntityKind::Enum, Some(Header::Enum(_)), CtValue::Variant { ty: e, index }) if *e == entity => {
@@ -414,7 +479,12 @@ impl<'a> FnCx<'a> {
                     (EntityKind::Struct, Some(Header::Record(h)), CtValue::Record(values)) => {
                         let rfields: SmallVec<[_; 4]> = h.fields.iter().filter(|f| !f.compile_time).collect();
                         if self.transparent(h) {
-                            let [only] = rfields.as_slice() else {
+                            let non_zst: SmallVec<[_; 2]> = rfields
+                                .iter()
+                                .copied()
+                                .filter(|f| !self.is_zst_marker(crate::types::subst::subst(self.s, f.ty, entity, &args)))
+                                .collect();
+                            let [only] = non_zst.as_slice() else {
                                 return Err(self.not_yet(n, "transparent struct with != 1 field"));
                             };
                             let Some((_, fv)) = values.iter().find(|(name, _)| *name == only.name) else {
@@ -425,10 +495,13 @@ impl<'a> FnCx<'a> {
                         }
                         let offsets = self.struct_field_offsets(ir_ty.ir())?;
                         for (f, &off) in rfields.iter().zip(offsets.iter()) {
+                            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+                            if self.is_zst_marker(fty) {
+                                continue;
+                            }
                             let Some((_, fv)) = values.iter().find(|(name, _)| *name == f.name) else {
                                 return Err(self.not_yet(n, "missing struct field in constant"));
                             };
-                            let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
                             self.serialize_ct_into_bytes(lw, n, bytes, relocs, at + off as usize, fty, fv)?;
                         }
                         Ok(())

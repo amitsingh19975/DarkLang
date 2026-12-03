@@ -7,9 +7,9 @@
 use core.base
 use core.reflection
 use core.loc.{ Loc }
-use core.assert.{ assert }
 use core.option.{ Option }
 use core.ptr.{ Ptr }
+use core.dyn.{ Dyn }
 
 /// Power-of-two memory alignment stored compactly as its base-2 logarithm (`log2`).
 ///
@@ -67,8 +67,10 @@ extend Align {
     isAligned :: fn(self, x: usize) -> bool = x & (self.bytes() - 1) == 0
 }
 
-/// Virtual table interface embedded as the first field of every allocator (`using base: Allocator`).
+/// Memory allocator trait for heap, arena, bump, pool, and tracking allocators.
 ///
+/// Implement `Allocator` on any custom allocator via `extend MyAlloc: Allocator` and pass it
+/// dynamically through `Dyn(Allocator)` (as stored in `std.context.Context.allocator`).
 /// Allocator methods take no implicit `ctx`, allowing them to run safely in drop glue,
 /// runtime hooks, and FFI callbacks. Allocation failure returns `.none`; `free` and `resize`
 /// receive the original size and alignment so allocators need no per-block header.
@@ -80,37 +82,22 @@ extend Align {
 ///     return ctx.allocator.alloc(len, Align.of(u8))
 /// }
 /// ```
-Allocator :: struct {
-    /// Allocates an owned block of `size` bytes with `align`, returning `.none` on OOM.
+Allocator :: trait {
+    /// Allocates an owned block of [`size`] bytes with [`align`], returning `.none` on OOM.
     ///
-    /// `at` records the caller's source location for leak-tracking allocators.
-    allocFn: fn(self: in Allocator, size: usize, align: Align, at: Loc) -> move Option(Ptr(u8)),
-    /// Resizes owned block `p` from `oldSize` to `newSize` (in place if possible, else moving).
+    /// [`at`] defaults to the call site (`#loc`) for leak-tracking allocators.
+    alloc :: fn(self, size: usize, align: Align, at: Loc = #loc) -> move Option(Ptr(u8))
+
+    /// Resizes owned block [`p`] from [`oldSize`] to [`newSize`] (in place if possible, else moving).
     ///
     /// Returns `(ptr, succeeded)`; on failure the original owned block is returned unchanged.
-    resizeFn: fn(self: in Allocator, p: move Ptr(u8), oldSize: usize, newSize: usize, align: Align, at: Loc) -> move (Ptr(u8), bool),
-    /// Frees owned block `p` previously allocated with `size` and `align`.
-    freeFn:   fn(self: in Allocator, p: move Ptr(u8), size: usize, align: Align),
+    resize :: fn(self, p: move Ptr(u8), oldSize: usize, newSize: usize, align: Align, at: Loc = #loc) -> move (Ptr(u8), bool)
+
+    /// Frees owned block [`p`] previously allocated with [`size`] and [`align`].
+    free :: fn(self, p: move Ptr(u8), size: usize, align: Align)
 }
 
-// The downcast above needs `in Allocator` passed by pointer, which holds while it is larger than 16 bytes (section 26).
-#run assert(sizeOf(Allocator) > 16, "`in Allocator` must be passed by pointer for the downcast to its allocator")
-
-extend Allocator {
-    /// Allocates an owned block of [`size`] bytes aligned to [`align`], or `.none` on OOM.
-    ///
-    /// [`at`] defaults to the call site (`#loc`); wrapper helpers should forward their own `at`.
-    alloc :: fn(self, size: usize, align: Align, at: Loc = #loc) -> move Option(Ptr(u8)) = self.allocFn(self, size, align, at)
-
-    /// Attempts to resize owned block [`p`] from [`oldSize`] to [`newSize`] bytes with [`align`].
-    resize :: fn(self, p: move Ptr(u8), oldSize: usize, newSize: usize, align: Align, at: Loc = #loc) -> move (Ptr(u8), bool) =
-        self.resizeFn(self, p, oldSize, newSize, align, at)
-
-    /// Frees owned block [`p`] allocated with [`size`] bytes and [`align`].
-    free :: fn(self, p: move Ptr(u8), size: usize, align: Align) {
-        self.freeFn(self, p, size, align)
-    }
-
+extend Dyn(Allocator) {
     /// Fallback resize helper for allocators without in-place growth: allocates, copies, and frees [`p`].
     resizeByCopy :: fn(self, p: move Ptr(u8), oldSize: usize, newSize: usize, align: Align, at: Loc) -> move (Ptr(u8), bool) {
         if self.alloc(newSize, align, at = at) is .some(n) {
@@ -137,11 +124,29 @@ sysRealloc :: fn(p: move Ptr(u8), oldSize: usize, newSize: usize, align: usize) 
 @compiler(Runtime.sysFree)
 sysFree :: fn(p: move Ptr(u8), size: usize, align: usize)
 
-/// Immortal default system [`Allocator`] backed by the runtime heap.
+/// Zero-sized default system [`Allocator`] backed by the runtime heap.
 ///
 /// Out-of-memory conditions trap inside the runtime rather than returning `.none`.
-heap :: Allocator.{
-    allocFn  = { .some(sysAlloc(size, align.bytes())) },
-    resizeFn = { (sysRealloc(p, oldSize, newSize, align.bytes()), true) },
-    freeFn   = { sysFree(p, size, align.bytes()) },
+HeapAllocator :: struct {}
+
+extend HeapAllocator: Allocator {
+    /// Allocates [`size`] bytes aligned to [`align`] from the runtime heap.
+    alloc :: fn(self, size: usize, align: Align, at: Loc = #loc) -> move Option(Ptr(u8)) {
+        _ = at
+        return .some(sysAlloc(size, align.bytes()))
+    }
+
+    /// Resizes [`p`] from [`oldSize`] to [`newSize`] bytes with [`align`] via the runtime heap.
+    resize :: fn(self, p: move Ptr(u8), oldSize: usize, newSize: usize, align: Align, at: Loc = #loc) -> move (Ptr(u8), bool) {
+        _ = at
+        return (sysRealloc(p, oldSize, newSize, align.bytes()), true)
+    }
+
+    /// Frees [`p`] previously allocated from the runtime heap.
+    free :: fn(self, p: move Ptr(u8), size: usize, align: Align) {
+        sysFree(p, size, align.bytes())
+    }
 }
+
+/// Immortal default system [`HeapAllocator`] instance.
+heap :: HeapAllocator.{}

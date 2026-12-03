@@ -985,3 +985,360 @@ fn a_program_specializes_the_stored_mlir_of_an_imported_generic_function() {
     }
     assert_eq!(imports.loaded(), ["lib::inc_one"]);
 }
+
+#[test]
+fn dyn_dialect_compacts_vtables_and_runs_natively_on_jit() {
+    use dark_lang_common::runtime::Runtime;
+    let bytes = |words: &[u64]| -> String {
+        let b: Vec<String> = words
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .map(|x| (x as i8).to_string())
+            .collect();
+        format!("dense<[{}]> : tensor<{}xi8>", b.join(", "), b.len())
+    };
+    let vt_a = bytes(&[8, 8, 0, 0]);
+    let vt_b = bytes(&[16, 8, 0, 0]);
+    let src = format!(
+        "func.func private @add1(%d: !llvm.ptr, %x: i64) -> i64 {{\n\
+           %c = arith.constant 1 : i64\n\
+           %r = arith.addi %x, %c : i64\n\
+           func.return %r : i64\n\
+         }}\n\
+         func.func private @unused_a(%d: !llvm.ptr, %x: i64) -> i64 {{\n\
+           func.return %x : i64\n\
+         }}\n\
+         func.func private @mul3(%d: !llvm.ptr, %x: i64) -> i64 {{\n\
+           %c = arith.constant 3 : i64\n\
+           %r = arith.muli %x, %c : i64\n\
+           func.return %r : i64\n\
+         }}\n\
+         func.func private @unused_b(%d: !llvm.ptr, %x: i64) -> i64 {{\n\
+           func.return %x : i64\n\
+         }}\n\
+         llvm.mlir.global private constant @vt_a({vt_a}) {{relocs = [{{offset = 16 : i64, symbol = @add1, addend = 0 : i64}}, {{offset = 24 : i64, symbol = @unused_a, addend = 0 : i64}}], vtable_trait = \"Op\"}} : array<32xi8>\n\
+         llvm.mlir.global private constant @vt_b({vt_b}) {{relocs = [{{offset = 16 : i64, symbol = @mul3, addend = 0 : i64}}, {{offset = 24 : i64, symbol = @unused_b, addend = 0 : i64}}], vtable_trait = \"Op\"}} : array<32xi8>\n\
+         func.func @dispatch(%pick: i64, %x: i64) -> i64 {{\n\
+           %z = llvm.mlir.zero : !llvm.ptr\n\
+           %c0 = arith.constant 0 : i64\n\
+           %is_a = arith.cmpi ne, %pick, %c0 : i64\n\
+           %a = llvm.mlir.addressof @vt_a : !llvm.ptr\n\
+           %b = llvm.mlir.addressof @vt_b : !llvm.ptr\n\
+           %vt = arith.select %is_a, %a, %b : !llvm.ptr\n\
+           %r = dyn.call %z, %vt, \"Op\"[2](%x) : (i64) -> i64\n\
+           func.return %r : i64\n\
+         }}"
+    );
+    let compiled = frontend::compile(&src).unwrap_or_else(|e| panic!("{e}"));
+    let ir = compiled.text();
+    // `FOR_MLIR` ran `compact-vtables` + `symbol-dce`: both vtables shrunk to 8 bytes (1 slot)
+    // and unused private methods were eliminated before MLIR!
+    assert!(ir.contains("array<8xi8>"), "{ir}");
+    assert!(!ir.contains("@unused_a") && !ir.contains("@unused_b"), "{ir}");
+
+    let context = jit::context();
+    let runtime = Runtime::new();
+    let mut module = crate::build::build_with(&context, &compiled, Some(&runtime))
+        .unwrap_or_else(|e| panic!("{e}:\n{ir}"));
+    jit::lower(&context, &mut module).unwrap_or_else(|e| panic!("{e}"));
+    let orc = OrcJit::new().unwrap();
+    orc.add_module(&module, 2).unwrap();
+    orc.publish(&runtime).unwrap();
+    let statics = crate::build::static_data(&context, &compiled).unwrap();
+    assert_eq!(statics.len(), 2);
+    assert!(statics.iter().all(|s| s.bytes.len() == 8 && s.relocs.len() == 1));
+    orc.relocate(&runtime, &statics).unwrap();
+    let dispatch: extern "C" fn(i64, i64) -> i64 =
+        unsafe { std::mem::transmute(orc.lookup("dispatch").unwrap()) };
+    assert_eq!(dispatch(1, 10), 11);
+    assert_eq!(dispatch(0, 10), 30);
+}
+
+#[test]
+fn dyn_dialect_single_implementor_devirtualizes_and_runs_natively_on_jit() {
+    use dark_lang_common::runtime::Runtime;
+    let bytes = |words: &[u64]| -> String {
+        let b: Vec<String> = words
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .map(|x| (x as i8).to_string())
+            .collect();
+        format!("dense<[{}]> : tensor<{}xi8>", b.join(", "), b.len())
+    };
+    let vt = bytes(&[24, 8, 0]);
+    let src = format!(
+        "func.func private @calc(%d: !llvm.ptr, %x: i64) -> i64 {{\n\
+           %c = arith.constant 5 : i64\n\
+           %r = arith.addi %x, %c : i64\n\
+           func.return %r : i64\n\
+         }}\n\
+         llvm.mlir.global private constant @vt_only({vt}) {{relocs = [{{offset = 16 : i64, symbol = @calc, addend = 0 : i64}}], vtable_trait = \"Single\"}} : array<24xi8>\n\
+         func.func @helper(%d: !llvm.ptr, %vt: !llvm.ptr, %x: i64) -> i64 {{\n\
+           %sz = dyn.slot_word %vt, \"Single\"[0] : index\n\
+           %szi = arith.index_cast %sz : index to i64\n\
+           %r = dyn.call %d, %vt, \"Single\"[2](%x) : (i64) -> i64\n\
+           %sum = arith.addi %r, %szi : i64\n\
+           func.return %sum : i64\n\
+         }}\n\
+         func.func @main(%x: i64) -> i64 {{\n\
+           %z = llvm.mlir.zero : !llvm.ptr\n\
+           %vt = llvm.mlir.addressof @vt_only : !llvm.ptr\n\
+           %r = func.call @helper(%z, %vt, %x) : (!llvm.ptr, !llvm.ptr, i64) -> i64\n\
+           func.return %r : i64\n\
+         }}"
+    );
+    let compiled = frontend::compile(&src).unwrap_or_else(|e| panic!("{e}"));
+    let ir = compiled.text();
+    assert!(!ir.contains("dyn.call"), "{ir}");
+    assert!(!ir.contains("dyn.slot_word"), "{ir}");
+
+    let context = jit::context();
+    let runtime = Runtime::new();
+    let mut module = crate::build::build_with(&context, &compiled, Some(&runtime))
+        .unwrap_or_else(|e| panic!("{e}:\n{ir}"));
+    jit::lower(&context, &mut module).unwrap_or_else(|e| panic!("{e}"));
+    let orc = OrcJit::new().unwrap();
+    orc.add_module(&module, 2).unwrap();
+    orc.publish(&runtime).unwrap();
+    let main: extern "C" fn(i64) -> i64 =
+        unsafe { std::mem::transmute(orc.lookup("main").unwrap()) };
+    assert_eq!(main(10), 39);
+}
+
+#[test]
+fn the_dyn_example_runs_in_the_vm_and_in_the_jit() {
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil/dyn.dil");
+    let src = std::fs::read_to_string(&path).expect("examples/dil/dyn.dil");
+
+    // 1. VM execution
+    let vm = Vm::new();
+    vm.add_source(&src).unwrap();
+    assert_eq!(vm.call("main", &[Value::Int(3), Value::Int(4)]).unwrap(), Value::Int(60));
+
+    // 2. JIT execution (compacts `Shape` vtables 32B -> 16B, devirtualizes `Bias` completely)
+    let compiled = frontend::compile(&src).unwrap_or_else(|e| panic!("{e}"));
+    let ir = compiled.text();
+    assert!(ir.contains("array<16xi8>"), "Shape vtables compacted to 16 bytes:\n{ir}");
+    assert!(!ir.contains("@square_perimeter") && !ir.contains("@rect_perimeter"), "{ir}");
+    assert!(
+        !ir.contains("dyn.call %data, %vt, \"Bias\"")
+            && !ir.contains("dyn.slot_word %vt, \"Bias\"")
+            && ir.contains("func.call @add_bias"),
+        "Bias fully devirtualized:\n{ir}"
+    );
+
+    let context = jit::context();
+    let runtime = Runtime::new();
+    let mut module = crate::build::build_with(&context, &compiled, Some(&runtime))
+        .unwrap_or_else(|e| panic!("{e}:\n{ir}"));
+    jit::lower(&context, &mut module).unwrap_or_else(|e| panic!("{e}"));
+    let orc = OrcJit::new().unwrap();
+    orc.add_module(&module, 2).unwrap();
+    orc.publish(&runtime).unwrap();
+    let statics = crate::build::static_data(&context, &compiled).unwrap();
+    orc.relocate(&runtime, &statics).unwrap();
+    let main: extern "C" fn(i64, i64) -> i64 =
+        unsafe { std::mem::transmute(orc.lookup("main").unwrap()) };
+    assert_eq!(main(3, 4), 60);
+}
+
+#[test]
+fn phase2_dedup_dead_fields_speculate_and_licm_run_in_vm_and_jit() {
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::{
+        parser::{
+            pass::{PassManager, PassRegistry, Pipeline},
+            passes::register_standard,
+        },
+        vm::{Value, Vm},
+    };
+    use dark_lang_diagnostics::consumer::{Consumer, StringConsumer};
+
+    // 1. `dedup-vtables` + `devirtualize` + `dead-fields` inside the default MLIR JIT pipeline (`FOR_MLIR`).
+    let src = "\
+func.func private @thunk_a(%d: !llvm.ptr, %x: i64) -> i64 {
+  %c = arith.constant 7 : i64
+  %r = arith.addi %x, %c : i64
+  func.return %r : i64
+}
+func.func private @thunk_b(%self: !llvm.ptr, %val: i64) -> i64 {
+  %k = arith.constant 7 : i64
+  %res = arith.addi %val, %k : i64
+  func.return %res : i64
+}
+llvm.mlir.global private constant @vt_a(
+  dense<[8, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]> : tensor<24xi8>
+) {
+  relocs = [{offset = 16 : i64, symbol = @thunk_a, addend = 0 : i64}],
+  vtable_trait = \"Dup\"
+} : array<24xi8>
+llvm.mlir.global private constant @vt_b(
+  dense<[8, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]> : tensor<24xi8>
+) {
+  relocs = [{offset = 16 : i64, symbol = @thunk_b, addend = 0 : i64}],
+  vtable_trait = \"Dup\"
+} : array<24xi8>
+func.func private @unwrap_x(%p: struct<reorder, live_x: i64, dead_y: i64>) -> i64 {
+  %x = struct.extract %p, live_x : struct<reorder, live_x: i64, dead_y: i64>
+  func.return %x : i64
+}
+func.func @main(%pick: i1, %a: i64, %b: i64) -> i64 {
+  %s = struct.make %a, %b : struct<reorder, live_x: i64, dead_y: i64>
+  %x = func.call @unwrap_x(%s) : (struct<reorder, live_x: i64, dead_y: i64>) -> i64
+  %z = llvm.mlir.zero : !llvm.ptr
+  %va = llvm.mlir.addressof @vt_a : !llvm.ptr
+  %vb = llvm.mlir.addressof @vt_b : !llvm.ptr
+  %vt = arith.select %pick, %va, %vb : !llvm.ptr
+  %sz = dyn.slot_word %vt, \"Dup\"[0] : index
+  %szi = arith.index_cast %sz : index to i64
+  %r = dyn.call %z, %vt, \"Dup\"[2](%x) : (i64) -> i64
+  %out = arith.addi %r, %szi : i64
+  func.return %out : i64
+}";
+
+    let vm = Vm::new();
+    vm.add_source(src).unwrap();
+    assert_eq!(vm.call("main", &[Value::Int(1), Value::Int(10), Value::Int(99)]).unwrap(), Value::Int(25));
+    assert_eq!(vm.call("main", &[Value::Int(0), Value::Int(10), Value::Int(99)]).unwrap(), Value::Int(25));
+
+    let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+    let ir = compiled.text();
+    assert!(!ir.contains("dyn.call") && !ir.contains("dyn.slot_word"), "dedup enabled devirt:\n{ir}");
+    assert!(!ir.contains("@thunk_b") && !ir.contains("@vt_b"), "dedup removed duplicate:\n{ir}");
+    assert!(!ir.contains("dead_y"), "dead-fields shrunk reorder struct:\n{ir}");
+
+    let context = jit::context();
+    let runtime = Runtime::new();
+    let mut module = crate::build::build_with(&context, &compiled, Some(&runtime))
+        .unwrap_or_else(|e| panic!("{e}:\n{ir}"));
+    jit::lower(&context, &mut module).unwrap_or_else(|e| panic!("{e}"));
+    let orc = OrcJit::new().unwrap();
+    orc.add_module(&module, 2).unwrap();
+    orc.publish(&runtime).unwrap();
+    let main_fn: extern "C" fn(bool, i64, i64) -> i64 =
+        unsafe { std::mem::transmute(orc.lookup("main").unwrap()) };
+    assert_eq!(main_fn(true, 10, 99), 25);
+    assert_eq!(main_fn(false, 10, 99), 25);
+
+    // 2. `speculate-devirt` + `inline` + `simplify-cfg` + `licm` on `examples/dil/dyn.dil` lowers & runs in ORC JIT!
+    let dyn_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/dil/dyn.dil");
+    let dyn_src = std::fs::read_to_string(&dyn_path).expect("examples/dil/dyn.dil");
+    let mut dyn_compiled = frontend::compile(&dyn_src).unwrap_or_else(|e| panic!("{e}"));
+    let capture = StringConsumer::new();
+    let consumer: Arc<dyn Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let spec_pipe = Pipeline::parse(
+        "speculate-devirt, inline, simplify-cfg, simplify, symbol-dce, check-mlir",
+        &registry,
+    )
+    .unwrap();
+    let mut pm = PassManager::new();
+    pm.set_pipeline(spec_pipe).keep_going(true);
+    pm.run(&dyn_compiled.ctx, &mut dyn_compiled.module, &consumer, &codes)
+        .unwrap_or_else(|_| panic!("{}", capture.take()));
+    let spec_ir = dyn_compiled.text();
+    assert!(!spec_ir.contains("dyn.call") && !spec_ir.contains("dyn.slot_word"), "{spec_ir}");
+
+    let context2 = jit::context();
+    let runtime2 = Runtime::new();
+    let mut module2 = crate::build::build_with(&context2, &dyn_compiled, Some(&runtime2))
+        .unwrap_or_else(|e| panic!("{e}:\n{spec_ir}"));
+    jit::lower(&context2, &mut module2).unwrap_or_else(|e| panic!("{e}"));
+    let orc2 = OrcJit::new().unwrap();
+    orc2.add_module(&module2, 2).unwrap();
+    orc2.publish(&runtime2).unwrap();
+    let statics2 = crate::build::static_data(&context2, &dyn_compiled).unwrap();
+    orc2.relocate(&runtime2, &statics2).unwrap();
+    let main2: extern "C" fn(i64, i64) -> i64 =
+        unsafe { std::mem::transmute(orc2.lookup("main").unwrap()) };
+    assert_eq!(main2(3, 4), 60);
+}
+
+#[test]
+fn hot_loop_virtual_inlining_and_empty_struct_elimination_run_in_vm_and_jit() {
+    use dark_lang_common::runtime::Runtime;
+    use dark_lang_dil::vm::{Value, Vm};
+
+    let src = "\
+func.func private @step_add(%d: !llvm.ptr, %acc: i64) -> i64 {
+  %k = llvm.load %d : !llvm.ptr -> i64
+  %r = arith.addi %acc, %k : i64
+  func.return %r : i64
+}
+func.func private @step_mul(%d: !llvm.ptr, %acc: i64) -> i64 {
+  %k = llvm.load %d : !llvm.ptr -> i64
+  %two = arith.constant 2 : i64
+  %k2 = arith.muli %k, %two : i64
+  %r = arith.addi %acc, %k2 : i64
+  func.return %r : i64
+}
+llvm.mlir.global private constant @vt_add(
+  dense<[8, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]> : tensor<24xi8>
+) {
+  relocs = [{offset = 16 : i64, symbol = @step_add, addend = 0 : i64}],
+  vtable_trait = \"HotStep\"
+} : array<24xi8>
+llvm.mlir.global private constant @vt_mul(
+  dense<[8, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]> : tensor<24xi8>
+) {
+  relocs = [{offset = 16 : i64, symbol = @step_mul, addend = 0 : i64}],
+  vtable_trait = \"HotStep\"
+} : array<24xi8>
+func.func private @tagged_loop(%tag: struct<>, %d: !llvm.ptr, %vt: !llvm.ptr, %n: index) -> (struct<>, i64) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %z = arith.constant 0 : i64
+  %sum = scf.for %i = %c0 to %n step %c1 iter_args(%acc = %z) -> (i64) {
+    %next = dyn.call %d, %vt, \"HotStep\"[2](%acc) : (i64) -> i64
+    scf.yield %next : i64
+  }
+  func.return %tag, %sum : struct<>, i64
+}
+func.func @main(%pick: i1, %k: i64, %n: index) -> i64 {
+  %one = arith.constant 1 : i64
+  %slot = llvm.alloca %one x i64 : (i64) -> !llvm.ptr
+  llvm.store %k, %slot : i64, !llvm.ptr
+  %va = llvm.mlir.addressof @vt_add : !llvm.ptr
+  %vb = llvm.mlir.addressof @vt_mul : !llvm.ptr
+  %vt = arith.select %pick, %va, %vb : !llvm.ptr
+  %tag = struct.make : struct<>
+  %out_tag, %r = func.call @tagged_loop(%tag, %slot, %vt, %n) : (struct<>, !llvm.ptr, !llvm.ptr, index) -> (struct<>, i64)
+  func.return %r : i64
+}";
+
+    let vm = Vm::new();
+    vm.add_source(src).unwrap();
+    assert_eq!(vm.call("main", &[Value::Int(1), Value::Int(5), Value::Int(6)]).unwrap(), Value::Int(30));
+    assert_eq!(vm.call("main", &[Value::Int(0), Value::Int(5), Value::Int(6)]).unwrap(), Value::Int(60));
+
+    let compiled = frontend::compile(src).unwrap_or_else(|e| panic!("{e}"));
+    let ir = compiled.text();
+    // `FOR_MLIR` runs `speculate-devirt-loops` (versions the loop to direct `func.call`) AND
+    // `elim-empty-structs` (removes all `struct<>` params/results/makes completely)!
+    assert!(!ir.contains("dyn.call"), "hot loop versioned away dyn.call:\n{ir}");
+    assert!(!ir.contains("struct<>") && !ir.contains("struct.make"), "empty struct eliminated:\n{ir}");
+
+    let context = jit::context();
+    let runtime = Runtime::new();
+    let mut module = crate::build::build_with(&context, &compiled, Some(&runtime))
+        .unwrap_or_else(|e| panic!("{e}:\n{ir}"));
+    jit::lower(&context, &mut module).unwrap_or_else(|e| panic!("{e}"));
+    let orc = OrcJit::new().unwrap();
+    // Verify LLVM -O2 natively inlines the versioned direct calls inside the hot loops!
+    let opt_llvm = orc.native_text(&module, 2).unwrap_or_else(|e| panic!("{e}")).optimized;
+    let main_llvm = optimized_function(&opt_llvm, "main");
+    assert!(!main_llvm.contains("call "), "LLVM -O2 inlined versioned virtual loop:\n{main_llvm}");
+
+    orc.add_module(&module, 2).unwrap();
+    orc.publish(&runtime).unwrap();
+    let statics = crate::build::static_data(&context, &compiled).unwrap();
+    orc.relocate(&runtime, &statics).unwrap();
+    let main_fn: extern "C" fn(bool, i64, usize) -> i64 =
+        unsafe { std::mem::transmute(orc.lookup("main").unwrap()) };
+    assert_eq!(main_fn(true, 5, 6), 30);
+    assert_eq!(main_fn(false, 5, 6), 60);
+}

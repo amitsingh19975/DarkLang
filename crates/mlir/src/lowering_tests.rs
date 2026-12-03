@@ -625,6 +625,22 @@ fn compile_time_ops_lower() {
     cases.clear();
 }
 
+fn dyn_cases() -> Vec<(String, String)> {
+    let slot_word = "func.func @f(%vt: !llvm.ptr) -> index {\n %w = dyn.slot_word %vt, \"T\"[0] : index\n func.return %w : index\n}";
+    let call = "func.func @f(%d: !llvm.ptr, %vt: !llvm.ptr, %x: i64) -> i64 {\n %r = dyn.call %d, %vt, \"T\"[2](%x) : (i64) -> i64\n func.return %r : i64\n}";
+    vec![
+        raw("dyn.slot_word", slot_word),
+        raw("dyn.call", call),
+    ]
+}
+
+#[test]
+fn dyn_ops_lower() {
+    let cases = dyn_cases();
+    assert_eq!(missing("dyn", &cases), Vec::<&str>::new(), "dyn ops without a case");
+    check("dyn", &cases);
+}
+
 #[cfg(target_arch = "aarch64")]
 #[test]
 fn asm_ops_lower() {
@@ -665,6 +681,7 @@ fn every_op_has_a_case() {
     cases.extend(tensor_cases());
     cases.extend(affine_cases());
     cases.extend(compile_time_cases());
+    cases.extend(dyn_cases());
     let asm_here = cfg!(target_arch = "aarch64");
     let mut without: Vec<String> = Vec::new();
     for d in dark_lang_dil::parser::ir::dialect::builtins() {
@@ -849,6 +866,7 @@ fn every_case_is_accepted_by_the_vm_too() {
     cases.extend(tensor_cases());
     cases.extend(affine_cases());
     cases.extend(compile_time_cases());
+    cases.extend(dyn_cases());
     cases.extend(not_lowered_sources());
     let failures: Vec<String> = cases
         .iter()

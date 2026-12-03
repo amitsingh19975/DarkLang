@@ -19,13 +19,28 @@ use crate::types::layout::{SizeStop, Sizer};
 use crate::types::traits::{VTableLayout, VTableMethod, dyn_container_info, members_of, vtable_layout};
 use crate::types::ty::Type;
 
+/// True if `ty` can cross a vtable function pointer directly as a scalar or pointer in the DIL VM.
+/// Aggregates (structs, slices, tuples, arrays, >64-bit ints) pass via `!llvm.ptr` slots in `DynThunk` / `lower_dyn_call`.
+fn is_thunk_scalar(ctx: &dark_lang_dil::parser::ir::context::Context, ty: Ty) -> bool {
+    use dark_lang_dil::parser::ir::types::FloatKind;
+    match ctx.get_type(ty.ir()) {
+        Some(IrType::Integer(w)) => *w <= 64,
+        Some(IrType::Float(FloatKind::F32 | FloatKind::F64)) => true,
+        Some(IrType::Index | IrType::Ptr) => true,
+        _ => false,
+    }
+}
+
 /// An erased dynamic-dispatch thunk queued for emission at module level.
 pub(super) struct DynThunk {
     pub(super) name: String,
     pub(super) receiver_mode: Mode,
+    pub(super) is_pinned: bool,
     pub(super) target_symbol: String,
-    pub(super) arg_tys: Vec<Ty>,
-    pub(super) ret_ty: Option<Ty>,
+    /// `(target_arg_ty, passed_indirectly_via_ptr)`
+    pub(super) arg_tys: Vec<(Ty, bool)>,
+    /// `Some((target_ret_ty, returned_via_out_ptr))`
+    pub(super) ret_ty: Option<(Ty, bool)>,
     pub(super) concrete_ir: Option<Ty>,
 }
 
@@ -33,66 +48,99 @@ impl DynThunk {
     /// Emits this thunk's `func.func` into `b` at module level.
     pub(super) fn emit(&self, b: &mut Builder) {
         let ptr_ty = b.ptr();
-        let mut params: SmallVec<[(&str, Ty); 8]> = SmallVec::with_capacity(1 + self.arg_tys.len());
+        let ret_by_ptr = self.ret_ty.is_some_and(|(_, by_ptr)| by_ptr);
+        let mut params: SmallVec<[(&str, Ty); 8]> = SmallVec::with_capacity(2 + self.arg_tys.len());
         params.push(("data", ptr_ty));
         let arg_names = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"];
         let mut owned_names: Vec<String> = Vec::new();
-        for (i, &ty) in self.arg_tys.iter().enumerate() {
+        for (i, &(ty, by_ptr)) in self.arg_tys.iter().enumerate() {
+            let pty = if by_ptr { ptr_ty } else { ty };
             if i < arg_names.len() {
-                params.push((arg_names[i], ty));
+                params.push((arg_names[i], pty));
             } else {
                 owned_names.push(format!("a{i}"));
                 // placeholder replaced below
-                params.push(("", ty));
+                params.push(("", pty));
             }
+        }
+        if ret_by_ptr {
+            params.push(("ret_out", ptr_ty));
         }
         // Patch any >8 param names safely without lifetime issues
         let owned_refs: Vec<(&str, Ty)> = params
             .iter()
             .enumerate()
             .map(|(idx, &(name, ty))| {
-                if idx > 0 && idx - 1 >= arg_names.len() {
+                if name.is_empty() {
                     (owned_names[idx - 1 - arg_names.len()].as_str(), ty)
                 } else {
                     (name, ty)
                 }
             })
             .collect();
-        let returns: SmallVec<[Ty; 1]> = self.ret_ty.into_iter().collect();
+        let thunk_returns: SmallVec<[Ty; 1]> = match self.ret_ty {
+            Some((r, false)) => smallvec::smallvec![r],
+            _ => SmallVec::new(),
+        };
+        let target_returns: SmallVec<[Ty; 1]> = self.ret_ty.map(|(r, _)| r).into_iter().collect();
         let receiver_mode = self.receiver_mode;
+        let is_pinned = self.is_pinned;
         let concrete_ir = self.concrete_ir;
         let target_symbol = self.target_symbol.as_str();
-        b.func(&self.name).args(&owned_refs).returns(&returns).define(|b, values| {
+        let arg_tys = &self.arg_tys;
+        b.func(&self.name).private().args(&owned_refs).returns(&thunk_returns).define(|b, values| {
             let data_ptr = values[0];
-            let extra_args = &values[1..];
+            let extra_end = 1 + arg_tys.len();
+            let extra_args = &values[1..extra_end];
+            let ret_out = ret_by_ptr.then(|| values[extra_end]);
             let mut call_args: SmallVec<[Value; 8]> = SmallVec::with_capacity(1 + extra_args.len());
             let mut inout_slot: Option<Value> = None;
 
             if let Some(t_ir) = concrete_ir {
-                let loaded = b
-                    .op("llvm.load")
-                    .operand(data_ptr)
-                    .result(t_ir)
-                    .build()
-                    .iter()
-                    .next()
-                    .copied()
-                    .expect("llvm.load result");
-                if receiver_mode == Mode::Inout {
-                    let mem_ty = b.memref::<i64>(&[], t_ir);
-                    let slot = b.alloca(mem_ty, &[]);
-                    b.store(loaded, slot, &[]);
-                    call_args.push(slot);
-                    inout_slot = Some(slot);
+                if is_pinned {
+                    // Pinned receiver: target expects `!llvm.ptr` directly — zero copy, exact address stability.
+                    call_args.push(data_ptr);
                 } else {
-                    call_args.push(loaded);
+                    let loaded = b
+                        .op("llvm.load")
+                        .operand(data_ptr)
+                        .result(t_ir)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .expect("llvm.load result");
+                    if receiver_mode == Mode::Inout {
+                        let mem_ty = b.memref::<i64>(&[], t_ir);
+                        let slot = b.alloca(mem_ty, &[]);
+                        b.store(loaded, slot, &[]);
+                        call_args.push(slot);
+                        inout_slot = Some(slot);
+                    } else {
+                        call_args.push(loaded);
+                    }
                 }
             }
-            call_args.extend_from_slice(extra_args);
+            for (&val, &(ty, by_ptr)) in extra_args.iter().zip(arg_tys.iter()) {
+                if by_ptr {
+                    let loaded = b
+                        .op("llvm.load")
+                        .operand(val)
+                        .result(ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .expect("llvm.load aggregate arg");
+                    call_args.push(loaded);
+                } else {
+                    call_args.push(val);
+                }
+            }
             let out = b
                 .op("func.call")
                 .operands(&call_args)
-                .results(&returns)
+                .results(&target_returns)
                 .attr("callee", Attr::sym(target_symbol))
                 .build();
             let ret_val = out.iter().next().copied();
@@ -100,8 +148,13 @@ impl DynThunk {
                 let updated = b.load(slot, &[]);
                 b.op("llvm.store").operand(updated).operand(data_ptr).build();
             }
-            let ret_slice: SmallVec<[Value; 1]> = ret_val.into_iter().collect();
-            b.ret(&ret_slice);
+            if let (Some(out_ptr), Some(v)) = (ret_out, ret_val) {
+                b.op("llvm.store").operand(v).operand(out_ptr).build();
+                b.ret(&[]);
+            } else {
+                let ret_slice: SmallVec<[Value; 1]> = ret_val.into_iter().collect();
+                b.ret(&ret_slice);
+            }
             Values::new()
         });
     }
@@ -109,7 +162,7 @@ impl DynThunk {
 
 impl<'a> FnCx<'a> {
     /// Helper: builds a DIL `Type::Func` `Ty` from `inputs` and `results`.
-    fn fn_ir_type(&self, inputs: &[Ty], results: &[Ty]) -> Ty {
+    pub(super) fn fn_ir_type(&self, inputs: &[Ty], results: &[Ty]) -> Ty {
         let ctx = self.s.vm.context();
         let ir = ctx.intern_type(IrType::Func(TypeSig {
             inputs: inputs.iter().map(|t| t.ir()).collect(),
@@ -123,11 +176,46 @@ impl<'a> FnCx<'a> {
         if self.s.build.target.pointer_width() <= 32 { b.i32() } else { b.i64() }
     }
 
-    /// Helper: loads a `usize` (`index`) word from `vt_ptr[slot]`.
-    fn load_vtable_word(&self, b: &mut Builder, at: NodeId, vt_ptr: Value, slot: u32) -> Result<Value, String> {
+    /// Canonical trait key attached to vtable globals (`vtable_trait`) and `dyn.*` ops (`trait`).
+    fn trait_vtable_key(&self, trait_entity: EntityId) -> String {
+        use dark_lang_common::index::Index;
+        let name = self
+            .s
+            .entities
+            .get(trait_entity)
+            .name
+            .map_or("Trait", |id| self.s.stores.identifiers().get(id));
+        format!("{name}${}", trait_entity.index())
+    }
+
+    /// Helper: loads a `usize` (`index`) word from `vt_ptr[slot]`, emitting `dyn.slot_word` when the
+    /// trait entity is known (enabling devirtualization and vtable compaction).
+    fn load_vtable_word(
+        &self,
+        b: &mut Builder,
+        at: NodeId,
+        vt_ptr: Value,
+        trait_entity: Option<EntityId>,
+        slot: u32,
+    ) -> Result<Value, String> {
+        let idx_ty = b.index();
+        if let Some(tr) = trait_entity {
+            let trait_key = self.trait_vtable_key(tr);
+            let idx = b
+                .op("dyn.slot_word")
+                .operand(vt_ptr)
+                .result(idx_ty)
+                .attr("trait", Attr::str(&trait_key))
+                .attr("slot", Attr::Int(i64::from(slot).into()))
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "dyn.slot_word"))?;
+            return Ok(idx);
+        }
         let ptr_ty = b.ptr();
         let word_ty = self.word_int_ty(b);
-        let idx_ty = b.index();
         let slot_ptr = b
             .op("llvm.getelementptr")
             .operand(vt_ptr)
@@ -260,19 +348,24 @@ impl<'a> FnCx<'a> {
         let receiver_mode = target_h.params.first().map_or(method.receiver_mode, |p| p.mode);
         let target_inst = Instance { f: target_f, binders: Box::new([]), ext: ext_args.into_boxed_slice() };
         let target_symbol = lw.name(self.s, target_inst)?;
+        lw.private_fns.insert(target_symbol.clone());
         let concrete_ir = self.ir(lw, at, concrete)?;
+        let ctx = self.s.vm.context();
         let mut arg_tys = Vec::with_capacity(method.params.len());
         for &pty in method.params.iter() {
             if let Some(ir) = self.ir(lw, at, pty)? {
-                arg_tys.push(ir);
+                let by_ptr = !is_thunk_scalar(ctx, ir);
+                arg_tys.push((ir, by_ptr));
             }
         }
-        let ret_ty = self.ir(lw, at, method.result)?;
+        let ret_ty = self.ir(lw, at, method.result)?.map(|r| (r, !is_thunk_scalar(ctx, r)));
         let thunk_name = format!("dyn_thunk${}${}", lw.module, lw.dyn_thunks.len());
         lw.dyn_thunks.insert(key, thunk_name.clone());
+        let is_pinned = crate::types::header::is_pinned(self.s, concrete);
         lw.pending_thunks.push(DynThunk {
             name: thunk_name.clone(),
             receiver_mode,
+            is_pinned,
             target_symbol,
             arg_tys,
             ret_ty,
@@ -329,7 +422,8 @@ impl<'a> FnCx<'a> {
             };
             write_word(&mut bytes, vf.slot, off);
         }
-        let sym = lw.add_global(bytes, pw as u32, relocs);
+        let trait_key = self.trait_vtable_key(trait_entity);
+        let sym = lw.add_vtable_global(trait_key, bytes, pw as u32, relocs);
         lw.vtables.insert(key, sym.clone());
         Ok(sym)
     }
@@ -409,6 +503,7 @@ impl<'a> FnCx<'a> {
             None => Box::new([]),
         };
         let from_sym = lw.name(self.s, Instance { f: from_fn, binders, ext })?;
+        lw.private_fns.insert(from_sym.clone());
 
         let mut call_args: SmallVec<[Value; 2]> = SmallVec::new();
         if owned {
@@ -487,18 +582,22 @@ impl<'a> FnCx<'a> {
                         Slot::None => return Err(self.not_yet(at, "taking address of uninitialized local for `Dyn`")),
                     },
                     Root::Param(i) => {
-                        let m = self
+                        let p = self
                             .params
                             .get(i as usize)
                             .copied()
                             .flatten()
-                            .ok_or_else(|| self.not_yet(at, "`inout` parameter of no value"))?;
-                        let val = b.load(m, &[]);
-                        let root_ty = self.concrete(place.ty);
-                        let root_ir = self.ir(lw, at, root_ty)?.unwrap_or(t_ir);
-                        let slot = self.alloc_local_ptr(b, root_ir)?;
-                        b.op("llvm.store").operand(val).operand(slot).build();
-                        slot
+                            .ok_or_else(|| self.not_yet(at, "parameter of no value"))?;
+                        if self.pinned_param(i) {
+                            p
+                        } else {
+                            let val = b.load(p, &[]);
+                            let root_ty = self.concrete(place.ty);
+                            let root_ir = self.ir(lw, at, root_ty)?.unwrap_or(t_ir);
+                            let slot = self.alloc_local_ptr(b, root_ir)?;
+                            b.op("llvm.store").operand(val).operand(slot).build();
+                            slot
+                        }
                     }
                 };
                 if place.fields.is_empty() {
@@ -565,7 +664,7 @@ impl<'a> FnCx<'a> {
         source: u32,
         at: NodeId,
         receiver: CoreId,
-    ) -> Result<(Value, Value), String> {
+    ) -> Result<(Value, Value, EntityId), String> {
         let recv_ty = self.concrete(self.core.node(receiver).ty);
         let info = match dyn_container_info(self.s, self.stages, self.file, recv_ty) {
             Ok(Some(i)) => i,
@@ -577,6 +676,7 @@ impl<'a> FnCx<'a> {
                 return Err(format!("waits on {k:?}"));
             }
         };
+        let trait_entity = info.trait_entity;
         let (data_fn, data_ext) = info.dyn_data.ok_or_else(|| self.not_yet(at, "missing `DynDispatch.dynData`"))?;
         let (vt_fn, vt_ext) = info.dyn_vtable.ok_or_else(|| self.not_yet(at, "missing `DynDispatch.dynVTable`"))?;
         let data_ext: Box<[CtValue]> = match data_ext {
@@ -589,6 +689,8 @@ impl<'a> FnCx<'a> {
         };
         let data_sym = lw.name(self.s, Instance { f: data_fn, binders: Box::new([]), ext: data_ext })?;
         let vt_sym = lw.name(self.s, Instance { f: vt_fn, binders: Box::new([]), ext: vt_ext })?;
+        lw.private_fns.insert(data_sym.clone());
+        lw.private_fns.insert(vt_sym.clone());
         let recv_val = self
             .lower(lw, b, source, receiver)?
             .ok_or_else(|| self.not_yet(at, "dynamic dispatch on zero-sized container"))?;
@@ -614,10 +716,10 @@ impl<'a> FnCx<'a> {
             .next()
             .copied()
             .ok_or_else(|| self.not_yet(at, "`dynVTable` call"))?;
-        Ok((data_ptr, vt_ptr))
+        Ok((data_ptr, vt_ptr, trait_entity))
     }
 
-    /// Lowers `Kind::DynCall`: loads thunk pointer from `vtable[slot]` and calls it via `func.call_indirect`.
+    /// Lowers `Kind::DynCall`: emits `dyn.call` for devirtualization & vtable compaction.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn lower_dyn_call(
         &mut self,
@@ -630,59 +732,68 @@ impl<'a> FnCx<'a> {
         slot: u32,
         args: &[Arg],
     ) -> Result<Option<Value>, String> {
-        let (data_ptr, vt_ptr) = self.call_dyn_dispatch_hooks(lw, b, source, at, receiver)?;
-        let ptr_ty = b.ptr();
-        let slot_ptr = b
-            .op("llvm.getelementptr")
-            .operand(vt_ptr)
-            .result(ptr_ty)
-            .attr("elem_type", Attr::ty(ptr_ty))
-            .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(slot).into())]))
-            .build()
-            .iter()
-            .next()
-            .copied()
-            .ok_or_else(|| self.not_yet(at, "vtable slot GEP"))?;
-        let raw_fn = b
-            .op("llvm.load")
-            .operand(slot_ptr)
-            .result(ptr_ty)
-            .build()
-            .iter()
-            .next()
-            .copied()
-            .ok_or_else(|| self.not_yet(at, "vtable slot load"))?;
-        let mut call_vals: SmallVec<[Value; 8]> = SmallVec::with_capacity(1 + args.len());
-        let mut fn_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(1 + args.len());
-        call_vals.push(data_ptr);
-        fn_inputs.push(ptr_ty);
+        let (data_ptr, vt_ptr, trait_entity) = self.call_dyn_dispatch_hooks(lw, b, source, at, receiver)?;
+        let ctx = self.s.vm.context();
+        let mut call_ops: SmallVec<[Value; 8]> = SmallVec::with_capacity(3 + args.len());
+        call_ops.push(data_ptr);
+        call_ops.push(vt_ptr);
         for a in args {
-            if let Arg::Value(cid) = a
-                && let Some(v) = self.lower(lw, b, source, *cid)?
-            {
-                fn_inputs.push(v.ty());
-                call_vals.push(v);
+            match a {
+                Arg::Value(cid) => {
+                    if let Some(v) = self.lower(lw, b, source, *cid)? {
+                        if !is_thunk_scalar(ctx, v.ty()) {
+                            let slot_ptr = self.alloc_local_ptr(b, v.ty())?;
+                            b.op("llvm.store").operand(v).operand(slot_ptr).build();
+                            call_ops.push(slot_ptr);
+                        } else {
+                            call_ops.push(v);
+                        }
+                    }
+                }
+                Arg::Place(p) => {
+                    let ptr = self.place_ptr(lw, b, at, p)?;
+                    call_ops.push(ptr);
+                }
+                Arg::Type(_) => {}
             }
         }
-        let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, result_ty)?.into_iter().collect();
-        let fn_ty = self.fn_ir_type(&fn_inputs, &ret_tys);
-        let fn_val = b
-            .op("builtin.unrealized_conversion_cast")
-            .operand(raw_fn)
-            .result(fn_ty)
-            .build()
-            .iter()
-            .next()
-            .copied()
-            .ok_or_else(|| self.not_yet(at, "dyn function cast"))?;
+        let ret_ir = self.ir(lw, at, result_ty)?;
+        let ret_out = match ret_ir {
+            Some(r) if !is_thunk_scalar(ctx, r) => {
+                let slot_ptr = self.alloc_local_ptr(b, r)?;
+                call_ops.push(slot_ptr);
+                Some((slot_ptr, r))
+            }
+            _ => None,
+        };
+        let thunk_ret_tys: SmallVec<[Ty; 1]> = if ret_out.is_some() {
+            SmallVec::new()
+        } else {
+            ret_ir.into_iter().collect()
+        };
+        let trait_key = self.trait_vtable_key(trait_entity);
         self.locate(b, source, at);
         let out = b
-            .op("func.call_indirect")
-            .operand(fn_val)
-            .operands(&call_vals)
-            .results(&ret_tys)
+            .op("dyn.call")
+            .operands(&call_ops)
+            .results(&thunk_ret_tys)
+            .attr("trait", Attr::str(&trait_key))
+            .attr("slot", Attr::Int(i64::from(slot).into()))
             .build();
-        Ok(out.iter().next().copied())
+        if let Some((slot_ptr, r)) = ret_out {
+            let loaded = b
+                .op("llvm.load")
+                .operand(slot_ptr)
+                .result(r)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "dyn aggregate return load"))?;
+            Ok(Some(loaded))
+        } else {
+            Ok(out.iter().next().copied())
+        }
     }
 
     /// Lowers `Kind::DynField`: loads byte offset from `vtable[slot]`, GEPs `data_ptr`, and loads the field.
@@ -699,8 +810,8 @@ impl<'a> FnCx<'a> {
         let Some(field_ir) = self.ir(lw, at, field_ty)? else {
             return Ok(None);
         };
-        let (data_ptr, vt_ptr) = self.call_dyn_dispatch_hooks(lw, b, source, at, receiver)?;
-        let off = self.load_vtable_word(b, at, vt_ptr, slot)?;
+        let (data_ptr, vt_ptr, trait_entity) = self.call_dyn_dispatch_hooks(lw, b, source, at, receiver)?;
+        let off = self.load_vtable_word(b, at, vt_ptr, Some(trait_entity), slot)?;
         let ptr_ty = b.ptr();
         let i8_ty = b.i8();
         let field_ptr = b
@@ -745,11 +856,19 @@ impl<'a> FnCx<'a> {
         let mut call_vals: SmallVec<[Value; 8]> = SmallVec::with_capacity(args.len());
         let mut fn_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(args.len());
         for a in args {
-            if let Arg::Value(cid) = a
-                && let Some(v) = self.lower(lw, b, source, *cid)?
-            {
-                fn_inputs.push(v.ty());
-                call_vals.push(v);
+            match a {
+                Arg::Value(cid) => {
+                    if let Some(v) = self.lower(lw, b, source, *cid)? {
+                        fn_inputs.push(v.ty());
+                        call_vals.push(v);
+                    }
+                }
+                Arg::Place(p) => {
+                    let ptr = self.place_ptr(lw, b, at, p)?;
+                    fn_inputs.push(ptr.ty());
+                    call_vals.push(ptr);
+                }
+                Arg::Type(_) => {}
             }
         }
         let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, result_ty)?.into_iter().collect();
@@ -903,10 +1022,25 @@ impl<'a> FnCx<'a> {
         vtable: CoreId,
         align: bool,
     ) -> Result<Option<Value>, String> {
+        let vt_ty = self.concrete(self.core.node(vtable).ty);
+        let inner = match self.s.types.get(vt_ty) {
+            Type::Ptr { pointee } => *pointee,
+            _ => vt_ty,
+        };
+        let trait_entity = match self.s.types.get(inner) {
+            Type::Nominal { args, .. } => args.first().and_then(|a| match a {
+                CtValue::Type(tr_ty) => match self.s.types.get(*tr_ty) {
+                    Type::Nominal { entity, .. } => Some(*entity),
+                    _ => None,
+                },
+                _ => None,
+            }),
+            _ => None,
+        };
         let vt_ptr = self
             .lower(lw, b, source, vtable)?
             .ok_or_else(|| self.not_yet(at, "`VTable` pointer of no value"))?;
-        let val = self.load_vtable_word(b, at, vt_ptr, u32::from(align))?;
+        let val = self.load_vtable_word(b, at, vt_ptr, trait_entity, u32::from(align))?;
         Ok(Some(val))
     }
 }

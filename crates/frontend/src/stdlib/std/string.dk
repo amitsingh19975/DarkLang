@@ -4,6 +4,8 @@
 
 use core.base
 use core.str.{ str }
+use core.slice.{ Slice }
+use core.dyn.{ Dyn }
 use core.fmt.{ Writer, Format, Text, FromInterpolation }
 use .allocator.{ Align }
 use core.ptr.{ Ptr }
@@ -68,7 +70,7 @@ extend String: FromInterpolation {
     /// Allocates a [`String`] and streams interpolated [`Text`] [`t`] into it.
     fromText :: fn(t: Text) -> Self {
         s := String.new()
-        t.writeTo(&s.writer())
+        t.writeTo(&s)
         return s
     }
 }
@@ -78,21 +80,23 @@ extend String: FromInterpolation {
 @compiler(Literal.default.interp)
 InterpolationType :: String
 
-extend String {
-    /// Formats this string for display by delegating to [`String.view`].
-    show  :: fn(self, w: inout Writer, f: Format) = self.view().show(&w, f)
-    /// Formats this string quoted and escaped for debugging via [`String.view`].
-    debug :: fn(self, w: inout Writer, f: Format) = self.view().debug(&w, f)
-
-    /// Returns a [`Writer`] that appends UTF-8 bytes directly to this string, growing through `self.ctx`.
+extend String: Writer {
+    /// Appends UTF-8 [`bytes`] directly to this string, growing through `self.ctx`.
     ///
     /// # Examples
     ///
     /// ```dark ignore
     /// buf := String.new()
-    /// w := buf.writer()
+    /// w: Dyn(Writer) = buf.asDyn(Writer)
     /// w.print("score = {42}")
     /// assert(buf.view().len() == 10)
     /// ```
-    @compiler(Fmt.stringWriter) writer :: fn(inout self) -> inout Writer
+    @compiler(Fmt.stringWrite) write :: fn(inout self, bytes: Slice(u8))
+}
+
+extend String {
+    /// Formats this string for display by delegating to [`String.view`].
+    show  :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().show(w, f)
+    /// Formats this string quoted and escaped for debugging via [`String.view`].
+    debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().debug(w, f)
 }

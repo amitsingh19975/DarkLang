@@ -373,12 +373,24 @@ impl<'a> Checker<'a> {
         let mut failed = false;
         for &(name, name_node, value, v) in &given {
             match h.fields.iter().find(|f| f.name == name) {
-                Some(f) => match self.fit(value, v, self.subst(f.ty, owner, args)) {
-                    Ok(()) => {}
-                    // a wait (a header not made yet) or a node not checked yet: resumed, not failed
-                    Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
-                    Err(_) => failed = true,
-                },
+                Some(f) => {
+                    let fty = self.subst(f.ty, owner, args);
+                    match self.fit(value, v, fty) {
+                        Ok(()) => {
+                            if !matches!(f.mode, crate::types::header::Mode::In | crate::types::header::Mode::Inout)
+                                && let Err(v) = self.check_not_pinned_move(value, fty)
+                            {
+                                match v {
+                                    Visit::Wait(_) | Visit::Blocked => return Err(v),
+                                    _ => failed = true,
+                                }
+                            }
+                        }
+                        // a wait (a header not made yet) or a node not checked yet: resumed, not failed
+                        Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
+                        Err(_) => failed = true,
+                    }
+                }
                 None => {
                     let p = self.no_field_problem(ty, name);
                     self.report(name_node, p);
@@ -388,7 +400,14 @@ impl<'a> Checker<'a> {
         }
         if let Some((value, v)) = base {
             match self.fit(value, v, ty) {
-                Ok(()) => {}
+                Ok(()) => {
+                    if let Err(v) = self.check_not_pinned_move(value, ty) {
+                        match v {
+                            Visit::Wait(_) | Visit::Blocked => return Err(v),
+                            _ => failed = true,
+                        }
+                    }
+                }
                 // a wait (a header not made yet) or a node not checked yet: resumed, not failed
                 Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
                 Err(_) => failed = true,
@@ -423,6 +442,16 @@ impl<'a> Checker<'a> {
                             Val::Typed(ty) => Ok(ty),
                             _ => Err(Visit::Error),
                         },
+                        K::PatBind
+                            if t.kind(t.child(decl, 0)) == K::Mode
+                                && t.token(t.child(decl, 0))
+                                    .is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.inout) =>
+                        {
+                            match self.value(n)? {
+                                Val::Typed(ty) => Ok(ty),
+                                _ => Err(Visit::Error),
+                            }
+                        }
                         K::Param | K::VariadicParam => {
                             let index = t.nodes(self.params).position(|p| p == decl);
                             match index.and_then(|i| self.header.params.get(i)) {
@@ -508,7 +537,11 @@ impl<'a> Checker<'a> {
                 if matches!(self.side.state(n), NodeState::Deferred | NodeState::Unvisited) {
                     return Err(Visit::Blocked);
                 }
-                let inout = match self.side.res(n) {
+                let res = match self.side.res(n) {
+                    Resolution::None => self.side.res(t.child(n, 0)),
+                    r => r,
+                };
+                let inout = match res {
                     Resolution::Entity(f) => matches!(self.header(f)?, Header::Function(h) if h.result_mode == Mode::Inout),
                     _ => false,
                 };
@@ -551,7 +584,12 @@ impl<'a> Checker<'a> {
             Err(v) => return v,
         };
         match self.fit(rhs, v, ty) {
-            Ok(()) => Visit::Done(self.unit()),
+            Ok(()) => {
+                if let Err(v) = self.check_not_pinned_move(rhs, ty) {
+                    return v;
+                }
+                Visit::Done(self.unit())
+            }
             Err(v) => v,
         }
     }

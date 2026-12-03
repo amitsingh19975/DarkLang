@@ -38,10 +38,10 @@ const PARALLEL: &[&str] = &[
 ];
 
 impl LowerPass {
-    /// Everything but `memref`: the structured control flow and the maps, down to blocks.
+    /// Everything but `memref` and `dyn`: the structured control flow and the maps, down to blocks.
     pub fn control() -> Self {
         LowerPass {
-            skip: &["memref"],
+            skip: &["memref", "dyn"],
             keep_parallel: false,
         }
     }

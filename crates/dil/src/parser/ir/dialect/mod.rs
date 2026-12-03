@@ -6,7 +6,7 @@ use reg::ArcDialect;
 
 use crate::parser::dialects::{
     affine::AffineDialect, aggregate::AggregateDialect, arith::ArithDialect, asm::AsmDialect,
-    builtin::BuiltinDialect, cf::CfDialect, func::FuncDialect, llvm::LlvmDialect,
+    builtin::BuiltinDialect, cf::CfDialect, dyn_::DynDialect, func::FuncDialect, llvm::LlvmDialect,
     gpu::GpuDialect, complex::ComplexDialect, index::IndexDialect, math::MathDialect, memref::MemrefDialect, scf::ScfDialect,
     target::TargetDialect, tensor::TensorDialect, typedef::TypeDialect, ub::UbDialect,
     vector::VectorDialect,
@@ -42,6 +42,7 @@ pub fn builtins() -> Vec<ArcDialect> {
         Arc::new(IndexDialect),
         Arc::new(ComplexDialect),
         Arc::new(LlvmDialect),
+        Arc::new(DynDialect),
         Arc::new(crate::parser::dialects::linalg::LinalgDialect::default()),
     ];
     core.into_iter()

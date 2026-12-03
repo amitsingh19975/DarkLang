@@ -113,13 +113,33 @@ impl<'a> Checker<'a> {
         self.resolve_vals(n, what, candidates, &vals)
     }
 
-    /// An argument's value: a `name = v` argument's is `v`'s (the `NamedArg` node stays its key).
+    /// An argument's value: unwraps `name = v` and call-site mode markers (`&x`, `inout x`, `out x`, `in x`, `move x`).
     #[inline]
     pub(super) fn arg_value(&mut self, a: NodeId) -> Result<Val, Visit> {
-        if self.tree.kind(a) == K::NamedArg {
-            return self.value(self.tree.child(a, 1));
+        let expr = if self.tree.kind(a) == K::NamedArg {
+            self.tree.child(a, 1)
+        } else {
+            a
+        };
+        if let Some((marker, inner)) = self.arg_mode_marker(expr) {
+            return match marker {
+                super::expr::CallArgMarker::Amp
+                | super::expr::CallArgMarker::Inout
+                | super::expr::CallArgMarker::Out => {
+                    let ty = self.place(inner)?;
+                    self.side.set(expr, NodeState::Done, Some(ty));
+                    Ok(Val::Typed(ty))
+                }
+                super::expr::CallArgMarker::In | super::expr::CallArgMarker::Move => {
+                    let val = self.value(inner)?;
+                    if let Val::Typed(ty) = val {
+                        self.side.set(expr, NodeState::Done, Some(ty));
+                    }
+                    Ok(val)
+                }
+            };
         }
-        self.value(a)
+        self.value(expr)
     }
 
     /// The arguments in `f`'s parameters' order: by position, then by name (`at = at`), and a parameter with a default
@@ -266,10 +286,24 @@ impl<'a> Checker<'a> {
             1 => {
                 let (f, fit, arranged) = fits.pop().expect("one");
                 self.side.resolve(n, Resolution::Entity(f));
-                for (&(node, v), &ty) in arranged.as_slice().iter().zip(&fit.params) {
+                let modes: SmallVec<[crate::types::header::Mode; 4]> = match self.s.entities.header(f) {
+                    Some(Header::Function(h)) => h.params.iter().map(|p| p.mode).collect(),
+                    _ => SmallVec::new(),
+                };
+                let has_implicit_receiver =
+                    matches!(what, CalleeDesc::Method(_) | CalleeDesc::Op(_) | CalleeDesc::Literal(_));
+                for (i, ((&(node, v), &ty), &mode)) in arranged
+                    .as_slice()
+                    .iter()
+                    .zip(&fit.params)
+                    .zip(modes.iter().chain(std::iter::repeat(&crate::types::header::Mode::Default)))
+                    .enumerate()
+                {
                     if !matches!(v, Val::Typed(t) if t == ty) {
-                        self.fit(node, v, ty)?;
+                        self.fit_call_arg(node, v, ty)?;
                     }
+                    let is_receiver = has_implicit_receiver && i == 0;
+                    self.check_call_arg_mode(n, node, mode, ty, is_receiver)?;
                 }
                 let unique_sig = fit.sure && (!track_int_sig || sig_matches == 1);
                 Ok((fit.result, Some((f, fit.params, unique_sig))))
@@ -1262,10 +1296,23 @@ impl<'a> Checker<'a> {
             1 => {
                 let (f, fit, arranged) = matched.pop().expect("one");
                 self.side.resolve(call, Resolution::Entity(f));
-                for (&(node, v), &ty) in arranged.iter().zip(&fit.params) {
+                let modes: SmallVec<[crate::types::header::Mode; 4]> = match self.s.entities.header(f) {
+                    Some(Header::Function(h)) => h.params.iter().map(|p| p.mode).collect(),
+                    _ => SmallVec::new(),
+                };
+                let has_implicit_receiver =
+                    matches!(pending.what, CalleeDesc::Method(_) | CalleeDesc::Op(_) | CalleeDesc::Literal(_));
+                for (i, ((&(node, v), &ty), &mode)) in arranged
+                    .iter()
+                    .zip(&fit.params)
+                    .zip(modes.iter().chain(std::iter::repeat(&crate::types::header::Mode::Default)))
+                    .enumerate()
+                {
                     if !matches!(v, Val::Typed(t) if t == ty) {
-                        self.fit(node, v, ty)?;
+                        self.fit_call_arg(node, v, ty)?;
                     }
+                    let is_receiver = has_implicit_receiver && i == 0;
+                    self.check_call_arg_mode(call, node, mode, ty, is_receiver)?;
                 }
                 self.mark_call_done(at, call, fit.result);
                 Ok(())
@@ -1346,10 +1393,23 @@ impl<'a> Checker<'a> {
             if matched.len() == 1 {
                 let (f, fit, arranged) = matched.pop().expect("one");
                 self.side.resolve(call, Resolution::Entity(f));
-                for (&(node, v), &ty) in arranged.iter().zip(&fit.params) {
+                let modes: SmallVec<[crate::types::header::Mode; 4]> = match self.s.entities.header(f) {
+                    Some(Header::Function(h)) => h.params.iter().map(|p| p.mode).collect(),
+                    _ => SmallVec::new(),
+                };
+                let has_implicit_receiver =
+                    matches!(pending.what, CalleeDesc::Method(_) | CalleeDesc::Op(_) | CalleeDesc::Literal(_));
+                for (i, ((&(node, v), &ty), &mode)) in arranged
+                    .iter()
+                    .zip(&fit.params)
+                    .zip(modes.iter().chain(std::iter::repeat(&crate::types::header::Mode::Default)))
+                    .enumerate()
+                {
                     if !matches!(v, Val::Typed(t) if t == ty) {
-                        self.fit(node, v, ty)?;
+                        self.fit_call_arg(node, v, ty)?;
                     }
+                    let is_receiver = has_implicit_receiver && i == 0;
+                    self.check_call_arg_mode(call, node, mode, ty, is_receiver)?;
                 }
                 self.mark_call_done(at, call, fit.result);
                 return Ok(fit.result);

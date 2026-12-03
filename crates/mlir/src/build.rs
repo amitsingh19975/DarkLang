@@ -982,12 +982,48 @@ struct Builder<'c, 'm> {
     aliases: FastMap<String, String>,
     /// The function op built next is private (a copy for inlining).
     private_next: bool,
+    /// Symbols targeted by `llvm.mlir.global` relocations: must stay externally visible in ORC JIT
+    /// so `OrcJit::write_relocations` can resolve their addresses even if `private` in DIL.
+    reloc_targets: FastSet<String>,
 }
 
 type Fix<'c> = Vec<(String, Attribute<'c>)>;
 
+fn collect_reloc_targets(ours: &DilModule, dil: &DilContext) -> FastSet<String> {
+    let mut targets = FastSet::default();
+    let relocs_key = ours.attr_key("relocs");
+    let sym_key = ours.attr_key("symbol");
+    for (_, op) in ours.ops.iter() {
+        if ours.get_string(op.name) != "llvm.mlir.global" {
+            continue;
+        }
+        let Some(AttrValue::Dict(entries, _)) = dil.get_attr(op.attrs) else {
+            continue;
+        };
+        let Some((_, relocs_attr)) = entries.iter().find(|(k, _)| *k == relocs_key) else {
+            continue;
+        };
+        let Some(AttrValue::List(items, _)) = dil.get_attr(*relocs_attr) else {
+            continue;
+        };
+        for item in items {
+            let AttrValue::Dict(fields, _) = item else {
+                continue;
+            };
+            if let Some((_, sym_attr)) = fields.iter().find(|(k, _)| *k == sym_key)
+                && let Some(AttrValue::SymbolRef(path, _)) = dil.get_attr(*sym_attr)
+                && let Some(&last) = path.last()
+            {
+                targets.insert(ours.get_ident(last).to_owned());
+            }
+        }
+    }
+    targets
+}
+
 impl<'c, 'm> Builder<'c, 'm> {
     fn new(ctx: &'c Context, ours: &'m DilModule, dil: &'m DilContext) -> Self {
+        let reloc_targets = collect_reloc_targets(ours, dil);
         Self {
             ctx,
             ours,
@@ -1006,6 +1042,7 @@ impl<'c, 'm> Builder<'c, 'm> {
             known: Vec::new(),
             aliases: FastMap::default(),
             private_next: false,
+            reloc_targets,
         }
     }
 
@@ -1894,12 +1931,22 @@ impl<'c, 'm> Builder<'c, 'm> {
                 StringAttribute::new(self.ctx, &new).into(),
             ));
         }
-        if std::mem::take(&mut self.private_next) {
+        let private_forced = std::mem::take(&mut self.private_next);
+        if private_forced {
             attrs.retain(|(n, _)| n != "sym_visibility");
             attrs.push((
                 "sym_visibility".into(),
                 StringAttribute::new(self.ctx, "private").into(),
             ));
+        } else if !self.declare_only
+            && name == "func.func"
+            && !op.regions.is_empty()
+            && op.sym_name.is_valid()
+            && self.reloc_targets.contains(self.ours.get_ident(op.sym_name))
+        {
+            // Keep functions referenced by surviving runtime relocations (e.g. vtables) exported
+            // so `OrcJit::write_relocations` can resolve them.
+            attrs.retain(|(n, _)| n != "sym_visibility");
         }
         // an op that defines a symbol says its name
         if op.sym_name.is_valid() && !attrs.iter().any(|(n, _)| n == "sym_name") {

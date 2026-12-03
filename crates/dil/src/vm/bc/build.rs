@@ -43,7 +43,8 @@ fn slow_op(
                     | "llvm.mlir.addressof"
             )
             || name.starts_with("vector.")
-            || name.starts_with("union."))
+            || name.starts_with("union.")
+            || name.starts_with("dyn."))
     {
         return None;
     }

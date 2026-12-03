@@ -20,6 +20,7 @@
 //! ```
 
 use .base
+use .dyn.{ Dyn }
 use .fmt.{ Writer, Format }
 use .meta
 use .str.{ str }
@@ -158,9 +159,9 @@ Workspace :: struct.opaque
 
 extend Workspace {
     /// Formats this workspace for display.
-    @compiler(Build.Workspace.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Workspace.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this workspace for debugging.
-    @compiler(Build.Workspace.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Workspace.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     // ---- what is built ----
 
@@ -275,9 +276,9 @@ extend Artifact {
 Runnable :: struct.opaque
 extend Runnable {
     /// Formats this runnable handle for display.
-    @compiler(Build.Runnable.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Runnable.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this runnable handle for debugging.
-    @compiler(Build.Runnable.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Runnable.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 }
 
 // =====================================================================================================================
@@ -351,9 +352,9 @@ Intercept :: struct.opaque
 
 extend Intercept {
     /// Formats this intercept stream for display.
-    @compiler(Build.Intercept.show)  show  :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Intercept.show)  show  :: fn(self, w: inout Dyn(Writer), f: Format)
     /// Formats this intercept stream for debugging.
-    @compiler(Build.Intercept.debug) debug :: fn(self, w: inout Writer, f: Format)
+    @compiler(Build.Intercept.debug) debug :: fn(self, w: inout Dyn(Writer), f: Format)
 
     /// Yields the next held [`Event`], or `.none` once the build terminates.
     @compiler(Build.Intercept.next) next :: fn(inout self) -> Option(Event)

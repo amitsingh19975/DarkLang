@@ -163,7 +163,7 @@ S :: struct { a: i3, b: i5 }
   | `X(...)` | generic parameters of a type or function (strictly parameters, matching `fn(...)`) | `struct($T: type, $N: usize)`, `enum($T: type, $E: type)`, `struct.opaque($T: type = ())` |
   | `enum: T` | an enum's explicit backing discriminant integer type (matching `trait: Super`) | `enum: u8`, `enum: u2`, `enum($T: type): u8` |
   | `X.name` | a variant of the construct (its grammar or kind differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `for.parallel`, `struct.opaque`, `struct.comptime`, `enum.comptime`; a part: `for.reduce` |
-  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`, `@private`, `@inline`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@pinned`, `@explicit`, `@unsafe`, `@deref`, `@drop`, `@typeInfo(...)` |
+  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`, `@private`, `@inline`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@explicit`, `@unsafe`, `@deref`, `@drop`, `@typeInfo(...)` |
   | `#X`, `#[ ]` | compile time: a construct (a run, a quote, a splice), functions applied to a declaration | `#if`, `#match`, `#for`, `#ir`; `#run fib(30)`, `#code { x + 1 }`, `#insert(e)`, `#loc`, `#known(p)`, `price#p` (a capture); `#[flags]` (section 40) |
 
   Inside `X(...)` every item is a generic parameter (`$T: type`, `$N: usize`), matching `fn(...)`; memory layout and ABI choices live on `@repr(...)` (e.g. `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`), and an enum's backing integer type is written with `:` (`enum: u8`, `enum($T: type): u8`).
@@ -2079,13 +2079,13 @@ attributes, `ownership-design.md`) does the checking, so nothing here adds a typ
 
 Every type is a value. A parameter is passed by a *convention*, written **in front of its type** (the way results already
 are, `-> in T`, and the way function types must, `(inout T) -> ()`, which have no parameter names). The call marks the
-argument where it changes meaning, in Hylo's and Swift's spelling: `&x` for a mutable argument, `move x` for a transfer.
+argument where it changes meaning, in Hylo's spelling with interchangeable keyword forms and Rust-like relaxed forwarding:
 
 | word | in the signature | at the call | IR | facts for the optimizer |
 |---|---|---|---|---|
-| `in` (default) | read-only for the call | nothing | `{borrow}` | `readonly` |
-| `inout` | exclusive, may change | `f(&x)` | `{mut}` | `noalias` |
-| `out` | uninitialized on entry, the callee writes it | `f(&x)` | `{out}` | write-only |
+| `in` (default) | read-only for the call | `f(x)` or `f(in x)` | `{borrow}` | `readonly` |
+| `inout` | exclusive, may change | `f(&x)` or `f(inout x)` (or bare `x` when forwarding an `inout` place) | `{mut}` | `noalias` |
+| `out` | uninitialized on entry, the callee writes it | `f(&x)` or `f(out x)` (or bare `x` when forwarding an `out` param) | `{out}` | write-only |
 | `move` | the callee takes ownership | `f(move x)` | `{own}` | |
 
 ```text
@@ -2094,13 +2094,14 @@ consume :: fn(a: move Array($T)) { ... }
 swap    :: fn(a: inout $T, b: inout T) { ... }
 make    :: fn(dst: out Array($T), cap: usize) { ... }         // `dst` is uninitialized on entry
 a.push(1)                              // the receiver is implicit: `a` is borrowed `inout` for the call
-swap(&x, &y)                           // `&` marks the arguments the callee may change (`inout` and `out`)
-make(&buf, 16)
+swap(&x, &y)                           // `&` or `inout` marks local arguments the callee may change
+swap(inout x, inout y)                 // equivalent keyword form
+make(&buf, 16)                         // `&` or `out` marks `out` arguments (`make(out buf, 16)`)
 consume(move a)                        // `a` is dead from here
 ```
-- **`&x` is a marker, never a value, and one marker serves `inout` and `out`.** It is valid only as a call argument (or as the root of a projection used as one,
-  `f(&p.x)`), so it can never produce a reference to store, which keeps "no reference types"; the parser reads it by
-  position and fixity, so it doesn't clash with the bitwise `&`. A raw pointer is made with `ptrOf(x)`, which is safe (section 27: creating a pointer is; reading through it is not).
+- **Call-site mode markers (`&x`, `inout x`, `out x`, `in x`, `move x`) are markers, never values (`E324`).** They are valid only on call arguments (never `y := &x`), so `&x` can never produce a reference to store, keeping "no reference types"; the parser reads `&` by position and fixity, so it doesn't clash with bitwise `&`. A raw pointer is made with `ptrOf(x)`, which is safe (section 27: creating a pointer is; reading through it is not).
+- **Mode-specific & interchangeable:** `&x` and `inout x` are interchangeable for `inout` parameters; `&x` and `out x` are interchangeable for `out` parameters; `in` / default parameters accept bare `x` or explicit `in x` and reject `&x` / `inout x` / `out x` (so `&` always signals mutation, as in Hylo).
+- **Relaxed forwarding (Rust-like):** Passing a local variable (`x := 1`, `p.x`) to an `inout` or `out` parameter always requires `&` or `inout`/`out`. Forwarding an expression that is *already* an `inout` place — an `inout` parameter (`w: inout Dyn(Writer)`, `inout self`), an `inout` loop binder (`for inout x in xs`), an `-> inout T` projection (`s.writer()`), a dereference (`p.*`), or a field/index projection of one — may omit the marker (`debugFields(self, w, f)`, `self.show(w, f)`), though `&w` / `inout w` remains accepted. Method receivers (`a.push(1)`) are always implicit.
 - A borrow lasts for the call or the block that made it; **nothing safe can hold one longer**. There are no reference
   types (`&T`) in safe code, no lifetimes in types, no region names in signatures.
 - Results are `move` by default (the caller owns what is returned). `self` is `in` by default.
@@ -2112,11 +2113,15 @@ consume(move a)                        // `a` is dead from here
 - **`move x`** ends `x`: the value goes to its destination and `x` is uninitialized until reassigned (proposed: explicit
   for named non-copy values, implicit for temporaries). On a copy type it copies and still ends the variable's use.
   `move x.field` is a partial move (the IR tracks fields). You can't move out of an `in` or `inout` parameter's contents or
-  out of a slice element; `swap`, `take` and `replace` are functions over `inout`. A `@pinned` type can't be moved.
+  out of a slice element; `swap`, `take` and `replace` are functions over `inout`. A type containing `Pinned` can't be moved.
 - **Copy** is an explicit opt-in on the type (`@copy`, checked: all fields are copy); primitives are copy. Structural
   satisfaction must not derive it, or an owner with a raw pointer would become copyable.
-- `@pinned` marks types defined by their own address (self-relative pointers, type records): never moved or copied, always
-  passed by reference.
+- **`Pinned`** (`core.base.Pinned :: struct {}`, like Rust's `PhantomPinned`) is a zero-sized marker struct for types
+  defined by their own memory address (self-relative pointers `RelPtr`/`RelSlice`, reflection type records, intrusive
+  linked nodes): embed `@private _pin: Pinned = .{}`. Pinning propagates transitively through owned fields,
+  variants, arrays, and tuples; pinned types can never be moved, copied, or marked `@copy`, and `in`/`inout` parameters
+  of a pinned type are always passed by pointer regardless of size. Dynamic interfaces such as `Writer` and `Allocator`
+  are `trait`s dispatched via `Dyn(Writer)` / `Dyn(Allocator)` rather than intrusive pinned structs.
 - `match` on a place binds each part with the scrutinee's mode (a read reference for `in`, a mutable one for `inout`).
 
 ### Projections and view types
@@ -2221,7 +2226,7 @@ extend Array($T) {
     }
 }
 
-@pinned Box :: struct($T: type) { ptr: Ptr(T) }                                    // one owned heap value
+Box :: struct($T: type) { ptr: Ptr(T), @private _pin: Pinned = .{} }                  // one owned pinned heap value
 extend Box($T) {
     new :: fn(ctx, x: move T, at: Loc = #loc) -> Self {
         if ctx.allocator.alloc(sizeOf(T), Align.of(T), at = at) is .some(p) {
@@ -2493,7 +2498,7 @@ Status: the block and function forms are decided; the rest is *proposed*.
   memory); a mixed-signedness operator; an implicit conversion.
 - Modes and views: use after `move`; a `move` out of a borrowed parameter or a slice element; a borrow still live at a
   conflicting access (`push` while a slice of the array is used later); a returned view with no single source; a view stored
-  in owned data; moving or copying a `@pinned` type; `@copy` together with `Drop`; a missing `&` or `move` marker
+  in owned data; moving or copying a `Pinned` type; `@copy` together with `Pinned` or `Drop`; a missing `&` or `move` marker
   at a call, or one where the parameter doesn't take it.
 - Unsafe: an unsafe operation outside an `unsafe` block or an unsafe context; calling an `@unsafe` function without a block;
   `unsafe` in a package the build script forbids it for; a safety-contract trait satisfied without a declaration.
@@ -3397,7 +3402,7 @@ assert :: fn(cond: Code, message: str = "", labels: Slice(Label) = []) -> Code {
 }
 
 assert(i < self.len)                                 // run time: = builtin.assert(i < self.len, "assertion failed", loc = <the span of i < self.len>)
-#run assert(sizeOf(Allocator) > 16, "the downcast")  // compile time: the expanded assert runs now
+#run assert(sizeOf(RelPtr(i32)) == 4, "transparent") // compile time: the expanded assert runs now
 ```
 
 - **A call to such a function is `#insert(f(#code { arg }, ...))`.** It runs at compile time at each call, and the call is replaced by the code it returns,

@@ -615,6 +615,8 @@ const MLIR_LLVM_PASSTHROUGH_ATTRS: &[(&str, Option<&str>, &str)] = &[
     ("passthrough", Some("passthrough = [\"${1|noinline,alwaysinline,cold,nounwind,noreturn,optnone,optsize|}\"]"), "MLIR func/llvm.func raw LLVM attribute passthrough"),
     ("operandSegmentSizes", Some("operandSegmentSizes = array<i32: ${1:1, 0}>"), "MLIR variadic operand segment sizes"),
     ("resultSegmentSizes", Some("resultSegmentSizes = array<i32: ${1:1, 0}>"), "MLIR variadic result segment sizes"),
+    ("vtable_trait", Some("vtable_trait = \"${1:Trait}\""), "DIL `dyn` vtable global trait family tag for devirtualization and compaction"),
+    ("relocs", Some("relocs = [{offset = ${1:0} : i64, symbol = @${2:fn}, addend = 0 : i64}]"), "DIL `llvm.mlir.global` runtime pointer relocations"),
 ];
 
 fn complete_attr_hash(
@@ -732,6 +734,8 @@ fn known_attr_doc(key: &str) -> &'static str {
         "invariant" => "invariant LLVM load (`!invariant.load`)",
         "target" => "compile-time target predicate dictionary",
         "arch" => "target architecture name",
+        "vtable_trait" => "trait family tag on a constant vtable global (`dyn` devirtualization & compaction)",
+        "relocs" => "static pointer relocations on an `llvm.mlir.global`",
         _ => "known DIL attribute",
     }
 }

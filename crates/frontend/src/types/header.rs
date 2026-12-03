@@ -144,6 +144,8 @@ pub struct Field {
     pub using: bool,
     /// `@private`: visible only within the declaring file/package.
     pub private: bool,
+    /// Borrowed field mode (`allocator: in Allocator`), or `Mode::Default` for owned embedded fields.
+    pub mode: Mode,
     /// `@compiler(X)`: the compiler's meaning of it.
     pub binding: Option<String>,
 }
@@ -154,6 +156,8 @@ pub struct RecordHeader {
     /// Its representation words (`c`, `packed`, `opaque`, ...), and its variant (`comptime`).
     pub repr: Vec<IdentifierId>,
     pub variant: Option<IdentifierId>,
+    /// `@copy`: instances are trivially copyable.
+    pub copy: bool,
     pub fields: Vec<Field>,
     /// True if any field is `using`, has `Type::Fn`, or is open (allows `member_call` to skip `field_type` in O(1)).
     pub has_fn_field: bool,
@@ -175,6 +179,8 @@ pub struct EnumHeader {
     /// `enum: u8`: the tag's type, written after `:` on the `enum` header.
     pub tag: Option<TypeId>,
     pub variant: Option<IdentifierId>,
+    /// `@copy`: instances are trivially copyable.
+    pub copy: bool,
     pub variants: Vec<Variant>,
 }
 
@@ -857,10 +863,11 @@ pub(super) fn mode(f: &Folder<'_>, file: FileId, n: NodeId) -> Mode {
     }
 }
 
-/// `@repr(c)` / `struct($T: type) { fields }`, `struct.opaque`, `union { ... }`: its parameters, reprs, variant and fields.
+/// `@repr(c)` / `@copy` / `struct($T: type) { fields }`, `struct.opaque`, `union { ... }`: its parameters, reprs, variant and fields.
 fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: NodeId) -> Result<Header, Stop> {
     let (params, variant) = generic_params(f, e, &mut env, rec)?;
     let repr = repr_attrs(f, env.file, decl);
+    let copy = has_flag_attr(f, env.file, decl, f.s.common.copy);
     let tree = f.tree(env.file);
     let tokens = f.tokens(env.file);
     let compiler = f.s.common.compiler;
@@ -881,16 +888,11 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
         if tree.kind(name) != K::Name {
             continue;
         }
-        let ty = f.ty_or_error(&env, tree.child(field, 2))?;
+        let ty_node = tree.child(field, 2);
+        let field_mode = mode(f, env.file, ty_node);
+        let ty = f.ty_or_error(&env, ty_node)?;
         let attrs = tree.child(field, 0);
-        let private = tree.kind(attrs) == K::Attrs
-            && tree.nodes(attrs).any(|a| {
-                tree.kind(a) == K::Attr && {
-                    let path = tree.child(a, 0);
-                    tree.kind(path) == K::Name
-                        && tree.token(path).is_some_and(|tok| tokens.get_identifier(tok) == f.s.common.private)
-                }
-            });
+        let private = has_node_flag_attr(tree, tokens, attrs, f.s.common.private);
         fields.push(Field {
             name: f.ident(env.file, name).0,
             ty,
@@ -898,8 +900,35 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
             compile_time,
             using,
             private,
+            mode: field_mode,
             binding: tree.compiler_binding(tokens, attrs, compiler),
         });
+    }
+    if copy {
+        let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
+        seen.push(e);
+        let mut any_pinned = Some(e) == f.s.well_known.pinned;
+        if !any_pinned {
+            for fl in &fields {
+                if !fl.compile_time && !matches!(fl.mode, Mode::In | Mode::Inout) {
+                    if is_pinned_folding(f, fl.ty, &mut seen)? {
+                        any_pinned = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if any_pinned {
+            let name = f
+                .s
+                .entities
+                .get(e)
+                .name
+                .map(|n| f.s.stores.identifiers().get(n).to_owned())
+                .unwrap_or_else(|| "type".to_owned());
+            let at = tree.span(decl).start_index();
+            f.problems.push(Located { file: env.file, at, problem: Problem::PinnedCopyConflict(name) });
+        }
     }
     let has_fn_field = fields.iter().any(|fl| {
         fl.using
@@ -908,13 +937,14 @@ fn record(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, rec: Node
                 Type::Fn { .. } | Type::Param { .. } | Type::Dependent { .. } | Type::Deferred
             )
     });
-    Ok(Header::Record(RecordHeader { params, repr, variant, fields, has_fn_field }))
+    Ok(Header::Record(RecordHeader { params, repr, variant, copy, fields, has_fn_field }))
 }
 
-/// `@repr(c)` / `enum($T: type): u8 { variants }`: its parameters, reprs, tag type, variant and variants with payload types.
+/// `@repr(c)` / `@copy` / `enum($T: type): u8 { variants }`: its parameters, reprs, tag type, variant and variants with payload types.
 fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: NodeId) -> Result<Header, Stop> {
     let (params, variant) = generic_params(f, e, &mut env, en)?;
     let repr = repr_attrs(f, env.file, decl);
+    let copy = has_flag_attr(f, env.file, decl, f.s.common.copy);
     let tree = f.tree(env.file);
     let tag_node = tree.child(en, 2);
     let tag = if tree.kind(tag_node) != K::None {
@@ -954,7 +984,162 @@ fn enumeration(f: &mut Folder<'_>, e: EntityId, mut env: Env, decl: NodeId, en: 
             binding: tree.compiler_binding(tokens, tree.child(v, 0), c.compiler),
         });
     }
-    Ok(Header::Enum(EnumHeader { params, repr, tag, variant, variants }))
+    if copy {
+        let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
+        seen.push(e);
+        let mut any_pinned = false;
+        'outer: for v in &variants {
+            for &pt in &v.payload {
+                if is_pinned_folding(f, pt, &mut seen)? {
+                    any_pinned = true;
+                    break 'outer;
+                }
+            }
+        }
+        if any_pinned {
+            let name = f
+                .s
+                .entities
+                .get(e)
+                .name
+                .map(|n| f.s.stores.identifiers().get(n).to_owned())
+                .unwrap_or_else(|| "type".to_owned());
+            let at = tree.span(decl).start_index();
+            f.problems.push(Located { file: env.file, at, problem: Problem::PinnedCopyConflict(name) });
+        }
+    }
+    Ok(Header::Enum(EnumHeader { params, repr, tag, variant, copy, variants }))
+}
+
+/// True if `attrs` (`K::Attrs`) contains a bare flag attribute `@flag` (e.g. `@copy`, `@private`).
+fn has_node_flag_attr(
+    tree: &crate::syntax::Tree,
+    tokens: &crate::syntax::Tokens,
+    attrs: NodeId,
+    flag: IdentifierId,
+) -> bool {
+    tree.kind(attrs) == K::Attrs
+        && tree.nodes(attrs).any(|a| {
+            tree.kind(a) == K::Attr && {
+                let path = tree.child(a, 0);
+                tree.kind(path) == K::Name && tree.token(path).is_some_and(|t| tokens.get_identifier(t) == flag)
+            }
+        })
+}
+
+/// True if declaration `decl` carries bare flag attribute `@flag` (`@copy`, ...).
+fn has_flag_attr(f: &Folder<'_>, file: FileId, decl: NodeId, flag: IdentifierId) -> bool {
+    let tree = f.tree(file);
+    has_node_flag_attr(tree, f.tokens(file), tree.child(decl, 0), flag)
+}
+
+/// True if `ty` is address-pinned (`core.base.Pinned`, or transitively via an owned pinned field, variant payload,
+/// array element, or tuple element). Borrowed `in`/`inout` fields (`Context.allocator: in Allocator`) and raw pointers
+/// (`Ptr(T)`) do not pin their container.
+pub fn is_pinned(s: &crate::session::Session, ty: TypeId) -> bool {
+    if s.well_known.pinned.is_none() {
+        return false;
+    }
+    let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
+    is_pinned_inner(s, ty, &mut seen)
+}
+
+fn is_pinned_inner(
+    s: &crate::session::Session,
+    ty: TypeId,
+    seen: &mut smallvec::SmallVec<[EntityId; 8]>,
+) -> bool {
+    match s.types.get(ty) {
+        Type::Array { elem, .. } => is_pinned_inner(s, *elem, seen),
+        Type::Tuple { elems, .. } => elems.iter().any(|&e| is_pinned_inner(s, e, seen)),
+        Type::Nominal { entity, args } => {
+            if Some(*entity) == s.well_known.pinned {
+                return true;
+            }
+            if seen.contains(entity) {
+                return false;
+            }
+            seen.push(*entity);
+            let pinned = match s.entities.header(*entity) {
+                Some(Header::Record(h)) => h.fields.iter().any(|fl| {
+                    !fl.compile_time
+                        && !matches!(fl.mode, Mode::In | Mode::Inout)
+                        && is_pinned_inner(s, crate::types::subst::subst(s, fl.ty, *entity, args), seen)
+                }),
+                Some(Header::Enum(h)) => h.variants.iter().any(|v| {
+                    v.payload.iter().any(|&pt| {
+                        is_pinned_inner(s, crate::types::subst::subst(s, pt, *entity, args), seen)
+                    })
+                }),
+                _ => false,
+            };
+            seen.pop();
+            pinned
+        }
+        _ => false,
+    }
+}
+
+/// Folder-aware transitive `Pinned` check used during header building (waits cleanly via `Stop::Wait`).
+fn is_pinned_folding(
+    f: &mut Folder<'_>,
+    ty: TypeId,
+    seen: &mut smallvec::SmallVec<[EntityId; 8]>,
+) -> Result<bool, Stop> {
+    if f.s.well_known.pinned.is_none() {
+        return Ok(false);
+    }
+    let kind = f.s.types.get(ty).clone();
+    match kind {
+        Type::Array { elem, .. } => is_pinned_folding(f, elem, seen),
+        Type::Tuple { elems, .. } => {
+            for &e in elems.iter() {
+                if is_pinned_folding(f, e, seen)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        Type::Nominal { entity, args } => {
+            if Some(entity) == f.s.well_known.pinned {
+                return Ok(true);
+            }
+            if seen.contains(&entity) {
+                return Ok(false);
+            }
+            seen.push(entity);
+            let header = f.header(entity)?;
+            let mut pinned = false;
+            match header {
+                Header::Record(h) => {
+                    for fl in &h.fields {
+                        if !fl.compile_time && !matches!(fl.mode, Mode::In | Mode::Inout) {
+                            let sub = crate::types::subst::subst(f.s, fl.ty, entity, &args);
+                            if is_pinned_folding(f, sub, seen)? {
+                                pinned = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                Header::Enum(h) => {
+                    'outer: for v in &h.variants {
+                        for &pt in &v.payload {
+                            let sub = crate::types::subst::subst(f.s, pt, entity, &args);
+                            if is_pinned_folding(f, sub, seen)? {
+                                pinned = true;
+                                break 'outer;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            seen.pop();
+            Ok(pinned)
+        }
+        _ => Ok(false),
+    }
 }
 
 /// Reads layout words (`c`, `packed`, `transparent`, `open`, ...) from `@repr(...)` attributes on `decl`.

@@ -549,6 +549,54 @@ impl<'a> Desugarer<'a> {
         Ok(Place { root, fields, ty })
     }
 
+    /// A memory place for a `Pinned` `in` / `inout` argument (local, any non-`move` parameter, or field chain of one).
+    /// Returns `None` for non-place expressions (fresh temporaries like `RelPtr.{ off = 4 }`), which callers materialize
+    /// into a hidden local slot.
+    pub(super) fn place_for_pinned(&mut self, n: NodeId) -> Option<Place> {
+        let mut cur = n;
+        let mut fields = SmallVec::<[IdentifierId; 4]>::new();
+        loop {
+            match self.tree.kind(cur) {
+                K::Paren => cur = self.tree.child(cur, 0),
+                K::Member => {
+                    let name = self.ident(self.tree.child(cur, 1))?;
+                    fields.push(name);
+                    cur = self.tree.child(cur, 0);
+                }
+                _ => break,
+            }
+        }
+        let (root, ty) = match self.tree.kind(cur) {
+            K::Name => match self.side.res(cur) {
+                Resolution::Local(decl) => {
+                    if let Some(local) = self.lookup_local(decl) {
+                        (Root::Local(local), self.locals[local.0 as usize].ty)
+                    } else if let Some(i) = self.param_of(decl)
+                        && matches!(self.h.params[i as usize].mode, Mode::Default | Mode::In | Mode::Inout)
+                    {
+                        (Root::Param(i), self.h.params[i as usize].ty)
+                    } else {
+                        return None;
+                    }
+                }
+                Resolution::Param(i)
+                    if self
+                        .h
+                        .params
+                        .get(i as usize)
+                        .is_some_and(|p| matches!(p.mode, Mode::Default | Mode::In | Mode::Inout)) =>
+                {
+                    (Root::Param(i), self.h.params[i as usize].ty)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        fields.reverse();
+        let fields = self.push_fields(&fields);
+        Some(Place { root, fields, ty })
+    }
+
     /// The value at `place` (a read).
     pub(super) fn read_place(&mut self, place: &Place, at: NodeId) -> CoreId {
         let mut v = match place.root {
@@ -580,11 +628,13 @@ pub(super) fn strip_parens(t: &Tree, mut n: NodeId) -> NodeId {
     n
 }
 
-/// `&x` passed to an `inout` parameter: the place `x`.
+/// Strips a call-site mode marker (`&x`, `inout x`, `out x`, `in x`, `move x`) to its inner expression `x`.
 #[inline]
 pub(super) fn strip_ref(t: &Tree, tokens: &Tokens, amp: IdentifierId, n: NodeId) -> NodeId {
     let n = strip_parens(t, n);
-    if t.kind(n) == K::Prefix && t.token(n).is_some_and(|at| tokens.get_identifier(at) == amp) {
+    if t.kind(n) == K::WithMode
+        || (t.kind(n) == K::Prefix && t.token(n).is_some_and(|at| tokens.get_identifier(at) == amp))
+    {
         return t.child(n, 0);
     }
     n

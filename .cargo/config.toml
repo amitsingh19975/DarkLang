@@ -11,3 +11,9 @@ BINDGEN_EXTRA_CLANG_ARGS = "-isysroot /Applications/Xcode.app/Contents/Developer
 # keeps its frame pointers and exports its symbols (`-rdynamic`) on purpose.
 [target.'cfg(target_os = "linux")']
 rustflags = ["-C", "force-frame-pointers=yes", "-C", "link-arg=-rdynamic"]
+
+# macOS defaults to `split-debuginfo=unpacked`, which leaves `.rcgu.o` object files in
+# `target/debug/deps/` across incremental rebuilds without deleting stale ones.
+# Packing debuginfo into `.dSYM` lets rustc remove `.rcgu.o` files right after linking.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "split-debuginfo=packed"]

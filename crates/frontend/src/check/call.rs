@@ -94,12 +94,12 @@ impl<'a> Checker<'a> {
         for a in t.nodes(n).skip(1) {
             if t.kind(a) == K::NamedArg {
                 let v = t.child(a, 1);
-                match self.value(v) {
+                match self.arg_value(a) {
                     Ok(val) => named.push((t.child(a, 0), v, val)),
                     Err(visit) => return visit,
                 }
             } else {
-                match self.value(a) {
+                match self.arg_value(a) {
                     Ok(val) => positional.push((a, val)),
                     Err(visit) => return visit,
                 }
@@ -118,8 +118,15 @@ impl<'a> Checker<'a> {
                     .map(|&(_, v, val)| (v, val))
             });
             match arg {
-                Some((node, val)) => match self.fit(node, val, p.ty) {
-                    Ok(()) => {}
+                Some((node, val)) => match self.fit_call_arg(node, val, p.ty) {
+                    Ok(()) => {
+                        if let Err(v) = self.check_call_arg_mode(n, node, p.mode, p.ty, false) {
+                            match v {
+                                Visit::Wait(_) | Visit::Blocked => return v,
+                                _ => failed = true,
+                            }
+                        }
+                    }
                     // a wait (a header not made yet) or a node not checked yet: resumed, not failed
                     Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return v,
                     Err(_) => failed = true,
@@ -357,7 +364,7 @@ impl<'a> Checker<'a> {
                                 fast_ok = false;
                                 break;
                             }
-                            match self.value(a) {
+                            match self.arg_value(a) {
                                 Ok(v) => arg_vals.push((a, v)),
                                 Err(v) => return v,
                             }
@@ -370,8 +377,11 @@ impl<'a> Checker<'a> {
                         self.side.resolve(n, Resolution::Entity(f));
                         for (&(node, v), p) in arg_vals.iter().zip(&h.params[1..]) {
                             if !matches!(v, Val::Typed(t) if t == p.ty)
-                                && let Err(v) = self.fit(node, v, p.ty)
+                                && let Err(v) = self.fit_call_arg(node, v, p.ty)
                             {
+                                return v;
+                            }
+                            if let Err(v) = self.check_call_arg_mode(n, node, p.mode, p.ty, false) {
                                 return v;
                             }
                         }
@@ -703,14 +713,6 @@ impl<'a> Checker<'a> {
         let t = self.tree;
         let at = t.token(n).expect("an operator");
         let raw_id = self.tokens.get_identifier(at);
-        // `&x`: the call-site marker of an argument the callee changes (section 26): `x` is a place, its type the value's
-        if t.kind(n) == K::Prefix && raw_id == self.s.common.amp {
-            let operand = t.nodes(n).next().expect("an operand");
-            return match self.place(operand) {
-                Ok(ty) => Visit::Done(ty),
-                Err(v) => v,
-            };
-        }
         let mut vals = SmallVec::<[(NodeId, Val); 2]>::new();
         let mut types = SmallVec::<[TypeId; 2]>::new();
         for o in t.nodes(n) {

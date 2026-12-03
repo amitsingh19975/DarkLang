@@ -264,6 +264,8 @@ pub enum Problem {
     NoDefault(&'static str),
     NotAValue(String),
     Arguments(String),
+    PinnedMove(String),
+    BadArgMode(String),
     Fold(FoldProblem),
 }
 
@@ -780,12 +782,25 @@ impl<'a> Checker<'a> {
             K::Binary => self.operator(n),
             // `-1` is a literal of its own: it takes the type it is given, as `1` does
             K::Prefix if self.negative_literal(n).is_some() => Visit::Soft,
+            // `&x` and `inout x`/`out x`/`in x`/`move x` are call-site markers, never standalone values
+            K::Prefix if t.token(n).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.amp) => {
+                Visit::Soft
+            }
+            K::WithMode => Visit::Soft,
             K::Prefix => self.operator(n),
             K::Return => self.ret(n),
             K::ExprBody => {
                 let result = self.result();
-                match self.expect(t.child(n, 0), result) {
-                    Ok(()) => Visit::Done(self.unit()),
+                let value = t.child(n, 0);
+                match self.expect(value, result) {
+                    Ok(()) => {
+                        if !matches!(self.header.result_mode, crate::types::header::Mode::In | crate::types::header::Mode::Inout)
+                            && let Err(v) = self.check_not_pinned_move(value, result)
+                        {
+                            return v;
+                        }
+                        Visit::Done(self.unit())
+                    }
                     Err(v) => v,
                 }
             }

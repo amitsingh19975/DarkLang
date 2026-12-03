@@ -6,7 +6,7 @@ use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousName, BadArguments, ExportArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
-    TooDeep, UnknownBuilder, UnknownName,
+    PinnedCopyConflict, TooDeep, UnknownBuilder, UnknownName,
 };
 use dark_lang_diagnostics::span::Span;
 
@@ -147,5 +147,6 @@ pub fn fold_report<'e>(
             .error(at, ExportName::diag())
             .help("`@export(\"my_add\") add :: fn(...)` exports it as `my_add`; `@export` alone keeps its own name, `add`"),
         FoldProblem::ExportArguments(what, help) => emitter.error(at, ExportArguments::diag(what)).help(help.clone()),
+        FoldProblem::PinnedCopyConflict(name) => emitter.error(at, PinnedCopyConflict::diag(name)),
     }
 }

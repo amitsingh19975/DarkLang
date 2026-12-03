@@ -112,6 +112,15 @@ BoolLiteralType :: bool
 @compiler(Literal.default.float)
 FloatLiteralType :: f64
 
+/// Zero-sized address-pinning marker type (like Rust's `PhantomPinned`).
+///
+/// Embed `@private _pin: Pinned = .{}` in any struct whose meaning depends on its memory
+/// address (such as self-relative pointers or intrusive vtable headers). Any type containing
+/// `Pinned` is transitively address-pinned: it cannot be moved, copied, or marked `@copy`,
+/// and `in` / `inout` parameters of that type are always passed by pointer regardless of size.
+@compiler(Pinned)
+Pinned :: struct {}
+
 /// Compile-time descriptor returned by [`intSpec`] for an integer type.
 IntSpec :: struct {
     /// `true` for signed integers, `false` for unsigned.

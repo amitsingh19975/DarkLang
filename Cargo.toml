@@ -48,6 +48,8 @@ unicode-linebreak = "0.1.5"
 [profile.dev]
 opt-level = 0
 incremental = true
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 1
+debug = 0

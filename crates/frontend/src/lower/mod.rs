@@ -17,7 +17,7 @@ mod variant;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use dark_lang_adt::map::FastMap;
+use dark_lang_adt::map::{FastMap, FastSet};
 use dark_lang_common::index::Index;
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_dil::builder::prelude::*;
@@ -178,6 +178,8 @@ impl LowerSession {
                 vtables: FastMap::default(),
                 dyn_thunks: FastMap::default(),
                 pending_thunks: Vec::new(),
+                private_fns: FastSet::default(),
+                root_entities: self.roots.iter().copied().collect(),
                 queue: VecDeque::new(),
                 sources: FastMap::default(),
                 ir_types: FastMap::default(),
@@ -318,6 +320,11 @@ impl LowerSession {
                 .attr("global_type", Attr::ty(array))
                 .attr("constant", Attr::unit())
                 .attr("value", Attr::DenseInts(tensor, data));
+            if let Some(tr) = &g.vtable_trait {
+                op = op
+                    .attr("linkage", Attr::str("private"))
+                    .attr("vtable_trait", Attr::str(tr));
+            }
             if !g.relocs.is_empty() {
                 let relocs: Vec<Attr> = g
                     .relocs
@@ -438,6 +445,8 @@ pub(super) struct ConstGlobal {
     pub(super) bytes: Vec<u8>,
     pub(super) align: u32,
     pub(super) relocs: Vec<(u32, String, i64)>,
+    /// When `Some`, marks this constant global as a `private` trait vtable for devirtualization & compaction.
+    pub(super) vtable_trait: Option<String>,
 }
 
 pub(super) struct Lowerer {
@@ -466,6 +475,11 @@ pub(super) struct Lowerer {
     pub(super) dyn_thunks: FastMap<(TypeId, EntityId, dark_lang_common::value_store::IdentifierId), String>,
     /// Thunks queued during function lowering and emitted at module level before globals.
     pub(in crate::lower) pending_thunks: Vec<dyn_::DynThunk>,
+    /// Symbol names of non-root concrete vtable methods that can be emitted `private` so
+    /// `compact-vtables` + `symbol-dce` can eliminate unused trait method implementations.
+    pub(super) private_fns: FastSet<String>,
+    /// Root function entities requested by the caller (must remain public).
+    pub(super) root_entities: FastSet<EntityId>,
     /// The instances named and not lowered yet.
     pub(super) queue: VecDeque<Instance>,
     /// Each file's buffer in the IR context's `SourceRegistry`.
@@ -505,6 +519,7 @@ impl Lowerer {
             bytes: arena.bytes.to_vec(),
             align: arena.align,
             relocs,
+            vtable_trait: None,
         });
         self.arenas.insert(arena.clone(), name.clone());
         name
@@ -513,7 +528,26 @@ impl Lowerer {
     /// Adds a custom relocatable constant global blob and returns its symbol name.
     pub(super) fn add_global(&mut self, bytes: Vec<u8>, align: u32, relocs: Vec<(u32, String, i64)>) -> String {
         let name = format!("ct${}${}", self.module, self.globals.len());
-        self.globals.push(ConstGlobal { name: name.clone(), bytes, align, relocs });
+        self.globals.push(ConstGlobal { name: name.clone(), bytes, align, relocs, vtable_trait: None });
+        name
+    }
+
+    /// Adds a `private` constant trait vtable global tagged with `vtable_trait` and returns its symbol name.
+    pub(super) fn add_vtable_global(
+        &mut self,
+        trait_key: String,
+        bytes: Vec<u8>,
+        align: u32,
+        relocs: Vec<(u32, String, i64)>,
+    ) -> String {
+        let name = format!("vt${}${}", self.module, self.globals.len());
+        self.globals.push(ConstGlobal {
+            name: name.clone(),
+            bytes,
+            align,
+            relocs,
+            vtable_trait: Some(trait_key),
+        });
         name
     }
 
@@ -715,6 +749,9 @@ impl Lowerer {
         // the function op points at its declaration
         fx.locate(b, source, func);
         let mut f = b.func(name);
+        if !self.reuse && h.export.is_none() && !self.root_entities.contains(&inst.f) && self.private_fns.contains(name) {
+            f.private();
+        }
         f.args(&args).returns(&returns);
         if let Some(exp) = &h.export
             && exp.cc != "dark"

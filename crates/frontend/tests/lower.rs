@@ -2147,3 +2147,326 @@ main :: fn() -> i64 {
 ";
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }
+
+#[test]
+fn pinned_marker_guarantees_pointer_abi_and_address_stability() {
+    let src = "\
+use core.base
+use core.ops
+use core.reflection.{ RelPtr, RelSlice }
+use core.slice.{ Slice }
+use core.str.{ str }
+use core.fmt.{ Writer }
+use core.dyn.{ Dyn }
+
+// Real `core.fmt.Writer` trait conformance: movable struct, zero `Pinned`, zero `unsafe`!
+ByteCounter :: struct {
+    total: usize,
+}
+extend ByteCounter: Writer {
+    write :: fn(inout self, bytes: Slice(u8)) {
+        self.total = self.total + bytes.len()
+    }
+}
+writeTwo :: fn(w: inout Dyn(Writer)) {
+    w.write(\"hi\".bytes)
+    w.write(\"dark!\".bytes)
+}
+
+// Trait used to inspect the live runtime address (`dynData().addr()`) of any pinned value
+Addr :: trait {
+    val :: fn(self) -> i64
+}
+
+extend RelPtr(i32): Addr {
+    val :: fn(self) -> i64 = self.off.to(i64)
+}
+
+// 8-byte intrusive vtable struct (<= 16 bytes!) that embeds `Pinned` — guaranteed pass-by-pointer!
+MiniWriter :: struct {
+    writeFn: fn(self: inout MiniWriter, delta: i64) -> i64,
+    @private _pin: Pinned = .{},
+}
+
+extend MiniWriter {
+    write :: fn(inout self, delta: i64) -> i64 = self.writeFn(self, delta)
+}
+
+extend MiniWriter: Addr {
+    val :: fn(self) -> i64 = 77
+}
+
+// Non-zero-offset container embedding `RelPtr(i32)` after an 8-byte field
+Holder :: struct {
+    pad: i64,
+    rel: RelPtr(i32),
+}
+
+// Intrusive vtable container embedding `MiniWriter` at offset 0
+CounterSink :: struct {
+    base: MiniWriter,
+    total: i64,
+}
+
+calleeRelAddr :: fn(r: in RelPtr(i32)) -> u64 {
+    d: Dyn(Addr) = r.asDyn(Addr)
+    return d.data.addr()
+}
+
+calleeRelRead :: fn(r: in RelPtr(i32)) -> i32 = r.off
+
+sinkWrite :: fn(self: inout MiniWriter, delta: i64) -> i64 {
+    d: Dyn(Addr) = self.asDyn(Addr)
+    return d.data.addr().to(i64) + delta
+}
+
+main :: fn() -> i64 {
+    // 1. 4-byte `RelPtr(i32)` (`@repr(transparent)` + ZST `Pinned`): size == 4, passed by `!llvm.ptr` with exact caller address!
+    r := RelPtr(i32).{ off = 42 }
+    callerD: Dyn(Addr) = r.asDyn(Addr)
+    if callerD.vtable.size() != 4 { return 1 }
+    if calleeRelAddr(r) != callerD.data.addr() { return 2 }
+    if calleeRelRead(r) != 42 { return 3 }
+    if callerD.val() != 42 { return 4 }
+
+    // 2. Field projection at non-zero byte offset (`h.rel` at offset 8) MUST pass exact field address!
+    h := Holder.{ pad = 99, rel = .{ off = 123 } }
+    fieldD: Dyn(Addr) = h.rel.asDyn(Addr)
+    if calleeRelAddr(h.rel) != fieldD.data.addr() { return 5 }
+    if calleeRelRead(h.rel) != 123 { return 6 }
+
+    // 3. 8-byte `MiniWriter` (`<= 16` bytes!) indirect vtable call `cw.base.write(7)` passes exact address of `cw.base`!
+    cw := CounterSink.{
+        base = .{ writeFn = sinkWrite },
+        total = 10,
+    }
+    sinkD: Dyn(Addr) = cw.base.asDyn(Addr)
+    if sinkD.vtable.size() != 8 { return 7 }
+    expected := sinkD.data.addr().to(i64) + 7
+    if cw.base.write(7) != expected { return 8 }
+
+    // 4. `core.fmt.Writer` trait via `inout Dyn(Writer)`: movable sink, zero `unsafe`!
+    bc := ByteCounter.{ total = 0 }
+    writeTwo(&bc)
+    if bc.total != 7 { return 9 }
+
+    return 0
+}
+";
+    // Verify lowered DIL IR: `calleeRelRead(r: in RelPtr(i32))` takes `!llvm.ptr`, NOT `i32`!
+    let (built, _, fe) = lowered_in(src).unwrap();
+    let pinned_ent = fe.session.well_known.pinned.expect("core.base.Pinned bound");
+    let sizer = dark_lang_frontend::types::layout::Sizer::eager(&fe.session, fe.sched.stages());
+    assert_eq!(sizer.entity(pinned_ent).unwrap().size, 0, "Pinned must be 0 bytes");
+    let ir_text = built.text();
+    assert!(
+        ir_text.contains("calleeRelRead") && ir_text.contains("(%r: !llvm.ptr) -> i32"),
+        "expected `calleeRelRead` to take `!llvm.ptr` for 4-byte `RelPtr(i32)`, got:\n{ir_text}"
+    );
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn dyn_devirtualization_and_vtable_compaction_end_to_end() {
+    use dark_lang_diagnostics::consumer::StringConsumer;
+    use dark_lang_dil::parser::{
+        pass::{PassManager, PassRegistry, Pipeline},
+        passes::{OPT, register_standard},
+    };
+
+    let src = "
+use core.dyn.Dyn
+
+// 1. Multi-implementor trait with unused methods & unused field: vtables must compact to 1 slot!
+Device :: fn.trait(r: Requires($T)) {
+    r.field(\"tag\", i64)
+    r.method(\"read\", fn(bias: i64) -> i64)
+    r.method(\"deadMethodOne\", fn() -> i64)
+    r.method(\"deadMethodTwo\", fn() -> i64)
+}
+
+SensorA :: struct { tag: i64, scale: i64 }
+extend SensorA: Device {
+    read :: fn(self, bias: i64) -> i64 = self.scale + bias
+    deadMethodOne :: fn(self) -> i64 = 111
+    deadMethodTwo :: fn(self) -> i64 = 222
+}
+
+SensorB :: struct { tag: i64, offset: i64 }
+extend SensorB: Device {
+    read :: fn(self, bias: i64) -> i64 = self.offset * 2 + bias
+    deadMethodOne :: fn(self) -> i64 = 333
+    deadMethodTwo :: fn(self) -> i64 = 444
+}
+
+readDevice :: fn(d: Dyn(Device), bias: i64) -> i64 = d.read(bias)
+
+// 2. Single-implementor trait: whole-program RTA must devirtualize opaque calls and remove vtable!
+OnlyOne :: trait {
+    compute :: fn(self, n: i64) -> i64
+    neverCalled :: fn(self) -> i64
+}
+
+Solo :: struct { base: i64 }
+extend Solo: OnlyOne {
+    compute :: fn(self, n: i64) -> i64 = self.base + n
+    neverCalled :: fn(self) -> i64 = 999
+}
+
+runSolo :: fn(x: Dyn(OnlyOne), n: i64) -> i64 = x.compute(n)
+
+main :: fn(pick: i64) -> i64 {
+    a := SensorA.{ tag = 1, scale = 10 }
+    b := SensorB.{ tag = 2, offset = 7 }
+    d: Dyn(Device) = if pick != 0 { a } else { b }
+    r1 := readDevice(d, 5)
+
+    s := Solo.{ base = 100 }
+    r2 := runSolo(s, 23)
+    return r1 + r2
+}
+";
+
+    let (mut built, name, _) = lowered_in(src).unwrap();
+    let before = built.text();
+    assert!(before.contains("dyn.call"), "frontend must emit dyn.call:\n{before}");
+    assert!(before.contains("vtable_trait"), "frontend must tag vtables:\n{before}");
+
+    // Run the DIL `OPT` pipeline (devirtualize + inline + sroa + compact-vtables + symbol-dce)
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse(OPT, &registry).expect("valid OPT pipeline");
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline);
+    let capture = StringConsumer::new();
+    let consumer: std::sync::Arc<dyn dark_lang_diagnostics::consumer::Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    manager
+        .run(&built.ctx, &mut built.module, &consumer, &codes)
+        .unwrap_or_else(|_| panic!("OPT failed:\n{}", capture.take()));
+
+    let after = built.text();
+    // 1. `Device` had 6 slots (size, align, 3 methods, 1 field = 48 bytes) -> compacted to 1 slot (8 bytes)!
+    assert!(after.contains("array<8xi8>"), "Device vtables should compact to 8 bytes:\n{after}");
+    assert!(!after.contains("array<48xi8>"), "uncompacted 48-byte Device vtables should be gone:\n{after}");
+    assert!(!after.contains("deadMethodOne"), "unused Device method 1 should be DCE'd:\n{after}");
+    assert!(!after.contains("deadMethodTwo"), "unused Device method 2 should be DCE'd:\n{after}");
+
+    // 2. `OnlyOne` had 1 implementor (`Solo`) -> fully devirtualized, `neverCalled` and its vtable gone!
+    assert!(!after.contains("neverCalled"), "unused OnlyOne method should be DCE'd:\n{after}");
+    assert!(!after.contains("OnlyOne"), "OnlyOne vtable and dyn.call should be completely gone:\n{after}");
+
+    // 3. Execute BOTH unoptimized and optimized modules on the VM and verify identical results!
+    assert_eq!(run(src, &[Value::Int(1)]).unwrap(), Value::Int(138));
+    assert_eq!(run(src, &[Value::Int(0)]).unwrap(), Value::Int(142));
+
+    let vm = Vm::new();
+    vm.add_built(&built).unwrap();
+    assert_eq!(vm.call(&name, &[Value::Int(1)]).unwrap(), Value::Int(138));
+    assert_eq!(vm.call(&name, &[Value::Int(0)]).unwrap(), Value::Int(142));
+
+    // 4. `OPT_SPECULATE` goes even further on the 2-implementor `Device` trait:
+    //    eliminates all remaining `dyn.call`s into guarded direct calls and inlines them!
+    let (mut spec_built, spec_name, _) = lowered_in(src).unwrap();
+    let spec_pipe = Pipeline::parse(dark_lang_dil::parser::passes::OPT_SPECULATE, &registry)
+        .expect("valid OPT_SPECULATE pipeline");
+    let mut spec_mgr = PassManager::new();
+    spec_mgr.set_pipeline(spec_pipe);
+    let spec_cap = StringConsumer::new();
+    let spec_cons: std::sync::Arc<dyn dark_lang_diagnostics::consumer::Consumer> = spec_cap.clone();
+    spec_mgr
+        .run(&spec_built.ctx, &mut spec_built.module, &spec_cons, &codes)
+        .unwrap_or_else(|_| panic!("OPT_SPECULATE failed:\n{}", spec_cap.take()));
+    let spec_after = spec_built.text();
+    assert!(!spec_after.contains("dyn.call"), "OPT_SPECULATE removes 2-target dyn.call:\n{spec_after}");
+    assert!(!spec_after.contains("dyn.slot_word"), "OPT_SPECULATE removes dyn.slot_word:\n{spec_after}");
+
+    let spec_vm = Vm::new();
+    spec_vm.add_built(&spec_built).unwrap();
+    assert_eq!(spec_vm.call(&spec_name, &[Value::Int(1)]).unwrap(), Value::Int(138));
+    assert_eq!(spec_vm.call(&spec_name, &[Value::Int(0)]).unwrap(), Value::Int(142));
+}
+
+#[test]
+fn empty_tag_structs_and_hot_loop_dyn_inlining_end_to_end() {
+    use dark_lang_diagnostics::consumer::StringConsumer;
+    use dark_lang_dil::parser::{
+        pass::{PassManager, PassRegistry, Pipeline},
+        passes::{OPT, register_standard},
+    };
+    use dark_lang_dil::vm::{Value, Vm};
+
+    let src = "use core.dyn.Dyn
+
+// 1. Empty tag structs acting purely as compile-time markers/tags.
+Metric :: struct {}
+ReadOnly :: struct {}
+
+withTags :: fn(m: Metric, x: i64, r: ReadOnly) -> i64 = x + 10
+makeTag :: fn() -> Metric = Metric.{}
+
+// 2. Two-implementor trait called inside a hot loop.
+Stepper :: trait {
+    step :: fn(self, acc: i64) -> i64
+}
+
+AddOne :: struct { bias: i64 }
+extend AddOne: Stepper {
+    step :: fn(self, acc: i64) -> i64 = acc + self.bias
+}
+
+AddDouble :: struct { bias: i64 }
+extend AddDouble: Stepper {
+    step :: fn(self, acc: i64) -> i64 = acc + self.bias * 2
+}
+
+runLoop :: fn(d: Dyn(Stepper), n: i64) -> i64 {
+    acc := 0
+    for i in 0..n {
+        acc = d.step(acc)
+    }
+    return acc
+}
+
+main :: fn(pick: i64, n: i64) -> i64 {
+    t := makeTag()
+    base := withTags(t, 5, ReadOnly.{})
+    a := AddOne.{ bias = 3 }
+    b := AddDouble.{ bias = 4 }
+    d: Dyn(Stepper) = if pick != 0 { a } else { b }
+    return base + runLoop(d, n)
+}
+";
+
+    let (mut built, name, _) = lowered_in(src).unwrap();
+    let before = built.text();
+    // Frontend elides zero-sized tag structs (`Metric`, `ReadOnly`) completely from IR!
+    assert!(!before.contains("struct<>"), "empty tag structs elided at lowering:\n{before}");
+
+    // Run `OPT` (which includes `speculate-devirt-loops`, `inline`, `elim-empty-structs`, `symbol-dce`).
+    let mut registry = PassRegistry::new();
+    register_standard(&mut registry);
+    let pipeline = Pipeline::parse(OPT, &registry).expect("valid OPT pipeline");
+    let mut manager = PassManager::new();
+    manager.set_pipeline(pipeline);
+    let capture = StringConsumer::new();
+    let consumer: std::sync::Arc<dyn dark_lang_diagnostics::consumer::Consumer> = capture.clone();
+    let codes = dark_lang_diagnostics::code_registry();
+    manager
+        .run(&built.ctx, &mut built.module, &consumer, &codes)
+        .unwrap_or_else(|_| panic!("OPT failed:\n{}", capture.take()));
+
+    let after = built.text();
+    assert!(!after.contains("dyn.call"), "hot-loop virtual calls specialized & inlined:\n{after}");
+    assert!(!after.contains("struct<>"), "no empty structs in optimized IR:\n{after}");
+
+    // Verify identical VM results before and after OPT:
+    // base = 15; pick=1 -> 15 + 5*3 = 30; pick=0 -> 15 + 5*8 = 55
+    assert_eq!(run(src, &[Value::Int(1), Value::Int(5)]).unwrap(), Value::Int(30));
+    assert_eq!(run(src, &[Value::Int(0), Value::Int(5)]).unwrap(), Value::Int(55));
+
+    let vm = Vm::new();
+    vm.add_built(&built).unwrap();
+    assert_eq!(vm.call(&name, &[Value::Int(1), Value::Int(5)]).unwrap(), Value::Int(30));
+    assert_eq!(vm.call(&name, &[Value::Int(0), Value::Int(5)]).unwrap(), Value::Int(55));
+}

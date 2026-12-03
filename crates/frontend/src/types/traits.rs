@@ -938,6 +938,8 @@ pub struct VTableMethod {
     pub receiver_mode: Mode,
     /// Non-receiver runtime parameter types (with `self` erased to `!llvm.ptr`).
     pub params: Box<[TypeId]>,
+    /// Parameter modes corresponding 1:1 to `params`.
+    pub param_modes: Box<[Mode]>,
     pub result: TypeId,
 }
 
@@ -1006,7 +1008,7 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
         let mut env = Env::new(of_file);
         env.bind(c.self_type, CtValue::Type(self_marker));
 
-        let (receiver_mode, params, result) = if tree.kind(req.node) == K::Const {
+        let (receiver_mode, params, param_modes, result) = if tree.kind(req.node) == K::Const {
             let fn_node = tree.child(req.node, 3);
             if tree.kind(fn_node) != K::Fn {
                 continue;
@@ -1015,6 +1017,7 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
             let ret_node = tree.child(fn_node, 2);
             let mut rmode = Mode::In;
             let mut p_tys = Vec::new();
+            let mut p_modes = Vec::new();
             for (pi, p) in tree.nodes(params_node).enumerate() {
                 if tree.kind(p) != K::Param {
                     continue;
@@ -1042,6 +1045,7 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
                     return Ok(Err(ObjectSafetyError::SelfInSignature(req.name)));
                 }
                 p_tys.push(pty);
+                p_modes.push(m);
             }
             let ret_ty = if tree.kind(ret_node) == K::None {
                 s.types.unit()
@@ -1052,7 +1056,7 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
                 }
                 r
             };
-            (rmode, p_tys.into_boxed_slice(), ret_ty)
+            (rmode, p_tys.into_boxed_slice(), p_modes.into_boxed_slice(), ret_ty)
         } else {
             // `r.method("name", fn(...) -> R)` in `fn.trait`
             let sig_arg = tree.nodes(req.node).nth(2);
@@ -1066,16 +1070,17 @@ pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLa
                             {
                                 return Ok(Err(ObjectSafetyError::SelfInSignature(req.name)));
                             }
-                            (Mode::In, params.clone(), *result)
+                            let p_modes = vec![Mode::Default; params.len()].into_boxed_slice();
+                            (Mode::In, params.clone(), p_modes, *result)
                         }
-                        _ => (Mode::In, Box::<[TypeId]>::default(), s.types.unit()),
+                        _ => (Mode::In, Box::<[TypeId]>::default(), Box::<[Mode]>::default(), s.types.unit()),
                     }
                 }
-                None => (Mode::In, Box::<[TypeId]>::default(), s.types.unit()),
+                None => (Mode::In, Box::<[TypeId]>::default(), Box::<[Mode]>::default(), s.types.unit()),
             }
         };
         let slot = VTABLE_HEADER_WORDS + methods.len() as u32;
-        methods.push(VTableMethod { name: req.name, slot, receiver_mode, params, result });
+        methods.push(VTableMethod { name: req.name, slot, receiver_mode, params, param_modes, result });
     }
 
     let mut vt_fields = Vec::new();

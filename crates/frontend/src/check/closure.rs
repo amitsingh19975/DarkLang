@@ -240,7 +240,7 @@ impl<'a> Checker<'a> {
             if t.kind(a) == K::NamedArg {
                 return self.unchecked(n, "a named argument to a function value");
             }
-            match self.value(a) {
+            match self.arg_value(a) {
                 Ok(v) => vals.push((a, v)),
                 Err(v) => return v,
             }
@@ -252,7 +252,7 @@ impl<'a> Checker<'a> {
         }
         let mut failed = false;
         for (&(a, v), &p) in vals.iter().zip(params.iter()) {
-            match self.fit(a, v, p) {
+            match self.fit_call_arg(a, v, p) {
                 Ok(()) => {}
                 // a wait (a header not made yet) or a node not checked yet: resumed, not failed
                 Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return v,

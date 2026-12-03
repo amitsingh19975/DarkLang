@@ -5,6 +5,8 @@ pub mod asm;
 pub mod builtin;
 pub mod cf;
 pub mod complex;
+/// The `dyn` dialect (`dyn` is a keyword in Rust).
+pub mod dyn_;
 pub mod func;
 /// The `gen` dialect (`gen` is a reserved word in Rust 2024).
 pub mod generic;

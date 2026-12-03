@@ -843,7 +843,7 @@ fn run_frontend(args: &Args) {
             eprintln!("error: the program has no function `{function}` to run");
             std::process::exit(1);
         };
-        let lowered = match dark_lang_frontend::lower::lower(&mut fe, &[main]) {
+        let mut lowered = match dark_lang_frontend::lower::lower(&mut fe, &[main]) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("error: {e}");
@@ -852,6 +852,22 @@ fn run_frontend(args: &Args) {
         };
         if consumer.seen_error() {
             std::process::exit(1);
+        }
+        if args.release {
+            let mut registry = PassRegistry::new();
+            register_standard(&mut registry);
+            let pipeline = Pipeline::parse(dark_lang_dil::parser::passes::OPT, &registry)
+                .expect("valid OPT pipeline");
+            let mut manager = PassManager::new();
+            manager.set_pipeline(pipeline);
+            let codes = dark_lang_diagnostics::code_registry();
+            let err_consumer: Arc<dyn Consumer> = StreamConsumer::stderr(ColorChoice::Auto);
+            if manager
+                .run(&lowered.built.ctx, &mut lowered.built.module, &err_consumer, &codes)
+                .is_err()
+            {
+                std::process::exit(1);
+            }
         }
         if args.dump_ir {
             println!("{}", lowered.built.text());

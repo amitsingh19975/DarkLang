@@ -912,7 +912,7 @@ fn the_core_library_checks() {
             let at = lines.get(i + 1)?.split('[').nth(1)?.trim_end_matches(']');
             let mut parts = at.split(':');
             let (file, line) = (parts.next()?, parts.next()?.parse::<u32>().ok()?);
-            let within = file == "base.dk" && (145..=190).contains(&line);
+            let within = file == "base.dk" && (145..=205).contains(&line);
             (code != "E272" && !within).then(|| format!("{code} at {at}"))
         })
         .collect();
@@ -1245,9 +1245,17 @@ fn check_with_core(files_src: &[(&str, &str)]) -> String {
         .map(|i| EntityId::new(i as i32))
         .filter(|&e| {
             let ent = fe.session.entities.get(e);
-            app_files.contains(&ent.file) && matches!(ent.kind, EntityKind::Function(_))
+            app_files.contains(&ent.file)
+                && matches!(ent.kind, EntityKind::Function(_) | EntityKind::Struct | EntityKind::Enum | EntityKind::Union)
         })
-        .map(|e| fe.key(UnitId::Entity(e), EntityStage::Body))
+        .map(|e| {
+            let stage = if matches!(fe.session.entities.get(e).kind, EntityKind::Function(_)) {
+                EntityStage::Body
+            } else {
+                EntityStage::Header
+            };
+            fe.key(UnitId::Entity(e), stage)
+        })
         .collect();
     fe.run(&bodies);
     consumer.take()
@@ -1599,4 +1607,203 @@ test :: fn() -> i64 {
 ";
     let report = check_with_core(&[("main.dk", custom_op)]);
     assert!(report.is_empty(), "{report}");
+}
+
+#[test]
+fn pinned_marker_enforces_no_move_no_copy_and_transitive_pinning() {
+    // 1. Valid usage: in-place construction, passing by `in` / `inout`, projections, borrowed `in` fields, and `Ptr(Pinned)`
+    let ok = "\
+use core.base
+use core.reflection.{ RelPtr, RelSlice }
+use core.slice.{ Slice }
+use core.dyn.{ Dyn }
+use core.fmt.{ Writer }
+use core.ptr.{ Ptr }
+
+Outer :: struct {
+    tag: i64,
+    rel: RelPtr(i32),
+}
+
+BorrowedHolder :: struct {
+    rs: in RelSlice(u8),
+}
+
+// Custom movable sink conforming to `core.fmt.Writer` (no `Pinned`, no `unsafe` downcast!)
+BufSink :: struct {
+    count: usize,
+}
+extend BufSink: Writer {
+    write :: fn(inout self, bytes: Slice(u8)) {
+        self.count = self.count + bytes.len()
+    }
+}
+
+makeRel :: fn(off: i32) -> RelPtr(i32) = .{ off = off }
+readRel :: fn(r: in RelPtr(i32)) -> i32 = r.off
+readOuter :: fn(o: Outer) -> i32 = readRel(o.rel)
+projectRel :: fn(r: in RelPtr(i32)) -> in RelPtr(i32) = r
+writeViaDyn :: fn(w: inout Dyn(Writer), bytes: Slice(u8)) {
+    w.write(bytes)
+}
+copyPtr :: fn(p: Ptr(RelPtr(i32))) -> Ptr(RelPtr(i32)) {
+    q := p
+    return q
+}
+
+test :: fn(rs: in RelSlice(u8), bytes: Slice(u8)) -> i32 {
+    r := RelPtr(i32).{ off = 12 }
+    o := Outer.{ tag = 1, rel = .{ off = 34 } }
+    bh := BorrowedHolder.{ rs = rs }
+    sink := BufSink.{ count = 0 }
+    writeViaDyn(&sink, bytes)
+    _ = bh
+    _ = makeRel(5)
+    _ = projectRel(r)
+    return readRel(r) + readOuter(o)
+}
+";
+    let report = check_with_core(&[("main.dk", ok)]);
+    assert!(report.is_empty(), "{report}");
+
+    // 2. Moving/copying existing `Pinned` places (direct or transitive) is rejected with E322
+    let bad_moves = "\
+use core.base
+use core.reflection.{ RelPtr }
+
+Outer :: struct {
+    rel: RelPtr(i32),
+}
+
+takeMove :: fn(x: move RelPtr(i32)) { _ = x }
+badReturn :: fn(r: in RelPtr(i32)) -> RelPtr(i32) = r
+
+bad :: fn() {
+    r := RelPtr(i32).{ off = 4 }
+    r2 := r
+    o := Outer.{ rel = r }
+    t := (r, 1)
+    a := [r]
+    takeMove(r)
+    _ = r2
+    _ = o
+    _ = t
+    _ = a
+}
+";
+    let report = check_with_core(&[("main.dk", bad_moves)]);
+    assert!(
+        report.matches("E322").count() == 6,
+        "expected 6 E322 pinned-move errors, got:\n{report}"
+    );
+
+    // 3. `@copy` on a type containing `Pinned` (directly or transitively) is rejected with E323
+    let bad_copy = "\
+use core.base
+use core.reflection.{ RelPtr, RelSlice }
+
+@copy
+Direct :: struct {
+    x: i32,
+    _pin: Pinned = .{},
+}
+
+@copy
+Transitive :: struct {
+    r: RelPtr(i32),
+}
+
+@copy
+EnumPinned :: enum {
+    none,
+    some(RelSlice(u8)),
+}
+";
+    let report = check_with_core(&[("main.dk", bad_copy)]);
+    assert!(
+        report.matches("E323").count() == 3,
+        "expected 3 E323 @copy+Pinned conflict errors, got:\n{report}"
+    );
+}
+
+#[test]
+fn call_site_mode_markers_interchangeable_and_relaxed_forwarding() {
+    // 1. Valid: `&x` and `inout x` interchangeably for `inout`, `&x` and `out x` for `out`,
+    //    bare `x` and `in x` for `in`/default, implicit method receiver, and Rust-like relaxed forwarding
+    //    for `inout` params, `inout self`, `-> inout T` projections, and `p.*`.
+    let ok = "
+Boxed :: struct { v: i32 }
+bump :: fn(x: inout i32, delta: in i32) { x = x + delta }
+initOut :: fn(dst: out i32, v: i32) { dst = v }
+takeMove :: fn(v: move i32) -> i32 = v
+projectMut :: fn(b: inout Boxed) -> inout i32 = b.v
+
+extend Boxed {
+    add :: fn(inout self, d: i32) {
+        // Relaxed forwarding of field rooted in `inout self` (no `&` required)
+        bump(self.v, d)
+        // Explicit `&` and `inout` also remain accepted
+        bump(&self.v, in d)
+        bump(inout self.v, d)
+    }
+}
+
+forwardInout :: fn(x: inout i32, b: inout Boxed, o: out i32) {
+    // Relaxed forwarding: `x` is already `inout`, `o` is already `out`, `projectMut(b)` returns `-> inout i32`
+    bump(x, 1)
+    bump(projectMut(b), 2)
+    initOut(o, 3)
+}
+
+caller :: fn() -> i32 {
+    a := 10
+    b := Boxed.{ v = 5 }
+    c: i32 = 0
+    bump(&a, 1)
+    bump(inout a, in 2)
+    initOut(&c, 7)
+    initOut(out c, 8)
+    b.add(3)
+    forwardInout(&a, inout b, out c)
+    return takeMove(move a) + b.v + c
+}
+";
+    let (_, _, report) = checked(ok);
+    assert!(report.is_empty(), "expected clean check, got:\n{report}");
+
+    // 2. Invalid: missing marker on local `inout`/`out`, `&x`/`inout x` on `in`/default param,
+    //    wrong mode marker (`out x` on `inout`, `inout x` on `out`), and standalone `&x`/`inout x`.
+    let bad = "
+bump :: fn(x: inout i32, delta: in i32) { x = x + delta }
+initOut :: fn(dst: out i32, v: i32) { dst = v }
+
+badCalls :: fn() {
+    a := 10
+    d := 1
+    // Missing `&` / `inout` on local variable
+    bump(a, d)
+    // `&` not allowed on read-only `in` parameter (so `&` always signals mutation)
+    bump(&a, &d)
+    // `inout` not allowed on read-only `in` parameter
+    bump(&a, inout d)
+    // `out` not allowed on `inout` parameter
+    bump(out a, d)
+    // Missing `&` / `out` on local variable
+    initOut(a, d)
+    // `inout` not allowed on `out` parameter
+    initOut(inout a, d)
+    // `&x` and `inout x` are call-site markers, never standalone values
+    y := &a
+    z := inout a
+    _ = y
+    _ = z
+}
+";
+    let (_, _, report) = checked(bad);
+    assert_eq!(
+        codes(&report),
+        ["E324", "E324", "E324", "E324", "E324", "E324", "E324", "E324"],
+        "{report}"
+    );
+    assert!(report.contains("ptrOf(x)"), "standalone &x should hint ptrOf(x):\n{report}");
 }

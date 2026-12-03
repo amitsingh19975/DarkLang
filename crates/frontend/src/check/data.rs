@@ -38,7 +38,12 @@ impl<'a> Checker<'a> {
         let mut tys = SmallVec::<[TypeId; 4]>::new();
         for &(_, e) in &elems {
             match self.value(e) {
-                Ok(Val::Typed(t)) => tys.push(t),
+                Ok(Val::Typed(t)) => {
+                    if let Err(v) = self.check_not_pinned_move(e, t) {
+                        return v;
+                    }
+                    tys.push(t);
+                }
                 Ok(_) => return Visit::Soft,
                 Err(v) => return v,
             }
@@ -68,7 +73,14 @@ impl<'a> Checker<'a> {
         for (&(_, e), &ty) in self.tuple_elems(n).iter().zip(want) {
             let v = self.value(e)?;
             match self.fit(e, v, ty) {
-                Ok(()) => {}
+                Ok(()) => {
+                    if let Err(v) = self.check_not_pinned_move(e, ty) {
+                        match v {
+                            Visit::Wait(_) | Visit::Blocked => return Err(v),
+                            _ => failed = true,
+                        }
+                    }
+                }
                 // a wait (a header not made yet) or a node not checked yet: resumed, not failed
                 Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
                 Err(_) => failed = true,
@@ -87,7 +99,9 @@ impl<'a> Checker<'a> {
         let mut tys = SmallVec::<[TypeId; 4]>::new();
         for &(_, e) in &elems {
             let v = self.value(e)?;
-            tys.push(self.settle(e, v)?);
+            let ty = self.settle(e, v)?;
+            self.check_not_pinned_move(e, ty)?;
+            tys.push(ty);
         }
         let names: Box<[IdentifierId]> = elems.iter().filter_map(|(name, _)| *name).collect();
         let ty = self.s.types.intern(Type::Tuple { elems: tys.into_iter().collect(), names });
@@ -153,15 +167,20 @@ impl<'a> Checker<'a> {
         let mut first: Option<TypeId> = None;
         for &e in &elems {
             match self.value(e) {
-                Ok(Val::Typed(t)) => match first {
-                    None => first = Some(t),
-                    Some(f) if f == t || t == self.never() => {}
-                    Some(f) => {
-                        let (expected, found) = (self.ty_name(f), self.ty_name(t));
-                        let help = "an array's elements are one type";
-                        return self.report(e, Problem::Mismatch { expected, found }.help(help));
+                Ok(Val::Typed(t)) => {
+                    if let Err(v) = self.check_not_pinned_move(e, t) {
+                        return v;
                     }
-                },
+                    match first {
+                        None => first = Some(t),
+                        Some(f) if f == t || t == self.never() => {}
+                        Some(f) => {
+                            let (expected, found) = (self.ty_name(f), self.ty_name(t));
+                            let help = "an array's elements are one type";
+                            return self.report(e, Problem::Mismatch { expected, found }.help(help));
+                        }
+                    }
+                }
                 Ok(_) => return Visit::Soft,
                 Err(v) => return v,
             }
@@ -189,7 +208,14 @@ impl<'a> Checker<'a> {
         for &e in &elems {
             let v = self.value(e)?;
             match self.fit(e, v, elem) {
-                Ok(()) => {}
+                Ok(()) => {
+                    if let Err(v) = self.check_not_pinned_move(e, elem) {
+                        match v {
+                            Visit::Wait(_) | Visit::Blocked => return Err(v),
+                            _ => failed = true,
+                        }
+                    }
+                }
                 // a wait (a header not made yet) or a node not checked yet: resumed, not failed
                 Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
                 Err(_) => failed = true,
