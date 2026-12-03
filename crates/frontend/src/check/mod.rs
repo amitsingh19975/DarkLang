@@ -11,8 +11,11 @@ mod call;
 mod closure;
 mod control;
 mod data;
+mod dyn_;
 mod expr;
 mod generic;
+mod infer;
+mod keypath;
 mod overload;
 mod pattern;
 mod record;
@@ -56,6 +59,8 @@ pub enum Val {
     Member(IdentifierId),
     /// `.{ x = 1 }`: a value of the struct it is given (the `ImplicitStruct` node).
     Struct(NodeId),
+    /// `\.name`, `\.a.b`: a root-inferred key path finished once its reader supplies `Root`.
+    KeyPath(NodeId),
     /// `.circle(r)`: a variant with its payload, of the enum it is given (the `Call` node).
     Variant(NodeId),
     /// `{ |a, b| ... }` with a parameter of no written type: the function type it is given types them (the `Closure`).
@@ -68,6 +73,13 @@ pub enum Val {
     Array(NodeId),
     /// `"{n} items"`: where it goes decides what it is (`Text`, a type with `fromText`, or the default `String`).
     Interp(NodeId),
+    /// `x.asDyn(Tr)` or `x.asDyn()`: where it goes decides the target dynamic container (or `@compiler(Dyn.default)`).
+    DynCast(NodeId),
+    /// An `if`/`else` or `match` with soft or heterogeneous branches: takes the expected type (or coalesces siblings).
+    Branch(NodeId),
+    /// Any generic call, operator, or generic static method whose return-type generics wait on an expected type
+    /// (`1 + 2`, `1 ** 2`, `add(1, 2)`, `wrap(42)`, `Box.empty()`, `makeNone()`).
+    DeferredCall(NodeId),
     /// A `builtin.*` call or an `#ir` snippet with no `-> T`: the compiler's or the IR's, which says nothing of its
     /// type; it is the type of where it goes (the `Call` or `Form` node).
     Opaque(NodeId),
@@ -86,6 +98,25 @@ pub struct Method {
 pub struct ByResult {
     pub(super) what: CalleeDesc,
     pub(super) fits: SmallVec<[(EntityId, SmallVec<[TypeId; 4]>, TypeId); 2]>,
+    pub(super) args: SmallVec<[(NodeId, Val); 4]>,
+}
+
+/// Extension context attached to a deferred generic call candidate.
+#[derive(Clone)]
+pub(super) enum DeferredExt {
+    /// Unbound static method on a generic extension (`Box.empty()`, `Box.of(42)`):
+    /// bind `ext`'s `nb` binders from the expected type and/or arguments.
+    Unbound { ext: EntityId, target: TypeId, nb: usize },
+    /// Already-bound extension instance (`box_val.pairWith(1)` or an operator defined in a generic `extend`):
+    /// replay `(ext, args)` into `self.instances`.
+    Bound { ext: EntityId, args: SmallVec<[CtValue; 2]> },
+}
+
+/// A generic call or operator whose return-type generics are inferred top-down from the expected return type
+/// (`b: Box(i32) = Box.empty()`, `o: Option(i64) = makeNone()`, `x: i64 = 1 + 2 * 3`, `x: i64 = add(1, 2)`).
+pub struct DeferredCall {
+    pub(super) what: CalleeDesc,
+    pub(super) candidates: SmallVec<[(EntityId, Option<DeferredExt>); 2]>,
     pub(super) args: SmallVec<[(NodeId, Val); 4]>,
 }
 
@@ -307,6 +338,8 @@ pub struct Walk {
     /// Calls whose candidates fit alike but give different results (`parse(s)` as an `i32` or an `f64`): each candidate
     /// with its parameter and result types and the arguments, until the type expected where the call is read picks one.
     pub(super) by_result: FastMap<NodeId, ByResult>,
+    /// Generic calls and generic static methods waiting on the expected return type (`b: Box(i32) = Box.empty()`).
+    pub(super) deferred_calls: FastMap<NodeId, DeferredCall>,
 }
 
 /// What a visit reads: the session, the stages, this body's file and its side tables, the function's header.
@@ -361,6 +394,7 @@ impl Walk {
             arms_bloom: 0,
             ct_conds: dark_lang_adt::map::FastSet::default(),
             by_result: FastMap::default(),
+            deferred_calls: FastMap::default(),
         }
     }
 
@@ -397,6 +431,7 @@ impl Walk {
         self.arms_bloom = 0;
         self.ct_conds.clear();
         self.by_result.clear();
+        self.deferred_calls.clear();
         // Single backwards pass over post-order nodes: a parent precedes its descendants, so `#run` jumps straight over
         // its child subtree and `Quote` skips its descendants in one pass.
         let mut i = end + 1;
@@ -410,7 +445,7 @@ impl Walk {
                     i = lo;
                 }
                 // a local's written type, a struct literal's type: folded by their node, not read as values
-                K::Var => {
+                K::Var | K::Const => {
                     let ty = tree.child(n, 2);
                     if tree.kind(ty) != K::None {
                         skip_subtree(tree, side, ty);
@@ -456,6 +491,14 @@ impl Walk {
                 K::Labeled => side.set(tree.child(n, 0), NodeState::Skipped, None),
                 // a quote is code, not values: what it holds is checked where it is inserted
                 K::Quote => {
+                    let lo = first(tree, n).index();
+                    for j in lo..i {
+                        side.set(NodeId::new(j as i32), NodeState::Skipped, None);
+                    }
+                    i = lo;
+                }
+                // a key path's children are type/member steps resolved together at the `KeyPath` node
+                K::KeyPath => {
                     let lo = first(tree, n).index();
                     for j in lo..i {
                         side.set(NodeId::new(j as i32), NodeState::Skipped, None);
@@ -730,6 +773,7 @@ impl<'a> Checker<'a> {
                 Err(v) => v,
             },
             K::Var => self.var(n),
+            K::Const => self.local_const(n),
             // a call of `.circle(r)`: the enum it is given decides it
             K::Call if t.kind(t.child(n, 0)) == K::ImplicitMember => Visit::Soft,
             K::Call => self.call(n),
@@ -746,8 +790,34 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Form => self.form(n),
-            K::Block | K::List | K::NamedArg | K::FieldInit | K::StructBase | K::Discard => Visit::Done(self.unit()),
+            K::Discard => {
+                let inner = t.child(n, 0);
+                if self.side.state(inner) == NodeState::Soft
+                    && let Ok(v) = self.value(inner)
+                    && let Err(visit) = self.settle(inner, v)
+                {
+                    return visit;
+                }
+                Visit::Done(self.unit())
+            }
+            K::Block => {
+                // Statement-boundary wall: settle any non-last soft expression statements (and the last statement
+                // if this is the root block of a function body, whose value isn't consumed by a parent expression).
+                let children: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
+                let count = if n.index() == self.walk.end { children.len() } else { children.len().saturating_sub(1) };
+                for &child in children.iter().take(count) {
+                    if self.side.state(child) == NodeState::Soft
+                        && let Ok(v) = self.value(child)
+                        && let Err(visit) = self.settle(child, v)
+                    {
+                        return visit;
+                    }
+                }
+                Visit::Done(self.unit())
+            }
+            K::List | K::NamedArg | K::FieldInit | K::StructBase => Visit::Done(self.unit()),
             K::ImplicitMember | K::ImplicitStruct => Visit::Soft,
+            K::KeyPath => self.keypath_visit(n),
             K::Member => self.member_read(n),
             K::ClosureParam => self.closure_param(n),
             K::Closure => self.closure(n),
@@ -932,7 +1002,7 @@ impl<'a> Checker<'a> {
     /// literal takes it, a value of another type is a mismatch. Nothing is converted.
     fn ascribe(&mut self, n: NodeId) -> Visit {
         let (base, ty) = (self.tree.child(n, 0), self.tree.child(n, 1));
-        let t = match self.fold_type_quiet(ty) {
+        let t = match self.fold_type_quiet_with_infer(ty) {
             Ok(Some(t)) => t,
             Ok(None) => {
                 let p = Problem::Fold(FoldProblem::NotAType).help("`e.(T)` says which type `e` is: `zero().(i64)`");
@@ -944,8 +1014,8 @@ impl<'a> Checker<'a> {
             Ok(v) => v,
             Err(v) => return v,
         };
-        match self.fit(base, v, t) {
-            Ok(()) => Visit::Done(t),
+        match self.resolve_expected(base, v, t) {
+            Ok(resolved) => Visit::Done(resolved),
             Err(v) => v,
         }
     }

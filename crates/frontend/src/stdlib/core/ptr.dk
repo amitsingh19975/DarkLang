@@ -25,7 +25,8 @@ use.syntax .syntax
 /// }
 /// ```
 @compiler(Ptr)
-Ptr :: struct($T: type, transparent) {
+@repr(transparent)
+Ptr :: struct($T: type) {
     @private
     raw: builtin.ptr.make(T)
 }

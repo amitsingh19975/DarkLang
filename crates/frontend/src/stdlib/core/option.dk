@@ -20,7 +20,8 @@ use.syntax .syntax
 /// assert(empty.isNone())
 /// ```
 @compiler(Option)
-Option :: enum($T: type, packed) {
+@repr(packed)
+Option :: enum($T: type) {
     /// No value present.
     none,
     /// A present value of type `T`.

@@ -12,6 +12,7 @@ pub struct CommonIds {
     // Attributes, flavours, visibility
     pub compiler: IdentifierId,
     pub export: IdentifierId,
+    pub repr: IdentifierId,
     pub doc: IdentifierId,
     pub hidden: IdentifierId,
     pub include: IdentifierId,
@@ -31,6 +32,7 @@ pub struct CommonIds {
     // Types, modes, repr words
     pub self_: IdentifierId,
     pub self_type: IdentifierId,
+    pub wildcard: IdentifierId,
     pub type_kw: IdentifierId,
     pub type_field: IdentifierId,
     pub c: IdentifierId,
@@ -109,6 +111,7 @@ impl CommonIds {
         CommonIds {
             compiler: w("compiler"),
             export: w("export"),
+            repr: w("repr"),
             doc: w("doc"),
             hidden: w("hidden"),
             include: w("include"),
@@ -127,6 +130,7 @@ impl CommonIds {
             trait_: w("trait"),
             self_: w("self"),
             self_type: w("Self"),
+            wildcard: w("_"),
             type_kw: w("type"),
             type_field: w("Type"),
             c: w("c"),

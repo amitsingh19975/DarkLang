@@ -715,7 +715,8 @@ fn doc_hidden_members_and_doc_opaque_hide_struct_and_enum_bodies() {
 //! Test module for hidden fields, hidden variants, and `@doc(opaque)`.
 
 /// All fields hidden via `@doc(hidden)`.
-Handle :: struct(transparent) {
+@repr(transparent)
+Handle :: struct {
     @doc(hidden)
     raw: u64,
 }
@@ -760,7 +761,7 @@ SecretKind :: enum {
 
     // 1. All-hidden struct fields -> `{ /* internal */ }` and empty Fields table.
     let handle = by_name("Handle");
-    assert_eq!(handle.signature, "Handle :: struct(transparent) { /* internal */ }");
+    assert_eq!(handle.signature, "@repr(transparent)\nHandle :: struct { /* internal */ }");
     assert!(handle.fields.is_empty());
 
     // 2. Partial hidden struct field -> visible field + `/* ... */`, only visible in Fields table.
@@ -1033,7 +1034,7 @@ extend Vec2: Show {
 dot :: fn(a: Vec2, b: Vec2) -> i32 = a.x * b.x + a.y * b.y
 
 /// Constructor returning `Vec2`.
-origin :: fn() -> Vec2 = Vec2 { x = 0, y = 0 }
+origin :: fn() -> Vec2 = Vec2.{ x = 0, y = 0 }
 ",
     );
     let extra_file = f.add_file(

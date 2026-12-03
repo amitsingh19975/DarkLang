@@ -200,13 +200,25 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    /// `Point{ x = 0, y }` against a struct: the named fields' patterns (a bare name binds the field).
+    /// `Point.{ x = 0, y }` or `.{ x = 0, y }` against a struct: the named fields' patterns (a bare name binds the field).
     fn struct_pattern(&mut self, p: NodeId, ty: TypeId) -> Result<(), Visit> {
         let t = self.tree;
-        let written = self.fold_type(t.child(p, 0))?;
-        if written != ty {
-            let (expected, found) = (self.ty_name(ty), self.ty_name(written));
-            return self.problem(t.child(p, 0), Problem::Mismatch { expected, found });
+        let written_node = t.child(p, 0);
+        if t.kind(written_node) != K::None {
+            let written = self.fold_type(written_node)?;
+            if written != ty {
+                let (expected, found) = (self.ty_name(ty), self.ty_name(written));
+                return self.problem(written_node, Problem::Mismatch { expected, found });
+            }
+        } else {
+            let is_record = matches!(
+                self.s.types.get(ty),
+                Type::Nominal { entity, .. } if self.s.entities.get(*entity).kind == EntityKind::Struct
+            );
+            if !is_record {
+                let ty_name = self.ty_name(ty);
+                return self.problem(p, Problem::PatternMismatch(ty_name));
+            }
         }
         for field in t.nodes(p).skip(1) {
             let name_node = t.child(field, 0);
@@ -393,8 +405,9 @@ impl<'a> Checker<'a> {
             let help = format!("add an arm for each, or `_` for the rest:\n{}", arms.join("\n"));
             return self.report(n, Problem::NotExhaustive(names.join(", ")).help(help));
         }
-        match self.join(&values) {
-            Ok(t) => Visit::Done(t),
+        match self.join_or_soft(&values) {
+            Ok(Some(t)) => Visit::Done(t),
+            Ok(None) => Visit::Soft,
             Err(v) => v,
         }
     }
@@ -409,6 +422,212 @@ impl<'a> Checker<'a> {
         match t.kind(last) {
             K::Discard | K::Var | K::Const | K::Assign | K::Use | K::UseSyntax | K::Extend => Ok(None),
             _ => self.value(last).map(Some),
+        }
+    }
+
+    /// True if `n` is an `if`/`#if` (with `else`) or `match` form whose branches may be fitted bidirectionally.
+    pub(super) fn is_branch_form(&self, n: NodeId) -> bool {
+        let Some(form) = self.tree.form(n) else { return false };
+        match form.builtin {
+            Some(BuiltinForm::Match) => true,
+            Some(BuiltinForm::If | BuiltinForm::CtIf) => {
+                let mut caps = self.tree.nodes(n);
+                let cond = caps.next();
+                let _then = caps.next();
+                let _elifs = caps.next();
+                let else_ = caps.next();
+                let has_else = else_.is_some_and(|e| self.tree.kind(e) != K::None);
+                // `#if` with unknown condition stays `Val::Opaque`, not `Val::Branch`.
+                if form.builtin == Some(BuiltinForm::CtIf) && cond.is_some_and(|c| self.side.known(c).is_none()) {
+                    return false;
+                }
+                has_else
+            }
+            _ => false,
+        }
+    }
+
+    /// Active branch body nodes of an `if`/`#if` or `match` form.
+    pub(super) fn branch_bodies(&self, form: NodeId) -> SmallVec<[NodeId; 4]> {
+        let t = self.tree;
+        let Some(f) = t.form(form) else { return SmallVec::new() };
+        let captures: SmallVec<[NodeId; 4]> = t.nodes(form).collect();
+        match f.builtin {
+            Some(BuiltinForm::If | BuiltinForm::CtIf) if captures.len() >= 4 && t.kind(captures[3]) != K::None => {
+                let mut branches = SmallVec::new();
+                let mut arms: SmallVec<[(NodeId, NodeId); 4]> = SmallVec::new();
+                arms.push((captures[0], captures[1]));
+                for arm in t.nodes(captures[2]) {
+                    let mut parts = t.nodes(arm);
+                    if let (Some(c), Some(body)) = (parts.next(), parts.next()) {
+                        arms.push((c, body));
+                    }
+                }
+                let mut decided = false;
+                for (c, body) in arms {
+                    match self.side.known(c) {
+                        Some(false) => continue,
+                        Some(true) => {
+                            branches.push(body);
+                            decided = true;
+                            break;
+                        }
+                        None => branches.push(body),
+                    }
+                }
+                if !decided {
+                    branches.push(captures[3]);
+                }
+                branches
+            }
+            Some(BuiltinForm::Match) if captures.len() >= 2 => {
+                t.nodes(captures[1]).map(|arm| t.child(arm, 2)).collect()
+            }
+            _ => SmallVec::new(),
+        }
+    }
+
+    /// Joins branches eagerly if a single concrete type fits all live branches; returns `Ok(None)` (`Visit::Soft`)
+    /// when all live branches are soft or concrete branches need an outer expected type (e.g. `Dyn(Shape)`).
+    fn join_or_soft(&mut self, values: &[(NodeId, Option<Val>)]) -> Result<Option<TypeId>, Visit> {
+        let never = self.never();
+        let live: SmallVec<[(NodeId, Option<Val>); 4]> = values
+            .iter()
+            .copied()
+            .filter(|(_, v)| !matches!(v, Some(Val::Typed(t)) if *t == never))
+            .collect();
+        if live.is_empty() {
+            return Ok(Some(never));
+        }
+        if live.iter().any(|(_, v)| v.is_none()) {
+            return Ok(Some(self.unit()));
+        }
+        let typed = live.iter().find_map(|(_, v)| match v {
+            Some(Val::Typed(t)) => Some(*t),
+            _ => None,
+        });
+        match typed {
+            Some(t) if live.iter().all(|&(_, v)| self.fits(v.expect("a value"), t)) => {
+                for &(n, v) in &live {
+                    let v = v.expect("a value");
+                    if !matches!(v, Val::Typed(vt) if vt == t) {
+                        let at = if self.tree.kind(n) == K::Block { self.tree.nodes(n).last().unwrap_or(n) } else { n };
+                        self.fit(at, v, t)?;
+                    }
+                }
+                Ok(Some(t))
+            }
+            // Either all branches are soft (`if c { 1 } else { 2 }`, `if c { .some(1) } else { .none }`),
+            // or concrete branches disagree (could coerce to `Dyn(Tr)` if expected, else settles to `()`).
+            _ => Ok(None),
+        }
+    }
+
+    /// Fast candidate check: can every live branch of `br` fit `ty`?
+    pub(super) fn branch_fits(&self, br: NodeId, ty: TypeId) -> bool {
+        let never = self.never();
+        let bodies = self.branch_bodies(br);
+        if bodies.is_empty() {
+            return false;
+        }
+        for b in bodies {
+            let tail = if self.tree.kind(b) == K::Block {
+                match self.tree.nodes(b).last() {
+                    Some(last) if !matches!(self.tree.kind(last), K::Discard | K::Var | K::Const | K::Assign | K::Use | K::UseSyntax | K::Extend) => last,
+                    _ => return ty == self.unit(),
+                }
+            } else {
+                b
+            };
+            if self.side.ty(tail) == Some(never) {
+                continue;
+            }
+            if let Some(t) = self.side.ty(tail) {
+                if !self.fits(Val::Typed(t), ty) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Fits every live branch of a soft `if`/`match` form `br` directly to `expected`.
+    pub(super) fn fit_branch(&mut self, _at: NodeId, br: NodeId, expected: TypeId) -> Result<(), Visit> {
+        let never = self.never();
+        let bodies = self.branch_bodies(br);
+        let mut failed = false;
+        for b in bodies {
+            let Some(v) = self.branch_value(b)? else {
+                if expected != self.unit() && expected != self.s.types.error() {
+                    let exp_name = self.ty_name(expected);
+                    self.report(b, Problem::Mismatch { expected: exp_name, found: "()".into() });
+                    failed = true;
+                }
+                continue;
+            };
+            if matches!(v, Val::Typed(t) if t == never) {
+                continue;
+            }
+            let tail = if self.tree.kind(b) == K::Block { self.tree.nodes(b).last().unwrap_or(b) } else { b };
+            match self.fit(tail, v, expected) {
+                Ok(()) => {}
+                Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
+                Err(_) => failed = true,
+            }
+        }
+        if failed {
+            return Err(Visit::Error);
+        }
+        self.side.set(br, NodeState::Done, Some(expected));
+        Ok(())
+    }
+
+    /// Settles an unconstrained soft `if`/`match` form `br` using within-expression sibling coalescing.
+    pub(super) fn settle_branch(&mut self, at: NodeId, br: NodeId) -> Result<TypeId, Visit> {
+        let never = self.never();
+        let bodies = self.branch_bodies(br);
+        let mut live: SmallVec<[(NodeId, Val); 4]> = SmallVec::new();
+        for b in bodies {
+            let Some(v) = self.branch_value(b)? else {
+                self.side.set(br, NodeState::Done, Some(self.unit()));
+                return Ok(self.unit());
+            };
+            if matches!(v, Val::Typed(t) if t == never) {
+                continue;
+            }
+            let tail = if self.tree.kind(b) == K::Block { self.tree.nodes(b).last().unwrap_or(b) } else { b };
+            live.push((tail, v));
+        }
+        if live.is_empty() {
+            self.side.set(br, NodeState::Done, Some(never));
+            return Ok(never);
+        }
+        // If concrete branches disagreed (e.g. `if c { a() } else { b() }` as a statement), settle to `()`.
+        if live.iter().any(|(_, v)| matches!(v, Val::Typed(_))) {
+            self.side.set(br, NodeState::Done, Some(self.unit()));
+            return Ok(self.unit());
+        }
+        // Within-expression sibling coalescing for soft branches:
+        let (settled, target) = if live.iter().all(|&(_, v)| matches!(v, Val::Int(_))) {
+            (None, Some(self.default_type(DefaultType::Int)?))
+        } else if live.iter().all(|&(_, v)| matches!(v, Val::Real(_))) {
+            (None, Some(self.default_type(DefaultType::Float)?))
+        } else if let Some(&(tail, v)) = live.iter().find(|&&(_, v)| {
+            matches!(v, Val::DeferredCall(_) | Val::Tuple(_) | Val::Array(_) | Val::DynCast(_) | Val::Interp(_))
+        }) {
+            (Some(tail), Some(self.settle(tail, v)?))
+        } else {
+            (None, None)
+        };
+        match target {
+            Some(ty) if live.iter().all(|&(t, v)| Some(t) == settled || self.fits(v, ty)) => {
+                self.fit_branch(at, br, ty)?;
+                Ok(ty)
+            }
+            _ => {
+                self.side.set(br, NodeState::Done, Some(self.unit()));
+                Ok(self.unit())
+            }
         }
     }
 
@@ -505,8 +724,9 @@ impl<'a> Checker<'a> {
                             Err(v) => return v,
                         }
                     }
-                    return match self.join(&values) {
-                        Ok(t) => Visit::Done(t),
+                    return match self.join_or_soft(&values) {
+                        Ok(Some(t)) => Visit::Done(t),
+                        Ok(None) => Visit::Soft,
                         Err(v) => v,
                     };
                 }

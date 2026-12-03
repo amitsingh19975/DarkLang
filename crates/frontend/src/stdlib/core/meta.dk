@@ -62,7 +62,7 @@ Stage :: enum {
 
 /// Opaque compile-time handle to a source declaration.
 @compiler(Meta.Decl)
-Decl :: struct(opaque)
+Decl :: struct.opaque
 
 extend Decl {
     /// Formats this declaration handle for display.
@@ -97,26 +97,19 @@ extend Decl {
 @compiler(Meta.declOf)
 declOf :: fn(x: $T) -> Option(Decl)
 
-/// Opaque compile-time handle to a package in the workspace.
+/// Compile-time descriptor of a package in the workspace.
 @compiler(Meta.Package)
-Package :: struct(opaque)
-
-extend Package {
-    /// Formats this package handle for display.
-    @compiler(Meta.Package.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this package handle for debugging.
-    @compiler(Meta.Package.debug) debug :: fn(self, w: inout Writer, f: Format)
-
-    /// Returns the package name.
-    @compiler(Meta.Package.name)    name    :: fn(self) -> str
-    /// Returns the root filesystem path of this package.
-    @compiler(Meta.Package.path)    path    :: fn(self) -> str
-    /// Returns the SPDX license string declared by this package.
-    @compiler(Meta.Package.license) license :: fn(self) -> str
-    /// Returns compile-time [`Capability`] grants given to this package.
-    @compiler(Meta.Package.grants)  grants  :: fn(self) -> Slice(Capability)
-    /// Returns the [`Span`] of the `use` import that pulled in this package, if any.
-    @compiler(Meta.Package.usedAt)  usedAt  :: fn(self) -> Option(Span)
+Package :: struct {
+    /// Package name.
+    name:    str,
+    /// Root filesystem path of this package.
+    path:    str,
+    /// SPDX license string declared by this package.
+    license: str,
+    /// Compile-time [`Capability`] grants given to this package.
+    grants:  Slice(Capability),
+    /// Source [`Span`] of the `use` import that pulled in this package, if any.
+    usedAt:  Option(Span),
 }
 
 /// Sandbox capability grantable to compile-time code in external packages.
@@ -150,7 +143,7 @@ Capability :: enum {
 /// Applying `#[route(.get, "/users")]` constructs a `Route` value and indexes the
 /// declaration under that tag without running code.
 @compiler(Meta.Tag)
-Tag :: struct(opaque, $T: type = ())
+Tag :: struct.opaque($T: type = ())
 extend Tag($T) {
     /// Formats this tag for display.
     @compiler(Meta.Tag.show)  show  :: fn(self, w: inout Writer, f: Format)
@@ -160,7 +153,7 @@ extend Tag($T) {
 
 /// Type-erased [`Tag`] accepted by selector filters (`tagged = ...`).
 @compiler(Meta.AnyTag)
-AnyTag :: struct(opaque)
+AnyTag :: struct.opaque
 extend AnyTag {
     /// Formats this erased tag for display.
     @compiler(Meta.AnyTag.show)  show  :: fn(self, w: inout Writer, f: Format)
@@ -178,26 +171,36 @@ tag :: fn($T: type = ()) -> Tag(T)
 
 /// Meta event fired once a declaration is parsed (name, kind, tags, and raw syntax).
 @compiler(Meta.Declared)
-Declared :: struct(opaque, $K: DeclKind, $tagged: Option(AnyTag) = .none)
+Declared :: struct($K: DeclKind, $tagged: Option(AnyTag) = .none) {
+    /// Subject [`Decl`].
+    decl: Decl,
+    /// Raw declaration syntax as [`Code`].
+    code: Code,
+}
 
 /// Meta event fired once a declaration's signature or struct/enum members are resolved.
 @compiler(Meta.Header)
-Header :: struct(opaque, $K: DeclKind, $tagged: Option(AnyTag) = .none)
+Header :: struct.opaque($K: DeclKind, $tagged: Option(AnyTag) = .none)
 
 /// Meta event fired once a declaration's memory layout (size, alignment, field offsets) is computed.
 @compiler(Meta.Sized)
-Sized :: struct(opaque, $K: DeclKind, $tagged: Option(AnyTag) = .none)
+Sized :: struct.opaque($K: DeclKind, $tagged: Option(AnyTag) = .none)
 
 /// Meta event fired after a body is type-checked and before publication.
 ///
 /// Passing `$nodes` restricts execution via a zero-cost bitset check to bodies containing
 /// at least one of the listed [`NodeKind`]s.
 @compiler(Meta.Checked)
-Checked :: struct(opaque, $K: DeclKind, $tagged: Option(AnyTag) = .none, $nodes: Slice(NodeKind) = [])
+Checked :: struct.opaque($K: DeclKind, $tagged: Option(AnyTag) = .none, $nodes: Slice(NodeKind) = [])
 
 /// Meta event fired after a function is lowered to DIL IR and before publication.
 @compiler(Meta.Lowered)
-Lowered :: struct(opaque, $K: DeclKind, $tagged: Option(AnyTag) = .none)
+Lowered :: struct($K: DeclKind, $tagged: Option(AnyTag) = .none) {
+    /// Subject [`Decl`].
+    decl: Decl,
+    /// Lowered DIL [`Ir`] descriptor.
+    ir:   Ir,
+}
 
 /// Kind of failed lookup observed by a [`Missing`] meta event.
 MissingKind :: enum {
@@ -211,19 +214,50 @@ MissingKind :: enum {
 
 /// Meta event fired when a name or member lookup finds no declaration.
 @compiler(Meta.Missing)
-Missing :: struct(opaque, $M: MissingKind, $name: Option(str) = .none)
+Missing :: struct($M: MissingKind, $name: Option(str) = .none) {
+    /// Unresolved identifier or member name.
+    name:    str,
+    /// Receiver type when a member lookup failed.
+    owner:   Option(type),
+    /// Source [`Span`] of the failed lookup.
+    span:    Span,
+    /// [`Package`] where the lookup occurred.
+    package: Package,
+}
 
 /// Barrier meta event fired once every matching declaration has reached [`Stage`] `S`.
 @compiler(Meta.All)
-All :: struct(opaque, $S: Stage, $K: DeclKind, $tagged: Option(AnyTag) = .none)
+All :: struct.opaque($S: Stage, $K: DeclKind, $tagged: Option(AnyTag) = .none)
 
 /// Meta event fired when the compiler reports an error or warning diagnostic.
 @compiler(Meta.Diagnostic)
-Diagnostic :: struct(opaque)
+Diagnostic :: struct {
+    /// High-level diagnostic classification ([`DiagKind`]).
+    kind:    DiagKind,
+    /// Diagnostic error code (e.g. `"E063"`).
+    code:    str,
+    /// Diagnostic severity [`Level`].
+    level:   Level,
+    /// Diagnostic message text.
+    message: str,
+    /// Primary source [`Span`].
+    span:    Span,
+    /// Identifier involved in this diagnostic, if any.
+    name:    Option(str),
+    /// Owner type for an unknown-member diagnostic, if any.
+    owner:   Option(type),
+    /// [`Package`] where the diagnostic was emitted.
+    package: Package,
+}
 
 /// Meta event fired right before the final executable or library artifact is emitted.
 @compiler(Meta.Output)
-Output :: struct(opaque)
+Output :: struct {
+    /// Target triple being linked.
+    target:  str,
+    /// Final [`Symbol`] list to be emitted.
+    symbols: Slice(Symbol),
+}
 
 /// Maps a [`Stage`] `S` and [`DeclKind`] `K` to the corresponding event handle type for [`All`].
 EventAt :: fn($S: Stage, $K: DeclKind) -> type {
@@ -234,18 +268,6 @@ EventAt :: fn($S: Stage, $K: DeclKind) -> type {
         .checked  => Checked(K),
         .lowered  => Lowered(K),
     }
-}
-
-extend Declared($K, $G) {
-    /// Formats this declared event for display.
-    @compiler(Meta.Declared.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this declared event for debugging.
-    @compiler(Meta.Declared.debug) debug :: fn(self, w: inout Writer, f: Format)
-
-    /// Returns the subject [`Decl`].
-    @compiler(Meta.decl) decl :: fn(self) -> Decl
-    /// Returns the raw declaration syntax as [`Code`].
-    @compiler(Meta.code) code :: fn(self) -> Code
 }
 
 extend Header($K, $G) {
@@ -321,34 +343,6 @@ extend Checked($K, $G, $N) where K == .function {
     @compiler(Meta.sig) sig :: fn(self) -> Signature
 }
 
-extend Lowered($K, $G) {
-    /// Formats this lowered event for display.
-    @compiler(Meta.Lowered.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this lowered event for debugging.
-    @compiler(Meta.Lowered.debug) debug :: fn(self, w: inout Writer, f: Format)
-
-    /// Returns the subject [`Decl`].
-    @compiler(Meta.decl) decl :: fn(self) -> Decl
-    /// Returns the lowered DIL [`Ir`] handle.
-    @compiler(Meta.ir)   ir   :: fn(self) -> Ir
-}
-
-extend Missing($M, $N) {
-    /// Formats this missing-lookup event for display.
-    @compiler(Meta.Missing.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this missing-lookup event for debugging.
-    @compiler(Meta.Missing.debug) debug :: fn(self, w: inout Writer, f: Format)
-
-    /// Returns the unresolved identifier or member name.
-    @compiler(Meta.Missing.name)    name    :: fn(self) -> str
-    /// Returns the receiver type when a member lookup failed.
-    @compiler(Meta.Missing.owner)   owner   :: fn(self) -> Option(type)
-    /// Returns the source [`Span`] of the failed lookup.
-    @compiler(Meta.Missing.span)    span    :: fn(self) -> Span
-    /// Returns the [`Package`] where the lookup occurred.
-    @compiler(Meta.Missing.package) package :: fn(self) -> Package
-}
-
 extend All($S, $K, $G) {
     /// Formats this barrier event for display.
     @compiler(Meta.All.show)  show  :: fn(self, w: inout Writer, f: Format)
@@ -373,86 +367,63 @@ DiagKind :: enum {
     other,
 }
 
-extend Diagnostic {
-    /// Formats this diagnostic for display.
-    @compiler(Meta.Diagnostic.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this diagnostic for debugging.
-    @compiler(Meta.Diagnostic.debug) debug :: fn(self, w: inout Writer, f: Format)
-
-    /// Returns this diagnostic's [`DiagKind`].
-    @compiler(Meta.Diagnostic.kind)    kind    :: fn(self) -> DiagKind
-    /// Returns the diagnostic error code (e.g. `"E063"`).
-    @compiler(Meta.Diagnostic.code)    code    :: fn(self) -> str
-    /// Returns the diagnostic severity [`Level`].
-    @compiler(Meta.Diagnostic.level)   level   :: fn(self) -> Level
-    /// Returns the diagnostic message text.
-    @compiler(Meta.Diagnostic.message) message :: fn(self) -> str
-    /// Returns the primary source [`Span`].
-    @compiler(Meta.Diagnostic.span)    span    :: fn(self) -> Span
-    /// Returns the identifier involved in this diagnostic, if any.
-    @compiler(Meta.Diagnostic.name)    name    :: fn(self) -> Option(str)
-    /// Returns the owner type for an unknown-member diagnostic, if any.
-    @compiler(Meta.Diagnostic.owner)   owner   :: fn(self) -> Option(type)
-    /// Returns the [`Package`] where the diagnostic was emitted.
-    @compiler(Meta.Diagnostic.package) package :: fn(self) -> Package
-}
-
-extend Output {
-    /// Formats this output event for display.
-    @compiler(Meta.Output.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this output event for debugging.
-    @compiler(Meta.Output.debug) debug :: fn(self, w: inout Writer, f: Format)
-
-    /// Returns the target triple being linked.
-    @compiler(Meta.Output.target)  target  :: fn(self) -> str
-    /// Returns the final [`Symbol`] list to be emitted.
-    @compiler(Meta.Output.symbols) symbols :: fn(self) -> Slice(Symbol)
-}
-
 // =====================================================================================================================
 // What the payloads hold
 // =====================================================================================================================
 
-/// Compile-time handle to a function's parameter list and return type.
+@private
+strEq :: fn(a: str, b: str) -> bool {
+    if a.bytes.len != b.bytes.len {
+        return false
+    }
+    i: usize = 0
+    while i < a.bytes.len {
+        if a.bytes[i] != b.bytes[i] {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+/// Compile-time descriptor of a function's parameter list and return type.
 @compiler(Meta.Signature)
-Signature :: struct(opaque)
+Signature :: struct {
+    /// Parameter descriptors ([`ParamDecl`]) in declaration order.
+    params:     Slice(ParamDecl),
+    /// Return type (`()` when void).
+    resultType: type,
+}
 
 extend Signature {
-    /// Formats this signature for display.
-    @compiler(Meta.Signature.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this signature for debugging.
-    @compiler(Meta.Signature.debug) debug :: fn(self, w: inout Writer, f: Format)
+    /// Returns the tuple type of all parameter types for variadic forwarding (interned lazily on demand).
+    @compiler(Meta.Signature.paramsType)
+    paramsType :: fn(self) -> type
 
-    /// Returns the slice of parameter descriptors ([`ParamDecl`]).
-    @compiler(Meta.Signature.params)     params     :: fn(self) -> Slice(ParamDecl)
     /// Looks up a parameter descriptor by [`name`].
-    @compiler(Meta.Signature.param)      param      :: fn(self, name: str) -> Option(ParamDecl)
-    /// Returns the tuple type of all parameter types for variadic forwarding.
-    @compiler(Meta.Signature.paramsType) paramsType :: fn(self) -> type
-    /// Returns the return type (`()` when void).
-    @compiler(Meta.Signature.resultType) resultType :: fn(self) -> type
+    param :: fn(self, name: str) -> Option(ParamDecl) {
+        for p in self.params {
+            if strEq(p.name, name) {
+                return .some(p)
+            }
+        }
+        return .none
+    }
     /// Returns the list of parameter names.
-    paramNames :: fn(self) -> Slice(str) = self.params().map(fn(p) = p.name())
+    paramNames :: fn(self) -> Slice(str) = self.params.map(fn(p) = p.name)
 }
 
 /// Compile-time descriptor of a single function parameter.
 @compiler(Meta.ParamDecl)
-ParamDecl :: struct(opaque)
-
-extend ParamDecl {
-    /// Formats this parameter descriptor for display.
-    @compiler(Meta.ParamDecl.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this parameter descriptor for debugging.
-    @compiler(Meta.ParamDecl.debug) debug :: fn(self, w: inout Writer, f: Format)
-
-    /// Returns the parameter name.
-    @compiler(Meta.ParamDecl.name)  name  :: fn(self) -> str
-    /// Returns the parameter's interned [`Ident`].
-    @compiler(Meta.ParamDecl.ident) ident :: fn(self) -> Ident
-    /// Returns the parameter type.
-    @compiler(Meta.ParamDecl.type)  type  :: fn(self) -> type
-    /// Returns the parameter passing [`ParamMode`].
-    @compiler(Meta.ParamDecl.mode)  mode  :: fn(self) -> ParamMode
+ParamDecl :: struct {
+    /// Parameter name.
+    name:  str,
+    /// Parameter's interned [`Ident`].
+    ident: Ident,
+    /// Parameter type.
+    type:  type,
+    /// Parameter passing [`ParamMode`].
+    mode:  ParamMode,
 }
 
 /// Ownership and borrowing mode of a function parameter.
@@ -469,7 +440,7 @@ ParamMode :: enum {
 
 /// Compile-time descriptor of a struct field or enum variant.
 @compiler(Meta.MemberDecl)
-MemberDecl :: struct(opaque)
+MemberDecl :: struct.opaque
 
 extend MemberDecl {
     /// Formats this member descriptor for display.
@@ -495,27 +466,25 @@ extend MemberDecl {
 
 /// Compile-time descriptor of a local variable inside a checked [`Body`].
 @compiler(Meta.Local)
-Local :: struct(opaque)
+Local :: struct {
+    /// Local variable name.
+    name:  str,
+    /// Local variable's interned [`Ident`].
+    ident: Ident,
+    /// Inferred or declared type of this local.
+    type:  type,
+    /// Declaration syntax node handle for this local.
+    code:  Code,
+}
 
 extend Local {
-    /// Formats this local descriptor for display.
-    @compiler(Meta.Local.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this local descriptor for debugging.
-    @compiler(Meta.Local.debug) debug :: fn(self, w: inout Writer, f: Format)
-
-    /// Returns the local variable name.
-    @compiler(Meta.Local.name)  name  :: fn(self) -> str
-    /// Returns the local variable's interned [`Ident`].
-    @compiler(Meta.Local.ident) ident :: fn(self) -> Ident
-    /// Returns the inferred or declared type of this local.
-    @compiler(Meta.Local.type)  type  :: fn(self) -> type
     /// Returns the source [`Span`] where this local was declared.
-    @compiler(Meta.Local.span)  span  :: fn(self) -> Span
+    span :: fn(self) -> Span = self.code.span()
 }
 
 /// Type-checked function body supporting inspection and structured [`Code`] rewriting.
 @compiler(Meta.Body)
-Body :: struct(opaque)
+Body :: struct.opaque
 
 extend Body {
     /// Formats this checked body for display.
@@ -640,45 +609,41 @@ UnaryOp :: enum {
 }
 
 /// Typed function or method call node inside a [`Body`].
-@compiler(Meta.CallNode) CallNode :: struct(opaque)
-extend CallNode {
-    /// Formats this call node for display.
-    @compiler(Meta.CallNode.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this call node for debugging.
-    @compiler(Meta.CallNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+@compiler(Meta.CallNode)
+CallNode :: struct {
+    /// Statically resolved callee [`Decl`], or `.none` for indirect calls.
+    target: Option(Decl),
+    /// Call expression's result type.
+    type:   type,
+    /// This call node as spliceable [`Code`].
+    code:   Code,
+}
 
-    /// Returns the statically resolved callee [`Decl`], or `.none` for indirect calls.
-    @compiler(Meta.CallNode.target) target :: fn(self) -> Option(Decl)
-    /// Returns the argument expressions as [`Code`].
-    @compiler(Meta.CallNode.args)   args   :: fn(self) -> Slice(Code)
-    /// Returns the call expression's result type.
-    @compiler(Meta.CallNode.type)   type   :: fn(self) -> type
+extend CallNode {
+    /// Returns the argument expressions as [`Code`] (collected lazily on demand).
+    @compiler(Meta.CallNode.args) args :: fn(self) -> Slice(Code)
     /// Returns the call expression's source [`Span`].
-    @compiler(Meta.CallNode.span)   span   :: fn(self) -> Span
-    /// Returns this call node as spliceable [`Code`].
-    @compiler(Meta.CallNode.code)   code   :: fn(self) -> Code
+    span :: fn(self) -> Span = self.code.span()
 }
 
 /// Typed field or member access node inside a [`Body`].
-@compiler(Meta.MemberNode) MemberNode :: struct(opaque)
-extend MemberNode {
-    /// Formats this member node for display.
-    @compiler(Meta.MemberNode.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this member node for debugging.
-    @compiler(Meta.MemberNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+@compiler(Meta.MemberNode)
+MemberNode :: struct {
+    /// Type of the receiver expression.
+    owner: type,
+    /// Accessed member name.
+    name:  str,
+    /// Receiver expression as [`Code`].
+    base:  Code,
+    /// This member node as spliceable [`Code`].
+    code:  Code,
+}
 
-    /// Returns the type of the receiver expression.
-    @compiler(Meta.MemberNode.owner)    owner    :: fn(self) -> type
-    /// Returns the accessed member name.
-    @compiler(Meta.MemberNode.name)     name     :: fn(self) -> str
-    /// Returns the receiver expression as [`Code`].
-    @compiler(Meta.MemberNode.base)     base     :: fn(self) -> Code
-    /// Returns the source [`Span`] of the member identifier.
+extend MemberNode {
+    /// Returns the source [`Span`] of the member identifier (computed lazily on demand).
     @compiler(Meta.MemberNode.nameSpan) nameSpan :: fn(self) -> Span
     /// Returns the full member-access source [`Span`].
-    @compiler(Meta.MemberNode.span)     span     :: fn(self) -> Span
-    /// Returns this member node as spliceable [`Code`].
-    @compiler(Meta.MemberNode.code)     code     :: fn(self) -> Code
+    span :: fn(self) -> Span = self.code.span()
 }
 
 /// Destination storage location written by an [`AssignNode`].
@@ -694,123 +659,117 @@ Place :: enum.comptime {
 }
 
 /// Typed assignment statement node inside a [`Body`].
-@compiler(Meta.AssignNode) AssignNode :: struct(opaque)
-extend AssignNode {
-    /// Formats this assignment node for display.
-    @compiler(Meta.AssignNode.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this assignment node for debugging.
-    @compiler(Meta.AssignNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+@compiler(Meta.AssignNode)
+AssignNode :: struct {
+    /// Destination [`Place`].
+    target: Place,
+    /// Assigned right-hand expression as [`Code`].
+    value:  Code,
+    /// This assignment node as spliceable [`Code`].
+    code:   Code,
+}
 
-    /// Returns the destination [`Place`].
-    @compiler(Meta.AssignNode.target) target :: fn(self) -> Place
-    /// Returns the assigned right-hand expression as [`Code`].
-    @compiler(Meta.AssignNode.value)  value  :: fn(self) -> Code
+extend AssignNode {
     /// Returns the assignment's source [`Span`].
-    @compiler(Meta.AssignNode.span)   span   :: fn(self) -> Span
-    /// Returns this assignment node as spliceable [`Code`].
-    @compiler(Meta.AssignNode.code)   code   :: fn(self) -> Code
+    span :: fn(self) -> Span = self.code.span()
 }
 
 /// Typed binary operator node inside a [`Body`].
-@compiler(Meta.BinaryNode) BinaryNode :: struct(opaque)
-extend BinaryNode {
-    /// Formats this binary node for display.
-    @compiler(Meta.BinaryNode.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this binary node for debugging.
-    @compiler(Meta.BinaryNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+@compiler(Meta.BinaryNode)
+BinaryNode :: struct {
+    /// [`BinaryOp`] kind.
+    op:   BinaryOp,
+    /// Left-hand operand as [`Code`].
+    lhs:  Code,
+    /// Right-hand operand as [`Code`].
+    rhs:  Code,
+    /// Result type.
+    type: type,
+    /// This node as spliceable [`Code`].
+    code: Code,
+}
 
-    /// Returns the [`BinaryOp`] kind.
-    @compiler(Meta.BinaryNode.op)   op   :: fn(self) -> BinaryOp
-    /// Returns the left-hand operand as [`Code`].
-    @compiler(Meta.BinaryNode.lhs)  lhs  :: fn(self) -> Code
-    /// Returns the right-hand operand as [`Code`].
-    @compiler(Meta.BinaryNode.rhs)  rhs  :: fn(self) -> Code
-    /// Returns the result type.
-    @compiler(Meta.BinaryNode.type) type :: fn(self) -> type
-    /// Returns the source [`Span`].
-    @compiler(Meta.BinaryNode.span) span :: fn(self) -> Span
-    /// Returns this node as spliceable [`Code`].
-    @compiler(Meta.BinaryNode.code) code :: fn(self) -> Code
+extend BinaryNode {
+    /// Returns this binary expression's source [`Span`].
+    span :: fn(self) -> Span = self.code.span()
 }
 
 /// Typed unary operator node inside a [`Body`].
-@compiler(Meta.UnaryNode) UnaryNode :: struct(opaque)
-extend UnaryNode {
-    /// Formats this unary node for display.
-    @compiler(Meta.UnaryNode.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this unary node for debugging.
-    @compiler(Meta.UnaryNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+@compiler(Meta.UnaryNode)
+UnaryNode :: struct {
+    /// [`UnaryOp`] kind.
+    op:      UnaryOp,
+    /// Operand expression as [`Code`].
+    operand: Code,
+    /// Result type.
+    type:    type,
+    /// This node as spliceable [`Code`].
+    code:    Code,
+}
 
-    /// Returns the [`UnaryOp`] kind.
-    @compiler(Meta.UnaryNode.op)      op      :: fn(self) -> UnaryOp
-    /// Returns the operand expression as [`Code`].
-    @compiler(Meta.UnaryNode.operand) operand :: fn(self) -> Code
-    /// Returns the result type.
-    @compiler(Meta.UnaryNode.type)    type    :: fn(self) -> type
-    /// Returns this node as spliceable [`Code`].
-    @compiler(Meta.UnaryNode.code)    code    :: fn(self) -> Code
+extend UnaryNode {
+    /// Returns this unary expression's source [`Span`].
+    span :: fn(self) -> Span = self.code.span()
 }
 
 /// Typed literal expression node inside a [`Body`].
-@compiler(Meta.LiteralNode) LiteralNode :: struct(opaque)
-extend LiteralNode {
-    /// Formats this literal node for display.
-    @compiler(Meta.LiteralNode.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this literal node for debugging.
-    @compiler(Meta.LiteralNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+@compiler(Meta.LiteralNode)
+LiteralNode :: struct {
+    /// Literal's resolved type.
+    type: type,
+    /// This node as spliceable [`Code`].
+    code: Code,
+}
 
-    /// Returns the literal's resolved type.
-    @compiler(Meta.LiteralNode.type) type :: fn(self) -> type
+extend LiteralNode {
     /// Returns the source text of the literal.
-    @compiler(Meta.LiteralNode.text) text :: fn(self) -> str
-    /// Returns this node as spliceable [`Code`].
-    @compiler(Meta.LiteralNode.code) code :: fn(self) -> Code
+    text :: fn(self) -> str = .{ bytes = self.code.text() }
+    /// Returns this literal's source [`Span`].
+    span :: fn(self) -> Span = self.code.span()
 }
 
 /// Typed identifier reference node inside a [`Body`].
-@compiler(Meta.NameNode) NameNode :: struct(opaque)
-extend NameNode {
-    /// Formats this name node for display.
-    @compiler(Meta.NameNode.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this name node for debugging.
-    @compiler(Meta.NameNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+@compiler(Meta.NameNode)
+NameNode :: struct {
+    /// Referenced top-level [`Decl`], or `.none` for a local variable.
+    target: Option(Decl),
+    /// Referenced [`Local`], or `.none` for a top-level declaration.
+    local:  Option(Local),
+    /// Identifier's resolved type.
+    type:   type,
+    /// This node as spliceable [`Code`].
+    code:   Code,
+}
 
-    /// Returns the referenced top-level [`Decl`], or `.none` for a local variable.
-    @compiler(Meta.NameNode.target) target :: fn(self) -> Option(Decl)
-    /// Returns the referenced [`Local`], or `.none` for a top-level declaration.
-    @compiler(Meta.NameNode.local)  local  :: fn(self) -> Option(Local)
-    /// Returns the identifier's resolved type.
-    @compiler(Meta.NameNode.type)   type   :: fn(self) -> type
-    /// Returns this node as spliceable [`Code`].
-    @compiler(Meta.NameNode.code)   code   :: fn(self) -> Code
+extend NameNode {
+    /// Returns this identifier reference's source [`Span`].
+    span :: fn(self) -> Span = self.code.span()
 }
 
 /// Typed lexical block node inside a [`Body`].
-@compiler(Meta.BlockNode) BlockNode :: struct(opaque)
-extend BlockNode {
-    /// Formats this block node for display.
-    @compiler(Meta.BlockNode.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this block node for debugging.
-    @compiler(Meta.BlockNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+@compiler(Meta.BlockNode)
+BlockNode :: struct {
+    /// This block as spliceable [`Code`].
+    code: Code,
+}
 
-    /// Returns the block's source [`Span`].
-    @compiler(Meta.BlockNode.span) span :: fn(self) -> Span
-    /// Returns this block as spliceable [`Code`].
-    @compiler(Meta.BlockNode.code) code :: fn(self) -> Code
+extend BlockNode {
+    /// Returns this block's source [`Span`].
+    span :: fn(self) -> Span = self.code.span()
 }
 
 /// Catch-all typed node handle for expressions/statements outside the curated variants of [`Node`].
-@compiler(Meta.OtherNode) OtherNode :: struct(opaque)
-extend OtherNode {
-    /// Formats this node for display.
-    @compiler(Meta.OtherNode.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this node for debugging.
-    @compiler(Meta.OtherNode.debug) debug :: fn(self, w: inout Writer, f: Format)
+@compiler(Meta.OtherNode)
+OtherNode :: struct {
+    /// Node's resolved type.
+    type: type,
+    /// This node as spliceable [`Code`].
+    code: Code,
+}
 
-    /// Returns the node's resolved type.
-    @compiler(Meta.OtherNode.type) type :: fn(self) -> type
-    /// Returns this node as spliceable [`Code`].
-    @compiler(Meta.OtherNode.code) code :: fn(self) -> Code
+extend OtherNode {
+    /// Returns this node's source [`Span`].
+    span :: fn(self) -> Span = self.code.span()
 }
 
 /// Behavioural effect or property inferred by the compiler for a checked function.
@@ -829,7 +788,7 @@ Fact :: enum {
 
 /// Set of compiler-inferred [`Fact`]s on a checked function, with provenance call chains.
 @compiler(Meta.Facts)
-Facts :: struct(opaque)
+Facts :: struct.opaque
 
 extend Facts {
     /// Formats these inferred facts for display.
@@ -849,7 +808,7 @@ extend Facts {
 
 /// Call-path provenance chain attachable to diagnostics via `because = ...`.
 @compiler(Meta.Chain)
-Chain :: struct(opaque)
+Chain :: struct.opaque
 extend Chain {
     /// Formats this call chain for display.
     @compiler(Meta.Chain.show)  show  :: fn(self, w: inout Writer, f: Format)
@@ -857,9 +816,9 @@ extend Chain {
     @compiler(Meta.Chain.debug) debug :: fn(self, w: inout Writer, f: Format)
 }
 
-/// Opaque handle to a function's lowered DIL intermediate representation.
+/// Lowered DIL intermediate representation handle for a function.
 @compiler(Meta.Ir)
-Ir :: struct(opaque)
+Ir :: struct.opaque
 
 extend Ir {
     /// Formats this IR handle for display.
@@ -867,12 +826,12 @@ extend Ir {
     /// Formats this IR handle for debugging.
     @compiler(Meta.Ir.debug) debug :: fn(self, w: inout Writer, f: Format)
 
-    /// Returns the textual DIL IR representation of this function.
-    @compiler(Meta.Ir.text) text :: fn(self) -> str
+    /// Formats this function's lowered DIL IR as text (printed lazily on demand).
+    @compiler(Meta.Ir.text)  text  :: fn(self) -> str
 }
 
 /// Name and byte size of a compiled output binary symbol.
-Symbol :: struct.comptime {
+Symbol :: struct {
     /// Exported or internal symbol name.
     name: str,
     /// Symbol size in bytes.
@@ -919,28 +878,28 @@ Change :: enum.comptime {
 }
 
 /// Diagnostic suggestion with an optional source replacement string.
-Hint       :: struct.comptime {
+Hint       :: struct {
     /// Explanatory hint message.
     text: str,
     /// Optional replacement text for the diagnostic's span.
     fix: Option(str) = .none,
 }
 /// Output file payload for [`Change.file`].
-FileOut    :: struct.comptime {
+FileOut    :: struct {
     /// Relative path under the build output directory.
     path: str,
     /// Raw file bytes.
     bytes: Slice(u8),
 }
 /// Custom object-file section payload for [`Change.section`].
-SectionOut :: struct.comptime {
+SectionOut :: struct {
     /// Linker section name.
     name: str,
     /// Raw section bytes.
     bytes: Slice(u8),
 }
 /// Custom linker symbol payload for [`Change.symbol`].
-SymbolOut  :: struct.comptime {
+SymbolOut  :: struct {
     /// Symbol name.
     name: str,
     /// Constant symbol value.

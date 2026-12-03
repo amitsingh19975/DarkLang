@@ -30,6 +30,40 @@ pub enum CtPtr {
     },
 }
 
+/// One navigation step in a field/tuple [`CtKeyPath`].
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum KeyPathStep {
+    /// A struct field by name.
+    Field(IdentifierId),
+    /// A tuple element by 0-based positional index.
+    TupleIndex(u32),
+}
+
+/// A compile-time resolved key path (`\Root.member` / `\.member`, section 47).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum CtKeyPath {
+    /// Data field or tuple element chain (`KeyPath(Root, Value)`); empty `steps` is identity (`\.self`).
+    Field {
+        root: TypeId,
+        value: TypeId,
+        steps: Box<[KeyPathStep]>,
+    },
+    /// Method or trait member (`MemberPath(Root, Sig)`).
+    Member {
+        root: TypeId,
+        sig: TypeId,
+        name: IdentifierId,
+        entity: Option<EntityId>,
+    },
+    /// Enum variant (`CasePath(Root, Payload)`).
+    Case {
+        root: TypeId,
+        payload: TypeId,
+        variant: IdentifierId,
+        index: u32,
+    },
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum CtValue {
     Int(i128),
@@ -69,6 +103,8 @@ pub enum CtValue {
     Ptr(CtPtr),
     /// A variant of an enum with its payload (`.some(3)`): the enum, the variant's place, the payload's values.
     VariantOf { ty: EntityId, index: u32, payload: Box<[CtValue]> },
+    /// A resolved key path (`\Point.y`, `\Writer.write`, `\Option(i32).some`).
+    KeyPath(Box<CtKeyPath>),
 }
 
 impl CtValue {

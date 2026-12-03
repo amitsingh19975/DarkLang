@@ -15,7 +15,7 @@
 //!     }
 //!     w.define("VERSION", "1.0.0")
 //!     res := w.build()
-//!     assert(res.ok())
+//!     assert(res.ok)
 //! }
 //! ```
 
@@ -28,7 +28,7 @@ use .slice.{ Slice }
 use .option.{ Option }
 
 /// Controls how much runtime type metadata (`TypeInfo`) is emitted into the binary.
-InfoLevel :: enum(u8) {
+InfoLevel :: enum: u8 {
     /// Emit no runtime type information.
     none,
     /// Emit minimal type identifiers and layout headers only.
@@ -96,7 +96,7 @@ GpuBackend :: enum {
 /// Patch-style build configuration passed to [`Workspace.set`].
 ///
 /// Any field left as `.none` preserves its existing setting.
-Options :: struct.comptime {
+Options :: struct {
     /// Optimization level override.
     opt:              Option(OptLevel)     = .none,
     /// Enable link-time optimization.
@@ -121,7 +121,7 @@ Options :: struct.comptime {
 ///
 /// Every non-`.none` field must match. Structural fields compile to index lookups; only
 /// [`Select.filter`] executes compile-time code.
-Select :: struct.comptime {
+Select :: struct {
     /// Restrict to declarations inside a specific [`Package`].
     package:  Option(Package) = .none,
     /// Glob pattern matched against module paths inside the package (e.g. `"audio/**"`).
@@ -139,7 +139,7 @@ Select :: struct.comptime {
 }
 
 /// Configuration for creating a child [`Workspace`] via [`Workspace.workspace`].
-WorkspaceOptions :: struct.comptime {
+WorkspaceOptions :: struct {
     /// Name of the child workspace and default output artifact.
     name:   str,
     /// Target triple (`.none` inherits parent; `"host"` builds for the build machine).
@@ -154,7 +154,7 @@ WorkspaceOptions :: struct.comptime {
 
 /// Handle to a compiler build workspace passed into `build :: fn(w: Workspace)`.
 @compiler(Build.Workspace)
-Workspace :: struct(opaque)
+Workspace :: struct.opaque
 
 extend Workspace {
     /// Formats this workspace for display.
@@ -218,14 +218,12 @@ extend Workspace {
 
 /// Command-line flags and `--name=value` arguments passed after `dark build`.
 @compiler(Build.Args)
-Args :: struct(opaque)
+Args :: struct {
+    /// Raw argument strings forwarded after `dark build`.
+    raw: Slice(str),
+}
 
 extend Args {
-    /// Formats parsed build arguments for display.
-    @compiler(Build.Args.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats parsed build arguments for debugging.
-    @compiler(Build.Args.debug) debug :: fn(self, w: inout Writer, f: Format)
-
     /// Returns the value of `--name=value`, if provided.
     @compiler(Build.Args.get)  get  :: fn(self, name: str) -> Option(str)
     /// Returns `true` if flag `--name` was passed.
@@ -236,51 +234,45 @@ extend Args {
 
 /// Outcome of a completed workspace build returned by [`Workspace.build`].
 @compiler(Build.Result)
-BuildResult :: struct(opaque)
+BuildResult :: struct {
+    /// `true` if the build succeeded with zero errors.
+    ok:        bool,
+    /// All produced [`Artifact`]s across configured targets.
+    artifacts: Slice(Artifact),
+    /// Diagnostics reported during the build.
+    errors:    Slice(Diagnostic),
+    @private
+    workspace: u32,
+}
 
 extend BuildResult {
-    /// Formats this build result for display.
-    @compiler(Build.Result.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this build result for debugging.
-    @compiler(Build.Result.debug) debug :: fn(self, w: inout Writer, f: Format)
-
-    /// Returns `true` if the build succeeded with zero errors.
-    @compiler(Build.Result.ok)         ok         :: fn(self) -> bool
+    /// Returns all emitted binary [`Symbol`]s (computed lazily on demand).
+    @compiler(Build.Result.symbols)    symbols    :: fn(self) -> Slice(Symbol)
     /// Returns declarations in the build matching selector [`s`].
     @compiler(Build.Result.decls)      decls      :: fn(self, s: Select = .{}) -> Slice(Decl)
-    /// Returns all emitted binary symbols.
-    @compiler(Build.Result.symbols)    symbols    :: fn(self) -> Slice(Symbol)
     /// Looks up a built executable [`Artifact`] by [`name`].
     @compiler(Build.Result.executable) executable :: fn(self, name: str) -> Artifact
-    /// Returns all produced [`Artifact`]s across configured targets.
-    @compiler(Build.Result.artifacts)  artifacts  :: fn(self) -> Slice(Artifact)
-    /// Returns diagnostics reported during the build.
-    @compiler(Build.Result.errors)     errors     :: fn(self) -> Slice(Diagnostic)
 }
 
 /// A compiled output binary or library produced by a build.
 @compiler(Build.Artifact)
-Artifact :: struct(opaque)
+Artifact :: struct {
+    /// Filesystem path to this artifact.
+    path:   str,
+    /// Target triple this artifact was built for.
+    target: str,
+    /// Artifact file size in bytes.
+    size:   u64,
+}
 
 extend Artifact {
-    /// Formats this artifact for display.
-    @compiler(Build.Artifact.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this artifact for debugging.
-    @compiler(Build.Artifact.debug) debug :: fn(self, w: inout Writer, f: Format)
-
-    /// Returns the filesystem path to this artifact.
-    @compiler(Build.Artifact.path)   path   :: fn(self) -> str
-    /// Returns the target triple this artifact was built for.
-    @compiler(Build.Artifact.target) target :: fn(self) -> str
-    /// Returns the artifact file size in bytes.
-    @compiler(Build.Artifact.size)   size   :: fn(self) -> u64
     /// Executes this artifact with [`args`] and returns its captured output (requires `process` capability for external packages).
-    @compiler(Build.Artifact.run)    run    :: fn(self, args: Slice(str)) -> str
+    @compiler(Build.Artifact.run) run :: fn(self, args: Slice(str)) -> str
 }
 
 /// Handle to compiled code callable directly at compile time (e.g. from [`Workspace.variant`]).
 @compiler(Build.Runnable)
-Runnable :: struct(opaque)
+Runnable :: struct.opaque
 extend Runnable {
     /// Formats this runnable handle for display.
     @compiler(Build.Runnable.show)  show  :: fn(self, w: inout Writer, f: Format)
@@ -317,7 +309,7 @@ EventKind :: enum {
 }
 
 /// Subscription filter passed to [`Workspace.intercept`].
-InterceptOptions :: struct.comptime {
+InterceptOptions :: struct {
     /// Which [`EventKind`]s to pause and yield to the build script.
     events: Slice(EventKind),
     /// Optional declaration [`Select`] filter.
@@ -355,7 +347,7 @@ extend Event {
 
 /// Deterministic iterator over held compiler [`Event`]s ordered by pipeline stage and source position.
 @compiler(Build.Intercept)
-Intercept :: struct(opaque)
+Intercept :: struct.opaque
 
 extend Intercept {
     /// Formats this intercept stream for display.
@@ -369,14 +361,7 @@ extend Intercept {
 
 /// Payload of [`Event.idle`] when no further compilation tasks can advance without intervention.
 @compiler(Build.Idle)
-Idle :: struct(opaque)
-
-extend Idle {
-    /// Formats this idle state for display.
-    @compiler(Build.Idle.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Formats this idle state for debugging.
-    @compiler(Build.Idle.debug) debug :: fn(self, w: inout Writer, f: Format)
-
-    /// Returns every currently unresolved name and member lookup across the build.
-    @compiler(Build.Idle.missing) missing :: fn(self) -> Slice(Missing(.any))
+Idle :: struct {
+    /// Currently unresolved name and member lookups across the build.
+    missing: Slice(Missing(.any)),
 }

@@ -9,6 +9,7 @@
 
 mod constant;
 mod control;
+mod dyn_;
 mod expr;
 mod types;
 mod variant;
@@ -174,6 +175,9 @@ impl LowerSession {
                 strings: FastMap::default(),
                 globals: Vec::new(),
                 arenas: FastMap::default(),
+                vtables: FastMap::default(),
+                dyn_thunks: FastMap::default(),
+                pending_thunks: Vec::new(),
                 queue: VecDeque::new(),
                 sources: FastMap::default(),
                 ir_types: FastMap::default(),
@@ -271,6 +275,10 @@ impl LowerSession {
         let lw = self.lw.take().expect("lowerer");
         let named_roots = std::mem::take(&mut self.named_roots);
         self.started = false;
+        // Erased dynamic-dispatch thunks referenced by vtable relocations or `Witness.method`
+        for thunk in &lw.pending_thunks {
+            thunk.emit(&mut b);
+        }
         // the string literals' bytes: read-only globals at the module's level
         let mut strings: Vec<(Vec<u8>, String)> = lw.strings.into_iter().collect();
         strings.sort_by(|a, b| a.1.cmp(&b.1));
@@ -452,6 +460,12 @@ pub(super) struct Lowerer {
     pub(super) globals: Vec<ConstGlobal>,
     /// Deduplication map for [`ConstArena`]s so shared pointers into the same arena emit one global.
     pub(super) arenas: FastMap<Arc<crate::comptime::value::ConstArena>, String>,
+    /// Deduplicated constant vtable globals per `(concrete_type, trait_entity)`.
+    pub(super) vtables: FastMap<(TypeId, EntityId), String>,
+    /// Deduplicated erased dynamic-dispatch thunks per `(concrete_type, trait_entity, method_name)`.
+    pub(super) dyn_thunks: FastMap<(TypeId, EntityId, dark_lang_common::value_store::IdentifierId), String>,
+    /// Thunks queued during function lowering and emitted at module level before globals.
+    pub(in crate::lower) pending_thunks: Vec<dyn_::DynThunk>,
     /// The instances named and not lowered yet.
     pub(super) queue: VecDeque<Instance>,
     /// Each file's buffer in the IR context's `SourceRegistry`.
@@ -792,6 +806,8 @@ pub(super) enum Slot {
     Value(Value),
     /// A one-element `memref` (assigned after it is declared).
     Mem(Value),
+    /// An address-taken stack slot (`llvm.alloca 1 x !T`), used when borrowed into a dynamic container (`Dyn`).
+    Ptr(Value, Ty),
 }
 
 impl<'a> FnCx<'a> {

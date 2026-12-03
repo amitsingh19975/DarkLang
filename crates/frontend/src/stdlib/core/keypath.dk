@@ -1,0 +1,106 @@
+//! Zero-allocation typed key paths ([`KeyPath`]), method paths ([`MemberPath`]), and enum case paths ([`CasePath`]).
+//!
+//! Created with `\Root.member` or root-inferred `\.member`, key paths replace error-prone
+//! string member names across reflection, layout queries, `Dyn` witnesses, and higher-order functions.
+
+use .base
+use .ops
+use .str.{ str }
+use .option.{ Option }
+use .reflection.{ Member }
+
+/// A typed, zero-allocation path to a field (or nested field chain / tuple element) of type `Value` inside `Root`.
+///
+/// Represented transparently as a single `usize` byte offset (`@copy`, no heap allocation).
+/// Read vs write access is controlled by the receiver's mode (`in` reads, `inout` writes).
+///
+/// # Examples
+///
+/// ```dark
+/// Point :: struct { x: i32, y: i32 }
+/// kp := \Point.y
+/// p := Point.{ x = 10, y = 20 }
+/// assert(p[kp] == 20)
+/// p[kp] = 99
+/// assert(p.y == 99)
+/// ```
+@compiler(KeyPath)
+@copy
+@repr(transparent)
+KeyPath :: struct($Root: type, $Value: type) {
+    @private
+    byteOffset: usize,
+}
+
+extend KeyPath($Root, $Value) {
+    /// Returns the byte offset of the target field inside `Root`.
+    offset :: fn(self) -> usize = self.byteOffset
+
+    /// Composes this key path with [`next`], yielding a path from `Root` through `Value` to `Next`.
+    then :: fn(self, next: KeyPath(Value, $Next)) -> KeyPath(Root, Next) = .{ byteOffset = self.byteOffset + next.byteOffset }
+
+    /// Returns the compile-time leaf field name of this key path (e.g. `"city"` for `\User.address.city`).
+    @compiler(KeyPath.name)
+    name :: fn(self) -> str
+
+    /// Returns the compile-time dot-separated field path (e.g. `"address.city"` for `\User.address.city`).
+    @compiler(KeyPath.path)
+    path :: fn(self) -> str
+
+    /// Returns the compile-time reflection metadata ([`Member`]) of the target field.
+    @compiler(KeyPath.info)
+    info :: fn(self) -> Member
+}
+
+/// Returns the compile-time byte offset of the field targeted by [`kp`] inside `Root`.
+///
+/// # Examples
+///
+/// ```dark
+/// @repr(c)
+/// Pair :: struct { a: i32, b: i32 }
+/// assert(offsetOf(\Pair.b) == 4)
+/// ```
+@compiler(KeyPath.offsetOf)
+offsetOf :: fn($kp: KeyPath($Root, $Value)) -> usize = kp.offset()
+
+/// A compile-time-only handle to a method or trait member named by `\Root.method` or `\.method`.
+///
+/// Eliminates stringly-typed method lookups in `Dyn` witnesses and reflection while keeping
+/// methods distinct from data field [`KeyPath`]s.
+@compiler(MemberPath)
+MemberPath :: struct.comptime($Root: type, $Sig: type)
+
+extend MemberPath($Root, $Sig) {
+    /// Returns the compile-time name of the referenced method or member.
+    @compiler(MemberPath.name)
+    name :: fn(self) -> str
+}
+
+/// A typed path to an enum variant of `Root` carrying payload type `Payload` (`()` for payload-less variants).
+///
+/// Created with `\Option(i32).some`, `\Result(i32, str).ok`, or `\.some`.
+@compiler(CasePath)
+@copy
+@repr(transparent)
+CasePath :: struct($Root: type, $Payload: type) {
+    @private
+    tagIndex: usize,
+}
+
+extend CasePath($Root, $Payload) {
+    /// Returns the 0-based declaration index of the enum variant.
+    index :: fn(self) -> usize = self.tagIndex
+
+    /// Returns the compile-time name of the referenced enum variant.
+    @compiler(CasePath.name)
+    name :: fn(self) -> str
+
+    /// Extracts the variant payload from [`root`], returning `.none` if [`root`] holds a different variant.
+    @compiler(CasePath.extract)
+    extract :: fn(self, root: Root) -> Option(Payload)
+
+    /// Constructs a value of `Root` with this variant and [`payload`].
+    @compiler(CasePath.embed)
+    embed :: fn(self, payload: Payload) -> Root
+}

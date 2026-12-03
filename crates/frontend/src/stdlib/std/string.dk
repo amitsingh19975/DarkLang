@@ -43,7 +43,7 @@ extend String {
     /// assert(buf.cap == 0)
     /// ```
     new :: fn() -> Self {
-        return Self {
+        return .{
             ptr = .dangling(),
             len = 0,
             cap = 0,

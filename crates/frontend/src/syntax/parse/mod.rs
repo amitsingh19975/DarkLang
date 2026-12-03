@@ -198,7 +198,7 @@ pub(super) struct Parser<'t> {
     pub(super) end: usize,
     /// Inside `( )` or `[ ]`: a line end means nothing.
     pub(super) free_lines: bool,
-    /// In an `if`, `while`, `match` or loop head: a `{` starts the body, never a struct literal or a closure.
+    /// In an `if`, `while`, `match` or loop head: a bare `{` starts the body, never a trailing closure (`T.{ ... }` is still allowed).
     pub(super) no_brace: bool,
     /// In a closure's parameters: `|` ends them, so it is not a union type or an or-pattern.
     pub(super) no_bar: bool,
@@ -481,6 +481,10 @@ impl<'t> Parser<'t> {
             return;
         }
         let name = self.t.get_identifier(at);
+        // `_` discards a binding (`_ := 4`, `_: i32 = 4`, `_ :: 4`, `fn(_: i32)`) and never enters scope.
+        if name == self.w.wildcard {
+            return;
+        }
         let idx = self.decls.len() as u32;
         let sc = &mut self.scopes[scope as usize];
         let prev = sc.last_decl;
@@ -519,21 +523,6 @@ impl<'t> Parser<'t> {
     #[inline(always)]
     pub(super) fn kind_of(&self, n: NodeId) -> K {
         self.b.cst().node(n).kind
-    }
-
-    pub(super) fn sub_nodes(&self, n: NodeId) -> impl DoubleEndedIterator<Item = NodeId> + '_ {
-        self.b.cst().children_of(n).iter().filter_map(|c| match c {
-            CstChild::Node(id) => Some(id),
-            CstChild::Token(_) => None,
-        })
-    }
-
-    /// A finished node's first own token.
-    pub(super) fn token_of(&self, n: NodeId) -> Option<TokenIndex> {
-        self.b.cst().children_of(n).iter().find_map(|c| match c {
-            CstChild::Token(t) => Some(t),
-            CstChild::Node(_) => None,
-        })
     }
 
     // MARK: Reports and recovery

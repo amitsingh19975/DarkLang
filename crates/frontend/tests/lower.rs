@@ -408,8 +408,8 @@ Point :: struct { x: i32, y: i32 }
 sum :: fn(p: Point) -> i32 = p.x + p.y
 main :: fn() -> i64 {
     s := \"hello\"
-    p := Point { x = 40, y = 2 }
-    q := Point { x = 1, ..p }
+    p := Point.{ x = 40, y = 2 }
+    q := Point.{ x = 1, ..p }
     return s.len().to(i64) + sum(q).to(i64)
 }
 ",
@@ -607,7 +607,7 @@ noop :: fn() {}
 main :: fn() -> i32 {
     a := nothing()
     noop()
-    p := P { a = 5, u = a }
+    p := P.{ a = 5, u = a }
     q := p.u
     return keep(q, p.a) + 2
 }
@@ -625,7 +625,7 @@ fn run_writes_its_value_into_code() {
     let src = "use core.str
 P :: struct { a: i32, b: i64 }
 square :: fn(n: i32) -> i32 = n * n - 45
-make :: fn(x: i32) -> P = P { a = x, b = 2 }
+make :: fn(x: i32) -> P = P.{ a = x, b = 2 }
 answer :: #run square(10)
 main :: fn() -> i64 {
     p := #run make(40)
@@ -814,7 +814,7 @@ extend Counter {
     }
 }
 fields :: fn() -> i32 {
-    p := P { x = 1, y = 2 }
+    p := P.{ x = 1, y = 2 }
     p.x = 40
     p.y += 1
     return p.x + p.y
@@ -852,7 +852,7 @@ pairs :: fn() -> i32 {
 }
 iterate :: fn() -> i32 {
     total := 0
-    c := Counter { at = 2, end = 6 }
+    c := Counter.{ at = 2, end = 6 }
     for v in c { total += v }
     return total
 }
@@ -886,9 +886,9 @@ fn ct_if_picks_its_arm_while_compiling() {
 #[test]
 fn literal_suffixes() {
     let src = "Scale :: struct { by: i32 }
-x :: fn.suffix(n: i32) -> Scale = Scale { by = n }
+x :: fn.suffix(n: i32) -> Scale = Scale.{ by = n }
 Duration :: struct { ns: i64 }
-ms :: fn.suffix(n: i64) -> Duration = Duration { ns = n * 1000000 }
+ms :: fn.suffix(n: i64) -> Duration = Duration.{ ns = n * 1000000 }
 main :: fn() -> i64 {
     a := 5u8
     s := 3x
@@ -911,18 +911,18 @@ Add :: trait {
     add :: fn(self, b: Self) -> Self
 }
 extend V {
-    add :: fn(self, b: V) -> V = V { x = self.x + b.x, y = self.y + b.y }
+    add :: fn(self, b: V) -> V = V.{ x = self.x + b.x, y = self.y + b.y }
 }
 W :: struct { x: i32 }
 ";
     for body in [
-        "plus :: fn(a: Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {\n v := plus(V { x = 1, y = 2 }, V { x = 3, y = 4 })\n return v.x + v.y\n}\n",
-        "+ :: fn.op(a: Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {\n v := V { x = 1, y = 2 } + V { x = 3, y = 4 }\n return v.x + v.y\n}\n",
-        "main :: fn() -> i32 {\n v := Add.add(V { x = 1, y = 2 }, V { x = 3, y = 4 })\n return v.x + v.y\n}\n",
+        "plus :: fn(a: Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {\n v := plus(V.{ x = 1, y = 2 }, V.{ x = 3, y = 4 })\n return v.x + v.y\n}\n",
+        "+ :: fn.op(a: Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {\n v := V.{ x = 1, y = 2 } + V.{ x = 3, y = 4 }\n return v.x + v.y\n}\n",
+        "main :: fn() -> i32 {\n v := Add.add(V.{ x = 1, y = 2 }, V.{ x = 3, y = 4 })\n return v.x + v.y\n}\n",
     ] {
         assert_eq!(run(&format!("{base}{body}"), &[]), Ok(Value::Int(10)), "{body}");
     }
-    let wrong = format!("{base}+ :: fn.op(a: Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {{\n w := W {{ x = 1 }} + W {{ x = 2 }}\n return w.x\n}}\n");
+    let wrong = format!("{base}+ :: fn.op(a: Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {{\n w := W.{{ x = 1 }} + W.{{ x = 2 }}\n return w.x\n}}\n");
     let (_, report) = lowered_reporting(&wrong);
     assert!(report.contains("E276"), "{report}");
 }
@@ -954,11 +954,11 @@ Wide :: fn.trait(r: Requires($T)) {
 loud :: fn(a: Bark) -> i32 = a.bark() + 1
 big :: fn(a: Wide) -> i32 = 7
 ";
-    assert_eq!(run(&format!("{base}main :: fn() -> i32 = loud(V {{ x = 20, name = 0 }})\n"), &[]), Ok(Value::Int(41)));
-    assert_eq!(run(&format!("{base}main :: fn() -> i32 = Bark.bark(V {{ x = 21, name = 0 }})\n"), &[]), Ok(Value::Int(42)));
+    assert_eq!(run(&format!("{base}main :: fn() -> i32 = loud(V.{{ x = 20, name = 0 }})\n"), &[]), Ok(Value::Int(41)));
+    assert_eq!(run(&format!("{base}main :: fn() -> i32 = Bark.bark(V.{{ x = 21, name = 0 }})\n"), &[]), Ok(Value::Int(42)));
     assert_eq!(run(&format!("{base}main :: fn() -> i32 {{\n w: i64 = 1\n return big(w)\n}}\n"), &[]), Ok(Value::Int(7)));
     // `W` has no field `name` (from `Named`, which `Bark` refines); an `i8` fails `Wide`'s condition
-    for wrong in ["main :: fn() -> i32 = loud(W { x = 20 })\n", "main :: fn() -> i32 {\n n: i8 = 1\n return big(n)\n}\n"] {
+    for wrong in ["main :: fn() -> i32 = loud(W.{ x = 20 })\n", "main :: fn() -> i32 {\n n: i8 = 1\n return big(n)\n}\n"] {
         let (_, report) = lowered_reporting(&format!("{base}{wrong}"));
         assert!(report.contains("E276"), "{wrong}: {report}");
     }
@@ -981,8 +981,8 @@ extend W {
 }
 twice :: fn(a: $T) -> i32 where Show(T) = a.show() * 2
 ";
-    assert_eq!(run(&format!("{base}main :: fn() -> i32 = twice(V {{ x = 21 }})\n"), &[]), Ok(Value::Int(42)));
-    let (_, report) = lowered_reporting(&format!("{base}main :: fn() -> i32 = twice(W {{ x = 21 }})\n"));
+    assert_eq!(run(&format!("{base}main :: fn() -> i32 = twice(V.{{ x = 21 }})\n"), &[]), Ok(Value::Int(42)));
+    let (_, report) = lowered_reporting(&format!("{base}main :: fn() -> i32 = twice(W.{{ x = 21 }})\n"));
     assert!(report.contains("E276"), "{report}");
 }
 
@@ -1009,7 +1009,7 @@ fn string_prefixes() {
 use core.slice
 Path :: struct { bytes: Slice(u8) }
 extend Path {
-    fromString :: fn(bytes: Slice(u8)) -> Self = Self { bytes = bytes }
+    fromString :: fn(bytes: Slice(u8)) -> Self = Self.{ bytes = bytes }
 }
 count :: fn.prefix(text: str) -> i64 = text.len().to(i64) * 10
 main :: fn() -> i64 {
@@ -1244,10 +1244,10 @@ make_pts :: fn() -> Slice(Point) {
         scf.yield %r : !llvm.ptr
     }
     unsafe {
-        p.write(Point { x = 3, y = 4 })
-        p.add(1).write(Point { x = 5, y = 6 })
+        p.write(Point.{ x = 3, y = 4 })
+        p.add(1).write(Point.{ x = 5, y = 6 })
     }
-    return Slice(Point) { ptr = p, len = 2 }
+    return Slice(Point).{ ptr = p, len = 2 }
 }
 make_strs :: fn() -> Slice(str) {
     raw := malloc(32)
@@ -1258,7 +1258,7 @@ make_strs :: fn() -> Slice(str) {
         p.write(\"ab\")
         p.add(1).write(\"cde\")
     }
-    return Slice(str) { ptr = p, len = 2 }
+    return Slice(str).{ ptr = p, len = 2 }
 }
 make_vec :: fn() -> i32x4 {
     return #ir() -> i32x4 {
@@ -1373,8 +1373,8 @@ make_list :: fn() -> Ptr(Node) {
     tail := alloc(Node, 64)
     head := alloc(Node, 64)
     unsafe {
-        tail.write(Node { val = 20, label = \"tail\", next = .none })
-        head.write(Node { val = 10, label = \"head!\", next = .some(tail) })
+        tail.write(Node.{ val = 20, label = \"tail\", next = .none })
+        head.write(Node.{ val = 10, label = \"head!\", next = .some(tail) })
     }
     return head
 }
@@ -1382,15 +1382,15 @@ make_list :: fn() -> Ptr(Node) {
 make_dag :: fn() -> Pair {
     shared := alloc(i64, 8)
     unsafe { shared.write(77) }
-    return Pair { a = shared, b = shared }
+    return Pair.{ a = shared, b = shared }
 }
 
 make_cycle :: fn() -> Ptr(Cycle) {
     n1 := alloc(Cycle, 16)
     n2 := alloc(Cycle, 16)
     unsafe {
-        n1.write(Cycle { val = 11, next = n2 })
-        n2.write(Cycle { val = 22, next = n1 })
+        n1.write(Cycle.{ val = 11, next = n2 })
+        n2.write(Cycle.{ val = 22, next = n1 })
     }
     return n1
 }
@@ -1515,4 +1515,635 @@ main :: fn() -> i64 {{
 ");
     let err = flat(run(&stack, &[]).expect_err("stack pointer must fail"));
     assert!(err.contains("does not point into live compile-time VM memory"), "{err}");
+}
+
+#[test]
+fn run_embeds_updated_meta_and_build_structs_at_runtime() {
+    let src = "use core.ptr.{ Ptr }
+use core.slice.{ Slice }
+use core.str.{ str }
+use core.meta.{ Capability, Symbol, Output, Hint }
+use core.compiler.{ Args, Artifact }
+
+libc :: @library(\"c\")
+@extern(libc, cc = .c) malloc :: fn(size: usize) -> Ptr(u8)
+
+alloc :: fn($T: type, bytes: usize) -> Ptr(T) {
+    raw := malloc(bytes)
+    return #ir(%r = raw) -> Ptr(T) { scf.yield %r : !llvm.ptr }
+}
+
+makeArtifact :: fn() -> Artifact = .{
+    path = \"target/app\",
+    target = \"aarch64-apple-darwin\",
+    size = 8192,
+}
+
+makeArgs :: fn() -> Args {
+    p := alloc(str, 64)
+    unsafe {
+        p.write(\"--release\")
+        p.add(1).write(\"--verbose\")
+    }
+    return .{ raw = Slice(str).{ ptr = p, len = 2 } }
+}
+
+makeGrants :: fn() -> Slice(Capability) {
+    p := alloc(Capability, 128)
+    c0: Capability = .net
+    c1: Capability = .fsRead(\"*.dk\")
+    unsafe {
+        p.write(c0)
+        p.add(1).write(c1)
+    }
+    return Slice(Capability).{ ptr = p, len = 2 }
+}
+
+makeOutput :: fn() -> Output {
+    p := alloc(Symbol, 128)
+    unsafe {
+        p.write(Symbol.{ name = \"main\", size = 128 })
+        p.add(1).write(Symbol.{ name = \"helper\", size = 64 })
+    }
+    return .{
+        target = \"linux-x64\",
+        symbols = Slice(Symbol).{ ptr = p, len = 2 },
+    }
+}
+
+makeHint :: fn() -> Hint = .{ text = \"try `foo`\", fix = .some(\"foo\") }
+
+CONST_ART    :: #run makeArtifact()
+CONST_GRANTS :: #run makeGrants()
+
+main :: fn() -> i64 {
+    art    := #run makeArtifact()
+    cli    := #run makeArgs()
+    output := #run makeOutput()
+    h      := #run makeHint()
+
+    if art.size != 8192 { return 1 }
+    if art.path.len() != 10 { return 2 }
+    if CONST_ART.size != 8192 { return 3 }
+    if cli.raw.len != 2 { return 4 }
+    if cli.raw.at(0).len() != 9 { return 5 }
+
+    if CONST_GRANTS.len != 2 { return 6 }
+    match CONST_GRANTS.at(1) {
+        .fsRead(glob) => { if glob.len() != 4 { return 7 } },
+        _ => { return 8 },
+    }
+
+    if output.symbols.len != 2 { return 9 }
+    if output.symbols.at(0).size != 128 || output.symbols.at(1).size != 64 { return 10 }
+    match h.fix {
+        .some(s) => { if s.len() != 3 { return 11 } },
+        .none => { return 12 },
+    }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn keypaths_run_end_to_end_reads_writes_composition_offsets_and_cases() {
+    let src = "\
+use core.base
+use core.ops
+use core.option.{ Option }
+use core.keypath.{ KeyPath, CasePath, offsetOf }
+
+@repr(c)
+CAddr :: struct {
+    tag: u8,
+    zip: i32,
+}
+
+// Default reordered struct (`b: i32` reordered to offset 0, `a: u8` to offset 4, `c: u8` to offset 5)
+Reordered :: struct {
+    a: u8,
+    b: i32,
+    c: u8,
+}
+
+User :: struct {
+    id: i32,
+    addr: CAddr,
+}
+
+OFF_ZIP :: offsetOf(\\CAddr.zip)
+OFF_REORDERED_B :: offsetOf(\\Reordered.b)
+OFF_REORDERED_A :: offsetOf(\\Reordered.a)
+
+readField :: fn(u: User, kp: KeyPath(User, i32)) -> i32 = u[kp]
+
+writeField :: fn(u: inout User, kp: KeyPath(User, i32), v: i32) {
+    u[kp] = v
+}
+
+main :: fn() -> i64 {
+    // 1. Compile-time offsets match DIL layout (both @repr(c) and default reordered!)
+    if OFF_ZIP != 4 { return 1 }
+    if OFF_REORDERED_B != 0 { return 2 }
+    if OFF_REORDERED_A != 4 { return 3 }
+    if offsetOf(\\User.addr.zip) != (\\User.addr).then(\\CAddr.zip).offset() { return 4 }
+
+    // 2. Runtime KeyPath read & write on nested struct + composition `.then(...)`
+    u := User.{ id = 10, addr = .{ tag = 7, zip = 12345 } }
+    kp_id := \\User.id
+    kp_zip := (\\User.addr).then(\\CAddr.zip)
+    if readField(u, kp_id) != 10 { return 5 }
+    if readField(u, kp_zip) != 12345 { return 6 }
+    if u[\\.addr.zip] != 12345 { return 7 }
+
+    writeField(&u, kp_zip, 90210)
+    if u.addr.zip != 90210 { return 8 }
+    u[\\.id] = 42
+    if u[kp_id] != 42 { return 9 }
+
+    // 3. Reordered struct runtime KeyPath read & write
+    r := Reordered.{ a = 5, b = 1000, c = 9 }
+    kpb := \\Reordered.b
+    kpa := \\Reordered.a
+    if r[kpb] != 1000 { return 10 }
+    if r[kpa] != 5 { return 11 }
+    r[kpb] = 2000
+    r[kpa] = 6
+    if r.b != 2000 || r.a != 6 || r.c != 9 { return 12 }
+
+    // 4. Tuple KeyPath read & write
+    t := (11, 22)
+    tkp := \\(i32, i32).1
+    if t[tkp] != 22 { return 13 }
+    t[tkp] = 33
+    if t.0 != 11 || t.1 != 33 { return 14 }
+
+    // 5. Compile-time `.name()` and `.path()` metadata
+    if (\\User.addr.zip).name().len() != 3 { return 15 }
+    if (\\User.addr.zip).path().len() != 8 { return 16 }
+
+    // 6. Enum CasePath `.embed(...)` and `.extract(...)`
+    opt := (\\Option(i32).some).embed(77)
+    match (\\Option(i32).some).extract(opt) {
+        .some(v) => { if v != 77 { return 17 } },
+        .none => { return 18 },
+    }
+    empty: Option(i32) = .none
+    match (\\Option(i32).some).extract(empty) {
+        .some(_) => { return 19 },
+        .none => {},
+    }
+
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn wildcard_discards_evaluate_side_effects_and_never_bind() {
+    let src = "\
+use core.base
+use core.ops
+
+_ :: 10
+_ :: 20
+
+bump :: fn(x: inout i64, by: i64) -> i64 {
+    x += by
+    return x
+}
+
+ignoreTwo :: fn(_: i64, _: i64) -> i64 = 7
+
+main :: fn() -> i64 {
+    total: i64 = 0
+    _ = 3
+    _ := 4
+    _: i64 = 5
+    _ :: 6
+    _ = bump(&total, 10)
+    _ := bump(&total, 20)
+    _: i64 = bump(&total, 5)
+    return total + ignoreTwo(1, 2)
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(42));
+}
+
+#[test]
+fn dyn_fat_pointer_inout_fields_and_custom_containers() {
+    let src = "\
+use core.base
+use core.ops
+use core.ptr.{ Ptr }
+use core.dyn.{ Dyn, VTable, Witness, FromDyn, FromDynOwned, DynDispatch }
+use core.trait.{ Requires }
+
+// 1. Basic read-only trait + heterogeneous dispatch (implicit & explicit `.asDyn`)
+Shape :: trait {
+    area :: fn(self) -> i64
+}
+
+Rect :: struct { w: i64, h: i64 }
+extend Rect: Shape {
+    area :: fn(self) -> i64 = self.w * self.h
+}
+
+Square :: struct { s: i64 }
+extend Square: Shape {
+    area :: fn(self) -> i64 = self.s * self.s
+}
+
+measure :: fn(s: Dyn(Shape)) -> i64 = s.area()
+
+// 2. Mutable `inout self` trait + forwarding `inout Dyn`
+Counter :: trait {
+    add :: fn(inout self, n: i64)
+    value :: fn(self) -> i64
+}
+
+MyCounter :: struct { total: i64 }
+extend MyCounter: Counter {
+    add :: fn(inout self, n: i64) { self.total += n }
+    value :: fn(self) -> i64 = self.total
+}
+
+bumpTwice :: fn(c: inout Dyn(Counter), n: i64) {
+    c.add(n)
+    c.add(n)
+}
+
+forwardBump :: fn(c: inout Dyn(Counter), n: i64) {
+    bumpTwice(&c, n)
+}
+
+incDirect :: fn(c: inout MyCounter, n: i64) {
+    c.total += n
+}
+
+// 3. Trait with a required field read via vtable offset
+Identified :: fn.trait(r: Requires($T)) {
+    r.field(\"id\", i64)
+    r.method(\"tag\", fn() -> i64)
+}
+
+Entity :: struct { pad: i64, id: i64 }
+extend Entity: Identified {
+    tag :: fn(self) -> i64 = self.pad + self.id
+}
+
+readId :: fn(e: Dyn(Identified)) -> i64 = e.id + e.tag()
+
+// 4. Custom user-defined inline container using KeyPath `Witness.method(\\.add)` (ZERO strings, no vtable!)
+@copy
+FastCounter :: struct {
+    data: Ptr(u8),
+    addFn: fn(Ptr(u8), i64) -> (),
+    getFn: fn(Ptr(u8)) -> i64,
+    objSize: usize,
+    objAlign: usize,
+}
+
+extend FastCounter: FromDyn(Counter) {
+    @unsafe
+    fromDyn :: fn(data: Ptr(u8), $w: Witness($T, Counter)) -> Self = .{
+        data = data,
+        addFn = w.method(\\.add),
+        getFn = w.method(\\.value),
+        objSize = w.size(),
+        objAlign = w.align(),
+    }
+
+    push :: fn(inout self, n: i64) {
+        self.addFn(self.data, n)
+    }
+
+    read :: fn(self) -> i64 = self.getFn(self.data)
+}
+
+useFast :: fn(fc: inout FastCounter, n: i64) -> i64 {
+    fc.push(n)
+    return fc.read()
+}
+
+// 5. Custom user-defined `DynDispatch` container with reversed field layout + `vtable.size()` / `vtable.align()`
+@copy
+CustomDyn :: struct($Tr: type) {
+    vt: Ptr(VTable(Tr)),
+    ptr: Ptr(u8),
+}
+
+extend CustomDyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
+    @unsafe
+    fromDyn :: fn(data: Ptr(u8), $w: Witness($T, Tr)) -> Self = .{
+        vt = w.vtable(),
+        ptr = data,
+    }
+
+    @unsafe
+    dynData :: fn(self) -> Ptr(u8) = self.ptr
+
+    @unsafe
+    dynVTable :: fn(self) -> Ptr(VTable(Tr)) = self.vt
+}
+
+measureCustom :: fn(s: CustomDyn(Shape)) -> i64 {
+    sz := s.vt.size()
+    al := s.vt.align()
+    if sz == 0 || al == 0 { return -1 }
+    return s.area()
+}
+
+// 6. Custom `FromDyn` capturing compile-time `w.fieldOffset(\\.id)`
+@copy
+IdProbe :: struct {
+    idOffset: usize,
+}
+
+extend IdProbe: FromDyn(Identified) {
+    @unsafe
+    fromDyn :: fn(data: Ptr(u8), $w: Witness($T, Identified)) -> Self = .{
+        idOffset = w.fieldOffset(\\.id),
+    }
+}
+
+probeIdOffset :: fn(p: IdProbe) -> usize = p.idOffset
+
+// 7. Custom `FromDynOwned` taking ownership of `value: move $T`
+@copy
+OwnedShapeMeta :: struct {
+    vt: Ptr(VTable(Shape)),
+    size: usize,
+}
+
+extend OwnedShapeMeta: FromDynOwned(Shape) {
+    fromDynOwned :: fn(value: move $T, $w: Witness(T, Shape)) -> Self {
+        _ = value
+        return .{ vt = w.vtable(), size = w.size() }
+    }
+}
+
+inspectOwned :: fn(o: OwnedShapeMeta) -> usize = o.size + o.vt.align()
+
+main :: fn() -> i64 {
+    // 1. Implicit coercion & `.asDyn`
+    r := Rect.{ w = 3, h = 4 }
+    sq := Square.{ s = 5 }
+    if measure(r) != 12 { return 1 }
+    if measure(sq) != 25 { return 2 }
+    d := r.asDyn(Shape)
+    if d.area() != 12 { return 3 }
+
+    // 2. Mutable `inout Dyn` + forwarding + mixing regular `inout`
+    c := MyCounter.{ total = 10 }
+    incDirect(&c, 5)          // 15
+    forwardBump(&c, 10)       // 15 + 20 = 35
+    if c.total != 35 { return 4 }
+
+    // 3. Required field + method through vtable
+    e := Entity.{ pad = 100, id = 7 }
+    if readId(e) != 114 { return 5 }
+
+    // 4. Custom inline `FastCounter` with KeyPath `w.method(\\.add)` & `w.method(\\.value)`
+    c2 := MyCounter.{ total = 1 }
+    got := useFast(&c2, 41)
+    if got != 42 || c2.total != 42 { return 6 }
+
+    // 5. Custom `DynDispatch` container with reversed layout + `vtable.size()` / `vtable.align()`
+    //    AND bidirectional `asDyn` inference (`c: CustomDyn(Shape) = r.asDyn(Shape)`, `r.asDyn()`, `r.asDyn(CustomDyn(Shape))`)
+    if measureCustom(r) != 12 { return 7 }
+    if measureCustom(sq) != 25 { return 8 }
+    cd1: CustomDyn(Shape) = r.asDyn(Shape)
+    if cd1.area() != 12 { return 11 }
+    cd2: CustomDyn(Shape) = sq.asDyn()
+    if cd2.area() != 25 { return 12 }
+    cd3 := r.asDyn(CustomDyn(Shape))
+    if cd3.area() != 12 { return 13 }
+
+    // 6. `Witness.fieldOffset(\\.id)` on `Entity.{ pad: i64, id: i64 }`
+    if probeIdOffset(e) != 8 { return 9 }
+
+    // 7. `FromDynOwned(Shape)` with moved value + `w.vtable()` + `w.size()`
+    if inspectOwned(Rect.{ w = 2, h = 3 }) != 24 { return 10 }
+
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn universal_bidirectional_type_placeholder_inference() {
+    let src = "\
+use core.base
+use core.ops
+use core.option.{ Option }
+use core.array.{ FixedArray }
+use core.keypath.{ KeyPath }
+use core.ptr.{ Ptr }
+use core.dyn.{ Dyn, VTable, Witness, FromDyn, DynDispatch }
+
+Pair :: struct($A: type, $B: type) {
+    first: A,
+    second: B,
+}
+
+Point :: struct { x: i64, y: i64 }
+
+Shape :: trait { area :: fn(self) -> i64 }
+Rect :: struct { w: i64, h: i64 }
+extend Rect: Shape { area :: fn(self) -> i64 = self.w * self.h }
+
+@copy
+CustomDyn :: struct($Tr: type) {
+    vt: Ptr(VTable(Tr)),
+    ptr: Ptr(u8),
+}
+extend CustomDyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
+    @unsafe fromDyn :: fn(data: Ptr(u8), $w: Witness($T, Tr)) -> Self = .{ vt = w.vtable(), ptr = data }
+    @unsafe dynData :: fn(self) -> Ptr(u8) = self.ptr
+    @unsafe dynVTable :: fn(self) -> Ptr(VTable(Tr)) = self.vt
+}
+
+main :: fn() -> i64 {
+    // 1. Bare `_`
+    x: _ = 10
+    if x != 10 { return 1 }
+
+    // 2. Enum `Option(_)` from `.some(...)` AND from ascription `(.some(7)).(Option(_))`
+    o: Option(_) = .some(42)
+    match o {
+        .some(v) => { if v != 42 { return 2 } },
+        .none => { return 3 },
+    }
+    o2 := (.some(7)).(Option(_))
+    match o2 {
+        .some(v) => { if v != 7 { return 4 } },
+        .none => { return 5 },
+    }
+
+    // 3. Generic struct `Pair(_, i64)` with implicit struct literal (first inferred as bool, second gets i64!)
+    p: Pair(_, i64) = .{ first = true, second = 99 }
+    if !p.first || p.second != 99 { return 6 }
+
+    // 4. Nested generic: `Option(Pair(_, i64))`
+    nested: Option(Pair(_, i64)) = .some(.{ first = true, second = 123 })
+    match nested {
+        .some(np) => { if !np.first || np.second != 123 { return 7 } },
+        .none => { return 8 },
+    }
+
+    // 5. Partial tuple `(_, i64)`
+    t: (_, i64) = (true, 55)
+    if !t.0 || t.1 != 55 { return 9 }
+
+    // 6. FixedArray element and/or length placeholders
+    a1: FixedArray(i64, _) = [1, 2, 3]
+    a2: FixedArray(_, 2) = [10, 20]
+    a3: FixedArray(_, _) = [4, 5]
+    _ = a1
+    _ = a2
+    _ = a3
+
+    // 7. KeyPath placeholders (`KeyPath(Point, _)` and `KeyPath(_, i64)`)
+    pt := Point.{ x = 11, y = 22 }
+    kp1: KeyPath(Point, _) = \\.y
+    kp2: KeyPath(_, i64) = \\Point.x
+    if pt[kp1] != 22 || pt[kp2] != 11 { return 10 }
+
+    // 8. `Dyn(_)` and `CustomDyn(_)` with `r.asDyn(Shape)` (annotation + ascription)
+    r := Rect.{ w = 3, h = 4 }
+    d1: Dyn(_) = r.asDyn(Shape)
+    if d1.area() != 12 { return 11 }
+    d2: CustomDyn(_) = r.asDyn(Shape)
+    if d2.area() != 12 { return 12 }
+    d3 := r.asDyn(Shape).(CustomDyn(_))
+    if d3.area() != 12 { return 13 }
+
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+}
+
+#[test]
+fn fast_local_bidirectional_inference_executes_end_to_end() {
+    let src = "\
+use core.base
+use core.ops
+use core.option.{ Option }
+use core.array.{ FixedArray }
+use core.dyn.{ Dyn }
+
+Box :: struct($T: type) {
+    val: Option(T),
+}
+
+extend Box($T) {
+    empty :: fn() -> Self = .{ val = .none }
+    of :: fn(v: T) -> Self = .{ val = .some(v) }
+    unwrapOr :: fn(self, fallback: T) -> T = match self.val {
+        .some(v) => v,
+        .none => fallback,
+    }
+}
+
+makeNone :: fn() -> Option($T) = .none
+add :: fn(a: $T, b: T) -> T = a + b
+wrap :: fn(v: $T) -> Box(T) = .{ val = .some(v) }
+
+Shape :: trait { area :: fn(self) -> i64 }
+Rect :: struct { w: i64, h: i64 }
+Square :: struct { s: i64 }
+extend Rect: Shape { area :: fn(self) -> i64 = self.w * self.h }
+extend Square: Shape { area :: fn(self) -> i64 = self.s * self.s }
+
+choose :: fn(cond: bool, r: Rect, sq: Square) -> i64 {
+    // 1. Numeric & float operator literal propagation (nested operators!)
+    a: i64 = 1 + 2 * 3          // 7 as i64
+    b: u8 = 10 + 20             // 30 as u8
+    f: f32 = 1.5 + 2.5 * 2.0    // 6.5 as f32
+    c := a + (1 + 2)            // 10 as i64 (soft op adopts sibling `a: i64`)
+    if a != 7 || b != 30 || f != 6.5 || c != 10 { return 1 }
+
+    // 2. Soft `if`/`else` & `match` branching + sibling coalescing + heterogeneous `Dyn` coercion
+    iv: i64 = if cond { 1 + 2 } else { 3 * 4 }
+    if cond && iv != 3 { return 2 }
+    if !cond && iv != 12 { return 3 }
+
+    o1: Option(i64) = if cond { .some(1 + 2) } else { .none }
+    match o1 {
+        .some(v) => { if v != 3 { return 4 } },
+        .none => { if cond { return 5 } },
+    }
+
+    o2: Option(_) = if cond { .some(42) } else { .none }
+    match o2 {
+        .some(v) => { if v != 42 { return 6 } },
+        .none => { if cond { return 7 } },
+    }
+
+    // Heterogeneous `if` branches coerced into `Dyn(Shape)` via expected type!
+    dynShape: Dyn(Shape) = if cond { r } else { sq }
+    if cond && dynShape.area() != 12 { return 8 }
+    if !cond && dynShape.area() != 25 { return 9 }
+
+    // Sibling coalescing in array literal with soft op!
+    arr := [1 + 2, 3i64]
+    _ = arr
+
+    // 3. Return-type-driven generic calls & explicit `Type(Args).method()` / `Enum(Args).variant`
+    b1: Box(i64) = Box.empty()
+    b2 := Box(i64).empty()
+    b3 := Box.of(42i64)
+    o3: Option(i64) = makeNone()
+    o4 := Option(i64).some(99)
+    o5 := Option(i64).none
+    _ = b1
+    _ = b2
+    _ = o3
+    _ = o5
+    match b3.val {
+        .some(v) => { if v != 42 { return 10 } },
+        .none => { return 11 },
+    }
+    match o4 {
+        .some(v) => { if v != 99 { return 12 } },
+        .none => { return 13 },
+    }
+
+    // 4. Unified generic functions & non-basic operators (no hardcoded operator list!)
+    g1: i64 = add(1, 2)                 // 3 as i64
+    g2: u8 = add(10, 20)                // 30 as u8
+    g3 := add(1, 2)                     // 3 as i32 (defaults at statement wall)
+    g4: i64 = add(1 + 2, 3 * 4)         // 15 as i64 (nested generic call + operators)
+    w1: u8 = 250 +% 10                  // 4 as u8 (wrapping add!)
+    s1: u8 = 250 +| 20                  // 255 as u8 (saturating add!)
+    sh1: i64 = 1 << 4                   // 16 as i64 (shift!)
+    if g1 != 3 || g2 != 30 || g3 != 3 || g4 != 15 || w1 != 4 || s1 != 255 || sh1 != 16 { return 14 }
+
+    bw1: Box(i64) = wrap(42)
+    bw2: Box(_) = wrap(7)
+    if bw1.unwrapOr(0) != 42 || bw2.unwrapOr(0) != 7 { return 15 }
+    // Direct member read & method call on deferred generic calls
+    if Box.of(55).unwrapOr(0) != 55 { return 16 }
+    match wrap(9).val {
+        .some(v) => { if v != 9 { return 17 } },
+        .none => { return 18 },
+    }
+
+    return 0
+}
+
+main :: fn() -> i64 {
+    r := Rect.{ w = 3, h = 4 }
+    sq := Square.{ s = 5 }
+    if choose(true, r, sq) != 0 { return 100 }
+    if choose(false, r, sq) != 0 { return 200 }
+    return 0
+}
+";
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
 }

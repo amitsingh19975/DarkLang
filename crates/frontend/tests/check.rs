@@ -62,12 +62,14 @@ f64 :: Float(.f64)
 @compiler(Literal.default.float)
 FloatLiteralType :: f64
 @compiler(FixedArray)
-FixedArray :: struct($T: type, $N: usize, transparent) { raw: builtin.array.make(T, N) }
+@repr(transparent)
+FixedArray :: struct($T: type, $N: usize) { raw: builtin.array.make(T, N) }
 extend FixedArray($T, $N) {
     [] :: fn.op.subscript(self, i: usize) -> T = self.raw[i]
 }
 @compiler(Ptr)
-Ptr :: struct($T: type, transparent) { raw: builtin.ptr.make(T) }
+@repr(transparent)
+Ptr :: struct($T: type) { raw: builtin.ptr.make(T) }
 
 str :: struct { len: usize }
 @compiler(Literal.default.string)
@@ -76,7 +78,7 @@ StringLiteralType :: str
 Text :: struct { len: usize }
 String :: struct { len: usize }
 extend String {
-    fromText :: fn(t: Text) -> Self = String { len = t.len }
+    fromText :: fn(t: Text) -> Self = String.{ len = t.len }
 }
 @compiler(Literal.default.interp)
 InterpolationType :: String
@@ -88,7 +90,7 @@ Option :: enum($T: type) { none, some(T) }
 CallingConvention :: enum { dark, c, sysv, unix64, win64, gnuw64, aapcs64, cdecl, stdcall, fastcall, thiscall, pascal, register, vfp, naked }
 Range :: struct($T: type) { start: T, end: T }
 .. :: @operator(.infix, group = .range, name = \"range\")
-.. :: fn.op(a: Integer, b: Base(a.Type)) -> Range(Base(a.Type)) = Range(Base(a.Type)) { start = a, end = b }
+.. :: fn.op(a: Integer, b: Base(a.Type)) -> Range(Base(a.Type)) = Range(Base(a.Type)).{ start = a, end = b }
 extend Range($T) where Integer(T) {
     next :: fn(inout self) -> Option(T) = .none
 }
@@ -372,7 +374,7 @@ fn fields_struct_literals_and_variants() {
         "{SHAPES}g :: fn(p: Point, q: Pair(u8)) {{
     x := p.x
     b := q.b
-    r := Point {{ x = 1, y = x }}
+    r := Point.{{ x = 1, y = x }}
     o: Opts = .{{ on = true }}
     c := Color.green
     d: Color = .blue
@@ -391,8 +393,8 @@ fn record_and_variant_errors() {
     let (_, _, report) = checked(&format!(
         "{SHAPES}g :: fn(p: Point) {{
     a := p.z
-    b := Point {{ x = 1 }}
-    c := Point {{ x = 1, y = 2, w = 3 }}
+    b := Point.{{ x = 1 }}
+    c := Point.{{ x = 1, y = 2, w = 3 }}
     d := Color.gren
     e := .red
     f: Color = .pink
@@ -428,11 +430,11 @@ g :: fn(p: Point, inout q: Point, n: i32) {{
 fn a_struct_literal_takes_the_rest_from_a_base() {
     let (fe, f, report) = checked(&format!(
         "{SHAPES}g :: fn(p: Point) {{
-    a := Point {{ x = 1, y = 2 }}
-    b := Point {{ x = 2, ..a }}
+    a := Point.{{ x = 1, y = 2 }}
+    b := Point.{{ x = 2, ..a }}
     c: Point = .{{ y = 3, ..p }}
-    d := Point {{ ..p }}
-    e := Point {{ x = 1, ..Color.red }}
+    d := Point.{{ ..p }}
+    e := Point.{{ x = 1, ..Color.red }}
 }}
 "
     ));
@@ -522,7 +524,7 @@ h :: fn(s: Shape, p: Point, n: i32) {{
     z: u8 = 300
     add(1, c = 2)
     n = 1
-    w := Point {{ x = 1 }}
+    w := Point.{{ x = 1 }}
     v := p + 1
     c := Color.gren
 }}
@@ -572,8 +574,8 @@ fn extension_methods_and_static_members() {
     let (fe, f, report) = checked(&format!(
         "{SHAPES}extend Point {{
     sum :: fn(self) -> i32 = self.x + self.y
-    origin :: fn() -> Self = Self {{ x = 0, y = 0 }}
-    scaled :: fn(self, k: i32) -> Self = Point {{ x = self.x, y = self.y }}
+    origin :: fn() -> Self = Self.{{ x = 0, y = 0 }}
+    scaled :: fn(self, k: i32) -> Self = Point.{{ x = self.x, y = self.y }}
 }}
 g :: fn(p: Point) {{
     a := p.sum()
@@ -613,7 +615,7 @@ fn generic_extension_methods_bind_their_target() {
         "Pair :: struct($T: type) { a: T, b: T }
 extend Pair($T) {
     first :: fn(self) -> T = self.a
-    swap :: fn(self) -> Self = Pair(T) { a = self.b, b = self.a }
+    swap :: fn(self) -> Self = Pair(T).{ a = self.b, b = self.a }
 }
 extend $T where Integer(T) {
     twice :: fn(self) -> Self = self
@@ -641,7 +643,7 @@ extend Counter {
 }
 Bag :: struct { n: u8 }
 extend Bag {
-    iter :: fn(self) -> Counter = Counter { n = self.n }
+    iter :: fn(self) -> Counter = Counter.{ n = self.n }
 }
 g :: fn(k: u8, c: Counter, bag: Bag) {
     for i in 0..10 { a := i }
@@ -758,7 +760,7 @@ fn tuples_arrays_pointers_and_floats() {
     r := 1.5
     h: f32 = 2.5
     m := match u {{ (k, _) => k }}
-    z := match pt {{ Point{{ x, y = 0 }} => x, _ => 1 }}
+    z := match pt {{ Point.{{ x, y = 0 }} => x, .{{ x, y = 1 }} => x, _ => 1 }}
     arr[0] = 5
     unsafe {{ p.y = 3 }}
 }}
@@ -1015,7 +1017,7 @@ untag :: fn(t: Tag($T)) -> T
 g :: fn(t: Tag(u8)) {
     a := conv(1, u8)
     b := untag(t)
-    c: Ev(i32) = Ev(i32) { k = 1 }
+    c: Ev(i32) = Ev(i32).{ k = 1 }
 }
 ",
     );
@@ -1029,7 +1031,7 @@ fn an_operator_overload_in_an_extension() {
     let (fe, f, report) = checked(
         "V :: struct { x: i32 }
 extend V {
-    + :: fn.op(self, o: V) -> V = V { x = self.x + o.x }
+    + :: fn.op(self, o: V) -> V = V.{ x = self.x + o.x }
 }
 g :: fn(a: V, b: V) {
     c := a + b
@@ -1153,7 +1155,7 @@ fn requires_is_declared_by_the_library() {
         .expect("the core library");
     let keys: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Imported)).collect();
     assert!(matches!(fe.run(&keys), Outcome::Done));
-    let trait_dk = files.iter().copied().find(|&f| std::str::from_utf8(&fe.session.sources.get(f).text).is_ok_and(|t| t.contains("Requires :: struct(opaque"))).expect("trait.dk");
+    let trait_dk = files.iter().copied().find(|&f| std::str::from_utf8(&fe.session.sources.get(f).text).is_ok_and(|t| t.contains("Requires :: struct.opaque"))).expect("trait.dk");
     let headers: Vec<_> = (0..fe.session.entities.len())
         .map(|i| EntityId::new(i as i32))
         .filter(|&e| fe.session.entities.get(e).file == trait_dk)
@@ -1222,4 +1224,379 @@ extend V: Owned { }
     assert_eq!(codes(&report), ["E310", "E310", "E310"], "{report}");
     assert!(report.contains("show (another signature)") && report.contains("it has `show :: fn(self) -> bool`"), "{report}");
     assert!(report.contains("`Wide`") && report.contains("a `@drop` function"), "{report}");
+}
+
+fn check_with_core(files_src: &[(&str, &str)]) -> String {
+    use dark_lang_frontend::workspace::Workspace;
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    let app = fe.add_package("app");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("core");
+    let mut app_files = Vec::new();
+    for &(name, src) in files_src {
+        app_files.push(fe.add_file(app, name, src));
+    }
+    let imp: Vec<_> = app_files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Imported)).collect();
+    fe.run(&imp);
+    let bodies: Vec<_> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| {
+            let ent = fe.session.entities.get(e);
+            app_files.contains(&ent.file) && matches!(ent.kind, EntityKind::Function(_))
+        })
+        .map(|e| fe.key(UnitId::Entity(e), EntityStage::Body))
+        .collect();
+    fe.run(&bodies);
+    consumer.take()
+}
+
+#[test]
+fn keypaths_typecheck_coercions_visibility_and_packed_guard() {
+
+    // 1. Valid KeyPath, MemberPath, CasePath, inferred root, Swift SE-0249 fix (literal AND variable), and packed direct index
+    let ok_src = "\
+use core.base
+use core.option.{ Option }
+use core.keypath.{ KeyPath, MemberPath, CasePath, offsetOf }
+
+Addr  :: struct { zip: i32 }
+User  :: struct { name: i32, addr: Addr }
+Color :: enum { red, green }
+Writer :: trait {
+    write :: fn(inout self, n: i32)
+}
+@repr(packed)
+Flags :: struct { a: UInt(3), b: UInt(5) }
+
+extend User {
+    score :: fn(self) -> i32 = self.name
+}
+
+apply :: fn(u: User, f: fn(User) -> i32) -> i32 = f(u)
+takeMember :: fn(m: MemberPath(Writer, fn(Writer, i32) -> ())) {}
+takeCase :: fn(c: CasePath(Option(i32), i32)) {}
+
+ok :: fn(inout u: User, f: Flags) -> i32 {
+    kp1: KeyPath(User, i32) = \\User.name
+    kp2: KeyPath(User, i32) = \\.name
+    kp3 := \\User.addr.zip
+    id: KeyPath(User, User) = \\.self
+    u[kp1];
+    u[kp2];
+    u[kp3];
+    u[\\.addr.zip];
+    u[kp1] = 7
+    u[\\.addr.zip] = 99
+    // Both literal AND variable KeyPaths coerce to `fn(User) -> i32` (fixes Swift SE-0249 quirk)
+    apply(u, \\.name);
+    apply(u, \\User.name);
+    apply(u, kp1);
+    // Trait MemberPath and concrete MemberPath
+    takeMember(\\.write)
+    mw := \\Writer.write
+    ms := \\User.score
+    // Enum CasePaths (with & without payload)
+    takeCase(\\.some)
+    cs := \\Option(i32).some
+    cr := \\Color.red
+    // Tuple KeyPath
+    t := (10, 20)
+    tkp := \\(i32, i32).1
+    t[tkp];
+    // Direct static index into `@repr(packed)` is allowed
+    f[\\Flags.b];
+    offsetOf(\\User.addr.zip);
+    return u[kp1]
+}
+";
+    let report = check_with_core(&[("main.dk", ok_src)]);
+    assert!(report.is_empty(), "{report}");
+
+    // 2. `@private` field cannot be referenced by a KeyPath from another file
+    let priv_def = "\
+use core.base
+Secret :: struct {
+    @private
+    token: i32,
+    pubVal: i32,
+}
+";
+    let priv_use = "\
+use core.base
+use core.keypath.{ KeyPath }
+use .secret.{ Secret }
+bad :: fn() {
+    kp := \\Secret.token
+}
+";
+    let report = check_with_core(&[("secret.dk", priv_def), ("main.dk", priv_use)]);
+    assert!(report.contains("@private"), "{report}");
+
+    // 3. Runtime byte-offset KeyPath into `@repr(packed)` struct is rejected clearly
+    let packed_bad = "\
+use core.base
+use core.keypath.{ KeyPath }
+@repr(packed)
+Flags :: struct { a: UInt(3), b: UInt(5) }
+bad :: fn() {
+    kp := \\Flags.b
+}
+";
+    let report = check_with_core(&[("main.dk", packed_bad)]);
+    assert!(report.contains("@repr(packed)"), "{report}");
+}
+
+#[test]
+fn wildcard_discard_assignments_declarations_and_params() {
+    let ok = "\
+_ :: 1
+_ :: 2
+_ := 3
+_ := 4
+
+ignoreParams :: fn(_: i32, _: i32) -> i32 {
+    _ = 3
+    _ = 4
+    _ := 5
+    _: i32 = 6
+    _ :: 7
+    _ :: 8
+    return 42
+}
+";
+    let (_, _, report) = checked(ok);
+    assert!(report.is_empty(), "{report}");
+
+    // `_` must never enter scope as a readable variable
+    let bad = "\
+f :: fn() -> i32 {
+    _ := 4
+    return _
+}
+";
+    let (_, _, report) = checked(bad);
+    assert!(!report.is_empty(), "reading `_` must be an error");
+}
+
+#[test]
+fn dyn_object_safety_satisfaction_and_mutability_checks() {
+    // 1. Unsatisfied trait coercion error
+    let unsat = "\
+use core.base
+use core.dyn.{ Dyn }
+
+Shape :: trait { area :: fn(self) -> i32 }
+NotAShape :: struct { x: i32 }
+measure :: fn(s: Dyn(Shape)) -> i32 = s.area()
+bad :: fn() -> i32 = measure(NotAShape.{ x = 1 })
+";
+    let report = check_with_core(&[("main.dk", unsat)]);
+    assert!(report.contains("does not satisfy"), "{report}");
+
+    // 2. Object-safety: method returning `Self`
+    let self_ret = "\
+use core.base
+use core.dyn.{ Dyn }
+
+Cloneable :: trait { clone :: fn(self) -> Self }
+Boxed :: struct { v: i32 }
+extend Boxed: Cloneable { clone :: fn(self) -> Boxed = self }
+useIt :: fn(c: Dyn(Cloneable)) -> i32 = 0
+bad :: fn() -> i32 = useIt(Boxed.{ v = 1 })
+";
+    let report = check_with_core(&[("main.dk", self_ret)]);
+    assert!(report.contains("object-safe"), "{report}");
+
+    // 3. Object-safety: static method (no `self`)
+    let static_m = "\
+use core.base
+use core.dyn.{ Dyn }
+
+Factory :: trait { make :: fn() -> i32 }
+Item :: struct { v: i32 }
+extend Item: Factory { make :: fn() -> i32 = 1 }
+useIt :: fn(f: Dyn(Factory)) -> i32 = 0
+bad :: fn() -> i32 = useIt(Item.{ v = 1 })
+";
+    let report = check_with_core(&[("main.dk", static_m)]);
+    assert!(report.contains("object-safe"), "{report}");
+
+    // 4. Calling `inout self` trait method on immutable `in Dyn(Counter)` is rejected
+    let immut_mut = "\
+use core.base
+use core.dyn.{ Dyn }
+
+Counter :: trait {
+    add :: fn(inout self, n: i32)
+}
+bad :: fn(c: Dyn(Counter)) {
+    c.add(1)
+}
+";
+    let report = check_with_core(&[("main.dk", immut_mut)]);
+    assert!(report.contains("inout"), "{report}");
+
+    // 5. `r.asDyn(WrongTrait)` assigned to `Dyn(Shape)` reports trait mismatch
+    let mismatch_tr = "\
+use core.base
+use core.dyn.{ Dyn }
+
+Shape :: trait { area :: fn(self) -> i32 }
+Other :: trait { ping :: fn(self) -> i32 }
+Rect :: struct { w: i32 }
+extend Rect: Shape { area :: fn(self) -> i32 = self.w }
+extend Rect: Other { ping :: fn(self) -> i32 = self.w }
+bad :: fn() {
+    r := Rect.{ w = 3 }
+    d: Dyn(Shape) = r.asDyn(Other)
+    _ = d
+}
+";
+    let report = check_with_core(&[("main.dk", mismatch_tr)]);
+    assert!(report.contains("expects trait"), "{report}");
+
+    // 6. Unresolvable `_` placeholder (e.g. `o: Option(_) = .none` or `x: Option(_)`) reports a clear error
+    let unres_opt = "\
+use core.base
+use core.option.{ Option }
+bad :: fn() {
+    o: Option(_) = .none
+    _ = o
+}
+";
+    let report = check_with_core(&[("main.dk", unres_opt)]);
+    assert!(!report.is_empty(), "unresolvable `Option(_) = .none` must fail");
+}
+
+#[test]
+fn fast_local_bidirectional_inference_and_statement_wall() {
+    // 1. Left-to-right closure parameter & return synthesis (free generic calls & chained method pipelines)
+    let ok_closures = "\
+use core.base
+use core.ops
+use core.option.{ Option }
+
+apply :: fn(a: $T, f: fn(T) -> $R) -> R = f(a)
+
+extend Option($T) {
+    map :: fn(self, f: fn(T) -> $U) -> Option(U) = match self {
+        .some(v) => .some(f(v)),
+        .none => .none,
+    }
+    fold :: fn(self, init: $Acc, f: fn(Acc, T) -> Acc) -> Acc = match self {
+        .some(v) => f(init, v),
+        .none => init,
+    }
+}
+
+test :: fn() -> i64 {
+    r1: i64 = apply(10i64, { |x| x + 1 })
+    r2: i32 = apply(5, { |x| x * 2 })
+    opt := Option(i64).some(20)
+    mapped: Option(i64) = opt.map({ |x| x + 1 }).map({ |y| y * 2 })
+    folded: i64 = mapped.fold(0i64, { |acc, x| acc + x })
+    _ = r2
+    return r1 + folded
+}
+";
+    let report = check_with_core(&[("main.dk", ok_closures)]);
+    assert!(report.is_empty(), "{report}");
+
+    // 2. Hard Statement-Boundary Wall: NO backward cross-statement flow (`b := Box.empty(); b.put(3)` MUST fail at line 1)
+    let wall_static = "\
+use core.base
+use core.option.{ Option }
+
+Box :: struct($T: type) { val: Option(T) }
+extend Box($T) {
+    empty :: fn() -> Self = .{ val = .none }
+    put :: fn(inout self, v: T) { self.val = .some(v) }
+}
+
+bad :: fn() {
+    b := Box.empty()
+    b.put(3)
+}
+";
+    let report = check_with_core(&[("main.dk", wall_static)]);
+    assert!(report.contains("E278") && report.contains("Box.empty"), "{report}");
+
+    // 3. Hard Statement-Boundary Wall on return-only generic free function (`o := makeNone()`)
+    let wall_fn = "\
+use core.base
+use core.option.{ Option }
+
+makeNone :: fn() -> Option($T) = .none
+
+bad :: fn() {
+    o := makeNone()
+    _ = o
+}
+";
+    let report = check_with_core(&[("main.dk", wall_fn)]);
+    assert!(report.contains("E278") && report.contains("makeNone"), "{report}");
+
+    // 4. Exact range errors on deferred operators AND ordinary generic functions (`x: u8 = 300 + 1`, `y: u8 = add(300, 1)`)
+    let range_err = "\
+use core.base
+use core.ops
+
+add :: fn(a: $T, b: T) -> T = a + b
+
+bad :: fn() {
+    x: u8 = 300 + 1
+    y: u8 = add(300, 1)
+    _ = x
+    _ = y
+}
+";
+    let report = check_with_core(&[("main.dk", range_err)]);
+    assert!(report.matches("E273").count() == 2 && report.contains("300") && report.contains("u8"), "{report}");
+
+    // 5. Type errors on deferred expressions report `NoOverload` (`1 + 1.5`) and `Mismatch` (`b: bool = 1 + 2`), never vague `NeedsType`
+    let bad_ops = "\
+use core.base
+use core.ops
+
+bad :: fn() {
+    z := 1 + 1.5
+    b: bool = 1 + 2
+    _ = z
+    _ = b
+}
+";
+    let report = check_with_core(&[("main.dk", bad_ops)]);
+    assert!(
+        report.contains("E276") && report.contains("E270") && report.contains("expected bool, found i32") && !report.contains("E278"),
+        "{report}"
+    );
+
+    // 6. Custom generic operator overloads on user containers + stdlib non-basic operators propagate expected types uniformly!
+    let custom_op = "\
+use core.base
+use core.ops
+
+Box :: struct($T: type) { val: T }
+extend Box($T) {
+    of :: fn(v: T) -> Self = .{ val = v }
+}
++ :: fn.op(a: Box($T), b: Box(T)) -> Box(T) = .{ val = a.val + b.val }
+
+test :: fn() -> i64 {
+    b1: Box(i64) = Box.of(10) + Box.of(20)
+    b2: Box(u8) = Box.of(10) + Box.of(20)
+    w: u8 = 250 +% 10
+    s: u8 = 250 +| 20
+    sh: i64 = 1 << 4
+    _ = b2
+    _ = w
+    _ = s
+    return b1.val + sh
+}
+";
+    let report = check_with_core(&[("main.dk", custom_op)]);
+    assert!(report.is_empty(), "{report}");
 }

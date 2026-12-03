@@ -112,6 +112,22 @@ impl<'a> FnCx<'a> {
                     {
                         self.const_variant(lw, b, n, ty, *index, payload)
                     }
+                    (EntityKind::Struct, Some(Header::Record(_)), CtValue::KeyPath(kp))
+                        if Some(entity) == self.s.well_known.key_path || Some(entity) == self.s.well_known.case_path =>
+                    {
+                        match kp.as_ref() {
+                            crate::comptime::value::CtKeyPath::Field { root, steps, .. } => {
+                                let off = crate::types::layout::Sizer::eager(self.s, self.stages)
+                                    .keypath_byte_offset(self.concrete(*root), steps)
+                                    .map_err(|_| cant(self))?;
+                                Ok(Some(b.const_int(b.index(), i128::from(off))))
+                            }
+                            crate::comptime::value::CtKeyPath::Case { index, .. } => {
+                                Ok(Some(b.const_int(b.index(), i128::from(*index))))
+                            }
+                            crate::comptime::value::CtKeyPath::Member { .. } => Ok(None),
+                        }
+                    }
                     _ => Err(cant(self)),
                 }
             }

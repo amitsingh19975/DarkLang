@@ -32,6 +32,11 @@ impl<'a> Checker<'a> {
             K::Interp if self.side.state(n) == NodeState::Soft => Ok(Val::Interp(n)),
             // `.some(x)`: a variant, its payload checked against the variant's (before any other soft call)
             K::Call if self.tree.kind(self.tree.child(n, 0)) == K::ImplicitMember => Ok(Val::Variant(n)),
+            K::Call if self.side.state(n) == NodeState::Soft && self.is_as_dyn_call(n) => Ok(Val::DynCast(n)),
+            K::Call if self.side.state(n) == NodeState::Soft && self.walk.deferred_calls.contains_key(&n) => {
+                Ok(Val::DeferredCall(n))
+            }
+            K::Form if self.side.state(n) == NodeState::Soft && self.is_branch_form(n) => Ok(Val::Branch(n)),
             K::Call | K::Form if self.side.state(n) == NodeState::Soft => Ok(Val::Opaque(n)),
             K::Prefix => {
                 if let Some(v) = self.negative_literal(n) {
@@ -39,15 +44,20 @@ impl<'a> Checker<'a> {
                 }
                 match self.side.state(n) {
                     NodeState::Done => Ok(Val::Typed(self.side.ty(n).expect("a done node's type"))),
+                    NodeState::Soft if self.walk.deferred_calls.contains_key(&n) => Ok(Val::DeferredCall(n)),
                     NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
                     _ => Err(Visit::Error),
                 }
+            }
+            K::Binary if self.side.state(n) == NodeState::Soft && self.walk.deferred_calls.contains_key(&n) => {
+                Ok(Val::DeferredCall(n))
             }
             K::ImplicitMember => match self.implicit_name(n) {
                 Some(id) => Ok(Val::Member(id)),
                 None => Err(Visit::Error),
             },
             K::ImplicitStruct => Ok(Val::Struct(n)),
+            K::KeyPath if self.side.state(n) == NodeState::Soft => Ok(Val::KeyPath(n)),
             K::Closure if self.side.state(n) == NodeState::Soft => Ok(Val::Closure(n)),
             _ => match self.side.state(n) {
                 NodeState::Done => Ok(Val::Typed(self.side.ty(n).expect("a done node's type"))),
@@ -262,8 +272,8 @@ impl<'a> Checker<'a> {
             {
                 Ok(())
             }
-            // a literal, or any value, where a generic body's binder or deferred type goes: the instance checks it
-            _ if expected == self.s.types.deferred() => {
+            // a literal, or any value, where a generic body's binder, dependent, or deferred type goes: the instance checks it
+            _ if expected == self.s.types.deferred() || matches!(self.s.types.get(expected), Type::Dependent { .. }) => {
                 self.side.set(n, NodeState::Done, Some(expected));
                 Ok(())
             }
@@ -271,7 +281,11 @@ impl<'a> Checker<'a> {
                 self.side.set(n, NodeState::Done, Some(expected));
                 Ok(())
             }
+            Val::Typed(t) if self.keypath_coerces_to_fn(t, expected) => Ok(()),
             Val::Typed(t) => {
+                if self.fit_dyn(n, t, expected)? {
+                    return Ok(());
+                }
                 let (expected, found) = (self.ty_name(expected), self.ty_name(t));
                 self.problem(n, Problem::Mismatch { expected, found })
             }
@@ -297,6 +311,7 @@ impl<'a> Checker<'a> {
                 self.side.set(lit, NodeState::Done, Some(expected));
                 Ok(())
             }
+            Val::KeyPath(kp) => self.fit_keypath(n, kp, expected),
             Val::Closure(c) => self.finish_closure(n, c, expected),
             Val::Real(r) => match self.s.types.get(expected) {
                 Type::Float { .. } | Type::Error => {
@@ -311,6 +326,9 @@ impl<'a> Checker<'a> {
             Val::Tuple(tuple) => self.fit_tuple(n, tuple, expected),
             Val::Array(array) => self.fit_array(n, array, expected),
             Val::Interp(s) => self.fit_interp(n, s, expected),
+            Val::DynCast(c) => self.fit_dyn_cast(n, c, expected),
+            Val::Branch(br) => self.fit_branch(n, br, expected),
+            Val::DeferredCall(c) => self.fit_deferred_call(n, c, expected),
             Val::Opaque(o) if !self.walk.by_result.is_empty() && self.walk.by_result.contains_key(&o) => {
                 self.decide_by_result(o, expected)
             }
@@ -360,7 +378,7 @@ impl<'a> Checker<'a> {
         };
         self.side.resolve(o, super::side::Resolution::Entity(f));
         for (&(node, v), &ty) in pending.args.iter().zip(&params) {
-            if !matches!(v, Val::Typed(_)) {
+            if !matches!(v, Val::Typed(t) if t == ty) {
                 self.fit(node, v, ty)?;
             }
         }
@@ -398,7 +416,15 @@ impl<'a> Checker<'a> {
         let err_ty = self.s.types.error();
         match v {
             _ if ty == self.s.types.deferred() => true,
-            Val::Typed(t) => t == ty || t == err_ty || ty == err_ty || t == self.never() || t == self.s.types.deferred(),
+            Val::Typed(t) => {
+                t == ty
+                    || t == err_ty
+                    || ty == err_ty
+                    || t == self.never()
+                    || t == self.s.types.deferred()
+                    || self.keypath_coerces_to_fn(t, ty)
+                    || self.dyn_coerces_candidate(t, ty)
+            }
             Val::Int(_) | Val::Real(_) if matches!(self.s.types.get(ty), Type::Param { .. }) => true,
             Val::Real(_) => matches!(self.s.types.get(ty), Type::Float { .. }),
             Val::Tuple(n) => self.tuple_shape_fits(n, ty),
@@ -417,6 +443,10 @@ impl<'a> Checker<'a> {
                 self.s.types.get(ty),
                 Type::Nominal { entity, .. } if self.s.entities.get(*entity).kind == EntityKind::Struct
             ),
+            Val::KeyPath(kp) => self.keypath_fits(kp, ty),
+            Val::DynCast(c) => self.dyn_cast_fits(c, ty),
+            Val::Branch(br) => self.branch_fits(br, ty),
+            Val::DeferredCall(c) => self.deferred_call_fits(c, ty),
             Val::Closure(c) => match self.s.types.get(ty) {
                 Type::Fn { params, .. } => params.len() == self.tree.nodes(self.tree.child(c, 0)).count(),
                 _ => false,
@@ -445,6 +475,11 @@ impl<'a> Checker<'a> {
                     || matches!(self.s.types.get(ty), Type::Param { .. })
                     || self.literal_fits(0, ty).is_some()
             }
+            Val::DeferredCall(c) => {
+                ty == self.s.types.deferred()
+                    || matches!(self.s.types.get(ty), Type::Param { .. })
+                    || self.deferred_call_fits_ignoring_range(c, ty)
+            }
             _ => self.fits(v, ty),
         }
     }
@@ -463,6 +498,10 @@ impl<'a> Checker<'a> {
                 self.problem(n, Problem::NeedsType(name))
             }
             Val::Struct(_) => self.problem(n, Problem::NeedsType(".{ }".into())),
+            Val::KeyPath(kp) => self.problem(n, Problem::NeedsType(self.text(kp))),
+            Val::DynCast(c) => self.settle_dyn_cast(n, c),
+            Val::Branch(br) => self.settle_branch(n, br),
+            Val::DeferredCall(c) => self.settle_deferred_call(n, c),
             Val::Variant(call) => {
                 let name = self.text(self.tree.child(call, 0));
                 self.problem(n, Problem::NeedsType(format!(".{name}(...)")))
@@ -508,20 +547,26 @@ impl<'a> Checker<'a> {
 
     // MARK: Statements
 
-    /// `x := v`, `x: T = v`, `x: T`.
+    /// `x := v`, `x: T = v`, `x: T`, `x: Container(_) = v`.
     pub(super) fn var(&mut self, n: NodeId) -> Visit {
         let t = self.tree;
         let (_, _, ty_node, value) = t.children4(n);
         let ty = if t.kind(ty_node) == K::None {
             None
         } else {
-            match self.fold_type(ty_node) {
+            match self.fold_type_with_infer(ty_node) {
                 Ok(ty) => Some(ty),
                 Err(Visit::Error) => Some(self.s.types.error()),
                 Err(v) => return v,
             }
         };
         if t.kind(value) == K::None {
+            if let Some(ty) = ty
+                && self.has_placeholder(ty)
+            {
+                let name = self.ty_name(ty);
+                return self.report(ty_node, Problem::NeedsType(name));
+            }
             return Visit::Done(ty.unwrap_or_else(|| self.s.types.error()));
         }
         let v = match self.value(value) {
@@ -529,12 +574,44 @@ impl<'a> Checker<'a> {
             Err(v) => return v,
         };
         match ty {
-            Some(ty) => match self.fit(value, v, ty) {
-                Ok(()) => Visit::Done(ty),
+            Some(ty) => match self.resolve_expected(value, v, ty) {
+                Ok(resolved) => Visit::Done(resolved),
                 Err(v) => v,
             },
             None => match self.settle(value, v) {
                 Ok(t) => Visit::Done(t),
+                Err(v) => v,
+            },
+        }
+    }
+
+    /// Local constant declaration inside a block (`_ :: expr` or `X :: expr`).
+    pub(super) fn local_const(&mut self, n: NodeId) -> Visit {
+        let t = self.tree;
+        let (_, _, ty_node, value) = t.children4(n);
+        let ty = if t.kind(ty_node) == K::None {
+            None
+        } else {
+            match self.fold_type_with_infer(ty_node) {
+                Ok(ty) => Some(ty),
+                Err(Visit::Error) => Some(self.s.types.error()),
+                Err(v) => return v,
+            }
+        };
+        if t.kind(value) == K::None {
+            return Visit::Done(self.unit());
+        }
+        let v = match self.value(value) {
+            Ok(v) => v,
+            Err(v) => return v,
+        };
+        match ty {
+            Some(ty) => match self.resolve_expected(value, v, ty) {
+                Ok(_) => Visit::Done(self.unit()),
+                Err(v) => v,
+            },
+            None => match self.settle(value, v) {
+                Ok(_) => Visit::Done(self.unit()),
                 Err(v) => v,
             },
         }
@@ -578,12 +655,27 @@ impl<'a> Checker<'a> {
 
     /// A type written in this body, folded.
     pub(super) fn fold_type(&mut self, n: NodeId) -> Result<TypeId, Visit> {
-        // Fast path for plain file-level type names (`Point`, `i32`, `Shape`, `type`) when not shadowed by a binder or `Self`:
+        self.fold_type_inner(n, false)
+    }
+
+    /// A local annotation type written in this body, allowing `_` inference placeholders (`Option(_)`, `Dyn(_)`, etc.).
+    pub(super) fn fold_type_with_infer(&mut self, n: NodeId) -> Result<TypeId, Visit> {
+        self.fold_type_inner(n, true)
+    }
+
+    fn fold_type_inner(&mut self, n: NodeId, allow_infer: bool) -> Result<TypeId, Visit> {
+        if allow_infer && self.tree.kind(n) == K::Hole {
+            return Ok(self.s.types.deferred());
+        }
+        // Fast path for plain file-level type names (`Point`, `i32`, `Shape`, `type`, `_`) when not shadowed by a binder or `Self`:
         // avoids allocating `Env`, constructing `Folder`, uncached lookup, and `TypeTable::intern`.
         if self.tree.kind(n) == K::Name
             && let Some(at) = self.tree.token(n)
         {
             let id = self.tokens.get_identifier(at);
+            if allow_infer && id == self.s.common.wildcard {
+                return Ok(self.s.types.deferred());
+            }
             let shadowed = (self.extension.is_some() && id == self.s.common.self_type)
                 || self.header.has_generic_params && self.header.params.iter().any(|p| p.binder == Some(id) || p.name == id)
                 || self.extension.is_some_and(|ext| {
@@ -630,6 +722,7 @@ impl<'a> Checker<'a> {
             // a generic function's types hold its parameters (`Base(a.Type)` with `a: Integer`): what needs them waits for
             // an instance, quietly
             folder.generic = true;
+            folder.allow_infer = allow_infer;
             let folded = folder.ty_or_error(&env, n);
             (folded, folder.problems)
         };

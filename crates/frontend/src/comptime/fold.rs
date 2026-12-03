@@ -15,7 +15,7 @@ use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use super::value::CtValue;
+use super::value::{CtKeyPath, CtValue, KeyPathStep};
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::names::scope::{Lookup, Offered, lookup, lookup_fast, offered_fast};
 use crate::session::Session;
@@ -127,6 +127,8 @@ pub struct Folder<'a> {
     depth: u32,
     /// Folding a signature: what needs a binder's value stops with `Stop::Generic` rather than an error.
     pub generic: bool,
+    /// Folding a local type annotation or ascription: `_` folds to `Type::Deferred` for bidirectional inference.
+    pub allow_infer: bool,
     /// Folding an extension's target (`extend Pair($T)`): its binders, each a parameter of the extension, by name.
     pub binders: Option<(EntityId, Vec<IdentifierId>)>,
     /// The first index the binders get (a function's binders nested in its parameters' types come after its parameters).
@@ -143,6 +145,7 @@ impl<'a> Folder<'a> {
             problems: Vec::new(),
             depth: 0,
             generic: false,
+            allow_infer: false,
             binders: None,
             binder_base: 0,
         }
@@ -157,6 +160,7 @@ impl<'a> Folder<'a> {
             problems: Vec::new(),
             depth: 0,
             generic: false,
+            allow_infer: false,
             binders: None,
             binder_base: 0,
         }
@@ -207,6 +211,9 @@ impl<'a> Folder<'a> {
             && let Some(at) = tree.token(n)
         {
             let id = self.tokens(env.file).get_identifier(at);
+            if self.allow_infer && id == self.s.common.wildcard {
+                return Ok(self.s.types.deferred());
+            }
             if env.get(id).is_none() {
                 if let Some(caches) = self.caches.as_deref() {
                     if let Some(&ty) = caches.type_names.get(&(env.file, id)) {
@@ -217,6 +224,9 @@ impl<'a> Folder<'a> {
                 }
                 let ty = match self.name(env, n, id)? {
                     CtValue::Type(t) => t,
+                    CtValue::Function(f) if crate::types::traits::is_trait(self.s.entities.get(f).kind) => {
+                        self.s.entities.nominal_type(f, &self.s.types)
+                    }
                     _ => return self.fail(env, n, Problem::NotAType),
                 };
                 if let Some(caches) = self.caches.as_deref_mut() {
@@ -227,6 +237,9 @@ impl<'a> Folder<'a> {
         }
         match self.fold(env, n)? {
             CtValue::Type(t) => Ok(t),
+            CtValue::Function(f) if crate::types::traits::is_trait(self.s.entities.get(f).kind) => {
+                Ok(self.s.entities.nominal_type(f, &self.s.types))
+            }
             _ => self.fail(env, n, Problem::NotAType),
         }
     }
@@ -284,6 +297,7 @@ impl<'a> Folder<'a> {
                 let at = tree.token(n).expect("a literal's token");
                 Ok(CtValue::Bool(self.tokens(env.file).get_kind(at) == Tok::TrueLiteral))
             }
+            K::Hole if self.allow_infer => Ok(CtValue::Type(self.s.types.deferred())),
             K::Name => {
                 let (name, _) = self.ident(env.file, n);
                 self.name(env, n, name)
@@ -303,7 +317,9 @@ impl<'a> Folder<'a> {
                 self.member(env, n, base, name)
             }
             K::Call => self.call(env, n),
-            K::FnType => self.fn_type(env, n),
+            K::FnType => self.fn_type(env, n, 0, 1),
+            // A bodiless `fn(...) -> R` parsed in expression/argument position (e.g. `MemberPath(W, fn(W, i32) -> ())`).
+            K::Fn if tree.kind(tree.child(n, 4)) == K::None => self.fn_type(env, n, 1, 2),
             // `$T` in an extension's target: the extension's parameter
             K::Binder | K::BakeBinder if self.binders.is_some() => {
                 let name = self.ident(env.file, tree.child(n, 0)).0;
@@ -330,6 +346,7 @@ impl<'a> Folder<'a> {
             // `inout Writer` in a function type: the mode is the parameter's, the type `Writer`
             K::WithMode => self.fold(env, tree.child(n, 0)),
             K::Tuple => self.tuple_type(env, n),
+            K::KeyPath => self.fold_keypath(env, n),
             _ => self.fail(env, n, Problem::NeedsVm),
         }
     }
@@ -337,6 +354,9 @@ impl<'a> Folder<'a> {
     // MARK: Names
 
     fn name(&mut self, env: &Env, n: NodeId, name: IdentifierId) -> Result<CtValue, Stop> {
+        if self.allow_infer && name == self.s.common.wildcard {
+            return Ok(CtValue::Type(self.s.types.deferred()));
+        }
         if let Some(v) = env.get(name) {
             return Ok(v.clone());
         }
@@ -490,10 +510,21 @@ impl<'a> Folder<'a> {
             let (method_name, _) = self.ident(env.file, tree.child(callee_node, 1));
             let is_value_recv = match &base {
                 CtValue::Record(fields) => !fields.iter().any(|(k, _)| *k == method_name),
-                CtValue::Variant { .. } | CtValue::VariantOf { .. } => true,
+                CtValue::Variant { .. } | CtValue::VariantOf { .. } | CtValue::KeyPath(_) => true,
                 _ => false,
             };
             if is_value_recv {
+                if let CtValue::KeyPath(kp) = &base {
+                    let mut values = SmallVec::<[CtValue; 2]>::new();
+                    for &a in &args {
+                        values.push(self.fold(env, a)?);
+                    }
+                    self.generic_stop(&values)?;
+                    if let Some(v) = self.eval_keypath_method(env, n, kp, method_name, &values)? {
+                        return Ok(v);
+                    }
+                    return self.fail(env, n, Problem::NeedsVm);
+                }
                 let mut values = SmallVec::<[CtValue; 4]>::new();
                 for &a in &args {
                     values.push(self.fold(env, a)?);
@@ -538,8 +569,19 @@ impl<'a> Folder<'a> {
                     let params: &[crate::types::header::Generic] = match self.header(entity)? {
                         Header::Record(r) => &r.params,
                         Header::Enum(e) => &e.params,
+                        Header::Trait(t) => &t.params,
                         _ => &[],
                     };
+                    // A `fn.trait` passed to a `$Tr: type` generic argument (e.g. `Dyn(Identified)`) is its nominal trait type
+                    let type_ty = self.s.types.type_type();
+                    for (p, v) in params.iter().zip(values.iter_mut()) {
+                        if p.ty == type_ty
+                            && let CtValue::Function(f) = *v
+                            && crate::types::traits::is_trait(self.s.entities.get(f).kind)
+                        {
+                            *v = CtValue::Type(self.s.entities.nominal_type(f, &self.s.types));
+                        }
+                    }
                     // the parameters left out take their defaults, folded where the type is declared
                     if values.len() < params.len() && params[values.len()..].iter().all(|p| p.default.is_some()) {
                         let mut inner = Env::new(self.s.entities.get(entity).file);
@@ -621,6 +663,221 @@ impl<'a> Folder<'a> {
             given.push(value);
         }
         self.run(env, n, f, &given)
+    }
+
+    // MARK: KeyPaths
+
+    /// Folds an explicit-root key path (`\Point.y`, `\User.address.city`, `\Option(i32).some`, `\(i32, str).0`).
+    fn fold_keypath(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        let tree = self.tree(env.file);
+        let children: SmallVec<[NodeId; 6]> = tree.nodes(n).collect();
+        if children.len() < 2 || tree.kind(children[0]) == K::None {
+            return self.fail(env, n, Problem::NeedsVm);
+        }
+        // Resolve root type (including module-qualified paths like `\core.syntax.Span.line`)
+        let mut root_val = self.fold(env, children[0])?;
+        let mut idx = 1usize;
+        while let CtValue::Module(m) = root_val {
+            if idx >= children.len() {
+                return self.fail(env, n, Problem::NotAType);
+            }
+            let step = children[idx];
+            match tree.kind(step) {
+                K::Name => {
+                    let (name, _) = self.ident(env.file, step);
+                    root_val = self.member(env, step, CtValue::Module(m), name)?;
+                    idx += 1;
+                }
+                K::Call => {
+                    let callee_n = tree.child(step, 0);
+                    let (name, _) = self.ident(env.file, callee_n);
+                    let callee = self.member(env, callee_n, CtValue::Module(m), name)?;
+                    let cargs: SmallVec<[NodeId; 4]> = tree.nodes(step).skip(1).collect();
+                    root_val = self.call_callee(env, step, callee, &cargs)?;
+                    idx += 1;
+                }
+                _ => return self.fail(env, step, Problem::NotAType),
+            }
+        }
+        let CtValue::Type(root) = root_val else {
+            return self.fail(env, children[0], Problem::NotAType);
+        };
+        let step_nodes = &children[idx..];
+        if step_nodes.is_empty() {
+            return self.fail(env, n, Problem::NeedsVm);
+        }
+        let tokens = self.tokens(env.file);
+        let mut raw: SmallVec<[Result<IdentifierId, u32>; 4]> = SmallVec::new();
+        for &sn in step_nodes {
+            match tree.kind(sn) {
+                K::Name => {
+                    let at = tree.token(sn).ok_or(Stop::Failed)?;
+                    if tokens.get_kind(at) == Tok::IntLiteral {
+                        let i = tokens.value_store.get_int(&tokens.get_int_literal(at)).to_i128().and_then(|v| u32::try_from(v).ok()).ok_or(Stop::Failed)?;
+                        raw.push(Err(i));
+                    } else {
+                        raw.push(Ok(tokens.get_identifier(at)));
+                    }
+                }
+                K::Real => {
+                    let span = tree.span(sn);
+                    let text = crate::report::source_text(tokens, span.start_index(), span.end_index());
+                    for part in text.split('.') {
+                        let i = part.parse::<u32>().map_err(|_| Stop::Failed)?;
+                        raw.push(Err(i));
+                    }
+                }
+                _ => return self.fail(env, sn, Problem::NeedsVm),
+            }
+        }
+        if raw.len() == 1 && raw[0] == Ok(self.s.common.self_) {
+            return Ok(CtValue::KeyPath(Box::new(CtKeyPath::Field {
+                root,
+                value: root,
+                steps: Box::new([]),
+            })));
+        }
+        // Enum variant case path
+        if raw.len() == 1
+            && let Ok(name) = raw[0]
+            && let Type::Nominal { entity, args } = self.s.types.get(root)
+            && self.s.entities.get(*entity).kind == EntityKind::Enum
+        {
+            let (entity, args) = (*entity, args.clone());
+            if let Header::Enum(eh) = self.header(entity)?
+                && let Some((vidx, v)) = eh.variants.iter().enumerate().find(|(_, v)| v.name == name)
+            {
+                let payload = match v.payload.len() {
+                    0 => self.s.types.unit(),
+                    1 => crate::types::subst::subst(self.s, v.payload[0], entity, &args),
+                    _ => {
+                        let elems: Box<[TypeId]> = v.payload.iter().map(|&p| crate::types::subst::subst(self.s, p, entity, &args)).collect();
+                        self.s.types.intern(Type::Tuple { elems, names: Box::new([]) })
+                    }
+                };
+                return Ok(CtValue::KeyPath(Box::new(CtKeyPath::Case {
+                    root,
+                    payload,
+                    variant: name,
+                    index: vidx as u32,
+                })));
+            }
+        }
+        // Field / tuple chain
+        let mut cur = root;
+        let mut steps = Vec::with_capacity(raw.len());
+        for r in raw {
+            match r {
+                Err(tidx) => {
+                    let Type::Tuple { elems, .. } = self.s.types.get(cur) else {
+                        return self.fail(env, n, Problem::NeedsVm);
+                    };
+                    let &ety = elems.get(tidx as usize).ok_or(Stop::Failed)?;
+                    steps.push(KeyPathStep::TupleIndex(tidx));
+                    cur = ety;
+                }
+                Ok(name) => {
+                    if let Type::Tuple { elems, names } = self.s.types.get(cur) {
+                        let pos = names.iter().position(|&id| id == name).ok_or(Stop::Failed)?;
+                        steps.push(KeyPathStep::TupleIndex(pos as u32));
+                        cur = elems[pos];
+                        continue;
+                    }
+                    let Type::Nominal { entity, args } = self.s.types.get(cur) else {
+                        return self.fail(env, n, Problem::NeedsVm);
+                    };
+                    let (entity, args) = (*entity, args.clone());
+                    let Header::Record(h) = self.header(entity)? else {
+                        return self.fail(env, n, Problem::NeedsVm);
+                    };
+                    let f = h.fields.iter().find(|f| f.name == name).ok_or(Stop::Failed)?;
+                    let fty = crate::types::subst::subst(self.s, f.ty, entity, &args);
+                    steps.push(KeyPathStep::Field(f.name));
+                    cur = fty;
+                }
+            }
+        }
+        Ok(CtValue::KeyPath(Box::new(CtKeyPath::Field {
+            root,
+            value: cur,
+            steps: steps.into_boxed_slice(),
+        })))
+    }
+
+    /// Evaluates compile-time methods on a [`CtKeyPath`] (`offset`, `name`, `path`, `index`, `then`).
+    fn eval_keypath_method(
+        &mut self,
+        env: &Env,
+        n: NodeId,
+        kp: &CtKeyPath,
+        method: IdentifierId,
+        args: &[CtValue],
+    ) -> Result<Option<CtValue>, Stop> {
+        let mname = self.text(method);
+        match (kp, mname) {
+            (CtKeyPath::Field { root, steps, .. }, "offset") if args.is_empty() => {
+                let sizer = crate::types::layout::Sizer::eager(self.s, self.stages);
+                match sizer.keypath_byte_offset(*root, steps) {
+                    Ok(off) => Ok(Some(CtValue::Int(i128::from(off)))),
+                    Err(crate::types::layout::KeyPathOffsetErr::Size(crate::types::layout::SizeStop::Wait(k))) => {
+                        Err(Stop::Wait(k))
+                    }
+                    Err(_) => self.fail(env, n, Problem::NeedsVm),
+                }
+            }
+            (CtKeyPath::Field { steps, .. }, "name") if args.is_empty() => {
+                let ids = self.s.stores.identifiers();
+                let leaf = match steps.last() {
+                    Some(KeyPathStep::Field(id)) => ids.get(*id).to_string(),
+                    Some(KeyPathStep::TupleIndex(i)) => i.to_string(),
+                    None => "self".to_string(),
+                };
+                Ok(Some(CtValue::Bytes(std::sync::Arc::from(leaf.as_bytes()))))
+            }
+            (CtKeyPath::Field { steps, .. }, "path") if args.is_empty() => {
+                let ids = self.s.stores.identifiers();
+                let full = if steps.is_empty() {
+                    "self".to_string()
+                } else {
+                    steps
+                        .iter()
+                        .map(|s| match s {
+                            KeyPathStep::Field(id) => ids.get(*id).to_string(),
+                            KeyPathStep::TupleIndex(i) => i.to_string(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(".")
+                };
+                Ok(Some(CtValue::Bytes(std::sync::Arc::from(full.as_bytes()))))
+            }
+            (CtKeyPath::Field { root, steps, .. }, "then") if args.len() == 1 => {
+                if let CtValue::KeyPath(other) = &args[0]
+                    && let CtKeyPath::Field { value, steps: s2, .. } = other.as_ref()
+                {
+                    let mut combined = Vec::with_capacity(steps.len() + s2.len());
+                    combined.extend_from_slice(steps);
+                    combined.extend_from_slice(s2);
+                    return Ok(Some(CtValue::KeyPath(Box::new(CtKeyPath::Field {
+                        root: *root,
+                        value: *value,
+                        steps: combined.into_boxed_slice(),
+                    }))));
+                }
+                Ok(None)
+            }
+            (CtKeyPath::Member { name, .. }, "name") if args.is_empty() => {
+                let text = self.s.stores.identifiers().get(*name);
+                Ok(Some(CtValue::Bytes(std::sync::Arc::from(text.as_bytes()))))
+            }
+            (CtKeyPath::Case { index, .. }, "index") if args.is_empty() => {
+                Ok(Some(CtValue::Int(i128::from(*index))))
+            }
+            (CtKeyPath::Case { variant, .. }, "name") if args.is_empty() => {
+                let text = self.s.stores.identifiers().get(*variant);
+                Ok(Some(CtValue::Bytes(std::sync::Arc::from(text.as_bytes()))))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// `f` applied to `args` by position (the rest take their defaults): how the checker tests a bound (`Integer(T)`).
@@ -763,6 +1020,9 @@ impl<'a> Folder<'a> {
                     let Type::Param { owner, index } = *self.s.types.get(*p) else { unreachable!() };
                     let len = CtValue::Param { owner, index };
                     Ok(CtValue::Type(self.s.types.intern(Type::Array { elem: *t, len })))
+                }
+                (false, [CtValue::Type(t), CtValue::Type(d)]) if self.allow_infer && *d == self.s.types.deferred() => {
+                    Ok(CtValue::Type(self.s.types.intern(Type::Array { elem: *t, len: CtValue::Type(*d) })))
                 }
                 (true, _) => self.bad(env, n, "ptr.make(a type)"),
                 (false, _) => self.bad(env, n, "array.make(a type, a length of 0 or more)"),
@@ -977,17 +1237,24 @@ impl<'a> Folder<'a> {
     }
 
     /// `fn(A, B) -> R`: (`Params`, result | None); a parameter is its type, named or not (`fn(x: i32)`, `fn(i32)`).
-    fn fn_type(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+    fn fn_type(&mut self, env: &Env, n: NodeId, params_slot: usize, result_slot: usize) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
         let mut params = Vec::new();
-        for p in tree.nodes(tree.child(n, 0)) {
+        for p in tree.nodes(tree.child(n, params_slot)) {
             let ty = tree.child(p, 3);
-            if tree.kind(ty) == K::None {
-                return self.fail(env, p, Problem::NotAType);
-            }
+            let ty = if tree.kind(ty) != K::None {
+                ty
+            } else {
+                // In `K::Fn` parsed as an expression (`fn(Writer, i32)`), an unnamed param type sits in slot 2 (`name`).
+                let name = tree.child(p, 2);
+                if tree.kind(name) == K::None {
+                    return self.fail(env, p, Problem::NotAType);
+                }
+                name
+            };
             params.push(self.ty(env, ty)?);
         }
-        let result = tree.child(n, 1);
+        let result = tree.child(n, result_slot);
         let result = if tree.kind(result) == K::None {
             self.s.types.unit()
         } else {

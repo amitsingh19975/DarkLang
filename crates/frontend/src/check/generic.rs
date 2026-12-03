@@ -64,6 +64,17 @@ impl<'a> Checker<'a> {
                 pp.iter().zip(tp.iter()).all(|(&p, &t)| self.bind_structural(p, t, owner, binders))
                     && self.bind_structural(*pr, *tr, owner, binders)
             }
+            // `KeyPath(Root, Value)` coerces to `fn(Root) -> Value` in generic calls (`map(users, kp)`)
+            (Type::Fn { params: pp, result: pr }, Type::Nominal { entity, args })
+                if pp.len() == 1 && Some(*entity) == self.s.well_known.key_path && args.len() == 2 =>
+            {
+                if let (CtValue::Type(r), CtValue::Type(v)) = (&args[0], &args[1]) {
+                    self.bind_structural(pp[0], *r, owner, binders)
+                        && self.bind_structural(*pr, *v, owner, binders)
+                } else {
+                    false
+                }
+            }
             _ => !self.holds_param_of(pattern, owner) && pattern == ty,
         }
     }
@@ -155,9 +166,19 @@ impl<'a> Checker<'a> {
 
     /// A type written at `n`, folded with nothing reported: none when it can't be one (an overload's argument).
     pub(super) fn fold_type_quiet(&mut self, n: NodeId) -> Result<Option<TypeId>, Visit> {
+        self.fold_type_quiet_inner(n, false)
+    }
+
+    /// Like `fold_type_quiet`, also allowing `_` inference placeholders (`e.(Option(_))`, `e.(Dyn(_))`).
+    pub(super) fn fold_type_quiet_with_infer(&mut self, n: NodeId) -> Result<Option<TypeId>, Visit> {
+        self.fold_type_quiet_inner(n, true)
+    }
+
+    fn fold_type_quiet_inner(&mut self, n: NodeId, allow_infer: bool) -> Result<Option<TypeId>, Visit> {
         let env = self.env();
         let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
         folder.generic = true;
+        folder.allow_infer = allow_infer;
         match folder.ty(&env, n) {
             Ok(t) => Ok(Some(t)),
             Err(Stop::Wait(k)) => Err(Visit::Wait(k)),

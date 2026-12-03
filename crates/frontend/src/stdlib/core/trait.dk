@@ -24,7 +24,7 @@ use .syntax.{ Code }
 /// }
 /// ```
 @compiler(Requires)
-Requires :: struct(opaque, $T: type)
+Requires :: struct.opaque($T: type)
 
 extend Requires($T) {
     /// Requires a method with receiver `self`, name [`name`], and signature [`sig`] (omitting `self`).

@@ -1,0 +1,146 @@
+//! Extensible dynamic dispatch ([`Dyn`], [`Witness`], [`VTable`], [`FromDyn`], [`FromDynOwned`], [`DynDispatch`]).
+//!
+//! The compiler checks trait satisfaction and synthesizes a compile-time [`Witness`] handle
+//! using typed key paths (`w.method(\.write)`, `w.fieldOffset(\.name)`), while [`Dyn`] or
+//! user-defined containers control the runtime storage layout (fat pointer, thin pointer,
+//! small-buffer existential, or inline function pointer).
+
+use .base
+use .ptr.{ Ptr }
+use .keypath.{ KeyPath, MemberPath }
+use .option.{ Option }
+
+/// Opaque marker for the static read-only virtual dispatch table of a concrete type implementing `Tr`.
+///
+/// Always referenced via `Ptr(VTable(Tr))` (one pointer word, deduplicated per `(T, Tr)`).
+@compiler(VTable)
+VTable :: struct.opaque($Tr: type)
+
+extend Ptr(VTable($Tr)) {
+    /// Returns the runtime size in bytes of the concrete type behind this vtable.
+    @compiler(VTable.size)
+    size :: fn(self) -> usize
+
+    /// Returns the runtime alignment in bytes of the concrete type behind this vtable.
+    @compiler(VTable.align)
+    align :: fn(self) -> usize
+}
+
+/// Compile-time witness handed to [`FromDyn`] and [`FromDynOwned`] hooks when concrete `T` satisfies `Tr`.
+///
+/// All queries fold completely at compile time and use typed key paths (`\.method`, `\.field`)
+/// rather than string names.
+@compiler(Witness)
+Witness :: struct.opaque($T: type, $Tr: type)
+
+extend Witness($T, $Tr) {
+    /// Returns a pointer to the deduplicated static constant [`VTable`] for `(T, Tr)`.
+    @compiler(Witness.vtable)
+    vtable :: fn(self) -> Ptr(VTable(Tr))
+
+    /// Returns the erased function pointer thunk for trait method [`m`] (`Self` erased to `Ptr(u8)`).
+    @compiler(Witness.method)
+    method :: fn(self, $m: MemberPath(Tr, $Sig)) -> Sig
+
+    /// Returns the compile-time byte offset of required trait field [`f`] inside `T`.
+    @compiler(Witness.fieldOffset)
+    fieldOffset :: fn(self, $f: KeyPath(Tr, $V)) -> usize
+
+    /// Returns the runtime size in bytes of concrete type `T`.
+    @compiler(Witness.size)
+    size :: fn(self) -> usize
+
+    /// Returns the runtime alignment in bytes of concrete type `T`.
+    @compiler(Witness.align)
+    align :: fn(self) -> usize
+
+    /// Returns the erased drop thunk for `T` if `T` defines `@drop`, else `.none`.
+    @compiler(Witness.dropFn)
+    dropFn :: fn(self) -> Option(fn(_: Ptr(u8)) -> ())
+}
+
+/// Hook allowing a borrowed dynamic container (such as [`Dyn`]) to be constructed from any `T` satisfying `Tr`.
+///
+/// Containers implementing `FromDyn(Tr)` are borrowed views: `in` allows read-only methods and
+/// `inout` allows mutating methods.
+@compiler(Dyn.fromBorrowed)
+FromDyn :: trait($Tr: type) {
+    /// Builds a borrowed dynamic handle from the concrete object's address [`data`] and compile-time witness [`w`].
+    @unsafe
+    fromDyn :: fn(data: Ptr(u8), $w: Witness($T, Tr)) -> Self
+}
+
+/// Hook allowing an owning dynamic container (e.g. a C++-style thin pointer or inline-buffer existential) to take ownership of `T`.
+@compiler(Dyn.fromOwned)
+FromDynOwned :: trait($Tr: type) {
+    /// Moves [`value`] into an owning dynamic container using compile-time witness [`w`].
+    fromDynOwned :: fn(value: move $T, $w: Witness(T, Tr)) -> Self
+}
+
+/// Dispatch hook providing the data pointer and vtable pointer for automatic trait method and field calls.
+///
+/// Any explicit method defined directly on the container via `extend` takes precedence over
+/// default vtable dispatch.
+@compiler(Dyn.dispatch)
+DynDispatch :: trait($Tr: type) {
+    /// Returns the address of the underlying concrete value.
+    @unsafe
+    dynData :: fn(self) -> Ptr(u8)
+
+    /// Returns a pointer to the concrete type's static [`VTable`].
+    @unsafe
+    dynVTable :: fn(self) -> Ptr(VTable(Tr))
+}
+
+/// Default two-word borrowed fat pointer (`{ data, vtable }`) for dynamic dispatch over trait `Tr`.
+///
+/// Zero heap allocation; `in Dyn(Tr)` allows read-only methods and `inout Dyn(Tr)` allows
+/// mutating methods.
+///
+/// # Examples
+///
+/// ```dark
+/// use core.dyn.{ Dyn }
+///
+/// Shape :: trait { area :: fn(self) -> i32 }
+/// Rect  :: struct { w: i32, h: i32 }
+/// extend Rect: Shape { area :: fn(self) -> i32 = self.w * self.h }
+/// measure :: fn(s: Dyn(Shape)) -> i32 = s.area()
+/// assert(measure(Rect.{ w = 3, h = 4 }) == 12)
+/// ```
+@copy
+@repr(c)
+Dyn :: struct($Tr: type) {
+    @private
+    data: Ptr(u8),
+    @private
+    vtable: Ptr(VTable(Tr)),
+}
+
+/// Default dynamic container type when an unconstrained `x.asDyn(Tr)` needs a concrete target (`d := x.asDyn(Shape)`).
+@doc(hidden)
+@compiler(Dyn.default)
+DefaultDynType :: Dyn
+
+extend Dyn($Tr): FromDyn(Tr), DynDispatch(Tr) {
+    /// Constructs a fat-pointer [`Dyn`] view from concrete address [`data`] and compile-time witness [`w`].
+    ///
+    /// > [!SAFETY]
+    /// > Caller must guarantee [`data`] points to a valid, properly aligned value of `T` that outlives this [`Dyn`] handle.
+    @unsafe
+    fromDyn :: fn(data: Ptr(u8), $w: Witness($T, Tr)) -> Self = .{ data = data, vtable = w.vtable() }
+
+    /// Returns the borrowed object's address.
+    ///
+    /// > [!SAFETY]
+    /// > The returned pointer is valid only while the underlying borrowed object remains alive and unmoved.
+    @unsafe
+    dynData :: fn(self) -> Ptr(u8) = self.data
+
+    /// Returns the static vtable pointer for `Tr`.
+    ///
+    /// > [!SAFETY]
+    /// > The returned pointer must only be dispatched with the matching data pointer from [`Dyn`].
+    @unsafe
+    dynVTable :: fn(self) -> Ptr(VTable(Tr)) = self.vtable
+}

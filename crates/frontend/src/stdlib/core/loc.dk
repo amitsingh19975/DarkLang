@@ -21,8 +21,8 @@ use .base.{ u32, NonZero }
 ///     io.print("{at.file()}:{at.line()}:{at.col()}")
 /// }
 /// ```
-@compiler(Loc) @copy
-Loc :: struct(transparent) {
+@compiler(Loc) @copy @repr(transparent)
+Loc :: struct {
     @private
     index: u32,
 }
@@ -49,8 +49,8 @@ extend Loc {
 ///     price#p * count#c <= budget,
 ///     "order exceeds budget",
 ///     labels = [
-///         Label { at = p, text = "unit price" },
-///         Label { at = c, text = "quantity" },
+///         .{ at = p, text = "unit price" },
+///         .{ at = c, text = "quantity" },
 ///     ],
 /// )
 /// ```

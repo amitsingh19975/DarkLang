@@ -60,8 +60,9 @@ impl<'a> Checker<'a> {
             Ok(v) => v,
             Err(v) => return v,
         };
-        // the result: written, or what its reader gives, or its body's value
-        let result = match (written.or(given), value) {
+        // the result: written, or what its reader gives (when not `Deferred`, which means synthesize from body), or its body's value
+        let given_concrete = given.filter(|&r| r != self.s.types.deferred());
+        let result = match (written.or(given_concrete), value) {
             (Some(r), Some(v)) => match self.fit(body, v, r) {
                 Ok(()) => r,
                 Err(v) => return v,
@@ -123,6 +124,32 @@ impl<'a> Checker<'a> {
         }
         self.walk.finished.push((c, result));
         // checked again once its body has run with its parameters' types
+        self.side.set(c, NodeState::Deferred, None);
+        self.walk.deferred.push(c);
+        Ok(())
+    }
+
+    /// Seeds only the parameter types of a soft closure `c` (leaving its return type to be synthesized from its body),
+    /// enabling left-to-right generic call inference (`apply(10i64, { |x| x + 1 })`, `opt.map({ |x| x * 2 })`).
+    pub(super) fn seed_closure_params(&mut self, c: NodeId, params: &[TypeId]) -> Result<(), Visit> {
+        let mine: SmallVec<[NodeId; 4]> = self.tree.nodes(self.tree.child(c, 0)).collect();
+        if mine.len() != params.len() {
+            return Ok(());
+        }
+        for (&p, &ty) in mine.iter().zip(params.iter()) {
+            match self.side.state(p) {
+                NodeState::Done if self.side.ty(p) != Some(ty) => {
+                    let (expected, found) = (self.ty_name(ty), self.ty_name(self.side.ty(p).expect("a type")));
+                    return self.problem(p, Problem::Mismatch { expected, found });
+                }
+                NodeState::Done => {}
+                _ => {
+                    self.bind_pattern(self.tree.child(p, 0), ty);
+                    self.side.set(p, NodeState::Done, Some(ty));
+                }
+            }
+        }
+        self.walk.finished.push((c, self.s.types.deferred()));
         self.side.set(c, NodeState::Deferred, None);
         self.walk.deferred.push(c);
         Ok(())

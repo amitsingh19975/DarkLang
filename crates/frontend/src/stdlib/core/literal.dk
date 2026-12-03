@@ -16,7 +16,7 @@ use .slice.{ Slice }
 /// }
 ///
 /// extend Ascii: FromStringLiteral {
-///     fromString :: fn(bytes: Slice(u8)) -> Self = Self { bytes = bytes }
+///     fromString :: fn(bytes: Slice(u8)) -> Self = .{ bytes }
 /// }
 ///
 /// tag: Ascii = "OK"

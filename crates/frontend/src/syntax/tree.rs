@@ -83,10 +83,12 @@ node_kinds! {
     Dict,
     /// `k: v` in a dictionary literal.
     Entry,
-    /// `T { a = 1, b }`: (type, `FieldInit`...).
+    /// `T.{ a = 1, b }`: (type, `FieldInit`...).
     StructLit,
     /// `.{ a = 1 }`: `FieldInit` children.
     ImplicitStruct,
+    /// `\Root.a.b` or `\.a.b`: (root | None, step... where each step is `Name`, `Int`, or generic `Call`).
+    KeyPath,
     /// `a = 1`, or `a` alone: (name, value | None).
     FieldInit,
     /// `..base` in a struct literal, last: (base). The fields not written are the base's.
@@ -169,7 +171,7 @@ node_kinds! {
     PatBind,
     /// `.some(p)`, `.none`, `Shape.circle(r)`: (path, sub-patterns...).
     PatVariant,
-    /// `Point{ x = 0, y }`: (type, `PatField`...).
+    /// `Point.{ x = 0, y }` or `.{ x = 0, y }`: (type | None, `PatField`...).
     PatStruct,
     /// `x = p`, `x`: (`Name`, pattern | None).
     PatField,
@@ -228,13 +230,14 @@ node_kinds! {
     /// made them, in this file's buffer) and its end token. The parser parses them where they are, from the `{` to the
     /// `}`, with DIL's parser (`parse_region_cst`), and keeps the tree in `Tree::ir` for lowering to convert.
     IrBody,
-    /// `struct(c) { ... }`, `struct.comptime($R: type) { ... }`: (variant `Member` | None, `Repr` | None, fields...).
+    /// `struct($T: type) { ... }`, `struct.opaque`, `struct.comptime($R: type) { ... }`: (variant `Member` | None, `Repr` | None, fields...).
     Struct,
+    /// `enum($T: type): u8 { ... }`: (variant | None, `Repr` | None, tag type | None, `Variant`...).
     Enum,
     Union,
-    /// `trait { items }`: (variant | None, `Repr` | None, items...).
+    /// `trait($T: type): Super { items }`: (variant | None, `Repr` | None, `Supers` | None, `Where` | None, items...).
     Trait,
-    /// `(c, u8)`, `($T: type)`: the words and parameters inside `X(...)`.
+    /// Generic parameter list `($T: type, $N: usize)` inside `X(...)`.
     Repr,
     /// `[attrs] [$]name: T = default`: (`Attrs` | None, name, type, default | None).
     Field,

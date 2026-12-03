@@ -292,9 +292,10 @@ impl Parser<'_> {
         self.finish(m, kind);
     }
 
-    /// `.variant` and `(c, u8, $T: type)` after `struct`, `enum`, `union`, `trait`: `struct(c)`, `struct.comptime { }`,
-    /// `struct.comptime($R: type)`. The slots are (variant `Member` | None, `Repr` | None).
-    fn repr_and_variant(&mut self) {
+    /// `.variant` (`.opaque`, `.comptime`) and `($T: type, ...)` after `struct`, `enum`, `union`, `trait`:
+    /// `struct.opaque`, `struct.comptime($R: type) { }`, `struct($T: type) { }`.
+    /// The slots are (variant `Member` | None, `Repr` | None).
+    fn variant_and_params(&mut self) {
         if self.at(Tok::Dot) && self.glued(self.pos) {
             let vm = self.mark();
             self.bump();
@@ -303,20 +304,16 @@ impl Parser<'_> {
         } else {
             self.none();
         }
-        self.repr();
+        self.generic_params();
     }
 
-    /// `(c, u8, $T: type)`, or a `None`.
-    fn repr(&mut self) {
+    /// `($T: type, $N: usize = 1)`, or a `None`.
+    fn generic_params(&mut self) {
         if self.at(Tok::LParen) && self.glued(self.pos) {
             let m = self.mark();
             self.within(true, |p| {
                 p.list(|p| {
-                    if p.at(Tok::Dollar) {
-                        p.param(false);
-                    } else {
-                        p.name("a representation word");
-                    }
+                    p.param(false);
                 })
             });
             self.finish(m, K::Repr);
@@ -325,11 +322,11 @@ impl Parser<'_> {
         }
     }
 
-    /// `struct(...) { fields }`, `union { fields }`; `struct(opaque)` has no body.
+    /// `struct($T: type) { fields }`, `union { fields }`; `struct.opaque` has no body.
     pub(super) fn record(&mut self, kind: K) -> NodeId {
         let m = self.mark();
         self.bump();
-        self.repr_and_variant();
+        self.variant_and_params();
         if self.at(Tok::LBrace) && !self.no_brace {
             self.within(false, |p| p.lines(|p| p.field()));
         }
@@ -366,11 +363,16 @@ impl Parser<'_> {
         self.finish(m, kind);
     }
 
-    /// `enum(u8) { a, b(T), c = 3 }`
+    /// `enum($T: type): u8 { a, b(T), c = 3 }`: (variant | None, `Repr` | None, tag type | None, variants...).
     pub(super) fn enum_(&mut self) -> NodeId {
         let m = self.mark();
         self.bump();
-        self.repr_and_variant();
+        self.variant_and_params();
+        if self.eat(Tok::Colon) {
+            self.ty();
+        } else {
+            self.none();
+        }
         if self.at(Tok::LBrace) {
             self.within(false, |p| {
                 p.lines(|p| {
@@ -404,12 +406,11 @@ impl Parser<'_> {
         self.finish(m, K::Enum)
     }
 
-    /// `trait(...) { items }`
-    /// `trait: Eq, Hash where c { members }`: (variant | None, repr | None, `Supers` | None, where | None, members...).
+    /// `trait($T: type): Eq, Hash where c { members }`: (variant | None, `Repr` | None, `Supers` | None, where | None, members...).
     pub(super) fn trait_(&mut self) -> NodeId {
         let m = self.mark();
         self.bump();
-        self.repr_and_variant();
+        self.variant_and_params();
         self.supers();
         self.where_();
         if self.at(Tok::LBrace) {

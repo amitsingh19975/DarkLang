@@ -145,7 +145,9 @@ impl Declarer<'_> {
                     if let Some(path) = self.tree.compiler_binding(self.tokens, attrs, self.common.compiler) {
                         self.bindings.push((path, id));
                     }
-                    members.push((name, id));
+                    if name != self.common.wildcard {
+                        members.push((name, id));
+                    }
                 }
                 self.scope.add_extension(ext, members);
             }
@@ -175,7 +177,7 @@ impl Declarer<'_> {
     fn named(&mut self, n: NodeId, kind: EntityKind, make: &mut impl FnMut(Entity) -> EntityId) {
         let name_node = self.tree.child(n, 1);
         let name = match self.tree.kind(name_node) {
-            K::Name => self.ident(name_node),
+            K::Name => self.ident(name_node).filter(|&(id, _)| id != self.common.wildcard),
             _ => None,
         };
         let attrs = self.tree.child(n, 0);
@@ -218,6 +220,9 @@ impl Declarer<'_> {
             }
         }
         for attr in attrs {
+            if self.is_id(t.child(attr, 0), self.common.repr) {
+                continue;
+            }
             for arg in t.nodes(attr).skip(1).collect::<SmallVec<[NodeId; 4]>>() {
                 let value = if t.kind(arg) == K::NamedArg { t.child(arg, 1) } else { arg };
                 if computed(t, value) {

@@ -2,7 +2,7 @@
 
 use smallvec::SmallVec;
 
-use super::side::Resolution;
+use super::side::{NodeState, Resolution};
 use super::{CalleeDesc, Checker, DefaultType, Fit, Method, Problem, Val, Visit};
 use crate::comptime::fold::{Env, Folder, Stop};
 use crate::comptime::value::CtValue;
@@ -204,7 +204,16 @@ impl<'a> Checker<'a> {
                 Arranged::Owned(v) => open || v.iter().any(|&(_, val)| matches!(val, Val::Typed(t) if self.is_open(t))),
             };
             let mut matched_sig = false;
-            let res = self.try_candidate(f, h, arranged.as_slice(), args_open, track_int_sig.then_some(&mut matched_sig))?;
+            let res = self.try_candidate(
+                f,
+                h,
+                arranged.as_slice(),
+                args_open,
+                None,
+                false,
+                false,
+                track_int_sig.then_some(&mut matched_sig),
+            )?;
             if matched_sig {
                 sig_matches += 1;
             }
@@ -216,6 +225,38 @@ impl<'a> Checker<'a> {
         if fits.is_empty() && open {
             return Ok((self.s.types.deferred(), None));
         }
+        // Left-to-right closure synthesis: if an earlier argument / receiver bound the closure's parameter types
+        // while the closure's return type binds another generic (`apply(10i64, { |x| x + 1 })`, `opt.map({ |x| x * 2 })`),
+        // seed the closure's parameter types and block this call until the closure body synthesizes its return type!
+        if fits.is_empty()
+            && vals.iter().any(|&(_, v)| matches!(v, Val::Closure(c) if self.side.state(c) == NodeState::Soft))
+            && self.try_seed_closures(n, candidates, vals, has_named)?
+        {
+            return Err(Visit::Blocked);
+        }
+        // Uniform deferral for ALL generic calls and operators (`1 + 2`, `1.5 + 2.5`, custom `2 ** 3`, `add(1, 2)`,
+        // `wrap(42)`, `makeNone()`): whenever a candidate's return type carries generic parameters not yet bound by
+        // any concrete argument, defer to the expected return type (or settle with defaults / NeedsType at statement wall).
+        if fits.is_empty() {
+            let mut deferred_cands = SmallVec::<[(EntityId, Option<super::DeferredExt>); 2]>::new();
+            for &f in candidates {
+                if let Some((arranged, h)) = self.arrange(f, n, vals, has_named)?
+                    && self.has_deferrable_return_param(f, h, arranged.as_slice())?
+                {
+                    let ext_ctx = self
+                        .instances
+                        .iter()
+                        .find(|(m, ..)| *m == f)
+                        .map(|(_, ext, args)| super::DeferredExt::Bound { ext: *ext, args: args.clone() });
+                    deferred_cands.push((f, ext_ctx));
+                }
+            }
+            if !deferred_cands.is_empty() {
+                let args: SmallVec<[(NodeId, Val); 4]> = vals.iter().copied().collect();
+                self.walk.deferred_calls.insert(n, super::DeferredCall { what, candidates: deferred_cands, args });
+                return Err(Visit::Soft);
+            }
+        }
         if fits.len() > 1 && fits.iter().any(|(_, fit, _)| !fit.sure) {
             let first = fits[0].1.result;
             let ty = if fits.iter().all(|(_, fit, _)| fit.result == first) { first } else { self.s.types.deferred() };
@@ -226,41 +267,14 @@ impl<'a> Checker<'a> {
                 let (f, fit, arranged) = fits.pop().expect("one");
                 self.side.resolve(n, Resolution::Entity(f));
                 for (&(node, v), &ty) in arranged.as_slice().iter().zip(&fit.params) {
-                    if !matches!(v, Val::Typed(_)) {
+                    if !matches!(v, Val::Typed(t) if t == ty) {
                         self.fit(node, v, ty)?;
                     }
                 }
                 let unique_sig = fit.sure && (!track_int_sig || sig_matches == 1);
                 Ok((fit.result, Some((f, fit.params, unique_sig))))
             }
-            0 => {
-                let what_str = self.format_callee(what);
-                let found: Vec<String> = vals
-                    .iter()
-                    .map(|&(_, v)| match v {
-                        Val::Typed(t) => self.ty_name(t),
-                        Val::Int(_) => "an integer literal".into(),
-                        Val::Member(m) => format!(".{}", self.s.stores.identifiers().get(m)),
-                        Val::Struct(_) => "a struct literal".into(),
-                        Val::Variant(_) => "a variant".into(),
-                        Val::Closure(_) => "a closure".into(),
-                        Val::Real(_) => "a float literal".into(),
-                        Val::Tuple(_) => "a tuple".into(),
-                        Val::Array(_) => "an array literal".into(),
-                        Val::Interp(_) => "an interpolated string".into(),
-                        Val::Opaque(_) => "a compiler value".into(),
-                    })
-                    .collect();
-                let p = Problem::NoOverload { what: what_str.clone(), args: found.join(" and ") };
-                let shown: Vec<String> = candidates.iter().take(6).map(|&f| format!("    {}", self.signature(f))).collect();
-                let p = if shown.is_empty() {
-                    p.help(format!("no function {what_str} is in scope: declare one, or import it with `use`"))
-                } else {
-                    let more = if candidates.len() > shown.len() { "\n    …" } else { "" };
-                    p.help(format!("none of these fits (their parameters, bounds and `where` are tried):\n{}{more}", shown.join("\n")))
-                };
-                self.problem(n, p)
-            }
+            0 => self.report_no_overload(n, what, candidates, vals),
             _ => {
                 // the same arguments fit each, and each gives another type: the type expected where the call is read picks
                 // (Swift's overloading on the result); the call reads as a value of no type until then
@@ -281,17 +295,61 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Emits `Problem::NoOverload` for `what` with formatted argument descriptions and candidate signatures.
+    fn report_no_overload<T>(
+        &mut self,
+        n: NodeId,
+        what: CalleeDesc,
+        candidates: &[EntityId],
+        vals: &[(NodeId, Val)],
+    ) -> Result<T, Visit> {
+        let what_str = self.format_callee(what);
+        let found: Vec<String> = vals
+            .iter()
+            .map(|&(_, v)| match v {
+                Val::Typed(t) => self.ty_name(t),
+                Val::Int(_) => "an integer literal".into(),
+                Val::Member(m) => format!(".{}", self.s.stores.identifiers().get(m)),
+                Val::Struct(_) => "a struct literal".into(),
+                Val::KeyPath(_) => "a key path".into(),
+                Val::Variant(_) => "a variant".into(),
+                Val::Closure(_) => "a closure".into(),
+                Val::Real(_) => "a float literal".into(),
+                Val::Tuple(_) => "a tuple".into(),
+                Val::Array(_) => "an array literal".into(),
+                Val::Interp(_) => "an interpolated string".into(),
+                Val::DynCast(_) => "a dynamic coercion".into(),
+                Val::Branch(_) => "a conditional expression".into(),
+                Val::DeferredCall(_) => "a generic call".into(),
+                Val::Opaque(_) => "a compiler value".into(),
+            })
+            .collect();
+        let p = Problem::NoOverload { what: what_str.clone(), args: found.join(" and ") };
+        let shown: Vec<String> = candidates.iter().take(6).map(|&f| format!("    {}", self.signature(f))).collect();
+        let p = if shown.is_empty() {
+            p.help(format!("no function {what_str} is in scope: declare one, or import it with `use`"))
+        } else {
+            let more = if candidates.len() > shown.len() { "\n    …" } else { "" };
+            p.help(format!("none of these fits (their parameters, bounds and `where` are tried):\n{}{more}", shown.join("\n")))
+        };
+        self.problem(n, p)
+    }
+
     /// Whether `f` takes `args`, and the types it gives them and its result.
     ///
     /// Separates binder-dependent signature instantiation (bounds, dependent parameter types, `where`, result — cached
     /// per `(f, binders)`) from argument fitting (`fits(v, ty)`), so repeated calls/operators on the same types avoid
     /// re-folding predicates, dependent types, and `where` clauses.
+    #[allow(clippy::too_many_arguments)]
     fn try_candidate(
         &mut self,
         f: EntityId,
         h: &'a FnHeader,
         args: &[(NodeId, Val)],
         any_open: bool,
+        expected_ret: Option<TypeId>,
+        allow_default_literals: bool,
+        ignore_int_range: bool,
         mut sig_match: Option<&mut bool>,
     ) -> Result<Option<Fit>, Visit> {
         if h.params.len() != args.len() || h.params.iter().any(|p| p.kind == ParamKind::Pack) {
@@ -318,7 +376,12 @@ impl<'a> Checker<'a> {
             {
                 *flag = true;
             }
-            if !h.params.iter().zip(args).all(|(p, &(_, v))| self.fits(v, p.ty)) {
+            let all_fit = if ignore_int_range {
+                h.params.iter().zip(args).all(|(p, &(_, v))| self.fits_ignoring_int_range(v, p.ty))
+            } else {
+                h.params.iter().zip(args).all(|(p, &(_, v))| self.fits(v, p.ty))
+            };
+            if !all_fit {
                 return Ok(None);
             }
             let params: SmallVec<[TypeId; 4]> = h.params.iter().map(|p| p.ty).collect();
@@ -332,6 +395,19 @@ impl<'a> Checker<'a> {
         // Phase 1: bind generic parameters from typed arguments; a binder only literals reach is left for phase 2.
         let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, args.len());
         let mut literal_only: SmallVec<[usize; 2]> = SmallVec::new();
+        // If an expected return type was pushed top-down (`o: Option(i64) = makeNone()`, `x: i64 = 1 + 2`), pre-bind return generics from it.
+        if let (Some(exp), Some(res_pat)) = (expected_ret, h.result) {
+            let res_pat = match inst_idx {
+                Some(idx) => {
+                    let (_, ext, ref ext_args) = self.instances[idx];
+                    self.subst(res_pat, ext, ext_args)
+                }
+                None => res_pat,
+            };
+            if self.holds_param_of(res_pat, f) && !self.bind_structural(res_pat, exp, f, &mut binders) {
+                return Ok(None);
+            }
+        }
         // `$U: type`: the argument is the type itself (`x.wrapTo(u8)`)
         let type_ty = self.s.types.type_type();
         for (i, (p, &(node, _))) in h.params.iter().zip(args).enumerate() {
@@ -342,12 +418,19 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // `t: Tag($T)`: the binders in a parameter's type, from the argument's type
+        // `t: Tag($T)`: the binders in a parameter's type, from the argument's type (with extension binders substituted first)
         for (p, &(_, v)) in h.params.iter().zip(args) {
-            if !matches!(self.s.types.get(p.ty), Type::Param { .. })
-                && self.holds_param_of(p.ty, f)
+            let p_ty = match inst_idx {
+                Some(idx) => {
+                    let (_, ext, ref ext_args) = self.instances[idx];
+                    self.subst(p.ty, ext, ext_args)
+                }
+                None => p.ty,
+            };
+            if !matches!(self.s.types.get(p_ty), Type::Param { .. })
+                && self.holds_param_of(p_ty, f)
                 && let Val::Typed(t) = v
-                && !self.bind_structural(p.ty, t, f, &mut binders)
+                && !self.bind_structural(p_ty, t, f, &mut binders)
             {
                 return Ok(None);
             }
@@ -367,7 +450,9 @@ impl<'a> Checker<'a> {
                         Some(b) if b != t => return Ok(None),
                         _ => binders[index] = Some(t),
                     },
-                    (Val::Int(_), true) if binders[index].is_none() && !literal_only.contains(&index) => {
+                    (Val::Int(_) | Val::Real(_) | Val::DeferredCall(_), true)
+                        if binders[index].is_none() && !literal_only.contains(&index) =>
+                    {
                         literal_only.push(index)
                     }
                     _ => {}
@@ -375,29 +460,69 @@ impl<'a> Checker<'a> {
             }
         }
         if literal_only.is_empty() {
-            return self.fit_with(f, h, args, binders, inst_idx, any_open, sig_match);
+            return self.fit_with(f, h, args, binders, inst_idx, any_open, ignore_int_range, sig_match);
         }
 
-        // Phase 2: a literal's binder takes the type of another typed argument that fits (`0..k` with `k: u8` counts
-        // in `u8`), else the library's default.
+        // Phase 2: a literal's binder takes an expected return type (or its type args) first when pushed top-down
+        // (supporting dependent return types like `+ :: fn.op(a: Signed, b: Base(a.Type)) -> Base(a.Type)`), then
+        // another typed argument's type (`0..k` with `k: u8` counts in `u8`), else — unless a literal-only binder
+        // affects `h.result` and we are deferring (`!allow_default_literals`) — the library's default int/float type.
         let mut tries: SmallVec<[TypeId; 4]> = SmallVec::new();
-        for &(_, v) in args {
-            if let Val::Typed(t) = v
-                && !tries.contains(&t)
-            {
-                tries.push(t);
+        if let Some(exp) = expected_ret {
+            tries.push(exp);
+            if let Type::Nominal { args: exp_args, .. } = self.s.types.get(exp) {
+                for a in exp_args.iter() {
+                    if let CtValue::Type(t) = a
+                        && !tries.contains(t)
+                    {
+                        tries.push(*t);
+                    }
+                }
             }
         }
-        let default = self.default_type(DefaultType::Int)?;
-        if !tries.contains(&default) {
-            tries.push(default);
+        let mut wants_float = false;
+        for &(_, v) in args {
+            match v {
+                Val::Typed(t) if !tries.contains(&t) => tries.push(t),
+                Val::Real(_) => wants_float = true,
+                Val::DeferredCall(c) if self.deferred_call_has_real(c) => wants_float = true,
+                _ => {}
+            }
         }
-        for t in tries {
+        for &t in &tries {
             let mut b = binders.clone();
             for &i in &literal_only {
                 b[i] = Some(t);
             }
-            if let Some(fit) = self.fit_with(f, h, args, b, inst_idx, any_open, sig_match.as_deref_mut())? {
+            if let Some(fit) =
+                self.fit_with(f, h, args, b, inst_idx, any_open, ignore_int_range, sig_match.as_deref_mut())?
+            {
+                return Ok(Some(fit));
+            }
+        }
+        if !allow_default_literals && let Some(res) = h.result {
+            let result_depends_on_literal = if matches!(self.s.types.get(res), Type::Dependent { .. }) {
+                true
+            } else {
+                let mut res_params = SmallVec::<[u16; 4]>::new();
+                self.collect_param_indices(res, f, &mut res_params);
+                literal_only.iter().any(|&i| res_params.contains(&(i as u16)))
+            };
+            if result_depends_on_literal {
+                return Ok(None);
+            }
+        }
+        let default = if wants_float {
+            self.default_type(DefaultType::Float)?
+        } else {
+            self.default_type(DefaultType::Int)?
+        };
+        if !tries.contains(&default) {
+            let mut b = binders;
+            for &i in &literal_only {
+                b[i] = Some(default);
+            }
+            if let Some(fit) = self.fit_with(f, h, args, b, inst_idx, any_open, ignore_int_range, sig_match)? {
                 return Ok(Some(fit));
             }
         }
@@ -415,6 +540,7 @@ impl<'a> Checker<'a> {
         binders: SmallVec<[Option<TypeId>; 4]>,
         inst_idx: Option<usize>,
         any_open: bool,
+        ignore_int_range: bool,
         mut sig_match: Option<&mut bool>,
     ) -> Result<Option<Fit>, Visit> {
         let fit = if let Some(idx) = inst_idx {
@@ -428,7 +554,12 @@ impl<'a> Checker<'a> {
                         {
                             *flag = true;
                         }
-                        if !args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty)) {
+                        let all_fit = if ignore_int_range {
+                            args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits_ignoring_int_range(v, ty))
+                        } else {
+                            args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty))
+                        };
+                        if !all_fit {
                             return Ok(None);
                         }
                         let mut fit = fit.clone();
@@ -458,7 +589,12 @@ impl<'a> Checker<'a> {
                         {
                             *flag = true;
                         }
-                        if !args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty)) {
+                        let all_fit = if ignore_int_range {
+                            args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits_ignoring_int_range(v, ty))
+                        } else {
+                            args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty))
+                        };
+                        if !all_fit {
                             return Ok(None);
                         }
                         let mut fit = fit.clone();
@@ -485,7 +621,12 @@ impl<'a> Checker<'a> {
         {
             *flag = true;
         }
-        if !args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty)) {
+        let all_fit = if ignore_int_range {
+            args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits_ignoring_int_range(v, ty))
+        } else {
+            args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty))
+        };
+        if !all_fit {
             return Ok(None);
         }
         let mut fit = fit;
@@ -652,9 +793,587 @@ impl<'a> Checker<'a> {
                         None => CtValue::Type(self.s.types.intern(Type::Param { owner: f, index: i as u16 })),
                     })
                     .collect();
-                Ok(Some(self.subst(ty, f, &args)))
+                let sub = self.subst(ty, f, &args);
+                if self.holds_param_of(sub, f) {
+                    return Ok(None);
+                }
+                Ok(Some(sub))
             }
             _ => Ok(Some(ty)),
         }
+    }
+
+    /// Left-to-right closure parameter seeding for generic calls whose non-closure arguments (or extension receiver)
+    /// determine concrete parameter types for a soft `Val::Closure` argument whose return type binds an output generic.
+    fn try_seed_closures(
+        &mut self,
+        n: NodeId,
+        candidates: &[EntityId],
+        vals: &[(NodeId, Val)],
+        has_named: bool,
+    ) -> Result<bool, Visit> {
+        type SeedList = SmallVec<[(NodeId, SmallVec<[TypeId; 4]>); 2]>;
+        let mut agreed: Option<SeedList> = None;
+        let type_ty = self.s.types.type_type();
+        for &f in candidates {
+            let Some((arranged, h)) = self.arrange(f, n, vals, has_named)? else { continue };
+            let args = arranged.as_slice();
+            if h.params.len() != args.len() {
+                continue;
+            }
+            let inst_idx = if self.instances.is_empty() {
+                None
+            } else {
+                self.instances.iter().position(|(m, ..)| *m == f)
+            };
+            let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, args.len());
+            let mut literal_only: SmallVec<[(usize, bool); 2]> = SmallVec::new();
+            // Bind `$U: type`, structural `Val::Typed`, plain `Val::Typed`, and literal-only fallback
+            for (i, (p, &(node, _))) in h.params.iter().zip(args).enumerate() {
+                if p.kind != ParamKind::Run && p.ty == type_ty {
+                    if let Some(t) = self.fold_type_quiet(node)? {
+                        binders[i] = Some(t);
+                    }
+                }
+            }
+            for (p, &(_, v)) in h.params.iter().zip(args) {
+                let p_ty = match inst_idx {
+                    Some(idx) => {
+                        let (_, ext, ref ext_args) = self.instances[idx];
+                        self.subst(p.ty, ext, ext_args)
+                    }
+                    None => p.ty,
+                };
+                if !matches!(self.s.types.get(p_ty), Type::Param { .. })
+                    && self.holds_param_of(p_ty, f)
+                    && let Val::Typed(t) = v
+                {
+                    let _ = self.bind_structural(p_ty, t, f, &mut binders);
+                }
+            }
+            for (p, &(_, v)) in h.params.iter().zip(args) {
+                if p.kind != ParamKind::Run {
+                    continue;
+                }
+                let Type::Param { owner, index } = *self.s.types.get(p.ty) else { continue };
+                let idx = index as usize;
+                if owner != f || idx >= binders.len() {
+                    continue;
+                }
+                match v {
+                    Val::Typed(t) => binders[idx] = Some(t),
+                    Val::Int(_) if binders[idx].is_none() => literal_only.push((idx, false)),
+                    Val::Real(_) if binders[idx].is_none() => literal_only.push((idx, true)),
+                    Val::DeferredCall(c) if binders[idx].is_none() => {
+                        literal_only.push((idx, self.deferred_call_has_real(c)))
+                    }
+                    _ => {}
+                }
+            }
+            for (idx, is_real) in literal_only {
+                if binders[idx].is_none() {
+                    let def = if is_real {
+                        self.default_type(DefaultType::Float)?
+                    } else {
+                        self.default_type(DefaultType::Int)?
+                    };
+                    binders[idx] = Some(def);
+                }
+            }
+            let ct_args: SmallVec<[CtValue; 4]> = (0..binders.len())
+                .map(|i| match binders[i] {
+                    Some(t) => CtValue::Type(t),
+                    None => CtValue::Type(self.s.types.intern(Type::Param { owner: f, index: i as u16 })),
+                })
+                .collect();
+            let mut seeds: SeedList = SmallVec::new();
+            for (p, &(_, v)) in h.params.iter().zip(args) {
+                let Val::Closure(c) = v else { continue };
+                if self.side.state(c) != NodeState::Soft {
+                    continue;
+                }
+                let p_ty = match inst_idx {
+                    Some(idx) => {
+                        let (_, ext, ref ext_args) = self.instances[idx];
+                        self.subst(p.ty, ext, ext_args)
+                    }
+                    None => p.ty,
+                };
+                let sub = self.subst(p_ty, f, &ct_args);
+                let Type::Fn { params: fn_params, .. } = self.s.types.get(sub) else { continue };
+                let param_count = self.tree.nodes(self.tree.child(c, 0)).count();
+                if fn_params.len() != param_count {
+                    continue;
+                }
+                if fn_params.iter().all(|&pt| !self.holds_param_of(pt, f) && !self.is_open(pt)) {
+                    seeds.push((c, fn_params.iter().copied().collect()));
+                }
+            }
+            if seeds.is_empty() {
+                continue;
+            }
+            match &agreed {
+                None => agreed = Some(seeds),
+                Some(prev) if *prev == seeds => {}
+                Some(_) => return Ok(false),
+            }
+        }
+        let Some(seeds) = agreed else { return Ok(false) };
+        for (c, params) in seeds {
+            self.seed_closure_params(c, &params)?;
+        }
+        Ok(true)
+    }
+
+    /// True if `h.result` mentions at least one `Type::Param` of `f` that does NOT appear in any parameter of `h`
+    /// (e.g. `makeNone :: fn() -> Option($T)`, `zero :: fn() -> $T where Integer(T)`).
+    fn has_return_only_param(&self, f: EntityId, h: &FnHeader) -> bool {
+        let Some(res) = h.result else { return false };
+        if !self.holds_param_of(res, f) {
+            return false;
+        }
+        let mut in_params = SmallVec::<[u16; 4]>::new();
+        for p in &h.params {
+            self.collect_param_indices(p.ty, f, &mut in_params);
+        }
+        let mut in_res = SmallVec::<[u16; 4]>::new();
+        self.collect_param_indices(res, f, &mut in_res);
+        in_res.iter().any(|idx| !in_params.contains(idx))
+    }
+
+    /// True if `h.result` depends on at least one `Type::Param` of `f` (directly via `Type::Param` or via a
+    /// `Type::Dependent` return type like `-> Base(a.Type)` / `-> a.Type`) that is NOT bound by any concrete
+    /// (`Val::Typed` or `$U: type`) argument in `args`. Unifies return-only generics (`makeNone()`), generic functions
+    /// with untyped literals (`add(1, 2)`, `wrap(42)`), and all operators (`1 + 2`, `2 ** 3`, `1..10`).
+    fn has_deferrable_return_param(
+        &mut self,
+        f: EntityId,
+        h: &FnHeader,
+        args: &[(NodeId, Val)],
+    ) -> Result<bool, Visit> {
+        let Some(res) = h.result else { return Ok(false) };
+        let is_dep = matches!(self.s.types.get(res), Type::Dependent { .. });
+        if !is_dep && !self.holds_param_of(res, f) {
+            return Ok(false);
+        }
+        let mut res_params = SmallVec::<[u16; 4]>::new();
+        if is_dep {
+            for p in &h.params {
+                self.collect_param_indices(p.ty, f, &mut res_params);
+            }
+        } else {
+            self.collect_param_indices(res, f, &mut res_params);
+        }
+        if res_params.is_empty() {
+            return Ok(false);
+        }
+        let inst_idx = if self.instances.is_empty() {
+            None
+        } else {
+            self.instances.iter().position(|(m, ..)| *m == f)
+        };
+        let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, args.len());
+        let type_ty = self.s.types.type_type();
+        for (i, (p, &(node, v))) in h.params.iter().zip(args).enumerate() {
+            if p.kind != ParamKind::Run && p.ty == type_ty {
+                if let Some(t) = self.fold_type_quiet(node)? {
+                    binders[i] = Some(t);
+                }
+                continue;
+            }
+            if let Val::Typed(t) = v {
+                let p_ty = match inst_idx {
+                    Some(idx) => {
+                        let (_, ext, ref ext_args) = self.instances[idx];
+                        self.subst(p.ty, ext, ext_args)
+                    }
+                    None => p.ty,
+                };
+                let _ = self.bind_structural(p_ty, t, f, &mut binders);
+            }
+        }
+        Ok(res_params.iter().any(|&idx| binders.get(idx as usize).copied().flatten().is_none()))
+    }
+
+    fn collect_param_indices(&self, ty: TypeId, owner: EntityId, out: &mut SmallVec<[u16; 4]>) {
+        if !self.holds_param_of(ty, owner) {
+            return;
+        }
+        match self.s.types.get(ty) {
+            Type::Param { owner: o, index } if *o == owner => {
+                if !out.contains(index) {
+                    out.push(*index);
+                }
+            }
+            Type::Nominal { args, .. } => {
+                for a in args.iter() {
+                    if let CtValue::Type(t) = a {
+                        self.collect_param_indices(*t, owner, out);
+                    }
+                }
+            }
+            Type::Ptr { pointee } => self.collect_param_indices(*pointee, owner, out),
+            Type::Array { elem, .. } => self.collect_param_indices(*elem, owner, out),
+            Type::Tuple { elems, .. } => {
+                for &e in elems.iter() {
+                    self.collect_param_indices(e, owner, out);
+                }
+            }
+            Type::Fn { params, result } => {
+                for &p in params.iter() {
+                    self.collect_param_indices(p, owner, out);
+                }
+                self.collect_param_indices(*result, owner, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// True if a deferred generic call (or any nested deferred call in its arguments) contains a float literal.
+    fn deferred_call_has_real(&self, call: NodeId) -> bool {
+        let Some(pending) = self.walk.deferred_calls.get(&call) else { return false };
+        pending.args.iter().any(|&(_, v)| match v {
+            Val::Real(_) => true,
+            Val::DeferredCall(inner) => self.deferred_call_has_real(inner),
+            _ => false,
+        })
+    }
+
+    /// Marks `call` and any enclosing `K::Paren` wrappers from `at` down to `call` as `Done(ty)`.
+    fn mark_call_done(&mut self, at: NodeId, call: NodeId, ty: TypeId) {
+        self.side.set(call, NodeState::Done, Some(ty));
+        let mut cur = at;
+        while cur != call && self.tree.kind(cur) == K::Paren {
+            self.side.set(cur, NodeState::Done, Some(ty));
+            cur = self.tree.child(cur, 0);
+        }
+    }
+
+    /// Fast candidate check for `Val::DeferredCall`: can `call` possibly produce `ty` with its current arguments?
+    pub(super) fn deferred_call_fits(&self, call: NodeId, ty: TypeId) -> bool {
+        self.deferred_call_fits_inner(call, ty, false)
+    }
+
+    /// Like `deferred_call_fits`, ignoring integer literal range bounds (for cache soundness and range-error reporting).
+    pub(super) fn deferred_call_fits_ignoring_range(&self, call: NodeId, ty: TypeId) -> bool {
+        self.deferred_call_fits_inner(call, ty, true)
+    }
+
+    fn deferred_call_fits_inner(&self, call: NodeId, ty: TypeId, ignore_int_range: bool) -> bool {
+        let Some(pending) = self.walk.deferred_calls.get(&call) else { return false };
+        if self.is_open(ty) {
+            return true;
+        }
+        let arg_fits = |v: Val, pty: TypeId| {
+            if ignore_int_range { self.fits_ignoring_int_range(v, pty) } else { self.fits(v, pty) }
+        };
+        let has_named = pending.args.iter().any(|&(a, _)| self.tree.kind(a) == K::NamedArg);
+        for (f, ext_info) in &pending.candidates {
+            let f = *f;
+            let Some(Header::Function(h)) = self.s.entities.header(f) else { continue };
+            let Some(res) = h.result else { continue };
+            if !has_named && pending.args.len() > h.params.len() {
+                continue;
+            }
+            let ext_subst: Option<(EntityId, SmallVec<[CtValue; 2]>)> = match ext_info {
+                Some(super::DeferredExt::Unbound { ext, target, nb }) => {
+                    let mut ext_binds: SmallVec<[Option<CtValue>; 4]> = SmallVec::from_elem(None, *nb);
+                    crate::types::subst::unify(self.s, res, ty, *ext, &mut ext_binds);
+                    if ext_binds.iter().any(Option::is_none) {
+                        crate::types::subst::unify(self.s, *target, ty, *ext, &mut ext_binds);
+                    }
+                    let Some(ext_args) = ext_binds.into_iter().collect::<Option<SmallVec<[CtValue; 2]>>>() else {
+                        continue;
+                    };
+                    Some((*ext, ext_args))
+                }
+                Some(super::DeferredExt::Bound { ext, args }) => Some((*ext, args.clone())),
+                None => None,
+            };
+            let sub_res = match &ext_subst {
+                Some((ext, ext_args)) => self.subst(res, *ext, ext_args),
+                None => res,
+            };
+            // Dependent return type (`-> Base(a.Type)`, `-> a.Type`, `-> Range(a.Type)`):
+            // check whether `ty` (or one of its nominal type arguments) fits every argument of `pending`.
+            if matches!(self.s.types.get(sub_res), Type::Dependent { .. }) {
+                let mut cand_tys = SmallVec::<[TypeId; 4]>::new();
+                cand_tys.push(ty);
+                if let Type::Nominal { args: ty_args, .. } = self.s.types.get(ty) {
+                    for a in ty_args.iter() {
+                        if let CtValue::Type(t) = a
+                            && !cand_tys.contains(t)
+                        {
+                            cand_tys.push(*t);
+                        }
+                    }
+                }
+                let ok = cand_tys.iter().any(|&ct| {
+                    pending.args.iter().zip(&h.params).all(|(&(_, v), p)| {
+                        let pty = match &ext_subst {
+                            Some((ext, ext_args)) => self.subst(p.ty, *ext, ext_args),
+                            None => p.ty,
+                        };
+                        if matches!(self.s.types.get(pty), Type::Param { .. } | Type::Dependent { .. }) {
+                            arg_fits(v, ct)
+                        } else {
+                            arg_fits(v, pty)
+                        }
+                    })
+                });
+                if ok {
+                    return true;
+                }
+                continue;
+            }
+            let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, h.params.len());
+            if self.holds_param_of(sub_res, f) {
+                if !self.bind_structural(sub_res, ty, f, &mut binders) {
+                    continue;
+                }
+            } else if sub_res != ty {
+                continue;
+            }
+            if !has_named {
+                for (&(_, v), p) in pending.args.iter().zip(&h.params) {
+                    if let Val::Typed(t) = v {
+                        let pty = match &ext_subst {
+                            Some((ext, ext_args)) => self.subst(p.ty, *ext, ext_args),
+                            None => p.ty,
+                        };
+                        let _ = self.bind_structural(pty, t, f, &mut binders);
+                    }
+                }
+                let ct_args: SmallVec<[CtValue; 4]> = (0..binders.len())
+                    .map(|i| match binders[i] {
+                        Some(t) => CtValue::Type(t),
+                        None => CtValue::Type(self.s.types.intern(Type::Param { owner: f, index: i as u16 })),
+                    })
+                    .collect();
+                let all_fit = pending.args.iter().zip(&h.params).all(|(&(_, v), p)| {
+                    let pty = match &ext_subst {
+                        Some((ext, ext_args)) => self.subst(p.ty, *ext, ext_args),
+                        None => p.ty,
+                    };
+                    let pty = self.subst(pty, f, &ct_args);
+                    self.holds_param_of(pty, f) || arg_fits(v, pty)
+                });
+                if !all_fit {
+                    continue;
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Tries all candidates of `pending` against `expected` (optionally ignoring integer literal range bounds).
+    fn match_deferred_candidates(
+        &mut self,
+        call: NodeId,
+        pending: &super::DeferredCall,
+        expected: Option<TypeId>,
+        ignore_int_range: bool,
+    ) -> Result<SmallVec<[(EntityId, Fit, SmallVec<[(NodeId, Val); 4]>); 2]>, Visit> {
+        let has_named = pending.args.iter().any(|&(a, _)| self.tree.kind(a) == K::NamedArg);
+        let open = pending.args.iter().any(|&(_, v)| matches!(v, Val::Typed(t) if self.is_open(t)));
+        let mut matched: SmallVec<[(EntityId, Fit, SmallVec<[(NodeId, Val); 4]>); 2]> = SmallVec::new();
+        for (f, ext_info) in &pending.candidates {
+            let f = *f;
+            let Some((arranged, h)) = self.arrange(f, call, &pending.args, has_named)? else { continue };
+            let saved_instances = self.instances.len();
+            match ext_info {
+                Some(super::DeferredExt::Unbound { ext, target, nb }) => {
+                    let mut ext_binds: SmallVec<[Option<CtValue>; 4]> = SmallVec::from_elem(None, *nb);
+                    if let Some(exp) = expected {
+                        if let Some(res) = h.result {
+                            crate::types::subst::unify(self.s, res, exp, *ext, &mut ext_binds);
+                        }
+                        if ext_binds.iter().any(Option::is_none) {
+                            crate::types::subst::unify(self.s, *target, exp, *ext, &mut ext_binds);
+                        }
+                    }
+                    for (p, &(_, v)) in h.params.iter().zip(arranged.as_slice()) {
+                        if let Val::Typed(t) = v {
+                            crate::types::subst::unify(self.s, p.ty, t, *ext, &mut ext_binds);
+                        }
+                    }
+                    if expected.is_none() {
+                        for (p, &(_, v)) in h.params.iter().zip(arranged.as_slice()) {
+                            let def_ty = match v {
+                                Val::Int(_) => Some(self.default_type(DefaultType::Int)?),
+                                Val::Real(_) => Some(self.default_type(DefaultType::Float)?),
+                                Val::DeferredCall(c) => Some(if self.deferred_call_has_real(c) {
+                                    self.default_type(DefaultType::Float)?
+                                } else {
+                                    self.default_type(DefaultType::Int)?
+                                }),
+                                _ => None,
+                            };
+                            if let Some(t) = def_ty {
+                                crate::types::subst::unify(self.s, p.ty, t, *ext, &mut ext_binds);
+                            }
+                        }
+                    }
+                    let Some(ext_args) = ext_binds.into_iter().collect::<Option<SmallVec<[CtValue; 2]>>>() else {
+                        continue;
+                    };
+                    self.instances.push((f, *ext, ext_args));
+                }
+                Some(super::DeferredExt::Bound { ext, args }) => {
+                    self.instances.push((f, *ext, args.clone()));
+                }
+                None => {}
+            }
+            let res = self.try_candidate(f, h, arranged.as_slice(), open, expected, true, ignore_int_range, None);
+            self.instances.truncate(saved_instances);
+            if let Some(fit) = res?
+                && expected.is_none_or(|exp| fit.result == exp || exp == self.s.types.error())
+            {
+                let args_vec: SmallVec<[(NodeId, Val); 4]> = arranged.as_slice().iter().copied().collect();
+                matched.push((f, fit, args_vec));
+            }
+        }
+        Ok(matched)
+    }
+
+    /// Resolves a deferred generic call or operator (`b: Box(i32) = Box.empty()`, `o: Option(i64) = makeNone()`,
+    /// `x: i64 = 1 + 2 * 3`, `x: i64 = add(1, 2)`) using `expected`.
+    pub(super) fn fit_deferred_call(&mut self, at: NodeId, call: NodeId, expected: TypeId) -> Result<(), Visit> {
+        let Some(pending) = self.walk.deferred_calls.remove(&call) else {
+            return Err(Visit::Error);
+        };
+        let res = self.fit_deferred_call_inner(at, call, expected, &pending);
+        if matches!(res, Err(Visit::Wait(_) | Visit::Blocked)) {
+            self.walk.deferred_calls.insert(call, pending);
+        }
+        res
+    }
+
+    fn fit_deferred_call_inner(
+        &mut self,
+        at: NodeId,
+        call: NodeId,
+        expected: TypeId,
+        pending: &super::DeferredCall,
+    ) -> Result<(), Visit> {
+        let mut matched = self.match_deferred_candidates(call, pending, Some(expected), false)?;
+        match matched.len() {
+            1 => {
+                let (f, fit, arranged) = matched.pop().expect("one");
+                self.side.resolve(call, Resolution::Entity(f));
+                for (&(node, v), &ty) in arranged.iter().zip(&fit.params) {
+                    if !matches!(v, Val::Typed(t) if t == ty) {
+                        self.fit(node, v, ty)?;
+                    }
+                }
+                self.mark_call_done(at, call, fit.result);
+                Ok(())
+            }
+            0 => {
+                // Check whether a unique candidate matches when ignoring integer literal ranges
+                // (`x: u8 = 300 + 1`, `x: u8 = add(300, 1)`): if so, fit its args so the exact
+                // `E271: 300 does not fit u8` diagnostic points directly at the offending literal!
+                let mut range_matched = self.match_deferred_candidates(call, pending, Some(expected), true)?;
+                if range_matched.len() == 1 {
+                    let (f, fit, arranged) = range_matched.pop().expect("one");
+                    self.side.resolve(call, Resolution::Entity(f));
+                    let mut failed = false;
+                    for (&(node, v), &ty) in arranged.iter().zip(&fit.params) {
+                        if !matches!(v, Val::Typed(t) if t == ty) {
+                            match self.fit(node, v, ty) {
+                                Ok(()) => {}
+                                Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
+                                Err(_) => failed = true,
+                            }
+                        }
+                    }
+                    if failed {
+                        self.side.set(call, NodeState::Poison, None);
+                        return Err(Visit::Error);
+                    }
+                    self.mark_call_done(at, call, fit.result);
+                    return Ok(());
+                }
+                // Otherwise check if the expression has a unique default type (e.g. `1 + 2` -> `i32`,
+                // `wrap(42)` -> `Box(i32)`) so `s: str = 1 + 2` reports `expected str, found i32`.
+                let found = {
+                    let defaults = self.match_deferred_candidates(call, pending, None, false)?;
+                    if defaults.len() == 1 {
+                        self.ty_name(defaults[0].1.result)
+                    } else {
+                        let what_str = self.format_callee(pending.what);
+                        format!("a call of {what_str}")
+                    }
+                };
+                let exp_name = self.ty_name(expected);
+                self.side.set(call, NodeState::Poison, None);
+                self.problem(at, Problem::Mismatch { expected: exp_name, found })
+            }
+            _ => {
+                let what_str = self.format_callee(pending.what);
+                self.side.set(call, NodeState::Poison, None);
+                self.problem(at, Problem::Ambiguous(what_str))
+            }
+        }
+    }
+
+    /// Settles an unconstrained deferred generic call or operator at a statement boundary:
+    /// - If arguments (with default int/float literals) determine a unique candidate (`1 + 2`, `add(1, 2)`,
+    ///   `2 ** 3`, `Box.of(42)`), resolves cleanly.
+    /// - If a return-only generic parameter remains unbound (`b := Box.empty()`, `o := makeNone()`), enforces the
+    ///   **statement-boundary wall** (`E278: NeedsType`).
+    /// - If all binders were reached by arguments but no overload fits (`1 + 1.5`), reports `NoOverload`.
+    pub(super) fn settle_deferred_call(&mut self, at: NodeId, call: NodeId) -> Result<TypeId, Visit> {
+        let Some(pending) = self.walk.deferred_calls.remove(&call) else {
+            return Err(Visit::Error);
+        };
+        let res = self.settle_deferred_call_inner(at, call, &pending);
+        if matches!(res, Err(Visit::Wait(_) | Visit::Blocked)) {
+            self.walk.deferred_calls.insert(call, pending);
+        }
+        res
+    }
+
+    fn settle_deferred_call_inner(
+        &mut self,
+        at: NodeId,
+        call: NodeId,
+        pending: &super::DeferredCall,
+    ) -> Result<TypeId, Visit> {
+        if !pending.args.is_empty() {
+            let mut matched = self.match_deferred_candidates(call, pending, None, false)?;
+            if matched.len() == 1 {
+                let (f, fit, arranged) = matched.pop().expect("one");
+                self.side.resolve(call, Resolution::Entity(f));
+                for (&(node, v), &ty) in arranged.iter().zip(&fit.params) {
+                    if !matches!(v, Val::Typed(t) if t == ty) {
+                        self.fit(node, v, ty)?;
+                    }
+                }
+                self.mark_call_done(at, call, fit.result);
+                return Ok(fit.result);
+            }
+            if matched.len() > 1 {
+                let what_str = self.format_callee(pending.what);
+                self.side.set(call, NodeState::Poison, None);
+                return self.problem(at, Problem::Ambiguous(what_str));
+            }
+        }
+        // Distinguish "missing return type annotation" (return-only binder / unbound generic static extension)
+        // from "no overload fits these arguments" (`1 + 1.5`, out-of-range default literal).
+        let needs_return_type = pending.candidates.iter().any(|(f, ext_info)| {
+            matches!(ext_info, Some(super::DeferredExt::Unbound { .. }))
+                || matches!(self.s.entities.header(*f), Some(Header::Function(h)) if self.has_return_only_param(*f, h))
+        });
+        if needs_return_type {
+            let what_str = self.format_callee(pending.what);
+            let help = "give its type (`x: T = ...`), or pass explicit type arguments (`Type(Args).method(...)`)";
+            self.side.set(call, NodeState::Poison, None);
+            return self.problem(at, Problem::NeedsType(what_str).help(help));
+        }
+        let cand_ids: SmallVec<[EntityId; 4]> = pending.candidates.iter().map(|&(f, _)| f).collect();
+        self.side.set(call, NodeState::Poison, None);
+        self.report_no_overload(at, pending.what, &cand_ids, &pending.args)
     }
 }

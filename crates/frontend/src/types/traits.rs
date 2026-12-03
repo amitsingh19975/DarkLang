@@ -14,7 +14,7 @@
 
 use dark_lang_common::value_store::IdentifierId;
 
-use super::header::{Header, string_of};
+use super::header::{Generic, Header, Mode, string_of};
 use crate::comptime::fold::{Env, Folder, Located, Problem, Stop};
 use crate::comptime::value::CtValue;
 use crate::ids::{EntityId, TypeId};
@@ -25,6 +25,8 @@ use crate::units::entity::{EntityKind, Flavour};
 /// A trait's header: the traits it refines and, flattened through them, what a satisfying type must have.
 #[derive(Debug)]
 pub struct TraitHeader {
+    /// Generic parameters of `Name :: trait($Tr: type) { ... }`.
+    pub params: Vec<Generic>,
     pub supers: Vec<EntityId>,
     /// Members it must have (each once, from the trait that first asks), minus what is provided.
     pub required: Vec<Requirement>,
@@ -135,7 +137,9 @@ pub(super) fn sugar(f: &mut Folder<'_>, e: EntityId, env: &Env, value: NodeId) -
     if tree.kind(value) != K::Trait {
         return Ok(Header::None);
     }
-    let mut regs: Vec<Reg> = supers(f, env, tree.child(value, 2))?.into_iter().map(Reg::Extends).collect();
+    let mut inner = env.clone();
+    let (params, _) = super::header::generic_params(f, e, &mut inner, value)?;
+    let mut regs: Vec<Reg> = supers(f, &inner, tree.child(value, 2))?.into_iter().map(Reg::Extends).collect();
     for m in tree.nodes(value).skip(4) {
         match tree.kind(m) {
             // `area :: fn(self) -> f64` (`r.method`), `zero :: fn() -> Self` (`r.function`), a body (`r.provide`)
@@ -168,7 +172,7 @@ pub(super) fn sugar(f: &mut Folder<'_>, e: EntityId, env: &Env, value: NodeId) -
             _ => {}
         }
     }
-    assemble(f, e, regs, f.s.common.self_type)
+    assemble(f, e, params, regs, f.s.common.self_type)
 }
 
 /// `Bark :: fn.trait(r: Requires($T)) { r.method("bark", fn() -> str) ... }`: its body run in collect mode, each `r.x(...)`
@@ -282,7 +286,7 @@ pub(super) fn builder(f: &mut Folder<'_>, e: EntityId, env: &Env, func: NodeId) 
             }
         }
     }
-    assemble(f, e, regs, subject)
+    assemble(f, e, Vec::new(), regs, subject)
 }
 
 /// The `$T` written in a parameter's type (`Requires($T)`).
@@ -295,8 +299,9 @@ fn binder_in(tree: &crate::syntax::Tree, n: NodeId) -> Option<NodeId> {
 
 /// A trait's header from its registrations, with what the traits it refines register merged in (each once). A trait that
 /// refines itself, through others or not, waits on its own header: the cycle is reported as such (E264).
-fn assemble(f: &mut Folder<'_>, e: EntityId, regs: Vec<Reg>, subject: IdentifierId) -> Result<Header, Stop> {
+fn assemble(f: &mut Folder<'_>, e: EntityId, params: Vec<Generic>, regs: Vec<Reg>, subject: IdentifierId) -> Result<Header, Stop> {
     let mut h = TraitHeader {
+        params,
         supers: Vec::new(),
         required: Vec::new(),
         provided: Vec::new(),
@@ -875,12 +880,25 @@ pub fn conforms(f: &mut Folder<'_>, ext: EntityId) -> Result<(), Stop> {
     let s = f.s;
     let entity = *s.entities.get(ext);
     let tree = s.sources.tree(entity.file);
-    let Header::Extension { target, .. } = f.header(ext)? else { return Ok(()) };
+    let Header::Extension { target, binders, .. } = f.header(ext)? else { return Ok(()) };
     let target = *target;
+    let binders = binders.clone();
     let mut env = Env::new(entity.file);
-    env.bind(s.common.self_type, CtValue::Type(target));
+    super::header::extension_env(f, &mut env, ext, target, &binders);
     let traits = supers(f, &env, tree.child(entity.node, 1))?;
+    // Generic extensions (`extend Dyn($Tr): FromDyn(Tr)`) are checked on concrete types; avoid spurious mismatches on open params.
+    if s.types.is_open(target) {
+        return Ok(());
+    }
+    let wk = &s.well_known;
     for tr in traits {
+        // Generic `FromDyn($Tr)` / `FromDynOwned($Tr)` / `DynDispatch($Tr)` have generic `$T` / `Tr` params checked on use.
+        if Some(tr) == wk.dyn_from_borrowed || Some(tr) == wk.dyn_from_owned || Some(tr) == wk.dyn_dispatch {
+            let l = lacks(f, entity.file, tr, target)?;
+            if l.members.is_empty() && l.fields.is_empty() && l.ops.is_empty() && l.unmet.is_empty() && !l.drop {
+                continue;
+            }
+        }
         let l = lacks(f, entity.file, tr, target)?;
         if l.is_empty() {
             continue;
@@ -908,4 +926,361 @@ pub fn conforms(f: &mut Folder<'_>, ext: EntityId) -> Result<(), Stop> {
         });
     }
     Ok(())
+}
+
+// MARK: VTable layout & extensible Dyn container resolution
+
+/// One method slot in a trait's vtable (words starting at `VTABLE_HEADER_WORDS`).
+#[derive(Clone, Debug)]
+pub struct VTableMethod {
+    pub name: IdentifierId,
+    pub slot: u32,
+    pub receiver_mode: Mode,
+    /// Non-receiver runtime parameter types (with `self` erased to `!llvm.ptr`).
+    pub params: Box<[TypeId]>,
+    pub result: TypeId,
+}
+
+/// One field-offset slot in a trait's vtable (after method slots; each holds a `usize` byte offset).
+#[derive(Clone, Debug)]
+pub struct VTableField {
+    pub name: IdentifierId,
+    pub slot: u32,
+    pub ty: TypeId,
+}
+
+/// Fixed word header at the start of every vtable: `[size: usize, align: usize]`.
+pub const VTABLE_HEADER_WORDS: u32 = 2;
+
+/// Deterministic vtable layout for an object-safe trait `Tr`.
+#[derive(Clone, Debug)]
+pub struct VTableLayout {
+    pub trait_entity: EntityId,
+    pub methods: Vec<VTableMethod>,
+    pub fields: Vec<VTableField>,
+}
+
+impl VTableLayout {
+    /// Total number of pointer-sized words in this vtable (`2 + methods + fields`).
+    pub fn word_count(&self) -> u32 {
+        VTABLE_HEADER_WORDS + self.methods.len() as u32 + self.fields.len() as u32
+    }
+}
+
+/// Why a trait cannot be used with dynamic dispatch (`Dyn(Tr)` / `FromDyn(Tr)`).
+#[derive(Clone, Debug)]
+pub enum ObjectSafetyError {
+    /// Collection stopped early (e.g. trait body loops over `fieldsOf(T)`).
+    Incomplete,
+    /// Associated function without a `self` receiver (`r.function`).
+    StaticMethod(IdentifierId),
+    /// Method has generic `$` parameters.
+    GenericMethod(IdentifierId),
+    /// Method mentions `Self` in a non-receiver parameter or its return type.
+    SelfInSignature(IdentifierId),
+}
+
+/// Builds the deterministic [`VTableLayout`] for trait `tr`, verifying object safety.
+pub fn vtable_layout(f: &mut Folder<'_>, tr: EntityId) -> Result<Result<VTableLayout, ObjectSafetyError>, Stop> {
+    let Header::Trait(th) = f.header(tr)? else {
+        return Ok(Err(ObjectSafetyError::Incomplete));
+    };
+    if !th.complete {
+        return Ok(Err(ObjectSafetyError::Incomplete));
+    }
+    let required = th.required.clone();
+    let fields = th.fields.clone();
+    let s = f.s;
+    let c = &s.common;
+    let self_marker = s.entities.nominal_type(tr, &s.types);
+
+    let mut methods = Vec::new();
+    for req in &required {
+        match req.kind {
+            ReqKind::Function => return Ok(Err(ObjectSafetyError::StaticMethod(req.name))),
+            ReqKind::AssocType => continue,
+            ReqKind::Method => {}
+        }
+        let of_file = s.entities.get(req.of).file;
+        let tree = s.sources.tree(of_file);
+        let mut env = Env::new(of_file);
+        env.bind(c.self_type, CtValue::Type(self_marker));
+
+        let (receiver_mode, params, result) = if tree.kind(req.node) == K::Const {
+            let fn_node = tree.child(req.node, 3);
+            if tree.kind(fn_node) != K::Fn {
+                continue;
+            }
+            let params_node = tree.child(fn_node, 1);
+            let ret_node = tree.child(fn_node, 2);
+            let mut rmode = Mode::In;
+            let mut p_tys = Vec::new();
+            for (pi, p) in tree.nodes(params_node).enumerate() {
+                if tree.kind(p) != K::Param {
+                    continue;
+                }
+                let (_, mode_node, name_node, mut ty_node) = tree.children4(p);
+                if matches!(tree.kind(name_node), K::Binder | K::BakeBinder) {
+                    return Ok(Err(ObjectSafetyError::GenericMethod(req.name)));
+                }
+                let mut m = super::header::mode(f, of_file, mode_node);
+                if tree.kind(ty_node) == K::WithMode {
+                    if m == Mode::Default {
+                        m = super::header::mode(f, of_file, ty_node);
+                    }
+                    ty_node = tree.child(ty_node, 0);
+                }
+                if pi == 0 {
+                    rmode = if m == Mode::Inout { Mode::Inout } else { Mode::In };
+                    continue;
+                }
+                if tree.kind(ty_node) == K::Binder {
+                    return Ok(Err(ObjectSafetyError::GenericMethod(req.name)));
+                }
+                let pty = f.ty(&env, ty_node)?;
+                if mentions_type(s, pty, self_marker) {
+                    return Ok(Err(ObjectSafetyError::SelfInSignature(req.name)));
+                }
+                p_tys.push(pty);
+            }
+            let ret_ty = if tree.kind(ret_node) == K::None {
+                s.types.unit()
+            } else {
+                let r = f.ty(&env, ret_node)?;
+                if mentions_type(s, r, self_marker) {
+                    return Ok(Err(ObjectSafetyError::SelfInSignature(req.name)));
+                }
+                r
+            };
+            (rmode, p_tys.into_boxed_slice(), ret_ty)
+        } else {
+            // `r.method("name", fn(...) -> R)` in `fn.trait`
+            let sig_arg = tree.nodes(req.node).nth(2);
+            match sig_arg {
+                Some(sig_node) => {
+                    let sig_ty = f.ty(&env, sig_node)?;
+                    match s.types.get(sig_ty) {
+                        Type::Fn { params, result } => {
+                            if params.iter().any(|&p| mentions_type(s, p, self_marker))
+                                || mentions_type(s, *result, self_marker)
+                            {
+                                return Ok(Err(ObjectSafetyError::SelfInSignature(req.name)));
+                            }
+                            (Mode::In, params.clone(), *result)
+                        }
+                        _ => (Mode::In, Box::<[TypeId]>::default(), s.types.unit()),
+                    }
+                }
+                None => (Mode::In, Box::<[TypeId]>::default(), s.types.unit()),
+            }
+        };
+        let slot = VTABLE_HEADER_WORDS + methods.len() as u32;
+        methods.push(VTableMethod { name: req.name, slot, receiver_mode, params, result });
+    }
+
+    let mut vt_fields = Vec::new();
+    for &(fname, fty_node, owner) in &fields {
+        let of_file = s.entities.get(owner).file;
+        let mut env = Env::new(of_file);
+        env.bind(c.self_type, CtValue::Type(self_marker));
+        let fty = f.ty(&env, fty_node)?;
+        let slot = VTABLE_HEADER_WORDS + methods.len() as u32 + vt_fields.len() as u32;
+        vt_fields.push(VTableField { name: fname, slot, ty: fty });
+    }
+
+    Ok(Ok(VTableLayout { trait_entity: tr, methods, fields: vt_fields }))
+}
+
+fn mentions_type(s: &crate::session::Session, ty: TypeId, needle: TypeId) -> bool {
+    if ty == needle {
+        return true;
+    }
+    match s.types.get(ty) {
+        Type::Ptr { pointee } => mentions_type(s, *pointee, needle),
+        Type::Array { elem, .. } => mentions_type(s, *elem, needle),
+        Type::Tuple { elems, .. } => elems.iter().any(|&e| mentions_type(s, e, needle)),
+        Type::Fn { params, result } => {
+            params.iter().any(|&p| mentions_type(s, p, needle)) || mentions_type(s, *result, needle)
+        }
+        Type::Nominal { args, .. } => args.iter().any(|a| match a {
+            CtValue::Type(t) => mentions_type(s, *t, needle),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// Resolved dynamic container hooks for a type `D` conforming to `FromDyn(Tr)` / `FromDynOwned(Tr)` / `DynDispatch(Tr)`.
+#[derive(Clone, Debug)]
+pub struct DynContainerInfo {
+    pub trait_entity: EntityId,
+    pub trait_ty: TypeId,
+    /// `(fromDyn fn entity, optional (extension, ext_args))`
+    pub from_borrowed: Option<(EntityId, Option<(EntityId, smallvec::SmallVec<[CtValue; 2]>)>)>,
+    /// `(fromDynOwned fn entity, optional (extension, ext_args))`
+    pub from_owned: Option<(EntityId, Option<(EntityId, smallvec::SmallVec<[CtValue; 2]>)>)>,
+    /// `(dynData fn entity, optional (extension, ext_args))`
+    pub dyn_data: Option<(EntityId, Option<(EntityId, smallvec::SmallVec<[CtValue; 2]>)>)>,
+    /// `(dynVTable fn entity, optional (extension, ext_args))`
+    pub dyn_vtable: Option<(EntityId, Option<(EntityId, smallvec::SmallVec<[CtValue; 2]>)>)>,
+}
+
+/// Inspects `ty`'s extensions (in `from_file` and `ty`'s defining file) for `FromDyn(Tr)` / `FromDynOwned(Tr)` / `DynDispatch(Tr)`.
+pub fn dyn_container_info(
+    s: &crate::session::Session,
+    stages: &crate::units::Stages,
+    from_file: crate::ids::FileId,
+    ty: TypeId,
+) -> Result<Option<DynContainerInfo>, crate::units::Key> {
+    let wk = &s.well_known;
+    if wk.dyn_from_borrowed.is_none() && wk.dyn_from_owned.is_none() && wk.dyn_dispatch.is_none() {
+        return Ok(None);
+    }
+    let Type::Nominal { entity: ty_entity, args: ty_args } = s.types.get(ty) else {
+        return Ok(None);
+    };
+    let (ty_entity, ty_args) = (*ty_entity, ty_args.clone());
+    let mut files: smallvec::SmallVec<[crate::ids::FileId; 4]> = smallvec::smallvec![from_file];
+    if let Some(scope) = s.sources.get(from_file).scope.get() {
+        for &g in scope.globs() {
+            if !files.contains(&g) {
+                files.push(g);
+            }
+        }
+        for &m in scope.imported_modules() {
+            if !files.contains(&m) {
+                files.push(m);
+            }
+        }
+    }
+    let def_file = s.entities.get(ty_entity).file;
+    if !files.contains(&def_file) {
+        files.push(def_file);
+    }
+
+    let ids = s.stores.identifiers();
+    let mut info: Option<DynContainerInfo> = None;
+
+    for file in files {
+        let Some(scope) = s.sources.get(file).scope.get() else { continue };
+        for &(ext, ref members) in scope.extensions() {
+            let has_dyn_member = members.iter().any(|&(m, _)| {
+                matches!(ids.get(m), "fromDyn" | "fromDynOwned" | "dynData" | "dynVTable")
+            });
+            if !has_dyn_member {
+                continue;
+            }
+            let key = stages.key(crate::units::UnitId::Entity(ext), crate::units::EntityStage::Header);
+            let Some(Header::Extension { target, binders, traits, .. }) = s.entities.header(ext) else {
+                if !stages.failed(key) {
+                    return Err(key);
+                }
+                continue;
+            };
+            if traits.is_empty() {
+                continue;
+            }
+            // Match `target` against `ty` (binding any extension binders from `ty_args`)
+            let ext_args: Option<smallvec::SmallVec<[CtValue; 2]>> = if binders.is_empty() {
+                if *target != ty {
+                    continue;
+                }
+                None
+            } else {
+                let Type::Nominal { entity: te, args: ta } = s.types.get(*target) else { continue };
+                if *te != ty_entity || ta.len() != ty_args.len() {
+                    continue;
+                }
+                let mut bound: smallvec::SmallVec<[CtValue; 2]> = smallvec::smallvec![CtValue::Int(0); binders.len()];
+                let mut matched = true;
+                for (pat, act) in ta.iter().zip(ty_args.iter()) {
+                    match pat {
+                        CtValue::Type(pt) => match s.types.get(*pt) {
+                            Type::Param { owner, index } if *owner == ext => {
+                                bound[*index as usize] = act.clone();
+                            }
+                            _ if pat != act => {
+                                matched = false;
+                                break;
+                            }
+                            _ => {}
+                        },
+                        CtValue::Param { owner, index } if *owner == ext => {
+                            bound[*index as usize] = act.clone();
+                        }
+                        _ if pat != act => {
+                            matched = false;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if !matched {
+                    continue;
+                }
+                Some(bound)
+            };
+
+            let inst = ext_args.as_ref().map(|a| (ext, a.clone()));
+            let find_member = |want: &str| -> Option<EntityId> {
+                members.iter().find(|&&(n, _)| ids.get(n) == want).map(|&(_, e)| e)
+            };
+
+            for &tr_ty in traits {
+                let sub_tr = match &ext_args {
+                    Some(a) => crate::types::subst::subst(s, tr_ty, ext, a),
+                    None => tr_ty,
+                };
+                let Type::Nominal { entity: tr_e, args: tr_args } = s.types.get(sub_tr) else { continue };
+                let Some(&CtValue::Type(inner_tr_ty)) = tr_args.first() else { continue };
+                let Type::Nominal { entity: inner_tr_entity, .. } = *s.types.get(inner_tr_ty) else { continue };
+                if !is_trait(s.entities.get(inner_tr_entity).kind) {
+                    continue;
+                }
+
+                let is_fb = Some(*tr_e) == wk.dyn_from_borrowed;
+                let is_fo = Some(*tr_e) == wk.dyn_from_owned;
+                let is_dd = Some(*tr_e) == wk.dyn_dispatch;
+                if !is_fb && !is_fo && !is_dd {
+                    continue;
+                }
+
+                let entry = info.get_or_insert_with(|| DynContainerInfo {
+                    trait_entity: inner_tr_entity,
+                    trait_ty: inner_tr_ty,
+                    from_borrowed: None,
+                    from_owned: None,
+                    dyn_data: None,
+                    dyn_vtable: None,
+                });
+                if entry.trait_entity != inner_tr_entity {
+                    continue;
+                }
+                if is_fb && entry.from_borrowed.is_none() {
+                    if let Some(m) = find_member("fromDyn") {
+                        entry.from_borrowed = Some((m, inst.clone()));
+                    }
+                }
+                if is_fo && entry.from_owned.is_none() {
+                    if let Some(m) = find_member("fromDynOwned") {
+                        entry.from_owned = Some((m, inst.clone()));
+                    }
+                }
+                if is_dd {
+                    if entry.dyn_data.is_none()
+                        && let Some(m) = find_member("dynData")
+                    {
+                        entry.dyn_data = Some((m, inst.clone()));
+                    }
+                    if entry.dyn_vtable.is_none()
+                        && let Some(m) = find_member("dynVTable")
+                    {
+                        entry.dyn_vtable = Some((m, inst.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(info)
 }

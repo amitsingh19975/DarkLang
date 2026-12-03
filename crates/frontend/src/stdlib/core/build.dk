@@ -27,7 +27,7 @@ use.syntax .syntax
 /// Target CPU or GPU instruction set architecture.
 ///
 /// Variant declaration order matches the compiler backend's `CpuArch` table.
-Arch :: enum(u8) {
+Arch :: enum: u8 {
     /// 64-bit x86 (AMD64 / Intel 64).
     x86_64,
     /// 32-bit x86 (i386 / IA-32).
@@ -103,7 +103,7 @@ Arch :: enum(u8) {
 /// Target operating system or compute runtime.
 ///
 /// Variant declaration order matches the compiler backend's stable `OperatingSystem::target_id`.
-Os :: enum(u32) {
+Os :: enum: u32 {
     /// Linux kernel.
     linux,
     /// Microsoft Windows.
@@ -165,7 +165,7 @@ Os :: enum(u32) {
 }
 
 /// Coarse operating-system family for high-level platform selection.
-OsFamily :: enum(u8) {
+OsFamily :: enum: u8 {
     /// Unix-like operating systems (Linux, macOS/Darwin/iOS, Android, *BSD, Solaris, illumos, Haiku, Redox).
     unix,
     /// Microsoft Windows.
@@ -181,7 +181,7 @@ OsFamily :: enum(u8) {
 }
 
 /// C-library and toolchain flavor (fourth component of a target triple).
-Env :: enum(u8) {
+Env :: enum: u8 {
     /// No separate toolchain suffix (macOS, bare metal, wasm).
     none,
     /// GNU C Library (`glibc`).
@@ -199,7 +199,7 @@ Env :: enum(u8) {
 }
 
 /// Platform calling convention / binary interface.
-Abi :: enum(u8) {
+Abi :: enum: u8 {
     /// System V ABI (Linux, macOS, *BSD).
     sysV,
     /// Microsoft x64 ABI (Windows).
@@ -213,7 +213,7 @@ Abi :: enum(u8) {
 }
 
 /// Byte ordering of multi-byte scalar values in memory.
-Endian :: enum(u8) {
+Endian :: enum: u8 {
     /// Least significant byte at the lowest address.
     little,
     /// Most significant byte at the lowest address.
@@ -225,7 +225,7 @@ Endian :: enum(u8) {
 /// # Examples
 ///
 /// ```dark check
-/// mac := Target {
+/// mac := Target.{
 ///     arch = .aarch64,
 ///     os = .macos,
 ///     env = .none,

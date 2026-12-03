@@ -44,7 +44,7 @@ fn compile_and_lower(threads: usize) -> (String, String) {
                  \x20   acc := 0\n\
                  \x20   for j in 0..n {{ if j > 0 {{ acc += j }} }}\n\
                  \x20   v := match s {{ .c(r) => r + acc, .r(w, h) => w + h, .dot => 0 }}\n\
-                 \x20   q := Pt{m} {{ x = v, y = p.y }}\n\
+                 \x20   q := Pt{m}.{{ x = v, y = p.y }}\n\
                  \x20   return q.sum() + {next}\n\
                  }}"
             )
@@ -60,7 +60,7 @@ fn compile_and_lower(threads: usize) -> (String, String) {
     writeln!(main_src, "main :: fn(n: i32) -> i32 {{").unwrap();
     writeln!(main_src, "    acc := 0").unwrap();
     for m in 0..8 {
-        writeln!(main_src, "    acc += f_{m}_0(Pt{m} {{ x = {m}, y = 1 }}, .c({m}), n)").unwrap();
+        writeln!(main_src, "    acc += f_{m}_0(Pt{m}.{{ x = {m}, y = 1 }}, .c({m}), n)").unwrap();
     }
     writeln!(main_src, "    return acc\n}}").unwrap();
     let main_file = fe.add_file(app, "main.dk", main_src);

@@ -23,7 +23,7 @@ LoopOptions :: struct {
 }
 
 /// Strategy for dividing `for.parallel` iterations across worker threads.
-Schedule :: enum(u8) {
+Schedule :: enum: u8 {
     /// Recursively halve work into fine tasks and let idle workers steal (default).
     adaptive,
     /// Partition iterations into one contiguous block per worker.
@@ -33,7 +33,7 @@ Schedule :: enum(u8) {
 }
 
 /// Execution target for a `for.parallel` loop.
-Device :: enum(u8) {
+Device :: enum: u8 {
     /// Run on the host CPU thread pool.
     cpu,
     /// Lower the loop into a GPU compute kernel for the configured build target.

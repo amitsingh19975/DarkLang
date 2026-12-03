@@ -155,10 +155,12 @@ fn match_arms() {
          (matchArm (PatVariant ImplicitMember:b (PatBind None Name:v)) (Binary > Name:v Int:0) (Block Name:v)) \
          (matchArm (PatVariant ImplicitMember:c) None Int:3)))"
     );
-    // a struct literal in an arm's value: the arms are inside the form's braces
+    // a struct literal in an arm's value and struct patterns (`Point.{ x }`, `.{ x }`)
     assert_eq!(
-        tree("match x { _ => Point { x = 1 }, }"),
-        "(match Name:x (List (matchArm Wildcard None (StructLit Name:Point (FieldInit Name:x Int:1)))))"
+        tree("match x { Point.{ x = 0, y } => Point.{ x = 1 }, .{ x } => .{ x = 2 }, }"),
+        "(match Name:x (List \
+         (matchArm (PatStruct Name:Point (PatField Name:x (PatValue Int:0)) (PatField Name:y None)) None (StructLit Name:Point (FieldInit Name:x Int:1))) \
+         (matchArm (PatStruct None (PatField Name:x None)) None (ImplicitStruct (FieldInit Name:x Int:2)))))"
     );
 }
 
@@ -168,6 +170,15 @@ fn a_head_takes_no_struct_literal_or_trailing_closure() {
     assert_eq!(
         tree("while xs.ok() { }"),
         "(while (Call (Member Name:xs Name:ok)) None (Block))"
+    );
+    // `Type.{ ... }` is unambiguous even in a head expression and works for lowercase types too
+    assert_eq!(
+        tree("if x == Point.{ x = 1 } { }"),
+        "(if (Binary == Name:x (StructLit Name:Point (FieldInit Name:x Int:1))) (Block) (List) None)"
+    );
+    assert_eq!(
+        tree("s := str.{ bytes = b }"),
+        "(Var None Name:s None (StructLit Name:str (FieldInit Name:bytes Name:b)))"
     );
 }
 
@@ -220,7 +231,7 @@ fn every_entry_form_has_a_usage_line() {
 #[test]
 fn a_struct_literal_may_end_with_a_base() {
     assert_eq!(
-        tree("b := A { a = 2, ..a }"),
+        tree("b := A.{ a = 2, ..a }"),
         "(Var None Name:b None (StructLit Name:A (FieldInit Name:a Int:2) (StructBase Name:a)))"
     );
     assert_eq!(
@@ -228,7 +239,7 @@ fn a_struct_literal_may_end_with_a_base() {
         "(Var None Name:c Name:A (ImplicitStruct (StructBase (Call Name:base))))"
     );
     // the base comes last
-    assert_eq!(codes("d := A { ..a, b = 1 }"), ["E283"]);
+    assert_eq!(codes("d := A.{ ..a, b = 1 }"), ["E283"]);
 }
 
 #[test]
@@ -836,4 +847,40 @@ fn the_library_parses_losslessly_and_uses_its_own_forms() {
             && dump.contains("(match Name:b"),
         "{dump}"
     );
+}
+
+#[test]
+fn keypaths_parse_losslessly() {
+    let src = "\
+f :: fn() {
+    a := \\Point.x
+    b := \\.name
+    c := \\User.address.city
+    d := \\(i32, str).0
+    e := \\.0.1
+    g := \\Option(i32).some
+    h := \\core.option.Option(i32).some
+    i := \\Point.x.offset()
+    j := \\User.address.then(\\.city)
+}
+";
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let pkg = fe.add_package("app");
+    let f = fe.add_file(pkg, "keypaths.dk", src);
+    let key = fe.key(UnitId::File(f), FileStage::Parsed);
+    assert!(matches!(fe.run(&[key]), Outcome::Done));
+    let report = consumer.take();
+    assert!(report.is_empty(), "{report}");
+    let tree = fe.session.sources.tree(f);
+    let tokens = fe.session.sources.lexed(f);
+    assert_lossless(tree, tokens.size(), "keypaths");
+    let dump = tree.dump(tokens);
+    assert!(dump.contains("(KeyPath Name:Point Name:x)"), "{dump}");
+    assert!(dump.contains("(KeyPath None Name:name)"), "{dump}");
+    assert!(dump.contains("(KeyPath Name:User Name:address Name:city)"), "{dump}");
+    assert!(dump.contains("(KeyPath (Call Name:Option Name:i32) Name:some)"), "{dump}");
+    assert!(dump.contains("(KeyPath Name:core Name:option (Call Name:Option Name:i32) Name:some)"), "{dump}");
+    // `\Point.x.offset()` parses as `(Call (Member (KeyPath Name:Point Name:x) Name:offset))`
+    assert!(dump.contains("(Call (Member (KeyPath Name:Point Name:x) Name:offset))"), "{dump}");
 }

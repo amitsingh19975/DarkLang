@@ -210,6 +210,32 @@ impl<'a> Checker<'a> {
                             let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
                             return self.overload_methods(n, CalleeDesc::Static(base, name), &statics, &args);
                         }
+                        // Static member on a generic extension (`Box.empty()` where `extend Box($T) { empty :: fn() -> Self }`):
+                        // defer type parameter binding to the expected return type (or report NeedsType at statement boundary).
+                        let generic_statics = match self.static_generic_methods(e, name) {
+                            Ok(m) => m,
+                            Err(v) => return v,
+                        };
+                        if !generic_statics.is_empty() {
+                            let mut vals = SmallVec::<[(NodeId, Val); 4]>::new();
+                            for a in t.nodes(n).skip(1) {
+                                match self.arg_value(a) {
+                                    Ok(v) => vals.push((a, v)),
+                                    Err(v) => return v,
+                                }
+                            }
+                            let candidates = generic_statics
+                                .into_iter()
+                                .map(|(f, ext, target, nb)| {
+                                    (f, Some(super::DeferredExt::Unbound { ext, target, nb }))
+                                })
+                                .collect();
+                            self.walk.deferred_calls.insert(
+                                n,
+                                super::DeferredCall { what: CalleeDesc::Static(base, name), candidates, args: vals },
+                            );
+                            return Visit::Soft;
+                        }
                         if s.entities.get(e).kind != EntityKind::Enum {
                             let p = self.no_field_problem(ty, name);
                             return self.report(field, p);
@@ -236,14 +262,64 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // Explicit generic type static call or enum variant constructor: `Box(i32).empty()`, `Option(i32).some(42)`
+        if t.kind(base) == K::Call
+            && let Ok(Val::Typed(base_v)) = self.value(base)
+            && base_v == self.s.types.type_type()
+        {
+            let target_ty = match self.fold_type(base) {
+                Ok(ty) => ty,
+                Err(v) => return v,
+            };
+            let statics = match self.methods(target_ty, name) {
+                Ok(m) => m,
+                Err(v) => return v,
+            };
+            if !statics.is_empty() {
+                let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
+                return self.overload_methods(n, CalleeDesc::Static(base, name), &statics, &args);
+            }
+            if let Type::Nominal { entity, .. } = *self.s.types.get(target_ty)
+                && self.s.entities.get(entity).kind == EntityKind::Enum
+            {
+                return match self.payload_call(n, target_ty, field, name) {
+                    Ok(()) => Visit::Done(target_ty),
+                    Err(v) => v,
+                };
+            }
+            let p = self.no_field_problem(target_ty, name);
+            return self.report(field, p);
+        }
         // a method: its type's extensions' members of that name, else the functions of that name in scope; the receiver
         // first
         let s = self.s;
         let receiver = match self.value(base) {
             Ok(Val::Typed(t)) => Some(t),
+            Ok(v @ Val::DeferredCall(_)) => match self.settle(base, v) {
+                Ok(t) => Some(t),
+                Err(v) => return v,
+            },
             Ok(_) => None,
             Err(v) => return v,
         };
+        // `x.asDyn(Trait)` / `x.asDyn(Container)` / `x.asDyn()`: explicit dynamic coercion (section 20)
+        if let Some(recv) = receiver
+            && s.stores.identifiers().get(name) == "asDyn"
+        {
+            let call_args: SmallVec<[NodeId; 2]> = t.nodes(n).skip(1).collect();
+            if call_args.len() <= 1 {
+                return self.as_dyn_call(n, recv, call_args.first().copied());
+            }
+        }
+        // `w.method(\.write)` / `w.fieldOffset(\.name)` on compile-time `Witness(T, Tr)`
+        if let Some(recv) = receiver {
+            let call_args: SmallVec<[NodeId; 2]> = t.nodes(n).skip(1).collect();
+            match self.witness_method_call(n, recv, name, &call_args) {
+                Ok(Some(res_ty)) => return Visit::Done(res_ty),
+                Ok(None) => {}
+                Err(v) => return v,
+            }
+        }
         // `self.writeFn(self, bytes)`: a field that holds a function is called with the arguments as written.
         // Skip the field scan in O(1) for the ~99% of types/structs that have no function or `using` fields.
         if let Some(recv) = receiver {
@@ -255,6 +331,7 @@ impl<'a> Checker<'a> {
             if may_have_fn_field {
                 match self.field_type(recv, name) {
                     Ok(Some(fty)) if matches!(self.s.types.get(fty), Type::Fn { .. }) => {
+                        self.side.set(callee, NodeState::Done, Some(fty));
                         return self.call_of_type(n, field, fty);
                     }
                     Err(v) => return v,
@@ -292,7 +369,7 @@ impl<'a> Checker<'a> {
                     {
                         self.side.resolve(n, Resolution::Entity(f));
                         for (&(node, v), p) in arg_vals.iter().zip(&h.params[1..]) {
-                            if !matches!(v, Val::Typed(_))
+                            if !matches!(v, Val::Typed(t) if t == p.ty)
                                 && let Err(v) = self.fit(node, v, p.ty)
                             {
                                 return v;
@@ -355,6 +432,14 @@ impl<'a> Checker<'a> {
         if !methods.is_empty() {
             return self.overload_methods(n, CalleeDesc::Method(name), &methods, &args);
         }
+        // Virtual dispatch through `DynDispatch(Tr)` when no explicit method on the container matched
+        if let Some(recv) = receiver {
+            match self.dyn_method_call(n, base, recv, field, name, &args[1..]) {
+                Ok(Some(ret_ty)) => return Visit::Done(ret_ty),
+                Ok(None) => {}
+                Err(v) => return v,
+            }
+        }
         let candidates: SmallVec<[EntityId; 4]> = match self.lookup_module(name, false) {
             Lookup::Found(ids) => ids
                 .into_iter()
@@ -387,6 +472,56 @@ impl<'a> Checker<'a> {
             Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
             _ => Ok(false),
         }
+    }
+
+    /// Finds static methods named `name` on generic extensions of nominal type entity `ty_entity`
+    /// (`extend Box($T) { empty :: fn() -> Self }`), returning `(fn_entity, ext_entity, ext_target, ext_binder_count)`.
+    fn static_generic_methods(
+        &mut self,
+        ty_entity: EntityId,
+        name: IdentifierId,
+    ) -> Result<SmallVec<[(EntityId, EntityId, TypeId, usize); 2]>, Visit> {
+        let s = self.s;
+        let mut files: SmallVec<[FileId; 4]> = SmallVec::new();
+        files.push(self.walk.file);
+        if let Some(scope) = s.sources.get(self.walk.file).scope.get() {
+            files.extend(scope.globs().iter().copied());
+            files.extend(scope.imported_modules().iter().copied());
+        }
+        files.push(s.entities.get(ty_entity).file);
+        let mut out = SmallVec::new();
+        let mut seen: SmallVec<[FileId; 4]> = SmallVec::new();
+        for f in files {
+            if seen.contains(&f) {
+                continue;
+            }
+            seen.push(f);
+            let Some(scope) = s.sources.get(f).scope.get() else {
+                return Err(Visit::Wait(self.declared_key(f)));
+            };
+            if !scope.may_have_ext_member(name) {
+                continue;
+            }
+            for &(ext, ref members) in scope.extensions() {
+                if !members.iter().any(|&(m, _)| m == name) {
+                    continue;
+                }
+                let Header::Extension { target, binders, .. } = self.header(ext)? else { continue };
+                if binders.is_empty() {
+                    continue;
+                }
+                let Type::Nominal { entity: te, .. } = *s.types.get(*target) else { continue };
+                if te != ty_entity {
+                    continue;
+                }
+                for &(m, e) in members.iter() {
+                    if m == name && matches!(s.entities.get(e).kind, EntityKind::Function(_)) {
+                        out.push((e, ext, *target, binders.len()));
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The members named `name` of the extensions of `ty` this module sees: its own, its globs', its item/module
@@ -430,7 +565,7 @@ impl<'a> Checker<'a> {
                 if !members.iter().any(|&(n, _)| n == name) {
                     continue;
                 }
-                let Header::Extension { target, binders, where_ } = self.header(*ext)? else { continue };
+                let Header::Extension { target, binders, where_, .. } = self.header(*ext)? else { continue };
                 // the target against the type: its binders get the type's parts (`Pair($T)` and `Pair(u8)`: `T = u8`)
                 let mut binds: SmallVec<[Option<CtValue>; 4]> = SmallVec::from_elem(None, binders.len());
                 if !crate::types::subst::unify(s, *target, ty, *ext, &mut binds) {
@@ -634,6 +769,8 @@ impl<'a> Checker<'a> {
         }
         // Direct monomorphic operator cache: skips overload set cloning, candidate iteration, and Fit construction
         // for concrete scalar/nominal operands (including `x + 1`, `w > 0`, `a += b`).
+        // Pure untyped literal expressions (`1 + 2`, `1 ** 2`) skip this cache so `resolve_vals_inner` can defer
+        // their generic `$T` to any expected return type uniformly with normal generic function calls.
         let is_concrete = |t: TypeId| {
             !self.is_open(t) && t != type_ty && t != self.s.types.error() && t != self.s.types.never()
         };
@@ -666,13 +803,6 @@ impl<'a> Checker<'a> {
                 t1: TypeId::INVALID,
                 shape: 3,
             }),
-            [(_, Val::Int(_)), (_, Val::Int(_))] => Some(OpKey {
-                file: self.walk.file,
-                op: raw_id,
-                t0: TypeId::INVALID,
-                t1: TypeId::INVALID,
-                shape: 4,
-            }),
             _ => None,
         };
         if let Some(key) = op_key
@@ -690,17 +820,6 @@ impl<'a> Checker<'a> {
                 (2, [(lhs_node, Val::Int(v)), _]) => {
                     if self.literal_fits(*v, hit.param_ty) == Some(true) {
                         self.side.set(*lhs_node, NodeState::Done, Some(hit.param_ty));
-                        true
-                    } else {
-                        false
-                    }
-                }
-                (4, [(lhs_node, Val::Int(v0)), (rhs_node, Val::Int(v1))]) => {
-                    if self.literal_fits(*v0, hit.param_ty) == Some(true)
-                        && self.literal_fits(*v1, hit.param_ty) == Some(true)
-                    {
-                        self.side.set(*lhs_node, NodeState::Done, Some(hit.param_ty));
-                        self.side.set(*rhs_node, NodeState::Done, Some(hit.param_ty));
                         true
                     } else {
                         false
@@ -733,7 +852,7 @@ impl<'a> Checker<'a> {
             let op_str = self.s.stores.identifiers().get(raw_id);
             op_str.ends_with('=') && !matches!(op_str, "==" | "!=" | "<=" | ">=" | ".==" | ".!=" | ".<=" | ".>=")
         };
-        let track_int_sig = op_key.is_some_and(|k| matches!(k.shape, 1 | 2 | 4));
+        let track_int_sig = op_key.is_some_and(|k| matches!(k.shape, 1 | 2));
         if !compound {
             return match self.resolve_methods_detailed(n, CalleeDesc::Op(raw_id), &own, &vals, track_int_sig) {
                 Ok((t, resolved)) => {
@@ -741,7 +860,6 @@ impl<'a> Checker<'a> {
                         let cache_param_ty = match key.shape {
                             1 => Some(params.get(1).copied().unwrap_or(TypeId::INVALID)),
                             2 => Some(params.first().copied().unwrap_or(TypeId::INVALID)),
-                            4 => (params.len() == 2 && params[0] == params[1]).then_some(params[0]),
                             _ => Some(TypeId::INVALID),
                         };
                         if let Some(param_ty) = cache_param_ty {

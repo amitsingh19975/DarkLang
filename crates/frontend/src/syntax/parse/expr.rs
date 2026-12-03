@@ -28,8 +28,8 @@ impl Parser<'_> {
             return true;
         }
         match self.kind_at(i) {
-            // a method chain
-            Tok::Dot => true,
+            // a method chain (never a standalone `.{ ... }` implicit struct literal on a new line)
+            Tok::Dot => !(self.kind_at(i + 1) == Tok::LBrace && self.glued(i + 1)),
             // an operator that is infix by its spaces, unless it names a declaration (`- :: @operator(...)`)
             Tok::Operator => {
                 self.fixity(i) == Fixity::Infix && self.kind_at(i + 1) != Tok::ColonColon
@@ -83,6 +83,7 @@ impl Parser<'_> {
             | Tok::LBrace
             | Tok::Dot
             | Tok::Dollar
+            | Tok::Backslash
             | Tok::At
             | Tok::Hash => true,
             Tok::Operator => self.info(i).prefix,
@@ -100,45 +101,6 @@ impl Parser<'_> {
     /// A trailing closure goes after a name or member (`xs.sort { ... }`).
     fn takes_trailing_closure(&self, e: NodeId) -> bool {
         matches!(self.kind_of(e), K::Name | K::Member)
-    }
-
-    /// `T { a = 1 }`: after a type-like name (PascalCase), a `{` whose first tokens read as fields. Otherwise the `{` is
-    /// a trailing closure.
-    fn looks_like_struct_literal(&self, e: NodeId) -> bool {
-        self.is_type_name(e) && self.fields_follow()
-    }
-
-    /// A name, path or call whose last name is PascalCase (section 2's naming: types are PascalCase).
-    fn is_type_name(&self, e: NodeId) -> bool {
-        let mut n = e;
-        // the callee of `T(args)`, then the last name of a path
-        if self.kind_of(n) == K::Call {
-            n = self.sub_nodes(n).next().expect("a callee");
-        }
-        if self.kind_of(n) == K::Member {
-            n = self.sub_nodes(n).next_back().expect("a member name");
-        }
-        self.kind_of(n) == K::Name
-            && self.token_of(n).is_some_and(|t| {
-                self.t
-                    .get_token_text(t)
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_uppercase)
-            })
-    }
-
-    /// At a `{` whose first tokens read as fields: `a =`, `a,`, `a }`, `..base`, or `}`.
-    fn fields_follow(&self) -> bool {
-        let i = self.pos + 1;
-        match self.kind_at(i) {
-            Tok::RBrace => true,
-            Tok::Operator => self.op_is(i, self.w.dot_dot),
-            Tok::Identifier | Tok::RawIdentifier => {
-                matches!(self.kind_at(i + 1), Tok::Eq | Tok::Comma | Tok::RBrace)
-            }
-            _ => false,
-        }
     }
 
     /// `a = 1`, `a`, or `..base` (Rust's struct update: the fields not written are the base's) in a struct literal.
@@ -319,6 +281,7 @@ impl Parser<'_> {
                 }
                 self.binder()
             }
+            Tok::Backslash => self.keypath(),
             Tok::At => {
                 let m = self.mark();
                 let count = self.value_attrs();
@@ -343,6 +306,95 @@ impl Parser<'_> {
             Tok::Hash if self.glued(i + 1) => self.hash(),
             _ => self.unexpected("an expression"),
         }
+    }
+
+    /// Whether the balanced `(...)` starting at `open` is immediately followed by `.` (e.g. `.Option(i32).some`).
+    fn paren_followed_by_dot(&self, open: usize) -> bool {
+        if open >= self.end || self.kind_at(open) != Tok::LParen {
+            return false;
+        }
+        let mut depth = 0u32;
+        let mut i = open;
+        while i < self.end {
+            match self.kind_at(i) {
+                Tok::LParen => depth += 1,
+                Tok::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        let next = i + 1;
+                        return next < self.end
+                            && self.kind_at(next) == Tok::Dot
+                            && (self.free_lines || !self.newline_before(next));
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// `\Root.a.b` or `\.a.b` (section 47): (root | None, step...).
+    /// Each step is `Name` (ident or tuple index), `Real` (chained tuple indices like `\.0.1`), or a generic type
+    /// `Call` inside a module-qualified root (`\core.option.Option(i32).some`). Stops before trailing `.method(...)`
+    /// calls so `\Point.x.offset()` parses as `(\Point.x).offset()`.
+    fn keypath(&mut self) -> NodeId {
+        let m = self.mark();
+        self.bump(); // `\`
+        if self.at(Tok::Dot) {
+            self.none();
+        } else if self.at(Tok::LParen) {
+            self.paren();
+        } else if matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier) {
+            if self.kind_at(self.pos + 1) == Tok::LParen
+                && (self.free_lines || !self.newline_before(self.pos + 1))
+            {
+                let cm = self.mark();
+                self.leaf(K::Name);
+                self.within(true, |p| p.list(|p| p.arg()));
+                self.finish(cm, K::Call);
+            } else {
+                self.leaf(K::Name);
+            }
+        } else {
+            self.expected("a root type or `.` after `\\`");
+            return self.finish(m, K::Error);
+        }
+
+        let mut steps = 0usize;
+        while self.at(Tok::Dot) && (self.free_lines || !self.newline_before(self.pos)) {
+            let next = self.pos + 1;
+            if matches!(self.kind_at(next), Tok::Identifier | Tok::RawIdentifier)
+                && self.kind_at(next + 1) == Tok::LParen
+                && (self.free_lines || !self.newline_before(next + 1))
+                && !self.paren_followed_by_dot(next + 1)
+            {
+                break;
+            }
+            self.bump(); // `.`
+            if self.at(Tok::IntLiteral) {
+                self.leaf(K::Name);
+            } else if self.at(Tok::RealLiteral) {
+                self.leaf(K::Real);
+            } else if matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier)
+                && self.kind_at(self.pos + 1) == Tok::LParen
+                && (self.free_lines || !self.newline_before(self.pos + 1))
+                && self.paren_followed_by_dot(self.pos + 1)
+            {
+                let cm = self.mark();
+                self.leaf(K::Name);
+                self.within(true, |p| p.list(|p| p.arg()));
+                self.finish(cm, K::Call);
+            } else {
+                self.name("a field or member name after `.`");
+            }
+            steps += 1;
+        }
+        if steps == 0 {
+            self.expected("`.` and a member name in key path");
+            return self.finish(m, K::Error);
+        }
+        self.finish(m, K::KeyPath)
     }
 
     /// The value of `return` or `break`: only from the same line (section 44, rule 5).
@@ -870,17 +922,15 @@ impl<'t> Grammar<Parser<'t>> for Expr {
         match p.kind() {
             // `e.(T)`: the type `e` is (a call overloaded on its result picks by it)
             Tok::Dot if p.kind_at(i + 1) == Tok::LParen && p.glued(i + 1) => Some(Postfix::new(POSTFIX, 1).node(K::Ascribe)),
+            // `T.{ a = 1 }`: typed struct literal (matches `.{ a = 1 }`, works in heads and for lowercase types)
+            Tok::Dot if p.glued(i) && p.kind_at(i + 1) == Tok::LBrace && p.glued(i + 1) => {
+                Some(Postfix::new(POSTFIX, 1).node(K::StructLit))
+            }
             Tok::Dot => Some(Postfix::new(POSTFIX, 1).node(K::Member)),
             Tok::LParen => Some(Postfix::new(POSTFIX, 0).node(K::Call)),
             Tok::LBracket => Some(Postfix::new(POSTFIX, 0).node(K::Index)),
-            Tok::LBrace if !p.no_brace => {
-                if p.looks_like_struct_literal(lhs) {
-                    Some(Postfix::new(POSTFIX, 0).node(K::StructLit))
-                } else if p.takes_trailing_closure(lhs) {
-                    Some(Postfix::new(POSTFIX, 0).node(K::Call))
-                } else {
-                    None
-                }
+            Tok::LBrace if !p.no_brace && p.takes_trailing_closure(lhs) => {
+                Some(Postfix::new(POSTFIX, 0).node(K::Call))
             }
             Tok::Operator => {
                 // `p.*`: the dereference (Zig's), postfix whatever follows it (`p.*.field`, `p.* = v`)
@@ -912,6 +962,10 @@ impl<'t> Grammar<Parser<'t>> for Expr {
                         p.ty();
                     });
                 }
+                // `T.{ a = 1, b = 2 }`
+                Tok::LBrace => {
+                    p.within(true, |p| p.list(|p| p.field_init()));
+                }
                 Tok::Identifier | Tok::RawIdentifier | Tok::IntLiteral => {
                     p.leaf(K::Name);
                 }
@@ -928,11 +982,8 @@ impl<'t> Grammar<Parser<'t>> for Expr {
                 }
             },
             Tok::LParen => {
-                // the operand the call is on: the last node finished
-                let typed = p.is_type_name(p.b.last_node());
                 p.within(true, |p| p.list(|p| p.arg()));
-                // `Syntax(Kind){ sig = ... }` is a struct literal of the type the call makes, not a trailing closure
-                if p.trailing_closure_here() && !(typed && p.fields_follow()) {
+                if p.trailing_closure_here() {
                     p.brace_expr();
                 }
             }
@@ -944,11 +995,7 @@ impl<'t> Grammar<Parser<'t>> for Expr {
                 });
             }
             Tok::LBrace => {
-                if p.looks_like_struct_literal(p.b.last_node()) {
-                    p.within(true, |p| p.list(|p| p.field_init()));
-                } else {
-                    p.brace_expr();
-                }
+                p.brace_expr();
             }
             Tok::Hash => {
                 p.name("a capture name");

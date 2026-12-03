@@ -39,7 +39,7 @@ extend Any {
     /// Creates a borrowed `in Any` view referencing [`x`] without allocating.
     view :: fn(x: in $T) -> in Any
     where !T.Info.head.flags.comptimeOnly {
-        return Any {
+        return .{
             type = ptrOf(T.Info),
             data = ptrOf(x),
         }
@@ -56,7 +56,7 @@ extend Any {
     where !T.Info.head.flags.comptimeOnly {
         if ctx.allocator.alloc(sizeOf(T), Align.of(T), at = at) is .some(p) {
             unsafe { write(p.cast(T), move x) }
-            return Any { type = ptrOf(T.Info), data = p }
+            return .{ type = ptrOf(T.Info), data = p }
         }
         panic("out of memory", at = at)
     }
@@ -65,7 +65,7 @@ extend Any {
     @drop
     drop :: fn(move self) {
         if self.type.head.drop is .some(glue) { unsafe { glue(self.data) } }
-        self.ctx.allocator.free(self.data, self.type.head.size.to(usize), Align { log2 = self.type.head.alignLog2 })
+        self.ctx.allocator.free(self.data, self.type.head.size.to(usize), .{ log2 = self.type.head.alignLog2 })
     }
 
     /// Returns `true` if the erased value has concrete type `T` (single pointer comparison).

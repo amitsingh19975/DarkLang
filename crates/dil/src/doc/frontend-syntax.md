@@ -37,7 +37,8 @@ for  <  =>           in an item position of `fn.syntax` a word or an operator is
 %x  @x               SSA name / symbol inside IR
 @name(args)          an attribute or a value directive (section 3)
 .x                   implicit member of the expected type (an enum variant or a static function)
-.{ a = 1 }           a struct literal of the expected type (`T { a = 1 }` with the type written)
+.{ a = 1 }           a struct literal of the expected type (`T.{ a = 1 }` with the type written; shorthand `.{ a }` for `.{ a = a }`)
+\T.x / \.x           a key path to a field, nested field chain, tuple index, or method (`\User.address.city`, `\.name`, `\Writer.write`; section 47)
 expr#name            a capture: `name` is the place of `expr` as a `Loc` (glued to the operand before it; section 45)
 ```
 
@@ -45,13 +46,13 @@ expr#name            a capture: `name` is the place of `expr` as a `Loc` (glued 
 of that type. When the expected type is an enum with no variant or static function of that name, it looks through the variants that hold
 one payload, at any depth, and requires exactly one match: where a `Kind` is expected, `.expr` is `.atom(.leaf(.expr))`.
 
-`.{ ... }` is the same for a struct literal: `.{ at = p, text = "the price" }` is a `Label` where a `Label` is expected, as `Label { ... }` is.
-- Named fields only, with `=` (as in `T { }` and struct patterns, section 39); a field left out takes its default, so `.{}` is every default.
+`.{ ... }` is the same for a struct literal: `.{ at = p, text = "the price" }` is a `Label` where a `Label` is expected, as `Label.{ ... }` is.
+- Named fields only, with `=` (or field shorthand `.{ bytes }` for `.{ bytes = bytes }`, as in `T.{ }` and struct patterns, section 37); a field left out takes its default, so `.{}` is every default.
 - A nested literal takes its type from the field: `.{ loop = .{ unroll = 4 }, grain = 64 }`.
-- **A base gives the rest** (Rust's struct update): `A { a = 2, ..a }`, `.{ b = 3, ..defaults() }`. `..base` comes last (E283) and is a
+- **A base gives the rest** (Rust's struct update): `A.{ a = 2, ..a }`, `.{ b = 3, ..defaults() }`. `..base` comes last (E283) and is a
   value of the literal's own type; the fields written replace its fields, the others are its, and no field is left out.
 - With no expected type it is an error at the `{` that asks for the type (`x := .{ a = 1 }`): there is no anonymous struct type.
-- Like `T { }`, a bare one can't head an `if` or `for` clause, where `{` would begin the body.
+- Because `.{` is glued to the type (`T.{ ... }`), struct literals are unambiguous even for lowercase types (`str.{ bytes }`) and inside `if`, `match`, `for`, or `where` heads (`if p == Point.{ x = 1 } { }`) with no parentheses needed.
 Outside IR bodies `@name` starts an attribute or directive; inside an IR region `@name` is a symbol reference.
 
 - `r#name` is a raw identifier: it names `name` even when `name` is a reserved member (`Type`, `Info`) or the first token of a form in scope (`if`,
@@ -118,16 +119,19 @@ Code.parse(#"extend #{T} { get :: fn(self) -> i32 { return self.x } }"#)
 name :: value                  constant, public by default
 name := expr                   variable
 name: Type = expr              typed variable
+_ = expr                       discard a value or return value (evaluates `expr` for side effects)
+_ := expr                      discard declaration (`_: Type = expr`, `_ :: value`, `fn(_: Type)` never bind `_` in scope)
 T :: A | B                     union type (`|` on type values, section 19)
 
 @private @inline
 f :: fn(x: i32) -> i32 { ... }
 
-S :: struct(packed) { a: i3, b: i5 }
+@repr(packed)
+S :: struct { a: i3, b: i5 }
 ```
 
 - An **attribute** is `@name(args)` written before what it annotates: a declaration, an enum variant, a struct field,
-  a union member, or a type-constructor expression (`return @typeInfo(...) struct(transparent) { ... }`). Zero or more may precede
+  a union member, or a type-constructor expression (`return @typeInfo(...) @repr(transparent) struct { ... }`). Zero or more may precede
   it, on one line or stacked on lines above. The arguments are ordinary expressions; a compiler path is written
   unquoted: `@compiler(Parser.token)`.
 - **Arguments are compile-time expressions, any of them.** Every argument of an `@` attribute, a value or statement directive
@@ -156,13 +160,13 @@ S :: struct(packed) { a: i3, b: i5 }
 
   | Marker | Means | Examples |
   |---|---|---|
-  | `X(...)` | what a type is made from: its representation (layout or storage) and its parameters, told apart by `$` | `struct(c)`, `struct(packed)`, `struct(transparent)`, `struct(opaque)`, `enum(u8)`, `enum(c, u8)`; `enum($T: type, $E: type)`, `struct(c, $T: type)` |
-  | `X.name` | a variant of the construct (its grammar or lowering differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `for.parallel`, `struct.comptime`; a part: `for.reduce` |
-  | `@attr` | a property or a hint: the grammar is unchanged | `@private`, `@inline`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@pinned`, `@explicit`, `@unsafe`, `@deref`, `@drop`, `@typeInfo(...)` |
+  | `X(...)` | generic parameters of a type or function (strictly parameters, matching `fn(...)`) | `struct($T: type, $N: usize)`, `enum($T: type, $E: type)`, `struct.opaque($T: type = ())` |
+  | `enum: T` | an enum's explicit backing discriminant integer type (matching `trait: Super`) | `enum: u8`, `enum: u2`, `enum($T: type): u8` |
+  | `X.name` | a variant of the construct (its grammar or kind differs, and the checker enforces it), or a part valid only inside it | variants: `fn.syntax`, `fn.ir`, `fn.op`, `fn.trait`, `for.parallel`, `struct.opaque`, `struct.comptime`, `enum.comptime`; a part: `for.reduce` |
+  | `@attr` | a property, layout/ABI repr, or hint: the body grammar is unchanged | `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`, `@private`, `@inline`, `@shadow`, `@since(N)`, `@deprecated("...")`, `@compiler(path)`, `@copy`, `@pinned`, `@explicit`, `@unsafe`, `@deref`, `@drop`, `@typeInfo(...)` |
   | `#X`, `#[ ]` | compile time: a construct (a run, a quote, a splice), functions applied to a declaration | `#if`, `#match`, `#for`, `#ir`; `#run fib(30)`, `#code { x + 1 }`, `#insert(e)`, `#loc`, `#known(p)`, `price#p` (a capture); `#[flags]` (section 40) |
 
-  Inside `X(...)` each item is decided by its first token: `$` starts a parameter (section 19), anything else is a representation word, so the
-  two may be mixed in one list and the parser never looks further.
+  Inside `X(...)` every item is a generic parameter (`$T: type`, `$N: usize`), matching `fn(...)`; memory layout and ABI choices live on `@repr(...)` (e.g. `@repr(c)`, `@repr(packed)`, `@repr(transparent)`, `@repr(open)`), and an enum's backing integer type is written with `:` (`enum: u8`, `enum($T: type): u8`).
   An `@attr` is read by the compiler (what it means is the compiler's; its arguments may call any function, at compile time, as above);
   `#[f]` runs the compile-time function `f` on the declaration (section 40).
   The test between a variant and an attribute is whether it changes what you may write: `for.parallel` takes a `reduce` clause that `for`
@@ -187,16 +191,16 @@ Language types lower to IR types one to one, and IR types (`i64`, `index`, `!llv
 language types. IR code can see layout, so the mapping is a contract.
 
 ```text
-struct { a: A }            struct<reorder, a: A>    the language's layout: the front end writes `reorder`; `struct(c)` writes no word (C's)
-struct(packed) { ... }     struct<packed, ...>      one integer of the fields' bits (Zig's packed struct)
+struct { a: A }            struct<reorder, a: A>    the language's layout: the front end writes `reorder`; `@repr(c)` writes no word (C's)
+@repr(packed) struct { … } struct<packed, ...>      one integer of the fields' bits (Zig's packed struct)
 union { ... }              iN or array<k x iA>      its storage (the IR has no union): a field is stored into a slot of it and loaded back
 enum with payloads         struct<tag: iN, payload: storage>   a tag and the payloads' storage, plain fields (Zig's tagged union); no niche
-enum(packed)               iN                       the tag's bits and the widest payload's in one integer, a free pattern used for the tag
+@repr(packed) enum         iN                       the tag's bits and the widest payload's in one integer, a free pattern used for the tag
 enum with no payloads      iN
 tuple, function type       tuple<...>, function type
 named tuple                struct<reorder, x: A, y: B>   a struct with no declaration: the names are its fields
-struct(transparent)         exactly its single field's IR type
-struct(opaque)              no fields the language sees: with `@compiler(X)`, the compiler's type (an id: an integer, copy, `==`, hash);
+@repr(transparent) struct   exactly its single field's IR type
+struct.opaque               no fields the language sees: with `@compiler(X)`, the compiler's type (an id: an integer, copy, `==`, hash);
                             without one, an incomplete type, used only behind a pointer (an FFI handle: no size, never a local or a field)
 Foo<T> generic             type.def @Foo = ... (its parameters, `!gen.t<0>`, written where they are used)
 compile-time-only types    no IR type: an error in any IR signature (below)
@@ -205,7 +209,7 @@ compile-time-only types    no IR type: an error in any IR signature (below)
 - Layout is declared, never guessed: a type's layout follows a fixed, documented rule, and `fn.ir` code that touches a
   type uses `layout.offsetOf`. The IR lays a struct out as C does unless its type says otherwise (`struct<reorder, …>`,
   `struct<packed, …>`, `struct<[reorder, packed], …>`), so the language's choices are written into each type: a plain `struct`
-  is `reorder` (fields by decreasing alignment), `struct(c)` has no word, and `!llvm.struct` is C's. A generic struct keeps its
+  is `reorder` (fields by decreasing alignment), `@repr(c)` has no word, and `!llvm.struct` is C's. A generic struct keeps its
   word, so each instance is placed by its own types. A tuple is the struct of positional fields (`tuple<A, B>` is
   `struct<0: A, 1: B>`), laid out and optimized as any struct is.
 - **Empty types take no room**, as Rust's: `struct { }`, `()` and a one-variant enum of no payload have size 0 and
@@ -225,8 +229,8 @@ compile-time-only types    no IR type: an error in any IR signature (below)
   `->` returns it, a block whose last statement ends in `;` is it. It has no run-time value: a parameter, argument, local or
   result of `()` lowers to nothing (no IR parameter, no value), and a struct's `()` field is an empty struct in its layout.
 - **No niche by default.** An enum is plain fields, as Zig's tagged union is: a tag and the payloads' storage, nothing hidden in
-  a payload's spare bits. `Option(T)` is an enum, so it is `T` and a tag. Packing is asked for: `enum(packed)` (and `Option(T)` of a
-  `packed` payload) puts the tag in the payload's free patterns or spare bits, so `enum(packed) { a: i1, b: i31 }` is an
+  a payload's spare bits. `Option(T)` is an enum, so it is `T` and a tag. Packing is asked for: `@repr(packed)` on an enum (and `Option(T)` of a
+  `packed` payload) puts the tag in the payload's free patterns or spare bits, so `@repr(packed) E :: enum { a(i1), b(i31) }` is an
   `i32`, and a packed struct's fields take only the bits their range needs.
   - **The free patterns**, when packing is asked for: a type says which patterns it never holds (an integer by its range,
     section 24). A type with a range uses the first free pattern after `hi` (`u32 within 0..=100` is none at 101). A type with
@@ -239,9 +243,9 @@ compile-time-only types    no IR type: an error in any IR signature (below)
 - **Enum layout.** An enum with payloads is `struct<tag: iN, payload: S>` in C's order, so the tag is at offset 0; `S` is the
   payloads' storage (an integer when the largest payload is as large as its alignment of 1 to 16 bytes, otherwise
   `array<size/align x i(align*8)>`), and a payload is stored into a slot of it and loaded back, which LLVM turns into a
-  bitcast or an `extractvalue`. `enum(u8)` names the tag's type (the smallest that fits by default). A variant with a payload
+  bitcast or an `extractvalue`. `enum: u8` names the tag's type (the smallest that fits by default). A variant with a payload
   of struct type (`int(IntInfo)`) is an ordinary payload field of that type, like `some(Point)`: nothing is spliced, and the
-  member structs stay real, addressable types (`TypeInfo`, section 25). `enum(c)` is the same shape, the payload at its
+  member structs stay real, addressable types (`TypeInfo`, section 25). `@repr(c)` on an enum is the same shape, the payload at its
   alignment, for interop. A generic enum whose payloads are parameters has no storage until it is instantiated: it is
   written with a field per payload, or the compiler instantiates it before writing the IR. A `match` on a place binds by
   reference, because fields such as self-relative pointers are defined by their own address. `using` on a struct field has
@@ -328,7 +332,8 @@ SInt :: fn($N: usize, $Lanes: usize = 1) -> type = builtin.integer.make(N, Lanes
 Mask :: fn($Lanes: usize = 1) -> type = builtin.mask.make(Lanes)
 u8 :: UInt(8)   u32 :: UInt(32)   i32 :: SInt(32)   usize :: builtin.index.make(.unsigned)   // the IR's `index`
 
-Ptr   :: struct(transparent, $T: type) { raw: !llvm.ptr }           // T is a phantom
+@repr(transparent)
+Ptr   :: struct($T: type) { raw: !llvm.ptr }           // T is a phantom
 Slice :: struct($T: type) { ptr: Ptr(T), len: usize }               // a view
 Array :: struct($T: type) { ptr: Ptr(T), len: usize, cap: usize }   // owning, growable; lengths are `usize` everywhere
 bool  :: Mask()                                                     // a one-lane mask: the IR's `i1`, what comparisons give
@@ -359,7 +364,7 @@ extend SInt($N, $K): FromIntLiteral {
 
 @compiler(Literal.string)
 FromStringLiteral :: trait { fromString :: fn(bytes: Slice(u8)) -> Self }         // the bytes are an immortal view of read-only data
-extend str: FromStringLiteral { fromString :: fn(bytes: Slice(u8)) -> Self = Self { bytes = bytes } }
+extend str: FromStringLiteral { fromString :: fn(bytes: Slice(u8)) -> Self = .{ bytes } }
 
 @compiler(Literal.array)
 FromArrayLiteral :: trait(Elem: type) { fromArray :: fn(elems: move FixedArray(Elem, $N)) -> Self }
@@ -576,7 +581,7 @@ total := #ir(%p = &count) -> index {      // explicit bindings: addresses, expre
 - **One entry and one exit.** A snippet may have several blocks but can't branch out and can't `func.return`.
 - **Result type.** `-> T` is optional when the context gives one (an annotated variable, a return position, a known
   parameter or field type). With no expected type, or several overload candidates, it is required. The `scf.yield` type
-  must equal the IR type that `T` maps to; because of `struct(transparent)`, the context's language type decides the meaning.
+  must equal the IR type that `T` maps to; because of `@repr(transparent)`, the context's language type decides the meaning.
 - **Verification.** The snippet is inlined into the enclosing function and the normal checks (types, dominance,
   ownership) run on the whole function. Diagnostics point at the exact line inside the snippet.
 - **Symbols.** `@name` inside the IR region resolves through the language's scope and explicit imports to the mangled
@@ -696,12 +701,12 @@ Leaf :: enum {
     @compiler(Parser.ssa)        ssa,         @compiler(Parser.ir_region)  irRegion,
 }
 // the compiler's ids: opaque, so no fields; the binding gives each its layout (an integer) and copy, `==` and hash
-@compiler(Token)   Token   :: struct(opaque)    // one lexed token
-@compiler(Ident)   Ident   :: struct(opaque)    // an interned name
-@compiler(Code)    Code    :: struct(opaque)    // parsed syntax of any kind (section 40)
-@compiler(Span)    Span    :: struct(opaque)    // a source range
-@compiler(ShapeId) ShapeId :: struct(opaque)    // a declared sub-pattern, by name
-@compiler(Builder) Builder :: struct(opaque)    // what a form runs on its captures
+@compiler(Token)   Token   :: struct.opaque    // one lexed token
+@compiler(Ident)   Ident   :: struct.opaque    // an interned name
+@compiler(Code)    Code    :: struct.opaque    // parsed syntax of any kind (section 40)
+@compiler(Span)    Span    :: struct { file: str, line: NonZero(u32), col: NonZero(u32) }    // a source range
+@compiler(ShapeId) ShapeId :: struct.opaque    // a declared sub-pattern, by name
+@compiler(Builder) Builder :: struct.opaque    // what a form runs on its captures
 
 Atom :: enum.comptime {
     @compiler(Kind.Atom.leaf) leaf(Leaf),   @compiler(Kind.Atom.shape) shape(ShapeId),   @compiler(Kind.Atom.token) exact(Token),
@@ -734,7 +739,7 @@ Flavour :: struct { ... }                                                 // att
   is generic in its result).
 - `fn.syntax` is sugar for a `Syntax` value:
   ```text
-  forIn :: Syntax(Code){
+  forIn :: Syntax(Code).{
       sig = .{ result = .stmt, items = [
           .{ name = "for" },
           .{ name = x,    kind = .binder },
@@ -754,7 +759,7 @@ An `@compiler(Owner.member)` attribute binds a language member to a compiler ent
 name or position. It is accepted only in the compiler tree.
 
 - It can go on an enum variant, a struct field, a union member, a bodiless `fn` (a builtin), and an opaque type
-  (`@compiler(Code) Code :: struct(opaque)`), which takes the compiler's type whole.
+  (`@compiler(Code) Code :: struct.opaque`), which takes the compiler's type whole.
 - **All or nothing.** If any member of a type has a path, every member must, and all paths of one type share one owner
   (the part before the last component), which is how the compiler type is identified.
 - **Named unions.** A union type that crosses the boundary must be a named type with a path on each member. An
@@ -1226,7 +1231,7 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
   // is exactly
   Result :: fn($T: type, $E: type) -> type { return enum { ok(T), err(E) } }
 
-  RelSlice :: struct(c, $T: type) { off: i32, len: u32 }      // `c` is the layout, `$T` a parameter
+  @repr(c) RelSlice :: struct($T: type) { off: i32, len: u32 }      // `@repr(c)` is the layout, `$T` a parameter
   ```
   It works for `struct`, `union` and `enum`. Attributes stay on the declaration (`@compiler(Result) Result :: enum(...) { ... }`), and the
   parameters are in scope in the fields and variants. Uses are calls, as before: `Result(Ast, ParseError)`, `extend Result($T, $E) { ... }`.
@@ -1301,6 +1306,19 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
   values baked. `square :: bake(pow, n = 2)` is a plain `fn(f64) -> f64` that captures nothing, so it is a function pointer, not a closure.
 - **IR mapping.** Binders become header parameters in order of first appearance, with their bounds; `fn.ir` bodies
   take the same binders in their parameter list.
+
+### Local bidirectional type inference (forward-only, O(n))
+
+Type inference is strictly **local and linear-time** — there is no function-wide unification solver and no backtracking across overloads:
+
+1. **Statement-boundary wall (no backward cross-statement flow).** Every statement (`x := ...`) must settle to a concrete type before the next statement starts. Writing `v := Box.empty(); v.put(3)` is intentionally rejected at `Box.empty()` — write `v: Box(i32) = Box.empty()` or `v := Box(i32).empty()`.
+2. **Top-down expected-type propagation (`<= T`).** An expected type from `x: T = ...`, `return ...`, parameter types, struct fields, or ascriptions flows downward uniformly into:
+   - **all generic functions and operators** whose return type depends on unbound generic parameters — whether via `$T` (`add(1, 2)`, `wrap(42)`, `makeNone()`, custom `2 +++ 3`) or dependent return types (`-> Base(a.Type)`, `x: i64 = 1 + 2 * 3`, `y: f32 = 1.5 + 2.5`, `a + (1 + 2)`), as well as static constructors on generic extensions (`b: Box(i64) = Box.empty()`), with no hardcoded operator list,
+   - `if`/`else` and `match` branches (`o: Option(i64) = if c { .some(1) } else { .none }`, `d: Dyn(Shape) = if c { r } else { sq }`),
+   - soft literals, `.{ ... }`, `.variant(...)`, closures, key paths, and `x.asDyn(...)`.
+3. **Left-to-right argument & closure synthesis.** Inside a generic call (`apply(10i64, { |x| x + 1 })`, `opt.map({ |x| x + 1 }).map({ |y| y * 2 })`), earlier typed arguments and the receiver bind generic parameters first, seeding concrete parameter types into later untyped closures whose bodies then synthesize the output generic in a single pass.
+4. **Within-expression sibling coalescing.** Unconstrained multi-element / multi-branch expressions coalesce soft siblings inside that single expression (`[1 + 2, 3i64]` -> `FixedArray(i64, 2)`, `if c { 1 } else { 2 }` -> `i32`, `if c { 1.0 } else { 2.0 }` -> `f64`).
+5. **Universal `_` type placeholders.** Local annotations and ascriptions may write `_` in any type or const-argument slot (`Option(_)`, `Pair(_, i64)`, `FixedArray(i64, _)`, `KeyPath(Point, _)`, `Dyn(_)`, `e.(Option(_))`) to infer those arguments bidirectionally from the value.
 
 ## 20. Traits and extensions
 
@@ -1440,31 +1458,39 @@ The recursive case (a type holding a box of itself) treats a cycle as satisfied 
   cached by the build. The reverse query (which traits does `T` satisfy) runs only the traits in the current file's
   scope and caches the answer.
 
-### Dynamic dispatch
+### Dynamic dispatch (`Dyn`, `Witness`, `FromDyn`, `DynDispatch`)
+
+Dynamic dispatch is library-defined through three compiler-hooked traits (`core.dyn`), mirroring `FromInterpolation` (`core.fmt`) and `Requires` (`core.trait`): the compiler checks satisfaction and synthesizes a compile-time `Witness($T, $Tr)`, while the library or user controls the storage layout (fat pointer, C++-style single thin pointer, Swift-style inline buffer, or inline function pointer).
 
 ```text
-Dyn :: struct($Tr: Trait) { data: Ptr(u8), table: Ptr(VTable(Tr)) }    // a fat pointer: two words
+// Default fat-pointer view in `core.dyn`: two words, zero heap allocation
+Dyn :: struct($Tr: type) { @private data: Ptr(u8), @private vtable: Ptr(VTable(Tr)) }
 
-total :: fn(shapes: Slice(Dyn(Shape))) -> f64 { ... }     // static dispatch is `a: Shape`, dynamic is `a: Dyn(Shape)`
-d := p.asDyn(Shape)                                      // explicit, with the satisfaction check `Shape(T)`
-d.area()                                                  // UFCS: a load of the slot and an indirect call
+area  :: fn(s: Dyn(Shape)) -> f64 = s.area()               // read-only borrowed view (`in`)
+log   :: fn(w: inout Dyn(Writer), msg: str) = w.write(msg) // mutable borrowed view (`inout`)
+area(circle)                                               // implicit coercion at call site (checks `Shape(Circle)`)
+log(&buf, "hi")                                            // implicit coercion from mutable place
+d := circle.asDyn(Shape)                                   // defaults to `@compiler(Dyn.default)` (`Dyn(Shape)`)
+d2: Dyn(_) = circle.asDyn(Shape)                           // universal `_` type placeholder inferred as `Dyn(Shape)`
+c: CustomDyn(_) = circle.asDyn(Shape)                      // infers `CustomDyn(Shape)` via universal `_` placeholder
+c2: CustomDyn(Shape) = circle.asDyn()                      // infers both container and trait from expected type
+c3 := circle.asDyn(CustomDyn(Shape))                       // explicit container type directly
 ```
 
-- `Dyn(Tr)` needs the *complete* requirement list of `Tr` (Collect mode), because a vtable is built from it. A trait
-  whose collection stopped early is rejected with a help that names the step.
-- **Object safety.** Included: methods with a receiver, without `$` binders, not returning `Self`, with no `Self` in
-  other parameters. Not included: static members, generic methods, and `Self`-taking or `Self`-returning methods.
-  `Dyn(Tr)` is an error naming the offending member unless it is marked `static: true`. Associated types must be fixed to
-  form the type (`Dyn(Iterator(Item = i32))`).
-- `VTable(Tr)` has a header (size, align, drop, a type-info pointer) and one slot per member with `Self` erased to a byte
-  pointer. One constant table exists per (concrete type, trait), emitted on demand where a coercion is reachable and
-  deduplicated by that pair. Members of the trait value are the methods of `Dyn(Tr)`: UFCS finds them by the member-first
-  rule and lowers to the slot load and the call. The IR side exists (constant globals with relocations, `func.call_indirect`,
-  JIT devirtualization of constant tables: `examples/dil/vtable.dil`), so a call on a known concrete type is direct.
-- The table is built where the coercion happens, from the witness visible there; every `Dyn` value carries its own table,
-  which avoids the key-type mixing of static generics. `Dyn(A & B)` is one table with both member lists; upcasting is not
-  in v1. `Dyn` is a borrowed view; an owning box would call the `drop` slot (with the ownership design).
-- Needs a compiler-tree primitive that builds a struct type from a list of fields (for `VTable(Tr)`).
+- **Universal `_` type placeholders.** Any local annotation or ascription (`o: Option(_) = .some(42)`, `p: Pair(_, i64) = .{ first = true, second = 2 }`, `a: FixedArray(i64, _) = [1, 2, 3]`, `kp: KeyPath(Point, _) = \.x`, `d: Dyn(_) = r.asDyn(Shape)`, `e.(Option(_))`) may write `_` in type/const-arg slots to infer those parameters bidirectionally from the value.
+- **Default container (`@compiler(Dyn.default)`).** `Dyn` itself is an ordinary library struct with no special compiler attribute; `DefaultDynType :: Dyn` carries `@compiler(Dyn.default)` (just like `Literal.default.string` / `Literal.default.int`) solely to supply the default container when `x.asDyn(Tr)` has no expected type from context.
+
+- **Compile-time witness (`Witness($T, $Tr)`).** When concrete `T` satisfies `Tr`, the compiler passes a compile-time `Witness(T, Tr)` to the container's constructor, using typed key paths (section 47) rather than strings:
+  - `w.vtable()` -> `Ptr(VTable(Tr))` (deduplicated constant vtable global for `(T, Tr)`)
+  - `w.method(\.write)` -> erased function pointer `fn(Ptr(u8), ...)` (the thunk for one trait method)
+  - `w.fieldOffset(\.name)` -> `usize` (byte offset of a required trait field inside `T`)
+  - `w.size()`, `w.align()` -> `usize`
+- **Custom storage containers (`FromDyn`, `FromDynOwned`, `DynDispatch`).**
+  - `FromDyn($Tr)`: borrowed view constructor `@unsafe fromDyn :: fn(data: Ptr(u8), $w: Witness($T, Tr)) -> Self` (zero allocation; `in D` reads, `inout D` mutates).
+  - `FromDynOwned($Tr)`: owning container constructor `fromDynOwned :: fn(ctx, value: move $T, $w: Witness(T, Tr)) -> Self` (enables C++-style single-pointer `ThinDyn(Tr)` or Swift-style inline-buffer `SmallDyn(Tr, 24)`).
+  - `DynDispatch($Tr)`: `@unsafe dynData :: fn(self) -> Ptr(u8)` and `@unsafe dynVTable :: fn(self) -> Ptr(VTable(Tr))`. Any explicit method on the container (`extend FastWriter { write :: ... }`) takes priority over default vtable dispatch, allowing 1-method traits like `Writer` to store an inline function pointer with zero vtable indirection.
+- **Complete trait & object safety.** `Dyn(Tr)` needs the *complete* requirement list of `Tr` (Collect mode), because a vtable is built from it. Included: `r.method` entries (without `$` binders, not returning `Self`, with no `Self` in non-receiver parameters) and `r.field` entries. Static members, generic methods, and `Self`-returning methods are rejected with an error naming the offending member.
+- **`VTable(Tr)` layout.** Constant read-only global per `(concrete type, trait)` deduplicated by that pair: fixed header (`size: usize`, `align: usize`), followed by one `!llvm.ptr` thunk slot per trait method (with `Self` erased to `!llvm.ptr`), followed by one `usize` byte-offset slot per trait field (`r.field`). Lowered to `llvm.mlir.global constant` with `relocs` and `func.call_indirect` (`examples/dil/vtable.dil`), so JIT devirtualization turns calls on known concrete types into direct calls.
 
 ### Opaque results: `some Tr`
 
@@ -1887,9 +1913,9 @@ A Jai-style record per type, used for introspection at compile time and at run t
   primitives (`SInt`, `UInt`, `Mask`, `Float`). `Signed(T)` is a test on that record.
 - **Declaring a record by hand: `@typeInfo(...)`.** The compiler derives the record of a struct, enum, union, array,
   pointer or function from its declaration. It can't derive the meaning of a library primitive from its shape:
-  `SInt(32)` and `UInt(32)` are both `struct(transparent)` over an IR `i32`, with the signedness and lane count only in
+  `SInt(32)` and `UInt(32)` are both `@repr(transparent)` over an IR `i32`, with the signedness and lane count only in
   the library. So such a type states its record, as an attribute on the type-constructor expression:
-  `@typeInfo(.integer(signed: false, bits: N, lanes: Lanes)) struct(transparent) { ... }`. The argument is a value of a
+  `@typeInfo(.integer(signed: false, bits: N, lanes: Lanes)) @repr(transparent) struct { ... }`. The argument is a value of a
   compiler-bound enum of record kinds (`.integer(signed, bits, lanes)`, `.float(format, lanes)`, `.mask(lanes)`,
   `.pointer(to)`, ...), and the compiler copies it into the record (the `Int` tag, the `signed` flag, bits and lanes). It
   checks the spec against the layout: `bits * lanes` must match the size of the representation, so a spec that says 32
@@ -1901,10 +1927,10 @@ A Jai-style record per type, used for introspection at compile time and at run t
   First slice: integers, floats, masks, pointers, arrays, plain structs (members with names, types and offsets), and
   `ctor` and `args`. Enums with value names, functions, attributes and argument names come after.
 - **The record in the language.** A 16-byte header written once, member structs that start with it (`using head`), and
-  one `enum(c, u8)` over them. The enum adds the tag; the union of the member structs follows it, so a record is 32 bytes
+  one `@repr(c) enum: u8` over them. The enum adds the tag; the union of the member structs follows it, so a record is 32 bytes
   (checked in the IR: header 16, payload at offset 4, largest variant 28, alignment 4):
   ```text
-  Flags :: struct(packed) { isPacked: bool, isTransparent: bool, comptimeOnly: bool, signed: bool, huge: bool, hasOrigin: bool, hasAttrs: bool, copy: bool }   // one byte
+  @repr(packed) Flags :: struct { isPacked: bool, isTransparent: bool, comptimeOnly: bool, signed: bool, huge: bool, hasOrigin: bool, hasAttrs: bool, copy: bool }   // one byte
 
   Header :: struct {
       flags:       Flags,
@@ -1924,7 +1950,7 @@ A Jai-style record per type, used for introspection at compile time and at run t
   VariantsInfo :: struct { using head: Header, variants: RelSlice(Variant), tagType: TypeRef }
   FunctionInfo :: struct { using head: Header, params: RelSlice(Param), result: TypeRef }
 
-  TypeInfo :: enum(c, u8) {
+  @repr(c) TypeInfo :: enum: u8 {
       int(IntInfo),  float(FloatInfo),  mask(MaskInfo),  pointer(PointerInfo),
       array(ArrayInfo),  record(RecordInfo),  variants(VariantsInfo),  function(FunctionInfo),
       opaque(Header),
@@ -1938,7 +1964,7 @@ A Jai-style record per type, used for introspection at compile time and at run t
   - References to other records are `TypeRef`, a dense `u32` index into the record array (members, variants, params and
     strings stay self-relative slices). The blob has a header and three regions: the hot records array, the string pool
     and the cold data (members, origins, huge sizes); it records the info level and a hash of the target.
-  - With a nested `enum(c)` layout the member structs are real types: a `Ptr(IntInfo)` is the record address plus 4, and
+  - With a nested `@repr(c)` enum layout the member structs are real types: a `Ptr(IntInfo)` is the record address plus 4, and
     `match` binds it. A first-field `using` makes it convert to a `Ptr(Header)`.
   - The earlier checked layout (a union of tag-first variants, 40 bytes) is the compact form; the nested form is smaller
     here because the header was shrunk to 16 bytes and every field to alignment 4.
@@ -1949,7 +1975,7 @@ A Jai-style record per type, used for introspection at compile time and at run t
 - **The rest of the layer** (accepted: the 16-bit `extra` slot for small per-variant values, and the `huge` escape for sizes
   and lengths of 4 GiB or 2^32 elements and more, which keep records at 32 bytes):
   ```text
-  TypeRef :: struct(packed) { index: u31 }                       // resolves to base + index * 32; a reference that may be empty is `Option(TypeRef)`: packed, so its tag is the spare bit, still 4 bytes
+  @repr(packed) TypeRef :: struct { index: u31 }                       // resolves to base + index * 32; a reference that may be empty is `Option(TypeRef)`: packed, so its tag is the spare bit, still 4 bytes
 
   Member  :: struct { name: RelStr, type: TypeRef, offset: u32, flags: u32 }
   Variant :: struct { name: RelStr, value: i64, payload: TypeRef }           // payload is null for a plain variant
@@ -2131,11 +2157,13 @@ consume(move a)                        // `a` is dead from here
   library wraps each in a `transparent` struct and gives it its methods with `extend` (`#ir` where it must):
   ```text
   @compiler(FixedArray)
-  FixedArray :: struct($T: type, $N: usize, transparent) { raw: builtin.array.make(T, N) }
+  @repr(transparent)
+  FixedArray :: struct($T: type, $N: usize) { raw: builtin.array.make(T, N) }
   extend FixedArray($T, $N) { [] :: fn.op.subscript(self, i: usize) -> T = self.raw[i] }      // `a[i]`
 
   @compiler(Ptr)
-  Ptr :: struct($T: type, transparent) { raw: builtin.ptr.make(T) }               // `p.*` and auto-deref know it by its binding
+  @repr(transparent)
+  Ptr :: struct($T: type) { raw: builtin.ptr.make(T) }               // `p.*` and auto-deref know it by its binding
   ```
   An array literal is a `FixedArray` (through its binding); indexing the storage itself (`self.raw[i]`) is the compiler's.
 - **Slice literals.** Where a `Slice(T)` is expected, an array literal is a `FixedArray(T, N)` and converts as any array does; no trait is involved. Where the
@@ -2183,7 +2211,7 @@ extend Array($T) {
         if i >= self.len { panic("index {i} out of bounds", at = at) }
         return unsafe { self.ptr.add(i).* }
     }
-    asSlice :: fn(self) -> in Slice(T) = unsafe { Slice { ptr = self.ptr, len = self.len } }   // a view whose source is `self`
+    asSlice :: fn(self) -> in Slice(T) = unsafe { .{ ptr = self.ptr, len = self.len } }   // a view whose source is `self`
 }
 extend Array($T) {
     @drop
@@ -2198,7 +2226,7 @@ extend Box($T) {
     new :: fn(ctx, x: move T, at: Loc = #loc) -> Self {
         if ctx.allocator.alloc(sizeOf(T), Align.of(T), at = at) is .some(p) {
             unsafe { p.cast(T).write(move x) }
-            return Self { ptr = p.cast(T) }
+            return .{ ptr = p.cast(T) }
         }
         panic("out of memory", at = at)
     }
@@ -2410,13 +2438,13 @@ Status: the block and function forms are decided; the rest is *proposed*.
   reorders it against another volatile access (the IR's guarantee). For a register layout the stdlib wraps them, so code that has the pointer
   needs no `unsafe` per access:
   ```text
-  Volatile :: struct(transparent, $T: type) { raw: T }
+  @repr(transparent) Volatile :: struct($T: type) { raw: T }
   extend Volatile($T) {
       get :: fn(self) -> T = unsafe { ptrOf(self.raw).readVolatile() }
       set :: fn(inout self, v: T) { unsafe { ptrOf(self.raw).writeVolatile(v) } }
   }
 
-  Uart :: struct(c) { data: Volatile(u32), status: Volatile(u32) }
+  @repr(c) Uart :: struct { data: Volatile(u32), status: Volatile(u32) }
   uart := unsafe { Ptr(Uart).fromAddr(0x4000_1000) }      // the one unsafe step: trusting the address
   while uart.status.get() & 1 == 0 { }                       // every read happens; none is merged or hoisted
   uart.data.set(c.to(u32))
@@ -2510,8 +2538,8 @@ for an undeclared fixity, word operators, redefining a declared (token, fixity),
 without a visible declaration. Trust: a special case for the stdlib's syntax (the trusted list instead), permissions for
 the user's own project.
 
-Spelling: the attributes `@transparent`, `@packed`, `@reorder` and `@repr(...)` (representation is written in parentheses
-after the keyword: `struct(transparent)`, `enum(c, u8)`); a niche word, whether `enum(niche)`, `@niche` or an IR `struct(niche)` (`packed` asks for it, section 4), and an explicit set of excluded values (`{0}`, `Without`: ranges only); an implicit `builtin` (`builtin :: use @compiler(builtin)`).
+Spelling: the separate layout attributes `@transparent`, `@packed`, `@reorder` and putting representation words in parentheses
+after the keyword (`struct(transparent)`, `enum(c, u8)`) — layout uses `@repr(...)`, enum tags use `enum: u8`, opaque types use `struct.opaque`, and `(...)` is reserved for generic parameters; a niche word, whether `enum(niche)`, `@niche` or an IR `struct(niche)` (`@repr(packed)` asks for it, section 4), and an explicit set of excluded values (`{0}`, `Without`: ranges only); an implicit `builtin` (`builtin :: use @compiler(builtin)`).
 Calls: automatic currying (`f(a)` with arguments missing as a function; a partial is written `f(a, ..)`, section 21); Scala's unbounded
 `_` (`f(g(_) + 1)`; a hole is a whole argument or an operator section's operand); `...` as the partial's rest marker (`..`, with `(..)` for
 the full range); a bound method without a call (`a.add`; `a.add(..)`).
@@ -2676,8 +2704,8 @@ using #if c { ... } else { ... }                       // declarations of the ch
 
 - Braces always, never required parentheses: the body of an `if` is always a block, so there is no dangling `else`. `(c)` is ordinary
   grouping.
-- A struct literal can't stand bare at the top level of a condition (`{` would begin its body). Parenthesize it: `if p == (Point{ x = 1 }) { }`.
-  A trailing closure is subject to the same rule (section 30).
+- A trailing closure can't stand bare at the top level of a condition (`{` begins the `if` body); parenthesize it if needed (section 30).
+  Struct literals (`Point.{ x = 1 }`, `.{ x = 1 }`) use `.{` and need no parentheses in a condition (`if p == Point.{ x = 1 } { }`).
 - The condition is `bool`. There is no truthiness: `if n` and `if ptr` are errors (write `n != 0`, `ptr != null`).
 - `else` takes a block. `else if` is an arm of the same chain (the next token after `else` decides: `if` starts an arm, `{` the last block), so
   there is no `elif`, and the whole chain is one node: its branches meet at one join block.
@@ -2774,7 +2802,6 @@ statement and as an item, whose branches are `.itemBlock`s. The last `else { }` 
 if n { }                       // expected bool, found i32 (write n != 0)
 if c { 5 }                     // `if` without `else` is `()`, the block is i32
 if c { 1 } else { "a" }        // the branches differ: i32 and string
-if p == Point{ x = 1 } { }     // a struct literal in a condition needs parentheses
 if o is .some(v) { } else { use(v) }          // `v` is bound only when the test is true
 if o !is .some(v) { use(v) }                  // `v` is bound only in the `else` branch
 #if debug { helper :: fn() { } }              // `helper` is declared in a scoped `#if`; write `using #if`
@@ -2891,7 +2918,7 @@ sum    :: fn(...xs: i32) -> i32 { total := 0; for x in xs { total += x }; return
 ```
 
 - `...args: T` with a concrete `T` is `args: Slice(T)` and nothing else; at the call each extra argument converts to `T`. `...args: Any` is
-  `args: Slice(Any)`: each argument becomes a view, `Any { type, data }` (a pointer to its record and to the value, section 25), the views are put in a
+  `args: Slice(Any)`: each argument becomes a view, `Any.{ type, data }` (a pointer to its record and to the value, section 25), the views are put in a
   temporary array for the call, and the arguments are borrowed (`in`); nothing is allocated. The function is compiled once, however it is called. A call with no extra arguments passes an empty slice.
 - `...args: $Ts` is a static pack: `Ts` is a comptime array of types, `args` is the tuple of those types, and the function is
   instantiated per call shape. Use it where each element must be checked or its type kept (forwarding, tuples), not for formatting.
@@ -2925,7 +2952,7 @@ Tensor :: struct($T: type, $Dims: Slice(isize)) where { ... } { ... }           
 
 - A `where` block runs at compile time with the binders and comptime values only. It succeeds if it reaches the end (or its last expression is
   `true`). A list is a block of conditions that names the one that failed. In `where S.len() == 2 { body }` the `{` after the clause is the
-  body: as for an `if` condition, a clause is not a bare struct literal and does not take a trailing closure.
+  body: as for an `if` condition, a clause does not take a trailing closure (while `T.{ ... }` struct literals are unambiguous).
 - Specialization is an overload set whose candidates differ in `where`: filter by the signature, then by `where`, and take the one left.
   If none is left the error lists every candidate with the condition that failed and its value ("needs `S.len() == 2`, it is 3").
   The tie-break is open (section 30 item 29): the proposal is a more specific signature first, then a holding `where` over none, and two
@@ -2990,8 +3017,8 @@ match value {
   same inference as the `;` after a block-like statement). A trailing comma is allowed.
 - The value of the `match` is the value of the chosen arm, so all arms have one type. A `never` arm (`return`, `break`) is ignored in the join, and
   the expected-type rule for `Option(T)` of section 31 applies. A scrutinee that is a place is matched by reference (section 4). `match x {` follows the
-  `if` condition rule: `x` is not a bare struct literal and does not take a trailing closure.
-- Patterns: `_`, a binder, a literal or a constant, a range (`1..=9`), a variant (`.some(v)`), a struct (`Point{ x = 0, y }`), a tuple, an
+  `if` condition rule: `x` does not take a trailing closure (while `T.{ ... }` struct literals are unambiguous).
+- Patterns: `_`, a binder, a literal or a constant, a range (`1..=9`), a variant (`.some(v)`), a struct (`Point.{ x = 0, y }` or `.{ x = 0, y }`), a tuple, an
   or-pattern `a | b` (each alternative binds the same names with the same types), nested. The binding rules are those of `is` (section 31). Binding
   modes (borrow, `move`, `inout`) are the parked pattern-matching question.
 - Exhaustive: a value not covered is a compile-time error that names it. The catch-all is `_`. An integer is covered by its range (a restricted
@@ -3202,14 +3229,14 @@ Optional :: enum($T: type) { none, some(T) }   // generic, like any type
       .empty                         => ...,
   }
   ```
-- **Layout** is section 4: a tag and the payloads' storage by default (no niche), `enum(u8)` names the tag type, `enum(packed)`
+- **Layout** is section 4: a tag and the payloads' storage by default (no niche), `enum: u8` names the tag type, `@repr(packed)`
   packs the tag into the payload's free patterns or spare bits. A variant's payload is a real struct, so a `match` on a place binds
   by reference.
 
 ### Explicit values: `name = X`
 
 ```text
-Errno :: enum(i32) {
+Errno :: enum: i32 {
     ok    = 0,
     perm  = 1,
     noent,                 // 2: one more than the previous
@@ -3239,18 +3266,18 @@ e := Errno.from(n)                       // Option(Errno): none for a value that
 e := unsafe { Errno.fromUnchecked(n) }   // a value that is no variant is undefined behaviour
 ```
 
-- `e.tag()` goes from an enum to its tag, an integer of the enum's tag type (`enum(u8)`: a `u8`); every enum has it. An integer to an
+- `e.tag()` goes from an enum to its tag, an integer of the enum's tag type (`enum: u8`: a `u8`); every enum has it. An integer to an
   enum can fail, so it is `E.from(n) -> Option(E)`.
 - Reflection gives the rest (section 25): `Color.Info.variants`, the count, each variant's name and value.
 
-### Open enums: `enum(T, open)`
+### Open enums: `@repr(open) enum: T`
 
 A closed enum promises that only its listed values exist. That promise fails at a C boundary: a header lists some values, and a newer
 library returns another. `open` says that more values may exist than are listed:
 
 ```text
 // C: enum sig { HUP = 1, INT = 2, KILL = 9 };  a newer libc also returns 15
-Signal :: enum(i32, open) { hup = 1, int = 2, kill = 9 }
+@repr(open) Signal :: enum: i32 { hup = 1, int = 2, kill = 9 }
 
 match s {
     .hup  => ...,
@@ -3265,7 +3292,7 @@ x := Signal.from(15)                        // Signal, not Option(Signal): every
 - `from` can't fail. `Option(Signal)` has no free value, so it takes a separate tag.
 - It is a representation word (section 3): it changes which bit patterns are valid. It needs a named tag type, since an open enum's values
   are those of its tag.
-- A closed enum can't be the type of a C function's result or of a field of a `struct(c)` read from C, since C could hold any value there. Take
+- A closed enum can't be the type of a C function's result or of a field of a `@repr(c)` struct read from C, since C could hold any value there. Take
   the integer and call `from`, or declare the enum `open`.
 - It is also the answer to Swift's library evolution (`@frozen` and `@unknown default`): a library that will add variants exports an open enum,
   so its users already write `_`.
@@ -3277,7 +3304,7 @@ function applied by `#[...]` (section 40):
 
 ```text
 #[flags]
-Perm :: enum(u8) {
+Perm :: enum: u8 {
     read,                          // input: bit 0, so 1 << 0
     write,                         // 1 << 1
     exec,                          // 1 << 2
@@ -3291,7 +3318,7 @@ for f in p { }                     // the set flags, lowest first
 Perm.empty, Perm.all               // no flags; every declared flag
 ```
 
-- `flags` takes the written enum as data and returns a new `enum(T, open)` whose variant `i` has the value `1 << i`, plus the methods above
+- `flags` takes the written enum as data and returns a new `@repr(open) enum: T` whose variant `i` has the value `1 << i`, plus the methods above
   (section 40 shows it). `Perm` binds to the result; the written enum has no name.
 - In the input, a variant's value is its bit position, never a mask: a combination is an alias. The tag type must be unsigned with a bit for
   every flag; when not named it is the smallest that fits.
@@ -3335,7 +3362,7 @@ getter :: fn(name: Ident, T: type) -> Code {
 
 ### `Code` and code parameters
 
-`Code` is an opaque compiler id (`@compiler(Code) Code :: struct(opaque)`, in `syntax.dk`): it holds parsed syntax of any kind, and the same type
+`Code` is an opaque compiler id (`@compiler(Code) Code :: struct.opaque`, in `syntax.dk`): it holds parsed syntax of any kind, and the same type
 is a quote, a `fn.syntax` capture and what a form's builder returns. Its members are `kind()` (a `Category`), `text()` (the source as written),
 `span()` and `Code.parse(s)`; a `Span` has `file()`, `line()` and `col()` for messages. Only compile-time code has one (section 4).
 
@@ -3452,7 +3479,8 @@ Perm :: flags(enum { read, write, exec })
 flags :: fn($E: type) -> type
 where E.Info is .variants(v) && !v.hasPayload() {
     return #code {
-        enum(#insert(flagTag(v)), open) {
+        @repr(open)
+        enum: #insert(flagTag(v)) {
             #for (x, i) in (#insert(v.variants), 0..) { #insert(x.ident) = #insert(1 << i) }
         }
     }
@@ -3523,7 +3551,7 @@ Every insertion is written to a file, as in Jai, so it can be read, stepped thro
 
 // generated: do not edit
 // #[flags] at user/perm.dk:12:1  (std/flags.dk:4)
-Perm :: enum(u8, open) { read = 1, write = 2, exec = 4 }
+@repr(open) Perm :: enum: u8 { read = 1, write = 2, exec = 4 }
 extend Perm { ... }
 ```
 
@@ -3565,7 +3593,7 @@ task := move { send(buf, count) }         // owns its captures
   - **The expected type's names.** A function type names its parameters (`fn(self: in Allocator, size: usize, align: Align)`), and a closure
     without `|...|` has them in scope with their types and modes:
     ```text
-    heap :: Allocator {
+    heap :: Allocator.{
         allocFn  = { .some(sysAlloc(size, align.bytes())) },
         resizeFn = { (sysRealloc(p, oldSize, newSize, align.bytes()), true) },
         freeFn   = { sysFree(p, size, align.bytes()) },
@@ -3953,3 +3981,42 @@ An interpolated string is a `Text` until it lands: the literal pieces and a writ
 expected it is written straight to the destination; where a `String` is expected, `FromInterpolation` makes one through the context; where
 the IR takes a format string (`panic`, `cf.assert`) the values go into its placeholders. Nothing is formatted twice, and nothing allocates
 unless the destination is a `String`.
+
+## 47. Key paths (`\Root.member`, `\.member`)
+
+A **key path** is a typed, compile-time-verified path to a field, nested field chain, tuple element, method, or enum variant — avoiding error-prone string names in reflection, layout queries, `Dyn` witnesses, and higher-order functions, while avoiding heap allocation and multi-class keypath hierarchies.
+
+```text
+kp   := \Point.x                  // KeyPath(Point, f32)
+city := \User.address.city        // KeyPath(User, str)
+fst  := \(i32, str).0             // KeyPath((i32, str), i32)
+id   := \Point.self               // KeyPath(Point, Point)
+some := \Option(i32).some         // CasePath(Option(i32), i32)
+
+// Module-qualified and generic roots resolve left-to-right (modules -> types -> members):
+line := \core.syntax.Span.line    // KeyPath(Span, NonZero(u32))
+
+// Root inferred from expected KeyPath(Root, _), MemberPath(Root, _), CasePath(Root, _), or fn(in Root) -> _:
+names := users.map(\.name)        // literal coercion to fn(in User) -> str
+names2 := users.map(kp)           // stored/composed KeyPath variables coerce too (not literal-only)
+yOff  := offsetOf(\Point.y)       // guaranteed usize byte offset (folded at compile time)
+wFn   := w.method(\.write)        // MemberPath(Writer, ...): exact erased method thunk
+```
+
+### Three typed path kinds (one syntax, zero heap allocation)
+
+- **`KeyPath($Root: type, $Value: type)`** (`core.keypath`): points to a data field (or chain of fields / tuple elements) of type `Value` inside `Root`.
+  - **Runtime representation**: `@copy`, `@repr(transparent)` over a single `@private` `usize` byte offset (8 bytes on 64-bit, zero heap allocation, trivially `Eq`/`Hash`/thread-safe). Only the compiler can construct a `KeyPath(Root, Value)` for real, visible fields of `Root`, so reading and writing through one is safe.
+  - **One type, mode-controlled mutability**: There is no `WritableKeyPath` / `ReferenceWritableKeyPath` hierarchy — the receiver's mode (`in` vs `inout`, section 26) decides whether indexing reads or writes, matching `Slice(T)`:
+    ```text
+    x := p[kp]       // reads `p`'s field (`in Root` -> `Value`)
+    p[kp] = 42       // writes `p`'s field (`inout Root`)
+    ```
+  - **Composition**: `kp1.then(kp2)` (`KeyPath(A, B)` + `KeyPath(B, C)` -> `KeyPath(A, C)`) adds the two byte offsets.
+  - **Function coercion**: Where `fn(in Root) -> Value` (or `-> in Value`) is expected, **both** key-path literals (`users.map(\.name)`) and stored/composed `KeyPath` variables (`users.map(kp)`) convert directly to a field-projection function.
+  - **Compile-time metadata (`$kp`)**: When passed to a `$kp` parameter, the path stays a compile-time value (0 runtime bytes) supporting `kp.offset()` (guaranteed `usize`), `kp.name()` (`str`), `kp.path()` (`str`), and `kp.info()` (`Member`), plus `offsetOf(\Point.y)`.
+  - **`@repr(packed)` guard**: A compile-time `$kp` works on bit-packed fields (lowering to direct bit extract/insert); taking a run-time byte-offset `KeyPath` to a non-byte-aligned `@repr(packed)` field is a compile-time error suggesting `$kp`.
+- **`MemberPath($Root: type, $Sig: type)`** (`core.keypath`, `struct.comptime`): points to a method or trait member (`\Writer.write`, `\.write`). Pure compile-time handle so methods cannot be passed to `offsetOf(...)` or `x[kp]`, while using the identical `\Root.member` / `\.member` syntax.
+- **`CasePath($Root: type, $Payload: type)`** (`core.keypath`): points to an enum variant (`\Option(i32).some`, `\Result(i32, str).ok`, `\.some`), providing `extract(root) -> Option(Payload)` and `embed(payload) -> Root` (for payload-less variants, `Payload = ()`).
+- **Visibility**: Key paths obey `@private` visibility on every step of the chain, so they never bypass encapsulation.
+- **Lowering**: A compile-time `KeyPath` folds to a `usize` constant (sum of physical field offsets from layout). `x[kp]` lowers to a direct `struct.extract` / field write when `kp` is statically known, or a byte-offset `GEP` load/store on `x`'s slot when `kp` is a run-time value.

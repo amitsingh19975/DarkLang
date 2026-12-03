@@ -1,6 +1,6 @@
 //! Runtime and compile-time type reflection metadata ([`TypeInfo`], [`BlobHeader`]).
 //!
-//! `T.Info` (via [`typeInfo`]) exposes the canonical `struct(c)` / `enum(c)` binary
+//! `T.Info` (via [`typeInfo`]) exposes the canonical `@repr(c)` binary
 //! metadata format shared between the compiler's emitter and runtime/compile-time readers.
 //!
 //! # Examples
@@ -20,13 +20,15 @@ use .syntax.{ Ident }     // only the name type: syntax.dk has its own `Mode`
 use .slice.{ Slice }
 
 /// Self-relative 32-bit offset pointer into the reflection metadata blob.
-RelPtr :: struct(transparent, $T: type) {
+@repr(transparent)
+RelPtr :: struct($T: type) {
     /// Signed byte offset from the address of this pointer to the target `T`.
     off: i32,
 }
 
 /// Self-relative slice header inside the reflection metadata blob.
-RelSlice :: struct(c, $T: type) {
+@repr(c)
+RelSlice :: struct($T: type) {
     /// Signed byte offset from this header to the first element.
     off: i32,
     /// Number of contiguous `T` elements.
@@ -34,7 +36,8 @@ RelSlice :: struct(c, $T: type) {
 }
 
 /// Length-prefixed UTF-8 string entry inside the reflection string pool.
-StrData :: struct(c) {
+@repr(c)
+StrData :: struct {
     /// Length of the UTF-8 string bytes immediately following this header.
     len: u32,
 }
@@ -44,7 +47,8 @@ RelStr :: RelPtr(StrData)
 /// Compact 31-bit index of a [`TypeInfo`] record in [`BlobHeader.records`].
 ///
 /// Leaves 1 spare bit so `Option(TypeRef)` fits in 32 bits via niche optimization.
-TypeRef :: struct(packed) {
+@repr(packed)
+TypeRef :: struct {
     /// Zero-based index into the reflection type table.
     index: u31,
 }
@@ -55,7 +59,7 @@ u2 :: UInt(2)
 u31 :: UInt(31)
 
 /// Parameter or return value passing mode.
-Mode :: enum(u2) {
+Mode :: enum: u2 {
     /// Immutable borrow (`in`).
     in,
     /// Mutable borrow (`inout`).
@@ -67,7 +71,7 @@ Mode :: enum(u2) {
 }
 
 /// Storage form of an array-family type in [`ArrayExtra`].
-ArrayForm :: enum(u2) {
+ArrayForm :: enum: u2 {
     /// Fixed-length inline array.
     array,
     /// Borrowed contiguous slice.
@@ -77,18 +81,20 @@ ArrayForm :: enum(u2) {
 }
 
 /// Struct layout modifier flags.
-LayoutFlags :: struct(packed) {
+@repr(packed)
+LayoutFlags :: struct {
     /// Compiler may reorder fields to minimize padding (plain `struct`).
     reorder: bool,
-    /// Bit-packed layout (`struct(packed)`).
+    /// Bit-packed layout (`@repr(packed)`).
     packed: bool,
 }
 
 /// Common boolean properties shared by all [`TypeInfo`] headers.
-Flags :: struct(packed) {
+@repr(packed)
+Flags :: struct {
     /// Bit-packed representation.
     isPacked: bool,
-    /// Single-field transparent wrapper (`struct(transparent)`).
+    /// Single-field transparent wrapper (`@repr(transparent)`).
     isTransparent: bool,
     /// Type exists only at compile time.
     comptimeOnly: bool,
@@ -105,17 +111,20 @@ Flags :: struct(packed) {
 }
 
 /// Kind-specific flags for integer types.
-IntExtra :: struct(packed) {
+@repr(packed)
+IntExtra :: struct {
     /// Integer has a `within` range narrower than its bit width (see [`BlobHeader.ranges`]).
     restricted: bool,
 }
 /// Kind-specific flags for array/slice/vector types.
-ArrayExtra :: struct(packed) {
+@repr(packed)
+ArrayExtra :: struct {
     /// Array family variant ([`ArrayForm`]).
     form: ArrayForm,
 }
 /// Kind-specific flags for struct and union types.
-RecordExtra :: struct(packed) {
+@repr(packed)
+RecordExtra :: struct {
     /// Field layout flags ([`LayoutFlags`]).
     layout: LayoutFlags,
     /// `true` for a `union`, `false` for a `struct`.
@@ -124,7 +133,8 @@ RecordExtra :: struct(packed) {
     pinned: bool,
 }
 /// Kind-specific flags for function types.
-FunctionExtra :: struct(packed) {
+@repr(packed)
+FunctionExtra :: struct {
     /// Passing [`Mode`] of the return value.
     resultMode: Mode,
     /// Function is marked `@unsafe`.
@@ -133,17 +143,19 @@ FunctionExtra :: struct(packed) {
     variadic: bool,
 }
 /// Kind-specific flags for enum types.
-VariantsExtra :: struct(packed) {
+@repr(packed)
+VariantsExtra :: struct {
     /// At least one variant carries a payload.
     hasPayload: bool,
     /// Enum instances are address-pinned.
     pinned: bool,
-    /// Open enum (`enum(T, open)`) permitting values outside named variants.
+    /// Open enum (`@repr(open)`) permitting values outside named variants.
     open: bool,
 }
 
 /// Tagged-by-kind 16-bit union of per-category flags inside [`Header`].
-Extra :: union(packed) {
+@repr(packed)
+Extra :: union {
     /// Raw 16-bit bit pattern.
     raw: u16,
     /// Integer-specific flags.
@@ -159,7 +171,8 @@ Extra :: union(packed) {
 }
 
 /// Common 24-byte header embedded in every [`TypeInfo`] variant.
-Header :: struct(c) {
+@repr(c)
+Header :: struct {
     /// Common type [`Flags`].
     flags:      Flags,
     /// Base-2 logarithm of the type's alignment in bytes.
@@ -175,7 +188,8 @@ Header :: struct(c) {
 }
 
 /// Reflection record for an integer type.
-IntInfo :: struct(c) {
+@repr(c)
+IntInfo :: struct {
     /// Common type [`Header`].
     using head: Header,
     /// Bit width per lane.
@@ -185,7 +199,8 @@ IntInfo :: struct(c) {
 }
 
 /// Reflection record for a floating-point type.
-FloatInfo :: struct(c) {
+@repr(c)
+FloatInfo :: struct {
     /// Common type [`Header`].
     using head: Header,
     /// Floating-point binary [`FloatFormat`].
@@ -195,7 +210,8 @@ FloatInfo :: struct(c) {
 }
 
 /// Reflection record for a boolean or SIMD mask type.
-MaskInfo :: struct(c) {
+@repr(c)
+MaskInfo :: struct {
     /// Common type [`Header`].
     using head: Header,
     /// Number of 1-bit lanes.
@@ -203,7 +219,8 @@ MaskInfo :: struct(c) {
 }
 
 /// Reflection record for a raw pointer type.
-PointerInfo :: struct(c) {
+@repr(c)
+PointerInfo :: struct {
     /// Common type [`Header`].
     using head: Header,
     /// Pointee type reference.
@@ -211,7 +228,8 @@ PointerInfo :: struct(c) {
 }
 
 /// Reflection record for an array, slice, or vector type.
-ArrayInfo :: struct(c) {
+@repr(c)
+ArrayInfo :: struct {
     /// Common type [`Header`].
     using head: Header,
     /// Fixed element count (`0` for slices).
@@ -221,7 +239,8 @@ ArrayInfo :: struct(c) {
 }
 
 /// Reflection record for a `struct` or `union` type.
-RecordInfo :: struct(c) {
+@repr(c)
+RecordInfo :: struct {
     /// Common type [`Header`].
     using head: Header,
     /// Relative slice of field descriptors ([`Member`]).
@@ -229,7 +248,8 @@ RecordInfo :: struct(c) {
 }
 
 /// Reflection record for an `enum` type.
-VariantsInfo :: struct(c) {
+@repr(c)
+VariantsInfo :: struct {
     /// Common type [`Header`].
     using head: Header,
     /// Relative slice of variant descriptors ([`Variant`]).
@@ -239,7 +259,8 @@ VariantsInfo :: struct(c) {
 }
 
 /// Reflection record for a function type.
-FunctionInfo :: struct(c) {
+@repr(c)
+FunctionInfo :: struct {
     /// Common type [`Header`].
     using head: Header,
     /// Relative slice of parameter descriptors ([`Param`]).
@@ -249,7 +270,8 @@ FunctionInfo :: struct(c) {
 }
 
 /// Complete discriminated type reflection record emitted for every reflected type.
-TypeInfo :: enum(c, u8) {
+@repr(c)
+TypeInfo :: enum: u8 {
     /// Scalar or SIMD integer type.
     int(IntInfo),
     /// Scalar or SIMD floating-point type.
@@ -271,7 +293,8 @@ TypeInfo :: enum(c, u8) {
 }
 
 /// Visibility and annotation flags for a struct field or enum variant.
-MemberFlags :: struct(packed) {
+@repr(packed)
+MemberFlags :: struct {
     /// Member is private to its package or file.
     private: bool,
     /// Member carries reflected attributes in [`BlobHeader.memberAttrs`].
@@ -281,7 +304,8 @@ MemberFlags :: struct(packed) {
 }
 
 /// Reflected descriptor of a struct or union field.
-Member :: struct(c) {
+@repr(c)
+Member :: struct {
     /// Field name.
     name: RelStr,
     /// Field type reference.
@@ -293,7 +317,8 @@ Member :: struct(c) {
 }
 
 /// Reflected descriptor of an enum variant.
-Variant :: struct(c) {
+@repr(c)
+Variant :: struct {
     /// Variant name.
     name: RelStr,
     /// Integer discriminant value.
@@ -305,7 +330,8 @@ Variant :: struct(c) {
 }
 
 /// Reflected descriptor of a function parameter.
-Param :: struct(c) {
+@repr(c)
+Param :: struct {
     /// Parameter name.
     name: RelStr,
     /// Parameter type reference.
@@ -315,7 +341,8 @@ Param :: struct(c) {
 }
 
 /// Reflected attribute applied to a type or member.
-Attr :: struct(c) {
+@repr(c)
+Attr :: struct {
     /// Attribute name.
     name: RelStr,
     /// Attribute arguments ([`AttrArg`]).
@@ -323,7 +350,7 @@ Attr :: struct(c) {
 }
 
 /// Value kind of a reflected attribute argument.
-ArgKind :: enum(u8) {
+ArgKind :: enum: u8 {
     /// Signed/unsigned integer constant.
     int,
     /// Boolean constant.
@@ -337,7 +364,8 @@ ArgKind :: enum(u8) {
 }
 
 /// Single named or positional argument of a reflected [`Attr`].
-AttrArg :: struct(c) {
+@repr(c)
+AttrArg :: struct {
     /// Argument name (empty if positional).
     name: RelStr,
     /// Payload [`ArgKind`].
@@ -347,7 +375,8 @@ AttrArg :: struct(c) {
 }
 
 /// Associates an [`Attr`] with a type record index (sorted by [`TypeAttr.record`]).
-TypeAttr :: struct(c) {
+@repr(c)
+TypeAttr :: struct {
     /// Index of the owning [`TypeInfo`] record.
     record: u32,
     /// Relative pointer to the [`Attr`].
@@ -355,7 +384,8 @@ TypeAttr :: struct(c) {
 }
 
 /// Associates an [`Attr`] with a specific member of a type record.
-MemberAttr :: struct(c) {
+@repr(c)
+MemberAttr :: struct {
     /// Index of the owning [`TypeInfo`] record.
     record: u32,
     /// Zero-based member index within the record.
@@ -365,7 +395,8 @@ MemberAttr :: struct(c) {
 }
 
 /// Records the generic constructor and arguments that produced an instantiated type.
-Origin :: struct(c) {
+@repr(c)
+Origin :: struct {
     /// Index of the instantiated [`TypeInfo`] record.
     index: u32,
     /// Generic constructor descriptor ([`Ctor`]).
@@ -375,7 +406,8 @@ Origin :: struct(c) {
 }
 
 /// Name and module path of a generic type constructor.
-Ctor :: struct(c) {
+@repr(c)
+Ctor :: struct {
     /// Unqualified constructor name.
     name: RelStr,
     /// Defining module path.
@@ -383,7 +415,8 @@ Ctor :: struct(c) {
 }
 
 /// Single generic argument entry in [`Origin.args`].
-Arg :: struct(c) {
+@repr(c)
+Arg :: struct {
     /// `true` when this argument is a `type`, `false` for a compile-time value.
     isType: bool,
     /// Type of the argument (or the type itself when [`Arg.isType`] is `true`).
@@ -393,7 +426,8 @@ Arg :: struct(c) {
 }
 
 /// Value range entry for a restricted integer type (`T within lo..=hi`).
-RangeEntry :: struct(c) {
+@repr(c)
+RangeEntry :: struct {
     /// Bit pattern of the inclusive lower bound.
     lo: u128,
     /// Bit pattern of the inclusive upper bound.
@@ -403,7 +437,8 @@ RangeEntry :: struct(c) {
 }
 
 /// 64-bit size/length overflow entry for types exceeding 32-bit bounds.
-HugeEntry :: struct(c) {
+@repr(c)
+HugeEntry :: struct {
     /// Index of the owning [`TypeInfo`] record.
     index: u32,
     /// Full 64-bit byte size.
@@ -413,7 +448,8 @@ HugeEntry :: struct(c) {
 }
 
 /// Top-level header of a serialized module type-reflection blob.
-BlobHeader :: struct(c) {
+@repr(c)
+BlobHeader :: struct {
     /// Format magic bytes.
     magic: u32,
     /// Binary schema version.
@@ -441,7 +477,8 @@ BlobHeader :: struct(c) {
 }
 
 /// Runtime vtable header preceding trait-object (`dyn`) method pointers.
-VTableHeader :: struct(c) {
+@repr(c)
+VTableHeader :: struct {
     /// Concrete type size in bytes.
     size: u64,
     /// Concrete type alignment in bytes.

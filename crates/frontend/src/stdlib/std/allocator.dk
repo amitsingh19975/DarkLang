@@ -16,27 +16,28 @@ use core.ptr.{ Ptr }
 /// # Examples
 ///
 /// ```dark ignore
-/// a := Align { log2 = 4 } // 16-byte alignment
+/// a := Align.{ log2 = 4 } // 16-byte alignment
 /// assert(a.bytes() == 16)
 /// assert(a.alignUp(18) == 32)
 /// assert(a.isAligned(32))
 /// assert(!a.isAligned(18))
 /// ```
-Align :: struct(transparent) {
+@repr(transparent)
+Align :: struct {
     /// Base-2 logarithm of the alignment in bytes.
     log2: u8,
 }
 
 extend Align {
     /// Returns the required [`Align`] for type `T` from its reflection record.
-    of :: fn($T: type) -> Self = Self { log2 = T.Info.head.alignLog2 }
+    of :: fn($T: type) -> Self = .{ log2 = T.Info.head.alignLog2 }
 
     /// Returns this alignment as a power-of-two byte count.
     ///
     /// # Examples
     ///
     /// ```dark ignore
-    /// assert((Align { log2 = 3 }).bytes() == 8)
+    /// assert((Align.{ log2 = 3 }).bytes() == 8)
     /// ```
     bytes :: fn(self) -> usize = 1 << self.log2.to(usize)
 
@@ -45,7 +46,7 @@ extend Align {
     /// # Examples
     ///
     /// ```dark ignore
-    /// a := Align { log2 = 3 } // 8-byte alignment
+    /// a := Align.{ log2 = 3 } // 8-byte alignment
     /// assert(a.alignUp(0) == 0)
     /// assert(a.alignUp(9) == 16)
     /// ```
@@ -59,7 +60,7 @@ extend Align {
     /// # Examples
     ///
     /// ```dark ignore
-    /// a := Align { log2 = 3 } // 8-byte alignment
+    /// a := Align.{ log2 = 3 } // 8-byte alignment
     /// assert(a.isAligned(24))
     /// assert(!a.isAligned(20))
     /// ```
@@ -139,7 +140,7 @@ sysFree :: fn(p: move Ptr(u8), size: usize, align: usize)
 /// Immortal default system [`Allocator`] backed by the runtime heap.
 ///
 /// Out-of-memory conditions trap inside the runtime rather than returning `.none`.
-heap :: Allocator {
+heap :: Allocator.{
     allocFn  = { .some(sysAlloc(size, align.bytes())) },
     resizeFn = { (sysRealloc(p, oldSize, newSize, align.bytes()), true) },
     freeFn   = { sysFree(p, size, align.bytes()) },

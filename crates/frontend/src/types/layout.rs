@@ -1,6 +1,6 @@
 //! Sizes (frontend-arch.md section 2's `Sized`; frontend-syntax.md section 4): each type as the IR type it lowers to,
 //! laid out by DIL's own rules (`dil::parser::ir::layout`) for the target, so the front end and the IR agree on every
-//! offset. A struct is `struct<reorder, ...>` (`struct(c)`: C's order, `struct(packed)`: one integer of its fields'
+//! offset. A struct is `struct<reorder, ...>` (`@repr(c)`: C's order, `@repr(packed)`: one integer of its fields'
 //! bits); a union is its storage, an integer or an array of them; an enum with no payload is its tag, and one with
 //! payloads `struct<tag, payload storage>` in C's order.
 
@@ -11,7 +11,7 @@ use dark_lang_dil::parser::ir::layout::{Rules, bit_offsets_for, layout_for, phys
 use dark_lang_dil::parser::ir::types::{Dim, Field as IrField, FloatKind, StructLayout, Type as Ir, VecDim};
 use smallvec::{SmallVec, smallvec};
 
-use crate::comptime::value::CtValue;
+use crate::comptime::value::{CtValue, KeyPathStep};
 
 use crate::ids::{EntityId, TypeId};
 use crate::session::Session;
@@ -42,9 +42,9 @@ pub enum Unsized {
     Instance,
     /// It holds a compile-time-only value (`type`, a `.comptime` type).
     CompileTime,
-    /// `struct(opaque)`: used only behind a pointer.
+    /// `struct.opaque`: used only behind a pointer.
     Opaque,
-    /// `struct(transparent)` with other than one field.
+    /// `@repr(transparent)` struct with other than one field.
     NotOneField,
     /// Something it holds couldn't be made (reported already).
     Error,
@@ -128,7 +128,7 @@ impl<'a> Sizer<'a> {
                 if h.variant == Some(c.comptime) {
                     return Err(SizeStop::Unsized(Unsized::CompileTime, None));
                 }
-                if has(c.opaque) {
+                if h.variant == Some(c.opaque) {
                     return Err(SizeStop::Unsized(Unsized::Opaque, None));
                 }
                 let fields: SmallVec<[_; 8]> = h.fields.iter().filter(|f| !f.compile_time).collect();
@@ -364,5 +364,74 @@ impl<'a> Sizer<'a> {
             _ => Vec::new(),
         };
         Ok(Layout { size: l.size, align: l.align, ir, offsets, packed })
+    }
+
+    /// Computes size and alignment for any concrete frontend type `ty`.
+    pub fn type_layout(&self, ty: TypeId) -> Result<Layout, SizeStop> {
+        let ir = self.ir(ty)?;
+        self.of(ir, None)
+    }
+
+    /// Computes the total physical byte offset of `steps` starting from `root` (section 47).
+    /// Rejects `@repr(packed)` structs where fields live at bit offsets instead of byte offsets.
+    pub fn keypath_byte_offset(&self, root: TypeId, steps: &[KeyPathStep]) -> Result<u64, KeyPathOffsetErr> {
+        let c = &self.s.common;
+        let mut total = 0u64;
+        let mut cur = root;
+        for &step in steps {
+            match step {
+                KeyPathStep::Field(name) => {
+                    let Type::Nominal { entity, args } = self.s.types.get(cur) else {
+                        return Err(KeyPathOffsetErr::Invalid);
+                    };
+                    let (entity, args) = (*entity, args.clone());
+                    let Some(Header::Record(h)) = self.s.entities.header(entity) else {
+                        return Err(KeyPathOffsetErr::Invalid);
+                    };
+                    let Some(idx) = h.fields.iter().position(|f| f.name == name) else {
+                        return Err(KeyPathOffsetErr::Invalid);
+                    };
+                    let field_ty = crate::types::subst::subst(self.s, h.fields[idx].ty, entity, &args);
+                    if h.repr.contains(&c.transparent) {
+                        cur = field_ty;
+                        continue;
+                    }
+                    if h.repr.contains(&c.packed) {
+                        return Err(KeyPathOffsetErr::Packed { ty: cur, field: name });
+                    }
+                    let layout = self.instance(entity, &args)?;
+                    total += *layout.offsets.get(idx).ok_or(KeyPathOffsetErr::Invalid)?;
+                    cur = field_ty;
+                }
+                KeyPathStep::TupleIndex(idx) => {
+                    let Type::Tuple { elems, .. } = self.s.types.get(cur) else {
+                        return Err(KeyPathOffsetErr::Invalid);
+                    };
+                    let next = *elems.get(idx as usize).ok_or(KeyPathOffsetErr::Invalid)?;
+                    let ir = self.ir(cur)?;
+                    let layout = self.of(ir, Some(StructLayout::empty()))?;
+                    total += *layout.offsets.get(idx as usize).ok_or(KeyPathOffsetErr::Invalid)?;
+                    cur = next;
+                }
+            }
+        }
+        Ok(total)
+    }
+}
+
+/// Why a key path's runtime byte offset couldn't be computed.
+#[derive(Debug)]
+pub enum KeyPathOffsetErr {
+    /// A struct along the path is `@repr(packed)` (fields live at bit offsets, not byte offsets).
+    Packed { ty: TypeId, field: IdentifierId },
+    /// Sizing failed or waited on another unit.
+    Size(SizeStop),
+    /// The step didn't match the expected struct/tuple layout.
+    Invalid,
+}
+
+impl From<SizeStop> for KeyPathOffsetErr {
+    fn from(s: SizeStop) -> Self {
+        KeyPathOffsetErr::Size(s)
     }
 }

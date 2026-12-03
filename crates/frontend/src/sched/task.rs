@@ -364,7 +364,7 @@ impl SizeTask {
             Unsized::Instance => "it holds an instance of a generic type, which has no layout until generics are built",
             Unsized::CompileTime => "it holds a compile-time-only value",
             Unsized::Opaque => "it is opaque: use it behind a pointer",
-            Unsized::NotOneField => "`struct(transparent)` has exactly one field",
+            Unsized::NotOneField => "`@repr(transparent)` struct has exactly one field",
             Unsized::Error => unreachable!(),
         };
         let reason = match field {

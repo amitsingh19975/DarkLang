@@ -1101,6 +1101,7 @@ impl Reader<'_> {
             "@" => Tok::At,
             "#" => Tok::Hash,
             "$" => Tok::Dollar,
+            "\\" => Tok::Backslash,
             "=" => Tok::Eq,
             "->" => Tok::Arrow,
             "=>" => Tok::FatArrow,

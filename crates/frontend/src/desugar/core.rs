@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use dark_lang_common::value_store::IdentifierId;
 
-use crate::comptime::value::CtValue;
+use crate::comptime::value::{CtKeyPath, CtValue};
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::syntax::NodeId;
 
@@ -140,6 +140,15 @@ pub enum Cmp {
     Ge,
 }
 
+/// Where a concrete value coerced into a dynamic container (`FromDyn` / `FromDynOwned`) lives.
+#[derive(Clone, Copy, Debug)]
+pub enum DynSource {
+    /// A borrowable place (local or `inout` param, optionally projected to fields): passes its direct address.
+    Place(Place),
+    /// A temporary rvalue (or moved value for `FromDynOwned`).
+    Value(CoreId),
+}
+
 #[derive(Clone, Debug)]
 pub enum Kind {
     /// `()`: no run-time value.
@@ -174,6 +183,30 @@ pub enum Kind {
     /// `a == b`, `a <= b`, `a >= b` of integers or `bool`s (a pattern's literal or range).
     Compare { op: Cmp, a: CoreId, b: CoreId },
     Not(CoreId),
+    /// A key path lowered to its runtime `usize` byte offset (or variant index for `CasePath`).
+    KeyPathOffset(Box<CtKeyPath>),
+    /// Runtime key-path read `base[kp]` via byte-offset pointer load.
+    KeyPathGet { base: CoreId, kp: CoreId },
+    /// Runtime key-path write `place[kp] = value` via byte-offset pointer store.
+    KeyPathSet { place: Place, kp: CoreId, value: CoreId },
+    /// Dynamic coercion of a concrete value into a container conforming to `FromDyn(Tr)` / `FromDynOwned(Tr)`.
+    MakeDyn { source: DynSource, concrete: TypeId, trait_entity: EntityId, owned: bool },
+    /// Virtual method dispatch through a container conforming to `DynDispatch(Tr)`.
+    DynCall { receiver: CoreId, trait_entity: EntityId, slot: u32, args: CoreRange },
+    /// Virtual field read through a container conforming to `DynDispatch(Tr)`.
+    DynField { receiver: CoreId, trait_entity: EntityId, slot: u32 },
+    /// Indirect call through a function-typed value (`self.writeFn(data, n)` or `f(x)`).
+    IndirectCall { callee: CoreId, args: CoreRange },
+    /// `w.vtable()` on `Witness(T, Tr)` -> `Ptr(VTable(Tr))`.
+    WitnessVTable { concrete: TypeId, trait_ty: TypeId },
+    /// `w.method(\.m)` on `Witness(T, Tr)` -> erased thunk `fn(Ptr(u8), ...) -> R`.
+    WitnessMethod { concrete: TypeId, trait_ty: TypeId, name: IdentifierId },
+    /// `w.fieldOffset(\.f)` on `Witness(T, Tr)` -> compile-time `usize` byte offset.
+    WitnessFieldOffset { concrete: TypeId, trait_ty: TypeId, name: IdentifierId },
+    /// `w.size()` / `w.align()` on `Witness(T, Tr)` -> compile-time `usize`.
+    WitnessLayout { concrete: TypeId, align: bool },
+    /// `vtable.size()` / `vtable.align()` on `Ptr(VTable(Tr))` -> load word 0 / word 1 from vtable.
+    VTableMeta { vtable: CoreId, align: bool },
     /// `#ir(%x = v, !T = type) -> R { IR }` (the form node): the values and the types it binds.
     Ir { form: NodeId, values: Box<[(IdentifierId, CoreId)]>, types: Box<[(IdentifierId, NodeId)]> },
     /// Statements in order, then the value (none: `()`).

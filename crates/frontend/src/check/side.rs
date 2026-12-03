@@ -6,6 +6,7 @@
 
 use dark_lang_common::index::Index;
 
+use crate::comptime::value::CtKeyPath;
 use crate::ids::{EntityId, TypeId};
 use crate::syntax::NodeId;
 
@@ -89,6 +90,31 @@ pub enum Iteration {
     Indexed { iter: Option<EntityId>, len: EntityId, at: EntityId },
 }
 
+/// Resolved dynamic-dispatch operation at a CST node (`Dyn`, `FromDyn`, `DynDispatch`, section 20).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DynInfo {
+    /// Implicit or explicit coercion of expression `n` from `concrete` to `target_ty` (`Dyn(Tr)`, `FastWriter`, etc.).
+    Coerce {
+        concrete: TypeId,
+        trait_entity: EntityId,
+        target_ty: TypeId,
+        owned: bool,
+    },
+    /// Virtual method call `d.foo(args...)` on a `DynDispatch(Tr)` container.
+    Call {
+        trait_entity: EntityId,
+        slot: u32,
+        receiver_mode: crate::types::header::Mode,
+        result: TypeId,
+    },
+    /// Virtual field read `d.name` on a `DynDispatch(Tr)` container (from `r.field`).
+    Field {
+        trait_entity: EntityId,
+        slot: u32,
+        ty: TypeId,
+    },
+}
+
 pub struct Side {
     /// Node-id base offset (`0` for a full-file side table; `start` for a per-body sliced table during parallel checks).
     pub base: usize,
@@ -103,6 +129,12 @@ pub struct Side {
     /// An `if`/`#if` arm's condition known at compile time (`if T == i32`, `#if`): only the arm it picks is checked.
     pub known: Vec<(NodeId, bool)>,
     known_sorted: bool,
+    /// Resolved key path metadata (`\Point.y`, `\.name`, `\Writer.write`, `\Option(i32).some`).
+    pub keypaths: Vec<(NodeId, CtKeyPath)>,
+    keypaths_sorted: bool,
+    /// Resolved dynamic-dispatch coercions, virtual method calls, and virtual field reads.
+    pub dyn_ops: Vec<(NodeId, DynInfo)>,
+    dyn_ops_sorted: bool,
 }
 
 const _: () = {
@@ -127,6 +159,10 @@ impl Side {
             iterations_sorted: true,
             known: Vec::new(),
             known_sorted: true,
+            keypaths: Vec::new(),
+            keypaths_sorted: true,
+            dyn_ops: Vec::new(),
+            dyn_ops_sorted: true,
         }
     }
 
@@ -143,6 +179,10 @@ impl Side {
         self.iterations_sorted = true;
         self.known.clear();
         self.known_sorted = true;
+        self.keypaths.clear();
+        self.keypaths_sorted = true;
+        self.dyn_ops.clear();
+        self.dyn_ops_sorted = true;
     }
 
     /// Records how the `for` clause over `iterable` iterates.
@@ -197,6 +237,58 @@ impl Side {
         }
     }
 
+    /// Records a resolved key path for CST node `n`.
+    #[inline]
+    pub(crate) fn set_keypath(&mut self, n: NodeId, kp: CtKeyPath) {
+        if let Some(last) = self.keypaths.last_mut() {
+            if last.0 == n {
+                last.1 = kp;
+                return;
+            }
+            if last.0 > n {
+                self.keypaths_sorted = false;
+            }
+        }
+        self.keypaths.push((n, kp));
+    }
+
+    /// Appends a batch of `(NodeId, CtKeyPath)` entries from a completed body.
+    #[inline]
+    pub(crate) fn extend_keypaths(&mut self, items: impl IntoIterator<Item = (NodeId, CtKeyPath)>) {
+        if self.keypaths.is_empty() {
+            self.keypaths.reserve(8);
+        }
+        for (k, v) in items {
+            self.set_keypath(k, v);
+        }
+    }
+
+    /// Records a resolved dynamic-dispatch operation for CST node `n`.
+    #[inline]
+    pub(crate) fn set_dyn(&mut self, n: NodeId, info: DynInfo) {
+        if let Some(last) = self.dyn_ops.last_mut() {
+            if last.0 == n {
+                last.1 = info;
+                return;
+            }
+            if last.0 > n {
+                self.dyn_ops_sorted = false;
+            }
+        }
+        self.dyn_ops.push((n, info));
+    }
+
+    /// Appends a batch of `(NodeId, DynInfo)` entries from a completed body.
+    #[inline]
+    pub(crate) fn extend_dyn_ops(&mut self, items: impl IntoIterator<Item = (NodeId, DynInfo)>) {
+        if self.dyn_ops.is_empty() {
+            self.dyn_ops.reserve(8);
+        }
+        for (k, v) in items {
+            self.set_dyn(k, v);
+        }
+    }
+
     /// Merges non-unvisited entries from this body slice into the file's full side table (`dst.base == 0`),
     /// preserving any already-committed inner `#run` subtrees that this body jumped over.
     pub(crate) fn merge_into(&mut self, dst: &mut Side) {
@@ -221,6 +313,14 @@ impl Side {
         if !self.known.is_empty() {
             dst.extend_known(self.known.drain(..));
             self.known_sorted = true;
+        }
+        if !self.keypaths.is_empty() {
+            dst.extend_keypaths(self.keypaths.drain(..));
+            self.keypaths_sorted = true;
+        }
+        if !self.dyn_ops.is_empty() {
+            dst.extend_dyn_ops(self.dyn_ops.drain(..));
+            self.dyn_ops_sorted = true;
         }
     }
 }
@@ -405,6 +505,38 @@ impl Side {
                 .rev()
                 .find(|&&(k, _)| k == iterable)
                 .map(|&(_, v)| v)
+        }
+    }
+
+    /// The resolved key path at CST node `n`, if any.
+    #[inline]
+    pub fn keypath(&self, n: NodeId) -> Option<&CtKeyPath> {
+        if self.keypaths.is_empty() {
+            return None;
+        }
+        if self.keypaths_sorted {
+            self.keypaths
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map(|i| &self.keypaths[i].1)
+        } else {
+            self.keypaths.iter().rev().find(|(k, _)| *k == n).map(|(_, v)| v)
+        }
+    }
+
+    /// The resolved dynamic-dispatch operation at CST node `n`, if any.
+    #[inline]
+    pub fn dyn_op(&self, n: NodeId) -> Option<&DynInfo> {
+        if self.dyn_ops.is_empty() {
+            return None;
+        }
+        if self.dyn_ops_sorted {
+            self.dyn_ops
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map(|i| &self.dyn_ops[i].1)
+        } else {
+            self.dyn_ops.iter().rev().find(|(k, _)| *k == n).map(|(_, v)| v)
         }
     }
 

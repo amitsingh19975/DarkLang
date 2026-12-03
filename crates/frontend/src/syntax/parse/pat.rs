@@ -37,28 +37,25 @@ impl Parser<'_> {
                 self.finish(m, K::PatBind)
             }
             Tok::Identifier | Tok::RawIdentifier => {
-                // `Shape.circle(r)`, `Point{ x }`, or a binder
-                let upper = self
-                    .text(self.pos)
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_uppercase);
-                let next = self.kind_at(self.pos + 1);
-                if upper && self.glued(self.pos + 1) && matches!(next, Tok::Dot | Tok::LBrace) {
-                    self.path();
-                    if self.at(Tok::LBrace) {
-                        self.within(true, |p| {
-                            p.list(|p| {
-                                let fm = p.mark();
-                                p.name("a field name");
-                                if p.eat(Tok::Eq) {
-                                    p.pattern();
-                                } else {
-                                    p.none();
-                                }
-                                p.finish(fm, K::PatField);
-                            })
-                        });
+                // `Shape.circle(r)`, `Point.{ x }`, `m.Point.{ x }`, or a binder `x`
+                if self.glued(self.pos + 1) && self.kind_at(self.pos + 1) == Tok::Dot {
+                    let pm = self.mark();
+                    self.name("a name");
+                    while self.at(Tok::Dot)
+                        && self.glued(self.pos)
+                        && !(self.kind_at(self.pos + 1) == Tok::LBrace && self.glued(self.pos + 1))
+                    {
+                        self.bump();
+                        self.name("a name after `.`");
+                        self.finish(pm, K::Member);
+                    }
+                    if self.at(Tok::Dot)
+                        && self.glued(self.pos)
+                        && self.kind_at(self.pos + 1) == Tok::LBrace
+                        && self.glued(self.pos + 1)
+                    {
+                        self.bump();
+                        self.pat_struct_fields();
                         return self.finish(m, K::PatStruct);
                     }
                     self.variant_args();
@@ -69,14 +66,20 @@ impl Parser<'_> {
                 self.finish(m, K::PatBind)
             }
             Tok::Dot => {
-                // a variant of the scrutinee's type
+                // `.{ x = 0, y }`: implicit struct pattern, or `.some(p)`: variant of the scrutinee's type
+                if self.kind_at(self.pos + 1) == Tok::LBrace && self.glued(self.pos + 1) {
+                    self.bump();
+                    self.none();
+                    self.pat_struct_fields();
+                    return self.finish(m, K::PatStruct);
+                }
                 let im = self.mark();
                 self.bump();
                 if matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier) {
                     self.bump();
                     self.finish(im, K::ImplicitMember);
                 } else {
-                    self.expected("a variant name after `.`");
+                    self.expected("a variant name or `{` after `.`");
                     self.finish(im, K::Error);
                 }
                 self.variant_args();
@@ -122,6 +125,22 @@ impl Parser<'_> {
     }
 
     /// `(p, q)` after a variant, if any.
+    /// `{ x = 0, y }`: fields of a struct pattern (`Point.{ x = 0, y }` or `.{ x = 0, y }`).
+    fn pat_struct_fields(&mut self) {
+        self.within(true, |p| {
+            p.list(|p| {
+                let fm = p.mark();
+                p.name("a field name");
+                if p.eat(Tok::Eq) {
+                    p.pattern();
+                } else {
+                    p.none();
+                }
+                p.finish(fm, K::PatField);
+            })
+        });
+    }
+
     fn variant_args(&mut self) {
         if self.at(Tok::LParen) && self.glued(self.pos) {
             self.within(true, |p| {

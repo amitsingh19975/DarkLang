@@ -12,7 +12,7 @@ use .allocator
 /// ```dark ignore
 /// with_custom_allocator :: fn(ctx, custom: in Allocator) {
 ///     // Override the ambient allocator for callees within this scope:
-///     local_ctx := Context { allocator = custom }
+///     local_ctx := Context.{ allocator = custom }
 ///     run_work(ctx = local_ctx)
 /// }
 /// ```

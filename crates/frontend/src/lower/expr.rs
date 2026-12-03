@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 use super::control::Counted;
 use super::{FnCx, Instance, Lowerer, Slot, place};
 use crate::comptime::value::CtValue;
-use crate::desugar::core::{Arg, Cmp, CoreId, CoreRange, Kind, LocalId, Place, Root};
+use crate::desugar::core::{Arg, Cmp, CoreId, CoreRange, DynSource, Kind, LocalId, Place, Root};
 use crate::ids::TypeId;
 use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K};
@@ -55,11 +55,17 @@ impl<'a> FnCx<'a> {
     pub(super) fn slots(&mut self, lw: &mut Lowerer, b: &mut Builder) -> Result<(), String> {
         let core = self.core;
         let mut need: SmallVec<[bool; 16]> = core.locals.iter().map(|l| l.assigned).collect();
+        let mut need_ptr: SmallVec<[bool; 16]> = SmallVec::from_elem(false, core.locals.len());
         // Single pass over `core.nodes` for both cf-loop counters and enum payload scratch slots.
         for node in &core.nodes {
             match &node.kind {
                 Kind::Counted { var, exits: true, .. } => {
                     need[var.0 as usize] = true;
+                }
+                Kind::MakeDyn { source: DynSource::Place(p), .. } => {
+                    if let Root::Local(l) = p.root {
+                        need_ptr[l.0 as usize] = true;
+                    }
                 }
                 Kind::Variant { .. } => {
                     let ety = self.concrete(node.ty);
@@ -77,19 +83,64 @@ impl<'a> FnCx<'a> {
                     let ety = self.concrete(core.node(*value).ty);
                     self.ensure_enum_scratch(lw, b, node.at, ety)?;
                 }
+                Kind::KeyPathGet { base, .. } => {
+                    let bty = self.concrete(core.node(*base).ty);
+                    self.ensure_type_scratch(lw, b, node.at, bty)?;
+                }
+                Kind::KeyPathSet { place, .. } => {
+                    let mut pty = self.concrete(place.ty);
+                    for &fname in core.fields(place.fields) {
+                        if let Some((ent, h, args)) = self.record(pty)
+                            && let Some(f) = h.fields.iter().find(|f| f.name == fname)
+                        {
+                            pty = crate::types::subst::subst(self.s, f.ty, ent, args);
+                        }
+                    }
+                    self.ensure_type_scratch(lw, b, node.at, pty)?;
+                }
                 _ => {}
             }
         }
         self.slots = Vec::with_capacity(core.locals.len());
         for (i, local) in core.locals.iter().enumerate() {
-            let slot = match (need[i], self.ir(lw, local.at, local.ty)?) {
-                (true, Some(ty)) => {
+            let slot = match (need_ptr[i], need[i], self.ir(lw, local.at, local.ty)?) {
+                (true, _, Some(ty)) => {
+                    let i64_ty = b.i64();
+                    let one = b.const_int(i64_ty, 1);
+                    let ptr_ty = b.ptr();
+                    let ptr = b
+                        .op("llvm.alloca")
+                        .operand(one)
+                        .attr("elem_type", Attr::ty(ty))
+                        .result(ptr_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .unwrap_or(Value::POISON);
+                    Slot::Ptr(ptr, ty)
+                }
+                (false, true, Some(ty)) => {
                     let m = b.memref::<i64>(&[], ty);
                     Slot::Mem(b.alloca(m, &[]))
                 }
                 _ => Slot::None,
             };
             self.slots.push(slot);
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn ensure_type_scratch(&mut self, lw: &mut Lowerer, b: &mut Builder, at: NodeId, ty: TypeId) -> Result<(), String> {
+        if let Some(ir) = self.ir(lw, at, ty)?
+            && !self.scratch.contains_key(&ir)
+        {
+            let i64 = b.i64();
+            let one = b.const_int(i64, 1);
+            let ptr = b.ptr();
+            let slot = b.op("llvm.alloca").operand(one).attr("elem_type", Attr::ty(ir)).result(ptr).build();
+            self.scratch.insert(ir, slot.iter().next().copied().unwrap_or(Value::POISON));
         }
         Ok(())
     }
@@ -265,6 +316,9 @@ impl<'a> FnCx<'a> {
                 let v = self.lower(lw, b, source, *value)?;
                 match (self.slots[local.0 as usize], v) {
                     (Slot::Mem(m), Some(v)) => b.store(v, m, &[]),
+                    (Slot::Ptr(p, _), Some(v)) => {
+                        b.op("llvm.store").operand(v).operand(p).build();
+                    }
                     (_, Some(v)) => self.slots[local.0 as usize] = Slot::Value(v),
                     _ => {}
                 }
@@ -321,6 +375,33 @@ impl<'a> FnCx<'a> {
                 let yes = b.const_bool(true);
                 Ok(Some(b.xori(v, yes)))
             }
+            Kind::KeyPathOffset(kp) => self.lower_keypath_offset(b, at, kp),
+            Kind::KeyPathGet { base, kp } => self.lower_keypath_get(lw, b, source, at, ty, *base, *kp),
+            Kind::KeyPathSet { place, kp, value } => {
+                self.lower_keypath_set(lw, b, source, at, place, *kp, *value)?;
+                Ok(None)
+            }
+            Kind::MakeDyn { source: dyn_src, concrete, owned, .. } => {
+                self.lower_make_dyn(lw, b, source, at, ty, *dyn_src, *concrete, *owned)
+            }
+            Kind::DynCall { receiver, slot, args, .. } => {
+                self.lower_dyn_call(lw, b, source, at, ty, *receiver, *slot, core.args(*args))
+            }
+            Kind::DynField { receiver, slot, .. } => self.lower_dyn_field(lw, b, source, at, ty, *receiver, *slot),
+            Kind::IndirectCall { callee, args } => {
+                self.lower_indirect_call(lw, b, source, at, ty, *callee, core.args(*args))
+            }
+            Kind::WitnessVTable { concrete, trait_ty } => {
+                self.lower_witness_vtable(lw, b, at, *concrete, *trait_ty)
+            }
+            Kind::WitnessMethod { concrete, trait_ty, name } => {
+                self.lower_witness_method(lw, b, at, *concrete, *trait_ty, *name)
+            }
+            Kind::WitnessFieldOffset { concrete, name, .. } => {
+                self.lower_witness_field_offset(b, at, *concrete, *name)
+            }
+            Kind::WitnessLayout { concrete, align } => self.lower_witness_layout(lw, b, at, *concrete, *align),
+            Kind::VTableMeta { vtable, align } => self.lower_vtable_meta(lw, b, source, at, *vtable, *align),
             Kind::Unreachable => {
                 if !b.is_terminated() {
                     b.op("llvm.unreachable").build();
@@ -375,9 +456,10 @@ impl<'a> FnCx<'a> {
     }
 
     /// A local's value: its SSA value, or its slot's.
-    fn read(&mut self, b: &mut Builder, l: LocalId) -> Option<Value> {
+    pub(super) fn read(&mut self, b: &mut Builder, l: LocalId) -> Option<Value> {
         match self.slots[l.0 as usize] {
             Slot::Mem(m) => Some(b.load(m, &[])),
+            Slot::Ptr(p, ty) => b.op("llvm.load").operand(p).result(ty).build().iter().next().copied(),
             Slot::Value(v) => Some(v),
             Slot::None => None,
         }
@@ -418,7 +500,8 @@ impl<'a> FnCx<'a> {
         let Some(Header::Function(h)) = self.s.entities.header(f) else {
             return Err(self.not_yet(at, "a call of something that is no function"));
         };
-        // the instance: each binder's type from its argument, the extension's from the receiver
+        // the instance: each binder's type from its arguments (including nested binders) and return type,
+        // the extension's from the receiver or static return type
         let binders: Box<[Option<TypeId>]> = if h.is_plain {
             Box::new([])
         } else {
@@ -427,12 +510,9 @@ impl<'a> FnCx<'a> {
             for (i, (p, a)) in h.params.iter().zip(args).enumerate() {
                 match a {
                     Arg::Value(_) | Arg::Place(_) => {
-                        if let Type::Param { owner, index } = *self.s.types.get(p.ty)
-                            && owner == f
-                            && (index as usize) < binders.len()
-                            && let Some(t) = self.arg_ty(a)
+                        if let Some(t) = self.arg_ty(a)
+                            && self.bind_param_types(p.ty, t, f, &mut binders)
                         {
-                            binders[index as usize] = Some(t);
                             generic = true;
                         }
                     }
@@ -441,6 +521,12 @@ impl<'a> FnCx<'a> {
                         binders[i] = Some(self.fold_type(*n)?);
                         generic = true;
                     }
+                }
+            }
+            if let Some(res_pat) = h.result {
+                let res_actual = self.concrete(core.node(id).ty);
+                if self.bind_param_types(res_pat, res_actual, f, &mut binders) {
+                    generic = true;
                 }
             }
             if generic { binders.into_iter().collect() } else { Box::new([]) }
@@ -455,6 +541,24 @@ impl<'a> FnCx<'a> {
             if let Some(r) = receiver {
                 crate::types::subst::unify(self.s, *target, r, x, &mut binds);
             }
+            // Static generic extension methods (`Box.empty()`, `Box(i32).empty()`, `Box.of(42)`):
+            // unify extension binders from arguments and/or the call's concrete return type.
+            if binds.iter().any(Option::is_none) {
+                for (p, a) in h.params.iter().zip(args) {
+                    if let Some(t) = self.arg_ty(a) {
+                        crate::types::subst::unify(self.s, p.ty, t, x, &mut binds);
+                    }
+                }
+            }
+            if binds.iter().any(Option::is_none) {
+                let res_actual = self.concrete(core.node(id).ty);
+                if let Some(res_pat) = h.result {
+                    crate::types::subst::unify(self.s, res_pat, res_actual, x, &mut binds);
+                }
+                if binds.iter().any(Option::is_none) {
+                    crate::types::subst::unify(self.s, *target, res_actual, x, &mut binds);
+                }
+            }
             match binds.into_iter().collect::<Option<Box<[CtValue]>>>() {
                 Some(a) => ext = a,
                 None => return Err(self.not_yet(at, "a call of a generic extension's member whose receiver doesn't say its arguments")),
@@ -462,6 +566,7 @@ impl<'a> FnCx<'a> {
         }
         let name = lw.name(self.s, Instance { f, binders, ext })?;
         let mut values: SmallVec<[Value; 4]> = SmallVec::new();
+        let mut ptr_writebacks: SmallVec<[(Value, Value); 2]> = SmallVec::new();
         for a in args {
             match a {
                 Arg::Value(v) => {
@@ -469,15 +574,42 @@ impl<'a> FnCx<'a> {
                         values.push(v);
                     }
                 }
-                // `inout`: the place's slot
-                Arg::Place(p) => values.push(self.address(at, p)?),
+                // `inout`: the place's slot (or copy-in/copy-out if the local lives in an address-taken `Slot::Ptr`)
+                Arg::Place(p) => {
+                    if p.fields.is_empty()
+                        && let Root::Local(l) = p.root
+                        && let Slot::Ptr(ptr, ty) = self.slots[l.0 as usize]
+                    {
+                        let loaded = b
+                            .op("llvm.load")
+                            .operand(ptr)
+                            .result(ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .ok_or_else(|| self.not_yet(at, "loading `Slot::Ptr` for `inout`"))?;
+                        let mem_ty = b.memref::<i64>(&[], ty);
+                        let tmp_slot = b.alloca(mem_ty, &[]);
+                        b.store(loaded, tmp_slot, &[]);
+                        values.push(tmp_slot);
+                        ptr_writebacks.push((tmp_slot, ptr));
+                    } else {
+                        values.push(self.address(at, p)?);
+                    }
+                }
                 Arg::Type(_) => {}
             }
         }
         self.locate(b, source, at);
         let result: SmallVec<[Ty; 1]> = self.ir(lw, at, core.node(id).ty)?.into_iter().collect();
         let out = b.op("func.call").operands(&values).results(&result).attr("callee", Attr::sym(name)).build();
-        Ok(out.iter().next().copied())
+        let ret = out.iter().next().copied();
+        for (tmp_slot, ptr) in ptr_writebacks {
+            let updated = b.load(tmp_slot, &[]);
+            b.op("llvm.store").operand(updated).operand(ptr).build();
+        }
+        Ok(ret)
     }
 
     /// Lowers a `@compiler(Target.*)` hook directly to DIL constants.
@@ -746,6 +878,60 @@ impl<'a> FnCx<'a> {
         self.h.params.get(i as usize).is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
     }
 
+    /// Structurally extracts concrete types for `owner`'s `Type::Param` binders by matching `pattern` against `actual`.
+    /// Returns true if any binder belonging to `owner` was bound.
+    fn bind_param_types(
+        &self,
+        pattern: TypeId,
+        actual: TypeId,
+        owner: crate::ids::EntityId,
+        binders: &mut SmallVec<[Option<TypeId>; 4]>,
+    ) -> bool {
+        if !crate::types::subst::holds_param_of(self.s, pattern, owner) {
+            return false;
+        }
+        let types = &self.s.types;
+        match (types.get(pattern), types.get(actual)) {
+            (Type::Param { owner: o, index }, _) if *o == owner => {
+                let i = *index as usize;
+                if binders.len() <= i {
+                    binders.resize(i + 1, None);
+                }
+                binders[i] = Some(actual);
+                true
+            }
+            (Type::Nominal { entity: a, args: pa }, Type::Nominal { entity: b, args: aa })
+                if a == b && pa.len() == aa.len() =>
+            {
+                let mut bound = false;
+                for (p, act) in pa.iter().zip(aa.iter()) {
+                    if let (CtValue::Type(pt), CtValue::Type(at)) = (p, act) {
+                        bound |= self.bind_param_types(*pt, *at, owner, binders);
+                    }
+                }
+                bound
+            }
+            (Type::Ptr { pointee: p }, Type::Ptr { pointee: a }) => self.bind_param_types(*p, *a, owner, binders),
+            (Type::Array { elem: p, .. }, Type::Array { elem: a, .. }) => self.bind_param_types(*p, *a, owner, binders),
+            (Type::Tuple { elems: pe, .. }, Type::Tuple { elems: ae, .. }) if pe.len() == ae.len() => {
+                let mut bound = false;
+                for (&p, &a) in pe.iter().zip(ae.iter()) {
+                    bound |= self.bind_param_types(p, a, owner, binders);
+                }
+                bound
+            }
+            (Type::Fn { params: pp, result: pr }, Type::Fn { params: ap, result: ar }) if pp.len() == ap.len() => {
+                let mut bound = false;
+                for (&p, &a) in pp.iter().zip(ap.iter()) {
+                    bound |= self.bind_param_types(p, a, owner, binders);
+                }
+                bound |= self.bind_param_types(*pr, *ar, owner, binders);
+                bound
+            }
+            _ => false,
+        }
+    }
+
     /// The concrete type of a call's argument (a place's is its value's).
     fn arg_ty(&self, a: &Arg) -> Option<TypeId> {
         match a {
@@ -797,6 +983,9 @@ impl<'a> FnCx<'a> {
         match p.root {
             Root::Local(l) => match self.slots[l.0 as usize] {
                 Slot::Mem(m) => b.store(value, m, &[]),
+                Slot::Ptr(ptr, _) => {
+                    b.op("llvm.store").operand(value).operand(ptr).build();
+                }
                 _ => self.slots[l.0 as usize] = Slot::Value(value),
             },
             Root::Param(_) => {
@@ -826,6 +1015,142 @@ impl<'a> FnCx<'a> {
         };
         let _ = lw;
         Ok(b.struct_insert(inner, base, text))
+    }
+
+    // MARK: KeyPaths
+
+    fn lower_keypath_offset(&self, b: &mut Builder, at: NodeId, kp: &crate::comptime::value::CtKeyPath) -> Result<Option<Value>, String> {
+        use crate::comptime::value::CtKeyPath;
+        use crate::types::layout::{KeyPathOffsetErr, Sizer};
+        match kp {
+            CtKeyPath::Field { root, steps, .. } => {
+                let root = self.concrete(*root);
+                let sizer = Sizer::eager(self.s, self.stages);
+                let off = match sizer.keypath_byte_offset(root, steps) {
+                    Ok(off) => off,
+                    Err(KeyPathOffsetErr::Packed { field, .. }) => {
+                        let fname = self.s.stores.identifiers().get(field);
+                        return Err(self.not_yet(at, &format!("a runtime KeyPath into `@repr(packed)` field `{fname}`")));
+                    }
+                    Err(_) => return Err(self.not_yet(at, "computing key path byte offset")),
+                };
+                Ok(Some(b.const_int(b.index(), i128::from(off))))
+            }
+            CtKeyPath::Case { index, .. } => Ok(Some(b.const_int(b.index(), i128::from(*index)))),
+            CtKeyPath::Member { .. } => Ok(None),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_keypath_get(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        val_ty: TypeId,
+        base: CoreId,
+        kp: CoreId,
+    ) -> Result<Option<Value>, String> {
+        let base_ty = self.concrete(self.core.node(base).ty);
+        let base_val = self.lower(lw, b, source, base)?.ok_or_else(|| self.not_yet(at, "indexing a zero-sized value by KeyPath"))?;
+        let kp_val = self.lower(lw, b, source, kp)?.ok_or_else(|| self.not_yet(at, "a KeyPath of no run-time value"))?;
+        let Some(val_ir) = self.ir(lw, at, val_ty)? else {
+            return Ok(None);
+        };
+        let base_ir = self.ir(lw, at, base_ty)?.ok_or_else(|| self.not_yet(at, "a KeyPath base of no run-time value"))?;
+        let slot = self.scratch.get(&base_ir).copied().ok_or_else(|| self.not_yet(at, "missing KeyPath scratch slot"))?;
+        let ptr_ty = b.ptr();
+        let i8_ty = b.i8();
+        b.op("llvm.store").operand(base_val).operand(slot).build();
+        let field_ptr = b
+            .op("llvm.getelementptr")
+            .operand(slot)
+            .operand(kp_val)
+            .result(ptr_ty)
+            .attr("elem_type", Attr::ty(i8_ty))
+            .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "KeyPath GEP"))?;
+        let loaded = b
+            .op("llvm.load")
+            .operand(field_ptr)
+            .result(val_ir)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "KeyPath load"))?;
+        Ok(Some(loaded))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_keypath_set(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        place: &Place,
+        kp: CoreId,
+        value: CoreId,
+    ) -> Result<(), String> {
+        let kp_val = self.lower(lw, b, source, kp)?.ok_or_else(|| self.not_yet(at, "a KeyPath of no run-time value"))?;
+        let Some(new_val) = self.lower(lw, b, source, value)? else {
+            return Ok(());
+        };
+        // Read current target struct value from `place` (walking any prefix `place.fields`)
+        let mut cur_ty = self.concrete(place.ty);
+        let mut cur_val = match place.root {
+            Root::Local(l) => self.read(b, l),
+            Root::Param(_) => {
+                let m = self.address(at, &Place { root: place.root, fields: CoreRange::EMPTY, ty: place.ty })?;
+                Some(b.load(m, &[]))
+            }
+        }
+        .ok_or_else(|| self.not_yet(at, "assigning through a KeyPath on a zero-sized value"))?;
+        let fields: SmallVec<[IdentifierId; 4]> = self.core.fields(place.fields).into();
+        for &fname in &fields {
+            let (entity, h, args) = self.record(cur_ty).ok_or_else(|| self.not_yet(at, "a field of a non-struct"))?;
+            let f = h.fields.iter().find(|f| f.name == fname).ok_or_else(|| self.not_yet(at, "missing struct field"))?;
+            let fty = crate::types::subst::subst(self.s, f.ty, entity, args);
+            if !self.transparent(h) {
+                let text = self.s.stores.identifiers().get(fname);
+                cur_val = b.struct_extract(cur_val, text);
+            }
+            cur_ty = fty;
+        }
+        let target_ir = self.ir(lw, at, cur_ty)?.ok_or_else(|| self.not_yet(at, "a KeyPath target of no run-time value"))?;
+        let slot = self.scratch.get(&target_ir).copied().ok_or_else(|| self.not_yet(at, "missing KeyPath scratch slot"))?;
+        let ptr_ty = b.ptr();
+        let i8_ty = b.i8();
+        b.op("llvm.store").operand(cur_val).operand(slot).build();
+        let field_ptr = b
+            .op("llvm.getelementptr")
+            .operand(slot)
+            .operand(kp_val)
+            .result(ptr_ty)
+            .attr("elem_type", Attr::ty(i8_ty))
+            .attr("rawConstantIndices", Attr::List(vec![Attr::Int(i64::from(i32::MIN).into())]))
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "KeyPath GEP"))?;
+        b.op("llvm.store").operand(new_val).operand(field_ptr).build();
+        let updated = b
+            .op("llvm.load")
+            .operand(slot)
+            .result(target_ir)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "KeyPath reload"))?;
+        self.write(lw, b, at, place, updated)
     }
 }
 

@@ -395,7 +395,15 @@ impl<'a> Desugarer<'a> {
         let unit = self.unit();
         match t.kind(n) {
             K::Var => {
+                let name = t.child(n, 1);
                 let value = t.child(n, 3);
+                if t.kind(name) == K::Name && self.ident(name) == Some(self.s.common.wildcard) {
+                    return if t.kind(value) == K::None {
+                        Ok(self.node(Kind::Unit, unit, n))
+                    } else {
+                        self.expr(value)
+                    };
+                }
                 if t.kind(value) == K::None {
                     return Err(self.not_yet(n, "a local with no value"));
                 }
@@ -403,6 +411,13 @@ impl<'a> Desugarer<'a> {
                 let ty = self.side.ty(n).ok_or_else(|| self.not_yet(n, "a local of no type"))?;
                 let local = self.local(n, ty);
                 Ok(self.node(Kind::Let { local, value: v }, unit, n))
+            }
+            K::Const => {
+                let name = t.child(n, 1);
+                if t.kind(name) == K::Name && self.ident(name) == Some(self.s.common.wildcard) {
+                    return Ok(self.node(Kind::Unit, unit, n));
+                }
+                Err(self.not_yet(n, "a local constant"))
             }
             K::Discard => self.expr(t.child(n, 0)),
             K::Return => {
@@ -473,6 +488,16 @@ impl<'a> Desugarer<'a> {
             }
             K::Assign => {
                 let (lhs, rhs) = (t.child(n, 0), t.child(n, 1));
+                if t.kind(lhs) == K::Name && self.ident(lhs) == Some(self.s.common.wildcard) {
+                    return self.expr(rhs);
+                }
+                if t.kind(lhs) == K::Index {
+                    let base = t.child(lhs, 0);
+                    let idx = t.child(lhs, 1);
+                    if let Some(kp_set) = self.desugar_keypath_assign(n, base, idx, rhs)? {
+                        return Ok(kp_set);
+                    }
+                }
                 let place = self.place(lhs)?;
                 let v = self.expr(rhs)?;
                 Ok(self.node(Kind::Assign { place, value: v }, unit, n))
@@ -544,7 +569,7 @@ impl<'a> Desugarer<'a> {
 /// Whether a statement of this kind is an expression (its value may be its block's).
 #[inline]
 fn is_expression(kind: K) -> bool {
-    !matches!(kind, K::Var | K::Discard | K::Return | K::Break | K::Continue | K::Assign | K::Labeled | K::Defer)
+    !matches!(kind, K::Var | K::Const | K::Discard | K::Return | K::Break | K::Continue | K::Assign | K::Labeled | K::Defer)
 }
 
 #[inline]

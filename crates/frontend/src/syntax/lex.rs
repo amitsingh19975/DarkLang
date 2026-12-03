@@ -92,6 +92,7 @@ impl Language for Dark {
             b'@' => Tok::At,
             b'#' => Tok::Hash,
             b'$' => Tok::Dollar,
+            b'\\' => Tok::Backslash,
             b':' if bytes.get(pos + 1) == Some(&b':') => {
                 lx.token(Tok::ColonColon, pos);
                 return pos + 2;
@@ -168,7 +169,7 @@ impl Language for Dark {
     }
 
     fn starts_token(b: u8) -> bool {
-        matches!(b, b',' | b';' | b':' | b'@' | b'#' | b'$') || is_op_char(b as char)
+        matches!(b, b',' | b';' | b':' | b'@' | b'#' | b'$' | b'\\') || is_op_char(b as char)
     }
 
     // a declaration's line: at column 0, and not the end of a body. IR sections are inside bodies, so a cut here is

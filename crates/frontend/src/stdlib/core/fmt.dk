@@ -37,7 +37,7 @@ extend Writer {
 // =====================================================================================================================
 
 /// Horizontal padding alignment within a minimum field width.
-TextAlign :: enum(u8) {
+TextAlign :: enum: u8 {
     /// Left-align value and pad on the right.
     left,
     /// Right-align value and pad on the left.
@@ -47,7 +47,7 @@ TextAlign :: enum(u8) {
 }
 
 /// Sign display policy for formatted numbers.
-Sign :: enum(u8) {
+Sign :: enum: u8 {
     /// Emit `-` on negative numbers only (default).
     minus,
     /// Always emit `+` or `-`.
@@ -57,7 +57,7 @@ Sign :: enum(u8) {
 }
 
 /// Presentation style requested by a format specifier.
-Style :: enum(u8) {
+Style :: enum: u8 {
     /// Human-readable display (`{x}`).
     display,
     /// Programmer-facing debug output (`{x:?}`).
@@ -138,7 +138,7 @@ Display :: trait {
 ///
 /// ```dark ignore
 /// Point :: struct { x: i32, y: i32 }
-/// p := Point { x = 3, y = 4 }
+/// p := Point.{ x = 3, y = 4 }
 ///
 /// // Formats as `Point { x: 3, y: 4 }` without writing any boilerplate:
 /// io.print("{p:?}")
@@ -178,7 +178,7 @@ debugFields :: fn(x: $T, w: inout Writer, f: Format) {
 /// Captures literal fragments and value formatters without allocating until [`Text.writeTo`]
 /// streams them into a [`Writer`].
 @compiler(Interp.Text)
-Text :: struct(opaque)
+Text :: struct.opaque
 
 extend Text {
     /// Formats and writes every piece of this interpolated text into [`w`].

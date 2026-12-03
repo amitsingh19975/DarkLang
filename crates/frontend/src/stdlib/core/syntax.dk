@@ -1,7 +1,7 @@
 //! Extensible syntax forms, quoted [`Code`] manipulation, and Dark's built-in control-flow grammar.
 //!
-//! Defines the compiler-opaque syntax handles ([`Token`], [`Ident`], [`Code`], [`Span`],
-//! [`ShapeId`], [`Builder`]), the `fn.syntax` flavour, and the core language forms
+//! Defines the compiler-opaque syntax handles ([`Token`], [`Ident`], [`Code`],
+//! [`ShapeId`], [`Builder`]), source spans ([`Span`]), the `fn.syntax` flavour, and the core language forms
 //! (`if`, `#if`, `using #if`, `match`, `#match`, `for`, `while`, `#for`, `for.parallel`,
 //! `for.reduce`, and `#ir`).
 //!
@@ -23,17 +23,25 @@ use .base
 builtin :: use @compiler(builtin)
 
 /// Opaque compile-time handle to a single lexed token.
-@compiler(Token)   Token   :: struct(opaque)
+@compiler(Token)   Token   :: struct.opaque
 /// Opaque compile-time handle to an interned identifier name.
-@compiler(Ident)   Ident   :: struct(opaque)
+@compiler(Ident)   Ident   :: struct.opaque
 /// Opaque compile-time handle to a parsed syntax fragment produced by `#code { ... }`, [`Code.parse`], or `builtin.node.*`.
-@compiler(Code)    Code    :: struct(opaque)
-/// Opaque compile-time handle to a source byte range.
-@compiler(Span)    Span    :: struct(opaque)
+@compiler(Code)    Code    :: struct.opaque
+/// Source location pointing to a file, line, and column.
+@compiler(Span)
+Span :: struct {
+    /// Source filename.
+    file: str,
+    /// 1-based starting line number.
+    line: NonZero(u32),
+    /// 1-based starting column number.
+    col:  NonZero(u32),
+}
 /// Opaque compile-time handle to a declared syntax sub-pattern.
-@compiler(ShapeId) ShapeId :: struct(opaque)
+@compiler(ShapeId) ShapeId :: struct.opaque
 /// Opaque compile-time handle to a syntax form's AST builder function.
-@compiler(Builder) Builder :: struct(opaque)
+@compiler(Builder) Builder :: struct.opaque
 
 extend Token {
     /// Formats this token as written in source.
@@ -446,20 +454,6 @@ Form :: enum.comptime {
     other,
 }
 
-extend Span {
-    /// Formats this source span (`file:line:col`).
-    @compiler(Span.show)  show  :: fn(self, w: inout Writer, f: Format)
-    /// Debug-formats this source span.
-    @compiler(Span.debug) debug :: fn(self, w: inout Writer, f: Format)
-
-    /// Returns the source filename bytes of this span.
-    @compiler(Span.file) file :: fn(self) -> Slice(u8)
-    /// Returns the 1-based starting line number.
-    @compiler(Span.line) line :: fn(self) -> u32
-    /// Returns the 1-based starting column number.
-    @compiler(Span.col)  col  :: fn(self) -> u32
-}
-
 // =====================================================================================================================
 // Flavours. The grammar of a flavour's parameter list is itself syntax, so the helpers it is made of are written as the
 // `Syntax` values `fn.syntax` stands for, which need no flavour. The order matters: these four, then `fn.syntax`;
@@ -468,7 +462,7 @@ extend Span {
 
 // `: k` after an item's name; `k` is evaluated at comptime as a Kind
 @private
-KindAnn :: Syntax(Kind){
+KindAnn :: Syntax(Kind).{
     sig = .{ result = .none, items = [
         .{ name = ":" },
         .{ name = k, kind = .expr } ] },
@@ -477,7 +471,7 @@ KindAnn :: Syntax(Kind){
 
 // one item of a form's list: `name` or `name: kind`, where the name is an identifier or an exact token
 @private
-ItemPat :: Syntax(Item){
+ItemPat :: Syntax(Item).{
     sig = .{ result = .none, items = [
         .{ name = name, kind = .oneOf(.iden, .token) },
         .{ name = ann,  kind = .opt(KindAnn) } ] },
@@ -487,7 +481,7 @@ ItemPat :: Syntax(Item){
 // `.glued` between two items: the next token follows the previous one with no whitespace (`"#", .glued, "if"`). It is data here, so its own
 // second token is marked glued directly instead of through the flavour that this pattern helps to define.
 @private
-GluePat :: Syntax(Glue){
+GluePat :: Syntax(Glue).{
     sig = .{ result = .none, items = [
         .{ name = "." },
         .{ name = "glued", glued = true } ] },
@@ -497,7 +491,7 @@ GluePat :: Syntax(Glue){
 // `-> stmt`: only the names of `Category` are accepted, so a wrong one is an error at the token and completion and hover list the
 // possible results (`stmt`, `expr`, `item`, `type`, `pat`) from the signature
 @private
-ResultAnn :: Syntax(Category){
+ResultAnn :: Syntax(Category).{
     sig = .{ result = .none, items = [
         .{ name = "->" },
         .{ name = c, kind = builtin.syntax.variants(Category) } ] },

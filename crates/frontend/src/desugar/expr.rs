@@ -5,10 +5,10 @@ use std::sync::Arc;
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use super::core::{Arg, CoreId, CoreRange, Kind};
+use super::core::{Arg, CoreId, CoreRange, DynSource, Kind, Place, Root};
 use super::{Desugarer, strip_ref};
-use crate::check::side::{NodeState, Resolution};
-use crate::comptime::value::CtValue;
+use crate::check::side::{DynInfo, NodeState, Resolution};
+use crate::comptime::value::{CtKeyPath, CtValue, KeyPathStep};
 use crate::ids::TypeId;
 use crate::syntax::forms::BuiltinForm;
 use crate::syntax::{NodeId, NodeKind as K, Tok};
@@ -52,6 +52,24 @@ impl<'a> Desugarer<'a> {
     }
 
     pub(super) fn expr(&mut self, n: NodeId) -> Result<CoreId, String> {
+        if let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) = self.side.dyn_op(n) {
+            // `x.asDyn(Tr)`: receiver `x` is the concrete source; otherwise `n` itself is.
+            let src = if self.tree.kind(n) == K::Call && self.tree.kind(self.tree.child(n, 0)) == K::Member {
+                let callee = self.tree.child(n, 0);
+                if self.ident(self.tree.child(callee, 1)).is_some_and(|id| self.s.stores.identifiers().get(id) == "asDyn") {
+                    self.tree.child(callee, 0)
+                } else {
+                    n
+                }
+            } else {
+                n
+            };
+            return self.desugar_make_dyn(n, src, concrete, trait_entity, target_ty, owned);
+        }
+        self.expr_raw(n)
+    }
+
+    fn expr_raw(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         match t.kind(n) {
             K::Paren => self.expr(t.child(n, 0)),
@@ -156,6 +174,8 @@ impl<'a> Desugarer<'a> {
             K::Call => self.call(n),
             K::Str => self.string(n),
             K::StructLit | K::ImplicitStruct => self.struct_value(n),
+            K::KeyPath => self.keypath(n),
+            K::Index => self.index(n),
             K::Member => self.member(n),
             K::Is | K::NotIs => self.is(n),
             K::Form => match t.builtin_form(n) {
@@ -173,7 +193,7 @@ impl<'a> Desugarer<'a> {
                 Some(BuiltinForm::For) => self.for_loop(n),
                 _ => Err(self.not_yet(n, "this form")),
             },
-            K::Var | K::Discard | K::Return | K::Break | K::Continue | K::Labeled | K::Assign => self.stmt(n),
+            K::Var | K::Const | K::Discard | K::Return | K::Break | K::Continue | K::Labeled | K::Assign => self.stmt(n),
             kind => Err(self.not_yet(n, &format!("`{}`", kind.name()))),
         }
     }
@@ -274,6 +294,18 @@ impl<'a> Desugarer<'a> {
     fn call(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let callee = t.child(n, 0);
+        // Virtual dispatch call through `DynDispatch(Tr)` (`d.area()`, `d.add(5)`)
+        if let Some(&DynInfo::Call { trait_entity, slot, result, .. }) = self.side.dyn_op(n) {
+            let base = t.child(callee, 0);
+            let receiver = self.expr(base)?;
+            let mut out = SmallVec::<[Arg; 4]>::new();
+            for a in t.nodes(n).skip(1).collect::<SmallVec<[NodeId; 4]>>() {
+                let a = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
+                out.push(Arg::Value(self.expr(a)?));
+            }
+            let args = self.push_args(&out);
+            return Ok(self.node(Kind::DynCall { receiver, trait_entity, slot, args }, result, n));
+        }
         // a variant: `.some(x)`, `Shape.circle(r)`
         let variant_name = match t.kind(callee) {
             K::ImplicitMember => t.tokens(callee).find(|&at| self.tokens.get_kind(at) == Tok::Identifier).map(|at| self.tokens.get_identifier(at)),
@@ -293,6 +325,22 @@ impl<'a> Desugarer<'a> {
             }
             let payload = self.push_items(&payload);
             return Ok(self.node(Kind::Variant { index, payload }, ty, n));
+        }
+        // Indirect call through a function-typed value (`self.writeFn(data, n)` or `f(x)`)
+        if self.side.res(n) == Resolution::None
+            && !matches!(self.side.res(callee), Resolution::Entity(_))
+            && let Ok(callee_ty) = self.ty(callee)
+            && matches!(self.s.types.get(callee_ty), Type::Fn { .. })
+        {
+            let callee_val = self.expr(callee)?;
+            let mut out = SmallVec::<[Arg; 4]>::new();
+            for a in t.nodes(n).skip(1).collect::<SmallVec<[NodeId; 4]>>() {
+                let a = if t.kind(a) == K::NamedArg { t.child(a, 1) } else { a };
+                out.push(Arg::Value(self.expr(a)?));
+            }
+            let ty = self.ty(n)?;
+            let args = self.push_args(&out);
+            return Ok(self.node(Kind::IndirectCall { callee: callee_val, args }, ty, n));
         }
         let mut args: SmallVec<[NodeId; 4]> = SmallVec::new();
         if t.kind(callee) == K::Member {
@@ -315,6 +363,12 @@ impl<'a> Desugarer<'a> {
         let Resolution::Entity(f) = self.side.res(res_at) else {
             return Err(self.not_yet(n, "a call the checker deferred to its instance, or of a function value"));
         };
+        if let Some(special) = self.desugar_keypath_call(n, f, args)? {
+            return Ok(special);
+        }
+        if let Some(special) = self.desugar_dyn_call(n, f, args)? {
+            return Ok(special);
+        }
         let Some(Header::Function(h)) = self.header(f) else {
             return Err(self.not_yet(n, "a call of something that is no function"));
         };
@@ -331,6 +385,7 @@ impl<'a> Desugarer<'a> {
         let positional: SmallVec<[NodeId; 4]> = args.iter().copied().filter(|&a| t.kind(a) != K::NamedArg).collect();
         let amp = self.s.common.amp;
         let mut out = SmallVec::<[Arg; 4]>::new();
+        let mut prelude = SmallVec::<[CoreId; 2]>::new();
         for (i, p) in h.params.iter().enumerate() {
             let a = match positional.get(i) {
                 Some(&a) => a,
@@ -351,16 +406,33 @@ impl<'a> Desugarer<'a> {
                 }
                 out.push(Arg::Type(a));
             } else if p.mode == Mode::Inout {
-                // the callee reads and writes the caller's place (`&x`, or a receiver)
-                let a = strip_ref(t, self.tokens, amp, a);
-                out.push(Arg::Place(self.place(a)?));
+                // If an `inout Dyn(Tr)` parameter received a concrete `&x`, materialize a mutable `Dyn` handle
+                // pointing at `x`'s place and pass the handle's slot as `Arg::Place`.
+                let inner = strip_ref(t, self.tokens, amp, a);
+                if let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) =
+                    self.side.dyn_op(a).or_else(|| self.side.dyn_op(inner))
+                {
+                    let dyn_val = self.desugar_make_dyn(a, inner, concrete, trait_entity, target_ty, owned)?;
+                    let tmp = self.hidden(a, target_ty, true);
+                    prelude.push(self.node(Kind::Let { local: tmp, value: dyn_val }, self.unit(), a));
+                    out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: target_ty }));
+                } else {
+                    // the callee reads and writes the caller's place (`&x`, or a receiver)
+                    out.push(Arg::Place(self.place(inner)?));
+                }
             } else {
                 out.push(Arg::Value(self.expr(a)?));
             }
         }
         let ty = self.ty(n)?;
         let args = self.push_args(&out);
-        Ok(self.node(Kind::Call { f, args }, ty, n))
+        let call = self.node(Kind::Call { f, args }, ty, n);
+        if prelude.is_empty() {
+            Ok(call)
+        } else {
+            let stmts = self.push_items(&prelude);
+            Ok(self.node(Kind::Block { stmts, value: Some(call) }, ty, n))
+        }
     }
 
     /// `"abc"`: the type's `fromString` hook (the checker found it) given the bytes as a `Slice(u8)`.
@@ -441,6 +513,10 @@ impl<'a> Desugarer<'a> {
     fn member(&mut self, n: NodeId) -> Result<CoreId, String> {
         let t = self.tree;
         let (base, field) = (t.child(n, 0), t.child(n, 1));
+        if let Some(&DynInfo::Field { trait_entity, slot, ty }) = self.side.dyn_op(n) {
+            let receiver = self.expr(base)?;
+            return Ok(self.node(Kind::DynField { receiver, trait_entity, slot }, ty, n));
+        }
         let bty = self.ty(base)?;
         let ty = self.ty(n)?;
         // a tuple's element, by its place or its name
@@ -508,5 +584,356 @@ impl<'a> Desugarer<'a> {
         }
         let ty = self.ty(n)?;
         Ok(self.node(Kind::Ir { form: n, values: values.into(), types: types.into() }, ty, n))
+    }
+
+    // MARK: KeyPaths
+
+    /// `\Point.y`, `\.name`, `\Option(i32).some`: lowered via its resolved [`CtKeyPath`].
+    fn keypath(&mut self, n: NodeId) -> Result<CoreId, String> {
+        let ty = self.ty(n)?;
+        let Some(ct) = self.side.keypath(n).cloned() else {
+            return Err(self.not_yet(n, "an unresolved key path"));
+        };
+        Ok(self.node(Kind::KeyPathOffset(Box::new(ct)), ty, n))
+    }
+
+    /// `base[idx]`: static key-path field/element chain, runtime `KeyPathGet`, or `[]` operator overload.
+    fn index(&mut self, n: NodeId) -> Result<CoreId, String> {
+        let t = self.tree;
+        let base = t.child(n, 0);
+        let indices: SmallVec<[NodeId; 2]> = t.nodes(n).skip(1).collect();
+        if indices.len() == 1 {
+            let idx = indices[0];
+            // Static key path literal (`p[\Point.y]`, `p[\.address.city]`, `p[\.0]`): direct field/element chain!
+            if let Some(CtKeyPath::Field { root, steps, .. }) = self.side.keypath(idx).cloned() {
+                let mut cur_val = self.expr(base)?;
+                let mut cur_ty = root;
+                for &step in steps.iter() {
+                    match step {
+                        KeyPathStep::Field(name) => {
+                            let next_ty = self
+                                .field_type(cur_ty, name)
+                                .ok_or_else(|| self.not_yet(idx, "a key path field step"))?;
+                            cur_val = self.node(Kind::Field { base: cur_val, name }, next_ty, n);
+                            cur_ty = next_ty;
+                        }
+                        KeyPathStep::TupleIndex(ti) => {
+                            let next_ty = match self.s.types.get(cur_ty) {
+                                Type::Tuple { elems, .. } => *elems
+                                    .get(ti as usize)
+                                    .ok_or_else(|| self.not_yet(idx, "a key path tuple index"))?,
+                                _ => return Err(self.not_yet(idx, "a key path tuple index")),
+                            };
+                            cur_val = self.node(Kind::Element { base: cur_val, index: ti }, next_ty, n);
+                            cur_ty = next_ty;
+                        }
+                    }
+                }
+                return Ok(cur_val);
+            }
+            // Runtime `KeyPath(Root, Value)` value (`p[kp]`): byte-offset read
+            if self.is_keypath_node(idx) {
+                let base_val = self.expr(base)?;
+                let kp_val = self.expr(idx)?;
+                let ty = self.ty(n)?;
+                return Ok(self.node(Kind::KeyPathGet { base: base_val, kp: kp_val }, ty, n));
+            }
+        }
+        // Fallback: `[]` operator overload
+        if matches!(self.side.res(n), Resolution::Entity(_)) {
+            let mut all = SmallVec::<[NodeId; 3]>::new();
+            all.push(base);
+            all.extend_from_slice(&indices);
+            return self.call_resolved(n, n, &all);
+        }
+        Err(self.not_yet(n, "indexing"))
+    }
+
+    /// True if expression `idx` has type `KeyPath(Root, Value)` (handling `K::Name` locals/params whose
+    /// type lives on the declaration rather than `side.ty`).
+    fn is_keypath_node(&self, idx: NodeId) -> bool {
+        let Some(kp_entity) = self.s.well_known.key_path else { return false };
+        let idx = self.unwrap_parens(idx);
+        let ty = if self.tree.kind(idx) == K::Name {
+            match self.side.res(idx) {
+                Resolution::Local(decl) => self
+                    .lookup_local(decl)
+                    .map(|l| self.locals[l.0 as usize].ty)
+                    .or_else(|| self.param_of(decl).map(|i| self.h.params[i as usize].ty)),
+                Resolution::Param(i) => self.h.params.get(i as usize).map(|p| p.ty),
+                _ => self.side.ty(idx),
+            }
+        } else {
+            self.side.ty(idx)
+        };
+        matches!(ty.map(|t| self.s.types.get(t)), Some(Type::Nominal { entity, .. }) if *entity == kp_entity)
+    }
+
+    /// Desugars `base[idx] = rhs` when `idx` is a `KeyPath`.
+    pub(super) fn desugar_keypath_assign(
+        &mut self,
+        assign_node: NodeId,
+        base: NodeId,
+        idx: NodeId,
+        rhs: NodeId,
+    ) -> Result<Option<CoreId>, String> {
+        let unit = self.unit();
+        // Static key path literal (`p[\.y] = v`, `u[\.addr.city] = v`): extend Place directly if all steps are fields.
+        if let Some(CtKeyPath::Field { steps, .. }) = self.side.keypath(idx).cloned() {
+            if steps.iter().all(|s| matches!(s, KeyPathStep::Field(_))) {
+                let mut place = self.place(base)?;
+                let mut all_fields: SmallVec<[IdentifierId; 6]> = self.fields[place.fields.as_usize_range()].into();
+                for s in steps.iter() {
+                    if let KeyPathStep::Field(id) = *s {
+                        all_fields.push(id);
+                    }
+                }
+                let start = self.fields.len() as u32;
+                self.fields.extend_from_slice(&all_fields);
+                place.fields = CoreRange { start, len: all_fields.len() as u32 };
+                let value = self.expr(rhs)?;
+                return Ok(Some(self.node(Kind::Assign { place, value }, unit, assign_node)));
+            }
+            // Tuple index step inside static key path: lower via KeyPathSet with static offset
+            let place = self.place(base)?;
+            let kp = self.expr(idx)?;
+            let value = self.expr(rhs)?;
+            return Ok(Some(self.node(Kind::KeyPathSet { place, kp, value }, unit, assign_node)));
+        }
+        // Runtime `KeyPath(Root, Value)` variable (`p[kp] = v`)
+        if self.is_keypath_node(idx) {
+            let place = self.place(base)?;
+            let kp = self.expr(idx)?;
+            let value = self.expr(rhs)?;
+            return Ok(Some(self.node(Kind::KeyPathSet { place, kp, value }, unit, assign_node)));
+        }
+        Ok(None)
+    }
+
+    /// Desugars compiler-bound `KeyPath` / `MemberPath` / `CasePath` intrinsics (`offsetOf`, `name`, `path`, `extract`, `embed`).
+    fn desugar_keypath_call(
+        &mut self,
+        n: NodeId,
+        f: crate::ids::EntityId,
+        args: &[NodeId],
+    ) -> Result<Option<CoreId>, String> {
+        let wk = &self.s.well_known;
+        // `offsetOf(\Point.y)`
+        if Some(f) == wk.key_path_offset_of && args.len() == 1 {
+            let ty = self.ty(n)?;
+            let arg = args[0];
+            let arg = if self.tree.kind(arg) == K::Paren { self.tree.child(arg, 0) } else { arg };
+            if let Some(ct) = self.side.keypath(arg).cloned() {
+                return Ok(Some(self.node(Kind::KeyPathOffset(Box::new(ct)), ty, n)));
+            }
+            return Ok(Some(self.expr(args[0])?));
+        }
+        // `.name()` on `KeyPath` / `MemberPath` / `CasePath`
+        if (Some(f) == wk.key_path_name || Some(f) == wk.member_path_name || Some(f) == wk.case_path_name)
+            && args.len() == 1
+        {
+            let recv = self.unwrap_parens(args[0]);
+            if let Some(ct) = self.side.keypath(recv).cloned() {
+                let ids = self.s.stores.identifiers();
+                let text = match &ct {
+                    CtKeyPath::Field { steps, .. } => match steps.last() {
+                        Some(KeyPathStep::Field(id)) => ids.get(*id).to_string(),
+                        Some(KeyPathStep::TupleIndex(i)) => i.to_string(),
+                        None => "self".to_string(),
+                    },
+                    CtKeyPath::Member { name, .. } => ids.get(*name).to_string(),
+                    CtKeyPath::Case { variant, .. } => ids.get(*variant).to_string(),
+                };
+                let ty = self.ty(n)?;
+                return Ok(Some(self.node(Kind::Const(CtValue::Bytes(Arc::from(text.as_bytes()))), ty, n)));
+            }
+        }
+        // `.path()` on `KeyPath`
+        if Some(f) == wk.key_path_path && args.len() == 1 {
+            let recv = self.unwrap_parens(args[0]);
+            if let Some(CtKeyPath::Field { steps, .. }) = self.side.keypath(recv).cloned() {
+                let ids = self.s.stores.identifiers();
+                let full = if steps.is_empty() {
+                    "self".to_string()
+                } else {
+                    steps
+                        .iter()
+                        .map(|s| match s {
+                            KeyPathStep::Field(id) => ids.get(*id).to_string(),
+                            KeyPathStep::TupleIndex(i) => i.to_string(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(".")
+                };
+                let ty = self.ty(n)?;
+                return Ok(Some(self.node(Kind::Const(CtValue::Bytes(Arc::from(full.as_bytes()))), ty, n)));
+            }
+        }
+        // `CasePath.embed(payload)`
+        if Some(f) == wk.case_path_embed && args.len() == 2 {
+            let recv = self.unwrap_parens(args[0]);
+            if let Some(CtKeyPath::Case { root, index, .. }) = self.side.keypath(recv).cloned() {
+                let p_count = match self.s.types.get(root) {
+                    Type::Nominal { entity, .. } => match self.header(*entity) {
+                        Some(Header::Enum(eh)) => eh.variants.get(index as usize).map_or(0, |v| v.payload.len()),
+                        _ => 0,
+                    },
+                    _ => 0,
+                };
+                let ty = self.ty(n)?;
+                let payload = if p_count == 0 {
+                    CoreRange::EMPTY
+                } else if p_count == 1 {
+                    let pv = self.expr(args[1])?;
+                    self.push_items(&[pv])
+                } else {
+                    let pv = self.expr(args[1])?;
+                    let mut elems = SmallVec::<[CoreId; 4]>::new();
+                    for fi in 0..p_count as u32 {
+                        let ety = self.payload_type(root, index, fi).unwrap_or_else(|| self.unit());
+                        elems.push(self.node(Kind::Element { base: pv, index: fi }, ety, n));
+                    }
+                    self.push_items(&elems)
+                };
+                return Ok(Some(self.node(Kind::Variant { index, payload }, ty, n)));
+            }
+        }
+        // `CasePath.extract(root)` -> `Option(Payload)`
+        if Some(f) == wk.case_path_extract && args.len() == 2 {
+            let recv = self.unwrap_parens(args[0]);
+            if let Some(CtKeyPath::Case { root, payload: payload_ty, index, .. }) = self.side.keypath(recv).cloned() {
+                let ty = self.ty(n)?; // `Option(Payload)`
+                let none_id = self.s.stores.identifiers().intern("none");
+                let some_id = self.s.stores.identifiers().intern("some");
+                let none_idx = self.variant_index(ty, none_id).unwrap_or(0);
+                let some_idx = self.variant_index(ty, some_id).unwrap_or(1);
+                let bool_ty = self.bool_ty();
+                let root_val = self.expr(args[1])?;
+                let tmp = self.local(n, root);
+                let bind = self.node(Kind::Let { local: tmp, value: root_val }, self.unit(), n);
+                let read = self.node(Kind::Local(tmp), root, n);
+                let cond = self.node(Kind::Is { value: read, index }, bool_ty, n);
+                let p_count = match self.s.types.get(root) {
+                    Type::Nominal { entity, .. } => match self.header(*entity) {
+                        Some(Header::Enum(eh)) => eh.variants.get(index as usize).map_or(0, |v| v.payload.len()),
+                        _ => 0,
+                    },
+                    _ => 0,
+                };
+                let extracted = if p_count == 0 {
+                    self.node(Kind::Unit, self.unit(), n)
+                } else if p_count == 1 {
+                    let read2 = self.node(Kind::Local(tmp), root, n);
+                    self.node(Kind::Payload { value: read2, index, field: 0 }, payload_ty, n)
+                } else {
+                    let mut elems = SmallVec::<[CoreId; 4]>::new();
+                    for fi in 0..p_count as u32 {
+                        let read_i = self.node(Kind::Local(tmp), root, n);
+                        let ety = self.payload_type(root, index, fi).unwrap_or_else(|| self.unit());
+                        elems.push(self.node(Kind::Payload { value: read_i, index, field: fi }, ety, n));
+                    }
+                    let elems = self.push_items(&elems);
+                    self.node(Kind::Tuple(elems), payload_ty, n)
+                };
+                let some_payload = self.push_items(&[extracted]);
+                let then_v = self.node(Kind::Variant { index: some_idx, payload: some_payload }, ty, n);
+                let else_v = self.node(Kind::Variant { index: none_idx, payload: CoreRange::EMPTY }, ty, n);
+                let if_node = self.node(Kind::If { cond, then: then_v, otherwise: Some(else_v) }, ty, n);
+                let stmts = self.push_items(&[bind]);
+                return Ok(Some(self.node(Kind::Block { stmts, value: Some(if_node) }, ty, n)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn unwrap_parens(&self, mut n: NodeId) -> NodeId {
+        while self.tree.kind(n) == K::Paren {
+            n = self.tree.child(n, 0);
+        }
+        n
+    }
+
+    // MARK: Dyn & Witness
+
+    /// Desugars a dynamic coercion (`x` -> `Dyn(Tr)` or custom `FromDyn` / `FromDynOwned` container).
+    fn desugar_make_dyn(
+        &mut self,
+        at: NodeId,
+        src: NodeId,
+        concrete: TypeId,
+        trait_entity: crate::ids::EntityId,
+        target_ty: TypeId,
+        owned: bool,
+    ) -> Result<CoreId, String> {
+        let amp = self.s.common.amp;
+        let inner = strip_ref(self.tree, self.tokens, amp, src);
+        let source = if !owned && let Ok(place) = self.place(inner) {
+            DynSource::Place(place)
+        } else {
+            let val = if inner == at { self.expr_raw(inner)? } else { self.expr(inner)? };
+            DynSource::Value(val)
+        };
+        Ok(self.node(Kind::MakeDyn { source, concrete, trait_entity, owned }, target_ty, at))
+    }
+
+    /// Desugars compiler-bound `Witness.*` and `VTable.*` intrinsics.
+    fn desugar_dyn_call(
+        &mut self,
+        n: NodeId,
+        f: crate::ids::EntityId,
+        args: &[NodeId],
+    ) -> Result<Option<CoreId>, String> {
+        let wk = &self.s.well_known;
+        if (Some(f) == wk.vtable_size || Some(f) == wk.vtable_align) && args.len() == 1 {
+            let vtable = self.expr(args[0])?;
+            let ty = self.ty(n)?;
+            return Ok(Some(self.node(Kind::VTableMeta { vtable, align: Some(f) == wk.vtable_align }, ty, n)));
+        }
+        let is_witness = Some(f) == wk.witness_vtable
+            || Some(f) == wk.witness_method
+            || Some(f) == wk.witness_field_offset
+            || Some(f) == wk.witness_size
+            || Some(f) == wk.witness_align;
+        if !is_witness || args.is_empty() {
+            return Ok(None);
+        }
+        let recv_ty = self.ty(args[0])?;
+        let Some(w_entity) = wk.witness else { return Ok(None) };
+        let Type::Nominal { entity, args: w_args } = self.s.types.get(recv_ty) else { return Ok(None) };
+        if *entity != w_entity {
+            return Ok(None);
+        }
+        let [CtValue::Type(concrete), CtValue::Type(trait_ty)] = &w_args[..] else {
+            return Ok(None);
+        };
+        let (concrete, trait_ty) = (*concrete, *trait_ty);
+        let ty = self.ty(n)?;
+        if Some(f) == wk.witness_vtable && args.len() == 1 {
+            return Ok(Some(self.node(Kind::WitnessVTable { concrete, trait_ty }, ty, n)));
+        }
+        if Some(f) == wk.witness_size && args.len() == 1 {
+            return Ok(Some(self.node(Kind::WitnessLayout { concrete, align: false }, ty, n)));
+        }
+        if Some(f) == wk.witness_align && args.len() == 1 {
+            return Ok(Some(self.node(Kind::WitnessLayout { concrete, align: true }, ty, n)));
+        }
+        if Some(f) == wk.witness_method && args.len() == 2 {
+            let arg = self.unwrap_parens(args[1]);
+            let Some(CtKeyPath::Member { name, .. }) = self.side.keypath(arg).cloned() else {
+                return Err(self.not_yet(arg, "`Witness.method` with a non-MemberPath argument"));
+            };
+            return Ok(Some(self.node(Kind::WitnessMethod { concrete, trait_ty, name }, ty, n)));
+        }
+        if Some(f) == wk.witness_field_offset && args.len() == 2 {
+            let arg = self.unwrap_parens(args[1]);
+            let Some(CtKeyPath::Field { steps, .. }) = self.side.keypath(arg).cloned() else {
+                return Err(self.not_yet(arg, "`Witness.fieldOffset` with a non-KeyPath argument"));
+            };
+            let Some(KeyPathStep::Field(name)) = steps.first().copied() else {
+                return Err(self.not_yet(arg, "`Witness.fieldOffset` with an empty or non-field KeyPath"));
+            };
+            return Ok(Some(self.node(Kind::WitnessFieldOffset { concrete, trait_ty, name }, ty, n)));
+        }
+        Ok(None)
     }
 }

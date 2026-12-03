@@ -579,7 +579,7 @@ impl Parser<'_> {
         }
     }
 
-    /// A head expression: a `{` ends it (the body), so no struct literal or trailing closure.
+    /// A head expression: a bare `{` ends it (the body), so no trailing closure (`T.{ ... }` is still allowed).
     fn head(&mut self) -> NodeId {
         let saved = (self.no_brace, self.free_lines);
         self.no_brace = true;

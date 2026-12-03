@@ -19,7 +19,8 @@ use .base
 /// assert(nums[2] == 30)
 /// ```
 @compiler(FixedArray)
-FixedArray :: struct($T: type, $N: usize, transparent) {
+@repr(transparent)
+FixedArray :: struct($T: type, $N: usize) {
     @private
     raw: builtin.array.make(T, N)
 }

@@ -243,6 +243,7 @@ impl<'a> Checker<'a> {
         let indices: SmallVec<[NodeId; 2]> = t.nodes(n).skip(1).collect();
         let ty = match self.value(base)? {
             Val::Typed(ty) => ty,
+            v @ Val::DeferredCall(_) => self.settle(base, v)?,
             _ => return self.unchecked_val(n, "indexing a literal"),
         };
         if ty == self.s.types.error() {
@@ -269,6 +270,12 @@ impl<'a> Checker<'a> {
             }
             self.integer_index(indices[0])?;
             return Ok(elem);
+        }
+        // KeyPath indexing: `p[kp]` or `p[\.y]` (section 47)
+        if indices.len() == 1
+            && let Some(val_ty) = self.index_keypath(n, ty, indices[0])?
+        {
+            return Ok(val_ty);
         }
         // `[]`'s overloads: the receiver type's extensions' members, the module's functions, and its type's module's
         let sub = self.s.common.subscript;
@@ -348,6 +355,7 @@ impl<'a> Checker<'a> {
         let operand = t.nodes(n).next().expect("an operand");
         let ty = match self.value(operand)? {
             Val::Typed(ty) => ty,
+            v @ Val::DeferredCall(_) => self.settle(operand, v)?,
             _ => {
                 let help = "`.*` reads what a `Ptr(T)` points to";
                 return self.problem(operand, Problem::NotAPointer("a literal".into()).help(help));

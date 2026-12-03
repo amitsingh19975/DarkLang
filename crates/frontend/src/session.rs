@@ -32,6 +32,39 @@ use crate::units::{EntityStage, FileStage, Key, Stage, Stages, UnitId};
 use crate::vm::CompileVm;
 use crate::workspace::{BuildConfig, Workspace};
 
+/// Cached `@compiler(Meta.*)` struct entities for metaprogramming events and AST nodes.
+#[derive(Default)]
+pub struct MetaBindings {
+    pub package: Option<EntityId>,
+    pub declared: Option<EntityId>,
+    pub lowered: Option<EntityId>,
+    pub missing: Option<EntityId>,
+    pub diagnostic: Option<EntityId>,
+    pub output: Option<EntityId>,
+    pub signature: Option<EntityId>,
+    pub param_decl: Option<EntityId>,
+    pub local: Option<EntityId>,
+    pub call_node: Option<EntityId>,
+    pub member_node: Option<EntityId>,
+    pub assign_node: Option<EntityId>,
+    pub binary_node: Option<EntityId>,
+    pub unary_node: Option<EntityId>,
+    pub literal_node: Option<EntityId>,
+    pub name_node: Option<EntityId>,
+    pub block_node: Option<EntityId>,
+    pub other_node: Option<EntityId>,
+    pub ir: Option<EntityId>,
+}
+
+/// Cached `@compiler(Build.*)` struct entities for build scripts.
+#[derive(Default)]
+pub struct BuildBindings {
+    pub args: Option<EntityId>,
+    pub result: Option<EntityId>,
+    pub artifact: Option<EntityId>,
+    pub idle: Option<EntityId>,
+}
+
 /// Cached well-known `@compiler(...)` binding entities so hot paths never hash path strings.
 #[derive(Default)]
 pub struct WellKnownBindings {
@@ -44,10 +77,37 @@ pub struct WellKnownBindings {
     pub fixed_array: Option<EntityId>,
     pub ptr: Option<EntityId>,
     pub code: Option<EntityId>,
+    pub span: Option<EntityId>,
+    pub loc: Option<EntityId>,
     pub slice: Option<EntityId>,
     pub range: Option<EntityId>,
     pub range_inclusive: Option<EntityId>,
     pub option: Option<EntityId>,
+    pub key_path: Option<EntityId>,
+    pub key_path_name: Option<EntityId>,
+    pub key_path_path: Option<EntityId>,
+    pub key_path_info: Option<EntityId>,
+    pub key_path_offset_of: Option<EntityId>,
+    pub member_path: Option<EntityId>,
+    pub member_path_name: Option<EntityId>,
+    pub case_path: Option<EntityId>,
+    pub case_path_name: Option<EntityId>,
+    pub case_path_extract: Option<EntityId>,
+    pub case_path_embed: Option<EntityId>,
+    pub vtable: Option<EntityId>,
+    pub vtable_size: Option<EntityId>,
+    pub vtable_align: Option<EntityId>,
+    pub witness: Option<EntityId>,
+    pub witness_vtable: Option<EntityId>,
+    pub witness_method: Option<EntityId>,
+    pub witness_field_offset: Option<EntityId>,
+    pub witness_size: Option<EntityId>,
+    pub witness_align: Option<EntityId>,
+    pub witness_drop_fn: Option<EntityId>,
+    pub dyn_from_borrowed: Option<EntityId>,
+    pub dyn_from_owned: Option<EntityId>,
+    pub dyn_dispatch: Option<EntityId>,
+    pub default_dyn: Option<EntityId>,
     pub type_info: Option<EntityId>,
     pub calling_convention: Option<EntityId>,
     pub target_current: Option<EntityId>,
@@ -57,6 +117,8 @@ pub struct WellKnownBindings {
     pub target_has_feature: Option<EntityId>,
     pub target_simd_lanes: Option<EntityId>,
     pub target_define: Option<EntityId>,
+    pub meta: MetaBindings,
+    pub build: BuildBindings,
 }
 
 /// Dense per-file side-table storage indexed directly by [`FileId`] (O(1) array indexing, zero hashing).
@@ -347,6 +409,12 @@ impl Session {
         count
     }
 
+    /// Looks up a trusted package `@compiler(...)` binding entity by path.
+    #[inline]
+    pub fn binding(&self, path: &str) -> Option<EntityId> {
+        self.bindings.get(path).copied()
+    }
+
     pub(crate) fn register_binding(&mut self, path: String, id: EntityId) {
         if self.bindings.contains_key(&path) {
             return;
@@ -359,9 +427,36 @@ impl Session {
             "Literal.default.interp" => self.well_known.default_interp = Some(id),
             "Interp.Text" => self.well_known.text = Some(id),
             "Option" => self.well_known.option = Some(id),
+            "KeyPath" => self.well_known.key_path = Some(id),
+            "KeyPath.name" => self.well_known.key_path_name = Some(id),
+            "KeyPath.path" => self.well_known.key_path_path = Some(id),
+            "KeyPath.info" => self.well_known.key_path_info = Some(id),
+            "KeyPath.offsetOf" => self.well_known.key_path_offset_of = Some(id),
+            "MemberPath" => self.well_known.member_path = Some(id),
+            "MemberPath.name" => self.well_known.member_path_name = Some(id),
+            "CasePath" => self.well_known.case_path = Some(id),
+            "CasePath.name" => self.well_known.case_path_name = Some(id),
+            "CasePath.extract" => self.well_known.case_path_extract = Some(id),
+            "CasePath.embed" => self.well_known.case_path_embed = Some(id),
+            "VTable" => self.well_known.vtable = Some(id),
+            "VTable.size" => self.well_known.vtable_size = Some(id),
+            "VTable.align" => self.well_known.vtable_align = Some(id),
+            "Witness" => self.well_known.witness = Some(id),
+            "Witness.vtable" => self.well_known.witness_vtable = Some(id),
+            "Witness.method" => self.well_known.witness_method = Some(id),
+            "Witness.fieldOffset" => self.well_known.witness_field_offset = Some(id),
+            "Witness.size" => self.well_known.witness_size = Some(id),
+            "Witness.align" => self.well_known.witness_align = Some(id),
+            "Witness.dropFn" => self.well_known.witness_drop_fn = Some(id),
+            "Dyn.fromBorrowed" => self.well_known.dyn_from_borrowed = Some(id),
+            "Dyn.fromOwned" => self.well_known.dyn_from_owned = Some(id),
+            "Dyn.dispatch" => self.well_known.dyn_dispatch = Some(id),
+            "Dyn.default" => self.well_known.default_dyn = Some(id),
             "FixedArray" => self.well_known.fixed_array = Some(id),
             "Ptr" => self.well_known.ptr = Some(id),
             "Code" => self.well_known.code = Some(id),
+            "Span" => self.well_known.span = Some(id),
+            "Loc" => self.well_known.loc = Some(id),
             "Slice" => self.well_known.slice = Some(id),
             "Range" => self.well_known.range = Some(id),
             "RangeInclusive" => self.well_known.range_inclusive = Some(id),
@@ -374,6 +469,29 @@ impl Session {
             "Target.hasFeature" => self.well_known.target_has_feature = Some(id),
             "Target.simdLanes" => self.well_known.target_simd_lanes = Some(id),
             "Target.define" => self.well_known.target_define = Some(id),
+            "Meta.Package" => self.well_known.meta.package = Some(id),
+            "Meta.Declared" => self.well_known.meta.declared = Some(id),
+            "Meta.Lowered" => self.well_known.meta.lowered = Some(id),
+            "Meta.Missing" => self.well_known.meta.missing = Some(id),
+            "Meta.Diagnostic" => self.well_known.meta.diagnostic = Some(id),
+            "Meta.Output" => self.well_known.meta.output = Some(id),
+            "Meta.Signature" => self.well_known.meta.signature = Some(id),
+            "Meta.ParamDecl" => self.well_known.meta.param_decl = Some(id),
+            "Meta.Local" => self.well_known.meta.local = Some(id),
+            "Meta.CallNode" => self.well_known.meta.call_node = Some(id),
+            "Meta.MemberNode" => self.well_known.meta.member_node = Some(id),
+            "Meta.AssignNode" => self.well_known.meta.assign_node = Some(id),
+            "Meta.BinaryNode" => self.well_known.meta.binary_node = Some(id),
+            "Meta.UnaryNode" => self.well_known.meta.unary_node = Some(id),
+            "Meta.LiteralNode" => self.well_known.meta.literal_node = Some(id),
+            "Meta.NameNode" => self.well_known.meta.name_node = Some(id),
+            "Meta.BlockNode" => self.well_known.meta.block_node = Some(id),
+            "Meta.OtherNode" => self.well_known.meta.other_node = Some(id),
+            "Meta.Ir" => self.well_known.meta.ir = Some(id),
+            "Build.Args" => self.well_known.build.args = Some(id),
+            "Build.Result" => self.well_known.build.result = Some(id),
+            "Build.Artifact" => self.well_known.build.artifact = Some(id),
+            "Build.Idle" => self.well_known.build.idle = Some(id),
             _ => {}
         }
         self.bindings.insert(path, id);

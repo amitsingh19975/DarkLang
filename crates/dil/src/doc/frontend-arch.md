@@ -528,8 +528,8 @@ so one build reports every independent error.
   through the builder (`crates/dil/src/builder`) node by node, with a small stack of open blocks for `if`, loops, `defer`
   and `break@l`. It never waits.
 - Functions lower independently, so lowering is parallel, and DIL's passes already shard by function. Types lower to DIL
-  types once, cached by type id. Layout words come from the declaration (`struct` writes `reorder`, `struct(c)` none,
-  `struct(packed)` `packed`; DIL `types.md`).
+  types once, cached by type id. Layout words come from `@repr(...)` (`struct` writes `reorder`, `@repr(c)` none,
+  `@repr(packed)` `packed`; DIL `types.md`).
 - `LoadTask` reaches `Runnable` when the entity and its callees are lowered and the VM has loaded them (the lowered DIL
   is added as IR, not text).
 - **Built so far** (`crates/frontend/src/lower`, `dark prog.dk --run main`): one function per instance (its binders' types, taken

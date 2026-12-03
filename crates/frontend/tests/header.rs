@@ -174,17 +174,27 @@ fn a_generic_structs_fields_and_an_instance() {
 
 #[test]
 fn an_enums_variants() {
-    let (fe, f, report) = headed("Opt :: enum($T: type) { none, some(T) }\nE :: enum(u8) { a = 1, b }\n");
+    let (fe, f, report) = headed(
+        "Opt :: enum($T: type) { none, some(T) }\n\
+         E :: enum: u8 { a = 1, b }\n\
+         @repr(c)\n\
+         GenTag :: enum($T: type): u8 { empty, full(T) }\n",
+    );
     assert!(report.is_empty(), "{report}");
     let Header::Enum(h) = header(&fe, f, "Opt") else { panic!() };
     assert_eq!(h.variants.len(), 2);
     assert!(h.variants[0].payload.is_empty());
     assert_eq!(h.variants[1].payload.len(), 1);
     let Header::Enum(e) = header(&fe, f, "E") else { panic!() };
-    // `u8` names the tag's type: no layout word is left
+    // `enum: u8` names the tag's type; `@repr(...)` carries layout words
     assert!(e.repr.is_empty());
     assert_eq!(e.tag, Some(alias(&fe, f, "u8")));
     assert_eq!(e.variants[0].value, Some(1));
+    let Header::Enum(gt) = header(&fe, f, "GenTag") else { panic!() };
+    assert_eq!(gt.params.len(), 1);
+    assert_eq!(gt.repr.len(), 1);
+    assert_eq!(gt.tag, Some(alias(&fe, f, "u8")));
+    assert_eq!(gt.variants.len(), 2);
 }
 
 // MARK: Errors
@@ -258,7 +268,8 @@ fn layout(fe: &Frontend, file: FileId, name: &str) -> (u64, u64, Vec<u64>) {
 fn a_struct_is_reordered_unless_it_says_c() {
     let (fe, f, report) = sized(
         "S :: struct { a: u8, b: i32, c: u8 }
-C :: struct(c) { a: u8, b: i32, c: u8 }
+@repr(c)
+C :: struct { a: u8, b: i32, c: u8 }
 B :: struct { flag: bool, x: u8 }
 ",
     );
@@ -271,8 +282,7 @@ B :: struct { flag: bool, x: u8 }
 
 #[test]
 fn a_packed_struct_is_one_integer_of_its_bits() {
-    let (fe, f, report) = sized("P :: struct(packed) { a: UInt(3), b: UInt(5), c: u8 }
-");
+    let (fe, f, report) = sized("@repr(packed)\nP :: struct { a: UInt(3), b: UInt(5), c: u8 }\n");
     assert!(report.is_empty(), "{report}");
     // bit offsets, from the least significant bit
     assert_eq!(layout(&fe, f, "P"), (2, 2, vec![0, 3, 8]));
@@ -281,8 +291,10 @@ fn a_packed_struct_is_one_integer_of_its_bits() {
 #[test]
 fn a_struct_holds_another_by_value_and_vectors_by_their_lanes() {
     let (fe, f, report) = sized(
-        "Outer :: struct(c) { tag: u8, inner: Inner }
-Inner :: struct(c) { x: i32, y: i32 }
+        "@repr(c)
+Outer :: struct { tag: u8, inner: Inner }
+@repr(c)
+Inner :: struct { x: i32, y: i32 }
 V :: struct { v: SInt(32, 4), s: u8 }
 ",
     );
@@ -299,7 +311,7 @@ fn a_union_is_its_storage_and_an_enum_its_tag_and_payloads() {
         "U :: union { a: u8, b: i32 }
 W :: union { a: u8, b: SInt(32, 3) }
          Color :: enum { red, green, blue }
-Wide :: enum(u16) { a, b }
+Wide :: enum: u16 { a, b }
 Big :: enum { a = 300, b }
          Maybe :: enum { none, some(i32) }
 Pair :: enum { none, both(u8, i32) }
@@ -330,8 +342,9 @@ fn what_has_no_size_at_run_time() {
     let (_, _, report) = sized(
         "G :: struct($T: type) { x: T }
 K :: struct { t: type }
-O :: struct(opaque)
-         T :: struct(transparent) { a: u8, b: u8 }
+O :: struct.opaque
+@repr(transparent)
+T :: struct { a: u8, b: u8 }
 M :: struct.comptime { x: u8 }
 ",
     );
@@ -342,8 +355,9 @@ M :: struct.comptime { x: u8 }
 
 #[test]
 fn an_empty_struct_takes_no_room() {
-    let (fe, f, report) =
-        sized("Empty :: struct { }\nS :: struct(c) { a: u8, e: Empty, b: u8 }\nU :: enum { only }\nT :: enum(u8) { only }\n");
+    let (fe, f, report) = sized(
+        "Empty :: struct { }\n@repr(c)\nS :: struct { a: u8, e: Empty, b: u8 }\nU :: enum { only }\nT :: enum: u8 { only }\n",
+    );
     assert!(report.is_empty(), "{report}");
     // as Rust's: size 0, alignment 1, and a field of it adds nothing
     assert_eq!(layout(&fe, f, "Empty"), (0, 1, vec![]));
@@ -351,4 +365,100 @@ fn an_empty_struct_takes_no_room() {
     // one variant has no tag, unless one is written
     assert_eq!(layout(&fe, f, "U").0, 0);
     assert_eq!(layout(&fe, f, "T").0, 1);
+}
+
+#[test]
+fn updated_core_meta_and_build_structs_match_compiler_schemas_and_layouts() {
+    use dark_lang_common::lexer::token_buffer::TokenIndex;
+    use dark_lang_frontend::comptime::meta;
+    use dark_lang_frontend::types::layout::{SizeStop, Sizer, Unsized};
+    use dark_lang_frontend::workspace::Workspace;
+
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    fe.set_workspace(Workspace::core(core));
+    let files = fe
+        .add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("the core library");
+    let imported: Vec<_> = files.iter().map(|&f| fe.key(UnitId::File(f), FileStage::Imported)).collect();
+    assert!(matches!(fe.run(&imported), Outcome::Done));
+
+    // Head every struct/enum/function in core so schemas and builders can inspect them.
+    let all_headers: Vec<_> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| {
+            let entity = fe.session.entities.get(e);
+            files.contains(&entity.file)
+                && matches!(
+                    entity.kind,
+                    EntityKind::Struct | EntityKind::Union | EntityKind::Enum | EntityKind::Function(_) | EntityKind::Constant
+                )
+        })
+        .map(|e| fe.key(UnitId::Entity(e), EntityStage::Header))
+        .collect();
+    assert!(matches!(fe.run(&all_headers), Outcome::Done));
+
+    // 1. Every updated `@compiler(...)` struct matches its cheap field schema (and `Meta.Ir` remains opaque).
+    meta::verify_struct_schemas(&fe.session, fe.sched.stages()).expect("core meta/build struct schemas match compiler");
+
+    // 2. Exercise the compiler's `CtValue::Record` builders.
+    let span = meta::build_span(&fe.session, fe.sched.stages(), "app.dk", 12, 4).expect("build_span");
+    let CtValue::Record(span_fields) = &span else { panic!("expected Span record") };
+    assert_eq!(span_fields.len(), 3);
+
+    let tok_span = meta::build_span_at_token(&fe.session, fe.sched.stages(), files[0], TokenIndex::new(0))
+        .expect("build_span_at_token");
+    assert!(matches!(tok_span, CtValue::Record(_)));
+
+    let args = meta::build_args(&fe.session, fe.sched.stages(), &["--release".into(), "--jobs=8".into()]).expect("build_args");
+    assert!(matches!(args, CtValue::Record(_)));
+
+    let art = meta::build_artifact(&fe.session, fe.sched.stages(), "out/app", "aarch64-apple-darwin", 4096)
+        .expect("build_artifact");
+    assert!(matches!(art, CtValue::Record(_)));
+
+    let res = meta::build_result(&fe.session, fe.sched.stages(), true, vec![art], vec![], 7).expect("build_result");
+    assert!(matches!(res, CtValue::Record(_)));
+
+    let pkg = meta::build_package(&fe.session, fe.sched.stages(), "app", "/work/app", "MIT", vec![], Some(span))
+        .expect("build_package");
+    assert!(matches!(pkg, CtValue::Record(_)));
+
+    let out = meta::build_output(&fe.session, fe.sched.stages(), "x86_64-unknown-linux-gnu", vec![]).expect("build_output");
+    assert!(matches!(out, CtValue::Record(_)));
+
+    // 3. Pure-data structs without `NonZero` (`within` isn't built yet) have concrete runtime layouts
+    //    (`Args`, `Artifact`, `Output`), while structs holding `type` or opaque handles fail sizing
+    //    naturally without needing `.comptime`.
+    let sized_targets = [
+        ("Args", fe.session.well_known.build.args.unwrap()),
+        ("Artifact", fe.session.well_known.build.artifact.unwrap()),
+        ("Output", fe.session.well_known.meta.output.unwrap()),
+    ];
+    for (name, e) in sized_targets {
+        let key = fe.key(UnitId::Entity(e), EntityStage::Sized);
+        assert!(matches!(fe.run(&[key]), Outcome::Done), "{name} should size cleanly");
+        let l = fe.session.entities.layout(e).unwrap_or_else(|| panic!("{name} has layout"));
+        assert!(l.size > 0, "{name} has non-zero runtime size");
+    }
+
+    let wk = &fe.session.well_known;
+    let sizer = Sizer::eager(&fe.session, fe.sched.stages());
+    assert!(matches!(
+        sizer.entity(wk.meta.signature.unwrap()),
+        Err(SizeStop::Unsized(Unsized::CompileTime, _))
+    ));
+    assert!(matches!(
+        sizer.entity(wk.meta.local.unwrap()),
+        Err(SizeStop::Unsized(Unsized::Opaque | Unsized::CompileTime, _))
+    ));
+    assert!(matches!(
+        sizer.entity(wk.meta.call_node.unwrap()),
+        Err(SizeStop::Unsized(Unsized::Opaque | Unsized::CompileTime, _))
+    ));
+    assert!(matches!(
+        sizer.entity(wk.meta.ir.unwrap()),
+        Err(SizeStop::Unsized(Unsized::Opaque, None))
+    ));
 }

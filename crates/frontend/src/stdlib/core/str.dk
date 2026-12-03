@@ -35,7 +35,7 @@ extend str {
 /// Constructs a [`str`] directly from immortal read-only literal bytes with zero copies.
 extend str: FromStringLiteral {
     /// Wraps literal [`bytes`] as a [`str`].
-    fromString :: fn(bytes: Slice(u8)) -> Self = Self { bytes = bytes }
+    fromString :: fn(bytes: Slice(u8)) -> Self = .{ bytes }
 }
 
 /// Default type of an unconstrained string literal (`s := "abc"`).

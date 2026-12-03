@@ -149,6 +149,10 @@ impl<'a> Checker<'a> {
         if self.tokens.get_kind(at) == Tok::IntLiteral {
             let ty = match self.value(base) {
                 Ok(Val::Typed(ty)) => ty,
+                Ok(v @ Val::DeferredCall(_)) => match self.settle(base, v) {
+                    Ok(ty) => ty,
+                    Err(v) => return v,
+                },
                 Ok(_) => return self.unchecked(n, "a member of a literal"),
                 Err(v) => return v,
             };
@@ -200,11 +204,27 @@ impl<'a> Checker<'a> {
         }
         let ty = match self.value(base) {
             Ok(Val::Typed(ty)) => ty,
+            Ok(v @ Val::DeferredCall(_)) => match self.settle(base, v) {
+                Ok(ty) => ty,
+                Err(v) => return v,
+            },
             Ok(_) => return self.unchecked(n, "a member of a literal"),
             Err(v) => return v,
         };
         if ty == self.s.types.error() {
             return Visit::Error;
+        }
+        // Generic enum payload-less variant with explicit type arguments (`Option(i32).none`)
+        if ty == self.s.types.type_type() && t.kind(base) == K::Call {
+            let target_ty = match self.fold_type(base) {
+                Ok(t) => t,
+                Err(v) => return v,
+            };
+            if let Type::Nominal { entity, .. } = *self.s.types.get(target_ty)
+                && self.s.entities.get(entity).kind == EntityKind::Enum
+            {
+                return self.enum_member_ty(target_ty, field, name);
+            }
         }
         // Own fields come first (`p.x`, or `self.raw` in `Ptr`'s methods): return immediately on hit (one lookup, no auto_deref).
         match self.field_type(ty, name) {
@@ -256,6 +276,12 @@ impl<'a> Checker<'a> {
             let p = self.no_field_problem(derefed, name);
             return self.report(field, p.fixed(fix));
         }
+        // Virtual field read (`r.field`) through `DynDispatch(Tr)`
+        match self.dyn_field_read(n, derefed, name) {
+            Ok(Some(fty)) => return Visit::Done(fty),
+            Ok(None) => {}
+            Err(v) => return v,
+        }
         let p = self.no_field_problem(derefed, name);
         self.report(field, p)
     }
@@ -272,6 +298,10 @@ impl<'a> Checker<'a> {
     /// `Color.red`: a payload-less variant of the enum `e`.
     fn enum_member(&mut self, e: EntityId, field: NodeId, name: IdentifierId) -> Visit {
         let ty = self.s.entities.nominal_type(e, &self.s.types);
+        self.enum_member_ty(ty, field, name)
+    }
+
+    fn enum_member_ty(&mut self, ty: TypeId, field: NodeId, name: IdentifierId) -> Visit {
         match self.variant_of(ty, name) {
             Ok(Some(Ok(()))) => Visit::Done(ty),
             Ok(Some(Err(e))) => {
@@ -497,9 +527,21 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `a = b`: `b` has the type of the place `a`.
+    /// `a = b`: `b` has the type of the place `a`; `_ = b` discards `b`'s value.
     pub(super) fn assign(&mut self, n: NodeId) -> Visit {
         let (lhs, rhs) = (self.tree.child(n, 0), self.tree.child(n, 1));
+        if self.tree.kind(lhs) == K::Name
+            && self.tree.token(lhs).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.wildcard)
+        {
+            let v = match self.value(rhs) {
+                Ok(v) => v,
+                Err(v) => return v,
+            };
+            return match self.settle(rhs, v) {
+                Ok(_) => Visit::Done(self.unit()),
+                Err(v) => v,
+            };
+        }
         let v = match self.value(rhs) {
             Ok(v) => v,
             Err(v) => return v,

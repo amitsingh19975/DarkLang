@@ -44,6 +44,8 @@ pub enum Tok {
     At,
     Hash,
     Dollar,
+    /// `\` (starts a key path: `\Point.x`, `\.name`).
+    Backslash,
     /// `=`
     Eq,
     /// `->`
@@ -121,6 +123,7 @@ impl Tok {
             Self::At => "@",
             Self::Hash => "#",
             Self::Dollar => "$",
+            Self::Backslash => "\\",
             Self::Eq => "=",
             Self::Arrow => "->",
             Self::FatArrow => "=>",
