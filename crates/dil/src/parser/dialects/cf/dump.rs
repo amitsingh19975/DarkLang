@@ -145,26 +145,36 @@ fn template(
     taken: &mut usize,
 ) -> fmt::Result {
     let Ok(template) = Template::parse(text) else {
-        // (not a template: written as the string it is)
+        // (not a template: written as a plain string — `{` and `}` need no escaping)
         return write!(
             w,
             "\"{}\"",
-            text.replace('\\', "\\\\").replace('"', "\\\"").replace('{', "\\{")
+            text.replace('\\', "\\\\").replace('"', "\\\"")
         );
     };
-    // a `{` in the text is escaped, plain string or not: it would start a placeholder. `\{` makes its group text up to
-    // the next `}` (each `{` in it is escaped too, so none nests); with no `}` left in this text the group would run on
-    // into the next placeholder, so that `{` is written `\u{7B}`
-    let escape = |text: &str| {
+    let escape_plain = |text: &str| {
         let mut out = String::new();
-        for (i, c) in text.char_indices() {
+        for c in text.chars() {
             match c {
                 '"' => out.push_str("\\\""),
                 '\\' => out.push_str("\\\\"),
                 '\n' => out.push_str("\\n"),
                 '\t' => out.push_str("\\t"),
-                '{' if text[i..].contains('}') => out.push_str("\\{"),
-                '{' => out.push_str("\\u{7B}"),
+                c => out.push(c),
+            }
+        }
+        out
+    };
+    let escape_format = |text: &str| {
+        let mut out = String::new();
+        for c in text.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\t' => out.push_str("\\t"),
+                '{' => out.push_str("{{"),
+                '}' => out.push_str("}}"),
                 c => out.push(c),
             }
         }
@@ -182,12 +192,12 @@ fn template(
                 }
             })
             .collect();
-        return write!(w, "\"{}\"", escape(&text));
+        return write!(w, "\"{}\"", escape_plain(&text));
     }
-    w.write_str("\"")?;
+    w.write_str("f\"")?;
     for piece in &template.pieces {
         match piece {
-            Piece::Text(text) => w.write_str(&escape(text))?,
+            Piece::Text(text) => w.write_str(&escape_format(text))?,
             Piece::Capture(name) => write!(w, "{{{name}:src}}")?,
             Piece::Value(spec) => {
                 w.write_str("{")?;

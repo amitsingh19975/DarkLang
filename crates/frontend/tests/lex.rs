@@ -73,7 +73,21 @@ fn names_are_identifiers_and_there_are_no_keywords() {
 
 #[test]
 fn a_raw_identifier_names_its_word() {
-    assert_eq!(ok("r#if r#Info r"), ["RawIdentifier:if", "RawIdentifier:Info", "Identifier:r"]);
+    assert_eq!(
+        ok("`if` `Info` `_tmp` `naïve` f"),
+        [
+            "RawIdentifier:if",
+            "RawIdentifier:Info",
+            "RawIdentifier:_tmp",
+            "RawIdentifier:naïve",
+            "Identifier:f"
+        ]
+    );
+    // malformed or unterminated backtick raw identifiers report E327
+    for bad in ["``", "`123`", "`a b`", "`if"] {
+        let (_, report) = lexed(bad);
+        assert_eq!(codes(&report), ["E327"], "for `{bad}`:\n{report}");
+    }
 }
 
 #[test]
@@ -144,43 +158,71 @@ fn numbers_and_their_values() {
 
 #[test]
 fn strings_resolve_their_escapes() {
-    let (t, report) = lexed(r#""a\tb\n" "\{x}" 'c' "\x41\u{1F600}""#);
+    // plain strings never interpolate: `{` and `}` are literal characters without escaping
+    let (t, report) = lexed(r#""a\tb\n" "{x}" "{" "}" 'c' "\x41\u{1F600}""#);
     assert!(report.is_empty(), "{report}");
     let values: Vec<String> = (1..t.size() - 1)
         .filter(|&i| t.get_kind(token(&t, i)) == Tok::StringLiteral)
         .map(|i| t.value_store.string_literals().get(t.get_string_literal(token(&t, i))).to_owned())
         .collect();
-    assert_eq!(values, ["a\tb\n", "{x}", "A\u{1F600}"]);
-    assert_eq!(t.get_kind(token(&t, 3)), Tok::CharLiteral);
+    assert_eq!(values, ["a\tb\n", "{x}", "{", "}", "A\u{1F600}"]);
+    assert_eq!(t.get_kind(token(&t, 5)), Tok::CharLiteral);
+    // `\{` and `\}` are no longer valid escapes in Dark strings
+    for bad in [r#""\{""#, r#""\}""#, r#"f"\{x}""#, r#"f"\{ {x}""#] {
+        let (_, report) = lexed(bad);
+        assert!(report.contains("E019"), "for `{bad}`:\n{report}");
+    }
 }
 
 #[test]
-fn an_escaped_brace_makes_its_group_text() {
-    // `\{` runs to its matching `}`: `{a}` inside is text, not a placeholder, and `\}` is no escape
-    let (t, report) = lexed(r#""\{ {a} }" "\{x" "#);
+fn f_strings_escape_braces_like_rust() {
+    // `{{` and `}}` escape literal braces in `f"..."`, both with and without placeholders
+    let (t, report) = lexed(r#"f"{{x}}" f"a }} b" f"hello""#);
     assert!(report.is_empty(), "{report}");
     let values: Vec<String> = (1..t.size() - 1)
         .filter(|&i| t.get_kind(token(&t, i)) == Tok::StringLiteral)
         .map(|i| t.value_store.string_literals().get(t.get_string_literal(token(&t, i))).to_owned())
         .collect();
-    assert_eq!(values, ["{ {a} }", "{x"]);
-    let (_, report) = lexed(r#""\}""#);
-    assert!(report.contains("E019"), "{report}");
+    assert_eq!(values, ["{x}", "a } b", "hello"]);
+
+    assert_eq!(ok(r#"f"{{ {n} }}""#), [
+        "FormatBegin:\"",
+        "FormatText:{ ",
+        "LBrace:{",
+        "Identifier:n",
+        "RBrace:}",
+        "FormatText: }",
+        "FormatEnd:\""
+    ]);
+    // lone unmatched `}` in `f"..."` reports E326 (both with and without placeholders)
+    let (_, report) = lexed(r#"f"a } b""#);
+    assert_eq!(codes(&report), ["E326"], "{report}");
+    let (_, report) = lexed(r#"f"{a} }""#);
+    assert_eq!(codes(&report), ["E326"], "{report}");
+    // `f` followed by space or parens remains an ordinary identifier
+    assert_eq!(ok(r#"f "hi" f(1)"#), [
+        "Identifier:f",
+        "StringLiteral:\"hi\"",
+        "Identifier:f",
+        "LParen:(",
+        "IntLiteral:1",
+        "RParen:)"
+    ]);
 }
 
 #[test]
 fn a_raw_string_takes_its_text_as_written() {
-    let (t, report) = lexed(r###"#"a "quoted" \n {x}"# ##"one # and #{x}"##"###);
+    let (t, report) = lexed(r###"#"a "quoted" \n {x} #{y}"# ##"one # and #{x} ##{y}"##"###);
     assert!(report.is_empty(), "{report}");
     let values: Vec<String> = (1..t.size() - 1)
         .map(|i| t.value_store.string_literals().get(t.get_string_literal(token(&t, i))).to_owned())
         .collect();
-    assert_eq!(values, [r#"a "quoted" \n {x}"#, "one # and #{x}"]);
+    assert_eq!(values, [r#"a "quoted" \n {x} #{y}"#, "one # and #{x} ##{y}"]);
 }
 
 #[test]
 fn placeholders_lex_as_tokens() {
-    assert_eq!(ok(r#""n = {n}""#), [
+    assert_eq!(ok(r#"f"n = {n}""#), [
         "FormatBegin:\"",
         "FormatText:n = ",
         "LBrace:{",
@@ -188,9 +230,9 @@ fn placeholders_lex_as_tokens() {
         "RBrace:}",
         "FormatEnd:\""
     ]);
-    assert_eq!(ok(r#""{x=}""#), ["FormatBegin:\"", "LBrace:{", "Identifier:x", "Eq:=", "RBrace:}", "FormatEnd:\""]);
-    // a string and braces inside a placeholder
-    assert_eq!(ok(r#""{f("}")}""#), [
+    assert_eq!(ok(r#"f"{x=}""#), ["FormatBegin:\"", "LBrace:{", "Identifier:x", "Eq:=", "RBrace:}", "FormatEnd:\""]);
+    // a plain string and nested f-string inside a placeholder
+    assert_eq!(ok(r#"f"{f("}")}""#), [
         "FormatBegin:\"",
         "LBrace:{",
         "Identifier:f",
@@ -200,8 +242,21 @@ fn placeholders_lex_as_tokens() {
         "RBrace:}",
         "FormatEnd:\""
     ]);
-    // a raw string's placeholder takes its `#`
-    assert_eq!(ok(r##"#"{a} #{b}"#"##), [
+    assert_eq!(ok(r#"f"a {f"b {x}"}""#), [
+        "FormatBegin:\"",
+        "FormatText:a ",
+        "LBrace:{",
+        "FormatBegin:\"",
+        "FormatText:b ",
+        "LBrace:{",
+        "Identifier:x",
+        "RBrace:}",
+        "FormatEnd:\"",
+        "RBrace:}",
+        "FormatEnd:\""
+    ]);
+    // a raw f-string's placeholder takes its `#`, leaving plain `{` and `}` literal
+    assert_eq!(ok(r##"f#"{a} #{b}"#"##), [
         "FormatBegin:\"",
         "FormatText:{a} ",
         "LBrace:{",
@@ -213,7 +268,7 @@ fn placeholders_lex_as_tokens() {
 
 #[test]
 fn a_format_spec_is_text_with_holes() {
-    assert_eq!(ok(r#""{ms:.2}""#), [
+    assert_eq!(ok(r#"f"{ms:.2}""#), [
         "FormatBegin:\"",
         "LBrace:{",
         "Identifier:ms",
@@ -222,7 +277,7 @@ fn a_format_spec_is_text_with_holes() {
         "RBrace:}",
         "FormatEnd:\""
     ]);
-    assert_eq!(ok(r#""{x:>{w}.{p}}""#), [
+    assert_eq!(ok(r#"f"{x:>{w}.{p}}""#), [
         "FormatBegin:\"",
         "LBrace:{",
         "Identifier:x",
@@ -239,18 +294,18 @@ fn a_format_spec_is_text_with_holes() {
         "FormatEnd:\""
     ]);
     // a `:` inside the expression's own brackets is not the spec's
-    assert_eq!(ok(r#""{f(a: 1):?}""#)[6..], ["IntLiteral:1", "RParen:)", "Colon::", "FormatSpec:?", "RBrace:}", "FormatEnd:\""]);
+    assert_eq!(ok(r#"f"{f(a: 1):?}""#)[6..], ["IntLiteral:1", "RParen:)", "Colon::", "FormatSpec:?", "RBrace:}", "FormatEnd:\""]);
     // `::` is a path, not a spec
-    assert!(ok(r#""{a::b}""#).contains(&"ColonColon:::".to_owned()));
+    assert!(ok(r#"f"{a::b}""#).contains(&"ColonColon:::".to_owned()));
 }
 
 #[test]
 fn a_brace_that_never_closes_on_its_line_is_one_error_and_text() {
-    let (t, report) = lexed(r#""{x:>8" y"#);
+    let (t, report) = lexed(r#"f"{x:>8" y"#);
     assert_eq!(codes(&report), ["E251"]);
-    assert_eq!(show(&t), ["Error:\"{x:>8\"", "Identifier:y"].map(|s| s.replace("Error", "StringLiteral")));
+    assert_eq!(show(&t), ["StringLiteral:f\"{x:>8\"", "Identifier:y"]);
     // with real placeholders too, the stray `{` is text in the string's pieces
-    let (t, report) = lexed(r#""{a} {b""#);
+    let (t, report) = lexed(r#"f"{a} {b""#);
     assert_eq!(codes(&report), ["E251"]);
     assert_eq!(show(&t)[4..], ["FormatText: {b", "FormatEnd:\""]);
 }
@@ -316,9 +371,9 @@ fn errors_are_reported_and_kept_as_tokens() {
     let (_, report) = lexed("a /* open");
     assert_eq!(codes(&report), ["E027"]);
 
-    let (t, report) = lexed("a ` b");
+    let (t, report) = lexed("a \x07 b");
     assert_eq!(codes(&report), ["E040"]);
-    assert_eq!(show(&t), ["Identifier:a", "Error:`", "Identifier:b"]);
+    assert_eq!(show(&t), ["Identifier:a", "Error:\x07", "Identifier:b"]);
 }
 
 #[test]

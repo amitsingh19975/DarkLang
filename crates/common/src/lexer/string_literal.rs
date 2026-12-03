@@ -12,7 +12,7 @@ use dark_lang_diagnostics::{
         InvalidHorizontalWhitespaceInString, MismatchedIndentInString, UnicodeEscapeDigitsTooLarge,
         UnicodeEscapeInvalidDigits, UnicodeEscapeMissingBracedDigits,
         UnicodeEscapeMissingClosingBrace, UnicodeEscapeMissingOpeningBrace, UnicodeEscapeSurrogate,
-        UnicodeEscapeTooLarge, UnknownEscapeSequence,
+        UnicodeEscapeTooLarge, UnknownEscapeSequence, UnmatchedFormatClose,
     },
     span::Span,
 };
@@ -29,36 +29,69 @@ enum MultiLineKind {
     // ReflectionDoubleQuotes,
 }
 
+/// Controls whether a string literal supports interpolation and Rust-style `{{`/`}}` brace escapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StringMode {
+    /// Plain string (`"..."`, `#"..."#`): never interpolates; `{` and `}` are literal characters.
+    Plain,
+    /// Format string (`f"..."`, `f#"..."#`): `{expr}` / `#{expr}` interpolation with Rust-style `{{`/`}}` escapes.
+    FString,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StringLiteral<'a> {
     source: &'a str,
     content: &'a str,
     multi_line_kind: MultiLineKind,
+    mode: StringMode,
     hash_level: i32,
     content_needs_validation: bool,
     has_interpolation: bool,
     /// Where (from the start of the literal) a `{` opens a placeholder that never closes on its line: it is text, and an
-    /// error (the writer meant `\{`, or forgot the `}`).
+    /// error (the writer meant `{{`, or forgot the `}`).
     unclosed_placeholder: Option<u32>,
     is_terminated: bool,
 }
 
 impl<'a> StringLiteral<'a> {
-    /// Lexes one string or character literal at the start of `input`: `"..."`, `'c'`, or a raw string `#"..."#` with any number of `#`.
-    ///
-    /// In a string written with N `#`, the escapes and the interpolation take N `#` too: `\#n` and `#{x}` in `#"..."#`, `\n` and `{x}` in
-    /// `"..."`. A literal `{` in a plain string is `\{`. A placeholder `{...}` is skipped as a whole, with the braces and strings nested in it,
-    /// so a `"` or a `}` inside one does not end anything; `has_interpolation` says whether there is one. A character literal has none.
-    /// A placeholder ends on its own line, and so does a string inside one: a `{` that doesn't is text, kept in
-    /// `unclosed_placeholder` to be reported.
+    /// Lexes one string or character literal at the start of `input`: `f"..."` / `f#"..."#` as [`StringMode::FString`],
+    /// and plain `"..."` / `#"..."#` / `'c'` as [`StringMode::Plain`].
     pub fn lex(input: &'a str) -> Option<Self> {
+        let bytes = input.as_bytes();
+        let mode = if bytes.first() == Some(&b'f')
+            && bytes[1..].iter().find(|&&b| b != b'#') == Some(&b'"')
+        {
+            StringMode::FString
+        } else {
+            StringMode::Plain
+        };
+        Self::lex_with(input, mode)
+    }
+
+    /// Scans the exact source span of a non-interpolated string/char literal (including optional leading `f` for an
+    /// `f"..."` with no placeholders). Used by `TokenizedBuffer::get_token_text`.
+    pub fn lex_span(input: &'a str) -> Option<&'a str> {
+        let bytes = input.as_bytes();
+        if bytes.first() == Some(&b'f') && bytes[1..].iter().find(|&&b| b != b'#') == Some(&b'"') {
+            let inner = Self::lex_with(&input[1..], StringMode::Plain)?;
+            return Some(&input[..1 + inner.text().len()]);
+        }
+        Self::lex_with(input, StringMode::Plain).map(|lit| lit.text())
+    }
+
+    /// Lexes one string or character literal at the start of `input` according to `mode`.
+    pub fn lex_with(input: &'a str, mode: StringMode) -> Option<Self> {
         let size = input.len();
         let bytes = input.as_bytes();
-        let hash_level = bytes.iter().take_while(|&&b| b == b'#').count();
+        let f_prefix = usize::from(mode == StringMode::FString && bytes.first() == Some(&b'f'));
+        let hash_level = bytes[f_prefix..].iter().take_while(|&&b| b == b'#').count();
 
-        let introducer: Introducer = Introducer::lex(&input[hash_level..])?;
-        let prefix_len = hash_level + introducer.prefix_size;
+        let introducer: Introducer = Introducer::lex(&input[f_prefix + hash_level..])?;
         let is_char = introducer.kind == MultiLineKind::Char;
+        if f_prefix == 1 && is_char {
+            return None;
+        }
+        let prefix_len = f_prefix + hash_level + introducer.prefix_size;
         let quote = introducer.terminator.as_bytes()[0];
 
         let mut content_needs_validation = is_char;
@@ -66,21 +99,25 @@ impl<'a> StringLiteral<'a> {
         let mut unclosed_placeholder = None;
         let mut cursor = prefix_len;
 
+        let use_interp = !is_char && mode == StringMode::FString;
+        let rust_braces = use_interp && hash_level == 0;
+
         let quote_v = u8x16::splat(quote);
         let backslash_v = u8x16::splat(b'\\');
-        let interp_v = if is_char {
-            quote_v
-        } else if hash_level == 0 {
-            u8x16::splat(b'{')
-        } else {
-            u8x16::splat(b'#')
-        };
+        let lbrace_v = u8x16::splat(b'{');
+        let rbrace_v = u8x16::splat(b'}');
+        let hash_v = u8x16::splat(b'#');
 
         while cursor < size {
             // Portable 16-byte SIMD fast-skip over plain string body bytes (no quote, escape, or interpolation opener).
             while cursor + 16 <= size {
                 let chunk = u8x16::from(<[u8; 16]>::try_from(&bytes[cursor..cursor + 16]).unwrap());
-                let hit = chunk.simd_eq(quote_v) | chunk.simd_eq(backslash_v) | chunk.simd_eq(interp_v);
+                let mut hit = chunk.simd_eq(quote_v) | chunk.simd_eq(backslash_v);
+                if rust_braces {
+                    hit |= chunk.simd_eq(lbrace_v) | chunk.simd_eq(rbrace_v);
+                } else if use_interp {
+                    hit |= chunk.simd_eq(hash_v);
+                }
                 let mask = hit.to_bitmask() as u32;
                 if mask == 0 {
                     cursor += 16;
@@ -99,6 +136,7 @@ impl<'a> StringLiteral<'a> {
                     source: &input[..cursor + 1 + hash_level],
                     content,
                     content_needs_validation,
+                    mode,
                     hash_level: hash_level as i32,
                     multi_line_kind: Self::kind_of(introducer.kind, content),
                     has_interpolation,
@@ -108,16 +146,37 @@ impl<'a> StringLiteral<'a> {
             }
             if byte == b'\\' && Self::hashes_follow(bytes, cursor + 1, hash_level) {
                 // the escape and the character it escapes, so `\"` and `\\` neither end the string nor start another escape;
-                // `\u{...}` as a whole, so its braces are not a placeholder; `\{` with its group up to the matching `}`
+                // `\u{...}` as a whole, so its braces are not a placeholder.
                 content_needs_validation = true;
-                let brace = bytes.get(cursor + 1 + hash_level) == Some(&b'{');
                 cursor = Self::skip_escape(input, cursor, hash_level);
-                if brace {
-                    cursor = Self::escaped_group(input, cursor, hash_level, quote);
-                }
                 continue;
             }
-            if !is_char && Self::placeholder_at(bytes, cursor, hash_level) {
+            if rust_braces {
+                if byte == b'{' && bytes.get(cursor + 1) == Some(&b'{') {
+                    content_needs_validation = true;
+                    cursor += 2;
+                    continue;
+                }
+                if byte == b'}' {
+                    content_needs_validation = true;
+                    cursor += if bytes.get(cursor + 1) == Some(&b'}') { 2 } else { 1 };
+                    continue;
+                }
+                if byte == b'{' {
+                    match Self::skip_placeholder(input, cursor + 1) {
+                        Some(end) => {
+                            has_interpolation = true;
+                            cursor = end;
+                            continue;
+                        }
+                        None => {
+                            unclosed_placeholder.get_or_insert(cursor as u32);
+                            cursor += 1;
+                            continue;
+                        }
+                    }
+                }
+            } else if use_interp && Self::placeholder_at(bytes, cursor, hash_level) {
                 match Self::skip_placeholder(input, cursor + hash_level + 1) {
                     Some(end) => {
                         has_interpolation = true;
@@ -141,6 +200,7 @@ impl<'a> StringLiteral<'a> {
             source: input,
             content,
             content_needs_validation,
+            mode,
             hash_level: hash_level as i32,
             multi_line_kind: Self::kind_of(introducer.kind, content),
             has_interpolation,
@@ -174,48 +234,20 @@ impl<'a> StringLiteral<'a> {
         cursor
     }
 
-    /// After an escaped `{` (`\{`), where its group ends: after the `}` that matches it, braces nesting, so the group is
-    /// text and its `}` needs no escape (`"\{x}"`, `"\{ {a} }"`). An escape inside is taken whole (an escaped `{` doesn't
-    /// nest). The group stops at the string's end or its line's, as a placeholder does.
-    pub(crate) fn escaped_group(input: &str, mut at: usize, hash_level: usize, quote: u8) -> usize {
-        let bytes = input.as_bytes();
-        let mut depth = 1usize;
-        while let Some(&b) = bytes.get(at) {
-            match b {
-                b'\n' | b'\r' => break,
-                _ if b == quote && Self::hashes_follow(bytes, at + 1, hash_level) => break,
-                b'\\' if Self::hashes_follow(bytes, at + 1, hash_level) => {
-                    at = Self::skip_escape(input, at, hash_level);
-                    continue;
-                }
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return at + 1;
-                    }
-                }
-                _ => {}
-            }
-            at += 1;
-        }
-        at
-    }
-
     /// `n` `#` at `at`.
     #[inline]
     fn hashes_follow(bytes: &[u8], at: usize, n: usize) -> bool {
         n == 0 || bytes.get(at..at + n).is_some_and(|h| h.iter().all(|&b| b == b'#'))
     }
 
-    /// The opener of a placeholder at `at`: `{` in a plain string, `#{` with one `#`, `##{` with two.
+    /// The opener of a placeholder at `at`: `{` in an `f"..."` string, `#{` with one `#`, `##{` with two.
     #[inline]
     fn placeholder_at(bytes: &[u8], at: usize, hash_level: usize) -> bool {
         Self::hashes_follow(bytes, at, hash_level) && bytes.get(at + hash_level) == Some(&b'{')
     }
 
     /// Where the placeholder that starts just after its `{` at `start` ends (after its `}`), or `None` when its line ends first.
-    /// Braces nest, and a string or character literal inside it is skipped as a whole (and must end on the line too).
+    /// Braces nest, and a string or character literal (or nested `f"..."`) inside it is skipped as a whole (and must end on the line too).
     fn skip_placeholder(input: &'a str, start: usize) -> Option<usize> {
         let bytes = input.as_bytes();
         let mut depth = 1usize;
@@ -230,10 +262,18 @@ impl<'a> StringLiteral<'a> {
                         return Some(at + 1);
                     }
                 }
+                b'f' if bytes[at + 1..].iter().find(|&&b| b != b'#') == Some(&b'"') => {
+                    let inner = Self::lex_with(&input[at..], StringMode::FString)?;
+                    if !inner.is_terminated() || inner.text().contains('\n') {
+                        return None;
+                    }
+                    at += inner.text().len();
+                    continue;
+                }
                 b'"' | b'\'' | b'#' => {
                     let hashes = bytes[at..].iter().take_while(|&&b| b == b'#').count();
                     if matches!(bytes.get(at + hashes), Some(b'"' | b'\'')) {
-                        let inner = Self::lex(&input[at..])?;
+                        let inner = Self::lex_with(&input[at..], StringMode::Plain)?;
                         if !inner.is_terminated() || inner.text().contains('\n') {
                             return None;
                         }
@@ -314,6 +354,7 @@ impl<'a> StringLiteral<'a> {
             &mut tmp,
             indent,
             self.hash_level,
+            self.mode,
             terminator,
             &mut buffer,
         );
@@ -345,6 +386,7 @@ impl<'a> StringLiteral<'a> {
             &mut tmp,
             "",
             self.hash_level,
+            StringMode::Plain,
             Introducer::CHAR_INDICATOR,
             &mut buffer,
         );
@@ -616,9 +658,6 @@ impl<'a> StringLiteral<'a> {
             '\\' => {
                 buffer.push('\\');
             }
-            '{' => {
-                buffer.push('{');
-            }
 
             '0' => {
                 buffer.push('\0');
@@ -727,9 +766,9 @@ impl<'a> StringLiteral<'a> {
                 emitter
                     .error((base_ptr, 1), UnknownEscapeSequence::diag(ch))
                     .annotations(|labels| {
-                        labels
-                    .help("Valid escape sequences are: \\t, \\n, \\r, \\\", \\', \\\\, \\{, \\0, \\x, \\u",
-                    )
+                        labels.help(
+                            "Valid escape sequences are: \\t, \\n, \\r, \\\", \\', \\\\, \\0, \\x, \\u",
+                        )
                     })
                     .emit()
                     .expect("should not fail");
@@ -755,11 +794,13 @@ impl<'a> StringLiteral<'a> {
         content: &mut &'a str,
         indent: &str,
         hash_level: i32,
+        mode: StringMode,
         terminator: &str,
         buffer: &mut String,
     ) {
         let mut escape = CompactString::new("\\");
         (0..hash_level).for_each(|_| escape.push('#'));
+        let rust_braces = mode == StringMode::FString && hash_level == 0;
 
         loop {
             // Try to consume the indent prefix
@@ -803,7 +844,10 @@ impl<'a> StringLiteral<'a> {
                 // Find the next special character
                 let end_pos = content
                     .find(|c: char| {
-                        c == '\n' || c == '\\' || (c.is_ascii_horizontal_space() && c != ' ')
+                        c == '\n'
+                            || c == '\\'
+                            || (rust_braces && (c == '{' || c == '}'))
+                            || (c.is_ascii_horizontal_space() && c != ' ')
                     })
                     .unwrap_or(content.len());
 
@@ -867,6 +911,34 @@ impl<'a> StringLiteral<'a> {
                     buffer.push_str(&content[..non_space]);
                     *content = &content[non_space..];
                     continue;
+                }
+
+                // Handle Rust-style `{{` / `}}` brace escapes in an `f"..."` with no placeholders
+                if rust_braces {
+                    if let Some(rest) = content.strip_prefix("{{") {
+                        buffer.push('{');
+                        *content = rest;
+                        continue;
+                    }
+                    if let Some(rest) = content.strip_prefix("}}") {
+                        buffer.push('}');
+                        *content = rest;
+                        continue;
+                    }
+                    if let Some(rest) = content.strip_prefix('{') {
+                        buffer.push('{');
+                        *content = rest;
+                        continue;
+                    }
+                    if let Some(rest) = content.strip_prefix('}') {
+                        emitter
+                            .error((content.as_ptr(), 1), UnmatchedFormatClose::diag())
+                            .emit()
+                            .expect("should not fail");
+                        buffer.push('}');
+                        *content = rest;
+                        continue;
+                    }
                 }
 
                 // Handle escape sequence
@@ -1040,27 +1112,29 @@ mod tests {
 
     #[test]
     fn a_unicode_escapes_braces_are_not_a_placeholder() {
-        assert_eq!(lexed(r#""\u{1F600} {x}" rest"#), (r#""\u{1F600} {x}""#.into(), true, true));
-        assert_eq!(lexed(r#""\u{41}" rest"#), (r#""\u{41}""#.into(), true, false));
-        assert_eq!(lexed(r##"#"\#u{41}"# rest"##), (r##"#"\#u{41}"#"##.into(), true, false));
+        assert_eq!(lexed(r#"f"\u{1F600} {x}" rest"#), (r#"f"\u{1F600} {x}""#.into(), true, true));
+        assert_eq!(lexed(r#"f"\u{41}" rest"#), (r#"f"\u{41}""#.into(), true, false));
+        assert_eq!(lexed(r##"f#"\#u{41}"# rest"##), (r##"f#"\#u{41}"#"##.into(), true, false));
     }
 
     #[test]
-    fn an_escaped_brace_is_not_a_placeholder() {
-        assert_eq!(lexed(r#""a \{x} b" rest"#), (r#""a \{x} b""#.into(), true, false));
+    fn doubled_braces_in_f_string_are_not_a_placeholder() {
+        assert_eq!(lexed(r#"f"a {{x}} b" rest"#), (r#"f"a {{x}} b""#.into(), true, false));
+        assert_eq!(lexed(r#""a {x} b" rest"#), (r#""a {x} b""#.into(), true, false));
     }
 
     #[test]
     fn a_placeholder_is_skipped_with_the_strings_and_braces_in_it() {
-        let src = r#""a {f("}", { 1 })} b" rest"#;
-        assert_eq!(lexed(src), (r#""a {f("}", { 1 })} b""#.into(), true, true));
+        let src = r#"f"a {f("}", { 1 })} b" rest"#;
+        assert_eq!(lexed(src), (r#"f"a {f("}", { 1 })} b""#.into(), true, true));
     }
 
     #[test]
     fn a_raw_string_interpolates_with_its_hashes_only() {
-        assert_eq!(lexed(r##"#"{"id": 1}"# rest"##), (r##"#"{"id": 1}"#"##.into(), true, false));
-        assert_eq!(lexed(r##"#"{"id": #{id}}"# rest"##), (r##"#"{"id": #{id}}"#"##.into(), true, true));
-        assert_eq!(lexed(r###"##"a #{x} ##{y}"## rest"###), (r###"##"a #{x} ##{y}"##"###.into(), true, true));
+        assert_eq!(lexed(r##"#"{"id": #{id}}"# rest"##), (r##"#"{"id": #{id}}"#"##.into(), true, false));
+        assert_eq!(lexed(r##"f#"{"id": 1}"# rest"##), (r##"f#"{"id": 1}"#"##.into(), true, false));
+        assert_eq!(lexed(r##"f#"{"id": #{id}}"# rest"##), (r##"f#"{"id": #{id}}"#"##.into(), true, true));
+        assert_eq!(lexed(r###"f##"a #{x} ##{y}"## rest"###), (r###"f##"a #{x} ##{y}"##"###.into(), true, true));
     }
 
     #[test]
@@ -1070,15 +1144,15 @@ mod tests {
 
     #[test]
     fn a_placeholder_that_never_closes_on_its_line_is_text() {
-        let (text, terminated, interpolated) = lexed(r#""a {x b" rest"#);
-        assert_eq!((text.as_str(), terminated, interpolated), (r#""a {x b""#, true, false));
-        assert_eq!(StringLiteral::lex(r#""a {x b""#).unwrap().unclosed_placeholder(), Some(3));
+        let (text, terminated, interpolated) = lexed(r#"f"a {x b" rest"#);
+        assert_eq!((text.as_str(), terminated, interpolated), (r#"f"a {x b""#, true, false));
+        assert_eq!(StringLiteral::lex(r#"f"a {x b""#).unwrap().unclosed_placeholder(), Some(4));
         // a string nested in a placeholder must end on the line too
-        assert_eq!(StringLiteral::lex("\"{f(\"x\n\")}\"").unwrap().unclosed_placeholder(), Some(1));
+        assert_eq!(StringLiteral::lex("f\"{f(\"x\n\")}\"").unwrap().unclosed_placeholder(), Some(2));
         // one that closes is a placeholder, and other text braces stay reported
-        let l = StringLiteral::lex(r#""{a} {b" rest"#).unwrap();
+        let l = StringLiteral::lex(r#"f"{a} {b" rest"#).unwrap();
         assert!(l.has_interpolation());
-        assert_eq!(l.unclosed_placeholder(), Some(5));
+        assert_eq!(l.unclosed_placeholder(), Some(6));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use .base.{ u32, NonZero }
 ///
 /// ```dark ignore
 /// log_callsite :: fn(at: Loc = #loc) {
-///     io.print("{at.file()}:{at.line()}:{at.col()}")
+///     io.print(f"{at.file()}:{at.line()}:{at.col()}")
 /// }
 /// ```
 @compiler(Loc) @copy @repr(transparent)

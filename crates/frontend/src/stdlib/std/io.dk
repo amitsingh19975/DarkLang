@@ -28,7 +28,7 @@ stdout :: fn() -> Stdout = .{}
 ///
 /// ```dark ignore
 /// count := 3
-/// print("loaded {count} modules\n")
+/// print(f"loaded {count} modules\n")
 /// ```
 print :: fn(t: Text) {
     w := stdout()

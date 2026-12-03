@@ -55,10 +55,10 @@ one payload, at any depth, and requires exactly one match: where a `Kind` is exp
 - Because `.{` is glued to the type (`T.{ ... }`), struct literals are unambiguous even for lowercase types (`str.{ bytes }`) and inside `if`, `match`, `for`, or `where` heads (`if p == Point.{ x = 1 } { }`) with no parentheses needed.
 Outside IR bodies `@name` starts an attribute or directive; inside an IR region `@name` is a symbol reference.
 
-- `r#name` is a raw identifier: it names `name` even when `name` is a reserved member (`Type`, `Info`) or the first token of a form in scope (`if`,
-  `match`, `step`). It is allowed wherever an identifier is (declarations, fields, variants, parameters, member access). `x.r#Info` is a
-  user member called `Info`, and `T.Info` (of a type) stays the record. The prefix is exactly `r#` followed by an identifier start, so it doesn't clash
-  with `#if` after a name or with a raw string (`#"..."#`, which has no `r`). The name in type information has no `r#`.
+- `` `name` `` is a raw identifier (Kotlin/Swift style): it names `name` even when `name` is a reserved member (`Type`, `Info`) or the first token of a form in scope (`if`,
+  `match`, `for`, `while`). It is allowed wherever an identifier is (declarations, fields, variants, parameters, member access). `` x.`Info` `` is a
+  user member called `Info`, and `T.Info` (of a type) stays the record. Wrapping in backticks avoids any visual clash with Dark's `#if` / `#match`
+  compile-time prefix or `expr#name` captures. The name in type information has no backticks.
 - Naming (Swift's): types, including associated and nested ones, are PascalCase (the one library exception is the string view `str`, lowercase like
   the compiler's own `i32` and `usize` because it is written everywhere); fields, methods, functions, enum variants and attributes are camelCase
   (`.some`, `.wouldBlock`), so a variant never collides with the reserved `Type` and `Info` (a lint, section 30).
@@ -72,46 +72,45 @@ Outside IR bodies `@name` starts an attribute or directive; inside an IR region 
 
 ### Strings
 
-There is no prefix: any string can put values in its text, and a raw string turns off what it would otherwise have to escape.
+Plain strings (`"..."`) and raw strings (`#"..."#`) never interpolate — `{` and `}` are ordinary literal characters. Interpolation is opt-in with Python-style `f"..."` (and raw `f#"..."#`), using Rust-style `{{` / `}}` brace escapes inside `f"..."`.
 
-| | `"..."` | `#"..."#` | `##"..."##` |
-|---|---|---|---|
-| a value | `{x}` | `#{x}` | `##{x}` |
-| an escape | `\n` | `\#n` | `\##n` |
-| a literal `{`, `\`, `"` | `\{`, `\\`, `\"` | written as is | written as is |
+| | `"..."` | `#"..."#` | `f"..."` | `f#"..."#` | `f##"..."##` |
+|---|---|---|---|---|---|
+| a value | none (literal) | none (literal) | `{x}` | `#{x}` | `##{x}` |
+| an escape | `\n` | `\#n` | `\n` | `\#n` | `\##n` |
+| a literal `{`, `}` | `{`, `}` | `{`, `}` | `{{`, `}}` | `{`, `}` | `{`, `}` |
+| a literal `\`, `"` | `\\`, `\"` | written as is | `\\`, `\"` | written as is | written as is |
 
 ```text
-log("loaded {n} items in {ms} ms")
-#"{"id": #{id}, "name": "#{name}"}"#                          // JSON with values, nothing escaped
-Code.parse(#"extend #{T} { get :: fn(self) -> i32 { return self.x } }"#)
+s := "{"                                                      // plain string: no escaping needed for `{` or `}`
+json := #"{"id": 1, "name": "a"}"#                            // plain raw string: completely literal
+log(f"loaded {n} items in {ms} ms")                           // f-string interpolation
+msg := f"{{ {n} }}"                                           // Rust-style `{{` / `}}` for literal braces in `f"..."`
+f#"{"id": #{id}, "name": "#{name}"}"#                         // raw f-string: JSON with values, nothing escaped
+Code.parse(f#"extend #{T} { get :: fn(self) -> i32 { return self.x } }"#)
 #"first line\#nsecond, and a \n left as text"#
-##"a literal #{x} and ##{y} put in"##                          // one more `#` when the text holds `#{`
+f##"a literal #{x} and ##{y} put in"##                        // one more `#` when the text holds `#{`
 ```
 
-- **The escapes** are `\n`, `\t`, `\r`, `\0`, `\"`, `\'`, `\\`, `\{`, `\xNN` and `\u{N}`, with the string's `#` after the `\`. A `}` alone is
-  text, so there is no `\}`. **`\{` makes its group text**, up to the `}` that matches it (braces nest; an escaped `{` inside doesn't), so
-  its `}` needs nothing and what it holds is not a placeholder: `"\{x}"` is `{x}`, `"\{ {a} }"` is `{ {a} }`. The group stops at the
-  string's end or its line's, as a placeholder does. A brace followed by a value is a raw string, `#"{#{x}}"#`, or `\u{7B}`. `{{` is not
-  an escape: it starts a value that is a block. A string is a raw string exactly when it starts with `#`; `#"` is never `#` and a string (the IR has the same rule, and so no quoted
-  attribute alias names).
-- **A placeholder** holds an expression, with braces and strings nested in it; a `"` or `}` inside it does not end the string. After the
-  expression, as in Python and Rust: `=` writes the expression's text first (`{x=}` is `x=` and the value), and `:` starts a format spec
-  (`{x:?}`, `{x:>8}`, `{x:08.3}`, `{x:x}`). Section 46 has the spec and what writes the value. A `{` with no `}` and an empty `{}` are
-  errors at the string.
+- **The escapes** are `\n`, `\t`, `\r`, `\0`, `\"`, `\'`, `\\`, `\xNN` and `\u{N}`, with the string's `#` after the `\`. There is no `\{` or `\}` escape in Dark strings: plain `"..."` needs no brace escaping at all, and `f"..."` uses Rust-style `{{` and `}}` (an unmatched `}` in `f"..."` is `E326`, and an unclosed `{` is `E251`). `f` glued to `"` or `#"` is reserved as the format-string introducer (not a user `fn.prefix`); `f` elsewhere remains an ordinary identifier. A string is a raw string when it starts with `#` (or `f#` for a raw f-string); `#"` is never `#` and a string.
+- **A placeholder** holds an expression, with braces and strings (including nested `f"..."`) inside it; a `"` or `}` inside it does not end the string. After the
+  expression, as in Python and Rust: `=` writes the expression's text first (`f"{x=}"` is `x=` and the value), and `:` starts a format spec
+  (`f"{x:?}"`, `f"{x:>8}"`, `f"{x:08.3}"`, `f"{x:x}"`). Section 46 has the spec and what writes the value. A `{` with no `}` and an empty `{}` are
+  errors at the string. An `f"..."` with no placeholders (`f"hello"`, `f"{{a}}"`) resolves its escapes and produces a plain string literal.
 - **What it is, by where it goes:**
 
   | The string | Where it is expected | It is |
   |---|---|---|
-  | no placeholder | anything, or nothing (`s := "abc"`) | a literal: a `str` over immortal bytes (`FromStringLiteral`) |
-  | placeholders whose values are all known at compile time | anything | folded to one literal (`assert`'s message, section 40) |
-  | run-time values | `String`, or nothing (`s := "{n} items"`) | a new `String`, allocated through the context (`FromInterpolation`) |
-  | run-time values | `Text` (`print`, `log`, `w.print`, `panic`, `assert`'s message) | nothing allocated: the pieces are written where they go |
-  | run-time values | `str` | an error: a `str` is a view of bytes that exist; write `String`, or pass it where a `Text` goes |
+  | plain `"..."` / `#"..."#`, or `f"..."` with no placeholder | anything, or nothing (`s := "abc"`) | a literal: a `str` over immortal bytes (`FromStringLiteral`) |
+  | `f"..."` whose placeholders are all known at compile time | anything | folded to one literal (`assert`'s message, section 40) |
+  | `f"..."` with run-time values | `String`, or nothing (`s := f"{n} items"`) | a new `String`, allocated through the context (`FromInterpolation`) |
+  | `f"..."` with run-time values | `Text` (`print`, `log`, `w.print`, `panic`, `assert`'s message) | nothing allocated: the pieces are written where they go |
+  | `f"..."` with run-time values | `str` | an error: a `str` is a view of bytes that exist; write `String`, or pass it where a `Text` goes |
 
-  So `s: str = "abc"` and `s: String = "abc"` are both fine, `s: String = "{a}"` allocates, and `s: str = "{a}"` is an error naming the two
-  fixes. A message to `panic` or `cf.assert` lowers to the IR's format string, whose placeholders hold the values (`cf.assert %ok, "{%x} of
+  So `s: str = "abc"` and `s: String = "abc"` are both fine, `s: String = f"{a}"` allocates, and `s: str = f"{a}"` is an error naming the two
+  fixes. A message to `panic` or `cf.assert` lowers to the IR's format string, whose placeholders hold the values (`cf.assert %ok, f"{%x} of
   {%n:u}"`, as `base.dk` writes its overflow checks).
-- A raw string replaces Rust's `r"..."` and `r#"..."#`: the `#` count is the only knob, as in Swift.
+- A raw string replaces Rust's `r"..."` and `r#"..."#`: the `#` count is the only knob, as in Swift (`#"..."#`, `f#"..."#`).
 
 ## 3. Declarations and attributes
 
@@ -613,8 +612,7 @@ Category := stmt expr item type pat
 - In an item position, a word or an operator with no `: kind` after it is an exact token, and keeps the kind the lexer gave it (a keyword-like
   word, an operator), which is what highlighting and hover show: `fn.syntax(else, if, c: .expr, body: .block)`, `fn.syntax(->, t: .type)`.
   A token that would be read as part of the list itself is written as a string, which must lex as exactly one token: `,` `:` `.` and the
-  brackets `( ) [ ] { }` (`"("`, `"["`). A `{` is escaped, as in any string (section 2: a `{` starts a value): `"\{"`; a `}` is text,
-  `"}"`. `{{` is not an escape: in a string it starts a value that is a block. In a kind position (inside `.oneOf`, `.opt`, `.many`) a bare name is an expression, so a token there is
+  brackets `( ) [ ] { }` (`"("`, `"["`, `"{"`, `"}"`). Plain strings never interpolate, so `"{"` needs no escaping. In a kind position (inside `.oneOf`, `.opt`, `.many`) a bare name is an expression, so a token there is
   always a string: `.oneOf("while", "until")`. A char literal (`'x'`) is never a token.
 - A token item may be named: `how: .oneOf("while", "until")` captures which token matched.
 - Captures reach the body as named parameters, in order, typed by their kind. Literal tokens carry no value and are
@@ -647,7 +645,7 @@ if <c> { <then> } [else if <c> { <body> }...] [else { <body> }]
 
 | item | in the line |
 |---|---|
-| a token (`for`, `"\{"`) | itself, styled by its role (a word as a keyword, a bracket as punctuation) |
+| a token (`for`, `"{"`) | itself, styled by its role (a word as a keyword, a bracket as punctuation) |
 | `.glued` | no space before the next token: `#if`, `for.parallel` |
 | `name: .expr` (any leaf) | `<name>`: the capture's name, so a form names its captures for readers |
 | `name: .block` | `{ <name> }` |
@@ -669,7 +667,7 @@ if <c> { <then> } [else if <c> { <body> }...] [else { <body> }]
 - **The parser matches forms from the table** (not by hand): at a statement's or an operand's start the candidates are the entry forms
   whose first token is there (one index by the token's interned id, no hash); the one whose leading tokens all match and whose first
   capture can start wins (more leading tokens, then a token, a block, any other capture), with no backtracking. A token is matched by kind
-  and interned id. A form's own bracket token (`"\{"`) bounds what follows until its closer, and an expression capture outside such
+  and interned id. A form's own bracket token (`"{"`) bounds what follows until its closer, and an expression capture outside such
   brackets is a head that a `{` ends. A `.many`/`.some` separator may be left out after an element ending in `}` (section 37). Errors come
   from the matcher: the item it was on is the one marked in the usage line. The table is read-only and shared, so files parse in parallel.
 - **Forms are compiled.** When a form is added, its items become a flat program of small ops (a token, a leaf, a test of
@@ -826,7 +824,7 @@ unless :: fn.syntax(unless, c: .expr, body: .block) -> stmt {
 }
 
 @private Arm :: fn.syntax(p: .pat, =>, e: .expr) { builtin.node.arm(p, e) }
-r#match :: fn.syntax(match, s: .expr, "\{", arms: .many(Arm, ","), "}") -> expr { builtin.node.match(s, arms) }
+`match` :: fn.syntax(match, s: .expr, "{", arms: .many(Arm, ","), "}") -> expr { builtin.node.match(s, arms) }
 
 loopKw :: fn.syntax(loop, how: .oneOf("while", "until"), c: .expr, body: .block) -> stmt { ... }  // how = the matched Token
 ```
@@ -1263,7 +1261,7 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
   running anything and is limited to a path of names and fields in scope, so signatures elaborate left to right; `f().Type` is an error. It
   chains with associated types (`a.Type.Wide`). `.Info` is the record of a type (section 25), a read-only view (`-> in TypeInfo`): `T.Info`
   for a type `T`, and `a.Type.Info` for a value's (there is no `a.Info`: the type is named first), so `T.Info.size` and `a.Type.Info.name`. `Type` and `Info` can't be
-  declared as a field, method, variant or associated name, unless written as a raw identifier (`r#Info`, section 2): `x.r#Info` is the user's
+  declared as a field, method, variant or associated name, unless written as a raw identifier (`` `Info` ``, section 2): `` x.`Info` `` is the user's
   member and `T.Info` is always the record. Fields, methods, functions and variants are camelCase and only associated and nested types are
   PascalCase, so the two reserved names can only clash with an associated or nested type.
 - **Type functions.** A pure comptime function returning a type or a trait (`Array :: fn($T: type, $N: UInt) -> type`).
@@ -1595,7 +1593,8 @@ ctx.allocator.alloc(size = n, align = Align.of(T))       // the receiver of `x.f
 - **Overloads.** The names take part in resolution: a candidate without a parameter of that name is not viable, so `f(n = 1)` and `f(s = "a")`
   can pick different overloads.
 - **Names are part of the contract.** Renaming a parameter breaks the callers that name it, so a rename is an API change (`@deprecated` can
-  keep an old name as an alias for a release). A closure without `|...|` uses the expected type's names for the same reason (section 41).
+  keep an old name as an alias for a release). Closures do **not** inherit expected parameter names implicitly; they use explicit `|...|`
+  names, inline `fn(...)`, or positional `$0`, `$1`, ... (section 41).
 - **Function types carry names** (`fn(size: usize, align: Align)`). They are part of how a call through the pointer is written, not of the
   type's identity: `fn(n: usize)` and `fn(size: usize)` are the same type, and a call uses the names of the type it is made through.
 
@@ -2487,7 +2486,7 @@ Status: the block and function forms are decided; the rest is *proposed*.
 - An inline-IR snippet defines a name that clashes with a visible variable.
 - Generics: a second `$T` for a bound name; a binder with the same name as a parameter; a binder that can't be
   inferred (names the three fixes); a conflict between named, argument and expected-type sources; a trait used as a
-  field type; `.Type` on a call or a non-path; `Type` or `Info` declared as a member name (write `r#Type`); a mixed trait and type `|` or `&`.
+  field type; `.Type` on a call or a non-path; `Type` or `Info` declared as a member name (write `` `Type` ``); a mixed trait and type `|` or `&`.
 - Traits and extensions: a trait function that is not pure; a bound failing at definition or instantiation (names the
   missing member and a similar one); two visible extensions defining the same member (names both); a stored field in
   `extend`.
@@ -2669,7 +2668,7 @@ Line ends and jumps: a required `;`; semicolon insertion in the lexer (Go's: it 
     the strict sizeless rule for scalable vectors; whether the compiler infers streaming mode or an attribute sets it.
 31. `match` (section 37): the type pattern for union and `Any` values (`T as name`, or an `is`-style form); `using #match` for declarations; a `#match` with a run-time guard.
 32. Names (sections 2 and 19): whether the camelCase rule for fields, methods, functions, variants and attributes (and PascalCase for types) is a lint or an error
-    (raw strings are decided: `#"..."#`, section 2, so the raw identifier `r#name` never meets one).
+    (raw strings are decided: `#"..."#` and `f#"..."#`, section 2; raw identifiers use Kotlin/Swift backticks `` `name` ``).
 33. Provenance (section 26): the type record's `drop` slot that `Any.drop` needs (and `clone`);
     re-verifying provenance from the IR of an imported module; threads.
 34. Loops (section 38): whether a dependence `for.parallel` can't rule out is an error or a warning; the label as an entry form (a label starts with a name, and an entry form starts with a token).
@@ -2793,7 +2792,7 @@ found := search@ {
 ```text
 @private elseIf  :: fn.syntax(else, if, c: .expr, body: .block) { builtin.node.elseIf(c, body) }
 @private elseEnd :: fn.syntax(else, body: .block) { body }
-r#if :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
+`if` :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
     builtin.node.if(c, then, arms, last)
 }
 ```
@@ -3062,7 +3061,7 @@ Wide :: fn($T: type) -> type { return #match T.Info { .int(_) => i64, .float(_) 
   if the optimizer could fold it. The patterns are checked for exhaustiveness in every arm, but only the chosen arm's body is checked and compiled;
   an unchosen arm must parse and its names are not resolved. The type of the `#match` is the type of the chosen arm.
 - A guard in a `#match` must be comptime too (`.int(i) if i.bits > 32`).
-- It is a form, `fn.syntax(#, .glued, match, s: .expr, "\{", arms: .many(Arm, ","), "}") -> expr`, sharing the arm patterns with `match`.
+- It is a form, `fn.syntax(#, .glued, match, s: .expr, "{", arms: .many(Arm, ","), "}") -> expr`, sharing the arm patterns with `match`.
 - Tools mark the arms that were not chosen (greyed, "not selected at compile time").
 
 ## 38. Loops
@@ -3576,15 +3575,17 @@ for `self.#insert(f.ident)`), and `Params` and `Result` as types on a function t
 
 ## 41. Closures
 
-A closure is a block that runs later. The syntax keeps the parser's rule (decided at the next token); the captures follow Rust.
+A closure is a block or inline function that runs later. The syntax keeps the parser's rule (decided at the next token); the captures follow Rust.
 
 ```text
-{ |a, b| a + b }                          // parameters in pipes: types and modes come from the expected function type
-{ |x: i32| -> i32 { x * 2 } }             // written types, when nothing is expected
-{ print("hi") }                           // no parameters: a plain block, a closure because a function type is expected
-pairs.sort { $0.key < $1.key }            // positional names
-users.map(.name)                          // a member of the single parameter
+{ |a, b| a + b }                          // explicit parameters in pipes: types come from the expected function type
+{ |x: i32| -> i32 x * 2 }                 // written types, when nothing is expected
+{ print("hi") }                           // 0-arg shorthand: a plain block is a closure where `fn() -> R` is expected
+pairs.sort { $0.key < $1.key }            // Swift/Kotlin-style positional shorthand (`$0`, `$1`, ...)
+users.map(\.name)                         // key path shorthand (section 25), replaces `.name`
 lines.map(parseLine)                      // a function where a function is expected
+params.map(fn(p) = p.name)                // inline anonymous `fn` (single-expression)
+f := fn(x: i32) -> i32 { return x * 2 }   // inline anonymous `fn` (multi-statement block requires `return`)
 task := move { send(buf, count) }         // owns its captures
 ```
 
@@ -3592,31 +3593,26 @@ task := move { send(buf, count) }         // owns its captures
 
 - **`{ |params| body }`.** A block can't start with `|` (it is never a prefix operator), so `{ |` is a closure at the second token. Swift's
   `{ a, b in ... }` is not used: it is decided only at `in`, an arbitrary distance on, and `in` is already a mode and the loop's word.
-- **A plain `{ }` is a closure where a function type is expected** (a parameter, a field, an annotated variable). The parser reads a block
-  either way; the checker decides from the expected type. Elsewhere a block runs at once.
-- **Parameter names, three ways:**
-  - **The expected type's names.** A function type names its parameters (`fn(self: in Allocator, size: usize, align: Align)`), and a closure
-    without `|...|` has them in scope with their types and modes:
-    ```text
-    heap :: Allocator.{
-        allocFn  = { .some(sysAlloc(size, align.bytes())) },
-        resizeFn = { (sysRealloc(p, oldSize, newSize, align.bytes()), true) },
-        freeFn   = { sysFree(p, size, align.bytes()) },
-    }
-    ```
-    Named arguments already make a parameter's name part of its function's contract (a call may write `size = n` in any position), so this
-    adds no new coupling. A declared name that is also a local of the enclosing code is an error at the closure (it suggests `|...|` or `$n`):
-    a closure never silently shadows.
-  - **Positions: `$0`, `$1`, ...** always, for a type without names (`F: Fn(A, B) -> R`) or when it is shorter. `$` never starts an identifier
-    and a binder needs one after it (`$T`), so `$0` is not a binder. A position and a declared name may be mixed: `size` and `$1` are one value.
-  - **Your own, in `|...|`,** with the call rules: plain names bind by position, `|name = local|` binds the declared parameter `name` to `local`
-    in any order (`{ |p = block, size = n| sysFree(block, n, Align.of(u8)) }`), and an unlisted parameter is unused. `_` ignores one. A
-    parameter that is an or-pattern needs parentheses (`|(.a | .b)|`), as in Rust.
-- **The value** of a closure is its last expression, by the `;` rule of section 31, so a short one needs no `return`.
-- **Trailing closures.** A `{ }` right after a call's arguments is its last argument (`xs.sort { $0 < $1 }`). It is not taken in an `if`,
-  `while` or `match` head, or a loop clause (sections 31, 37, 38).
-- **`.name` where a one-parameter function is expected** is that parameter's member (`users.map(.name)` is `{ $0.name }`). The expected type
-  is a function, so it can't be an enum variant there (section 2's `.x`).
+- **Swift/Kotlin-style shorthand `{ ... }`** where a function type is expected (a call argument, a trailing closure, a field, an annotated variable):
+  - **Positional parameters `$0`, `$1`, ...** (`pairs.sort { $0.key < $1.key }`, `xs.map { $0 + 1 }`): `$` never starts an identifier and a
+    binder needs one after it (`$T`), so `$0` is unambiguous. Positional parameters are only valid inside shorthand `{ ... }` closures (not
+    inside `{ |...| ... }`, `fn(...)`, or outside a closure — `E325`).
+  - **0-parameter shorthand `{ work() }` / `{ 42 }`**: a plain `{ ... }` block with no `$0`/`$1` fits a 0-parameter `fn() -> R` where expected
+    (`spawn { work() }`, `f: fn() -> i32 = { 42 }`). Anywhere else, `{ a := 1; a + 2 }` evaluates eagerly as a block expression.
+  - **No implicit parameter-name capture.** Parameter names from an expected `fn(...)` type are never injected into a closure's scope, keeping
+    `Type::Fn` decoupled from parameter names. Use `|a, b|`, `fn(a, b) = ...`, or `$0`/`$1`.
+- **Inline anonymous `fn(...)` expressions.** Both `{ ... }` closures and inline `fn` expressions are supported:
+  - Single-expression `fn(p) = p.name` or `fn(x: i32) -> i32 = x + 1` (parameter types may be omitted when an expected function type or
+    left-to-right generic call provides them).
+  - Multi-statement `fn(x: i32) -> i32 { return x + 1 }` or `fn(x) { return x + 1 }`.
+- **Return semantics.**
+  - Closures (`{ |...| ... }`, `{ $0 + 1 }`, `{ 42 }`), single-expression `fn(...) = expr`, and `if`/`match` blocks yield their last
+    expression by the `;` rule of section 31.
+  - Multi-statement `fn(...) { ... }` blocks (both top-level and inline) require an explicit `return` for non-`()` return types.
+- **Trailing closures.** A `{ }` right after a call's arguments is its last argument (`xs.sort { $0 < $1 }`, `spawn { work() }`). It is not
+  taken in an `if`, `while` or `match` head, or a loop clause (sections 31, 37, 38).
+- **Member projection via KeyPaths.** Use KeyPath shorthand (`users.map(\.name)`) where a one-parameter function is expected rather than `.name`
+  (leaving `.name` unambiguously for implicit enum variants).
 - **Function references.** A function or method goes where a function is expected (`lines.map(parseLine)`, `points.map(Point.norm)`),
   and so does an operator (`fold(xs, 0, +)`, section 22). A bound method is `a.add(..)`, and a partial call `clamp(_, 0, 255)`
   (section 21).
@@ -3799,7 +3795,7 @@ port := config.port
 if c {
     a()
 }
-else {                          // `r#if` expects `else`: continues
+else {                          // `` `if` `` expects `else`: continues
     b()
 }
 

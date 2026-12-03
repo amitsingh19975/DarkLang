@@ -1560,27 +1560,27 @@ fn a_message_is_checked_before_anything_runs() {
     };
     let vm = Vm::new();
     // what is right
-    vm.add_source(&program("cf.assert %ok, \"{%i} {%i:x} {%x} {%ok} {%p:x} {(%p, %i):str} {index:src}\" label index \"is {%i}\"", "~w")).unwrap();
+    vm.add_source(&program("cf.assert %ok, f\"{%i} {%i:x} {%x} {%ok} {%p:x} {(%p, %i):str} {index:src}\" label index f\"is {%i}\"", "~w")).unwrap();
     for (body, tag, wanted) in [
-        ("cf.assert %ok, \"{%x:u}\"", "~w", "`:u` takes an integer"),
-        ("cf.assert %ok, \"{%m}\"", "~w", "a value is written if"),
+        ("cf.assert %ok, f\"{%x:u}\"", "~w", "`:u` takes an integer"),
+        ("cf.assert %ok, f\"{%m}\"", "~w", "a value is written if"),
         (
-            "cf.assert %ok, \"{%v:x}\"",
+            "cf.assert %ok, f\"{%v:x}\"",
             "~w",
             "`:x` takes an integer or a pointer",
         ),
         (
-            "cf.assert %ok, \"{(%i, %i):str}\"",
+            "cf.assert %ok, f\"{(%i, %i):str}\"",
             "~w",
             "takes a pointer and a",
         ),
         (
-            "cf.assert %ok, \"{nothing:src}\"",
+            "cf.assert %ok, f\"{nothing:src}\"",
             "~w",
             "is not a part of its capture",
         ),
         (
-            "cf.assert %ok, \"{index:src}\"",
+            "cf.assert %ok, f\"{index:src}\"",
             "",
             "is not tagged with a capture",
         ),
@@ -1610,7 +1610,7 @@ fn a_panic_ends_the_call_with_its_message_values_and_marked_source() {
         "~w = [ whole = loc(\"{file}\":2:3 to 2:25), array = loc(\"{file}\":2:3 to 2:8), index = loc(\"{file}\":2:9 to 2:16) ]\n\
         func.func @check(%i: index, %n: index) -> index {{\n\
           %ok = arith.cmpi ult, %i, %n : index\n\
-          cf.assert %ok, \"index {{%i}} is out of bounds for size {{%n:u}} ({{index:src}})\" label array \"has {{%n}} elements\" label index \"this index is {{%i}}\" ~w\n\
+          cf.assert %ok, f\"index {{%i}} is out of bounds for size {{%n:u}} ({{index:src}})\" label array f\"has {{%n}} elements\" label index f\"this index is {{%i}}\" ~w\n\
           func.return %i : index\n\
         }}\n\
         func.func @never() {{\n cf.panic \"unreachable state\"\n}}"

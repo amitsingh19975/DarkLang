@@ -453,7 +453,7 @@ impl<'a> Checker<'a> {
                             }
                         }
                         K::Param | K::VariadicParam => {
-                            let index = t.nodes(self.params).position(|p| p == decl);
+                            let index = self.param_nodes.iter().position(|&p| p == decl);
                             match index.and_then(|i| self.header.params.get(i)) {
                                 Some(p) if matches!(p.mode, Mode::Inout | Mode::Out) => {
                                     self.side.resolve(n, Resolution::Local(decl));
@@ -473,6 +473,17 @@ impl<'a> Checker<'a> {
                                         .note(name, format!("`{text}` is a parameter with no mode: the function reads it"))
                                         .fixed(fix);
                                     self.problem(n, p)
+                                }
+                                None if t.kind(t.child(decl, 1)) == K::Mode
+                                    && t.token(t.child(decl, 1)).is_some_and(|m| {
+                                        let id = self.tokens.get_identifier(m);
+                                        id == self.s.common.inout || id == self.s.common.out
+                                    }) =>
+                                {
+                                    match self.value(n)? {
+                                        Val::Typed(ty) => Ok(ty),
+                                        _ => Err(Visit::Error),
+                                    }
                                 }
                                 _ => self.problem(n, Problem::NotAssignable(self.text(n))),
                             }

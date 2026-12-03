@@ -4,7 +4,7 @@ use dark_lang_common::lexer::token_buffer::{TokenDiagnosticConverter, TokenIndex
 use dark_lang_diagnostics::basic::DiagnosticBuilder;
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
-    AmbiguousOverload, BadArgMode, BadArguments, BreakValues, ClosureNeedsTypes, ContinueBlock, InterpIntoStr, IsBindingHere, RunReadsLocal,
+    AmbiguousOverload, BadArgMode, BadArguments, BadPositionalParam, BreakValues, ClosureNeedsTypes, ContinueBlock, InterpIntoStr, IsBindingHere, RunReadsLocal,
     AmbiguousResult, CtIfUnknown, IsMatchesAll, NeedsUnsafe, NotAPrefix, NotASuffix, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
     MissingField, NoDefaultType, NoOverload, NoSuchField, NoVariant, NotAValue, NotAssignable,
     NotCallable, NotCheckedYet, NotExhaustive, NotIterable, PatternMismatch, PayloadCount,
@@ -91,5 +91,6 @@ fn checked_report<'e>(
         Problem::AmbiguousResult(what, results) => emitter.error(at, AmbiguousResult::diag(what, results)),
         Problem::PinnedMove(ty) => emitter.error(at, PinnedMove::diag(ty)),
         Problem::BadArgMode(detail) => emitter.error(at, BadArgMode::diag(detail)),
+        Problem::BadPositionalParam(detail) => emitter.error(at, BadPositionalParam::diag(detail)),
     }
 }

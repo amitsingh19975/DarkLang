@@ -277,8 +277,8 @@ impl<K: TokenKind> TokenizedBuffer<K> {
 
         if info.kind.is_string_literal() || info.kind.is_char_literal() {
             let text = &text[info.offset as usize..];
-            let relaxed_token = StringLiteral::lex(text).expect("Could not form string literal");
-            return Cow::Borrowed(relaxed_token.text());
+            let span = StringLiteral::lex_span(text).expect("Could not form string literal");
+            return Cow::Borrowed(span);
         }
 
         let prefix = if info.kind.is_integer_type() {

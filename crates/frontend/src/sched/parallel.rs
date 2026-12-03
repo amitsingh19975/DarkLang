@@ -861,7 +861,7 @@ fn check_parallel(s: &Session, stages: &Stages, t: &mut CheckTask, scratch: &mut
         Some(w) => w,
         None => {
             let mut w = scratch.walk_pool.pop().unwrap_or_else(Walk::empty);
-            w.reset(file, tree, side, body, instance.is_some());
+            w.reset(file, tree, s.sources.lexed(file), side, body, instance.is_some());
             w
         }
     };

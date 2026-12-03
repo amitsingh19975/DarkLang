@@ -12,7 +12,7 @@ elseEnd :: fn.syntax(else, body: .block) {
     body
 }
 
-r#if :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
+`if` :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
     builtin.node.if(c, then, arms, last)
 }
 
@@ -75,12 +75,12 @@ matchArm :: fn.syntax(p: .pat, g: .opt(matchGuard), =>, body: .oneOf(.block, .ex
 
 // arms are separated by commas; after an arm whose body is a block the comma may be left out (the same rule as the `;` after a
 // block-like statement), and a trailing comma is allowed
-r#match :: fn.syntax(match, s: .expr, "\{", arms: .many(matchArm, ","), "}") -> expr {
+`match` :: fn.syntax(match, s: .expr, "{", arms: .many(matchArm, ","), "}") -> expr {
     builtin.node.match(s, arms)
 }
 
 // the scrutinee is a compile-time value: only the chosen arm is checked and compiled, so the arms may have different types
-ctMatch :: fn.syntax(#, .glued, match, s: .expr, "\{", arms: .many(matchArm, ","), "}") -> expr {
+ctMatch :: fn.syntax(#, .glued, match, s: .expr, "{", arms: .many(matchArm, ","), "}") -> expr {
     builtin.node.ctMatch(s, arms)
 }
 
@@ -103,11 +103,11 @@ loopWith :: fn.syntax(with, opts: .expr) {
 }
 
 // as a value, a `for` or a `while` is `Option(T)`: `break v` gives `.some(v)`, running out gives `.none`
-r#for :: fn.syntax(for, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> expr {
+`for` :: fn.syntax(for, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> expr {
     builtin.node.for(clauses, opts, body)
 }
 
-r#while :: fn.syntax(while, c: .expr, opts: .opt(loopWith), body: .block) -> expr {
+`while` :: fn.syntax(while, c: .expr, opts: .opt(loopWith), body: .block) -> expr {
     builtin.node.while(c, opts, body)
 }
 

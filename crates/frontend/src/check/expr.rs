@@ -89,7 +89,14 @@ impl<'a> Checker<'a> {
             },
             K::ImplicitStruct => Ok(Val::Struct(n)),
             K::KeyPath if self.side.state(n) == NodeState::Soft => Ok(Val::KeyPath(n)),
-            K::Closure if self.side.state(n) == NodeState::Soft => Ok(Val::Closure(n)),
+            K::Closure | K::MoveClosure | K::Fn if self.side.state(n) == NodeState::Soft => Ok(Val::Closure(n)),
+            K::Block if self.side.state(n) == NodeState::Soft => {
+                if self.walk.shorthand_blocks.contains_key(&n) {
+                    Ok(Val::Closure(n))
+                } else {
+                    Ok(Val::Block(n))
+                }
+            }
             _ => match self.side.state(n) {
                 NodeState::Done => Ok(Val::Typed(self.side.ty(n).expect("a done node's type"))),
                 // not reached yet: a loop's pattern reads its iterable, which comes after it
@@ -180,14 +187,19 @@ impl<'a> Checker<'a> {
             return self.problem(n, p);
         }
         if matches!(t.kind(decl), K::Param | K::VariadicParam) {
-            // a parameter of this function; one of a function inside the body comes with local functions
-            let Some(index) = self.param_nodes.iter().position(|&p| p == decl) else {
-                return self.unchecked_val(n, "a parameter of a local function");
-            };
-            self.side.resolve(n, Resolution::Param(index as u16));
-            return match self.header.params.get(index) {
-                Some(p) => Ok(Val::Typed(p.ty)),
-                None => Err(Visit::Error),
+            if let Some(index) = self.param_nodes.iter().position(|&p| p == decl) {
+                self.side.resolve(n, Resolution::Param(index as u16));
+                return match self.header.params.get(index) {
+                    Some(p) => Ok(Val::Typed(p.ty)),
+                    None => Err(Visit::Error),
+                };
+            }
+            // Parameter of an inline `fn(...)` expression inside this body.
+            self.side.resolve(n, Resolution::Local(decl));
+            return match self.side.state(decl) {
+                NodeState::Done => Ok(Val::Typed(self.side.ty(decl).expect("a parameter's type"))),
+                NodeState::Soft | NodeState::Deferred | NodeState::Unvisited => Err(Visit::Blocked),
+                _ => Err(Visit::Error),
             };
         }
         self.side.resolve(n, Resolution::Local(decl));
@@ -347,6 +359,7 @@ impl<'a> Checker<'a> {
             }
             Val::KeyPath(kp) => self.fit_keypath(n, kp, expected),
             Val::Closure(c) => self.finish_closure(n, c, expected),
+            Val::Block(b) => self.fit_block(n, b, expected),
             Val::Real(r) => match self.s.types.get(expected) {
                 Type::Float { .. } | Type::Error => {
                     self.side.set(r, NodeState::Done, Some(expected));
@@ -482,9 +495,10 @@ impl<'a> Checker<'a> {
             Val::Branch(br) => self.branch_fits(br, ty),
             Val::DeferredCall(c) => self.deferred_call_fits(c, ty),
             Val::Closure(c) => match self.s.types.get(ty) {
-                Type::Fn { params, .. } => params.len() == self.tree.nodes(self.tree.child(c, 0)).count(),
+                Type::Fn { params, .. } => self.closure_arity_fits(c, params.len()),
                 _ => false,
             },
+            Val::Block(b) => self.block_fits(b, ty),
             Val::Variant(call) => {
                 let Some(name) = self.implicit_name(self.tree.child(call, 0)) else { return false };
                 let args = self.tree.nodes(call).count() - 1;
@@ -571,11 +585,8 @@ impl<'a> Checker<'a> {
                 self.fit(n, v, t)?;
                 Ok(t)
             }
-            Val::Closure(c) => {
-                self.poison_closure(c);
-                let help = "write their types: `{ |x: i32| x + 1 }`, or pass it where a function type is expected";
-                self.problem(n, Problem::ClosureNeedsTypes.help(help))
-            }
+            Val::Closure(c) => self.settle_closure(n, c),
+            Val::Block(b) => self.settle_block(b),
         }
     }
 
@@ -681,9 +692,16 @@ impl<'a> Checker<'a> {
                     let Some(decl) = t.local(id, n) else { return false };
                     return match t.kind(decl) {
                         K::Param | K::VariadicParam => {
-                            let idx = t.nodes(self.params).position(|p| p == decl);
-                            idx.and_then(|i| self.header.params.get(i))
-                                .is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
+                            if let Some(idx) = self.param_nodes.iter().position(|&p| p == decl) {
+                                self.header
+                                    .params
+                                    .get(idx)
+                                    .is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
+                            } else {
+                                t.kind(t.child(decl, 1)) == K::Mode
+                                    && t.token(t.child(decl, 1))
+                                        .is_some_and(|m| self.tokens.get_identifier(m) == self.s.common.inout)
+                            }
                         }
                         K::PatBind => {
                             t.kind(t.child(decl, 0)) == K::Mode
@@ -709,10 +727,16 @@ impl<'a> Checker<'a> {
             && let Some(decl) = t.local(self.tokens.get_identifier(at), n)
             && matches!(t.kind(decl), K::Param | K::VariadicParam)
         {
-            let idx = t.nodes(self.params).position(|p| p == decl);
-            return idx
-                .and_then(|i| self.header.params.get(i))
-                .is_some_and(|p| p.mode == crate::types::header::Mode::Out);
+            if let Some(idx) = self.param_nodes.iter().position(|&p| p == decl) {
+                return self
+                    .header
+                    .params
+                    .get(idx)
+                    .is_some_and(|p| p.mode == crate::types::header::Mode::Out);
+            }
+            return t.kind(t.child(decl, 1)) == K::Mode
+                && t.token(t.child(decl, 1))
+                    .is_some_and(|m| self.tokens.get_identifier(m) == self.s.common.out);
         }
         false
     }
@@ -929,20 +953,37 @@ impl<'a> Checker<'a> {
         };
         match ty {
             Some(ty) => match self.resolve_expected(value, v, ty) {
-                Ok(_) => Visit::Done(self.unit()),
+                Ok(t) => Visit::Done(t),
                 Err(v) => v,
             },
             None => match self.settle(value, v) {
-                Ok(_) => Visit::Done(self.unit()),
+                Ok(t) => Visit::Done(t),
                 Err(v) => v,
             },
         }
     }
 
-    /// `return`, `return v`: the value has the function's result type.
+    /// `return`, `return v`: the value has the enclosing function's or closure's result type.
     pub(super) fn ret(&mut self, n: NodeId) -> Visit {
         let value = self.tree.child(n, 0);
-        let result = self.result();
+        let mut owner = self.walk.return_owner.get(&n).copied();
+        while let Some(b) = owner {
+            if self.walk.eager_blocks.contains(&b) {
+                owner = self.walk.value_block_outer_owner.get(&b).copied().flatten();
+            } else {
+                break;
+            }
+        }
+        let (result, allow_pinned_return) = match owner {
+            Some(c) => match self.walk.closure_ret.get(&c).copied() {
+                Some(r) => (r, false),
+                None => return Visit::Blocked,
+            },
+            None => (
+                self.result(),
+                matches!(self.header.result_mode, crate::types::header::Mode::In | crate::types::header::Mode::Inout),
+            ),
+        };
         if self.tree.kind(value) == K::None {
             if result == self.unit() {
                 return Visit::Done(self.never());
@@ -952,7 +993,7 @@ impl<'a> Checker<'a> {
         }
         match self.expect(value, result) {
             Ok(()) => {
-                if !matches!(self.header.result_mode, crate::types::header::Mode::In | crate::types::header::Mode::Inout)
+                if !allow_pinned_return
                     && let Err(v) = self.check_not_pinned_move(value, result)
                 {
                     return v;

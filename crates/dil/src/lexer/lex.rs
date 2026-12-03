@@ -192,7 +192,7 @@ mod tests {
 
     #[test]
     fn a_format_strings_text_resolves_hex_and_unicode_escapes() {
-        let (buf, report) = lexed(r#""a {%x} \x41\u{42}\u{1F600} \{""#);
+        let (buf, report) = lexed(r#"f"a {%x} \x41\u{42}\u{1F600} {{""#);
         assert!(report.is_empty(), "{report}");
         let texts: Vec<_> = buf
             .token_infos

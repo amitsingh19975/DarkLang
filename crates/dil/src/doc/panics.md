@@ -7,14 +7,15 @@ use the same capture tables for their own reports.
 ## Format strings
 
 ```text
-"index {%i} is out of bounds for size {%n:u} ({index:src})"
+f"index {%i} is out of bounds for size {%n:u} ({index:src})"
 ```
 
-There is no prefix: a string with a placeholder is a format string, lexed into tokens: `FormatBegin`, then `FormatText` and placeholders, then
-`FormatEnd`. A placeholder is `{`, ordinary tokens, `}`. Nothing else in a placeholder is special, so `%i` is a real use of a value, and an editor sees
-it as one. A format string is on one line. A literal `{` is `\{`, which makes its group text up to the matching `}` (a `}` alone is text; there is no `\}`), and
-`\"`, `\\`, `\n`, `\t`, `\r`, `\0`, `\'`, `\u{N}` are the other escapes; a string with no placeholder is a plain literal. The printer writes
-a `{` as `\{`, or as `\u{7B}` when no `}` follows it before the next placeholder, so printed text reads back the same.
+Interpolation is opt-in with Python-style `f"..."` (and raw `f#"..."#`): a plain `"..."` string never interpolates, so `{` and `}` are plain
+literal characters. An `f"..."` string with placeholders is lexed into tokens: `FormatBegin`, then `FormatText` and placeholders, then
+`FormatEnd`. A placeholder is `{`, ordinary tokens, `}`. Nothing else in a placeholder is special, so `%i` is a real use of a value, and an
+editor sees it as one. A format string is on one line. Inside `f"..."`, literal braces follow Rust's rule (`{{` and `}}`; a lone `}` is `E326`),
+and `\"`, `\\`, `\n`, `\t`, `\r`, `\0`, `\'`, `\xNN`, `\u{N}` are the escapes; an `f"..."` with no placeholder resolves to a plain literal. The
+printer writes a template with placeholders as `f"..."` (escaping literal `{` and `}` as `{{` and `}}`), and one without placeholders as `"..."`.
 
 | Placeholder | Writes |
 |---|---|
@@ -43,7 +44,7 @@ or generic is not something it can know. The front end formats those itself, in 
 ```text
 ^fail:
   %text, %len = func.call @point_to_text(%p) : (!Point) -> (!llvm.ptr, index)     // the language's own code, run only here
-  cf.panic "bad point {(%text, %len):str}" ~site
+  cf.panic f"bad point {(%text, %len):str}" ~site
 ```
 
 This costs nothing on the path that does not fail, needs no support from the IR, and keeps every language free to print its types its own way. If a need
@@ -69,8 +70,8 @@ a report; the other names are the parts that labels and `{part:src}` refer to. A
 
 ```text
 cf.panic "this state cannot be reached"
-cf.assert %ok, "index {%i} is out of bounds for size {%n:u}"
-    label array "has {%n} elements" label index "this index is {%i}" ~write
+cf.assert %ok, f"index {%i} is out of bounds for size {%n:u}"
+    label array f"has {%n} elements" label index f"this index is {%i}" ~write
 ```
 
 `cf.panic` ends the call and never returns. `cf.assert %ok, …` does the same when `%ok` is false. The values the format strings name are operands of the op, in

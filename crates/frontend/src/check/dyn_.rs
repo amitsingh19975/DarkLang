@@ -409,9 +409,18 @@ impl<'a> Checker<'a> {
                     return match t.kind(decl) {
                         K::Var => true,
                         K::Param | K::VariadicParam => {
-                            let idx = t.nodes(self.params).position(|p| p == decl);
-                            idx.and_then(|i| self.header.params.get(i))
-                                .is_some_and(|p| matches!(p.mode, Mode::Inout | Mode::Out))
+                            if let Some(idx) = self.param_nodes.iter().position(|&p| p == decl) {
+                                self.header
+                                    .params
+                                    .get(idx)
+                                    .is_some_and(|p| matches!(p.mode, Mode::Inout | Mode::Out))
+                            } else {
+                                t.kind(t.child(decl, 1)) == K::Mode
+                                    && t.token(t.child(decl, 1)).is_some_and(|m| {
+                                        let id = self.tokens.get_identifier(m);
+                                        id == self.s.common.inout || id == self.s.common.out
+                                    })
+                            }
                         }
                         _ => false,
                     };

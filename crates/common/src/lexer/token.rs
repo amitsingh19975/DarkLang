@@ -9,7 +9,7 @@ use super::token_buffer::TokenKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tok {
     Identifier,
-    /// `r#name` (the language's): a name that may be a word the grammar uses.
+    /// `` `name` `` (the language's): a name that may be a word the grammar uses.
     RawIdentifier,
 
     // == Literals

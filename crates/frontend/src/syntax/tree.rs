@@ -100,7 +100,7 @@ node_kinds! {
     /// `move { ... }` or `move { |a| ... }`: as `Closure`, owning its captures.
     MoveClosure,
     ClosureParams,
-    /// `a`, `a: T`, `name = local`, `_`, `(pattern)`: (pattern, type | None, local | None).
+    /// `a`, `a: T`, `_`, `(pattern)`: (pattern, type | None).
     ClosureParam,
     /// `f(a, b = 1) { trailing }`: (callee, args...).
     Call,

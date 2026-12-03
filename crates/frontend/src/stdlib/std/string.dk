@@ -19,7 +19,7 @@ use core.ptr.{ Ptr }
 ///
 /// ```dark ignore
 /// name := "Dark"
-/// msg: String = "hello, {name}!"
+/// msg: String = f"hello, {name}!"
 /// assert(msg.view().len() == 12)
 /// ```
 String :: struct {
@@ -65,7 +65,7 @@ extend String {
     }
 }
 
-/// Materializes runtime interpolated strings (`"{n} items"`) into a newly allocated [`String`].
+/// Materializes runtime interpolated strings (`f"{n} items"`) into a newly allocated [`String`].
 extend String: FromInterpolation {
     /// Allocates a [`String`] and streams interpolated [`Text`] [`t`] into it.
     fromText :: fn(t: Text) -> Self {
@@ -75,7 +75,7 @@ extend String: FromInterpolation {
     }
 }
 
-/// Default type of an unconstrained runtime interpolated string (`s := "{n} items"`).
+/// Default type of an unconstrained runtime interpolated string (`s := f"{n} items"`).
 @doc(hidden)
 @compiler(Literal.default.interp)
 InterpolationType :: String
@@ -88,7 +88,7 @@ extend String: Writer {
     /// ```dark ignore
     /// buf := String.new()
     /// w: Dyn(Writer) = buf.asDyn(Writer)
-    /// w.print("score = {42}")
+    /// w.print(f"score = {42}")
     /// assert(buf.view().len() == 10)
     /// ```
     @compiler(Fmt.stringWrite) write :: fn(inout self, bytes: Slice(u8))

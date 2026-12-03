@@ -169,7 +169,7 @@ impl Language for Dark {
     }
 
     fn starts_token(b: u8) -> bool {
-        matches!(b, b',' | b';' | b':' | b'@' | b'#' | b'$' | b'\\') || is_op_char(b as char)
+        matches!(b, b',' | b';' | b':' | b'@' | b'#' | b'$' | b'\\' | b'`') || is_op_char(b as char)
     }
 
     // a declaration's line: at column 0, and not the end of a body. IR sections are inside bodies, so a cut here is

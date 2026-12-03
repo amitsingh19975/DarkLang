@@ -331,7 +331,7 @@ extend $T where Unsigned(T) {
         %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
         %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
         %ok = arith.xori %o, %t : i1
-        cf.assert %ok, "integer overflow: {%a:u} + {%b:u} wraps to {%v:u}"
+        cf.assert %ok, f"integer overflow: {%a:u} + {%b:u} wraps to {%v:u}"
         %r = arith.addi %a, %b {overflowFlags = "nuw"} : T
         scf.yield %r : T
     }
@@ -358,7 +358,7 @@ extend $T where Unsigned(T) {
         %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
         %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
         %ok = arith.xori %o, %t : i1
-        cf.assert %ok, "integer overflow: {%a} + {%b} wraps to {%v}"
+        cf.assert %ok, f"integer overflow: {%a} + {%b} wraps to {%v}"
         %r = arith.addi %a, %b {overflowFlags = "nsw"} : T
         scf.yield %r : T
     }
@@ -372,7 +372,7 @@ extend $T where Unsigned(T) {
         %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
         %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
         %ok = arith.xori %o, %t : i1
-        cf.assert %ok, "integer overflow: {%a:u} - {%b:u} wraps to {%v:u}"
+        cf.assert %ok, f"integer overflow: {%a:u} - {%b:u} wraps to {%v:u}"
         %r = arith.subi %a, %b {overflowFlags = "nuw"} : T
         scf.yield %r : T
     }
@@ -386,7 +386,7 @@ extend $T where Unsigned(T) {
         %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
         %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
         %ok = arith.xori %o, %t : i1
-        cf.assert %ok, "integer overflow: {%a} - {%b} wraps to {%v}"
+        cf.assert %ok, f"integer overflow: {%a} - {%b} wraps to {%v}"
         %r = arith.subi %a, %b {overflowFlags = "nsw"} : T
         scf.yield %r : T
     }
@@ -400,7 +400,7 @@ extend $T where Unsigned(T) {
         %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
         %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
         %ok = arith.xori %o, %t : i1
-        cf.assert %ok, "integer overflow: {%a:u} * {%b:u} wraps to {%v:u}"
+        cf.assert %ok, f"integer overflow: {%a:u} * {%b:u} wraps to {%v:u}"
         %r = arith.muli %a, %b {overflowFlags = "nuw"} : T
         scf.yield %r : T
     }
@@ -414,7 +414,7 @@ extend $T where Unsigned(T) {
         %v = llvm.extractvalue %p[0] : !llvm.struct<(T, i1)>
         %o = llvm.extractvalue %p[1] : !llvm.struct<(T, i1)>
         %ok = arith.xori %o, %t : i1
-        cf.assert %ok, "integer overflow: {%a} * {%b} wraps to {%v}"
+        cf.assert %ok, f"integer overflow: {%a} * {%b} wraps to {%v}"
         %r = arith.muli %a, %b {overflowFlags = "nsw"} : T
         scf.yield %r : T
     }
@@ -538,7 +538,7 @@ extend $T where Unsigned(T) {
     return #ir(!T = Base(a.Type)) {
         %zero = arith.constant 0 : T
         %nz = arith.cmpi ne, %b, %zero : T
-        cf.assert %nz, "division by zero: {%a:u} / {%b:u}"
+        cf.assert %nz, f"division by zero: {%a:u} / {%b:u}"
         %r = arith.divui %a, %b : T
         scf.yield %r : T
     }
@@ -553,12 +553,12 @@ extend $T where Unsigned(T) {
         %ones = arith.constant -1 : T
         %min = arith.shli %one, %bm1 : T
         %nz = arith.cmpi ne, %b, %zero : T
-        cf.assert %nz, "division by zero: {%a} / {%b}"
+        cf.assert %nz, f"division by zero: {%a} / {%b}"
         %is_min = arith.cmpi eq, %a, %min : T
         %is_m1 = arith.cmpi eq, %b, %ones : T
         %bad = arith.andi %is_min, %is_m1 : i1
         %ok = arith.xori %bad, %t : i1
-        cf.assert %ok, "integer overflow: {%a} / {%b}"
+        cf.assert %ok, f"integer overflow: {%a} / {%b}"
         %r = arith.divsi %a, %b : T
         scf.yield %r : T
     }
@@ -570,7 +570,7 @@ extend $T where Unsigned(T) {
     return #ir(!T = Base(a.Type)) {
         %zero = arith.constant 0 : T
         %nz = arith.cmpi ne, %b, %zero : T
-        cf.assert %nz, "remainder by zero: {%a:u} % {%b:u}"
+        cf.assert %nz, f"remainder by zero: {%a:u} % {%b:u}"
         %r = arith.remui %a, %b : T
         scf.yield %r : T
     }
@@ -585,12 +585,12 @@ extend $T where Unsigned(T) {
         %ones = arith.constant -1 : T
         %min = arith.shli %one, %bm1 : T
         %nz = arith.cmpi ne, %b, %zero : T
-        cf.assert %nz, "remainder by zero: {%a} % {%b}"
+        cf.assert %nz, f"remainder by zero: {%a} % {%b}"
         %is_min = arith.cmpi eq, %a, %min : T
         %is_m1 = arith.cmpi eq, %b, %ones : T
         %bad = arith.andi %is_min, %is_m1 : i1
         %ok = arith.xori %bad, %t : i1
-        cf.assert %ok, "integer overflow: {%a} % {%b}"
+        cf.assert %ok, f"integer overflow: {%a} % {%b}"
         %r = arith.remsi %a, %b : T
         scf.yield %r : T
     }
@@ -642,7 +642,7 @@ extend $T where Unsigned(T) {
 << :: fn.op(a: Unsigned, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type), %bits = intSpec(a.Type).bits.wrapTo(Base(a.Type))) {
         %ok = arith.cmpi ult, %b, %bits : T
-        cf.assert %ok, "shift amount out of range: {%a:u} << {%b:u} (width {%bits:u})"
+        cf.assert %ok, f"shift amount out of range: {%a:u} << {%b:u} (width {%bits:u})"
         %r = arith.shli %a, %b : T
         scf.yield %r : T
     }
@@ -653,7 +653,7 @@ extend $T where Unsigned(T) {
 << :: fn.op(a: Signed, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type), %bits = intSpec(a.Type).bits.wrapTo(Base(a.Type))) {
         %ok = arith.cmpi ult, %b, %bits : T
-        cf.assert %ok, "shift amount out of range: {%a} << {%b} (width {%bits})"
+        cf.assert %ok, f"shift amount out of range: {%a} << {%b} (width {%bits})"
         %r = arith.shli %a, %b : T
         scf.yield %r : T
     }
@@ -674,7 +674,7 @@ extend $T where Unsigned(T) {
 >> :: fn.op(a: Unsigned, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type), %bits = intSpec(a.Type).bits.wrapTo(Base(a.Type))) {
         %ok = arith.cmpi ult, %b, %bits : T
-        cf.assert %ok, "shift amount out of range: {%a:u} >> {%b:u} (width {%bits:u})"
+        cf.assert %ok, f"shift amount out of range: {%a:u} >> {%b:u} (width {%bits:u})"
         %r = arith.shrui %a, %b : T
         scf.yield %r : T
     }
@@ -685,7 +685,7 @@ extend $T where Unsigned(T) {
 >> :: fn.op(a: Signed, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type), %bits = intSpec(a.Type).bits.wrapTo(Base(a.Type))) {
         %ok = arith.cmpi ult, %b, %bits : T
-        cf.assert %ok, "shift amount out of range: {%a} >> {%b} (width {%bits})"
+        cf.assert %ok, f"shift amount out of range: {%a} >> {%b} (width {%bits})"
         %r = arith.shrsi %a, %b : T
         scf.yield %r : T
     }

@@ -129,7 +129,7 @@ mod format_strings {
 
     #[test]
     fn a_format_string_is_text_and_placeholders_made_of_ordinary_tokens() {
-        let t = tokens("\"index {%i} of {%n:u}!\"");
+        let t = tokens("f\"index {%i} of {%n:u}!\"");
         assert_eq!(
             t.iter().map(|t| t.0).collect::<Vec<_>>(),
             [
@@ -159,41 +159,29 @@ mod format_strings {
     }
 
     #[test]
-    fn escaped_braces_and_quotes_are_text() {
-        let t = tokens("\"\\{x} \\\"q\\\" \\\\ {%v}\"");
+    fn doubled_braces_and_quotes_are_text_in_f_strings() {
+        let t = tokens("f\"{{x}} \\\"q\\\" \\\\ {%v}\"");
         assert_eq!(t[0].0, FormatBegin);
         assert_eq!((t[1].0, t[1].1.as_str()), (FormatText, "{x} \"q\" \\ "));
     }
 
     #[test]
-    fn a_string_with_only_escaped_braces_is_a_plain_string() {
-        assert_eq!(kinds("\"a \\{b} c\""), [StringLiteral]);
+    fn a_plain_string_or_f_string_with_only_doubled_braces_is_a_plain_string() {
+        assert_eq!(kinds("\"a {b} c\""), [StringLiteral]);
+        assert_eq!(kinds("f\"a {{b}} c\""), [StringLiteral]);
     }
 
     #[test]
-    fn an_escaped_brace_makes_its_group_text() {
-        // the group runs to the matching `}`: `{%v}` inside it is text, the one after it a placeholder
-        let t = tokens("\"\\{a {%v} \\\"q\\\"} {%v}\"");
-        assert_eq!(t[0].0, FormatBegin);
-        assert_eq!((t[1].0, t[1].1.as_str()), (FormatText, "{a {%v} \"q\"} "));
-        assert_eq!(kinds("\"\\{a {b} c}\""), [StringLiteral]);
-    }
-
-    #[test]
-    fn an_escaped_group_ends_with_the_string() {
-        assert_eq!(kinds("\"\\{a\" x"), [StringLiteral, Identifier]);
-    }
-
-    #[test]
-    fn a_closing_brace_alone_is_text() {
+    fn a_plain_string_closing_brace_is_text_and_unmatched_in_f_string_is_reported() {
         assert_eq!(kinds("\"a } b\""), [StringLiteral]);
-        let t = tokens("\"a } {%x}\"");
-        assert_eq!((t[1].0, t[1].1.as_str()), (FormatText, "a } "));
+        let (buf, diagnostics) = lexed("f\"a } {%x}\"");
+        assert!(buf.has_errors);
+        assert!(diagnostics.take().contains("E326"));
     }
 
     #[test]
     fn a_format_string_nests_inside_a_placeholder() {
-        let k = kinds("\"a {\"b {%x}\"} c\"");
+        let k = kinds("f\"a {f\"b {%x}\"} c\"");
         assert_eq!(k.iter().filter(|k| **k == FormatBegin).count(), 2);
         assert_eq!(k.iter().filter(|k| **k == FormatEnd).count(), 2);
         assert_eq!(k.iter().filter(|k| **k == LBrace).count(), 2);
@@ -201,9 +189,10 @@ mod format_strings {
     }
 
     #[test]
-    fn a_raw_string_keeps_its_braces_and_interpolates_with_its_hashes() {
+    fn a_raw_string_keeps_its_braces_and_raw_f_string_interpolates_with_its_hashes() {
         assert_eq!(kinds("#\"={rax},{rax}\"#"), [StringLiteral]);
-        let t = tokens("#\"{\"id\": #{%x}}\"#");
+        assert_eq!(kinds("#\"{\"id\": #{%x}}\"#"), [StringLiteral]);
+        let t = tokens("f#\"{\"id\": #{%x}}\"#");
         assert_eq!(
             t.iter().map(|t| t.0).collect::<Vec<_>>(),
             [FormatBegin, FormatText, LBrace, Percentage, Identifier, RBrace, FormatText, FormatEnd]
@@ -213,10 +202,10 @@ mod format_strings {
     }
 
     #[test]
-    fn a_raw_string_escape_takes_its_hashes() {
-        let t = tokens("#\"a\\#nb \\n {x} \\#{y} #{%v}\"#");
+    fn a_raw_f_string_escape_takes_its_hashes() {
+        let t = tokens("f#\"a\\#nb \\n {x} #{%v}\"#");
         assert_eq!(t[0].0, FormatBegin);
-        assert_eq!(t[1].1, "a\nb \\n {x} {y} ");
+        assert_eq!(t[1].1, "a\nb \\n {x} ");
     }
 
     #[test]
@@ -233,14 +222,14 @@ mod format_strings {
     }
 
     #[test]
-    fn an_identifier_f_before_a_string_is_an_identifier() {
+    fn an_identifier_f_with_space_is_an_identifier_and_glued_is_format_string() {
         assert_eq!(kinds("f \"x\""), [Identifier, StringLiteral]);
-        assert_eq!(kinds("f\"x\""), [Identifier, StringLiteral]);
+        assert_eq!(kinds("f\"x\""), [StringLiteral]);
     }
 
     #[test]
     fn a_format_string_that_never_ends_is_reported() {
-        let (buf, diagnostics) = lexed("\"abc {%x}\n%x");
+        let (buf, diagnostics) = lexed("f\"abc {%x}\n%x");
         assert!(buf.has_errors);
         let shown = diagnostics.take();
         assert!(

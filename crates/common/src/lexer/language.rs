@@ -34,7 +34,7 @@ pub trait Language: Sized + 'static {
     /// `Some(kind)`: a `:` at a placeholder's own depth starts a format spec (`{x:>8}`), lexed as text of this kind
     /// with `{w}` holes (`{x:>{w}.{p}}`). `None`: a placeholder holds tokens only.
     const FORMAT_SPEC: Option<Self::Kind> = None;
-    /// `Some(kind)`: `r#name` is one token of this kind whose payload is `name`.
+    /// `Some(kind)`: `` `name` `` is one token of this kind whose payload is `name`.
     const RAW_IDENTIFIER: Option<Self::Kind> = None;
     /// `//` must be followed by whitespace (E026).
     const COMMENT_NEEDS_SPACE: bool = false;

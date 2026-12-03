@@ -32,7 +32,7 @@ assert :: fn(
     /// Optional source [`Label`]s highlighting sub-expressions captured with `expr#name`.
     labels: Slice(Label) = [],
 ) -> Code {
-    msg := if message.len() == 0 { "assertion failed" } else { "assertion failed: {message}" }
+    msg := if message.len() == 0 { "assertion failed" } else { f"assertion failed: {message}" }
 
     // `cond` is spliced once, so it is evaluated once; it must be a `bool`, checked where it lands (an error names the call and this line).
     // `cf.assert %cond, "..." label p "..." ~t` with `~t = [whole = loc(...), p = loc(...)]`: the failure path is cold and traps with the

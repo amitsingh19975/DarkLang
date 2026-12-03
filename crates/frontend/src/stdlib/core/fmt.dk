@@ -120,7 +120,7 @@ Format :: struct {
 ///
 /// extend Point: Display {
 ///     show :: fn(self, w: inout Dyn(Writer), f: Format) {
-///         w.print("({self.x}, {self.y})")
+///         w.print(f"({self.x}, {self.y})")
 ///     }
 /// }
 /// ```
@@ -140,7 +140,7 @@ Display :: trait {
 /// p := Point.{ x = 3, y = 4 }
 ///
 /// // Formats as `Point { x: 3, y: 4 }` without writing any boilerplate:
-/// io.print("{p:?}")
+/// io.print(f"{p:?}")
 /// ```
 Debug :: trait {
     /// Writes a debug representation of `self` to [`w`] according to [`f`].
@@ -155,7 +155,7 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
     #match T.Info {
         .record(r) => {
             w.write(T.Info.name)
-            w.write(if f.pretty { " \{\n" } else { " \{ " })
+            w.write(if f.pretty { " {\n" } else { " { " })
             #for m in r.members {
                 w.write(m.name); w.write(": "); x.#insert(m.ident()).debug(w, f)
                 w.write(if f.pretty { ",\n" } else { ", " })
@@ -172,7 +172,7 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
 // Interpolated strings
 // =====================================================================================================================
 
-/// Lazy representation of an interpolated string (`"value = {x}"`).
+/// Lazy representation of an interpolated string (`f"value = {x}"`).
 ///
 /// Captures literal fragments and value formatters without allocating until [`Text.writeTo`]
 /// streams them into a [`Writer`].

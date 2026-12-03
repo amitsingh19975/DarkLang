@@ -279,7 +279,7 @@ fn the_tests_library_declares_without_a_report() {
         .collect();
     assert!(matches!(fe.run(&keys), Outcome::Done));
     assert_eq!(consumer.take(), "");
-    // the forms are functions of the syntax flavour (`r#if` is named `if`)
+    // the forms are functions of the syntax flavour (`` `if` `` is named `if`)
     let forms = files[0];
     assert_eq!(
         fe.session.entities.get(one(&fe, forms, "if")).kind,

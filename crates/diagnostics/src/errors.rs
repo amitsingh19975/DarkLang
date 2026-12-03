@@ -837,7 +837,7 @@ pub mod diganostic_error {
         };
         UnclosedPlaceholder("E251") {
             msg: ["this " code("{") " starts a value in the string that never ends"]
-            , help: ["write " code("\\{") " for a brace in the text (" code("\\#{") " in a raw string), or close the value with " code("}") " on the same line"]
+            , help: ["write " code("{{") " for a literal " code("{") " in an " code("f\"...\"") " string, or close the value with " code("}") " on the same line"]
             , class: User
         };
         MixedTupleNames("E252") {
@@ -1097,6 +1097,20 @@ pub mod diganostic_error {
         };
         BadArgMode("E324", detail: &str) {
             msg: [val(detail)]
+            , class: User
+        };
+        BadPositionalParam("E325", detail: &str) {
+            msg: [val(detail)]
+            , class: User
+        };
+        UnmatchedFormatClose("E326") {
+            msg: ["unmatched " code("}") " in format string"]
+            , help: ["write " code("}}") " for a literal " code("}") " in an " code("f\"...\"") " string"]
+            , class: User
+        };
+        InvalidRawIdentifier("E327") {
+            msg: ["invalid or unterminated raw identifier"]
+            , help: ["wrap a single identifier name in backticks: " code("`if`") ", " code("`Info`")]
             , class: User
         };
         ExternBody("E301", name: &str) {

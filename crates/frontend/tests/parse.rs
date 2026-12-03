@@ -380,7 +380,7 @@ fn a_forms_body_is_never_read() {
 #[test]
 fn a_relative_import_names_a_module_of_the_same_package() {
     let forms = "elseEnd :: fn.syntax(else, body: .block) { body }\n\
-                 r#if :: fn.syntax(if, c: .expr, then: .block, last: .opt(elseEnd)) -> expr { builtin.node.if(c, then, last) }";
+                 `if` :: fn.syntax(if, c: .expr, then: .block, last: .opt(elseEnd)) -> expr { builtin.node.if(c, then, last) }";
     let (dumps, report) = app(&[
         ("forms.dk", forms),
         ("a.dk", "use.syntax .forms\nif c { } else { }"),

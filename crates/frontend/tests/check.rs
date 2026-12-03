@@ -104,10 +104,10 @@ elseIf :: fn.syntax(else, if, c: .expr, body: .block) {
 elseEnd :: fn.syntax(else, body: .block) {
     body
 }
-r#if :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
+`if` :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
     builtin.node.if(c, then, arms, last)
 }
-r#while :: fn.syntax(while, c: .expr, body: .block) -> expr {
+`while` :: fn.syntax(while, c: .expr, body: .block) -> expr {
     builtin.node.while(c, body)
 }
 forEver :: fn.syntax(for, body: .block) -> expr {
@@ -116,7 +116,7 @@ forEver :: fn.syntax(for, body: .block) -> expr {
 loopClause :: fn.syntax(p: .pat, in, it: .expr) {
     builtin.node.loopClause(p, it)
 }
-r#for :: fn.syntax(for, clauses: .some(loopClause, \",\"), body: .block) -> expr {
+`for` :: fn.syntax(for, clauses: .some(loopClause, \",\"), body: .block) -> expr {
     builtin.node.for(clauses, body)
 }
 @private
@@ -127,7 +127,7 @@ matchGuard :: fn.syntax(if, g: .expr) {
 matchArm :: fn.syntax(p: .pat, g: .opt(matchGuard), =>, body: .oneOf(.block, .expr)) {
     builtin.node.arm(p, g, body)
 }
-r#match :: fn.syntax(match, s: .expr, \"\\{\", arms: .many(matchArm, \",\"), \"}\") -> expr {
+`match` :: fn.syntax(match, s: .expr, \"{\", arms: .many(matchArm, \",\"), \"}\") -> expr {
     builtin.node.match(s, arms)
 }
 @private
@@ -280,8 +280,8 @@ f :: fn() -> i32 {
 fn what_isnt_checked_yet_is_reported_once_per_body() {
     let (_, _, report) = checked(
         "f :: fn(a: i32, b: i32) -> i32 {
-    x := $0
-    y := $1
+    x := [\"a\": 1]
+    y := [\"b\": 2]
     return a
 }
 ",
@@ -810,9 +810,11 @@ fn pointers_need_unsafe_and_values_need_their_shape() {
 fn an_interpolated_string_is_what_it_lands_in() {
     let (fe, f, report) = checked(
         "g :: fn(n: i32) {
-    s := \"{n} items\"
-    w: Text = \"{n + 1}\"
-    v: str = \"{n}\"
+    s := f\"{n} items\"
+    w: Text = f\"{n + 1}\"
+    v: str = f\"{n}\"
+    plain: str = \"{n} is literal\"
+    escaped: str = f\"{{literal}}\"
 }
 ",
     );
@@ -820,6 +822,8 @@ fn an_interpolated_string_is_what_it_lands_in() {
     assert!(report.contains("write `String`"), "{report}");
     assert_eq!(local_type(&fe, f, 0), "String");
     assert_eq!(local_type(&fe, f, 1), "Text");
+    assert_eq!(local_type(&fe, f, 3), "str");
+    assert_eq!(local_type(&fe, f, 4), "str");
 }
 
 #[test]
@@ -1806,4 +1810,178 @@ badCalls :: fn() {
         "{report}"
     );
     assert!(report.contains("ptrOf(x)"), "standalone &x should hint ptrOf(x):\n{report}");
+}
+
+#[test]
+fn shorthand_closures_inline_fn_and_return_semantics() {
+    // 1. Valid: Swift/Kotlin `$0`/`$1` shorthand, trailing closures, generic left-to-right inference,
+    //    0-arg shorthand closures vs eager blocks, `move { ... }`, and inline anonymous `fn(...)`.
+    let ok = "
+Point :: struct { x: i32, y: i32 }
+Box :: struct($T: type) { val: T }
+extend Box($T) {
+    map :: fn(self, f: fn(T) -> $U) -> Box(U) = .{ val = f(self.val) }
+}
+
+apply :: fn(a: $T, f: fn(T) -> $R) -> R = f(a)
+apply2 :: fn(a: i32, b: i32, f: fn(i32, i32) -> bool) -> bool = f(a, b)
+spawn :: fn(f: fn()) { f() }
+run :: fn(f: fn() -> $R) -> R = f()
+work :: fn() {}
+takeI32 :: fn(x: i32) -> i32 = x
+
+okCases :: fn(n: i32, flag: bool) -> i32 {
+    // Positional shorthand `$0` / `$1`, direct and trailing
+    a := apply(10, { $0 + 1 })
+    b := apply(10) { $0 + n }
+    c := apply2(3, 4) { $0 == $1 }
+    // Generic left-to-right chaining with `$0`
+    bx := Box(i32).{ val = 20 }
+    mapped := bx.map { $0 + 1 }.map { $0 == 21 }
+    // Nested `if` inside shorthand closure + nested shorthand closure
+    d := apply(5) {
+        if $0 == 0 {
+            0
+        } else {
+            $0 + 1
+        }
+    }
+    e := apply(5) { apply($0) { $0 + 2 } }
+    // 0-arg shorthand closures (with early `return` targeting the closure, not `okCases`)
+    spawn { work() }
+    spawn {
+        if flag {
+            return
+        }
+        work()
+    }
+    f0: fn() -> u8 = { 42 }
+    r0 := run { 7 }
+    // Eager block expressions still evaluate immediately when not expecting `fn()`
+    eager := {
+        tmp := 1
+        tmp + 2
+    }
+    eagerU8: u8 = {
+        tmp := 1
+        _ = tmp
+        42
+    }
+    eagerCall := takeI32({
+        tmp := 3
+        tmp + 4
+    })
+    // `move` closures (with `$0`, with `|...|`, and 0-arg standalone / expected)
+    m1 := apply(10, move { $0 + n })
+    m2 := apply(10, move { |x| x + n })
+    spawn(move { work() })
+    m0 := move { 9 }
+    // Inline anonymous `fn(...)` expressions (single-expr and multi-statement block)
+    pbox := Box(Point).{ val = .{ x = 3, y = 4 } }
+    px := pbox.map(fn(p) = p.x)
+    fn1 := fn(x: i32) -> i32 = x + 1
+    fn2 := fn(x: i32) = x + 2
+    fn3 := fn(x: i32) -> i32 {
+        return x + 3
+    }
+    fn4 := fn(x: i32) {
+        return x + 4
+    }
+    fn5: fn(i32) -> i32 = fn(x) {
+        return x + 5
+    }
+    fn6 := apply(10, fn(x) = x + 6)
+    // Early `return` inside explicit `{ |...| ... }` closure
+    cl := { |x: i32|
+        if x == 0 {
+            return 1
+        }
+        x + 2
+    }
+    _ = c
+    _ = mapped
+    _ = f0
+    _ = eagerU8
+    _ = m0
+    _ = px
+    return a + b + d + e + r0 + eager + eagerCall + m1 + m2 + fn1(1) + fn2(1) + fn3(1) + fn4(1) + fn5(1) + fn6 + cl(1)
+}
+";
+    let (fe, f, report) = checked(ok);
+    assert!(report.is_empty(), "expected clean check, got:\n{report}");
+    // Note: post-order `K::Var` list includes inner `tmp` bindings inside eager blocks.
+    assert_eq!(local_type(&fe, f, 0), "i32");          // a
+    assert_eq!(local_type(&fe, f, 2), "bool");         // c
+    assert_eq!(local_type(&fe, f, 4), "Box(bool)");    // mapped
+    assert_eq!(local_type(&fe, f, 7), "fn() -> u8");   // f0
+    assert_eq!(local_type(&fe, f, 8), "i32");          // r0
+    assert_eq!(local_type(&fe, f, 10), "i32");         // eager
+    assert_eq!(local_type(&fe, f, 12), "u8");          // eagerU8
+    assert_eq!(local_type(&fe, f, 14), "i32");         // eagerCall
+    assert_eq!(local_type(&fe, f, 17), "fn() -> i32"); // m0
+    assert_eq!(local_type(&fe, f, 19), "Box(i32)");    // px
+    assert_eq!(local_type(&fe, f, 20), "fn(i32) -> i32"); // fn1
+    assert_eq!(local_type(&fe, f, 21), "fn(i32) -> i32"); // fn2
+    assert_eq!(local_type(&fe, f, 22), "fn(i32) -> i32"); // fn3
+    assert_eq!(local_type(&fe, f, 23), "fn(i32) -> i32"); // fn4
+    assert_eq!(local_type(&fe, f, 24), "fn(i32) -> i32"); // fn5
+    assert_eq!(local_type(&fe, f, 25), "i32");            // fn6
+    assert_eq!(local_type(&fe, f, 26), "fn(i32) -> i32"); // cl
+
+    // 2. Errors: Option 4A missing `return` in `fn(...) { ... }`, misplaced `$0` (`E325`),
+    //    arity mismatch on `$1`, unconstrained closures (`E287`), and no implicit expected parameter names (`E259`).
+    let bad = "
+apply1 :: fn(a: i32, f: fn(i32) -> i32) -> i32 = f(a)
+takeNamed :: fn(f: fn(size: i32) -> i32) -> i32 = f(1)
+
+badCases :: fn() {
+    // Option 4A: multi-statement `fn` block with non-unit return type must use explicit `return`
+    noRet := fn(x: i32) -> i32 {
+        x + 1
+    }
+    // `$0` outside any shorthand closure
+    outside := $0
+    // `$0` inside explicit `{ |x| ... }` closure
+    inExplicit := apply1(1, { |x| $0 + x })
+    // `$0` inside inline `fn(...)`
+    inFn := fn(x: i32) -> i32 = $0
+    // Out-of-range `$1` on a 1-parameter expected function type
+    tooMany := apply1(1, { $0 + $1 })
+    // Unconstrained shorthand closure and inline fn
+    untypedPos := { $0 + 1 }
+    untypedFn := fn(x) = x + 1
+    // No implicit parameter-name capture from expected `fn(size: i32) -> i32`
+    noImplicit := takeNamed({ size + 1 })
+    _ = noRet
+    _ = outside
+    _ = inExplicit
+    _ = inFn
+    _ = tooMany
+    _ = untypedPos
+    _ = untypedFn
+    _ = noImplicit
+}
+";
+    let (_, _, report) = checked(bad);
+    assert_eq!(
+        codes(&report),
+        ["E270", "E325", "E325", "E325", "E270", "E287", "E287", "E270", "E259"],
+        "{report}"
+    );
+    assert!(
+        report.contains("multi-statement `fn` blocks require an explicit `return`"),
+        "expected Option 4A hint:\n{report}"
+    );
+    assert!(
+        report.contains("`$0` can only be used inside a shorthand `{ ... }` closure"),
+        "expected `$0` outside hint:\n{report}"
+    );
+    assert!(
+        report.contains("`$0` cannot be used inside a closure with an explicit parameter"),
+        "expected `$0` explicit hint:\n{report}"
+    );
+    assert!(
+        report.contains("a closure of at least 2 parameter(s)"),
+        "expected arity mismatch for `$1`:\n{report}"
+    );
 }

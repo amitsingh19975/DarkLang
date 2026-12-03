@@ -75,7 +75,13 @@ impl<'a> Checker<'a> {
         while let Some(p) = self.parent(at) {
             at = p;
             match t.kind(p) {
-                K::Closure | K::MoveClosure => return Exit::Closure,
+                K::Closure | K::MoveClosure | K::Fn => return Exit::Closure,
+                K::Block
+                    if self.walk.shorthand_blocks.contains_key(&p)
+                        || self.walk.closure_ret.contains_key(&p) =>
+                {
+                    return Exit::Closure;
+                }
                 K::Labeled => {
                     if let Some(tok) = t.token(t.child(p, 0)) {
                         let id = self.tokens.get_identifier(tok);

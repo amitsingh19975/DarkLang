@@ -14,9 +14,10 @@ use dark_lang_diagnostics::{
     errors::{
         Diag,
         diganostic_error::{
-            NoSpaceAfterCommentSlashes, TooManyTokens, UnmatchedClosing, UnmatchedOpening,
+            InvalidRawIdentifier, NoSpaceAfterCommentSlashes, TooManyTokens, UnclosedPlaceholder,
+            UnknownEscapeSequence, UnmatchedClosing, UnmatchedFormatClose, UnmatchedOpening,
             UnrecognizedCharacters, UnsupportedCrLineEnding, UnsupportedLfCrLineEnding,
-            UnclosedPlaceholder, Unterminated, UnterminatedBlockComment, UnterminatedString,
+            Unterminated, UnterminatedBlockComment, UnterminatedString,
         },
     },
 };
@@ -29,7 +30,7 @@ use super::{
     language::Language,
     number_literal::{NumberLiteral, NumberLiteralParseResult},
     source_manager::SourceManager,
-    string_literal::StringLiteral,
+    string_literal::{StringLiteral, StringMode},
     token_buffer::{
         CommentKind, LineIndex, LineInfo, SourceBufferDiagnosticConverter,
         TokenDiagnosticConverter, TokenIndex, TokenKind, TokenizedBuffer,
@@ -774,7 +775,13 @@ impl<'a, L: Language> Lexer<'a, L> {
     #[cold]
     #[inline(never)]
     fn lex_string_literal(&mut self, position: &mut usize) {
-        let Some(literal) = StringLiteral::lex(&self.text[*position..]) else {
+        self.lex_string_with_mode(position, StringMode::Plain);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn lex_string_with_mode(&mut self, position: &mut usize, mode: StringMode) {
+        let Some(literal) = StringLiteral::lex_with(&self.text[*position..], mode) else {
             self.lex_error(position);
             return;
         };
@@ -785,12 +792,13 @@ impl<'a, L: Language> Lexer<'a, L> {
             self.report(at as usize, literal.hash_level() + 1, UnclosedPlaceholder::diag());
         }
 
-        // a string with a placeholder: its text and its placeholders are lexed as format tokens, starting after the
-        // opening quote
+        // a format string with a placeholder: its text and its placeholders are lexed as format tokens, starting after
+        // the opening `f` + `#*` + `"`
         if !literal.is_char() && literal.has_interpolation() {
+            let f_prefix = usize::from(mode == StringMode::FString);
             let hashes = literal.hash_level();
             self.token(L::FORMAT_BEGIN, start);
-            *position += hashes + 1;
+            *position += f_prefix + hashes + 1;
             self.format_stack.push(FormatState {
                 mode: Mode::Text,
                 hole: false,
@@ -846,8 +854,13 @@ impl<'a, L: Language> Lexer<'a, L> {
     /// A format string is on one line.
     fn lex_format_text(&mut self, position: &mut usize) {
         let bytes = self.text.as_bytes();
-        let hashes = self.format_stack.last().map_or(0, |f| f.hashes as usize);
-        let text_brace = self.format_stack.last().and_then(|f| f.text_brace).map(|b| b as usize);
+        let (hashes, text_brace) = self
+            .format_stack
+            .last()
+            .map_or((0, None), |f| {
+                (f.hashes as usize, f.text_brace.map(|b| b as usize))
+            });
+        let rust_braces = hashes == 0;
         let hashes_at = |at: usize| {
             hashes == 0
                 || bytes
@@ -864,6 +877,7 @@ impl<'a, L: Language> Lexer<'a, L> {
         let quote_v = u8x16::splat(b'"');
         let slash_v = u8x16::splat(b'\\');
         let open_v = u8x16::splat(if hashes == 0 { b'{' } else { b'#' });
+        let rbrace_v = u8x16::splat(b'}');
         enum End {
             Quote,
             Placeholder,
@@ -873,11 +887,14 @@ impl<'a, L: Language> Lexer<'a, L> {
             // Portable 16-byte SIMD fast-skip over plain format text bytes (zero-copy when unescaped).
             while at + 16 <= len {
                 let chunk = u8x16::from(<[u8; 16]>::try_from(&bytes[at..at + 16]).unwrap());
-                let hit = chunk.simd_eq(nl_v)
+                let mut hit = chunk.simd_eq(nl_v)
                     | chunk.simd_eq(cr_v)
                     | chunk.simd_eq(quote_v)
                     | chunk.simd_eq(slash_v)
                     | chunk.simd_eq(open_v);
+                if rust_braces {
+                    hit |= chunk.simd_eq(rbrace_v);
+                }
                 let mask = hit.to_bitmask() as u32;
                 if mask == 0 {
                     at += 16;
@@ -896,6 +913,29 @@ impl<'a, L: Language> Lexer<'a, L> {
                 b'{' | b'#' if text_brace == Some(at) => {
                     at += hashes + 1;
                 }
+                // Rust-style `{{` and `}}` literal brace escapes in `f"..."`
+                b'{' if rust_braces && bytes.get(at + 1) == Some(&b'{') => {
+                    let buf = owned.get_or_insert_with(String::new);
+                    buf.push_str(&self.text[run_start..at]);
+                    buf.push('{');
+                    at += 2;
+                    run_start = at;
+                }
+                b'}' if rust_braces && bytes.get(at + 1) == Some(&b'}') => {
+                    let buf = owned.get_or_insert_with(String::new);
+                    buf.push_str(&self.text[run_start..at]);
+                    buf.push('}');
+                    at += 2;
+                    run_start = at;
+                }
+                b'}' if rust_braces => {
+                    self.report(at, 1, UnmatchedFormatClose::diag());
+                    let buf = owned.get_or_insert_with(String::new);
+                    buf.push_str(&self.text[run_start..at]);
+                    buf.push('}');
+                    at += 1;
+                    run_start = at;
+                }
                 b'{' if hashes == 0 => break End::Placeholder,
                 b'#' if hashes > 0 && hashes_at(at) && bytes.get(at + hashes) == Some(&b'{') => {
                     break End::Placeholder;
@@ -903,11 +943,7 @@ impl<'a, L: Language> Lexer<'a, L> {
                 b'\\' if hashes_at(at + 1) => {
                     let buf = owned.get_or_insert_with(String::new);
                     buf.push_str(&self.text[run_start..at]);
-                    let brace = bytes.get(at + 1 + hashes) == Some(&b'{');
                     at = self.escape(at, 1 + hashes, buf);
-                    if brace {
-                        at = self.escaped_group(at, hashes, buf);
-                    }
                     run_start = at;
                 }
                 _ => {
@@ -952,7 +988,7 @@ impl<'a, L: Language> Lexer<'a, L> {
     }
 
     /// One escape at `at` (`\`, then `prefix - 1` `#`): pushes what it stands for and returns where the text goes on.
-    /// An escape the string doesn't know is kept as written.
+    /// Unknown escapes (including `\{`) are reported with `E019`.
     fn escape(&mut self, at: usize, prefix: usize, text: &mut String) -> usize {
         let bytes = self.text.as_bytes();
         let after = at + prefix;
@@ -961,7 +997,7 @@ impl<'a, L: Language> Lexer<'a, L> {
             Some(b't') => Some('\t'),
             Some(b'r') => Some('\r'),
             Some(b'0') => Some('\0'),
-            Some(&c @ (b'"' | b'\'' | b'\\' | b'{')) => Some(c as char),
+            Some(&c @ (b'"' | b'\'' | b'\\')) => Some(c as char),
             _ => None,
         };
         if let Some(c) = simple {
@@ -999,28 +1035,13 @@ impl<'a, L: Language> Lexer<'a, L> {
             }
             None => {
                 let end = self.text.ceil_char_boundary((after + 1).min(bytes.len()));
+                if let Some(ch) = self.text.get(after..end).and_then(|s| s.chars().next()) {
+                    self.report(after, end - after, UnknownEscapeSequence::diag(ch));
+                }
                 text.push_str(&self.text[at..end]);
                 end
             }
         }
-    }
-
-    /// The text of the group an escaped `{` opened, after it: up to and with its matching `}` (braces nest), escapes
-    /// resolved (an escaped `{` doesn't nest); it stops at the string's end or its line's.
-    fn escaped_group(&mut self, at: usize, hashes: usize, text: &mut String) -> usize {
-        let end = StringLiteral::escaped_group(self.text, at, hashes, b'"');
-        let bytes = self.text.as_bytes();
-        let mut i = at;
-        while i < end {
-            if bytes[i] == b'\\' && bytes.get(i + 1..i + 1 + hashes).is_some_and(|h| h.iter().all(|&b| b == b'#')) {
-                i = self.escape(i, 1 + hashes, text);
-                continue;
-            }
-            let c = self.text[i..].chars().next().expect("a character");
-            text.push(c);
-            i += c.len_utf8();
-        }
-        end
     }
 
     /// A placeholder's format spec up to its next hole (`{`), its end (`}`), or the end of the line. The spec is
@@ -1316,17 +1337,12 @@ impl<'a, L: Language> Lexer<'a, L> {
             p = start + scan_identifier_prefix(&bytes[start..]).len();
         }
 
-        // `r#name`: a raw identifier
-        if let Some(raw) = L::RAW_IDENTIFIER
-            && p == start + 1
-            && bytes[start] == b'r'
-            && bytes.get(p) == Some(&b'#')
-            && bytes.get(p + 1..).is_some_and(is_valid_id_start_byte_seq)
+        // `f"..."` / `f#"..."#`: Python-style interpolated format string
+        if p == start + 1
+            && bytes[start] == b'f'
+            && bytes[p..].iter().find(|&&b| b != b'#') == Some(&b'"')
         {
-            let name_end = p + 1 + scan_identifier_prefix(&bytes[p + 1..]).len();
-            let id = self.intern(&text[p + 1..name_end]);
-            self.token_with(raw, start, id.value());
-            *position = name_end;
+            self.lex_string_with_mode(position, StringMode::FString);
             return;
         }
 
@@ -1343,6 +1359,44 @@ impl<'a, L: Language> Lexer<'a, L> {
         {
             self.section_word = Some((token, self.open_groups.len()));
         }
+    }
+
+    /// `` `name` ``: Kotlin/Swift-style backtick raw identifier.
+    #[cold]
+    #[inline(never)]
+    fn lex_raw_identifier(&mut self, position: &mut usize) {
+        let raw = L::RAW_IDENTIFIER.expect("only called when RAW_IDENTIFIER is Some");
+        let text = self.text;
+        let bytes = text.as_bytes();
+        let start = *position;
+        let body = start + 1;
+        if bytes.get(body..).is_some_and(|rest| {
+            rest.first() == Some(&b'_') || is_valid_id_start_byte_seq(rest)
+        }) {
+            let name_len = scan_identifier_prefix(&bytes[body..]).len();
+            let name_end = body + name_len;
+            if name_len > 0 && bytes.get(name_end) == Some(&b'`') {
+                let id = self.intern(&text[body..name_end]);
+                self.token_with(raw, start, id.value());
+                *position = name_end + 1;
+                return;
+            }
+        }
+        let mut end = body;
+        while let Some(&b) = bytes.get(end) {
+            if b == b'\n' || b == b'\r' {
+                break;
+            }
+            if b == b'`' {
+                end += 1;
+                break;
+            }
+            end += 1;
+        }
+        let len = end - start;
+        self.token_with(L::ERROR, start, len as i32);
+        self.report(start, len, InvalidRawIdentifier::diag());
+        *position = end;
     }
 
     #[cold]
@@ -1449,6 +1503,8 @@ impl<'a, L: Language> Lexer<'a, L> {
             b'#' if bytes[*position..].iter().find(|&&b| b != b'#') == Some(&b'"') => {
                 self.lex_string_literal(position)
             }
+            // `` `name` ``: Kotlin/Swift-style raw identifier
+            b'`' if L::RAW_IDENTIFIER.is_some() => self.lex_raw_identifier(position),
             0x80..=0xFF => self.lex_unicode(position),
             _ => *position = L::punctuation(self, *position),
         }

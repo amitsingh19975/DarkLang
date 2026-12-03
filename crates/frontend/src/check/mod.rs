@@ -63,8 +63,11 @@ pub enum Val {
     KeyPath(NodeId),
     /// `.circle(r)`: a variant with its payload, of the enum it is given (the `Call` node).
     Variant(NodeId),
-    /// `{ |a, b| ... }` with a parameter of no written type: the function type it is given types them (the `Closure`).
+    /// `{ |a, b| ... }`, `{ $0 + 1 }`, `move { ... }`, or `fn(p) = ...` waiting on expected parameter types.
     Closure(NodeId),
+    /// A plain `{ ... }` value block (no `$0`/`$1`): fits a 0-arg `fn() -> R` as a shorthand closure,
+    /// or evaluates as an eager block expression anywhere else.
+    Block(NodeId),
     /// `1.5`: a value of the float type it is given (the `Real` node).
     Real(NodeId),
     /// `(1, x)` with a literal in it: a tuple its reader's type finishes (the `Tuple` node).
@@ -266,6 +269,7 @@ pub enum Problem {
     Arguments(String),
     PinnedMove(String),
     BadArgMode(String),
+    BadPositionalParam(String),
     Fold(FoldProblem),
 }
 
@@ -297,6 +301,28 @@ fn node_bloom_bit(n: NodeId) -> u64 {
     1u64 << ((x >> 26) & 63)
 }
 
+/// Metadata for a Swift/Kotlin-style positional shorthand closure `{ ... $0 ... }`.
+#[derive(Clone, Debug)]
+pub(super) struct ShorthandClosure {
+    /// Minimum required parameter count (`max_index + 1`).
+    pub(super) min_arity: usize,
+    /// Seeded parameter types once an expected `fn(...)` type supplies them.
+    pub(super) params: Option<SmallVec<[TypeId; 4]>>,
+    /// True once poisoned (no expected `fn(...)` type was provided or arity mismatched).
+    pub(super) poisoned: bool,
+}
+
+/// Ownership of a `$0`/`$1` positional parameter node discovered during `Walk::reset`.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PosOwner {
+    /// Belongs to shorthand closure `K::Block` `owner` at 0-based `index`.
+    Block { owner: NodeId, index: usize },
+    /// Written inside an explicit `{ |...| ... }` closure or inline `fn(...)` (disallowed).
+    Explicit(usize),
+    /// Written outside any shorthand closure (disallowed).
+    Outside(usize),
+}
+
 /// The walk of one body: where the cursor is, what waits, what was found.
 pub struct Walk {
     pub file: FileId,
@@ -317,6 +343,24 @@ pub struct Walk {
     pub(super) subjects_bloom: u64,
     /// The closures whose reader gave them a function type: the closure, and the result its body must have.
     pub(super) finished: SmallVec<[(NodeId, TypeId); 2]>,
+    /// Each `$0`/`$1` node -> its owning shorthand closure block (or error classification).
+    pub(super) pos_owners: FastMap<NodeId, PosOwner>,
+    /// Shorthand `{ ... $0 ... }` blocks discovered in this body.
+    pub(super) shorthand_blocks: FastMap<NodeId, ShorthandClosure>,
+    /// Plain value `{ ... }` blocks (non-structural, no `$0`/`$1`): may fit 0-arg `fn() -> R` or settle eagerly.
+    pub(super) value_blocks: dark_lang_adt::map::FastSet<NodeId>,
+    /// Non-zero when this body contains any value block or shorthand closure block (keeps `Walk::resume` fast path).
+    pub(super) special_blocks_bloom: u64,
+    /// `K::Return` inside an inline `K::Fn`, `K::Closure`, shorthand block, or value block -> its innermost owner.
+    pub(super) return_owner: FastMap<NodeId, NodeId>,
+    /// Each inline `K::Fn` / `K::Closure` / shorthand block / value block -> `K::Return`s directly owned by it.
+    pub(super) owner_returns: FastMap<NodeId, SmallVec<[NodeId; 2]>>,
+    /// For a plain `value_block` that settles as an eager block, the enclosing callable owner (or `None` for outer fn).
+    pub(super) value_block_outer_owner: FastMap<NodeId, Option<NodeId>>,
+    /// Decided return type of an inline `K::Fn`, `K::Closure`, or shorthand/0-arg `K::Block` (read by `ret()`).
+    pub(super) closure_ret: FastMap<NodeId, TypeId>,
+    /// Plain `value_blocks` that were fitted/settled as eager block expressions (so `return` inside them targets outer).
+    pub(super) eager_blocks: dark_lang_adt::map::FastSet<NodeId>,
     /// Each node's parent, built lazily on first use and reused across functions without reallocating.
     pub(super) parents: Vec<NodeId>,
     pub(super) parents_ready: bool,
@@ -386,6 +430,15 @@ impl Walk {
             subjects: FastMap::default(),
             subjects_bloom: 0,
             finished: SmallVec::new(),
+            pos_owners: FastMap::default(),
+            shorthand_blocks: FastMap::default(),
+            value_blocks: dark_lang_adt::map::FastSet::default(),
+            special_blocks_bloom: 0,
+            return_owner: FastMap::default(),
+            owner_returns: FastMap::default(),
+            value_block_outer_owner: FastMap::default(),
+            closure_ret: FastMap::default(),
+            eager_blocks: dark_lang_adt::map::FastSet::default(),
             parents: Vec::new(),
             parents_ready: false,
             breaks: FastMap::default(),
@@ -403,14 +456,28 @@ impl Walk {
     /// The walk of `body` (a `Block` or an `ExprBody`): its subtree's ids, from its first descendant to itself. A
     /// type written in it (a local's `x: T`, a struct literal's `P { }`) is not a value: its nodes are skipped (the node
     /// that writes it folds it).
-    pub fn new(file: FileId, tree: &Tree, side: &mut Side, body: NodeId, is_instance: bool) -> Self {
+    pub fn new(file: FileId, tree: &Tree, tokens: &Tokens, side: &mut Side, body: NodeId, is_instance: bool) -> Self {
         let mut w = Self::empty();
-        w.reset(file, tree, side, body, is_instance);
+        w.reset(file, tree, tokens, side, body, is_instance);
         w
     }
 
     /// Re-initializes a pooled `Walk` for `body`, preserving allocated map/vector capacities across functions.
-    pub fn reset(&mut self, file: FileId, tree: &Tree, side: &mut Side, body: NodeId, is_instance: bool) {
+    pub fn reset(
+        &mut self,
+        file: FileId,
+        tree: &Tree,
+        tokens: &Tokens,
+        side: &mut Side,
+        body: NodeId,
+        is_instance: bool,
+    ) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum ScopeKind {
+            ValueBlock,
+            ExplicitClosure,
+            ExplicitFn,
+        }
         let start = first(tree, body).index();
         let end = body.index();
         self.file = file;
@@ -424,6 +491,15 @@ impl Walk {
         self.subjects.clear();
         self.subjects_bloom = 0;
         self.finished.clear();
+        self.pos_owners.clear();
+        self.shorthand_blocks.clear();
+        self.value_blocks.clear();
+        self.special_blocks_bloom = 0;
+        self.return_owner.clear();
+        self.owner_returns.clear();
+        self.value_block_outer_owner.clear();
+        self.closure_ret.clear();
+        self.eager_blocks.clear();
         self.parents_ready = false;
         self.breaks.clear();
         self.is_scopes.clear();
@@ -434,12 +510,27 @@ impl Walk {
         self.ct_conds.clear();
         self.by_result.clear();
         self.deferred_calls.clear();
+
+        // Structural `K::Block` nodes (bodies of root fn, inner `fn`, `{ |...| }`, `if`, loops, `labeled`, `unsafe`,
+        // `defer`, `else`) are never candidate shorthand closures or standalone value blocks.
+        let mut structural_blocks = dark_lang_adt::map::FastSet::<NodeId>::default();
+        if tree.kind(body) == K::Block {
+            structural_blocks.insert(body);
+        }
+        let mut scope_stack: SmallVec<[(usize, NodeId, ScopeKind); 8]> = SmallVec::new();
+
         // Single backwards pass over post-order nodes: a parent precedes its descendants, so `#run` jumps straight over
         // its child subtree and `Quote` skips its descendants in one pass.
         let mut i = end + 1;
         while i > start {
             i -= 1;
+            while scope_stack.last().is_some_and(|&(lo, _, _)| lo > i) {
+                scope_stack.pop();
+            }
             let n = NodeId::new(i as i32);
+            if side.state(n) == NodeState::Skipped {
+                continue;
+            }
             match tree.kind(n) {
                 K::Run if i < end => {
                     let lo = first(tree, tree.child(n, 0)).index();
@@ -474,6 +565,84 @@ impl Walk {
                     if tree.kind(result) != K::None {
                         skip_subtree(tree, side, result);
                     }
+                    let blk = tree.child(n, 2);
+                    if tree.kind(blk) == K::Block {
+                        structural_blocks.insert(blk);
+                    }
+                    scope_stack.push((first(tree, n).index(), n, ScopeKind::ExplicitClosure));
+                }
+                // inline anonymous `fn(p) = ...` or `fn(x: i32) -> i32 { return x + 1 }`, or type-only `fn(i32) -> i32`
+                K::Fn if i < end => {
+                    let body_node = tree.child(n, 4);
+                    if tree.kind(body_node) == K::None {
+                        skip_descendants(tree, side, n);
+                    } else {
+                        let flavour = tree.child(n, 0);
+                        if tree.kind(flavour) != K::None {
+                            skip_subtree(tree, side, flavour);
+                        }
+                        let params_node = tree.child(n, 1);
+                        for p in tree.nodes(params_node) {
+                            if matches!(tree.kind(p), K::Param | K::VariadicParam) {
+                                for slot in 0..5 {
+                                    let child = tree.child(p, slot);
+                                    if slot != 4 || tree.kind(child) == K::None {
+                                        skip_subtree(tree, side, child);
+                                    }
+                                }
+                            }
+                        }
+                        let result = tree.child(n, 2);
+                        if tree.kind(result) != K::None {
+                            skip_subtree(tree, side, result);
+                        }
+                        let where_ = tree.child(n, 3);
+                        if tree.kind(where_) != K::None {
+                            skip_subtree(tree, side, where_);
+                        }
+                        if tree.kind(body_node) == K::Block {
+                            structural_blocks.insert(body_node);
+                        }
+                        scope_stack.push((first(tree, n).index(), n, ScopeKind::ExplicitFn));
+                    }
+                }
+                K::Block if !structural_blocks.contains(&n) => {
+                    self.value_blocks.insert(n);
+                    self.special_blocks_bloom |= node_bloom_bit(n);
+                    self.value_block_outer_owner.insert(n, scope_stack.last().map(|&(_, id, _)| id));
+                    scope_stack.push((first(tree, n).index(), n, ScopeKind::ValueBlock));
+                }
+                K::PositionalParam => {
+                    let index = tree
+                        .tokens(n)
+                        .nth(1)
+                        .and_then(|tok| tokens.value_store.get_int(&tokens.get_int_literal(tok)).to_i128())
+                        .and_then(|v| usize::try_from(v).ok())
+                        .unwrap_or(0);
+                    match scope_stack.last() {
+                        Some(&(_, b, ScopeKind::ValueBlock)) => {
+                            self.pos_owners.insert(n, PosOwner::Block { owner: b, index });
+                            self.value_blocks.remove(&b);
+                            let entry = self.shorthand_blocks.entry(b).or_insert(ShorthandClosure {
+                                min_arity: 0,
+                                params: None,
+                                poisoned: false,
+                            });
+                            entry.min_arity = entry.min_arity.max(index + 1);
+                        }
+                        Some(&(_, _, ScopeKind::ExplicitClosure | ScopeKind::ExplicitFn)) => {
+                            self.pos_owners.insert(n, PosOwner::Explicit(index));
+                        }
+                        None => {
+                            self.pos_owners.insert(n, PosOwner::Outside(index));
+                        }
+                    }
+                }
+                K::Return => {
+                    if let Some(&(_, owner, _)) = scope_stack.last() {
+                        self.return_owner.insert(n, owner);
+                        self.owner_returns.entry(owner).or_default().push(n);
+                    }
                 }
                 // a call's member callee (`Shape.circle(r)`, `a.f(x)`) is read by the call, not as a value (its base is one)
                 K::Call => {
@@ -489,8 +658,26 @@ impl Walk {
                     self.subjects.insert(root, (tree.child(n, 0), SubjectKind::Is));
                     skip_descendants(tree, side, root);
                 }
-                // a label is no value
-                K::Labeled => side.set(tree.child(n, 0), NodeState::Skipped, None),
+                // a label is no value; its body block is structural
+                K::Labeled => {
+                    side.set(tree.child(n, 0), NodeState::Skipped, None);
+                    let stmt = tree.child(n, 1);
+                    if tree.kind(stmt) == K::Block {
+                        structural_blocks.insert(stmt);
+                    }
+                }
+                K::Unsafe | K::Defer => {
+                    let inner = tree.child(n, 0);
+                    if tree.kind(inner) == K::Block {
+                        structural_blocks.insert(inner);
+                    }
+                }
+                K::Else => {
+                    let blk = tree.child(n, 2);
+                    if tree.kind(blk) == K::Block {
+                        structural_blocks.insert(blk);
+                    }
+                }
                 // a quote is code, not values: what it holds is checked where it is inserted
                 K::Quote => {
                     let lo = first(tree, n).index();
@@ -514,29 +701,51 @@ impl Walk {
                     }
                 }
                 K::Form => match tree.builtin_form(n) {
-                    // `if c { } else if d { } else { }`, `#if`: only register arm-deciding metadata when needed
-                    // (`#if` always; plain `if` only when checking a generic instance).
-                    Some(b @ (BuiltinForm::If | BuiltinForm::CtIf)) if b == BuiltinForm::CtIf || is_instance => {
-                        let ct = b == BuiltinForm::CtIf;
+                    // `if c { } else if d { } else { }`, `#if`: always mark branch blocks structural; register
+                    // arm-deciding metadata when needed (`#if` always; plain `if` only in a generic instance).
+                    Some(b @ (BuiltinForm::If | BuiltinForm::CtIf)) => {
                         let captures: SmallVec<[NodeId; 4]> = tree.nodes(n).collect();
-                        let elifs: SmallVec<[NodeId; 4]> = tree.nodes(captures[2]).collect();
-                        let last = (tree.kind(captures[3]) != K::None).then_some(captures[3]);
-                        let mut after: SmallVec<[NodeId; 4]> = elifs.clone();
-                        after.extend(last);
-                        self.arms_bloom |= node_bloom_bit(captures[0]);
-                        self.arms.insert(captures[0], (captures[1], after));
-                        if ct {
-                            self.ct_conds.insert(captures[0]);
+                        if tree.kind(captures[1]) == K::Block {
+                            structural_blocks.insert(captures[1]);
                         }
-                        for (k, &e) in elifs.iter().enumerate() {
-                            let parts: SmallVec<[NodeId; 2]> = tree.nodes(e).collect();
-                            let mut after: SmallVec<[NodeId; 4]> = elifs[k + 1..].iter().copied().collect();
-                            after.extend(last);
-                            self.arms_bloom |= node_bloom_bit(parts[0]);
-                            self.arms.insert(parts[0], (parts[1], after));
-                            if ct {
-                                self.ct_conds.insert(parts[0]);
+                        let elifs: SmallVec<[NodeId; 4]> = tree.nodes(captures[2]).collect();
+                        for &e in &elifs {
+                            if let Some(eb) = tree.nodes(e).nth(1)
+                                && tree.kind(eb) == K::Block
+                            {
+                                structural_blocks.insert(eb);
                             }
+                        }
+                        if tree.kind(captures[3]) == K::Block {
+                            structural_blocks.insert(captures[3]);
+                        }
+                        if b == BuiltinForm::CtIf || is_instance {
+                            let ct = b == BuiltinForm::CtIf;
+                            let last = (tree.kind(captures[3]) != K::None).then_some(captures[3]);
+                            let mut after: SmallVec<[NodeId; 4]> = elifs.clone();
+                            after.extend(last);
+                            self.arms_bloom |= node_bloom_bit(captures[0]);
+                            self.arms.insert(captures[0], (captures[1], after));
+                            if ct {
+                                self.ct_conds.insert(captures[0]);
+                            }
+                            for (k, &e) in elifs.iter().enumerate() {
+                                let parts: SmallVec<[NodeId; 2]> = tree.nodes(e).collect();
+                                let mut after: SmallVec<[NodeId; 4]> = elifs[k + 1..].iter().copied().collect();
+                                after.extend(last);
+                                self.arms_bloom |= node_bloom_bit(parts[0]);
+                                self.arms.insert(parts[0], (parts[1], after));
+                                if ct {
+                                    self.ct_conds.insert(parts[0]);
+                                }
+                            }
+                        }
+                    }
+                    Some(BuiltinForm::For | BuiltinForm::While | BuiltinForm::Loop) => {
+                        if let Some(blk) = tree.nodes(n).last()
+                            && tree.kind(blk) == K::Block
+                        {
+                            structural_blocks.insert(blk);
                         }
                     }
                     // `#ir(!T = Base(a.Type)) -> T { IR }`: the types are folded by their nodes; the IR is DIL's
@@ -618,15 +827,19 @@ impl Walk {
                         let maybe_arm = (arms_bloom & node_bloom_bit(n)) != 0;
                         if !maybe_arm {
                             match c.tree.kind(n) {
+                                K::Block if c.walk.special_blocks_bloom == 0 => {
+                                    c.side.set(n, NodeState::Done, Some(unit));
+                                    continue;
+                                }
                                 K::Name
                                 | K::None
-                                | K::Block
                                 | K::List
                                 | K::NamedArg
                                 | K::FieldInit
                                 | K::StructBase
                                 | K::Discard
                                 | K::ClosureParams
+                                | K::Params
                                 | K::Unit
                                 | K::Defer
                                 | K::InterpText
@@ -790,6 +1003,10 @@ impl<'a> Checker<'a> {
             K::Prefix => self.operator(n),
             K::Return => self.ret(n),
             K::ExprBody => {
+                if n.index() < self.walk.end {
+                    // Inline `fn(p) = expr`: the enclosing `K::Fn` checks `expr` against its own return type.
+                    return Visit::Done(self.unit());
+                }
                 let result = self.result();
                 let value = t.child(n, 0);
                 match self.expect(value, result) {
@@ -815,28 +1032,18 @@ impl<'a> Checker<'a> {
                 }
                 Visit::Done(self.unit())
             }
-            K::Block => {
-                // Statement-boundary wall: settle any non-last soft expression statements (and the last statement
-                // if this is the root block of a function body, whose value isn't consumed by a parent expression).
-                let children: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
-                let count = if n.index() == self.walk.end { children.len() } else { children.len().saturating_sub(1) };
-                for &child in children.iter().take(count) {
-                    if self.side.state(child) == NodeState::Soft
-                        && let Ok(v) = self.value(child)
-                        && let Err(visit) = self.settle(child, v)
-                    {
-                        return visit;
-                    }
-                }
-                Visit::Done(self.unit())
-            }
+            K::Block => self.block(n),
             K::List | K::NamedArg | K::FieldInit | K::StructBase => Visit::Done(self.unit()),
             K::ImplicitMember | K::ImplicitStruct => Visit::Soft,
             K::KeyPath => self.keypath_visit(n),
             K::Member => self.member_read(n),
             K::ClosureParam => self.closure_param(n),
             K::Closure => self.closure(n),
-            K::ClosureParams => Visit::Done(self.unit()),
+            K::ClosureParams | K::Params => Visit::Done(self.unit()),
+            K::MoveClosure => self.move_closure(n),
+            K::PositionalParam => self.positional_param(n),
+            K::Param | K::VariadicParam => self.inline_fn_param(n),
+            K::Fn => self.inline_fn(n),
             K::StructLit => self.struct_lit(n),
             K::Assign => self.assign(n),
             K::Break => self.break_(n),

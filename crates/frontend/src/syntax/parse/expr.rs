@@ -657,7 +657,7 @@ impl Parser<'_> {
         self.finish(m, K::Block)
     }
 
-    /// `{ |a, b: T, name = local| -> R  statements }`
+    /// `{ |a, b: T| -> R  statements }`
     fn closure(&mut self) -> NodeId {
         let m = self.mark();
         let saved = std::mem::replace(&mut self.items, false);
@@ -692,23 +692,12 @@ impl Parser<'_> {
         self.free_lines = true;
         while !self.at_end() && !self.op_is(self.pos, self.w.bar) {
             let pm = self.mark();
-            if matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier)
-                && self.kind_at(self.pos + 1) == Tok::Eq
-            {
-                // `name = local`
-                self.name("a parameter name");
-                self.bump();
-                self.none();
-                self.name("a local name");
+            self.pattern_one();
+            if self.eat(Tok::Colon) {
+                self.ty()
             } else {
-                self.pattern_one();
-                if self.eat(Tok::Colon) {
-                    self.ty()
-                } else {
-                    self.none()
-                };
-                self.none();
-            }
+                self.none()
+            };
             self.finish(pm, K::ClosureParam);
             if !self.eat(Tok::Comma) {
                 break;

@@ -520,7 +520,7 @@ elseEnd :: fn.syntax(else, body: .block) {
 }
 
 /// Runtime conditional expression (`if c { ... } else if c2 { ... } else { ... }`).
-r#if :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
+`if` :: fn.syntax(if, c: .expr, then: .block, arms: .many(elseIf), last: .opt(elseEnd)) -> expr {
     builtin.node.if(c, then, arms, last)
 }
 
@@ -584,12 +584,12 @@ matchArm :: fn.syntax(p: .pat, g: .opt(matchGuard), =>, body: .oneOf(.block, .ex
 }
 
 /// Exhaustive pattern-matching expression (`match s { pat => body, ... }`).
-r#match :: fn.syntax(match, s: .expr, "\{", arms: .many(matchArm, ","), "}") -> expr {
+`match` :: fn.syntax(match, s: .expr, "{", arms: .many(matchArm, ","), "}") -> expr {
     builtin.node.match(s, arms)
 }
 
 /// Compile-time pattern match (`#match s { pat => body, ... }`) where only the matching arm is type-checked.
-ctMatch :: fn.syntax(#, .glued, match, s: .expr, "\{", arms: .many(matchArm, ","), "}") -> expr {
+ctMatch :: fn.syntax(#, .glued, match, s: .expr, "{", arms: .many(matchArm, ","), "}") -> expr {
     builtin.node.ctMatch(s, arms)
 }
 
@@ -609,12 +609,12 @@ loopWith :: fn.syntax(with, opts: .expr) {
 }
 
 /// Iterator/counted `for` loop (`for p in it [with opts] { ... }`), evaluating to `Option(T)` when broken with a value.
-r#for :: fn.syntax(for, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> expr {
+`for` :: fn.syntax(for, clauses: .some(loopClause, ","), opts: .opt(loopWith), body: .block) -> expr {
     builtin.node.for(clauses, opts, body)
 }
 
 /// Condition-controlled `while` loop (`while c [with opts] { ... }`), evaluating to `Option(T)` when broken with a value.
-r#while :: fn.syntax(while, c: .expr, opts: .opt(loopWith), body: .block) -> expr {
+`while` :: fn.syntax(while, c: .expr, opts: .opt(loopWith), body: .block) -> expr {
     builtin.node.while(c, opts, body)
 }
 

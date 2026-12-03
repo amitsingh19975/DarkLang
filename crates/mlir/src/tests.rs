@@ -3641,11 +3641,11 @@ fn a_panic_in_native_code_ends_the_call_with_the_same_report_the_vm_gives() {
         "~w = [ whole = loc(\"{file}\":2:3 to 2:25), array = loc(\"{file}\":2:3 to 2:8), index = loc(\"{file}\":2:9 to 2:16) ]\n\
          func.func @check(%i: index, %n: index) -> index {{\n\
            %ok = arith.cmpi ult, %i, %n : index\n\
-           cf.assert %ok, \"index {{%i}} is out of bounds for size {{%n:u}} ({{index:src}})\" label array \"has {{%n}} elements\" label index \"this index is {{%i:x}}\" ~w\n\
+           cf.assert %ok, f\"index {{%i}} is out of bounds for size {{%n:u}} ({{index:src}})\" label array f\"has {{%n}} elements\" label index f\"this index is {{%i:x}}\" ~w\n\
            func.return %i : index\n\
          }}\n\
-         func.func @never(%x: f64, %b: i1, %s: i8) {{\n cf.panic \"x={{%x}} b={{%b}} s={{%s}} u={{%s:u}} bin={{%s:b}} oct={{%s:o}} exp={{%x:e}}\"\n}}\n\
-         func.func @wide(%w: i100, %u: i70) {{\n cf.panic \"w={{%w}} hex={{%w:x}} u={{%u:u}}\"\n}}"
+         func.func @never(%x: f64, %b: i1, %s: i8) {{\n cf.panic f\"x={{%x}} b={{%b}} s={{%s}} u={{%s:u}} bin={{%s:b}} oct={{%s:o}} exp={{%x:e}}\"\n}}\n\
+         func.func @wide(%w: i100, %u: i70) {{\n cf.panic f\"w={{%w}} hex={{%w:x}} u={{%u:u}}\"\n}}"
     );
     let source = source.as_str();
     let runtime = Arc::new(Runtime::new());
@@ -3780,10 +3780,10 @@ fn a_panic_deep_in_native_code_shows_the_native_functions_it_was_called_from() {
     use crate::tier::{Policy, Tiering};
     use dark_lang_common::runtime::Runtime;
     use dark_lang_dil::vm::{Value, Vm};
-    let source = "func.func @c(%x: i64) {\n cf.panic \"bad {%x}\"\n}\n\
+    let source = "func.func @c(%x: i64) {\n cf.panic f\"bad {%x}\"\n}\n\
         func.func @b(%x: i64) {\n func.call @c(%x) : (i64) -> ()\n func.return\n}\n\
         func.func @a(%x: i64) {\n %one = arith.constant 1 : i64\n %y = arith.addi %x, %one : i64\n func.call @b(%y) : (i64) -> ()\n func.return\n}\n\
-        func.func @down(%n: i64) {\n %zero = arith.constant 0 : i64\n %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^stop, ^go\n^stop:\n cf.panic \"bottom {%n}\"\n^go:\n %one = arith.constant 1 : i64\n %m = arith.subi %n, %one : i64\n func.call @down(%m) : (i64) -> ()\n func.return\n}";
+        func.func @down(%n: i64) {\n %zero = arith.constant 0 : i64\n %done = arith.cmpi eq, %n, %zero : i64\n cf.cond_br %done, ^stop, ^go\n^stop:\n cf.panic f\"bottom {%n}\"\n^go:\n %one = arith.constant 1 : i64\n %m = arith.subi %n, %one : i64\n func.call @down(%m) : (i64) -> ()\n func.return\n}";
     let runtime = Arc::new(Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
     vm.add_source(source).unwrap();
@@ -3841,7 +3841,7 @@ fn a_panic_deep_in_native_code_shows_the_native_functions_it_was_called_from() {
 
 #[test]
 fn the_calls_that_end_the_program_are_declared_cold_and_noreturn_for_llvm() {
-    let source = "func.func @f(%i: index, %n: index) -> index {\n %ok = arith.cmpi ult, %i, %n : index\n cf.assert %ok, \"{%i} of {%n}\"\n func.return %i : index\n}\n\
+    let source = "func.func @f(%i: index, %n: index) -> index {\n %ok = arith.cmpi ult, %i, %n : index\n cf.assert %ok, f\"{%i} of {%n}\"\n func.return %i : index\n}\n\
         func.func @g(%i: index) -> i32 {\n %m = memref.alloc() : memref<4xi32>\n %v = arith.constant 1 : i32\n memref.store %v, %m[%i] : memref<4xi32>\n memref.dealloc %m : memref<4xi32>\n func.return %v : i32\n}";
     let stages = crate::inspect::stages_checked(source, 2, true).unwrap();
     let ir = &stages.iter().find(|s| s.name == "llvm-ir").unwrap().text;
@@ -3881,7 +3881,7 @@ fn functions_of_integers_of_every_width_run_natively_and_agree_with_the_vm() {
     use dark_lang_dil::vm::{Value, Vm};
     let source = "func.func @half(%a: i32, %b: i16) -> i32 {\n %two = arith.constant 2 : i32\n %q = arith.divsi %a, %two : i32\n func.return %q : i32\n}\n\
         func.func @widen(%u: i8) -> i32 {\n %w = arith.extui %u : i8 to i32\n func.return %w : i32\n}\n\
-        func.func @fail(%s: i8, %u: i8) {\n cf.panic \"s={%s} u={%u:u} su={%s:u}\"\n}";
+        func.func @fail(%s: i8, %u: i8) {\n cf.panic f\"s={%s} u={%u:u} su={%s:u}\"\n}";
     let calls: [(&str, Vec<Value>); 3] = [
         ("half", vec![Value::Int(-7), Value::Int(3)]),
         ("widen", vec![Value::Int(255)]),
@@ -3942,8 +3942,8 @@ fn every_float_type_is_written_in_a_message_the_same_in_the_vm_and_natively() {
     use crate::tier::{Policy, Tiering};
     use dark_lang_common::runtime::Runtime;
     use dark_lang_dil::vm::{Value, Vm};
-    let source = "func.func @floats(%h: f16, %b: bf16, %s: f32, %d: f64) {\n cf.panic \"h={%h} b={%b} s={%s} d={%d} he={%h:e}\"\n}\n\
-        func.func @big(%x: f80, %q: f128) {\n cf.panic \"x={%x} q={%q}\"\n}";
+    let source = "func.func @floats(%h: f16, %b: bf16, %s: f32, %d: f64) {\n cf.panic f\"h={%h} b={%b} s={%s} d={%d} he={%h:e}\"\n}\n\
+        func.func @big(%x: f80, %q: f128) {\n cf.panic f\"x={%x} q={%q}\"\n}";
     let runtime = Arc::new(Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
     vm.add_source(source).unwrap();
@@ -3999,10 +3999,10 @@ fn structs_and_vectors_are_written_in_a_message_the_same_in_the_vm_and_natively(
     use crate::tier::{Policy, Tiering};
     use dark_lang_common::runtime::Runtime;
     use dark_lang_dil::vm::{Value, Vm};
-    let source = "func.func @point(%i: i32, %f: f64, %p: !llvm.ptr) {\n %s = struct.make %i, %f, %p : struct<x: i32, y: f64, where: !llvm.ptr>\n cf.panic \"p={%s}\"\n}\n\
-        func.func @lanes(%a: i32, %b: i32) {\n %z = vector.splat %a : vector<4xi32>\n %w = vector.insert %b, %z[1] : i32 into vector<4xi32>\n %v = vector.insert %b, %w[3] : i32 into vector<4xi32>\n cf.panic \"v={%v} u={%v:u}\"\n}\n\
-        func.func @nested(%a: i32, %f: f32) {\n %inner = struct.make %a, %f : struct<n: i32, w: f32>\n %v = vector.splat %f : vector<2xf32>\n %s = struct.make %inner, %v : struct<in: struct<n: i32, w: f32>, lanes: vector<2xf32>>\n cf.panic \"s={%s}\"\n}\n\
-        func.func @wide(%f: f32) {\n %v = vector.splat %f : vector<40xf32>\n cf.panic \"v={%v}\"\n}";
+    let source = "func.func @point(%i: i32, %f: f64, %p: !llvm.ptr) {\n %s = struct.make %i, %f, %p : struct<x: i32, y: f64, where: !llvm.ptr>\n cf.panic f\"p={%s}\"\n}\n\
+        func.func @lanes(%a: i32, %b: i32) {\n %z = vector.splat %a : vector<4xi32>\n %w = vector.insert %b, %z[1] : i32 into vector<4xi32>\n %v = vector.insert %b, %w[3] : i32 into vector<4xi32>\n cf.panic f\"v={%v} u={%v:u}\"\n}\n\
+        func.func @nested(%a: i32, %f: f32) {\n %inner = struct.make %a, %f : struct<n: i32, w: f32>\n %v = vector.splat %f : vector<2xf32>\n %s = struct.make %inner, %v : struct<in: struct<n: i32, w: f32>, lanes: vector<2xf32>>\n cf.panic f\"s={%s}\"\n}\n\
+        func.func @wide(%f: f32) {\n %v = vector.splat %f : vector<40xf32>\n cf.panic f\"v={%v}\"\n}";
     let runtime = Arc::new(Runtime::new());
     let vm = Vm::with_runtime(runtime.clone());
     vm.add_source(source).unwrap();

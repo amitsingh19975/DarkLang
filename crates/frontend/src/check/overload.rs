@@ -249,7 +249,9 @@ impl<'a> Checker<'a> {
         // while the closure's return type binds another generic (`apply(10i64, { |x| x + 1 })`, `opt.map({ |x| x * 2 })`),
         // seed the closure's parameter types and block this call until the closure body synthesizes its return type!
         if fits.is_empty()
-            && vals.iter().any(|&(_, v)| matches!(v, Val::Closure(c) if self.side.state(c) == NodeState::Soft))
+            && vals.iter().any(|&(_, v)| {
+                matches!(v, Val::Closure(c) | Val::Block(c) if self.side.state(c) == NodeState::Soft)
+            })
             && self.try_seed_closures(n, candidates, vals, has_named)?
         {
             return Err(Visit::Blocked);
@@ -348,6 +350,7 @@ impl<'a> Checker<'a> {
                 Val::KeyPath(_) => "a key path".into(),
                 Val::Variant(_) => "a variant".into(),
                 Val::Closure(_) => "a closure".into(),
+                Val::Block(_) => "a block".into(),
                 Val::Real(_) => "a float literal".into(),
                 Val::Tuple(_) => "a tuple".into(),
                 Val::Array(_) => "an array literal".into(),
@@ -922,7 +925,11 @@ impl<'a> Checker<'a> {
                 .collect();
             let mut seeds: SeedList = SmallVec::new();
             for (p, &(_, v)) in h.params.iter().zip(args) {
-                let Val::Closure(c) = v else { continue };
+                let (c, is_block) = match v {
+                    Val::Closure(c) => (c, false),
+                    Val::Block(b) => (b, true),
+                    _ => continue,
+                };
                 if self.side.state(c) != NodeState::Soft {
                     continue;
                 }
@@ -935,8 +942,12 @@ impl<'a> Checker<'a> {
                 };
                 let sub = self.subst(p_ty, f, &ct_args);
                 let Type::Fn { params: fn_params, .. } = self.s.types.get(sub) else { continue };
-                let param_count = self.tree.nodes(self.tree.child(c, 0)).count();
-                if fn_params.len() != param_count {
+                let arity_ok = if is_block {
+                    fn_params.is_empty()
+                } else {
+                    self.closure_arity_fits(c, fn_params.len())
+                };
+                if !arity_ok {
                     continue;
                 }
                 if fn_params.iter().all(|&pt| !self.holds_param_of(pt, f) && !self.is_open(pt)) {
