@@ -5,13 +5,7 @@
 //!   cargo run -p dark-lang-cli -- crates/frontend/examples/example1.dk \
 //!     --lib core --lib-dir crates/frontend/src/stdlib --run main --arg 5 --dump-expansions --dump-ir
 
-use core.base
-use.syntax core.syntax
 use core.syntax.{ Code }
-use core.assert.{ assert, debugAssert }
-use core.str.{ str }
-use core.array
-use core.range
 
 /// Evaluates `x` once in a hygienic local `tmp` and returns `tmp + tmp`.
 twice :: fn(x: Code) -> Code {
@@ -38,8 +32,8 @@ makePlusOne :: fn(n: i64) -> Code {
 test :: fn(a: i32, ...args: usize, b: i32) {
 }
 
-map :: fn(x: inout FixedArray(i32, 3), f: fn(i32) -> i32) {
-    for i in 0..3.(usize) {
+map :: fn(x: inout []i32, f: fn(i32) -> i32) {
+    for i in 0..x.len() {
         x[i] = f(x[i])
     }
 }

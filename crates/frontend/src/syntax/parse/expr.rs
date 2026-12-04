@@ -86,7 +86,13 @@ impl Parser<'_> {
             | Tok::Backslash
             | Tok::At
             | Tok::Hash => true,
-            Tok::Operator => self.info(i).prefix,
+            Tok::Operator => {
+                self.info(i).prefix
+                    || (self.glued(i + 1) && {
+                        let txt = self.t.get_token_text(self.tok(i));
+                        !txt.is_empty() && txt.bytes().all(|b| b == b'?' || b == b'*')
+                    })
+            }
             _ => false,
         }
     }
@@ -608,10 +614,27 @@ impl Parser<'_> {
         }
     }
 
-    /// `[a, b]`, `[k: v]`, `[:]`
+    /// `[a, b]`, `[k: v]`, `[:]`, or type shorthands `[]T`, `[..]T`, `[N]T`.
     fn bracket(&mut self) -> NodeId {
         let m = self.mark();
+        if self.kind_at(self.pos + 1) == Tok::RBracket && self.starts_type_after_bracket(self.pos + 2) {
+            self.bump(); // `[`
+            self.bump(); // `]`
+            self.bracket_elem_ty();
+            return self.finish(m, K::SliceType);
+        }
+        if self.op_is(self.pos + 1, self.w.dot_dot)
+            && self.kind_at(self.pos + 2) == Tok::RBracket
+            && self.starts_type_after_bracket(self.pos + 3)
+        {
+            self.bump(); // `[`
+            self.bump(); // `..`
+            self.bump(); // `]`
+            self.bracket_elem_ty();
+            return self.finish(m, K::VecType);
+        }
         let mut dict = false;
+        let mut count = 0usize;
         self.within(true, |p| {
             if p.at(Tok::Colon) {
                 p.bump();
@@ -619,6 +642,7 @@ impl Parser<'_> {
                 return;
             }
             p.list(|p| {
+                count += 1;
                 let em = p.mark();
                 p.expr();
                 if p.eat(Tok::Colon) {
@@ -628,7 +652,77 @@ impl Parser<'_> {
                 }
             })
         });
+        if !dict && count == 1 && self.starts_type_after_bracket(self.pos) {
+            self.bracket_elem_ty();
+            return self.finish(m, K::ArrayType);
+        }
         self.finish(m, if dict { K::Dict } else { K::Array })
+    }
+
+    /// True when the token at `at` (immediately following `]` on the same line) starts an element type `T`
+    /// for `[]T`, `[..]T`, or `[N]T` (distinguishing `[3][4]i32` from `[x][0]` indexing).
+    fn starts_type_after_bracket(&self, at: usize) -> bool {
+        if at >= self.end || self.newline_before(at) {
+            return false;
+        }
+        match self.kind_at(at) {
+            Tok::RawIdentifier | Tok::Dollar | Tok::LParen => true,
+            Tok::Operator => {
+                let txt = self.t.get_token_text(self.tok(at));
+                !txt.is_empty()
+                    && txt.bytes().all(|b| b == b'?' || b == b'*')
+                    && self.glued(at + 1)
+                    && self.starts_type_after_bracket(at + 1)
+            }
+            Tok::Identifier => {
+                let Some(w) = self.word_at(at) else { return false };
+                !(w == self.w.is
+                    || w == self.w.else_
+                    || w == self.w.where_
+                    || w == self.w.within
+                    || w == self.w.in_
+                    || w == self.w.return_
+                    || w == self.w.break_
+                    || w == self.w.continue_
+                    || w == self.w.defer
+                    || w == self.w.unsafe_
+                    || w == self.w.use_
+                    || w == self.w.extend)
+            }
+            Tok::LBracket => {
+                // Nested `[...]T` or dict type `[K: V]`: scan to matching `]` on the same line.
+                let mut depth = 0usize;
+                let mut has_colon = false;
+                let mut j = at;
+                while j < self.end && !self.newline_before(j) {
+                    match self.kind_at(j) {
+                        Tok::LBracket => depth += 1,
+                        Tok::Colon if depth == 1 => has_colon = true,
+                        Tok::RBracket => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return has_colon || self.starts_type_after_bracket(j + 1);
+                            }
+                        }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Parses the element type `T` of `[]T`, `[..]T`, or `[N]T` (stopping before infix `!`, `within`, `=`, `{`, etc.).
+    fn bracket_elem_ty(&mut self) {
+        if self.at_word(self.w.fn_) || self.at_word(self.w.some) {
+            self.ty();
+        } else {
+            let saved = std::mem::replace(&mut self.no_brace, true);
+            pratt::expr_bp(self, &Expr, PREFIX * 2);
+            self.no_brace = saved;
+        }
     }
 
     /// `{ statements }`, `{ |params| statements }`, `{ [captures] |params| statements }`, or `{ [captures] statements }`
@@ -996,7 +1090,12 @@ impl<'t> Grammar<Parser<'t>> for Expr {
             Tok::Operator => {
                 // `..` alone is the full range, and an operator alone is its own name: atoms
                 let alone = !p.starts_expr(i + 1);
-                (p.info(i).prefix && !alone).then(|| Prefix::new(PREFIX).node(K::Prefix))
+                let compound_type_prefix = !alone && p.glued(i + 1) && {
+                    let txt = p.t.get_token_text(p.tok(i));
+                    !txt.is_empty() && txt.bytes().all(|b| b == b'?' || b == b'*')
+                };
+                ((p.info(i).prefix && !alone) || compound_type_prefix)
+                    .then(|| Prefix::new(PREFIX).node(K::Prefix))
             }
             // `move b`, `inout x` as a value (`f(buf = move b)`); `move {` is a closure
             Tok::Identifier => {

@@ -32,6 +32,22 @@ Ptr :: struct($T: type) {
 }
 
 extend Ptr($T) {
+    /// Returns a well-aligned, non-null dangling pointer suitable for zero-capacity containers.
+    dangling :: fn() -> Self {
+        return #ir() {
+            %a = arith.constant 8 : i64
+            %p = llvm.inttoptr %a : i64 to !llvm.ptr
+            scf.yield %p : !llvm.ptr
+        }
+    }
+
+    /// Reinterprets this pointer as a pointer to `U`.
+    cast :: fn(self, $U: type) -> Ptr(U) {
+        return #ir(%p = self.raw) {
+            scf.yield %p : !llvm.ptr
+        }
+    }
+
     /// Returns the raw numeric address of this pointer.
     ///
     /// Reading the address touches no memory, so this operation is safe.

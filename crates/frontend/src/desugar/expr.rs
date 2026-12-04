@@ -66,7 +66,28 @@ impl<'a> Desugarer<'a> {
             };
             return self.desugar_make_dyn(n, src, concrete, trait_entity, target_ty, owned);
         }
+        if let Some(&vc) = self.side.view_coerce(n)
+            && !vc.mutable
+        {
+            return self.desugar_view_coerce(n, vc);
+        }
         self.expr_raw(n)
+    }
+
+    fn desugar_view_coerce(&mut self, n: NodeId, vc: crate::check::side::ViewCoerce) -> Result<CoreId, String> {
+        if let Some(place) = self.place_for_view(n) {
+            let args = self.push_args(&[Arg::Place(place)]);
+            return Ok(self.node(Kind::Call { f: vc.method, args }, vc.target_ty, n));
+        }
+        let val = self.expr_raw(n)?;
+        let src_ty = self.ty(n)?;
+        let tmp = self.hidden(n, src_ty, true);
+        let let_n = self.node(Kind::Let { local: tmp, value: val }, self.unit(), n);
+        let place = Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: src_ty };
+        let args = self.push_args(&[Arg::Place(place)]);
+        let call = self.node(Kind::Call { f: vc.method, args }, vc.target_ty, n);
+        let stmts = self.push_items(&[let_n]);
+        Ok(self.node(Kind::Block { stmts, value: Some(call) }, vc.target_ty, n))
     }
 
     fn expr_raw(&mut self, n: NodeId) -> Result<CoreId, String> {
@@ -83,7 +104,13 @@ impl<'a> Desugarer<'a> {
                 let ty = self.ty(n)?;
                 Ok(self.node(Kind::Int(value), ty, n))
             }
+            K::Within | K::ArrayType | K::SliceType | K::VecType => {
+                Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n))
+            }
             K::Prefix => {
+                if self.ty(n).ok() == Some(self.s.types.type_type()) {
+                    return Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n));
+                }
                 if let Some(value) = self.negative(n) {
                     let ty = self.ty(n)?;
                     return Ok(self.node(Kind::Int(value), ty, n));
@@ -160,15 +187,130 @@ impl<'a> Desugarer<'a> {
                     self.s.types.get(ty),
                     Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.fixed_array
                 );
-                if !is_fixed {
-                    return Err(self.not_yet(n, "`Array`"));
-                }
                 let mut elems = SmallVec::<[CoreId; 4]>::new();
                 for e in t.nodes(n).collect::<SmallVec<[NodeId; 4]>>() {
                     elems.push(self.expr(e)?);
                 }
-                let elems = self.push_items(&elems);
-                Ok(self.node(Kind::Array(elems), ty, n))
+                if is_fixed {
+                    let elems = self.push_items(&elems);
+                    return Ok(self.node(Kind::Array(elems), ty, n));
+                }
+                let slice_elem = match self.s.types.get(ty) {
+                    Type::Nominal { entity, args } if Some(*entity) == self.s.well_known.slice => match &args[..] {
+                        [CtValue::Type(elem)] => Some(*elem),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(elem_ty) = slice_elem {
+                    let len = elems.len() as u64;
+                    let array = if elems.is_empty() {
+                        None
+                    } else {
+                        let arr_ty = match self.s.well_known.fixed_array {
+                            Some(fa) => self.s.types.intern(Type::Nominal {
+                                entity: fa,
+                                args: Box::new([CtValue::Type(elem_ty), CtValue::Int(i128::from(len))]),
+                            }),
+                            None => self.s.types.intern(Type::Array { elem: elem_ty, len: CtValue::Int(i128::from(len)) }),
+                        };
+                        let items = self.push_items(&elems);
+                        Some(self.node(Kind::Array(items), arr_ty, n))
+                    };
+                    return Ok(self.node(Kind::SliceFromArray { array, elem_ty, len }, ty, n));
+                }
+                let vec_elem = self.s.vec_entity().and_then(|vec_e| match self.s.types.get(ty) {
+                    Type::Nominal { entity, args } if *entity == vec_e => match &args[..] {
+                        [CtValue::Type(elem)] => Some(*elem),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                if let Some(elem_ty) = vec_elem {
+                    let slice_e = self
+                        .s
+                        .well_known
+                        .slice
+                        .ok_or_else(|| self.not_yet(n, "`Vec` literal without `Slice`"))?;
+                    let from_slice = self
+                        .s
+                        .vec_from_slice_entity()
+                        .ok_or_else(|| self.not_yet(n, "`Vec` literal without `Vec.fromSlice`"))?;
+                    let slice_ty = self.s.types.intern(Type::Nominal {
+                        entity: slice_e,
+                        args: Box::new([CtValue::Type(elem_ty)]),
+                    });
+                    let len = elems.len() as u64;
+                    let array = if elems.is_empty() {
+                        None
+                    } else {
+                        let arr_ty = match self.s.well_known.fixed_array {
+                            Some(fa) => self.s.types.intern(Type::Nominal {
+                                entity: fa,
+                                args: Box::new([CtValue::Type(elem_ty), CtValue::Int(i128::from(len))]),
+                            }),
+                            None => self.s.types.intern(Type::Array { elem: elem_ty, len: CtValue::Int(i128::from(len)) }),
+                        };
+                        let items = self.push_items(&elems);
+                        Some(self.node(Kind::Array(items), arr_ty, n))
+                    };
+                    let slice_val = self.node(Kind::SliceFromArray { array, elem_ty, len }, slice_ty, n);
+                    let call_args = self.push_args(&[Arg::Value(slice_val)]);
+                    return Ok(self.node(Kind::Call { f: from_slice, args: call_args }, ty, n));
+                }
+                Err(self.not_yet(n, "`Array`"))
+            }
+            K::Dict => {
+                let ty = self.ty(n)?;
+                if ty == self.s.types.type_type() {
+                    return Ok(self.node(Kind::Fold(n), ty, n));
+                }
+                let dict_new = self
+                    .s
+                    .dict_new_entity()
+                    .ok_or_else(|| self.not_yet(n, "`Dict` literal without `Dict.new`"))?;
+                let entries: SmallVec<[NodeId; 8]> = t.nodes(n).collect();
+                let new_call = self.node(Kind::Call { f: dict_new, args: CoreRange::EMPTY }, ty, n);
+                if entries.is_empty() {
+                    return Ok(new_call);
+                }
+                let dict_insert = self
+                    .s
+                    .dict_insert_entity()
+                    .ok_or_else(|| self.not_yet(n, "`Dict` literal without `Dict.insert`"))?;
+                let opt_val_ty = self
+                    .s
+                    .well_known
+                    .option
+                    .and_then(|opt| match self.s.types.get(ty) {
+                        Type::Nominal { args, .. } if args.len() == 2 => Some(self.s.types.intern(Type::Nominal {
+                            entity: opt,
+                            args: Box::new([args[1].clone()]),
+                        })),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| self.unit());
+                let tmp = self.hidden(n, ty, true);
+                let mut stmts = SmallVec::<[CoreId; 8]>::new();
+                stmts.push(self.node(Kind::Let { local: tmp, value: new_call }, self.unit(), n));
+                for e in entries {
+                    if t.kind(e) != K::Entry {
+                        continue;
+                    }
+                    let (kn, vn) = t.children2(e);
+                    let kv = self.expr(kn)?;
+                    let vv = self.expr(vn)?;
+                    let call_args = self.push_args(&[
+                        Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty }),
+                        Arg::Value(kv),
+                        Arg::Value(vv),
+                    ]);
+                    let ins = self.node(Kind::Call { f: dict_insert, args: call_args }, opt_val_ty, e);
+                    stmts.push(ins);
+                }
+                let result = self.node(Kind::Local(tmp), ty, n);
+                let stmts = self.push_items(&stmts);
+                Ok(self.node(Kind::Block { stmts, value: Some(result) }, ty, n))
             }
             // `.blue`: a variant with no payload, of the enum it was given
             K::ImplicitMember => {
@@ -320,6 +462,10 @@ impl<'a> Desugarer<'a> {
             let fixed = self.node(Kind::Bool(!and), ty, n);
             let (then, otherwise) = if and { (b, fixed) } else { (fixed, b) };
             return Ok(self.node(Kind::If { cond: a, then, otherwise: Some(otherwise) }, ty, n));
+        }
+        // `T ! E`: type shorthand folded at compile time
+        if self.ty(n).ok() == Some(self.s.types.type_type()) {
+            return Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n));
         }
         // `T == i32`: types compared, folded per instance
         if (id == Some(c.eq_eq) || id == Some(c.not_eq))
@@ -618,6 +764,47 @@ impl<'a> Desugarer<'a> {
         if let Some(special) = self.desugar_dyn_call(n, f, args)? {
             return Ok(special);
         }
+        if (Some(f) == self.s.well_known.fixed_array_as_ptr || Some(f) == self.s.well_known.fixed_array_as_mut_ptr)
+            && let Some(&recv) = args.first()
+        {
+            let ty = self.ty(n)?;
+            let inner = strip_ref(t, self.tokens, self.s.common.amp, recv);
+            if let Some(place) = self.place_for_view(inner) {
+                let mut cur = match place.root {
+                    Root::Local(l) => self.node(Kind::Local(l), place.ty, inner),
+                    Root::Param(i) => self.node(Kind::Param(i), place.ty, inner),
+                    Root::Expr(e) => e,
+                };
+                let mut cur_ty = place.ty;
+                let fields: SmallVec<[IdentifierId; 4]> = self.fields
+                    [place.fields.start as usize..(place.fields.start + place.fields.len) as usize]
+                    .into();
+                for name in fields {
+                    let next_ty = self
+                        .field_type(cur_ty, name)
+                        .unwrap_or(cur_ty);
+                    cur = self.node(Kind::Field { base: cur, name }, next_ty, inner);
+                    cur_ty = next_ty;
+                }
+                return Ok(self.node(Kind::AddrOf(cur), ty, n));
+            }
+            let val = self.expr(inner)?;
+            let src_ty = self.ty(inner)?;
+            let tmp = self.hidden(n, src_ty, true);
+            let let_n = self.node(Kind::Let { local: tmp, value: val }, self.unit(), n);
+            let read = self.node(Kind::Local(tmp), src_ty, n);
+            let addr = self.node(Kind::AddrOf(read), ty, n);
+            let stmts = self.push_items(&[let_n]);
+            return Ok(self.node(Kind::Block { stmts, value: Some(addr) }, ty, n));
+        }
+        if self.ty(n).ok() == Some(self.s.types.type_type())
+            && matches!(
+                self.s.entities.get(f).kind,
+                EntityKind::Struct | EntityKind::Enum | EntityKind::Union | EntityKind::Trait
+            )
+        {
+            return Ok(self.node(Kind::Fold(n), self.s.types.type_type(), n));
+        }
         let Some(Header::Function(h)) = self.header(f) else {
             return Err(self.not_yet(n, "a call of something that is no function"));
         };
@@ -891,11 +1078,12 @@ impl<'a> Desugarer<'a> {
             } else {
                 let inner = strip_ref(t, self.tokens, amp, a);
                 let arg_ty = self.ty(inner).ok();
-                let pinned_by_ref = matches!(p.mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
-                    && (crate::types::header::is_pinned(self.s, p.ty)
-                        || arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at)));
+                let pinned_by_ref = (i == 0 && self.s.is_view_receiver_by_ptr(f))
+                    || (matches!(p.mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
+                        && (crate::types::header::is_pinned(self.s, p.ty)
+                            || arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at))));
                 if pinned_by_ref {
-                    if let Some(place) = self.place_for_pinned(inner) {
+                    if let Some(place) = self.place_for_view(inner) {
                         out.push(Arg::Place(place));
                     } else {
                         let aty = arg_ty.unwrap_or(p.ty);
@@ -905,9 +1093,18 @@ impl<'a> Desugarer<'a> {
                         out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }));
                     }
                 } else if matches!(p.mode, Mode::Inout | Mode::Out) {
-                    // If an `inout Dyn(Tr)` parameter received a concrete `&x`, materialize a mutable `Dyn` handle
-                    // pointing at `x`'s place and pass the handle's slot as `Arg::Place`.
+                    // If an `inout Target` parameter received a `&x` implementing `ViewMut(Target)`, call `asViewMut(&x)`,
+                    // store the resulting view header in a temporary slot, and pass its address as `Arg::Place`.
                     if p.mode == Mode::Inout
+                        && let Some(&vc) = self.side.view_coerce(a).or_else(|| self.side.view_coerce(inner))
+                    {
+                        let src_place = self.place(inner)?;
+                        let view_args = self.push_args(&[Arg::Place(src_place)]);
+                        let view_val = self.node(Kind::Call { f: vc.method, args: view_args }, vc.target_ty, a);
+                        let tmp = self.hidden(a, vc.target_ty, true);
+                        prelude.push(self.node(Kind::Let { local: tmp, value: view_val }, self.unit(), a));
+                        out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: vc.target_ty }));
+                    } else if p.mode == Mode::Inout
                         && let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) =
                             self.side.dyn_op(a).or_else(|| self.side.dyn_op(inner))
                     {
@@ -930,6 +1127,21 @@ impl<'a> Desugarer<'a> {
                         // the callee reads/writes (or initializes for `out`) the caller's place (`&x`, `inout x`, `out x`, or receiver)
                         out.push(Arg::Place(self.place(inner)?));
                     }
+                } else if let Some(&vc) = self.side.view_coerce(a).or_else(|| self.side.view_coerce(inner))
+                    && !vc.mutable
+                {
+                    let src_place = if let Some(place) = self.place_for_view(inner) {
+                        place
+                    } else {
+                        let aty = arg_ty.unwrap_or(p.ty);
+                        let val = self.expr_raw(inner)?;
+                        let tmp = self.hidden(a, aty, true);
+                        prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), a));
+                        Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }
+                    };
+                    let view_args = self.push_args(&[Arg::Place(src_place)]);
+                    let view_val = self.node(Kind::Call { f: vc.method, args: view_args }, vc.target_ty, a);
+                    out.push(Arg::Value(view_val));
                 } else {
                     out.push(Arg::Value(self.expr(inner)?));
                 }

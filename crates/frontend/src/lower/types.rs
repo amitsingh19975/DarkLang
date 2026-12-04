@@ -193,6 +193,9 @@ impl<'a> FnCx<'a> {
         if !matches!(p.kind, ParamKind::Run | ParamKind::Pack) {
             return false;
         }
+        if i == 0 && self.s.is_view_receiver_by_ptr(self.inst.f) {
+            return true;
+        }
         let Ok(ty) = self.solve(p.ty, i as usize) else { return false };
         param_mode_by_ptr(self.s, self.stages, self.h, p.mode, ty)
     }

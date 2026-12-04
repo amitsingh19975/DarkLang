@@ -8,6 +8,9 @@ use .assert
 use .base
 use .index
 use .iter.{ Shaped }
+use .ptr.{ Ptr }
+use .slice.{ Slice }
+use .view.{ View, ViewMut }
 
 /// `N` values of `T` stored inline (for example, `[1, 2, 3]` has type `FixedArray(i32, 3)`).
 ///
@@ -38,6 +41,14 @@ extend FixedArray($T, $N) {
     /// assert(a.len() == 4)
     /// ```
     len :: fn(self) -> usize = N
+
+    /// Returns a raw pointer to the first element of this inline array.
+    @compiler(FixedArray.asPtr)
+    asPtr :: fn(in self) -> Ptr(T)
+
+    /// Returns a raw mutable pointer to the first element of this inline array.
+    @compiler(FixedArray.asMutPtr)
+    asMutPtr :: fn(inout self) -> Ptr(T)
 }
 
 extend FixedArray($T, $N): Index {
@@ -66,4 +77,14 @@ extend FixedArray($T, $N): IndexMut {
 extend FixedArray($T, $N): Shaped {
     Rank :: 1
     shape :: fn(in self) -> FixedArray(usize, 1) = [N]
+}
+
+extend FixedArray($T, $N): View(Slice(T)) {
+    /// Borrows this fixed array as a read-only [`Slice`].
+    asView :: fn(in self) -> Slice(T) = unsafe { Slice(T).fromRaw(self.asPtr(), N) }
+}
+
+extend FixedArray($T, $N): ViewMut(Slice(T)) {
+    /// Borrows this fixed array as a mutable [`Slice`].
+    asViewMut :: fn(inout self) -> Slice(T) = unsafe { Slice(T).fromRaw(self.asMutPtr(), N) }
 }

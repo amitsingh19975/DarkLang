@@ -10,6 +10,7 @@ use core.dyn.{ Dyn }
 use core.fmt.{ Writer, Format, Text, FromInterpolation }
 use .allocator.{ Align }
 use core.ptr.{ Ptr }
+use core.view.{ View }
 
 
 /// Owned, growable UTF-8 string allocated through its provenance context (`self.ctx`).
@@ -50,7 +51,7 @@ extend String {
     /// ```
     new :: fn() -> Self {
         return .{
-            ptr = .dangling(),
+            ptr = Ptr(u8).dangling(),
             len = 0,
             cap = 0,
         }
@@ -70,7 +71,7 @@ extend String {
 
     /// Borrows this string's contents as an immutable [`str`] view with zero copies.
     @compiler(String.view)
-    view :: fn(self) -> in str
+    view :: fn(in self) -> str = unsafe { str.fromBytesUnchecked(Slice(u8).fromRaw(self.ptr, self.len)) }
 
     /// Frees the backing buffer through `self.ctx.allocator` if any capacity was allocated.
     @drop
@@ -115,6 +116,11 @@ extend String {
     show  :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().show(w, f)
     /// Formats this string quoted and escaped for debugging via [`String.view`].
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().debug(w, f)
+}
+
+extend String: View(str) {
+    /// Borrows this owned string as an immutable [`str`] slice.
+    asView :: fn(in self) -> str = self.view()
 }
 
 /// Structural UTF-8 byte equality for [`String`] (`==` and `!=` come from [`core.cmp`]).

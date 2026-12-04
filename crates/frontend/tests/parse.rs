@@ -884,3 +884,134 @@ f :: fn() {
     // `\Point.x.offset()` parses as `(Call (Member (KeyPath Name:Point Name:x) Name:offset))`
     assert!(dump.contains("(Call (Member (KeyPath Name:Point Name:x) Name:offset))"), "{dump}");
 }
+
+#[test]
+fn type_shorthands_parse_losslessly_and_disambiguate_expressions() {
+    let src = "\
+A :: [3]i32
+S :: []u8
+V :: [..]str
+O :: ?i32
+R :: i32 ! str
+M :: [2][3]f32
+NO :: []?i32
+NV :: [..]?i32
+ON :: ?[]i32
+OV :: ?[..]i32
+OR :: ?i32 ! str
+RO :: i32 ! ?str
+AR :: [3]i32 ! str
+FN :: fn([3]i32, inout [..]i32, ?i32) -> i32 ! str
+OFN :: ?fn(i32) -> i32
+
+f :: fn(xs: [$N]$T, s: in []T, v: inout [..]T, o: ?T, r: in T ! str) -> ?fn(i32) -> i32 {
+    a := [1, 2, 3]
+    b := [1]
+    c := []
+    d := [a][0]
+    e := !true
+    g := o?
+    h := o!
+    k := o !is .none
+    return .none
+}
+";
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let pkg = fe.add_package("app");
+    let f = fe.add_file(pkg, "shorthands.dk", src);
+    let key = fe.key(UnitId::File(f), FileStage::Parsed);
+    assert!(matches!(fe.run(&[key]), Outcome::Done));
+    let report = consumer.take();
+    assert!(report.is_empty(), "{report}");
+    let tree = fe.session.sources.tree(f);
+    let tokens = fe.session.sources.lexed(f);
+    assert_lossless(tree, tokens.size(), "shorthands");
+    let dump = tree.dump(tokens);
+    assert!(dump.contains("(ArrayType Int:3 Name:i32)"), "{dump}");
+    assert!(dump.contains("(SliceType Name:u8)"), "{dump}");
+    assert!(dump.contains("(VecType Name:str)"), "{dump}");
+    assert!(dump.contains("(Prefix ? Name:i32)"), "{dump}");
+    assert!(dump.contains("(Binary ! Name:i32 Name:str)"), "{dump}");
+    assert!(dump.contains("(ArrayType Int:2 (ArrayType Int:3 Name:f32))"), "{dump}");
+    assert!(dump.contains("(SliceType (Prefix ? Name:i32))"), "{dump}");
+    assert!(dump.contains("(VecType (Prefix ? Name:i32))"), "{dump}");
+    assert!(dump.contains("(Prefix ? (SliceType Name:i32))"), "{dump}");
+    assert!(dump.contains("(Prefix ? (VecType Name:i32))"), "{dump}");
+    assert!(dump.contains("(Binary ! (Prefix ? Name:i32) Name:str)"), "{dump}");
+    assert!(dump.contains("(Binary ! Name:i32 (Prefix ? Name:str))"), "{dump}");
+    assert!(dump.contains("(Binary ! (ArrayType Int:3 Name:i32) Name:str)"), "{dump}");
+    // Value expressions remain untouched:
+    assert!(dump.contains("(Array Int:1 Int:2 Int:3)"), "{dump}");
+    assert!(dump.contains("(Array Int:1)"), "{dump}");
+    assert!(dump.contains("(Index (Array Name:a) Int:0)"), "{dump}");
+    assert!(dump.contains("(Prefix ! Bool:true)"), "{dump}");
+    assert!(dump.contains("(Postfix ? Name:o)"), "{dump}");
+    assert!(dump.contains("(Postfix ! Name:o)"), "{dump}");
+    assert!(dump.contains("(NotIs Name:o"), "{dump}");
+}
+
+#[test]
+fn ptr_and_dict_type_shorthands_parse_losslessly() {
+    let src = "\
+P :: *i32
+PP :: **u8
+PA :: *[3]i32
+AP :: [3]*i32
+SP :: []*u8
+VP :: [..]*i32
+OP :: ?*i32
+PO :: *?i32
+PR :: *i32 ! str
+RP :: i32 ! *u8
+D :: [str: i64]
+DN :: [str: [..]i64]
+AD :: [3][str: i64]
+VD :: [..][str: i64]
+OD :: ?[str: i64]
+PD :: *[str: i64]
+DR :: [str: i64] ! str
+F :: fn(*u8, [str: i64]) -> *i32 ! str
+
+f :: fn(p: *$T, d: [$K: $V], x: i32, y: i32) {
+    m := x * y
+    a := [x] * y
+    e := [:]
+    lit := [\"a\": 1, \"b\": 2]
+}
+";
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let pkg = fe.add_package("app");
+    let f = fe.add_file(pkg, "ptr_dict.dk", src);
+    let key = fe.key(UnitId::File(f), FileStage::Parsed);
+    assert!(matches!(fe.run(&[key]), Outcome::Done));
+    let report = consumer.take();
+    assert!(report.is_empty(), "{report}");
+    let tree = fe.session.sources.tree(f);
+    let tokens = fe.session.sources.lexed(f);
+    assert_lossless(tree, tokens.size(), "ptr_dict");
+    let dump = tree.dump(tokens);
+    assert!(dump.contains("(Prefix * Name:i32)"), "{dump}");
+    assert!(dump.contains("(Prefix ** Name:u8)"), "{dump}");
+    assert!(dump.contains("(Prefix * (ArrayType Int:3 Name:i32))"), "{dump}");
+    assert!(dump.contains("(ArrayType Int:3 (Prefix * Name:i32))"), "{dump}");
+    assert!(dump.contains("(SliceType (Prefix * Name:u8))"), "{dump}");
+    assert!(dump.contains("(VecType (Prefix * Name:i32))"), "{dump}");
+    assert!(dump.contains("(Prefix ?* Name:i32)"), "{dump}");
+    assert!(dump.contains("(Prefix *? Name:i32)"), "{dump}");
+    assert!(dump.contains("(Binary ! (Prefix * Name:i32) Name:str)"), "{dump}");
+    assert!(dump.contains("(Binary ! Name:i32 (Prefix * Name:u8))"), "{dump}");
+    assert!(dump.contains("(Dict (Entry Name:str Name:i64))"), "{dump}");
+    assert!(dump.contains("(Dict (Entry Name:str (VecType Name:i64)))"), "{dump}");
+    assert!(dump.contains("(ArrayType Int:3 (Dict (Entry Name:str Name:i64)))"), "{dump}");
+    assert!(dump.contains("(VecType (Dict (Entry Name:str Name:i64)))"), "{dump}");
+    assert!(dump.contains("(Prefix ? (Dict (Entry Name:str Name:i64)))"), "{dump}");
+    assert!(dump.contains("(Prefix * (Dict (Entry Name:str Name:i64)))"), "{dump}");
+    assert!(dump.contains("(Binary ! (Dict (Entry Name:str Name:i64)) Name:str)"), "{dump}");
+    // Expressions remain untouched:
+    assert!(dump.contains("(Binary * Name:x Name:y)"), "{dump}");
+    assert!(dump.contains("(Binary * (Array Name:x) Name:y)"), "{dump}");
+    assert!(dump.contains("(Var None Name:e None (Dict))"), "{dump}");
+    assert!(dump.contains("(Dict (Entry Str:\"a\" Int:1) (Entry Str:\"b\" Int:2))"), "{dump}");
+}

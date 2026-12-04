@@ -141,6 +141,7 @@ impl<'a> Checker<'a> {
             Val::Struct(lit) => self.resolve_struct_expected(value_node, lit, expected),
             Val::Tuple(tuple) => self.resolve_tuple_expected(value_node, tuple, expected),
             Val::Array(array) => self.resolve_array_expected(value_node, array, expected),
+            Val::Dict(dict) => self.resolve_dict_expected(value_node, dict, expected),
             Val::DynCast(cast) => self.resolve_dyn_cast_expected(value_node, cast, expected),
             Val::KeyPath(kp) => self.resolve_keypath_expected(value_node, kp, expected),
             Val::Branch(br) => self.resolve_branch_expected(value_node, br, expected),
@@ -343,9 +344,85 @@ impl<'a> Checker<'a> {
                 self.fit(value_node, Val::Array(array), resolved)?;
                 Ok(resolved)
             }
+            Type::Nominal { entity, args }
+                if (Some(entity) == self.s.well_known.slice || Some(entity) == self.s.vec_entity())
+                    && args.len() == 1 =>
+            {
+                let elem_exp = match args[0] {
+                    CtValue::Type(t) => t,
+                    _ => def,
+                };
+                let elem_ty = if self.has_placeholder(elem_exp) {
+                    if elems.is_empty() {
+                        let exp_name = self.ty_name(expected);
+                        return self.problem(value_node, Problem::NeedsType(exp_name));
+                    }
+                    self.resolve_expected(elems[0], vals[0], elem_exp)?
+                } else {
+                    elem_exp
+                };
+                let resolved = self.s.types.intern(Type::Nominal {
+                    entity,
+                    args: Box::new([CtValue::Type(elem_ty)]),
+                });
+                self.fit(value_node, Val::Array(array), resolved)?;
+                Ok(resolved)
+            }
             _ => {
                 let exp_name = self.ty_name(expected);
                 self.problem(value_node, Problem::Mismatch { expected: exp_name, found: "an array literal".into() })
+            }
+        }
+    }
+
+    /// `m: [_: _] = ["a": 1]` or `m: Dict(str, _) = ["a": 1]`.
+    fn resolve_dict_expected(&mut self, value_node: NodeId, dict: NodeId, expected: TypeId) -> Result<TypeId, Visit> {
+        let def = self.s.types.deferred();
+        let entries: SmallVec<[NodeId; 8]> = self.tree.nodes(dict).collect();
+        match self.s.types.get(expected).clone() {
+            Type::Nominal { entity, args }
+                if Some(entity) == self.s.dict_entity() && args.len() == 2 =>
+            {
+                let key_exp = match args[0] {
+                    CtValue::Type(t) => t,
+                    _ => def,
+                };
+                let val_exp = match args[1] {
+                    CtValue::Type(t) => t,
+                    _ => def,
+                };
+                let key_ty = if self.has_placeholder(key_exp) {
+                    let Some(&e0) = entries.first() else {
+                        let exp_name = self.ty_name(expected);
+                        return self.problem(value_node, Problem::NeedsType(exp_name));
+                    };
+                    let k0 = self.tree.child(e0, 0);
+                    let kv = self.value(k0)?;
+                    self.resolve_expected(k0, kv, key_exp)?
+                } else {
+                    key_exp
+                };
+                let val_ty = if self.has_placeholder(val_exp) {
+                    let Some(&e0) = entries.first() else {
+                        let exp_name = self.ty_name(expected);
+                        return self.problem(value_node, Problem::NeedsType(exp_name));
+                    };
+                    let v0 = self.tree.child(e0, 1);
+                    let vv = self.value(v0)?;
+                    self.resolve_expected(v0, vv, val_exp)?
+                } else {
+                    val_exp
+                };
+                let resolved = self.s.types.intern(Type::Nominal {
+                    entity,
+                    args: Box::new([CtValue::Type(key_ty), CtValue::Type(val_ty)]),
+                });
+                self.fit(value_node, Val::Dict(dict), resolved)?;
+                Ok(resolved)
+            }
+            _ => {
+                let exp_name = self.ty_name(expected);
+                self.problem(value_node, Problem::Mismatch { expected: exp_name, found: "a dictionary literal".into() })
             }
         }
     }

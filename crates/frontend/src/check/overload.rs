@@ -557,6 +557,7 @@ impl<'a> Checker<'a> {
                 Val::Real(_) => "a float literal".into(),
                 Val::Tuple(_) => "a tuple".into(),
                 Val::Array(_) => "an array literal".into(),
+                Val::Dict(_) => "a dictionary literal".into(),
                 Val::Interp(_) => "an interpolated string".into(),
                 Val::DynCast(_) => "a dynamic coercion".into(),
                 Val::Branch(_) => "a conditional expression".into(),
@@ -595,12 +596,17 @@ impl<'a> Checker<'a> {
         if h.params.len() != args.len() || h.params.iter().any(|p| p.kind == ParamKind::Pack) {
             return Ok(None);
         }
-        // `.allocates` against `f: Fact`: the enum's variants are read from its header, which may not be made yet
+        // `.allocates` against `f: Fact`: the enum's variants are read from its header, which may not be made yet.
+        // Also prewarm `View`/`ViewMut` extension headers for typed arguments that differ from the parameter type.
         for (p, &(_, v)) in h.params.iter().zip(args) {
             if matches!(v, Val::Member(_) | Val::Variant(_) | Val::Struct(_))
                 && let Type::Nominal { entity, .. } = self.s.types.get(p.ty)
             {
                 self.header(*entity)?;
+            } else if let Val::Typed(t) = v
+                && t != p.ty
+            {
+                self.prewarm_view_headers(t)?;
             }
         }
         let inst_idx = if self.instances.is_empty() {
@@ -612,14 +618,23 @@ impl<'a> Checker<'a> {
         // Fast path: plain non-generic, non-dependent, no-`where` candidate (e.g. `pick(i32)`, `p.sum()`).
         if inst_idx.is_none() && h.is_plain {
             if let Some(flag) = sig_match.as_deref_mut()
-                && h.params.iter().zip(args).all(|(p, &(_, v))| self.fits_ignoring_int_range(v, p.ty))
+                && h.params
+                    .iter()
+                    .zip(args)
+                    .all(|(p, &(_, v))| self.fits_ignoring_int_range_for_mode(v, p.ty, p.mode))
             {
                 *flag = true;
             }
             let all_fit = if ignore_int_range {
-                h.params.iter().zip(args).all(|(p, &(_, v))| self.fits_ignoring_int_range(v, p.ty))
+                h.params
+                    .iter()
+                    .zip(args)
+                    .all(|(p, &(_, v))| self.fits_ignoring_int_range_for_mode(v, p.ty, p.mode))
             } else {
-                h.params.iter().zip(args).all(|(p, &(_, v))| self.fits(v, p.ty))
+                h.params
+                    .iter()
+                    .zip(args)
+                    .all(|(p, &(_, v))| self.fits_for_mode(v, p.ty, p.mode))
             };
             if !all_fit {
                 return Ok(None);
@@ -785,14 +800,24 @@ impl<'a> Checker<'a> {
                 match cached {
                     Some(fit) => {
                         if let Some(flag) = sig_match.as_deref_mut()
-                            && args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits_ignoring_int_range(v, ty))
+                            && args
+                                .iter()
+                                .zip(&fit.params)
+                                .zip(&h.params)
+                                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, p.mode))
                         {
                             *flag = true;
                         }
                         let all_fit = if ignore_int_range {
-                            args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits_ignoring_int_range(v, ty))
+                            args.iter()
+                                .zip(&fit.params)
+                                .zip(&h.params)
+                                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, p.mode))
                         } else {
-                            args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty))
+                            args.iter()
+                                .zip(&fit.params)
+                                .zip(&h.params)
+                                .all(|((&(_, v), &ty), p)| self.fits_for_mode(v, ty, p.mode))
                         };
                         if !all_fit {
                             return Ok(None);
@@ -820,14 +845,24 @@ impl<'a> Checker<'a> {
                 match cached {
                     Some(fit) => {
                         if let Some(flag) = sig_match.as_deref_mut()
-                            && args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits_ignoring_int_range(v, ty))
+                            && args
+                                .iter()
+                                .zip(&fit.params)
+                                .zip(&h.params)
+                                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, p.mode))
                         {
                             *flag = true;
                         }
                         let all_fit = if ignore_int_range {
-                            args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits_ignoring_int_range(v, ty))
+                            args.iter()
+                                .zip(&fit.params)
+                                .zip(&h.params)
+                                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, p.mode))
                         } else {
-                            args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty))
+                            args.iter()
+                                .zip(&fit.params)
+                                .zip(&h.params)
+                                .all(|((&(_, v), &ty), p)| self.fits_for_mode(v, ty, p.mode))
                         };
                         if !all_fit {
                             return Ok(None);
@@ -852,14 +887,24 @@ impl<'a> Checker<'a> {
         };
 
         if let Some(flag) = sig_match.as_deref_mut()
-            && args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits_ignoring_int_range(v, ty))
+            && args
+                .iter()
+                .zip(&fit.params)
+                .zip(&h.params)
+                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, p.mode))
         {
             *flag = true;
         }
         let all_fit = if ignore_int_range {
-            args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits_ignoring_int_range(v, ty))
+            args.iter()
+                .zip(&fit.params)
+                .zip(&h.params)
+                .all(|((&(_, v), &ty), p)| self.fits_ignoring_int_range_for_mode(v, ty, p.mode))
         } else {
-            args.iter().zip(&fit.params).all(|(&(_, v), &ty)| self.fits(v, ty))
+            args.iter()
+                .zip(&fit.params)
+                .zip(&h.params)
+                .all(|((&(_, v), &ty), p)| self.fits_for_mode(v, ty, p.mode))
         };
         if !all_fit {
             return Ok(None);
@@ -1101,7 +1146,7 @@ impl<'a> Checker<'a> {
                         let inner_ty = self.side.ty(self.tree.child(node, 0));
                         self.side.set(node, NodeState::Done, inner_ty);
                     } else if !matches!(v, Val::Typed(t) if t == ty) {
-                        self.fit_call_arg(node, v, ty)?;
+                        self.fit_call_arg_with_mode(node, v, ty, mode)?;
                     }
                     let is_receiver = has_implicit_receiver && i == 0;
                     self.check_call_arg_mode(call, node, mode, ty, is_receiver)?;
@@ -1115,7 +1160,7 @@ impl<'a> Checker<'a> {
                     let ty = fit.params[i];
                     let mode = modes.get(i).copied().unwrap_or(crate::types::header::Mode::Default);
                     if !matches!(v, Val::Typed(t) if t == ty) {
-                        self.fit_call_arg(node, v, ty)?;
+                        self.fit_call_arg_with_mode(node, v, ty, mode)?;
                     }
                     let is_receiver = has_implicit_receiver && i == 0;
                     self.check_call_arg_mode(call, node, mode, ty, is_receiver)?;

@@ -120,6 +120,17 @@ pub enum DynInfo {
     },
 }
 
+/// Resolved implicit `View(Target)` / `ViewMut(Target)` coercion recorded by the checker for desugaring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewCoerce {
+    /// Concrete `asView` or `asViewMut` witness entity to call on the source place/value.
+    pub method: EntityId,
+    /// Target view type (`Target`, e.g. `Slice(i32)` or `str`).
+    pub target_ty: TypeId,
+    /// True when coercing for an `inout` parameter via `ViewMut.asViewMut`.
+    pub mutable: bool,
+}
+
 /// Resolved variadic call metadata recorded by the checker for desugaring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VariadicCall {
@@ -236,6 +247,9 @@ pub struct Side {
     /// Resolved dynamic-dispatch coercions, virtual method calls, and virtual field reads.
     pub dyn_ops: Vec<(NodeId, DynInfo)>,
     dyn_ops_sorted: bool,
+    /// Resolved implicit `View` / `ViewMut` coercions.
+    pub view_coerces: Vec<(NodeId, ViewCoerce)>,
+    view_coerces_sorted: bool,
     /// Resolved variadic call metadata (`...xs: T`, `...[N] xs: T`, `...[$N] xs: T`).
     pub variadic_calls: Vec<(NodeId, VariadicCall)>,
     variadic_calls_sorted: bool,
@@ -280,6 +294,8 @@ impl Side {
             keypaths_sorted: true,
             dyn_ops: Vec::new(),
             dyn_ops_sorted: true,
+            view_coerces: Vec::new(),
+            view_coerces_sorted: true,
             variadic_calls: Vec::new(),
             variadic_calls_sorted: true,
             expansions: Vec::new(),
@@ -306,6 +322,8 @@ impl Side {
         self.keypaths_sorted = true;
         self.dyn_ops.clear();
         self.dyn_ops_sorted = true;
+        self.view_coerces.clear();
+        self.view_coerces_sorted = true;
         self.variadic_calls.clear();
         self.variadic_calls_sorted = true;
         self.expansions.clear();
@@ -418,6 +436,32 @@ impl Side {
         }
     }
 
+    /// Records a resolved implicit `View` / `ViewMut` coercion for CST node `n`.
+    #[inline]
+    pub(crate) fn set_view_coerce(&mut self, n: NodeId, info: ViewCoerce) {
+        if let Some(last) = self.view_coerces.last_mut() {
+            if last.0 == n {
+                last.1 = info;
+                return;
+            }
+            if last.0 > n {
+                self.view_coerces_sorted = false;
+            }
+        }
+        self.view_coerces.push((n, info));
+    }
+
+    /// Appends a batch of `(NodeId, ViewCoerce)` entries from a completed body.
+    #[inline]
+    pub(crate) fn extend_view_coerces(&mut self, items: impl IntoIterator<Item = (NodeId, ViewCoerce)>) {
+        if self.view_coerces.is_empty() {
+            self.view_coerces.reserve(8);
+        }
+        for (k, v) in items {
+            self.set_view_coerce(k, v);
+        }
+    }
+
     /// Records resolved variadic call metadata for CST node `n`.
     #[inline]
     pub(crate) fn set_variadic_call(&mut self, n: NodeId, info: VariadicCall) {
@@ -502,6 +546,10 @@ impl Side {
         if !self.dyn_ops.is_empty() {
             dst.extend_dyn_ops(self.dyn_ops.drain(..));
             self.dyn_ops_sorted = true;
+        }
+        if !self.view_coerces.is_empty() {
+            dst.extend_view_coerces(self.view_coerces.drain(..));
+            self.view_coerces_sorted = true;
         }
         if !self.variadic_calls.is_empty() {
             dst.extend_variadic_calls(self.variadic_calls.drain(..));
@@ -730,6 +778,22 @@ impl Side {
                 .map(|i| &self.dyn_ops[i].1)
         } else {
             self.dyn_ops.iter().rev().find(|(k, _)| *k == n).map(|(_, v)| v)
+        }
+    }
+
+    /// The resolved implicit `View` / `ViewMut` coercion at CST node `n`, if any.
+    #[inline]
+    pub fn view_coerce(&self, n: NodeId) -> Option<&ViewCoerce> {
+        if self.view_coerces.is_empty() {
+            return None;
+        }
+        if self.view_coerces_sorted {
+            self.view_coerces
+                .binary_search_by_key(&n, |&(k, _)| k)
+                .ok()
+                .map(|i| &self.view_coerces[i].1)
+        } else {
+            self.view_coerces.iter().rev().find(|(k, _)| *k == n).map(|(_, v)| v)
         }
     }
 

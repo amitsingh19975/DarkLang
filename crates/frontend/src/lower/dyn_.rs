@@ -659,7 +659,7 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    fn alloc_local_ptr(&self, b: &mut Builder, elem_ty: Ty) -> Result<Value, String> {
+    pub(super) fn alloc_local_ptr(&self, b: &mut Builder, elem_ty: Ty) -> Result<Value, String> {
         let i64_ty = b.i64();
         let one = b.const_int(i64_ty, 1);
         let ptr_ty = b.ptr();

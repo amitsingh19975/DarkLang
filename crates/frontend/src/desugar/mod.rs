@@ -974,6 +974,26 @@ impl<'a> Desugarer<'a> {
         Ok(Place { root, fields, ty })
     }
 
+    /// Resolves `n` to a memory [`Place`] suitable for `View` / `FixedArray.asPtr` (marking locals addressable).
+    /// Returns `None` for rvalue calls (`makeArr()`) so callers materialize them into a temporary stack slot.
+    pub(super) fn place_for_view(&mut self, n: NodeId) -> Option<Place> {
+        let mut root = n;
+        loop {
+            match self.tree.kind(root) {
+                K::Paren | K::Member => root = self.tree.child(root, 0),
+                _ => break,
+            }
+        }
+        if !matches!(self.tree.kind(root), K::Name | K::Index | K::Postfix) {
+            return None;
+        }
+        let p = self.place_for_pinned(n)?;
+        if let Root::Local(local) = p.root {
+            self.locals[local.0 as usize].assigned = true;
+        }
+        Some(p)
+    }
+
     /// A memory place for a `Pinned` `in` / `inout` argument (local, any non-`move` parameter, or field chain of one).
     /// Returns `None` for non-place expressions (fresh temporaries like `RelPtr.{ off = 4 }`), which callers materialize
     /// into a hidden local slot.

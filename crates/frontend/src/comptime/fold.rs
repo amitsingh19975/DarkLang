@@ -384,6 +384,10 @@ impl<'a> Folder<'a> {
                 }
             }
             K::Within => self.fold_within(env, n),
+            K::ArrayType => self.fold_array_type(env, n),
+            K::SliceType => self.fold_slice_type(env, n),
+            K::VecType => self.fold_vec_type(env, n),
+            K::Dict => self.fold_dict_type(env, n),
             K::Binary => self.binary(env, n),
             K::Prefix => self.prefix(env, n),
             K::Paren | K::Suffixed => self.fold(env, tree.child(n, 0)),
@@ -1617,6 +1621,19 @@ impl<'a> Folder<'a> {
     fn binary(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
         let op = self.tokens(env.file).get_token_text(tree.token(n).expect("an operator"));
+        // `T ! E` -> `Result(T, E)` (do not hit `generic_stop` on type parameters so generic signatures fold cleanly).
+        if op.as_ref() == "!" {
+            self.ensure_trusted_declared()?;
+            let ok_ty = self.ty(env, tree.child(n, 0))?;
+            let err_ty = self.ty(env, tree.child(n, 1))?;
+            let Some(entity) = self.s.well_known.result else {
+                return self.bad(env, n, "`Result` in `core`");
+            };
+            return Ok(CtValue::Type(self.s.types.intern(Type::Nominal {
+                entity,
+                args: Box::new([CtValue::Type(ok_ty), CtValue::Type(err_ty)]),
+            })));
+        }
         let a = self.fold(env, tree.child(n, 0))?;
         self.generic_stop(std::slice::from_ref(&a))?;
         // `&&` and `||` look at their right side only when they must
@@ -1799,9 +1816,144 @@ impl<'a> Folder<'a> {
         }
     }
 
+    /// `[N]T` -> `FixedArray(T, N)`.
+    fn fold_array_type(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        self.ensure_trusted_declared()?;
+        let tree = self.tree(env.file);
+        let len_node = tree.child(n, 0);
+        let elem_node = tree.child(n, 1);
+        let len_v = self.fold(env, len_node)?;
+        let len_v = match len_v {
+            CtValue::Type(p) if matches!(self.s.types.get(p), Type::Param { .. }) => {
+                let Type::Param { owner, index } = *self.s.types.get(p) else { unreachable!() };
+                CtValue::Param { owner, index }
+            }
+            other => other,
+        };
+        match &len_v {
+            CtValue::Int(k) if *k >= 0 => {}
+            CtValue::Int(_) => return self.bad(env, len_node, "a non-negative array length"),
+            CtValue::Param { .. } => {}
+            CtValue::Type(t) if self.allow_infer && *t == self.s.types.deferred() => {}
+            _ => return self.bad(env, len_node, "a compile-time integer array length"),
+        }
+        let elem_ty = self.ty(env, elem_node)?;
+        let Some(entity) = self.s.well_known.fixed_array else {
+            return self.bad(env, n, "`FixedArray` in `core`");
+        };
+        Ok(CtValue::Type(self.s.types.intern(Type::Nominal {
+            entity,
+            args: Box::new([CtValue::Type(elem_ty), len_v]),
+        })))
+    }
+
+    /// `[]T` -> `Slice(T)`.
+    fn fold_slice_type(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        self.ensure_trusted_declared()?;
+        let tree = self.tree(env.file);
+        let elem_ty = self.ty(env, tree.child(n, 0))?;
+        let Some(entity) = self.s.well_known.slice else {
+            return self.bad(env, n, "`Slice` in `core`");
+        };
+        Ok(CtValue::Type(self.s.types.intern(Type::Nominal {
+            entity,
+            args: Box::new([CtValue::Type(elem_ty)]),
+        })))
+    }
+
+    /// `[..]T` -> `Vec(T)`.
+    fn fold_vec_type(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        self.ensure_trusted_declared()?;
+        let tree = self.tree(env.file);
+        let elem_ty = self.ty(env, tree.child(n, 0))?;
+        let Some(entity) = self.resolve_vec_entity()? else {
+            return self.bad(env, n, "`Vec` in `std`");
+        };
+        Ok(CtValue::Type(self.s.types.intern(Type::Nominal {
+            entity,
+            args: Box::new([CtValue::Type(elem_ty)]),
+        })))
+    }
+
+    fn resolve_vec_entity(&self) -> Result<Option<EntityId>, Stop> {
+        if let Some(e) = self.s.well_known.vec {
+            return Ok(Some(e));
+        }
+        let Some(std_pkg) = self.s.sources.package_named("std") else {
+            return Ok(None);
+        };
+        let Some(vec_file) = self.s.sources.module(std_pkg, "vec") else {
+            return Ok(None);
+        };
+        let Some(scope) = self.s.sources.get(vec_file).scope.get() else {
+            return Err(self.wait_declared(vec_file));
+        };
+        let ids = scope.get(self.s.common.vec_type);
+        Ok((ids.len() == 1).then(|| ids[0]))
+    }
+
+    /// `[K: V]` -> `Dict(K, V)`.
+    fn fold_dict_type(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        self.ensure_trusted_declared()?;
+        let tree = self.tree(env.file);
+        let mut entries = tree.nodes(n);
+        let Some(entry) = entries.next() else {
+            return self.bad(env, n, "a dictionary type `[K: V]`");
+        };
+        if entries.next().is_some() || tree.kind(entry) != K::Entry {
+            return self.bad(env, n, "a dictionary type `[K: V]`");
+        }
+        let key_ty = self.ty(env, tree.child(entry, 0))?;
+        let val_ty = self.ty(env, tree.child(entry, 1))?;
+        let Some(entity) = self.resolve_dict_entity()? else {
+            return self.bad(env, n, "`Dict` in `std`");
+        };
+        Ok(CtValue::Type(self.s.types.intern(Type::Nominal {
+            entity,
+            args: Box::new([CtValue::Type(key_ty), CtValue::Type(val_ty)]),
+        })))
+    }
+
+    fn resolve_dict_entity(&self) -> Result<Option<EntityId>, Stop> {
+        if let Some(e) = self.s.dict_entity() {
+            return Ok(Some(e));
+        }
+        let Some(std_pkg) = self.s.sources.package_named("std") else {
+            return Ok(None);
+        };
+        let Some(dict_file) = self.s.sources.module(std_pkg, "dict") else {
+            return Ok(None);
+        };
+        if self.s.sources.get(dict_file).scope.get().is_none() {
+            return Err(self.wait_declared(dict_file));
+        }
+        Ok(self.s.dict_entity())
+    }
+
     fn prefix(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
         let op = self.tokens(env.file).get_token_text(tree.token(n).expect("an operator"));
+        // `?T` -> `Option(T)`, `*T` -> `Ptr(T)`, and compound runs like `**T`, `?*T`, `*?T`, `??T`
+        // (do not hit `generic_stop` on type parameters so generic signatures fold cleanly).
+        if !op.is_empty() && op.bytes().all(|b| b == b'?' || b == b'*') {
+            self.ensure_trusted_declared()?;
+            let mut ty = self.ty(env, tree.child(n, 0))?;
+            for b in op.bytes().rev() {
+                let (entity, what) = match b {
+                    b'?' => (self.s.well_known.option, "`Option` in `core`"),
+                    b'*' => (self.s.well_known.ptr, "`Ptr` in `core`"),
+                    _ => unreachable!(),
+                };
+                let Some(entity) = entity else {
+                    return self.bad(env, n, what);
+                };
+                ty = self.s.types.intern(Type::Nominal {
+                    entity,
+                    args: Box::new([CtValue::Type(ty)]),
+                });
+            }
+            return Ok(CtValue::Type(ty));
+        }
         let v = self.fold(env, tree.child(n, 0))?;
         self.generic_stop(std::slice::from_ref(&v))?;
         match (op.as_ref(), v) {

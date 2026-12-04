@@ -1,0 +1,130 @@
+//! Key-value dictionary ([`Dict`]) mapping keys of type `K` to values of type `V`.
+//!
+//! Type shorthand: `[K: V]` desugars to `Dict(K, V)`.
+
+use core.base
+use core.cmp
+use core.assert.{ panic }
+use core.option.{ Option }
+use core.ptr.{ Ptr }
+
+/// Key-value dictionary mapping `K` to `V`.
+///
+/// Type shorthand: `[K: V]`.
+@compiler(Dict)
+Dict :: struct($K: type, $V: type) {
+    /// Backing storage for keys (dangling non-null pointer when [`Dict.cap`] is `0`).
+    @private(file)
+    keys: Ptr(K),
+    /// Backing storage for values (dangling non-null pointer when [`Dict.cap`] is `0`).
+    @private(file)
+    vals: Ptr(V),
+    /// Number of entries currently stored.
+    @private(file)
+    len: usize,
+    /// Allocated entry capacity.
+    @private(file)
+    cap: usize,
+}
+
+extend Dict($K, $V) {
+    /// Creates an empty [`Dict`] without allocating memory.
+    @compiler(Dict.new)
+    new :: fn() -> Self {
+        return .{
+            keys = Ptr(K).dangling(),
+            vals = Ptr(V).dangling(),
+            len = 0,
+            cap = 0,
+        }
+    }
+
+    /// Returns the number of key-value entries stored in this dictionary.
+    len :: fn(in self) -> usize = self.len
+
+    /// Returns the allocated entry capacity.
+    cap :: fn(in self) -> usize = self.cap
+
+    /// Returns `true` if this dictionary contains zero entries.
+    isEmpty :: fn(in self) -> bool = self.len == 0
+
+    /// Removes all entries while keeping allocated capacity.
+    clear :: fn(inout self) {
+        self.len = 0
+    }
+
+    /// Looks up [`key`], returning `.some(value)` when present or `.none` otherwise.
+    get :: fn(in self, key: K) -> Option(V) {
+        i: usize = 0
+        while i < self.len {
+            k := unsafe { self.keys.add(i).read() }
+            if k == key {
+                return .some(unsafe { self.vals.add(i).read() })
+            }
+            i += 1
+        }
+        return .none
+    }
+
+    /// Returns `true` when [`key`] is present in this dictionary.
+    contains :: fn(in self, key: K) -> bool {
+        return match self.get(key) {
+            .some(_) => true,
+            .none => false,
+        }
+    }
+
+    /// Inserts or replaces [`key`] with [`val`], returning the previous value if one existed.
+    @compiler(Dict.insert)
+    insert :: fn(inout self, key: K, val: V) -> Option(V) {
+        i: usize = 0
+        while i < self.len {
+            k := unsafe { self.keys.add(i).read() }
+            if k == key {
+                prev := unsafe { self.vals.add(i).read() }
+                unsafe { self.vals.add(i).write(val) }
+                return .some(prev)
+            }
+            i += 1
+        }
+        if self.len == self.cap {
+            panic("Dict.insert: waiting on Context allocator design")
+        }
+        unsafe {
+            self.keys.add(self.len).write(key)
+            self.vals.add(self.len).write(val)
+        }
+        self.len += 1
+        return .none
+    }
+
+    /// Removes [`key`] if present and returns its stored value.
+    remove :: fn(inout self, key: K) -> Option(V) {
+        i: usize = 0
+        while i < self.len {
+            k := unsafe { self.keys.add(i).read() }
+            if k == key {
+                prev := unsafe { self.vals.add(i).read() }
+                last := self.len - 1
+                if i != last {
+                    unsafe {
+                        self.keys.add(i).write(self.keys.add(last).read())
+                        self.vals.add(i).write(self.vals.add(last).read())
+                    }
+                }
+                self.len = last
+                return .some(prev)
+            }
+            i += 1
+        }
+        return .none
+    }
+
+    /// Frees the backing key and value buffers if any capacity was allocated.
+    @drop
+    drop :: fn(move self) {
+        if self.cap > 0 {
+            panic("Dict.drop: waiting on Context allocator design")
+        }
+    }
+}

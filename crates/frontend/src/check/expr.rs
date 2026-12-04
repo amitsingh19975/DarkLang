@@ -51,6 +51,7 @@ impl<'a> Checker<'a> {
             K::Paren => self.value(self.tree.child(n, 0)),
             K::Tuple if self.side.state(n) == NodeState::Soft => Ok(Val::Tuple(n)),
             K::Array if self.side.state(n) == NodeState::Soft => Ok(Val::Array(n)),
+            K::Dict if self.side.state(n) == NodeState::Soft => Ok(Val::Dict(n)),
             K::Interp if self.side.state(n) == NodeState::Soft => Ok(Val::Interp(n)),
             // `.some(x)`: a variant, its payload checked against the variant's (before any other soft call)
             K::Call if self.tree.kind(self.tree.child(n, 0)) == K::ImplicitMember => Ok(Val::Variant(n)),
@@ -372,7 +373,31 @@ impl<'a> Checker<'a> {
                 }
                 Ok(())
             }
+            Val::Typed(t) if self.tree.kind(n) == K::Array => {
+                if let Some((elem, _)) = self.array_parts(t)
+                    && (self.vec_elem(expected) == Some(elem) || self.slice_elem(expected) == Some(elem))
+                {
+                    if self.vec_elem(expected).is_some()
+                        && let Some(from_slice) = self.s.vec_from_slice_entity()
+                    {
+                        self.header(from_slice)?;
+                    }
+                    self.side.set(n, NodeState::Done, Some(expected));
+                    return Ok(());
+                }
+                if self.fit_view(n, t, expected, false)? {
+                    return Ok(());
+                }
+                if self.fit_dyn(n, t, expected)? {
+                    return Ok(());
+                }
+                let (expected, found) = (self.ty_name(expected), self.ty_name(t));
+                self.problem(n, Problem::Mismatch { expected, found })
+            }
             Val::Typed(t) => {
+                if self.fit_view(n, t, expected, false)? {
+                    return Ok(());
+                }
                 if self.fit_dyn(n, t, expected)? {
                     return Ok(());
                 }
@@ -416,6 +441,7 @@ impl<'a> Checker<'a> {
             },
             Val::Tuple(tuple) => self.fit_tuple(n, tuple, expected),
             Val::Array(array) => self.fit_array(n, array, expected),
+            Val::Dict(dict) => self.fit_dict(n, dict, expected),
             Val::Interp(s) => self.fit_interp(n, s, expected),
             Val::DynCast(c) => self.fit_dyn_cast(n, c, expected),
             Val::Branch(br) => self.fit_branch(n, br, expected),
@@ -534,6 +560,94 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Fast candidate check: can `concrete` coerce to `expected` via `View(expected)` or `ViewMut(expected)`?
+    pub(super) fn view_coerces_candidate(&self, concrete: TypeId, expected: TypeId, mutable: bool) -> bool {
+        if concrete == expected || self.is_open(expected) || self.is_open(concrete) {
+            return false;
+        }
+        let mut folder = Folder::new(self.s, self.stages);
+        match crate::types::traits::view_coercions_of(&mut folder, self.walk.file, concrete, mutable) {
+            Ok(views) => views.iter().any(|&(target, _)| target == expected),
+            Err(_) => false,
+        }
+    }
+
+    /// Ensures any `View` / `ViewMut` extension headers matching `ty` are ready before overload matching.
+    pub(super) fn prewarm_view_headers(&self, ty: TypeId) -> Result<(), Visit> {
+        if self.is_open(ty) || ty == self.s.types.error() || ty == self.s.types.never() || ty == self.s.types.type_type() {
+            return Ok(());
+        }
+        let mut folder = Folder::new(self.s, self.stages);
+        for mutable in [false, true] {
+            if let Err(Stop::Wait(k)) = crate::types::traits::view_coercions_of(&mut folder, self.walk.file, ty, mutable) {
+                return Err(Visit::Wait(k));
+            }
+        }
+        Ok(())
+    }
+
+    /// Attempts to coerce `concrete` at CST node `record_at` to `expected` via `View(expected)` / `ViewMut(expected)`.
+    pub(super) fn fit_view(
+        &mut self,
+        record_at: NodeId,
+        concrete: TypeId,
+        expected: TypeId,
+        mutable: bool,
+    ) -> Result<bool, Visit> {
+        if concrete == expected || self.is_open(expected) || self.is_open(concrete) {
+            return Ok(false);
+        }
+        let views = {
+            let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+            match crate::types::traits::view_coercions_of(&mut folder, self.walk.file, concrete, mutable) {
+                Ok(v) => v,
+                Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                Err(_) => return Ok(false),
+            }
+        };
+        let Some(&(_, method)) = views.iter().find(|&&(target, _)| target == expected) else {
+            return Ok(false);
+        };
+        self.header(method)?;
+        self.side.set_view_coerce(
+            record_at,
+            super::side::ViewCoerce {
+                method,
+                target_ty: expected,
+                mutable,
+            },
+        );
+        Ok(true)
+    }
+
+    /// Mode-aware version of `fits`: allows `ViewMut(ty)` for `Mode::Inout` and `View(ty)` for `Mode::Default | Mode::In`.
+    pub(super) fn fits_for_mode(&self, v: Val, ty: TypeId, mode: crate::types::header::Mode) -> bool {
+        if self.fits(v, ty) {
+            return true;
+        }
+        if let Val::Typed(t) = v {
+            let mutable = mode == crate::types::header::Mode::Inout;
+            if matches!(mode, crate::types::header::Mode::Default | crate::types::header::Mode::In | crate::types::header::Mode::Inout) {
+                return self.view_coerces_candidate(t, ty, mutable);
+            }
+        }
+        false
+    }
+
+    /// Mode-aware version of `fits_ignoring_int_range`.
+    pub(super) fn fits_ignoring_int_range_for_mode(&self, v: Val, ty: TypeId, mode: crate::types::header::Mode) -> bool {
+        if self.fits_ignoring_int_range(v, ty) {
+            return true;
+        }
+        if let Val::Typed(t) = v {
+            let mutable = mode == crate::types::header::Mode::Inout;
+            if matches!(mode, crate::types::header::Mode::Default | crate::types::header::Mode::In | crate::types::header::Mode::Inout) {
+                return self.view_coerces_candidate(t, ty, mutable);
+            }
+        }
+        false
+    }
+
     /// Whether `v` fits `ty`, with nothing recorded: how an overload is tried.
     pub(super) fn fits(&self, v: Val, ty: TypeId) -> bool {
         let err_ty = self.s.types.error();
@@ -553,7 +667,12 @@ impl<'a> Checker<'a> {
             Val::Int(_) | Val::Real(_) if matches!(self.s.types.get(ty), Type::Param { .. }) => true,
             Val::Real(_) => matches!(self.s.types.get(ty), Type::Float { .. }),
             Val::Tuple(n) => self.tuple_shape_fits(n, ty),
-            Val::Array(n) => self.array_parts(ty).is_some_and(|(_, len)| len as usize == self.tree.nodes(n).count()),
+            Val::Array(n) => {
+                self.array_parts(ty).is_some_and(|(_, len)| len as usize == self.tree.nodes(n).count())
+                    || self.vec_elem(ty).is_some()
+                    || self.slice_elem(ty).is_some()
+            }
+            Val::Dict(_) => self.dict_parts(ty).is_some(),
             Val::Interp(_) => self.interp_target(ty),
             Val::Opaque(_) => true,
             Val::Int(i) => self.literal_fits(i, ty) == Some(true),
@@ -658,6 +777,7 @@ impl<'a> Checker<'a> {
                 self.problem(n, Problem::NeedsType("this value".into()).help(help))
             }
             Val::Array(array) => self.settle_array(n, array),
+            Val::Dict(dict) => self.settle_dict(n, dict),
             Val::Interp(_) => {
                 let t = self.default_type(DefaultType::Interp)?;
                 self.fit(n, v, t)?;
@@ -846,13 +966,24 @@ impl<'a> Checker<'a> {
     /// Fits a call argument `arg_node` against `expected`, unwrapping `in`/`move` `K::WithMode` wrappers so
     /// soft literals (`in 42`, `move .{ ... }`) record their concrete type on the inner expression too.
     pub(super) fn fit_call_arg(&mut self, arg_node: NodeId, v: Val, expected: TypeId) -> Result<(), Visit> {
+        self.fit_call_arg_with_mode(arg_node, v, expected, crate::types::header::Mode::Default)
+    }
+
+    /// Mode-aware version of [`fit_call_arg`], enabling `ViewMut` coercion on `Mode::Inout` parameters.
+    pub(super) fn fit_call_arg_with_mode(
+        &mut self,
+        arg_node: NodeId,
+        v: Val,
+        expected: TypeId,
+        mode: crate::types::header::Mode,
+    ) -> Result<(), Visit> {
         let expr = if self.tree.kind(arg_node) == K::NamedArg {
             self.tree.child(arg_node, 1)
         } else {
             arg_node
         };
         if self.tree.kind(expr) == K::ArgSplice {
-            if self.fits(v, expected) {
+            if self.fits_for_mode(v, expected, mode) {
                 return Ok(());
             }
             let found = match v {
@@ -860,6 +991,40 @@ impl<'a> Checker<'a> {
                 _ => "a spliced argument".into(),
             };
             return self.problem(expr, Problem::Mismatch { expected: self.ty_name(expected), found });
+        }
+        if mode == crate::types::header::Mode::Inout
+            && let Val::Typed(t) = v
+            && t != expected
+        {
+            if t == self.s.types.error()
+                || expected == self.s.types.error()
+                || t == self.never()
+                || t == self.s.types.deferred()
+                || expected == self.s.types.deferred()
+                || matches!(self.s.types.get(expected), Type::Dependent { .. })
+                || self.keypath_coerces_to_fn(t, expected)
+                || self.keypath_coerces_to_field_path(t, expected)
+                || self.some_fn_coerces_to_fn(t, expected)
+            {
+                return Ok(());
+            }
+            if self.fit_view(expr, t, expected, true)? {
+                if let Some((CallArgMarker::Amp | CallArgMarker::Inout, _)) = self.arg_mode_marker(expr) {
+                    self.side.set(expr, NodeState::Done, Some(t));
+                }
+                return Ok(());
+            }
+            if self.fit_dyn(expr, t, expected)? {
+                return Ok(());
+            }
+            let (exp_name, found_name) = (self.ty_name(expected), self.ty_name(t));
+            let mut p = Problem::Mismatch { expected: exp_name.clone(), found: found_name.clone() };
+            if self.view_coerces_candidate(t, expected, false) {
+                p = p.help(format!(
+                    "`{found_name}` implements `View({exp_name})` (read-only), not `ViewMut({exp_name})` required for `inout`"
+                ));
+            }
+            return self.problem(expr, p);
         }
         if let Some((CallArgMarker::In | CallArgMarker::Move, inner)) = self.arg_mode_marker(expr) {
             self.fit(inner, v, expected)?;

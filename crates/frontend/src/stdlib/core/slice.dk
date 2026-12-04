@@ -76,6 +76,14 @@ extend Slice($T): Index {
     }
 }
 
+extend Slice($T): IndexMut {
+    /// Returns a mutable reference to the element at index [`i`], trapping if out of bounds.
+    indexMut :: fn(inout self, i: usize) -> inout T {
+        assert(i < self.len, "index out of bounds")
+        return unsafe { self.ptr.add(i).* }
+    }
+}
+
 extend Slice($T): Shaped {
     Rank :: 1
     shape :: fn(in self) -> FixedArray(usize, 1) = [self.len]

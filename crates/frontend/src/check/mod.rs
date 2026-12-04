@@ -76,6 +76,8 @@ pub enum Val {
     Tuple(NodeId),
     /// `[1, 2]` with a literal in it: a fixed array its reader's type finishes (the `Array` node).
     Array(NodeId),
+    /// `[:]` or `["a": 1]` with a literal in it: a dictionary its reader's type finishes (the `Dict` node).
+    Dict(NodeId),
     /// `"{n} items"`: where it goes decides what it is (`Text`, a type with `fromText`, or the default `String`).
     Interp(NodeId),
     /// `x.asDyn(Tr)` or `x.asDyn()`: where it goes decides the target dynamic container (or `@compiler(Dyn.default)`).
@@ -576,11 +578,12 @@ impl Walk {
                 }
                 // `e.(T)`: the type is folded by its node
                 K::Ascribe => skip_subtree(tree, side, tree.child(n, 1)),
-                // `T within lo..=hi` used in expression position (e.g. `(u32 within 1..=10).newUnchecked(5)`):
-                // folded as a type by `visit`, not evaluated as a runtime range expression.
-                K::Within => {
-                    skip_subtree(tree, side, tree.child(n, 0));
-                    skip_subtree(tree, side, tree.child(n, 1));
+                // `T within lo..=hi`, `[N]T`, `[]T`, `[..]T` used in expression position (e.g. `([..]i32).new()`,
+                // `(u32 within 1..=10).newUnchecked(5)`): folded as types by `visit`, not evaluated as runtime values.
+                K::Within | K::ArrayType | K::SliceType | K::VecType => {
+                    for c in tree.nodes(n) {
+                        skip_subtree(tree, side, c);
+                    }
                 }
                 K::StructLit => {
                     let ty = tree.child(n, 0);
@@ -1152,13 +1155,15 @@ impl<'a> Checker<'a> {
             K::Suffixed => self.suffixed(n),
             K::Prefixed => self.prefixed(n),
             K::Ascribe => self.ascribe(n),
-            K::Within => match self.fold_type(n) {
+            K::Within | K::ArrayType | K::SliceType | K::VecType => match self.fold_type(n) {
                 Ok(_) => Visit::Done(self.s.types.type_type()),
                 Err(v) => v,
             },
             K::Unit => Visit::Done(self.unit()),
             K::Tuple => self.tuple(n),
             K::Array => self.array(n),
+            K::Entry => Visit::Done(self.unit()),
+            K::Dict => self.dict(n),
             K::Index => self.index(n),
             K::Postfix => self.postfix(n),
             K::Interp => self.interp(n),

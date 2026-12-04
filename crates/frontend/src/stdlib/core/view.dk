@@ -1,0 +1,26 @@
+//! Generalized implicit view coercion traits ([`View`] and [`ViewMut`]).
+//!
+//! Any type implementing `View(Target)` automatically coerces to `Target` when passed to
+//! `in Target` (or by-value `Target`) parameters and typed bindings. Any type implementing
+//! `ViewMut(Target)` automatically coerces from `&x` / `inout x` to `inout Target` so
+//! mutations through the view write directly into `x`'s backing storage.
+
+/// Implicit read-only view coercion (`in Self` -> `Target`).
+///
+/// Implement `View(Target)` to let a container or wrapper automatically coerce into a
+/// borrowed view type such as `[]T` (`Slice(T)`) or `str`.
+@compiler(View)
+View :: trait($Target: type) {
+    /// Borrows a read-only view of `self` as [`Target`].
+    asView :: fn(in self) -> Target
+}
+
+/// Implicit mutable view coercion (`inout Self` -> `Target`).
+///
+/// Implement `ViewMut(Target)` alongside [`View`] to allow `&x` / `inout x` to coerce to
+/// `inout Target` (for example, passing `&arr` or `&vec` to `fn(xs: inout []i32)`).
+@compiler(ViewMut)
+ViewMut :: trait($Target: type): View(Target) {
+    /// Borrows a mutable view of `self` as [`Target`].
+    asViewMut :: fn(inout self) -> Target
+}

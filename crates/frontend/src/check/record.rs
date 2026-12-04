@@ -323,8 +323,15 @@ impl<'a> Checker<'a> {
         if ty == self.s.types.error() {
             return Visit::Error;
         }
-        // Generic enum payload-less variant with explicit type arguments (`Option(i32).none`)
-        if ty == self.s.types.type_type() && t.kind(base) == K::Call {
+        // Generic enum payload-less variant with explicit type arguments (`Option(i32).none`, `(?i32).none`, `Opt.none`)
+        let is_local_name = t.kind(base) == K::Name
+            && t.token(base).is_some_and(|at| t.local(self.tokens.get_identifier(at), base).is_some());
+        if ty == self.s.types.type_type()
+            && !is_local_name
+            && name != self.s.common.info
+            && name != self.s.common.type_field
+            && matches!(t.kind(base), K::Call | K::Paren | K::Prefix | K::Binary | K::Name)
+        {
             let target_ty = match self.fold_type(base) {
                 Ok(t) => t,
                 Err(v) => return v,

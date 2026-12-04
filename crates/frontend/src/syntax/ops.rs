@@ -103,6 +103,7 @@ impl Operators {
             ("..", Range),
             ("..=", Range),
             ("??", Coalescing),
+            ("!", Coalescing),
             ("==", Comparison),
             ("!=", Comparison),
             ("<", Comparison),
@@ -131,7 +132,7 @@ impl Operators {
             o.ops.entry(ids.intern(t)).or_default().infix = Some(g);
         }
         // no prefix `*`: the dereference is postfix `.*` (Zig's, section 27)
-        for t in ["-", "!", "~", "&", "..", "..="] {
+        for t in ["-", "!", "~", "&", "*", "?", "..", "..="] {
             o.ops.entry(ids.intern(t)).or_default().prefix = true;
         }
         for t in ["?", "!", "..", ".*"] {

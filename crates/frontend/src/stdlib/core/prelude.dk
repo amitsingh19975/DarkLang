@@ -14,3 +14,4 @@ use .range
 use .result.{ Result }
 use .slice.{ Slice }
 use .str.{ str }
+use .view.{ View, ViewMut }

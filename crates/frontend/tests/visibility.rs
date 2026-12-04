@@ -391,3 +391,366 @@ main :: fn() -> i64 {
         Ok(Value::Int(42))
     );
 }
+
+#[test]
+fn type_shorthands_desugar_end_to_end() {
+    // All 5 shorthands work without explicit `use` (via core/std prelude) and are identical to their canonical types:
+    //   [N]T   -> FixedArray(T, N)
+    //   [..]T  -> Vec(T)
+    //   []T    -> Slice(T)
+    //   ?T     -> Option(T)
+    //   T ! E  -> Result(T, E)
+    let ok = "\
+Arr3 :: [3]i64
+SliceI64 :: []i64
+VecI64 :: [..]i64
+OptI64 :: ?i64
+ResI64 :: i64 ! str
+
+extend [$N]i64 {
+    sumAll :: fn(in self) -> i64 {
+        total: i64 = 0
+        for i in 0..N {
+            total = total + self[i]
+        }
+        return total
+    }
+}
+
+firstOf3 :: fn(xs: [3]$T) -> T = xs[0]
+
+sumSlice :: fn(xs: []i64) -> i64 {
+    total: i64 = 0
+    for i in 0..xs.len() {
+        total = total + xs[i]
+    }
+    return total
+}
+
+sumViaVariadic :: fn(...xs: i64) -> i64 = sumSlice(xs)
+
+genericUnwrapOr :: fn(opt: ?$T, fallback: T) -> T = match opt {
+    .some(v) => v,
+    .none => fallback,
+}
+
+genericResultOr :: fn(res: $T ! $E, fallback: T) -> T = match res {
+    .ok(v) => v,
+    .err(_) => fallback,
+}
+
+inspectVec :: fn(v: in [..]$T) -> usize = v.len() + v.cap()
+
+checkNested :: fn(grid: [2][2]i64, opts: [2]?i64) -> i64 ! str {
+    a := grid[0][0] + grid[0][1] + grid[1][0] + grid[1][1]
+    b := genericUnwrapOr(opts[0], 0) + genericUnwrapOr(opts[1], 5)
+    return .ok(a + b)
+}
+
+main :: fn() -> i64 {
+    // 1. Compile-time type identity checks
+    #if [3]i64 != FixedArray(i64, 3) { return -1 }
+    #if [..]i64 != Vec(i64) { return -2 }
+    #if []i64 != Slice(i64) { return -3 }
+    #if ?i64 != Option(i64) { return -4 }
+    #if i64 ! str != Result(i64, str) { return -5 }
+    #if [2][3]i32 != FixedArray(FixedArray(i32, 3), 2) { return -6 }
+    #if []?i32 != Slice(Option(i32)) { return -7 }
+    #if ?[]i32 != Option(Slice(i32)) { return -8 }
+    #if [3]i32 ! str != Result(FixedArray(i32, 3), str) { return -9 }
+    #if ?i32 ! str != Result(Option(i32), str) { return -10 }
+    #if i32 ! ?str != Result(i32, Option(str)) { return -11 }
+    #if Arr3 != FixedArray(i64, 3) { return -12 }
+    #if SliceI64 != Slice(i64) { return -13 }
+    #if VecI64 != Vec(i64) { return -14 }
+    #if OptI64 != Option(i64) { return -15 }
+    #if ResI64 != Result(i64, str) { return -16 }
+
+    // 2. `[N]T` -> FixedArray(T, N), including `extend [$N]i64`
+    arr: [3]i64 = [10, 20, 30]
+    arr_canonical: FixedArray(i64, 3) = arr
+    s1 := arr_canonical.sumAll()
+    assert(firstOf3(arr) == 10)
+
+    // 3. `[..]T` -> Vec(T), including static calls in expression position and `asSlice()` -> `[]T`
+    v1: [..]i64 = Vec.new()
+    v2: Vec(i64) = ([..]i64).new()
+    assert(v1.isEmpty() && v2.isEmpty())
+    assert(inspectVec(v1) == 0)
+    empty_sl: []i64 = v2.asSlice()
+    assert(empty_sl.len() == 0)
+
+    // 4. `[]T` -> Slice(T)
+    s2 := sumViaVariadic(10, 20, 30)
+
+    // 5. `?T` -> Option(T), including expression-position `(?T).some(...)` and `(?T).none`
+    o1: ?i64 = (?i64).some(7)
+    o2: Option(i64) = (?i64).none
+    s3 := genericUnwrapOr(o1, 0) + genericUnwrapOr(o2, 3)
+
+    // 6. `T ! E` -> Result(T, E), including expression-position `(T ! E).ok(...)` and `.err(...)`
+    r1: i64 ! str = (i64 ! str).ok(11)
+    r2: Result(i64, str) = (i64 ! str).err(\"nope\")
+    s4 := genericResultOr(r1, 0) + genericResultOr(r2, 4)
+
+    // 7. Nested `[2][2]i64`, `[2]?i64`, and `i64 ! str`
+    grid: [2][2]i64 = [[1, 2], [3, 4]]
+    opts: [2]?i64 = [.some(10), .none]
+    s5 := genericResultOr(checkNested(grid, opts), 0)
+
+    // 60 + 60 + (7 + 3) + (11 + 4) + (10 + 15) = 170
+    return s1 + s2 + s3 + s4 + s5
+}
+";
+    assert_eq!(run_packages(&[("app", &[("main.dk", ok)])]), Ok(Value::Int(170)));
+
+    // Vec's invariant-bearing fields remain locked down with E331 even when typed via `[..]T`.
+    let bad_vec = "\
+bad :: fn(v: [..]i64) {
+    _ = v.ptr
+    _ = v.len
+    _ = v.cap
+}
+";
+    let report = check_packages(&[("app", &[("main.dk", bad_vec)])]);
+    assert_eq!(
+        report.matches("E331").count(),
+        3,
+        "expected 3 E331 errors for [..]i64 private fields, got:\n{report}"
+    );
+}
+
+#[test]
+fn ptr_dict_and_vec_from_slice_end_to_end() {
+    // 1. `*T` -> `Ptr(T)`, `[K: V]` -> `Dict(K, V)`, `[]T` array literal, `[:]`, and `[..]T = []` -> `Vec.fromSlice([])`.
+    let ok = "\
+PtrI64 :: *i64
+DictStrI64 :: [str: i64]
+
+ptrAddr :: fn(p: *$T) -> u64 = p.addr()
+dictLen :: fn(d: in [$K: $V]) -> usize = d.len()
+
+sumSlice :: fn(xs: []i64) -> i64 {
+    total: i64 = 0
+    for i in 0..xs.len() {
+        total = total + xs[i]
+    }
+    return total
+}
+
+main :: fn() -> i64 {
+    #if *i64 != Ptr(i64) { return -1 }
+    #if **u8 != Ptr(Ptr(u8)) { return -2 }
+    #if ?*i32 != Option(Ptr(i32)) { return -3 }
+    #if [3]*i32 != FixedArray(Ptr(i32), 3) { return -4 }
+    #if *i32 ! str != Result(Ptr(i32), str) { return -5 }
+    #if [str: i64] != Dict(str, i64) { return -6 }
+    #if [i32: ?str] != Dict(i32, Option(str)) { return -7 }
+    #if [3][str: i64] != FixedArray(Dict(str, i64), 3) { return -8 }
+    #if [str: i64] ! str != Result(Dict(str, i64), str) { return -9 }
+    #if PtrI64 != Ptr(i64) { return -10 }
+    #if DictStrI64 != Dict(str, i64) { return -11 }
+
+    // `*T` in expression and value position
+    p: *i64 = (*i64).dangling()
+    p_canonical: Ptr(i64) = p
+    assert(ptrAddr(p_canonical) == 8)
+
+    // `[K: V]` in expression and value position, plus `[:]` empty dict literal
+    d1: [str: i64] = [str: i64].new()
+    d2: Dict(str, i64) = [:]
+    assert(d1.isEmpty() && d2.isEmpty())
+    assert(dictLen(d1) == 0 && dictLen(d2) == 0)
+    assert(!d1.contains(\"missing\"))
+    got := match d1.get(\"missing\") {
+        .some(v) => v,
+        .none => 12,
+    }
+
+    // `[]T` initialized directly from array literal `[10, 20, 30]`
+    sl: []i64 = [10, 20, 30]
+    s := sumSlice(sl)
+
+    // `[..]T = []` desugars through `Vec(i64).fromSlice([])` -> empty Vec
+    v_empty: [..]i64 = []
+    assert(v_empty.isEmpty() && v_empty.len() == 0)
+
+    // 12 + 60 = 72
+    return got + s
+}
+";
+    assert_eq!(run_packages(&[("app", &[("main.dk", ok)])]), Ok(Value::Int(72)));
+
+    // 2. `a: [..]i64 = [1, 2, 3, 4]` and `m: [str: i64] = ["a": 1, "b": 2]` typecheck cleanly (desugaring to
+    //    `Vec.fromSlice` and `Dict.new` + `Dict.insert`), and non-empty `Vec.fromSlice` panics cleanly on VM
+    //    while waiting on Context allocator design.
+    let init_src = "\
+makeDict :: fn() -> [str: i64] {
+    m: [str: i64] = [\"a\": 1, \"b\": 2]
+    return m
+}
+
+main :: fn() -> i64 {
+    a: [..]i64 = [1, 2, 3, 4]
+    return a.len().to(i64)
+}
+";
+    let report = check_packages(&[("app", &[("main.dk", init_src)])]);
+    assert!(report.is_empty(), "expected no type errors for [..]T and [K: V] literals, got:\n{report}");
+    let err = run_packages(&[("app", &[("main.dk", init_src)])]).expect_err("expected Vec.fromSlice panic");
+    assert!(
+        err.contains("Vec.fromSlice: waiting on Context allocator design"),
+        "expected Vec.fromSlice panic message, got:\n{err}"
+    );
+
+    // 3. `Dict`'s invariant-bearing fields are locked down with E331 even when typed via `[K: V]`.
+    let bad_dict = "\
+bad :: fn(d: [str: i64]) {
+    _ = d.keys
+    _ = d.vals
+    _ = d.len
+    _ = d.cap
+}
+";
+    let report = check_packages(&[("app", &[("main.dk", bad_dict)])]);
+    assert_eq!(
+        report.matches("E331").count(),
+        4,
+        "expected 4 E331 errors for [str: i64] private fields, got:\n{report}"
+    );
+}
+
+#[test]
+fn view_and_view_mut_coercion_end_to_end() {
+    let ok = "\
+mapI32 :: fn(x: inout []i32, f: fn(i32) -> i32) {
+    for i in 0..x.len() {
+        x[i] = f(x[i])
+    }
+}
+
+mapGeneric :: fn(x: inout []$T, f: fn(T) -> T) {
+    for i in 0..x.len() {
+        x[i] = f(x[i])
+    }
+}
+
+sumSlice :: fn(xs: []i32) -> i32 {
+    total: i32 = 0
+    for i in 0..xs.len() {
+        total = total + xs[i]
+    }
+    return total
+}
+
+sumGeneric :: fn(xs: []$T) -> usize = xs.len()
+
+sumFromInParam :: fn(a: in [3]i32) -> i32 = sumSlice(a)
+
+makeArr :: fn() -> [3]i32 = [10, 20, 30]
+
+// User-defined custom container opting into BOTH View and ViewMut:
+SmallBuf :: struct {
+    data: [4]i32,
+    count: usize,
+}
+
+extend SmallBuf: View([]i32) {
+    asView :: fn(in self) -> []i32 = unsafe { Slice(i32).fromRaw(self.data.asPtr(), self.count) }
+}
+
+extend SmallBuf: ViewMut([]i32) {
+    asViewMut :: fn(inout self) -> []i32 = unsafe { Slice(i32).fromRaw(self.data.asMutPtr(), self.count) }
+}
+
+// Read-only custom container opting into ONLY View (not ViewMut):
+ReadOnlyBuf :: struct {
+    data: [2]i32,
+}
+
+extend ReadOnlyBuf: View([]i32) {
+    asView :: fn(in self) -> []i32 = unsafe { Slice(i32).fromRaw(self.data.asPtr(), 2) }
+}
+
+strLen :: fn(s: str) -> usize = s.len()
+
+main :: fn() -> i64 {
+    // 1. FixedArray -> inout []i32 (mutates in place, like example1.dk)
+    t0 := [1, 2, 3]
+    mapI32(&t0) { $0 * 2 }
+    assert(t0[0] == 2 && t0[1] == 4 && t0[2] == 6)
+
+    // 2. Generic `inout []$T` infers `T = i32` through `View` and mutates in place
+    mapGeneric(&t0) { $0 + 1 }
+    assert(t0[0] == 3 && t0[1] == 5 && t0[2] == 7)
+
+    // 3. FixedArray -> `[]i32` (in param, local binding, generic `[]$T`, by-value rvalue)
+    s1 := sumSlice(t0)
+    assert(s1 == 15)
+    assert(sumGeneric(t0) == 3)
+    sl: []i32 = t0
+    assert(sl[1] == 5)
+    assert(sumFromInParam(t0) == 15)
+    assert(sumSlice(makeArr()) == 60)
+
+    // 4. Vec -> `[]i32` and `inout []i32`
+    v: [..]i32 = []
+    assert(sumSlice(v) == 0)
+    mapI32(&v) { $0 * 2 }
+    assert(v.len() == 0)
+
+    // 5. User-defined `SmallBuf` coerces to both `[]i32` and `inout []i32`
+    buf := SmallBuf.{ data = [10, 20, 30, 99], count = 3 }
+    assert(sumSlice(buf) == 60)
+    mapI32(&buf) { $0 * 2 }
+    assert(buf.data[0] == 20 && buf.data[1] == 40 && buf.data[2] == 60 && buf.data[3] == 99)
+
+    // 6. Read-only `ReadOnlyBuf` coerces to `[]i32`
+    ro := ReadOnlyBuf.{ data = [4, 6] }
+    assert(sumSlice(ro) == 10)
+
+    // 7. `String` -> `str` via `View(str)`
+    empty_s := String.new()
+    assert(strLen(empty_s) == 0)
+
+    // 15 + 60 + 20 + 40 + 60 + 10 = 205
+    return (s1 + sumSlice(makeArr()) + sumSlice(buf) + sumSlice(ro)).to(i64)
+}
+";
+    assert_eq!(run_packages(&[("app", &[("main.dk", ok)])]), Ok(Value::Int(205)));
+
+    // 8. Mode & ViewMut safety checks:
+    //    - Read-only `View` type (`ReadOnlyBuf`) MUST NOT coerce to `inout []i32`
+    //    - Missing `&` on `inout []i32` MUST report E327
+    //    - Passing `in` param by `&` to `inout []i32` MUST fail
+    let bad = "\
+mapI32 :: fn(x: inout []i32, f: fn(i32) -> i32) {
+    for i in 0..x.len() { x[i] = f(x[i]) }
+}
+
+ReadOnlyBuf :: struct { data: [2]i32 }
+extend ReadOnlyBuf: View([]i32) {
+    asView :: fn(in self) -> []i32 = unsafe { Slice(i32).fromRaw(self.data.asPtr(), 2) }
+}
+
+badReadOnly :: fn() {
+    ro := ReadOnlyBuf.{ data = [1, 2] }
+    mapI32(&ro) { $0 * 2 }
+}
+
+badMissingAmp :: fn() {
+    arr := [1, 2, 3]
+    mapI32(arr) { $0 * 2 }
+}
+
+badStringMut :: fn(s: inout str) { _ = s }
+badStringCall :: fn() {
+    st := String.new()
+    badStringMut(&st)
+}
+";
+    let report = check_packages(&[("app", &[("main.dk", bad)])]);
+    assert!(report.contains("ReadOnlyBuf") && report.contains("ViewMut"), "expected ReadOnlyBuf rejected for inout []i32 with ViewMut help, got:\n{report}");
+    assert!(report.contains("E324"), "expected E324 for missing `&` on inout []i32, got:\n{report}");
+    assert!(report.contains("String") && report.contains("ViewMut(str)"), "expected String rejected for inout str with ViewMut(str) help, got:\n{report}");
+}

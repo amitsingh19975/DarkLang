@@ -20,11 +20,8 @@ impl Parser<'_> {
     pub(super) fn ty(&mut self) -> NodeId {
         if self.at(Tok::Identifier)
             && self.w.is_mode(self.t.get_identifier(self.tok(self.pos)))
-            && (self.kind_at(self.pos + 1) == Tok::Identifier
-                && matches!(
-                    self.t.get_identifier(self.tok(self.pos + 1)),
-                    w if w == self.w.fn_ || w == self.w.some
-                ))
+            && self.starts_expr(self.pos + 1)
+            && !self.newline_before(self.pos + 1)
         {
             let m = self.mark();
             self.bump();
@@ -107,9 +104,9 @@ impl Parser<'_> {
         self.where_();
         if self.at(Tok::IrFnBegin) {
             self.ir_region();
-        } else if self.at(Tok::LBrace) {
+        } else if self.at(Tok::LBrace) && !self.no_brace {
             self.block();
-        } else if self.at(Tok::Eq) {
+        } else if self.at(Tok::Eq) && !self.no_brace {
             let bm = self.mark();
             self.bump();
             self.expr();
@@ -264,7 +261,7 @@ impl Parser<'_> {
             && self.w.is_mode(w)
             && matches!(
                 self.kind_at(self.pos + 1),
-                Tok::Identifier | Tok::RawIdentifier | Tok::Operator
+                Tok::Identifier | Tok::RawIdentifier | Tok::Operator | Tok::LBracket
             )
         {
             self.leaf(K::Mode);
@@ -295,7 +292,8 @@ impl Parser<'_> {
         }
         let named = matches!(self.kind(), Tok::Identifier | Tok::RawIdentifier)
             && self.kind_at(self.pos + 1) == Tok::Colon;
-        if in_type && !named && !self.at(Tok::Dollar) {
+        let unnamed_type_start = matches!(self.kind(), Tok::LBracket | Tok::Operator | Tok::LParen);
+        if (in_type || unnamed_type_start) && !named && !self.at(Tok::Dollar) {
             // a function type's unnamed parameter: (.., None, type, None)
             self.none();
             self.ty();

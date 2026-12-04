@@ -149,7 +149,7 @@ impl<'a> Checker<'a> {
                     .map(|&(_, v, val)| (v, val))
             });
             match arg {
-                Some((node, val)) => match self.fit_call_arg(node, val, p.ty) {
+                Some((node, val)) => match self.fit_call_arg_with_mode(node, val, p.ty, p.mode) {
                     Ok(()) => {
                         if let Err(v) = self.check_call_arg_mode(n, node, p.mode, p.ty, false) {
                             match v {
@@ -430,12 +430,12 @@ impl<'a> Checker<'a> {
                     }
                     if fast_ok
                         && arg_vals.len() + 1 == h.params.len()
-                        && arg_vals.iter().zip(&h.params[1..]).all(|(&(_, v), p)| self.fits(v, p.ty))
+                        && arg_vals.iter().zip(&h.params[1..]).all(|(&(_, v), p)| self.fits_for_mode(v, p.ty, p.mode))
                     {
                         self.side.resolve(n, Resolution::Entity(f));
                         for (&(node, v), p) in arg_vals.iter().zip(&h.params[1..]) {
                             if !matches!(v, Val::Typed(t) if t == p.ty)
-                                && let Err(v) = self.fit_call_arg(node, v, p.ty)
+                                && let Err(v) = self.fit_call_arg_with_mode(node, v, p.ty, p.mode)
                             {
                                 return v;
                             }
@@ -965,6 +965,19 @@ impl<'a> Checker<'a> {
         }
         // `T == i32`: types compared, a `bool` known at compile time (section 19; an instance's `if T == i32` picks its arm)
         let type_ty = self.s.types.type_type();
+        // `?T` -> `Option(T)`, `*T` -> `Ptr(T)`, compound `**T`/`?*T`/`*?T`/`??T`, and `T ! E` -> `Result(T, E)` in expression position.
+        let is_type_prefix = t.kind(n) == K::Prefix && vals.len() == 1 && {
+            let txt = self.tokens.get_token_text(at);
+            !txt.is_empty() && txt.bytes().all(|b| b == b'?' || b == b'*')
+        };
+        if (is_type_prefix || (t.kind(n) == K::Binary && raw_id == self.s.common.bang && vals.len() == 2))
+            && vals.iter().all(|(_, v)| matches!(v, Val::Typed(ty) if *ty == type_ty))
+        {
+            return match self.fold_type(n) {
+                Ok(_) => Visit::Done(type_ty),
+                Err(v) => v,
+            };
+        }
         if (raw_id == self.s.common.eq_eq || raw_id == self.s.common.not_eq)
             && vals.len() == 2
             && vals.iter().all(|(_, v)| matches!(v, Val::Typed(t) if *t == type_ty))

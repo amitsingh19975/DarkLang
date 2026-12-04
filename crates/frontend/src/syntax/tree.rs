@@ -190,11 +190,17 @@ node_kinds! {
     /// A literal or a range of literals: (expr).
     PatValue,
 
-    // MARK: Types (any other type is an expression: section 5 has no type sugar)
+    // MARK: Types
     /// `fn(a: A) -> R`: (`Params`, result | None).
     FnType,
     /// `some Tr` in a result (section 20): (trait).
     SomeType,
+    /// `[N]T`: fixed-size array type desugaring to `FixedArray(T, N)`: (len_expr, elem_ty).
+    ArrayType,
+    /// `[]T`: slice type desugaring to `Slice(T)`: (elem_ty).
+    SliceType,
+    /// `[..]T`: growable vector type desugaring to `Vec(T)`: (elem_ty).
+    VecType,
     /// `$T`: (`Name`). Its bound is the parameter's type (`$T: Integer`) or a `where`.
     Binder,
     /// `$$n`: a parameter baked when its argument is known (section 19).

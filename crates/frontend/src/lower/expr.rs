@@ -1190,7 +1190,7 @@ impl<'a> FnCx<'a> {
         };
         let name = lw.name(self.s, Instance { f, binders, const_binders, ext })?;
         let mut values: SmallVec<[Value; 4]> = SmallVec::new();
-        for (p_hdr, a) in h.params.iter().zip(args) {
+        for (arg_idx, (p_hdr, a)) in h.params.iter().zip(args).enumerate() {
             match a {
                 Arg::Value(v) => {
                     let target_ty = self.concrete(core.node(*v).ty);
@@ -1210,7 +1210,9 @@ impl<'a> FnCx<'a> {
                             },
                         });
                         values.push(self.coerce_some_fn_to_fn(lw, b, source, at, *v, target_ty, fn_ty)?);
-                    } else if super::types::param_mode_by_ptr(self.s, self.stages, h, p_hdr.mode, target_ty) {
+                    } else if (arg_idx == 0 && self.s.is_view_receiver_by_ptr(f))
+                        || super::types::param_mode_by_ptr(self.s, self.stages, h, p_hdr.mode, target_ty)
+                    {
                         if self.ir(lw, at, target_ty)?.is_none() {
                             continue;
                         }
@@ -1798,12 +1800,23 @@ impl<'a> FnCx<'a> {
                 Slot::Ptr(ptr, _) => Ok(ptr),
                 _ => Err(self.not_yet(at, "taking address of a local with no address slot")),
             },
-            Kind::Param(i) if self.param_by_ptr(*i) => self
-                .params
-                .get(*i as usize)
-                .copied()
-                .flatten()
-                .ok_or_else(|| self.not_yet(at, "a pointer parameter of no value")),
+            Kind::Param(i) => {
+                let p_val = self
+                    .params
+                    .get(*i as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| self.not_yet(at, "a parameter of no value"))?;
+                if self.param_by_ptr(*i) {
+                    Ok(p_val)
+                } else {
+                    let p_ty = self.concrete(node.ty);
+                    let p_ir = self.ir(lw, at, p_ty)?.ok_or_else(|| self.not_yet(at, "zero-sized parameter address"))?;
+                    let slot = self.alloc_local_ptr(b, p_ir)?;
+                    b.op("llvm.store").operand(p_val).operand(slot).build();
+                    Ok(slot)
+                }
+            }
             Kind::Deref(ptr_id) => self
                 .lower(lw, b, source, *ptr_id)?
                 .ok_or_else(|| self.not_yet(at, "dereferencing a pointer of no value")),
@@ -1978,15 +1991,32 @@ impl<'a> FnCx<'a> {
         let base_ptr = match p.root {
             Root::Local(l) => match self.slots[l.0 as usize] {
                 Slot::Ptr(ptr, _) => ptr,
+                Slot::Value(v) => {
+                    let root_ty = self.concrete(p.ty);
+                    let root_ir = self.ir(lw, at, root_ty)?.ok_or_else(|| self.not_yet(at, "zero-sized local address"))?;
+                    let slot = self.alloc_local_ptr(b, root_ir)?;
+                    b.op("llvm.store").operand(v).operand(slot).build();
+                    slot
+                }
                 _ => return Err(self.not_yet(at, "a local passed by pointer with no address slot")),
             },
-            Root::Param(i) if self.param_by_ptr(i) => self
-                .params
-                .get(i as usize)
-                .copied()
-                .flatten()
-                .ok_or_else(|| self.not_yet(at, "a pointer parameter of no value"))?,
-            Root::Param(_) => return Err(self.not_yet(at, "taking pointer address of non-pointer parameter")),
+            Root::Param(i) => {
+                let p_val = self
+                    .params
+                    .get(i as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| self.not_yet(at, "a parameter of no value"))?;
+                if self.param_by_ptr(i) {
+                    p_val
+                } else {
+                    let root_ty = self.concrete(p.ty);
+                    let root_ir = self.ir(lw, at, root_ty)?.ok_or_else(|| self.not_yet(at, "zero-sized parameter address"))?;
+                    let slot = self.alloc_local_ptr(b, root_ir)?;
+                    b.op("llvm.store").operand(p_val).operand(slot).build();
+                    slot
+                }
+            }
             Root::Expr(e) => self.expr_ptr(lw, b, source, e)?,
         };
         if p.fields.is_empty() {

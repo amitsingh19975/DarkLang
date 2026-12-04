@@ -148,6 +148,30 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A vector's element type: `std.vec.Vec(T)`.
+    pub(super) fn vec_elem(&self, ty: TypeId) -> Option<TypeId> {
+        let vec_e = self.s.vec_entity()?;
+        match self.s.types.get(ty) {
+            Type::Nominal { entity, args } if *entity == vec_e => match &args[..] {
+                [CtValue::Type(elem)] => Some(*elem),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// A dictionary's key and value types: `std.dict.Dict(K, V)`.
+    pub(super) fn dict_parts(&self, ty: TypeId) -> Option<(TypeId, TypeId)> {
+        let dict_e = self.s.dict_entity()?;
+        match self.s.types.get(ty) {
+            Type::Nominal { entity, args } if *entity == dict_e => match &args[..] {
+                [CtValue::Type(k), CtValue::Type(v)] => Some((*k, *v)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// A fixed array's element type and length: the library's `FixedArray(T, N)`, or the storage it holds.
     pub(super) fn array_parts(&self, ty: TypeId) -> Option<(TypeId, u64)> {
         match self.s.types.get(ty) {
@@ -202,15 +226,20 @@ impl<'a> Checker<'a> {
 
     pub(super) fn fit_array(&mut self, at: NodeId, n: NodeId, expected: TypeId) -> Result<(), Visit> {
         let elems: SmallVec<[NodeId; 8]> = self.tree.nodes(n).collect();
-        let (elem, len) = match self.array_parts(expected) {
-            Some(parts) => parts,
-            None if expected == self.s.types.error() => return Ok(()),
-            None => {
-                let expected = self.ty_name(expected);
-                return self.problem(at, Problem::Mismatch { expected, found: "an array literal".into() });
-            }
+        let (elem, expected_len) = match self.array_parts(expected) {
+            Some((elem, len)) => (elem, Some(len)),
+            None => match self.vec_elem(expected).or_else(|| self.slice_elem(expected)) {
+                Some(elem) => (elem, None),
+                None if expected == self.s.types.error() => return Ok(()),
+                None => {
+                    let expected = self.ty_name(expected);
+                    return self.problem(at, Problem::Mismatch { expected, found: "an array literal".into() });
+                }
+            },
         };
-        if elems.len() as u64 != len {
+        if let Some(len) = expected_len
+            && elems.len() as u64 != len
+        {
             let expected = self.ty_name(expected);
             let found = format!("{} element(s)", elems.len());
             return self.problem(at, Problem::Mismatch { expected, found });
@@ -235,8 +264,183 @@ impl<'a> Checker<'a> {
         if failed {
             return Err(Visit::Error);
         }
+        if self.vec_elem(expected).is_some()
+            && let Some(from_slice) = self.s.vec_from_slice_entity()
+        {
+            self.header(from_slice)?;
+        }
         self.side.set(n, NodeState::Done, Some(expected));
         Ok(())
+    }
+
+    /// `[K: V]` as a type expression (`Dict(K, V)`), `[:]` as a soft empty dict literal,
+    /// or `["a": 1, "b": 2]` as a `Dict(K, V)` literal.
+    pub(super) fn dict(&mut self, n: NodeId) -> Visit {
+        let entries: SmallVec<[NodeId; 8]> = self.tree.nodes(n).collect();
+        if entries.is_empty() {
+            return Visit::Soft;
+        }
+        let type_ty = self.s.types.type_type();
+        // `[K: V]` in expression position (e.g. `[str: i64].new()`, `[str: i64] == Dict(str, i64)`).
+        if entries.len() == 1 && self.tree.kind(entries[0]) == K::Entry {
+            let (k_node, v_node) = self.tree.children2(entries[0]);
+            if let (Ok(Val::Typed(kt)), Ok(Val::Typed(vt))) = (self.value(k_node), self.value(v_node))
+                && kt == type_ty
+                && vt == type_ty
+            {
+                return match self.fold_type(n) {
+                    Ok(_) => Visit::Done(type_ty),
+                    Err(v) => v,
+                };
+            }
+        }
+        let mut first_k: Option<TypeId> = None;
+        let mut first_v: Option<TypeId> = None;
+        for &e in &entries {
+            if self.tree.kind(e) != K::Entry {
+                return Visit::Soft;
+            }
+            let (k_node, v_node) = self.tree.children2(e);
+            match self.value(k_node) {
+                Ok(Val::Typed(t)) => match first_k {
+                    None => first_k = Some(t),
+                    Some(f) if f == t || t == self.never() => {}
+                    Some(f) => {
+                        let (expected, found) = (self.ty_name(f), self.ty_name(t));
+                        return self.report(k_node, Problem::Mismatch { expected, found });
+                    }
+                },
+                Ok(_) => return Visit::Soft,
+                Err(v) => return v,
+            }
+            match self.value(v_node) {
+                Ok(Val::Typed(t)) => match first_v {
+                    None => first_v = Some(t),
+                    Some(f) if f == t || t == self.never() => {}
+                    Some(f) => {
+                        let (expected, found) = (self.ty_name(f), self.ty_name(t));
+                        return self.report(v_node, Problem::Mismatch { expected, found });
+                    }
+                },
+                Ok(_) => return Visit::Soft,
+                Err(v) => return v,
+            }
+        }
+        let Some(dict_e) = self.s.dict_entity() else {
+            return self.unchecked(n, "a dictionary literal without `std.dict.Dict`");
+        };
+        if let Some(f) = self.s.dict_new_entity()
+            && let Err(v) = self.header(f)
+        {
+            return v;
+        }
+        if let Some(f) = self.s.dict_insert_entity()
+            && let Err(v) = self.header(f)
+        {
+            return v;
+        }
+        let ty = self.s.types.intern(Type::Nominal {
+            entity: dict_e,
+            args: Box::new([
+                CtValue::Type(first_k.expect("a key")),
+                CtValue::Type(first_v.expect("a value")),
+            ]),
+        });
+        Visit::Done(ty)
+    }
+
+    pub(super) fn fit_dict(&mut self, at: NodeId, n: NodeId, expected: TypeId) -> Result<(), Visit> {
+        let entries: SmallVec<[NodeId; 8]> = self.tree.nodes(n).collect();
+        let (key_ty, val_ty) = match self.dict_parts(expected) {
+            Some(parts) => parts,
+            None if expected == self.s.types.error() => return Ok(()),
+            None => {
+                let expected = self.ty_name(expected);
+                return self.problem(at, Problem::Mismatch { expected, found: "a dictionary literal".into() });
+            }
+        };
+        let mut failed = false;
+        for &e in &entries {
+            if self.tree.kind(e) != K::Entry {
+                continue;
+            }
+            let (k_node, v_node) = self.tree.children2(e);
+            let kv = self.value(k_node)?;
+            match self.fit(k_node, kv, key_ty) {
+                Ok(()) => {}
+                Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
+                Err(_) => failed = true,
+            }
+            let vv = self.value(v_node)?;
+            match self.fit(v_node, vv, val_ty) {
+                Ok(()) => {}
+                Err(v @ (Visit::Wait(_) | Visit::Blocked)) => return Err(v),
+                Err(_) => failed = true,
+            }
+        }
+        if failed {
+            return Err(Visit::Error);
+        }
+        if let Some(f) = self.s.dict_new_entity() {
+            self.header(f)?;
+        }
+        if !entries.is_empty()
+            && let Some(f) = self.s.dict_insert_entity()
+        {
+            self.header(f)?;
+        }
+        self.side.set(n, NodeState::Done, Some(expected));
+        Ok(())
+    }
+
+    pub(super) fn settle_dict(&mut self, at: NodeId, n: NodeId) -> Result<TypeId, Visit> {
+        let entries: SmallVec<[NodeId; 8]> = self.tree.nodes(n).collect();
+        if entries.is_empty() {
+            let help = "write its type: `m: [str: i32] = [:]`";
+            return self.problem(at, Problem::NeedsType("[:]".into()).help(help));
+        }
+        let mut k_ty = None;
+        let mut v_ty = None;
+        for &e in &entries {
+            if self.tree.kind(e) != K::Entry {
+                continue;
+            }
+            let (kn, vn) = self.tree.children2(e);
+            if k_ty.is_none()
+                && let Val::Typed(t) = self.value(kn)?
+            {
+                k_ty = Some(t);
+            }
+            if v_ty.is_none()
+                && let Val::Typed(t) = self.value(vn)?
+            {
+                v_ty = Some(t);
+            }
+        }
+        let (k0, v0) = self.tree.children2(entries[0]);
+        let key_ty = match k_ty {
+            Some(t) => t,
+            None => {
+                let kv = self.value(k0)?;
+                self.settle(k0, kv)?
+            }
+        };
+        let val_ty = match v_ty {
+            Some(t) => t,
+            None => {
+                let vv = self.value(v0)?;
+                self.settle(v0, vv)?
+            }
+        };
+        let Some(dict_e) = self.s.dict_entity() else {
+            return Err(self.unchecked(at, "a dictionary literal without `std.dict.Dict`"));
+        };
+        let ty = self.s.types.intern(Type::Nominal {
+            entity: dict_e,
+            args: Box::new([CtValue::Type(key_ty), CtValue::Type(val_ty)]),
+        });
+        self.fit_dict(at, n, ty)?;
+        Ok(ty)
     }
 
     /// An array literal with nothing to say its type: its typed elements' type, else the literals' default.

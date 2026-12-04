@@ -156,7 +156,11 @@ pub struct WellKnownBindings {
     pub default_interp: Option<EntityId>,
     pub text: Option<EntityId>,
     pub fixed_array: Option<EntityId>,
+    pub fixed_array_as_ptr: Option<EntityId>,
+    pub fixed_array_as_mut_ptr: Option<EntityId>,
     pub ptr: Option<EntityId>,
+    pub view: Option<EntityId>,
+    pub view_mut: Option<EntityId>,
     pub code: Option<EntityId>,
     pub code_span: Option<EntityId>,
     pub code_text: Option<EntityId>,
@@ -175,6 +179,12 @@ pub struct WellKnownBindings {
     pub range: Option<EntityId>,
     pub range_inclusive: Option<EntityId>,
     pub option: Option<EntityId>,
+    pub result: Option<EntityId>,
+    pub vec: Option<EntityId>,
+    pub vec_from_slice: Option<EntityId>,
+    pub dict: Option<EntityId>,
+    pub dict_new: Option<EntityId>,
+    pub dict_insert: Option<EntityId>,
     pub key_path: Option<EntityId>,
     pub key_path_name: Option<EntityId>,
     pub key_path_path: Option<EntityId>,
@@ -547,6 +557,92 @@ impl Session {
         self.bindings.get(path).copied()
     }
 
+    /// Resolves `std.vec.Vec` (from `well_known.vec`, or from `std.vec`'s declared scope when `std` isn't trusted).
+    pub fn vec_entity(&self) -> Option<EntityId> {
+        if let Some(e) = self.well_known.vec {
+            return Some(e);
+        }
+        let std_pkg = self.sources.package_named("std")?;
+        let vec_file = self.sources.module(std_pkg, "vec")?;
+        let scope = self.sources.get(vec_file).scope.get()?;
+        let ids = scope.get(self.common.vec_type);
+        (ids.len() == 1).then(|| ids[0])
+    }
+
+    /// Resolves `std.dict.Dict` (from `well_known.dict`, or from `std.dict`'s declared scope when `std` isn't trusted).
+    pub fn dict_entity(&self) -> Option<EntityId> {
+        if let Some(e) = self.well_known.dict {
+            return Some(e);
+        }
+        let std_pkg = self.sources.package_named("std")?;
+        let dict_file = self.sources.module(std_pkg, "dict")?;
+        let scope = self.sources.get(dict_file).scope.get()?;
+        let ids = scope.get(self.common.dict_type);
+        (ids.len() == 1).then(|| ids[0])
+    }
+
+    /// Looks up a method entity by name in a `std` module's extensions (fallback when `std` isn't trusted).
+    fn std_extension_method(&self, module: &str, method_name: &str) -> Option<EntityId> {
+        let std_pkg = self.sources.package_named("std")?;
+        let file = self.sources.module(std_pkg, module)?;
+        let scope = self.sources.get(file).scope.get()?;
+        let wanted = self.stores.identifiers().intern(method_name);
+        for (_, members) in scope.extensions() {
+            for &(name, id) in members {
+                if name == wanted {
+                    return Some(id);
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolves `std.vec.Vec.fromSlice`.
+    pub fn vec_from_slice_entity(&self) -> Option<EntityId> {
+        self.well_known
+            .vec_from_slice
+            .or_else(|| self.std_extension_method("vec", "fromSlice"))
+    }
+
+    /// Resolves `std.dict.Dict.new`.
+    pub fn dict_new_entity(&self) -> Option<EntityId> {
+        self.well_known
+            .dict_new
+            .or_else(|| self.std_extension_method("dict", "new"))
+    }
+
+    /// Resolves `std.dict.Dict.insert`.
+    pub fn dict_insert_entity(&self) -> Option<EntityId> {
+        self.well_known
+            .dict_insert
+            .or_else(|| self.std_extension_method("dict", "insert"))
+    }
+
+    /// True when `f` is `FixedArray.asPtr` / `FixedArray.asMutPtr`, or an `asView` / `asViewMut`
+    /// witness on an extension conforming to `core.view.View` / `ViewMut`.
+    /// Its `self` parameter is always passed by pointer so views over inline values never dangle.
+    pub fn is_view_receiver_by_ptr(&self, f: EntityId) -> bool {
+        if Some(f) == self.well_known.fixed_array_as_ptr || Some(f) == self.well_known.fixed_array_as_mut_ptr {
+            return true;
+        }
+        let ent = self.entities.get(f);
+        let is_view_name = ent.name == Some(self.common.as_view) || ent.name == Some(self.common.as_view_mut);
+        if !is_view_name {
+            return false;
+        }
+        let Some(ext) = ent.owner else { return false };
+        let Some(crate::types::header::Header::Extension { traits, .. }) = self.entities.header(ext) else {
+            return false;
+        };
+        traits.iter().any(|&tr| {
+            matches!(
+                self.types.get(tr),
+                crate::types::ty::Type::Nominal { entity, .. }
+                    if Some(*entity) == self.well_known.view || Some(*entity) == self.well_known.view_mut
+            )
+        })
+    }
+
     /// Resolves the nominal struct/enum entity extended by `method_id`'s enclosing `extend T(...) { ... }` block,
     /// using the file's already-populated `Declared` scope (O(1), zero header evaluation).
     fn extend_target_entity(&self, method_id: EntityId) -> Option<EntityId> {
@@ -586,6 +682,32 @@ impl Session {
                 }
             }
             "Option" => self.well_known.option = Some(id),
+            "Result" => self.well_known.result = Some(id),
+            "Vec" => self.well_known.vec = Some(id),
+            "Vec.new" => {
+                if self.well_known.vec.is_none() {
+                    self.well_known.vec = self.extend_target_entity(id);
+                }
+            }
+            "Vec.fromSlice" => {
+                self.well_known.vec_from_slice = Some(id);
+                if self.well_known.vec.is_none() {
+                    self.well_known.vec = self.extend_target_entity(id);
+                }
+            }
+            "Dict" => self.well_known.dict = Some(id),
+            "Dict.new" => {
+                self.well_known.dict_new = Some(id);
+                if self.well_known.dict.is_none() {
+                    self.well_known.dict = self.extend_target_entity(id);
+                }
+            }
+            "Dict.insert" => {
+                self.well_known.dict_insert = Some(id);
+                if self.well_known.dict.is_none() {
+                    self.well_known.dict = self.extend_target_entity(id);
+                }
+            }
             "KeyPath" => self.well_known.key_path = Some(id),
             "KeyPath.name" => {
                 self.well_known.key_path_name = Some(id);
@@ -686,6 +808,10 @@ impl Session {
             "Dyn.default" => self.well_known.default_dyn = Some(id),
             "Pinned" => self.well_known.pinned = Some(id),
             "FixedArray" => self.well_known.fixed_array = Some(id),
+            "FixedArray.asPtr" => self.well_known.fixed_array_as_ptr = Some(id),
+            "FixedArray.asMutPtr" => self.well_known.fixed_array_as_mut_ptr = Some(id),
+            "View" => self.well_known.view = Some(id),
+            "ViewMut" => self.well_known.view_mut = Some(id),
             "Ptr" => self.well_known.ptr = Some(id),
             "Code" => self.well_known.code = Some(id),
             "Code.span" => {
