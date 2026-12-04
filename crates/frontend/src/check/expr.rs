@@ -324,8 +324,11 @@ impl<'a> Checker<'a> {
             {
                 Ok(())
             }
-            // a literal, or any value, where a generic body's binder, dependent, or deferred type goes: the instance checks it
-            _ if expected == self.s.types.deferred() || matches!(self.s.types.get(expected), Type::Dependent { .. }) => {
+            // a literal, or any value, where an error, generic body's binder, dependent, or deferred type goes: the instance checks it
+            _ if expected == err_ty
+                || expected == self.s.types.deferred()
+                || matches!(self.s.types.get(expected), Type::Dependent { .. }) =>
+            {
                 self.side.set(n, NodeState::Done, Some(expected));
                 Ok(())
             }
@@ -919,7 +922,17 @@ impl<'a> Checker<'a> {
             Ok(v) => v,
             Err(v) => return v,
         };
+        let is_top_hole = t.kind(ty_node) == K::Hole
+            || (t.kind(ty_node) == K::Name
+                && t.token(ty_node)
+                    .is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.wildcard));
         let resolved = match ty {
+            Some(ty) if ty == self.s.types.deferred() && !is_top_hole => {
+                if let Err(v) = self.fit(value, v, ty) {
+                    return v;
+                }
+                ty
+            }
             Some(ty) => match self.resolve_expected(value, v, ty) {
                 Ok(resolved) => resolved,
                 Err(v) => return v,

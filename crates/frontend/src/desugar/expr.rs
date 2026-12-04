@@ -178,7 +178,25 @@ impl<'a> Desugarer<'a> {
                 let index = index.ok_or_else(|| self.not_yet(n, "a `.name` that is no variant"))?;
                 Ok(self.node(Kind::Variant { index, payload: CoreRange::EMPTY }, ty, n))
             }
-            K::Block => self.block(n),
+            K::Block => {
+                if matches!(self.ty(n).ok().map(|ty| self.s.types.get(ty)), Some(Type::Fn { .. })) {
+                    self.desugar_closure(n)
+                } else {
+                    self.block(n)
+                }
+            }
+            K::Closure | K::MoveClosure | K::Fn => self.desugar_closure(n),
+            K::PositionalParam => {
+                let idx = t
+                    .tokens(n)
+                    .nth(1)
+                    .and_then(|tok| self.tokens.value_store.get_int(&self.tokens.get_int_literal(tok)).to_i128())
+                    .and_then(|v| u16::try_from(v).ok())
+                    .unwrap_or(0);
+                let ty = self.ty(n)?;
+                // Param 0 of every closure is `%env: !llvm.ptr`, so `$0` is Param(1), `$1` is Param(2), ...
+                Ok(self.node(Kind::Param(1 + idx), ty, n))
+            }
             K::Unsafe => self.block(t.child(n, 0)),
             K::Binary => self.binary(n),
             K::Call => self.call(n),
@@ -214,9 +232,27 @@ impl<'a> Desugarer<'a> {
         let ty = self.ty(n)?;
         match self.side.res(n) {
             Resolution::Local(decl) => {
-                if let Some(l) = self.lookup_local(decl) {
+                if let Some((ptr_local, elem_ty)) = self.lookup_ref_local(decl) {
+                    let ptr_ty = self.s.types.intern(Type::Ptr { pointee: elem_ty });
+                    let p = self.node(Kind::Local(ptr_local), ptr_ty, n);
+                    Ok(self.node(Kind::Deref(p), elem_ty, n))
+                } else if let Some(l) = self.lookup_local(decl) {
                     Ok(self.node(Kind::Local(l), ty, n))
-                } else if let Some(i) = self.param_of(decl) {
+                } else if let Some((p_idx, _)) = self.lookup_closure_param(decl) {
+                    Ok(self.node(Kind::Param(p_idx), ty, n))
+                } else if let Some((cap_local, cap_ty, by_ref)) =
+                    self.capture_outer(super::OuterKey::Local(self.current_scope, decl), n)
+                {
+                    if by_ref {
+                        let ptr_ty = self.s.types.intern(Type::Ptr { pointee: cap_ty });
+                        let p = self.node(Kind::Local(cap_local), ptr_ty, n);
+                        Ok(self.node(Kind::Deref(p), cap_ty, n))
+                    } else {
+                        Ok(self.node(Kind::Local(cap_local), cap_ty, n))
+                    }
+                } else if self.closure_state.is_none()
+                    && let Some(i) = self.param_of(decl)
+                {
                     // the receiver (`self`), declared in the parameters
                     Ok(self.node(Kind::Param(i), ty, n))
                 } else if ty == self.unit() {
@@ -225,7 +261,25 @@ impl<'a> Desugarer<'a> {
                     Err(self.not_yet(n, "a local declared where this can't see it"))
                 }
             }
-            Resolution::Param(i) => Ok(self.node(Kind::Param(i), ty, n)),
+            Resolution::Param(i) => {
+                if self.closure_state.is_some() {
+                    if let Some((cap_local, cap_ty, by_ref)) =
+                        self.capture_outer(super::OuterKey::Param(i), n)
+                    {
+                        if by_ref {
+                            let ptr_ty = self.s.types.intern(Type::Ptr { pointee: cap_ty });
+                            let p = self.node(Kind::Local(cap_local), ptr_ty, n);
+                            Ok(self.node(Kind::Deref(p), cap_ty, n))
+                        } else {
+                            Ok(self.node(Kind::Local(cap_local), cap_ty, n))
+                        }
+                    } else {
+                        Err(self.not_yet(n, "captured outer parameter"))
+                    }
+                } else {
+                    Ok(self.node(Kind::Param(i), ty, n))
+                }
+            }
             Resolution::Entity(e) => match self.header(e) {
                 Some(Header::Constant(v)) if !matches!(v, CtValue::Type(_) | CtValue::Function(_) | CtValue::Module(_)) => {
                     Ok(self.node(Kind::Const(v.clone()), ty, n))
@@ -1425,5 +1479,201 @@ impl<'a> Desugarer<'a> {
             return Ok(Some(self.node(Kind::WitnessFieldOffset { concrete, trait_ty, name }, ty, n)));
         }
         Ok(None)
+    }
+
+    /// Lambda-lifts a closure expression (`{ $0 * 2 }`, `{ |x| ... }`, `move { ... }`, `fn(x) = ...`)
+    /// into a sibling [`super::core::ClosureBody`] and emits `Kind::MakeClosure`.
+    pub(super) fn desugar_closure(&mut self, n: NodeId) -> Result<CoreId, String> {
+        let t = self.tree;
+        let (is_move, inner) = if t.kind(n) == K::MoveClosure {
+            (true, t.child(n, 0))
+        } else {
+            (false, n)
+        };
+        let fn_ty = self.ty(n)?;
+        let Type::Fn { params, result } = self.s.types.get(fn_ty).clone() else {
+            return Err(self.not_yet(n, "a closure with non-function type"));
+        };
+        let available_outer = self.snapshot_outer();
+        let mut child = Desugarer {
+            s: self.s,
+            me: self.me,
+            file: self.file,
+            tree: self.tree,
+            tokens: self.tokens,
+            side: self.side,
+            h: self.h,
+            nodes: Vec::with_capacity(32),
+            locals: Vec::with_capacity(8),
+            args: Vec::with_capacity(16),
+            items: Vec::with_capacity(16),
+            fields: Vec::new(),
+            exp_locs: Vec::new(),
+            closures: Vec::new(),
+            closure_state: Some(super::ClosureState {
+                is_move,
+                param_decls: SmallVec::new(),
+                available_outer,
+                captures: Vec::new(),
+            }),
+            local_of: SmallVec::new(),
+            ref_locals: SmallVec::new(),
+            current_scope: self.current_scope,
+            next_scope: self.next_scope,
+            expansion_at: self.expansion_at,
+            active_exp: self.active_exp,
+            splices: self.splices,
+            quote_frames: self.quote_frames.clone(),
+            loops: SmallVec::new(),
+            next_loop: 0,
+            label: None,
+            block_depth: 0,
+            defers: SmallVec::new(),
+            bool_ty: self.bool_ty,
+            slice_u8_ty: self.slice_u8_ty,
+            stages: self.stages,
+            need: self.need,
+        };
+
+        let mut prologue: SmallVec<[CoreId; 4]> = SmallVec::new();
+        match t.kind(inner) {
+            K::Closure => {
+                let params_node = t.child(inner, 0);
+                for (i, p) in t.nodes(params_node).enumerate() {
+                    let Some(&pty) = params.get(i) else { break };
+                    let pat = t.child(p, 0);
+                    let param_idx = 1 + i as u16;
+                    match t.kind(pat) {
+                        K::Name => {
+                            let cs = child.closure_state.as_mut().unwrap();
+                            cs.param_decls.push((pat, param_idx, pty));
+                            cs.param_decls.push((p, param_idx, pty));
+                        }
+                        K::PatBind => {
+                            let cs = child.closure_state.as_mut().unwrap();
+                            cs.param_decls.push((pat, param_idx, pty));
+                            cs.param_decls.push((p, param_idx, pty));
+                        }
+                        K::Wildcard => {}
+                        _ => {
+                            let pv = child.node(Kind::Param(param_idx), pty, pat);
+                            let mut tests = super::Tests::default();
+                            child.pattern(pat, pv, pty, &mut tests)?;
+                            for (local, value) in tests.binds {
+                                let let_n = child.node(Kind::Let { local, value }, child.unit(), pat);
+                                prologue.push(let_n);
+                            }
+                        }
+                    }
+                }
+            }
+            K::Fn => {
+                let params_node = t.child(inner, 1);
+                let mut idx = 0usize;
+                for p in t.nodes(params_node) {
+                    if !matches!(t.kind(p), K::Param | K::VariadicParam) {
+                        continue;
+                    }
+                    let Some(&pty) = params.get(idx) else { break };
+                    let param_idx = 1 + idx as u16;
+                    let name_node = t.child(p, 2);
+                    let cs = child.closure_state.as_mut().unwrap();
+                    cs.param_decls.push((p, param_idx, pty));
+                    if t.kind(name_node) == K::Name {
+                        cs.param_decls.push((name_node, param_idx, pty));
+                    }
+                    idx += 1;
+                }
+            }
+            K::Block => {
+                // Shorthand `{ $0 + 1 }` or 0-arg `{ work() }`: params accessed via `K::PositionalParam`.
+            }
+            _ => return Err(self.not_yet(inner, "this closure form")),
+        }
+
+        let unit = child.unit();
+        let body_core = match t.kind(inner) {
+            K::Closure => {
+                let body_node = t.child(inner, 2);
+                let v = if t.kind(body_node) == K::Block {
+                    child.block(body_node)?
+                } else {
+                    child.expr(body_node)?
+                };
+                if result == unit {
+                    let ret = child.node(Kind::Return(None), unit, body_node);
+                    let stmts = child.push_items(&[v, ret]);
+                    child.node(Kind::Block { stmts, value: None }, unit, body_node)
+                } else {
+                    child.node(Kind::Return(Some(v)), unit, body_node)
+                }
+            }
+            K::Fn => {
+                let body_node = t.child(inner, 4);
+                match t.kind(body_node) {
+                    K::ExprBody => {
+                        let v = child.expr(t.child(body_node, 0))?;
+                        if result == unit {
+                            let ret = child.node(Kind::Return(None), unit, body_node);
+                            let stmts = child.push_items(&[v, ret]);
+                            child.node(Kind::Block { stmts, value: None }, unit, body_node)
+                        } else {
+                            child.node(Kind::Return(Some(v)), unit, body_node)
+                        }
+                    }
+                    K::Block => child.block(body_node)?,
+                    _ => return Err(self.not_yet(body_node, "an inline function body")),
+                }
+            }
+            K::Block => {
+                let v = child.block(inner)?;
+                if result == unit {
+                    let ret = child.node(Kind::Return(None), unit, inner);
+                    let stmts = child.push_items(&[v, ret]);
+                    child.node(Kind::Block { stmts, value: None }, unit, inner)
+                } else {
+                    child.node(Kind::Return(Some(v)), unit, inner)
+                }
+            }
+            _ => unreachable!(),
+        };
+
+        let root = if prologue.is_empty() {
+            body_core
+        } else {
+            prologue.push(body_core);
+            let stmts = child.push_items(&prologue);
+            child.node(Kind::Block { stmts, value: None }, unit, inner)
+        };
+
+        let captures_raw = child.closure_state.take().unwrap().captures;
+        let closure_captures: Box<[super::core::ClosureCapture]> =
+            captures_raw.iter().map(|&(_, cap)| cap).collect();
+        let child_body = super::core::Body {
+            file: child.file,
+            nodes: child.nodes,
+            locals: child.locals,
+            args: child.args,
+            items: child.items,
+            fields: child.fields,
+            exp_locs: child.exp_locs,
+            closures: child.closures,
+            root,
+        };
+        let closure_idx = self.closures.len() as u32;
+        self.closures.push(super::core::ClosureBody {
+            at: n,
+            params,
+            result,
+            captures: closure_captures,
+            body: child_body,
+        });
+
+        let mut parent_args = SmallVec::<[Arg; 4]>::with_capacity(captures_raw.len());
+        for (key, cap) in captures_raw {
+            parent_args.push(self.materialize_capture(n, key, cap.ty, cap.by_ref)?);
+        }
+        let captures_range = self.push_args(&parent_args);
+        Ok(self.node(Kind::MakeClosure { closure: closure_idx, captures: captures_range }, fn_ty, n))
     }
 }

@@ -26,6 +26,7 @@ const CORE_FILES: &[&str] = &[
     "option.dk",
     "result.dk",
     "range.dk",
+    "iter.dk",
     "trait.dk",
     "literal.dk",
     "loc.dk",
@@ -40,11 +41,12 @@ const CORE_FILES: &[&str] = &[
     "build.dk",
 ];
 
-fn setup_with_mode(src: &str, mode: BuildMode) -> (Frontend, Arc<StringConsumer>, FileId) {
+fn setup_with_config(src: &str, mode: BuildMode, safety_checks: bool) -> (Frontend, Arc<StringConsumer>, FileId) {
     let consumer = StringConsumer::new();
     let mut fe = Frontend::new(consumer.clone());
     let mut cfg = BuildConfig::default();
     cfg.mode = mode;
+    cfg.safety_checks = safety_checks;
     fe.set_build_config(cfg);
     let core = fe.add_package("core");
     fe.set_workspace(Workspace::core(core));
@@ -63,6 +65,10 @@ fn setup_with_mode(src: &str, mode: BuildMode) -> (Frontend, Arc<StringConsumer>
     (fe, consumer, file)
 }
 
+fn setup_with_mode(src: &str, mode: BuildMode) -> (Frontend, Arc<StringConsumer>, FileId) {
+    setup_with_config(src, mode, BuildConfig::default_safety_checks(mode))
+}
+
 fn check_report(src: &str) -> String {
     let (mut fe, consumer, file) = setup_with_mode(src, BuildMode::Debug);
     let _ = fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]);
@@ -75,8 +81,8 @@ fn check_report(src: &str) -> String {
     consumer.take()
 }
 
-fn run_mode(src: &str, mode: BuildMode, args: &[Value]) -> Result<Value, String> {
-    let (mut fe, consumer, file) = setup_with_mode(src, mode);
+fn run_config(src: &str, mode: BuildMode, safety_checks: bool, args: &[Value]) -> Result<Value, String> {
+    let (mut fe, consumer, file) = setup_with_config(src, mode, safety_checks);
     assert!(matches!(
         fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]),
         Outcome::Done
@@ -105,6 +111,10 @@ fn run_mode(src: &str, mode: BuildMode, args: &[Value]) -> Result<Value, String>
     vm.add_built(&prog.built)
         .map_err(|e| format!("vm load failed: {e}"))?;
     vm.call(&main_sym, args)
+}
+
+fn run_mode(src: &str, mode: BuildMode, args: &[Value]) -> Result<Value, String> {
+    run_config(src, mode, BuildConfig::default_safety_checks(mode), args)
 }
 
 #[test]
@@ -161,11 +171,46 @@ main :: fn(should_fail: i64) -> i64 {
     );
 
     // Release mode: `debugAssert` expands to `Code.empty()`, so `bump` never runs (`count` stays 0)
-    // and `debugAssert(false, ...)` does not trap.
+    // and `debugAssert(false, ...)` does not trap — even when `safety_checks` is enabled.
     assert_eq!(
         run_mode(src, BuildMode::Release, &[Value::Int(1)]).expect("release skips debugAssert"),
         Value::Int(0)
     );
+    assert_eq!(
+        run_config(src, BuildMode::Release, true, &[Value::Int(1)]).expect("release+safety still skips debugAssert"),
+        Value::Int(0)
+    );
+}
+
+#[test]
+fn assert_respects_safety_checks_flag() {
+    let src = r#"
+bump :: fn(inout counter: i64) -> bool {
+    counter += 1
+    return counter == 1
+}
+
+main :: fn(should_fail: i64) -> i64 {
+    count: i64 = 0
+    assert(bump(&count), "first bump")
+    assert(should_fail == 0, "safety failure")
+    return count
+}
+"#;
+    // Default debug (`safety_checks = true`): evaluates condition and traps on failure.
+    assert_eq!(run_mode(src, BuildMode::Debug, &[Value::Int(0)]).expect("ok"), Value::Int(1));
+    let err = run_mode(src, BuildMode::Debug, &[Value::Int(1)]).unwrap_err();
+    assert!(err.contains("assertion failed: safety failure"), "got: {err}");
+
+    // Default release (`safety_checks = false`): strips `assert` completely.
+    assert_eq!(run_mode(src, BuildMode::Release, &[Value::Int(1)]).expect("stripped"), Value::Int(0));
+
+    // Debug with `--no-safety-checks` (`safety_checks = false`): strips `assert`.
+    assert_eq!(run_config(src, BuildMode::Debug, false, &[Value::Int(1)]).expect("stripped"), Value::Int(0));
+
+    // Release with `--safety-checks` (`safety_checks = true`, ReleaseSafe): keeps `assert` active!
+    let err_safe = run_config(src, BuildMode::Release, true, &[Value::Int(1)]).unwrap_err();
+    assert!(err_safe.contains("assertion failed: safety failure"), "got: {err_safe}");
 }
 
 #[test]

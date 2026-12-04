@@ -4,6 +4,7 @@
 //! for `for i in 0..n` and `for i in 0..=n` loops.
 
 use .base
+use .iter.{ Iterator }
 use .option
 use.syntax .syntax
 
@@ -70,9 +71,9 @@ RangeInclusive :: struct($T: type) {
 /// assert(r.start == 1)
 /// assert(r.end == 3)
 /// ```
-..= :: fn.op(a: Integer, b: Base(a.Type)) -> RangeInclusive(Base(a.Type)) = .{ start = a, end = b }
+..= :: fn.op(a: Integer, b: Base(a.Type)) -> RangeInclusive(Base(a.Type)) = .{ start = a, end = b, done = false }
 
-extend Range($T) where Integer(T) {
+extend Range($T): Iterator where Integer(T) {
     /// Yields the next value in the range, or `.none` once [`Range.start`] reaches [`Range.end`].
     ///
     /// # Examples
@@ -93,7 +94,7 @@ extend Range($T) where Integer(T) {
     }
 }
 
-extend RangeInclusive($T) where Integer(T) {
+extend RangeInclusive($T): Iterator where Integer(T) {
     /// Yields the next value in the inclusive range, or `.none` once exhausted.
     ///
     /// # Examples

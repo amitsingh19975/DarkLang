@@ -78,6 +78,7 @@ struct BuildInfoSchema {
     lto: IdentifierId,
     hot_reload: IdentifierId,
     link_libc: IdentifierId,
+    safety_checks: IdentifierId,
 }
 
 fn find_field<'a>(s: &Session, h: &'a RecordHeader, name: &str) -> Result<(IdentifierId, TypeId), Stop> {
@@ -139,6 +140,7 @@ fn build_info_schema(s: &Session, stages: &Stages) -> Result<BuildInfoSchema, St
         lto: find_field(s, rh, "lto")?.0,
         hot_reload: find_field(s, rh, "hotReload")?.0,
         link_libc: find_field(s, rh, "linkLibc")?.0,
+        safety_checks: find_field(s, rh, "safetyChecks")?.0,
     })
 }
 
@@ -186,6 +188,7 @@ pub fn build_info_value(s: &Session, stages: &Stages) -> Result<CtValue, Stop> {
         (schema.lto, CtValue::Bool(b.lto)),
         (schema.hot_reload, CtValue::Bool(b.hot_reload)),
         (schema.link_libc, CtValue::Bool(b.link_libc)),
+        (schema.safety_checks, CtValue::Bool(b.safety_checks)),
     ])))
 }
 

@@ -28,6 +28,7 @@ const CORE_FILES: &[&str] = &[
     "option.dk",
     "result.dk",
     "range.dk",
+    "iter.dk",
     "trait.dk",
     "literal.dk",
     "loc.dk",

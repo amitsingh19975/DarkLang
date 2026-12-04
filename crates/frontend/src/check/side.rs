@@ -88,8 +88,11 @@ impl PackedRes {
 pub enum Iteration {
     /// `next(inout self) -> Option(E)` until `.none`, on `iter(self)`'s iterator or the value itself.
     Next { iter: Option<EntityId>, next: EntityId },
-    /// `len(self)` and `at(self, i)`: counted, `0..len`.
-    Indexed { iter: Option<EntityId>, len: EntityId, at: EntityId },
+    /// 1D counted loop: `len(self)` and `index`/`at`/`indexMut(self, i)` over `0..len`.
+    Indexed { iter: Option<EntityId>, len: EntityId, at: EntityId, by_ref: bool },
+    /// Rank-N counted loop: `shape(self) -> FixedArray(usize, R)` and `index`/`at`/`indexMut(self, ...[R] i)`
+    /// over `0..shape[0] × ... × 0..shape[R - 1]`.
+    IndexedNd { iter: Option<EntityId>, shape: EntityId, at: EntityId, rank: u32, by_ref: bool },
 }
 
 /// Resolved dynamic-dispatch operation at a CST node (`Dyn`, `FromDyn`, `DynDispatch`, section 20).

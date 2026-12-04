@@ -464,6 +464,165 @@ impl Lacks {
 /// Gathers every extension of `ty` visible from `from` whose members are relevant to `h` (with its unified
 /// generic arguments and borrowed member slice), avoiding repeated import-graph scans, irrelevant extension
 /// header builds, and redundant unifications across a trait's requirements.
+/// Evaluates an extension's `where` clause (`&&`, parens, `Trait(T)`, and ordinary comptime bools)
+/// with cycle protection on `(ext, ty)` so blanket extensions cannot circularly satisfy themselves.
+fn extension_where_holds(
+    f: &mut Folder<'_>,
+    from: crate::ids::FileId,
+    ext: EntityId,
+    ty: TypeId,
+    binders: &[IdentifierId],
+    args: &[CtValue],
+    w: NodeId,
+) -> Result<bool, Stop> {
+    if f.checking_exts.contains(&(ext, ty)) {
+        return Ok(false);
+    }
+    f.checking_exts.push((ext, ty));
+    let mut env = Env::new(f.s.entities.get(ext).file);
+    for (&b, a) in binders.iter().zip(args.iter()) {
+        env.bind(b, a.clone());
+    }
+    let res = eval_where_node(f, from, &env, w);
+    f.checking_exts.pop();
+    res
+}
+
+fn eval_where_node(
+    f: &mut Folder<'_>,
+    from: crate::ids::FileId,
+    env: &Env,
+    w: NodeId,
+) -> Result<bool, Stop> {
+    let s = f.s;
+    let file = env.file;
+    let tree = s.sources.tree(file);
+    let tokens = s.sources.lexed(file);
+    match tree.kind(w) {
+        K::Paren => return eval_where_node(f, from, env, tree.child(w, 0)),
+        K::Binary if tree.token(w).is_some_and(|at| tokens.get_identifier(at) == s.common.and_and) => {
+            if !eval_where_node(f, from, env, tree.child(w, 0))? {
+                return Ok(false);
+            }
+            return eval_where_node(f, from, env, tree.child(w, 1));
+        }
+        K::Call => {
+            let callee = tree.child(w, 0);
+            let args: smallvec::SmallVec<[NodeId; 2]> = tree.nodes(w).skip(1).collect();
+            if tree.kind(callee) == K::Name && args.len() == 1 {
+                let id = tokens.get_identifier(tree.token(callee).expect("a name"));
+                match crate::names::scope::lookup_fast(&s.sources, &s.entities, file, id) {
+                    crate::names::scope::Lookup::Found(ids)
+                        if ids.len() == 1 && is_trait(s.entities.get(ids[0]).kind) =>
+                    {
+                        let tr = ids[0];
+                        let arg_ty = match f.ty(env, args[0]) {
+                            Ok(t) => t,
+                            Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                            Err(_) => return Ok(false),
+                        };
+                        return satisfies_trait(f, from, tr, arg_ty);
+                    }
+                    crate::names::scope::Lookup::Wait(dep) => {
+                        return Err(f.wait_declared(dep));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    match f.fold(env, w) {
+        Ok(CtValue::Bool(b)) => Ok(b),
+        Err(Stop::Wait(k)) => Err(Stop::Wait(k)),
+        _ => Ok(false),
+    }
+}
+
+/// Builds a concrete `Env` for member `m` belonging to extension `ext` instantiated with `args`.
+fn member_ext_env(f: &mut Folder<'_>, m: EntityId, args: &[CtValue]) -> Result<Option<Env>, Stop> {
+    let s = f.s;
+    let Some(ext) = s.entities.get(m).owner else {
+        return Ok(None);
+    };
+    let Header::Extension { target, binders, .. } = f.header(ext)? else {
+        return Ok(None);
+    };
+    let target = *target;
+    let binders = binders.clone();
+    let mut env = Env::new(s.entities.get(m).file);
+    let self_ty = if args.is_empty() {
+        target
+    } else {
+        crate::types::subst::subst(s, target, ext, args)
+    };
+    env.bind(s.common.self_type, CtValue::Type(self_ty));
+    for (i, &b) in binders.iter().enumerate() {
+        if let Some(v) = args.get(i) {
+            env.bind(b, v.clone());
+        }
+    }
+    Ok(Some(env))
+}
+
+/// Resolves a member's type (handling both `subst` for extension binders and re-folding `Type::Dependent`).
+fn resolve_member_ty(f: &mut Folder<'_>, m: EntityId, args: &[CtValue], ty: TypeId) -> Result<TypeId, Stop> {
+    let s = f.s;
+    let ext = s.entities.get(m).owner;
+    let t = match ext {
+        Some(x) if !args.is_empty() => crate::types::subst::subst(s, ty, x, args),
+        _ => ty,
+    };
+    if let Type::Dependent { node, .. } = *s.types.get(t)
+        && let Some(env) = member_ext_env(f, m, args)?
+    {
+        let saved = f.problems.len();
+        return match f.ty(&env, node) {
+            Ok(resolved) => Ok(resolved),
+            Err(Stop::Wait(k)) => Err(Stop::Wait(k)),
+            Err(_) => {
+                f.problems.truncate(saved);
+                Ok(t)
+            }
+        };
+    }
+    Ok(t)
+}
+
+/// Resolves the concrete count of a `Variadic::Fixed` parameter on an extension member.
+fn resolve_variadic_count(
+    f: &mut Folder<'_>,
+    m: EntityId,
+    args: &[CtValue],
+    count: Option<u64>,
+    concrete_ty: TypeId,
+    count_node: NodeId,
+) -> Result<Option<u64>, Stop> {
+    if let Some(n) = count {
+        return Ok(Some(n));
+    }
+    let s = f.s;
+    if let Type::Nominal { entity, args: fa_args } = s.types.get(concrete_ty)
+        && Some(*entity) == s.well_known.fixed_array
+        && let Some(CtValue::Int(v)) = fa_args.get(1)
+        && *v >= 0
+    {
+        return Ok(Some(*v as u64));
+    }
+    if let Some(env) = member_ext_env(f, m, args)? {
+        let saved = f.problems.len();
+        return match f.fold(&env, count_node) {
+            Ok(CtValue::Int(v)) if v >= 0 => Ok(Some(v as u64)),
+            Err(Stop::Wait(k)) => Err(Stop::Wait(k)),
+            _ => {
+                f.problems.truncate(saved);
+                Ok(None)
+            }
+        };
+    }
+    Ok(None)
+}
+
 fn matching_extensions<'a>(
     f: &mut Folder<'a>,
     from: crate::ids::FileId,
@@ -504,12 +663,20 @@ fn matching_extensions<'a>(
             if !relevant {
                 continue;
             }
-            let Header::Extension { target, binders, .. } = f.header(*ext)? else { continue };
+            let Header::Extension { target, binders, where_, .. } = f.header(*ext)? else { continue };
+            let target = *target;
+            let binders = binders.clone();
+            let where_ = *where_;
             let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
-            if !crate::types::subst::unify(s, *target, ty, *ext, &mut binds) {
+            if !crate::types::subst::unify(s, target, ty, *ext, &mut binds) {
                 continue;
             }
             let Some(args) = binds.into_iter().collect::<Option<smallvec::SmallVec<[CtValue; 2]>>>() else { continue };
+            if let Some(w) = where_
+                && !extension_where_holds(f, from, *ext, ty, &binders, &args, w)?
+            {
+                continue;
+            }
             out.push((args, members.as_slice()));
         }
     }
@@ -541,12 +708,20 @@ pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name
             if name.is_some_and(|n| !members.iter().any(|&(m, _)| m == n)) {
                 continue;
             }
-            let Header::Extension { target, binders, .. } = f.header(*ext)? else { continue };
+            let Header::Extension { target, binders, where_, .. } = f.header(*ext)? else { continue };
+            let target = *target;
+            let binders = binders.clone();
+            let where_ = *where_;
             let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
-            if !crate::types::subst::unify(s, *target, ty, *ext, &mut binds) {
+            if !crate::types::subst::unify(s, target, ty, *ext, &mut binds) {
                 continue;
             }
             let Some(args) = binds.into_iter().collect::<Option<Vec<CtValue>>>() else { continue };
+            if let Some(w) = where_
+                && !extension_where_holds(f, from, *ext, ty, &binders, &args, w)?
+            {
+                continue;
+            }
             for &(m, e) in members.iter() {
                 if name.is_none_or(|n| n == m) {
                     out.push((e, args.clone()));
@@ -797,28 +972,23 @@ fn infer_assoc(
                             unify_req_type(f, file, &env, subject, &missing, tree.child(req_params[k], 3), concrete(impl_params[k].ty), &mut out)?;
                         }
                         match impl_params[ivi].variadic {
-                            Some(super::header::Variadic::Fixed { elem, count, .. }) => {
-                                let n = match count {
-                                    Some(n) => Some(n),
-                                    None => match s.types.get(concrete(impl_params[ivi].ty)) {
-                                        Type::Nominal { entity, args: fa_args }
-                                            if Some(*entity) == s.well_known.fixed_array =>
-                                        {
-                                            match fa_args.get(1) {
-                                                Some(CtValue::Int(v)) if *v >= 0 => Some(*v as u64),
-                                                _ => None,
-                                            }
-                                        }
-                                        _ => None,
-                                    },
-                                };
+                            Some(super::header::Variadic::Fixed { elem, count, count_node: impl_count_node }) => {
+                                let n = resolve_variadic_count(
+                                    f,
+                                    m,
+                                    ext_args,
+                                    count,
+                                    concrete(impl_params[ivi].ty),
+                                    impl_count_node,
+                                )?;
                                 if let Some(n) = n
                                     && let Some(assoc) = assoc_member_name(f, file, subject, count_node)
                                     && missing.contains(&assoc)
                                 {
                                     out.record(assoc, CtValue::Int(i128::from(n)));
                                 }
-                                unify_req_type(f, file, &env, subject, &missing, elem_pat, concrete(elem), &mut out)?;
+                                let resolved_elem = resolve_member_ty(f, m, ext_args, elem)?;
+                                unify_req_type(f, file, &env, subject, &missing, elem_pat, resolved_elem, &mut out)?;
                             }
                             Some(super::header::Variadic::Slice { elem }) if tree.kind(count_node) == K::None => {
                                 unify_req_type(f, file, &env, subject, &missing, elem_pat, concrete(elem), &mut out)?;
@@ -876,7 +1046,10 @@ fn infer_assoc(
             }
 
             if tree.kind(res_pat) != K::None {
-                let actual_res = mh.result.map_or(s.types.unit(), concrete);
+                let actual_res = match mh.result {
+                    Some(r) => resolve_member_ty(f, m, ext_args, r)?,
+                    None => s.types.unit(),
+                };
                 unify_req_type(f, file, &env, subject, &missing, res_pat, actual_res, &mut out)?;
             }
         }
@@ -924,14 +1097,20 @@ pub fn inferred_assoc_of(
                 if ext_tree.kind(supers_node) == K::None {
                     continue;
                 }
-                let Header::Extension { target, binders, .. } = f.header(*ext)? else { continue };
+                let Header::Extension { target, binders, where_, .. } = f.header(*ext)? else { continue };
                 let target = *target;
                 let binders = binders.clone();
+                let where_ = *where_;
                 let mut binds: smallvec::SmallVec<[Option<CtValue>; 4]> = smallvec::SmallVec::from_elem(None, binders.len());
                 if !crate::types::subst::unify(s, target, ty, *ext, &mut binds) {
                     continue;
                 }
-                if binds.iter().any(Option::is_none) {
+                let Some(ext_args) = binds.into_iter().collect::<Option<smallvec::SmallVec<[CtValue; 2]>>>() else {
+                    continue;
+                };
+                if let Some(w) = where_
+                    && !extension_where_holds(f, from, *ext, ty, &binders, &ext_args, w)?
+                {
                     continue;
                 }
                 let mut ext_env = Env::new(ext_entity.file);
@@ -1105,7 +1284,10 @@ fn member_sig(f: &mut Folder<'_>, m: EntityId, args: &[CtValue]) -> Result<Optio
         _ => t,
     };
     let receiver = h.params.first().is_some_and(|p| p.name == s.common.self_);
-    let result = h.result.map_or(s.types.unit(), concrete);
+    let result = match h.result {
+        Some(r) => resolve_member_ty(f, m, args, r)?,
+        None => s.types.unit(),
+    };
     if s.types.is_open(result) {
         return Ok(None);
     }
@@ -1113,24 +1295,13 @@ fn member_sig(f: &mut Folder<'_>, m: EntityId, args: &[CtValue]) -> Result<Optio
     let mut inferred: Option<(smallvec::SmallVec<[TypeId; 4]>, TypeId, smallvec::SmallVec<[TypeId; 2]>)> = None;
     for p in h.params.iter().skip(usize::from(receiver)) {
         match p.variadic {
-            Some(super::header::Variadic::Fixed { elem, count, .. }) => {
-                let elem = concrete(elem);
+            Some(super::header::Variadic::Fixed { elem, count, count_node }) => {
+                let elem = resolve_member_ty(f, m, args, elem)?;
                 if s.types.is_open(elem) {
                     return Ok(None);
                 }
-                let n = match count {
-                    Some(n) => n,
-                    None => match s.types.get(concrete(p.ty)) {
-                        Type::Nominal { entity, args: fa_args }
-                            if Some(*entity) == s.well_known.fixed_array =>
-                        {
-                            match fa_args.get(1) {
-                                Some(CtValue::Int(v)) if *v >= 0 => *v as u64,
-                                _ => return Ok(None),
-                            }
-                        }
-                        _ => return Ok(None),
-                    },
+                let Some(n) = resolve_variadic_count(f, m, args, count, concrete(p.ty), count_node)? else {
+                    return Ok(None);
                 };
                 for _ in 0..n as usize {
                     if let Some((_, _, ref mut after)) = inferred {
@@ -1207,7 +1378,19 @@ fn explicit_assoc_value(f: &mut Folder<'_>, m: EntityId, args: &[CtValue]) -> Re
     let v = v.clone();
     let ext = s.entities.get(m).owner;
     Ok(Some(match (v, ext) {
-        (CtValue::Type(mt), Some(x)) if !args.is_empty() => CtValue::Type(crate::types::subst::subst(s, mt, x, args)),
+        (CtValue::Param { owner, index }, Some(x)) if owner == x => {
+            args.get(index as usize).cloned().unwrap_or(CtValue::Param { owner, index })
+        }
+        (CtValue::Type(mt), Some(x)) if !args.is_empty() => {
+            if let Type::Param { owner, index } = *s.types.get(mt)
+                && owner == x
+                && let Some(arg) = args.get(index as usize)
+            {
+                arg.clone()
+            } else {
+                CtValue::Type(crate::types::subst::subst(s, mt, x, args))
+            }
+        }
         (other, _) => other,
     }))
 }

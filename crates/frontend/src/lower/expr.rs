@@ -136,7 +136,7 @@ impl<'a> FnCx<'a> {
                         self.ensure_enum_scratch(lw, b, node.at, ety)?;
                     }
                 }
-                Kind::IndirectCall { args, .. } => {
+                Kind::IndirectCall { args, .. } | Kind::MakeClosure { captures: args, .. } => {
                     for a in core.args(*args) {
                         if let Arg::Place(p) = a
                             && let Root::Local(l) = p.root
@@ -658,6 +658,9 @@ impl<'a> FnCx<'a> {
             Kind::IndirectCall { callee, args } => {
                 self.lower_indirect_call(lw, b, source, at, ty, *callee, core.args(*args))
             }
+            Kind::MakeClosure { closure, captures } => {
+                self.lower_make_closure(lw, b, source, at, ty, *closure, core.args(*captures))
+            }
             Kind::WitnessVTable { concrete, trait_ty } => {
                 self.lower_witness_vtable(lw, b, at, *concrete, *trait_ty)
             }
@@ -905,47 +908,7 @@ impl<'a> FnCx<'a> {
         let Some(Header::Function(h)) = self.s.entities.header(f) else {
             return Err(self.not_yet(at, "a call of something that is no function"));
         };
-        // the instance: each binder's type from its arguments (including nested binders) and return type,
-        // the extension's from the receiver or static return type
-        let (binders, const_binders): (Box<[Option<TypeId>]>, Box<[(u16, CtValue)]>) = if h.is_plain {
-            (Box::new([]), Box::new([]))
-        } else {
-            let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, h.params.len());
-            let mut consts: SmallVec<[(u16, CtValue); 2]> = SmallVec::new();
-            let mut generic = false;
-            for (i, (p, a)) in h.params.iter().zip(args).enumerate() {
-                match a {
-                    Arg::Value(_) | Arg::Place(_) => {
-                        if let Some(t) = self.arg_ty(a)
-                            && self.bind_param_types(p.ty, t, f, &mut binders, &mut consts)
-                        {
-                            generic = true;
-                        }
-                    }
-                    // `$U: type`: the type the argument names is the instance's
-                    Arg::Type(n) => {
-                        binders[i] = Some(self.fold_type(*n)?);
-                        generic = true;
-                    }
-                }
-            }
-            if let Some(res_pat) = h.result {
-                let res_actual = self.concrete(core.node(id).ty);
-                if self.bind_param_types(res_pat, res_actual, f, &mut binders, &mut consts) {
-                    generic = true;
-                }
-            }
-            if generic {
-                let b: Box<[Option<TypeId>]> = if binders.iter().any(Option::is_some) {
-                    binders.into_iter().collect()
-                } else {
-                    Box::new([])
-                };
-                (b, consts.into_iter().collect())
-            } else {
-                (Box::new([]), Box::new([]))
-            }
-        };
+        // Compute extension arguments first so dependent parameter/result patterns (`f: fn(T.Elem) -> $U`) can fold `T.Elem`.
         let mut ext: Box<[CtValue]> = Box::new([]);
         if let Some(x) = self.s.entities.get(f).owner
             && let Some(Header::Extension { target, binders: eb, .. }) = self.s.entities.header(x)
@@ -979,6 +942,49 @@ impl<'a> FnCx<'a> {
                 None => return Err(self.not_yet(at, "a call of a generic extension's member whose receiver doesn't say its arguments")),
             }
         }
+        // the instance: each binder's type from its arguments (including nested binders) and return type,
+        // the extension's from the receiver or static return type
+        let (binders, const_binders): (Box<[Option<TypeId>]>, Box<[(u16, CtValue)]>) = if h.is_plain {
+            (Box::new([]), Box::new([]))
+        } else {
+            let mut binders: SmallVec<[Option<TypeId>; 4]> = SmallVec::from_elem(None, h.params.len());
+            let mut consts: SmallVec<[(u16, CtValue); 2]> = SmallVec::new();
+            let mut generic = false;
+            for (i, (p, a)) in h.params.iter().zip(args).enumerate() {
+                match a {
+                    Arg::Value(_) | Arg::Place(_) => {
+                        if let Some(t) = self.arg_ty(a) {
+                            let pat = self.resolve_dep_pattern(f, h, &ext, p.ty, &binders);
+                            if self.bind_param_types(pat, t, f, &mut binders, &mut consts) {
+                                generic = true;
+                            }
+                        }
+                    }
+                    // `$U: type`: the type the argument names is the instance's
+                    Arg::Type(n) => {
+                        binders[i] = Some(self.fold_type(*n)?);
+                        generic = true;
+                    }
+                }
+            }
+            if let Some(res_pat) = h.result {
+                let res_actual = self.concrete(core.node(id).ty);
+                let pat = self.resolve_dep_pattern(f, h, &ext, res_pat, &binders);
+                if self.bind_param_types(pat, res_actual, f, &mut binders, &mut consts) {
+                    generic = true;
+                }
+            }
+            if generic {
+                let b: Box<[Option<TypeId>]> = if binders.iter().any(Option::is_some) {
+                    binders.into_iter().collect()
+                } else {
+                    Box::new([])
+                };
+                (b, consts.into_iter().collect())
+            } else {
+                (Box::new([]), Box::new([]))
+            }
+        };
         let name = lw.name(self.s, Instance { f, binders, const_binders, ext })?;
         let mut values: SmallVec<[Value; 4]> = SmallVec::new();
         for (p_hdr, a) in h.params.iter().zip(args) {
@@ -1278,6 +1284,66 @@ impl<'a> FnCx<'a> {
     }
 
     // MARK: Places
+
+    /// Resolves a `Type::Dependent` parameter or result pattern (such as `f: fn(T.Elem) -> $U` or `-> Map(T, T.Elem, U)`)
+    /// with extension arguments and already-known `binders`, keeping unbound nested `$U` binders as `Type::Param`
+    /// so [`Self::bind_param_types`] can extract their concrete types from the call arguments / return type.
+    fn resolve_dep_pattern(
+        &self,
+        f: crate::ids::EntityId,
+        h: &crate::types::header::FnHeader,
+        ext: &[CtValue],
+        raw_ty: TypeId,
+        binders: &[Option<TypeId>],
+    ) -> TypeId {
+        let Type::Dependent { node, .. } = *self.s.types.get(raw_ty) else {
+            return raw_ty;
+        };
+        if h.nested_binders.is_empty() {
+            return raw_ty;
+        }
+        let entity = self.s.entities.get(f);
+        let mut env = crate::comptime::fold::Env::new(entity.file);
+        if let Some(x) = entity.owner
+            && let Some(Header::Extension { target, binders: eb, .. }) = self.s.entities.header(x)
+        {
+            let target_ty = if !ext.is_empty() {
+                crate::types::subst::subst(self.s, *target, x, ext)
+            } else {
+                *target
+            };
+            env.bind(self.s.common.self_type, CtValue::Type(target_ty));
+            for (i, &b) in eb.iter().enumerate() {
+                if let Some(v) = ext.get(i) {
+                    env.bind(b, v.clone());
+                }
+            }
+        }
+        for (i, p) in h.params.iter().enumerate() {
+            if let Some(Some(t)) = binders.get(i) {
+                if p.kind != crate::types::header::ParamKind::Run {
+                    env.bind(p.name, CtValue::Type(*t));
+                } else {
+                    env.bind(p.name, CtValue::Typed(*t));
+                }
+                if let Some(b) = p.binder {
+                    env.bind(b, CtValue::Type(*t));
+                }
+            }
+        }
+        for (k, &b) in h.nested_binders.iter().enumerate() {
+            let idx = crate::types::header::NESTED_BINDERS + k as u16;
+            let ty = binders
+                .get(idx as usize)
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| self.s.types.intern(Type::Param { owner: f, index: idx }));
+            env.bind(b, CtValue::Type(ty));
+        }
+        let mut folder = crate::comptime::fold::Folder::new(self.s, self.stages);
+        folder.generic = true;
+        folder.ty(&env, node).unwrap_or(raw_ty)
+    }
 
     /// Structurally extracts concrete types for `owner`'s `Type::Param` binders by matching `pattern` against `actual`.
     /// Returns true if any binder belonging to `owner` was bound.
@@ -1837,6 +1903,127 @@ impl<'a> FnCx<'a> {
             .copied()
             .ok_or_else(|| self.not_yet(at, "KeyPath reload"))?;
         self.write(lw, b, source, at, place, updated)
+    }
+
+    /// Writes `val` into `self.slots[local]` (handling `Slot::None` -> `Value`, `Slot::Mem`, and `Slot::Ptr`).
+    pub(super) fn store_local_slot(&mut self, b: &mut Builder, local: LocalId, val: Value) {
+        match self.slots[local.0 as usize] {
+            Slot::Mem(slot) => {
+                b.op("memref.store").operand(val).operand(slot).build();
+            }
+            Slot::Ptr(ptr, _) => {
+                b.op("llvm.store").operand(val).operand(ptr).build();
+            }
+            Slot::None | Slot::Value(_) => {
+                self.slots[local.0 as usize] = Slot::Value(val);
+            }
+        }
+    }
+
+    /// Lowers `Kind::MakeClosure`: packs captured env values/pointers into a stack env slot (or null when
+    /// capturing nothing) and returns `{ cast(func.constant @cl_sym), env_ptr }`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn lower_make_closure(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        source: u32,
+        at: NodeId,
+        ty: TypeId,
+        closure_idx: u32,
+        captures: &[Arg],
+    ) -> Result<Option<Value>, String> {
+        let cl = &self.core.closures[closure_idx as usize];
+        let cl_sym = format!("{}$cl{closure_idx}", self.sym_name);
+        let ptr_ty = b.ptr();
+        let mut fn_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(1 + cl.params.len());
+        fn_inputs.push(ptr_ty);
+        for &pty in cl.params.iter() {
+            let cty = self.concrete(pty);
+            if let Some(ir) = self.ir(lw, at, cty)? {
+                fn_inputs.push(if self.type_pass_by_ptr(cty) { ptr_ty } else { ir });
+            }
+        }
+        let res_ty = self.concrete(cl.result);
+        let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, res_ty)?.into_iter().collect();
+        let fn_ty = self.fn_ir_type(&fn_inputs, &ret_tys);
+        let fn_const = b
+            .op("func.constant")
+            .attr("value", Attr::sym(&cl_sym))
+            .result(fn_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "closure func.constant"))?;
+        let fn_ptr = b
+            .op("builtin.unrealized_conversion_cast")
+            .operand(fn_const)
+            .result(ptr_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "closure fn ptr cast"))?;
+
+        let env_ptr = if captures.is_empty() {
+            b.op("llvm.mlir.zero")
+                .result(ptr_ty)
+                .build()
+                .iter()
+                .next()
+                .copied()
+                .ok_or_else(|| self.not_yet(at, "closure null env"))?
+        } else {
+            let mut env_vals: SmallVec<[Value; 4]> = SmallVec::with_capacity(captures.len());
+            let mut env_tys: SmallVec<[Ty; 4]> = SmallVec::with_capacity(captures.len());
+            for a in captures {
+                match a {
+                    Arg::Place(p) => {
+                        let pval = self.place_ptr(lw, b, source, at, p)?;
+                        env_tys.push(pval.ty());
+                        env_vals.push(pval);
+                    }
+                    Arg::Value(cid) => {
+                        if let Some(v) = self.lower(lw, b, source, *cid)? {
+                            env_tys.push(v.ty());
+                            env_vals.push(v);
+                        }
+                    }
+                    Arg::Type(_) => {}
+                }
+            }
+            if env_vals.is_empty() {
+                b.op("llvm.mlir.zero")
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "closure empty env"))?
+            } else {
+                let env_struct_ty = self.tuple_ir_type(&env_tys);
+                let env_val = b.struct_make(env_struct_ty, &env_vals);
+                let one = b.const_int(b.i64(), 1);
+                let slot = b
+                    .op("llvm.alloca")
+                    .operand(one)
+                    .result(ptr_ty)
+                    .attr("elem_type", Attr::ty(env_struct_ty))
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| self.not_yet(at, "closure env alloca"))?;
+                b.op("llvm.store").operand(env_val).operand(slot).build();
+                slot
+            }
+        };
+
+        let Some(fn_pair_ty) = self.ir(lw, at, ty)? else {
+            return Ok(None);
+        };
+        Ok(Some(b.struct_make(fn_pair_ty, &[fn_ptr, env_ptr])))
     }
 }
 

@@ -658,20 +658,26 @@ impl<'a> Checker<'a> {
                 let Some(args) = binds.into_iter().collect::<Option<SmallVec<[CtValue; 2]>>>() else {
                     continue;
                 };
-                // its `where`, with them (`extend $T where Integer(T)`)
-                if let Some(w) = where_ {
+                // its `where`, with them (`extend $T where Integer(T)` or `extend $T where IndexedIterator(T)`)
+                let w_opt = *where_;
+                let mut env_opt = None;
+                if w_opt.is_some() {
                     let mut env = Env::new(s.entities.get(*ext).file);
                     for (&b, a) in binders.iter().zip(args.iter()) {
                         env.bind(b, a.clone());
                     }
-                    let mut folder = Folder::with_caches(s, self.stages, self.caches);
-                    match folder.fold(&env, *w) {
-                        Ok(CtValue::Bool(true)) => {}
+                    env_opt = Some(env);
+                }
+                let has_binders = !binders.is_empty();
+                if let (Some(w), Some(env)) = (w_opt, env_opt) {
+                    let mut folder = Folder::new(s, self.stages);
+                    match self.where_holds(&mut folder, &env, w)? {
+                        Ok(true) => {}
                         Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
                         _ => continue,
                     }
                 }
-                let inst = (!binders.is_empty()).then(|| (*ext, args));
+                let inst = has_binders.then(|| (*ext, args));
                 mod_found.extend(
                     members
                         .iter()
@@ -698,7 +704,8 @@ impl<'a> Checker<'a> {
         let mode_id = (t.kind(root) == K::PatBind && t.kind(t.child(root, 0)) == K::Mode)
             .then(|| t.token(t.child(root, 0)).map(|tok| self.tokens.get_identifier(tok)))
             .flatten();
-        let iter_id = if mode_id == Some(c.inout) {
+        let is_mut = mode_id == Some(c.inout);
+        let iter_id = if is_mut {
             c.iter_mut
         } else if mode_id == Some(c.move_) {
             c.into_iter
@@ -709,8 +716,14 @@ impl<'a> Checker<'a> {
         if let Some(k) = iter_cache_key
             && let Some(&(iteration, elem)) = self.caches.iterations.get(&k)
         {
+            if is_mut {
+                self.place(subject)?;
+            }
             self.side.set_iteration(subject, iteration);
             return Ok(elem);
+        }
+        if is_mut {
+            self.place(subject)?;
         }
         let iters = self.methods(ty, iter_id)?;
         let before = self.side.res(root);
@@ -724,10 +737,65 @@ impl<'a> Checker<'a> {
             };
             (it, f)
         };
-        // `len` and `index` (from `Index`, falling back to `at`): counted (a slice, a fixed array, an adapter);
-        // the element is what `index` gives.
+        // 1. Rank-N `shape() -> FixedArray(usize, R)` + `indexMut` (for `for inout`) or `index` / `at` (for `for`):
+        //    lifts to R-deep nested counted `affine.for` loops!
+        let shapes = self.methods(iterator, c.shape)?;
+        if !shapes.is_empty() {
+            let shape_ty = self.resolve_methods(root, CalleeDesc::Method(c.shape), &shapes, &[(subject, Val::Typed(iterator))])?;
+            let shape_fn = match self.side.res(root) {
+                crate::check::side::Resolution::Entity(f) => Some(f),
+                _ => None,
+            };
+            let rank_opt = match self.s.types.get(shape_ty) {
+                Type::Nominal { entity, args } if Some(*entity) == self.s.well_known.fixed_array => match &args[..] {
+                    [_, CtValue::Int(r)] if *r >= 1 => u32::try_from(*r).ok(),
+                    _ => None,
+                },
+                Type::Array { len: CtValue::Int(r), .. } if *r >= 1 => u32::try_from(*r).ok(),
+                _ => None,
+            };
+            if let (Some(shape_fn), Some(rank)) = (shape_fn, rank_opt) {
+                let (idx_id, ats) = if is_mut {
+                    (c.index_mut, self.methods(iterator, c.index_mut)?)
+                } else {
+                    let idxs = self.methods(iterator, c.index)?;
+                    if !idxs.is_empty() {
+                        (c.index, idxs)
+                    } else {
+                        (c.at, self.methods(iterator, c.at)?)
+                    }
+                };
+                if !ats.is_empty() {
+                    let usize_ty = self.s.types.intern(Type::Index { signed: false });
+                    let mut vals = SmallVec::<[(NodeId, Val); 4]>::with_capacity(1 + rank as usize);
+                    vals.push((subject, Val::Typed(iterator)));
+                    for _ in 0..rank {
+                        vals.push((subject, Val::Typed(usize_ty)));
+                    }
+                    let elem = self.resolve_methods(root, CalleeDesc::Method(idx_id), &ats, &vals)?;
+                    if let crate::check::side::Resolution::Entity(at) = self.side.res(root) {
+                        let iteration = crate::check::side::Iteration::IndexedNd {
+                            iter: iter_fn,
+                            shape: shape_fn,
+                            at,
+                            rank,
+                            by_ref: is_mut,
+                        };
+                        self.side.set_iteration(subject, iteration);
+                        if let Some(k) = iter_cache_key {
+                            self.caches.iterations.insert(k, (iteration, elem));
+                        }
+                        self.side.resolve(root, before);
+                        return Ok(elem);
+                    }
+                }
+            }
+        }
+        // 2. 1D `len` + `indexMut` / `index` / `at` fallback (types providing `len()` without `shape()`).
         let lens = self.methods(iterator, c.len_field)?;
-        let (idx_id, ats) = {
+        let (idx_id, ats) = if is_mut {
+            (c.index_mut, self.methods(iterator, c.index_mut)?)
+        } else {
             let idxs = self.methods(iterator, c.index)?;
             if !idxs.is_empty() {
                 (c.index, idxs)
@@ -747,7 +815,12 @@ impl<'a> Checker<'a> {
             if let Some(index) = index {
                 let elem = self.resolve_methods(root, CalleeDesc::Method(idx_id), &ats, &[(subject, Val::Typed(iterator)), (subject, Val::Typed(index))])?;
                 if let crate::check::side::Resolution::Entity(at) = self.side.res(root) {
-                    let iteration = crate::check::side::Iteration::Indexed { iter: iter_fn, len: len.f, at };
+                    let iteration = crate::check::side::Iteration::Indexed {
+                        iter: iter_fn,
+                        len: len.f,
+                        at,
+                        by_ref: is_mut,
+                    };
                     self.side.set_iteration(subject, iteration);
                     if let Some(k) = iter_cache_key {
                         self.caches.iterations.insert(k, (iteration, elem));

@@ -141,10 +141,9 @@ fn what_isnt_lowered_yet_says_where() {
     // an `if` with a value, its literals typed by the join of its branches
     let got = run("main :: fn(n: i32) -> i32 {\n    return if n > 0 { 1 } else { 2 }\n}\n", &[Value::Int(1)]);
     assert_eq!(got, Ok(Value::Int(1)));
-    // a closure isn't lowered yet: said where it is
+    // a capturing closure lowers and executes on the VM
     let got = run("main :: fn(n: i32) -> i32 {\n    f := { |x: i32| x + n }\n    return f(1)\n}\n", &[Value::Int(1)]);
-    let error = got.expect_err("not lowered yet");
-    assert!(error.contains("isn't lowered yet (main.dk:3:"), "{error}");
+    assert_eq!(got, Ok(Value::Int(2)));
 }
 
 /// A function whose body is only IR (the library's `+`) is inlined wherever it is called; one with a body of its own is not.
@@ -1126,7 +1125,7 @@ main :: fn() -> i64 {
     } else {
         score += nonexistent_symbol()
     }
-    #if info().isRelease() && !info().isDebug() && info().opt == .speed && info().lto && !info().linkLibc {
+    #if info().isRelease() && !info().isDebug() && info().opt == .speed && info().lto && !info().linkLibc && !info().safetyChecks {
         score += 3
     } else {
         score += nonexistent_symbol()
@@ -1151,6 +1150,7 @@ main :: fn() -> i64 {
         cfg.opt = OptLevel::Speed;
         cfg.lto = true;
         cfg.link_libc = false;
+        cfg.safety_checks = false;
         fe.set_build_config(cfg);
     });
     assert_eq!(got, Ok(Value::Int(1124)));
@@ -2235,13 +2235,13 @@ main :: fn() -> i64 {
     if calleeRelAddr(h.rel) != fieldD.data.addr() { return 5 }
     if calleeRelRead(h.rel) != 123 { return 6 }
 
-    // 3. 8-byte `MiniWriter` (`<= 16` bytes!) indirect vtable call `cw.base.write(7)` passes exact address of `cw.base`!
+    // 3. 16-byte `MiniWriter` (`<= 16` bytes!) indirect vtable call `cw.base.write(7)` passes exact address of `cw.base`!
     cw := CounterSink.{
         base = .{ writeFn = sinkWrite },
         total = 10,
     }
     sinkD: Dyn(Addr) = cw.base.asDyn(Addr)
-    if sinkD.vtable.size() != 8 { return 7 }
+    if sinkD.vtable.size() != 16 { return 7 }
     expected := sinkD.data.addr().to(i64) + 7
     if cw.base.write(7) != expected { return 8 }
 

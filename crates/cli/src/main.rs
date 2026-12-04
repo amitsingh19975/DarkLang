@@ -323,9 +323,17 @@ struct Args {
     #[arg(long, value_enum, requires = "run")]
     accounting: Option<AccountingArg>,
 
-    /// With `--run`: a release build, which keeps no account of memory (`--accounting off`, unless `--accounting` says otherwise).
+    /// With `--run`: a release build, which keeps no account of memory (`--accounting off`, unless `--accounting` says otherwise) and disables `safetyChecks` (unless `--safety-checks` is passed).
     #[arg(long, default_value_t = false, requires = "run")]
     release: bool,
+
+    /// Enable runtime safety checks (`info().safetyChecks = true`, turning on `assert` even in `--release`).
+    #[arg(long, default_value_t = false, conflicts_with = "no_safety_checks")]
+    safety_checks: bool,
+
+    /// Disable runtime safety checks (`info().safetyChecks = false`, stripping `assert` even in debug builds).
+    #[arg(long, default_value_t = false, conflicts_with = "safety_checks")]
+    no_safety_checks: bool,
 
     /// With `--run`: do not print what the program never freed.
     #[arg(long, default_value_t = false, requires = "run")]
@@ -705,6 +713,12 @@ fn run_frontend(args: &Args) {
     if args.release {
         build.mode = BuildMode::Release;
         build.opt = OptLevel::Speed;
+        build.safety_checks = BuildConfig::default_safety_checks(BuildMode::Release);
+    }
+    if args.safety_checks {
+        build.safety_checks = true;
+    } else if args.no_safety_checks {
+        build.safety_checks = false;
     }
     fe.set_build_config(build);
     let mut files = Vec::new();

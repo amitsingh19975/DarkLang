@@ -7,6 +7,7 @@ builtin :: use @compiler(builtin)
 use .assert
 use .base
 use .index
+use .iter.{ Shaped }
 
 /// `N` values of `T` stored inline (for example, `[1, 2, 3]` has type `FixedArray(i32, 3)`).
 ///
@@ -60,4 +61,9 @@ extend FixedArray($T, $N): IndexMut {
         assert(i < N, "index out of bounds")
         return self.raw[i]
     }
+}
+
+extend FixedArray($T, $N): Shaped {
+    Rank :: 1
+    shape :: fn(in self) -> FixedArray(usize, 1) = [N]
 }

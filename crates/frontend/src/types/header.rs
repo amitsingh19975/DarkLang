@@ -144,6 +144,8 @@ pub struct FnHeader {
     pub has_code_params: bool,
     /// True if the return type is `core.syntax.Code`.
     pub returns_code: bool,
+    /// Names of nested type binders (`$U` in `f: fn(T.Elem) -> $U`), indexed at `NESTED_BINDERS + k`.
+    pub nested_binders: Vec<IdentifierId>,
 }
 
 impl FnHeader {
@@ -356,6 +358,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             is_plain: true,
             has_code_params: false,
             returns_code: false,
+            nested_binders: Vec::new(),
         })),
         EntityKind::Trait => super::traits::sugar(f, e, &env, tree.child(n, 3)),
         EntityKind::Import(_) | EntityKind::Operator => Ok(Header::None),
@@ -421,15 +424,19 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                     {
                         f.binders = Some((e, std::mem::take(&mut nested)));
                         f.binder_base = NESTED_BINDERS;
+                        f.generic = true;
                         let folded = f.ty(&env, ty_node);
+                        f.generic = false;
                         f.binder_base = 0;
                         nested = f.binders.take().map(|(_, names)| names).unwrap_or_default();
+                        collect_binders(f, env.file, ty_node, &mut nested);
                         for (k, &b) in nested.iter().enumerate() {
                             let index = NESTED_BINDERS + k as u16;
                             env.bind(b, CtValue::Type(f.s.types.intern(Type::Param { owner: e, index })));
                         }
                         match folded {
                             Ok(t) => (t, None, None),
+                            Err(Stop::Generic) => (f.s.types.intern(Type::Dependent { owner: e, node: ty_node }), None, None),
                             Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
                             Err(_) => (f.s.types.error(), None, None),
                         }
@@ -498,14 +505,10 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                                         fixed_array_type(f.s, raw_ty, len),
                                         Some(Variadic::Fixed { elem: raw_ty, count: None, count_node }),
                                     ),
-                                    Ok(CtValue::Type(t)) if matches!(f.s.types.get(t), Type::Param { .. }) => {
-                                        let Type::Param { owner, index } = *f.s.types.get(t) else { unreachable!() };
-                                        let len = CtValue::Param { owner, index };
-                                        (
-                                            fixed_array_type(f.s, raw_ty, len),
-                                            Some(Variadic::Fixed { elem: raw_ty, count: None, count_node }),
-                                        )
-                                    }
+                                    Ok(len @ CtValue::Type(t)) if matches!(f.s.types.get(t), Type::Param { .. }) => (
+                                        fixed_array_type(f.s, raw_ty, len),
+                                        Some(Variadic::Fixed { elem: raw_ty, count: None, count_node }),
+                                    ),
                                     Err(Stop::Generic) => {
                                         let len = CtValue::Param { owner: e, index: VARIADIC_COUNT_BINDER };
                                         (
@@ -569,15 +572,19 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
             if holds_binder(tree, r_ty) {
                 f.binders = Some((e, std::mem::take(&mut nested)));
                 f.binder_base = NESTED_BINDERS;
+                f.generic = true;
                 let folded = f.ty(&env, r_ty);
+                f.generic = false;
                 f.binder_base = 0;
                 nested = f.binders.take().map(|(_, names)| names).unwrap_or_default();
+                collect_binders(f, env.file, r_ty, &mut nested);
                 for (k, &b) in nested.iter().enumerate() {
                     let index = NESTED_BINDERS + k as u16;
                     env.bind(b, CtValue::Type(f.s.types.intern(Type::Param { owner: e, index })));
                 }
                 match folded {
                     Ok(t) => Some(t),
+                    Err(Stop::Generic) => Some(f.s.types.intern(Type::Dependent { owner: e, node: r_ty })),
                     Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
                     Err(_) => Some(f.s.types.error()),
                 }
@@ -635,6 +642,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         is_plain,
         has_code_params,
         returns_code,
+        nested_binders: nested,
     }))
 }
 
@@ -960,6 +968,23 @@ pub const VARIADIC_COUNT_BINDER: u16 = 512;
 /// Whether the type written at `n` holds a binder (`Tag($T)`).
 fn holds_binder(tree: &crate::syntax::Tree, n: NodeId) -> bool {
     matches!(tree.kind(n), K::Binder | K::BakeBinder) || tree.nodes(n).any(|c| holds_binder(tree, c))
+}
+
+/// Collects all `K::Binder` / `K::BakeBinder` names inside `n` in source order so even when
+/// `f.ty` stops early on an open dependent part (`T.Elem` in `fn(T.Elem) -> $U`), nested binders
+/// are still registered at deterministic `NESTED_BINDERS + k` indices.
+fn collect_binders(f: &Folder<'_>, file: crate::ids::FileId, n: NodeId, out: &mut Vec<IdentifierId>) {
+    let tree = f.tree(file);
+    if matches!(tree.kind(n), K::Binder | K::BakeBinder) {
+        let name = f.ident(file, tree.child(n, 0)).0;
+        if !out.contains(&name) {
+            out.push(name);
+        }
+        return;
+    }
+    for c in tree.nodes(n) {
+        collect_binders(f, file, c, out);
+    }
 }
 
 /// A parameter's type, its bound and its binder's name: `x: $T` introduces the binder `T`; `a: Integer` or
@@ -1508,6 +1533,12 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         }
     }
     let mut params = Vec::with_capacity(g.params.len());
+    for (k, &b) in g.nested_binders.iter().enumerate() {
+        let idx = (NESTED_BINDERS + k as u16) as usize;
+        if let Some(Some(t)) = of.binders.get(idx) {
+            env.bind(b, CtValue::Type(*t));
+        }
+    }
     for (i, p) in g.params.iter().enumerate() {
         let (ty, variadic) = match p.variadic {
             Some(Variadic::Slice { elem }) => {
@@ -1592,6 +1623,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         is_plain: !g.has_code_params && !g.returns_code,
         has_code_params: g.has_code_params,
         returns_code: g.returns_code,
+        nested_binders: Vec::new(),
     }))
 }
 

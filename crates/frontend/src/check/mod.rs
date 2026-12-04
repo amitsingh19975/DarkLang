@@ -803,10 +803,16 @@ impl Walk {
                         let mut captures = tree.nodes(n);
                         if let (Some(subject), Some(arm_list)) = (captures.next(), captures.next()) {
                             for arm in tree.nodes(arm_list) {
-                                if let Some(root) = tree.nodes(arm).next() {
+                                let mut arm_parts = tree.nodes(arm);
+                                if let Some(root) = arm_parts.next() {
                                     self.subjects_bloom |= node_bloom_bit(root);
                                     self.subjects.insert(root, (subject, SubjectKind::Match));
                                     skip_descendants(tree, side, root);
+                                }
+                                if let Some(body) = arm_parts.nth(1)
+                                    && tree.kind(body) == K::Block
+                                {
+                                    structural_blocks.insert(body);
                                 }
                             }
                         }
@@ -824,6 +830,8 @@ impl Walk {
         loop {
             let mut keys = SmallVec::new();
             let before = c.walk.deferred.len();
+            let finished_before = c.walk.finished.len();
+            let ret_before = c.walk.closure_ret.len();
             if before > 0 {
                 let deferred = std::mem::take(&mut c.walk.deferred);
                 let arms_bloom = c.walk.arms_bloom;
@@ -841,7 +849,9 @@ impl Walk {
                     return keys;
                 }
             }
-            let mut progressed = c.walk.deferred.len() < before;
+            let mut progressed = c.walk.deferred.len() < before
+                || c.walk.finished.len() > finished_before
+                || c.walk.closure_ret.len() > ret_before;
             let unit = c.unit();
             if c.walk.jumps.is_empty() {
                 let arms_bloom = c.walk.arms_bloom;

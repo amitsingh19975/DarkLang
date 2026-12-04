@@ -405,7 +405,9 @@ BuildInfo :: struct {
     /// Whether hot-reload shared library mode is active.
     hotReload: bool,
     /// Whether this build links the platform C library (`libc` / `libSystem` / UCRT).
-    linkLibc:  bool,
+    linkLibc:     bool,
+    /// Whether runtime safety checks (`assert`, bounds checks) are enabled in this build.
+    safetyChecks: bool,
 }
 
 extend BuildInfo {

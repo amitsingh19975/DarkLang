@@ -75,26 +75,39 @@ impl<'a> FnCx<'a> {
                     },
                     None => SmallVec::new(),
                 };
-                let fn_ty = self.fn_ir_type(&fn_inputs, &ret_tys);
+                let wrap_sym = lw.intern_fn_env_wrapper(&sym, &fn_inputs, &ret_tys);
+                let ptr_ty = b.ptr();
+                let mut env_inputs = SmallVec::<[Ty; 8]>::with_capacity(1 + fn_inputs.len());
+                env_inputs.push(ptr_ty);
+                env_inputs.extend_from_slice(&fn_inputs);
+                let fn_ty = self.fn_ir_type(&env_inputs, &ret_tys);
                 let fc = b
                     .op("func.constant")
                     .result(fn_ty)
-                    .attr("value", Attr::sym(&sym))
+                    .attr("value", Attr::sym(&wrap_sym))
                     .build()
                     .iter()
                     .next()
                     .copied()
                     .ok_or_else(|| cant(self))?;
-                let cast = b
+                let fn_ptr = b
                     .op("builtin.unrealized_conversion_cast")
                     .operand(fc)
-                    .result(ir)
+                    .result(ptr_ty)
                     .build()
                     .iter()
                     .next()
                     .copied()
                     .ok_or_else(|| cant(self))?;
-                Ok(Some(cast))
+                let null_env = b
+                    .op("llvm.mlir.zero")
+                    .result(ptr_ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .ok_or_else(|| cant(self))?;
+                Ok(Some(b.struct_make(ir, &[fn_ptr, null_env])))
             }
             (Type::Tuple { elems, .. }, CtValue::Tuple(values)) if elems.len() == values.len() => {
                 let mut fields = SmallVec::<[Value; 4]>::new();

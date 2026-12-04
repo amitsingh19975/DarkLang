@@ -179,6 +179,8 @@ impl LowerSession {
                 vtables: FastMap::default(),
                 dyn_thunks: FastMap::default(),
                 pending_thunks: Vec::new(),
+                fn_wrappers: FastMap::default(),
+                pending_fn_wrappers: Vec::new(),
                 private_fns: FastSet::default(),
                 root_entities: self.roots.iter().copied().collect(),
                 queue: VecDeque::new(),
@@ -282,6 +284,10 @@ impl LowerSession {
         // Erased dynamic-dispatch thunks referenced by vtable relocations or `Witness.method`
         for thunk in &lw.pending_thunks {
             thunk.emit(&mut b);
+        }
+        // Closure-ABI wrappers for plain functions / witness methods taking a leading `%env: !llvm.ptr`
+        for w in &lw.pending_fn_wrappers {
+            w.emit(&mut b);
         }
         // the string literals' bytes: read-only globals at the module's level
         let mut strings: Vec<(Vec<u8>, String)> = lw.strings.into_iter().collect();
@@ -456,6 +462,48 @@ pub(super) struct ConstGlobal {
     pub(super) vtable_trait: Option<String>,
 }
 
+/// A thin private `inline` wrapper adapting a plain function `@target_sym(T0, ...) -> R`
+/// to the uniform closure calling convention `@wrap_sym(%env: !llvm.ptr, T0, ...) -> R`.
+pub(in crate::lower) struct FnEnvWrapper {
+    pub(super) wrap_sym: String,
+    pub(super) target_sym: String,
+    pub(super) inputs: smallvec::SmallVec<[Ty; 8]>,
+    pub(super) ret_tys: smallvec::SmallVec<[Ty; 1]>,
+}
+
+impl FnEnvWrapper {
+    fn emit(&self, b: &mut Builder) {
+        let ptr_ty = b.ptr();
+        let mut arg_names: smallvec::SmallVec<[String; 8]> = smallvec::SmallVec::with_capacity(1 + self.inputs.len());
+        arg_names.push("env".to_owned());
+        for i in 0..self.inputs.len() {
+            arg_names.push(format!("a{i}"));
+        }
+        let mut args: smallvec::SmallVec<[(&str, Ty); 8]> = smallvec::SmallVec::with_capacity(1 + self.inputs.len());
+        args.push((arg_names[0].as_str(), ptr_ty));
+        for (i, &ty) in self.inputs.iter().enumerate() {
+            args.push((arg_names[1 + i].as_str(), ty));
+        }
+        let mut f = b.func(&self.wrap_sym);
+        f.private()
+            .args(&args)
+            .returns(&self.ret_tys)
+            .attr("inline", Attr::unit());
+        f.define(|b, values| {
+            let call_args: smallvec::SmallVec<[Value; 8]> = values.iter().skip(1).copied().collect();
+            let res = b
+                .op("func.call")
+                .attr("callee", Attr::sym(&self.target_sym))
+                .operands(&call_args)
+                .results(&self.ret_tys)
+                .build();
+            let ret_vals: smallvec::SmallVec<[Value; 1]> = res.iter().copied().collect();
+            b.ret(&ret_vals);
+            Values::new()
+        });
+    }
+}
+
 pub(super) struct Lowerer {
     /// The module is for the session's VM: what it holds is declared, not defined.
     pub(super) reuse: bool,
@@ -482,6 +530,10 @@ pub(super) struct Lowerer {
     pub(super) dyn_thunks: FastMap<(TypeId, EntityId, dark_lang_common::value_store::IdentifierId), String>,
     /// Thunks queued during function lowering and emitted at module level before globals.
     pub(in crate::lower) pending_thunks: Vec<dyn_::DynThunk>,
+    /// Deduplicated closure-ABI wrappers (`(%env, ...args) -> ret`) per target symbol.
+    pub(super) fn_wrappers: FastMap<String, String>,
+    /// Closure-ABI wrappers queued for module-level emission.
+    pub(in crate::lower) pending_fn_wrappers: Vec<FnEnvWrapper>,
     /// Symbol names of non-root concrete vtable methods that can be emitted `private` so
     /// `compact-vtables` + `symbol-dce` can eliminate unused trait method implementations.
     pub(super) private_fns: FastSet<String>,
@@ -558,6 +610,27 @@ impl Lowerer {
             vtable_trait: Some(trait_key),
         });
         name
+    }
+
+    /// Interns a private `inline` closure-ABI wrapper taking a leading `%env: !llvm.ptr` for `target_sym`.
+    pub(super) fn intern_fn_env_wrapper(
+        &mut self,
+        target_sym: &str,
+        inputs: &[Ty],
+        ret_tys: &[Ty],
+    ) -> String {
+        if let Some(existing) = self.fn_wrappers.get(target_sym) {
+            return existing.clone();
+        }
+        let wrap_sym = format!("fnwrap${target_sym}");
+        self.fn_wrappers.insert(target_sym.to_owned(), wrap_sym.clone());
+        self.pending_fn_wrappers.push(FnEnvWrapper {
+            wrap_sym: wrap_sym.clone(),
+            target_sym: target_sym.to_owned(),
+            inputs: inputs.iter().copied().collect(),
+            ret_tys: ret_tys.iter().copied().collect(),
+        });
+        wrap_sym
     }
 
     /// The symbol of `inst`, queued for lowering the first time it is asked for: its `@export` name, or one made from its
@@ -665,6 +738,9 @@ impl Lowerer {
             inst,
             me: inst.f,
             ext: entity.owner,
+            sym_name: name,
+            is_closure: false,
+            closure_param_by_ptr: None,
             core,
             params: Vec::new(),
             slots: Vec::new(),
@@ -793,16 +869,189 @@ impl Lowerer {
             let out = fx.slots(self, b).and_then(|()| fx.lower(self, b, source, core.root));
             if let Err(e) = out {
                 failed = Some(e);
-            } else if result.is_none() && !b.is_terminated() {
-                b.ret(&[]);
+            } else if !b.is_terminated() {
+                if result.is_none() {
+                    b.ret(&[]);
+                } else {
+                    b.op("llvm.unreachable").build();
+                }
             }
             Values::new()
         });
         match failed {
-            Some(_) if !self.need.is_empty() => Err(FnFail::NeedDuringEmit),
-            Some(e) => Err(FnFail::Fail(e)),
-            None => Ok(()),
+            Some(_) if !self.need.is_empty() => return Err(FnFail::NeedDuringEmit),
+            Some(e) => return Err(FnFail::Fail(e)),
+            None => {}
         }
+        if !core.closures.is_empty() {
+            self.lower_closures(s, stages, b, inst, file, tree, h, entity.owner, source, name, &core.closures)?;
+        }
+        Ok(())
+    }
+
+    /// Recursively lowers all lambda-lifted [`ClosureBody`]s owned by `parent_sym`.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_closures(
+        &mut self,
+        s: &Session,
+        stages: &Stages,
+        b: &mut Builder,
+        inst: &Instance,
+        file: FileId,
+        tree: &Tree,
+        h: &FnHeader,
+        ext: Option<EntityId>,
+        source: u32,
+        parent_sym: &str,
+        closures: &[crate::desugar::core::ClosureBody],
+    ) -> Result<(), FnFail> {
+        let ptr_ty = b.ptr();
+        for (idx, cl) in closures.iter().enumerate() {
+            let cl_sym = format!("{parent_sym}$cl{idx}");
+            let mut param_by_ptr_flags = smallvec::SmallVec::<[bool; 4]>::with_capacity(1 + cl.params.len());
+            // Param 0 is `%env: !llvm.ptr` (raw pointer, not a Dark param-by-ptr)
+            param_by_ptr_flags.push(false);
+            let mut fx = FnCx {
+                s,
+                stages,
+                file,
+                tree,
+                tokens: s.sources.lexed(file),
+                h,
+                inst,
+                me: inst.f,
+                ext,
+                sym_name: &cl_sym,
+                is_closure: true,
+                closure_param_by_ptr: None,
+                core: &cl.body,
+                params: Vec::new(),
+                slots: Vec::new(),
+                loops: FastMap::default(),
+                single_block: false,
+                top: true,
+                ivs: FastMap::default(),
+                affine_ivs: Default::default(),
+                scratch: FastMap::default(),
+                affine_depth: 0,
+                last_loc: NodeId::INVALID,
+                last_exp_loc: None,
+            };
+            let map_err = |lw: &Self, e: String| {
+                if !lw.need.is_empty() { FnFail::NeedDuringEmit } else { FnFail::Fail(e) }
+            };
+            let mut param_ir_tys: smallvec::SmallVec<[Option<Ty>; 8]> =
+                smallvec::SmallVec::with_capacity(1 + cl.params.len());
+            param_ir_tys.push(Some(ptr_ty));
+            for &pty in cl.params.iter() {
+                let cty = fx.concrete(pty);
+                let by_ptr = fx.type_pass_by_ptr(cty);
+                param_by_ptr_flags.push(by_ptr);
+                let ir = fx.ir(self, cl.at, cty).map_err(|e| map_err(self, e))?;
+                param_ir_tys.push(ir.map(|t| if by_ptr { ptr_ty } else { t }));
+            }
+            fx.closure_param_by_ptr = Some(param_by_ptr_flags);
+            let res_ty = fx.concrete(cl.result);
+            let result = fx.ir(self, cl.at, res_ty).map_err(|e| map_err(self, e))?;
+            let returns: smallvec::SmallVec<[Ty; 1]> = result.into_iter().collect();
+
+            // Compute env struct type (matching `lower_make_closure` field order).
+            let mut cap_ir_tys: smallvec::SmallVec<[(usize, Option<Ty>); 4]> =
+                smallvec::SmallVec::with_capacity(cl.captures.len());
+            let mut env_field_tys: smallvec::SmallVec<[Ty; 4]> = smallvec::SmallVec::new();
+            for (ci, cap) in cl.captures.iter().enumerate() {
+                let cty = fx.concrete(cap.ty);
+                let field_ty = if cap.by_ref {
+                    Some(ptr_ty)
+                } else {
+                    fx.ir(self, cl.at, cty).map_err(|e| map_err(self, e))?
+                };
+                if let Some(ft) = field_ty {
+                    env_field_tys.push(ft);
+                }
+                cap_ir_tys.push((ci, field_ty));
+            }
+            let env_struct_ty = (!env_field_tys.is_empty()).then(|| fx.tuple_ir_type(&env_field_tys));
+
+            let mut arg_names: smallvec::SmallVec<[String; 8]> = smallvec::SmallVec::new();
+            let mut sig_args: smallvec::SmallVec<[(&str, Ty); 8]> = smallvec::SmallVec::new();
+            for (pi, opt_ty) in param_ir_tys.iter().enumerate() {
+                if opt_ty.is_some() {
+                    arg_names.push(if pi == 0 { "env".to_owned() } else { format!("p{}", pi - 1) });
+                }
+            }
+            let mut name_i = 0usize;
+            for opt_ty in &param_ir_tys {
+                if let Some(ty) = *opt_ty {
+                    sig_args.push((arg_names[name_i].as_str(), ty));
+                    name_i += 1;
+                }
+            }
+
+            fx.locate(b, source, cl.at);
+            let mut failed = None;
+            let mut f = b.func(&cl_sym);
+            f.private()
+                .args(&sig_args)
+                .returns(&returns)
+                .attr("inline", Attr::unit());
+            f.define(|b, values| {
+                let mut given = values.iter().copied();
+                fx.params = param_ir_tys.iter().map(|t| t.and_then(|_| given.next())).collect();
+                let out = fx.slots(self, b).and_then(|()| {
+                    // Unpack captured outer bindings from `%env` into their closure locals.
+                    if let (Some(env_ty), Some(env_ptr)) = (env_struct_ty, fx.params[0]) {
+                        let env_val = b
+                            .op("llvm.load")
+                            .operand(env_ptr)
+                            .result(env_ty)
+                            .build()
+                            .iter()
+                            .next()
+                            .copied()
+                            .ok_or_else(|| fx.not_yet(cl.at, "closure env load"))?;
+                        let mut field_idx = 0usize;
+                        for (ci, field_ty) in &cap_ir_tys {
+                            let Some(ft) = *field_ty else { continue };
+                            let field_name = field_idx.to_string();
+                            let extracted = b
+                                .op("struct.extract")
+                                .operand(env_val)
+                                .result(ft)
+                                .attr("field", Attr::str(field_name.as_str()))
+                                .build()
+                                .iter()
+                                .next()
+                                .copied()
+                                .ok_or_else(|| fx.not_yet(cl.at, "closure env extract"))?;
+                            field_idx += 1;
+                            let cap_local = cl.captures[*ci].local;
+                            fx.store_local_slot(b, cap_local, extracted);
+                        }
+                    }
+                    fx.lower(self, b, source, cl.body.root)
+                });
+                if let Err(e) = out {
+                    failed = Some(e);
+                } else if !b.is_terminated() {
+                    if result.is_none() {
+                        b.ret(&[]);
+                    } else {
+                        b.op("llvm.unreachable").build();
+                    }
+                }
+                Values::new()
+            });
+            match failed {
+                Some(_) if !self.need.is_empty() => return Err(FnFail::NeedDuringEmit),
+                Some(e) => return Err(FnFail::Fail(e)),
+                None => {}
+            }
+            if !cl.body.closures.is_empty() {
+                self.lower_closures(s, stages, b, inst, file, tree, h, ext, source, &cl_sym, &cl.body.closures)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -819,6 +1068,7 @@ static EMPTY: std::sync::LazyLock<crate::desugar::core::Body> = std::sync::LazyL
     items: Vec::new(),
     fields: Vec::new(),
     exp_locs: Vec::new(),
+    closures: Vec::new(),
     root: crate::desugar::core::CoreId(0),
 });
 
@@ -833,6 +1083,12 @@ pub(super) struct FnCx<'a> {
     pub(super) inst: &'a Instance,
     pub(super) me: EntityId,
     pub(super) ext: Option<EntityId>,
+    /// Current DIL function/closure symbol name (prefix for nested lambda-lifted closures).
+    pub(super) sym_name: &'a str,
+    /// True while lowering a lambda-lifted [`ClosureBody`].
+    pub(super) is_closure: bool,
+    /// Per-parameter by-ptr flags when lowering a [`ClosureBody`] (`param 0 = %env` is `false`).
+    pub(super) closure_param_by_ptr: Option<smallvec::SmallVec<[bool; 4]>>,
     /// The body without its sugar: what is lowered.
     pub(super) core: &'a crate::desugar::core::Body,
     pub(super) params: Vec<Option<Value>>,

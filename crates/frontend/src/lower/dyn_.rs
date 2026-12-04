@@ -858,7 +858,7 @@ impl<'a> FnCx<'a> {
         Ok(Some(val))
     }
 
-    /// Lowers `Kind::IndirectCall`: casts a `!llvm.ptr` function value and calls it via `func.call_indirect`.
+    /// Lowers `Kind::IndirectCall`: unpacks `{ fn_ptr, env_ptr }`, casts `fn_ptr`, and calls `func.call_indirect %fn(%env, ...args)`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn lower_indirect_call(
         &mut self,
@@ -870,11 +870,34 @@ impl<'a> FnCx<'a> {
         callee: CoreId,
         args: &[Arg],
     ) -> Result<Option<Value>, String> {
-        let raw_fn = self
+        let closure_val = self
             .lower(lw, b, source, callee)?
             .ok_or_else(|| self.not_yet(at, "indirect call of zero-sized value"))?;
-        let mut call_vals: SmallVec<[Value; 8]> = SmallVec::with_capacity(args.len());
-        let mut fn_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(args.len());
+        let ptr_ty = b.ptr();
+        let raw_fn = b
+            .op("struct.extract")
+            .operand(closure_val)
+            .result(ptr_ty)
+            .attr("field", Attr::str("0"))
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "closure fn extract"))?;
+        let env_ptr = b
+            .op("struct.extract")
+            .operand(closure_val)
+            .result(ptr_ty)
+            .attr("field", Attr::str("1"))
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "closure env extract"))?;
+        let mut call_vals: SmallVec<[Value; 8]> = SmallVec::with_capacity(1 + args.len());
+        let mut fn_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(1 + args.len());
+        fn_inputs.push(ptr_ty);
+        call_vals.push(env_ptr);
         for a in args {
             match a {
                 Arg::Value(cid) => {
@@ -979,10 +1002,14 @@ impl<'a> FnCx<'a> {
             }
         }
         let ret_tys: SmallVec<[Ty; 1]> = self.ir(lw, at, method.result)?.into_iter().collect();
-        let fn_ty = self.fn_ir_type(&inputs, &ret_tys);
+        let wrap_sym = lw.intern_fn_env_wrapper(&thunk_sym, &inputs, &ret_tys);
+        let mut env_inputs: SmallVec<[Ty; 8]> = SmallVec::with_capacity(1 + inputs.len());
+        env_inputs.push(ptr_ty);
+        env_inputs.extend_from_slice(&inputs);
+        let fn_ty = self.fn_ir_type(&env_inputs, &ret_tys);
         let fn_val = b
             .op("func.constant")
-            .attr("value", Attr::sym(thunk_sym))
+            .attr("value", Attr::sym(&wrap_sym))
             .result(fn_ty)
             .build()
             .iter()
@@ -998,7 +1025,16 @@ impl<'a> FnCx<'a> {
             .next()
             .copied()
             .ok_or_else(|| self.not_yet(at, "witness method ptr cast"))?;
-        Ok(Some(raw_ptr))
+        let null_env = b
+            .op("llvm.mlir.zero")
+            .result(ptr_ty)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "witness method null env"))?;
+        let fn_pair_ty = self.tuple_ir_type(&[ptr_ty, ptr_ty]);
+        Ok(Some(b.struct_make(fn_pair_ty, &[raw_ptr, null_env])))
     }
 
     /// Lowers `Kind::WitnessFieldOffset`: compile-time byte offset of `name` inside `concrete`.

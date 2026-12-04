@@ -131,6 +131,21 @@ impl<'a> FnCx<'a> {
         for node in &self.core.nodes {
             check_ty(node.ty);
         }
+        for cl in &self.core.closures {
+            for &p in cl.params.iter() {
+                check_ty(p);
+            }
+            check_ty(cl.result);
+            for cap in cl.captures.iter() {
+                check_ty(cap.ty);
+            }
+            for local in &cl.body.locals {
+                check_ty(local.ty);
+            }
+            for node in &cl.body.nodes {
+                check_ty(node.ty);
+            }
+        }
         drop(check_ty);
         for node in &self.core.nodes {
             if let crate::desugar::core::Kind::Call { f, .. } = &node.kind
@@ -163,6 +178,9 @@ impl<'a> FnCx<'a> {
     /// - `@pinned` (`in`/`Default`): always `!llvm.ptr` (exact address stability).
     /// - `in`/`Default`/`move` on internal Dark functions: `!llvm.ptr` when `size > 16 B`, SSA value otherwise.
     pub(super) fn param_by_ptr(&self, i: u16) -> bool {
+        if let Some(flags) = &self.closure_param_by_ptr {
+            return flags.get(i as usize).copied().unwrap_or(false);
+        }
         let Some(p) = self.h.params.get(i as usize) else { return false };
         if !matches!(p.kind, ParamKind::Run | ParamKind::Pack) {
             return false;
@@ -173,9 +191,25 @@ impl<'a> FnCx<'a> {
 
     /// Whether this function returns a borrowed `!llvm.ptr` projection (`-> inout T`, or `-> in T` when `T` passes by pointer).
     pub(super) fn returns_ptr(&self) -> bool {
+        if self.is_closure {
+            return false;
+        }
         let Some(r) = self.h.result else { return false };
         let Ok(ty) = self.solve(r, self.h.params.len()) else { return false };
         result_mode_by_ptr(self.s, self.stages, self.h, ty)
+    }
+
+    /// Builds a positional `struct<reorder, 0: T0, 1: T1, ...>` DIL type (used for closure env structs and fat fn pairs).
+    pub(super) fn tuple_ir_type(&self, elems: &[Ty]) -> Ty {
+        use dark_lang_dil::parser::ir::types::{Field, StructLayout, Type as Ir};
+        let ctx = self.s.vm.context();
+        let strs = self.s.stores.string_literals();
+        let fields = elems
+            .iter()
+            .enumerate()
+            .map(|(i, &ty)| Field { name: strs.intern(i.to_string()), ty: ty.ir() })
+            .collect();
+        Ty::from_ir(ctx.intern_type(Ir::Struct { fields, layout: StructLayout::REORDER }))
     }
 
     /// Each parameter's IR type; none for a compile-time one (`$U: type`), which the instance holds instead, and for `()`.
@@ -265,6 +299,12 @@ impl<'a> FnCx<'a> {
                 }
             }
             env.bind(self.s.common.self_type, CtValue::Type(self.concrete(*target)));
+        }
+        for (k, &b) in self.h.nested_binders.iter().enumerate() {
+            let idx = (crate::types::header::NESTED_BINDERS + k as u16) as usize;
+            if let Some(Some(t)) = self.inst.binders.get(idx) {
+                env.bind(b, CtValue::Type(*t));
+            }
         }
         for (i, p) in self.h.params.iter().enumerate().take(upto.max(self.h.params.len())) {
             let pt = match self.s.types.get(p.ty) {

@@ -48,6 +48,27 @@ impl CoreRange {
     }
 }
 
+/// A captured outer variable inside a lambda-lifted [`ClosureBody`].
+#[derive(Clone, Copy, Debug)]
+pub struct ClosureCapture {
+    /// Local slot inside the closure's [`Body`] populated from the env struct in the prologue.
+    pub local: LocalId,
+    /// Captured value's Dark type (when `by_ref`, the env slot stores `Ptr(ty)` and `local` is a ref-local).
+    pub ty: TypeId,
+    /// True when captured by pointer (non-`move` capture of an outer local / `inout` param).
+    pub by_ref: bool,
+}
+
+/// A lambda-lifted closure body owned by an enclosing [`Body`].
+pub struct ClosureBody {
+    pub at: NodeId,
+    /// Explicit / positional closure parameter types (does NOT include the leading `%env: !llvm.ptr`).
+    pub params: Box<[TypeId]>,
+    pub result: TypeId,
+    pub captures: Box<[ClosureCapture]>,
+    pub body: Body,
+}
+
 /// A function's core body.
 pub struct Body {
     pub file: FileId,
@@ -61,6 +82,8 @@ pub struct Body {
     pub fields: Vec<IdentifierId>,
     /// Sparse sorted expansion-file ranges for core nodes emitted from `Code` expansions (empty for normal bodies).
     pub exp_locs: Vec<(CoreId, ExpansionRange)>,
+    /// Lambda-lifted closures defined inside this body, indexed by [`Kind::MakeClosure`].
+    pub closures: Vec<ClosureBody>,
     /// The body: a `Block` that returns with `Return`, or a `Return` of the value (an expression body, a computed one).
     pub root: CoreId,
 }
@@ -224,6 +247,8 @@ pub enum Kind {
     DynField { receiver: CoreId, trait_entity: EntityId, slot: u32 },
     /// Indirect call through a function-typed value (`self.writeFn(data, n)` or `f(x)`).
     IndirectCall { callee: CoreId, args: CoreRange },
+    /// Builds a closure fat value `{ fn_ptr, env_ptr }` for `Body.closures[closure]` with captured env args.
+    MakeClosure { closure: u32, captures: CoreRange },
     /// `w.vtable()` on `Witness(T, Tr)` -> `Ptr(VTable(Tr))`.
     WitnessVTable { concrete: TypeId, trait_ty: TypeId },
     /// `w.method(\.m)` on `Witness(T, Tr)` -> erased thunk `fn(Ptr(u8), ...) -> R`.

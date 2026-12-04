@@ -3,9 +3,11 @@
 //! Fixed arrays and growable arrays coerce to [`Slice`] at call sites, and slice
 //! literals (`[]`, `[a, b]`) create views over backing arrays.
 
+use .array.{ FixedArray }
 use .assert
 use .base
 use .index
+use .iter.{ Shaped }
 use .ptr
 
 /// A borrowed view of [`Slice.len`] contiguous values of type `T` starting at [`Slice.ptr`].
@@ -54,4 +56,9 @@ extend Slice($T): Index {
         assert(i < self.len, "index out of bounds")
         return unsafe { self.ptr.add(i).* }
     }
+}
+
+extend Slice($T): Shaped {
+    Rank :: 1
+    shape :: fn(in self) -> FixedArray(usize, 1) = [self.len]
 }

@@ -759,6 +759,12 @@ struct Inner {
     stubs: std::sync::Mutex<Vec<Stub>>,
     /// The C function pointers made for IR functions (`func.constant`), by name.
     c_pointers: ConcurrentMap<String, usize>,
+    /// VM-internal unique handles for IR functions whose signatures include non-C aggregates (structs/tuples/arrays).
+    ir_fn_pointers: ConcurrentMap<String, usize>,
+    /// Reverse lookup from function pointer address (C trampoline or VM-internal handle) to VM function name.
+    fn_by_pointer: ConcurrentMap<usize, String>,
+    /// Backing 1-byte sentinel allocations for `ir_fn_pointers` (kept alive for the VM's lifetime).
+    ir_fn_tags: std::sync::Mutex<Vec<Box<u8>>>,
     /// The code of the regions of parallel loops (see `parallel`), by the module they are in, the op that holds them and the index of the region.
     regions: ConcurrentMap<(usize, OpId, usize), Arc<code::FuncCode>>,
     loader: RwLock<Option<Arc<dyn ObjectLoader>>>,
@@ -888,6 +894,9 @@ impl Vm {
                 libraries: Libraries::default(),
                 stubs: Default::default(),
                 c_pointers: ConcurrentMap::default(),
+                ir_fn_pointers: ConcurrentMap::default(),
+                fn_by_pointer: ConcurrentMap::default(),
+                ir_fn_tags: Default::default(),
                 regions: ConcurrentMap::default(),
                 loader: RwLock::new(None),
                 max_depth: std::sync::atomic::AtomicUsize::new(MAX_DEPTH),
@@ -1699,7 +1708,7 @@ impl Vm {
         if !self.inner.functions.contains_key(name) {
             return Err(format!("{} `{name}`", crate::parser::ir::dialect::dialect::UNDEFINED_SYMBOL));
         }
-        self.c_pointer(name)
+        self.fn_pointer(name)
     }
 
     /// Writes the addresses that were waiting for a symbol and have it now (a table of function pointers that names a function of a source added after it).
@@ -1775,7 +1784,38 @@ impl Vm {
             .expect("not poisoned")
             .push(Stub { _closure: closure });
         self.inner.c_pointers.insert(name.to_owned(), address);
+        self.inner.fn_by_pointer.insert(address, name.to_owned());
         Ok(address)
+    }
+
+    /// A function pointer for `func.constant` / vtable relocations: returns a real C trampoline via
+    /// [`Self::c_pointer`] when the signature is C-compatible, or a unique VM-internal handle for
+    /// IR functions whose signature includes aggregate types (structs, tuples, enums, arrays).
+    pub fn fn_pointer(&self, name: &str) -> Result<usize, String> {
+        if let Ok(addr) = self.c_pointer(name) {
+            return Ok(addr);
+        }
+        if let Some(done) = self.inner.ir_fn_pointers.get(name) {
+            return Ok(*done);
+        }
+        if !self.inner.functions.contains_key(name) {
+            return Err(format!("no function `{name}`"));
+        }
+        let mut tags = self.inner.ir_fn_tags.lock().expect("not poisoned");
+        if let Some(done) = self.inner.ir_fn_pointers.get(name) {
+            return Ok(*done);
+        }
+        let tag = Box::new(0u8);
+        let address = (&*tag as *const u8) as usize;
+        tags.push(tag);
+        self.inner.ir_fn_pointers.insert(name.to_owned(), address);
+        self.inner.fn_by_pointer.insert(address, name.to_owned());
+        Ok(address)
+    }
+
+    /// Resolves a function pointer address back to its VM function name when it was minted by this VM.
+    pub fn fn_name_at(&self, address: usize) -> Option<String> {
+        self.inner.fn_by_pointer.get(&address).map(|s| s.clone())
     }
 
     /// Runs a function in this VM, whatever its cell says (what a boxed entry of the VM does).

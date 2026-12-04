@@ -11,13 +11,27 @@ use crate::syntax::{NodeId, NodeKind as K};
 use crate::types::header::Header;
 use crate::types::ty::Type;
 
-/// Bounds and optional indexed-access info for a `Counted` `for` loop.
+/// Element access strategy for a counted `for` loop (range, 1D indexed, or Rank-N indexed).
+enum CountedAccess {
+    /// Range (`start..end` / `start..=end`): the induction variable IS the element.
+    Range,
+    /// Indexed access via `at(self, ...coords)` (1D or Rank-N, read-only or `for inout` by-ref).
+    Indexed {
+        /// Direct caller place when `by_ref && iter.is_none()` (mutates caller's storage with zero copy).
+        it_place: Option<Place>,
+        /// Hidden iterator local when not using a direct caller place.
+        it_local: Option<(LocalId, TypeId)>,
+        at: EntityId,
+        by_ref: bool,
+    },
+}
+
+/// Bounds and access info for a 1D or Rank-N counted `for` loop.
 struct CountedBounds {
-    inclusive: bool,
-    start: CoreId,
-    end: CoreId,
-    pre: SmallVec<[CoreId; 2]>,
-    at: Option<(LocalId, TypeId, EntityId)>,
+    /// One `(start, end, inclusive)` bound per axis (length 1 for Range / 1D, length `R` for Rank-N).
+    axes: SmallVec<[(CoreId, CoreId, bool); 4]>,
+    pre: SmallVec<[CoreId; 4]>,
+    access: CountedAccess,
 }
 
 impl<'a> Desugarer<'a> {
@@ -104,45 +118,23 @@ impl<'a> Desugarer<'a> {
             Some(r) => Some(r),
             None => self.indexed(iterable)?,
         };
-        if let Some(CountedBounds { inclusive, start, end, pre, at }) = counted {
+        if let Some(CountedBounds { axes, pre, access }) = counted {
             stmts.extend(pre);
-            let var = match (t.kind(pattern), &at) {
-                (K::PatBind | K::Wildcard, None)
-                    if t.kind(pattern) == K::Wildcard || t.kind(t.child(pattern, 0)) == K::None =>
-                {
-                    self.local(pattern, elem)
-                }
-                _ => {
-                    let ity = self.ty_of(start);
-                    self.hidden(pattern, ity, false)
-                }
-            };
-            let id = self.enter(head, true);
-            let inner = (|| {
-                let mut inner = SmallVec::<[CoreId; 4]>::new();
-                // the element: `at(i)` of the iterator, then the pattern's bindings
-                if let Some((it_local, it_ty, f)) = at {
-                    let ity = self.ty_of(start);
-                    let i = self.node(Kind::Local(var), ity, pattern);
-                    let it = self.node(Kind::Local(it_local), it_ty, iterable);
-                    let args = self.push_args(&[Arg::Value(it), Arg::Value(i)]);
-                    let x = self.node(Kind::Call { f, args }, elem, pattern);
-                    let mut tests = Tests::default();
-                    self.pattern(pattern, x, elem, &mut tests)?;
-                    if !tests.conds.is_empty() {
-                        return Err(self.not_yet(pattern, "a `for` pattern that can fail"));
-                    }
-                    for (local, v) in tests.binds {
-                        inner.push(self.node(Kind::Let { local, value: v }, unit, pattern));
-                    }
-                }
-                inner.push(self.clauses(n, rest, body, false)?);
-                let inner_stmts = self.push_items(&inner);
-                Ok::<_, String>(self.node(Kind::Block { stmts: inner_stmts, value: None }, unit, n))
-            })();
-            let exits = self.leave();
-            let inner = inner?;
-            stmts.push(self.node(Kind::Counted { id, var, start, end, step: 1, inclusive, body: inner, exits }, unit, n));
+            let mut coord_vars = SmallVec::<[LocalId; 4]>::new();
+            let loop_node = self.emit_counted_axes(
+                n,
+                pattern,
+                iterable,
+                elem,
+                rest,
+                body,
+                head,
+                &axes,
+                &access,
+                0,
+                &mut coord_vars,
+            )?;
+            stmts.push(loop_node);
             let stmts = self.push_items(&stmts);
             return Ok(self.node(Kind::Block { stmts, value: None }, unit, n));
         }
@@ -222,6 +214,9 @@ impl<'a> Desugarer<'a> {
             (Some(o), Type::Nominal { entity, .. }) if *entity == o && self.s.types.is_open(ty) => {
                 self.s.types.intern(Type::Nominal { entity: o, args: Box::new([CtValue::Type(elem)]) })
             }
+            (Some(o), Type::Dependent { .. }) => {
+                self.s.types.intern(Type::Nominal { entity: o, args: Box::new([CtValue::Type(elem)]) })
+            }
             _ => ty,
         }
     }
@@ -250,7 +245,11 @@ impl<'a> Desugarer<'a> {
         if t.kind(it) == K::Binary {
             let operands: SmallVec<[NodeId; 2]> = t.nodes(it).collect();
             let (start, end) = (self.expr(operands[0])?, self.expr(operands[1])?);
-            return Ok(Some(CountedBounds { inclusive, start, end, pre: SmallVec::new(), at: None }));
+            return Ok(Some(CountedBounds {
+                axes: smallvec::smallvec![(start, end, inclusive)],
+                pre: SmallVec::new(),
+                access: CountedAccess::Range,
+            }));
         }
         let v = self.expr(it)?;
         let local = self.hidden(it, ty, false);
@@ -262,25 +261,227 @@ impl<'a> Desugarer<'a> {
         let read = self.node(Kind::Local(local), ty, it);
         let end = self.node(Kind::Field { base: read, name: end_name }, elem, it);
         Ok(Some(CountedBounds {
-            inclusive,
-            start,
-            end,
+            axes: smallvec::smallvec![(start, end, inclusive)],
             pre: smallvec::smallvec![bind],
-            at: None,
+            access: CountedAccess::Range,
         }))
     }
 
-    /// What iterating `it` counts when its iterator has `len` and `at` (a slice, an adapter over one): `0..len`, with the
-    /// element `at(i)`.
+    /// Recursively emits nested `Kind::Counted` loops for each axis `axis_idx..axes.len()` of a 1D or Rank-N
+    /// counted loop, then binds the element (by value or pointer-backed `for inout`) and lowers `rest` / `body`.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_counted_axes(
+        &mut self,
+        n: NodeId,
+        pattern: NodeId,
+        iterable: NodeId,
+        elem: TypeId,
+        rest: &[NodeId],
+        body: NodeId,
+        outer_head: bool,
+        axes: &[(CoreId, CoreId, bool)],
+        access: &CountedAccess,
+        axis_idx: usize,
+        coord_vars: &mut SmallVec<[LocalId; 4]>,
+    ) -> Result<CoreId, String> {
+        let t = self.tree;
+        let unit = self.unit();
+        let (start, end, inclusive) = axes[axis_idx];
+        let is_outer = axis_idx == 0;
+        let is_inner = axis_idx + 1 == axes.len();
+
+        let var = match (t.kind(pattern), access) {
+            (K::PatBind | K::Wildcard, CountedAccess::Range)
+                if t.kind(pattern) == K::Wildcard || t.kind(t.child(pattern, 0)) == K::None =>
+            {
+                self.local(pattern, elem)
+            }
+            _ => {
+                let ity = self.ty_of(start);
+                self.hidden(pattern, ity, false)
+            }
+        };
+        coord_vars.push(var);
+
+        let id = self.enter(is_outer && outer_head, is_inner);
+        let loop_body = (|| {
+            if !is_inner {
+                return self.emit_counted_axes(
+                    n,
+                    pattern,
+                    iterable,
+                    elem,
+                    rest,
+                    body,
+                    outer_head,
+                    axes,
+                    access,
+                    axis_idx + 1,
+                    coord_vars,
+                );
+            }
+            let mut inner = SmallVec::<[CoreId; 4]>::new();
+            let saved_refs = self.ref_locals.len();
+            if let CountedAccess::Indexed { it_place, it_local, at, by_ref } = access {
+                let ity = self.ty_of(start);
+                let mut call_args = SmallVec::<[Arg; 4]>::new();
+                let at_self_inout = matches!(
+                    self.header(*at),
+                    Some(Header::Function(h))
+                        if h.params.first().is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
+                );
+                if at_self_inout {
+                    let place = match (it_place, it_local) {
+                        (Some(p), _) => *p,
+                        (None, Some((l, ty))) => Place { root: Root::Local(*l), fields: CoreRange::EMPTY, ty: *ty },
+                        _ => return Err(self.not_yet(iterable, "mutable loop without addressable receiver")),
+                    };
+                    call_args.push(Arg::Place(place));
+                } else {
+                    let (l, ty) = it_local.ok_or_else(|| self.not_yet(iterable, "indexed loop without iterator local"))?;
+                    let it_val = self.node(Kind::Local(l), ty, iterable);
+                    call_args.push(Arg::Value(it_val));
+                }
+                let at_is_variadic = matches!(
+                    self.header(*at),
+                    Some(Header::Function(h)) if h.params.len() == 2 && h.params[1].variadic.is_some()
+                );
+                if at_is_variadic {
+                    let mut coord_nodes = SmallVec::<[CoreId; 4]>::with_capacity(coord_vars.len());
+                    for &cv in coord_vars.iter() {
+                        coord_nodes.push(self.node(Kind::Local(cv), ity, pattern));
+                    }
+                    let items = self.push_items(&coord_nodes);
+                    let arr_ty = crate::types::header::fixed_array_type(
+                        self.s,
+                        ity,
+                        CtValue::Int(coord_vars.len() as i128),
+                    );
+                    let arr = self.node(Kind::Array(items), arr_ty, pattern);
+                    call_args.push(Arg::Value(arr));
+                } else {
+                    for &cv in coord_vars.iter() {
+                        call_args.push(Arg::Value(self.node(Kind::Local(cv), ity, pattern)));
+                    }
+                }
+                let args = self.push_args(&call_args);
+                let x = self.node(Kind::Call { f: *at, args }, elem, pattern);
+                if *by_ref {
+                    // `for inout x in xs`: capture the `!llvm.ptr` returned by `indexMut` and bind `x` as a ref-local!
+                    let ptr_ty = self.s.types.intern(Type::Ptr { pointee: elem });
+                    let addr = self.node(Kind::AddrOf(x), ptr_ty, pattern);
+                    let ptr_local = self.hidden(pattern, ptr_ty, false);
+                    inner.push(self.node(Kind::Let { local: ptr_local, value: addr }, unit, pattern));
+                    self.ref_locals.push((self.current_scope, pattern, ptr_local, elem));
+                } else {
+                    let mut tests = Tests::default();
+                    self.pattern(pattern, x, elem, &mut tests)?;
+                    if !tests.conds.is_empty() {
+                        return Err(self.not_yet(pattern, "a `for` pattern that can fail"));
+                    }
+                    for (local, v) in tests.binds {
+                        inner.push(self.node(Kind::Let { local, value: v }, unit, pattern));
+                    }
+                }
+            }
+            let body_res = self.clauses(n, rest, body, false);
+            self.ref_locals.truncate(saved_refs);
+            inner.push(body_res?);
+            let inner_stmts = self.push_items(&inner);
+            Ok::<_, String>(self.node(Kind::Block { stmts: inner_stmts, value: None }, unit, n))
+        })();
+        let exits = self.leave();
+        coord_vars.pop();
+        let loop_body = loop_body?;
+        Ok(self.node(Kind::Counted { id, var, start, end, step: 1, inclusive, body: loop_body, exits }, unit, n))
+    }
+
+    /// What iterating `it` counts when its iterator has `shape` (Rank-N) or `len` (1D) and `index`/`at`/`indexMut`:
+    /// `0..shape[0] × ... × 0..shape[R-1]`, or `0..len`.
     fn indexed(&mut self, it: NodeId) -> Result<Option<CountedBounds>, String> {
-        let Some(Iteration::Indexed { iter, len, at }) = self.side.iteration(it) else { return Ok(None) };
-        let mut pre = SmallVec::new();
-        let (local, ty) = self.iterator(it, iter, &mut pre)?;
-        let index_ty = self.call_result(len).ok_or_else(|| self.not_yet(it, "a `len` of no result"))?;
-        let read = self.node(Kind::Local(local), ty, it);
-        let args = self.push_args(&[Arg::Value(read)]);
-        let end = self.node(Kind::Call { f: len, args }, index_ty, it);
-        let start = self.node(Kind::Int(0), index_ty, it);
-        Ok(Some(CountedBounds { inclusive: false, start, end, pre, at: Some((local, ty, at)) }))
+        let mut pre = SmallVec::<[CoreId; 4]>::new();
+        match self.side.iteration(it) {
+            Some(Iteration::IndexedNd { iter, shape, at, rank, by_ref }) => {
+                let (it_place, it_local, shape_recv) = if by_ref && iter.is_none() {
+                    let place = self.place(it)?;
+                    let read = self.read_place(&place, it);
+                    (Some(place), None, read)
+                } else {
+                    let (local, ty) = self.iterator_with_mode(it, iter, by_ref, &mut pre)?;
+                    let read = self.node(Kind::Local(local), ty, it);
+                    (None, Some((local, ty)), read)
+                };
+                let usize_ty = self.s.types.intern(Type::Index { signed: false });
+                let dims_ty = crate::types::header::fixed_array_type(self.s, usize_ty, CtValue::Int(i128::from(rank)));
+                let shape_args = self.push_args(&[Arg::Value(shape_recv)]);
+                let dims_val = self.node(Kind::Call { f: shape, args: shape_args }, dims_ty, it);
+                let dims_local = self.hidden(it, dims_ty, false);
+                pre.push(self.node(Kind::Let { local: dims_local, value: dims_val }, self.unit(), it));
+                let mut axes = SmallVec::<[(CoreId, CoreId, bool); 4]>::with_capacity(rank as usize);
+                for k in 0..u64::from(rank) {
+                    let dims_read = self.node(Kind::Local(dims_local), dims_ty, it);
+                    let end = self.node(Kind::ArrayElem { base: dims_read, index: k }, usize_ty, it);
+                    let start = self.node(Kind::Int(0), usize_ty, it);
+                    axes.push((start, end, false));
+                }
+                Ok(Some(CountedBounds {
+                    axes,
+                    pre,
+                    access: CountedAccess::Indexed { it_place, it_local, at, by_ref },
+                }))
+            }
+            Some(Iteration::Indexed { iter, len, at, by_ref }) => {
+                let (it_place, it_local, len_recv) = if by_ref && iter.is_none() {
+                    let place = self.place(it)?;
+                    let read = self.read_place(&place, it);
+                    (Some(place), None, read)
+                } else {
+                    let (local, ty) = self.iterator_with_mode(it, iter, by_ref, &mut pre)?;
+                    let read = self.node(Kind::Local(local), ty, it);
+                    (None, Some((local, ty)), read)
+                };
+                let index_ty = self.call_result(len).ok_or_else(|| self.not_yet(it, "a `len` of no result"))?;
+                let args = self.push_args(&[Arg::Value(len_recv)]);
+                let end = self.node(Kind::Call { f: len, args }, index_ty, it);
+                let start = self.node(Kind::Int(0), index_ty, it);
+                Ok(Some(CountedBounds {
+                    axes: smallvec::smallvec![(start, end, false)],
+                    pre,
+                    access: CountedAccess::Indexed { it_place, it_local, at, by_ref },
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Evaluates the iterator for a `for` loop, passing `&iterable` as `Arg::Place` when `iter_fn` takes `inout self`.
+    fn iterator_with_mode(
+        &mut self,
+        iterable: NodeId,
+        iter: Option<EntityId>,
+        by_ref: bool,
+        stmts: &mut impl Extend<CoreId>,
+    ) -> Result<(LocalId, TypeId), String> {
+        let Some(f) = iter else {
+            return self.iterator(iterable, None, stmts);
+        };
+        let iter_takes_inout = by_ref
+            || matches!(
+                self.header(f),
+                Some(Header::Function(h))
+                    if h.params.first().is_some_and(|p| p.mode == crate::types::header::Mode::Inout)
+            );
+        let recv_arg = if iter_takes_inout {
+            Arg::Place(self.place(iterable)?)
+        } else {
+            Arg::Value(self.expr(iterable)?)
+        };
+        let ty = self.call_result(f).ok_or_else(|| self.not_yet(iterable, "an `iter` of no result"))?;
+        let ty = if self.s.types.is_open(ty) { self.ty(iterable)? } else { ty };
+        let args = self.push_args(&[recv_arg]);
+        let v = self.node(Kind::Call { f, args }, ty, iterable);
+        let local = self.hidden(iterable, ty, true);
+        stmts.extend(std::iter::once(self.node(Kind::Let { local, value: v }, self.unit(), iterable)));
+        Ok((local, ty))
     }
 }

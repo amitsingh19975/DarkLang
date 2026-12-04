@@ -78,6 +78,8 @@ pub struct BuildConfig {
     pub hot_reload: bool,
     /// Whether this build links the platform C library (`libc` / `libSystem` / UCRT).
     pub link_libc: bool,
+    /// Whether runtime safety checks (`assert`, bounds checks, overflow checks) are enabled.
+    pub safety_checks: bool,
     /// User-supplied compile-time constants (`core.build.define`).
     pub defines: FastMap<String, CtValue>,
 }
@@ -97,8 +99,14 @@ impl BuildConfig {
             lto: false,
             hot_reload: false,
             link_libc,
+            safety_checks: Self::default_safety_checks(BuildMode::Debug),
             defines: FastMap::default(),
         }
+    }
+
+    /// Default `safety_checks` setting for a [`BuildMode`] (`true` in debug/test, `false` in release/profile).
+    pub fn default_safety_checks(mode: BuildMode) -> bool {
+        matches!(mode, BuildMode::Debug | BuildMode::Test)
     }
 
     /// Whether `target` links the platform C library by default (hosted OS targets yes; freestanding/wasm/GPU no).

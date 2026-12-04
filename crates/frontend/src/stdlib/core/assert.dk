@@ -12,12 +12,15 @@ use .base
 builtin :: use @compiler(builtin)
 use .build.{ info }
 
-/// Stops the program when [`cond`] evaluates to `false`, in every build configuration.
+/// Stops the program when [`cond`] evaluates to `false` in builds with `info().safetyChecks` enabled.
 ///
-/// Because [`cond`] is a [`Code`] parameter, calls expand at compile time and tag
-/// the generated check with the condition's source span so failures draw the source
-/// directly without formatting strings on the passing path. `#run assert(cond)` checks
-/// the condition at compile time instead.
+/// Because [`cond`] is a [`Code`] parameter, calls expand at compile time: when `info().safetyChecks`
+/// is `true` (default in debug/test builds, or enabled explicitly via `--safety-checks`), the
+/// generated check is tagged with the condition's source span so failures draw the source directly
+/// without formatting strings on the passing path. When `info().safetyChecks` is `false` (default in
+/// release builds, or disabled via `--no-safety-checks`), `assert` expands to [`Code.empty`] and
+/// [`cond`] is not evaluated—do not rely on side effects inside [`cond`]. Use [`panic`] for checks
+/// that must always trap regardless of `safetyChecks`.
 ///
 /// # Examples
 ///
@@ -25,26 +28,31 @@ use .build.{ info }
 /// assert(1 + 1 == 2, "arithmetic works")
 /// ```
 assert :: fn(
-    /// Condition expression evaluated once; must have type `bool`.
+    /// Condition expression evaluated once when `info().safetyChecks` is enabled; must have type `bool`.
     cond: Code,
     /// Optional compile-time message describing the invariant.
     message: str = "",
     /// Optional source [`Label`]s highlighting sub-expressions captured with `expr#name`.
     labels: Slice(Label) = [],
 ) -> Code {
-    msg := if message.len() == 0 { "assertion failed" } else { f"assertion failed: {message}" }
+    #if info().safetyChecks {
+        msg := if message.len() == 0 { "assertion failed" } else { f"assertion failed: {message}" }
 
-    // `cond` is spliced once, so it is evaluated once; it must be a `bool`, checked where it lands (an error names the call and this line).
-    // `cf.assert %cond, "..." label p "..." ~t` with `~t = [whole = loc(...), p = loc(...)]`: the failure path is cold and traps with the
-    // message and the marked source.
-    return #code { builtin.assert(#insert(cond), #insert(msg), loc = #insert(Loc.of(cond.span())), labels = #insert(labels)) }
+        // `cond` is spliced once, so it is evaluated once; it must be a `bool`, checked where it lands (an error names the call and this line).
+        // `cf.assert %cond, "..." label p "..." ~t` with `~t = [whole = loc(...), p = loc(...)]`: the failure path is cold and traps with the
+        // message and the marked source.
+        return #code { builtin.assert(#insert(cond), #insert(msg), loc = #insert(Loc.of(cond.span())), labels = #insert(labels)) }
+    } else {
+        return Code.empty()
+    }
 }
 
 /// Stops the program when [`cond`] evaluates to `false` in debug and test builds only.
 ///
 /// Expands to [`assert`] when `info().isDebug() || info().isTest()`, and expands to
-/// [`Code.empty`] in `release` and `profile` builds. Because [`cond`] is not spliced into
-/// optimized builds, it is never evaluated there—do not rely on side effects inside [`cond`].
+/// [`Code.empty`] in `release` and `profile` builds (even if `info().safetyChecks` is enabled).
+/// Because [`cond`] is not spliced into optimized builds, it is never evaluated there—do not rely
+/// on side effects inside [`cond`].
 ///
 /// # Examples
 ///

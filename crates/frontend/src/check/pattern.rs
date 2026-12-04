@@ -60,7 +60,7 @@ impl<'a> Checker<'a> {
 
     /// The pattern `p` against a value of type `ty`: `_`, a binding, a literal, a variant with its payload's patterns,
     /// an or-pattern.
-    fn pattern(&mut self, p: NodeId, ty: TypeId) -> Result<(), Visit> {
+    pub(super) fn pattern(&mut self, p: NodeId, ty: TypeId) -> Result<(), Visit> {
         let t = self.tree;
         // against what a generic body doesn't know yet: its bindings are the instance's too
         if ty == self.s.types.deferred() {
@@ -316,6 +316,7 @@ impl<'a> Checker<'a> {
         }
         // exhaustive: an enum's variants, a `bool`'s two values, or a catch-all
         let missing: Vec<String> = match *self.s.types.get(ty) {
+            Type::Deferred | Type::Error | Type::Dependent { .. } => Vec::new(),
             Type::Nominal { entity, .. } if self.s.entities.get(entity).kind == EntityKind::Enum => {
                 let Some(Header::Enum(h)) = self.s.entities.header(entity) else { return Visit::Error };
                 if h.variants.len() <= 64 {

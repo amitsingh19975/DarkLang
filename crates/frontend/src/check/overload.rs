@@ -627,15 +627,9 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // `t: Tag($T)`: the binders in a parameter's type, from the argument's type (with extension binders substituted first)
+        // `t: Tag($T)` or `f: fn(T.Elem) -> $U`: the binders in a parameter's type, from the argument's type
         for (p, &(_, v)) in h.params.iter().zip(args) {
-            let p_ty = match inst_idx {
-                Some(idx) => {
-                    let (_, ext, ref ext_args) = self.instances[idx];
-                    self.subst(p.ty, ext, ext_args)
-                }
-                None => p.ty,
-            };
+            let p_ty = self.resolve_dep_param_ty(f, h, inst_idx, p.ty, &binders)?;
             if !matches!(self.s.types.get(p_ty), Type::Param { .. })
                 && self.holds_param_of(p_ty, f)
                 && let Val::Typed(t) = v
@@ -858,6 +852,24 @@ impl<'a> Checker<'a> {
     ) -> Result<(Option<Fit>, bool), Visit> {
         let entity = self.s.entities.get(f);
         let mut env = Env::new(entity.file);
+        if let Some(idx) = inst_idx {
+            let (_, ext, ref ext_args) = self.instances[idx];
+            if let Header::Extension { target, binders: eb, .. } = self.header(ext)? {
+                let target_ty = self.subst(*target, ext, ext_args);
+                env.bind(self.s.common.self_type, CtValue::Type(target_ty));
+                for (i, &b) in eb.iter().enumerate() {
+                    if let Some(v) = ext_args.get(i) {
+                        env.bind(b, v.clone());
+                    }
+                }
+            }
+        }
+        for (k, &b) in h.nested_binders.iter().enumerate() {
+            let idx = (crate::types::header::NESTED_BINDERS + k as u16) as usize;
+            if let Some(Some(t)) = binders.get(idx) {
+                env.bind(b, CtValue::Type(*t));
+            }
+        }
         let mut sure = true;
 
         // Check predicate bounds (`a: Integer`, `a: Signed`, ...) for each bound generic parameter.
@@ -1776,6 +1788,71 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Resolves a parameter's pattern type with extension binders and any already-known `binders`
+    /// applied — including re-folding `Type::Dependent` patterns such as `f: fn(T.Elem) -> $U` or
+    /// `f: fn(Acc, T.Elem) -> Acc` while keeping unbound nested `$U` binders as `Type::Param`.
+    fn resolve_dep_param_ty(
+        &mut self,
+        f: EntityId,
+        h: &FnHeader,
+        inst_idx: Option<usize>,
+        raw_ty: TypeId,
+        binders: &[Option<TypeId>],
+    ) -> Result<TypeId, Visit> {
+        let p_ty = match inst_idx {
+            Some(idx) => {
+                let (_, ext, ref ext_args) = self.instances[idx];
+                self.subst(raw_ty, ext, ext_args)
+            }
+            None => raw_ty,
+        };
+        let Type::Dependent { node, .. } = *self.s.types.get(p_ty) else {
+            return Ok(p_ty);
+        };
+        let entity = self.s.entities.get(f);
+        let mut env = Env::new(entity.file);
+        if let Some(idx) = inst_idx {
+            let (_, ext, ref ext_args) = self.instances[idx];
+            if let Header::Extension { target, binders: eb, .. } = self.header(ext)? {
+                let target_ty = self.subst(*target, ext, ext_args);
+                env.bind(self.s.common.self_type, CtValue::Type(target_ty));
+                for (i, &b) in eb.iter().enumerate() {
+                    if let Some(v) = ext_args.get(i) {
+                        env.bind(b, v.clone());
+                    }
+                }
+            }
+        }
+        for (i, p) in h.params.iter().enumerate() {
+            if let Some(Some(t)) = binders.get(i) {
+                if p.kind != ParamKind::Run {
+                    env.bind(p.name, CtValue::Type(*t));
+                } else {
+                    env.bind(p.name, CtValue::Typed(*t));
+                }
+                if let Some(b) = p.binder {
+                    env.bind(b, CtValue::Type(*t));
+                }
+            }
+        }
+        for (k, &b) in h.nested_binders.iter().enumerate() {
+            let idx = crate::types::header::NESTED_BINDERS + k as u16;
+            let ty = binders
+                .get(idx as usize)
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| self.s.types.intern(Type::Param { owner: f, index: idx }));
+            env.bind(b, CtValue::Type(ty));
+        }
+        let mut folder = Folder::new(self.s, self.stages);
+        folder.generic = true;
+        match folder.ty(&env, node) {
+            Ok(t) => Ok(t),
+            Err(Stop::Wait(k)) => Err(Visit::Wait(k)),
+            Err(_) => Ok(p_ty),
+        }
+    }
+
     /// Left-to-right closure parameter seeding for generic calls whose non-closure arguments (or extension receiver)
     /// determine concrete parameter types for a soft `Val::Closure` argument whose return type binds an output generic.
     fn try_seed_closures(
@@ -1869,13 +1946,7 @@ impl<'a> Checker<'a> {
                 if self.side.state(c) != NodeState::Soft {
                     continue;
                 }
-                let p_ty = match inst_idx {
-                    Some(idx) => {
-                        let (_, ext, ref ext_args) = self.instances[idx];
-                        self.subst(p.ty, ext, ext_args)
-                    }
-                    None => p.ty,
-                };
+                let p_ty = self.resolve_dep_param_ty(f, h, inst_idx, p.ty, &binders)?;
                 let sub = self.subst(p_ty, f, &ct_args);
                 let Type::Fn { params: fn_params, .. } = self.s.types.get(sub) else { continue };
                 let arity_ok = if is_block {

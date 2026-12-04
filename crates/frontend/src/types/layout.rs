@@ -266,8 +266,12 @@ impl<'a> Sizer<'a> {
                 self.lanes(ctx.intern_type(Ir::Float(kind)), *lanes)
             }
             Type::Unit | Type::Never => self.tuple(&[]),
-            // a function value is a function pointer; a raw pointer is an address
-            Type::Fn { .. } | Type::Ptr { .. } => ctx.intern_type(Ir::Ptr),
+            // a raw pointer is an address; a function/closure value is `{ fn_ptr, env_ptr }` (16 B, 2 registers)
+            Type::Ptr { .. } => ctx.intern_type(Ir::Ptr),
+            Type::Fn { .. } => {
+                let ptr = ctx.intern_type(Ir::Ptr);
+                self.tuple(&[ptr, ptr])
+            }
             Type::Tuple { elems, .. } => {
                 let mut tys = SmallVec::<[IrType; 4]>::new();
                 for &e in elems.iter() {

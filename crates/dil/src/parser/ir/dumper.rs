@@ -572,6 +572,11 @@ impl<'a> Writer<'a> {
     ) -> fmt::Result {
         self.output.write_str("{\n")?;
         self.indent();
+        let elide = if module.region(region).blocks.len() == 1 {
+            elide
+        } else {
+            None
+        };
         for (i, &block) in module.region(region).blocks.iter().enumerate() {
             if i == 0 && !entry_header {
                 self.write_block_ops_eliding(ctx, module, block, elide)?;

@@ -144,6 +144,211 @@ fn function_of(module: &Module, mut op: OpId) -> Option<OpId> {
     }
 }
 
+/// Flattens single-block `scf.execute_region` ops inside `body` (e.g. from `#ir { ... }` blocks
+/// and inlined functions) so LICM and bounds-check elimination see their ops directly in `body`.
+fn flatten_single_block_exec_regions(
+    ed: &mut Editor<'_>,
+    body: crate::parser::ir::ids::BlockId,
+) -> u64 {
+    let mut flattened = 0u64;
+    loop {
+        let mut changed = false;
+        let ops: Vec<OpId> = ed.module().block_ops(body).collect();
+        for op in ops {
+            if !ed.module().ops.contains(op) || ed.module().op(op).parent != body {
+                continue;
+            }
+            let plan = {
+                let m = ed.module();
+                let d = m.op(op);
+                if m.get_string(d.name) != "scf.execute_region" || d.regions.len() != 1 {
+                    continue;
+                }
+                let reg = m.region(d.regions[0]);
+                if reg.blocks.len() != 1 {
+                    continue;
+                }
+                let inner_blk = reg.blocks[0];
+                if !m.block(inner_blk).args.is_empty() {
+                    continue;
+                }
+                let inner_ops: Vec<OpId> = m.block_ops(inner_blk).collect();
+                let Some(&last) = inner_ops.last() else {
+                    continue;
+                };
+                let ld = m.op(last);
+                if m.get_string(ld.name) != "scf.yield" || ld.operands.len() != d.results.len() {
+                    continue;
+                }
+                let pairs: Vec<(ValueId, ValueId)> = d
+                    .results
+                    .iter()
+                    .zip(ld.operands.iter())
+                    .map(|(&(res, _), u)| (res, u.value))
+                    .collect();
+                let body_ops: Vec<OpId> = inner_ops[..inner_ops.len() - 1].to_vec();
+                (body_ops, pairs)
+            };
+            let (body_ops, pairs) = plan;
+            for inner_op in body_ops {
+                ed.move_before(inner_op, op);
+            }
+            for (res, val) in pairs {
+                ed.replace_all_uses(res, val);
+            }
+            ed.erase_op(op);
+            flattened += 1;
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+    flattened
+}
+
+/// Forwards `llvm.load (llvm.getelementptr %alloca[%const_k])` when `%alloca` is a non-escaping
+/// local `llvm.alloca` written once in `body` with an `array.make` value, replacing the load with
+/// `array.make`'s `k`-th operand. This eliminates temporary coordinate-array spills from inlined
+/// variadic `...[R] i: usize` indexing (`i[0]`, `i[1]`, ...) so axis bounds checks collapse cleanly.
+fn forward_local_array_loads(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    body: crate::parser::ir::ids::BlockId,
+) -> u64 {
+    let mut forwarded = 0u64;
+    let ops: Vec<OpId> = ed.module().block_ops(body).collect();
+    for load_op in ops {
+        if !ed.module().ops.contains(load_op) || ed.module().op(load_op).parent != body {
+            continue;
+        }
+        let replacement = {
+            let m_ir = ed.module();
+            let ld = m_ir.op(load_op);
+            if m_ir.get_string(ld.name) != "llvm.load"
+                || ld.operands.len() != 1
+                || ld.results.len() != 1
+            {
+                continue;
+            }
+            let load_res = ld.results[0].0;
+            let gep_v = ld.operands[0].value;
+            let ValueDef::OpResult { op: gep_op } = m_ir.value(gep_v).def else {
+                continue;
+            };
+            let gd = m_ir.op(gep_op);
+            if m_ir.get_string(gd.name) != "llvm.getelementptr" || gd.operands.len() != 2 {
+                continue;
+            }
+            let alloca_v = gd.operands[0].value;
+            let mut idx_v = gd.operands[1].value;
+            while let ValueDef::OpResult { op: cast_op } = m_ir.value(idx_v).def
+                && matches!(
+                    m_ir.get_string(m_ir.op(cast_op).name),
+                    "arith.index_cast" | "arith.index_castui"
+                )
+                && let Some(u) = m_ir.op(cast_op).operands.first()
+            {
+                idx_v = u.value;
+            }
+            let m = Matchers::new(m_ir, ctx);
+            let Some(k) = m.const_int(idx_v).and_then(|i| usize::try_from(i).ok()) else {
+                continue;
+            };
+            let ValueDef::OpResult { op: alloca_op } = m_ir.value(alloca_v).def else {
+                continue;
+            };
+            if m_ir.get_string(m_ir.op(alloca_op).name) != "llvm.alloca"
+                || m_ir.op(alloca_op).parent != body
+            {
+                continue;
+            }
+            // Verify `%alloca` has exactly one store (from `array.make`) and only read-only GEP uses.
+            let mut store_op: Option<OpId> = None;
+            let mut safe = true;
+            for u in ed.uses().uses_of(alloca_v) {
+                let ud = m_ir.op(u.op);
+                match m_ir.get_string(ud.name) {
+                    "llvm.store" if ud.operands.len() == 2 && ud.operands[1].value == alloca_v => {
+                        if store_op.is_some() || ud.parent != body {
+                            safe = false;
+                            break;
+                        }
+                        store_op = Some(u.op);
+                    }
+                    "llvm.getelementptr" if ud.operands.first().is_some_and(|x| x.value == alloca_v) => {
+                        if ud.results.len() != 1 {
+                            safe = false;
+                            break;
+                        }
+                        let gres = ud.results[0].0;
+                        if !ed.uses().uses_of(gres).iter().all(|gu| {
+                            m_ir.get_string(m_ir.op(gu.op).name) == "llvm.load"
+                        }) {
+                            safe = false;
+                            break;
+                        }
+                    }
+                    _ => {
+                        safe = false;
+                        break;
+                    }
+                }
+            }
+            let Some(store_op) = store_op.filter(|_| safe) else {
+                continue;
+            };
+            // Ensure `store_op` precedes `load_op` in `body`.
+            let mut saw_store = false;
+            for b_op in m_ir.block_ops(body) {
+                if b_op == store_op {
+                    saw_store = true;
+                    break;
+                }
+                if b_op == load_op {
+                    break;
+                }
+            }
+            if !saw_store {
+                continue;
+            }
+            let arr_v = m_ir.op(store_op).operands[0].value;
+            let ValueDef::OpResult { op: arr_op } = m_ir.value(arr_v).def else {
+                continue;
+            };
+            let ad = m_ir.op(arr_op);
+            if m_ir.get_string(ad.name) != "array.make" {
+                continue;
+            }
+            let Some(elem_v) = ad.operands.get(k).map(|u| u.value) else {
+                continue;
+            };
+            if m_ir.value(elem_v).ty != m_ir.value(load_res).ty {
+                continue;
+            }
+            (load_res, elem_v, gep_op, gep_v, store_op, alloca_op, alloca_v)
+        };
+        let (load_res, elem_v, gep_op, gep_v, store_op, alloca_op, alloca_v) = replacement;
+        ed.replace_all_uses(load_res, elem_v);
+        ed.erase_op(load_op);
+        if ed.module().ops.contains(gep_op) && !ed.uses().has_uses(gep_v) {
+            ed.erase_op(gep_op);
+        }
+        // If only the single store still uses `%alloca`, clean up the dead store and alloca too!
+        if ed.module().ops.contains(store_op)
+            && ed.uses().uses_of(alloca_v).len() == 1
+            && ed.uses().uses_of(alloca_v)[0].op == store_op
+        {
+            ed.erase_op(store_op);
+            if ed.module().ops.contains(alloca_op) && !ed.uses().has_uses(alloca_v) {
+                ed.erase_op(alloca_op);
+            }
+        }
+        forwarded += 1;
+    }
+    forwarded
+}
+
 fn hoist(
     ed: &mut Editor<'_>,
     ctx: &Context,
@@ -167,8 +372,9 @@ fn hoist(
     let Some(&fregion) = ed.module().op(func).regions.first() else {
         return 0;
     };
+    let mut moved = flatten_single_block_exec_regions(ed, body);
+    moved += forward_local_array_loads(ed, ctx, body);
     let roots = roots_of(ed, ctx, func, fregion, modes);
-    let mut moved = 0u64;
     loop {
         let mut again = false;
         let ops: Vec<OpId> = ed.module().block_ops(body).collect();
@@ -189,6 +395,453 @@ fn hoist(
     moved
         + hoist_buffers(ed, ctx, l, body, &roots, modes)
         + hoist_dyn_lookups(ed, ctx, l, body)
+        + hoist_bounds_asserts(ed, ctx, l, body, pure)
+}
+
+#[derive(Clone, Copy)]
+enum LoopBound {
+    Const(i64),
+    Value(ValueId),
+}
+
+struct LoopBounds {
+    iv: ValueId,
+    lb: LoopBound,
+    ub: LoopBound,
+    step: i64,
+}
+
+/// Extracts `(iv, lb, ub, step)` for an `scf.for` or `affine.for` loop when `step > 0`.
+fn loop_bounds(module: &Module, ctx: &Context, l: OpId, body: crate::parser::ir::ids::BlockId) -> Option<LoopBounds> {
+    let iv = *module.block(body).args.first()?;
+    let m = Matchers::new(module, ctx);
+    let data = module.op(l);
+    if module.get_string(data.name) == "scf.for" {
+        let lb_v = data.operands.first()?.value;
+        let ub_v = data.operands.get(1)?.value;
+        let step_v = data.operands.get(2)?.value;
+        let step = m.const_int(step_v).and_then(|i| i64::try_from(i).ok())?;
+        if step <= 0 {
+            return None;
+        }
+        let lb = m
+            .const_int(lb_v)
+            .and_then(|i| i64::try_from(i).ok())
+            .map_or(LoopBound::Value(lb_v), LoopBound::Const);
+        let ub = m
+            .const_int(ub_v)
+            .and_then(|i| i64::try_from(i).ok())
+            .map_or(LoopBound::Value(ub_v), LoopBound::Const);
+        return Some(LoopBounds { iv, lb, ub, step });
+    }
+    if module.get_string(data.name) == "affine.for" {
+        let step = m.int_attr(l, "step").and_then(|i| i.to_i64()).unwrap_or(1);
+        if step <= 0 {
+            return None;
+        }
+        let mut op_idx = 0usize;
+        let lb = if let Some(c) = m.int_attr(l, "lower_bound").and_then(|i| i.to_i64()) {
+            LoopBound::Const(c)
+        } else {
+            let v = data.operands.get(op_idx)?.value;
+            op_idx += 1;
+            m.const_int(v)
+                .and_then(|i| i64::try_from(i).ok())
+                .map_or(LoopBound::Value(v), LoopBound::Const)
+        };
+        let ub = if let Some(c) = m.int_attr(l, "upper_bound").and_then(|i| i.to_i64()) {
+            LoopBound::Const(c)
+        } else {
+            let v = data.operands.get(op_idx)?.value;
+            m.const_int(v)
+                .and_then(|i| i64::try_from(i).ok())
+                .map_or(LoopBound::Value(v), LoopBound::Const)
+        };
+        return Some(LoopBounds { iv, lb, ub, step });
+    }
+    None
+}
+
+/// What a loop-dependent `index` expression represents relative to the loop's induction variable `iv`.
+#[derive(Clone, Copy)]
+enum IvExpr {
+    /// `iv + offset` (`offset >= 0`).
+    PlusConst(i64),
+    /// `(bound - 1) - iv` (reversed 1D indexing, e.g. `Rev` adapter).
+    RevFrom(ValueId),
+}
+
+fn match_iv_expr(module: &Module, ctx: &Context, v: ValueId, iv: ValueId, l: OpId) -> Option<IvExpr> {
+    if v == iv {
+        return Some(IvExpr::PlusConst(0));
+    }
+    let ValueDef::OpResult { op } = module.value(v).def else {
+        return None;
+    };
+    let d = module.op(op);
+    let m = Matchers::new(module, ctx);
+    match module.get_string(d.name) {
+        "arith.index_cast" | "arith.index_castui" => {
+            let inner = d.operands.first()?.value;
+            match_iv_expr(module, ctx, inner, iv, l)
+        }
+        "arith.addi" if d.operands.len() == 2 => {
+            let (a, b) = (d.operands[0].value, d.operands[1].value);
+            if let Some(c) = m.const_int(b).and_then(|i| i64::try_from(i).ok())
+                && c >= 0
+                && let Some(IvExpr::PlusConst(prev)) = match_iv_expr(module, ctx, a, iv, l)
+            {
+                return prev.checked_add(c).map(IvExpr::PlusConst);
+            }
+            if let Some(c) = m.const_int(a).and_then(|i| i64::try_from(i).ok())
+                && c >= 0
+                && let Some(IvExpr::PlusConst(prev)) = match_iv_expr(module, ctx, b, iv, l)
+            {
+                return prev.checked_add(c).map(IvExpr::PlusConst);
+            }
+            None
+        }
+        "arith.subi" if d.operands.len() == 2 => {
+            let (a, b) = (d.operands[0].value, d.operands[1].value);
+            if matches!(match_iv_expr(module, ctx, b, iv, l), Some(IvExpr::PlusConst(0))) {
+                // `((bound - 1) - iv)`
+                if let ValueDef::OpResult { op: a_op } = module.value(a).def {
+                    let ad = module.op(a_op);
+                    if module.get_string(ad.name) == "arith.subi"
+                        && ad.operands.len() == 2
+                        && m.const_int(ad.operands[1].value) == Some(1)
+                        && !inside(module, ad.operands[0].value, l)
+                    {
+                        return Some(IvExpr::RevFrom(ad.operands[0].value));
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// True if an earlier op in `body` may perform an observable external side effect (such as I/O),
+/// in which case we avoid eager hoisting that could trap before that side effect runs.
+fn has_prior_observable_effect(
+    module: &Module,
+    ctx: &Context,
+    body: crate::parser::ir::ids::BlockId,
+    until: OpId,
+    pure: &ahash::AHashSet<IdentifierId>,
+) -> bool {
+    for op in module.block_ops(body) {
+        if op == until {
+            return false;
+        }
+        let d = module.op(op);
+        let name = module.get_string(d.name);
+        if d.flags.contains(OpFlags::PURE)
+            || matches!(
+                name,
+                "cf.assert"
+                    | "memref.load"
+                    | "memref.store"
+                    | "memref.alloca"
+                    | "llvm.load"
+                    | "llvm.store"
+                    | "llvm.alloca"
+                    | "scf.yield"
+                    | "affine.yield"
+            )
+        {
+            continue;
+        }
+        if name == "func.call"
+            && let Some(callee) = callee_name(module, ctx, op)
+            && pure.contains(&callee)
+        {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+/// Eliminates provably-true bounds `cf.assert` ops inside `l` (Level 1) and hoists unconditional
+/// loop-invariant or affine induction-variable bounds checks before `l` (Level 2).
+/// Runs innermost-first (with `licm`), so N-D tensor loop nests hoist all axis checks completely out!
+fn hoist_bounds_asserts(
+    ed: &mut Editor<'_>,
+    ctx: &Context,
+    l: OpId,
+    body: crate::parser::ir::ids::BlockId,
+    pure: &ahash::AHashSet<IdentifierId>,
+) -> u64 {
+    use crate::parser::ir::{
+        attr::AttrValue,
+        ids::TypeId,
+        loc::TokenSpanIndex,
+        types::Type,
+    };
+
+    let Some(bounds) = loop_bounds(ed.module(), ctx, l, body) else {
+        return 0;
+    };
+    let certain = runs(ed.module(), ctx, l);
+    let idx_ty = ctx.intern_type(Type::Index);
+    let i1_ty = ctx.intern_type(Type::Integer(1));
+    let mut moved = 0u64;
+
+    let make_const = |ed: &mut Editor<'_>, val: i64, ty: TypeId| -> ValueId {
+        let id = ed.module().intern_int(i128::from(val));
+        let inner = ctx.intern_attr(AttrValue::Int(id, TokenSpanIndex::INVALID));
+        let typed = ctx.intern_attr(AttrValue::Typed {
+            value: inner,
+            ty,
+            span: TokenSpanIndex::INVALID,
+        });
+        let c = ed.create_op_before(ctx, l, "arith.constant", &[], &[ty], &[("value", typed)]);
+        ed.module().op(c).results[0].0
+    };
+    let make_cmp = |ed: &mut Editor<'_>, pred: &str, a: ValueId, b: ValueId| -> ValueId {
+        let pid = ed.module().intern_string(pred);
+        let pattr = ctx.intern_attr(AttrValue::Str(pid, TokenSpanIndex::INVALID));
+        let cmp = ed.create_op_before(ctx, l, "arith.cmpi", &[a, b], &[i1_ty], &[("predicate", pattr)]);
+        ed.module().op(cmp).results[0].0
+    };
+    let bound_value = |ed: &mut Editor<'_>, b: LoopBound, ty: TypeId| -> ValueId {
+        match b {
+            LoopBound::Const(c) => make_const(ed, c, ty),
+            LoopBound::Value(v) => {
+                let vty = ed.module().value(v).ty;
+                if vty == ty {
+                    v
+                } else {
+                    let cast = ed.create_op_before(ctx, l, "arith.index_castui", &[v], &[ty], &[]);
+                    ed.module().op(cast).results[0].0
+                }
+            }
+        }
+    };
+    // Returns `(!runs) || check` where `runs = (lb < ub)`.
+    let guard_by_runs = |ed: &mut Editor<'_>, check: ValueId| -> ValueId {
+        if certain {
+            return check;
+        }
+        let lb_v = bound_value(ed, bounds.lb, idx_ty);
+        let ub_v = bound_value(ed, bounds.ub, idx_ty);
+        let loop_runs = make_cmp(ed, "slt", lb_v, ub_v);
+        let one_i1 = make_const(ed, 1, i1_ty);
+        let not_runs_op = ed.create_op_before(ctx, l, "arith.xori", &[loop_runs, one_i1], &[i1_ty], &[]);
+        let not_runs = ed.module().op(not_runs_op).results[0].0;
+        let guarded_op = ed.create_op_before(ctx, l, "arith.ori", &[not_runs, check], &[i1_ty], &[]);
+        ed.module().op(guarded_op).results[0].0
+    };
+
+    let ops: Vec<OpId> = ed.module().block_ops(body).collect();
+    for op in ops {
+        if !ed.module().ops.contains(op) || ed.module().op(op).parent != body {
+            continue;
+        }
+        if ed.module().get_string(ed.module().op(op).name) != "cf.assert" {
+            continue;
+        }
+        let (cond, extras_invariant, loc) = {
+            let m = ed.module();
+            let d = m.op(op);
+            let Some(c) = d.operands.first().map(|u| u.value) else {
+                continue;
+            };
+            let extras_ok = d.operands.iter().skip(1).all(|u| !inside(m, u.value, l));
+            (c, extras_ok, d.loc)
+        };
+
+        // Case 0: Loop-invariant `cf.assert` (e.g. outer axis check inside inner N-D loop, or constant `0 < 2`).
+        if !inside(ed.module(), cond, l) {
+            // Erase trivially-true constant `arith.cmpi ult, C1, C2` (`0 <= C1 < C2`) immediately!
+            let trivial_true = {
+                let module = ed.module();
+                let m = Matchers::new(module, ctx);
+                if let ValueDef::OpResult { op: cmp_op } = module.value(cond).def
+                    && module.get_string(module.op(cmp_op).name) == "arith.cmpi"
+                    && module.op(cmp_op).operands.len() == 2
+                    && matches!(
+                        m.attr(cmp_op, "predicate"),
+                        Some(AttrValue::Str(s, _)) if module.get_string(*s) == "ult"
+                    )
+                    && let (Some(a), Some(b)) = (
+                        m.const_int(module.op(cmp_op).operands[0].value),
+                        m.const_int(module.op(cmp_op).operands[1].value),
+                    )
+                {
+                    a >= 0 && b >= 0 && a < b
+                } else {
+                    m.const_int(cond) == Some(1)
+                }
+            };
+            if trivial_true {
+                ed.erase_op(op);
+                moved += 1;
+                continue;
+            }
+            if !extras_invariant || has_prior_observable_effect(ed.module(), ctx, body, op, pure) {
+                continue;
+            }
+            ed.set_loc(loc);
+            let hoisted_cond = guard_by_runs(ed, cond);
+            ed.set_operand(op, 0, hoisted_cond);
+            ed.move_before(op, l);
+            moved += 1;
+            continue;
+        }
+
+        // Peel any loop-invariant `arith.ori %guard, %inner` wrappers (e.g. from inner-loop hoisting
+        // in N-D tensor loop nests: `forall i: (G || P(i)) <=> G || (forall i: P(i))`).
+        let mut or_guards: Vec<ValueId> = Vec::new();
+        let mut inner_cond = cond;
+        loop {
+            let module = ed.module();
+            let ValueDef::OpResult { op: def_op } = module.value(inner_cond).def else {
+                break;
+            };
+            let dd = module.op(def_op);
+            if module.get_string(dd.name) != "arith.ori" || dd.operands.len() != 2 {
+                break;
+            }
+            let (a, b) = (dd.operands[0].value, dd.operands[1].value);
+            if !inside(module, a, l) && inside(module, b, l) {
+                or_guards.push(a);
+                inner_cond = b;
+            } else if !inside(module, b, l) && inside(module, a, l) {
+                or_guards.push(b);
+                inner_cond = a;
+            } else {
+                break;
+            }
+        }
+
+        // Inspect `inner_cond = arith.cmpi ult, %lhs, %rhs`.
+        let cmp_info = {
+            let module = ed.module();
+            let ValueDef::OpResult { op: cmp_op } = module.value(inner_cond).def else {
+                continue;
+            };
+            let cd = module.op(cmp_op);
+            if module.get_string(cd.name) != "arith.cmpi" || cd.operands.len() != 2 {
+                continue;
+            }
+            let m = Matchers::new(module, ctx);
+            let pred = match m.attr(cmp_op, "predicate") {
+                Some(AttrValue::Str(s, _)) => Some(module.get_string(*s)),
+                Some(AttrValue::Id(id, _)) => Some(module.get_ident(*id)),
+                _ => None,
+            };
+            if pred != Some("ult") {
+                continue;
+            }
+            let lhs = cd.operands[0].value;
+            let rhs = cd.operands[1].value;
+            if inside(module, rhs, l) {
+                continue;
+            }
+            let rhs_const = m.const_int(rhs).and_then(|i| i64::try_from(i).ok());
+            let rhs_ty = module.value(rhs).ty;
+            let iv_expr = match_iv_expr(module, ctx, lhs, bounds.iv, l);
+            (cmp_op, rhs, rhs_const, rhs_ty, iv_expr)
+        };
+        let (cmp_op, rhs, rhs_const, rhs_ty, Some(iv_expr)) = cmp_info else {
+            continue;
+        };
+
+        // Only unsigned index bounds (`lb >= 0`, `step == 1` for hoisting; any `step > 0` for tautology).
+        let LoopBound::Const(lo) = bounds.lb else {
+            continue;
+        };
+        if lo < 0 {
+            continue;
+        }
+
+        // Level 1: Tautology elimination (always 100% sound — check can NEVER fail!).
+        let always_true = match iv_expr {
+            IvExpr::PlusConst(0) => match (bounds.ub, rhs_const) {
+                (LoopBound::Value(ub_v), _) if ub_v == rhs => true,
+                (LoopBound::Const(hi), Some(r)) if hi <= r => true,
+                _ => false,
+            },
+            IvExpr::RevFrom(rev_bound) if lo == 0 && rev_bound == rhs => match (bounds.ub, rhs_const) {
+                (LoopBound::Value(ub_v), _) if ub_v == rhs => true,
+                (LoopBound::Const(hi), Some(r)) if hi <= r => true,
+                _ => false,
+            },
+            _ => false,
+        };
+        if always_true {
+            ed.erase_op(op);
+            // Clean up dead `arith.ori` / `arith.cmpi` ops if they were only feeding this `cf.assert`.
+            if cond != inner_cond
+                && let ValueDef::OpResult { op: or_op } = ed.module().value(cond).def
+                && ed.module().ops.contains(or_op)
+                && !ed.uses().has_uses(cond)
+            {
+                ed.erase_op(or_op);
+            }
+            if ed.module().ops.contains(cmp_op) && !ed.uses().has_uses(inner_cond) {
+                ed.erase_op(cmp_op);
+            }
+            moved += 1;
+            continue;
+        }
+
+        // Level 2: Hoist `iv + offset < rhs` (`step == 1`) before the loop!
+        let IvExpr::PlusConst(offset) = iv_expr else {
+            continue;
+        };
+        if bounds.step != 1
+            || !extras_invariant
+            || has_prior_observable_effect(ed.module(), ctx, body, op, pure)
+        {
+            continue;
+        }
+
+        ed.set_loc(loc);
+        let ub_v = bound_value(ed, bounds.ub, rhs_ty);
+        let mut hoisted_cond = if offset == 0 {
+            let ub_le_rhs = make_cmp(ed, "ule", ub_v, rhs);
+            if lo == 0 {
+                // When `lo == 0`, if `ub == 0` (0 iterations), `0 <= rhs` (`ule`) is already true!
+                ub_le_rhs
+            } else {
+                guard_by_runs(ed, ub_le_rhs)
+            }
+        } else {
+            // Overflow-safe check for `(ub - 1) + offset < rhs` <=> `offset <= rhs && ub <= rhs - offset`:
+            let off_v = make_const(ed, offset, rhs_ty);
+            let off_le_rhs = make_cmp(ed, "ule", off_v, rhs);
+            let lim_op = ed.create_op_before(ctx, l, "arith.subi", &[rhs, off_v], &[rhs_ty], &[]);
+            let lim = ed.module().op(lim_op).results[0].0;
+            let ub_le_lim = make_cmp(ed, "ule", ub_v, lim);
+            let both_op = ed.create_op_before(ctx, l, "arith.andi", &[off_le_rhs, ub_le_lim], &[i1_ty], &[]);
+            let both = ed.module().op(both_op).results[0].0;
+            guard_by_runs(ed, both)
+        };
+        // Re-apply any peeled loop-invariant `arith.ori` guards (`G || hoisted_cond`).
+        for g in or_guards.into_iter().rev() {
+            let or_op = ed.create_op_before(ctx, l, "arith.ori", &[g, hoisted_cond], &[i1_ty], &[]);
+            hoisted_cond = ed.module().op(or_op).results[0].0;
+        }
+        ed.set_operand(op, 0, hoisted_cond);
+        ed.move_before(op, l);
+        if cond != inner_cond
+            && let ValueDef::OpResult { op: or_op } = ed.module().value(cond).def
+            && ed.module().ops.contains(or_op)
+            && !ed.uses().has_uses(cond)
+        {
+            ed.erase_op(or_op);
+        }
+        if ed.module().ops.contains(cmp_op) && !ed.uses().has_uses(inner_cond) {
+            ed.erase_op(cmp_op);
+        }
+        moved += 1;
+    }
+
+    moved
 }
 
 /// Hoists loop-invariant vtable function-pointer loads out of `dyn.call` ops inside `body`,
@@ -525,7 +1178,11 @@ mod tests {
 
     /// Where `what` is, relative to the loop: before it, or inside.
     fn before_loop(text: &str, what: &str) -> bool {
-        text.find(what).expect("present") < text.find("scf.for").expect("a loop")
+        let loop_pos = text
+            .find("scf.for")
+            .or_else(|| text.find("affine.for"))
+            .expect("a loop");
+        text.find(what).expect("present") < loop_pos
     }
 
     const HEAD: &str = " %c0 = arith.constant 0 : index\n %c1 = arith.constant 1 : index\n";
@@ -677,5 +1334,64 @@ func.func @main(%n: index) -> i64 {
         let vm = Vm::new();
         vm.add_source(&text).unwrap();
         assert_eq!(vm.call("main", &[Value::Int(4)]).unwrap(), Value::Int(40));
+    }
+
+    #[test]
+    fn licm_eliminates_and_hoists_bounds_asserts_across_1d_and_2d_loops() {
+        // 1. Level 1 tautology elimination: `i < n` inside `0..n` is completely erased (0 asserts left).
+        let taut = after(
+            "func.func @f(%n: index) {\n  affine.for %i = 0 to %n {\n    %ok = arith.cmpi ult, %i, %n : index\n    cf.assert %ok, \"index out of bounds\"\n  }\n  func.return\n}",
+        );
+        assert!(!taut.contains("cf.assert"), "tautological bounds assert must be erased:\n{taut}");
+
+        // 2. Level 2 hoisting: `i < len` inside `0..n` hoists to `n <= len` before the loop!
+        let hoisted = after(
+            "func.func @f(%n: index, %len: index) {\n  affine.for %i = 0 to %n {\n    %ok = arith.cmpi ult, %i, %len : index\n    cf.assert %ok, \"index out of bounds\"\n  }\n  func.return\n}",
+        );
+        assert!(before_loop(&hoisted, "cf.assert"), "bounds assert must hoist before loop:\n{hoisted}");
+        assert_eq!(hoisted.matches("cf.assert").count(), 1, "{hoisted}");
+        assert!(hoisted.contains("ule"), "expected hoisted `ule` check:\n{hoisted}");
+
+        // 3. Stencil offset `i + 1 < len` hoists before the loop!
+        let stencil = after(
+            "func.func @f(%n: index, %len: index) {\n  %c1 = arith.constant 1 : index\n  affine.for %i = 0 to %n {\n    %ip1 = arith.addi %i, %c1 : index\n    %ok = arith.cmpi ult, %ip1, %len : index\n    cf.assert %ok, \"stencil out of bounds\"\n  }\n  func.return\n}",
+        );
+        assert!(before_loop(&stencil, "cf.assert"), "stencil bounds assert must hoist before loop:\n{stencil}");
+        assert_eq!(stencil.matches("cf.assert").count(), 1, "{stencil}");
+
+        // 4. Nested 2D tensor loop: BOTH `i < rows` AND `j < cols` hoist completely out of both loops!
+        let nd = after(
+            "func.func @f(%h: index, %w: index, %rows: index, %cols: index) {\n  affine.for %i = 0 to %h {\n    affine.for %j = 0 to %w {\n      %ok_r = arith.cmpi ult, %i, %rows : index\n      cf.assert %ok_r, \"row oob\"\n      %ok_c = arith.cmpi ult, %j, %cols : index\n      cf.assert %ok_c, \"col oob\"\n    }\n  }\n  func.return\n}",
+        );
+        let first_loop = nd.find("affine.for").unwrap();
+        let after_first_loop = &nd[first_loop..];
+        assert!(
+            !after_first_loop.contains("cf.assert"),
+            "all 2D bounds asserts must hoist outside outer loop:\n{nd}"
+        );
+        assert_eq!(nd.matches("cf.assert").count(), 2, "{nd}");
+
+        // 5. Prior impure call blocks Level 2 hoisting (preserves observable side effects before trap).
+        let impure = after(
+            "func.func private @log(index)\nfunc.func @f(%n: index, %len: index) {\n  affine.for %i = 0 to %n {\n    func.call @log(%i) : (index) -> ()\n    %ok = arith.cmpi ult, %i, %len : index\n    cf.assert %ok, \"oob\"\n  }\n  func.return\n}",
+        );
+        assert!(
+            !before_loop(&impure, "cf.assert"),
+            "must NOT hoist assert past impure call:\n{impure}"
+        );
+
+        // 6. Verify hoisted checks semantically on VM (in-bounds, empty-loop, out-of-bounds).
+        use crate::vm::{Value, Vm};
+        let vm = Vm::new();
+        vm.add_source(&hoisted).unwrap();
+        assert!(vm.call("f", &[Value::Int(4), Value::Int(4)]).is_ok());
+        assert!(vm.call("f", &[Value::Int(0), Value::Int(0)]).is_ok());
+        assert!(vm.call("f", &[Value::Int(5), Value::Int(4)]).is_err());
+
+        let vm_stencil = Vm::new();
+        vm_stencil.add_source(&stencil).unwrap();
+        assert!(vm_stencil.call("f", &[Value::Int(3), Value::Int(4)]).is_ok());
+        assert!(vm_stencil.call("f", &[Value::Int(0), Value::Int(0)]).is_ok());
+        assert!(vm_stencil.call("f", &[Value::Int(4), Value::Int(4)]).is_err());
     }
 }

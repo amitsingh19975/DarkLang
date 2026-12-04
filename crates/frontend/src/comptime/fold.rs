@@ -154,6 +154,7 @@ pub struct Folder<'a> {
     pub binder_base: u16,
     /// `(ty, name)` currently being inferred by `traits::inferred_assoc_of` (guards against cyclic self-references).
     pub(crate) inferring_assocs: SmallVec<[(TypeId, IdentifierId); 4]>,
+    pub(crate) checking_exts: SmallVec<[(EntityId, TypeId); 4]>,
     /// Temporary `(ty, name, value)` bindings active while folding trait requirement signatures against inferred assocs.
     pub(crate) assoc_overrides: SmallVec<[(TypeId, IdentifierId, CtValue); 4]>,
 }
@@ -172,6 +173,7 @@ impl<'a> Folder<'a> {
             binders: None,
             binder_base: 0,
             inferring_assocs: SmallVec::new(),
+            checking_exts: SmallVec::new(),
             assoc_overrides: SmallVec::new(),
         }
     }
@@ -189,6 +191,7 @@ impl<'a> Folder<'a> {
             binders: None,
             binder_base: 0,
             inferring_assocs: SmallVec::new(),
+            checking_exts: SmallVec::new(),
             assoc_overrides: SmallVec::new(),
         }
     }
@@ -362,6 +365,13 @@ impl<'a> Folder<'a> {
                 let index = self.binder_base + index as u16;
                 Ok(CtValue::Type(self.s.types.intern(Type::Param { owner, index })))
             }
+            K::Binder | K::BakeBinder => {
+                let name = self.ident(env.file, tree.child(n, 0)).0;
+                match env.get(name) {
+                    Some(v) => Ok(v.clone()),
+                    None => self.fail(env, n, Problem::NeedsVm),
+                }
+            }
             // restricted integer types are not in the type table yet
             K::Within => self.fail(env, n, Problem::NotBuiltYet("a restricted integer type (`T within lo..=hi`)")),
             K::Binary => self.binary(env, n),
@@ -524,15 +534,40 @@ impl<'a> Folder<'a> {
                     }
                 }
                 let members = crate::types::traits::members_of(self, env.file, t, Some(name))?;
-                if let [(m, ext_args)] = &members[..] {
-                    let owner = self.s.entities.get(*m).owner;
-                    let val = self.entity(env, n, *m)?;
-                    return Ok(match (val, owner) {
-                        (CtValue::Type(mt), Some(ext)) if !ext_args.is_empty() => {
-                            CtValue::Type(crate::types::subst::subst(self.s, mt, ext, ext_args))
+                if !members.is_empty() {
+                    let mut agreed: Option<CtValue> = None;
+                    let mut conflict = false;
+                    for (m, ext_args) in &members {
+                        let owner = self.s.entities.get(*m).owner;
+                        let val = self.entity(env, n, *m)?;
+                        let resolved = match (val, owner) {
+                            (CtValue::Param { owner: po, index }, Some(ext)) if po == ext => {
+                                ext_args.get(index as usize).cloned().unwrap_or(CtValue::Param { owner: po, index })
+                            }
+                            (CtValue::Type(mt), Some(ext)) if !ext_args.is_empty() => {
+                                if let Type::Param { owner: po, index } = *self.s.types.get(mt)
+                                    && po == ext
+                                    && let Some(arg) = ext_args.get(index as usize)
+                                {
+                                    arg.clone()
+                                } else {
+                                    CtValue::Type(crate::types::subst::subst(self.s, mt, ext, ext_args))
+                                }
+                            }
+                            (v, _) => v,
+                        };
+                        match &agreed {
+                            None => agreed = Some(resolved),
+                            Some(prev) if *prev == resolved => {}
+                            Some(_) => {
+                                conflict = true;
+                                break;
+                            }
                         }
-                        (v, _) => v,
-                    });
+                    }
+                    if !conflict && let Some(v) = agreed {
+                        return Ok(v);
+                    }
                 }
                 if members.is_empty()
                     && let Some(inferred) = crate::types::traits::inferred_assoc_of(self, env.file, t, name)?

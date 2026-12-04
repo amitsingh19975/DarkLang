@@ -18,7 +18,7 @@ use dark_lang_common::index::Index;
 use dark_lang_common::value_store::IdentifierId;
 use smallvec::SmallVec;
 
-use self::core::{Arg, Body, CoreId, CoreRange, Kind, Local, LocalId, LoopId, Node, Place, Root};
+use self::core::{Arg, Body, ClosureBody, ClosureCapture, CoreId, CoreRange, Kind, Local, LocalId, LoopId, Node, Place, Root};
 use crate::check::side::{CheckedQuote, ExpandedCode, Resolution, Side, SpliceValue};
 use crate::comptime::expansion::{ExpansionLoc, ExpansionRange, SpliceSpanMap, node_byte_span};
 use crate::comptime::value::CtValue;
@@ -82,7 +82,10 @@ fn run(
         items: Vec::with_capacity(est_nodes),
         fields: Vec::new(),
         exp_locs: Vec::new(),
+        closures: Vec::new(),
+        closure_state: None,
         local_of: SmallVec::new(),
+        ref_locals: SmallVec::new(),
         current_scope: 0,
         next_scope: 1,
         expansion_at: None,
@@ -120,6 +123,7 @@ fn run(
         items: d.items,
         fields: d.fields,
         exp_locs: d.exp_locs,
+        closures: d.closures,
         root,
     })
 }
@@ -159,6 +163,33 @@ pub(super) struct QuoteFrame<'a> {
     pub(super) splices: Option<&'a [(NodeId, SpliceValue)]>,
 }
 
+/// Identifies an outer binding captured by a closure.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum OuterKey {
+    Local(u32, NodeId),
+    Param(u16),
+}
+
+/// Snapshot of an outer binding available for capture by a child closure.
+#[derive(Clone, Copy)]
+pub(super) struct OuterSource {
+    pub(super) key: OuterKey,
+    pub(super) ty: TypeId,
+    /// True when the outer binding is addressable (`Local` or `inout`/`out` `Param`).
+    pub(super) addressable: bool,
+}
+
+/// Per-closure desugaring state active while desugaring a lambda-lifted [`ClosureBody`].
+pub(super) struct ClosureState {
+    pub(super) is_move: bool,
+    /// Closure's own explicit parameters: `(decl_node, param_index_with_env_offset, ty)`.
+    pub(super) param_decls: SmallVec<[(NodeId, u16, TypeId); 4]>,
+    /// Outer bindings visible from the enclosing function / outer closures.
+    pub(super) available_outer: SmallVec<[OuterSource; 16]>,
+    /// Captured outer bindings accumulated on demand during closure body desugaring.
+    pub(super) captures: Vec<(OuterKey, ClosureCapture)>,
+}
+
 pub(super) struct Desugarer<'a> {
     pub(super) s: &'a Session,
     /// The function (or computed expression) desugared.
@@ -175,8 +206,14 @@ pub(super) struct Desugarer<'a> {
     pub(super) fields: Vec<IdentifierId>,
     /// Sparse sorted expansion-file ranges recorded for core nodes produced inside `Code` expansions.
     pub(super) exp_locs: Vec<(CoreId, ExpansionRange)>,
+    /// Lambda-lifted closures defined inside this body.
+    pub(super) closures: Vec<ClosureBody>,
+    /// Active closure capture & parameter context (present only while desugaring a closure body).
+    pub(super) closure_state: Option<ClosureState>,
     /// Each declaration `(scope, decl_node)` -> its local (hygienic across quote expansions; inline for zero map allocs).
     pub(super) local_of: SmallVec<[(u32, NodeId, LocalId); 16]>,
+    /// Pointer-backed mutable loop bindings (`for inout x in xs`): `(scope, decl_node, ptr_local, elem_ty)`.
+    pub(super) ref_locals: SmallVec<[(u32, NodeId, LocalId, TypeId); 4]>,
     /// Active lexical scope id (`0` for the caller function; incremented per expanded quote for hygiene).
     pub(super) current_scope: u32,
     pub(super) next_scope: u32,
@@ -287,6 +324,147 @@ impl<'a> Desugarer<'a> {
     pub(super) fn lookup_local(&self, decl: NodeId) -> Option<LocalId> {
         let scope = self.current_scope;
         self.local_of.iter().find(|&&(sc, d, _)| sc == scope && d == decl).map(|&(_, _, id)| id)
+    }
+
+    /// Looks up a closure's own explicit parameter declaration (`|x|` or `fn(x)`) -> `(param_index, ty)`.
+    #[inline]
+    pub(super) fn lookup_closure_param(&self, decl: NodeId) -> Option<(u16, TypeId)> {
+        self.closure_state
+            .as_ref()?
+            .param_decls
+            .iter()
+            .find(|&&(d, _, _)| d == decl)
+            .map(|&(_, idx, ty)| (idx, ty))
+    }
+
+    /// Captures an outer variable (`OuterKey`) into the active closure's env on demand, returning
+    /// `(cap_local, ty, by_ref)` if `key` is visible from an enclosing scope.
+    pub(super) fn capture_outer(&mut self, key: OuterKey, at: NodeId) -> Option<(LocalId, TypeId, bool)> {
+        let state = self.closure_state.as_mut()?;
+        if let Some(&(_, cap)) = state.captures.iter().find(|&&(k, _)| k == key) {
+            return Some((cap.local, cap.ty, cap.by_ref));
+        }
+        let src = state.available_outer.iter().find(|s| s.key == key).copied()?;
+        let by_ref = !state.is_move && src.addressable;
+        let slot_ty = if by_ref {
+            self.s.types.intern(Type::Ptr { pointee: src.ty })
+        } else {
+            src.ty
+        };
+        let local = self.hidden(at, slot_ty, false);
+        let cap = ClosureCapture { local, ty: src.ty, by_ref };
+        self.closure_state.as_mut().unwrap().captures.push((key, cap));
+        if by_ref && let OuterKey::Local(sc, decl) = key {
+            self.ref_locals.push((sc, decl, local, src.ty));
+        }
+        Some((local, src.ty, by_ref))
+    }
+
+    /// Snapshots all bindings visible from `self` for capture by a nested child closure.
+    pub(super) fn snapshot_outer(&self) -> SmallVec<[OuterSource; 16]> {
+        let mut out = SmallVec::<[OuterSource; 16]>::new();
+        let mut push_unique = |src: OuterSource| {
+            if !out.iter().any(|existing| existing.key == src.key) {
+                out.push(src);
+            }
+        };
+        for &(sc, decl, _, elem_ty) in &self.ref_locals {
+            push_unique(OuterSource { key: OuterKey::Local(sc, decl), ty: elem_ty, addressable: true });
+        }
+        for &(sc, decl, l) in &self.local_of {
+            let ty = self.locals[l.0 as usize].ty;
+            push_unique(OuterSource { key: OuterKey::Local(sc, decl), ty, addressable: true });
+        }
+        if let Some(cs) = &self.closure_state {
+            for &(decl, _, ty) in &cs.param_decls {
+                push_unique(OuterSource {
+                    key: OuterKey::Local(self.current_scope, decl),
+                    ty,
+                    addressable: false,
+                });
+            }
+            for &src in &cs.available_outer {
+                push_unique(src);
+            }
+        } else {
+            for (i, p) in self.h.params.iter().enumerate() {
+                if !matches!(p.kind, crate::types::header::ParamKind::Run | crate::types::header::ParamKind::Pack) {
+                    continue;
+                }
+                let addressable = matches!(p.mode, Mode::Inout | Mode::Out);
+                push_unique(OuterSource { key: OuterKey::Param(i as u16), ty: p.ty, addressable });
+            }
+        }
+        out
+    }
+
+    /// Materializes a capture requested by a child closure as a parent [`Arg`] (`Arg::Place` for by-ref, `Arg::Value` for by-value).
+    pub(super) fn materialize_capture(&mut self, at: NodeId, key: OuterKey, ty: TypeId, by_ref: bool) -> Result<Arg, String> {
+        match key {
+            OuterKey::Local(sc, decl) => {
+                // Check ref_local in `self` first (already holds `Ptr(ty)`!)
+                if let Some(&(_, _, ptr_local, elem_ty)) = self.ref_locals.iter().find(|&&(s, d, _, _)| s == sc && d == decl) {
+                    let ptr_ty = self.s.types.intern(Type::Ptr { pointee: elem_ty });
+                    let p = self.node(Kind::Local(ptr_local), ptr_ty, at);
+                    if by_ref {
+                        return Ok(Arg::Value(p));
+                    }
+                    let v = self.node(Kind::Deref(p), elem_ty, at);
+                    return Ok(Arg::Value(v));
+                }
+                if let Some(&(_, _, l)) = self.local_of.iter().find(|&&(s, d, _)| s == sc && d == decl) {
+                    if by_ref {
+                        self.locals[l.0 as usize].assigned = true;
+                        return Ok(Arg::Place(Place { root: Root::Local(l), fields: CoreRange::EMPTY, ty }));
+                    }
+                    let v = self.node(Kind::Local(l), ty, at);
+                    return Ok(Arg::Value(v));
+                }
+                if let Some((p_idx, p_ty)) = self.lookup_closure_param(decl) {
+                    let v = self.node(Kind::Param(p_idx), p_ty, at);
+                    return Ok(Arg::Value(v));
+                }
+                // Grandparent capture: transitively capture into `self` first!
+                if let Some((cap_l, cap_ty, cap_ref)) = self.capture_outer(key, at) {
+                    if cap_ref {
+                        let ptr_ty = self.s.types.intern(Type::Ptr { pointee: cap_ty });
+                        let p = self.node(Kind::Local(cap_l), ptr_ty, at);
+                        if by_ref {
+                            return Ok(Arg::Value(p));
+                        }
+                        let v = self.node(Kind::Deref(p), cap_ty, at);
+                        return Ok(Arg::Value(v));
+                    }
+                    let v = self.node(Kind::Local(cap_l), cap_ty, at);
+                    return Ok(Arg::Value(v));
+                }
+                Err(self.not_yet(at, "captured local"))
+            }
+            OuterKey::Param(i) => {
+                if self.closure_state.is_some() {
+                    if let Some((cap_l, cap_ty, cap_ref)) = self.capture_outer(key, at) {
+                        if cap_ref {
+                            let ptr_ty = self.s.types.intern(Type::Ptr { pointee: cap_ty });
+                            let p = self.node(Kind::Local(cap_l), ptr_ty, at);
+                            if by_ref {
+                                return Ok(Arg::Value(p));
+                            }
+                            let v = self.node(Kind::Deref(p), cap_ty, at);
+                            return Ok(Arg::Value(v));
+                        }
+                        let v = self.node(Kind::Local(cap_l), cap_ty, at);
+                        return Ok(Arg::Value(v));
+                    }
+                    return Err(self.not_yet(at, "captured outer parameter"));
+                }
+                if by_ref {
+                    Ok(Arg::Place(Place { root: Root::Param(i), fields: CoreRange::EMPTY, ty }))
+                } else {
+                    let v = self.node(Kind::Param(i), ty, at);
+                    Ok(Arg::Value(v))
+                }
+            }
+        }
     }
 
     pub(super) fn local(&mut self, decl: NodeId, ty: TypeId) -> LocalId {
@@ -686,6 +864,15 @@ impl<'a> Desugarer<'a> {
         }
     }
 
+    #[inline]
+    pub(super) fn lookup_ref_local(&self, decl: NodeId) -> Option<(LocalId, TypeId)> {
+        self.ref_locals
+            .iter()
+            .rev()
+            .find(|&&(scope, d, _, _)| scope == self.current_scope && d == decl)
+            .map(|&(_, _, l, ty)| (l, ty))
+    }
+
     /// The place `n` names: a local, an `inout`/`out` parameter, an `-> inout T` projection call/index, or `p.*`, then fields.
     pub(super) fn place(&mut self, n: NodeId) -> Result<Place, String> {
         let mut fields = SmallVec::<[IdentifierId; 4]>::new();
@@ -706,10 +893,23 @@ impl<'a> Desugarer<'a> {
         let (root, ty) = match self.tree.kind(cur) {
             K::Name => match self.side.res(cur) {
                 Resolution::Local(decl) => {
-                    if let Some(local) = self.lookup_local(decl) {
+                    if let Some((ptr_local, elem_ty)) = self.lookup_ref_local(decl) {
+                        let ptr_ty = self.s.types.intern(Type::Ptr { pointee: elem_ty });
+                        let p = self.node(Kind::Local(ptr_local), ptr_ty, cur);
+                        let deref = self.node(Kind::Deref(p), elem_ty, cur);
+                        (Root::Expr(deref), elem_ty)
+                    } else if let Some(local) = self.lookup_local(decl) {
                         self.locals[local.0 as usize].assigned = true;
                         (Root::Local(local), self.locals[local.0 as usize].ty)
-                    } else if let Some(i) = self.param_of(decl)
+                    } else if let Some((cap_local, cap_ty, true)) =
+                        self.capture_outer(OuterKey::Local(self.current_scope, decl), cur)
+                    {
+                        let ptr_ty = self.s.types.intern(Type::Ptr { pointee: cap_ty });
+                        let p = self.node(Kind::Local(cap_local), ptr_ty, cur);
+                        let deref = self.node(Kind::Deref(p), cap_ty, cur);
+                        (Root::Expr(deref), cap_ty)
+                    } else if self.closure_state.is_none()
+                        && let Some(i) = self.param_of(decl)
                         && matches!(self.h.params[i as usize].mode, Mode::Inout | Mode::Out)
                     {
                         (Root::Param(i), self.h.params[i as usize].ty)
@@ -717,14 +917,26 @@ impl<'a> Desugarer<'a> {
                         return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout`/`out` parameter"));
                     }
                 }
-                Resolution::Param(i)
-                    if self
+                Resolution::Param(i) => {
+                    if self.closure_state.is_some() {
+                        if let Some((cap_local, cap_ty, true)) = self.capture_outer(OuterKey::Param(i), cur) {
+                            let ptr_ty = self.s.types.intern(Type::Ptr { pointee: cap_ty });
+                            let p = self.node(Kind::Local(cap_local), ptr_ty, cur);
+                            let deref = self.node(Kind::Deref(p), cap_ty, cur);
+                            (Root::Expr(deref), cap_ty)
+                        } else {
+                            return Err(self.not_yet(cur, "an assignment to a non-`inout` captured parameter"));
+                        }
+                    } else if self
                         .h
                         .params
                         .get(i as usize)
-                        .is_some_and(|p| matches!(p.mode, Mode::Inout | Mode::Out)) =>
-                {
-                    (Root::Param(i), self.h.params[i as usize].ty)
+                        .is_some_and(|p| matches!(p.mode, Mode::Inout | Mode::Out))
+                    {
+                        (Root::Param(i), self.h.params[i as usize].ty)
+                    } else {
+                        return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout`/`out` parameter"));
+                    }
                 }
                 _ => return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout`/`out` parameter")),
             },
@@ -760,9 +972,28 @@ impl<'a> Desugarer<'a> {
         let (root, ty) = match self.tree.kind(cur) {
             K::Name => match self.side.res(cur) {
                 Resolution::Local(decl) => {
-                    if let Some(local) = self.lookup_local(decl) {
+                    if let Some((ptr_local, elem_ty)) = self.lookup_ref_local(decl) {
+                        let ptr_ty = self.s.types.intern(Type::Ptr { pointee: elem_ty });
+                        let p = self.node(Kind::Local(ptr_local), ptr_ty, cur);
+                        let deref = self.node(Kind::Deref(p), elem_ty, cur);
+                        (Root::Expr(deref), elem_ty)
+                    } else if let Some(local) = self.lookup_local(decl) {
                         (Root::Local(local), self.locals[local.0 as usize].ty)
-                    } else if let Some(i) = self.param_of(decl)
+                    } else if let Some((p_idx, p_ty)) = self.lookup_closure_param(decl) {
+                        (Root::Param(p_idx), p_ty)
+                    } else if let Some((cap_local, cap_ty, by_ref)) =
+                        self.capture_outer(OuterKey::Local(self.current_scope, decl), cur)
+                    {
+                        if by_ref {
+                            let ptr_ty = self.s.types.intern(Type::Ptr { pointee: cap_ty });
+                            let p = self.node(Kind::Local(cap_local), ptr_ty, cur);
+                            let deref = self.node(Kind::Deref(p), cap_ty, cur);
+                            (Root::Expr(deref), cap_ty)
+                        } else {
+                            (Root::Local(cap_local), cap_ty)
+                        }
+                    } else if self.closure_state.is_none()
+                        && let Some(i) = self.param_of(decl)
                         && matches!(self.h.params[i as usize].mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
                     {
                         (Root::Param(i), self.h.params[i as usize].ty)
@@ -770,14 +1001,27 @@ impl<'a> Desugarer<'a> {
                         return None;
                     }
                 }
-                Resolution::Param(i)
-                    if self
+                Resolution::Param(i) => {
+                    if self.closure_state.is_some() {
+                        let (cap_local, cap_ty, by_ref) = self.capture_outer(OuterKey::Param(i), cur)?;
+                        if by_ref {
+                            let ptr_ty = self.s.types.intern(Type::Ptr { pointee: cap_ty });
+                            let p = self.node(Kind::Local(cap_local), ptr_ty, cur);
+                            let deref = self.node(Kind::Deref(p), cap_ty, cur);
+                            (Root::Expr(deref), cap_ty)
+                        } else {
+                            (Root::Local(cap_local), cap_ty)
+                        }
+                    } else if self
                         .h
                         .params
                         .get(i as usize)
-                        .is_some_and(|p| matches!(p.mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)) =>
-                {
-                    (Root::Param(i), self.h.params[i as usize].ty)
+                        .is_some_and(|p| matches!(p.mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out))
+                    {
+                        (Root::Param(i), self.h.params[i as usize].ty)
+                    } else {
+                        return None;
+                    }
                 }
                 _ => return None,
             },

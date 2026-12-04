@@ -21,7 +21,9 @@ impl<'a> Checker<'a> {
             Ok(t) => t,
             Err(v) => return v,
         };
-        self.bind_pattern(pat, ty);
+        if let Err(v) = self.bind_pattern(pat, ty) {
+            return v;
+        }
         Visit::Done(ty)
     }
 
@@ -84,11 +86,13 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A closure's parameter's pattern gets its type: its binding (or `_`) is done.
-    fn bind_pattern(&mut self, pat: NodeId, ty: TypeId) {
-        for i in first(self.tree, pat).index()..=pat.index() {
-            self.side.set(NodeId::new(i as i32), NodeState::Done, Some(ty));
+    /// A closure's parameter's pattern gets its type: its binding(s) (including tuple/struct destructuring or `_`) are done.
+    fn bind_pattern(&mut self, pat: NodeId, ty: TypeId) -> Result<(), Visit> {
+        if self.tree.kind(pat) == K::Name {
+            self.side.set(pat, NodeState::Done, Some(ty));
+            return Ok(());
         }
+        self.pattern(pat, ty)
     }
 
     /// Interns `fn(tys...) -> result`, using the fast 0-/1-arg cache.
@@ -456,7 +460,7 @@ impl<'a> Checker<'a> {
                         }
                         NodeState::Done => {}
                         _ => {
-                            self.bind_pattern(self.tree.child(p, 0), ty);
+                            self.bind_pattern(self.tree.child(p, 0), ty)?;
                             self.side.set(p, NodeState::Done, Some(ty));
                         }
                     }
@@ -545,7 +549,7 @@ impl<'a> Checker<'a> {
                         }
                         NodeState::Done => {}
                         _ => {
-                            self.bind_pattern(self.tree.child(p, 0), ty);
+                            self.bind_pattern(self.tree.child(p, 0), ty)?;
                             self.side.set(p, NodeState::Done, Some(ty));
                         }
                     }
@@ -805,8 +809,8 @@ impl<'a> Checker<'a> {
 
     /// A call of a value of type `ty` (a function value, a field holding one): its arguments by position.
     pub(super) fn call_of_type(&mut self, n: NodeId, callee: NodeId, ty: TypeId) -> Visit {
-        if ty == self.s.types.deferred() {
-            return Visit::Done(ty);
+        if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Dependent { .. }) {
+            return Visit::Done(self.s.types.deferred());
         }
         let Type::Fn { params, result } = self.s.types.get(ty) else {
             if ty == self.s.types.error() {

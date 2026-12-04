@@ -1,0 +1,950 @@
+//! Iteration traits ([`Iterator`], [`Shaped`], [`IndexedIterator`], [`IndexedIteratorMut`],
+//! [`Iterable`], [`IterableMut`], [`IntoIterable`]), rank-preserving adapters
+//! ([`Indices`], [`Enumerate`], [`Zip`], [`Rev`], [`Map`], [`Take`], [`Skip`], [`StepBy`], [`Chain`]),
+//! pull-based adapters ([`Filter`], [`FilterMap`], [`IterMap`], [`IterTake`], [`IterSkip`],
+//! [`IterStepBy`], [`TakeWhile`], [`SkipWhile`], [`IterEnumerate`], [`IterZip`], [`IterChain`]),
+//! and fused consumers (`.fold`, `.forEach`, `.any`, `.all`, `.find`, `.count`, `.sum`, `.product`,
+//! `.min`, `.max`).
+
+use .base
+use .ops
+use .assert.{ assert }
+use .option.{ Option }
+use .array.{ FixedArray }
+use .index
+use.syntax .syntax
+
+/// Pull-based sequential iterator yielding values one at a time via [`Iterator.next`].
+Iterator :: trait {
+    /// Element type yielded by each step.
+    Item: type
+
+    /// Advances the iterator and returns the next element, or `.none` when exhausted.
+    next :: fn(inout self) -> Option(Self.Item)
+}
+
+/// Multi-dimensional iteration space with compile-time [`Shaped.Rank`] and runtime extents
+/// [`Shaped.shape`] (`0..shape()[k]` along each axis `k`).
+///
+/// Any type implementing [`Shaped`] automatically gains `.indices()`, and any type implementing
+/// both [`Shaped`] and [`Index`] automatically conforms to [`IndexedIterator`].
+Shaped :: trait {
+    /// Number of coordinate axes (`1` for 1D sequences, `R` for R-D tensors).
+    Rank: usize
+
+    /// Extent of the iteration space along each axis (`0..shape()[k]` for `k` in `0..Rank`).
+    shape :: fn(in self) -> FixedArray(usize, Self.Rank)
+}
+
+/// Random-access, known-shape iteration space of compile-time rank [`Shaped.Rank`].
+///
+/// Containers implementing [`Shaped`] + [`Index`] receive this automatically via the blanket
+/// extension below; computed views without backing storage implement [`IndexedIterator.at`] directly.
+IndexedIterator :: trait: Shaped {
+    /// Element type yielded at each coordinate.
+    Elem: type
+
+    /// Returns the element at coordinates [`i`].
+    at :: fn(in self, ...[Self.Rank] i: usize) -> Self.Elem
+}
+
+/// Mutable random-access iteration space (`for inout x in xs`), combining [`Shaped`] with [`IndexMut`]
+/// for zero-copy in-place element mutation (works on `@pinned` elements too).
+IndexedIteratorMut :: trait: Shaped, IndexMut {}
+
+/// Types that can be iterated by shared borrow (`for x in xs`).
+Iterable :: trait {
+    /// Iterator type returned by [`Iterable.iter`].
+    Iter: type
+    /// Returns a borrowing iterator over `self`.
+    iter :: fn(in self) -> Self.Iter
+}
+
+/// Types that can be iterated mutably (`for inout x in xs`).
+IterableMut :: trait {
+    /// Mutable iterator type returned by [`IterableMut.iterMut`].
+    IterMut: type
+    /// Returns a mutable iterator over `self`.
+    iterMut :: fn(inout self) -> Self.IterMut
+}
+
+/// Types that can be consumed by value during iteration (`for move x in xs`).
+IntoIterable :: trait {
+    /// Owning iterator type returned by [`IntoIterable.intoIter`].
+    IntoIter: type
+    /// Consumes `self` and returns an owning iterator.
+    intoIter :: fn(move self) -> Self.IntoIter
+}
+
+// ---- Blanket bridge: every `Shaped + Index` container is automatically an `IndexedIterator` ----
+
+extend $T: IndexedIterator where Shaped(T) && Index(T) {
+    at :: fn(in self, ...[T.Rank] i: usize) -> T.Elem = self[...i]
+}
+
+// ============================================================================
+// Unified Rank-N IndexedIterator Adapters (preserve `affine.for` loop lifting!)
+// ============================================================================
+
+/// Multi-dimensional coordinate space `0..dims[0] × ... × 0..dims[R - 1]`.
+Indices :: struct($R: usize) {
+    dims: FixedArray(usize, R),
+}
+
+extend Indices($R): Shaped, IndexedIterator {
+    Rank :: R
+    shape :: fn(in self) -> FixedArray(usize, R) = self.dims
+    at :: fn(in self, ...[R] i: usize) -> FixedArray(usize, R) = i
+}
+
+/// Yields `(coords, elem)` pairs for every coordinate in an [`IndexedIterator`] of any rank.
+Enumerate :: struct($S: type) {
+    base: S,
+}
+
+extend Enumerate($S): Shaped, IndexedIterator where IndexedIterator(S) {
+    shape :: fn(in self) -> FixedArray(usize, S.Rank) = self.base.shape()
+    at :: fn(in self, ...[S.Rank] i: usize) -> (FixedArray(usize, S.Rank), S.Elem) = (i, self.base.at(...i))
+}
+
+/// Lockstep iteration over two [`IndexedIterator`]s of matching rank and shape.
+Zip :: struct($A: type, $B: type) {
+    first: A,
+    second: B,
+}
+
+extend Zip($A, $B): Shaped, IndexedIterator where IndexedIterator(A) && IndexedIterator(B) && A.Rank == B.Rank {
+    shape :: fn(in self) -> FixedArray(usize, A.Rank) = self.first.shape()
+    at :: fn(in self, ...[A.Rank] i: usize) -> (A.Elem, B.Elem) = (self.first.at(...i), self.second.at(...i))
+}
+
+/// Rank-preserving lazy transform over any [`IndexedIterator`]. Fuses into `affine.for` under `OPT`.
+Map :: struct($S: type, $In: type, $Out: type) {
+    base: S,
+    f: fn(In) -> Out,
+}
+
+extend Map($S, $In, $Out): Shaped, IndexedIterator where IndexedIterator(S) && S.Elem == In {
+    Elem :: Out
+    shape :: fn(in self) -> FixedArray(usize, S.Rank) = self.base.shape()
+    at :: fn(in self, ...[S.Rank] i: usize) -> Out = self.f(self.base.at(...i))
+}
+
+// ---- 1D IndexedIterator Adapters (preserve 1D `affine.for` & bounds hoisting) ----
+
+/// Reversed 1D [`IndexedIterator`] adapter (`len - 1 - i`).
+Rev :: struct($S: type) {
+    base: S,
+}
+
+extend Rev($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1 {
+    Rank :: 1
+    shape :: fn(in self) -> FixedArray(usize, 1) = self.base.shape()
+    at :: fn(in self, i: usize) -> S.Elem = self.base.at(self.base.shape()[0] - 1 - i)
+}
+
+/// First `min(count, len)` elements of a 1D [`IndexedIterator`].
+Take :: struct($S: type) {
+    base: S,
+    count: usize,
+}
+
+extend Take($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1 {
+    Rank :: 1
+    shape :: fn(in self) -> FixedArray(usize, 1) {
+        n := self.base.shape()[0]
+        return [if self.count < n { self.count } else { n }]
+    }
+    at :: fn(in self, i: usize) -> S.Elem = self.base.at(i)
+}
+
+/// Skips the first `offset` elements of a 1D [`IndexedIterator`].
+Skip :: struct($S: type) {
+    base: S,
+    offset: usize,
+}
+
+extend Skip($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1 {
+    Rank :: 1
+    shape :: fn(in self) -> FixedArray(usize, 1) {
+        n: usize = self.base.shape()[0]
+        return [if self.offset < n { n - self.offset } else { 0 }]
+    }
+    at :: fn(in self, i: usize) -> S.Elem = self.base.at(i + self.offset)
+}
+
+/// Steps through a 1D [`IndexedIterator`] by stride `step` (`step > 0`).
+StepBy :: struct($S: type) {
+    base: S,
+    step: usize,
+}
+
+extend StepBy($S): Shaped, IndexedIterator where IndexedIterator(S) && S.Rank == 1 {
+    Rank :: 1
+    shape :: fn(in self) -> FixedArray(usize, 1) {
+        n: usize = self.base.shape()[0]
+        if n == 0 {
+            return [0]
+        }
+        return [(n - 1) / self.step + 1]
+    }
+    at :: fn(in self, i: usize) -> S.Elem = self.base.at(i * self.step)
+}
+
+/// Concatenates two 1D [`IndexedIterator`]s of the same element type.
+Chain :: struct($A: type, $B: type) {
+    first: A,
+    second: B,
+}
+
+extend Chain($A, $B): Shaped, IndexedIterator where IndexedIterator(A) && IndexedIterator(B) && A.Rank == 1 && B.Rank == 1 && A.Elem == B.Elem {
+    Rank :: 1
+    shape :: fn(in self) -> FixedArray(usize, 1) {
+        a: usize = self.first.shape()[0]
+        b: usize = self.second.shape()[0]
+        return [a + b]
+    }
+    at :: fn(in self, i: usize) -> A.Elem {
+        n := self.first.shape()[0]
+        if i < n {
+            return self.first.at(i)
+        }
+        return self.second.at(i - n)
+    }
+}
+
+// ============================================================================
+// Pull-Based `Iterator` Bridge & Adapters
+// ============================================================================
+
+/// Pull-based [`Iterator`] cursor over any 1D [`IndexedIterator`].
+IndexedIter1D :: struct($S: type) {
+    base: S,
+    pos: usize,
+    end: usize,
+}
+
+extend IndexedIter1D($S): Iterator where IndexedIterator(S) && S.Rank == 1 {
+    next :: fn(inout self) -> Option(S.Elem) {
+        if self.pos >= self.end {
+            return .none
+        }
+        v := self.base.at(self.pos)
+        self.pos = self.pos + 1
+        return .some(v)
+    }
+}
+
+/// Pull-based lazy map over an [`Iterator`].
+IterMap :: struct($S: type, $In: type, $Out: type) {
+    base: S,
+    f: fn(In) -> Out,
+}
+
+extend IterMap($S, $In, $Out): Iterator where Iterator(S) && S.Item == In {
+    Item :: Out
+    next :: fn(inout self) -> Option(Out) {
+        match self.base.next() {
+            .some(v) => { return .some(self.f(v)) },
+            .none => { return .none },
+        }
+    }
+}
+
+/// Pull-based filter yielding only elements matching `pred`.
+Filter :: struct($S: type, $Elem: type) {
+    base: S,
+    pred: fn(Elem) -> bool,
+}
+
+extend Filter($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
+    Item :: Elem
+    next :: fn(inout self) -> Option(Elem) {
+        while true {
+            match self.base.next() {
+                .some(v) => {
+                    if self.pred(v) {
+                        return .some(v)
+                    }
+                },
+                .none => { return .none },
+            }
+        }
+        return .none
+    }
+}
+
+/// Pull-based filter+map yielding unwrapped `.some(out)` values from `f`.
+FilterMap :: struct($S: type, $In: type, $Out: type) {
+    base: S,
+    f: fn(In) -> Option(Out),
+}
+
+extend FilterMap($S, $In, $Out): Iterator where Iterator(S) && S.Item == In {
+    Item :: Out
+    next :: fn(inout self) -> Option(Out) {
+        while true {
+            match self.base.next() {
+                .some(v) => {
+                    match self.f(v) {
+                        .some(r) => { return .some(r) },
+                        .none => {},
+                    }
+                },
+                .none => { return .none },
+            }
+        }
+        return .none
+    }
+}
+
+/// Pull-based adapter yielding at most `remaining` elements.
+IterTake :: struct($S: type) {
+    base: S,
+    remaining: usize,
+}
+
+extend IterTake($S): Iterator where Iterator(S) {
+    next :: fn(inout self) -> Option(S.Item) {
+        if self.remaining == 0 {
+            return .none
+        }
+        self.remaining = self.remaining - 1
+        return self.base.next()
+    }
+}
+
+/// Pull-based adapter skipping the first `remaining` elements.
+IterSkip :: struct($S: type) {
+    base: S,
+    remaining: usize,
+}
+
+extend IterSkip($S): Iterator where Iterator(S) {
+    next :: fn(inout self) -> Option(S.Item) {
+        while self.remaining > 0 {
+            self.remaining = self.remaining - 1
+            match self.base.next() {
+                .some(_) => {},
+                .none => { return .none },
+            }
+        }
+        return self.base.next()
+    }
+}
+
+/// Pull-based adapter stepping by `step` (`step > 0`).
+IterStepBy :: struct($S: type) {
+    base: S,
+    step: usize,
+    started: bool,
+}
+
+extend IterStepBy($S): Iterator where Iterator(S) {
+    next :: fn(inout self) -> Option(S.Item) {
+        if !self.started {
+            self.started = true
+            return self.base.next()
+        }
+        k: usize = 1
+        while k < self.step {
+            match self.base.next() {
+                .some(_) => {},
+                .none => { return .none },
+            }
+            k = k + 1
+        }
+        return self.base.next()
+    }
+}
+
+/// Pull-based adapter yielding elements while `pred` remains `true`.
+TakeWhile :: struct($S: type, $Elem: type) {
+    base: S,
+    pred: fn(Elem) -> bool,
+    done: bool,
+}
+
+extend TakeWhile($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
+    Item :: Elem
+    next :: fn(inout self) -> Option(Elem) {
+        if self.done {
+            return .none
+        }
+        match self.base.next() {
+            .some(v) => {
+                if self.pred(v) {
+                    return .some(v)
+                }
+                self.done = true
+                return .none
+            },
+            .none => {
+                self.done = true
+                return .none
+            },
+        }
+    }
+}
+
+/// Pull-based adapter skipping elements while `pred` holds, then yielding the rest.
+SkipWhile :: struct($S: type, $Elem: type) {
+    base: S,
+    pred: fn(Elem) -> bool,
+    skipping: bool,
+}
+
+extend SkipWhile($S, $Elem): Iterator where Iterator(S) && S.Item == Elem {
+    Item :: Elem
+    next :: fn(inout self) -> Option(Elem) {
+        if !self.skipping {
+            return self.base.next()
+        }
+        while true {
+            match self.base.next() {
+                .some(v) => {
+                    if !self.pred(v) {
+                        self.skipping = false
+                        return .some(v)
+                    }
+                },
+                .none => {
+                    self.skipping = false
+                    return .none
+                },
+            }
+        }
+        return .none
+    }
+}
+
+/// Pull-based `(index, item)` enumeration over an [`Iterator`].
+IterEnumerate :: struct($S: type) {
+    base: S,
+    idx: usize,
+}
+
+extend IterEnumerate($S): Iterator where Iterator(S) {
+    next :: fn(inout self) -> Option((usize, S.Item)) {
+        match self.base.next() {
+            .some(v) => {
+                i := self.idx
+                self.idx = i + 1
+                return .some((i, v))
+            },
+            .none => { return .none },
+        }
+    }
+}
+
+/// Pull-based lockstep zip over two [`Iterator`]s (stops at the shorter one).
+IterZip :: struct($A: type, $B: type) {
+    first: A,
+    second: B,
+}
+
+extend IterZip($A, $B): Iterator where Iterator(A) && Iterator(B) {
+    next :: fn(inout self) -> Option((A.Item, B.Item)) {
+        match self.first.next() {
+            .some(a) => {
+                match self.second.next() {
+                    .some(b) => { return .some((a, b)) },
+                    .none => { return .none },
+                }
+            },
+            .none => { return .none },
+        }
+    }
+}
+
+/// Pull-based concatenation of two [`Iterator`]s with the same [`Iterator.Item`].
+IterChain :: struct($A: type, $B: type) {
+    first: A,
+    second: B,
+    firstDone: bool,
+}
+
+extend IterChain($A, $B): Iterator where Iterator(A) && Iterator(B) && A.Item == B.Item {
+    next :: fn(inout self) -> Option(A.Item) {
+        if !self.firstDone {
+            match self.first.next() {
+                .some(v) => { return .some(v) },
+                .none => { self.firstDone = true },
+            }
+        }
+        return self.second.next()
+    }
+}
+
+// ============================================================================
+// Convenience Methods & Fused Consumers
+// ============================================================================
+
+extend $T where Shaped(T) {
+    /// Returns an [`Indices`] iterator yielding every `FixedArray(usize, T.Rank)` coordinate of `self`.
+    /// Works on any [`Shaped`] type, including containers of `@pinned` elements.
+    indices :: fn(in self) -> Indices(T.Rank) = .{ dims = self.shape() }
+
+    /// Returns the total number of elements across all axes (product of [`Shaped.shape`]).
+    count :: fn(in self) -> usize {
+        dims := self.shape()
+        total: usize = 1
+        k: usize = 0
+        while k < dims.len() {
+            total = total * dims[k]
+            k = k + 1
+        }
+        return total
+    }
+}
+
+// ---- Rank-N IndexedIterator adapters & fused consumers ----
+
+extend $T where IndexedIterator(T) {
+    /// Returns an [`Enumerate`] iterator yielding `(coords, elem)` pairs for every position in `self`.
+    enumerate :: fn(in self) -> Enumerate(T) = .{ base = self }
+
+    /// Lazily maps each element through [`f`], preserving rank and `affine.for` loop lifting.
+    map :: fn(in self, f: fn(T.Elem) -> $U) -> Map(T, T.Elem, U) = .{ base = self, f = f }
+
+    /// Zips `self` with [`other`] of the same rank and shape, asserting matching extents along every axis.
+    zip :: fn(in self, other: $U) -> Zip(T, U) where IndexedIterator(U) && T.Rank == U.Rank {
+        a := self.shape()
+        b := other.shape()
+        k: usize = 0
+        while k < a.len() {
+            assert(a[k] == b[k], "zipped iterators must have matching shapes")
+            k = k + 1
+        }
+        return .{ first = self, second = other }
+    }
+
+    /// Reduces every element across all axes into an accumulator starting from [`init`].
+    fold :: fn(in self, init: $Acc, f: fn(Acc, T.Elem) -> Acc) -> Acc {
+        acc := init
+        for x in self {
+            acc = f(acc, x)
+        }
+        return acc
+    }
+
+    /// Invokes [`f`] on every element across all axes.
+    forEach :: fn(in self, f: fn(T.Elem) -> ()) {
+        for x in self {
+            f(x)
+        }
+    }
+
+    /// Returns `true` if any element satisfies [`pred`] (short-circuiting).
+    any :: fn(in self, pred: fn(T.Elem) -> bool) -> bool {
+        for x in self {
+            if pred(x) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` if every element satisfies [`pred`] (short-circuiting).
+    all :: fn(in self, pred: fn(T.Elem) -> bool) -> bool {
+        for x in self {
+            if !pred(x) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Returns the first element satisfying [`pred`], or `.none`.
+    find :: fn(in self, pred: fn(T.Elem) -> bool) -> Option(T.Elem) {
+        for x in self {
+            if pred(x) {
+                return .some(x)
+            }
+        }
+        return .none
+    }
+}
+
+extend $T where IndexedIterator(T) && Integer(T.Elem) {
+    /// Sums every integer element across all axes.
+    sum :: fn(in self) -> T.Elem {
+        acc: T.Elem = 0
+        for x in self {
+            acc = acc + x
+        }
+        return acc
+    }
+
+    /// Multiplies every integer element across all axes.
+    product :: fn(in self) -> T.Elem {
+        acc: T.Elem = 1
+        for x in self {
+            acc = acc * x
+        }
+        return acc
+    }
+
+    /// Returns the minimum integer element, or `.none` if empty.
+    min :: fn(in self) -> Option(T.Elem) {
+        best: Option(T.Elem) = .none
+        for x in self {
+            match best {
+                .none => { best = .some(x) },
+                .some(b) => {
+                    if x < b {
+                        best = .some(x)
+                    }
+                },
+            }
+        }
+        return best
+    }
+
+    /// Returns the maximum integer element, or `.none` if empty.
+    max :: fn(in self) -> Option(T.Elem) {
+        best: Option(T.Elem) = .none
+        for x in self {
+            match best {
+                .none => { best = .some(x) },
+                .some(b) => {
+                    if x > b {
+                        best = .some(x)
+                    }
+                },
+            }
+        }
+        return best
+    }
+}
+
+extend $T where IndexedIterator(T) && Floating(T.Elem) {
+    /// Sums every floating-point element across all axes.
+    sum :: fn(in self) -> T.Elem {
+        acc: T.Elem = 0.0
+        for x in self {
+            acc = acc + x
+        }
+        return acc
+    }
+
+    /// Multiplies every floating-point element across all axes.
+    product :: fn(in self) -> T.Elem {
+        acc: T.Elem = 1.0
+        for x in self {
+            acc = acc * x
+        }
+        return acc
+    }
+
+    /// Returns the minimum floating-point element, or `.none` if empty.
+    min :: fn(in self) -> Option(T.Elem) {
+        best: Option(T.Elem) = .none
+        for x in self {
+            match best {
+                .none => { best = .some(x) },
+                .some(b) => {
+                    if x < b {
+                        best = .some(x)
+                    }
+                },
+            }
+        }
+        return best
+    }
+
+    /// Returns the maximum floating-point element, or `.none` if empty.
+    max :: fn(in self) -> Option(T.Elem) {
+        best: Option(T.Elem) = .none
+        for x in self {
+            match best {
+                .none => { best = .some(x) },
+                .some(b) => {
+                    if x > b {
+                        best = .some(x)
+                    }
+                },
+            }
+        }
+        return best
+    }
+}
+
+// ---- 1D IndexedIterator adapters (stay 1D `IndexedIterator`, or bridge to pull `Iterator`) ----
+
+extend $T where IndexedIterator(T) && T.Rank == 1 {
+    /// Returns a [`Rev`] iterator traversing this 1D sequence from back to front.
+    rev :: fn(in self) -> Rev(T) = .{ base = self }
+
+    /// Returns a [`Take`] iterator over at most the first [`n`] elements.
+    take :: fn(in self, n: usize) -> Take(T) = .{ base = self, count = n }
+
+    /// Returns a [`Skip`] iterator skipping the first [`n`] elements.
+    skip :: fn(in self, n: usize) -> Skip(T) = .{ base = self, offset = n }
+
+    /// Returns a [`StepBy`] iterator stepping by [`step`] (`step > 0`).
+    stepBy :: fn(in self, step: usize) -> StepBy(T) {
+        assert(step > 0, "stepBy step must be greater than zero")
+        return .{ base = self, step = step }
+    }
+
+    /// Concatenates this 1D sequence with [`other`], staying random-access `IndexedIterator`.
+    chain :: fn(in self, other: $U) -> Chain(T, U) where IndexedIterator(U) && U.Rank == 1 && T.Elem == U.Elem = .{
+        first = self,
+        second = other,
+    }
+
+    /// Converts this 1D [`IndexedIterator`] into a pull-based [`IndexedIter1D`] cursor.
+    toIter :: fn(in self) -> IndexedIter1D(T) = .{ base = self, pos = 0, end = self.shape()[0] }
+
+    /// Filters elements by [`pred`] (transitions to pull-based [`Filter`] iterator).
+    filter :: fn(in self, pred: fn(T.Elem) -> bool) -> Filter(IndexedIter1D(T), T.Elem) = .{
+        base = self.toIter(),
+        pred = pred,
+    }
+
+    /// Filters and maps elements via [`f`] (transitions to pull-based [`FilterMap`] iterator).
+    filterMap :: fn(in self, f: fn(T.Elem) -> Option($U)) -> FilterMap(IndexedIter1D(T), T.Elem, U) = .{
+        base = self.toIter(),
+        f = f,
+    }
+
+    /// Yields elements while [`pred`] holds (transitions to pull-based [`TakeWhile`] iterator).
+    takeWhile :: fn(in self, pred: fn(T.Elem) -> bool) -> TakeWhile(IndexedIter1D(T), T.Elem) = .{
+        base = self.toIter(),
+        pred = pred,
+        done = false,
+    }
+
+    /// Skips elements while [`pred`] holds (transitions to pull-based [`SkipWhile`] iterator).
+    skipWhile :: fn(in self, pred: fn(T.Elem) -> bool) -> SkipWhile(IndexedIter1D(T), T.Elem) = .{
+        base = self.toIter(),
+        pred = pred,
+        skipping = true,
+    }
+}
+
+// ---- Pull-based `Iterator` adapters & consumers (take `in self` for frictionless rvalue chaining!) ----
+
+extend $T where Iterator(T) {
+    /// Lazily transforms each yielded item through [`f`].
+    map :: fn(in self, f: fn(T.Item) -> $U) -> IterMap(T, T.Item, U) = .{ base = self, f = f }
+
+    /// Lazily yields only items satisfying [`pred`].
+    filter :: fn(in self, pred: fn(T.Item) -> bool) -> Filter(T, T.Item) = .{ base = self, pred = pred }
+
+    /// Lazily filters and maps items via [`f`].
+    filterMap :: fn(in self, f: fn(T.Item) -> Option($U)) -> FilterMap(T, T.Item, U) = .{ base = self, f = f }
+
+    /// Lazily yields at most [`n`] items.
+    take :: fn(in self, n: usize) -> IterTake(T) = .{ base = self, remaining = n }
+
+    /// Lazily skips the first [`n`] items.
+    skip :: fn(in self, n: usize) -> IterSkip(T) = .{ base = self, remaining = n }
+
+    /// Lazily yields every [`step`]-th item (`step > 0`).
+    stepBy :: fn(in self, step: usize) -> IterStepBy(T) {
+        assert(step > 0, "stepBy step must be greater than zero")
+        return .{ base = self, step = step, started = false }
+    }
+
+    /// Lazily yields items while [`pred`] remains `true`.
+    takeWhile :: fn(in self, pred: fn(T.Item) -> bool) -> TakeWhile(T, T.Item) = .{
+        base = self,
+        pred = pred,
+        done = false,
+    }
+
+    /// Lazily skips items while [`pred`] holds, then yields the rest.
+    skipWhile :: fn(in self, pred: fn(T.Item) -> bool) -> SkipWhile(T, T.Item) = .{
+        base = self,
+        pred = pred,
+        skipping = true,
+    }
+
+    /// Lazily pairs each item with its 0-based index `(usize, T.Item)`.
+    enumerate :: fn(in self) -> IterEnumerate(T) = .{ base = self, idx = 0 }
+
+    /// Lazily zips `self` with [`other`] until either iterator is exhausted.
+    zip :: fn(in self, other: $U) -> IterZip(T, U) where Iterator(U) = .{ first = self, second = other }
+
+    /// Lazily concatenates `self` followed by [`other`].
+    chain :: fn(in self, other: $U) -> IterChain(T, U) where Iterator(U) && T.Item == U.Item = .{
+        first = self,
+        second = other,
+        firstDone = false,
+    }
+
+    /// Reduces all items into an accumulator starting from [`init`].
+    fold :: fn(in self, init: $Acc, f: fn(Acc, T.Item) -> Acc) -> Acc {
+        it := self
+        acc := init
+        for x in it {
+            acc = f(acc, x)
+        }
+        return acc
+    }
+
+    /// Invokes [`f`] on every yielded item.
+    forEach :: fn(in self, f: fn(T.Item) -> ()) {
+        it := self
+        for x in it {
+            f(x)
+        }
+    }
+
+    /// Counts all yielded items.
+    count :: fn(in self) -> usize {
+        it := self
+        n: usize = 0
+        for _ in it {
+            n = n + 1
+        }
+        return n
+    }
+
+    /// Returns `true` if any yielded item satisfies [`pred`] (short-circuiting).
+    any :: fn(in self, pred: fn(T.Item) -> bool) -> bool {
+        it := self
+        for x in it {
+            if pred(x) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns `true` if every yielded item satisfies [`pred`] (short-circuiting).
+    all :: fn(in self, pred: fn(T.Item) -> bool) -> bool {
+        it := self
+        for x in it {
+            if !pred(x) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// Returns the first yielded item satisfying [`pred`], or `.none`.
+    find :: fn(in self, pred: fn(T.Item) -> bool) -> Option(T.Item) {
+        it := self
+        for x in it {
+            if pred(x) {
+                return .some(x)
+            }
+        }
+        return .none
+    }
+}
+
+extend $T where Iterator(T) && Integer(T.Item) {
+    /// Sums all yielded integer items.
+    sum :: fn(in self) -> T.Item {
+        it := self
+        acc: T.Item = 0
+        for x in it {
+            acc = acc + x
+        }
+        return acc
+    }
+
+    /// Multiplies all yielded integer items.
+    product :: fn(in self) -> T.Item {
+        it := self
+        acc: T.Item = 1
+        for x in it {
+            acc = acc * x
+        }
+        return acc
+    }
+
+    /// Returns the minimum yielded integer item, or `.none` if empty.
+    min :: fn(in self) -> Option(T.Item) {
+        it := self
+        best: Option(T.Item) = .none
+        for x in it {
+            match best {
+                .none => { best = .some(x) },
+                .some(b) => {
+                    if x < b {
+                        best = .some(x)
+                    }
+                },
+            }
+        }
+        return best
+    }
+
+    /// Returns the maximum yielded integer item, or `.none` if empty.
+    max :: fn(in self) -> Option(T.Item) {
+        it := self
+        best: Option(T.Item) = .none
+        for x in it {
+            match best {
+                .none => { best = .some(x) },
+                .some(b) => {
+                    if x > b {
+                        best = .some(x)
+                    }
+                },
+            }
+        }
+        return best
+    }
+}
+
+extend $T where Iterator(T) && Floating(T.Item) {
+    /// Sums all yielded floating-point items.
+    sum :: fn(in self) -> T.Item {
+        it := self
+        acc: T.Item = 0.0
+        for x in it {
+            acc = acc + x
+        }
+        return acc
+    }
+
+    /// Multiplies all yielded floating-point items.
+    product :: fn(in self) -> T.Item {
+        it := self
+        acc: T.Item = 1.0
+        for x in it {
+            acc = acc * x
+        }
+        return acc
+    }
+
+    /// Returns the minimum yielded floating-point item, or `.none` if empty.
+    min :: fn(in self) -> Option(T.Item) {
+        it := self
+        best: Option(T.Item) = .none
+        for x in it {
+            match best {
+                .none => { best = .some(x) },
+                .some(b) => {
+                    if x < b {
+                        best = .some(x)
+                    }
+                },
+            }
+        }
+        return best
+    }
+
+    /// Returns the maximum yielded floating-point item, or `.none` if empty.
+    max :: fn(in self) -> Option(T.Item) {
+        it := self
+        best: Option(T.Item) = .none
+        for x in it {
+            match best {
+                .none => { best = .some(x) },
+                .some(b) => {
+                    if x > b {
+                        best = .some(x)
+                    }
+                },
+            }
+        }
+        return best
+    }
+}

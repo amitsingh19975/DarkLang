@@ -112,6 +112,8 @@ Options :: struct {
     warningsAsErrors: Option(bool)         = .none,
     /// Build a reloadable shared library for live hot-reload.
     hotReload:        Option(bool)         = .none,
+    /// Enable or disable runtime safety checks (`assert`, bounds checks).
+    safetyChecks:     Option(bool)         = .none,
     /// Substring filter for `dark test --filter=...`.
     testFilter:       Option(str)          = .none,
     /// Skip tests tagged as slow.
