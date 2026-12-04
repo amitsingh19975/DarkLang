@@ -993,3 +993,89 @@ main :: fn() -> i64 {
     .expect_err("panic must trap");
     assert!(err.contains("kaboom"), "expected panic msg:\n{err}");
 }
+
+#[test]
+fn named_variadic_pack_with_trailing_positional_and_named_args() {
+    let src = r#"
+use core.base
+use core.ops
+use core.array.FixedArray
+use core.slice.Slice
+
+combine :: fn(a: i32, ...args: usize, b: i32) -> i64 {
+    total: i64 = a.to(i64) * 1000 + b.to(i64)
+    for x in args {
+        total += x.wrapTo(i64) * 10
+    }
+    return total
+}
+
+combineFixed :: fn(a: i32, ...[2] args: usize, b: i32) -> i64 {
+    return a.to(i64) * 1000 + (args[0] + args[1]).wrapTo(i64) * 10 + b.to(i64)
+}
+
+combineInferred :: fn(a: usize, ...[$N] args: usize, b: usize) -> usize {
+    total: usize = a * 1000 + N * 100 + b
+    for i in 0..N {
+        total += args[i]
+    }
+    return total
+}
+
+forwardSlice :: fn(...xs: usize) -> i64 {
+    return combine(2, args = xs, 7)
+}
+
+main :: fn() -> i64 {
+    // Positional pack + trailing named `b`
+    r1 := combine(4, 1, 2, 3, 4, b = 5)           // 4000 + 100 + 5 = 4105
+    // Named pack literal + trailing positional `b`
+    r2 := combine(4, args = [1, 2, 3, 4], 5)      // 4105
+    // Named pack literal + trailing named `b`
+    r3 := combine(a = 4, args = [1, 2, 3, 4], b = 5) // 4105
+    // Empty named pack literal `[]` + trailing positional `b`
+    r4 := combine(4, args = [], 5)                // 4005
+    // Named pack with FixedArray variable
+    arr: FixedArray(usize, 3) = [2, 3, 5]
+    r5 := combine(1, args = arr, 9)               // 1000 + 100 + 9 = 1109
+    // Named pack with Slice variable
+    r6 := forwardSlice(3, 4)                      // 2000 + 70 + 7 = 2077
+    // Fixed-arity & inferred-arity named pack + trailing positional `b`
+    r7 := combineFixed(3, args = [4, 6], 8)       // 3000 + 100 + 8 = 3108
+    r8 := combineInferred(1, args = [10, 20, 30], 2) // 1000 + 300 + 2 + 60 = 1362
+
+    if r1 != 4105 { return 1 }
+    if r2 != 4105 { return 2 }
+    if r3 != 4105 { return 3 }
+    if r4 != 4005 { return 4 }
+    if r5 != 1109 { return 5 }
+    if r6 != 2077 { return 6 }
+    if r7 != 3108 { return 7 }
+    if r8 != 1362 { return 8 }
+    return 0
+}
+"#;
+    assert_eq!(run(src, &[]).unwrap(), Value::Int(0));
+
+    // Reject positional argument colliding with named variadic `args = [...]`
+    let bad1 = check_report(
+        r#"
+test :: fn(a: i32, ...args: usize, b: i32) {}
+main :: fn() {
+    test(4, 10, args = [1, 2], 5)
+}
+"#,
+    );
+    assert!(!bad1.is_empty(), "expected collision error when positional arg also occupies named variadic");
+
+    // Reject too many trailing positional arguments after named variadic `args = [...]`
+    let bad2 = check_report(
+        r#"
+test :: fn(a: i32, ...args: usize, b: i32) {}
+main :: fn() {
+    test(4, args = [1, 2], 5, 6)
+}
+"#,
+    );
+    assert!(!bad2.is_empty(), "expected error for extra trailing positional argument after named variadic");
+}

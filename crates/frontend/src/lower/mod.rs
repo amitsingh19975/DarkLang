@@ -702,7 +702,12 @@ impl Lowerer {
             let args: smallvec::SmallVec<[(&str, Ty); 8]> =
                 h.params.iter().zip(&params).filter_map(|(p, &t)| Some((ids.get(p.name), t?))).collect();
             let returns: smallvec::SmallVec<[Ty; 1]> = result.into_iter().collect();
-            b.func(name).args(&args).returns(&returns).declare();
+            let mut f = b.func(name);
+            f.args(&args).returns(&returns);
+            if let Some(arg_attrs) = fx.param_arg_attrs(&params) {
+                f.attr("arg_attrs", arg_attrs);
+            }
+            f.declare();
             return Ok(());
         }
         // `@extern`: a declaration the VM (or the linker) finds in the library, called by the convention it says
@@ -763,6 +768,9 @@ impl Lowerer {
             f.private();
         }
         f.args(&args).returns(&returns);
+        if let Some(arg_attrs) = fx.param_arg_attrs(&params) {
+            f.attr("arg_attrs", arg_attrs);
+        }
         if let Some(exp) = &h.export
             && exp.cc != "dark"
         {
@@ -785,6 +793,8 @@ impl Lowerer {
             let out = fx.slots(self, b).and_then(|()| fx.lower(self, b, source, core.root));
             if let Err(e) = out {
                 failed = Some(e);
+            } else if result.is_none() && !b.is_terminated() {
+                b.ret(&[]);
             }
             Values::new()
         });

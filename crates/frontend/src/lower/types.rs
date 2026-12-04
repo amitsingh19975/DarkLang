@@ -141,21 +141,41 @@ impl<'a> FnCx<'a> {
         }
     }
 
-    /// Whether parameter `i` is a `Pinned` value passed by `!llvm.ptr` (guaranteed pass-by-pointer regardless of size).
-    pub(super) fn pinned_param(&self, i: u16) -> bool {
+    /// Maximum size (in bytes) for passing an aggregate value in SSA registers for `in` / `move` parameters
+    /// and `-> in T` return projections. Values larger than this (or `@pinned`) pass by `!llvm.ptr`.
+    pub(super) const BY_PTR_THRESHOLD: u64 = 16;
+
+    /// Whether function `h` must keep exact C/external ABI types rather than Dark's internal pointer-passing ABI.
+    #[inline]
+    pub(super) fn uses_c_abi(h: &crate::types::header::FnHeader) -> bool {
+        h.extern_.is_some() || h.export.as_ref().is_some_and(|e| e.cc != "dark")
+    }
+
+    /// Whether a concrete value of type `ty` is passed by `!llvm.ptr` for `in` / `move` (internal Dark ABI):
+    /// `@pinned` types ALWAYS pass by pointer; scalars, SIMD vectors, pointers, and aggregates `<= 16 B` pass by SSA value;
+    /// aggregates `> 16 B` pass by `!llvm.ptr`.
+    pub(super) fn type_pass_by_ptr(&self, ty: TypeId) -> bool {
+        type_pass_by_ptr_with(self.s, self.stages, ty)
+    }
+
+    /// Whether parameter `i` of `self.h` is passed by `!llvm.ptr`:
+    /// - `inout` and `out`: always `!llvm.ptr` (zero-copy in-place mutation/initialization, supports fields & projections).
+    /// - `@pinned` (`in`/`Default`): always `!llvm.ptr` (exact address stability).
+    /// - `in`/`Default`/`move` on internal Dark functions: `!llvm.ptr` when `size > 16 B`, SSA value otherwise.
+    pub(super) fn param_by_ptr(&self, i: u16) -> bool {
         let Some(p) = self.h.params.get(i as usize) else { return false };
-        if !matches!(p.kind, ParamKind::Run | ParamKind::Pack)
-            || !matches!(
-                p.mode,
-                crate::types::header::Mode::Default
-                    | crate::types::header::Mode::In
-                    | crate::types::header::Mode::Inout
-            )
-        {
+        if !matches!(p.kind, ParamKind::Run | ParamKind::Pack) {
             return false;
         }
-        self.solve(p.ty, i as usize)
-            .is_ok_and(|ty| crate::types::header::is_pinned(self.s, ty))
+        let Ok(ty) = self.solve(p.ty, i as usize) else { return false };
+        param_mode_by_ptr(self.s, self.stages, self.h, p.mode, ty)
+    }
+
+    /// Whether this function returns a borrowed `!llvm.ptr` projection (`-> inout T`, or `-> in T` when `T` passes by pointer).
+    pub(super) fn returns_ptr(&self) -> bool {
+        let Some(r) = self.h.result else { return false };
+        let Ok(ty) = self.solve(r, self.h.params.len()) else { return false };
+        result_mode_by_ptr(self.s, self.stages, self.h, ty)
     }
 
     /// Each parameter's IR type; none for a compile-time one (`$U: type`), which the instance holds instead, and for `()`.
@@ -168,25 +188,57 @@ impl<'a> FnCx<'a> {
             }
             // none for `()`: no run-time value, so no IR parameter (its argument has none either)
             let t = self.param_type(lw, i)?;
-            // `Pinned` (`in`/`inout`) always passes by `!llvm.ptr`; non-pinned `inout` passes by `memref<T>`.
             let t = match t {
-                Some(_) if self.pinned_param(i as u16) => {
+                Some(_) if self.param_by_ptr(i as u16) => {
                     let ctx = self.s.vm.context();
                     Some(Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Ptr)))
-                }
-                Some(t) if p.mode == crate::types::header::Mode::Inout => {
-                    let ctx = self.s.vm.context();
-                    Some(Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Memref {
-                        elem: t.ir(),
-                        dims: Default::default(),
-                        attrs: dark_lang_dil::parser::ir::ids::AttrId::INVALID,
-                    })))
                 }
                 t => t,
             };
             out.push(t);
         }
         Ok(out)
+    }
+
+    /// Per-parameter LLVM optimization attributes (`arg_attrs`) for pointer-passed Dark parameters:
+    /// - `in` / `Default` (`!llvm.ptr`): `{readonly, nocapture}` (omitting `nocapture` if the function returns a pointer projection)
+    /// - `inout` / `out` (`!llvm.ptr`): `{noalias, nocapture}` (omitting `nocapture` if the function returns a pointer projection)
+    /// - `move` (`!llvm.ptr`): `{noalias, nocapture}`
+    pub(super) fn param_arg_attrs(&self, params: &[Option<Ty>]) -> Option<dark_lang_dil::builder::prelude::Attr> {
+        use crate::types::header::Mode;
+        use dark_lang_dil::builder::prelude::Attr;
+        let returns_ptr = self.returns_ptr();
+        let mut entries: Vec<Attr> = Vec::new();
+        let mut any = false;
+        for (i, (p, t)) in self.h.params.iter().zip(params.iter()).enumerate() {
+            if t.is_none() {
+                continue;
+            }
+            if self.param_by_ptr(i as u16) {
+                any = true;
+                let attrs = match p.mode {
+                    Mode::Default | Mode::In => {
+                        if returns_ptr {
+                            vec![("readonly", Attr::Unit)]
+                        } else {
+                            vec![("readonly", Attr::Unit), ("nocapture", Attr::Unit)]
+                        }
+                    }
+                    Mode::Inout | Mode::Out => {
+                        if returns_ptr {
+                            vec![("noalias", Attr::Unit)]
+                        } else {
+                            vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)]
+                        }
+                    }
+                    Mode::Move => vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)],
+                };
+                entries.push(Attr::dict(attrs));
+            } else {
+                entries.push(Attr::dict(Vec::<(&str, Attr)>::new()));
+            }
+        }
+        any.then_some(Attr::List(entries))
     }
 
     /// Parameter `i`'s type: a binder's, a dependent type folded with the parameters before it, or as written.
@@ -242,13 +294,18 @@ impl<'a> FnCx<'a> {
         })
     }
 
-    /// The result's IR type (none for `()`).
+    /// The result's IR type (none for `()`). Returns `!llvm.ptr` for `-> inout T` and large/`@pinned` `-> in T`.
     pub(super) fn result_type(&self, lw: &mut Lowerer) -> Result<Option<Ty>, String> {
         let at = self.tree.child(self.s.entities.get(self.me).node, 3);
         match self.h.result {
             Some(r) => {
                 let ty = self.solve(r, self.h.params.len())?;
-                self.ir(lw, at, ty)
+                let ir = self.ir(lw, at, ty)?;
+                if ir.is_some() && result_mode_by_ptr(self.s, self.stages, self.h, ty) {
+                    let ctx = self.s.vm.context();
+                    return Ok(Some(Ty::from_ir(ctx.intern_type(dark_lang_dil::parser::ir::types::Type::Ptr))));
+                }
+                Ok(ir)
             }
             None => Ok(None),
         }
@@ -321,6 +378,75 @@ impl<'a> FnCx<'a> {
             }
         }
         env
+    }
+}
+
+/// Free helper: whether a concrete value of type `ty` uses pass-by-`!llvm.ptr` ABI for `in` / `move` / `-> in`.
+pub(super) fn type_pass_by_ptr_with(s: &crate::session::Session, stages: &crate::units::Stages, ty: TypeId) -> bool {
+    if crate::types::header::is_pinned(s, ty) {
+        return true;
+    }
+    // Scalars, SIMD vectors, raw pointers, function pointers, and zero-sized primitives always pass in SSA registers.
+    if matches!(
+        s.types.get(ty),
+        Type::Int { .. }
+            | Type::Float { .. }
+            | Type::Index { .. }
+            | Type::Mask { .. }
+            | Type::Ptr { .. }
+            | Type::Fn { .. }
+            | Type::Unit
+            | Type::Never
+            | Type::Error
+            | Type::Param { .. }
+            | Type::Dependent { .. }
+    ) {
+        return false;
+    }
+    crate::types::layout::Sizer::eager(s, stages)
+        .type_layout(ty)
+        .is_ok_and(|l| l.size > FnCx::BY_PTR_THRESHOLD)
+}
+
+/// Free helper: whether a parameter with `mode` and concrete type `ty` on function `h` passes by `!llvm.ptr`.
+pub(super) fn param_mode_by_ptr(
+    s: &crate::session::Session,
+    stages: &crate::units::Stages,
+    h: &crate::types::header::FnHeader,
+    mode: crate::types::header::Mode,
+    ty: TypeId,
+) -> bool {
+    use crate::types::header::Mode;
+    match mode {
+        Mode::Inout | Mode::Out => true,
+        Mode::Default | Mode::In => {
+            if crate::types::header::is_pinned(s, ty) {
+                true
+            } else if FnCx::uses_c_abi(h) {
+                false
+            } else {
+                type_pass_by_ptr_with(s, stages, ty)
+            }
+        }
+        Mode::Move => !FnCx::uses_c_abi(h) && type_pass_by_ptr_with(s, stages, ty),
+    }
+}
+
+/// Free helper: whether function `h` with concrete return type `ty` returns a borrowed `!llvm.ptr` projection.
+pub(super) fn result_mode_by_ptr(
+    s: &crate::session::Session,
+    stages: &crate::units::Stages,
+    h: &crate::types::header::FnHeader,
+    ty: TypeId,
+) -> bool {
+    use crate::types::header::Mode;
+    if FnCx::uses_c_abi(h) {
+        return false;
+    }
+    match h.result_mode {
+        Mode::Inout => true,
+        Mode::In => type_pass_by_ptr_with(s, stages, ty),
+        _ => false,
     }
 }
 

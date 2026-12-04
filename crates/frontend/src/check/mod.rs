@@ -17,6 +17,7 @@ mod expr;
 mod generic;
 mod infer;
 mod keypath;
+mod modes;
 mod overload;
 mod pattern;
 mod record;
@@ -916,9 +917,15 @@ impl Walk {
             // a node waits on another of this body (a closure's body on the type its reader gives its parameters):
             // what moved may let it go on now
             if c.walk.deferred.is_empty() || (!progressed && !keys.is_empty()) {
+                if c.walk.is_done() && c.walk.problems.is_empty() {
+                    c.check_modes();
+                }
                 return keys;
             }
             if !progressed && !c.unstick() {
+                if c.walk.is_done() && c.walk.problems.is_empty() {
+                    c.check_modes();
+                }
                 return keys;
             }
         }

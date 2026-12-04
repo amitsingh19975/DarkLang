@@ -1239,6 +1239,62 @@ fn has_flag_attr(f: &Folder<'_>, file: FileId, decl: NodeId, flag: IdentifierId)
     has_node_flag_attr(tree, f.tokens(file), tree.child(decl, 0), flag)
 }
 
+/// True if `ty` is trivially copyable (`@copy` struct/enum, scalar/vector primitive, raw pointer, slice, `str`,
+/// tag-only enum, or tuple/array of copy types). Copy types can be passed to `move` parameters freely without
+/// invalidating the source binding.
+pub fn is_copy(s: &crate::session::Session, ty: TypeId) -> bool {
+    let mut seen = smallvec::SmallVec::<[EntityId; 8]>::new();
+    is_copy_inner(s, ty, &mut seen)
+}
+
+fn is_copy_inner(
+    s: &crate::session::Session,
+    ty: TypeId,
+    seen: &mut smallvec::SmallVec<[EntityId; 8]>,
+) -> bool {
+    match s.types.get(ty) {
+        Type::Int { .. }
+        | Type::Float { .. }
+        | Type::Index { .. }
+        | Type::Mask { .. }
+        | Type::Ptr { .. }
+        | Type::Fn { .. }
+        | Type::Unit
+        | Type::Never
+        | Type::Error
+        | Type::Type => true,
+        Type::Array { elem, .. } => is_copy_inner(s, *elem, seen),
+        Type::Tuple { elems, .. } => elems.iter().all(|&e| is_copy_inner(s, e, seen)),
+        Type::Nominal { entity, args } => {
+            if Some(*entity) == s.well_known.ptr
+                || Some(*entity) == s.well_known.slice
+                || Some(*entity) == s.well_known.default_string
+                || Some(*entity) == s.well_known.key_path
+                || Some(*entity) == s.well_known.case_path
+            {
+                return true;
+            }
+            if Some(*entity) == s.well_known.fixed_array {
+                return args
+                    .first()
+                    .is_some_and(|a| matches!(a, CtValue::Type(elem) if is_copy_inner(s, *elem, seen)));
+            }
+            if seen.contains(entity) {
+                return false;
+            }
+            seen.push(*entity);
+            let copy = match s.entities.header(*entity) {
+                Some(Header::Record(h)) => h.copy,
+                Some(Header::Enum(h)) => h.copy || h.variants.iter().all(|v| v.payload.is_empty()),
+                _ => false,
+            };
+            seen.pop();
+            copy
+        }
+        _ => false,
+    }
+}
+
 /// True if `ty` is address-pinned (`core.base.Pinned`, or transitively via an owned pinned field, variant payload,
 /// array element, or tuple element). Borrowed `in`/`inout` fields (`Context.allocator: in Allocator`) and raw pointers
 /// (`Ptr(T)`) do not pin their container.

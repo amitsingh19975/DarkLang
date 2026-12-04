@@ -1,0 +1,462 @@
+//! End-to-end tests for parameter and result modes (`in`, `inout`, `out`, `move`, `-> in T`, `-> inout T`),
+//! the unified `size > 16 B` / `@pinned` pointer-passing ABI, DIL `arg_attrs`, and linear move/out safety checks.
+
+use dark_lang_diagnostics::consumer::StringConsumer;
+use dark_lang_dil::vm::{Value, Vm};
+use dark_lang_frontend::ids::EntityId;
+use dark_lang_frontend::lower::lower;
+use dark_lang_frontend::sched::Outcome;
+use dark_lang_frontend::session::Frontend;
+use dark_lang_frontend::units::entity::EntityKind;
+use dark_lang_frontend::units::{EntityStage, FileStage, UnitId};
+use dark_lang_frontend::workspace::Workspace;
+
+fn compile(src: &str) -> (Result<(dark_lang_dil::builder::Built, String), String>, String) {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("the core library");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", src);
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    let main = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .find(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file
+                && matches!(entity.kind, EntityKind::Function(_))
+                && entity.name.is_some_and(|n| fe.session.stores.identifiers().get(n) == "main")
+        })
+        .expect("`main` declared");
+    let lowered = lower(&mut fe, &[main]);
+    let report = consumer.take();
+    let res = lowered.map(|p| (p.built, p.roots[0].1.clone()));
+    (res, report)
+}
+
+fn check_only(src: &str) -> String {
+    let consumer = StringConsumer::new();
+    let mut fe = Frontend::new(consumer.clone());
+    let core = fe.add_package("core");
+    fe.set_workspace(Workspace::core(core));
+    fe.add_dir(core, std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/stdlib/core")))
+        .expect("the core library");
+    let app = fe.add_package("app");
+    let file = fe.add_file(app, "main.dk", src);
+    assert!(matches!(fe.run(&[fe.key(UnitId::File(file), FileStage::Imported)]), Outcome::Done));
+    let fns: Vec<_> = (0..fe.session.entities.len())
+        .map(|i| EntityId::new(i as i32))
+        .filter(|&e| {
+            let entity = fe.session.entities.get(e);
+            entity.file == file && matches!(entity.kind, EntityKind::Function(_))
+        })
+        .map(|f| fe.key(UnitId::Entity(f), EntityStage::Body))
+        .collect();
+    let _ = fe.run(&fns);
+    consumer.take()
+}
+
+fn run(src: &str, args: &[Value]) -> (Value, String) {
+    let (built, report) = compile(src);
+    assert!(report.is_empty(), "unexpected diagnostics:\n{report}");
+    let (built, main) = built.expect("lowering succeeded");
+    let ir_text = built.text();
+    let vm = Vm::new();
+    vm.set_leak_report(false);
+    vm.add_built(&built).unwrap_or_else(|e| panic!("VM load failed: {e}\nIR:\n{ir_text}"));
+    let val = vm.call(&main, args).unwrap_or_else(|e| panic!("VM call failed: {e}\nIR:\n{ir_text}"));
+    (val, ir_text)
+}
+
+#[test]
+fn in_and_move_unified_pointer_abi_threshold_16_bytes() {
+    let src = "\
+use core.base
+use core.ops
+
+// 16 bytes (<= 16 B threshold): passed by SSA value in registers for `in` and `move`.
+Small :: struct { a: i64, b: i64 }
+
+// 32 bytes (> 16 B threshold): passed by `!llvm.ptr` with zero copy for `in` and `move`.
+Big :: struct { a: i64, b: i64, c: i64, d: i64 }
+
+readSmall :: fn(s: in Small) -> i64 = s.a + s.b
+takeSmall :: fn(s: move Small) -> i64 = s.a * 10 + s.b
+
+readBig :: fn(b: in Big) -> i64 = b.a + b.b + b.c + b.d
+forwardBig :: fn(b: in Big) -> i64 = readBig(b)
+takeBig :: fn(b: move Big) -> i64 = b.a + b.b * 2 + b.c * 3 + b.d * 4
+
+// Generic function monomorphizes to SSA value for `Small` and `!llvm.ptr` for `Big`!
+firstField :: fn(x: $T) -> i64 = x.a
+
+main :: fn() -> i64 {
+    s := Small.{ a = 3, b = 4 }
+    b := Big.{ a = 1, b = 2, c = 3, d = 4 }
+
+    r1 := readSmall(s)                              // 7
+    r2 := readBig(b)                                // 10
+    r3 := forwardBig(b)                             // 10
+    r4 := readBig(Big.{ a = 10, b = 20, c = 30, d = 40 }) // 100 (temporary spilled once)
+    r5 := firstField(s) + firstField(b)             // 3 + 1 = 4
+    r6 := takeSmall(move s)                         // 34
+    r7 := takeBig(move b)                           // 1 + 4 + 9 + 16 = 30
+
+    return r1 + r2 + r3 + r4 + r5 + r6 + r7         // 7 + 10 + 10 + 100 + 4 + 34 + 30 = 195
+}
+";
+    let (val, ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(195));
+
+    // Verify exact ABI in lowered DIL IR:
+    // 1. Small (16 B) passes by SSA struct value, NOT `!llvm.ptr`.
+    let read_small_line = ir
+        .lines()
+        .find(|l| l.starts_with("func.func") && l.contains("readSmall$"))
+        .expect("readSmall in IR");
+    assert!(
+        read_small_line.contains("struct<") && !read_small_line.contains("!llvm.ptr"),
+        "expected `readSmall` (16 B) to pass by SSA value, got:\n{read_small_line}"
+    );
+    let take_small_line = ir
+        .lines()
+        .find(|l| l.starts_with("func.func") && l.contains("takeSmall$"))
+        .expect("takeSmall in IR");
+    assert!(
+        take_small_line.contains("struct<") && !take_small_line.contains("!llvm.ptr"),
+        "expected `takeSmall` (16 B) to pass by SSA value, got:\n{take_small_line}"
+    );
+
+    // 2. Big (32 B) passes by `!llvm.ptr` with LLVM hints `{readonly, nocapture}` for `in` and `{noalias, nocapture}` for `move`.
+    let read_big_line = ir
+        .lines()
+        .find(|l| l.starts_with("func.func") && l.contains("readBig$"))
+        .expect("readBig in IR");
+    assert!(
+        read_big_line.contains("%b: !llvm.ptr {readonly, nocapture}"),
+        "expected `readBig` (32 B) to pass by `!llvm.ptr {{readonly, nocapture}}`, got:\n{read_big_line}"
+    );
+    let take_big_line = ir
+        .lines()
+        .find(|l| l.starts_with("func.func") && l.contains("takeBig$"))
+        .expect("takeBig in IR");
+    assert!(
+        take_big_line.contains("%b: !llvm.ptr {noalias, nocapture}"),
+        "expected `takeBig` (32 B) to pass by `!llvm.ptr {{noalias, nocapture}}`, got:\n{take_big_line}"
+    );
+
+    // 3. Monomorphized `firstField`: one instance takes SSA struct (Small), one takes `!llvm.ptr {readonly, nocapture}` (Big).
+    let ff_lines: Vec<&str> = ir.lines().filter(|l| l.starts_with("func.func") && l.contains("firstField$")).collect();
+    assert_eq!(ff_lines.len(), 2, "expected 2 monomorphized instances of firstField, got:\n{ff_lines:?}");
+    assert!(ff_lines.iter().any(|l| l.contains("struct<") && !l.contains("!llvm.ptr")));
+    assert!(ff_lines.iter().any(|l| l.contains("!llvm.ptr {readonly, nocapture}")));
+}
+
+#[test]
+fn out_mode_small_large_uninit_locals_and_forwarding() {
+    let src = "\
+use core.base
+use core.ops
+
+Big :: struct { a: i64, b: i64, c: i64, d: i64 }
+
+initScalar :: fn(dst: out i64, v: i64) {
+    dst = v * 2
+    dst = dst + 1
+}
+
+initBig :: fn(dst: out Big, base: i64) {
+    dst = Big.{ a = base, b = base + 1, c = base + 2, d = base + 3 }
+}
+
+// Relaxed forwarding: `out` parameter forwarded directly to `out` without repeating `&` / `out`.
+initBigCond :: fn(dst: out Big, flag: bool) {
+    if flag {
+        initBig(dst, 10)
+    } else {
+        dst = Big.{ a = 1, b = 2, c = 3, d = 4 }
+    }
+    dst.d = dst.d + 100
+}
+
+main :: fn() -> i64 {
+    x: i64
+    initScalar(&x, 20)        // 41
+
+    b1: Big
+    initBig(out b1, 5)        // 5 + 6 + 7 + 8 = 26
+
+    b2: Big
+    initBigCond(&b2, true)    // 10 + 11 + 12 + 113 = 146
+
+    b3: Big
+    initBigCond(&b3, false)   // 1 + 2 + 3 + 104 = 110
+
+    return x + (b1.a + b1.b + b1.c + b1.d) + (b2.a + b2.b + b2.c + b2.d) + (b3.a + b3.b + b3.c + b3.d)
+}
+";
+    let (val, ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(41 + 26 + 146 + 110));
+
+    let init_scalar_line = ir
+        .lines()
+        .find(|l| l.starts_with("func.func") && l.contains("initScalar$"))
+        .expect("initScalar in IR");
+    assert!(
+        init_scalar_line.contains("%dst: !llvm.ptr {noalias, nocapture}"),
+        "expected `out` param to lower to `!llvm.ptr {{noalias, nocapture}}`, got:\n{init_scalar_line}"
+    );
+    let init_big_line = ir
+        .lines()
+        .find(|l| l.starts_with("func.func") && l.contains("initBig$"))
+        .expect("initBig in IR");
+    assert!(
+        init_big_line.contains("%dst: !llvm.ptr {noalias, nocapture}"),
+        "expected large `out` param to lower to `!llvm.ptr {{noalias, nocapture}}`, got:\n{init_big_line}"
+    );
+}
+
+#[test]
+fn inout_fields_and_generic_return_projections_end_to_end() {
+    let src = "\
+use core.base
+use core.ops
+use core.array.FixedArray
+use core.slice.Slice
+use core.index
+
+Big :: struct { a: i64, b: i64, c: i64, d: i64 }
+
+swap :: fn(a: inout $T, b: inout T) {
+    tmp := a
+    a = b
+    b = tmp
+}
+
+addTo :: fn(x: inout i64, delta: i64) {
+    x += delta
+}
+
+// 1. Custom 2D matrix implementing `Index` and `IndexMut` (`-> in i64` and `-> inout i64`).
+Matrix2x2 :: struct { data: FixedArray(i64, 4) }
+
+extend Matrix2x2: Index {
+    index :: fn(in self, r: usize, c: usize) -> in i64 = self.data[r * 2 + c]
+}
+
+extend Matrix2x2: IndexMut {
+    indexMut :: fn(inout self, r: usize, c: usize) -> inout i64 = self.data[r * 2 + c]
+}
+
+// 2. Container of large (> 16 B) structs projecting `-> in Big` and `-> inout Big` by `!llvm.ptr` with zero copy.
+BigPair :: struct { first: Big, second: Big }
+
+extend BigPair: Index {
+    index :: fn(in self, i: usize) -> in Big {
+        if i == 0 { return self.first }
+        return self.second
+    }
+}
+
+extend BigPair: IndexMut {
+    indexMut :: fn(inout self, i: usize) -> inout Big {
+        if i == 0 { return self.first }
+        return self.second
+    }
+}
+
+sumBig :: fn(b: in Big) -> i64 = b.a + b.b + b.c + b.d
+
+sumSliceBig :: fn(...xs: Big) -> i64 {
+    return sumBig(xs[0]) + sumBig(xs[1])
+}
+
+main :: fn() -> i64 {
+    // Direct field passed `inout` (zero copy via GEP).
+    b := Big.{ a = 1, b = 2, c = 3, d = 4 }
+    addTo(&b.c, 10) // b.c = 13
+    if b.c != 13 { return 1 }
+
+    // Direct `FixedArray` `IndexMut` assignment, compound assignment, and `swap`.
+    arr := [10i64, 20, 30, 40]
+    arr[1] = 25
+    arr[2] += 5
+    swap(&arr[0], &arr[3])
+    if arr[0] != 40 || arr[1] != 25 || arr[2] != 35 || arr[3] != 10 { return 2 }
+
+    // Custom 2D `Matrix2x2` lvalue assignment, compound assignment, and `swap(&m[r, c], &m[r2, c2])`.
+    m := Matrix2x2.{ data = [1, 2, 3, 4] }
+    m[0, 1] = 20
+    m[1, 0] += 30
+    swap(&m[0, 1], &m[1, 0])
+    if m[0, 0] != 1 || m[0, 1] != 33 || m[1, 0] != 20 || m[1, 1] != 4 { return 3 }
+
+    // Container of large (> 16 B) structs: `-> in Big` and `-> inout Big` zero-copy projections!
+    pair := BigPair.{
+        first = Big.{ a = 1, b = 2, c = 3, d = 4 },
+        second = Big.{ a = 10, b = 20, c = 30, d = 40 },
+    }
+    pair[1].d = 400
+    addTo(&pair[0].a, 99)
+    // Forward `-> in Big` directly into `in Big` parameter!
+    total := sumBig(pair[0]) + sumBig(pair[1]) // (100+2+3+4) + (10+20+30+400) = 109 + 460 = 569
+    if total != 569 { return 4 }
+
+    // `Slice(Big)` variadic indexing (`self.ptr.add(i).*`) returning `-> in Big` by `!llvm.ptr`!
+    s_total := sumSliceBig(pair[0], pair[1])
+    if s_total != 569 { return 5 }
+
+    return 0
+}
+";
+    let (val, ir) = run(src, &[]);
+    assert_eq!(val, Value::Int(0));
+
+    // Verify `Matrix2x2.indexMut` returns `!llvm.ptr` and omits `nocapture` on `%self` (since return aliases `%self`)!
+    let mut_lines: Vec<&str> = ir.lines().filter(|l| l.starts_with("func.func") && l.contains("indexMut$")).collect();
+    assert!(!mut_lines.is_empty(), "expected indexMut in IR");
+    for line in &mut_lines {
+        assert!(
+            line.contains("-> !llvm.ptr"),
+            "expected `-> inout T` function to return `!llvm.ptr`, got:\n{line}"
+        );
+        assert!(
+            !line.contains("nocapture"),
+            "projection returning `!llvm.ptr` must NOT mark `%self` as `nocapture`, got:\n{line}"
+        );
+    }
+
+    // Verify `BigPair.index` (`-> in Big`, 32 B) returns `!llvm.ptr` and marks `%self` `{readonly}` (without `nocapture`).
+    let big_idx = ir
+        .lines()
+        .find(|l| l.starts_with("func.func") && l.contains("index$") && l.contains("-> !llvm.ptr"))
+        .expect("expected large `-> in Big` projection returning `!llvm.ptr`");
+    assert!(
+        big_idx.contains("{readonly}") && !big_idx.contains("nocapture"),
+        "expected `-> in Big` projection to mark `%self` `{{readonly}}` without `nocapture`, got:\n{big_idx}"
+    );
+}
+
+#[test]
+fn mode_safety_diagnostics_and_copy_frictionless_defaults() {
+    // 1. Valid frictionless usage: `@copy` structs, primitives, reinitializing after move, and `in`/`inout` reuse.
+    let ok_src = "\
+use core.base
+use core.ops
+
+@copy
+Point :: struct { x: i64, y: i64 }
+
+Handle :: struct { fd: i64 }
+
+consumePoint :: fn(p: move Point) -> i64 = p.x + p.y
+consumeHandle :: fn(h: move Handle) -> i64 = h.fd
+initHandle :: fn(dst: out Handle, id: i64) { dst = Handle.{ fd = id } }
+peekHandle :: fn(h: in Handle) -> i64 = h.fd
+
+// `@copy` and primitive `in` params can be passed to `move` frictionlessly.
+okCopy :: fn(p: in Point, n: i64) -> i64 {
+    a := consumePoint(move p)
+    b := consumePoint(p)
+    return a + b + n
+}
+
+// Non-`@copy` local: `in` borrows are frictionless; moving invalidates until reassigned or re-initialized via `out`.
+okReinit :: fn() -> i64 {
+    h := Handle.{ fd = 1 }
+    s1 := peekHandle(h) + peekHandle(h)
+    s2 := consumeHandle(move h)
+    // Reassigning restores `h`:
+    h = Handle.{ fd = 2 }
+    s3 := consumeHandle(move h)
+    // Re-initializing via `out` also restores `h`:
+    initHandle(&h, 3)
+    s4 := consumeHandle(move h)
+    return s1 + s2 + s3 + s4
+}
+";
+    let ok_report = check_only(ok_src);
+    assert!(ok_report.is_empty(), "expected zero diagnostics for valid frictionless code, got:\n{ok_report}");
+
+    // 2. Reject moving out of `in` or `inout` parameter for non-`@copy` type.
+    let bad_borrow_move = "\
+use core.base
+Handle :: struct { fd: i64 }
+consume :: fn(h: move Handle) -> i64 = h.fd
+badIn :: fn(h: in Handle) -> i64 = consume(move h)
+badInout :: fn(h: inout Handle) -> i64 = consume(move h)
+";
+    let rep = check_only(bad_borrow_move);
+    assert!(
+        rep.matches("cannot move out of borrowed parameter `h`").count() == 2,
+        "expected 2 borrowed-move errors, got:\n{rep}"
+    );
+
+    // 3. Reject use-after-move on non-`@copy` local (and repeated move inside a loop).
+    let bad_uam = "\
+use core.base
+use core.ops
+Handle :: struct { fd: i64 }
+consume :: fn(h: move Handle) -> i64 = h.fd
+badLinear :: fn() -> i64 {
+    h := Handle.{ fd = 7 }
+    a := consume(move h)
+    return a + h.fd
+}
+badLoop :: fn() {
+    h := Handle.{ fd = 7 }
+    i := 0
+    while i < 3 {
+        _ = consume(move h)
+        i = i + 1
+    }
+}
+";
+    let rep = check_only(bad_uam);
+    assert!(
+        rep.matches("use of moved value `h`").count() >= 2,
+        "expected use-after-move errors for both linear and loop cases, got:\n{rep}"
+    );
+
+    // 4. Reject reading uninitialized `out` param, uninitialized local, and returning without initializing `out`.
+    let bad_out = "\
+use core.base
+badReadOut :: fn(dst: out i64) -> i64 {
+    x := dst
+    dst = 1
+    return x
+}
+badReadLocal :: fn() -> i64 {
+    x: i64
+    return x
+}
+badUninitReturn :: fn(dst: out i64, flag: bool) {
+    if flag {
+        dst = 42
+    }
+}
+";
+    let rep = check_only(bad_out);
+    assert!(rep.contains("cannot read uninitialized `dst`"), "expected uninit `dst` read error:\n{rep}");
+    assert!(rep.contains("cannot read uninitialized `x`"), "expected uninit local `x` read error:\n{rep}");
+    assert!(
+        rep.contains("`out` parameter `dst` must be initialized before returning"),
+        "expected missing `out` init error:\n{rep}"
+    );
+
+    // 5. Reject returning reference to local variable from `-> inout T`.
+    let bad_escape = "\
+use core.base
+badDangling :: fn(x: inout i64) -> inout i64 {
+    local := x
+    return local
+}
+";
+    let rep = check_only(bad_escape);
+    assert!(
+        rep.contains("cannot return reference to local variable `local`"),
+        "expected dangling projection error:\n{rep}"
+    );
+}

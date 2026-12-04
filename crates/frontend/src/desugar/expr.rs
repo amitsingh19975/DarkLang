@@ -186,6 +186,7 @@ impl<'a> Desugarer<'a> {
             K::StructLit | K::ImplicitStruct => self.struct_value(n),
             K::KeyPath => self.keypath(n),
             K::Index => self.index(n),
+            K::Postfix => self.postfix(n),
             K::Member => self.member(n),
             K::Is | K::NotIs => self.is(n),
             K::Form => match t.builtin_form(n) {
@@ -305,14 +306,33 @@ impl<'a> Desugarer<'a> {
         if !compound {
             return self.call_resolved(n, n, &operands);
         }
-        let place = self.place(operands[0])?;
+        let mut place = self.place(operands[0])?;
+        let mut prelude = SmallVec::<[CoreId; 2]>::new();
+        if let Root::Expr(e) = place.root {
+            // Evaluate `Root::Expr` once (`m[f()] += 1`, `p.* += 1`) into a hidden pointer local
+            // so neither the projection call nor any side-effectful index runs twice.
+            let ptr_ty = self.s.types.intern(Type::Ptr { pointee: place.ty });
+            let addr = self.node(Kind::AddrOf(e), ptr_ty, operands[0]);
+            let tmp = self.hidden(operands[0], ptr_ty, false);
+            prelude.push(self.node(Kind::Let { local: tmp, value: addr }, self.unit(), operands[0]));
+            let tmp_read = self.node(Kind::Local(tmp), ptr_ty, operands[0]);
+            let deref = self.node(Kind::Deref(tmp_read), place.ty, operands[0]);
+            place.root = Root::Expr(deref);
+        }
         let read = self.read_place(&place, operands[0]);
         let place_ty = self.ty_of(read);
         let Resolution::Entity(f) = self.side.res(n) else { unreachable!("a compound operator resolves") };
         let rhs = self.expr(operands[1])?;
         let args = self.push_args(&[Arg::Value(read), Arg::Value(rhs)]);
         let value = self.node(Kind::Call { f, args }, place_ty, n);
-        Ok(self.node(Kind::Assign { place, value }, self.unit(), n))
+        let assign = self.node(Kind::Assign { place, value }, self.unit(), n);
+        if prelude.is_empty() {
+            Ok(assign)
+        } else {
+            prelude.push(assign);
+            let stmts = self.push_items(&prelude);
+            Ok(self.node(Kind::Block { stmts, value: None }, self.unit(), n))
+        }
     }
 
     /// `f(a, b)`, `a.f(b)`, `.some(x)`, `Shape.circle(r)`: the function the checker chose, with the receiver first for a
@@ -494,6 +514,19 @@ impl<'a> Desugarer<'a> {
         let mut out = SmallVec::<[Arg; 4]>::new();
         let mut prelude = SmallVec::<[CoreId; 2]>::new();
         let variadic_idx = h.variadic_index();
+        let named_v_pos = variadic_idx.and_then(|vi| {
+            let v_name = h.params[vi].name;
+            args.iter()
+                .position(|&a| t.kind(a) == K::NamedArg && self.ident(t.child(a, 0)) == Some(v_name))
+        });
+        let pos_before: SmallVec<[NodeId; 4]> = match named_v_pos {
+            Some(vp) => args[..vp].iter().copied().filter(|&a| t.kind(a) != K::NamedArg).collect(),
+            None => SmallVec::new(),
+        };
+        let pos_after: SmallVec<[NodeId; 4]> = match named_v_pos {
+            Some(vp) => args[vp + 1..].iter().copied().filter(|&a| t.kind(a) != K::NamedArg).collect(),
+            None => SmallVec::new(),
+        };
 
         // For non-variadic calls with fixed-size spreads (`f(...arr)`, `item.get(...i)`), unpack spreads positionally.
         #[derive(Clone, Copy)]
@@ -557,8 +590,13 @@ impl<'a> Desugarer<'a> {
                 let Some(vc) = vc else {
                     return Err(self.not_yet(n, "variadic call without resolved element type"));
                 };
-                let pack_nodes = &positional[i..];
-                let packed = self.desugar_variadic_pack(n, pack_nodes, vc, &mut prelude)?;
+                let packed = if let Some(vp) = named_v_pos {
+                    let val_node = t.child(args[vp], 1);
+                    self.desugar_variadic_container(n, val_node, vc)?
+                } else {
+                    let pack_nodes = &positional[i..];
+                    self.desugar_variadic_pack(n, pack_nodes, vc, &mut prelude)?
+                };
                 out.push(Arg::Value(packed));
                 continue;
             }
@@ -579,7 +617,26 @@ impl<'a> Desugarer<'a> {
                 }
                 continue;
             }
-            let a_opt = if variadic_idx.is_some_and(|vi| i > vi) {
+            let a_opt = if let Some(vi) = variadic_idx
+                && named_v_pos.is_some()
+            {
+                if i < vi {
+                    pos_before.get(i).copied().or_else(|| {
+                        args.iter()
+                            .copied()
+                            .find(|&a| t.kind(a) == K::NamedArg && self.ident(t.child(a, 0)) == Some(p.name))
+                            .map(|a| t.child(a, 1))
+                    })
+                } else {
+                    let off = i - vi - 1;
+                    pos_after.get(off).copied().or_else(|| {
+                        args.iter()
+                            .copied()
+                            .find(|&a| t.kind(a) == K::NamedArg && self.ident(t.child(a, 0)) == Some(p.name))
+                            .map(|a| t.child(a, 1))
+                    })
+                }
+            } else if variadic_idx.is_some_and(|vi| i > vi) {
                 args.iter()
                     .copied()
                     .find(|&a| t.kind(a) == K::NamedArg && self.ident(t.child(a, 0)) == Some(p.name))
@@ -643,7 +700,7 @@ impl<'a> Desugarer<'a> {
             } else {
                 let inner = strip_ref(t, self.tokens, amp, a);
                 let arg_ty = self.ty(inner).ok();
-                let pinned_by_ref = matches!(p.mode, Mode::Default | Mode::In | Mode::Inout)
+                let pinned_by_ref = matches!(p.mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
                     && (crate::types::header::is_pinned(self.s, p.ty)
                         || arg_ty.is_some_and(|at| crate::types::header::is_pinned(self.s, at)));
                 if pinned_by_ref {
@@ -656,18 +713,19 @@ impl<'a> Desugarer<'a> {
                         prelude.push(self.node(Kind::Let { local: tmp, value: val }, self.unit(), a));
                         out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: aty }));
                     }
-                } else if p.mode == Mode::Inout {
+                } else if matches!(p.mode, Mode::Inout | Mode::Out) {
                     // If an `inout Dyn(Tr)` parameter received a concrete `&x`, materialize a mutable `Dyn` handle
                     // pointing at `x`'s place and pass the handle's slot as `Arg::Place`.
-                    if let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) =
-                        self.side.dyn_op(a).or_else(|| self.side.dyn_op(inner))
+                    if p.mode == Mode::Inout
+                        && let Some(&DynInfo::Coerce { concrete, trait_entity, target_ty, owned }) =
+                            self.side.dyn_op(a).or_else(|| self.side.dyn_op(inner))
                     {
                         let dyn_val = self.desugar_make_dyn(a, inner, concrete, trait_entity, target_ty, owned)?;
                         let tmp = self.hidden(a, target_ty, true);
                         prelude.push(self.node(Kind::Let { local: tmp, value: dyn_val }, self.unit(), a));
                         out.push(Arg::Place(Place { root: Root::Local(tmp), fields: CoreRange::EMPTY, ty: target_ty }));
                     } else {
-                        // the callee reads and writes the caller's place (`&x`, `inout x`, or a receiver)
+                        // the callee reads/writes (or initializes for `out`) the caller's place (`&x`, `inout x`, `out x`, or receiver)
                         out.push(Arg::Place(self.place(inner)?));
                     }
                 } else {
@@ -684,6 +742,40 @@ impl<'a> Desugarer<'a> {
             let stmts = self.push_items(&prelude);
             Ok(self.node(Kind::Block { stmts, value: Some(call) }, ty, n))
         }
+    }
+
+    /// Desugars a named variadic container expression (`args = [1, 2, 3, 4]`, `args = mySlice`, `args = myArr`).
+    fn desugar_variadic_container(
+        &mut self,
+        call_node: NodeId,
+        val_node: NodeId,
+        vc: crate::check::side::VariadicCall,
+    ) -> Result<CoreId, String> {
+        let inner = strip_ref(self.tree, self.tokens, self.s.common.amp, val_node);
+        let inner_ty = self.ty(inner)?;
+        if !vc.is_slice {
+            return self.expr(inner);
+        }
+        if matches!(self.s.types.get(inner_ty), Type::Nominal { entity, .. } if Some(*entity) == self.s.well_known.slice) {
+            return self.expr(inner);
+        }
+        let len = match self.s.types.get(inner_ty) {
+            Type::Array { len: CtValue::Int(n), .. } => u64::try_from(*n).ok(),
+            Type::Nominal { entity, args } if Some(*entity) == self.s.well_known.fixed_array => match &args[..] {
+                [_, CtValue::Int(n)] => u64::try_from(*n).ok(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(len) = len {
+            let array = if len > 0 { Some(self.expr(inner)?) } else { None };
+            return Ok(self.node(
+                Kind::SliceFromArray { array, elem_ty: vc.elem_ty, len },
+                vc.container_ty,
+                call_node,
+            ));
+        }
+        self.expr(inner)
     }
 
     /// Packs variadic call arguments (and `...spread`s) into either a `FixedArray(elem_ty, N)` (`Kind::Array`)
@@ -1028,6 +1120,18 @@ impl<'a> Desugarer<'a> {
             return Ok(self.node(Kind::ArrayIndex { base: base_val, index: idx_val }, ty, n));
         }
         Err(self.not_yet(n, "indexing"))
+    }
+
+    /// `p.*`: raw pointer dereference.
+    fn postfix(&mut self, n: NodeId) -> Result<CoreId, String> {
+        let t = self.tree;
+        if self.ident(n) != Some(self.s.common.dot_star) {
+            return Err(self.not_yet(n, "this postfix operator"));
+        }
+        let operand = t.nodes(n).next().ok_or_else(|| self.not_yet(n, "a postfix with no operand"))?;
+        let ptr = self.expr(operand)?;
+        let ty = self.ty(n)?;
+        Ok(self.node(Kind::Deref(ptr), ty, n))
     }
 
     /// True if expression `idx` has type `KeyPath(Root, Value)` (handling `K::Name` locals/params whose

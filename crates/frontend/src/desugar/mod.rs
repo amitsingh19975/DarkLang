@@ -581,7 +581,11 @@ impl<'a> Desugarer<'a> {
                     };
                 }
                 if t.kind(value) == K::None {
-                    return Err(self.not_yet(n, "a local with no value"));
+                    let ty = self.side.ty(n).ok_or_else(|| self.not_yet(n, "a local of no type"))?;
+                    let local = self.local(n, ty);
+                    // Uninitialized locals (`x: T`) live in a stack slot so `out` calls and later assignments write in place.
+                    self.locals[local.0 as usize].assigned = true;
+                    return Ok(self.node(Kind::Unit, unit, n));
                 }
                 let v = self.expr(value)?;
                 let ty = self.side.ty(n).ok_or_else(|| self.not_yet(n, "a local of no type"))?;
@@ -682,7 +686,7 @@ impl<'a> Desugarer<'a> {
         }
     }
 
-    /// The place `n` names: a local or an `inout` parameter, then fields.
+    /// The place `n` names: a local, an `inout`/`out` parameter, an `-> inout T` projection call/index, or `p.*`, then fields.
     pub(super) fn place(&mut self, n: NodeId) -> Result<Place, String> {
         let mut fields = SmallVec::<[IdentifierId; 4]>::new();
         let mut cur = n;
@@ -706,19 +710,30 @@ impl<'a> Desugarer<'a> {
                         self.locals[local.0 as usize].assigned = true;
                         (Root::Local(local), self.locals[local.0 as usize].ty)
                     } else if let Some(i) = self.param_of(decl)
-                        && self.h.params[i as usize].mode == Mode::Inout
+                        && matches!(self.h.params[i as usize].mode, Mode::Inout | Mode::Out)
                     {
                         (Root::Param(i), self.h.params[i as usize].ty)
                     } else {
-                        return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout` parameter"));
+                        return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout`/`out` parameter"));
                     }
                 }
-                Resolution::Param(i) if self.h.params.get(i as usize).is_some_and(|p| p.mode == Mode::Inout) => {
+                Resolution::Param(i)
+                    if self
+                        .h
+                        .params
+                        .get(i as usize)
+                        .is_some_and(|p| matches!(p.mode, Mode::Inout | Mode::Out)) =>
+                {
                     (Root::Param(i), self.h.params[i as usize].ty)
                 }
-                _ => return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout` parameter")),
+                _ => return Err(self.not_yet(cur, "an assignment to a place that is no local or `inout`/`out` parameter")),
             },
-            _ => return Err(self.not_yet(cur, "an assignment to a place that is no local, parameter or field of one")),
+            K::Index | K::Call | K::Postfix => {
+                let expr = self.expr(cur)?;
+                let ty = self.ty_of(expr);
+                (Root::Expr(expr), ty)
+            }
+            _ => return Err(self.not_yet(cur, "an assignment to a place that is no local, parameter, projection, or field of one")),
         };
         fields.reverse();
         let fields = self.push_fields(&fields);
@@ -748,7 +763,7 @@ impl<'a> Desugarer<'a> {
                     if let Some(local) = self.lookup_local(decl) {
                         (Root::Local(local), self.locals[local.0 as usize].ty)
                     } else if let Some(i) = self.param_of(decl)
-                        && matches!(self.h.params[i as usize].mode, Mode::Default | Mode::In | Mode::Inout)
+                        && matches!(self.h.params[i as usize].mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)
                     {
                         (Root::Param(i), self.h.params[i as usize].ty)
                     } else {
@@ -760,12 +775,17 @@ impl<'a> Desugarer<'a> {
                         .h
                         .params
                         .get(i as usize)
-                        .is_some_and(|p| matches!(p.mode, Mode::Default | Mode::In | Mode::Inout)) =>
+                        .is_some_and(|p| matches!(p.mode, Mode::Default | Mode::In | Mode::Inout | Mode::Out)) =>
                 {
                     (Root::Param(i), self.h.params[i as usize].ty)
                 }
                 _ => return None,
             },
+            K::Index | K::Call | K::Postfix => {
+                let expr = self.expr(cur).ok()?;
+                let ty = self.ty_of(expr);
+                (Root::Expr(expr), ty)
+            }
             _ => return None,
         };
         fields.reverse();
@@ -778,6 +798,7 @@ impl<'a> Desugarer<'a> {
         let mut v = match place.root {
             Root::Local(l) => self.node(Kind::Local(l), place.ty, at),
             Root::Param(i) => self.node(Kind::Param(i), place.ty, at),
+            Root::Expr(e) => e,
         };
         let mut ty = place.ty;
         let range = place.fields.as_usize_range();

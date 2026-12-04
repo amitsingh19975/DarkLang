@@ -58,23 +58,21 @@ impl<'a> FnCx<'a> {
                         continue;
                     }
                     let Some(pt) = self.ir(lw, n, p.ty)? else { continue };
-                    let pt = if matches!(
-                        p.mode,
-                        crate::types::header::Mode::Default
-                            | crate::types::header::Mode::In
-                            | crate::types::header::Mode::Inout
-                    ) && crate::types::header::is_pinned(self.s, p.ty)
-                    {
+                    let pt = if super::types::param_mode_by_ptr(self.s, self.stages, fh, p.mode, p.ty) {
                         b.ptr()
-                    } else if p.mode == crate::types::header::Mode::Inout {
-                        b.memref::<i64>(&[], pt)
                     } else {
                         pt
                     };
                     fn_inputs.push(pt);
                 }
                 let ret_tys: SmallVec<[Ty; 1]> = match fh.result {
-                    Some(r) => self.ir(lw, n, r)?.into_iter().collect(),
+                    Some(r) => match self.ir(lw, n, r)? {
+                        Some(_) if super::types::result_mode_by_ptr(self.s, self.stages, fh, r) => {
+                            smallvec::smallvec![b.ptr()]
+                        }
+                        Some(ir) => smallvec::smallvec![ir],
+                        None => SmallVec::new(),
+                    },
                     None => SmallVec::new(),
                 };
                 let fn_ty = self.fn_ir_type(&fn_inputs, &ret_tys);

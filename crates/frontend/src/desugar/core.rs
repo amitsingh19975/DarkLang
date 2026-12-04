@@ -142,8 +142,11 @@ pub struct Place {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Root {
     Local(LocalId),
-    /// An `inout` parameter (a slot the caller passed).
+    /// An `inout` or `out` parameter (a pointer slot the caller passed).
     Param(u16),
+    /// A place computed by an expression: an `-> inout T` call (`m[r, c]`, `s.writer()`),
+    /// a pointer dereference (`p.*`), or raw array element indexing (`self.raw[i]`).
+    Expr(CoreId),
 }
 
 /// What a `Compare` tests (integers by their signedness, `bool`s as integers).
@@ -192,6 +195,10 @@ pub enum Kind {
     /// Builds a `Slice(elem_ty)` view over a stack-allocated `FixedArray(elem_ty, len)` (or an empty slice when `array` is `None`).
     SliceFromArray { array: Option<CoreId>, elem_ty: TypeId, len: u64 },
     Field { base: CoreId, name: IdentifierId },
+    /// `p.*`: dereferences a `Ptr(T)` (reads via `llvm.load` as a value, or yields `p` directly as a place).
+    Deref(CoreId),
+    /// Internal address-of a place expression (`!llvm.ptr`), used to evaluate `Root::Expr` once in compound assignments.
+    AddrOf(CoreId),
     /// A tuple's element by its place.
     Element { base: CoreId, index: u32 },
     /// The enum's variant `index` with its payload's values (the node's type is the enum).

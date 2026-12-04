@@ -33,6 +33,9 @@ makePlusOne :: fn(n: i64) -> Code {
     return #code { #insert(n) + 1 }
 }
 
+test :: fn(a: i32, ...args: usize, b: i32) {
+}
+
 main :: fn(x: i64) -> i64 {
     assert(x > 0, "x must be positive")
     debugAssert(x < 100, "x must be < 100 in debug builds")
@@ -40,5 +43,7 @@ main :: fn(x: i64) -> i64 {
     doubled := twice(x + 1)
     bonus: i64 = 0
     unless(x == 1, { bonus = #insert(makePlusOne(41)) })
+    test(4, 4, 5, 6, b = 4)
+    test(4, args=[1,2,3,4], 5)
     return tmp + doubled + bonus
 }

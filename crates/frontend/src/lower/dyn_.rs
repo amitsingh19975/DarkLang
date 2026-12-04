@@ -14,7 +14,7 @@ use crate::comptime::value::{CtValue, KeyPathStep};
 use crate::desugar::core::{Arg, CoreId, DynSource, Root};
 use crate::ids::{EntityId, FileId, TypeId};
 use crate::syntax::NodeId;
-use crate::types::header::{Header, Mode, ParamKind};
+use crate::types::header::{Header, ParamKind};
 use crate::types::layout::{SizeStop, Sizer};
 use crate::types::traits::{VTableLayout, VTableMethod, dyn_container_info, members_of, vtable_layout};
 use crate::types::ty::Type;
@@ -34,11 +34,10 @@ fn is_thunk_scalar(ctx: &dark_lang_dil::parser::ir::context::Context, ty: Ty) ->
 /// An erased dynamic-dispatch thunk queued for emission at module level.
 pub(super) struct DynThunk {
     pub(super) name: String,
-    pub(super) receiver_mode: Mode,
-    pub(super) is_pinned: bool,
+    pub(super) receiver_by_ptr: bool,
     pub(super) target_symbol: String,
-    /// `(target_arg_ty, passed_indirectly_via_ptr)`
-    pub(super) arg_tys: Vec<(Ty, bool)>,
+    /// `(target_arg_ty, thunk_passed_via_ptr, target_expects_ptr)`
+    pub(super) arg_tys: Vec<(Ty, bool, bool)>,
     /// `Some((target_ret_ty, returned_via_out_ptr))`
     pub(super) ret_ty: Option<(Ty, bool)>,
     pub(super) concrete_ir: Option<Ty>,
@@ -53,8 +52,8 @@ impl DynThunk {
         params.push(("data", ptr_ty));
         let arg_names = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"];
         let mut owned_names: Vec<String> = Vec::new();
-        for (i, &(ty, by_ptr)) in self.arg_tys.iter().enumerate() {
-            let pty = if by_ptr { ptr_ty } else { ty };
+        for (i, &(ty, thunk_by_ptr, _)) in self.arg_tys.iter().enumerate() {
+            let pty = if thunk_by_ptr { ptr_ty } else { ty };
             if i < arg_names.len() {
                 params.push((arg_names[i], pty));
             } else {
@@ -83,8 +82,7 @@ impl DynThunk {
             _ => SmallVec::new(),
         };
         let target_returns: SmallVec<[Ty; 1]> = self.ret_ty.map(|(r, _)| r).into_iter().collect();
-        let receiver_mode = self.receiver_mode;
-        let is_pinned = self.is_pinned;
+        let receiver_by_ptr = self.receiver_by_ptr;
         let concrete_ir = self.concrete_ir;
         let target_symbol = self.target_symbol.as_str();
         let arg_tys = &self.arg_tys;
@@ -94,11 +92,10 @@ impl DynThunk {
             let extra_args = &values[1..extra_end];
             let ret_out = ret_by_ptr.then(|| values[extra_end]);
             let mut call_args: SmallVec<[Value; 8]> = SmallVec::with_capacity(1 + extra_args.len());
-            let mut inout_slot: Option<Value> = None;
 
             if let Some(t_ir) = concrete_ir {
-                if is_pinned {
-                    // Pinned receiver: target expects `!llvm.ptr` directly — zero copy, exact address stability.
+                if receiver_by_ptr {
+                    // Target expects `!llvm.ptr` (`inout`, `out`, `@pinned`, or `> 16 B`): zero copy!
                     call_args.push(data_ptr);
                 } else {
                     let loaded = b
@@ -110,19 +107,11 @@ impl DynThunk {
                         .next()
                         .copied()
                         .expect("llvm.load result");
-                    if receiver_mode == Mode::Inout {
-                        let mem_ty = b.memref::<i64>(&[], t_ir);
-                        let slot = b.alloca(mem_ty, &[]);
-                        b.store(loaded, slot, &[]);
-                        call_args.push(slot);
-                        inout_slot = Some(slot);
-                    } else {
-                        call_args.push(loaded);
-                    }
+                    call_args.push(loaded);
                 }
             }
-            for (&val, &(ty, by_ptr)) in extra_args.iter().zip(arg_tys.iter()) {
-                if by_ptr {
+            for (&val, &(ty, thunk_by_ptr, target_by_ptr)) in extra_args.iter().zip(arg_tys.iter()) {
+                if thunk_by_ptr && !target_by_ptr {
                     let loaded = b
                         .op("llvm.load")
                         .operand(val)
@@ -133,6 +122,21 @@ impl DynThunk {
                         .copied()
                         .expect("llvm.load aggregate arg");
                     call_args.push(loaded);
+                } else if !thunk_by_ptr && target_by_ptr {
+                    let i64_ty = b.i64();
+                    let one = b.const_int(i64_ty, 1);
+                    let slot = b
+                        .op("llvm.alloca")
+                        .operand(one)
+                        .attr("elem_type", Attr::ty(ty))
+                        .result(ptr_ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .expect("llvm.alloca thunk arg");
+                    b.op("llvm.store").operand(val).operand(slot).build();
+                    call_args.push(slot);
                 } else {
                     call_args.push(val);
                 }
@@ -144,10 +148,6 @@ impl DynThunk {
                 .attr("callee", Attr::sym(target_symbol))
                 .build();
             let ret_val = out.iter().next().copied();
-            if let Some(slot) = inout_slot {
-                let updated = b.load(slot, &[]);
-                b.op("llvm.store").operand(updated).operand(data_ptr).build();
-            }
             if let (Some(out_ptr), Some(v)) = (ret_out, ret_val) {
                 b.op("llvm.store").operand(v).operand(out_ptr).build();
                 b.ret(&[]);
@@ -346,26 +346,27 @@ impl<'a> FnCx<'a> {
             return Err(format!("waits on {k:?}"));
         };
         let receiver_mode = target_h.params.first().map_or(method.receiver_mode, |p| p.mode);
+        let receiver_by_ptr = super::types::param_mode_by_ptr(self.s, self.stages, target_h, receiver_mode, concrete);
         let target_inst = Instance { f: target_f, binders: Box::new([]), const_binders: Box::new([]), ext: ext_args.into_boxed_slice() };
         let target_symbol = lw.name(self.s, target_inst)?;
         lw.private_fns.insert(target_symbol.clone());
         let concrete_ir = self.ir(lw, at, concrete)?;
         let ctx = self.s.vm.context();
         let mut arg_tys = Vec::with_capacity(method.params.len());
-        for &pty in method.params.iter() {
+        let extra_hdr_params = target_h.params.iter().skip(1).filter(|p| matches!(p.kind, ParamKind::Run | ParamKind::Pack));
+        for (&pty, hp) in method.params.iter().zip(extra_hdr_params) {
             if let Some(ir) = self.ir(lw, at, pty)? {
-                let by_ptr = !is_thunk_scalar(ctx, ir);
-                arg_tys.push((ir, by_ptr));
+                let thunk_by_ptr = !is_thunk_scalar(ctx, ir);
+                let target_by_ptr = super::types::param_mode_by_ptr(self.s, self.stages, target_h, hp.mode, pty);
+                arg_tys.push((ir, thunk_by_ptr, target_by_ptr));
             }
         }
         let ret_ty = self.ir(lw, at, method.result)?.map(|r| (r, !is_thunk_scalar(ctx, r)));
         let thunk_name = format!("dyn_thunk${}${}", lw.module, lw.dyn_thunks.len());
         lw.dyn_thunks.insert(key, thunk_name.clone());
-        let is_pinned = crate::types::header::is_pinned(self.s, concrete);
         lw.pending_thunks.push(DynThunk {
             name: thunk_name.clone(),
-            receiver_mode,
-            is_pinned,
+            receiver_by_ptr,
             target_symbol,
             arg_tys,
             ret_ty,
@@ -507,15 +508,34 @@ impl<'a> FnCx<'a> {
 
         let mut call_args: SmallVec<[Value; 2]> = SmallVec::new();
         if owned {
-            let val = match dyn_source {
-                DynSource::Value(cid) => self.lower(lw, b, source, cid)?,
-                DynSource::Place(place) => match place.root {
-                    Root::Local(l) => self.read(b, l),
-                    Root::Param(i) => self.params.get(i as usize).copied().flatten().map(|m| b.load(m, &[])),
-                },
-            };
-            if let Some(v) = val {
-                call_args.push(v);
+            let owned_by_ptr = matches!(
+                self.s.entities.header(from_fn),
+                Some(Header::Function(fh))
+                    if fh.params.iter().find(|p| matches!(p.kind, ParamKind::Run | ParamKind::Pack))
+                        .is_some_and(|p| super::types::param_mode_by_ptr(self.s, self.stages, fh, p.mode, concrete))
+            );
+            if owned_by_ptr {
+                let data_ptr = self.dyn_source_ptr(lw, b, source, at, dyn_source, concrete)?;
+                call_args.push(data_ptr);
+            } else {
+                let val = match dyn_source {
+                    DynSource::Value(cid) => self.lower(lw, b, source, cid)?,
+                    DynSource::Place(place) => match place.root {
+                        Root::Local(l) => self.read(b, l),
+                        Root::Param(i) => self.params.get(i as usize).copied().flatten().and_then(|p| {
+                            if self.param_by_ptr(i) {
+                                let elem_ir = self.ir(lw, at, concrete).ok()??;
+                                b.op("llvm.load").operand(p).result(elem_ir).build().iter().next().copied()
+                            } else {
+                                Some(p)
+                            }
+                        }),
+                        Root::Expr(e) => self.lower(lw, b, source, e)?,
+                    },
+                };
+                if let Some(v) = val {
+                    call_args.push(v);
+                }
             }
         } else {
             let data_ptr = self.dyn_source_ptr(lw, b, source, at, dyn_source, concrete)?;
@@ -588,17 +608,17 @@ impl<'a> FnCx<'a> {
                             .copied()
                             .flatten()
                             .ok_or_else(|| self.not_yet(at, "parameter of no value"))?;
-                        if self.pinned_param(i) {
+                        if self.param_by_ptr(i) {
                             p
                         } else {
-                            let val = b.load(p, &[]);
                             let root_ty = self.concrete(place.ty);
                             let root_ir = self.ir(lw, at, root_ty)?.unwrap_or(t_ir);
                             let slot = self.alloc_local_ptr(b, root_ir)?;
-                            b.op("llvm.store").operand(val).operand(slot).build();
+                            b.op("llvm.store").operand(p).operand(slot).build();
                             slot
                         }
                     }
+                    Root::Expr(e) => self.expr_ptr(lw, b, source, e)?,
                 };
                 if place.fields.is_empty() {
                     return Ok(base_ptr);
@@ -751,7 +771,7 @@ impl<'a> FnCx<'a> {
                     }
                 }
                 Arg::Place(p) => {
-                    let ptr = self.place_ptr(lw, b, at, p)?;
+                    let ptr = self.place_ptr(lw, b, source, at, p)?;
                     call_ops.push(ptr);
                 }
                 Arg::Type(_) => {}
@@ -858,13 +878,21 @@ impl<'a> FnCx<'a> {
         for a in args {
             match a {
                 Arg::Value(cid) => {
-                    if let Some(v) = self.lower(lw, b, source, *cid)? {
+                    let arg_ty = self.concrete(self.core.node(*cid).ty);
+                    if self.type_pass_by_ptr(arg_ty) {
+                        if self.ir(lw, at, arg_ty)?.is_none() {
+                            continue;
+                        }
+                        let ptr = self.lower_as_ptr(lw, b, source, at, *cid)?;
+                        fn_inputs.push(ptr.ty());
+                        call_vals.push(ptr);
+                    } else if let Some(v) = self.lower(lw, b, source, *cid)? {
                         fn_inputs.push(v.ty());
                         call_vals.push(v);
                     }
                 }
                 Arg::Place(p) => {
-                    let ptr = self.place_ptr(lw, b, at, p)?;
+                    let ptr = self.place_ptr(lw, b, source, at, p)?;
                     fn_inputs.push(ptr.ty());
                     call_vals.push(ptr);
                 }

@@ -2260,7 +2260,7 @@ main :: fn() -> i64 {
     assert_eq!(sizer.entity(pinned_ent).unwrap().size, 0, "Pinned must be 0 bytes");
     let ir_text = built.text();
     assert!(
-        ir_text.contains("calleeRelRead") && ir_text.contains("(%r: !llvm.ptr) -> i32"),
+        ir_text.contains("calleeRelRead") && ir_text.contains("(%r: !llvm.ptr {readonly, nocapture}) -> i32"),
         "expected `calleeRelRead` to take `!llvm.ptr` for 4-byte `RelPtr(i32)`, got:\n{ir_text}"
     );
     assert_eq!(run(src, &[]).unwrap(), Value::Int(0));

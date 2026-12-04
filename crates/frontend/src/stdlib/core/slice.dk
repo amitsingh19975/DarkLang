@@ -52,6 +52,6 @@ extend Slice($T): Index {
     /// ```
     index :: fn(in self, i: usize) -> in T {
         assert(i < self.len, "index out of bounds")
-        return unsafe { self.ptr.add(i).read() }
+        return unsafe { self.ptr.add(i).* }
     }
 }

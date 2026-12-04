@@ -16,9 +16,12 @@ enum Arranged<'b> {
     Borrowed(&'b [(NodeId, Val)]),
     Owned(SmallVec<[(NodeId, Val); 4]>),
     /// Variadic call: `pre` maps to `h.params[..v_idx]`, `pack` maps to `h.params[v_idx]`,
-    /// `post` maps to `h.params[v_idx + 1..]` (by name or default).
+    /// `post` maps to `h.params[v_idx + 1..]` (by name, default, or positionally after a named variadic pack).
     Variadic {
         v_idx: usize,
+        /// True when the variadic parameter itself was passed by name (`args = [1, 2, 3]`, `args = xs`):
+        /// `pack` holds that single container expression directly instead of spread/element items.
+        named_pack: bool,
         pre: SmallVec<[(NodeId, Val); 4]>,
         pack: SmallVec<[(NodeId, Val); 4]>,
         post: SmallVec<[(NodeId, Val); 2]>,
@@ -39,7 +42,9 @@ impl<'b> Arranged<'b> {
         match self {
             Arranged::Borrowed(s) => Arranged::Owned(SmallVec::from_slice(s)),
             Arranged::Owned(v) => Arranged::Owned(v),
-            Arranged::Variadic { v_idx, pre, pack, post } => Arranged::Variadic { v_idx, pre, pack, post },
+            Arranged::Variadic { v_idx, named_pack, pre, pack, post } => {
+                Arranged::Variadic { v_idx, named_pack, pre, pack, post }
+            }
         }
     }
 
@@ -193,6 +198,87 @@ impl<'a> Checker<'a> {
         let Header::Function(h) = self.header(f)? else { return Ok(None) };
         let t = self.tree;
         if let Some(v_idx) = h.variadic_index() {
+            let named_id = |c: &Self, a: NodeId| c.tokens.get_identifier(t.token(t.child(a, 0)).expect("a name"));
+            let v_name = h.params[v_idx].name;
+            let named_v_pos = vals
+                .iter()
+                .position(|&(a, _)| t.kind(a) == K::NamedArg && named_id(self, a) == v_name);
+            if let Some(v_pos) = named_v_pos {
+                // Named variadic pack (`test(4, args = [1, 2, 3, 4], 5)` or `test(4, args = xs, b = 5)`):
+                // Positional args before `args = ...` bind to `h.params[..v_idx]`, and positional args after it
+                // bind to `h.params[v_idx + 1..]`; remaining params bind by name or default.
+                let mut seen_named = SmallVec::<[usize; 4]>::new();
+                for &(a, _) in vals.iter().filter(|&&(a, _)| t.kind(a) == K::NamedArg) {
+                    if t.kind(t.child(a, 1)) == K::Spread {
+                        return Ok(None);
+                    }
+                    let id = named_id(self, a);
+                    let Some(pi) = h.params.iter().position(|p| p.name == id) else {
+                        return Ok(None);
+                    };
+                    if seen_named.contains(&pi) {
+                        return Ok(None);
+                    }
+                    seen_named.push(pi);
+                }
+                let pos_before: SmallVec<[(NodeId, Val); 4]> = vals[..v_pos]
+                    .iter()
+                    .copied()
+                    .filter(|&(a, _)| t.kind(a) != K::NamedArg)
+                    .collect();
+                let pos_after: SmallVec<[(NodeId, Val); 4]> = vals[v_pos + 1..]
+                    .iter()
+                    .copied()
+                    .filter(|&(a, _)| t.kind(a) != K::NamedArg)
+                    .collect();
+                if pos_before.len() > v_idx
+                    || pos_after.len() > h.params.len() - 1 - v_idx
+                    || pos_before.iter().any(|&(a, _)| t.kind(a) == K::Spread)
+                    || pos_after.iter().any(|&(a, _)| t.kind(a) == K::Spread)
+                {
+                    return Ok(None);
+                }
+                let mut pre = SmallVec::<[(NodeId, Val); 4]>::with_capacity(v_idx);
+                for (i, p) in h.params[..v_idx].iter().enumerate() {
+                    if i < pos_before.len() {
+                        if seen_named.contains(&i) {
+                            return Ok(None);
+                        }
+                        pre.push(pos_before[i]);
+                    } else if let Some(&(a, v)) =
+                        vals.iter().find(|&&(a, _)| t.kind(a) == K::NamedArg && named_id(self, a) == p.name)
+                    {
+                        pre.push((t.child(a, 1), v));
+                    } else if p.default.is_some() {
+                        let ty = if self.is_open(p.ty) { self.s.types.deferred() } else { p.ty };
+                        pre.push((n, Val::Typed(ty)));
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                let (va, vv) = vals[v_pos];
+                let pack: SmallVec<[(NodeId, Val); 4]> = smallvec::smallvec![(t.child(va, 1), vv)];
+                let mut post = SmallVec::<[(NodeId, Val); 2]>::new();
+                for (off, p) in h.params[v_idx + 1..].iter().enumerate() {
+                    let pi = v_idx + 1 + off;
+                    if off < pos_after.len() {
+                        if seen_named.contains(&pi) {
+                            return Ok(None);
+                        }
+                        post.push(pos_after[off]);
+                    } else if let Some(&(a, v)) =
+                        vals.iter().find(|&&(a, _)| t.kind(a) == K::NamedArg && named_id(self, a) == p.name)
+                    {
+                        post.push((t.child(a, 1), v));
+                    } else if p.default.is_some() {
+                        let ty = if self.is_open(p.ty) { self.s.types.deferred() } else { p.ty };
+                        post.push((n, Val::Typed(ty)));
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                return Ok(Some((Arranged::Variadic { v_idx, named_pack: true, pre, pack, post }, h)));
+            }
             let positional: SmallVec<[(NodeId, Val); 4]> =
                 vals.iter().copied().filter(|&(a, _)| t.kind(a) != K::NamedArg).collect();
             if positional.len() < v_idx {
@@ -202,8 +288,7 @@ impl<'a> Checker<'a> {
             if positional[..v_idx].iter().any(|&(a, _)| t.kind(a) == K::Spread) {
                 return Ok(None);
             }
-            let named_id = |c: &Self, a: NodeId| c.tokens.get_identifier(t.token(t.child(a, 0)).expect("a name"));
-            // Parameters after the variadic one are given by name; the variadic itself cannot be named.
+            // Parameters after the variadic one are given by name when the variadic itself is positional.
             for &(a, _) in vals.iter().filter(|&&(a, _)| t.kind(a) == K::NamedArg) {
                 let id = named_id(self, a);
                 match h.params.iter().position(|p| p.name == id) {
@@ -228,7 +313,7 @@ impl<'a> Checker<'a> {
                     return Ok(None);
                 }
             }
-            return Ok(Some((Arranged::Variadic { v_idx, pre, pack, post }, h)));
+            return Ok(Some((Arranged::Variadic { v_idx, named_pack: false, pre, pack, post }, h)));
         }
         // Named arguments cannot be `...` spreads.
         if vals.iter().any(|&(a, _)| t.kind(a) == K::NamedArg && t.kind(t.child(a, 1)) == K::Spread) {
@@ -921,10 +1006,11 @@ impl<'a> Checker<'a> {
                 ignore_int_range,
                 sig_match,
             ),
-            Arranged::Variadic { v_idx, pre, pack, post } => self.try_variadic_candidate(
+            Arranged::Variadic { v_idx, named_pack, pre, pack, post } => self.try_variadic_candidate(
                 f,
                 h,
                 *v_idx,
+                *named_pack,
                 pre,
                 pack,
                 post,
@@ -971,7 +1057,7 @@ impl<'a> Checker<'a> {
                     self.check_call_arg_mode(call, node, mode, ty, is_receiver)?;
                 }
             }
-            Arranged::Variadic { v_idx, pre, pack, post } => {
+            Arranged::Variadic { v_idx, named_pack, pre, pack, post } => {
                 let vc = fit.variadic.expect("variadic fit carries VariadicCall");
                 self.side.set_variadic_call(call, vc);
                 // 1. Pre-variadic parameters
@@ -984,10 +1070,17 @@ impl<'a> Checker<'a> {
                     let is_receiver = has_implicit_receiver && i == 0;
                     self.check_call_arg_mode(call, node, mode, ty, is_receiver)?;
                 }
-                // 2. Variadic pack items (individual elements and `...spread`s)
+                // 2. Variadic pack items (individual elements, `...spread`s, or a named container `args = [1, 2, 3]`)
                 let v_mode = modes.get(*v_idx).copied().unwrap_or(crate::types::header::Mode::Default);
                 for &(node, v) in pack.iter() {
-                    if self.tree.kind(node) == K::Spread {
+                    if *named_pack {
+                        if let Val::Array(arr) = v {
+                            let len = self.tree.nodes(arr).count() as u64;
+                            let arr_ty = fixed_array_type(self.s, vc.elem_ty, CtValue::Int(i128::from(len)));
+                            self.fit(node, v, arr_ty)?;
+                        }
+                        self.check_call_arg_mode(call, node, v_mode, vc.container_ty, false)?;
+                    } else if self.tree.kind(node) == K::Spread {
                         let inner = self.tree.child(node, 0);
                         match v {
                             Val::Array(arr) => {
@@ -1028,12 +1121,13 @@ impl<'a> Checker<'a> {
         &mut self,
         pack: &[(NodeId, Val)],
         variadic: Variadic,
+        named_pack: bool,
     ) -> Result<Option<(SmallVec<[PackItem; 4]>, Option<u64>)>, Visit> {
         let t = self.tree;
         let mut items = SmallVec::<[PackItem; 4]>::new();
         let mut static_count: Option<u64> = Some(0);
         for &(node, v) in pack {
-            if t.kind(node) == K::Spread {
+            if named_pack || t.kind(node) == K::Spread {
                 match v {
                     Val::Typed(spread_ty) => {
                         if let Some((elem_ty, len)) = self.array_parts(spread_ty) {
@@ -1042,7 +1136,7 @@ impl<'a> Checker<'a> {
                             }
                             items.push(PackItem::FixedSpread { elem_ty });
                         } else if let Some(elem_ty) = self.slice_elem(spread_ty) {
-                            // Dynamic `Slice` spread is only allowed as the sole pack argument to `...xs: T`.
+                            // Dynamic `Slice` spread/container is only allowed as the sole pack argument to `...xs: T`.
                             if !matches!(variadic, Variadic::Slice { .. }) || pack.len() != 1 {
                                 return Ok(None);
                             }
@@ -1081,6 +1175,7 @@ impl<'a> Checker<'a> {
         f: EntityId,
         h: &'a FnHeader,
         v_idx: usize,
+        named_pack: bool,
         pre: &[(NodeId, Val)],
         pack: &[(NodeId, Val)],
         post: &[(NodeId, Val)],
@@ -1092,7 +1187,7 @@ impl<'a> Checker<'a> {
         let Some(variadic) = h.params[v_idx].variadic else {
             return Ok(None);
         };
-        let Some((pack_items, static_count)) = self.scan_pack_items(pack, variadic)? else {
+        let Some((pack_items, static_count)) = self.scan_pack_items(pack, variadic, named_pack)? else {
             return Ok(None);
         };
         // Static arity checks for fixed / inferred variadics
@@ -1587,10 +1682,10 @@ impl<'a> Checker<'a> {
         match arranged {
             Arranged::Borrowed(s) => self.has_deferrable_return_param(f, h, s),
             Arranged::Owned(v) => self.has_deferrable_return_param(f, h, v.as_slice()),
-            Arranged::Variadic { v_idx, pre, pack, post } => {
+            Arranged::Variadic { v_idx, named_pack, pre, pack, post } => {
                 let Some(res) = h.result else { return Ok(false) };
                 let Some(variadic) = h.params[*v_idx].variadic else { return Ok(false) };
-                let Some((pack_items, static_count)) = self.scan_pack_items(pack, variadic)? else {
+                let Some((pack_items, static_count)) = self.scan_pack_items(pack, variadic, *named_pack)? else {
                     return Ok(false);
                 };
                 match variadic {

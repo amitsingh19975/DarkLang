@@ -382,6 +382,9 @@ impl<'a> Checker<'a> {
                         id == c.inout || id == c.out
                     });
                 }
+                K::Return | K::ExprBody => {
+                    return self.header.result_mode == crate::types::header::Mode::Inout;
+                }
                 _ => return false,
             }
         }

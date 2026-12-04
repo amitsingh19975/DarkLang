@@ -491,15 +491,19 @@ impl<'a> FnCx<'a> {
             let at = self.core.node(c.start).at;
             let start = self.lower(lw, b, source, c.start)?.ok_or_else(|| self.not_yet(at, "a bound of no value"))?;
             let end = self.lower(lw, b, source, c.end)?.ok_or_else(|| self.not_yet(at, "a bound of no value"))?;
-            let Slot::Mem(m) = self.slots[c.var.0 as usize] else {
-                return Err(self.not_yet(at, "a counter with no slot"));
-            };
-            b.store(start, m, &[]);
+            let slot = self.slots[c.var.0 as usize];
+            match slot {
+                Slot::Mem(m) => b.store(start, m, &[]),
+                Slot::Ptr(p, _) => {
+                    b.op("llvm.store").operand(start).operand(p).build();
+                }
+                _ => return Err(self.not_yet(at, "a counter with no slot")),
+            }
             let signed = matches!(
                 self.s.types.get(self.concrete(self.core.local(c.var).ty)),
                 Type::Int { signed: true, .. } | Type::Index { signed: true }
             );
-            counter = Some((c, m, end, signed));
+            counter = Some((c, slot, end, signed));
         }
         let header = b.block(&[]);
         let body_block = b.block(&[]);
@@ -509,8 +513,20 @@ impl<'a> FnCx<'a> {
         b.br(header, &[]);
         b.at(header);
         let go = match (counter, cond) {
-            (Some((c, m, end, signed)), _) => {
-                let cur = b.load(m, &[]);
+            (Some((c, slot, end, signed)), _) => {
+                let cur = match slot {
+                    Slot::Mem(m) => b.load(m, &[]),
+                    Slot::Ptr(p, ty) => b
+                        .op("llvm.load")
+                        .operand(p)
+                        .result(ty)
+                        .build()
+                        .iter()
+                        .next()
+                        .copied()
+                        .expect("counter load"),
+                    _ => unreachable!(),
+                };
                 let pred = match (c.inclusive, signed) {
                     (false, true) => IntPredicate::Slt,
                     (false, false) => IntPredicate::Ult,
@@ -538,10 +554,22 @@ impl<'a> FnCx<'a> {
         if !b.is_terminated() {
             b.br(latch, &[]);
         }
-        if let Some((c, m, end, _)) = counter {
+        if let Some((c, slot, end, _)) = counter {
             // the step: an inclusive loop ends at `end` before stepping past it
             b.at(latch);
-            let cur = b.load(m, &[]);
+            let cur = match slot {
+                Slot::Mem(m) => b.load(m, &[]),
+                Slot::Ptr(p, ty) => b
+                    .op("llvm.load")
+                    .operand(p)
+                    .result(ty)
+                    .build()
+                    .iter()
+                    .next()
+                    .copied()
+                    .expect("counter load"),
+                _ => unreachable!(),
+            };
             let step_block = b.block(&[]);
             if c.inclusive {
                 let last = b.cmpi(IntPredicate::Eq, cur, end);
@@ -553,7 +581,13 @@ impl<'a> FnCx<'a> {
             let ty = cur.ty();
             let step = b.const_int(ty, c.step);
             let next = b.addi(cur, step);
-            b.store(next, m, &[]);
+            match slot {
+                Slot::Mem(m) => b.store(next, m, &[]),
+                Slot::Ptr(p, _) => {
+                    b.op("llvm.store").operand(next).operand(p).build();
+                }
+                _ => unreachable!(),
+            }
             b.br(header, &[]);
         }
         b.at(exit);
