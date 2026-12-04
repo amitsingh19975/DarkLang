@@ -267,6 +267,25 @@ impl DeclareTask {
                 }
             }
         }
+        if let Some(scope) = s.sources.get(self.file).scope.get() {
+            for &prelude in scope.preludes() {
+                let pkey = cx.stages().key(UnitId::File(prelude), FileStage::Declared);
+                if cx.need(pkey) == Need::Wait {
+                    if !wait.contains(&pkey) {
+                        wait.push(pkey);
+                    }
+                    continue;
+                }
+                if let Some(pscope) = s.sources.get(prelude).scope.get() {
+                    for &m in pscope.globs().iter().chain(pscope.imported_modules().iter()) {
+                        let mkey = cx.stages().key(UnitId::File(m), FileStage::Declared);
+                        if cx.need(mkey) == Need::Wait && !wait.contains(&mkey) {
+                            wait.push(mkey);
+                        }
+                    }
+                }
+            }
+        }
         if !wait.is_empty() {
             return Step::Wait(wait);
         }

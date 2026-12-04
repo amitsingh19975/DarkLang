@@ -214,6 +214,14 @@ impl Sources {
             .collect()
     }
 
+    /// The name of `package`.
+    #[inline]
+    pub fn package_name(&self, package: PackageId) -> &str {
+        self.packages
+            .get(package.index())
+            .map_or("", |p| p.name.as_str())
+    }
+
     /// The package called `name`.
     #[inline]
     pub fn package_named(&self, name: &str) -> Option<PackageId> {

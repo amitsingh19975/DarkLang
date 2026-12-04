@@ -670,6 +670,11 @@ fn visible_files(session: &Session, from: FileId, extra: Option<FileId>) -> Vec<
             }
         }
     }
+    for m in crate::names::scope::prelude_modules(&session.sources, from) {
+        if !out.contains(&m) {
+            out.push(m);
+        }
+    }
     out
 }
 

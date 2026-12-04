@@ -1,0 +1,10 @@
+//! Standard library prelude automatically imported into every Dark file outside `core` and `std`
+//! when the `std` library is loaded.
+//!
+//! Local declarations and explicit `use` imports in a file always shadow prelude names.
+
+use .string.{ String }
+use .any.{ Any }
+use .allocator.{ Allocator, Align, HeapAllocator }
+use .context.{ Context }
+use .io.{ Stdout }

@@ -72,6 +72,21 @@ pub fn declare(
         d.item(item, &mut make);
     }
     d.runs(&mut make);
+    // Attach automatic preludes (`core.prelude` for non-`core` packages, `std.prelude` for non-`core`/`std` packages).
+    let pkg_name = sources.package_name(source.package);
+    if pkg_name != "core" {
+        if let Some(core_pkg) = sources.package_named("core")
+            && let Some(prelude) = sources.module(core_pkg, "prelude")
+        {
+            d.scope.add_prelude(prelude);
+        }
+        if pkg_name != "std"
+            && let Some(std_pkg) = sources.package_named("std")
+            && let Some(prelude) = sources.module(std_pkg, "prelude")
+        {
+            d.scope.add_prelude(prelude);
+        }
+    }
     Declared {
         scope: d.scope,
         checks: d.checks,

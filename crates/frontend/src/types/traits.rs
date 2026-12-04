@@ -635,6 +635,7 @@ fn matching_extensions<'a>(
         files.extend(scope.globs().iter().copied());
         files.extend(scope.imported_modules().iter().copied());
     }
+    files.extend(crate::names::scope::prelude_modules(&s.sources, from));
     if let Type::Nominal { entity, .. } = s.types.get(ty) {
         files.push(s.entities.get(*entity).file);
     }
@@ -693,6 +694,7 @@ pub fn members_of(f: &mut Folder<'_>, from: crate::ids::FileId, ty: TypeId, name
         files.extend(scope.globs().iter().copied());
         files.extend(scope.imported_modules().iter().copied());
     }
+    files.extend(crate::names::scope::prelude_modules(&s.sources, from));
     if let Type::Nominal { entity, .. } = s.types.get(ty) {
         files.push(s.entities.get(*entity).file);
     }
@@ -1077,6 +1079,7 @@ pub fn inferred_assoc_of(
             files.extend(scope.globs().iter().copied());
             files.extend(scope.imported_modules().iter().copied());
         }
+        files.extend(crate::names::scope::prelude_modules(&s.sources, from));
         if let Type::Nominal { entity, .. } = s.types.get(ty) {
             files.push(s.entities.get(*entity).file);
         }
@@ -2020,6 +2023,11 @@ pub fn dyn_container_info(
             if !files.contains(&m) {
                 files.push(m);
             }
+        }
+    }
+    for m in crate::names::scope::prelude_modules(&s.sources, from_file) {
+        if !files.contains(&m) {
+            files.push(m);
         }
     }
     let def_file = s.entities.get(ty_entity).file;

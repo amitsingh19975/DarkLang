@@ -340,3 +340,54 @@ main :: fn() -> i64 {
     // arr.len(3) + s.len(5) + checkSlice(3 + 20 = 23) + iterSum(10 + 20 = 30) = 61
     assert_eq!(run_packages(&[("app", &[("main.dk", ok)])]), Ok(Value::Int(61)));
 }
+
+#[test]
+fn automatic_core_and_std_prelude_and_shadowing() {
+    // 1. ZERO `use` lines: primitives, operators, ranges, indexing, `FixedArray`, `Slice`, `str`,
+    //    `Option`, `Result`, `assert`, `PartialEq`/`Eq`, `String`, `Align`, `Any`, `Context` all work!
+    let no_imports = "\
+takesStdTypes :: fn(s: in String, a: in Any, c: in Context) -> usize = s.len()
+
+main :: fn() -> i64 {
+    arr: FixedArray(i64, 3) = [10, 20, 30]
+    total: i64 = 0
+    for i in 0..3.(usize) {
+        total = total + arr[i]
+    }
+    assert(total == 60)
+    assert(\"hi\" == \"hi\" && \"hi\" != \"bye\")
+
+    opt: Option(i64) = .some(total)
+    res: Result(i64, i64) = .ok(7)
+    a16 := match Align.fromBytes(16) {
+        .some(a) => a.bytes().to(i64),
+        .none => 0,
+    }
+    v1 := match opt { .some(v) => v, .none => 0 }
+    v2 := match res { .ok(v) => v, .err(_) => 0 }
+    return v1 + v2 + a16
+}
+";
+    // 60 + 7 + 16 = 83
+    assert_eq!(run_packages(&[("app", &[("main.dk", no_imports)])]), Ok(Value::Int(83)));
+
+    // 2. Local declarations AND explicit `use` globs cleanly shadow prelude names with no ambiguity.
+    let custom_mod = "\
+Result :: struct { val: i64 }
+";
+    let shadowing = "\
+use .custom
+
+Option :: struct { x: i64 }
+
+main :: fn() -> i64 {
+    o := Option.{ x = 12 }
+    r := Result.{ val = 30 }
+    return o.x + r.val
+}
+";
+    assert_eq!(
+        run_packages(&[("app", &[("custom.dk", custom_mod), ("main.dk", shadowing)])]),
+        Ok(Value::Int(42))
+    );
+}

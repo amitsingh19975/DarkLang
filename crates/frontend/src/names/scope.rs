@@ -26,6 +26,9 @@ pub struct Scope {
     name_bloom: u64,
     /// The modules of its `use m` lines, in order.
     globs: Vec<FileId>,
+    /// Automatic prelude files (`core.prelude`, `std.prelude`), searched only after the file's
+    /// own declarations and explicit `use` globs (so local/explicit names always shadow preludes).
+    preludes: Vec<FileId>,
     /// Modules referenced via item imports (`use m.{x}`) or module aliases (`c :: use m`), precomputed for O(|imports|)
     /// extension lookup without scanning all `names`.
     imported_modules: Vec<FileId>,
@@ -56,6 +59,11 @@ impl Scope {
     #[inline]
     pub fn globs(&self) -> &[FileId] {
         &self.globs
+    }
+
+    #[inline]
+    pub fn preludes(&self) -> &[FileId] {
+        &self.preludes
     }
 
     #[inline]
@@ -92,6 +100,12 @@ impl Scope {
     pub(crate) fn add_glob(&mut self, module: FileId) {
         if !self.globs.contains(&module) {
             self.globs.push(module);
+        }
+    }
+
+    pub(crate) fn add_prelude(&mut self, module: FileId) {
+        if !self.preludes.contains(&module) {
+            self.preludes.push(module);
         }
     }
 
@@ -184,7 +198,122 @@ pub(crate) fn lookup_overloads(sources: &Sources, entities: &Entities, from: Fil
             Offered::Private(_) | Offered::Missing { .. } => {}
         }
     }
+    for &prelude in scope.preludes() {
+        let Some(pscope) = sources.get(prelude).scope.get() else {
+            return Lookup::Wait(prelude);
+        };
+        let pown = pscope.get(name);
+        for &e in pown {
+            match entities.get(e).kind {
+                EntityKind::Import(Import::Item { from: module, item }) => {
+                    match offered_inner(sources, entities, module, item, from, false) {
+                        Offered::Found(ids) => {
+                            for id in ids {
+                                if !found.contains(&id) {
+                                    found.push(id);
+                                }
+                            }
+                        }
+                        Offered::Wait => return Lookup::Wait(module),
+                        Offered::Private(_) | Offered::Missing { .. } => {}
+                    }
+                }
+                _ if visible(sources, entities, e, from) => {
+                    if !found.contains(&e) {
+                        found.push(e);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for &module in pscope.globs() {
+            match offered_inner(sources, entities, module, name, from, false) {
+                Offered::Found(ids) => {
+                    for id in ids {
+                        if !found.contains(&id) {
+                            found.push(id);
+                        }
+                    }
+                }
+                Offered::Wait => return Lookup::Wait(module),
+                Offered::Private(_) | Offered::Missing { .. } => {}
+            }
+        }
+    }
     Lookup::Found(found.into_iter().collect())
+}
+
+/// Expands a file's automatic preludes into the underlying modules they import (for extension/operator lookup).
+pub fn prelude_modules(sources: &Sources, from: FileId) -> SmallVec<[FileId; 16]> {
+    let mut out = SmallVec::new();
+    let Some(scope) = sources.get(from).scope.get() else {
+        return out;
+    };
+    for &prelude in scope.preludes() {
+        if !out.contains(&prelude) {
+            out.push(prelude);
+        }
+        if let Some(pscope) = sources.get(prelude).scope.get() {
+            for &m in pscope.globs().iter().chain(pscope.imported_modules().iter()) {
+                if !out.contains(&m) {
+                    out.push(m);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn lookup_in_prelude(
+    sources: &Sources,
+    entities: &Entities,
+    prelude: FileId,
+    name: IdentifierId,
+    from: FileId,
+) -> Lookup {
+    let Some(pscope) = sources.get(prelude).scope.get() else {
+        return Lookup::Wait(prelude);
+    };
+    let own = pscope.get(name);
+    if !own.is_empty() {
+        let mut found = SmallVec::new();
+        for &e in own {
+            match entities.get(e).kind {
+                EntityKind::Import(Import::Item { from: module, item }) => {
+                    match offered_inner(sources, entities, module, item, from, false) {
+                        Offered::Found(targets) => found.extend(targets),
+                        Offered::Wait => return Lookup::Wait(module),
+                        Offered::Private(_) | Offered::Missing { .. } => {}
+                    }
+                }
+                _ if visible(sources, entities, e, from) => found.push(e),
+                _ => {}
+            }
+        }
+        if !found.is_empty() {
+            return Lookup::Found(found);
+        }
+    }
+    let mut hit: Option<(FileId, SmallVec<[EntityId; 1]>)> = None;
+    let mut others: SmallVec<[FileId; 2]> = SmallVec::new();
+    for &module in pscope.globs() {
+        match offered_inner(sources, entities, module, name, from, false) {
+            Offered::Found(ids) => match &hit {
+                None => hit = Some((module, ids)),
+                Some(_) => others.push(module),
+            },
+            Offered::Wait => return Lookup::Wait(module),
+            Offered::Private(_) | Offered::Missing { .. } => {}
+        }
+    }
+    match hit {
+        Some((first, _)) if !others.is_empty() => {
+            others.insert(0, first);
+            Lookup::Ambiguous(others)
+        }
+        Some((_, ids)) => Lookup::Found(ids),
+        None => Lookup::Missing { suggestion: None },
+    }
 }
 
 fn lookup_inner(
@@ -236,6 +365,34 @@ fn lookup_inner(
         }
         Some((_, ids)) => Lookup::Found(ids),
         None => {
+            // Fall back to automatic preludes (`core.prelude`, `std.prelude`) only after explicit imports.
+            let mut p_hit: Option<SmallVec<[EntityId; 1]>> = None;
+            let mut p_ambig: SmallVec<[FileId; 2]> = SmallVec::new();
+            let mut p_first: Option<FileId> = None;
+            for &prelude in scope.preludes() {
+                match lookup_in_prelude(sources, entities, prelude, name, from) {
+                    Lookup::Found(ids) => {
+                        if p_hit.is_none() {
+                            p_first = Some(prelude);
+                            p_hit = Some(ids);
+                        } else {
+                            p_ambig.push(prelude);
+                        }
+                    }
+                    Lookup::Ambiguous(files) => return Lookup::Ambiguous(files),
+                    Lookup::Wait(w) => return Lookup::Wait(w),
+                    Lookup::Missing { .. } => {}
+                }
+            }
+            if let Some(ids) = p_hit {
+                if !p_ambig.is_empty() {
+                    if let Some(first) = p_first {
+                        p_ambig.insert(0, first);
+                    }
+                    return Lookup::Ambiguous(p_ambig);
+                }
+                return Lookup::Found(ids);
+            }
             let suggestion = if want_suggestion {
                 let ids = sources.lexed(from).value_store.identifiers();
                 let mut names: Vec<IdentifierId> = scope.names().collect();
@@ -246,6 +403,20 @@ fn lookup_inner(
                                 .iter()
                                 .any(|&e| visible(sources, entities, e, from))
                         }));
+                    }
+                }
+                for &prelude in scope.preludes() {
+                    if let Some(pscope) = sources.get(prelude).scope.get() {
+                        names.extend(pscope.names());
+                        for &module in pscope.globs() {
+                            if let Some(glob) = sources.get(module).scope.get() {
+                                names.extend(glob.names().filter(|&n| {
+                                    glob.get(n)
+                                        .iter()
+                                        .any(|&e| visible(sources, entities, e, from))
+                                }));
+                            }
+                        }
                     }
                 }
                 suggest(ids.get(name), names.iter().map(|&n| ids.get(n)))
