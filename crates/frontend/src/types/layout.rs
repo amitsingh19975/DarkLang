@@ -260,6 +260,7 @@ impl<'a> Sizer<'a> {
         let ir = match self.s.types.get(ty) {
             Type::Int { bits, lanes, .. } => self.lanes(ctx.intern_type(Ir::Integer(u32::from(*bits))), *lanes),
             Type::Index { .. } => ctx.intern_type(Ir::Index),
+            Type::Within { base, .. } => self.ir(*base)?,
             Type::Mask { lanes } => self.lanes(ctx.intern_type(Ir::Integer(1)), *lanes),
             Type::Float { format, lanes } => {
                 let kind = match format {

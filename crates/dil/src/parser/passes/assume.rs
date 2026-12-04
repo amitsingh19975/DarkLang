@@ -111,8 +111,10 @@ fn range_tests(
     hi: i128,
 ) -> Option<Vec<crate::parser::ir::ids::ValueId>> {
     let ty = rw.module().value(x).ty;
-    let Some(Type::Integer(bits)) = rw.ctx().get_type(ty.base()).cloned() else {
-        return None;
+    let bits = match rw.ctx().get_type(ty.base()) {
+        Some(Type::Integer(bits)) => *bits,
+        Some(Type::Index) => 64,
+        _ => return None,
     };
     // the patterns as unsigned numbers of the width (a 128-bit one is its two's complement)
     let max: u128 = if bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };
@@ -184,6 +186,7 @@ fn emit_tests(rw: &mut Rewriter<'_, '_>, anchor: OpId, x: crate::parser::ir::ids
     let ty = rw.module().value(x).ty;
     let bits = match rw.ctx().get_type(ty.base()) {
         Some(Type::Integer(n)) => *n,
+        Some(Type::Index) => 64,
         _ => 0,
     };
     let max: u128 = if bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };

@@ -204,22 +204,32 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether this body's bounds say `pred(t)`: a parameter's (`a: Integer`), its `where`, its extension's `where`.
+    /// Whether this body's bounds say `pred(t)`: a parameter's (`a: some Integer`, `$T: Integer`), its `where`, its extension's `where`.
     pub(super) fn has_fact(&mut self, pred: EntityId, t: TypeId) -> Result<bool, Visit> {
         if self.walk.facts.is_none() {
             let mut facts = SmallVec::new();
-            for p in &self.header.params {
+            let type_ty = self.s.types.type_type();
+            for (i, p) in self.header.params.iter().enumerate() {
                 if let Some(b) = p.bound {
-                    facts.push((b, p.ty));
+                    let bound_ty = if matches!(p.kind, crate::types::header::ParamKind::Const | crate::types::header::ParamKind::Bake)
+                        && p.ty == type_ty
+                    {
+                        self.s.types.intern(Type::Param { owner: self.me, index: i as u16 })
+                    } else {
+                        p.variadic.map_or(p.ty, crate::types::header::Variadic::elem)
+                    };
+                    facts.push((b, bound_ty));
                 }
             }
-            if let Some(w) = self.header.where_ {
-                self.facts_in(w, &mut facts)?;
+            let owner_file = self.s.entities.get(self.me).file;
+            for &w in &self.header.where_ {
+                self.facts_in(owner_file, w, &mut facts)?;
             }
             if let Some(ext) = self.extension
                 && let Header::Extension { where_: Some(w), .. } = self.header(ext)?
             {
-                self.facts_in(*w, &mut facts)?;
+                let ext_file = self.s.entities.get(ext).file;
+                self.facts_in(ext_file, *w, &mut facts)?;
             }
             self.walk.facts = Some(facts);
         }
@@ -227,13 +237,19 @@ impl<'a> Checker<'a> {
     }
 
     /// The `P(T)` calls a `where` states, joined by `&&`.
-    fn facts_in(&mut self, n: NodeId, out: &mut SmallVec<[(EntityId, TypeId); 4]>) -> Result<(), Visit> {
-        let t = self.tree;
+    fn facts_in(
+        &mut self,
+        file: crate::ids::FileId,
+        n: NodeId,
+        out: &mut SmallVec<[(EntityId, TypeId); 4]>,
+    ) -> Result<(), Visit> {
+        let t = self.s.sources.tree(file);
+        let tokens = self.s.sources.lexed(file);
         match t.kind(n) {
-            K::Paren => self.facts_in(t.child(n, 0), out),
-            K::Binary if t.token(n).is_some_and(|at| self.tokens.get_identifier(at) == self.s.common.and_and) => {
-                self.facts_in(t.child(n, 0), out)?;
-                self.facts_in(t.child(n, 1), out)
+            K::Paren => self.facts_in(file, t.child(n, 0), out),
+            K::Binary if t.token(n).is_some_and(|at| tokens.get_identifier(at) == self.s.common.and_and) => {
+                self.facts_in(file, t.child(n, 0), out)?;
+                self.facts_in(file, t.child(n, 1), out)
             }
             K::Call => {
                 let callee = t.child(n, 0);
@@ -241,8 +257,8 @@ impl<'a> Checker<'a> {
                 if t.kind(callee) != K::Name || args.len() != 1 {
                     return Ok(());
                 }
-                let id = self.tokens.get_identifier(t.token(callee).expect("a name"));
-                let pred = match self.lookup_module(id, false) {
+                let id = tokens.get_identifier(t.token(callee).expect("a name"));
+                let pred = match crate::names::scope::lookup_fast(&self.s.sources, &self.s.entities, file, id) {
                     Lookup::Found(ids) if ids.len() == 1 => ids[0],
                     Lookup::Wait(f) => return Err(Visit::Wait(self.declared_key(f))),
                     _ => return Ok(()),
@@ -251,7 +267,20 @@ impl<'a> Checker<'a> {
                 if !matches!(kind, EntityKind::Function(_) | EntityKind::Trait) {
                     return Ok(());
                 }
-                if let Some(ty) = self.fold_type_quiet(args[0])? {
+                let ty_opt = if file == self.walk.file {
+                    self.fold_type_quiet(args[0])?
+                } else {
+                    let mut env = self.env();
+                    env.file = file;
+                    let mut folder = Folder::with_caches(self.s, self.stages, self.caches);
+                    folder.generic = true;
+                    match folder.ty(&env, args[0]) {
+                        Ok(ty) => Some(ty),
+                        Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
+                        Err(_) => None,
+                    }
+                };
+                if let Some(ty) = ty_opt {
                     out.push((pred, ty));
                     // a trait's bound gives the bounds of the traits it refines (`Ord(T)` gives `Eq(T)`)
                     if crate::types::traits::is_trait(kind) {

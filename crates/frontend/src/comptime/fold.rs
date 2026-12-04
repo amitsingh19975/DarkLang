@@ -76,6 +76,10 @@ pub enum Problem {
     MissingMembers { ty: String, tr: String, names: Vec<String>, stubs: Vec<String>, fields: Vec<String>, unmet: Vec<String> },
     /// A type marked both `@copy` and `@pinned` (directly or via a `@pinned` field/variant).
     PinnedCopyConflict(String),
+    /// A bare trait or type predicate used as a runtime parameter type without `some`.
+    TraitParamNeedsSome { name: String, is_trait: bool },
+    /// `some T` where `T` is a concrete type or `$T` binder rather than a trait or type predicate.
+    SomeNeedsBound { ty: String },
 }
 
 /// A problem and where it is.
@@ -375,8 +379,7 @@ impl<'a> Folder<'a> {
                     None => self.fail(env, n, Problem::NeedsVm),
                 }
             }
-            // restricted integer types are not in the type table yet
-            K::Within => self.fail(env, n, Problem::NotBuiltYet("a restricted integer type (`T within lo..=hi`)")),
+            K::Within => self.fold_within(env, n),
             K::Binary => self.binary(env, n),
             K::Prefix => self.prefix(env, n),
             K::Paren | K::Suffixed => self.fold(env, tree.child(n, 0)),
@@ -403,6 +406,7 @@ impl<'a> Folder<'a> {
             K::Quote => self.fold_quote(env, n),
             K::Interp => self.fold_interp(env, n),
             K::Array => self.fold_array(env, n),
+            K::Index => self.fold_index(env, n),
             K::StructLit | K::ImplicitStruct => self.fold_struct_lit(env, n),
             K::Block => {
                 let mut local = env.clone();
@@ -413,6 +417,12 @@ impl<'a> Folder<'a> {
             K::Form if matches!(tree.builtin_form(n), Some(BuiltinForm::If | BuiltinForm::CtIf)) => {
                 let mut local = env.clone();
                 match self.fold_if_flow(&mut local, n)? {
+                    BlockFlow::Value(v) | BlockFlow::Return(v) => Ok(v),
+                }
+            }
+            K::Form if matches!(tree.builtin_form(n), Some(BuiltinForm::Match)) => {
+                let mut local = env.clone();
+                match self.fold_match_flow(&mut local, n)? {
                     BlockFlow::Value(v) | BlockFlow::Return(v) => Ok(v),
                 }
             }
@@ -754,6 +764,72 @@ impl<'a> Folder<'a> {
                     if params.len() != values.len() {
                         let what = format!("{} argument(s), not {}", params.len(), values.len());
                         return self.fail(env, n, Problem::BadArguments { what });
+                    }
+                    // Enforce generic parameter bounds (`$T: Trait` / `$T: Predicate`) and inline `where` constraints
+                    // when all arguments are concrete (no open `Type::Param` / `CtValue::Param` / `Deferred`).
+                    let all_concrete = values.iter().all(|v| match v {
+                        CtValue::Type(t) => {
+                            !matches!(self.s.types.get(*t), Type::Param { .. } | Type::Deferred | Type::Error)
+                                && !self.s.types.has_param(*t)
+                        }
+                        CtValue::Param { .. } => false,
+                        _ => true,
+                    });
+                    if all_concrete && params.iter().any(|p| p.bound.is_some() || p.where_.is_some()) {
+                        let decl_file = self.s.entities.get(entity).file;
+                        let decl_env = Env::new(decl_file);
+                        for (p, v) in params.iter().zip(&values) {
+                            let Some(pred) = p.bound else { continue };
+                            let CtValue::Type(arg_ty) = *v else {
+                                let what = format!("a type satisfying `{}`", self.text(self.s.entities.get(pred).name.unwrap_or(p.name)));
+                                return self.fail(env, n, Problem::BadArguments { what });
+                            };
+                            let ok = if crate::types::traits::is_trait(self.s.entities.get(pred).kind) {
+                                crate::types::traits::satisfies_trait(self, decl_file, pred, arg_ty)?
+                            } else {
+                                matches!(self.apply(&decl_env, n, pred, &[CtValue::Type(arg_ty)])?, CtValue::Bool(true))
+                            };
+                            if !ok {
+                                let pname = self
+                                    .s
+                                    .entities
+                                    .get(pred)
+                                    .name
+                                    .map(|id| self.text(id).to_string())
+                                    .unwrap_or_else(|| "bound".to_string());
+                                let what = format!(
+                                    "`{}` does not satisfy `{pname}`",
+                                    crate::types::display::name(self.s, arg_ty)
+                                );
+                                return self.fail(env, n, Problem::BadArguments { what });
+                            }
+                        }
+                        if params.iter().any(|p| p.where_.is_some()) {
+                            let mut inner = Env::new(decl_file);
+                            for (p, v) in params.iter().zip(&values) {
+                                inner.bind(p.name, v.clone());
+                            }
+                            for p in params {
+                                let Some(w) = p.where_ else { continue };
+                                match self.fold(&inner, w) {
+                                    Ok(CtValue::Bool(true)) => {}
+                                    Ok(CtValue::Bool(false)) => {
+                                        return self.fail(
+                                            env,
+                                            n,
+                                            Problem::BadArguments {
+                                                what: format!(
+                                                    "generic argument for `{}` does not satisfy its `where` constraint",
+                                                    self.text(p.name)
+                                                ),
+                                            },
+                                        );
+                                    }
+                                    Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
+                                    _ => {}
+                                }
+                            }
+                        }
                     }
                     if let Some(caches) = self.caches.as_deref_mut() {
                         let key: (EntityId, SmallVec<[CtValue; 2]>) = (entity, values.iter().cloned().collect());
@@ -1314,16 +1390,24 @@ impl<'a> Folder<'a> {
         if let &[ns, op] = path {
             if ns == c.integer {
                 if op == c.is && let [t] = args {
-                    return Ok(CtValue::Bool(matches!(of(t), Some(Type::Int { .. } | Type::Index { .. }))));
+                    return Ok(CtValue::Bool(matches!(
+                        of(t),
+                        Some(Type::Int { .. } | Type::Index { .. } | Type::Within { .. })
+                    )));
                 }
                 if op == c.base && let [t] = args {
                     return match of(t) {
                         Some(Type::Int { .. } | Type::Index { .. }) => Ok(t.clone()),
+                        Some(Type::Within { base, .. }) => Ok(CtValue::Type(*base)),
                         _ => self.bad(env, n, "integer.base(an integer type)"),
                     };
                 }
                 if op == c.spec && let [t] = args {
-                    let (signed, bits, lanes) = match of(t) {
+                    let unwrapped = match of(t) {
+                        Some(Type::Within { base, .. }) => Some(self.s.types.get(*base)),
+                        other => other,
+                    };
+                    let (signed, bits, lanes) = match unwrapped {
                         Some(Type::Int { bits, lanes, signed }) => (*signed, u32::from(*bits), *lanes),
                         Some(Type::Index { signed }) => (*signed, self.s.rules.pointer_width, 1),
                         _ => return self.bad(env, n, "integer.spec(an integer type)"),
@@ -1333,6 +1417,18 @@ impl<'a> Folder<'a> {
                         (c.bits, CtValue::Int(i128::from(bits))),
                         (c.lanes, CtValue::Int(i128::from(lanes))),
                     ])));
+                }
+                if (op == c.low || op == c.high) && let [CtValue::Type(t)] = args {
+                    let Some((lo, hi)) = crate::types::ty::int_bounds(self.s, *t) else {
+                        return self.bad(env, n, "a scalar integer type");
+                    };
+                    return Ok(CtValue::Int(if op == c.low { lo } else { hi }));
+                }
+                if op == c.within && let [CtValue::Type(t), CtValue::Int(lo), CtValue::Int(hi)] = args {
+                    return match crate::types::ty::make_within(self.s, *t, *lo, *hi, false) {
+                        Ok(ty) => Ok(CtValue::Type(ty)),
+                        Err(e) => self.bad(env, n, &e.to_string()),
+                    };
                 }
                 if op == c.make && let [bits, lanes, sign] = args {
                     let (Some(bits), Some(lanes), Some(sign)) = (int(bits), int(lanes), self.word(sign)) else {
@@ -1563,6 +1659,62 @@ impl<'a> Folder<'a> {
         Ok(CtValue::Type(self.s.types.intern(Type::Fn { params: params.into(), result })))
     }
 
+    fn fold_within(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        let tree = self.tree(env.file);
+        let tokens = self.tokens(env.file);
+        let c = &self.s.common;
+        let base_node = tree.child(n, 0);
+        let range_node = tree.child(n, 1);
+        if tree.kind(range_node) != K::Binary {
+            return self.bad(env, range_node, "a range (`lo..=hi` or `lo..hi`)");
+        }
+        let op_tok = tree.token(range_node).expect("a range operator");
+        let op_id = tokens.get_identifier(op_tok);
+        let exclusive = if op_id == c.dot_dot_eq {
+            false
+        } else if op_id == c.dot_dot {
+            true
+        } else {
+            return self.bad(env, range_node, "a range (`lo..=hi` or `lo..hi`)");
+        };
+        let base_ty = self.ty(env, base_node)?;
+        let lo_val = self.fold(env, tree.child(range_node, 0))?;
+        let hi_val = self.fold(env, tree.child(range_node, 1))?;
+        let norm_bound = |v: CtValue| -> CtValue {
+            match v {
+                CtValue::Type(p) if matches!(self.s.types.get(p), Type::Param { .. }) => {
+                    let Type::Param { owner, index } = *self.s.types.get(p) else { unreachable!() };
+                    CtValue::Param { owner, index }
+                }
+                other => other,
+            }
+        };
+        let lo_val = norm_bound(lo_val);
+        let hi_val = norm_bound(hi_val);
+        if self.binders.is_none() {
+            self.generic_stop(&[CtValue::Type(base_ty), lo_val.clone(), hi_val.clone()])?;
+        } else if self.s.types.is_open(base_ty)
+            || matches!(lo_val, CtValue::Param { .. })
+            || matches!(hi_val, CtValue::Param { .. })
+        {
+            if exclusive {
+                return self.bad(env, range_node, "an inclusive range (`$Lo..=$Hi`) when bounds are generic");
+            }
+            return Ok(CtValue::Type(self.s.types.intern(Type::Within {
+                base: base_ty,
+                lo: lo_val,
+                hi: hi_val,
+            })));
+        }
+        let (CtValue::Int(lo), CtValue::Int(hi)) = (lo_val, hi_val) else {
+            return self.bad(env, range_node, "integer range bounds (`lo..=hi` or `lo..hi`)");
+        };
+        match crate::types::ty::make_within(self.s, base_ty, lo, hi, exclusive) {
+            Ok(ty) => Ok(CtValue::Type(ty)),
+            Err(e) => self.bad(env, n, &e.to_string()),
+        }
+    }
+
     fn prefix(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
         let tree = self.tree(env.file);
         let op = self.tokens(env.file).get_token_text(tree.token(n).expect("an operator"));
@@ -1571,6 +1723,7 @@ impl<'a> Folder<'a> {
         match (op.as_ref(), v) {
             ("!", CtValue::Bool(b)) => Ok(CtValue::Bool(!b)),
             ("-", CtValue::Int(i)) => Ok(CtValue::Int(-i)),
+            ("~", CtValue::Int(i)) => Ok(CtValue::Int(!i)),
             _ => self.fail(env, n, Problem::NeedsVm),
         }
     }

@@ -318,7 +318,10 @@ impl<'a> FnCx<'a> {
     /// Whether core node `id` is a scalar integer.
     #[inline]
     fn is_integer(&self, id: CoreId) -> bool {
-        matches!(self.s.types.get(self.concrete(self.core.node(id).ty)), Type::Int { lanes: 1, .. } | Type::Index { .. })
+        matches!(
+            self.s.types.get(self.concrete(self.core.node(id).ty)),
+            Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }
+        )
     }
 
     /// `while c { }` that nothing leaves: `scf.while`.
@@ -363,7 +366,7 @@ impl<'a> FnCx<'a> {
     /// A counted loop nothing leaves: `affine.for` when its bounds are affine operands, else `scf.for`.
     pub(super) fn counted(&mut self, lw: &mut Lowerer, b: &mut Builder, source: u32, at: NodeId, c: Counted, body: CoreId) -> Result<Option<Value>, String> {
         let var_ty = self.concrete(self.core.local(c.var).ty);
-        let signed = matches!(self.s.types.get(var_ty), Type::Int { signed: true, .. } | Type::Index { signed: true });
+        let signed = crate::types::ty::int_base_info(self.s, var_ty).is_some_and(|(_, _, s)| s);
         let var_ir = self.ir(lw, at, var_ty)?.ok_or_else(|| self.not_yet(at, "a counter of no run-time value"))?;
         let index = b.index();
         let step = i64::try_from(c.step).ok().filter(|s| *s > 0).ok_or_else(|| self.not_yet(at, "a loop counting by other than a positive step"))?;
@@ -499,10 +502,11 @@ impl<'a> FnCx<'a> {
                 }
                 _ => return Err(self.not_yet(at, "a counter with no slot")),
             }
-            let signed = matches!(
-                self.s.types.get(self.concrete(self.core.local(c.var).ty)),
-                Type::Int { signed: true, .. } | Type::Index { signed: true }
-            );
+            let signed = crate::types::ty::int_base_info(
+                self.s,
+                self.concrete(self.core.local(c.var).ty),
+            )
+            .is_some_and(|(_, _, s)| s);
             counter = Some((c, slot, end, signed));
         }
         let header = b.block(&[]);

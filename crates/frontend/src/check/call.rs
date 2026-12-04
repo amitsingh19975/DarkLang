@@ -33,6 +33,9 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
+                    if let Some(v) = self.check_builtin_integer(n, callee) {
+                        return v;
+                    }
                     return Visit::Soft;
                 }
                 Ok(false) => {}
@@ -297,8 +300,13 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // Explicit generic type static call or enum variant constructor: `Box(i32).empty()`, `Option(i32).some(42)`
-        if t.kind(base) == K::Call
+        // Explicit generic type / type-alias / `within` / `Self` static call or enum variant constructor:
+        // `Box(i32).empty()`, `Option(i32).some(42)`, `NonZero(u32).newUnchecked(5)`, `NZ.newUnchecked(5)`,
+        // `(u32 within 1..=10).holds(x)`, `Self.holds(x)`.
+        // Exclude local/parameter names whose runtime value happens to have type `type` (e.g. `self.show()` in `extend type`).
+        let is_local_name = t.kind(base) == K::Name
+            && t.token(base).is_some_and(|at| t.local(self.tokens.get_identifier(at), base).is_some());
+        if !is_local_name
             && let Ok(Val::Typed(base_v)) = self.value(base)
             && base_v == self.s.types.type_type()
         {
@@ -312,6 +320,27 @@ impl<'a> Checker<'a> {
             };
             if !statics.is_empty() {
                 let args: SmallVec<[NodeId; 4]> = t.nodes(n).skip(1).collect();
+                // Compile-time range check when constructing a concrete `T within lo..=hi` via `newUnchecked`
+                // with a compile-time known constant (e.g. `NonZero(u32).newUnchecked(0)`).
+                if let Some((_, range, signed)) = crate::types::ty::within_range(self.s, target_ty)
+                    && self.s.stores.identifiers().get(name) == "newUnchecked"
+                    && args.len() == 1
+                {
+                    let arg0 = if t.kind(args[0]) == K::NamedArg { t.child(args[0], 1) } else { args[0] };
+                    // Resolve the argument first so named constants (`ZERO :: 0`) have their entity resolution.
+                    let _ = self.value(arg0);
+                    if let Some(k) = self.const_int_expr(arg0)
+                        && !crate::types::ty::i128_to_pattern(k, range.bits, signed).is_some_and(|p| range.holds(p))
+                    {
+                        let ty_str = self.ty_name(target_ty);
+                        let p = Problem::DoesntFit { value: k, ty: ty_str };
+                        let p = match self.range_help(target_ty) {
+                            Some(h) => p.help(h),
+                            None => p,
+                        };
+                        return self.report(arg0, p);
+                    }
+                }
                 return self.overload_methods(n, CalleeDesc::Static(base, name), &statics, &args);
             }
             if let Type::Nominal { entity, .. } = *self.s.types.get(target_ty)
@@ -510,6 +539,51 @@ impl<'a> Checker<'a> {
             Lookup::Wait(f) => Err(Visit::Wait(self.declared_key(f))),
             _ => Ok(false),
         }
+    }
+
+    /// Checks `builtin.integer.{assume, baseValue, holds}` so their runtime arguments are visited and resolved
+    /// in the side table for desugaring. Returns `None` for other `builtin.*` calls.
+    fn check_builtin_integer(&mut self, n: NodeId, callee: NodeId) -> Option<Visit> {
+        let t = self.tree;
+        if t.kind(callee) != K::Member {
+            return None;
+        }
+        let parent = t.child(callee, 0);
+        if t.kind(parent) != K::Member || t.kind(t.child(parent, 0)) != K::Name {
+            return None;
+        }
+        let c = &self.s.common;
+        let ns = self.tokens.get_identifier(t.token(t.child(parent, 1))?);
+        if ns != c.integer {
+            return None;
+        }
+        let op = self.tokens.get_identifier(t.token(t.child(callee, 1))?);
+        let args: SmallVec<[NodeId; 3]> = t.nodes(n).skip(1).collect();
+        if op == c.assume || op == c.holds {
+            let &[_, val_node] = args.as_slice() else {
+                return Some(Visit::Soft);
+            };
+            if let Err(v) = self.value(val_node) {
+                return Some(v);
+            }
+            if op == c.holds {
+                return Some(match self.default_type(super::DefaultType::Bool) {
+                    Ok(b) => Visit::Done(b),
+                    Err(v) => v,
+                });
+            }
+            return Some(Visit::Soft);
+        }
+        if op == c.base_value {
+            let &[val_node] = args.as_slice() else {
+                return Some(Visit::Soft);
+            };
+            if let Err(v) = self.value(val_node) {
+                return Some(v);
+            }
+            return Some(Visit::Soft);
+        }
+        None
     }
 
     /// Checks `builtin.assert(cond, msg?, ...)` (returns `()`) and `builtin.panic(msg?, ...)` (returns `never`).

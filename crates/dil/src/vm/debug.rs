@@ -301,11 +301,11 @@ impl DebugUnit {
         op: OpId,
     ) -> Option<crate::parser::ir::source::SourcePosition> {
         let loc = self.module().op(op).loc;
-        // an op tagged with a capture table is where the table says the whole expression is, when its own location says nothing
-        self.resolve_loc(loc, 0).or_else(|| {
-            let whole = self.module().capture_span(loc, "whole")?;
-            self.resolve_loc(whole, 0)
-        })
+        // an op tagged with a capture table points at what the table says the whole expression is (matching PanicReport::primary)
+        self.module()
+            .capture_span(loc, "whole")
+            .and_then(|whole| self.resolve_loc(whole, 0))
+            .or_else(|| self.resolve_loc(loc, 0))
     }
 
     fn resolve_loc(

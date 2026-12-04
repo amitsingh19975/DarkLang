@@ -30,7 +30,6 @@ Visibility :: enum: u8 {
 CtVal :: struct.comptime
 
 /// Default value or call-site expression attached to a [`FieldSpec`].
-@compiler(Schema.Default)
 Default :: enum.comptime {
     /// No default value.
     none,
@@ -96,7 +95,6 @@ extend FieldSpec {
 /// Compile-time ordered list of [`FieldSpec`] descriptors, optionally rooted at `Root`
 /// so `.omit(\.field)`, `.pick(\.field)`, `.update(\.field, ...)`, and `.rename(\.field, ...)`
 /// infer `Root` automatically without stringly-typed field names.
-@compiler(Schema)
 Schema :: struct.comptime($Root: type = ())
 
 extend Schema($Root) {

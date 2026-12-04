@@ -915,13 +915,13 @@ extend V {
 W :: struct { x: i32 }
 ";
     for body in [
-        "plus :: fn(a: Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {\n v := plus(V.{ x = 1, y = 2 }, V.{ x = 3, y = 4 })\n return v.x + v.y\n}\n",
-        "+ :: fn.op(a: Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {\n v := V.{ x = 1, y = 2 } + V.{ x = 3, y = 4 }\n return v.x + v.y\n}\n",
+        "plus :: fn(a: some Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {\n v := plus(V.{ x = 1, y = 2 }, V.{ x = 3, y = 4 })\n return v.x + v.y\n}\n",
+        "+ :: fn.op(a: some Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {\n v := V.{ x = 1, y = 2 } + V.{ x = 3, y = 4 }\n return v.x + v.y\n}\n",
         "main :: fn() -> i32 {\n v := Add.add(V.{ x = 1, y = 2 }, V.{ x = 3, y = 4 })\n return v.x + v.y\n}\n",
     ] {
         assert_eq!(run(&format!("{base}{body}"), &[]), Ok(Value::Int(10)), "{body}");
     }
-    let wrong = format!("{base}+ :: fn.op(a: Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {{\n w := W.{{ x = 1 }} + W.{{ x = 2 }}\n return w.x\n}}\n");
+    let wrong = format!("{base}+ :: fn.op(a: some Add, b: a.Type) -> a.Type = a.add(b)\nmain :: fn() -> i32 {{\n w := W.{{ x = 1 }} + W.{{ x = 2 }}\n return w.x\n}}\n");
     let (_, report) = lowered_reporting(&wrong);
     assert!(report.contains("E276"), "{report}");
 }
@@ -950,8 +950,8 @@ Bark :: fn.trait(r: Requires($T)) {
 Wide :: fn.trait(r: Requires($T)) {
     r.require(intSpec(T).bits >= 32, \"needs at least 32 bits\")
 }
-loud :: fn(a: Bark) -> i32 = a.bark() + 1
-big :: fn(a: Wide) -> i32 = 7
+loud :: fn(a: some Bark) -> i32 = a.bark() + 1
+big :: fn(a: some Wide) -> i32 = 7
 ";
     assert_eq!(run(&format!("{base}main :: fn() -> i32 = loud(V.{{ x = 20, name = 0 }})\n"), &[]), Ok(Value::Int(41)));
     assert_eq!(run(&format!("{base}main :: fn() -> i32 = Bark.bark(V.{{ x = 21, name = 0 }})\n"), &[]), Ok(Value::Int(42)));

@@ -1365,6 +1365,12 @@ fn assoc_matches_type(f: &mut Folder<'_>, r: &Requirement, t: TypeId, val: &CtVa
             CtValue::Int(v) => *signed || *v >= 0,
             _ => false,
         },
+        Type::Within { .. } => match (val, crate::types::ty::within_range(s, want_ty)) {
+            (CtValue::Int(v), Some((_, range, signed))) => {
+                crate::types::ty::i128_to_pattern(*v, range.bits, signed).is_some_and(|p| range.holds(p))
+            }
+            _ => false,
+        },
         Type::Mask { lanes: 1 } => matches!(val, CtValue::Bool(_)),
         Type::Float { lanes: 1, .. } => matches!(val, CtValue::Float(_) | CtValue::Float128(_)),
         _ => !matches!(val, CtValue::Type(_)),

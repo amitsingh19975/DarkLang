@@ -3,6 +3,7 @@
 //! For borrowed immutable string views without an allocator, see `core.str.str`.
 
 use core.base
+use core.cmp
 use core.str.{ str }
 use core.slice.{ Slice }
 use core.dyn.{ Dyn }
@@ -114,4 +115,10 @@ extend String {
     show  :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().show(w, f)
     /// Formats this string quoted and escaped for debugging via [`String.view`].
     debug :: fn(self, w: inout Dyn(Writer), f: Format) = self.view().debug(w, f)
+}
+
+/// Structural UTF-8 byte equality for [`String`] (`==` and `!=` come from [`core.cmp`]).
+extend String: PartialEq, Eq {
+    /// Returns `true` when `self` and [`other`] contain the exact same UTF-8 bytes.
+    eq :: fn(in self, other: in Self) -> bool = self.view().eq(other.view())
 }

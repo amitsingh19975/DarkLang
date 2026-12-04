@@ -16,6 +16,16 @@ pub fn name(s: &Session, t: TypeId) -> String {
         Type::Deferred => "(a type known per instance)".into(),
         Type::Int { bits, lanes: n, signed } => format!("{}{bits}{}", if *signed { 'i' } else { 'u' }, lanes(*n)),
         Type::Index { signed } => (if *signed { "isize" } else { "usize" }).into(),
+        Type::Within { base, lo, hi } => {
+            let bound = |v: &CtValue| match v {
+                CtValue::Int(i) => i.to_string(),
+                CtValue::Param { owner, index } => {
+                    name(s, s.types.intern(Type::Param { owner: *owner, index: *index }))
+                }
+                _ => "?".into(),
+            };
+            format!("{} within {}..={}", name(s, *base), bound(lo), bound(hi))
+        }
         Type::Mask { lanes: 1 } => "bool".into(),
         Type::Mask { lanes: n } => format!("mask{}", lanes(*n)),
         Type::Float { format, lanes: n } => {

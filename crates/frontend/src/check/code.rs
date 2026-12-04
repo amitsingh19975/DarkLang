@@ -342,7 +342,18 @@ impl<'a> Checker<'a> {
             CtValue::Code(code) => match code.as_ref() {
                 CtCode::Empty => Ok(SpliceValue::Empty),
                 CtCode::Node { file, node } if *file == self.walk.file => {
-                    let ty = self.value(*node).and_then(|v| self.settle(*node, v))?;
+                    let is_soft_lit = matches!(
+                        self.tree.kind(*node),
+                        K::Int | K::Real | K::ImplicitMember | K::ImplicitStruct
+                    ) || (self.tree.kind(*node) == K::Prefix && self.negative_literal(*node).is_some());
+                    let ty = if is_soft_lit
+                        && self.side.state(*node) == NodeState::Done
+                        && let Some(t) = self.side.ty(*node)
+                    {
+                        t
+                    } else {
+                        self.value(*node).and_then(|v| self.settle(*node, v))?
+                    };
                     Ok(SpliceValue::CallerNode { node: *node, ty })
                 }
                 CtCode::Node { file, node } => {

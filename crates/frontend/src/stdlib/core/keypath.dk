@@ -24,7 +24,6 @@ use .reflection.{ Member }
 /// p[kp] = 99
 /// assert(p.y == 99)
 /// ```
-@compiler(KeyPath)
 @copy
 @repr(transparent)
 KeyPath :: struct($Root: type, $Value: type) {
@@ -67,7 +66,6 @@ extend KeyPath($Root, $Value) {
 /// cols: FixedArray(FieldPath(User), 2) = [\.id, \.name]
 /// _ = cols
 /// ```
-@compiler(FieldPath)
 @copy
 @repr(transparent)
 FieldPath :: struct($Root: type) {
@@ -108,7 +106,6 @@ offsetOf :: fn($kp: KeyPath($Root, $Value)) -> usize = kp.offset()
 ///
 /// Eliminates stringly-typed method lookups in `Dyn` witnesses and reflection while keeping
 /// methods distinct from data field [`KeyPath`]s.
-@compiler(MemberPath)
 MemberPath :: struct.comptime($Root: type, $Sig: type)
 
 extend MemberPath($Root, $Sig) {
@@ -120,7 +117,6 @@ extend MemberPath($Root, $Sig) {
 /// A typed path to an enum variant of `Root` carrying payload type `Payload` (`()` for payload-less variants).
 ///
 /// Created with `\Option(i32).some`, `\Result(i32, str).ok`, or `\.some`.
-@compiler(CasePath)
 @copy
 @repr(transparent)
 CasePath :: struct($Root: type, $Payload: type) {

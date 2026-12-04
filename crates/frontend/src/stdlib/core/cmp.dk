@@ -18,6 +18,12 @@ PartialEq :: trait($Rhs: type = Self) {
 /// Marker trait for full equivalence relations (reflexive, symmetric, transitive).
 Eq :: trait: PartialEq {}
 
+/// Equality operator (`a == b`) dispatching to [`PartialEq.eq`].
+== :: fn.op(a: in $T where PartialEq(T), b: in T) -> bool = a.eq(b)
+
+/// Inequality operator (`a != b`) dispatching to [`PartialEq.neq`].
+!= :: fn.op(a: in $T where PartialEq(T), b: in T) -> bool = !a.eq(b)
+
 /// Result of comparing two values.
 Ordering :: enum: i8 {
     less = -1,

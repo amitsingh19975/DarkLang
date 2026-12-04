@@ -289,6 +289,20 @@ impl<'a> Checker<'a> {
         if ty == self.s.types.deferred() || matches!(self.s.types.get(ty), Type::Param { .. }) {
             return Ok(self.s.types.deferred());
         }
+        // Compile-time bounds check for fixed-size arrays (`FixedArray(T, N)` and raw `array(T, N)`)
+        // when the index expression is known at compile time (`arr[5]`, `IDX :: 5; arr[IDX]`).
+        if indices.len() == 1
+            && let Some((_, len)) = self.array_parts(ty)
+            && let Some(k) = self.const_int_expr(indices[0])
+            && (k < 0 || (k as u128) >= u128::from(len))
+        {
+            let help = if len == 0 {
+                "this fixed array is empty (length 0)".to_owned()
+            } else {
+                format!("valid indices are 0..{len}")
+            };
+            return self.problem(indices[0], Problem::IndexOutOfBounds { index: k, len }.help(help));
+        }
         let elem = match (self.s.types.get(ty), self.pointee(ty)) {
             (Type::Array { elem, .. }, _) => Some(*elem),
             (_, Some(pointee)) => {
@@ -394,7 +408,14 @@ impl<'a> Checker<'a> {
     /// An index into a fixed array or a pointer: an integer (a literal is a `usize`).
     fn integer_index(&mut self, i: NodeId) -> Result<(), Visit> {
         match self.value(i)? {
-            Val::Typed(t) if matches!(self.s.types.get(t), Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Error) => Ok(()),
+            Val::Typed(t)
+                if matches!(
+                    self.s.types.get(t),
+                    Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. } | Type::Error
+                ) =>
+            {
+                Ok(())
+            }
             Val::Typed(t) => {
                 let found = self.ty_name(t);
                 let help = "an index is an integer; a sub-slice (`a[1..3]`) comes with `Slice(T)`";

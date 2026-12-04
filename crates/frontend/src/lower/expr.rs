@@ -463,14 +463,7 @@ impl<'a> FnCx<'a> {
                 Ok(out.iter().next().copied())
             }
             Kind::SliceFromArray { array, elem_ty, len } => {
-                let slice_entity = self
-                    .s
-                    .well_known
-                    .slice
-                    .ok_or_else(|| self.not_yet(at, "a variadic slice without the library's `Slice`"))?;
-                let Some(Header::Record(h)) = self.s.entities.header(slice_entity) else {
-                    return Err(self.not_yet(at, "a variadic slice without the library's `Slice`"));
-                };
+                let elem_ty = self.concrete(*elem_ty);
                 let slice_ir = self
                     .ir(lw, at, ty)?
                     .ok_or_else(|| self.not_yet(at, "a variadic slice of no run-time value"))?;
@@ -501,7 +494,7 @@ impl<'a> FnCx<'a> {
                     }
                     _ => {
                         let align = crate::types::layout::Sizer::eager(self.s, self.stages)
-                            .type_layout(self.concrete(*elem_ty))
+                            .type_layout(elem_ty)
                             .map(|l| l.align.max(1) as i64)
                             .unwrap_or(1);
                         let word = b.const_int(b.i64(), align);
@@ -516,19 +509,7 @@ impl<'a> FnCx<'a> {
                     }
                 };
                 let len_val = b.const_index(*len as i64);
-                let c = &self.s.common;
-                let mut fields = SmallVec::<[Value; 2]>::new();
-                for f in h.fields.iter().filter(|f| !f.compile_time) {
-                    if f.name == c.ptr {
-                        fields.push(data_ptr);
-                    } else if f.name == c.len_field {
-                        fields.push(len_val);
-                    } else {
-                        let other = self.s.stores.identifiers().get(f.name);
-                        return Err(self.not_yet(at, &format!("a `Slice` with a field `{other}`")));
-                    }
-                }
-                Ok(Some(b.struct_make(slice_ir, &fields)))
+                Ok(Some(self.call_slice_from_raw(lw, b, at, elem_ty, slice_ir, data_ptr, len_val)?))
             }
             Kind::Field { base, name } => {
                 let bty = self.concrete(core.node(*base).ty);
@@ -648,7 +629,7 @@ impl<'a> FnCx<'a> {
             }
             Kind::Compare { op, a, b: rhs } => {
                 let aty = self.concrete(core.node(*a).ty);
-                let signed = matches!(self.s.types.get(aty), Type::Int { signed: true, .. } | Type::Index { signed: true });
+                let signed = crate::types::ty::int_base_info(self.s, aty).is_some_and(|(_, _, s)| s);
                 let x = self.lower(lw, b, source, *a)?.ok_or_else(|| self.not_yet(at, "a value of no run-time value"))?;
                 let y = self.lower(lw, b, source, *rhs)?.ok_or_else(|| self.not_yet(at, "a value of no run-time value"))?;
                 let pred = match (op, signed) {
@@ -735,36 +716,114 @@ impl<'a> FnCx<'a> {
                 b.br(targets.next, &[]);
                 Ok(None)
             }
-            Kind::Assert { cond, msg } => {
-                use dark_lang_dil::parser::ir::template::Template;
+            Kind::Assert { cond, msg, loc, labels } => {
+                use crate::desugar::core::AssertLabel;
+                use dark_lang_dil::parser::ir::template::{Spec, Template};
                 let Some(cond_v) = self.lower(lw, b, source, *cond)? else {
                     return Err(self.not_yet(at, "an assert condition of no value"));
                 };
-                let (mut tmpl, vals) = self.lower_trap_msg(lw, b, source, at, *msg, "assertion failed")?;
-                // Tag `cf.assert` with a capture table (`whole` + `cond`, plus `expanded` when from a `Code` macro)
-                // so panic reports underline the failing condition, splice `{cond:src}` into the message,
-                // and preserve the `callsite` link into `.dark/expansions.dk`.
-                let span = self.tree.span(at);
-                let caller_loc = b.loc_tokens(source, span.start_index().value() as u32, span.end_index().value() as u32);
+                let (mut tmpl, mut vals) = self.lower_trap_msg(lw, b, source, at, *msg, "assertion failed")?;
+                // Tag `cf.assert` with a capture table (`whole` + `cond`, plus any labels supplied by Dark
+                // via `builtin.assert(..., loc = ..., labels = [...])` and `expanded` for `Code` macros).
+                let caller_loc = if let Some(l) = loc {
+                    let src = lw.source(self.s, l.file);
+                    b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32)
+                } else {
+                    let span = self.tree.span(at);
+                    b.loc_tokens(source, span.start_index().value() as u32, span.end_index().value() as u32)
+                };
                 let cap_id = lw.next_capture;
                 lw.next_capture += 1;
                 let cap_name = format!("assert_{cap_id}");
-                let (tagged_loc, exp_note) = if let Some(exp) = self.core.exp_loc(id) {
-                    let exp_loc = b.loc_range(self.s.expansions.path(), exp.line, exp.col, exp.end_line, exp.end_col);
-                    let base = b.loc_callsite(exp_loc, caller_loc);
-                    let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc), ("expanded", exp_loc)]);
+                let exp_loc = self
+                    .core
+                    .exp_loc(id)
+                    .map(|exp| (exp, b.loc_range(self.s.expansions.path(), exp.line, exp.col, exp.end_line, exp.end_col)));
+                let base_loc = match exp_loc {
+                    Some((_, eloc)) => b.loc_callsite(eloc, caller_loc),
+                    None => caller_loc,
+                };
+                tmpl = tmpl.text(" (`").capture("cond").text("`)");
+
+                if !labels.is_empty() {
+                    let mut part_names: SmallVec<[String; 4]> = SmallVec::with_capacity(labels.len());
+                    for i in 0..labels.len() {
+                        part_names.push(format!("p{i}"));
+                    }
+                    let mut parts: SmallVec<[(&str, dark_lang_dil::builder::Loc); 6]> =
+                        smallvec::smallvec![("whole", caller_loc), ("cond", caller_loc)];
+                    let mut label_storage: SmallVec<[(usize, Template, SmallVec<[Value; 2]>); 4]> = SmallVec::new();
+                    let mut summary_count = 0usize;
+                    let append_val = |t: Template, spec: Spec, quoted: bool| -> Template {
+                        if quoted {
+                            t.text("\"").value(spec).text("\"")
+                        } else {
+                            t.value(spec)
+                        }
+                    };
+                    for (i, lbl) in labels.iter().enumerate() {
+                        match lbl {
+                            AssertLabel::Value { loc: l, prefix, val } => {
+                                let val_ty = self.concrete(core.node(*val).ty);
+                                let Some(v) = self.lower(lw, b, source, *val)? else { continue };
+                                let src = lw.source(self.s, l.file);
+                                let lloc = b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32);
+                                if let Some((spec, quoted, fvals)) = self.assert_format_value(lw, b, at, val_ty, v)? {
+                                    parts.push((part_names[i].as_str(), lloc));
+                                    if summary_count == 0 {
+                                        tmpl = tmpl.text(" [");
+                                    } else {
+                                        tmpl = tmpl.text(", ");
+                                    }
+                                    tmpl = append_val(tmpl.text(&format!("{prefix} = ")), spec, quoted);
+                                    vals.extend(fvals.iter().copied());
+                                    summary_count += 1;
+                                    let ltmpl = append_val(Template::new().text(&format!("{prefix} = ")), spec, quoted);
+                                    label_storage.push((i, ltmpl, fvals));
+                                }
+                            }
+                            AssertLabel::Text { loc: l, text } => {
+                                let src = lw.source(self.s, l.file);
+                                let lloc = b.loc_tokens(src, l.start.value() as u32, l.end.value() as u32);
+                                parts.push((part_names[i].as_str(), lloc));
+                                label_storage.push((i, Template::new().text(text), SmallVec::new()));
+                            }
+                        }
+                    }
+                    if summary_count > 0 {
+                        tmpl = tmpl.text("]");
+                    }
+                    if !label_storage.is_empty() {
+                        if let Some((_, eloc)) = exp_loc {
+                            parts.push(("expanded", eloc));
+                        }
+                        let table = b.capture_table(&cap_name, &parts);
+                        let tagged_loc = b.loc_tagged(Some(base_loc), table);
+                        let label_refs: SmallVec<[(&str, &Template, &[Value]); 4]> = label_storage
+                            .iter()
+                            .map(|(i, t, vs)| (part_names[*i].as_str(), t, vs.as_slice()))
+                            .collect();
+                        self.last_loc = NodeId::INVALID;
+                        self.last_exp_loc = None;
+                        b.set_loc(Some(tagged_loc));
+                        b.assert(cond_v, &tmpl, &vals, &label_refs);
+                        return Ok(None);
+                    }
+                }
+
+                let (tagged_loc, exp_note) = if let Some((exp, eloc)) = exp_loc {
+                    let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc), ("expanded", eloc)]);
                     let note = format!(
                         "condition `{{cond:src}}` was false (expanded at {}:{}:{})",
                         self.s.expansions.path(),
                         exp.line,
                         exp.col
                     );
-                    (b.loc_tagged(Some(base), table), note)
+                    (b.loc_tagged(Some(base_loc), table), note)
                 } else {
                     let table = b.capture_table(&cap_name, &[("whole", caller_loc), ("cond", caller_loc)]);
-                    (b.loc_tagged(Some(caller_loc), table), "condition `{cond:src}` was false".to_owned())
+                    (b.loc_tagged(Some(base_loc), table), "condition `{cond:src}` was false".to_owned())
                 };
-                tmpl = tmpl.text(" (`").capture("cond").text("`)");
                 let cond_label = Template::parse(&exp_note).unwrap_or_else(|_| Template::new().text("condition was false"));
                 self.last_loc = NodeId::INVALID;
                 self.last_exp_loc = None;
@@ -777,6 +836,55 @@ impl<'a> FnCx<'a> {
                 self.locate_core(b, source, id, at);
                 b.panic(&tmpl, &vals, &[]);
                 Ok(None)
+            }
+            Kind::IntBase(val) => self.lower(lw, b, source, *val),
+            Kind::IntHolds { ty_node, val } => {
+                let v = self
+                    .lower(lw, b, source, *val)?
+                    .ok_or_else(|| self.not_yet(at, "a restricted integer value of no run-time value"))?;
+                let target_ty = match self.fold_value(*ty_node)? {
+                    CtValue::Type(t) => self.concrete(t),
+                    _ => return Err(self.not_yet(at, "a non-type argument to `builtin.integer.holds`")),
+                };
+                if let Some((_, range, _)) = crate::types::ty::within_range(self.s, target_ty) {
+                    Ok(Some(self.emit_within_test(b, v, range)))
+                } else {
+                    Ok(Some(b.const_bool(true)))
+                }
+            }
+            Kind::IntAssume(val) => {
+                use dark_lang_dil::parser::ir::template::{Spec, Template};
+                let v = self
+                    .lower(lw, b, source, *val)?
+                    .ok_or_else(|| self.not_yet(at, "a restricted integer value of no run-time value"))?;
+                let wty = self.concrete(ty);
+                let Some((_, range, signed)) = crate::types::ty::within_range(self.s, wty) else {
+                    return Ok(Some(v));
+                };
+                if range.is_full() {
+                    return Ok(Some(v));
+                }
+                if self.s.build.safety_checks {
+                    let ok = self.emit_within_test(b, v, range);
+                    let ty_name = crate::types::display::name(self.s, wty);
+                    let spec = if signed { Spec::Default } else { Spec::Unsigned };
+                    let tmpl = Template::new()
+                        .text("value ")
+                        .value(spec)
+                        .text(&format!(" is outside `{ty_name}`"));
+                    self.locate_core(b, source, id, at);
+                    b.assert(ok, &tmpl, &[v], &[]);
+                }
+                let lo_val = crate::types::ty::pattern_to_i128(range.lo, range.bits, true);
+                let hi_val = crate::types::ty::pattern_to_i128(range.hi, range.bits, true);
+                let res = b
+                    .op("arith.assume_range")
+                    .operand(v)
+                    .result(v.ty())
+                    .attr("lo", Attr::int_of(v.ty(), lo_val))
+                    .attr("hi", Attr::int_of(v.ty(), hi_val))
+                    .build();
+                Ok(res.iter().next().copied().or(Some(v)))
             }
             Kind::Return(v) => {
                 if self.returns_ptr() {
@@ -854,9 +962,72 @@ impl<'a> FnCx<'a> {
         } else {
             return Err(self.not_yet(at, "an assert/panic message that is not `str` or `Slice(u8)`"));
         };
-        let ptr = b.struct_extract(slice_val, "ptr");
-        let len = b.struct_extract(slice_val, "len");
+        let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
+        let ptr = self.call_slice_accessor(lw, b, at, self.s.well_known.slice_as_ptr, u8_ty, b.ptr(), slice_val)?;
+        let len = self.call_slice_accessor(lw, b, at, self.s.well_known.slice_len, u8_ty, b.index(), slice_val)?;
         Ok((Template::new().value(Spec::Str), smallvec::smallvec![ptr, len]))
+    }
+
+    /// Converts an already-lowered operand `val` of type `ty` into `(Spec, quoted, operands)` for a DIL
+    /// `cf.assert` message/label.
+    fn assert_format_value(
+        &mut self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        ty: TypeId,
+        val: Value,
+    ) -> Result<Option<(dark_lang_dil::parser::ir::template::Spec, bool, SmallVec<[Value; 2]>)>, String> {
+        use dark_lang_dil::parser::ir::template::Spec;
+        if let Some((_, _, signed)) = crate::types::ty::int_base_info(self.s, ty) {
+            let spec = if signed { Spec::Default } else { Spec::Unsigned };
+            return Ok(Some((spec, false, smallvec::smallvec![val])));
+        }
+        match self.s.types.get(ty).clone() {
+            Type::Mask { lanes: 1 } => Ok(Some((Spec::Default, false, smallvec::smallvec![val]))),
+            Type::Float { lanes: 1, format } if !matches!(format, crate::types::ty::FloatFormat::F128) => {
+                Ok(Some((Spec::Default, false, smallvec::smallvec![val])))
+            }
+            Type::Ptr { .. } => Ok(Some((Spec::Hex, false, smallvec::smallvec![val]))),
+            Type::Nominal { entity, args } => {
+                if Some(entity) == self.s.well_known.ptr {
+                    return Ok(Some((Spec::Hex, false, smallvec::smallvec![val])));
+                }
+                let is_u8_slice = Some(entity) == self.s.well_known.slice
+                    && matches!(
+                        args.first(),
+                        Some(CtValue::Type(elem)) if matches!(self.s.types.get(*elem), Type::Int { bits: 8, lanes: 1, signed: false })
+                    );
+                let is_str = self
+                    .s
+                    .well_known
+                    .default_string
+                    .and_then(|e| self.s.entities.header(e))
+                    .is_some_and(|h| matches!(h, Header::Constant(CtValue::Type(str_ty)) if ty == *str_ty));
+                if is_u8_slice || is_str {
+                    let slice_val = if is_u8_slice {
+                        val
+                    } else if let Some((_, h, _)) = self.record(ty)
+                        && let Some(only) = h.fields.iter().find(|f| !f.compile_time)
+                    {
+                        if self.transparent(h) {
+                            val
+                        } else {
+                            let fname = self.s.stores.identifiers().get(only.name);
+                            b.struct_extract(val, fname)
+                        }
+                    } else {
+                        return Ok(None);
+                    };
+                    let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
+                    let ptr = self.call_slice_accessor(lw, b, at, self.s.well_known.slice_as_ptr, u8_ty, b.ptr(), slice_val)?;
+                    let len = self.call_slice_accessor(lw, b, at, self.s.well_known.slice_len, u8_ty, b.index(), slice_val)?;
+                    return Ok(Some((Spec::Str, true, smallvec::smallvec![ptr, len])));
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// A local's value: its SSA value, or its slot's.
@@ -958,6 +1129,18 @@ impl<'a> FnCx<'a> {
                 }
                 if binds.iter().any(Option::is_none) {
                     crate::types::subst::unify(self.s, *target, res_actual, x, &mut binds);
+                }
+                // Static generic extension call whose return type doesn't mention all extension params
+                // (e.g. `NonZero(u32).holds(x) -> bool` or `Self.holds(x)`): fold the static receiver type.
+                if binds.iter().any(Option::is_none)
+                    && self.tree.kind(at) == K::Call
+                    && self.tree.kind(self.tree.child(at, 0)) == K::Member
+                {
+                    let base = self.tree.child(self.tree.child(at, 0), 0);
+                    if let Ok(CtValue::Type(static_ty)) = self.fold_value(base) {
+                        let static_ty = self.concrete(static_ty);
+                        crate::types::subst::unify(self.s, *target, static_ty, x, &mut binds);
+                    }
                 }
             }
             match binds.into_iter().collect::<Option<Box<[CtValue]>>>() {
@@ -1245,30 +1428,109 @@ impl<'a> FnCx<'a> {
                 g
             }
         };
-        // `Slice(u8)`: its fields by name, `ptr` the global's address and `len` its length
-        let slice_entity = self.s.well_known.slice.ok_or_else(|| self.not_yet(n, "a string without the library's `Slice`"))?;
+        // `Slice(u8)`: constructed via `@compiler(Slice.fromRaw)` so `Slice`'s fields stay encapsulated in `core/slice.dk`
+        let slice_entity = self.s.well_known.slice.ok_or_else(|| self.not_yet(n, "a string without `@compiler(Slice.fromRaw)`"))?;
         let u8_ty = self.s.types.intern(Type::Int { bits: 8, lanes: 1, signed: false });
         let slice = self.s.types.intern(Type::Nominal { entity: slice_entity, args: Box::new([CtValue::Type(u8_ty)]) });
         let slice_ir = self.ir(lw, n, slice)?.ok_or_else(|| self.not_yet(n, "a slice of no run-time value"))?;
         let ptr = b.ptr();
-        let address = b.op("llvm.mlir.addressof").attr("global_name", Attr::sym(global)).result(ptr).build().iter().next().copied();
+        let address = b
+            .op("llvm.mlir.addressof")
+            .attr("global_name", Attr::sym(global))
+            .result(ptr)
+            .build()
+            .iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(n, "a string's address"))?;
         let len = b.const_index(bytes.len() as i64);
-        let Some(Header::Record(h)) = self.s.entities.header(slice_entity) else {
-            return Err(self.not_yet(n, "a string without the library's `Slice`"));
-        };
-        let c = &self.s.common;
-        let mut fields = SmallVec::<[Value; 2]>::new();
-        for f in h.fields.iter().filter(|f| !f.compile_time) {
-            if f.name == c.ptr {
-                fields.push(address.ok_or_else(|| self.not_yet(n, "a string's address"))?);
-            } else if f.name == c.len_field {
-                fields.push(len);
-            } else {
-                let other = self.s.stores.identifiers().get(f.name);
-                return Err(self.not_yet(n, &format!("a `Slice` with a field `{other}`")));
+        self.call_slice_from_raw(lw, b, n, u8_ty, slice_ir, address, len)
+    }
+
+    /// Constructs a `Slice(elem_ty)` value by calling `@compiler(Slice.fromRaw)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn call_slice_from_raw(
+        &self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        elem_ty: TypeId,
+        slice_ir: Ty,
+        ptr_val: Value,
+        len_val: Value,
+    ) -> Result<Value, String> {
+        let from_raw = self
+            .s
+            .well_known
+            .slice_from_raw
+            .ok_or_else(|| self.not_yet(at, "a slice without `@compiler(Slice.fromRaw)`"))?;
+        if self.s.entities.header(from_raw).is_none() {
+            let k = self
+                .stages
+                .key(crate::units::UnitId::Entity(from_raw), crate::units::EntityStage::Header);
+            if !lw.need.contains(&k) {
+                lw.need.push(k);
             }
+            return Err(format!("waits on {k:?}"));
         }
-        Ok(b.struct_make(slice_ir, &fields))
+        let inst = Instance {
+            f: from_raw,
+            binders: Box::new([]),
+            const_binders: Box::new([]),
+            ext: Box::new([CtValue::Type(elem_ty)]),
+        };
+        let sym = lw.name(self.s, inst)?;
+        let out = b
+            .op("func.call")
+            .attr("callee", Attr::sym(sym))
+            .operands(&[ptr_val, len_val])
+            .result(slice_ir)
+            .build();
+        out.iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "`Slice.fromRaw` call"))
+    }
+
+    /// Calls a 1-arg accessor method (`@compiler(Slice.asPtr)` / `@compiler(Slice.len)`) on a `Slice(elem_ty)`.
+    #[allow(clippy::too_many_arguments)]
+    fn call_slice_accessor(
+        &self,
+        lw: &mut Lowerer,
+        b: &mut Builder,
+        at: NodeId,
+        method: Option<crate::ids::EntityId>,
+        elem_ty: TypeId,
+        ret_ir: Ty,
+        slice_val: Value,
+    ) -> Result<Value, String> {
+        let f = method.ok_or_else(|| self.not_yet(at, "a slice without `@compiler(Slice.asPtr)` / `@compiler(Slice.len)`"))?;
+        if self.s.entities.header(f).is_none() {
+            let k = self
+                .stages
+                .key(crate::units::UnitId::Entity(f), crate::units::EntityStage::Header);
+            if !lw.need.contains(&k) {
+                lw.need.push(k);
+            }
+            return Err(format!("waits on {k:?}"));
+        }
+        let inst = Instance {
+            f,
+            binders: Box::new([]),
+            const_binders: Box::new([]),
+            ext: Box::new([CtValue::Type(elem_ty)]),
+        };
+        let sym = lw.name(self.s, inst)?;
+        let out = b
+            .op("func.call")
+            .attr("callee", Attr::sym(sym))
+            .operand(slice_val)
+            .result(ret_ir)
+            .build();
+        out.iter()
+            .next()
+            .copied()
+            .ok_or_else(|| self.not_yet(at, "`Slice` accessor call"))
     }
 
     /// The IR type of `()` where a layout holds one (a struct's field): an empty struct. Cached on `Lowerer`.
@@ -2339,6 +2601,52 @@ impl<'a> FnCx<'a> {
                         .ok_or_else(|| self.not_yet(at, "C callback fn ptr extract"))
                 }
             }
+        }
+    }
+
+    /// Emits a runtime `bool` (`i1`) testing whether scalar integer `v` lies in `range`
+    /// (unsigned bit-pattern order, wrapping when `range.lo > range.hi`).
+    fn emit_within_test(
+        &self,
+        b: &mut Builder,
+        v: Value,
+        range: dark_lang_dil::parser::ir::range::IntRange,
+    ) -> Value {
+        if range.is_full() {
+            return b.const_bool(true);
+        }
+        let ty = v.ty();
+        let max = if range.bits >= 128 { u128::MAX } else { (1u128 << range.bits) - 1 };
+        let (lo, hi) = (range.lo & max, range.hi & max);
+        let c = |b: &mut Builder, n: u128| {
+            let signed_val = crate::types::ty::pattern_to_i128(n, range.bits, true);
+            b.const_int(ty, signed_val)
+        };
+        if lo <= hi {
+            let mut res = None;
+            if lo > 0 {
+                let clo = c(b, lo);
+                res = Some(b.cmpi(IntPredicate::Uge, v, clo));
+            }
+            if hi < max {
+                let chi = c(b, hi);
+                let upper = b.cmpi(IntPredicate::Ule, v, chi);
+                res = Some(match res {
+                    Some(prev) => b.andi(prev, upper),
+                    None => upper,
+                });
+            }
+            res.unwrap_or_else(|| b.const_bool(true))
+        } else if lo == (hi.wrapping_add(2) & max) {
+            let excluded = hi.wrapping_add(1) & max;
+            let cex = c(b, excluded);
+            b.cmpi(IntPredicate::Ne, v, cex)
+        } else {
+            let clo = c(b, lo);
+            let chi = c(b, hi);
+            let a = b.cmpi(IntPredicate::Uge, v, clo);
+            let u = b.cmpi(IntPredicate::Ule, v, chi);
+            b.ori(a, u)
         }
     }
 }

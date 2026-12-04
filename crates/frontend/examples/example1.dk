@@ -10,6 +10,8 @@ use.syntax core.syntax
 use core.syntax.{ Code }
 use core.assert.{ assert, debugAssert }
 use core.str.{ str }
+use core.array
+use core.range
 
 /// Evaluates `x` once in a hygienic local `tmp` and returns `tmp + tmp`.
 twice :: fn(x: Code) -> Code {
@@ -36,6 +38,12 @@ makePlusOne :: fn(n: i64) -> Code {
 test :: fn(a: i32, ...args: usize, b: i32) {
 }
 
+map :: fn(x: inout FixedArray(i32, 3), f: fn(i32) -> i32) {
+    for i in 0..3.(usize) {
+        x[i] = f(x[i])
+    }
+}
+
 main :: fn(x: i64) -> i64 {
     assert(x > 0, "x must be positive")
     debugAssert(x < 100, "x must be < 100 in debug builds")
@@ -45,5 +53,8 @@ main :: fn(x: i64) -> i64 {
     unless(x == 1, { bonus = #insert(makePlusOne(41)) })
     test(4, 4, 5, 6, b = 4)
     test(4, args=[1,2,3,4], 5)
+    t0 := [1,2,3];
+    map(&t0) { $0 * 2 }
+    assert(t0[1] == 2)
     return tmp + doubled + bonus
 }

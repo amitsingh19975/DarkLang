@@ -672,7 +672,7 @@ impl<'a> Checker<'a> {
         }
         for literals in [false, true] {
             for (p, &(_, v)) in h.params.iter().zip(args) {
-                if p.kind != ParamKind::Run {
+                if p.kind != ParamKind::Run && p.ty == type_ty {
                     continue;
                 }
                 let Type::Param { owner, index } = *self.s.types.get(p.ty) else { continue };
@@ -904,14 +904,20 @@ impl<'a> Checker<'a> {
         }
         let mut sure = true;
 
-        // Check predicate bounds (`a: Integer`, `a: Signed`, ...) for each bound generic parameter.
-        for p in &h.params {
+        // Check predicate/trait bounds (`a: some Integer`, `$T: Integer`, ...) for each bound generic parameter.
+        let type_ty = self.s.types.type_type();
+        for (i, p) in h.params.iter().enumerate() {
             let Some(pred) = p.bound else { continue };
-            let Type::Param { owner, index } = *self.s.types.get(p.ty) else { continue };
-            if owner != f {
-                continue;
-            }
-            let Some(t) = binders.get(index as usize).copied().flatten() else {
+            let binder_idx = if matches!(p.kind, ParamKind::Const | ParamKind::Bake) && p.ty == type_ty {
+                i
+            } else {
+                let Type::Param { owner, index } = *self.s.types.get(p.ty) else { continue };
+                if owner != f {
+                    continue;
+                }
+                index as usize
+            };
+            let Some(t) = binders.get(binder_idx).copied().flatten() else {
                 return Ok((None, true));
             };
             // a trait: satisfied structurally (section 20)
@@ -992,7 +998,7 @@ impl<'a> Checker<'a> {
             params.push(ty);
         }
 
-        if let Some(w) = h.where_ {
+        for &w in &h.where_ {
             match self.where_holds(&mut folder, &env, w)? {
                 Ok(true) => {}
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),
@@ -1516,15 +1522,21 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        // Check trait/predicate bounds (`a: some Integer`, `a: Integer`, `...xs: some Integer`) on bound params
-        for p in &h.params {
+        // Check trait/predicate bounds (`a: some Integer`, `$T: Integer`, `...xs: some Integer`) on bound params
+        let type_ty = self.s.types.type_type();
+        for (i, p) in h.params.iter().enumerate() {
             let Some(pred) = p.bound else { continue };
-            let bound_ty = p.variadic.map_or(p.ty, Variadic::elem);
-            let Type::Param { owner, index } = *self.s.types.get(bound_ty) else { continue };
-            if owner != f {
-                continue;
-            }
-            let Some(t) = binders.get(index as usize).copied().flatten() else { return Ok(None) };
+            let binder_idx = if matches!(p.kind, ParamKind::Const | ParamKind::Bake) && p.ty == type_ty {
+                i
+            } else {
+                let bound_ty = p.variadic.map_or(p.ty, Variadic::elem);
+                let Type::Param { owner, index } = *self.s.types.get(bound_ty) else { continue };
+                if owner != f {
+                    continue;
+                }
+                index as usize
+            };
+            let Some(t) = binders.get(binder_idx).copied().flatten() else { return Ok(None) };
             if crate::types::traits::is_trait(self.s.entities.get(pred).kind) {
                 match self.satisfies(pred, t)? {
                     Some(true) => {}
@@ -1649,7 +1661,7 @@ impl<'a> Checker<'a> {
             }
         }
 
-        if let Some(w) = h.where_ {
+        for &w in &h.where_ {
             match self.where_holds(&mut folder, &env, w)? {
                 Ok(true) => {}
                 Err(Stop::Wait(k)) => return Err(Visit::Wait(k)),

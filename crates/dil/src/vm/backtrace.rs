@@ -225,16 +225,29 @@ impl Backtrace {
             }
             let mut frame = Frame::new(format!("@{}", f.function).as_str());
             if let Some(p) = f.located() {
+                let trimmed = p.text.trim_start();
+                let lead_chars = p.text[..(p.text.len() - trimmed.len())].chars().count();
+                let rel_col = p.col.saturating_sub(lead_chars);
+                let span_start = trimmed
+                    .char_indices()
+                    .nth(rel_col)
+                    .map(|(i, _)| i)
+                    .unwrap_or(trimmed.len());
+                let span_end = trimmed
+                    .char_indices()
+                    .nth(rel_col + p.len.max(1))
+                    .map(|(i, _)| i)
+                    .unwrap_or(trimmed.len());
                 frame = frame
                     .at(Location::plain(
                         p.file.as_str(),
                         p.line + 1,
                         0,
-                        p.text.as_str(),
-                        p.col,
+                        "",
+                        p.col + 1,
                     ))
-                    .snippet(p.text.as_str())
-                    .call_span(Span::new(p.col, p.col + p.len.max(1)));
+                    .snippet(trimmed)
+                    .call_span(Span::new(span_start, span_end.max(span_start)));
             }
             for (name, ty, value) in &f.vars() {
                 frame = frame.var(FrameVar::typed(name.as_str(), ty.as_str(), value.as_str()));

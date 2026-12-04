@@ -35,6 +35,10 @@ pub enum Type {
     Int { bits: u16, lanes: u32, signed: bool },
     /// `builtin.index.make(sign)`: the target's index width (`usize`, `isize`; the IR's `index`).
     Index { signed: bool },
+    /// `T within lo..=hi`: a restricted scalar integer holding only values in the cyclic bit-pattern range `lo..=hi`.
+    /// Concrete `lo`/`hi` are canonical `CtValue::Int` values in `base`'s signedness (`1..=-1` for `NonZero(i32)`,
+    /// `1..=4294967295` for `NonZero(u32)`); open patterns (`extend $T within $Lo..=$Hi`) hold `CtValue::Param`.
+    Within { base: TypeId, lo: CtValue, hi: CtValue },
     /// `builtin.mask.make(lanes)`: one bit per lane (`bool` is one lane).
     Mask { lanes: u32 },
     Float { format: FloatFormat, lanes: u32 },
@@ -123,6 +127,7 @@ impl TypeTable {
             Type::Nominal { args, .. } => args.iter().fold(0u8, |acc, a| acc | ct_flags(a)),
             Type::Ptr { pointee } => self.flags_of(*pointee),
             Type::Array { elem, len } => self.flags_of(*elem) | ct_flags(len),
+            Type::Within { base, lo, hi } => self.flags_of(*base) | ct_flags(lo) | ct_flags(hi),
             Type::Tuple { elems, .. } => elems.iter().fold(0u8, |acc, &e| acc | self.flags_of(e)),
             Type::Fn { params, result } => {
                 params.iter().fold(self.flags_of(*result), |acc, &p| acc | self.flags_of(p))
@@ -205,4 +210,120 @@ impl TypeTable {
     pub const fn deferred(&self) -> TypeId {
         DEFERRED_ID
     }
+}
+
+/// Converts an unsigned `bits`-wide bit pattern (`0..=(2^bits - 1)`) into a canonical `i128`
+/// in `signed` or unsigned representation.
+#[inline]
+pub fn pattern_to_i128(pattern: u128, bits: u32, signed: bool) -> i128 {
+    if !signed || bits >= 128 {
+        return pattern as i128;
+    }
+    let shift = 128 - bits;
+    ((pattern as i128) << shift) >> shift
+}
+
+/// Checks whether integer literal `val` fits in a scalar integer of width `bits` and signedness `signed`,
+/// returning its unsigned bit pattern `0..=(2^bits - 1)` when it fits.
+#[inline]
+pub fn i128_to_pattern(val: i128, bits: u32, signed: bool) -> Option<u128> {
+    if bits == 0 || bits > 128 {
+        return None;
+    }
+    if bits == 128 {
+        return if signed || val >= 0 { Some(val as u128) } else { None };
+    }
+    let fits = if signed {
+        let lo = -(1i128 << (bits - 1));
+        let hi = (1i128 << (bits - 1)) - 1;
+        lo <= val && val <= hi
+    } else {
+        let hi = if bits == 127 { i128::MAX } else { (1i128 << bits) - 1 };
+        0 <= val && val <= hi
+    };
+    fits.then(|| val as u128 & ((1u128 << bits) - 1))
+}
+
+/// Unwraps any `Type::Within` wrapper on a scalar integer type, returning `(base_ty, bits, signed)`.
+pub fn int_base_info(s: &crate::session::Session, ty: TypeId) -> Option<(TypeId, u32, bool)> {
+    let base = match s.types.get(ty) {
+        Type::Within { base, .. } => *base,
+        _ => ty,
+    };
+    match s.types.get(base) {
+        Type::Int { bits, lanes: 1, signed } => Some((base, u32::from(*bits), *signed)),
+        Type::Index { signed } => Some((base, s.rules.pointer_width, *signed)),
+        _ => None,
+    }
+}
+
+/// For a concrete `Type::Within { base, lo, hi }`, returns `(base, IntRange, signed)`.
+pub fn within_range(
+    s: &crate::session::Session,
+    ty: TypeId,
+) -> Option<(TypeId, dark_lang_dil::parser::ir::range::IntRange, bool)> {
+    let Type::Within { base, lo: CtValue::Int(lo), hi: CtValue::Int(hi) } = s.types.get(ty) else {
+        return None;
+    };
+    let (base, lo, hi) = (*base, *lo, *hi);
+    let (_, bits, signed) = int_base_info(s, base)?;
+    let mask = if bits >= 128 { u128::MAX } else { (1u128 << bits) - 1 };
+    let range = dark_lang_dil::parser::ir::range::IntRange {
+        bits,
+        lo: lo as u128 & mask,
+        hi: hi as u128 & mask,
+    };
+    Some((base, range, signed))
+}
+
+/// Full inclusive bounds `(lo, hi)` of a scalar integer type (restricted or unrestricted) in its own signedness.
+pub fn int_bounds(s: &crate::session::Session, ty: TypeId) -> Option<(i128, i128)> {
+    if let Some((_, range, signed)) = within_range(s, ty) {
+        return Some((
+            pattern_to_i128(range.lo, range.bits, signed),
+            pattern_to_i128(range.hi, range.bits, signed),
+        ));
+    }
+    let (_, bits, signed) = int_base_info(s, ty)?;
+    if signed {
+        let lo = if bits >= 128 { i128::MIN } else { -(1i128 << (bits - 1)) };
+        let hi = if bits >= 128 { i128::MAX } else { (1i128 << (bits - 1)) - 1 };
+        Some((lo, hi))
+    } else {
+        let hi = if bits >= 128 { -1i128 } else if bits == 127 { i128::MAX } else { (1i128 << bits) - 1 };
+        Some((0, hi))
+    }
+}
+
+/// Constructs or intersects a concrete `Type::Within`, rejecting invalid widths, out-of-range bounds,
+/// empty ranges, or splitting intersections.
+pub fn make_within(
+    s: &crate::session::Session,
+    base_ty: TypeId,
+    lo: i128,
+    hi: i128,
+    exclusive: bool,
+) -> Result<TypeId, dark_lang_dil::parser::ir::range::RangeError> {
+    use dark_lang_dil::parser::ir::range::{IntRange, RangeError};
+    let existing = within_range(s, base_ty);
+    let (unwrapped_base, bits, signed) = match existing {
+        Some((b, r, signed)) => (b, r.bits, signed),
+        None => int_base_info(s, base_ty).ok_or(RangeError::Width)?,
+    };
+    let hi_incl = if exclusive {
+        if lo == hi {
+            return Err(RangeError::Empty);
+        }
+        hi.checked_sub(1).ok_or(RangeError::Bound)?
+    } else {
+        hi
+    };
+    let range = IntRange::new(bits, lo, hi_incl)?;
+    let final_range = match existing {
+        Some((_, old, _)) => old.intersect(range)?,
+        None => range,
+    };
+    let lo_ct = CtValue::Int(pattern_to_i128(final_range.lo, bits, signed));
+    let hi_ct = CtValue::Int(pattern_to_i128(final_range.hi, bits, signed));
+    Ok(s.types.intern(Type::Within { base: unwrapped_base, lo: lo_ct, hi: hi_ct }))
 }

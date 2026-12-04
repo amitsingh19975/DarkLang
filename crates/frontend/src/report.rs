@@ -6,7 +6,7 @@ use dark_lang_diagnostics::basic::{DiagnosticBuilder, Fix};
 use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousName, BadArguments, ExportArguments, ExportGeneric, ExportName, ExternArguments, ExternBody, ExternLibrary, LibraryName, MissingMembers, NotATrait, NeedsVm, NotAType, NotCheckedYet, NotCompileTime,
-    PinnedCopyConflict, TooDeep, UnknownBuilder, UnknownName,
+    PinnedCopyConflict, SomeNeedsBound, TooDeep, TraitParamNeedsSome, UnknownBuilder, UnknownName,
 };
 use dark_lang_diagnostics::span::Span;
 
@@ -148,5 +148,19 @@ pub fn fold_report<'e>(
             .help("`@export(\"my_add\") add :: fn(...)` exports it as `my_add`; `@export` alone keeps its own name, `add`"),
         FoldProblem::ExportArguments(what, help) => emitter.error(at, ExportArguments::diag(what)).help(help.clone()),
         FoldProblem::PinnedCopyConflict(name) => emitter.error(at, PinnedCopyConflict::diag(name)),
+        FoldProblem::TraitParamNeedsSome { name, is_trait } => {
+            let kind = if *is_trait { "trait" } else { "type predicate" };
+            let help = if *is_trait {
+                format!("write `some {name}` for static generic dispatch, or `Dyn({name})` for dynamic dispatch")
+            } else {
+                format!("write `some {name}` for a predicate-bounded generic parameter")
+            };
+            let fix = insert_before(tokens, at, "some ", format!("add `some` before `{name}`"));
+            emitter
+                .error(at, TraitParamNeedsSome::diag(kind, name))
+                .help(help)
+                .fix(fix)
+        }
+        FoldProblem::SomeNeedsBound { ty } => emitter.error(at, SomeNeedsBound::diag(ty)),
     }
 }

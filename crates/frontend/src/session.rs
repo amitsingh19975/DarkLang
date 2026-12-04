@@ -117,7 +117,11 @@ pub struct WellKnownBindings {
     pub span: Option<EntityId>,
     pub loc: Option<EntityId>,
     pub loc_of: Option<EntityId>,
+    pub label_value: Option<EntityId>,
     pub slice: Option<EntityId>,
+    pub slice_from_raw: Option<EntityId>,
+    pub slice_as_ptr: Option<EntityId>,
+    pub slice_len: Option<EntityId>,
     pub range: Option<EntityId>,
     pub range_inclusive: Option<EntityId>,
     pub option: Option<EntityId>,
@@ -489,6 +493,28 @@ impl Session {
         self.bindings.get(path).copied()
     }
 
+    /// Resolves the nominal struct/enum entity extended by `method_id`'s enclosing `extend T(...) { ... }` block,
+    /// using the file's already-populated `Declared` scope (O(1), zero header evaluation).
+    fn extend_target_entity(&self, method_id: EntityId) -> Option<EntityId> {
+        let ent = self.entities.get(method_id);
+        let ext_id = ent.owner?;
+        let ext = self.entities.get(ext_id);
+        let tree = self.sources.tree(ext.file);
+        let tokens = self.sources.lexed(ext.file);
+        let mut target = tree.child(ext.node, 0);
+        if tree.kind(target) == crate::syntax::NodeKind::Call {
+            target = tree.child(target, 0);
+        }
+        if tree.kind(target) != crate::syntax::NodeKind::Name {
+            return None;
+        }
+        let at = tree.token(target)?;
+        let name = tokens.get_identifier(at);
+        let scope = self.sources.get(ext.file).scope.get()?;
+        let ids = scope.get(name);
+        (ids.len() == 1).then(|| ids[0])
+    }
+
     pub(crate) fn register_binding(&mut self, path: String, id: EntityId) {
         if self.bindings.contains_key(&path) {
             return;
@@ -500,22 +526,47 @@ impl Session {
             "Literal.default.float" => self.well_known.default_float = Some(id),
             "Literal.default.interp" => self.well_known.default_interp = Some(id),
             "Interp.Text" => self.well_known.text = Some(id),
+            "Interp.writeTo" => {
+                if self.well_known.text.is_none() {
+                    self.well_known.text = self.extend_target_entity(id);
+                }
+            }
             "Option" => self.well_known.option = Some(id),
             "KeyPath" => self.well_known.key_path = Some(id),
-            "KeyPath.name" => self.well_known.key_path_name = Some(id),
+            "KeyPath.name" => {
+                self.well_known.key_path_name = Some(id);
+                if self.well_known.key_path.is_none() {
+                    self.well_known.key_path = self.extend_target_entity(id);
+                }
+            }
             "KeyPath.path" => self.well_known.key_path_path = Some(id),
             "KeyPath.info" => self.well_known.key_path_info = Some(id),
             "KeyPath.offsetOf" => self.well_known.key_path_offset_of = Some(id),
             "FieldPath" => self.well_known.field_path = Some(id),
-            "FieldPath.name" => self.well_known.field_path_name = Some(id),
+            "FieldPath.name" => {
+                self.well_known.field_path_name = Some(id);
+                if self.well_known.field_path.is_none() {
+                    self.well_known.field_path = self.extend_target_entity(id);
+                }
+            }
             "FieldPath.path" => self.well_known.field_path_path = Some(id),
             "FieldPath.info" => self.well_known.field_path_info = Some(id),
             "Schema" => self.well_known.schema.schema = Some(id),
             "Schema.FieldSpec" => self.well_known.schema.field_spec = Some(id),
             "Schema.Default" => self.well_known.schema.default = Some(id),
             "Schema.CtVal" => self.well_known.schema.ct_val = Some(id),
-            "Schema.Default.of" => self.well_known.schema.default_of = Some(id),
-            "Schema.empty" => self.well_known.schema.empty = Some(id),
+            "Schema.Default.of" => {
+                self.well_known.schema.default_of = Some(id);
+                if self.well_known.schema.default.is_none() {
+                    self.well_known.schema.default = self.extend_target_entity(id);
+                }
+            }
+            "Schema.empty" => {
+                self.well_known.schema.empty = Some(id);
+                if self.well_known.schema.schema.is_none() {
+                    self.well_known.schema.schema = self.extend_target_entity(id);
+                }
+            }
             "Schema.from" => self.well_known.schema.from = Some(id),
             "Schema.fromPairs" => self.well_known.schema.from_pairs = Some(id),
             "Schema.fromTriples" => self.well_known.schema.from_triples = Some(id),
@@ -540,16 +591,36 @@ impl Session {
             "Schema.fieldsOf" => self.well_known.schema.fields_of = Some(id),
             "Schema.paramsOf" => self.well_known.schema.params_of = Some(id),
             "MemberPath" => self.well_known.member_path = Some(id),
-            "MemberPath.name" => self.well_known.member_path_name = Some(id),
+            "MemberPath.name" => {
+                self.well_known.member_path_name = Some(id);
+                if self.well_known.member_path.is_none() {
+                    self.well_known.member_path = self.extend_target_entity(id);
+                }
+            }
             "CasePath" => self.well_known.case_path = Some(id),
-            "CasePath.name" => self.well_known.case_path_name = Some(id),
+            "CasePath.name" => {
+                self.well_known.case_path_name = Some(id);
+                if self.well_known.case_path.is_none() {
+                    self.well_known.case_path = self.extend_target_entity(id);
+                }
+            }
             "CasePath.extract" => self.well_known.case_path_extract = Some(id),
             "CasePath.embed" => self.well_known.case_path_embed = Some(id),
             "VTable" => self.well_known.vtable = Some(id),
-            "VTable.size" => self.well_known.vtable_size = Some(id),
+            "VTable.size" => {
+                self.well_known.vtable_size = Some(id);
+                if self.well_known.vtable.is_none() {
+                    self.well_known.vtable = self.extend_target_entity(id);
+                }
+            }
             "VTable.align" => self.well_known.vtable_align = Some(id),
             "Witness" => self.well_known.witness = Some(id),
-            "Witness.vtable" => self.well_known.witness_vtable = Some(id),
+            "Witness.vtable" => {
+                self.well_known.witness_vtable = Some(id);
+                if self.well_known.witness.is_none() {
+                    self.well_known.witness = self.extend_target_entity(id);
+                }
+            }
             "Witness.method" => self.well_known.witness_method = Some(id),
             "Witness.fieldOffset" => self.well_known.witness_field_offset = Some(id),
             "Witness.size" => self.well_known.witness_size = Some(id),
@@ -563,13 +634,42 @@ impl Session {
             "FixedArray" => self.well_known.fixed_array = Some(id),
             "Ptr" => self.well_known.ptr = Some(id),
             "Code" => self.well_known.code = Some(id),
-            "Code.span" => self.well_known.code_span = Some(id),
+            "Code.span" => {
+                self.well_known.code_span = Some(id);
+                if self.well_known.code.is_none() {
+                    self.well_known.code = self.extend_target_entity(id);
+                }
+            }
             "Code.text" => self.well_known.code_text = Some(id),
             "Code.kind" => self.well_known.code_kind = Some(id),
             "Span" => self.well_known.span = Some(id),
             "Loc" => self.well_known.loc = Some(id),
-            "Loc.of" => self.well_known.loc_of = Some(id),
+            "Loc.of" => {
+                self.well_known.loc_of = Some(id);
+                if self.well_known.loc.is_none() {
+                    self.well_known.loc = self.extend_target_entity(id);
+                }
+            }
+            "Label.value" => self.well_known.label_value = Some(id),
             "Slice" => self.well_known.slice = Some(id),
+            "Slice.fromRaw" => {
+                self.well_known.slice_from_raw = Some(id);
+                if self.well_known.slice.is_none() {
+                    self.well_known.slice = self.extend_target_entity(id);
+                }
+            }
+            "Slice.asPtr" => {
+                self.well_known.slice_as_ptr = Some(id);
+                if self.well_known.slice.is_none() {
+                    self.well_known.slice = self.extend_target_entity(id);
+                }
+            }
+            "Slice.len" => {
+                self.well_known.slice_len = Some(id);
+                if self.well_known.slice.is_none() {
+                    self.well_known.slice = self.extend_target_entity(id);
+                }
+            }
             "Range" => self.well_known.range = Some(id),
             "RangeInclusive" => self.well_known.range_inclusive = Some(id),
             "Type.info" => self.well_known.type_info = Some(id),

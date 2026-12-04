@@ -60,7 +60,7 @@ RangeInclusive :: struct($T: type) {
 /// assert(r.start == 2)
 /// assert(r.end == 5)
 /// ```
-.. :: fn.op(a: Integer, b: Base(a.Type)) -> Range(Base(a.Type)) = .{ start = a, end = b }
+.. :: fn.op(a: some Integer, b: Base(a.Type)) -> Range(Base(a.Type)) = .{ start = a, end = b }
 
 /// Constructs a closed [`RangeInclusive`] from [`a`] through [`b`] (both inclusive).
 ///
@@ -71,7 +71,7 @@ RangeInclusive :: struct($T: type) {
 /// assert(r.start == 1)
 /// assert(r.end == 3)
 /// ```
-..= :: fn.op(a: Integer, b: Base(a.Type)) -> RangeInclusive(Base(a.Type)) = .{ start = a, end = b, done = false }
+..= :: fn.op(a: some Integer, b: Base(a.Type)) -> RangeInclusive(Base(a.Type)) = .{ start = a, end = b, done = false }
 
 extend Range($T): Iterator where Integer(T) {
     /// Yields the next value in the range, or `.none` once [`Range.start`] reaches [`Range.end`].

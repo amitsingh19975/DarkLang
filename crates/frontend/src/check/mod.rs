@@ -280,6 +280,7 @@ pub enum Problem {
     NotCallable(String),
     NotCheckedYet(String),
     DoesntFit { value: i128, ty: String },
+    IndexOutOfBounds { index: i128, len: u64 },
     NoDefault(&'static str),
     NotAValue(String),
     Arguments(String),
@@ -573,6 +574,12 @@ impl Walk {
                 }
                 // `e.(T)`: the type is folded by its node
                 K::Ascribe => skip_subtree(tree, side, tree.child(n, 1)),
+                // `T within lo..=hi` used in expression position (e.g. `(u32 within 1..=10).newUnchecked(5)`):
+                // folded as a type by `visit`, not evaluated as a runtime range expression.
+                K::Within => {
+                    skip_subtree(tree, side, tree.child(n, 0));
+                    skip_subtree(tree, side, tree.child(n, 1));
+                }
                 K::StructLit => {
                     let ty = tree.child(n, 0);
                     if tree.kind(ty) != K::None {
@@ -1143,6 +1150,10 @@ impl<'a> Checker<'a> {
             K::Suffixed => self.suffixed(n),
             K::Prefixed => self.prefixed(n),
             K::Ascribe => self.ascribe(n),
+            K::Within => match self.fold_type(n) {
+                Ok(_) => Visit::Done(self.s.types.type_type()),
+                Err(v) => v,
+            },
             K::Unit => Visit::Done(self.unit()),
             K::Tuple => self.tuple(n),
             K::Array => self.array(n),

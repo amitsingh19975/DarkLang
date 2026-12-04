@@ -314,6 +314,9 @@ impl Parser<'_> {
         } else {
             self.none();
         }
+        if self.at_word(self.w.where_) {
+            self.where_();
+        }
         if self.eat(Tok::Eq) {
             self.expr();
         } else {

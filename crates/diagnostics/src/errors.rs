@@ -1129,6 +1129,19 @@ pub mod diganostic_error {
             msg: [val(detail)]
             , class: User
         };
+        TraitParamNeedsSome("E332", kind: &str, name: &str) {
+            msg: [val(kind) " " code(name) " cannot be used directly as a parameter type"]
+            , class: User
+        };
+        SomeNeedsBound("E333", ty: &str) {
+            msg: [code("some") " requires a trait or type predicate, found " code(ty)]
+            , help: ["remove " code("some") " to use the concrete type directly"]
+            , class: User
+        };
+        IndexOutOfBounds("E334", index: &str, len: u64) {
+            msg: ["index " code(index) " is out of bounds for length " expected(len)]
+            , class: User
+        };
         ExternBody("E301", name: &str) {
             msg: [code(name) " is " code("@extern") ", so it has no body here: its body is in the library"]
             , class: User

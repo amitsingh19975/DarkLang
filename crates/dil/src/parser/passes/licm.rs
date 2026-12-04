@@ -744,9 +744,9 @@ fn hoist_bounds_asserts(
             let rhs_const = m.const_int(rhs).and_then(|i| i64::try_from(i).ok());
             let rhs_ty = module.value(rhs).ty;
             let iv_expr = match_iv_expr(module, ctx, lhs, bounds.iv, l);
-            (cmp_op, rhs, rhs_const, rhs_ty, iv_expr)
+            (cmp_op, lhs, rhs, rhs_const, rhs_ty, iv_expr)
         };
-        let (cmp_op, rhs, rhs_const, rhs_ty, Some(iv_expr)) = cmp_info else {
+        let (cmp_op, lhs, rhs, rhs_const, rhs_ty, Some(iv_expr)) = cmp_info else {
             continue;
         };
 
@@ -793,8 +793,19 @@ fn hoist_bounds_asserts(
         let IvExpr::PlusConst(offset) = iv_expr else {
             continue;
         };
+        // Extra operands on `cf.assert` (e.g. power-assert message/label values) may reference
+        // loop-invariant values, `bounds.iv`, or `lhs` (`iv + offset`), which are rewritten to
+        // their last-iteration bound (`ub - 1` / `ub - 1 + offset`) when hoisted before the loop.
+        let hoistable_extras = extras_invariant || {
+            let m = ed.module();
+            m.op(op)
+                .operands
+                .iter()
+                .skip(1)
+                .all(|u| !inside(m, u.value, l) || u.value == bounds.iv || u.value == lhs)
+        };
         if bounds.step != 1
-            || !extras_invariant
+            || !hoistable_extras
             || has_prior_observable_effect(ed.module(), ctx, body, op, pure)
         {
             continue;
@@ -802,6 +813,27 @@ fn hoist_bounds_asserts(
 
         ed.set_loc(loc);
         let ub_v = bound_value(ed, bounds.ub, rhs_ty);
+        if !extras_invariant {
+            let one_idx = make_const(ed, 1, rhs_ty);
+            let max_iv_op = ed.create_op_before(ctx, l, "arith.subi", &[ub_v, one_idx], &[rhs_ty], &[]);
+            let max_iv = ed.module().op(max_iv_op).results[0].0;
+            let max_lhs = if offset == 0 {
+                max_iv
+            } else {
+                let off_v = make_const(ed, offset, rhs_ty);
+                let add_op = ed.create_op_before(ctx, l, "arith.addi", &[max_iv, off_v], &[rhs_ty], &[]);
+                ed.module().op(add_op).results[0].0
+            };
+            let n_ops = ed.module().op(op).operands.len();
+            for k in 1..n_ops {
+                let v = ed.module().op(op).operands[k].value;
+                if v == bounds.iv {
+                    ed.set_operand(op, k, max_iv);
+                } else if v == lhs {
+                    ed.set_operand(op, k, max_lhs);
+                }
+            }
+        }
         let mut hoisted_cond = if offset == 0 {
             let ub_le_rhs = make_cmp(ed, "ule", ub_v, rhs);
             if lo == 0 {

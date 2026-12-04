@@ -6,7 +6,7 @@ use dark_lang_diagnostics::emitter::Emitter;
 use dark_lang_diagnostics::errors::diganostic_error::{
     AmbiguousOverload, BadArgMode, BadArguments, BadPositionalParam, BreakValues,
     ClosureCaptureNotAllowed, ClosureEscape, ClosureModeViolation, ClosureNeedsTypes,
-    ContinueBlock, InterpIntoStr, IsBindingHere, RunReadsLocal,
+    ContinueBlock, IndexOutOfBounds, InterpIntoStr, IsBindingHere, RunReadsLocal,
     AmbiguousResult, CtIfUnknown, IsMatchesAll, NeedsUnsafe, NotAPrefix, NotASuffix, NotAPointer, NotIndexable, OutsideLoop, UnknownLabel, LiteralDoesntFit, MemberNeedsType,
     MissingField, NoDefaultType, NoOverload, NoSuchField, NoVariant, NotAValue, NotAssignable,
     NotCallable, NotCheckedYet, NotExhaustive, NotIterable, PatternMismatch, PayloadCount,
@@ -94,6 +94,9 @@ fn checked_report<'e>(
         Problem::NotCallable(name) => emitter.error(at, NotCallable::diag(name)),
         Problem::NotCheckedYet(what) => emitter.error(at, NotCheckedYet::diag(what)),
         Problem::DoesntFit { value, ty } => emitter.error(at, LiteralDoesntFit::diag(&value.to_string(), ty)),
+        Problem::IndexOutOfBounds { index, len } => {
+            emitter.error(at, IndexOutOfBounds::diag(&index.to_string(), *len))
+        }
         Problem::NoDefault(path) => emitter.error(at, NoDefaultType::diag(path)),
         Problem::NotAValue(name) => emitter.error(at, NotAValue::diag(name)),
         Problem::Arguments(what) => emitter.error(at, BadArguments::diag(what)),

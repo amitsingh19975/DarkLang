@@ -156,11 +156,15 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
         .record(r) => {
             w.write(T.Info.name)
             w.write(if f.pretty { " {\n" } else { " { " })
+            first := true
             #for m in r.members {
+                if !first {
+                    w.write(if f.pretty { ",\n" } else { ", " })
+                }
+                first = false
                 w.write(m.name); w.write(": "); x.#insert(m.ident()).debug(w, f)
-                w.write(if f.pretty { ",\n" } else { ", " })
             }
-            w.write("}")
+            w.write(if f.pretty { "\n}" } else { " }" })
         }
         .variants(_) => builtin.fmt.debugVariant(x, w, f),
         .pointer(_)  => builtin.fmt.address(x, w, f),
@@ -176,7 +180,6 @@ debugFields :: fn(x: $T, w: inout Dyn(Writer), f: Format) {
 ///
 /// Captures literal fragments and value formatters without allocating until [`Text.writeTo`]
 /// streams them into a [`Writer`].
-@compiler(Interp.Text)
 Text :: struct.opaque
 
 extend Text {

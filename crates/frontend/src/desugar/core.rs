@@ -189,6 +189,23 @@ pub enum DynSource {
     Value(CoreId),
 }
 
+/// A compile-time token-range location attached to a lowered `cf.assert` / `cf.panic` label.
+#[derive(Clone, Copy, Debug)]
+pub struct CtSpanLoc {
+    pub file: FileId,
+    pub start: dark_lang_common::lexer::token_buffer::TokenIndex,
+    pub end: dark_lang_common::lexer::token_buffer::TokenIndex,
+}
+
+/// One diagnostic label attached to `builtin.assert(..., labels = [...])`.
+#[derive(Clone, Debug)]
+pub enum AssertLabel {
+    /// `Label.value(loc, prefix, val)` — underlines `loc` and formats `val` on the cold trap path.
+    Value { loc: CtSpanLoc, prefix: Arc<str>, val: CoreId },
+    /// `Label.{ at = loc, text = "..." }` — underlines `loc` with plain text.
+    Text { loc: CtSpanLoc, text: Arc<str> },
+}
+
 #[derive(Clone, Debug)]
 pub enum Kind {
     /// `()`: no run-time value.
@@ -275,10 +292,22 @@ pub enum Kind {
     Counted { id: LoopId, var: LocalId, start: CoreId, end: CoreId, step: i128, inclusive: bool, body: CoreId, exits: bool },
     Break { to: LoopId, value: Option<CoreId> },
     Continue(LoopId),
-    /// `builtin.assert(cond, msg)` — traps with `msg` when `cond` is false (`cf.assert`).
-    Assert { cond: CoreId, msg: Option<CoreId> },
+    /// `builtin.assert(cond, msg, loc = ..., labels = [...])` — traps when `cond` is false (`cf.assert`).
+    Assert {
+        cond: CoreId,
+        msg: Option<CoreId>,
+        loc: Option<CtSpanLoc>,
+        labels: Box<[AssertLabel]>,
+    },
     /// `builtin.panic(msg)` — unconditional trap with `msg` (`cf.panic`).
     Panic { msg: Option<CoreId> },
+    /// `builtin.integer.assume(Self, x)`: debug-checks the `Type::Within` range when `safetyChecks` is enabled,
+    /// and emits `arith.assume_range` for LLVM/VM.
+    IntAssume(CoreId),
+    /// `builtin.integer.baseValue(self)`: zero-cost unwrap of `T within lo..=hi` to `Base(T)`.
+    IntBase(CoreId),
+    /// `builtin.integer.holds(Self, x)`: runtime `bool` test of whether `x` is within `ty_node`'s range.
+    IntHolds { ty_node: NodeId, val: CoreId },
     Return(Option<CoreId>),
     /// Not reached (after an exhaustive `match`'s arms).
     Unreachable,

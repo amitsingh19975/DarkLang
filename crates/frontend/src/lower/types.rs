@@ -253,9 +253,9 @@ impl<'a> FnCx<'a> {
         let mut entries: Vec<Attr> = Vec::new();
         let mut any = false;
         for (i, (p, t)) in self.h.params.iter().zip(params.iter()).enumerate() {
-            if t.is_none() {
+            let Some(ir_ty) = *t else {
                 continue;
-            }
+            };
             if self.param_by_ptr(i as u16) {
                 any = true;
                 let attrs = match p.mode {
@@ -276,11 +276,42 @@ impl<'a> FnCx<'a> {
                     Mode::Move => vec![("noalias", Attr::Unit), ("nocapture", Attr::Unit)],
                 };
                 entries.push(Attr::dict(attrs));
+            } else if let Ok(pty) = self.solve(p.ty, i)
+                && let Some((_, range, _)) = crate::types::ty::within_range(self.s, pty)
+                && !range.is_full()
+            {
+                any = true;
+                let lo = crate::types::ty::pattern_to_i128(range.lo, range.bits, true);
+                let hi = crate::types::ty::pattern_to_i128(range.hi, range.bits, true);
+                entries.push(Attr::dict(vec![
+                    ("lo", Attr::int_of(ir_ty, lo)),
+                    ("hi", Attr::int_of(ir_ty, hi)),
+                ]));
             } else {
                 entries.push(Attr::dict(Vec::<(&str, Attr)>::new()));
             }
         }
         any.then_some(Attr::List(entries))
+    }
+
+    /// Return-value range metadata (`res_attrs`) when a function returns a scalar `Type::Within` by value.
+    pub(super) fn result_res_attrs(&self, result: Option<Ty>) -> Option<dark_lang_dil::builder::prelude::Attr> {
+        use dark_lang_dil::builder::prelude::Attr;
+        if self.returns_ptr() {
+            return None;
+        }
+        let ir_ty = result?;
+        let rty = self.solve(self.h.result?, self.h.params.len()).ok()?;
+        let (_, range, _) = crate::types::ty::within_range(self.s, rty)?;
+        if range.is_full() {
+            return None;
+        }
+        let lo = crate::types::ty::pattern_to_i128(range.lo, range.bits, true);
+        let hi = crate::types::ty::pattern_to_i128(range.hi, range.bits, true);
+        Some(Attr::List(vec![Attr::dict(vec![
+            ("lo", Attr::int_of(ir_ty, lo)),
+            ("hi", Attr::int_of(ir_ty, hi)),
+        ])]))
     }
 
     /// Parameter `i`'s type: a binder's, a dependent type folded with the parameters before it, or as written.
@@ -446,6 +477,7 @@ pub(super) fn type_pass_by_ptr_with(s: &crate::session::Session, stages: &crate:
         Type::Int { .. }
             | Type::Float { .. }
             | Type::Index { .. }
+            | Type::Within { .. }
             | Type::Mask { .. }
             | Type::Ptr { .. }
             | Type::Fn { .. }

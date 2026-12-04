@@ -217,6 +217,7 @@ pub fn simd_lanes(s: &Session, spec: &TargetSpec, ty: TypeId) -> u32 {
     let bits = match s.types.get(ty) {
         Type::Int { bits, lanes: 1, .. } => u32::from(*bits),
         Type::Index { .. } => spec.pointer_width(),
+        Type::Within { base, .. } => return simd_lanes(s, spec, *base),
         Type::Float { format, lanes: 1 } => match format {
             FloatFormat::F16 | FloatFormat::BF16 => 16,
             FloatFormat::F32 => 32,
@@ -233,7 +234,7 @@ pub fn simd_lanes(s: &Session, spec: &TargetSpec, ty: TypeId) -> u32 {
 fn value_matches_type(s: &Session, v: &CtValue, ty: TypeId) -> bool {
     match (s.types.get(ty), v) {
         (Type::Mask { lanes: 1 }, CtValue::Bool(_)) => true,
-        (Type::Int { lanes: 1, .. } | Type::Index { .. }, CtValue::Int(_)) => true,
+        (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, CtValue::Int(_)) => true,
         (Type::Float { lanes: 1, .. }, CtValue::Float(_)) => true,
         (Type::Tuple { elems, .. }, CtValue::Tuple(vs)) => {
             elems.len() == vs.len() && elems.iter().zip(vs.iter()).all(|(&t, x)| value_matches_type(s, x, t))

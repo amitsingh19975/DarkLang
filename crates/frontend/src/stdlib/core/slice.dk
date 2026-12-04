@@ -25,7 +25,6 @@ use .ptr
 ///     return total
 /// }
 /// ```
-@compiler(Slice)
 Slice :: struct($T: type) {
     /// Non-null pointer to the first element.
     @private(file)
@@ -43,12 +42,14 @@ extend Slice($T) {
     /// ```dark check
     /// is_empty :: fn(xs: Slice(i32)) -> bool = xs.len() == 0
     /// ```
+    @compiler(Slice.len)
     len :: fn(self) -> usize = self.len
 
     /// Returns `true` if this slice contains zero elements.
     isEmpty :: fn(self) -> bool = self.len == 0
 
     /// Returns the raw pointer to the first element of this slice.
+    @compiler(Slice.asPtr)
     asPtr :: fn(self) -> Ptr(T) = self.ptr
 
     /// Constructs a [`Slice`] from a raw base pointer [`ptr`] and element count [`len`].
@@ -56,6 +57,7 @@ extend Slice($T) {
     /// > [!SAFETY]
     /// > [`ptr`] must be non-null, properly aligned for `T`, and valid for reads of [`len`]
     /// > contiguous initialized elements for the entire lifetime of the returned slice.
+    @compiler(Slice.fromRaw)
     @unsafe
     fromRaw :: fn(ptr: Ptr(T), len: usize) -> Self = .{ ptr = ptr, len = len }
 }

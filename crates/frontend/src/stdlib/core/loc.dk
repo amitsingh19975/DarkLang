@@ -21,7 +21,7 @@ use .base.{ u32, NonZero }
 ///     io.print(f"{at.file()}:{at.line()}:{at.col()}")
 /// }
 /// ```
-@compiler(Loc) @copy @repr(transparent)
+@copy @repr(transparent)
 Loc :: struct {
     @private(file)
     index: u32,
@@ -59,4 +59,14 @@ Label :: struct {
     at: Loc,
     /// Annotation text shown beside the underlined span.
     text: str,
+}
+
+extend Label {
+    /// Creates a plain-text diagnostic label underlining [`at`] with [`text`].
+    new :: fn(at: Loc, text: str) -> Self = .{ at = at, text = text }
+
+    /// Creates a diagnostic label underlining [`at`] with [`prefix`] and the runtime value [`val`],
+    /// formatted lazily on the cold trap path with zero allocation on the passing path.
+    @compiler(Label.value)
+    value :: fn(at: Loc, prefix: str, val: in $T) -> Self
 }

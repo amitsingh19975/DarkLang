@@ -43,11 +43,11 @@ Signed :: fn(T: type) -> bool = Integer(T) && intSpec(T).signed
 Unsigned :: fn(T: type) -> bool = Integer(T) && !intSpec(T).signed
 Base :: fn(T: type) -> type = builtin.integer.base(T)
 
-+ :: fn.op(a: Unsigned, b: Base(a.Type)) -> Base(a.Type) = a
-+ :: fn.op(a: Signed, b: Base(a.Type)) -> Base(a.Type) = a
-- :: fn.op.prefix(a: Signed) -> Base(a.Type) = a
-== :: fn.op(a: Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 = true
-> :: fn.op(a: Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 = true
++ :: fn.op(a: some Unsigned, b: Base(a.Type)) -> Base(a.Type) = a
++ :: fn.op(a: some Signed, b: Base(a.Type)) -> Base(a.Type) = a
+- :: fn.op.prefix(a: some Signed) -> Base(a.Type) = a
+== :: fn.op(a: some Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 = true
+> :: fn.op(a: some Integer, b: Base(a.Type)) -> bool where intSpec(a.Type).lanes == 1 = true
 ! :: fn.op.prefix(a: bool) -> bool = a
 && :: fn.op(a: bool, b: bool) -> bool = a
 
@@ -90,7 +90,7 @@ Option :: enum($T: type) { none, some(T) }
 CallingConvention :: enum { dark, c, sysv, unix64, win64, gnuw64, aapcs64, cdecl, stdcall, fastcall, thiscall, pascal, register, vfp, naked }
 Range :: struct($T: type) { start: T, end: T }
 .. :: @operator(.infix, group = .range, name = \"range\")
-.. :: fn.op(a: Integer, b: Base(a.Type)) -> Range(Base(a.Type)) = Range(Base(a.Type)).{ start = a, end = b }
+.. :: fn.op(a: some Integer, b: Base(a.Type)) -> Range(Base(a.Type)) = Range(Base(a.Type)).{ start = a, end = b }
 extend Range($T) where Integer(T) {
     next :: fn(inout self) -> Option(T) = .none
 }
@@ -341,7 +341,7 @@ fn no_overload_fits() {
 fn generic_and_overloaded_functions() {
     let (fe, f, report) = checked(
         "id :: fn(x: $T) -> T = x
-twice :: fn(a: Integer) -> a.Type = a
+twice :: fn(a: some Integer) -> a.Type = a
 pick :: fn(a: i32) -> i32 = a
 pick :: fn(a: u8) -> u8 = a
 g :: fn(b: u8, c: bool) {
@@ -539,7 +539,7 @@ h :: fn(s: Shape, p: Point, n: i32) {{
     assert!(report.contains("make `n` an `inout` parameter") && report.contains("+inout"), "{report}");
     assert!(report.contains("`y = …`"), "{report}");
     // the overloads that were tried
-    assert!(report.contains("none of these fits") && report.contains("+ :: fn.op(a: Signed"), "{report}");
+    assert!(report.contains("none of these fits") && report.contains("+ :: fn.op(a: some Signed"), "{report}");
     // one suggestion: a fix-it that replaces the name
     assert!(report.contains("gren → green"), "{report}");
 }
@@ -882,8 +882,7 @@ fn a_type_with_no_subscript() {
 
 // MARK: The library
 
-/// Every function body of the real `core` library checks. What isn't built yet is allowed: restricted integers (`T within lo..=hi`,
-/// the section of `base.dk` that makes them) and the rest reported as not checked yet (E272).
+/// Every function body of the real `core` library checks. Only features explicitly marked not checked yet (E272) are allowed.
 #[test]
 fn the_core_library_checks() {
     let consumer = StringConsumer::new();
@@ -914,10 +913,7 @@ fn the_core_library_checks() {
         .filter_map(|(i, l)| {
             let code = l.strip_prefix("error[")?.split(']').next()?;
             let at = lines.get(i + 1)?.split('[').nth(1)?.trim_end_matches(']');
-            let mut parts = at.split(':');
-            let (file, line) = (parts.next()?, parts.next()?.parse::<u32>().ok()?);
-            let within = file == "base.dk" && (145..=205).contains(&line);
-            (code != "E272" && !within).then(|| format!("{code} at {at}"))
+            (code != "E272").then(|| format!("{code} at {at}"))
         })
         .collect();
     assert!(unexpected.is_empty(), "{unexpected:?}\n{report}");
@@ -957,7 +953,7 @@ g :: fn(b: Box(u8)) {
 #[test]
 fn inline_ir_takes_its_type_from_its_bindings_or_where_it_goes() {
     let (fe, f, report) = checked(
-        "wrapAdd :: fn(a: Integer, b: Base(a.Type)) -> Base(a.Type) {
+        "wrapAdd :: fn(a: some Integer, b: Base(a.Type)) -> Base(a.Type) {
     return #ir(!T = Base(a.Type), %one = 1) {
         %r = arith.addi %a, %b : T
         scf.yield %r : T
@@ -1138,12 +1134,86 @@ extend Q: Eq, Hash {\n    eq :: fn(self, other: Self) -> bool = true\n    hash :
     assert_eq!(codes(&report), ["E312"], "{report}");
 }
 
-/// A body bounded by a trait (`a: Add`) checks once: what it calls on `a` is the trait's to promise and each instance's to
+/// A body bounded by a trait (`a: some Add`) checks once: what it calls on `a` is the trait's to promise and each instance's to
 /// have.
 #[test]
 fn a_trait_bounded_body_checks() {
-    let (_, _, report) = checked("Add :: trait {\n    add :: fn(self, b: Self) -> Self\n}\nplus :: fn(a: Add, b: a.Type) -> a.Type = a.add(b)\n");
+    let (_, _, report) = checked("Add :: trait {\n    add :: fn(self, b: Self) -> Self\n}\nplus :: fn(a: some Add, b: a.Type) -> a.Type = a.add(b)\n");
     assert!(report.is_empty(), "{report}");
+}
+
+#[test]
+fn strict_some_bounds_inline_where_and_const_type_bounds() {
+    // 1. Bare trait / predicate params fail with E332 + `some` fix-it; `some` on concrete type / binder fails with E333.
+    let bad = "\
+use core.base
+Add :: trait { add :: fn(self, b: Self) -> Self }
+Point :: struct { x: i32 }
+f1 :: fn(a: Add) -> i32 = 1
+f2 :: fn(a: Integer) -> i32 = 1
+f3 :: fn(a: some i32) -> i32 = a
+f4 :: fn(a: some Point) -> i32 = a.x
+f5 :: fn(a: some $T) -> T = a
+";
+    let report = check_with_core(&[("main.dk", bad)]);
+    assert_eq!(report.matches("E332").count(), 2, "expected 2 E332 bare trait/predicate errors:\n{report}");
+    assert_eq!(report.matches("E333").count(), 3, "expected 3 E333 `some` on concrete/binder errors:\n{report}");
+    assert!(report.contains("Dyn(Add)"), "expected Dyn(Add) hint for bare trait:\n{report}");
+    assert!(report.contains("add `some` before `Integer`"), "expected `some` fix-it:\n{report}");
+
+    // 2. Inline `where` on fn params (including with defaults and compound predicates), `$T: Integer`/`$T: Trait`
+    //    compile-time type params, and `struct($T: type where ..., $N: usize where ...)` all check cleanly!
+    let ok = "\
+use core.base
+Ordered :: trait {
+    gt :: fn(self, other: Self) -> bool
+}
+Box :: struct { v: i64 }
+extend Box: Ordered {
+    gt :: fn(self, other: Box) -> bool = self.v > other.v
+}
+maxOf :: fn(a: $T where Ordered(T), b: T) -> T = if a.gt(b) { a } else { b }
+addWithDefault :: fn(a: $T where Integer(T) && intSpec(T).signed = 5, b: T) -> T = a + b
+bitsOf :: fn($T: Integer) -> usize = intSpec(T).bits
+tagOf :: fn($T: Ordered) -> i32 = 1
+
+IntWrap :: struct($T: Integer) { val: T }
+NonEmpty :: struct($T: type where Integer(T), $N: usize where N > 0) { count: usize }
+
+ok :: fn() -> i64 {
+    m := maxOf(Box.{ v = 10 }, Box.{ v = 25 })
+    s := addWithDefault(b = 3)
+    b := bitsOf(u32)
+    t := tagOf(Box)
+    w := IntWrap(i64).{ val = m.v }
+    ne := NonEmpty(i32, 4).{ count = b }
+    return w.val + s.to(i64) + t.to(i64) + ne.count.to(i64)
+}
+";
+    let report = check_with_core(&[("main.dk", ok)]);
+    assert!(report.is_empty(), "expected clean check for inline where & $T bounds, got:\n{report}");
+
+    // 3. Violating inline `where` or `$T: Integer` / `struct($T: Integer, $N: usize where N > 0)` is rejected.
+    let violated = "\
+use core.base
+bitsOf :: fn($T: Integer) -> usize = intSpec(T).bits
+onlySigned :: fn(a: $T where Integer(T) && intSpec(T).signed) -> T = a
+IntWrap :: struct($T: Integer) { val: T }
+NonEmpty :: struct($T: type where Integer(T), $N: usize where N > 0) { count: usize }
+
+bad :: fn(u: u32) {
+    _ = bitsOf(bool)
+    _ = onlySigned(u)
+    w: IntWrap(bool) = .{ val = true }
+    ne: NonEmpty(i32, 0) = .{ count = 0 }
+    _ = w
+    _ = ne
+}
+";
+    let report = check_with_core(&[("main.dk", violated)]);
+    assert!(report.contains("E276"), "expected E276 for violated fn bounds:\n{report}");
+    assert!(report.contains("does not satisfy `Integer`"), "expected struct `$T: Integer` error:\n{report}");
+    assert!(report.contains("generic argument for `N`"), "expected struct `where N > 0` error:\n{report}");
 }
 
 /// The library's `Requires` (core/trait.dk): the context a `fn.trait` registers its requirements in, every member a

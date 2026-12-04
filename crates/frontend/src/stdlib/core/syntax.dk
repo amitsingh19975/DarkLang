@@ -18,6 +18,7 @@
 
 use .dyn.{ Dyn }
 use .fmt.{ Writer, Format }
+use .option.{ Option }
 use .slice.{ Slice }
 use .str.{ str }
 use .base
@@ -28,7 +29,7 @@ builtin :: use @compiler(builtin)
 /// Opaque compile-time handle to an interned identifier name.
 @compiler(Ident)   Ident   :: struct.opaque
 /// Opaque compile-time handle to a parsed syntax fragment produced by `#code { ... }`, [`Code.parse`], or `builtin.node.*`.
-@compiler(Code)    Code    :: struct.opaque
+Code    :: struct.opaque
 /// Source location pointing to a file, line, and column.
 @compiler(Span)
 Span :: struct {
@@ -451,6 +452,8 @@ Form :: enum.comptime {
     matchOn(Code, Slice(Code)),
     /// Function call (`callee`, `arguments`).
     call(Code, Slice(Code)),
+    /// Binary operator expression (`operator`, `lhs`, `rhs`).
+    binary(str, Code, Code),
     /// Any other syntax form.
     other,
 }

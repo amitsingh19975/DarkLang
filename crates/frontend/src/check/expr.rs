@@ -165,6 +165,9 @@ impl<'a> Checker<'a> {
             }
         }
         let Some(ext) = self.extension else { return Ok(None) };
+        if id == self.s.common.self_type {
+            return Ok(Some(type_ty));
+        }
         let Header::Extension { target, binders, .. } = self.header(ext)? else { return Ok(None) };
         let Some(i) = binders.iter().position(|&b| b == id) else { return Ok(None) };
         // a value parameter of the extended type (`N` of `extend FixedArray($T, $N)`) has that parameter's type
@@ -494,6 +497,12 @@ impl<'a> Checker<'a> {
                     0 <= i && i < 1i128 << bits
                 })
             }
+            Type::Within { .. } => match crate::types::ty::within_range(self.s, ty) {
+                Some((_, range, signed)) => {
+                    Some(crate::types::ty::i128_to_pattern(i, range.bits, signed).is_some_and(|p| range.holds(p)))
+                }
+                None => Some(true),
+            },
             Type::Error => Some(true),
             _ => None,
         }
@@ -1297,7 +1306,13 @@ impl<'a> Checker<'a> {
     }
 
     /// The values an integer type holds, for a literal that doesn't fit it.
-    fn range_help(&self, ty: TypeId) -> Option<String> {
+    pub(super) fn range_help(&self, ty: TypeId) -> Option<String> {
+        if let Some((_, range, signed)) = crate::types::ty::within_range(self.s, ty) {
+            let lo = crate::types::ty::pattern_to_i128(range.lo, range.bits, signed);
+            let hi = crate::types::ty::pattern_to_i128(range.hi, range.bits, signed);
+            let wraps = if lo > hi { " (wrapping)" } else { "" };
+            return Some(format!("`{}` holds {lo} to {hi}{wraps}", self.ty_name(ty)));
+        }
         let (lo, hi) = match self.s.types.get(ty) {
             Type::Int { bits, lanes: 1, signed } => {
                 let bits = u32::from(*bits).min(127);
@@ -1310,6 +1325,56 @@ impl<'a> Checker<'a> {
             _ => return None,
         };
         Some(format!("`{}` holds {lo} to {hi}", self.ty_name(ty)))
+    }
+
+    /// Evaluates a compile-time known scalar integer expression (`5`, `-1`, `IDX :: 5`, `(1 + 2)`),
+    /// returning `None` for any runtime expression.
+    pub(super) fn const_int_expr(&self, n: NodeId) -> Option<i128> {
+        let t = self.tree;
+        match t.kind(n) {
+            K::Paren => self.const_int_expr(t.child(n, 0)),
+            K::Int => {
+                let at = t.token(n)?;
+                self.tokens.value_store.get_int(&self.tokens.get_int_literal(at)).to_i128()
+            }
+            K::Prefix => {
+                let op = self.tokens.get_token_text(t.token(n)?);
+                let inner = self.const_int_expr(t.child(n, 0))?;
+                match op.as_ref() {
+                    "-" => inner.checked_neg(),
+                    "~" => Some(!inner),
+                    _ => None,
+                }
+            }
+            K::Name => {
+                let at = t.token(n)?;
+                let id = self.tokens.get_identifier(at);
+                if let Some(decl) = t.local(id, n) {
+                    if t.kind(decl) == K::Const {
+                        return self.const_int_expr(t.child(decl, 3));
+                    }
+                    return None;
+                }
+                if let super::side::Resolution::Entity(e) = self.side.res(n)
+                    && let Some(Header::Constant(CtValue::Int(k))) = self.s.entities.header(e)
+                {
+                    return Some(*k);
+                }
+                None
+            }
+            K::Binary => {
+                let op = self.tokens.get_token_text(t.token(n)?);
+                let a = self.const_int_expr(t.child(n, 0))?;
+                let b = self.const_int_expr(t.child(n, 1))?;
+                match op.as_ref() {
+                    "+" => a.checked_add(b),
+                    "-" => a.checked_sub(b),
+                    "*" => a.checked_mul(b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// A variant as it is written with its payload: `.circle(i32)`.

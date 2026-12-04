@@ -168,6 +168,192 @@ impl<'a> Folder<'a> {
         Ok(CtValue::Record(fields.into_boxed_slice()))
     }
 
+    /// Evaluates `arr[i]` on a compile-time `Array` or `Bytes` value.
+    pub(crate) fn fold_index(&mut self, env: &Env, n: NodeId) -> Result<CtValue, Stop> {
+        let tree = self.tree(env.file);
+        let base = self.fold(env, tree.child(n, 0))?;
+        let idx = self.fold(env, tree.child(n, 1))?;
+        self.generic_stop(&[base.clone(), idx.clone()])?;
+        let CtValue::Int(i) = idx else {
+            return self.fail(env, n, Problem::NeedsVm);
+        };
+        let Ok(i) = usize::try_from(i) else {
+            return self.bad(env, n, "a non-negative index");
+        };
+        match base {
+            CtValue::Array(items) => items
+                .get(i)
+                .cloned()
+                .ok_or_else(|| {
+                    let _ = self.bad::<()>(env, n, "an index within array bounds");
+                    Stop::Failed
+                }),
+            CtValue::Bytes(bytes) => bytes
+                .get(i)
+                .map(|&b| CtValue::Int(i128::from(b)))
+                .ok_or_else(|| {
+                    let _ = self.bad::<()>(env, n, "an index within byte slice bounds");
+                    Stop::Failed
+                }),
+            _ => self.fail(env, n, Problem::NeedsVm),
+        }
+    }
+
+    /// Evaluates `match` / `#match` at compile time, supporting literals, wildcards, bindings,
+    /// `|` or-patterns, and enum variants with or without payloads (e.g. `Form.binary(op, lhs, rhs)`).
+    pub(crate) fn fold_match_flow(&mut self, env: &mut Env, n: NodeId) -> Result<BlockFlow, Stop> {
+        let tree = self.tree(env.file);
+        let captures: SmallVec<[NodeId; 2]> = tree.nodes(n).collect();
+        if captures.len() < 2 {
+            return self.fail(env, n, Problem::NeedsVm);
+        }
+        let scrutinee = self.fold(env, captures[0])?;
+        self.generic_stop(std::slice::from_ref(&scrutinee))?;
+        let arms: SmallVec<[NodeId; 8]> = tree.nodes(captures[1]).collect();
+        for arm in arms {
+            let pat = tree.child(arm, 0);
+            let guard = tree.child(arm, 1);
+            let body = tree.child(arm, 2);
+            let mark = env.vars.len();
+            let ty_mark = env.var_types.len();
+            if self.match_ct_pattern(env, pat, &scrutinee)? {
+                let guard_ok = if tree.kind(guard) != K::None {
+                    let gv = self.fold(env, guard)?;
+                    self.generic_stop(std::slice::from_ref(&gv))?;
+                    matches!(gv, CtValue::Bool(true))
+                } else {
+                    true
+                };
+                if guard_ok {
+                    let res = self.fold_branch_flow(env, body);
+                    env.vars.truncate(mark);
+                    env.var_types.truncate(ty_mark);
+                    return res;
+                }
+            }
+            env.vars.truncate(mark);
+            env.var_types.truncate(ty_mark);
+        }
+        Ok(BlockFlow::Value(CtValue::Tuple(Box::new([]))))
+    }
+
+    fn match_ct_pattern(&mut self, env: &mut Env, pat: NodeId, val: &CtValue) -> Result<bool, Stop> {
+        let tree = self.tree(env.file);
+        let tokens = self.tokens(env.file);
+        match tree.kind(pat) {
+            K::Paren => self.match_ct_pattern(env, tree.child(pat, 0), val),
+            K::Wildcard | K::Hole => Ok(true),
+            K::PatBind => {
+                let (id, _) = self.ident(env.file, tree.child(pat, 1));
+                if id != self.s.common.wildcard {
+                    env.bind(id, val.clone());
+                }
+                Ok(true)
+            }
+            K::Name => {
+                let (id, _) = self.ident(env.file, pat);
+                if id != self.s.common.wildcard {
+                    env.bind(id, val.clone());
+                }
+                Ok(true)
+            }
+            K::PatValue => self.match_ct_pattern(env, tree.child(pat, 0), val),
+            K::Str => {
+                let at = tree.token(pat).expect("a string literal");
+                let lit = tokens.get_string_literal(at);
+                let s = self.s.stores.string_literals().get(lit);
+                Ok(matches!(val, CtValue::Bytes(b) if b.as_ref() == s.as_bytes()))
+            }
+            K::Bool => {
+                let at = tree.token(pat).expect("a bool literal");
+                let b = tokens.get_token_text(at).as_ref() == "true";
+                Ok(matches!(val, CtValue::Bool(v) if *v == b))
+            }
+            K::Int => {
+                let at = tree.token(pat).expect("an int literal");
+                let n = tokens.value_store.get_int(&tokens.get_int_literal(at)).to_i128();
+                Ok(matches!((n, val), (Some(a), CtValue::Int(b)) if a == *b))
+            }
+            K::Prefix => {
+                let op = tokens.get_token_text(tree.token(pat).expect("prefix op"));
+                if op.as_ref() == "-" && tree.kind(tree.child(pat, 0)) == K::Int {
+                    let at = tree.token(tree.child(pat, 0)).expect("int");
+                    let n = tokens
+                        .value_store
+                        .get_int(&tokens.get_int_literal(at))
+                        .to_i128()
+                        .and_then(i128::checked_neg);
+                    return Ok(matches!((n, val), (Some(a), CtValue::Int(b)) if a == *b));
+                }
+                Ok(false)
+            }
+            K::PatOr => {
+                let alts: SmallVec<[NodeId; 4]> = tree.nodes(pat).collect();
+                for alt in alts {
+                    let mark = env.vars.len();
+                    if self.match_ct_pattern(env, alt, val)? {
+                        return Ok(true);
+                    }
+                    env.vars.truncate(mark);
+                }
+                Ok(false)
+            }
+            K::PatTuple => {
+                let CtValue::Tuple(elems) = val else { return Ok(false) };
+                let subs: SmallVec<[NodeId; 4]> = tree.nodes(pat).collect();
+                if subs.len() != elems.len() {
+                    return Ok(false);
+                }
+                for (&sp, ev) in subs.iter().zip(elems.iter()) {
+                    if !self.match_ct_pattern(env, sp, ev)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            K::PatVariant => {
+                let path = tree.child(pat, 0);
+                let name = match tree.kind(path) {
+                    K::ImplicitMember => tree
+                        .tokens(path)
+                        .find(|&t| tokens.get_kind(t) == Tok::Identifier)
+                        .map(|t| tokens.get_identifier(t)),
+                    K::Member => Some(self.ident(env.file, tree.child(path, 1)).0),
+                    _ => None,
+                };
+                let Some(name) = name else { return Ok(false) };
+                let subs: SmallVec<[NodeId; 4]> = tree.nodes(pat).skip(1).collect();
+                match val {
+                    CtValue::Member(m) => Ok(subs.is_empty() && *m == name),
+                    CtValue::Variant { ty, index } => {
+                        if !subs.is_empty() {
+                            return Ok(false);
+                        }
+                        let Header::Enum(h) = self.header(*ty)? else { return Ok(false) };
+                        Ok(h.variants.get(*index as usize).is_some_and(|v| v.name == name))
+                    }
+                    CtValue::VariantOf { ty, index, payload } => {
+                        let Header::Enum(h) = self.header(*ty)? else { return Ok(false) };
+                        if !h.variants.get(*index as usize).is_some_and(|v| v.name == name) {
+                            return Ok(false);
+                        }
+                        if subs.len() != payload.len() {
+                            return Ok(false);
+                        }
+                        for (&sp, pv) in subs.iter().zip(payload.iter()) {
+                            if !self.match_ct_pattern(env, sp, pv)? {
+                                return Ok(false);
+                            }
+                        }
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Evaluates `if` / `#if` (`else if` / `else`) at compile time, visiting only the selected branch.
     pub(crate) fn fold_if_flow(&mut self, env: &mut Env, n: NodeId) -> Result<BlockFlow, Stop> {
         let tree = self.tree(env.file);
@@ -272,6 +458,12 @@ impl<'a> Folder<'a> {
                             BlockFlow::Value(v) => last_val = v,
                         }
                     }
+                    K::Form if matches!(tree.builtin_form(stmt), Some(BuiltinForm::Match)) => {
+                        match self.fold_match_flow(env, stmt)? {
+                            BlockFlow::Return(v) => return Ok(BlockFlow::Return(v)),
+                            BlockFlow::Value(v) => last_val = v,
+                        }
+                    }
                     K::Block => match self.fold_block_flow(env, stmt)? {
                         BlockFlow::Return(v) => return Ok(BlockFlow::Return(v)),
                         BlockFlow::Value(v) => last_val = v,
@@ -291,10 +483,10 @@ impl<'a> Folder<'a> {
     /// Evaluates `@compiler(Loc.of)` on a compile-time `Span`.
     pub(crate) fn eval_loc_of(&mut self, env: &Env, n: NodeId, args: &[CtValue]) -> Result<CtValue, Stop> {
         match args {
-            [CtValue::Span { file, token }] => Ok(CtValue::Loc { file: *file, token: *token }),
+            [CtValue::Span { file, start, end }] => Ok(CtValue::Loc { file: *file, start: *start, end: *end }),
             [_] => {
-                let token = self.tree(env.file).span(n).start_index();
-                Ok(CtValue::Loc { file: env.file, token })
+                let sp = self.tree(env.file).span(n);
+                Ok(CtValue::Loc { file: env.file, start: sp.start_index(), end: sp.end_index() })
             }
             _ => self.bad(env, n, "Loc.of(span)"),
         }
@@ -315,13 +507,13 @@ impl<'a> Folder<'a> {
                 let path = self.s.sources.get(*file).text.id();
                 Some(CtValue::Bytes(Arc::from(path.as_bytes())))
             }
-            (CtValue::Span { file, token } | CtValue::Loc { file, token }, "line") => {
+            (CtValue::Span { file, start, .. } | CtValue::Loc { file, start, .. }, "line") => {
                 let tokens = self.tokens(*file);
-                Some(CtValue::Int(i128::from(tokens.get_line_number_from_token_index(*token) + 1)))
+                Some(CtValue::Int(i128::from(tokens.get_line_number_from_token_index(*start) + 1)))
             }
-            (CtValue::Span { file, token } | CtValue::Loc { file, token }, "col") => {
+            (CtValue::Span { file, start, .. } | CtValue::Loc { file, start, .. }, "col") => {
                 let tokens = self.tokens(*file);
-                Some(CtValue::Int(i128::from(tokens.get_column_number(*token))))
+                Some(CtValue::Int(i128::from(tokens.get_column_number(*start))))
             }
             _ => None,
         }
@@ -356,8 +548,8 @@ impl<'a> Folder<'a> {
     ) -> Result<Option<CtValue>, Stop> {
         match (self.text(method_name), args) {
             ("span", []) => {
-                let (file, token) = self.code_span_token(env.file, n, code);
-                Ok(Some(CtValue::Span { file, token }))
+                let (file, start, end) = self.code_span_tokens(env.file, n, code);
+                Ok(Some(CtValue::Span { file, start, end }))
             }
             ("text", []) => {
                 let text = self.code_source_text(code);
@@ -371,6 +563,24 @@ impl<'a> Folder<'a> {
                 };
                 Ok(Some(CtValue::Bool(empty)))
             }
+            ("nodes", []) => {
+                let items: Box<[CtValue]> = match code {
+                    CtCode::Empty => Box::new([]),
+                    CtCode::Node { file, node } => self
+                        .tree(*file)
+                        .nodes(*node)
+                        .map(|c| CtValue::Code(Box::new(CtCode::Node { file: *file, node: c })))
+                        .collect(),
+                    CtCode::Quote { file, body, .. } => self
+                        .tree(*file)
+                        .nodes(*body)
+                        .map(|c| CtValue::Code(Box::new(CtCode::Node { file: *file, node: c })))
+                        .collect(),
+                };
+                Ok(Some(CtValue::Array(items)))
+            }
+            ("form", []) => self.eval_code_form(code).map(Some),
+            ("kind", []) => self.eval_code_kind(code).map(Some),
             _ => {
                 // Fall back to extension methods defined on `Code` in `core.syntax` (e.g. `then`, `inBlock`, `parens`).
                 let Some(code_entity) = self.s.well_known.code else {
@@ -390,17 +600,133 @@ impl<'a> Folder<'a> {
         }
     }
 
-    fn code_span_token(
+    fn syntax_enum_variant(&self, enum_name: &str, variant_name: &str, payload: Vec<CtValue>) -> Result<CtValue, Stop> {
+        let Some(code_entity) = self.s.well_known.code else {
+            return Err(Stop::Failed);
+        };
+        let syntax_file = self.s.entities.get(code_entity).file;
+        let enum_id = self.s.stores.identifiers().intern(enum_name);
+        let crate::names::scope::Lookup::Found(ids) =
+            crate::names::scope::lookup_fast(&self.s.sources, &self.s.entities, syntax_file, enum_id)
+        else {
+            return Err(Stop::Failed);
+        };
+        let &[enum_entity] = ids.as_slice() else {
+            return Err(Stop::Failed);
+        };
+        let Header::Enum(h) = self.header(enum_entity)? else {
+            return Err(Stop::Failed);
+        };
+        let var_id = self.s.stores.identifiers().intern(variant_name);
+        let Some(index) = h.variants.iter().position(|v| v.name == var_id) else {
+            return Err(Stop::Failed);
+        };
+        if payload.is_empty() {
+            Ok(CtValue::Variant { ty: enum_entity, index: index as u32 })
+        } else {
+            Ok(CtValue::VariantOf {
+                ty: enum_entity,
+                index: index as u32,
+                payload: payload.into_boxed_slice(),
+            })
+        }
+    }
+
+    /// Evaluates `@compiler(Code.form)` classifying a `Code` fragment into `core.syntax.Form`.
+    fn eval_code_form(&self, code: &CtCode) -> Result<CtValue, Stop> {
+        let (file, mut node) = match code {
+            CtCode::Empty => return self.syntax_enum_variant("Form", "other", Vec::new()),
+            CtCode::Node { file, node } => (*file, *node),
+            CtCode::Quote { file, body, splices } if splices.is_empty() => {
+                let mut children = self.tree(*file).nodes(*body);
+                match (children.next(), children.next()) {
+                    (Some(only), None) => (*file, only),
+                    _ => return self.syntax_enum_variant("Form", "other", Vec::new()),
+                }
+            }
+            CtCode::Quote { .. } => return self.syntax_enum_variant("Form", "other", Vec::new()),
+        };
+        let tree = self.tree(file);
+        while tree.kind(node) == K::Paren {
+            node = tree.child(node, 0);
+        }
+        let wrap = |n: NodeId| CtValue::Code(Box::new(CtCode::Node { file, node: n }));
+        match tree.kind(node) {
+            K::Binary => {
+                let Some(tok) = tree.token(node) else {
+                    return self.syntax_enum_variant("Form", "other", Vec::new());
+                };
+                let op = self.tokens(file).get_token_text(tok);
+                let op_bytes = CtValue::Bytes(Arc::from(op.as_bytes()));
+                let lhs = wrap(tree.child(node, 0));
+                let rhs = wrap(tree.child(node, 1));
+                self.syntax_enum_variant("Form", "binary", vec![op_bytes, lhs, rhs])
+            }
+            K::Call => {
+                let callee = wrap(tree.child(node, 0));
+                let args: Box<[CtValue]> = tree.nodes(node).skip(1).map(wrap).collect();
+                self.syntax_enum_variant("Form", "call", vec![callee, CtValue::Array(args)])
+            }
+            K::Var | K::Const => self.syntax_enum_variant("Form", "decl", vec![wrap(node)]),
+            K::Form => match tree.builtin_form(node) {
+                Some(BuiltinForm::While) => {
+                    let mut it = tree.nodes(node);
+                    if let (Some(c), Some(b)) = (it.next(), it.next()) {
+                        return self.syntax_enum_variant("Form", "whileLoop", vec![wrap(c), wrap(b)]);
+                    }
+                    self.syntax_enum_variant("Form", "other", Vec::new())
+                }
+                Some(BuiltinForm::Match) => {
+                    let mut it = tree.nodes(node);
+                    if let (Some(s), Some(arms)) = (it.next(), it.next()) {
+                        let arm_list: Box<[CtValue]> = tree.nodes(arms).map(wrap).collect();
+                        return self.syntax_enum_variant("Form", "matchOn", vec![wrap(s), CtValue::Array(arm_list)]);
+                    }
+                    self.syntax_enum_variant("Form", "other", Vec::new())
+                }
+                _ => self.syntax_enum_variant("Form", "other", Vec::new()),
+            },
+            _ => self.syntax_enum_variant("Form", "expr", vec![wrap(node)]),
+        }
+    }
+
+    /// Evaluates `@compiler(Code.kind)` returning `core.syntax.Category`.
+    fn eval_code_kind(&self, code: &CtCode) -> Result<CtValue, Stop> {
+        let variant = match code {
+            CtCode::Empty => "stmt",
+            CtCode::Quote { file, body, .. } => {
+                let mut it = self.tree(*file).nodes(*body);
+                match (it.next(), it.next()) {
+                    (Some(only), None) if !matches!(self.tree(*file).kind(only), K::Var | K::Const | K::Assign | K::Return) => "expr",
+                    _ => "stmt",
+                }
+            }
+            CtCode::Node { file, node } => match self.tree(*file).kind(*node) {
+                K::Var | K::Const | K::Assign | K::Return | K::Break | K::Continue | K::Defer => "stmt",
+                K::Fn | K::Struct | K::Enum | K::Union | K::Extend => "item",
+                _ => "expr",
+            },
+        };
+        self.syntax_enum_variant("Category", variant, Vec::new())
+    }
+
+    fn code_span_tokens(
         &self,
         fallback_file: FileId,
         fallback_node: NodeId,
         code: &CtCode,
-    ) -> (FileId, dark_lang_common::lexer::token_buffer::TokenIndex) {
-        match code {
-            CtCode::Node { file, node } => (*file, self.tree(*file).span(*node).start_index()),
-            CtCode::Quote { file, body, .. } => (*file, self.tree(*file).span(*body).start_index()),
-            CtCode::Empty => (fallback_file, self.tree(fallback_file).span(fallback_node).start_index()),
-        }
+    ) -> (
+        FileId,
+        dark_lang_common::lexer::token_buffer::TokenIndex,
+        dark_lang_common::lexer::token_buffer::TokenIndex,
+    ) {
+        let (file, node) = match code {
+            CtCode::Node { file, node } => (*file, *node),
+            CtCode::Quote { file, body, .. } => (*file, *body),
+            CtCode::Empty => (fallback_file, fallback_node),
+        };
+        let sp = self.tree(file).span(node);
+        (file, sp.start_index(), sp.end_index())
     }
 
     fn code_source_text(&self, code: &CtCode) -> String {

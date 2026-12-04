@@ -303,69 +303,41 @@ extend Target {
     }
 
     /// Returns `true` for Unix-like operating systems (Linux, macOS/iOS, Android, *BSD, Solaris, etc.).
-    isUnix :: fn(self) -> bool = match self.family() {
-        .unix => true,
-        _ => false,
-    }
+    isUnix :: fn(self) -> bool = self.family() == .unix
 
     /// Returns `true` for Apple platforms (macOS, Darwin, iOS, tvOS, watchOS, visionOS).
     isApple :: fn(self) -> bool = match self.os {
-        .macos => true,
-        .darwin => true,
-        .ios => true,
-        .tvos => true,
-        .watchos => true,
-        .visionos => true,
+        .macos | .darwin | .ios | .tvos | .watchos | .visionos => true,
         _ => false,
     }
 
     /// Returns `true` for BSD-family operating systems (FreeBSD, OpenBSD, NetBSD, DragonFly).
     isBsd :: fn(self) -> bool = match self.os {
-        .freebsd => true,
-        .openbsd => true,
-        .netbsd => true,
-        .dragonfly => true,
+        .freebsd | .openbsd | .netbsd | .dragonfly => true,
         _ => false,
     }
 
     /// Returns `true` when targeting Microsoft Windows.
-    isWindows :: fn(self) -> bool = match self.os {
-        .windows => true,
-        _ => false,
-    }
+    isWindows :: fn(self) -> bool = self.os == .windows
 
     /// Returns `true` when targeting WebAssembly (`wasm32` or `wasm64`).
     isWasm :: fn(self) -> bool = match self.arch {
-        .wasm32 => true,
-        .wasm64 => true,
+        .wasm32 | .wasm64 => true,
         _ => false,
     }
 
     /// Returns `true` when targeting a GPU compute backend (`cuda`, `amdHsa`, `vulkan`, `openCl`).
-    isGpu :: fn(self) -> bool = match self.family() {
-        .gpu => true,
-        _ => false,
-    }
+    isGpu :: fn(self) -> bool = self.family() == .gpu
 
     /// Returns `true` when the platform requires linking the system C library (for example,
     /// macOS/iOS `libSystem`, OpenBSD, or Android Bionic, where raw kernel syscalls are not a stable ABI).
     requiresLibc :: fn(self) -> bool = match self.os {
-        .macos => true,
-        .darwin => true,
-        .ios => true,
-        .tvos => true,
-        .watchos => true,
-        .visionos => true,
-        .openbsd => true,
-        .android => true,
+        .macos | .darwin | .ios | .tvos | .watchos | .visionos | .openbsd | .android => true,
         _ => false,
     }
 
     /// Returns `true` when this target stores multi-byte integers in little-endian byte order.
-    isLittleEndian :: fn(self) -> bool = match self.endian {
-        .little => true,
-        .big => false,
-    }
+    isLittleEndian :: fn(self) -> bool = self.endian == .little
 
     /// Queries whether CPU feature [`name`] (e.g. `"avx2"`, `"neon"`, `"simd128"`) is enabled on this target.
     @compiler(Target.hasFeature)
@@ -412,28 +384,16 @@ BuildInfo :: struct {
 
 extend BuildInfo {
     /// Returns `true` when building in [`BuildMode.debug`].
-    isDebug :: fn(self) -> bool = match self.mode {
-        .debug => true,
-        _ => false,
-    }
+    isDebug :: fn(self) -> bool = self.mode == .debug
 
     /// Returns `true` when building in [`BuildMode.release`].
-    isRelease :: fn(self) -> bool = match self.mode {
-        .release => true,
-        _ => false,
-    }
+    isRelease :: fn(self) -> bool = self.mode == .release
 
     /// Returns `true` when building in [`BuildMode.profile`].
-    isProfile :: fn(self) -> bool = match self.mode {
-        .profile => true,
-        _ => false,
-    }
+    isProfile :: fn(self) -> bool = self.mode == .profile
 
     /// Returns `true` when building under `dark test` ([`BuildMode.test`]).
-    isTest :: fn(self) -> bool = match self.mode {
-        .test => true,
-        _ => false,
-    }
+    isTest :: fn(self) -> bool = self.mode == .test
 }
 
 /// Returns the active compilation [`Target`] (the machine the emitted binary runs on).

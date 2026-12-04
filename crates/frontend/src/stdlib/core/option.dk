@@ -68,3 +68,22 @@ extend Option($T) {
     /// ```
     unwrapOr :: fn(self, default: T) -> T = match self { .some(v) => v, .none => default }
 }
+
+extend $T within $Lo..=$Hi {
+    /// Checked constructor for restricted integer types: returns `.some(v)` when [`x`] lies
+    /// within `Lo..=Hi`, or `.none` otherwise.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// a := NonZero(u32).new(7)
+    /// b := NonZero(u32).new(0)
+    /// assert(a.isSome())
+    /// assert(b.isNone())
+    /// ```
+    new :: fn(x: Base(T)) -> Option(Self) = if Self.holds(x) {
+        .some(unsafe { Self.newUnchecked(x) })
+    } else {
+        .none
+    }
+}

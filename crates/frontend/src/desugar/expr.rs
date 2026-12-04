@@ -448,6 +448,22 @@ impl<'a> Desugarer<'a> {
                     let Some(&cond_node) = positional.first() else {
                         return Err(self.not_yet(n, "`builtin.assert` without a condition"));
                     };
+                    // Extract optional `loc = ...` and `labels = [...]` named metadata arguments.
+                    let mut explicit_loc: Option<super::core::CtSpanLoc> = None;
+                    let mut labels: Vec<super::core::AssertLabel> = Vec::new();
+                    for a in t.nodes(n).skip(1) {
+                        if t.kind(a) != K::NamedArg {
+                            continue;
+                        }
+                        let Some(k_id) = self.ident(t.child(a, 0)) else { continue };
+                        let key = self.s.stores.identifiers().get(k_id);
+                        let val_node = t.child(a, 1);
+                        if key == "loc" {
+                            explicit_loc = self.desugar_ct_loc(val_node);
+                        } else if key == "labels" {
+                            self.desugar_assert_labels(val_node, &mut labels)?;
+                        }
+                    }
                     // If `cond_node` is a `#insert(cond)` splicing a caller node, tag the lowered `cf.assert`
                     // with the caller's exact condition span for crisp failure locations.
                     let assert_at = if t.kind(cond_node) == K::Insert
@@ -464,8 +480,14 @@ impl<'a> Desugarer<'a> {
                         Some(&m) => Some(self.expr(m)?),
                         None => None,
                     };
+                    let kind = Kind::Assert {
+                        cond,
+                        msg,
+                        loc: explicit_loc,
+                        labels: labels.into_boxed_slice(),
+                    };
                     if let Some(orig) = assert_at {
-                        self.nodes.push(super::core::Node { kind: Kind::Assert { cond, msg }, ty, at: orig });
+                        self.nodes.push(super::core::Node { kind, ty, at: orig });
                         let id = CoreId(self.nodes.len() as u32 - 1);
                         if let Some(active) = self.active_exp {
                             let range = self.quote_node_exp_range(active, n);
@@ -473,13 +495,58 @@ impl<'a> Desugarer<'a> {
                         }
                         return Ok(id);
                     }
-                    return Ok(self.node(Kind::Assert { cond, msg }, ty, n));
+                    return Ok(self.node(kind, ty, n));
                 } else {
                     let msg = match positional.first() {
                         Some(&m) => Some(self.expr(m)?),
                         None => None,
                     };
                     return Ok(self.node(Kind::Panic { msg }, ty, n));
+                }
+            }
+        }
+        // `builtin.integer.{assume, baseValue, holds, low, high}` -> restricted integer ops / comptime folds.
+        if t.kind(callee) == K::Member {
+            let parent = t.child(callee, 0);
+            if t.kind(parent) == K::Member
+                && t.kind(t.child(parent, 0)) == K::Name
+                && let Some(root_id) = self.ident(t.child(parent, 0))
+                && let crate::names::scope::Lookup::Found(ids) =
+                    crate::names::scope::lookup_fast(&self.s.sources, &self.s.entities, self.file, root_id)
+                && ids.len() == 1
+                && self.s.entities.get(ids[0]).kind
+                    == EntityKind::Import(crate::units::entity::Import::Compiler)
+                && let Some(ns_id) = self.ident(t.child(parent, 1))
+                && ns_id == self.s.common.integer
+                && let Some(op_id) = self.ident(t.child(callee, 1))
+            {
+                let c = &self.s.common;
+                let ty = self.ty(n)?;
+                let positional: SmallVec<[NodeId; 3]> =
+                    t.nodes(n).skip(1).filter(|&a| t.kind(a) != K::NamedArg).collect();
+                if op_id == c.low || op_id == c.high {
+                    return Ok(self.node(Kind::Fold(n), ty, n));
+                }
+                if op_id == c.assume {
+                    let &[_, val_node] = positional.as_slice() else {
+                        return Err(self.not_yet(n, "`builtin.integer.assume` expects (T, x)"));
+                    };
+                    let val = self.expr(val_node)?;
+                    return Ok(self.node(Kind::IntAssume(val), ty, n));
+                }
+                if op_id == c.base_value {
+                    let &[val_node] = positional.as_slice() else {
+                        return Err(self.not_yet(n, "`builtin.integer.baseValue` expects (x)"));
+                    };
+                    let val = self.expr(val_node)?;
+                    return Ok(self.node(Kind::IntBase(val), ty, n));
+                }
+                if op_id == c.holds {
+                    let &[ty_node, val_node] = positional.as_slice() else {
+                        return Err(self.not_yet(n, "`builtin.integer.holds` expects (T, x)"));
+                    };
+                    let val = self.expr(val_node)?;
+                    return Ok(self.node(Kind::IntHolds { ty_node, val }, ty, n));
                 }
             }
         }
@@ -2046,5 +2113,114 @@ impl<'a> Desugarer<'a> {
 
         let captures_range = self.push_args(&parent_args);
         Ok(self.node(Kind::MakeClosure { closure: closure_idx, captures: captures_range }, fn_ty, n))
+    }
+
+    /// Extracts a compile-time [`CtSpanLoc`] from a spliced `Loc` node (`#insert(Loc.of(...))`).
+    fn desugar_ct_loc(&self, node: NodeId) -> Option<super::core::CtSpanLoc> {
+        if self.tree.kind(node) == K::Insert
+            && let Some(splices) = self.splices
+            && let Ok(idx) = splices.binary_search_by_key(&node, |&(k, _)| k)
+            && let crate::check::side::SpliceValue::Const {
+                value: CtValue::Loc { file, start, end },
+                ..
+            } = &splices[idx].1
+        {
+            return Some(super::core::CtSpanLoc { file: *file, start: *start, end: *end });
+        }
+        None
+    }
+
+    /// Extracts a compile-time string from a string literal or spliced `CtValue::Bytes`.
+    fn desugar_ct_str(&self, node: NodeId) -> Option<Arc<str>> {
+        if self.tree.kind(node) == K::Str
+            && let Some(at) = self.tree.token(node)
+        {
+            let id = self.tokens.get_string_literal(at);
+            return Some(Arc::from(self.s.stores.string_literals().get(id)));
+        }
+        if self.tree.kind(node) == K::Insert
+            && let Some(splices) = self.splices
+            && let Ok(idx) = splices.binary_search_by_key(&node, |&(k, _)| k)
+            && let crate::check::side::SpliceValue::Const { value: CtValue::Bytes(b), .. } = &splices[idx].1
+        {
+            return Some(Arc::from(String::from_utf8_lossy(b).as_ref()));
+        }
+        None
+    }
+
+    /// Extracts `AssertLabel` entries from `builtin.assert(..., labels = ...)` (either an array literal of
+    /// `Label.value(loc, prefix, val)` / `Label.{ at, text }` items, or a spliced compile-time `Slice(Label)`).
+    fn desugar_assert_labels(
+        &mut self,
+        node: NodeId,
+        out: &mut Vec<super::core::AssertLabel>,
+    ) -> Result<(), String> {
+        let t = self.tree;
+        if t.kind(node) == K::Insert
+            && let Some(splices) = self.splices
+            && let Ok(idx) = splices.binary_search_by_key(&node, |&(k, _)| k)
+            && let crate::check::side::SpliceValue::Const { value: CtValue::Array(items), .. } = &splices[idx].1
+        {
+            for item in items.iter() {
+                if let CtValue::Record(fields) = item {
+                    let mut loc = None;
+                    let mut text = None;
+                    for (k, v) in fields.iter() {
+                        match (self.s.stores.identifiers().get(*k), v) {
+                            ("at", CtValue::Loc { file, start, end }) => {
+                                loc = Some(super::core::CtSpanLoc { file: *file, start: *start, end: *end });
+                            }
+                            ("text", CtValue::Bytes(b)) => {
+                                text = Some(Arc::from(String::from_utf8_lossy(b).as_ref()));
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let (Some(loc), Some(text)) = (loc, text) {
+                        out.push(super::core::AssertLabel::Text { loc, text });
+                    }
+                }
+            }
+            return Ok(());
+        }
+        if t.kind(node) != K::Array {
+            return Ok(());
+        }
+        let elems: SmallVec<[NodeId; 4]> = t.nodes(node).collect();
+        for elem in elems {
+            if t.kind(elem) == K::Call
+                && let Resolution::Entity(f) = self.side.res(elem)
+                && Some(f) == self.s.well_known.label_value
+            {
+                let args: SmallVec<[NodeId; 3]> = t.nodes(elem).skip(1).collect();
+                if let &[loc_node, prefix_node, val_node] = args.as_slice()
+                    && let Some(loc) = self.desugar_ct_loc(loc_node)
+                    && let Some(prefix) = self.desugar_ct_str(prefix_node)
+                {
+                    let val = self.expr(val_node)?;
+                    out.push(super::core::AssertLabel::Value { loc, prefix, val });
+                }
+            } else if matches!(t.kind(elem), K::StructLit | K::ImplicitStruct) {
+                let skip = usize::from(t.kind(elem) == K::StructLit);
+                let mut loc = None;
+                let mut text = None;
+                for fi in t.nodes(elem).skip(skip) {
+                    if t.kind(fi) != K::FieldInit {
+                        continue;
+                    }
+                    let Some(k_id) = self.ident(t.child(fi, 0)) else { continue };
+                    let vnode = t.child(fi, 1);
+                    match self.s.stores.identifiers().get(k_id) {
+                        "at" => loc = self.desugar_ct_loc(vnode),
+                        "text" => text = self.desugar_ct_str(vnode),
+                        _ => {}
+                    }
+                }
+                if let (Some(loc), Some(text)) = (loc, text) {
+                    out.push(super::core::AssertLabel::Text { loc, text });
+                }
+            }
+        }
+        Ok(())
     }
 }

@@ -13,7 +13,6 @@ use .option.{ Option }
 /// Opaque marker for the static read-only virtual dispatch table of a concrete type implementing `Tr`.
 ///
 /// Always referenced via `Ptr(VTable(Tr))` (one pointer word, deduplicated per `(T, Tr)`).
-@compiler(VTable)
 VTable :: struct.opaque($Tr: type)
 
 extend Ptr(VTable($Tr)) {
@@ -30,7 +29,6 @@ extend Ptr(VTable($Tr)) {
 ///
 /// All queries fold completely at compile time and use typed key paths (`\.method`, `\.field`)
 /// rather than string names.
-@compiler(Witness)
 Witness :: struct.opaque($T: type, $Tr: type)
 
 extend Witness($T, $Tr) {

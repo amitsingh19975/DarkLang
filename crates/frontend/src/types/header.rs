@@ -4,6 +4,7 @@
 
 use dark_lang_common::lexer::token_buffer::TokenIndex;
 use dark_lang_common::value_store::IdentifierId;
+use smallvec::SmallVec;
 
 use crate::comptime::fold::{Env, Folder, Located, Problem, Stop};
 use crate::comptime::value::CtValue;
@@ -36,11 +37,15 @@ pub enum Header {
 
 pub use super::traits::{Condition, Requirement, ReqKind, TraitHeader};
 
-/// A generic declaration's `$` parameter: `$T: type`, `$N: usize`.
+/// A generic declaration's `$` parameter: `$T: type`, `$T: Integer`, `$T: type where Copy(T)`, `$N: usize`.
 #[derive(Debug)]
 pub struct Generic {
     pub name: IdentifierId,
     pub ty: TypeId,
+    /// Optional trait/predicate bound on a compile-time type parameter (`struct($T: Integer)`).
+    pub bound: Option<EntityId>,
+    /// Optional inline `where` expression (`struct($T: type where Copy(T), $N: usize where N > 0)`).
+    pub where_: Option<NodeId>,
     /// `$tagged: Option(AnyTag) = .none`: what an application that leaves it out gets.
     pub default: Option<NodeId>,
 }
@@ -144,8 +149,8 @@ pub struct FnHeader {
     pub result_mode: Mode,
     /// An expression body (`= expr`): what the folder can run.
     pub body: Option<NodeId>,
-    /// `where c`: folded at each call with its binders, it must be true.
-    pub where_: Option<NodeId>,
+    /// `where c` (inline per-parameter `where` clauses + trailing `where`): folded at each call with its binders, all must be true.
+    pub where_: SmallVec<[NodeId; 1]>,
     /// `@export`, `@export("name")`, `@export("name", cc = .c)`, `@export(cc = .naked)`: the symbol its IR function has
     /// (its own name, or the one given), not a mangled one, and its calling convention.
     pub export: Option<Export>,
@@ -334,18 +339,12 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         EntityKind::Extension => {
             // (target, trait | None, where | None, members...): its binders are its parameters
             let target = tree.child(n, 0);
-            let before = f.problems.len();
             f.binders = Some((e, Vec::new()));
             let folded = f.ty(&env, target);
             let (_, binders) = f.binders.take().expect("binders");
             let target = match folded {
                 Ok(t) => t,
                 Err(Stop::Wait(k)) => return Err(Stop::Wait(k)),
-                // a generic target the folder can't make yet (`extend $T within ...`): left out quietly
-                Err(_) if !binders.is_empty() => {
-                    f.problems.truncate(before);
-                    f.s.types.error()
-                }
                 Err(_) => f.s.types.error(),
             };
             let where_ = tree.child(n, 2);
@@ -376,7 +375,7 @@ pub fn build(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
             result: None,
             result_mode: Mode::Default,
             body: Some(n),
-            where_: None,
+            where_: SmallVec::new(),
             export: None,
             extern_: None,
             noexit: false,
@@ -400,6 +399,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     let list = tree.child(func, 1);
     let mut params = Vec::new();
     let mut packs = Vec::new();
+    let mut param_wheres: SmallVec<[NodeId; 1]> = SmallVec::new();
     // binders written inside a parameter's type (`t: Tag($T)`): the function's parameters after its own, solved from
     // the argument's type at each call (section 19)
     let mut nested: Vec<IdentifierId> = Vec::new();
@@ -460,15 +460,21 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                         source_ty: schema.root,
                     });
                 }
-                // `Param`: (attrs | None, mode | None, name, type | None, default | None)
-                // `VariadicParam`: (attrs | None, mode | None, count | None, name, type | None, default | None)
+                // `Param`: (attrs | None, mode | None, name, type | None, [Where,] default | None)
+                // `VariadicParam`: (attrs | None, mode | None, count | None, name, type | None, [Where,] default | None)
                 K::Param | K::VariadicParam => {
                     let is_variadic = tree.kind(p) == K::VariadicParam;
-                    let (mode_node, count_node, name_node, mut ty_node, default_node) = if is_variadic {
-                        (tree.child(p, 1), tree.child(p, 2), tree.child(p, 3), tree.child(p, 4), tree.child(p, 5))
+                    let (mode_node, count_node, name_node, mut ty_node, after_ty_idx) = if is_variadic {
+                        (tree.child(p, 1), tree.child(p, 2), tree.child(p, 3), tree.child(p, 4), 5)
                     } else {
                         let (_, mode_node, name_node, ty_node) = tree.children4(p);
-                        (mode_node, NodeId::INVALID, name_node, ty_node, tree.child(p, 4))
+                        (mode_node, NodeId::INVALID, name_node, ty_node, 4)
+                    };
+                    let slot_after = tree.child(p, after_ty_idx);
+                    let (inline_where, default_node) = if tree.kind(slot_after) == K::Where {
+                        (Some(tree.child(slot_after, 0)), tree.child(p, after_ty_idx + 1))
+                    } else {
+                        (None, slot_after)
                     };
                     let mut mode = mode(f, env.file, mode_node);
                     let (kind, name) = match tree.kind(name_node) {
@@ -520,7 +526,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                             Err(_) => (f.s.types.error(), None, None),
                         }
                     } else {
-                        param_type(f, &mut env, e, index, ty_node)?
+                        param_type(f, &mut env, e, index, kind, ty_node)?
                     };
                     let default = Some(default_node).filter(|&d| tree.kind(d) != K::None);
                     let (ty, variadic) = if is_variadic {
@@ -617,6 +623,9 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
                     // a run-time parameter is a value of its type: the signature after it may ask `a.Type`
                     if matches!(kind, ParamKind::Run | ParamKind::Pack) {
                         env.bind(name, CtValue::Typed(ty));
+                    }
+                    if let Some(w) = inline_where {
+                        param_wheres.push(w);
                     }
                     params.push(Param {
                         name,
@@ -721,8 +730,11 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
     };
     let body = tree.child(func, 4);
     let body = (tree.kind(body) == K::ExprBody).then(|| tree.child(body, 0));
-    let where_ = tree.child(func, 3);
-    let where_ = (tree.kind(where_) == K::Where).then(|| tree.child(where_, 0));
+    let where_node = tree.child(func, 3);
+    if tree.kind(where_node) == K::Where {
+        param_wheres.push(tree.child(where_node, 0));
+    }
+    let where_ = param_wheres;
     let attrs = tree.child(f.s.entities.get(e).node, 0);
     let has_attrs = tree.kind(attrs) != K::None;
     let export = if has_attrs { export(f, e, &env, func, &params, result)? } else { None };
@@ -748,7 +760,7 @@ fn function(f: &mut Folder<'_>, e: EntityId, mut env: Env, func: NodeId) -> Resu
         && !has_code_params
         && !returns_code
         && !params.iter().any(|p| p.variadic.is_some())
-        && where_.is_none()
+        && where_.is_empty()
         && !params.iter().any(|p| matches!(f.s.types.get(p.ty), Type::Param { .. }))
         && !result.is_some_and(|r| {
             matches!(f.s.types.get(r), Type::Param { .. } | Type::Dependent { .. })
@@ -1113,52 +1125,103 @@ fn collect_binders(f: &Folder<'_>, file: crate::ids::FileId, n: NodeId, out: &mu
     }
 }
 
-/// A parameter's type, its bound and its binder's name: `x: $T` introduces the binder `T`; `a: Integer` or
-/// `a: some Integer` (a trait/predicate) is an anonymous binder bounded by it; the rest is folded, dependent when it needs a binder.
+/// A parameter's type, its bound and its binder's name:
+/// - `x: $T` introduces the binder `T`;
+/// - `a: some Integer` / `a: some Writer` (runtime or comptime value) is an anonymous binder bounded by it;
+/// - `$T: Integer` / `$T: Writer` (compile-time `$` param without `some`) is a compile-time `type` parameter bounded by it;
+/// - bare `a: Integer` / `a: Writer` on a runtime param is rejected (`E332`) and `some Concrete` is rejected (`E333`).
 fn param_type(
     f: &mut Folder<'_>,
     env: &mut Env,
     e: EntityId,
     index: usize,
+    kind: ParamKind,
     node: NodeId,
 ) -> Result<(TypeId, Option<EntityId>, Option<IdentifierId>), Stop> {
     let tree = f.tree(env.file);
-    let node = if tree.kind(node) == K::SomeType { tree.child(node, 0) } else { node };
-    if tree.kind(node) == K::Binder {
+    let has_some = tree.kind(node) == K::SomeType;
+    let inner = if has_some { tree.child(node, 0) } else { node };
+    let is_const_param = matches!(kind, ParamKind::Const | ParamKind::Bake);
+    if tree.kind(inner) == K::Binder {
+        if has_some {
+            let at = tree.span(node).start_index();
+            let name = f.ident(env.file, tree.child(inner, 0)).0;
+            f.problems.push(Located {
+                file: env.file,
+                at,
+                problem: Problem::SomeNeedsBound {
+                    ty: format!("${}", f.text(name)),
+                },
+            });
+            return Ok((f.s.types.error(), None, None));
+        }
         let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
-        let name = f.ident(env.file, tree.child(node, 0)).0;
+        let name = f.ident(env.file, tree.child(inner, 0)).0;
         env.bind(name, CtValue::Type(binder));
         return Ok((binder, None, Some(name)));
     }
-    // `a: Add`: a trait in a parameter's place is a bound, as a predicate is: an anonymous binder any satisfier fills
     let trait_of = |f: &Folder<'_>, t: TypeId| match f.s.types.get(t) {
         Type::Nominal { entity, args } if args.is_empty() && f.s.entities.get(*entity).kind == EntityKind::Trait => Some(*entity),
         _ => None,
     };
-    if let Some(t) = f.cached_type_name(env, node) {
+    let finish_bound = |f: &mut Folder<'_>, pred: EntityId, is_trait: bool| -> (TypeId, Option<EntityId>, Option<IdentifierId>) {
+        if has_some {
+            let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
+            return (binder, Some(pred), None);
+        }
+        if is_const_param {
+            // `$T: Integer` / `$T: Trait`: compile-time `type` parameter constrained by `pred`
+            return (f.s.types.type_type(), Some(pred), None);
+        }
+        let at = tree.span(inner).start_index();
+        let name = f
+            .s
+            .entities
+            .get(pred)
+            .name
+            .map(|id| f.text(id).to_string())
+            .unwrap_or_else(|| "Trait".to_string());
+        f.problems.push(Located {
+            file: env.file,
+            at,
+            problem: Problem::TraitParamNeedsSome { name, is_trait },
+        });
+        let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
+        (binder, Some(pred), None)
+    };
+    if let Some(t) = f.cached_type_name(env, inner) {
         if let Some(tr) = trait_of(f, t) {
-            return Ok((f.s.types.intern(Type::Param { owner: e, index: index as u16 }), Some(tr), None));
+            return Ok(finish_bound(f, tr, true));
+        }
+        if has_some {
+            let at = tree.span(node).start_index();
+            let ty = crate::types::display::name(f.s, t);
+            f.problems.push(Located { file: env.file, at, problem: Problem::SomeNeedsBound { ty } });
+            return Ok((f.s.types.error(), None, None));
         }
         return Ok((t, None, None));
     }
     f.generic = true;
-    let folded = f.fold(env, node);
+    let folded = f.fold(env, inner);
     f.generic = false;
     match folded {
         Ok(CtValue::Type(t)) if trait_of(f, t).is_some() => {
-            let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
-            Ok((binder, trait_of(f, t), None))
+            let tr = trait_of(f, t).expect("trait");
+            Ok(finish_bound(f, tr, true))
         }
         Ok(CtValue::Type(t)) => {
-            f.cache_type_name(env, node, t);
+            if has_some && tree.kind(inner) != K::FnType {
+                let at = tree.span(node).start_index();
+                let ty = crate::types::display::name(f.s, t);
+                f.problems.push(Located { file: env.file, at, problem: Problem::SomeNeedsBound { ty } });
+                return Ok((f.s.types.error(), None, None));
+            }
+            f.cache_type_name(env, inner, t);
             Ok((t, None, None))
         }
-        Ok(CtValue::Function(p)) => {
-            let binder = f.s.types.intern(Type::Param { owner: e, index: index as u16 });
-            Ok((binder, Some(p), None))
-        }
+        Ok(CtValue::Function(p)) => Ok(finish_bound(f, p, false)),
         Ok(_) => {
-            let at = tree.span(node).start_index();
+            let at = tree.span(inner).start_index();
             f.problems.push(crate::comptime::fold::Located {
                 file: env.file,
                 at,
@@ -1166,7 +1229,7 @@ fn param_type(
             });
             Ok((f.s.types.error(), None, None))
         }
-        Err(Stop::Generic) => Ok((f.s.types.intern(Type::Dependent { owner: e, node }), None, None)),
+        Err(Stop::Generic) => Ok((f.s.types.intern(Type::Dependent { owner: e, node: inner }), None, None)),
         Err(Stop::Failed) => Ok((f.s.types.error(), None, None)),
         Err(wait) => Err(wait),
     }
@@ -1474,6 +1537,7 @@ fn is_copy_inner(
         Type::Int { .. }
         | Type::Float { .. }
         | Type::Index { .. }
+        | Type::Within { .. }
         | Type::Mask { .. }
         | Type::Ptr { .. }
         | Type::Fn { .. }
@@ -1675,14 +1739,21 @@ pub(super) fn generic_params(f: &mut Folder<'_>, e: EntityId, env: &mut Env, dec
             }
             let name = f.ident(env.file, tree.child(binder, 0)).0;
             let ty_node = tree.child(item, 3);
-            let ty = if tree.kind(ty_node) == K::None {
-                f.s.types.type_type()
+            let (ty, bound) = if tree.kind(ty_node) == K::None {
+                (f.s.types.type_type(), None)
             } else {
-                f.ty_or_error(env, ty_node)?
+                let (t, b, _) = param_type(f, env, e, params.len(), ParamKind::Const, ty_node)?;
+                (t, b)
             };
             bind_param(f, env, e, params.len(), name, ParamKind::Const, ty);
-            let default = Some(tree.child(item, 4)).filter(|&d| tree.kind(d) != K::None);
-            params.push(Generic { name, ty, default });
+            let slot4 = tree.child(item, 4);
+            let (where_, default_node) = if tree.kind(slot4) == K::Where {
+                (Some(tree.child(slot4, 0)), tree.child(item, 5))
+            } else {
+                (None, slot4)
+            };
+            let default = Some(default_node).filter(|&d| tree.kind(d) != K::None);
+            params.push(Generic { name, ty, bound, where_, default });
         }
     }
     Ok((params, variant))
@@ -1821,7 +1892,7 @@ fn instance(f: &mut Folder<'_>, e: EntityId) -> Result<Header, Stop> {
         result,
         result_mode: g.result_mode,
         body: g.body,
-        where_: None,
+        where_: SmallVec::new(),
         export: None,
         extern_: None,
         noexit: g.noexit,

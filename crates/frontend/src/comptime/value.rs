@@ -163,10 +163,10 @@ pub enum CtValue {
     KeyPath(Box<CtKeyPath>),
     /// A compile-time `Code` syntax fragment (`#code { ... }`, `Code.empty()`, or a quoted argument).
     Code(Box<CtCode>),
-    /// A lightweight compile-time `Span` handle (`cond.span()`): resolves `file`/`line`/`col` lazily on demand.
-    Span { file: FileId, token: TokenIndex },
+    /// A lightweight compile-time `Span` handle (`cond.span()`): preserves full `(start..=end)` token span.
+    Span { file: FileId, start: TokenIndex, end: TokenIndex },
     /// A lightweight compile-time `Loc` handle (`Loc.of(span)` or `#loc`).
-    Loc { file: FileId, token: TokenIndex },
+    Loc { file: FileId, start: TokenIndex, end: TokenIndex },
     /// A compile-time `core.schema.Schema(Root)` field/parameter list.
     Schema(Box<CtSchema>),
     /// A compile-time `core.schema.FieldSpec` descriptor.

@@ -27,6 +27,11 @@ fn holds_param_of_slow(s: &Session, t: TypeId, owner: EntityId) -> bool {
         Type::Array { elem, len } => {
             holds_param_of(s, *elem, owner) || matches!(len, CtValue::Param { owner: o, .. } if *o == owner)
         }
+        Type::Within { base, lo, hi } => {
+            holds_param_of(s, *base, owner)
+                || matches!(lo, CtValue::Param { owner: o, .. } if *o == owner)
+                || matches!(hi, CtValue::Param { owner: o, .. } if *o == owner)
+        }
         Type::Tuple { elems, .. } => elems.iter().any(|&e| holds_param_of(s, e, owner)),
         Type::Fn { params, result } => {
             params.iter().any(|&p| holds_param_of(s, p, owner)) || holds_param_of(s, *result, owner)
@@ -107,6 +112,16 @@ fn subst_const_slow(s: &Session, ty: TypeId, owner: EntityId, consts: &[(u16, Ct
                 ty
             } else {
                 types.intern(Type::Array { elem: next_elem, len: next_len })
+            }
+        }
+        Type::Within { base, lo, hi } => {
+            let next_base = subst_const(s, *base, owner, consts);
+            let next_lo = arg(lo);
+            let next_hi = arg(hi);
+            if next_base == *base && next_lo == *lo && next_hi == *hi {
+                ty
+            } else {
+                types.intern(Type::Within { base: next_base, lo: next_lo, hi: next_hi })
             }
         }
         Type::Tuple { elems, names } => {
@@ -231,6 +246,16 @@ fn subst_slow(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> Typ
                 types.intern(Type::Array { elem: next_elem, len: next_len })
             }
         }
+        Type::Within { base, lo, hi } => {
+            let next_base = subst(s, *base, owner, args);
+            let next_lo = arg(lo);
+            let next_hi = arg(hi);
+            if next_base == *base && next_lo == *lo && next_hi == *hi {
+                ty
+            } else {
+                types.intern(Type::Within { base: next_base, lo: next_lo, hi: next_hi })
+            }
+        }
         Type::Tuple { elems, names } => {
             let mut changed = false;
             let mut out = Vec::with_capacity(elems.len());
@@ -298,7 +323,7 @@ fn subst_slow(s: &Session, ty: TypeId, owner: EntityId, args: &[CtValue]) -> Typ
 /// Whether the type `pattern` (an extension's target, with its parameters in it) matches `ty`, binding the parameters
 /// of `owner` it holds to `ty`'s parts.
 pub fn unify(s: &Session, pattern: TypeId, ty: TypeId, owner: EntityId, binds: &mut [Option<CtValue>]) -> bool {
-    if pattern == ty {
+    if pattern == ty && !s.types.has_param(pattern) {
         return true;
     }
     let types = &s.types;
@@ -333,6 +358,17 @@ pub fn unify(s: &Session, pattern: TypeId, ty: TypeId, owner: EntityId, binds: &
                 _ => a == b,
             };
             len && unify(s, *p, *t, owner, binds)
+        }
+        (Type::Within { base: pb, lo: plo, hi: phi }, Type::Within { base: tb, lo: tlo, hi: thi }) => {
+            let ok_lo = match plo {
+                CtValue::Param { owner: o, index } if *o == owner => bind(*index, tlo.clone(), binds),
+                _ => plo == tlo,
+            };
+            let ok_hi = match phi {
+                CtValue::Param { owner: o, index } if *o == owner => bind(*index, thi.clone(), binds),
+                _ => phi == thi,
+            };
+            ok_lo && ok_hi && unify(s, *pb, *tb, owner, binds)
         }
         (Type::Tuple { elems: pe, names: pn }, Type::Tuple { elems: te, names: tn })
             if pn == tn && pe.len() == te.len() =>

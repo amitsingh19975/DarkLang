@@ -25,7 +25,9 @@ impl<'a> FnCx<'a> {
         let Some(ir) = self.ir(lw, n, ty)? else { return Ok(None) };
         let cant = |fx: &Self| fx.not_yet(n, &format!("a compile-time `{}` written into code", crate::types::display::name(fx.s, ty)));
         match (self.s.types.get(ty).clone(), v) {
-            (Type::Int { lanes: 1, .. } | Type::Index { .. }, CtValue::Int(i)) => Ok(Some(b.const_int(ir, *i))),
+            (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, CtValue::Int(i)) => {
+                Ok(Some(b.const_int(ir, *i)))
+            }
             (Type::Int { bits, lanes, signed }, CtValue::Vector(vals)) if lanes > 1 && vals.len() == lanes as usize => {
                 let elem_ty = self.s.types.intern(Type::Int { bits, lanes: 1, signed });
                 self.const_vector(lw, b, n, ir, elem_ty, vals)
@@ -288,14 +290,6 @@ impl<'a> FnCx<'a> {
         elem_ty: TypeId,
         elems: &[CtValue],
     ) -> Result<Value, String> {
-        let slice_entity = self
-            .s
-            .well_known
-            .slice
-            .ok_or_else(|| self.not_yet(n, "a slice without the library's `Slice`"))?;
-        let Some(Header::Record(h)) = self.s.entities.header(slice_entity) else {
-            return Err(self.not_yet(n, "a slice without the library's `Slice`"));
-        };
         let ptr_val = if elems.is_empty() {
             self.const_ptr(lw, b, n, &CtPtr::Null)?
         } else {
@@ -326,18 +320,7 @@ impl<'a> FnCx<'a> {
                 .ok_or_else(|| self.not_yet(n, "constant slice address"))?
         };
         let len_val = b.const_index(elems.len() as i64);
-        let c = &self.s.common;
-        let mut fields = SmallVec::<[Value; 2]>::new();
-        for f in h.fields.iter().filter(|f| !f.compile_time) {
-            if f.name == c.ptr {
-                fields.push(ptr_val);
-            } else if f.name == c.len_field {
-                fields.push(len_val);
-            } else {
-                return Err(self.not_yet(n, "a `Slice` with other fields than `ptr` and `len`"));
-            }
-        }
-        Ok(b.struct_make(slice_ir, &fields))
+        self.call_slice_from_raw(lw, b, n, elem_ty, slice_ir, ptr_val, len_val)
     }
 
     /// Serializes a [`CtValue`] of type `ty` into `bytes[at..]` in target layout order, recording any pointer
@@ -365,7 +348,7 @@ impl<'a> FnCx<'a> {
         }
         let little = self.s.build.target.is_little_endian();
         match (self.s.types.get(ty).clone(), v) {
-            (Type::Int { lanes: 1, .. } | Type::Index { .. }, CtValue::Int(i)) => {
+            (Type::Int { lanes: 1, .. } | Type::Index { .. } | Type::Within { .. }, CtValue::Int(i)) => {
                 put_uint(&mut bytes[at..at + size], *i as u128, little);
                 Ok(())
             }

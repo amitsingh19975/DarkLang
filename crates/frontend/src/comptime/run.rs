@@ -272,6 +272,7 @@ impl<'a> Reader<'a> {
             (Type::Index { signed }, Value::Int(i)) => {
                 Ok(CtValue::Int(extend(i128::from(*i), self.s.rules.pointer_width, signed)))
             }
+            (Type::Within { base, .. }, _) => self.read(base, v),
             (Type::Mask { lanes: 1 }, Value::Int(i)) => Ok(CtValue::Bool(*i != 0)),
             (Type::Mask { lanes }, Value::Vector(_) | Value::Simd(_)) if lanes > 1 => {
                 let elem_ty = self.s.types.intern(Type::Mask { lanes: 1 });
@@ -558,7 +559,7 @@ impl<'a> Reader<'a> {
             return Ok(());
         }
         match self.s.types.get(ty).clone() {
-            Type::Int { .. } | Type::Index { .. } | Type::Mask { .. } | Type::Float { .. } => {
+            Type::Int { .. } | Type::Index { .. } | Type::Within { .. } | Type::Mask { .. } | Type::Float { .. } => {
                 self.write_raw_ir(at, ir, size, v)
             }
             Type::Unit | Type::Never => Ok(()),

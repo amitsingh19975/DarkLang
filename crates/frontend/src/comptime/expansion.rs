@@ -365,26 +365,85 @@ pub fn render_quote_expansion(
     }
     splice_items.sort_by_key(|&(is, _, _)| is);
 
+    // Compute common leading indentation of lines after the first line so multi-line `#code { ... }`
+    // blocks written inside deeply indented macro bodies render cleanly at column 0 in `.dark/expansions.dk`.
+    let dedent = src
+        .get(orig_start as usize..orig_end as usize)
+        .map(|slice| {
+            slice
+                .split('\n')
+                .skip(1)
+                .filter_map(|line| {
+                    let trimmed = line.trim_start_matches([' ', '\t']);
+                    if trimmed.is_empty() || trimmed == "\r" {
+                        None
+                    } else {
+                        Some(line.len() - trimmed.len())
+                    }
+                })
+                .min()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+
     let mut out = String::with_capacity((orig_end.saturating_sub(orig_start) as usize) + 32);
     let mut deltas = Vec::with_capacity(splice_items.len());
     let mut cursor = orig_start;
+
+    let push_chunk = |out: &mut String,
+                      deltas: &mut Vec<(u32, u32, u32, u32)>,
+                      src: &str,
+                      from: u32,
+                      to: u32,
+                      dedent: usize| {
+        let Some(chunk) = src.get(from as usize..to as usize) else {
+            return;
+        };
+        if dedent == 0 || !chunk.contains('\n') {
+            out.push_str(chunk);
+            return;
+        }
+        let bytes = chunk.as_bytes();
+        let mut i = 0;
+        let mut seg_start = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\n' {
+                let mut strip = 0;
+                while strip < dedent
+                    && i + 1 + strip < bytes.len()
+                    && matches!(bytes[i + 1 + strip], b' ' | b'\t')
+                {
+                    strip += 1;
+                }
+                if strip > 0 {
+                    out.push_str(&chunk[seg_start..=i]);
+                    let out_pos = out.len() as u32;
+                    let orig_ws_start = from + (i + 1) as u32;
+                    deltas.push((orig_ws_start, orig_ws_start + strip as u32, out_pos, out_pos));
+                    i += 1 + strip;
+                    seg_start = i;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        if seg_start < bytes.len() {
+            out.push_str(&chunk[seg_start..]);
+        }
+    };
 
     for (is, ie, val) in splice_items {
         if is < cursor {
             continue;
         }
-        if let Some(chunk) = src.get(cursor as usize..is as usize) {
-            out.push_str(chunk);
-        }
+        push_chunk(&mut out, &mut deltas, src, cursor, is, dedent);
         let new_start = out.len() as u32;
         render_splice_value(s, val, &mut out);
         let new_end = out.len() as u32;
         deltas.push((is, ie, new_start, new_end));
         cursor = ie;
     }
-    if let Some(tail) = src.get(cursor as usize..orig_end as usize) {
-        out.push_str(tail);
-    }
+    push_chunk(&mut out, &mut deltas, src, cursor, orig_end, dedent);
 
     (
         out,
@@ -449,18 +508,18 @@ fn render_splice_value(s: &Session, val: &CtValue, out: &mut String) {
         CtValue::Float(bits) => {
             let _ = write!(out, "{}", f64::from_bits(*bits));
         }
-        CtValue::Loc { file, token } => {
+        CtValue::Loc { file, start, .. } => {
             let src = s.sources.get(*file);
             let tokens = s.sources.lexed(*file);
-            let line = tokens.get_line_number_from_token_index(*token) + 1;
-            let col = tokens.get_column_number(*token);
+            let line = tokens.get_line_number_from_token_index(*start) + 1;
+            let col = tokens.get_column_number(*start);
             let _ = write!(out, "#loc /* {}:{}:{} */", src.text.id(), line, col);
         }
-        CtValue::Span { file, token } => {
+        CtValue::Span { file, start, .. } => {
             let src = s.sources.get(*file);
             let tokens = s.sources.lexed(*file);
-            let line = tokens.get_line_number_from_token_index(*token) + 1;
-            let col = tokens.get_column_number(*token);
+            let line = tokens.get_line_number_from_token_index(*start) + 1;
+            let col = tokens.get_column_number(*start);
             let _ = write!(
                 out,
                 "Span.{{ file = \"{}\", line = {}, col = {} }}",

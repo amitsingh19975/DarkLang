@@ -25,6 +25,7 @@ const CORE_FILES: &[&str] = &[
     "array.dk",
     "slice.dk",
     "str.dk",
+    "cmp.dk",
     "option.dk",
     "result.dk",
     "range.dk",
@@ -909,15 +910,15 @@ bad :: fn() {
     );
     assert!(!r.is_empty(), "expected error assigning through read-only Index");
 
-    // Out-of-bounds indexing on FixedArray traps via `core.assert`
+    // Runtime out-of-bounds indexing on FixedArray traps via `core.assert`
     let err = run(
         r#"
-main :: fn() -> i64 {
+main :: fn(idx: usize) -> i64 {
     arr: FixedArray(i64, 3) = [10, 20, 30]
-    return arr[5]
+    return arr[idx]
 }
 "#,
-        &[],
+        &[Value::Int(5)],
     )
     .expect_err("expected FixedArray OOB trap");
     assert!(

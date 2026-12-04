@@ -71,8 +71,11 @@ fn range_hint(ctx: &Context, module: &Module, entry: &AttrValue, ty: crate::pars
         }
     };
     let (lo, hi) = (bound("lo")?, bound("hi")?);
-    let Some(Type::Integer(bits)) = ctx.get_type(ty.base()) else { return None };
-    let bits = *bits;
+    let bits = match ctx.get_type(ty.base()) {
+        Some(Type::Integer(bits)) => *bits,
+        Some(Type::Index) => 64,
+        _ => return None,
+    };
     if !(1..=64).contains(&bits) {
         return None;
     }

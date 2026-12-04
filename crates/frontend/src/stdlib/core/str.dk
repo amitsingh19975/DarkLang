@@ -4,7 +4,10 @@
 //! growable string type, see `std.string.String`.
 
 use .base
+use.syntax .syntax
+use .cmp
 use .literal.{ FromStringLiteral }
+use .range
 use .slice.{ Slice }
 
 /// An immutable borrowed view of text (UTF-8 by convention).
@@ -44,6 +47,29 @@ extend str {
     /// > [`bytes`] must contain valid UTF-8 data for the lifetime of the returned view.
     @unsafe
     fromBytesUnchecked :: fn(bytes: Slice(u8)) -> Self = .{ bytes = bytes }
+}
+
+/// Structural UTF-8 byte equality for [`str`] (`==` and `!=` come from [`core.cmp`]).
+extend str: PartialEq, Eq {
+    /// Returns `true` when `self` and [`other`] contain the exact same UTF-8 bytes.
+    ///
+    /// # Examples
+    ///
+    /// ```dark
+    /// assert("dark" == "dark")
+    /// assert("dark" != "rust")
+    /// ```
+    eq :: fn(in self, other: in Self) -> bool {
+        if self.bytes.len() != other.bytes.len() {
+            return false
+        }
+        for i in 0..self.bytes.len() {
+            if self.bytes[i] != other.bytes[i] {
+                return false
+            }
+        }
+        return true
+    }
 }
 
 /// Constructs a [`str`] directly from immortal read-only literal bytes with zero copies.

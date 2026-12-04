@@ -23,6 +23,7 @@ const CORE_FILES: &[&str] = &[
     "array.dk",
     "slice.dk",
     "str.dk",
+    "cmp.dk",
     "option.dk",
     "result.dk",
     "range.dk",
@@ -322,7 +323,10 @@ main :: fn(x: i64) -> i64 {
     // 1. Single expansion file contains all expansions with call-site headers.
     let exp_src = fe.expansion_source();
     assert!(exp_src.contains("expansion #1:"), "missing expansion #1:\n{exp_src}");
-    assert!(exp_src.contains("builtin.assert(x > 0, \"assertion failed: positive\""), "missing assert expansion:\n{exp_src}");
+    assert!(
+        exp_src.contains("builtin.assert(") && exp_src.contains("\"assertion failed: positive\"") && exp_src.contains("Label.value("),
+        "missing assert expansion:\n{exp_src}"
+    );
     assert!(exp_src.contains("tmp := x + 1"), "missing twice expansion:\n{exp_src}");
     assert!(exp_src.contains("41 + 1"), "missing #insert expansion:\n{exp_src}");
 
@@ -369,5 +373,107 @@ fn many_assert_expansions_compile_quickly() {
     assert!(
         elapsed.as_secs_f64() < 5.0,
         "200 assert expansions took too long: {elapsed:?}"
+    );
+}
+
+#[test]
+fn power_assert_in_dark_reports_binary_lhs_rhs_single_eval_and_custom_call_macro() {
+    // 1. Binary comparison reports both evaluated `lhs` and `rhs` values (ints, untyped literals on either side, str),
+    //    and evaluates side-effecting operands exactly once.
+    let src = r#"
+bump :: fn(inout counter: i64) -> i64 {
+    counter += 1
+    return counter
+}
+
+main :: fn(kind: i64) -> i64 {
+    if kind == 0 {
+        arr := [2, 4, 6]
+        assert(arr[2] == 2)
+    }
+    if kind == 1 {
+        x: i64 = 0
+        assert(0 < x)
+    }
+    if kind == 2 {
+        s := "hello"
+        assert(s == "world")
+    }
+    if kind == 3 {
+        count: i64 = 0
+        assert(bump(&count) == 99)
+    }
+    return 1
+}
+"#;
+    let err0 = run_mode(src, BuildMode::Debug, &[Value::Int(0)]).unwrap_err();
+    assert!(
+        err0.contains("lhs = 6") && err0.contains("rhs = 2"),
+        "expected lhs=6, rhs=2 for arr[2] == 2, got:\n{err0}"
+    );
+
+    let err1 = run_mode(src, BuildMode::Debug, &[Value::Int(1)]).unwrap_err();
+    assert!(
+        err1.contains("lhs = 0") && err1.contains("rhs = 0"),
+        "expected lhs=0, rhs=0 for 0 < x, got:\n{err1}"
+    );
+
+    let err2 = run_mode(src, BuildMode::Debug, &[Value::Int(2)]).unwrap_err();
+    assert!(
+        err2.contains("lhs = \"hello\"") && err2.contains("rhs = \"world\""),
+        "expected string lhs/rhs values, got:\n{err2}"
+    );
+
+    let err3 = run_mode(src, BuildMode::Debug, &[Value::Int(3)]).unwrap_err();
+    assert!(
+        err3.contains("lhs = 1") && err3.contains("rhs = 99"),
+        "expected single evaluation (lhs=1, rhs=99), got:\n{err3}"
+    );
+
+    // 2. User-defined `Code` macro using `Code.form()` `.call(callee, args)` + `Label.value`
+    //    to expand call arguments and report each argument's runtime value without touching the compiler.
+    let call_macro_src = r#"
+builtin :: use @compiler(builtin)
+use core.loc.{ Loc, Label }
+
+expectCall :: fn(expr: Code) -> Code {
+    match expr.form() {
+        .call(callee, args) => {
+            if args.len() == 2 {
+                a0 := args[0]
+                a1 := args[1]
+                return #code {
+                    v0 := #insert(a0)
+                    v1 := #insert(a1)
+                    builtin.assert(
+                        (#insert(callee))(v0, v1),
+                        "call check failed",
+                        loc = #insert(Loc.of(expr.span())),
+                        labels = [
+                            Label.value(#insert(Loc.of(a0.span())), "arg0", v0),
+                            Label.value(#insert(Loc.of(a1.span())), "arg1", v1),
+                        ],
+                    )
+                }
+            }
+        }
+        _ => {}
+    }
+    return assert(expr, "call check failed")
+}
+
+same :: fn(a: i64, b: i64) -> bool = a == b
+
+main :: fn(x: i64) -> i64 {
+    expectCall(same(x, x + 5))
+    return x
+}
+"#;
+    let err_call = run_mode(call_macro_src, BuildMode::Debug, &[Value::Int(10)]).unwrap_err();
+    assert!(
+        err_call.contains("call check failed")
+            && err_call.contains("arg0 = 10")
+            && err_call.contains("arg1 = 15"),
+        "expected call-arg expansion values (arg0=10, arg1=15), got:\n{err_call}"
     );
 }

@@ -38,6 +38,102 @@ assert :: fn(
     #if info().safetyChecks {
         msg := if message.len() == 0 { "assertion failed" } else { f"assertion failed: {message}" }
 
+        // Power-assert in pure Dark: when `cond` is a comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) and no
+        // explicit labels were passed, evaluate `lhs` and `rhs` once into hygienic locals and attach both
+        // runtime values + exact source spans via `Label.value(...)`.
+        if labels.len() == 0 {
+            match cond.form() {
+                .binary(op, lhs, rhs) => {
+                    if op == "==" {
+                        return #code {
+                            l := #insert(lhs)
+                            r := #insert(rhs)
+                            builtin.assert(
+                                l == r,
+                                #insert(msg),
+                                loc = #insert(Loc.of(cond.span())),
+                                labels = [
+                                    Label.value(#insert(Loc.of(lhs.span())), "lhs", l),
+                                    Label.value(#insert(Loc.of(rhs.span())), "rhs", r),
+                                ],
+                            )
+                        }
+                    } else if op == "!=" {
+                        return #code {
+                            l := #insert(lhs)
+                            r := #insert(rhs)
+                            builtin.assert(
+                                l != r,
+                                #insert(msg),
+                                loc = #insert(Loc.of(cond.span())),
+                                labels = [
+                                    Label.value(#insert(Loc.of(lhs.span())), "lhs", l),
+                                    Label.value(#insert(Loc.of(rhs.span())), "rhs", r),
+                                ],
+                            )
+                        }
+                    } else if op == "<" {
+                        return #code {
+                            l := #insert(lhs)
+                            r := #insert(rhs)
+                            builtin.assert(
+                                l < r,
+                                #insert(msg),
+                                loc = #insert(Loc.of(cond.span())),
+                                labels = [
+                                    Label.value(#insert(Loc.of(lhs.span())), "lhs", l),
+                                    Label.value(#insert(Loc.of(rhs.span())), "rhs", r),
+                                ],
+                            )
+                        }
+                    } else if op == "<=" {
+                        return #code {
+                            l := #insert(lhs)
+                            r := #insert(rhs)
+                            builtin.assert(
+                                l <= r,
+                                #insert(msg),
+                                loc = #insert(Loc.of(cond.span())),
+                                labels = [
+                                    Label.value(#insert(Loc.of(lhs.span())), "lhs", l),
+                                    Label.value(#insert(Loc.of(rhs.span())), "rhs", r),
+                                ],
+                            )
+                        }
+                    } else if op == ">" {
+                        return #code {
+                            l := #insert(lhs)
+                            r := #insert(rhs)
+                            builtin.assert(
+                                l > r,
+                                #insert(msg),
+                                loc = #insert(Loc.of(cond.span())),
+                                labels = [
+                                    Label.value(#insert(Loc.of(lhs.span())), "lhs", l),
+                                    Label.value(#insert(Loc.of(rhs.span())), "rhs", r),
+                                ],
+                            )
+                        }
+                    } else if op == ">=" {
+                        return #code {
+                            l := #insert(lhs)
+                            r := #insert(rhs)
+                            builtin.assert(
+                                l >= r,
+                                #insert(msg),
+                                loc = #insert(Loc.of(cond.span())),
+                                labels = [
+                                    Label.value(#insert(Loc.of(lhs.span())), "lhs", l),
+                                    Label.value(#insert(Loc.of(rhs.span())), "rhs", r),
+                                ],
+                            )
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
         // `cond` is spliced once, so it is evaluated once; it must be a `bool`, checked where it lands (an error names the call and this line).
         // `cf.assert %cond, "..." label p "..." ~t` with `~t = [whole = loc(...), p = loc(...)]`: the failure path is cold and traps with the
         // message and the marked source.

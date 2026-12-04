@@ -1245,14 +1245,18 @@ zip   :: fn(a: Array($T, $N), b: Array($U, N)) -> Array(Pair(T, U), N) { ... }
   and structural (`Option(T)` against `Option(i32)` gives `T = i32`); no search for conversions. Literals default late (the existing
   rule). (4) A binder still unbound is an error naming it and the three fixes. A conflict between sources is an error
   at the mismatch. The checker's pending nodes already carry an expected type.
-- **Bounds.** A trailing `where` clause holds comptime boolean expressions over the binders:
-  `sum :: fn(xs: Slice($T)) -> T where Numeric(T) and Into(T, U) { ... }`. A trait is a comptime function (section 20),
-  so a bound is an ordinary call. `:` always means "has type" and is not used for bounds.
-- **Trait as a parameter type.** `a: Numeric` means "some type satisfying `Numeric`": an anonymous binder per such
-  parameter, like Rust's `impl Trait`. It desugars to `a: $T0 where Numeric(T0)`; the binders are numbered in order
-  and lower to IR parameters (`!gen.t<i: bound>`) like any other. In a parameter position a trait is always static; as a field type it is
-  an error (there is no dynamic dispatch). A trait function's first parameter is the subject: `a: Into(f64)` fills
-  the remaining parameters and leaves the subject implicit; in a `where` the full call is written `Into(T, f64)`.
+- **Bounds.** Both inline per-parameter `where` (`max :: fn(a: $T where Ordered(T), b: T) -> T`,
+  `Arr :: struct($T: type where Copy(T), $N: usize where N > 0)`) and trailing `where`
+  (`sum :: fn(xs: Slice($T)) -> T where Numeric(T) && Into(T, U) { ... }`) hold comptime boolean expressions over
+  the binders. A trait is a comptime function (section 20), so a bound is an ordinary call. `:` always means "has type"
+  (except `$T: Trait` / `$T: Predicate` shorthand on compile-time type parameters) and double `:` is never used for bounds.
+- **Trait or predicate as a parameter bound (`some Tr`).** Runtime parameters distinguish concrete types (`x: Point`)
+  from generic trait/predicate bounds (`a: some Numeric`, `w: inout some Writer`, `...xs: some Integer`) and dynamic
+  dispatch (`w: Dyn(Writer)`). Bare traits or type predicates in a runtime parameter (`a: Numeric`) are rejected (`E332`,
+  suggesting `some Numeric` or `Dyn(Numeric)`), and `some` on a concrete type (`x: some i32`) is rejected (`E333`).
+  `a: some Numeric` desugars to an anonymous binder `a: $T0 where Numeric(T0)` monomorphized per caller type.
+  On compile-time `$` parameters, `$T: Integer` / `$T: Trait` declares a bounded `type` parameter (caller passes a type,
+  e.g. `NonZero(u32)`), while `$x: some Integer` declares a bounded compile-time value parameter (caller passes a value).
 - **Combining traits.** `&` (both) and `|` (either) are ordinary overloaded operators on trait values, resolved by
   operand kinds after the parse: trait with trait gives a trait, type with type gives a union type, a mix is an error.
   `Key :: Numeric & Hashable` is a plain constant.
@@ -1385,11 +1389,12 @@ Drop :: fn.trait(r: Requires($T)) {                            // satisfied by a
     r.hasDrop()
 }
 ```
-- **A trait as a bound (built).** A trait in a parameter's place is a bound, as a predicate is (`a: Integer`): `plus :: fn(a:
-  Add, b: a.Type) -> a.Type = a.add(b)`. A call's type satisfies it structurally: it has a member of each name the trait
-  (and those it refines) requires. So one generic overload gives an operator to every satisfier, with no `impl`:
-  `+ :: fn.op(a: Add, b: a.Type) -> a.Type { return a.add(b) }`. An operator's overloads are the file's and every import's
-  together, so declaring this `+` keeps the library's `+` for integers.
+- **A trait as a bound (built).** A trait or type predicate in a runtime parameter requires `some` (`a: some Integer`,
+  `plus :: fn(a: some Add, b: a.Type) -> a.Type = a.add(b)`); bare `a: Add` is rejected (`E332`). A call's type
+  satisfies it structurally: it has a member of each name the trait (and those it refines) requires. So one generic
+  overload gives an operator to every satisfier, with no `impl`:
+  `+ :: fn.op(a: some Add, b: a.Type) -> a.Type { return a.add(b) }`. An operator's overloads are the file's and every
+  import's together, so declaring this `+` keeps the library's `+` for integers.
 - **A call through the trait (built).** `Add.add(a, b)` calls the `add` the trait requires or provides, of `a`'s type, with
   every argument as written (Rust's `Add::add(a, b)`): it says which trait's member is meant when two traits share a name.
 - **`Requires` and one representation (built).** `core/trait.dk` declares `Requires($T)` and its registration methods. Both forms
